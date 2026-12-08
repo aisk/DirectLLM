@@ -108,6 +108,13 @@ public sealed class Transformer : IDisposable
                 {
                     Head.Logits(_hidden, [n - 1], logits.Slice(0, vocab));
                 }
+                foreach (IDisposable d in _owned)
+                {
+                    if (d is IForwardParticipant p)
+                    {
+                        p.CompleteChunk();
+                    }
+                }
                 // Only now is the chunk complete (its KV written and its logits produced).
                 kv.Advance(n);
                 done += n;

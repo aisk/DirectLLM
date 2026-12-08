@@ -11,8 +11,10 @@ public static unsafe class MoeRouting
     public const float MinWeightSum = 6.103515625e-5f;
 
     /// <summary>Routes <paramref name="n"/> tokens: <paramref name="logits"/> [n x nExp] are turned into
-    /// probabilities in place; <paramref name="ids"/> and <paramref name="weights"/> receive [n x k].</summary>
-    public static void Route(float* logits, int n, int nExp, int k, Span<int> ids, Span<float> weights)
+    /// probabilities in place; <paramref name="ids"/> and <paramref name="weights"/> receive [n x k]. Throws
+    /// <see cref="NonFiniteRouterLogitsException"/> when a logit is NaN or infinite (the selection would be
+    /// meaningless and the layer's output NaN anyway).</summary>
+    public static void Route(float* logits, int n, int nExp, int k, Span<int> ids, Span<float> weights, int layer = -1)
     {
         if (k <= 0 || k > nExp || ids.Length < n * k || weights.Length < n * k)
         {
@@ -21,6 +23,13 @@ public static unsafe class MoeRouting
         for (int t = 0; t < n; t++)
         {
             float* l = logits + (long)t * nExp;
+            for (int e = 0; e < nExp; e++)
+            {
+                if (!float.IsFinite(l[e]))
+                {
+                    throw new NonFiniteRouterLogitsException(layer, t, l[e]);
+                }
+            }
             Cpu.CpuOps.Softmax(l, nExp);
             Span<int> tid = ids.Slice(t * k, k);
             Span<float> tw = weights.Slice(t * k, k);
@@ -46,6 +55,16 @@ public static unsafe class MoeRouting
             }
         }
     }
+}
+
+/// <summary>The MoE router produced a NaN or infinite logit: the activations diverged (or the weights are broken),
+/// so the forward pass is stopped instead of routing every token to arbitrary experts.</summary>
+public sealed class NonFiniteRouterLogitsException(int layer, int token, float value) : InvalidOperationException(
+    $"{(layer >= 0 ? $"blk.{layer}" : "MoE layer")}: the expert router produced a non-finite logit" +
+    $"{(token >= 0 ? $" ({value} for token {token} of the batch)" : "")}; the activations diverged, the forward pass " +
+    "was stopped")
+{
+    public int Layer { get; } = layer;
 }
 
 /// <summary>The per-layer execution plan of a routed batch: the distinct experts that were selected and, per

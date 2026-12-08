@@ -2,8 +2,12 @@
 // CPU): softmax over n_exp router logits, top-k (descending probability,
 // lowest expert id first on ties), weights renormalized over the selection
 // (sum clamped to 2^-14).
-// Constants: n_exp (<= 256), k (<= 32).
-// Bindings: t0 = logits fp32 [n][n_exp], u0 = ids uint [n][k], u1 = weights fp32 [n][k].
+// A NaN or infinite logit sets Status[status_word] to 1 (the host fails the
+// forward) and still yields k distinct ids in range (non-finite
+// probabilities rank below every finite one, ties go to the lowest id).
+// Constants: n_exp (<= 256), k (<= 32), status_word.
+// Bindings: t0 = logits fp32 [n][n_exp], u0 = ids uint [n][k], u1 = weights fp32 [n][k],
+// u2 = status uint words.
 #include "common.hlsl"
 
 #define THREADS 256
@@ -12,15 +16,18 @@ cbuffer Constants : register(b0)
 {
     uint n_exp;
     uint k;
+    uint status_word;
 };
 
 ByteAddressBuffer L : register(t0);
 RWByteAddressBuffer Ids : register(u0);
 RWByteAddressBuffer Wts : register(u1);
+RWByteAddressBuffer Status : register(u2);
 
 groupshared float s_val[THREADS];
 groupshared uint s_idx[THREADS];
 groupshared float s_sel[32];
+groupshared uint s_bad;
 
 [numthreads(THREADS, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
@@ -28,6 +35,9 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     uint t = gid.x;
     bool valid = gi < n_exp;
     float x = valid ? asfloat(L.Load((t * n_exp + gi) * 4u)) : -1e38;
+    if (gi == 0) s_bad = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (valid && !isfinite(x)) InterlockedOr(s_bad, 1u);
 
     // max
     s_val[gi] = x;
@@ -51,7 +61,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     float prob = e * (1.0 / s_val[0]);
     GroupMemoryBarrierWithGroupSync();
 
-    float mine = valid ? prob : -1.0;
+    float mine = valid && isfinite(prob) ? prob : -1.0;
     for (uint j = 0; j < k; j++)
     {
         s_val[gi] = mine;
@@ -82,6 +92,11 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             mine = -2.0; // taken
         }
         GroupMemoryBarrierWithGroupSync();
+    }
+    if (gi == 0 && s_bad != 0)
+    {
+        uint ignored;
+        Status.InterlockedOr(status_word * 4u, 1u, ignored);
     }
     if (gi == 0)
     {

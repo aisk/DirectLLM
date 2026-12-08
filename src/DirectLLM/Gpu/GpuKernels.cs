@@ -81,7 +81,7 @@ public sealed class GpuKernels
             ("NR", k.C), ("RPG", k.D))),
         KernelId.GemmExpert => _gpu.GetKernel("gemm_expert.hlsl", Defines(("WTYPE", k.A), ("BM", k.B),
             ("BN", k.C))),
-        KernelId.MoeSwiglu => _gpu.GetKernel("moe_swiglu.hlsl"),
+        KernelId.MoeSwiglu => _gpu.GetKernel("moe_swiglu.hlsl", Defines(("SPLIT", k.A))),
         KernelId.MoeCombine => _gpu.GetKernel("moe_combine.hlsl"),
         KernelId.MoeMap => _gpu.GetKernel("moe_map.hlsl"),
         _ => throw new ArgumentOutOfRangeException(nameof(k)),
@@ -407,8 +407,11 @@ public sealed class GpuKernels
     /// <summary>Weight types with routed-expert kernels (matvec_expert / gemm_expert).</summary>
     public static bool SupportsExperts(GgmlType type) => type is GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q6_K;
 
-    /// <summary>Router softmax + top-k per token: ids [n x k] (uint) and renormalized weights [n x k].</summary>
-    public void MoeTopK(GpuBufferRange logits, GpuBufferRange ids, GpuBufferRange weights, int n, int nExp, int k)
+    /// <summary>Router softmax + top-k per token: ids [n x k] (uint) and renormalized weights [n x k]. A NaN or
+    /// infinite logit sets the uint at word <paramref name="statusWord"/> of <paramref name="status"/> to 1 (the ids
+    /// stay distinct and in range).</summary>
+    public void MoeTopK(GpuBufferRange logits, GpuBufferRange ids, GpuBufferRange weights, int n, int nExp, int k,
+        GpuBufferRange status, int statusWord = 0)
     {
         if (nExp <= 0 || nExp > 256 || k <= 0 || k > 32 || k > nExp || n <= 0 || n > 65535)
         {
@@ -417,8 +420,14 @@ public sealed class GpuKernels
         logits.Require((ulong)n * (ulong)nExp * 4, "router logits");
         ids.Require((ulong)n * (ulong)k * 4, "expert ids");
         weights.Require((ulong)n * (ulong)k * 4, "expert weights");
+        if (statusWord < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(statusWord));
+        }
+        status.Require((ulong)(statusWord + 1) * 4, "top-k status");
         using GpuDevice.TimingScope region = Region("moe_topk");
-        _gpu.Dispatch(Kernel(KernelId.MoeTopK), (uint)n, 1, 1, [(uint)nExp, (uint)k], [logits], [ids, weights]);
+        _gpu.Dispatch(Kernel(KernelId.MoeTopK), (uint)n, 1, 1, [(uint)nExp, (uint)k, (uint)statusWord], [logits],
+            [ids, weights, status]);
     }
 
     /// <summary>T[p] = map[mapBase + ids[p]] for p in [0, pairs): the expert kernels' slot table from routed ids
@@ -511,8 +520,9 @@ public sealed class GpuKernels
             [pages.Page(0), pages.Page(1), pages.Page(2), pages.Page(3), x, table], [y]);
     }
 
-    /// <summary>A[p] = silu(GU[p][0, nff)) * GU[p][nff, 2 nff) for <paramref name="pairs"/> rows.</summary>
-    public void MoeSwiglu(GpuBufferRange gu, GpuBufferRange a, int pairs, int nff)
+    /// <summary>A[p] = silu(GU[p][0, nff)) * GU[p][nff, 2 nff) for <paramref name="pairs"/> rows; with
+    /// <paramref name="split"/>, GU holds all gate rows [pairs][nff] followed by all up rows [pairs][nff].</summary>
+    public void MoeSwiglu(GpuBufferRange gu, GpuBufferRange a, int pairs, int nff, bool split = false)
     {
         if (pairs <= 0 || nff <= 0 || nff % 4 != 0)
         {
@@ -525,7 +535,7 @@ public sealed class GpuKernels
         uint gx = Math.Min(groups, 65535u);
         uint gy = (groups + gx - 1) / gx;
         using GpuDevice.TimingScope region = Region("moe_swiglu");
-        _gpu.Dispatch(Kernel(KernelId.MoeSwiglu), gx, gy, 1, [(uint)nff, (uint)count, gx], [gu], [a]);
+        _gpu.Dispatch(Kernel(KernelId.MoeSwiglu, split ? 1 : 0), gx, gy, 1, [(uint)nff, (uint)count, gx], [gu], [a]);
     }
 
     /// <summary>H[t] += sum_j w[t k + j] D[t k + j] (+ E[t]) over pairs whose slot is not

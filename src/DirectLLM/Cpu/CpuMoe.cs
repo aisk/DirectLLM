@@ -6,8 +6,12 @@ namespace DirectLLM.Cpu;
 
 /// <summary>Runs planned routed experts on the CPU: out[t] = sum over the planned pairs (t, j) of
 /// w[t, j] * W_down · (silu(W_gate · x[t]) * (W_up · x[t])), summed in selection order. Each expert's rows are read
-/// once per batch: gate/up and down each run as one parallel pass over (expert, row block) units. Used by
-/// <see cref="CpuMoeBlock"/> and by GPU MoE blocks that compute cache misses on the CPU.</summary>
+/// once per batch: gate/up and down each run as one parallel pass over (expert, row block) units. Gate and up may
+/// have different quant types (each gets activations quantized for its own dot product). Used by
+/// <see cref="CpuMoeBlock"/> and by GPU MoE blocks that compute cache misses on the CPU.
+///
+/// The per-call state lives in fields read by delegates created once, so a call allocates nothing once the
+/// buffers have grown to the batch size (it runs once per layer and token).</summary>
 public sealed unsafe class CpuExpertCompute
 {
     private const int UnitRows = 64;
@@ -16,10 +20,26 @@ public sealed unsafe class CpuExpertCompute
     private (int E, int R0, int R1)[] _units = [];
     private float[] _weights = [];
     private nint[] _gate = [], _up = [], _down = [];
+    private int[] _order = [], _startOf = [], _experts = [];
+
+    // State of the current call, read by the cached workers.
+    private int _nff, _nEmbd, _k;
+    private GgmlType _gateType, _upType, _downType;
+    private long _gateRowBytes, _upRowBytes, _downRowBytes;
+    private byte* _actGate, _actUp, _actDown;
+    private long _arbGate, _arbUp, _arbDown;
+    private float* _g, _u, _d, _out;
+    private bool _accumulate;
+    private MoePlan? _plan;
+    private readonly Action<int, int> _gateUpUnit, _swigluItem, _downUnit, _combineRange;
 
     public CpuExpertCompute(CpuBackend backend)
     {
         _b = backend;
+        _gateUpUnit = GateUpUnit;
+        _swigluItem = SwigluItem;
+        _downUnit = DownUnit;
+        _combineRange = CombineRange;
     }
 
     /// <summary>Computes the planned pairs of <paramref name="plan"/> for the normalized input
@@ -39,12 +59,13 @@ public sealed unsafe class CpuExpertCompute
             }
             return;
         }
-        float* g = _b.Scratch("moe_g", (long)pairs * nff);
-        float* u = _b.Scratch("moe_u", (long)pairs * nff);
-        float* d = _b.Scratch("moe_d", (long)pairs * nEmbd);
+        _g = _b.Scratch("moe_g", (long)pairs * nff);
+        _u = _b.Scratch("moe_u", (long)pairs * nff);
+        _d = _b.Scratch("moe_d", (long)pairs * nEmbd);
         if (_weights.Length < pairs)
         {
             _weights = new float[pairs];
+            _order = new int[pairs];
         }
         pairWeights[..pairs].CopyTo(_weights);
         if (_gate.Length < nExp)
@@ -52,135 +73,167 @@ public sealed unsafe class CpuExpertCompute
             _gate = new nint[nExp];
             _up = new nint[nExp];
             _down = new nint[nExp];
+            _experts = new int[nExp];
+            _startOf = new int[nExp + 1];
         }
-        GgmlType guType = default, downType = default;
-        long guRowBytes = 0, downRowBytes = 0;
         foreach (int e in plan.Experts)
         {
             ExpertWeights ew = weights.Get(e);
             _gate[e] = (nint)ew.Gate.Data;
             _up[e] = (nint)ew.Up.Data;
             _down[e] = (nint)ew.Down.Data;
-            guType = ew.Gate.Type;
-            downType = ew.Down.Type;
-            guRowBytes = ew.Gate.RowBytes;
-            downRowBytes = ew.Down.RowBytes;
-            if (ew.Up.Type != guType)
-            {
-                throw new NotSupportedException($"layer {weights.Layer}: gate and up experts have different types");
-            }
+            _gateType = ew.Gate.Type;
+            _upType = ew.Up.Type;
+            _downType = ew.Down.Type;
+            _gateRowBytes = ew.Gate.RowBytes;
+            _upRowBytes = ew.Up.RowBytes;
+            _downRowBytes = ew.Down.RowBytes;
         }
-
-        // Plan views captured by the workers.
-        int[] order = plan.Order.ToArray();
-        var startOf = new int[plan.DistinctCount + 1];
-        int[] experts = plan.Experts.ToArray();
+        plan.Order.CopyTo(_order);
+        plan.Experts.CopyTo(_experts);
+        _startOf[0] = 0;
         for (int i = 0; i < plan.DistinctCount; i++)
         {
-            startOf[i + 1] = startOf[i] + plan.PairsOf(i).Count;
+            _startOf[i + 1] = _startOf[i] + plan.PairsOf(i).Count;
         }
-        float[] pw = _weights;
-        nint[] gateP = _gate, upP = _up, downP = _down;
+        _plan = plan;
+        _nff = nff;
+        _nEmbd = nEmbd;
+        _k = k;
+        _out = output;
+        _accumulate = accumulate;
 
-        // Gate and up: units over (expert, rows of [gate | up]).
-        byte* act = _b.MatMul.Quantize(guType, x, n, nEmbd, out long arb);
+        // Gate and up: units over (expert, rows of [gate | up]). CpuMatMul.Quantize reuses one buffer, so when the
+        // two types need different activation formats the up activations are copied aside first.
+        GgmlType gateAct = ActivationQuant.VecDotType(_gateType), upAct = ActivationQuant.VecDotType(_upType);
+        if (gateAct != upAct)
+        {
+            byte* q = _b.MatMul.Quantize(_upType, x, n, nEmbd, out _arbUp);
+            long bytes = _arbUp * n;
+            byte* copy = (byte*)_b.Scratch("moe_act_up", (bytes + 3) / 4);
+            Buffer.MemoryCopy(q, copy, bytes, bytes);
+            _actUp = copy;
+            _actGate = _b.MatMul.Quantize(_gateType, x, n, nEmbd, out _arbGate);
+        }
+        else
+        {
+            _actGate = _b.MatMul.Quantize(_gateType, x, n, nEmbd, out _arbGate);
+            _actUp = _actGate;
+            _arbUp = _arbGate;
+        }
         int unitCount = 0;
         EnsureUnits(plan.DistinctCount * ((2 * nff + UnitRows - 1) / UnitRows + (nEmbd + UnitRows - 1) / UnitRows));
-        for (int i = 0; i < experts.Length; i++)
+        for (int i = 0; i < plan.DistinctCount; i++)
         {
             for (int r = 0; r < 2 * nff; r += UnitRows)
             {
                 _units[unitCount++] = (i, r, Math.Min(r + UnitRows, 2 * nff));
             }
         }
-        (int E, int R0, int R1)[] units = _units;
-        pool.ForDynamic(unitCount, 1, (ui, _) =>
-        {
-            (int di, int r0, int r1) = units[ui];
-            int e = experts[di];
-            for (int r = r0; r < r1; r++)
-            {
-                bool isUp = r >= nff;
-                int row = isUp ? r - nff : r;
-                byte* wrow = (byte*)(isUp ? upP[e] : gateP[e]) + row * guRowBytes;
-                float* dst = isUp ? u : g;
-                for (int i = startOf[di]; i < startOf[di + 1]; i++)
-                {
-                    int p = order[i];
-                    dst[(long)p * nff + row] = VecDot.Dot(guType, wrow, act + p / k * arb, nEmbd);
-                }
-            }
-        });
-
-        pool.ForDynamic(order.Length, 4, (i, _) =>
-        {
-            int p = order[i];
-            CpuOps.SiluMul(g + (long)p * nff, u + (long)p * nff, nff);
-        });
+        pool.ForDynamic(unitCount, 1, _gateUpUnit);
+        pool.ForDynamic(plan.PlannedPairs, 4, _swigluItem);
 
         // Down: units over (expert, output rows). Activations of unplanned pairs are quantized but never read.
-        byte* actD = _b.MatMul.Quantize(downType, g, pairs, nff, out long arbD);
+        _actDown = _b.MatMul.Quantize(_downType, _g, pairs, nff, out _arbDown);
         unitCount = 0;
-        for (int i = 0; i < experts.Length; i++)
+        for (int i = 0; i < plan.DistinctCount; i++)
         {
             for (int r = 0; r < nEmbd; r += UnitRows)
             {
                 _units[unitCount++] = (i, r, Math.Min(r + UnitRows, nEmbd));
             }
         }
-        pool.ForDynamic(unitCount, 1, (ui, _) =>
-        {
-            (int di, int r0, int r1) = units[ui];
-            int e = experts[di];
-            for (int r = r0; r < r1; r++)
-            {
-                byte* wrow = (byte*)downP[e] + r * downRowBytes;
-                for (int i = startOf[di]; i < startOf[di + 1]; i++)
-                {
-                    int p = order[i];
-                    d[(long)p * nEmbd + r] = VecDot.Dot(downType, wrow, actD + p * arbD, nff);
-                }
-            }
-        });
+        pool.ForDynamic(unitCount, 1, _downUnit);
 
         // Weighted sum of the planned experts in selection order.
-        pool.For(n, (s, e) =>
+        pool.For(n, _combineRange);
+        _plan = null;
+    }
+
+    private void GateUpUnit(int ui, int worker)
+    {
+        (int di, int r0, int r1) = _units[ui];
+        int e = _experts[di];
+        int nff = _nff, nEmbd = _nEmbd, k = _k;
+        int i0 = _startOf[di], i1 = _startOf[di + 1];
+        for (int r = r0; r < r1; r++)
         {
-            for (int t = s; t < e; t++)
+            bool isUp = r >= nff;
+            int row = isUp ? r - nff : r;
+            GgmlType type = isUp ? _upType : _gateType;
+            byte* wrow = isUp ? (byte*)_up[e] + row * _upRowBytes : (byte*)_gate[e] + row * _gateRowBytes;
+            byte* act = isUp ? _actUp : _actGate;
+            long arb = isUp ? _arbUp : _arbGate;
+            float* dst = isUp ? _u : _g;
+            for (int i = i0; i < i1; i++)
             {
-                float* ot = output + (long)t * nEmbd;
-                bool first = !accumulate;
-                for (int j = 0; j < k; j++)
+                int p = _order[i];
+                dst[(long)p * nff + row] = VecDot.Dot(type, wrow, act + p / k * arb, nEmbd);
+            }
+        }
+    }
+
+    private void SwigluItem(int i, int worker)
+    {
+        int p = _order[i];
+        CpuOps.SiluMul(_g + (long)p * _nff, _u + (long)p * _nff, _nff);
+    }
+
+    private void DownUnit(int ui, int worker)
+    {
+        (int di, int r0, int r1) = _units[ui];
+        int e = _experts[di];
+        int nff = _nff, nEmbd = _nEmbd;
+        int i0 = _startOf[di], i1 = _startOf[di + 1];
+        for (int r = r0; r < r1; r++)
+        {
+            byte* wrow = (byte*)_down[e] + r * _downRowBytes;
+            for (int i = i0; i < i1; i++)
+            {
+                int p = _order[i];
+                _d[(long)p * nEmbd + r] = VecDot.Dot(_downType, wrow, _actDown + p * _arbDown, nff);
+            }
+        }
+    }
+
+    private void CombineRange(int s, int e)
+    {
+        MoePlan plan = _plan!;
+        int k = _k, nEmbd = _nEmbd;
+        for (int t = s; t < e; t++)
+        {
+            float* ot = _out + (long)t * nEmbd;
+            bool first = !_accumulate;
+            for (int j = 0; j < k; j++)
+            {
+                int p = t * k + j;
+                if (!plan.IsPlanned(p))
                 {
-                    int p = t * k + j;
-                    if (!plan.IsPlanned(p))
-                    {
-                        continue;
-                    }
-                    float w = pw[p];
-                    float* dp = d + (long)p * nEmbd;
-                    if (first)
-                    {
-                        for (int i = 0; i < nEmbd; i++)
-                        {
-                            ot[i] = dp[i] * w;
-                        }
-                        first = false;
-                    }
-                    else
-                    {
-                        for (int i = 0; i < nEmbd; i++)
-                        {
-                            ot[i] += dp[i] * w;
-                        }
-                    }
+                    continue;
                 }
+                float w = _weights[p];
+                float* dp = _d + (long)p * nEmbd;
                 if (first)
                 {
-                    new Span<float>(ot, nEmbd).Clear();
+                    for (int i = 0; i < nEmbd; i++)
+                    {
+                        ot[i] = dp[i] * w;
+                    }
+                    first = false;
+                }
+                else
+                {
+                    for (int i = 0; i < nEmbd; i++)
+                    {
+                        ot[i] += dp[i] * w;
+                    }
                 }
             }
-        });
+            if (first)
+            {
+                new Span<float>(ot, nEmbd).Clear();
+            }
+        }
     }
 
     private void EnsureUnits(int count)
@@ -227,10 +280,6 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
                 throw new NotSupportedException($"{p}: expert weight type {t} is not supported on the CPU");
             }
         }
-        if (_experts.GateType != _experts.UpType)
-        {
-            throw new NotSupportedException($"{p}: gate and up experts have different types ({_experts.GateType}, {_experts.UpType})");
-        }
         _compute = new CpuExpertCompute(backend);
     }
 
@@ -253,7 +302,7 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
 
         CpuBlockUtil.NormRows(_b.Pool, x, _norm, norm, n, nEmbd, c.RmsEps);
         _b.MatMul.Run(_router, norm, n, logits);
-        MoeRouting.Route(logits, n, nExp, k, _ids, _weights);
+        MoeRouting.Route(logits, n, nExp, k, _ids, _weights, Layer);
         _plan.Build(_ids, n, k, nExp);
         _compute.Run(norm, _plan, _weights, _experts, o);
         CpuOps.Add(x, o, (long)n * nEmbd);
