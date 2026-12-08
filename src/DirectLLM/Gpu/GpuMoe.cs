@@ -885,9 +885,13 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         device.Copy(_m.Readback.Slice(tOff, idBytes), table.Slice(0, idBytes));
         long ts = CpuProfiler.Start();
         ulong routeFence = _b.Submit("moe route");
-        RecordExperts(_m.Cache!.Pages, table, n, gemm: false, tiles: 0, bm: 0);
-        _b.Submit("moe experts");
         CpuProfiler.Stop("moe.submit-route", ts);
+        ts = CpuProfiler.Start();
+        RecordExperts(_m.Cache!.Pages, table, n, gemm: false, tiles: 0, bm: 0);
+        CpuProfiler.Stop("moe.record-experts", ts);
+        ts = CpuProfiler.Start();
+        _b.Submit("moe experts");
+        CpuProfiler.Stop("moe.submit-experts", ts);
         long t0 = CpuProfiler.Start();
         _b.WaitSpin(routeFence);
         CpuProfiler.Stop("gpu.wait-route", t0);
