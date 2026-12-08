@@ -458,10 +458,18 @@ public static class PlacementSolver
     /// <summary>RAM the page cache is assumed to leave to others when estimating mmap SSD reads.</summary>
     public const ulong PageCacheReserveBytes = 2UL << 30;
 
+    /// <summary>Share of decode expert lookups served by VRAM or RAM when together they hold fraction
+    /// <paramref name="f"/> of the experts: miss rate exp(-6.2 f^1.15), fitted to Qwen3-30B-A3B at --hog 12 with a
+    /// 4 and 8 GiB arena (combined fraction 0.27 -> 25% of lookups from the SSD, 0.50 -> 6%; 128 tokens after a
+    /// 128-token prompt). Steeper than the VRAM-only curve: the arena sees the VRAM misses, the less local part of
+    /// the stream.</summary>
+    public static double EstimateHostHitRate(double f) =>
+        f <= 0 ? 0 : 1 - Math.Exp(-6.2 * Math.Pow(Math.Min(1, f), 1.15));
+
     /// <summary>Probability that a host lookup of an expert of a layer misses RAM, given the VRAM cache holds a
     /// fraction <paramref name="vramFraction"/> of the layer's experts and RAM a fraction
     /// <paramref name="ramFraction"/> of the host-backed experts (inclusive tiers, LRU hit-rate curve
-    /// <see cref="EstimateHitRate(double)"/> over the combined capacity). Returns (P(lookup reaches the host),
+    /// <see cref="EstimateHostHitRate"/> over the combined capacity). Returns (P(lookup reaches the host),
     /// P(it reaches the SSD)).</summary>
     public static (double Host, double Ssd) TierMissRates(double vramHit, double vramFraction, double ramFraction)
     {
@@ -470,7 +478,7 @@ public static class PlacementSolver
         {
             return (host, 0);
         }
-        double combined = EstimateHitRate(Math.Min(1, vramFraction + ramFraction));
+        double combined = EstimateHostHitRate(Math.Min(1, vramFraction + ramFraction));
         double ssd = Math.Clamp(1 - Math.Max(combined, vramHit), 0, host);
         return (host, ssd);
     }

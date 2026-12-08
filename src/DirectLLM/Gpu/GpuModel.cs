@@ -229,6 +229,7 @@ public static class GpuModel
         {
             Slots = plan.ArenaSlots,
             Prefetch = prefetch,
+            SsdBandwidth = plan.CostModel.SsdRandomBandwidth,
             Log = log,
         }, cpu: cpu);
         log($"experts: host arena of {store.Arena.Slots} slots ({store.Arena.Bytes >> 20} MiB) for " +

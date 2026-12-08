@@ -23,7 +23,9 @@ public enum ExpertSource
 /// <summary>Advisory read-ahead of the next layer's experts.</summary>
 public enum PrefetchMode
 {
-    /// <summary>On in decode when the measured SSD demand volume is high enough to be worth hiding.</summary>
+    /// <summary>On in decode when the SSD is fast (<see cref="ExpertStoreOptions.PrefetchMinSsdBandwidth"/>) and the
+    /// measured demand volume is high enough to be worth hiding. On a bandwidth-bound SSD prefetch only adds reads
+    /// (measured on a SATA SSD: 6% slower), so auto leaves it off there.</summary>
     Auto,
     On,
     Off,
@@ -47,6 +49,13 @@ public sealed record ExpertStoreOptions
 
     /// <summary>Auto prefetch turns on when the demand reads average at least this many bytes per decoded token.</summary>
     public long PrefetchMinBytesPerToken { get; init; } = 16L << 20;
+
+    /// <summary>Random read rate of the SSD (bytes/s, from the calibration; 0 = unknown).</summary>
+    public double SsdBandwidth { get; init; }
+
+    /// <summary>Auto prefetch needs at least this SSD random read rate: below it the SSD is saturated by the demand
+    /// reads alone, and a prefetch's wrong guesses and evictions only add traffic.</summary>
+    public double PrefetchMinSsdBandwidth { get; init; } = 2e9;
 
     /// <summary>Experts predicted per layer by the lookahead router (top-k of the next layer's router).</summary>
     public int PrefetchPerLayer { get; init; }
@@ -193,7 +202,8 @@ public sealed unsafe class ExpertStore : IDisposable
     {
         PrefetchMode.On => _stepTokens == 1,
         PrefetchMode.Off => false,
-        _ => _stepTokens == 1 && _demandPerToken >= _o.PrefetchMinBytesPerToken,
+        _ => _stepTokens == 1 && _o.SsdBandwidth >= _o.PrefetchMinSsdBandwidth &&
+             _demandPerToken >= _o.PrefetchMinBytesPerToken,
     };
 
     /// <summary>Called by the first MoE layer of every forward step: advances the use stamp (prefetch protects the
