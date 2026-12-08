@@ -88,6 +88,7 @@ public sealed class Engine : IDisposable
                 log("warning: tokenizer.chat_template does not look like ChatML; chat uses ChatML anyway");
             }
             ContextSize = Math.Clamp(options.ContextSize, 16, Config.ContextLength);
+            CpuCapabilities.EnsureSupported();
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
 
             ComputeBackend backend = options.Backend;
