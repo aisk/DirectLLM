@@ -18,7 +18,7 @@ ByteAddressBuffer W : register(t0);
 ByteAddressBuffer X : register(t1);
 RWByteAddressBuffer Y : register(u0);
 
-void rows_partial(uint row0, uint lane, inout float acc[NR])
+void rows_partial_b(ByteAddressBuffer W, uint row0, uint lane, inout float acc[NR])
 {
     uint units = n_in / 32u;
     for (uint u = lane; u < units; u += TPR)

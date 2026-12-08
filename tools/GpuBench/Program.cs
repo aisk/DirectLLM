@@ -29,7 +29,8 @@ if (sections.Count == 0)
 if (Environment.GetEnvironmentVariable("BENCH_MV") is string mv)
 {
     int[] v = mv.Split(',').Select(int.Parse).ToArray();
-    GpuKernels.TuneHook = (t, nIn, nOut) => (v[0], v[1], v[2]);
+    // BENCH_MV=tpr,nr,rpg[,tpr2,nr2,rpg2]: the second triple applies to Q6_K (expert down).
+    GpuKernels.TuneHook = (t, nIn, nOut) => t == GgmlType.Q6_K && v.Length > 3 ? (v[3], v[4], v[5]) : (v[0], v[1], v[2]);
 }
 using var gpu = new GpuDevice(new GpuDeviceOptions { AdapterIndex = -1 });
 var kernels = new GpuKernels(gpu);
@@ -84,6 +85,62 @@ double TimeRegion(Action record, int reps)
     }
     samples.Sort();
     return samples[samples.Count / 2];
+}
+
+if (sections.Contains("expert"))
+{
+    // Routed-expert matvecs of Qwen3-30B-A3B decode (8 pairs, n_embd 2048, expert ff 768): gate+up Q4_K
+    // [1536 x 2048] and down Q6_K [2048 x 768] from a 2 GiB slot page (cold).
+    const int nEmbd = 2048, nff = 768, k = 8;
+    ulong gu = GpuKernels.WeightBytes(GgmlType.Q4_K, nEmbd, 2 * nff);
+    ulong down = GpuKernels.WeightBytes(GgmlType.Q6_K, nff, nEmbd);
+    ulong stride = (gu + down + GpuKernels.WeightTailPadding + 255) & ~255UL;
+    int slots = (int)((2UL << 30) / stride);
+    using GpuBuffer page = RandomBuffer(stride * (ulong)slots, "page");
+    ExpertPages pages = ExpertPages.Single(page, stride);
+    using GpuBuffer x = gpu.CreateBuffer(nEmbd * 4, GpuBufferKind.Device, "x");
+    using GpuBuffer act = gpu.CreateBuffer((ulong)k * nff * 4, GpuBufferKind.Device, "act");
+    using GpuBuffer gate = gpu.CreateBuffer((ulong)k * nff * 8, GpuBufferKind.Device, "gu");
+    using GpuBuffer y = gpu.CreateBuffer((ulong)k * nEmbd * 4, GpuBufferKind.Device, "y");
+    gpu.Upload(x, RandomFloats(nEmbd).AsSpan());
+    gpu.Upload(act, RandomFloats(k * nff).AsSpan());
+    const int iters = 100;
+    var tables = new GpuBuffer[iters];
+    for (int i = 0; i < iters; i++)
+    {
+        var t = new uint[k];
+        for (int j = 0; j < k; j++)
+        {
+            t[j] = (uint)rng.Next(slots);
+        }
+        tables[i] = gpu.CreateBuffer(k * 4, GpuBufferKind.Device, $"t{i}");
+        gpu.Upload(tables[i], t.AsSpan());
+    }
+    foreach ((string what, bool isDown) in new[] { ("gate+up Q4_K 1536x2048", false), ("down Q6_K 2048x768", true) })
+    {
+        void Record()
+        {
+            for (int i = 0; i < iters; i++)
+            {
+                if (isDown)
+                {
+                    kernels.MatVecExpert(GgmlType.Q6_K, pages, gu, nff, nEmbd, act, 1, tables[i], k, y);
+                }
+                else
+                {
+                    kernels.MatVecExpert(GgmlType.Q4_K, pages, 0, nEmbd, 2 * nff, x, k, tables[i], k, gate);
+                }
+            }
+        }
+        TimeRegion(Record, 1);
+        double us = TimeRegion(Record, 5) * 1000 / iters;
+        ulong bytes = (ulong)k * (isDown ? down : gu);
+        Console.WriteLine($"expert {what} x{k}: {us:F1} µs, {bytes / (us * 1e3):F0} GB/s");
+    }
+    foreach (GpuBuffer t in tables)
+    {
+        t.Dispose();
+    }
 }
 
 if (sections.Contains("matvec"))

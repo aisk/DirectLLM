@@ -69,7 +69,12 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         MaxBatch = Math.Max(1, maxBatch);
         _hog = hog;
         _ownsDevice = ownsDevice;
-        Kernels = new GpuKernels(device) { Profile = CpuProfiler.Enabled };
+        // DLLM_PROFILE_GPU=0 keeps the CPU sections of DLLM_PROFILE=1 but drops the per-kernel GPU regions (their
+        // global barriers serialize the GPU and distort end-to-end timing).
+        Kernels = new GpuKernels(device)
+        {
+            Profile = CpuProfiler.Enabled && Environment.GetEnvironmentVariable("DLLM_PROFILE_GPU") != "0",
+        };
         if (CpuProfiler.Enabled)
         {
             _timingsHandler = timings =>

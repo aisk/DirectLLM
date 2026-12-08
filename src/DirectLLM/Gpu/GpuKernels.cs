@@ -147,8 +147,8 @@ public sealed class GpuKernels
         GgmlType.F16 when units >= 128 => (128, 1, 1),
         GgmlType.Q6_K when units is >= 32 and < 128 => (32, 4, 2),
         _ when units >= 64 => (64, 4, 1),
-        _ when units >= 32 => (32, 4, 4),
-        _ => (16, 4, 8),
+        _ when units >= 32 => (32, 4, 2),
+        _ => (16, 4, 4),
     };
 
     /// <summary>y[o] (+)= sum_i W[o, i] x[i] for one token.</summary>
@@ -438,10 +438,11 @@ public sealed class GpuKernels
         table.Require((ulong)pairs * 4, "matvec_expert slot table");
         y.Require((ulong)pairs * (ulong)nOut * 4, "matvec_expert Y");
         (_, int unit, int wtype) = MatVecInfo(type);
-        int units = nIn / unit;
-        int tpr = units >= 64 ? 64 : units >= 32 ? 32 : 16;
-        int rpg = 64 / tpr * (tpr < 64 ? 2 : 1);
-        const int nr = 4;
+        (int tpr, int nr, int rpg) = MatVecShape(type, nIn / unit);
+        if (TuneHook?.Invoke(type, -nIn, nOut) is (int t, int n, int g))
+        {
+            (tpr, nr, rpg) = (t, n, g);
+        }
         ComputeKernel kernel = Kernel(KernelId.MatVecExpert, wtype, tpr, nr, rpg);
         int rowsPerGroup = rpg * nr;
         uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup);
