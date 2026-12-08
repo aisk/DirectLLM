@@ -248,7 +248,7 @@ public class MoeFixTests
 
     // ------------------------------------------------------------------ planner
 
-    private static ModelInventory Moe30B()
+    internal static ModelInventory Moe30B()
     {
         const int layers = 48;
         var c = new ModelConfig
@@ -288,7 +288,7 @@ public class MoeFixTests
         };
     }
 
-    private static readonly CostModel Measured = new()
+    internal static readonly CostModel Measured = new()
     {
         VramBandwidth = 405e9,
         CpuBandwidth = 34e9,
