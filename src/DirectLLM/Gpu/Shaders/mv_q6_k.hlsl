@@ -1,5 +1,6 @@
 // Q6_K matvec rows (layout: see matvec_q6_k.hlsl), shared with matvec_expert.hlsl.
 #include "wload.hlsl"
+#include "wload_b.hlsl"
 
 float dot_q6(uint q, float4 x)
 {
