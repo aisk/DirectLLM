@@ -25,8 +25,16 @@ public sealed class CpuThreadPool : IDisposable
 
     public int Threads { get; }
 
+    // State of the running For / ForDynamic call (Run is not reentrant either), read by cached jobs so the loops
+    // allocate no closures (they run hundreds of times per decoded token).
+    private Action<int, int>? _forBody;
+    private int _forCount, _forGrain, _forNext;
+    private readonly Job _forJob, _forDynamicJob;
+
     public CpuThreadPool(int threads)
     {
+        _forJob = ForWorker;
+        _forDynamicJob = ForDynamicWorker;
         Threads = Math.Max(1, threads);
         _threads = new Thread[Threads - 1];
         for (int i = 0; i < _threads.Length; i++)
@@ -128,14 +136,25 @@ public sealed class CpuThreadPool : IDisposable
             body(0, count);
             return;
         }
-        Run((w, n) =>
+        _forBody = body;
+        _forCount = count;
+        try
         {
-            (int s, int e) = Split(count, w, n);
-            if (s < e)
-            {
-                body(s, e);
-            }
-        });
+            Run(_forJob);
+        }
+        finally
+        {
+            _forBody = null;
+        }
+    }
+
+    private void ForWorker(int w, int n)
+    {
+        (int s, int e) = Split(_forCount, w, n);
+        if (s < e)
+        {
+            _forBody!(s, e);
+        }
     }
 
     /// <summary>Runs <paramref name="body"/>(item, worker) for items [0, count), handed out in chunks of
@@ -154,23 +173,37 @@ public sealed class CpuThreadPool : IDisposable
             }
             return;
         }
-        int next = 0;
-        Run((w, n) =>
+        _forBody = body;
+        _forCount = count;
+        _forGrain = grain;
+        _forNext = 0;
+        try
         {
-            while (true)
+            Run(_forDynamicJob);
+        }
+        finally
+        {
+            _forBody = null;
+        }
+    }
+
+    private void ForDynamicWorker(int w, int n)
+    {
+        Action<int, int> body = _forBody!;
+        int count = _forCount, grain = _forGrain;
+        while (true)
+        {
+            int s = Interlocked.Add(ref _forNext, grain) - grain;
+            if (s >= count)
             {
-                int s = Interlocked.Add(ref next, grain) - grain;
-                if (s >= count)
-                {
-                    break;
-                }
-                int e = Math.Min(s + grain, count);
-                for (int i = s; i < e; i++)
-                {
-                    body(i, w);
-                }
+                break;
             }
-        });
+            int e = Math.Min(s + grain, count);
+            for (int i = s; i < e; i++)
+            {
+                body(i, w);
+            }
+        }
     }
 
     /// <summary>Contiguous range of worker <paramref name="w"/> of <paramref name="n"/> over [0, count).</summary>

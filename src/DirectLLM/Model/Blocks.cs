@@ -138,6 +138,12 @@ public interface IForwardParticipant
 {
     /// <summary>Cleans up after a failed forward. Must not throw.</summary>
     void AbortForward();
+
+    /// <summary>Called after a chunk's blocks (and head, if any) were recorded, before its KV is committed: a
+    /// participant may check deferred results here and throw to fail the forward.</summary>
+    void CompleteChunk()
+    {
+    }
 }
 
 /// <summary>Token embedding lookup (get_rows) into the hidden state.</summary>

@@ -61,6 +61,9 @@ void expert_setup(uint3 gid)
 
 // Before the type switch: the include expansion is once per file, textual.
 #include "wload.hlsl"
+// Also before the switch: otherwise its one textual copy lands inside the Q6_K
+// branch and the Q8_0 kernel does not compile.
+#include "wload_b.hlsl"
 
 #if WTYPE == 12
 #include "mv_q4_k.hlsl"

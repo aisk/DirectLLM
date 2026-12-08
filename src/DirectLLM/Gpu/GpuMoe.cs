@@ -66,15 +66,19 @@ public sealed record GpuMoeOptions
     public ulong MaxPageBytes { get; init; } = (4UL << 30) - (64UL << 20);
 }
 
-/// <summary>Byte layout of one expert in a VRAM slot: [gate | up | down] in GGUF layout, gate and up of the same type
-/// (so they form one [2 nff x n_embd] matrix).</summary>
-public readonly record struct ExpertSlotLayout(GgmlType GateUpType, GgmlType DownType, ulong GateBytes, ulong DownBytes)
+/// <summary>Byte layout of one expert in a VRAM slot: [gate | up | down] in GGUF layout. When gate and up have the
+/// same type they form one [2 nff x n_embd] matrix (one kernel); otherwise they run as two.</summary>
+public readonly record struct ExpertSlotLayout(GgmlType GateType, GgmlType UpType, GgmlType DownType, ulong GateBytes,
+    ulong UpBytes, ulong DownBytes)
 {
+    /// <summary>Gate and up share a type: one fused matrix.</summary>
+    public bool FusedGateUp => GateType == UpType;
+
     public ulong UpOffset => GateBytes;
-    public ulong DownOffset => 2 * GateBytes;
+    public ulong DownOffset => GateBytes + UpBytes;
 
     /// <summary>Bytes the expert occupies (without padding).</summary>
-    public ulong Bytes => 2 * GateBytes + DownBytes;
+    public ulong Bytes => GateBytes + UpBytes + DownBytes;
 
     /// <summary>Slot stride: room for the kernels' tail reads, 256-byte aligned.</summary>
     public ulong SlotBytes => (Bytes + GpuKernels.WeightTailPadding + 255) & ~255UL;
@@ -88,19 +92,18 @@ public readonly record struct ExpertSlotLayout(GgmlType GateUpType, GgmlType Dow
         MmapExpertWeights.CheckExperts(gate, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
         MmapExpertWeights.CheckExperts(up, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
         MmapExpertWeights.CheckExperts(down, c.ExpertFeedForwardLength, c.EmbeddingLength, c.ExpertCount);
-        if (gate.Type != up.Type)
-        {
-            throw new NotSupportedException($"{p}: gate and up experts have different types ({gate.Type}, {up.Type})");
-        }
-        return new ExpertSlotLayout(gate.Type, down.Type,
+        return new ExpertSlotLayout(gate.Type, up.Type, down.Type,
             GpuKernels.WeightBytes(gate.Type, c.EmbeddingLength, c.ExpertFeedForwardLength),
+            GpuKernels.WeightBytes(up.Type, c.EmbeddingLength, c.ExpertFeedForwardLength),
             GpuKernels.WeightBytes(down.Type, c.ExpertFeedForwardLength, c.EmbeddingLength));
     }
 
     /// <summary>Whether the GPU expert kernels support this layer.</summary>
     public bool GpuSupported(ModelConfig c) =>
-        GpuKernels.SupportsExperts(GateUpType) && GpuKernels.SupportsExperts(DownType) &&
-        c.EmbeddingLength % GpuKernels.RowGranularity(GateUpType) == 0 &&
+        GpuKernels.SupportsExperts(GateType) && GpuKernels.SupportsExperts(UpType) &&
+        GpuKernels.SupportsExperts(DownType) &&
+        c.EmbeddingLength % GpuKernels.RowGranularity(GateType) == 0 &&
+        c.EmbeddingLength % GpuKernels.RowGranularity(UpType) == 0 && UpOffset % 4 == 0 && DownOffset % 4 == 0 &&
         c.ExpertFeedForwardLength % GpuKernels.RowGranularity(DownType) == 0 &&
         c.ExpertFeedForwardLength % 4 == 0 && c.ExpertCount <= 256 && c.ExpertUsedCount <= 32;
 }
@@ -464,13 +467,17 @@ public sealed unsafe class GpuMoeShared : IDisposable
             Table = Track(d.CreateBuffer(OrderOffset + (ulong)pairs * 4, GpuBufferKind.HostVisible, "moe-table"));
             Extra = Track(d.CreateBuffer((ulong)b * (ulong)c.EmbeddingLength * 4, GpuBufferKind.HostVisible, "moe-extra"));
             TableReadbackOffset = (ulong)pairs * 8 + (ulong)b * (ulong)c.EmbeddingLength * 4;
-            Readback = Track(d.CreateBuffer(TableReadbackOffset + (ulong)pairs * 4, GpuBufferKind.Readback,
+            StatusReadbackOffset = TableReadbackOffset + (ulong)pairs * 4;
+            Readback = Track(d.CreateBuffer(StatusReadbackOffset + (ulong)c.LayerCount * 4, GpuBufferKind.Readback,
                 "moe-readback"));
+            // Top-k status words (one per layer, nonzero = non-finite router logits) and their zero source.
+            Status = Track(d.CreateBuffer((ulong)c.LayerCount * 4, GpuBufferKind.Device, "moe-status"));
+            d.Upload(Status, new uint[c.LayerCount].AsSpan());
+            StatusZero = Track(d.CreateBuffer((ulong)c.LayerCount * 4, GpuBufferKind.HostVisible, "moe-status-zero"));
+            new Span<uint>(StatusZero.MappedPointer, c.LayerCount).Clear();
             if (options.Mode == ExpertMode.Cache)
             {
-                // Per-layer partitions need a slot for every layer; with fewer, the global LRU still works.
-                bool perLayer = (options.PerLayerCache ?? options.CacheSlots < 2 * gpuLayers * k)
-                    && options.CacheSlots >= gpuLayers;
+                bool perLayer = UsesPerLayerPartitions(options.CacheSlots, gpuLayers, k, options.PerLayerCache);
                 Cache = Track(new GpuExpertCache(d, options.CacheSlots, maxSlot, c.LayerCount, nExp, options.MaxPageBytes,
                     perLayer ? gpuLayers : 0));
                 // Slot map for decode: every (layer, expert) starts uncached.
@@ -497,7 +504,69 @@ public sealed unsafe class GpuMoeShared : IDisposable
             }
             throw;
         }
+        GpuLayers = gpuLayers;
         gpu.PendingWorkDiscarded += OnPendingWorkDiscarded;
+        gpu.ChunkCompleting += OnChunkCompleting;
+    }
+
+    /// <summary>MoE layers on the GPU (layers 0 .. GpuLayers-1).</summary>
+    public int GpuLayers { get; }
+
+    /// <summary>Device word per layer set by moe_topk when the router produced a NaN or infinite logit.</summary>
+    public GpuBuffer Status { get; } = null!;
+
+    private GpuBuffer StatusZero { get; } = null!;
+
+    /// <summary>Byte offset of the status words in <see cref="Readback"/>.</summary>
+    public ulong StatusReadbackOffset { get; }
+
+    // Resident decode reads nothing back per layer: the last GPU MoE layer copies every status word, checked
+    // when the chunk completes (before its KV is committed).
+    private bool _statusCopyPending;
+
+    /// <summary>Records the copy of the status words [first, first + count) into the readback buffer.</summary>
+    public void CopyStatus(int first, int count)
+    {
+        ulong off = (ulong)first * 4, bytes = (ulong)count * 4;
+        Gpu.Device.Copy(Readback.Slice(StatusReadbackOffset + off, bytes), Status.Slice(off, bytes));
+    }
+
+    /// <summary>After the readback of <see cref="CopyStatus"/> landed: throws
+    /// <see cref="NonFiniteRouterLogitsException"/> for the first flagged layer in [first, first + count), after
+    /// recording a reset of the status words (the failed forward's abort path submits it).</summary>
+    public void CheckStatus(int first, int count)
+    {
+        uint* words = (uint*)(Readback.MappedPointer + StatusReadbackOffset);
+        for (int l = first; l < first + count; l++)
+        {
+            if (words[l] != 0)
+            {
+                ulong bytes = (ulong)Gpu.Config.LayerCount * 4;
+                Gpu.Device.Copy(Status.Slice(0, bytes), StatusZero.Slice(0, bytes));
+                new Span<uint>(words, Gpu.Config.LayerCount).Clear();
+                _statusCopyPending = false;
+                throw new NonFiniteRouterLogitsException(l, -1, float.NaN);
+            }
+        }
+    }
+
+    /// <summary>Marks that the resident decode path recorded a status copy to check at the end of the chunk.</summary>
+    public void StatusCopyRecorded() => _statusCopyPending = true;
+
+    private void OnChunkCompleting()
+    {
+        if (!_statusCopyPending)
+        {
+            return;
+        }
+        GpuDevice device = Gpu.Device;
+        if (Readback.Epoch == device.OpenEpoch)
+        {
+            Gpu.Submit("moe status");
+        }
+        Gpu.WaitSpin(Readback.LastUseFence);
+        _statusCopyPending = false;
+        CheckStatus(0, GpuLayers);
     }
 
     /// <summary>Recorded work never ran (any failed or discarded submission): expert uploads and slot map updates
@@ -546,6 +615,12 @@ public sealed unsafe class GpuMoeShared : IDisposable
         device.Copy(SlotMap!.Slice(0, SlotMap.Size), SkipMap!.Slice(0, SlotMap.Size));
         _mapResetPending = false;
     }
+
+    /// <summary>Whether a cache of <paramref name="slots"/> slots is split into per-layer LRU partitions: by default
+    /// when it holds fewer than two tokens' worth of experts (<see cref="GpuMoeOptions.PerLayerCache"/>), and only
+    /// when every layer gets a slot (with fewer, the global LRU still works).</summary>
+    public static bool UsesPerLayerPartitions(int slots, int gpuLayers, int k, bool? option) =>
+        (option ?? slots < 2 * gpuLayers * k) && slots >= gpuLayers;
 
     /// <summary>VRAM scratch bytes of the MoE blocks for a batch size (planning).</summary>
     public static ulong ScratchBytes(ModelConfig c, int maxBatch)
@@ -688,10 +763,11 @@ public sealed unsafe class GpuMoeShared : IDisposable
     public void Dispose()
     {
         Gpu.PendingWorkDiscarded -= OnPendingWorkDiscarded;
+        Gpu.ChunkCompleting -= OnChunkCompleting;
         Uploader?.Dispose();
         Cache?.Dispose();
         foreach (GpuBuffer? x in new[] { Logits, Ids, Weights, GateUp, Act, Down, Table, Extra, Readback, SlotMap,
-                     MapStaging, SkipMap, GpuTable })
+                     MapStaging, SkipMap, GpuTable, Status, StatusZero })
         {
             x?.Dispose();
         }
@@ -721,6 +797,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     private bool[] _onCpu = [];
     private int[] _passOf = [];
     private int _pass, _tilesUsed, _bm = 16;
+    private readonly Func<int, bool> _isOnCpu;
 
     public int Layer { get; }
     public BlockKind Kind => BlockKind.Moe;
@@ -733,6 +810,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _b = backend;
         _m = shared;
         Layer = layer;
+        _isOnCpu = e => _onCpu[e];
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
         _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + "ffn_norm.weight");
@@ -741,7 +819,8 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _layout = ExpertSlotLayout.Of(f, layer, c);
         if (shared.Options.Mode != ExpertMode.Cpu && !_layout.GpuSupported(c))
         {
-            throw new NotSupportedException($"{p}: no GPU expert kernels for {_layout.GateUpType}/{_layout.DownType}");
+            throw new NotSupportedException(
+                $"{p}: no GPU expert kernels for {_layout.GateType}/{_layout.UpType}/{_layout.DownType}");
         }
         if (shared.Options.Mode == ExpertMode.Resident)
         {
@@ -786,7 +865,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         }
         kr.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
         _router.MatMul(kr, _b.Norm, n, _m.Logits);
-        kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k);
+        kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k, _m.Status, Layer);
         if (Layer == 0)
         {
             _m.Stats.Tokens += n;
@@ -799,6 +878,11 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             ExpertPages pages = ExpertPages.Single(_resident!, _layout.SlotBytes);
             RecordExperts(pages, _m.Ids, n, gemm: false, tiles: 0, bm: 0);
             kr.MoeCombine(_m.Down, _m.Weights, _m.Ids, null, _b.Hidden, n, nEmbd, k);
+            if (Layer == _m.GpuLayers - 1)
+            {
+                _m.CopyStatus(0, _m.GpuLayers);
+                _m.StatusCopyRecorded();
+            }
             hidden.MarkOnDevice(_b);
             _b.EndLayer(n);
             return;
@@ -827,6 +911,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         {
             device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
         }
+        _m.CopyStatus(Layer, 1);
         long ts = CpuProfiler.Start();
         ulong routeFence = _b.Submit("moe route");
         CpuProfiler.Stop("moe.submit-route", ts);
@@ -835,6 +920,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         CpuProfiler.Stop("gpu.wait-route", t0);
         long tp = CpuProfiler.Start();
         _m.Stats.Syncs++;
+        _m.CheckStatus(Layer, 1);
         if (_ids.Length < pairs)
         {
             _ids = new int[pairs];
@@ -913,7 +999,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             {
                 _b.Submit("moe experts");
             }
-            _cpuPlan.Build(_ids, n, k, nExp, e => _onCpu[e]);
+            _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
             float* x = (float*)(_m.Readback.MappedPointer + nOff);
             float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
             long t1 = CpuProfiler.Start();
@@ -948,6 +1034,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         device.Copy(_m.Readback.Slice(wOff, idBytes), _m.Weights.Slice(0, idBytes));
         device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
         device.Copy(_m.Readback.Slice(tOff, idBytes), table.Slice(0, idBytes));
+        _m.CopyStatus(Layer, 1);
         long ts = CpuProfiler.Start();
         ulong routeFence = _b.Submit("moe route");
         CpuProfiler.Stop("moe.submit-route", ts);
@@ -961,6 +1048,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _b.WaitSpin(routeFence);
         CpuProfiler.Stop("gpu.wait-route", t0);
         _m.Stats.Syncs++;
+        _m.CheckStatus(Layer, 1);
         if (_ids.Length < pairs)
         {
             _ids = new int[pairs];
@@ -1012,7 +1100,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         if (misses > 0)
         {
             RequestBackgroundUploads();
-            _cpuPlan.Build(_ids, n, k, nExp, e => _onCpu[e]);
+            _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
             float* x = (float*)(_m.Readback.MappedPointer + nOff);
             float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
             long t1 = CpuProfiler.Start();
@@ -1177,19 +1265,34 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         GpuKernels kr = _b.Kernels;
         int k = c.ExpertUsedCount, nEmbd = c.EmbeddingLength, nff = c.ExpertFeedForwardLength;
         int pairs = n * k;
+        // Fused: GateUp = [pairs][gate | up]. Split (gate and up of different types): GateUp = [pairs][gate] then
+        // [pairs][up].
+        bool fused = _layout.FusedGateUp;
+        ulong half = (ulong)pairs * (ulong)nff * 4;
+        GpuBufferRange gateOut = fused ? _m.GateUp : _m.GateUp.Slice(0, half);
+        GpuBufferRange upOut = _m.GateUp.Slice(half, half);
         if (!gemm)
         {
-            kr.MatVecExpert(_layout.GateUpType, pages, 0, nEmbd, 2 * nff, _b.Norm, k, table, pairs, _m.GateUp);
-            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff);
+            kr.MatVecExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _b.Norm, k, table, pairs, gateOut);
+            if (!fused)
+            {
+                kr.MatVecExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _b.Norm, k, table, pairs, upOut);
+            }
+            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused);
             kr.MatVecExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, 1, table, pairs, _m.Down);
         }
         else if (tiles > 0)
         {
             GpuBufferRange tileTable = table.Slice(_m.TilesOffset, table.Length - _m.TilesOffset);
             ulong orderOffset = _m.OrderOffset - _m.TilesOffset;
-            kr.GemmExpert(_layout.GateUpType, pages, 0, nEmbd, 2 * nff, _b.Norm, n, k, tileTable, orderOffset,
-                _plan.PlannedPairs, tiles, bm, pairs, _m.GateUp, tile0);
-            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff);
+            kr.GemmExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _b.Norm, n, k, tileTable,
+                orderOffset, _plan.PlannedPairs, tiles, bm, pairs, gateOut, tile0);
+            if (!fused)
+            {
+                kr.GemmExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _b.Norm, n, k, tileTable,
+                    orderOffset, _plan.PlannedPairs, tiles, bm, pairs, upOut, tile0);
+            }
+            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused);
             kr.GemmExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, pairs, 1, tileTable,
                 orderOffset, _plan.PlannedPairs, tiles, bm, pairs, _m.Down, tile0);
         }

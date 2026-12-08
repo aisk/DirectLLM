@@ -264,6 +264,12 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         remove => Device.WorkDiscarded -= value;
     }
 
+    /// <summary>Raised by <see cref="CompleteChunk"/>: deferred checks of a chunk (they may throw to fail the
+    /// forward).</summary>
+    public event Action? ChunkCompleting;
+
+    public void CompleteChunk() => ChunkCompleting?.Invoke();
+
     /// <summary>Ends a forward pass that threw (or was cancelled) part-way: the recorded work is submitted so that
     /// copies other state depends on (expert uploads) still happen and the next forward starts with an empty list;
     /// if submitting fails it is discarded. Never throws: the original exception is what the caller sees.</summary>
