@@ -311,7 +311,7 @@ public sealed unsafe class GpuOutputHead : IOutputHead
             ulong bytes = (ulong)count * (ulong)stride * 4;
             _b.Device.Copy(_readback.Slice(0, bytes), _logits.Slice(0, bytes));
             long t0 = Cpu.CpuProfiler.Start();
-            _b.Device.Wait(_b.Submit("logits"));
+            _b.WaitSpin(_b.Submit("logits"));
             Cpu.CpuProfiler.Stop("gpu.wait-logits", t0);
             if (stride == vocab)
             {
