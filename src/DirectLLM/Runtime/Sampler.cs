@@ -55,8 +55,9 @@ public sealed class Sampler
     public void Accept(int token)
     {
         _recent.Add(token);
-        int keep = _o.PenaltyLastN < 0 ? int.MaxValue : _o.PenaltyLastN;
-        if (_recent.Count > Math.Max(keep, 0) + 1024)
+        // -1 keeps the whole history; otherwise trim in batches so Accept stays amortized O(1).
+        int keep = _o.PenaltyLastN;
+        if (keep >= 0 && _recent.Count > keep + 1024L)
         {
             _recent.RemoveRange(0, _recent.Count - keep);
         }
@@ -90,46 +91,95 @@ public sealed class Sampler
             return _cand[best].Id;
         }
 
-        // top-k (also sorts descending, which top-p and min-p rely on)
-        int count = n;
-        int k = _o.TopK > 0 ? Math.Min(_o.TopK, n) : n;
+        // top-k: select and sort only k candidates. With top-k off the candidates stay unsorted, and each later step
+        // sorts no more than it needs.
         Span<(int Id, float Logit)> c = _cand.AsSpan(0, n);
-        if (k < n)
+        bool sorted = false;
+        if (_o.TopK > 0 && _o.TopK < n)
         {
-            PartialTopK(c, k);
-            count = k;
+            PartialTopK(c, _o.TopK);
+            c = c[.._o.TopK];
+            SortDescending(c);
+            sorted = true;
         }
-        c = c[..count];
-        c.Sort((a, b) => b.Logit.CompareTo(a.Logit));
 
-        // top-p over the softmax of the current logits
+        // top-p over the softmax of the current candidates: sort a growing prefix until it holds the mass.
         if (_o.TopP < 1.0f)
         {
-            Span<float> p = Softmax(c);
-            double cum = 0;
-            int keep = c.Length;
-            for (int i = 0; i < c.Length; i++)
+            float max = float.NegativeInfinity;
+            foreach (var x in c)
             {
-                cum += p[i];
-                if (cum >= _o.TopP)
+                max = MathF.Max(max, x.Logit);
+            }
+            double sum = 0;
+            foreach (var x in c)
+            {
+                sum += MathF.Exp(x.Logit - max);
+            }
+            int keep = c.Length;
+            for (int m = Math.Min(64, c.Length); ; m = Math.Min(m * 2, c.Length))
+            {
+                if (!sorted)
                 {
-                    keep = i + 1;
+                    PartialTopK(c, m);
+                    SortDescending(c[..m]);
+                }
+                double cum = 0;
+                int found = -1;
+                for (int i = 0; i < m; i++)
+                {
+                    cum += (float)(MathF.Exp(c[i].Logit - max) / sum);
+                    if (cum >= _o.TopP)
+                    {
+                        found = i + 1;
+                        break;
+                    }
+                }
+                if (found > 0 || m == c.Length)
+                {
+                    keep = found > 0 ? found : c.Length;
                     break;
                 }
             }
+            // c[..keep] lies within the sorted prefix.
             c = c[..keep];
+            sorted = true;
         }
 
         // min-p relative to the top logit
         if (_o.MinP > 0 && c.Length > 1)
         {
-            float threshold = c[0].Logit + MathF.Log(_o.MinP);
-            int keep = 1;
-            while (keep < c.Length && c[keep].Logit >= threshold)
+            if (sorted)
             {
-                keep++;
+                float threshold = c[0].Logit + MathF.Log(_o.MinP);
+                int keep = 1;
+                while (keep < c.Length && c[keep].Logit >= threshold)
+                {
+                    keep++;
+                }
+                c = c[..keep];
             }
-            c = c[..keep];
+            else
+            {
+                // Unsorted (top-k and top-p off): move the survivors to the front, then sort only them.
+                float max = float.NegativeInfinity;
+                foreach (var x in c)
+                {
+                    max = MathF.Max(max, x.Logit);
+                }
+                float threshold = max + MathF.Log(_o.MinP);
+                int keep = 0;
+                for (int i = 0; i < c.Length; i++)
+                {
+                    if (c[i].Logit >= threshold)
+                    {
+                        (c[keep], c[i]) = (c[i], c[keep]);
+                        keep++;
+                    }
+                }
+                c = c[..keep];
+                SortDescending(c);
+            }
         }
 
         // temperature and draw
@@ -151,6 +201,11 @@ public sealed class Sampler
         return c[^1].Id;
     }
 
+    private static void SortDescending(Span<(int Id, float Logit)> c) => c.Sort(static (a, b) => b.Logit.CompareTo(a.Logit));
+
+    private int[] _counts = [];
+    private readonly List<int> _touched = new();
+
     private void ApplyPenalties(Span<(int Id, float Logit)> c)
     {
         bool any = _o.RepeatPenalty != 1.0f || _o.FrequencyPenalty != 0 || _o.PresencePenalty != 0;
@@ -159,17 +214,24 @@ public sealed class Sampler
             return;
         }
         int lastN = _o.PenaltyLastN < 0 ? _recent.Count : Math.Min(_o.PenaltyLastN, _recent.Count);
-        var counts = new Dictionary<int, int>();
+        // Token counts in a reusable vocab-sized array; only the touched entries are visited and cleared.
+        if (_counts.Length < c.Length)
+        {
+            _counts = new int[c.Length];
+        }
+        _touched.Clear();
         for (int i = _recent.Count - lastN; i < _recent.Count; i++)
         {
-            counts[_recent[i]] = counts.GetValueOrDefault(_recent[i]) + 1;
-        }
-        foreach ((int id, int cnt) in counts)
-        {
-            if ((uint)id >= (uint)c.Length)
+            int id = _recent[i];
+            if ((uint)id < (uint)c.Length && _counts[id]++ == 0)
             {
-                continue;
+                _touched.Add(id);
             }
+        }
+        foreach (int id in _touched)
+        {
+            int cnt = _counts[id];
+            _counts[id] = 0;
             ref float l = ref c[id].Logit;
             if (l <= 0)
             {
@@ -179,7 +241,7 @@ public sealed class Sampler
             {
                 l /= _o.RepeatPenalty;
             }
-            l -= cnt * _o.FrequencyPenalty + (cnt > 0 ? 1 : 0) * _o.PresencePenalty;
+            l -= cnt * _o.FrequencyPenalty + _o.PresencePenalty;
         }
     }
 
@@ -210,14 +272,21 @@ public sealed class Sampler
         return _probs.AsSpan(0, c.Length);
     }
 
-    /// <summary>Moves the k largest logits to the front (unordered), quickselect.</summary>
+    /// <summary>Moves the k largest logits to the front (unordered), quickselect with a fixed pivot sequence.</summary>
     private static void PartialTopK(Span<(int Id, float Logit)> c, int k)
     {
+        if (k >= c.Length)
+        {
+            return;
+        }
         int lo = 0, hi = c.Length - 1;
-        var rng = new Random(12345);
+        uint state = 12345;
         while (lo < hi)
         {
-            float pivot = c[lo + rng.Next(hi - lo + 1)].Logit;
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            float pivot = c[lo + (int)(state % (uint)(hi - lo + 1))].Logit;
             int i = lo, j = hi;
             while (i <= j)
             {

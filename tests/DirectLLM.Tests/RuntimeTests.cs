@@ -54,6 +54,77 @@ public class SamplerTests
             Assert.True(l[c.Sample(l)] >= max + MathF.Log(0.9f));
         }
     }
+
+    [Fact]
+    public void PenaltyLastNMinusOneCoversWholeHistory()
+    {
+        var s = new Sampler(SamplingOptions.Greedy with { RepeatPenalty = 4f, PenaltyLastN = -1 });
+        s.Accept(2);
+        for (int i = 0; i < 5000; i++)
+        {
+            s.Accept(0);
+        }
+        // Token 2 was seen 5000 tokens ago and is still penalized: 3 / 4 < 2.
+        Assert.Equal(3, s.Sample(Logits(0.1f, 1f, 3f, 2f)));
+
+        var w = new Sampler(SamplingOptions.Greedy with { RepeatPenalty = 4f, PenaltyLastN = 64 });
+        w.Accept(2);
+        for (int i = 0; i < 5000; i++)
+        {
+            w.Accept(0);
+        }
+        Assert.Equal(2, w.Sample(Logits(0.1f, 1f, 3f, 2f)));
+    }
+
+    [Fact]
+    public void FrequencyPenaltyCountsRepeats()
+    {
+        var s = new Sampler(SamplingOptions.Greedy with { FrequencyPenalty = 0.6f, PenaltyLastN = -1 });
+        s.Accept(2);
+        s.Accept(2);
+        s.Accept(1);
+        // 3 - 2*0.6 = 1.8 < 2.0; 1 - 0.6 = 0.4
+        Assert.Equal(3, s.Sample(Logits(0.1f, 1f, 3f, 2f)));
+        // Counts are cleared between samples.
+        Assert.Equal(3, s.Sample(Logits(0.1f, 1f, 3f, 2f)));
+        Assert.Equal(2, s.Sample(Logits(0.1f, 1f, 3.3f, 2f)));
+    }
+
+    /// <summary>Top-p without top-k must keep exactly the nucleus of a full sort.</summary>
+    [Theory]
+    [InlineData(0.5f, 0f)]
+    [InlineData(0.9f, 0f)]
+    [InlineData(0.99f, 0.01f)]
+    [InlineData(1f, 0.2f)]
+    public void TopPWithoutTopKKeepsNucleus(float topP, float minP)
+    {
+        var rnd = new Random(7);
+        float[] l = Enumerable.Range(0, 5000).Select(_ => (float)(rnd.NextDouble() * 8)).ToArray();
+        // Reference nucleus from a full sort.
+        int[] order = Enumerable.Range(0, l.Length).OrderByDescending(i => l[i]).ToArray();
+        double max = l.Max(), sum = l.Sum(x => Math.Exp(x - max));
+        var allowed = new HashSet<int>();
+        double cum = 0;
+        foreach (int i in order)
+        {
+            allowed.Add(i);
+            cum += Math.Exp(l[i] - max) / sum;
+            if (cum >= topP - 1e-6)
+            {
+                break;
+            }
+        }
+        var s = new Sampler(new SamplingOptions { Temperature = 1f, TopK = 0, TopP = topP, MinP = minP, Seed = 5 });
+        var seen = new HashSet<int>();
+        for (int i = 0; i < 2000; i++)
+        {
+            int id = s.Sample(l);
+            Assert.Contains(id, allowed);
+            Assert.True(l[id] >= max + Math.Log(minP) - 1e-5);
+            seen.Add(id);
+        }
+        Assert.True(seen.Count > 10);
+    }
 }
 
 public class ThreadPoolTests
