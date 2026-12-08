@@ -8,7 +8,7 @@
 // computed on the CPU exactly like CpuOps.RopeCache.
 //
 // Thread i of HD/4 owns dims 2i, 2i+1 and their NEOX partners 2i+HD/2, 2i+1+HD/2.
-// Define HD (head dim, multiple of 8, <= 512).
+// Define HD (head dim, a power of two from 8 to 512).
 // Constants: n_head, n_kv, pos0, eps (float bits), round_q, q_dim, kv_dim.
 // Grid: (n_head + 2 * n_kv, n_tokens).
 // Bindings: t0 = K fp32 [n][kv_dim], t1 = V fp32 [n][kv_dim],
@@ -19,8 +19,8 @@
 #ifndef HD
 #define HD 128
 #endif
-#if HD % 8 != 0 || HD > 512
-#error HD must be a multiple of 8 and at most 512
+#if HD < 8 || HD > 512 || (HD & (HD - 1)) != 0
+#error HD must be a power of two from 8 to 512 (the reduction runs over HD/4 threads)
 #endif
 #define THREADS (HD / 4)
 #define HALF (HD / 2)

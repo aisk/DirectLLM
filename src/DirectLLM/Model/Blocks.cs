@@ -114,12 +114,30 @@ public interface IAttentionBlock : IBlockExecutor
     IKvLayer CreateKvLayer(int capacity);
 }
 
-/// <summary>KV storage of one layer, owned by the device the layer runs on.</summary>
+/// <summary>KV storage of one layer, owned by the device the layer runs on. Slot i holds position i; the valid
+/// length is kept by <see cref="KvCache"/>, so storage needs no bookkeeping by default.</summary>
 public interface IKvLayer : IDisposable
 {
     int Capacity { get; }
     string Device { get; }
     long Bytes { get; }
+
+    /// <summary>Called when the cache drops positions from <paramref name="length"/> on (they will be
+    /// overwritten). Default: nothing to do.</summary>
+    void Truncate(int length)
+    {
+    }
+
+    /// <summary>Called when the cache is emptied. Default: <see cref="Truncate"/>(0).</summary>
+    void Clear() => Truncate(0);
+}
+
+/// <summary>Shared state of a model (e.g. a device backend) that must be told when a forward pass ends with an
+/// exception or cancellation part-way, so recorded-but-unsubmitted work does not leak into the next pass.</summary>
+public interface IForwardParticipant
+{
+    /// <summary>Cleans up after a failed forward. Must not throw.</summary>
+    void AbortForward();
 }
 
 /// <summary>Token embedding lookup (get_rows) into the hidden state.</summary>

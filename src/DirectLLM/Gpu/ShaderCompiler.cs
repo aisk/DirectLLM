@@ -83,7 +83,7 @@ public sealed partial class ShaderCompiler
             }
         }
 
-        (int constants, int srvs, int uavs) = ParseBindings(source);
+        (int constants, int srvs, int uavs) = ParseBindings(Preprocess(source, defines) ?? source);
         string key = HashKey(source, arguments);
         string? cachePath = string.IsNullOrEmpty(CacheDirectory) ? null : Path.Combine(CacheDirectory, key + ".dxil");
         lock (CompileLock)
@@ -169,14 +169,51 @@ public sealed partial class ShaderCompiler
         bytes.Length >= 32 && bytes[0] == (byte)'D' && bytes[1] == (byte)'X' && bytes[2] == (byte)'B' &&
         bytes[3] == (byte)'C' && BitConverter.ToUInt32(bytes, 24) == (uint)bytes.Length;
 
-    private static (int Constants, int Srvs, int Uavs) ParseBindings(string source)
+    /// <summary>Runs the DXC preprocessor over <paramref name="source"/> with the kernel's defines, so the binding
+    /// parser sees exactly the declarations the compiler sees (#if resolved, macros expanded, comments removed).
+    /// Null if preprocessing fails; the compile itself then reports the error.</summary>
+    internal static string? Preprocess(string source, IReadOnlyDictionary<string, string>? defines)
     {
-        string code = LineCommentPattern().Replace(source, "");
+        var arguments = new List<string> { "-P", "-HV", "2021" };
+        if (defines is not null)
+        {
+            foreach ((string name, string value) in defines.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                arguments.Add("-D");
+                arguments.Add($"{name}={value}");
+            }
+        }
+        try
+        {
+            lock (CompileLock)
+            {
+                using IDxcResult result = DxcCompiler.Compile(source, arguments.ToArray());
+                if (result.GetStatus().Failure || !result.HasOutput(DxcOutKind.Hlsl))
+                {
+                    return null;
+                }
+                using IDxcBlob blob = result.GetOutput(DxcOutKind.Hlsl);
+                string text = Encoding.UTF8.GetString(blob.AsSpan()).TrimEnd('\0');
+                return text.Length > 0 ? text : null;
+            }
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The binding layout a kernel declares: dwords of <c>cbuffer Constants : register(b0)</c> laid out
+    /// with HLSL constant-buffer packing (a vector never straddles a 16-byte register, array elements start on
+    /// one), and the highest t and u registers + 1. Comments are ignored; pass preprocessed source for #if.</summary>
+    internal static (int Constants, int Srvs, int Uavs) ParseBindings(string source)
+    {
+        string code = StripComments(source);
         int constants = 0;
         Match cb = ConstantsPattern().Match(code);
         if (cb.Success)
         {
-            constants = cb.Groups[1].Value.Split(';').Count(d => !string.IsNullOrWhiteSpace(d));
+            constants = ConstantDwords(cb.Groups[1].Value);
         }
         int srvs = 0, uavs = 0;
         foreach (Match m in RegisterPattern().Matches(code))
@@ -194,14 +231,100 @@ public sealed partial class ShaderCompiler
         return (constants, srvs, uavs);
     }
 
+    /// <summary>Removes // and /* */ comments (string literals do not occur in the kernels' declarations).</summary>
+    internal static string StripComments(string source)
+    {
+        var b = new StringBuilder(source.Length);
+        for (int i = 0; i < source.Length; i++)
+        {
+            if (source[i] == '/' && i + 1 < source.Length && source[i + 1] == '/')
+            {
+                while (i < source.Length && source[i] != '\n')
+                {
+                    i++;
+                }
+                b.Append('\n');
+            }
+            else if (source[i] == '/' && i + 1 < source.Length && source[i + 1] == '*')
+            {
+                int end = source.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                i = end < 0 ? source.Length : end + 1;
+                b.Append(' ');
+            }
+            else
+            {
+                b.Append(source[i]);
+            }
+        }
+        return b.ToString();
+    }
+
+    /// <summary>Dwords of a constant buffer body under HLSL packing rules.</summary>
+    private static int ConstantDwords(string body)
+    {
+        int offset = 0;
+        foreach (string raw in body.Split(';'))
+        {
+            string decl = raw.Trim();
+            if (decl.Length == 0)
+            {
+                continue;
+            }
+            if (decl.Contains("packoffset", StringComparison.Ordinal))
+            {
+                throw new NotSupportedException($"packoffset in cbuffer Constants is not supported: {decl}");
+            }
+            Match m = MemberPattern().Match(decl);
+            if (!m.Success)
+            {
+                throw new NotSupportedException($"cannot parse constant buffer member '{decl}'");
+            }
+            int width = m.Groups["n"].Success ? int.Parse(m.Groups["n"].Value) : 1;
+            if (m.Groups["type"].Value is "double" or "uint64_t" or "int64_t")
+            {
+                width *= 2;
+            }
+            if (width > 4)
+            {
+                throw new NotSupportedException($"constant buffer member '{decl}' is wider than 16 bytes");
+            }
+            foreach (string item in m.Groups["names"].Value.Split(','))
+            {
+                Match a = ArrayPattern().Match(item.Trim());
+                if (!a.Success)
+                {
+                    throw new NotSupportedException($"cannot parse constant buffer member '{decl}'");
+                }
+                if (a.Groups[2].Success)
+                {
+                    int count = int.Parse(a.Groups[2].Value);
+                    offset = (offset + 3) & ~3; // every array element starts a register
+                    offset += (count - 1) * 4 + width;
+                }
+                else
+                {
+                    if ((offset & 3) + width > 4)
+                    {
+                        offset = (offset + 3) & ~3; // a vector does not straddle a register
+                    }
+                    offset += width;
+                }
+            }
+        }
+        return offset;
+    }
+
     [GeneratedRegex(@"cbuffer\s+Constants\s*:\s*register\s*\(\s*b0\s*\)\s*\{([^}]*)\}")]
     private static partial Regex ConstantsPattern();
 
     [GeneratedRegex(@"register\s*\(\s*([tu])(\d+)\s*\)")]
     private static partial Regex RegisterPattern();
 
-    [GeneratedRegex(@"//[^\n]*")]
-    private static partial Regex LineCommentPattern();
+    [GeneratedRegex(@"^(?:(?:static|const|uniform|row_major|column_major|precise|nointerpolation)\s+)*(?<type>uint|int|float|bool|dword|half|min16float|min16int|min16uint|uint32_t|int32_t|float32_t|double|uint64_t|int64_t)(?<n>[1-4])?\s+(?<names>[A-Za-z_][\w\s,\[\]]*)$")]
+    private static partial Regex MemberPattern();
+
+    [GeneratedRegex(@"^([A-Za-z_]\w*)\s*(?:\[\s*(\d+)\s*\])?$")]
+    private static partial Regex ArrayPattern();
 
     private string HashKey(string source, List<string> arguments)
     {

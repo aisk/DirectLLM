@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DirectLLM.Gpu;
 using DirectLLM.Runtime;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -308,8 +309,9 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
     private Task Health(HttpContext ctx) => WriteJson(ctx, new JsonObject
     {
-        ["status"] = "ok",
+        ["status"] = _engine.IsDeviceLost ? "recovering" : "ok",
         ["model"] = ModelId,
+        ["device"] = _engine.DeviceSummary,
         ["busy"] = _queue.Busy,
         ["queued"] = _queue.Waiting,
     });
@@ -398,6 +400,33 @@ public sealed class DirectLlmServer : IAsyncDisposable
         return new ApiException((int)HttpStatusCode.ServiceUnavailable, $"The server is busy ({why}); retry later", "server_busy", "queue_full");
     }
 
+    private static ApiException DeviceLost() => new(503,
+        "The GPU device was lost during this request; the server is reloading the model. Retry the request.",
+        "server_error", "device_lost");
+
+    /// <summary>Test hook: completes when a recovery job queued after device loss has finished.</summary>
+    internal Task LastRecovery { get; private set; } = Task.CompletedTask;
+
+    /// <summary>Awaits a generation job; on device loss queues the engine's recovery as a job of its own (so this
+    /// request gets its 503 at once and later requests find a rebuilt device) and rethrows.</summary>
+    private async Task<T> RecoverOnDeviceLoss<T>(Task<T> job)
+    {
+        try
+        {
+            return await job.ConfigureAwait(false);
+        }
+        catch (DeviceRemovedException e)
+        {
+            Options.Log?.Invoke($"error: GPU device lost ({e.Message}); recovering");
+            // If the queue is full, the next request recovers lazily (Engine.EnsureReady) instead.
+            if (_queue.TryEnqueue((_, _) => Task.Run(() => _engine.RecoverDevice()), _shutdown.Token, out Task recovery))
+            {
+                LastRecovery = recovery;
+            }
+            throw;
+        }
+    }
+
     private static ApiException ShuttingDown() => new(503, "The server is shutting down", "server_error", "shutting_down");
 
     private async Task Generate(HttpContext ctx, bool chat)
@@ -428,9 +457,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ? async (session, jct) =>
             {
                 await ready.Task.WaitAsync(jct);
-                result = await Stream(ctx, session, req, chat, id, created, jct);
+                result = await RecoverOnDeviceLoss(Stream(ctx, session, req, chat, id, created, jct));
             }
-            : async (session, jct) => result = await GenerationRunner.RunAsync(session, req, OnDelta(_ => ValueTask.CompletedTask), jct);
+            : async (session, jct) => result = await RecoverOnDeviceLoss(
+                GenerationRunner.RunAsync(session, req, OnDelta(_ => ValueTask.CompletedTask), jct));
         if (!_queue.TryEnqueue(work, ct, out Task done, out Task started))
         {
             throw Busy(ctx);
@@ -459,6 +489,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
                 ApiException a => a,
                 OperationCanceledException when _shutdown.IsCancellationRequested => ShuttingDown(),
                 ContextOverflowException => ApiException.BadRequest(e.Message, "messages", "context_length_exceeded"),
+                DeviceRemovedException => DeviceLost(),
                 _ => new ApiException(500, e.Message, "server_error"),
             };
             if (error.Status >= 500)

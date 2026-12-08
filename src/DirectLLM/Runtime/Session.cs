@@ -49,29 +49,43 @@ public sealed record GenerationStats
 }
 
 /// <summary>A conversation state: the tokens in the KV cache and the cache itself.
-/// <see cref="Sync"/> keeps the longest common prefix of the cached tokens and a new prompt (ds4 session_sync).</summary>
+/// <see cref="Sync"/> keeps the longest common prefix of the cached tokens and a new prompt (ds4 session_sync).
+///
+/// <see cref="Tokens"/> always matches the cache: a forward pass that fails or is cancelled part-way keeps the
+/// chunks it completed (and their tokens). After device loss (see <see cref="Engine"/>) the cache is recreated and
+/// the token history cleared before the next forward pass, so <see cref="Sync"/> re-prefills the whole prompt.</summary>
 public sealed class Session : IDisposable
 {
     private readonly Engine _engine;
     private readonly List<int> _tokens = new();
+    private KvCache _kv;
+    private int _generation;
     private float[]? _lastLogits;
+    private bool _lastLogitsShared; // _lastLogits is _decodeLogits (reused per token)
+    private float[]? _decodeLogits;
+    private bool _disposed;
 
-    public KvCache Kv { get; }
+    /// <summary>The KV cache (replaced after device loss).</summary>
+    public KvCache Kv => _kv;
     public IReadOnlyList<int> Tokens => _tokens;
     public GenerationStats LastStats { get; private set; } = new();
-    public int ContextSize => Kv.Capacity;
+    public int ContextSize => _kv.Capacity;
 
     internal Session(Engine engine)
     {
         _engine = engine;
-        Kv = engine.Model.CreateKvCache(engine.ContextSize);
+        _generation = engine.Generation;
+        _kv = engine.Model.CreateKvCache(engine.ContextSize);
     }
 
     public void Clear()
     {
-        _tokens.Clear();
-        Kv.Clear();
-        _lastLogits = null;
+        lock (_engine.Gate)
+        {
+            _tokens.Clear();
+            _kv.Clear();
+            _lastLogits = null;
+        }
     }
 
     /// <summary>Makes the cache hold <paramref name="tokens"/>: keeps the common prefix, evaluates the rest and
@@ -82,63 +96,136 @@ public sealed class Session : IDisposable
         {
             throw new ArgumentException("Empty prompt", nameof(tokens));
         }
-        if (tokens.Count > Kv.Capacity)
+        if (tokens.Count > _kv.Capacity)
         {
-            throw new ContextOverflowException($"Prompt of {tokens.Count} tokens exceeds the context size {Kv.Capacity}");
+            throw new ContextOverflowException($"Prompt of {tokens.Count} tokens exceeds the context size {_kv.Capacity}");
         }
-        int lcp = 0;
-        int max = Math.Min(_tokens.Count, tokens.Count);
-        while (lcp < max && _tokens[lcp] == tokens[lcp])
-        {
-            lcp++;
-        }
-        if (lcp == tokens.Count && lcp == _tokens.Count && _lastLogits != null)
-        {
-            reused = lcp;
-            return _lastLogits;
-        }
-        // At least one token must be evaluated to get logits.
-        if (lcp == tokens.Count)
-        {
-            lcp--;
-        }
-        Truncate(lcp);
-        reused = lcp;
-        int[] rest = new int[tokens.Count - lcp];
-        for (int i = 0; i < rest.Length; i++)
-        {
-            rest[i] = tokens[lcp + i];
-        }
-        return Eval(rest, ct);
-    }
-
-    /// <summary>Appends tokens to the cache and returns the logits of the last one.</summary>
-    public float[] Eval(ReadOnlySpan<int> tokens, CancellationToken ct = default)
-    {
-        _lastLogits = null;
-        float[] logits;
         lock (_engine.Gate)
         {
-            logits = _engine.Model.Forward(tokens, Kv, false, ct);
+            // Before comparing with the history: a recovered device means an empty cache.
+            BeginForward();
+            int lcp = 0;
+            int max = Math.Min(_tokens.Count, tokens.Count);
+            while (lcp < max && _tokens[lcp] == tokens[lcp])
+            {
+                lcp++;
+            }
+            if (lcp == tokens.Count && lcp == _tokens.Count && _lastLogits != null)
+            {
+                reused = lcp;
+                return _lastLogitsShared ? (float[])_lastLogits.Clone() : _lastLogits;
+            }
+            // At least one token must be evaluated to get logits.
+            if (lcp == tokens.Count)
+            {
+                lcp--;
+            }
+            Truncate(lcp);
+            reused = lcp;
+            int[] rest = new int[tokens.Count - lcp];
+            for (int i = 0; i < rest.Length; i++)
+            {
+                rest[i] = tokens[lcp + i];
+            }
+            return Eval(rest, ct);
         }
-        _tokens.AddRange(tokens.ToArray());
-        _lastLogits = logits;
+    }
+
+    /// <summary>Appends tokens to the cache and returns the logits of the last one. After device loss the history
+    /// is gone and the tokens start a new sequence (use <see cref="Sync"/> to re-prefill a whole prompt).</summary>
+    public float[] Eval(ReadOnlySpan<int> tokens, CancellationToken ct = default)
+    {
+        float[] logits = new float[_engine.Config.VocabSize];
+        lock (_engine.Gate)
+        {
+            BeginForward();
+            _lastLogits = null;
+            Forward(tokens, logits, false, ct);
+            _lastLogits = logits;
+            _lastLogitsShared = false;
+        }
         return logits;
+    }
+
+    /// <summary>Decode step for <see cref="Generate"/>: logits go into a buffer reused for every token.</summary>
+    private float[] EvalDecode(int token, CancellationToken ct)
+    {
+        lock (_engine.Gate)
+        {
+            BeginForward();
+            _lastLogits = null;
+            _decodeLogits ??= new float[_engine.Config.VocabSize];
+            Forward([token], _decodeLogits, false, ct);
+            _lastLogits = _decodeLogits;
+            _lastLogitsShared = true;
+            return _decodeLogits;
+        }
     }
 
     /// <summary>Evaluates tokens and returns logits for every position [n x vocab] (for parity testing).</summary>
     public float[] EvalAll(ReadOnlySpan<int> tokens, CancellationToken ct = default)
     {
-        _lastLogits = null;
-        float[] logits;
+        int vocab = _engine.Config.VocabSize;
+        float[] logits = new float[tokens.Length * (long)vocab];
         lock (_engine.Gate)
         {
-            logits = _engine.Model.Forward(tokens, Kv, true, ct);
+            BeginForward();
+            _lastLogits = null;
+            Forward(tokens, logits, true, ct);
+            _lastLogits = logits.AsSpan(logits.Length - vocab).ToArray();
+            _lastLogitsShared = false;
         }
-        _tokens.AddRange(tokens.ToArray());
-        int vocab = _engine.Config.VocabSize;
-        _lastLogits = logits.AsSpan(logits.Length - vocab).ToArray();
         return logits;
+    }
+
+    /// <summary>Under the gate, before a forward pass: engine checks (disposed, device recovery), then a new KV
+    /// cache if the model was rebuilt since this session's cache was made.</summary>
+    private void BeginForward()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _engine.EnsureReady();
+        if (_generation != _engine.Generation)
+        {
+            _tokens.Clear();
+            _lastLogits = null;
+            _kv.Dispose();
+            _kv = _engine.Model.CreateKvCache(_engine.ContextSize);
+            _generation = _engine.Generation;
+        }
+    }
+
+    /// <summary>Runs the model (under the gate) and keeps <see cref="Tokens"/> consistent with the cache: tokens of
+    /// chunks that completed are recorded even if a later chunk fails or is cancelled.</summary>
+    private void Forward(ReadOnlySpan<int> tokens, Span<float> logits, bool all, CancellationToken ct)
+    {
+        int before = _kv.Length;
+        int generation = _generation;
+        // Engine.Dispose cancels running work through its token.
+        using CancellationTokenSource? linked = ct.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct, _engine.DisposeToken)
+            : null;
+        try
+        {
+            _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken);
+        }
+        catch (Exception e) when (_engine.OnForwardFailed(e))
+        {
+            // Device lost: the cache is gone; BeginForward makes a new one next time.
+            _tokens.Clear();
+            _lastLogits = null;
+            throw;
+        }
+        finally
+        {
+            if (generation == _engine.Generation)
+            {
+                int done = _kv.Length - before;
+                if (done > 0)
+                {
+                    _tokens.AddRange(tokens[..done]);
+                }
+            }
+        }
     }
 
     private void Truncate(int length)
@@ -147,7 +234,7 @@ public sealed class Session : IDisposable
         {
             _tokens.RemoveRange(length, _tokens.Count - length);
         }
-        Kv.Truncate(length);
+        _kv.Truncate(length);
         _lastLogits = null;
     }
 
@@ -248,12 +335,12 @@ public sealed class Session : IDisposable
                 stats.FinishReason = FinishReason.Stop;
                 break;
             }
-            if (Kv.Length >= Kv.Capacity)
+            if (_kv.Length >= _kv.Capacity)
             {
                 stats.FinishReason = FinishReason.Length;
                 break;
             }
-            logits = Eval([token], ct);
+            logits = EvalDecode(token, ct);
             stats.DecodeEvals++;
             stats.DecodeSeconds = sw.Elapsed.TotalSeconds;
             if (experts1 is { } d0 && _engine.ExpertStats is { } d1)
@@ -298,7 +385,12 @@ public sealed class Session : IDisposable
     {
         lock (_engine.Gate)
         {
-            Kv.Dispose();
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            _kv.Dispose();
         }
     }
 }

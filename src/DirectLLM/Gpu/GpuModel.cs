@@ -44,8 +44,12 @@ public static class GpuModel
 
         public Action<string>? Log { get; init; }
 
+        /// <summary>Sessions whose KV caches the plan reserves VRAM for.</summary>
+        public int Sessions { get; init; } = 1;
+
         public PlanOptions PlanOptions => new()
         {
+            Sessions = Sessions,
             GpuLayers = GpuLayers,
             ContextSize = ContextSize,
             MaxBatch = MaxBatch,
@@ -96,6 +100,17 @@ public static class GpuModel
             {
                 CheckLayerTypes(file, config, i);
             }
+            if (placement.HeadOnGpu)
+            {
+                // Checked before any upload, so an unsupported head fails fast instead of after loading every layer.
+                GgufTensor headTensor = file.FindTensor("output.weight") ?? file.GetTensor("token_embd.weight");
+                GpuWeight.CheckSupported(headTensor, config.EmbeddingLength);
+                if (headTensor.Ne(1) < config.VocabSize)
+                {
+                    throw new InvalidDataException(
+                        $"{headTensor.Name} has {headTensor.Ne(1)} rows, vocabulary has {config.VocabSize}");
+                }
+            }
 
             gpu = new GpuBackend(device, config, options.MaxBatch, hog);
             hog = null; // owned by the backend now
@@ -111,14 +126,15 @@ public static class GpuModel
                     PrefillMissPolicy = options.PrefillMissPolicy,
                 }, n);
             }
-            ulong expected = 0;
-            for (int i = 0; i < n; i++)
+            // Same request list as the planner's arena simulation, so chunks are sized the way it assumed.
+            IEnumerable<ulong> requests = inventory.LayerArenaRequests!.Take(n).SelectMany(r => r);
+            if (placement.HeadOnGpu)
             {
-                expected += inventory.AttentionBytes[i] + inventory.FfnBytes[i] + inventory.MoeSharedBytes[i];
+                requests = requests.Concat(inventory.HeadArenaRequests!);
             }
-            gpu.Weights.ExpectedBytes = expected + (placement.HeadOnGpu
-                ? GpuArena.Footprint(inventory.HeadTensorBytes) + GpuArena.Footprint((ulong)config.EmbeddingLength * 4)
-                : 0);
+            ulong[] requestList = requests.ToArray();
+            gpu.Weights.ExpectedBytes = requestList.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
+            ulong plannedArena = GpuArena.Simulate(requestList);
 
             var attn = new IAttentionBlock[config.LayerCount];
             var ffn = new IBlockExecutor[config.LayerCount];
@@ -144,6 +160,10 @@ public static class GpuModel
             log($"GPU: uploaded {gpu.Weights.AllocatedBytes >> 20} MiB of weights" +
                 (placement.ExpertVramBytes > 0 ? $" + {placement.ExpertVramBytes >> 20} MiB for experts" : "") +
                 $"; video memory {usage >> 20}/{budget >> 20} MiB");
+            foreach (string warning in LoadWarnings(gpu.Weights.ReservedBytes, plannedArena, usage, budget))
+            {
+                log("warning: " + warning);
+            }
             // Disposal order: blocks (by the Transformer), then the MoE state, the CPU backend, the GPU backend (device last).
             var owned = new List<IDisposable>();
             if (moe is not null)
@@ -175,6 +195,21 @@ public static class GpuModel
                 device.Dispose();
             }
             throw;
+        }
+    }
+
+    /// <summary>Checks after loading: the weight arena against the plan's simulation, and video memory usage against
+    /// the budget (over budget, Windows demotes resources to system memory: a silent performance cliff).</summary>
+    internal static IEnumerable<string> LoadWarnings(ulong arenaReserved, ulong arenaPlanned, ulong usage, ulong budget)
+    {
+        if (arenaReserved > arenaPlanned)
+        {
+            yield return $"the weight arena reserved {arenaReserved >> 20} MiB, the plan assumed {arenaPlanned >> 20} MiB";
+        }
+        if (budget > 0 && usage > budget)
+        {
+            yield return $"video memory usage {usage >> 20} MiB exceeds the budget of {budget >> 20} MiB; Windows " +
+                         "may move resources to system memory (slow). Use fewer --gpu-layers or a smaller context";
         }
     }
 

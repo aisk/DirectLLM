@@ -52,9 +52,81 @@ public sealed class Transformer : IDisposable
 
     public KvCache CreateKvCache(int capacity) => new(Attention, capacity);
 
+    /// <summary>Owned shared state (backends), e.g. for device-loss handling.</summary>
+    internal IReadOnlyList<IDisposable> Owned => _owned;
+
     /// <summary>Runs <paramref name="tokens"/> at positions [kv.Length, kv.Length + n) and appends them to the cache.
-    /// Returns logits of the last token [vocab], or of every token [n x vocab] when <paramref name="allLogits"/>.</summary>
+    /// Returns logits of the last token [vocab], or of every token [n x vocab] when <paramref name="allLogits"/>.
+    /// If it throws (or is cancelled) part-way, the chunks completed so far stay in the cache (kv.Length counts
+    /// them) and no recorded device work is left behind.</summary>
     public float[] Forward(ReadOnlySpan<int> tokens, KvCache kv, bool allLogits = false, CancellationToken ct = default)
+    {
+        CheckInput(tokens, kv);
+        float[] logits = new float[(allLogits ? tokens.Length : 1) * (long)Config.VocabSize];
+        ForwardInto(tokens, kv, logits, allLogits, ct);
+        return logits;
+    }
+
+    /// <summary><see cref="Forward"/> into a caller-owned buffer of at least [vocab] floats ([n x vocab] with
+    /// <paramref name="allLogits"/>), so decoding does not allocate a logits array per token.</summary>
+    public void ForwardInto(ReadOnlySpan<int> tokens, KvCache kv, Span<float> logits, bool allLogits = false,
+        CancellationToken ct = default)
+    {
+        CheckInput(tokens, kv);
+        int vocab = Config.VocabSize;
+        if (logits.Length < (allLogits ? tokens.Length : 1) * (long)vocab)
+        {
+            throw new ArgumentException("Logits buffer too small", nameof(logits));
+        }
+        int done = 0;
+        try
+        {
+            while (done < tokens.Length)
+            {
+                ct.ThrowIfCancellationRequested();
+                int n = Math.Min(MaxBatch, tokens.Length - done);
+                ReadOnlySpan<int> chunk = tokens.Slice(done, n);
+                Embedding.Lookup(chunk, _hidden);
+                Trace?.Invoke("embd", _hidden);
+                var ctx = new BlockContext(kv.Length, kv, ct);
+                for (int layer = 0; layer < Config.LayerCount; layer++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    Attention[layer].Run(_hidden, ctx);
+                    Trace?.Invoke($"ffn_inp-{layer}", _hidden);
+                    Ffn[layer].Run(_hidden, ctx);
+                    Trace?.Invoke($"l_out-{layer}", _hidden);
+                }
+
+                bool last = done + n == tokens.Length;
+                if (allLogits)
+                {
+                    int[] rows = Enumerable.Range(0, n).ToArray();
+                    Head.Logits(_hidden, rows, logits.Slice((int)((long)done * vocab), n * vocab));
+                }
+                else if (last)
+                {
+                    Head.Logits(_hidden, [n - 1], logits.Slice(0, vocab));
+                }
+                // Only now is the chunk complete (its KV written and its logits produced).
+                kv.Advance(n);
+                done += n;
+            }
+        }
+        catch
+        {
+            foreach (IDisposable d in _owned)
+            {
+                if (d is IForwardParticipant p)
+                {
+                    p.AbortForward();
+                }
+            }
+            throw;
+        }
+    }
+
+    private void CheckInput(ReadOnlySpan<int> tokens, KvCache kv)
     {
         if (tokens.Length == 0)
         {
@@ -64,40 +136,6 @@ public sealed class Transformer : IDisposable
         {
             throw new InvalidOperationException($"Context overflow: {kv.Length} + {tokens.Length} > {kv.Capacity}");
         }
-        int vocab = Config.VocabSize;
-        float[] logits = new float[(allLogits ? tokens.Length : 1) * (long)vocab];
-        int done = 0;
-        while (done < tokens.Length)
-        {
-            ct.ThrowIfCancellationRequested();
-            int n = Math.Min(MaxBatch, tokens.Length - done);
-            ReadOnlySpan<int> chunk = tokens.Slice(done, n);
-            Embedding.Lookup(chunk, _hidden);
-            Trace?.Invoke("embd", _hidden);
-            var ctx = new BlockContext(kv.Length, kv, ct);
-            for (int layer = 0; layer < Config.LayerCount; layer++)
-            {
-                ct.ThrowIfCancellationRequested();
-                Attention[layer].Run(_hidden, ctx);
-                Trace?.Invoke($"ffn_inp-{layer}", _hidden);
-                Ffn[layer].Run(_hidden, ctx);
-                Trace?.Invoke($"l_out-{layer}", _hidden);
-            }
-            kv.Length += n;
-
-            bool last = done + n == tokens.Length;
-            if (allLogits)
-            {
-                int[] rows = Enumerable.Range(0, n).ToArray();
-                Head.Logits(_hidden, rows, logits.AsSpan((int)((long)done * vocab), n * vocab));
-            }
-            else if (last)
-            {
-                Head.Logits(_hidden, [n - 1], logits);
-            }
-            done += n;
-        }
-        return logits;
     }
 
     public void Dispose()
