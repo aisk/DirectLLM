@@ -111,7 +111,9 @@ public sealed unsafe class GgufFile : IDisposable
             }
             long nTensors = reader.I64();
             long nKv = reader.I64();
-            if (nTensors < 0 || nTensors > 1_000_000 || nKv < 0 || nKv > 1_000_000)
+            // Each kv needs at least a key length, a type and one byte; each tensor info at least 32 bytes.
+            if (nTensors < 0 || nTensors > 1_000_000 || nKv < 0 || nKv > 1_000_000
+                || nKv * MinKvBytes + nTensors * MinTensorInfoBytes > reader.Remaining)
             {
                 throw new InvalidDataException($"{path}: implausible counts (tensors {nTensors}, kv {nKv})");
             }
@@ -135,11 +137,12 @@ public sealed unsafe class GgufFile : IDisposable
             Alignment = 32;
             if (metadata.TryGetValue("general.alignment", out GgufValue? alignValue))
             {
-                Alignment = Convert.ToInt32(alignValue.Value);
-                if (Alignment <= 0 || (Alignment & (Alignment - 1)) != 0)
+                long align = alignValue.IsArray || alignValue.Value is string or float or double ? -1 : ToInt64(alignValue);
+                if (align <= 0 || align > 1 << 30 || (align & (align - 1)) != 0)
                 {
-                    throw new InvalidDataException($"{path}: alignment {Alignment} is not a power of two");
+                    throw new InvalidDataException($"{path}: alignment {alignValue.Value} is not a power of two");
                 }
+                Alignment = (int)align;
             }
 
             var infos = new List<(string Name, GgmlType Type, long[] Dims, ulong Offset)>((int)nTensors);
@@ -180,23 +183,34 @@ public sealed unsafe class GgufFile : IDisposable
                 {
                     throw new InvalidDataException($"{path}: tensor {info.Name} has unknown type {(int)info.Type}");
                 }
+                // Overflow-safe size: elements / block * bytes per block, each step bounded by the file length.
                 long n = 1;
                 foreach (long d in info.Dims)
                 {
-                    n = checked(n * d);
+                    if (d > FileLength * 256 / n) // no tensor can have more elements than 256 per file byte (1 bit types excluded)
+                    {
+                        throw new InvalidDataException($"{path}: tensor {info.Name} shape [{string.Join(", ", info.Dims)}] is too large");
+                    }
+                    n *= d;
                 }
                 int bs = GgmlTypeInfo.BlockSize(info.Type);
                 if (info.Dims[0] % bs != 0)
                 {
                     throw new InvalidDataException($"{path}: tensor {info.Name} row {info.Dims[0]} not a multiple of block {bs}");
                 }
-                long size = checked(n / bs * GgmlTypeInfo.TypeSize(info.Type));
-                if (info.Offset > (ulong)(FileLength - DataOffset) || (long)info.Offset % Alignment != 0)
+                long blocks = n / bs;
+                int typeSize = GgmlTypeInfo.TypeSize(info.Type);
+                if (blocks > FileLength / typeSize)
+                {
+                    throw new InvalidDataException($"{path}: tensor {info.Name} extends past end of file");
+                }
+                long size = blocks * typeSize;
+                if (info.Offset > (ulong)(FileLength - DataOffset) || info.Offset % (ulong)Alignment != 0)
                 {
                     throw new InvalidDataException($"{path}: tensor {info.Name} offset {info.Offset} invalid");
                 }
                 long abs = DataOffset + (long)info.Offset;
-                if (abs + size > FileLength)
+                if (size > FileLength - abs)
                 {
                     throw new InvalidDataException($"{path}: tensor {info.Name} extends past end of file");
                 }
@@ -209,12 +223,20 @@ public sealed unsafe class GgufFile : IDisposable
             }
             Tensors = tensors;
         }
+        catch (Exception e) when (e is OverflowException or ArgumentException or FormatException or InvalidCastException)
+        {
+            Dispose();
+            throw new InvalidDataException($"{path}: malformed GGUF header ({e.Message})", e);
+        }
         catch
         {
             Dispose();
             throw;
         }
     }
+
+    private const long MinKvBytes = 8 + 4 + 1;
+    private const long MinTensorInfoBytes = 8 + 4 + 8 + 4 + 8;
 
     public static GgufFile Open(string path) => new(path);
 
@@ -243,17 +265,24 @@ public sealed unsafe class GgufFile : IDisposable
 
     public GgufValue? Find(string key) => Metadata.GetValueOrDefault(key);
 
-    public string GetString(string key) => (string)Get(key).Value;
+    public string GetString(string key) =>
+        Get(key).Value as string ?? throw new InvalidDataException($"Metadata {key} is not a string");
 
     public string? GetStringOrDefault(string key, string? fallback = null) =>
         Metadata.TryGetValue(key, out GgufValue? v) && v.Value is string s ? s : fallback;
 
     public long GetInt64(string key) => ToInt64(Get(key));
 
-    public int GetInt32(string key) => checked((int)ToInt64(Get(key)));
+    public int GetInt32(string key) => ToInt32(key, Get(key));
 
     public int GetInt32OrDefault(string key, int fallback) =>
-        Metadata.TryGetValue(key, out GgufValue? v) ? checked((int)ToInt64(v)) : fallback;
+        Metadata.TryGetValue(key, out GgufValue? v) ? ToInt32(key, v) : fallback;
+
+    private static int ToInt32(string key, GgufValue v)
+    {
+        long x = ToInt64(v);
+        return x is >= int.MinValue and <= int.MaxValue ? (int)x : throw new InvalidDataException($"Metadata {key} = {x} is out of range");
+    }
 
     public float GetFloat(string key) => ToFloat(Get(key));
 
@@ -282,7 +311,7 @@ public sealed unsafe class GgufFile : IDisposable
         short s => s,
         uint u => u,
         int i => i,
-        ulong u => checked((long)u),
+        ulong u => u <= long.MaxValue ? (long)u : throw new InvalidDataException($"Metadata value {u} is out of range"),
         long l => l,
         bool b => b ? 1 : 0,
         _ => throw new InvalidDataException($"Metadata value of type {v.Type} is not an integer"),
@@ -316,9 +345,19 @@ public sealed unsafe class GgufFile : IDisposable
             {
                 var elemType = (GgufValueType)r.I32();
                 ulong count = r.U64();
-                if (count > (ulong)r.Remaining)
+                int elemBytes = elemType switch
                 {
-                    throw new InvalidDataException($"Array of {count} elements exceeds the file");
+                    GgufValueType.UInt8 or GgufValueType.Int8 or GgufValueType.Bool => 1,
+                    GgufValueType.UInt16 or GgufValueType.Int16 => 2,
+                    GgufValueType.UInt32 or GgufValueType.Int32 or GgufValueType.Float32 => 4,
+                    GgufValueType.UInt64 or GgufValueType.Int64 or GgufValueType.Float64 => 8,
+                    GgufValueType.String => 8, // at least the length prefix
+                    _ => throw new InvalidDataException($"Unsupported array element type {(int)elemType}"),
+                };
+                // Check before allocating: the remaining bytes must be able to hold every element.
+                if (count > (ulong)(r.Remaining / elemBytes) || count > int.MaxValue)
+                {
+                    throw new InvalidDataException($"Array of {count} {elemType} elements exceeds the file");
                 }
                 int n = (int)count;
                 object arr = elemType switch
@@ -407,7 +446,7 @@ public sealed unsafe class GgufFile : IDisposable
         public string Str()
         {
             ulong len = U64();
-            if (len > (ulong)Remaining)
+            if (len > (ulong)Remaining || len > int.MaxValue)
             {
                 throw new InvalidDataException($"GGUF string of length {len} exceeds the file at offset {_pos}");
             }
