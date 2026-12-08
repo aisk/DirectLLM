@@ -228,6 +228,20 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
         }
     }
 
+    /// <summary>Waits for <paramref name="fence"/>, polling the fence for up to <paramref name="spinMicroseconds"/>
+    /// before blocking: a blocking wait wakes up tens to hundreds of microseconds late on Windows, which adds up
+    /// over the per-layer syncs of the MoE expert cache.</summary>
+    public void WaitSpin(ulong fence, int spinMicroseconds = 3000)
+    {
+        long end = System.Diagnostics.Stopwatch.GetTimestamp() +
+                   spinMicroseconds * System.Diagnostics.Stopwatch.Frequency / 1_000_000;
+        while (!Device.IsComplete(fence) && System.Diagnostics.Stopwatch.GetTimestamp() < end)
+        {
+            Thread.SpinWait(20);
+        }
+        Device.Wait(fence);
+    }
+
     /// <summary>Submit and wait (e.g. before reading results).</summary>
     public ulong Submit(string what)
     {

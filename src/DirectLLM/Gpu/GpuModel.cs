@@ -38,7 +38,7 @@ public static class GpuModel
         /// <summary>Cap on expert cache slots (0 = as many as fit).</summary>
         public int MaxExpertSlots { get; init; }
 
-        public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Upload;
+        public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
 
         public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;
 

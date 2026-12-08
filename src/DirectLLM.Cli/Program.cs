@@ -30,7 +30,7 @@ public static class Program
     private static readonly Option<double> HogOpt = new("--hog") { Description = "Occupy this many GiB of VRAM first (simulate a smaller card)" };
     private static readonly Option<string> ExpertsOpt = new("--experts") { Description = "MoE experts of GPU layers: auto, resident, cache or cpu", DefaultValueFactory = _ => "auto" };
     private static readonly Option<int> ExpertSlotsOpt = new("--expert-slots") { Description = "Cap on VRAM expert cache slots (0 = as many as fit)" };
-    private static readonly Option<ExpertMissPolicy> MissOpt = new("--miss") { Description = "Expert cache misses in decode: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Upload };
+    private static readonly Option<ExpertMissPolicy> MissOpt = new("--miss") { Description = "Expert cache misses in decode: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Cpu };
     private static readonly Option<ExpertMissPolicy> PrefillMissOpt = new("--prefill-miss") { Description = "Expert cache misses in prefill: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Upload };
 
     public static int Main(string[] args)

@@ -36,7 +36,7 @@ public sealed record GpuMoeOptions
     /// <summary>Slots of the expert cache (Cache mode).</summary>
     public int CacheSlots { get; init; }
 
-    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Upload;
+    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
 
     public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;
 
@@ -44,6 +44,20 @@ public sealed record GpuMoeOptions
 
     /// <summary>Batches of at least this many tokens use the grouped expert GEMM; smaller ones one matvec per pair.</summary>
     public int GemmMinTokens { get; init; } = 8;
+
+    /// <summary>Batches of at least this many tokens evict the most recently used unpinned slot on a full cache
+    /// (see <see cref="ExpertSlotLru.Allocate"/>): prefill sweeps every expert in layer order.</summary>
+    public int ScanMinTokens { get; init; } = 32;
+
+    /// <summary>Per-layer LRU partitions instead of one global LRU (null = per layer when the cache holds fewer than
+    /// two tokens' worth of experts: a global LRU smaller than one token's working set evicts each layer's experts
+    /// just before the next token needs them).</summary>
+    public bool? PerLayerCache { get; init; } = Environment.GetEnvironmentVariable("DLLM_EXPERT_PER_LAYER") switch
+    {
+        "1" => true,
+        "0" => false,
+        _ => null,
+    };
 
     /// <summary>Expert uploads between submissions, so the GPU copies while the CPU fills the next staging buffer.</summary>
     public int UploadsPerSubmit { get; init; } = 2;
@@ -139,8 +153,11 @@ public sealed unsafe class ExpertUploader : IDisposable
         }
         if (!device.IsComplete(staging.LastUseFence))
         {
+            long tw = CpuProfiler.Start();
             device.Wait(staging.LastUseFence);
+            CpuProfiler.Stop("moe.upload-wait", tw);
         }
+        long tc = CpuProfiler.Start();
         byte* dst = staging.MappedPointer;
         long g = w.Gate.ByteSize, u = w.Up.ByteSize, d = w.Down.ByteSize;
         byte* gs = w.Gate.Data, us = w.Up.Data, ds = w.Down.Data;
@@ -174,10 +191,13 @@ public sealed unsafe class ExpertUploader : IDisposable
                 }
             }
         });
+        CpuProfiler.Stop("moe.upload-memcpy", tc);
         device.Copy(destination.Slice(0, bytes), staging.Slice(0, bytes));
         if (++_sinceSubmit >= _uploadsPerSubmit)
         {
+            long ts = CpuProfiler.Start();
             _b.Submit("expert upload");
+            CpuProfiler.Stop("moe.upload-submit", ts);
             _sinceSubmit = 0;
         }
     }
@@ -197,7 +217,8 @@ public sealed class GpuExpertCache : IDisposable
 {
     private readonly GpuBuffer[] _pages;
 
-    public GpuExpertCache(GpuDevice device, int slots, ulong slotBytes, int layers, int nExp, ulong maxPageBytes)
+    public GpuExpertCache(GpuDevice device, int slots, ulong slotBytes, int layers, int nExp, ulong maxPageBytes,
+        int partitions = 0)
     {
         if (slots <= 0)
         {
@@ -224,16 +245,56 @@ public sealed class GpuExpertCache : IDisposable
             Dispose();
             throw;
         }
-        Lru = new ExpertSlotLru(slots, layers * nExp);
+        if (partitions > 0)
+        {
+            // One LRU per layer over its share of the slots: no layer can evict another's experts.
+            _lru = new ExpertSlotLru[partitions];
+            _slotBase = new int[partitions + 1];
+            for (int i = 0; i < partitions; i++)
+            {
+                int n = slots / partitions + (i < slots % partitions ? 1 : 0);
+                _slotBase[i + 1] = _slotBase[i] + n;
+                _lru[i] = new ExpertSlotLru(Math.Max(1, n), nExp);
+            }
+            _nExp = 0;
+        }
+        else
+        {
+            _lru = [new ExpertSlotLru(slots, layers * nExp)];
+            _slotBase = [0, slots];
+            _nExp = nExp;
+        }
+        Slots = slots;
         Pages = new ExpertPages(_pages[0], _pages[Math.Min(1, pages - 1)], _pages[Math.Min(2, pages - 1)],
             _pages[Math.Min(3, pages - 1)], slotBytes, SlotsPerPage);
     }
 
-    public ExpertSlotLru Lru { get; }
+    private readonly ExpertSlotLru[] _lru;
+    private readonly int[] _slotBase;
+    private readonly int _nExp;
+
+    /// <summary>Whether each layer has its own LRU over a fixed share of the slots.</summary>
+    public bool PerLayer => _nExp == 0;
+
+    /// <summary>The LRU that manages <paramref name="layer"/>'s experts: its keys are keyBase + expert, its slots
+    /// local indices (add slotBase for <see cref="SlotRange"/>).</summary>
+    public ExpertSlotLru LruFor(int layer, out int slotBase, out int keyBase)
+    {
+        if (PerLayer)
+        {
+            slotBase = _slotBase[layer];
+            keyBase = 0;
+            return _lru[layer];
+        }
+        slotBase = 0;
+        keyBase = layer * _nExp;
+        return _lru[0];
+    }
+
     public ExpertPages Pages { get; }
     public ulong SlotBytes { get; }
     public int SlotsPerPage { get; }
-    public int Slots => Lru.Capacity;
+    public int Slots { get; }
     public ulong Bytes => (ulong)_pages.Sum(p => (long)p.Size);
 
     public GpuBufferRange SlotRange(int slot) =>
@@ -293,7 +354,9 @@ public sealed unsafe class GpuMoeShared : IDisposable
                 GpuBufferKind.Readback, "moe-readback"));
             if (options.Mode == ExpertMode.Cache)
             {
-                Cache = Track(new GpuExpertCache(d, options.CacheSlots, maxSlot, c.LayerCount, nExp, options.MaxPageBytes));
+                bool perLayer = options.PerLayerCache ?? options.CacheSlots < 2 * gpuLayers * k;
+                Cache = Track(new GpuExpertCache(d, options.CacheSlots, maxSlot, c.LayerCount, nExp, options.MaxPageBytes,
+                    perLayer ? gpuLayers : 0));
             }
             if (options.Mode != ExpertMode.Cpu)
             {
@@ -458,7 +521,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
         }
         long t0 = CpuProfiler.Start();
-        device.Wait(_b.Submit("moe route"));
+        _b.WaitSpin(_b.Submit("moe route"));
         CpuProfiler.Stop("gpu.wait-route", t0);
         _m.Stats.Syncs++;
         if (_ids.Length < pairs)
@@ -579,16 +642,14 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     private int ResolveCache(ReadOnlySpan<int> distinct, ExpertMissPolicy policy)
     {
         GpuExpertCache cache = _m.Cache!;
-        ExpertSlotLru lru = cache.Lru;
-        int nExp = _b.Config.ExpertCount;
-        int keyBase = Layer * nExp;
+        ExpertSlotLru lru = cache.LruFor(Layer, out int slotBase, out int keyBase);
         lru.BeginBatch();
         int misses = 0;
         foreach (int e in distinct)
         {
             if (lru.TryHit(keyBase + e, out int slot))
             {
-                _slotOf[e] = slot;
+                _slotOf[e] = slotBase + slot;
                 _onCpu[e] = false;
             }
             else
@@ -607,7 +668,8 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             {
                 continue;
             }
-            int slot = uploads > 0 ? lru.Allocate(keyBase + e, out _) : -1;
+            int slot = uploads > 0 ? lru.Allocate(keyBase + e, out _, scan: _plan.Tokens >= _m.Options.ScanMinTokens) : -1;
+            slot = slot < 0 ? -1 : slotBase + slot;
             if (slot < 0)
             {
                 _onCpu[e] = true;

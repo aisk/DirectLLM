@@ -185,7 +185,7 @@ public sealed record PlanOptions
     /// <summary>Cap on expert cache slots (0 = as many as fit).</summary>
     public int MaxExpertSlots { get; init; }
 
-    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Upload;
+    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
 }
 
 /// <summary>The solver's decision. Dense: the first <see cref="GpuLayers"/> layers on the GPU (like -ngl), the head
@@ -214,7 +214,7 @@ public sealed record PlacementPlan
 
     public required string Adapter { get; init; }
 
-    /// <summary>Estimated expert cache hit rate (uniform-access model; real routing is skewed, so usually higher).</summary>
+    /// <summary>Estimated decode hit rate of the expert cache (<see cref="PlacementSolver.EstimateHitRate"/>).</summary>
     public required double EstimatedHitRate { get; init; }
 
     /// <summary>Estimated bytes per decoded token: read from VRAM, uploaded over PCIe, read by the CPU from RAM.</summary>
@@ -253,7 +253,7 @@ public sealed record PlacementPlan
         if (IsMoe)
         {
             s.AppendLine($"Experts: {ExpertModeText}" + (ExpertMode == ExpertMode.Cache
-                ? $", slot {ExpertSlotBytes / 1024} KiB, est. hit rate >= {EstimatedHitRate:P0}" : ""));
+                ? $", slot {ExpertSlotBytes / 1024} KiB, est. decode hit rate {EstimatedHitRate:P0}" : ""));
         }
         s.AppendLine($"VRAM: weights {M(WeightBytes)}, experts {M(ExpertVramBytes)}, KV {M(KvBytes)}, scratch {M(ScratchBytes)} = {M(TotalBytes)}");
         s.AppendLine($"RAM (mmap page cache): {M(RamBytes)} read by the CPU or copied on demand");
@@ -272,8 +272,14 @@ public static class PlacementSolver
 
     // Cost model (calibrated on RX 6800 / Ryzen 7 5700X, see docs/design.md "Phase 4 notes").
     public const double VramBandwidth = 350e9;
-    public const double CpuBandwidth = 20e9;
+    public const double CpuBandwidth = 25e9;
     public const double UploadBandwidth = 9e9;
+
+    /// <summary>VRAM left free on top of <see cref="ReserveBytes"/> when sizing the expert cache (at most 1/8 of the
+    /// usable VRAM). The cache can fill
+    /// the budget to the last slot, and with less than about 1 GiB of headroom Windows started demoting the dense
+    /// weights to system memory (measured with --hog 8: attention matvecs 15x slower, 10 tok/s).</summary>
+    public const ulong ExpertReserveBytes = 768UL << 20;
 
     /// <summary>Host round trip per cache-mode MoE layer (submit, wait for the router, plan).</summary>
     public const double SyncSeconds = 0.25e-3;
@@ -284,6 +290,11 @@ public static class PlacementSolver
     public static ulong ScratchBytes(ModelConfig c, int maxBatch, int contextSize) =>
         GpuBackend.ScratchBytes(c, maxBatch) + (ulong)contextSize * (ulong)c.HeadDim * 4 + (2UL << 20) * 4 +
         (c.IsMoe ? GpuMoeShared.ScratchBytes(c, maxBatch) : 0);
+
+    /// <summary>Decode hit rate of an expert cache holding fraction <paramref name="f"/> of the experts. Routing is
+    /// skewed and consecutive tokens share experts, so hits beat the uniform estimate f; fitted to Qwen3-30B-A3B
+    /// (f 0.73 -> 97%, 0.26 -> 75-80%, 0.06 -> 10%).</summary>
+    public static double EstimateHitRate(double f) => f <= 0 ? 0 : 1 - Math.Pow(1 - Math.Min(1, f), 3);
 
     public static PlacementPlan Solve(ModelInventory inv, HardwareInfo hw, PlanOptions o)
     {
@@ -358,7 +369,8 @@ public static class PlacementSolver
         }
         if (c.IsMoe && count > 0 && gpuSupported)
         {
-            ulong free = available > used ? available - used : 0;
+            ulong reserve = Math.Min(ExpertReserveBytes, available / 8);
+            ulong free = available > used + reserve ? available - used - reserve : 0;
             ulong resident = 0;
             for (int i = 0; i < count; i++)
             {
@@ -398,7 +410,7 @@ public static class PlacementSolver
         double hit = mode switch
         {
             ExpertMode.Resident => 1,
-            ExpertMode.Cache => gpuExperts > 0 ? Math.Min(1, (double)slots / gpuExperts) : 0,
+            ExpertMode.Cache => EstimateHitRate(gpuExperts > 0 ? (double)slots / gpuExperts : 0),
             _ => 0,
         };
         ulong vramRead = 0, ramRead = 0, pcie = 0;
