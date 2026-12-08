@@ -436,6 +436,8 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     private float[] _weights = [];
     private int[] _slotOf = [];
     private bool[] _onCpu = [];
+    private int[] _passOf = [];
+    private int _pass, _tilesUsed, _bm = 16;
 
     public int Layer { get; }
     public BlockKind Kind => BlockKind.Moe;
@@ -538,6 +540,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         {
             _slotOf = new int[nExp];
             _onCpu = new bool[nExp];
+            _passOf = new int[nExp];
         }
         int cpuExperts = 0;
         ReadOnlySpan<int> distinct = _plan.Experts;
@@ -558,61 +561,44 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             }
             _m.Stats.Hits += distinct.Length;
         }
-        else
-        {
-            cpuExperts = ResolveCache(distinct, policy);
-        }
-
-        bool anyGpu = cpuExperts < distinct.Length;
         ExpertPages pagesUsed = Mode == ExpertMode.Resident
             ? ExpertPages.Single(_resident!, _layout.SlotBytes)
             : _m.Cache?.Pages ?? default;
-        // Slot table per pair (Skip for CPU pairs), then the tile table and order for the GEMM.
-        uint* table = (uint*)_m.Table.MappedPointer;
-        for (int p = 0; p < pairs; p++)
+        _tilesUsed = 0;
+        _pass = 0;
+        if (gemm)
         {
-            int e = _ids[p];
-            table[p] = _onCpu[e] ? ExpertPages.Skip : (uint)_slotOf[e];
-        }
-        int tiles = 0, bm = 16;
-        if (anyGpu && gemm)
-        {
-            int gpuPairs = 0;
-            for (int i = 0; i < distinct.Length; i++)
-            {
-                if (!_onCpu[distinct[i]])
-                {
-                    gpuPairs += _plan.PairsOf(i).Count;
-                }
-            }
-            bm = GpuKernels.ExpertGemmTile((double)gpuPairs / Math.Max(1, distinct.Length - cpuExperts));
-            uint* tileTab = (uint*)(_m.Table.MappedPointer + _m.TilesOffset);
+            // Tile rows from the average pairs per expert; the order list covers every planned pair.
+            _bm = GpuKernels.ExpertGemmTile((double)_plan.PlannedPairs / Math.Max(1, distinct.Length));
             uint* order = (uint*)(_m.Table.MappedPointer + _m.OrderOffset);
             ReadOnlySpan<int> ord = _plan.Order;
             for (int i = 0; i < ord.Length; i++)
             {
                 order[i] = (uint)ord[i];
             }
-            for (int i = 0; i < distinct.Length; i++)
-            {
-                int e = distinct[i];
-                if (_onCpu[e])
-                {
-                    continue;
-                }
-                (int start, int count) = _plan.PairsOf(i);
-                for (int s = 0; s < count; s += bm)
-                {
-                    tileTab[tiles * 3] = (uint)_slotOf[e];
-                    tileTab[tiles * 3 + 1] = (uint)(start + s);
-                    tileTab[tiles * 3 + 2] = (uint)Math.Min(bm, count - s);
-                    tiles++;
-                }
-            }
         }
+        if (Mode == ExpertMode.Cache)
+        {
+            cpuExperts = ResolveCache(distinct, policy, pagesUsed, gemm && policy == ExpertMissPolicy.Upload);
+        }
+        // Slot table per pair (Skip for CPU pairs): the matvec path reads it, the combine skips CPU pairs.
+        uint* table = (uint*)_m.Table.MappedPointer;
+        for (int p = 0; p < pairs; p++)
+        {
+            int e = _ids[p];
+            table[p] = _onCpu[e] ? ExpertPages.Skip : (uint)_slotOf[e];
+        }
+        bool anyGpu = cpuExperts < distinct.Length;
         if (anyGpu)
         {
-            RecordExperts(pagesUsed, _m.Table, n, gemm, tiles, bm);
+            if (gemm)
+            {
+                RecordPass(pagesUsed);
+            }
+            else
+            {
+                RecordExperts(pagesUsed, _m.Table, n, gemm: false, tiles: 0, bm: 0);
+            }
         }
 
         GpuBufferRange? extra = null;
@@ -638,8 +624,11 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _b.EndLayer(n);
     }
 
-    /// <summary>Hits, then misses: upload (policy and free slots permitting) or CPU. Returns the CPU expert count.</summary>
-    private int ResolveCache(ReadOnlySpan<int> distinct, ExpertMissPolicy policy)
+    /// <summary>Hits, then misses: upload (policy and free slots permitting) or CPU. Returns the CPU expert count.
+    /// With <paramref name="passes"/> (prefill, Upload policy), a cache too small for the layer's experts runs the
+    /// layer in passes: when every slot is pinned, the experts resolved so far are recorded, the batch restarts
+    /// (unpinning them) and the next misses reuse their slots (the copies are ordered after the GEMMs that read them).</summary>
+    private int ResolveCache(ReadOnlySpan<int> distinct, ExpertMissPolicy policy, ExpertPages pages, bool passes)
     {
         GpuExpertCache cache = _m.Cache!;
         ExpertSlotLru lru = cache.LruFor(Layer, out int slotBase, out int keyBase);
@@ -647,6 +636,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         int misses = 0;
         foreach (int e in distinct)
         {
+            _passOf[e] = 0;
             if (lru.TryHit(keyBase + e, out int slot))
             {
                 _slotOf[e] = slotBase + slot;
@@ -661,29 +651,41 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _m.Stats.Hits += distinct.Length - misses;
         _m.Stats.Misses += misses;
         int uploads = policy == ExpertMissPolicy.Upload ? int.MaxValue : _m.Options.CpuPolicyUploadsPerLayer;
+        bool scan = _plan.Tokens >= _m.Options.ScanMinTokens;
         int cpu = 0;
+        int inPass = distinct.Length - misses;
         foreach (int e in distinct)
         {
             if (_slotOf[e] >= 0)
             {
                 continue;
             }
-            int slot = uploads > 0 ? lru.Allocate(keyBase + e, out _, scan: _plan.Tokens >= _m.Options.ScanMinTokens) : -1;
-            slot = slot < 0 ? -1 : slotBase + slot;
+            int slot = uploads > 0 ? lru.Allocate(keyBase + e, out _, scan) : -1;
+            if (slot < 0 && uploads > 0 && passes && inPass > 0)
+            {
+                RecordPass(pages);
+                _pass++;
+                inPass = 0;
+                lru.BeginBatch();
+                slot = lru.Allocate(keyBase + e, out _, scan);
+            }
             if (slot < 0)
             {
                 _onCpu[e] = true;
                 cpu++;
                 continue;
             }
+            slot += slotBase;
             uploads--;
             ExpertWeights w = _experts.Get(e);
             _m.Uploader!.Upload(cache.SlotRange(slot), w);
             _m.Stats.UploadedBytes += w.Bytes;
             _slotOf[e] = slot;
             _onCpu[e] = false;
+            _passOf[e] = _pass;
+            inPass++;
         }
-        if (cpu > 0 && policy == ExpertMissPolicy.Upload && Mode == ExpertMode.Cache)
+        if (cpu > 0 && policy == ExpertMissPolicy.Upload)
         {
             // Out of unpinned slots (a tiny cache): these misses need the normalized input on the CPU.
             ModelConfig c = _b.Config;
@@ -695,7 +697,36 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         return cpu;
     }
 
-    private void RecordExperts(ExpertPages pages, GpuBufferRange table, int n, bool gemm, int tiles, int bm)
+    /// <summary>Appends the tiles of the GPU experts of the current pass and records the grouped GEMMs for them.</summary>
+    private void RecordPass(ExpertPages pages)
+    {
+        ReadOnlySpan<int> distinct = _plan.Experts;
+        uint* tileTab = (uint*)(_m.Table.MappedPointer + _m.TilesOffset);
+        int tile0 = _tilesUsed;
+        for (int i = 0; i < distinct.Length; i++)
+        {
+            int e = distinct[i];
+            if (_onCpu[e] || _slotOf[e] < 0 || _passOf[e] != _pass)
+            {
+                continue;
+            }
+            (int start, int count) = _plan.PairsOf(i);
+            for (int s = 0; s < count; s += _bm)
+            {
+                tileTab[_tilesUsed * 3] = (uint)_slotOf[e];
+                tileTab[_tilesUsed * 3 + 1] = (uint)(start + s);
+                tileTab[_tilesUsed * 3 + 2] = (uint)Math.Min(_bm, count - s);
+                _tilesUsed++;
+            }
+        }
+        if (_tilesUsed > tile0)
+        {
+            RecordExperts(pages, _m.Table, _plan.Tokens, gemm: true, _tilesUsed - tile0, _bm, tile0);
+        }
+    }
+
+    private void RecordExperts(ExpertPages pages, GpuBufferRange table, int n, bool gemm, int tiles, int bm,
+        int tile0 = 0)
     {
         ModelConfig c = _b.Config;
         GpuKernels kr = _b.Kernels;
@@ -712,10 +743,10 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             GpuBufferRange tileTable = table.Slice(_m.TilesOffset, table.Length - _m.TilesOffset);
             ulong orderOffset = _m.OrderOffset - _m.TilesOffset;
             kr.GemmExpert(_layout.GateUpType, pages, 0, nEmbd, 2 * nff, _b.Norm, n, k, tileTable, orderOffset,
-                _plan.PlannedPairs, tiles, bm, pairs, _m.GateUp);
+                _plan.PlannedPairs, tiles, bm, pairs, _m.GateUp, tile0);
             kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff);
             kr.GemmExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, pairs, 1, tileTable,
-                orderOffset, _plan.PlannedPairs, tiles, bm, pairs, _m.Down);
+                orderOffset, _plan.PlannedPairs, tiles, bm, pairs, _m.Down, tile0);
         }
     }
 

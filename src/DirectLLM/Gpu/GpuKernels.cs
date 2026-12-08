@@ -325,7 +325,7 @@ public sealed class GpuKernels
     /// (count &lt;= <paramref name="bm"/>). order[] (uint pair ids) starts at byte <paramref name="orderOffset"/>.</summary>
     public void GemmExpert(GgmlType type, ExpertPages pages, ulong offset, int nIn, int nOut, GpuBufferRange x,
         int xRows, int xDiv, GpuBufferRange table, ulong orderOffset, int orderCount, int tiles, int bm, int pairs,
-        GpuBufferRange y)
+        GpuBufferRange y, int tile0 = 0)
     {
         CheckExpertMatrix(type, pages, offset, nIn, nOut, "gemm_expert");
         if (tiles <= 0 || tiles > 65535 || bm is not (16 or 32 or 64) || xDiv <= 0 || orderOffset % 4 != 0)
@@ -333,7 +333,7 @@ public sealed class GpuKernels
             throw new ArgumentException($"gemm_expert: {tiles} tiles, BM {bm}, x_div {xDiv}");
         }
         x.Require((ulong)xRows * (ulong)nIn * 4, "gemm_expert X");
-        table.Require(Math.Max((ulong)tiles * 12, orderOffset + (ulong)orderCount * 4), "gemm_expert tiles");
+        table.Require(Math.Max((ulong)(tile0 + tiles) * 12, orderOffset + (ulong)orderCount * 4), "gemm_expert tiles");
         y.Require((ulong)pairs * (ulong)nOut * 4, "gemm_expert Y");
         (_, _, int wtype) = MatVecInfo(type);
         int bn = 64;
@@ -342,7 +342,7 @@ public sealed class GpuKernels
         using GpuDevice.TimingScope region = Region($"gemm_expert.{type}");
         _gpu.Dispatch(kernel, gx, (uint)tiles, 1,
             [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
-                (uint)xDiv, (uint)orderOffset, 0u],
+                (uint)xDiv, (uint)orderOffset, (uint)tile0],
             [pages.Page(0), pages.Page(1), pages.Page(2), pages.Page(3), x, table], [y]);
     }
 
