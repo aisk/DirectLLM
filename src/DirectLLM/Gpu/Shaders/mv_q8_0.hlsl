@@ -1,5 +1,6 @@
 // Q8_0 matvec rows (layout: see matvec_q8_0.hlsl), shared with matvec_expert.hlsl.
 #include "wload.hlsl"
+#include "wload_b.hlsl"
 
 // Scale and quants of block `idx` (row-major block index). Branch-free: the
 // GGUF layout always reads a ninth dword (2 bytes past the block at most; the
