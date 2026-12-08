@@ -41,7 +41,7 @@ public sealed class GpuKernels
     private enum KernelId
     {
         MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
-        MoeCombine,
+        MoeCombine, MoeMap,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -78,6 +78,7 @@ public sealed class GpuKernels
             ("BN", k.C))),
         KernelId.MoeSwiglu => _gpu.GetKernel("moe_swiglu.hlsl"),
         KernelId.MoeCombine => _gpu.GetKernel("moe_combine.hlsl"),
+        KernelId.MoeMap => _gpu.GetKernel("moe_map.hlsl"),
         _ => throw new ArgumentOutOfRangeException(nameof(k)),
     };
 
@@ -406,6 +407,22 @@ public sealed class GpuKernels
         weights.Require((ulong)n * (ulong)k * 4, "expert weights");
         using GpuDevice.TimingScope region = Region("moe_topk");
         _gpu.Dispatch(Kernel(KernelId.MoeTopK), (uint)n, 1, 1, [(uint)nExp, (uint)k], [logits], [ids, weights]);
+    }
+
+    /// <summary>T[p] = map[mapBase + ids[p]] for p in [0, pairs): the expert kernels' slot table from routed ids
+    /// and a per-(layer, expert) slot map (<see cref="ExpertPages.Skip"/> = not cached).</summary>
+    public void MoeMap(GpuBufferRange ids, GpuBufferRange map, int mapBase, int nExp, GpuBufferRange table, int pairs)
+    {
+        if (pairs <= 0 || pairs > 65535 * 64 || mapBase < 0)
+        {
+            throw new ArgumentException($"moe_map: {pairs} pairs, map base {mapBase}");
+        }
+        ids.Require((ulong)pairs * 4, "moe_map ids");
+        map.Require((ulong)(mapBase + nExp) * 4, "moe_map map");
+        table.Require((ulong)pairs * 4, "moe_map table");
+        using GpuDevice.TimingScope region = Region("moe_map");
+        _gpu.Dispatch(Kernel(KernelId.MoeMap), (uint)((pairs + 63) / 64), 1, 1, [(uint)pairs, (uint)mapBase],
+            [ids, map], [table]);
     }
 
     private static void CheckExpertMatrix(GgmlType type, ExpertPages pages, ulong offset, int nIn, int nOut, string what)
