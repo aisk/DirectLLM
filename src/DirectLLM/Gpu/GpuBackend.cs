@@ -52,7 +52,8 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
     public GpuBuffer Partials { get; }
 
     /// <summary>Layers recorded per submission when a batch has fewer than 16 tokens.</summary>
-    public static int DecodeLayersPerSubmit { get; set; } = 4;
+    public static int DecodeLayersPerSubmit { get; set; } =
+        int.TryParse(Environment.GetEnvironmentVariable("DLLM_GPU_DECODE_LAYERS_PER_SUBMIT"), out int n) && n > 0 ? n : 4;
 
     /// <summary>Round rotated queries to fp16 for batches under 64 tokens, like
     /// the CPU path (<see cref="CpuAttention.RoundQueryToF16"/>) and llama.cpp's
@@ -67,7 +68,17 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
         MaxBatch = Math.Max(1, maxBatch);
         _hog = hog;
         _ownsDevice = ownsDevice;
-        Kernels = new GpuKernels(device);
+        Kernels = new GpuKernels(device) { Profile = CpuProfiler.Enabled };
+        if (CpuProfiler.Enabled)
+        {
+            device.TimingsCompleted += timings =>
+            {
+                foreach (GpuTiming t in timings)
+                {
+                    CpuProfiler.Add("gpu." + t.Name, t.Milliseconds);
+                }
+            };
+        }
         Weights = new GpuArena(device, "weights");
         try
         {
@@ -197,7 +208,9 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
     {
         ulong bytes = (ulong)destination.Length * 4;
         Device.Copy(_download.Slice(0, bytes), Hidden.Slice(0, bytes));
+        long t0 = CpuProfiler.Start();
         Device.Wait(Device.Submit("hidden download"));
+        CpuProfiler.Stop("gpu.wait-hidden", t0);
         _layersSinceSubmit = 0;
         new ReadOnlySpan<float>(_download.MappedPointer, destination.Length).CopyTo(destination);
     }

@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 
 namespace DirectLLM.Cpu;
 
@@ -18,6 +18,21 @@ public static class CpuProfiler
             return;
         }
         long dt = Stopwatch.GetTimestamp() - start;
+        lock (Sections)
+        {
+            (long t, long c) = Sections.GetValueOrDefault(name);
+            Sections[name] = (t + dt, c + 1);
+        }
+    }
+
+    /// <summary>Adds an externally measured duration (e.g. GPU timestamps) to a section.</summary>
+    public static void Add(string name, double milliseconds)
+    {
+        if (!Enabled)
+        {
+            return;
+        }
+        long dt = (long)(milliseconds * Stopwatch.Frequency / 1000.0);
         lock (Sections)
         {
             (long t, long c) = Sections.GetValueOrDefault(name);

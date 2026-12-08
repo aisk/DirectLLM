@@ -267,7 +267,9 @@ public sealed unsafe class GpuOutputHead : IOutputHead
             _w.MatMul(k, _normed, count, _logits);
             ulong bytes = (ulong)count * (ulong)vocab * 4;
             _b.Device.Copy(_readback.Slice(0, bytes), _logits.Slice(0, bytes));
+            long t0 = Cpu.CpuProfiler.Start();
             _b.Device.Wait(_b.Submit("logits"));
+            Cpu.CpuProfiler.Stop("gpu.wait-logits", t0);
             new ReadOnlySpan<float>(_readback.MappedPointer, count * vocab)
                 .CopyTo(logits.Slice(done * vocab, count * vocab));
             done += count;

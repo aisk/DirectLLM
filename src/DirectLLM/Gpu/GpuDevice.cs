@@ -190,6 +190,9 @@ public sealed unsafe class GpuDevice : IDisposable
     /// <summary>Whether the D3D12 debug layer could actually be enabled.</summary>
     public bool DebugLayerActive { get; }
 
+    /// <summary>Raised with the timestamp regions of every completed submission that had any.</summary>
+    public event Action<IReadOnlyList<GpuTiming>>? TimingsCompleted;
+
     /// <summary>Timings of the most recently completed submission that had any.</summary>
     public IReadOnlyList<GpuTiming> LastTimings { get; private set; } = Array.Empty<GpuTiming>();
 
@@ -919,6 +922,7 @@ public sealed unsafe class GpuDevice : IDisposable
         }
         frame.Regions.Clear();
         LastTimings = timings;
+        TimingsCompleted?.Invoke(timings);
         _timings[frame.Fence] = timings;
         if (_timings.Count > 16)
         {
