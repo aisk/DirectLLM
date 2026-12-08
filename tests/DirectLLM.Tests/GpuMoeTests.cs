@@ -106,8 +106,10 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         using GpuBuffer l = gpu.CreateBuffer((ulong)logits.Length * 4, GpuBufferKind.Device, "logits");
         using GpuBuffer ids = gpu.CreateBuffer(n * k * 4, GpuBufferKind.Device, "ids");
         using GpuBuffer w = gpu.CreateBuffer(n * k * 4, GpuBufferKind.Device, "w");
+        using GpuBuffer status = gpu.CreateBuffer(16, GpuBufferKind.Device, "status");
         gpu.Upload(l, logits.AsSpan());
-        new GpuKernels(gpu).MoeTopK(l, ids, w, n, nExp, k);
+        gpu.Upload(status, new uint[4].AsSpan());
+        new GpuKernels(gpu).MoeTopK(l, ids, w, n, nExp, k, status);
         gpu.Flush();
         int[] gIds = gpu.Readback<int>(ids, n * k);
         float[] gW = gpu.Readback<float>(w, n * k);
