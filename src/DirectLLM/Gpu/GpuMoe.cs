@@ -297,6 +297,18 @@ public sealed class GpuExpertCache : IDisposable
     public int Slots { get; }
     public ulong Bytes => (ulong)_pages.Sum(p => (long)p.Size);
 
+    /// <summary>Forgets every cached expert (e.g. after recorded uploads were discarded): all slots become free.</summary>
+    public void Reset()
+    {
+        foreach (ExpertSlotLru lru in _lru)
+        {
+            for (int key = 0; key < lru.KeyCount; key++)
+            {
+                lru.Invalidate(key);
+            }
+        }
+    }
+
     public GpuBufferRange SlotRange(int slot) =>
         _pages[slot / SlotsPerPage].Slice((ulong)(slot % SlotsPerPage) * SlotBytes, SlotBytes);
 
@@ -371,7 +383,11 @@ public sealed unsafe class GpuMoeShared : IDisposable
             }
             throw;
         }
+        gpu.PendingWorkDiscarded += OnPendingWorkDiscarded;
     }
+
+    /// <summary>Recorded expert uploads never ran: no cached slot can be trusted.</summary>
+    private void OnPendingWorkDiscarded() => Cache?.Reset();
 
     /// <summary>VRAM scratch bytes of the MoE blocks for a batch size (planning).</summary>
     public static ulong ScratchBytes(ModelConfig c, int maxBatch)
@@ -406,6 +422,7 @@ public sealed unsafe class GpuMoeShared : IDisposable
 
     public void Dispose()
     {
+        Gpu.PendingWorkDiscarded -= OnPendingWorkDiscarded;
         Uploader?.Dispose();
         Cache?.Dispose();
         foreach (GpuBuffer? x in new[] { Logits, Ids, Weights, GateUp, Act, Down, Table, Extra, Readback })
@@ -479,6 +496,11 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         return GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_norm.weight").ByteSize) +
                GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_gate_inp.weight").ByteSize);
     }
+
+    /// <summary>Weight-arena requests of this block in upload order (raw bytes); resident experts have their own
+    /// buffers.</summary>
+    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer) =>
+        [(ulong)c.EmbeddingLength * 4, (ulong)f.GetTensor($"blk.{layer}.ffn_gate_inp.weight").ByteSize];
 
     public IExpertWeightProvider Experts => _experts;
 

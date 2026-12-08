@@ -162,9 +162,11 @@ public sealed class GpuKernels
         GpuBufferRange rope, GpuBufferRange kCache, GpuBufferRange vCache, int n, int pos0, int nHead, int nKv,
         int hd, float eps, bool roundQ)
     {
-        if (hd % 8 != 0 || hd > 512 || n <= 0 || n > 65535 || pos0 < 0)
+        // HD/4 threads per head and a tree reduction over them: HD/4 must be a power of two.
+        if (hd < 8 || hd > 512 || !System.Numerics.BitOperations.IsPow2(hd) || n <= 0 || n > 65535 || pos0 < 0)
         {
-            throw new ArgumentException($"qk_norm_rope: head_dim {hd}, n {n}, pos0 {pos0}");
+            throw new ArgumentException(
+                $"qk_norm_rope: head_dim {hd} (a power of two from 8 to 512), n {n}, pos0 {pos0}");
         }
         ulong qDim = (ulong)nHead * (ulong)hd, kvDim = (ulong)nKv * (ulong)hd;
         ulong slots = (ulong)(pos0 + n);
@@ -202,11 +204,73 @@ public sealed class GpuKernels
     /// (token, head, chunk) slots.</summary>
     public static ulong AttentionPartialBytes(int slots, int hd) => (ulong)slots * (ulong)(hd + 2) * 4;
 
+    /// <summary>Default <see cref="AttentionWorkBudget"/>: query-key pairs (summed over heads) per attention
+    /// submission: 2^25 pairs take about 20 ms at head_dim 128 on an RX 6800 (measured: 8.3M pairs in 5.3 ms).</summary>
+    public const long DefaultAttentionWorkBudget = 1L << 25;
+
+    /// <summary>Query-key pairs (tokens x keys x heads) one attention submission may cover. Longer causal batches
+    /// (long-context prefill) are split by tokens into several dispatches with a submission in between, so no
+    /// single command list runs long enough to trip TDR or stall the desktop.</summary>
+    public long AttentionWorkBudget { get; set; } = DefaultAttentionWorkBudget;
+
+    /// <summary>Number of attention passes the last <see cref="Attention"/> call recorded (for tests).</summary>
+    public int LastAttentionPasses { get; private set; }
+
+    /// <summary>Token slices [t0, t0 + count) of an <paramref name="n"/>-token causal batch at
+    /// <paramref name="pos0"/> such that each slice covers at most <paramref name="budget"/> query-key pairs over
+    /// <paramref name="nHead"/> heads (at least one token per slice).</summary>
+    public static IEnumerable<(int T0, int Count)> AttentionSlices(int n, int pos0, int nHead, long budget)
+    {
+        for (int t0 = 0; t0 < n;)
+        {
+            int count = 0;
+            long work = 0;
+            while (t0 + count < n)
+            {
+                long next = (long)(pos0 + t0 + count + 1) * nHead;
+                if (count > 0 && work + next > budget)
+                {
+                    break;
+                }
+                work += next;
+                count++;
+            }
+            yield return (t0, count);
+            t0 += count;
+        }
+    }
+
     /// <summary>Causal GQA attention of <paramref name="n"/> rotated queries at
     /// positions [pos0, pos0 + n) over the fp16 cache: out[t, h] =
     /// softmax(q k^T * scale) v. <paramref name="partials"/> is scratch of
-    /// <see cref="AttentionPartialBytes"/> for <paramref name="maxSlots"/> slots.</summary>
+    /// <see cref="AttentionPartialBytes"/> for <paramref name="maxSlots"/> slots.
+    /// Batches over <see cref="AttentionWorkBudget"/> run as several token slices, each submitted on its own (the
+    /// open list is submitted after every slice but the last).</summary>
     public void Attention(GpuBufferRange q, GpuBufferRange kCache, GpuBufferRange vCache, GpuBufferRange output,
+        GpuBufferRange partials, int maxSlots, int n, int pos0, int nHead, int nKv, int hd)
+    {
+        if (n <= 0 || nHead <= 0 || pos0 < 0)
+        {
+            throw new ArgumentException($"attention: n {n}, heads {nHead}, pos0 {pos0}");
+        }
+        ulong qBytes = (ulong)nHead * (ulong)hd * 4;
+        int passes = 0;
+        foreach ((int t0, int count) in AttentionSlices(n, pos0, nHead, AttentionWorkBudget))
+        {
+            if (passes > 0)
+            {
+                _gpu.Submit("attention slice");
+            }
+            // A slice is the same causal problem with its queries and outputs offset by t0 tokens.
+            AttentionPass(q.Slice((ulong)t0 * qBytes, (ulong)count * qBytes), kCache, vCache,
+                output.Slice((ulong)t0 * qBytes, (ulong)count * qBytes), partials, maxSlots, count, pos0 + t0, nHead,
+                nKv, hd);
+            passes++;
+        }
+        LastAttentionPasses = passes;
+    }
+
+    private void AttentionPass(GpuBufferRange q, GpuBufferRange kCache, GpuBufferRange vCache, GpuBufferRange output,
         GpuBufferRange partials, int maxSlots, int n, int pos0, int nHead, int nKv, int hd)
     {
         if (hd is not (64 or 128 or 256) || nHead % nKv != 0 || n <= 0 || n > 65535 || pos0 < 0)

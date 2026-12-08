@@ -95,6 +95,9 @@ public sealed unsafe class GpuDevice : IDisposable
     private readonly Action<string> _debugSink;
     private readonly TimeSpan _waitTimeout;
     private ulong _lastSubmitted;
+    private ulong _submissions;
+    private readonly ID3D12Pageable[] _residencyObject = new ID3D12Pageable[1];
+    private readonly ResidencyPriority[] _residencyPriority = new ResidencyPriority[1];
     private bool _lost;
     private string? _lostReason;
     private bool _disposed;
@@ -199,8 +202,9 @@ public sealed unsafe class GpuDevice : IDisposable
     /// <summary>Fence value of the last submission (main list or transfer).</summary>
     public ulong LastSubmittedFence => _lastSubmitted;
 
-    /// <summary>Number of submissions so far (same counter as the fence).</summary>
-    public ulong SubmissionCount => _lastSubmitted;
+    /// <summary>Number of open-list submissions (<see cref="Submit"/> calls that executed work). Transfers
+    /// (uploads, readbacks, isolated lists) also advance the fence but are not counted here.</summary>
+    public ulong SubmissionCount => _submissions;
 
     /// <summary>Whether anything has been recorded into the open list.</summary>
     public bool HasPendingWork => _recorded || _nextQuery > 0;
@@ -391,6 +395,37 @@ public sealed unsafe class GpuDevice : IDisposable
         }
     }
 
+    /// <summary>Marks the device lost: every later call throws <see cref="DeviceRemovedException"/>. Used when
+    /// the GPU hangs (a wait timed out while the device was mid state change) and by tests to simulate device
+    /// removal.</summary>
+    internal void MarkLost(string reason)
+    {
+        if (!_lost)
+        {
+            _lost = true;
+            _lostReason = reason;
+        }
+    }
+
+    /// <summary>Test hook: behave as if the device had been removed. Recorded work is dropped and submitted work
+    /// waited for first, so resources released right away (as after a real removal) are no longer in use.</summary>
+    internal void SimulateDeviceLoss()
+    {
+        if (_lost || _disposed)
+        {
+            return;
+        }
+        try
+        {
+            Abandon(_frames[_frameIndex]);
+            WaitCore(_lastSubmitted, _waitTimeout, "simulated loss");
+        }
+        catch (Exception)
+        {
+        }
+        MarkLost("simulated device loss");
+    }
+
     /// <summary>Throws <see cref="DeviceRemovedException"/> (and marks the device
     /// lost) if the device has been removed.</summary>
     public void CheckDeviceRemoved(Exception? inner = null, string what = "device")
@@ -476,12 +511,27 @@ public sealed unsafe class GpuDevice : IDisposable
     /// completed (ulong.MaxValue = after the open list's submission).</summary>
     internal void ReleaseLater(IDisposable item, ulong fence)
     {
-        if (_disposed || _lost || (fence != ulong.MaxValue && fence <= CompletedFenceValue()))
+        // A removed device runs nothing any more; a device marked lost after a hang (or a simulated loss) may still
+        // be executing, so its releases wait for the fence (or Dispose) like before.
+        if (_disposed || (_lost && IsRemoved()) || (fence != ulong.MaxValue && fence <= CompletedFenceValue()))
         {
             item.Dispose();
             return;
         }
         _releases.Add((fence, item));
+    }
+
+    /// <summary>Whether the driver reports the device removed (not merely marked lost by us).</summary>
+    private bool IsRemoved()
+    {
+        try
+        {
+            return _device.DeviceRemovedReason.Failure;
+        }
+        catch (SharpGenException)
+        {
+            return true;
+        }
     }
 
     private ulong CompletedFenceValue()
@@ -518,7 +568,20 @@ public sealed unsafe class GpuDevice : IDisposable
     public void SetResidencyPriority(GpuBuffer buffer, ResidencyPriority priority)
     {
         ThrowIfLost();
-        _device1?.SetResidencyPriority(1, [buffer.Resource], [priority]);
+        if (_device1 is null)
+        {
+            return;
+        }
+        _residencyObject[0] = buffer.Resource;
+        _residencyPriority[0] = priority;
+        try
+        {
+            _device1.SetResidencyPriority(1, _residencyObject, _residencyPriority);
+        }
+        finally
+        {
+            _residencyObject[0] = null!;
+        }
     }
 
     // -------------------------------------------------------------- recording
@@ -967,6 +1030,7 @@ public sealed unsafe class GpuDevice : IDisposable
         }
 
         ulong value = ++_lastSubmitted;
+        _submissions++;
         frame.Fence = value;
         frame.TimingsPending = frame.Regions.Count > 0;
         foreach (GpuBuffer buffer in _touched)
@@ -991,7 +1055,17 @@ public sealed unsafe class GpuDevice : IDisposable
         Frame next = _frames[_frameIndex];
         if (next.Fence != 0)
         {
-            WaitCore(next.Fence, _waitTimeout, what);
+            try
+            {
+                WaitCore(next.Fence, _waitTimeout, what);
+            }
+            catch (TimeoutException exception)
+            {
+                // The list is closed and cannot be reset onto a busy allocator: a hung GPU leaves the device in a
+                // state no later call could use, so treat it like a removal (the engine rebuilds the device).
+                MarkLost($"GPU hang: {exception.Message}");
+                throw new DeviceRemovedException($"{what}: {exception.Message}; the device is unusable", exception);
+            }
             CollectTimings(next);
         }
         next.Allocator.Reset();
@@ -1252,7 +1326,9 @@ public sealed unsafe class GpuDevice : IDisposable
             throw new ObjectDisposedException(source.Name);
         }
         CheckNotInOpenList(source, "readback");
-        if (source.Kind is GpuBufferKind.Readback or GpuBufferKind.HostVisible or GpuBufferKind.Upload)
+        // HostVisible memory is write-combined (uncached): CPU reads of it are very slow, so it goes through a
+        // readback copy like device memory.
+        if (source.Kind is GpuBufferKind.Readback or GpuBufferKind.Upload)
         {
             Wait(source.LastUseFence);
             source.AsSpan(sourceOffset, data.Length).CopyTo(data);
@@ -1519,11 +1595,12 @@ public sealed unsafe class GpuDevice : IDisposable
         {
             return;
         }
-        if (!_lost && _lastSubmitted > 0)
+        if (_lastSubmitted > 0 && !IsRemoved())
         {
             try
             {
-                WaitCore(_lastSubmitted, _waitTimeout, "dispose");
+                // Also after MarkLost (a hang or a simulated loss): the GPU may still be running submitted work.
+                WaitCore(_lastSubmitted, _waitTimeout > TimeSpan.FromSeconds(10) ? _waitTimeout : TimeSpan.FromSeconds(10), "dispose");
             }
             catch (Exception)
             {

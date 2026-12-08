@@ -39,7 +39,51 @@ public sealed record ModelInventory
 
     public required ulong FileBytes { get; init; }
 
+    /// <summary>Weight-arena requests (raw tensor bytes, in upload order) per layer: attention, then dense FFN or MoE
+    /// norm + router. With <see cref="HeadArenaRequests"/> the solver simulates the arena
+    /// (<see cref="GpuArena.Simulate"/>) instead of summing <see cref="AttentionBytes"/> etc., which counts the
+    /// space wasted at the end of each 1 GiB chunk. Null: sum the footprints.</summary>
+    public ulong[][]? LayerArenaRequests { get; init; }
+
+    /// <summary>Arena requests of the output head (output_norm, matrix), uploaded after every layer.</summary>
+    public ulong[]? HeadArenaRequests { get; init; }
+
+    /// <summary>Whether the output head's matrix type has a GPU kernel.</summary>
+    public bool HeadGpuSupported { get; init; } = true;
+
     public int Layers => Config.LayerCount;
+
+    /// <summary>VRAM of the weight arena holding the first <paramref name="gpuLayers"/> layers (and the head):
+    /// simulated chunking when the request lists are known, else the sum of footprints.</summary>
+    public ulong ArenaBytes(int gpuLayers, bool withHead)
+    {
+        if (LayerArenaRequests is { } layers && HeadArenaRequests is { } head)
+        {
+            if (gpuLayers == 0 && !withHead)
+            {
+                return 0;
+            }
+            IEnumerable<ulong> requests = layers.Take(gpuLayers).SelectMany(r => r);
+            return GpuArena.Simulate(withHead ? requests.Concat(head) : requests);
+        }
+        ulong w = 0;
+        for (int i = 0; i < gpuLayers; i++)
+        {
+            w += AttentionBytes[i] + FfnBytes[i] + MoeSharedBytes[i];
+        }
+        if (withHead)
+        {
+            w += GpuArena.Footprint(HeadTensorBytes) + GpuArena.Footprint((ulong)Config.EmbeddingLength * 4);
+        }
+        return w;
+    }
+
+    /// <summary>The head's VRAM besides its arena weights: the normalized-rows and logits buffers.</summary>
+    public ulong HeadBufferBytes(int maxBatch)
+    {
+        int rows = Math.Min(32, Math.Max(1, maxBatch));
+        return (ulong)rows * (ulong)Config.EmbeddingLength * 4 + (ulong)rows * (ulong)HeadRows * 4;
+    }
 
     public ulong TotalExpertBytes => (ulong)Config.ExpertCount * ExpertBytes.Aggregate(0UL, (s, b) => s + b);
 
@@ -53,9 +97,12 @@ public sealed record ModelInventory
         var expert = new ulong[n];
         var slot = new ulong[n];
         var supported = new bool[n];
+        var requests = new ulong[n][];
         for (int i = 0; i < n; i++)
         {
             attn[i] = GpuAttnBlock.WeightBytes(f, i);
+            requests[i] = GpuAttnBlock.ArenaRequests(f, c, i)
+                .Concat(c.IsMoe ? GpuMoeBlock.ArenaRequests(f, c, i) : GpuFfnBlock.ArenaRequests(f, c, i)).ToArray();
             if (c.IsMoe)
             {
                 moe[i] = GpuMoeBlock.SharedWeightBytes(f, i);
@@ -83,6 +130,9 @@ public sealed record ModelInventory
             HeadRows = checked((int)head.Ne(1)),
             EmbeddingBytes = (ulong)f.GetTensor("token_embd.weight").ByteSize,
             FileBytes = (ulong)new FileInfo(f.Path).Length,
+            LayerArenaRequests = requests,
+            HeadArenaRequests = GpuOutputHead.ArenaRequests(f, c).ToArray(),
+            HeadGpuSupported = GpuOutputHead.Supported(f, c),
         };
     }
 
@@ -186,6 +236,9 @@ public sealed record PlanOptions
     public int MaxExpertSlots { get; init; }
 
     public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
+
+    /// <summary>Sessions whose KV caches the plan reserves VRAM for (each session has its own).</summary>
+    public int Sessions { get; init; } = 1;
 }
 
 /// <summary>The solver's decision. Dense: the first <see cref="GpuLayers"/> layers on the GPU (like -ngl), the head
@@ -301,9 +354,10 @@ public static class PlacementSolver
         ModelConfig c = inv.Config;
         int layers = c.LayerCount;
         int maxBatch = Math.Max(1, o.MaxBatch);
-        ulong kvPerLayer = GpuKvLayer.BytesFor(o.ContextSize, c.KvDim);
+        // KV is per session: reserve it for every session the caller plans to keep at once.
+        ulong kvPerLayer = GpuKvLayer.BytesFor(o.ContextSize, c.KvDim) * (ulong)Math.Max(1, o.Sessions);
         ulong scratch = ScratchBytes(c, maxBatch, o.ContextSize);
-        ulong head = inv.HeadGpuBytes(maxBatch);
+        ulong headBuffers = inv.HeadBufferBytes(maxBatch);
         ulong available = hw.GpuAvailable ? hw.UsableVram : 0;
         var perLayer = new ulong[layers];
         for (int i = 0; i < layers; i++)
@@ -311,20 +365,18 @@ public static class PlacementSolver
             perLayer[i] = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i];
         }
 
-        ulong Need(int n, bool withHead)
-        {
-            ulong w = 0;
-            for (int i = 0; i < n; i++)
-            {
-                w += perLayer[i];
-            }
-            return w + (ulong)n * kvPerLayer + (n > 0 ? scratch : 0) + (withHead ? head : 0);
-        }
+        // The head runs on the GPU only when every layer does and its matrix type has a kernel.
+        bool HeadWith(int n) => n == layers && n > 0 && inv.HeadGpuSupported;
+
+        ulong Weights(int n, bool withHead) => inv.ArenaBytes(n, withHead) + (withHead ? headBuffers : 0);
+
+        ulong Need(int n, bool withHead) =>
+            Weights(n, withHead) + (ulong)n * kvPerLayer + (n > 0 ? scratch : 0);
 
         int Fit()
         {
             int fit = 0;
-            while (fit < layers && Need(fit + 1, fit + 1 == layers) <= available)
+            while (fit < layers && Need(fit + 1, HeadWith(fit + 1)) <= available)
             {
                 fit++;
             }
@@ -332,27 +384,19 @@ public static class PlacementSolver
         }
 
         int count = !hw.GpuAvailable ? 0 : o.GpuLayers < 0 ? layers : Math.Min(o.GpuLayers, layers);
-        if (count > 0 && Need(count, count == layers) > available)
+        if (count > 0 && Need(count, HeadWith(count)) > available)
         {
             if (o.GpuLayers >= 0)
             {
                 int fit = Fit();
                 throw new OutOfVideoMemoryException(
-                    $"{count} GPU layers need {Need(count, count == layers) >> 20} MiB of video memory, " +
+                    $"{count} GPU layers need {Need(count, HeadWith(count)) >> 20} MiB of video memory, " +
                     $"{available >> 20} MiB are available; at most {fit} layers fit (--gpu-layers {fit})");
             }
             count = Fit();
         }
-        bool headOnGpu = count == layers && count > 0;
-        ulong weights = 0;
-        for (int i = 0; i < count; i++)
-        {
-            weights += perLayer[i];
-        }
-        if (headOnGpu)
-        {
-            weights += head;
-        }
+        bool headOnGpu = HeadWith(count);
+        ulong weights = Weights(count, headOnGpu);
         ulong used = Need(count, headOnGpu);
 
         // Experts of the GPU layers: resident if they all fit, else a slot cache, else the CPU.

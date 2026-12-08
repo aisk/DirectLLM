@@ -276,10 +276,11 @@ public sealed unsafe class CpuOutputHead : IOutputHead
     {
         int nEmbd = hidden.NEmbd;
         int m = rows.Length;
-        int vocab = _w.Rows;
+        int vocab = _b.Config.VocabSize;
+        int stride = _w.Rows;
         if (logits.Length < (long)m * vocab)
         {
-            throw new ArgumentException("Logits buffer too small");
+            throw new ArgumentException($"Logits buffer too small: {logits.Length} < {m} x {vocab}");
         }
         float* x = hidden.Pointer;
         float* norm = _b.Scratch("head_norm", (long)m * nEmbd);
@@ -287,9 +288,20 @@ public sealed unsafe class CpuOutputHead : IOutputHead
         {
             CpuOps.RmsNorm(x + (long)rows[i] * nEmbd, _norm, norm + (long)i * nEmbd, nEmbd, _b.Config.RmsEps);
         }
-        fixed (float* y = logits)
+        if (stride == vocab)
         {
-            _b.MatMul.Run(_w, norm, m, y);
+            fixed (float* y = logits)
+            {
+                _b.MatMul.Run(_w, norm, m, y);
+            }
+            return;
+        }
+        // A padded head (more rows than the vocabulary): compute every row, keep the first vocab of each.
+        float* full = _b.Scratch("head_logits", (long)m * stride);
+        _b.MatMul.Run(_w, norm, m, full);
+        for (int i = 0; i < m; i++)
+        {
+            new ReadOnlySpan<float>(full + (long)i * stride, vocab).CopyTo(logits.Slice(i * vocab, vocab));
         }
     }
 

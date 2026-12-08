@@ -16,9 +16,10 @@ namespace DirectLLM.Gpu;
 /// model) and every <see cref="DecodeLayersPerSubmit"/> layers for small
 /// batches, so no single submission runs long (TDR, desktop smoothness) and
 /// the CPU waits only for logits or at a GPU->CPU boundary.</summary>
-public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
+public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant, IDisposable
 {
     private readonly IDisposable? _hog;
+    private readonly Action<IReadOnlyList<GpuTiming>>? _timingsHandler;
     private readonly bool _ownsDevice;
     private readonly GpuBuffer[] _staging = new GpuBuffer[2];
     private int _stagingIndex;
@@ -71,13 +72,14 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
         Kernels = new GpuKernels(device) { Profile = CpuProfiler.Enabled };
         if (CpuProfiler.Enabled)
         {
-            device.TimingsCompleted += timings =>
+            _timingsHandler = timings =>
             {
                 foreach (GpuTiming t in timings)
                 {
                     CpuProfiler.Add("gpu." + t.Name, t.Milliseconds);
                 }
             };
+            device.TimingsCompleted += _timingsHandler;
         }
         Weights = new GpuArena(device, "weights");
         try
@@ -156,6 +158,11 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
         if (_rope is null || slots > _ropeSlots)
         {
             int dims = Config.RopeDims;
+            if (dims != Config.HeadDim)
+            {
+                // qk_norm_rope rotates whole heads with a [slot][head_dim] table: partial RoPE is not supported.
+                throw new NotSupportedException($"GPU RoPE needs rope dims == head_dim ({dims} vs {Config.HeadDim})");
+            }
             var table = new float[(long)slots * dims];
             fixed (float* t = table)
             {
@@ -192,7 +199,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
         _stagingIndex = (_stagingIndex + 1) % _staging.Length;
         if (staging.Epoch == Device.OpenEpoch)
         {
-            Device.Submit("hidden upload");
+            Submit("hidden upload");
         }
         if (!Device.IsComplete(staging.LastUseFence))
         {
@@ -242,6 +249,59 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
         Device.Wait(fence);
     }
 
+    /// <summary>Raised after recorded work was discarded instead of submitted (a failed forward whose work could
+    /// not be submitted): state that assumed the work would run (e.g. expert cache slots whose uploads were
+    /// recorded) must be reset.</summary>
+    public event Action? PendingWorkDiscarded;
+
+    /// <summary>Ends a forward pass that threw (or was cancelled) part-way: the recorded work is submitted so that
+    /// copies other state depends on (expert uploads) still happen and the next forward starts with an empty list;
+    /// if submitting fails it is discarded. Never throws: the original exception is what the caller sees.</summary>
+    public void AbortForward()
+    {
+        _layersSinceSubmit = 0;
+        if (Device.IsLost || !Device.HasPendingWork)
+        {
+            return;
+        }
+        try
+        {
+            Device.Submit("aborted forward");
+            return;
+        }
+        catch (DeviceRemovedException)
+        {
+            return;
+        }
+        catch (Exception)
+        {
+        }
+        try
+        {
+            Device.DiscardPendingWork();
+        }
+        catch (Exception)
+        {
+        }
+        PendingWorkDiscarded?.Invoke();
+    }
+
+    /// <summary>Throws <see cref="OutOfVideoMemoryException"/> when <paramref name="bytes"/> more (one layer of a
+    /// new session's KV cache) would push video memory usage over the budget: the plan reserves KV for
+    /// <see cref="GpuModel.Options.Sessions"/> sessions, and Windows would silently move resources to system
+    /// memory beyond the budget.</summary>
+    public void CheckKvBudget(ulong bytes)
+    {
+        (ulong usage, ulong budget, _) = Device.VideoMemory();
+        if (budget > 0 && usage + bytes > budget)
+        {
+            throw new OutOfVideoMemoryException(
+                $"no video memory for another KV cache: {bytes >> 20} MiB more would exceed the budget " +
+                $"({usage >> 20}/{budget >> 20} MiB used). Dispose unused sessions, or load the engine with a " +
+                "smaller context, fewer GPU layers or more planned sessions (EngineOptions.Sessions)");
+        }
+    }
+
     /// <summary>Submit and wait (e.g. before reading results).</summary>
     public ulong Submit(string what)
     {
@@ -271,6 +331,10 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
 
     public void Dispose()
     {
+        if (_timingsHandler is not null)
+        {
+            Device.TimingsCompleted -= _timingsHandler;
+        }
         if (!Device.IsLost)
         {
             try

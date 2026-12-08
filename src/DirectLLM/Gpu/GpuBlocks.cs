@@ -106,9 +106,22 @@ public sealed class GpuAttnBlock : IAttentionBlock
             .Aggregate(0UL, (s, n) => s + GpuArena.Footprint((ulong)f.GetTensor(p + n + ".weight").ByteSize));
     }
 
+    /// <summary>Weight-arena requests of this block in upload order (raw bytes; see <see cref="GpuArena.Simulate"/>).</summary>
+    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
+    {
+        string p = $"blk.{layer}.";
+        yield return (ulong)c.EmbeddingLength * 4;
+        yield return (ulong)c.HeadDim * 8;
+        foreach (string n in new[] { "attn_q", "attn_k", "attn_v", "attn_output" })
+        {
+            yield return (ulong)f.GetTensor(p + n + ".weight").ByteSize;
+        }
+    }
+
     public IKvLayer CreateKvLayer(int capacity)
     {
         _b.RopeTable(capacity);
+        _b.CheckKvBudget(GpuKvLayer.BytesFor(capacity, _b.Config.KvDim));
         return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KvDim);
     }
 
@@ -172,6 +185,17 @@ public sealed class GpuFfnBlock : IBlockExecutor
             .Aggregate(0UL, (s, n) => s + GpuArena.Footprint((ulong)f.GetTensor(p + n + ".weight").ByteSize));
     }
 
+    /// <summary>Weight-arena requests of this block in upload order (raw bytes).</summary>
+    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
+    {
+        string p = $"blk.{layer}.";
+        yield return (ulong)c.EmbeddingLength * 4;
+        foreach (string n in new[] { "ffn_gate", "ffn_up", "ffn_down" })
+        {
+            yield return (ulong)f.GetTensor(p + n + ".weight").ByteSize;
+        }
+    }
+
     public void Run(HiddenState hidden, in BlockContext ctx)
     {
         ModelConfig c = _b.Config;
@@ -230,16 +254,35 @@ public sealed unsafe class GpuOutputHead : IOutputHead
                (ulong)rows * (ulong)c.EmbeddingLength * 4 + (ulong)rows * (ulong)t.Ne(1) * 4;
     }
 
+    /// <summary>Weight-arena requests of the head in upload order (output_norm, then the matrix).</summary>
+    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c)
+    {
+        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
+        return [(ulong)c.EmbeddingLength * 4, (ulong)t.ByteSize];
+    }
+
+    /// <summary>Whether the head matrix has a GPU kernel (the planner keeps the head on the CPU otherwise).</summary>
+    public static bool Supported(GgufFile f, ModelConfig c)
+    {
+        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
+        return GpuKernels.SupportsMatMul(t.Type) && t.Ne(0) == c.EmbeddingLength &&
+               t.Ne(0) % GpuKernels.RowGranularity(t.Type) == 0;
+    }
+
     public bool Tied => _w.Name == "token_embd.weight";
 
+    /// <summary>Writes logits [rows.Length x vocab]. A head matrix with more rows than the vocabulary (padded
+    /// output tensors) computes them all; only the first <see cref="ModelConfig.VocabSize"/> of each row are
+    /// copied out.</summary>
     public void Logits(HiddenState hidden, ReadOnlySpan<int> rows, Span<float> logits)
     {
         ModelConfig c = _b.Config;
-        int vocab = _w.Rows;
+        int stride = _w.Rows;
+        int vocab = c.VocabSize;
         int m = rows.Length;
         if (logits.Length < (long)m * vocab)
         {
-            throw new ArgumentException("Logits buffer too small");
+            throw new ArgumentException($"Logits buffer too small: {logits.Length} < {m} x {vocab}");
         }
         _b.EnsureOnGpu(hidden);
         GpuKernels k = _b.Kernels;
@@ -265,13 +308,24 @@ public sealed unsafe class GpuOutputHead : IOutputHead
                 i += run;
             }
             _w.MatMul(k, _normed, count, _logits);
-            ulong bytes = (ulong)count * (ulong)vocab * 4;
+            ulong bytes = (ulong)count * (ulong)stride * 4;
             _b.Device.Copy(_readback.Slice(0, bytes), _logits.Slice(0, bytes));
             long t0 = Cpu.CpuProfiler.Start();
             _b.Device.Wait(_b.Submit("logits"));
             Cpu.CpuProfiler.Stop("gpu.wait-logits", t0);
-            new ReadOnlySpan<float>(_readback.MappedPointer, count * vocab)
-                .CopyTo(logits.Slice(done * vocab, count * vocab));
+            if (stride == vocab)
+            {
+                new ReadOnlySpan<float>(_readback.MappedPointer, count * vocab)
+                    .CopyTo(logits.Slice(done * vocab, count * vocab));
+            }
+            else
+            {
+                for (int r = 0; r < count; r++)
+                {
+                    new ReadOnlySpan<float>((float*)_readback.MappedPointer + (long)r * stride, vocab)
+                        .CopyTo(logits.Slice((done + r) * vocab, vocab));
+                }
+            }
             done += count;
         }
     }

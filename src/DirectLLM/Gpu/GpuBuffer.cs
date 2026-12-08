@@ -223,15 +223,16 @@ public sealed class GpuArena : IDisposable
 {
     public const ulong Alignment = 256;
     public const ulong TailPadding = 16;
+    public const ulong DefaultChunkSize = 1UL << 30;
 
     private readonly GpuDevice _device;
     private readonly ulong _chunkSize;
     private readonly string _name;
     private readonly List<GpuBuffer> _chunks = new();
     private GpuBuffer? _current;
-    private ulong _used;
+    private Cursor _cursor;
 
-    public GpuArena(GpuDevice device, string name, ulong chunkSize = 1UL << 30)
+    public GpuArena(GpuDevice device, string name, ulong chunkSize = DefaultChunkSize)
     {
         _device = device;
         _name = name;
@@ -240,11 +241,17 @@ public sealed class GpuArena : IDisposable
 
     /// <summary>Bytes the caller still expects to allocate; new chunks are sized
     /// to fit them instead of a whole <c>chunkSize</c> (no waste in the last chunk).</summary>
-    public ulong ExpectedBytes { get; set; }
+    public ulong ExpectedBytes
+    {
+        get => _cursor.Expected;
+        set => _cursor.Expected = value;
+    }
 
     /// <summary>Upper bound of the arena bytes <paramref name="bytes"/> will take
     /// (padding plus worst-case alignment), for <see cref="ExpectedBytes"/>.</summary>
-    public static ulong Footprint(ulong bytes) => ((bytes + TailPadding + 15) & ~15UL) + Alignment;
+    public static ulong Footprint(ulong bytes) => Padded(bytes) + Alignment;
+
+    private static ulong Padded(ulong bytes) => (bytes + TailPadding + 15) & ~15UL;
 
     /// <summary>Bytes handed out (including alignment and padding).</summary>
     public ulong AllocatedBytes { get; private set; }
@@ -254,31 +261,87 @@ public sealed class GpuArena : IDisposable
 
     public IReadOnlyList<GpuBuffer> Chunks => _chunks;
 
+    /// <summary>Allocation state shared by <see cref="Allocate"/> and <see cref="Simulate"/>, so the planner's
+    /// estimate follows exactly the same chunking: the unused tail of a chunk when the next tensor does not fit,
+    /// and dedicated buffers for oversized tensors (which also count against <see cref="ExpectedBytes"/>).</summary>
+    private struct Cursor
+    {
+        public ulong Expected;
+        public ulong Used;
+        public ulong ChunkBytes; // size of the current chunk, 0 = none
+
+        /// <summary>Places a request: the bytes of a new buffer to create (0 = it fits the current chunk), whether
+        /// that buffer is dedicated to the request, and the offset in the chunk.</summary>
+        public (ulong NewBuffer, bool Dedicated, ulong Offset) Place(ulong bytes, ulong chunkSize)
+        {
+            ulong padded = Padded(bytes);
+            ulong expected = Expected; // still includes this request
+            Expected = Expected > Footprint(bytes) ? Expected - Footprint(bytes) : 0;
+            if (padded > chunkSize)
+            {
+                return (padded, true, 0);
+            }
+            ulong offset = (Used + Alignment - 1) & ~(Alignment - 1);
+            ulong created = 0;
+            if (ChunkBytes == 0 || offset + padded > ChunkBytes)
+            {
+                ulong size = expected > 0 ? Math.Clamp(expected, padded, chunkSize) : chunkSize;
+                created = (size + 15) & ~15UL; // what CreateBuffer rounds to
+                ChunkBytes = created;
+                offset = 0;
+            }
+            Used = offset + padded;
+            return (created, false, offset);
+        }
+    }
+
+    /// <summary>Device bytes an arena with <paramref name="chunkSize"/> reserves for these requests, made in this
+    /// order with <see cref="ExpectedBytes"/> set to the sum of their <see cref="Footprint"/>s (as
+    /// <see cref="GpuModel"/> does): chunks, including the unused tail of each, plus dedicated buffers.</summary>
+    public static ulong Simulate(IEnumerable<ulong> requests, ulong chunkSize = DefaultChunkSize)
+    {
+        ulong[] list = requests as ulong[] ?? requests.ToArray();
+        var cursor = new Cursor();
+        foreach (ulong r in list)
+        {
+            cursor.Expected += Footprint(r);
+        }
+        ulong reserved = 0;
+        foreach (ulong r in list)
+        {
+            (ulong created, bool dedicated, _) = cursor.Place(r, chunkSize);
+            reserved += dedicated ? (created + 15) & ~15UL : created;
+        }
+        return reserved;
+    }
+
     /// <summary>Reserve <paramref name="bytes"/> (plus padding). The returned
     /// range includes the padding.</summary>
     public GpuBufferRange Allocate(ulong bytes, string name)
     {
-        ulong padded = (bytes + TailPadding + 15) & ~15UL;
-        if (padded > _chunkSize)
+        Cursor next = _cursor;
+        (ulong created, bool dedicated, ulong offset) = next.Place(bytes, _chunkSize);
+        ulong padded = Padded(bytes);
+        GpuBufferRange range;
+        if (dedicated)
         {
             // Oversized tensors get a dedicated buffer.
             GpuBuffer own = _device.CreateBuffer(padded, GpuBufferKind.Device, $"{_name}:{name}");
             _chunks.Add(own);
-            AllocatedBytes += padded;
-            return own.Slice(0, padded);
+            range = own.Slice(0, padded);
         }
-        ulong offset = (_used + Alignment - 1) & ~(Alignment - 1);
-        if (_current is null || offset + padded > _current.Size)
+        else
         {
-            ulong size = ExpectedBytes > 0 ? Math.Clamp(ExpectedBytes, padded, _chunkSize) : _chunkSize;
-            _current = _device.CreateBuffer(size, GpuBufferKind.Device, $"{_name}#{_chunks.Count}");
-            _chunks.Add(_current);
-            offset = 0;
+            if (created > 0)
+            {
+                _current = _device.CreateBuffer(created, GpuBufferKind.Device, $"{_name}#{_chunks.Count}");
+                _chunks.Add(_current);
+            }
+            range = _current!.Slice(offset, padded);
         }
-        _used = offset + padded;
+        _cursor = next; // only once the allocation succeeded
         AllocatedBytes += padded;
-        ExpectedBytes = ExpectedBytes > Footprint(bytes) ? ExpectedBytes - Footprint(bytes) : 0;
-        return _current.Slice(offset, padded);
+        return range;
     }
 
     public void Dispose()
@@ -289,5 +352,6 @@ public sealed class GpuArena : IDisposable
         }
         _chunks.Clear();
         _current = null;
+        _cursor = default;
     }
 }

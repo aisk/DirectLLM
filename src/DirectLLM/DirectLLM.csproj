@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="DirectLLM.Tests" />
+    <InternalsVisibleTo Include="DirectLLM.Server.Tests" />
     <EmbeddedResource Include="Gpu\Shaders\**\*.hlsl" LogicalName="DirectLLM.Shaders.%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
