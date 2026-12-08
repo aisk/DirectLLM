@@ -83,7 +83,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
         try
         {
             int nEmbd = config.EmbeddingLength;
-            int nFf = Math.Max(config.FeedForwardLength, config.ExpertFeedForwardLength);
+            int nFf = DenseFfnScratch(config);
             ulong b = (ulong)MaxBatch * 4;
             Hidden = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Device, "hidden");
             Norm = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Device, "norm");
@@ -109,11 +109,14 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
         }
     }
 
+    /// <summary>Columns of the dense FFN gate/up scratch (MoE blocks keep their own, see <see cref="GpuMoeShared"/>).</summary>
+    private static int DenseFfnScratch(ModelConfig config) => config.IsMoe ? 4 : config.FeedForwardLength;
+
     /// <summary>Scratch bytes this backend allocates besides weights and KV.</summary>
     public static ulong ScratchBytes(ModelConfig config, int maxBatch)
     {
         ulong b = (ulong)Math.Max(1, maxBatch) * 4;
-        int nFf = Math.Max(config.FeedForwardLength, config.ExpertFeedForwardLength);
+        int nFf = DenseFfnScratch(config);
         int slots = Math.Max(65536, maxBatch * config.HeadCount);
         return b * (ulong)(2 * config.EmbeddingLength + 2 * config.QDim + 2 * config.KvDim + 2 * nFf) +
                GpuKernels.AttentionPartialBytes(slots, config.HeadDim);

@@ -47,6 +47,9 @@ public sealed class Transformer : IDisposable
     /// and the hidden state of the current chunk.</summary>
     public Action<string, HiddenState>? Trace { get; set; }
 
+    /// <summary>Counters of the routed-expert machinery when MoE layers run on a device with an expert cache.</summary>
+    public ExpertStats? ExpertStats { get; set; }
+
     public KvCache CreateKvCache(int capacity) => new(Attention, capacity);
 
     /// <summary>Runs <paramref name="tokens"/> at positions [kv.Length, kv.Length + n) and appends them to the cache.

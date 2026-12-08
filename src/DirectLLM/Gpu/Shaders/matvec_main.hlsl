@@ -38,6 +38,17 @@
 #define ACC 0
 #endif
 #define GROUP_SIZE (TPR * RPG)
+// Hooks for matvec_expert.hlsl: YB = byte offset of the output row block,
+// MATVEC_PROLOGUE(gid) runs first in main (selects the expert slot).
+#ifndef YB
+#define YB 0u
+#endif
+#ifndef MATVEC_ACTIVE
+#define MATVEC_ACTIVE true
+#endif
+#ifndef MATVEC_PROLOGUE
+#define MATVEC_PROLOGUE(gid)
+#endif
 
 #if NR > TPR && TPR > 1
 #error NR must not exceed TPR (the final store uses one lane per row)
@@ -49,9 +60,9 @@
 void store_row(uint row, float v)
 {
 #if ACC
-    v += asfloat(Y.Load(row * 4u));
+    v += asfloat(Y.Load(YB + row * 4u));
 #endif
-    Y.Store(row * 4u, asuint(v));
+    Y.Store(YB + row * 4u, asuint(v));
 }
 
 #if TPR > 1
@@ -62,12 +73,13 @@ groupshared float partial[NR][GROUP_SIZE];
 [numthreads(GROUP_SIZE, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 {
+    MATVEC_PROLOGUE(gid);
     uint local_group = gi / TPR;
     uint lane = gi % TPR;
     uint row0 = ((gid.y * groups_x + gid.x) * RPG + local_group) * NR;
     float acc[NR];
     [unroll] for (uint r = 0; r < NR; r++) acc[r] = 0;
-    if (row0 < n_out)
+    if (row0 < n_out && MATVEC_ACTIVE)
     {
         rows_partial(row0, lane, acc);
     }

@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Text;
 using DirectLLM.Gguf;
+using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
@@ -27,6 +28,10 @@ public static class Program
     private static readonly Option<int> GpuLayersOpt = new("--gpu-layers", "-ngl") { Description = "Layers on the GPU, from the first (-1 = all that fit)", DefaultValueFactory = _ => -1 };
     private static readonly Option<int> AdapterOpt = new("--adapter") { Description = "DXGI adapter index (-1 = first hardware GPU)", DefaultValueFactory = _ => -1 };
     private static readonly Option<double> HogOpt = new("--hog") { Description = "Occupy this many GiB of VRAM first (simulate a smaller card)" };
+    private static readonly Option<string> ExpertsOpt = new("--experts") { Description = "MoE experts of GPU layers: auto, resident, cache or cpu", DefaultValueFactory = _ => "auto" };
+    private static readonly Option<int> ExpertSlotsOpt = new("--expert-slots") { Description = "Cap on VRAM expert cache slots (0 = as many as fit)" };
+    private static readonly Option<ExpertMissPolicy> MissOpt = new("--miss") { Description = "Expert cache misses in decode: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Upload };
+    private static readonly Option<ExpertMissPolicy> PrefillMissOpt = new("--prefill-miss") { Description = "Expert cache misses in prefill: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Upload };
 
     public static int Main(string[] args)
     {
@@ -39,6 +44,7 @@ public static class Program
         root.Subcommands.Add(ChatCommand());
         root.Subcommands.Add(ParityCommand());
         root.Subcommands.Add(ServeCommand());
+        root.Subcommands.Add(PlanCommand());
         return root.Parse(args).Invoke();
     }
 
@@ -107,7 +113,16 @@ public static class Program
     }
 
     /// <summary>The device options shared by every command that loads a model.</summary>
-    private static readonly Option[] DeviceOptions = [BackendOpt, GpuLayersOpt, AdapterOpt, HogOpt];
+    private static readonly Option[] DeviceOptions = [BackendOpt, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt, PrefillMissOpt];
+
+    private static ExpertMode? ParseExperts(string? s) => s?.ToLowerInvariant() switch
+    {
+        null or "" or "auto" => null,
+        "resident" => ExpertMode.Resident,
+        "cache" => ExpertMode.Cache,
+        "cpu" => ExpertMode.Cpu,
+        _ => throw new ArgumentException($"--experts: expected auto, resident, cache or cpu, got '{s}'"),
+    };
 
     private static EngineOptions DeviceEngineOptions(ParseResult r, EngineOptions options) => options with
     {
@@ -115,6 +130,10 @@ public static class Program
         GpuLayers = r.GetValue(GpuLayersOpt),
         AdapterIndex = r.GetValue(AdapterOpt),
         VramHog = (long)(r.GetValue(HogOpt) * (1L << 30)),
+        ExpertMode = ParseExperts(r.GetValue(ExpertsOpt)),
+        MaxExpertSlots = r.GetValue(ExpertSlotsOpt),
+        DecodeMissPolicy = r.GetValue(MissOpt),
+        PrefillMissPolicy = r.GetValue(PrefillMissOpt),
     };
 
     private static Command WithDeviceOptions(Command cmd)
@@ -216,6 +235,10 @@ public static class Program
             }
             Console.WriteLine();
             PrintStats(session.LastStats);
+            if (engine.ExpertStats is { } total)
+            {
+                Console.Error.WriteLine($"expert cache total: {total}, {total.Syncs} route syncs");
+            }
             if (DirectLLM.Cpu.CpuProfiler.Enabled)
             {
                 Console.Error.WriteLine(DirectLLM.Cpu.CpuProfiler.Report());
@@ -295,6 +318,71 @@ public static class Program
         Console.Error.WriteLine(
             $"prompt: {s.PromptTokens} tokens ({s.ReusedTokens} reused) in {s.PrefillSeconds:F2}s = {s.PrefillTokensPerSecond:F1} tok/s | " +
             $"decode: {s.GeneratedTokens} tokens, {s.DecodeTokensPerSecond:F2} tok/s | finish: {s.FinishReason?.ToString().ToLowerInvariant()}");
+        if (s.PrefillExperts is { } p)
+        {
+            Console.Error.WriteLine($"prefill {p}");
+        }
+        if (s.DecodeExperts is { } d)
+        {
+            Console.Error.WriteLine($"decode {d}");
+        }
+    }
+
+    private static Command PlanCommand()
+    {
+        var cmd = new Command("plan", "Print the placement plan (VRAM / RAM / SSD tiers) without loading weights") { Model, Ctx, Batch, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt };
+        cmd.SetAction(r =>
+        {
+            using GgufFile f = GgufFile.Open(r.GetValue(Model)!);
+            var inventory = ModelInventory.FromGguf(f);
+            ModelConfig c = inventory.Config;
+            HardwareInfo hw;
+            DirectLLM.Gpu.GpuDevice? device = null;
+            IDisposable? hog = null;
+            try
+            {
+                if (DirectLLM.Gpu.GpuDevice.IsHardwareAvailable())
+                {
+                    device = new DirectLLM.Gpu.GpuDevice(new DirectLLM.Gpu.GpuDeviceOptions { AdapterIndex = r.GetValue(AdapterOpt) });
+                    double hogGiB = r.GetValue(HogOpt);
+                    if (hogGiB > 0)
+                    {
+                        hog = device.HoldVideoMemory((ulong)(hogGiB * (1L << 30)));
+                    }
+                }
+                hw = HardwareInfo.Probe(device);
+            }
+            finally
+            {
+                hog?.Dispose();
+                device?.Dispose();
+            }
+            static string G(ulong b) => $"{b / (1024.0 * 1024 * 1024):F2} GiB";
+            Console.WriteLine($"Model: {c.Name} ({c.Architecture}), {c.LayerCount} layers" +
+                (c.IsMoe ? $", {c.ExpertCount} experts top-{c.ExpertUsedCount}" : "") + $", file {G(inventory.FileBytes)}");
+            ulong attn = inventory.AttentionBytes.Aggregate(0UL, (a, b) => a + b);
+            ulong ffn = inventory.FfnBytes.Aggregate(0UL, (a, b) => a + b);
+            ulong moe = inventory.MoeSharedBytes.Aggregate(0UL, (a, b) => a + b);
+            Console.WriteLine($"Inventory: attention {G(attn)}, dense ffn {G(ffn)}, router+norms {G(moe)}, experts {G(inventory.TotalExpertBytes)}" +
+                (c.IsMoe ? $" ({inventory.ExpertBytes.Max() / 1024} KiB each)" : "") +
+                $", embeddings {G(inventory.EmbeddingBytes)}, head {G(inventory.HeadTensorBytes)}");
+            Console.WriteLine($"Hardware: {hw.Adapter}, VRAM budget {G(hw.VramBudget)} (used {G(hw.VramUsage)}), RAM {G(hw.RamAvailable)} free of {G(hw.RamTotal)}");
+            if (inventory.FileBytes > hw.RamAvailable)
+            {
+                Console.WriteLine($"Note: the file is larger than free RAM: cold parts are read from the SSD on demand");
+            }
+            PlacementPlan plan = PlacementSolver.Solve(inventory, hw, new PlanOptions
+            {
+                GpuLayers = r.GetValue(GpuLayersOpt),
+                ContextSize = Math.Clamp(r.GetValue(Ctx), 16, c.ContextLength),
+                MaxBatch = r.GetValue(Batch),
+                ExpertMode = ParseExperts(r.GetValue(ExpertsOpt)),
+                MaxExpertSlots = r.GetValue(ExpertSlotsOpt),
+                DecodeMissPolicy = r.GetValue(MissOpt),
+            });
+            Console.WriteLine(plan.Describe());
+        });
+        return cmd;
     }
 
     private static Command ChatCommand()
