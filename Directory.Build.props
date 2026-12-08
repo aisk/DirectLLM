@@ -6,6 +6,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>latest</LangVersion>
     <!-- A checkout of Vortice.Windows next to this repository (same as NaiveDiffusion). -->
-    <VorticeRoot Condition="'$(VorticeRoot)' == ''">$(MSBuildThisFileDirectory)..\Vortice.Windows\src\</VorticeRoot>
+    <VorticeRoot Condition="'$(VorticeRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Vortice.Windows\src')">$(MSBuildThisFileDirectory)..\Vortice.Windows\src\</VorticeRoot>
+    <!-- Agent worktrees live in DirectLLM\.claude\worktrees\<name>\. -->
+    <VorticeRoot Condition="'$(VorticeRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\..\..\Vortice.Windows\src')">$(MSBuildThisFileDirectory)..\..\..\..\Vortice.Windows\src\</VorticeRoot>
   </PropertyGroup>
 </Project>
