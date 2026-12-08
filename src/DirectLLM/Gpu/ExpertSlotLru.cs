@@ -1,13 +1,14 @@
 namespace DirectLLM.Gpu;
 
 /// <summary>Slot bookkeeping of the VRAM expert cache: which (layer, expert) key occupies which slot, an O(1)
-/// intrusive LRU list over the slots, and per-batch pinning. Device independent (unit tested on its own).
+/// intrusive LRU list over the used slots, a stack of free slots, and per-batch pinning. Device independent (unit
+/// tested on its own).
 ///
 /// Protocol per MoE layer batch: <see cref="BeginBatch"/> unpins everything; <see cref="TryHit"/> every selected
 /// expert first (hits are pinned and become most recently used); then <see cref="Allocate"/> a slot for each miss,
-/// which evicts the least recently used unpinned slot (free slots first) and pins the new one. Pinned slots are
-/// never evicted within the batch, so the hits a batch relies on stay valid while its misses are uploaded.
-/// Pinned slots always sit at the MRU end, so eviction takes the tail in O(1).</summary>
+/// which takes a free slot or evicts the least recently used unpinned one, and pins it. Pinned slots are never
+/// evicted within the batch, so the hits a batch relies on stay valid while its misses are uploaded. Pinned slots
+/// always sit at the MRU end, so eviction takes the tail in O(1).</summary>
 public sealed class ExpertSlotLru
 {
     private readonly int[] _slotOfKey;
@@ -15,6 +16,9 @@ public sealed class ExpertSlotLru
     private readonly int[] _prev;
     private readonly int[] _next;
     private readonly long[] _pinnedIn;
+    private readonly int[] _free;
+    private readonly List<int> _scanned = new();
+    private int _freeCount;
     private int _head = -1; // most recently used
     private int _tail = -1; // least recently used
     private long _batch = 1;
@@ -33,11 +37,13 @@ public sealed class ExpertSlotLru
         _prev = new int[slots];
         _next = new int[slots];
         _pinnedIn = new long[slots];
-        // Free slots form the list in slot order, slot 0 at the LRU end (used first).
-        for (int s = slots - 1; s >= 0; s--)
+        _free = new int[slots];
+        // Free slots are handed out in slot order.
+        for (int s = 0; s < slots; s++)
         {
-            PushFront(s);
+            _free[s] = slots - 1 - s;
         }
+        _freeCount = slots;
     }
 
     public int Capacity { get; }
@@ -48,15 +54,25 @@ public sealed class ExpertSlotLru
     public int Pinned { get; private set; }
 
     /// <summary>Slots that hold a key.</summary>
-    public int Used { get; private set; }
+    public int Used => Capacity - _freeCount;
 
     public long Hits { get; private set; }
     public long Misses { get; private set; }
     public long Evictions { get; private set; }
 
-    /// <summary>Starts a batch: unpins every slot.</summary>
+    /// <summary>Starts a batch: unpins every slot. Slots filled by a scan allocation in the previous batch move to the
+    /// LRU end (see <see cref="Allocate"/>).</summary>
     public void BeginBatch()
     {
+        foreach (int s in _scanned)
+        {
+            if (_keyOfSlot[s] >= 0 && s != _tail)
+            {
+                Unlink(s);
+                PushBack(s);
+            }
+        }
+        _scanned.Clear();
         _batch++;
         Pinned = 0;
     }
@@ -77,43 +93,57 @@ public sealed class ExpertSlotLru
             return false;
         }
         Hits++;
-        Touch(slot);
+        Pin(slot);
+        Unlink(slot);
+        PushFront(slot);
         return true;
     }
 
     /// <summary>Takes a slot for a missing <paramref name="key"/>: a free slot, else the least recently used
     /// unpinned one (its key is returned in <paramref name="evictedKey"/>, -1 if it was free). The slot is pinned and
-    /// most recently used. Returns -1 when every slot is pinned (the caller must handle the key another way).</summary>
-    public int Allocate(int key, out int evictedKey)
+    /// most recently used. Returns -1 when every slot is pinned (the caller must handle the key another way).
+    ///
+    /// <paramref name="scan"/> (prefill): the new entry is demoted to the LRU end once its batch is over, so it is
+    /// the next victim unless it is hit again. A prefill sweeps every expert of every layer in order; with more
+    /// experts than slots, plain LRU evicts exactly the experts the next chunk needs first (0% hits), while
+    /// demoting scan inserts keeps the older entries resident and streams the rest through a few slots.</summary>
+    public int Allocate(int key, out int evictedKey, bool scan = false)
     {
         if (_slotOfKey[key] >= 0)
         {
             throw new InvalidOperationException($"key {key} is already cached in slot {_slotOfKey[key]}");
         }
         evictedKey = -1;
-        int slot = _tail;
-        if (slot < 0 || IsPinned(slot))
+        int slot;
+        if (_freeCount > 0)
         {
-            return -1; // everything pinned: pinned slots are always at the MRU end
-        }
-        Misses++;
-        evictedKey = _keyOfSlot[slot];
-        if (evictedKey >= 0)
-        {
-            _slotOfKey[evictedKey] = -1;
-            Evictions++;
+            slot = _free[--_freeCount];
         }
         else
         {
-            Used++;
+            slot = _tail;
+            if (slot < 0 || IsPinned(slot))
+            {
+                return -1; // everything pinned: pinned slots are always at the MRU end
+            }
+            evictedKey = _keyOfSlot[slot];
+            _slotOfKey[evictedKey] = -1;
+            Evictions++;
+            Unlink(slot);
         }
+        Misses++;
         _keyOfSlot[slot] = key;
         _slotOfKey[key] = slot;
-        Touch(slot);
+        Pin(slot);
+        PushFront(slot);
+        if (scan)
+        {
+            _scanned.Add(slot);
+        }
         return slot;
     }
 
-    /// <summary>Forgets <paramref name="key"/> (e.g. its upload failed): the slot becomes free and least recently used.</summary>
+    /// <summary>Forgets <paramref name="key"/> (e.g. its upload failed): its slot becomes free.</summary>
     public void Invalidate(int key)
     {
         int slot = _slotOfKey[key];
@@ -123,17 +153,16 @@ public sealed class ExpertSlotLru
         }
         _slotOfKey[key] = -1;
         _keyOfSlot[slot] = -1;
-        Used--;
         if (IsPinned(slot))
         {
             _pinnedIn[slot] = 0;
             Pinned--;
         }
         Unlink(slot);
-        PushBack(slot);
+        _free[_freeCount++] = slot;
     }
 
-    /// <summary>Slots from least to most recently used (for tests and diagnostics).</summary>
+    /// <summary>Used slots from least to most recently used (for tests and diagnostics).</summary>
     public IEnumerable<int> LruOrder()
     {
         for (int s = _tail; s >= 0; s = _prev[s])
@@ -142,17 +171,12 @@ public sealed class ExpertSlotLru
         }
     }
 
-    private void Touch(int slot)
+    private void Pin(int slot)
     {
         if (!IsPinned(slot))
         {
             _pinnedIn[slot] = _batch;
             Pinned++;
-        }
-        if (slot != _head)
-        {
-            Unlink(slot);
-            PushFront(slot);
         }
     }
 

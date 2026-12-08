@@ -55,7 +55,7 @@ public sealed record EngineOptions
     public int MaxExpertSlots { get; init; }
 
     /// <summary>Expert cache misses in decode: upload into VRAM, or compute on the CPU.</summary>
-    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Upload;
+    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
 
     /// <summary>Expert cache misses in prefill.</summary>
     public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;

@@ -50,14 +50,15 @@ public class ParityTests(ITestOutputHelper output)
     }
 
     internal static ParityReport Run(ITestOutputHelper output, string model, int ctx, int chunks,
-        ComputeBackend backend = ComputeBackend.Cpu, int gpuLayers = -1)
+        ComputeBackend backend = ComputeBackend.Cpu, int gpuLayers = -1, Func<EngineOptions, EngineOptions>? configure = null)
     {
         TestModels.Require(model);
         var reference = new LlamaLogitsFile(ReferenceFile(model, ctx, chunks));
-        using Engine engine = Engine.Load(model, new EngineOptions
+        var options = new EngineOptions
         {
             ContextSize = ctx, BatchSize = ctx, Backend = backend, GpuLayers = gpuLayers, Log = output.WriteLine,
-        });
+        };
+        using Engine engine = Engine.Load(model, configure?.Invoke(options) ?? options);
         if (backend == ComputeBackend.Gpu)
         {
             Assert.Equal(ComputeBackend.Gpu, engine.Backend);
