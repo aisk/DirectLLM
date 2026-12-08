@@ -4,8 +4,9 @@ namespace DirectLLM.Cpu;
 
 /// <summary>A persistent pool of worker threads for data-parallel kernels.
 /// <see cref="Run"/> calls the job once per worker (the caller is worker 0) and returns when all are done.
-/// Workers hot-spin for a short while after each job (decode issues hundreds of small jobs per token),
-/// then sleep on a monitor until the next job.</summary>
+/// Workers hot-spin for a short while after each job (decode issues hundreds of small jobs per token), then spin
+/// politely (yielding), then sleep on a monitor until the next job. The caller waits the same way, so an
+/// oversubscribed machine degrades instead of collapsing.</summary>
 public sealed class CpuThreadPool : IDisposable
 {
     /// <summary>A job: (worker index, worker count).</summary>
@@ -19,7 +20,8 @@ public sealed class CpuThreadPool : IDisposable
     private int _sleepers;
     private volatile bool _disposed;
     private Exception? _error;
-    private static readonly long SpinTicks = Stopwatch.Frequency / 500; // 2 ms
+    private static readonly long SpinTicks = Stopwatch.Frequency / 500; // 2 ms: workers block after this
+    private static readonly long HotSpinTicks = Stopwatch.Frequency / 20_000; // 50 us of pure spinning, then yield
 
     public int Threads { get; }
 
@@ -40,8 +42,11 @@ public sealed class CpuThreadPool : IDisposable
         }
     }
 
-    /// <summary>Default worker count: physical cores (logical / 2 when SMT is likely).</summary>
-    public static int DefaultThreads => Math.Max(1, Environment.ProcessorCount >= 8 ? Environment.ProcessorCount / 2 : Environment.ProcessorCount);
+    /// <summary>Default worker count: physical performance cores (P-cores on hybrid CPUs) where the OS reports
+    /// them, else half the logical processors.</summary>
+    public static int DefaultThreads { get; } = CpuTopology.PerformanceCoreCount() is int n and > 0
+        ? Math.Min(n, Environment.ProcessorCount)
+        : Math.Max(1, Environment.ProcessorCount / 2);
 
     public void Run(Job job)
     {
@@ -73,20 +78,34 @@ public sealed class CpuThreadPool : IDisposable
             local = e;
         }
 
-        var spin = new SpinWait();
+        long start = Stopwatch.GetTimestamp();
+        int spins = 0;
         while (Volatile.Read(ref _pending) != 0)
         {
-            if (spin.Count < 64)
+            if (_disposed)
+            {
+                WaitForWorkersAfterDispose();
+                break;
+            }
+            // Bounded hot spin, then give the time slice to other ready threads (the workers, when oversubscribed).
+            if (++spins < 64 || Stopwatch.GetTimestamp() - start < HotSpinTicks)
             {
                 Thread.SpinWait(20);
-                spin.SpinOnce(-1);
+            }
+            else if ((spins & 1) == 0)
+            {
+                Thread.Yield();
             }
             else
             {
-                Thread.SpinWait(50);
+                Thread.Sleep(0);
             }
         }
         _job = null;
+        if (Volatile.Read(ref _pending) != 0)
+        {
+            throw new ObjectDisposedException(nameof(CpuThreadPool), "The pool was disposed while a job was running");
+        }
         if (local != null)
         {
             throw local;
@@ -170,10 +189,24 @@ public sealed class CpuThreadPool : IDisposable
             // Hot spin for a while, then sleep.
             long start = Stopwatch.GetTimestamp();
             int spins = 0;
+            bool polite = false;
             while (Volatile.Read(ref _generation) == seen && !_disposed)
             {
-                Thread.SpinWait(30);
-                if ((++spins & 255) == 0 && Stopwatch.GetTimestamp() - start > SpinTicks)
+                if (polite)
+                {
+                    Thread.Yield();
+                }
+                else
+                {
+                    Thread.SpinWait(30);
+                }
+                if ((++spins & 63) != 0)
+                {
+                    continue;
+                }
+                long elapsed = Stopwatch.GetTimestamp() - start;
+                polite = elapsed > HotSpinTicks;
+                if (elapsed > SpinTicks)
                 {
                     lock (_lock)
                     {
@@ -187,9 +220,10 @@ public sealed class CpuThreadPool : IDisposable
                     break;
                 }
             }
-            if (_disposed)
+            // A job published before Dispose is still run, so a concurrent Run completes instead of hanging.
+            if (Volatile.Read(ref _generation) == seen)
             {
-                return;
+                return; // disposed and idle
             }
             seen = Volatile.Read(ref _generation);
             Job? job = _job;
@@ -202,6 +236,22 @@ public sealed class CpuThreadPool : IDisposable
                 _error = e;
             }
             Interlocked.Decrement(ref _pending);
+            if (_disposed)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Run saw Dispose: wait until every worker has exited so none still runs the job when Run returns.</summary>
+    private void WaitForWorkersAfterDispose()
+    {
+        foreach (Thread t in _threads)
+        {
+            if (t != Thread.CurrentThread)
+            {
+                t.Join();
+            }
         }
     }
 
@@ -218,7 +268,10 @@ public sealed class CpuThreadPool : IDisposable
         }
         foreach (Thread t in _threads)
         {
-            t.Join();
+            if (t != Thread.CurrentThread)
+            {
+                t.Join();
+            }
         }
     }
 }
