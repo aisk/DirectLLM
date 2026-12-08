@@ -1202,7 +1202,7 @@ public sealed unsafe class GpuDevice : IDisposable
         {
             int chunk = (int)Math.Min((ulong)(data.Length - done), StagingChunk);
             TransferSlot slot = NextTransferSlot("upload");
-            slot.Upload ??= CreateBuffer(StagingChunk, GpuBufferKind.Upload, "upload-staging");
+            slot.Upload ??= CreateBuffer(StagingChunk, GpuBufferKind.HostVisible, "upload-staging"); // write-combined
             data.Slice(done, chunk).CopyTo(slot.Upload.AsSpan(0, chunk));
             slot.List.CopyBufferRegion(destination.Resource, destinationOffset + (ulong)done, slot.Upload.Resource, 0,
                 (ulong)chunk);

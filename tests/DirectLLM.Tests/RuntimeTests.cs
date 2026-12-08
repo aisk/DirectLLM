@@ -1,4 +1,4 @@
-using DirectLLM.Cpu;
+﻿using DirectLLM.Cpu;
 using DirectLLM.Runtime;
 
 namespace DirectLLM.Tests;
@@ -97,29 +97,64 @@ public class ThreadPoolTests
     }
 }
 
-/// <summary>End-to-end tests on Qwen3-0.6B-Q8_0. One engine per class.</summary>
-public sealed class EngineFixture : IDisposable
+/// <summary>End-to-end tests on Qwen3-0.6B-Q8_0. One engine per class and backend.</summary>
+public abstract class EngineFixtureBase : IDisposable
 {
     public Engine? Engine { get; }
+    public ComputeBackend Backend { get; }
+    private readonly string? _error;
 
-    public EngineFixture()
+    protected EngineFixtureBase(ComputeBackend backend)
     {
-        if (File.Exists(TestModels.Qwen3_06B))
+        Backend = backend;
+        if (!File.Exists(TestModels.Qwen3_06B))
         {
-            Engine = Engine.Load(TestModels.Qwen3_06B, new EngineOptions { ContextSize = 512, BatchSize = 128 });
+            _error = $"{TestModels.Qwen3_06B} not found";
+            return;
         }
+        if (backend == ComputeBackend.Gpu && (Environment.GetEnvironmentVariable("DLLM_NO_GPU") == "1" || !DirectLLM.Gpu.GpuDevice.IsHardwareAvailable()))
+        {
+            _error = "no D3D12 GPU";
+            return;
+        }
+        Engine = Engine.Load(TestModels.Qwen3_06B, Options(512) with { BatchSize = 128 });
     }
+
+    public EngineOptions Options(int ctx) => new() { ContextSize = ctx, Backend = Backend };
 
     public Engine Require()
     {
-        Skip.If(Engine == null, $"{TestModels.Qwen3_06B} not found");
+        Skip.If(Engine == null, _error ?? "no engine");
         return Engine!;
     }
 
     public void Dispose() => Engine?.Dispose();
 }
 
-public class EndToEndTests(EngineFixture fixture, Xunit.Abstractions.ITestOutputHelper output) : IClassFixture<EngineFixture>
+public sealed class EngineFixture() : EngineFixtureBase(ComputeBackend.Cpu);
+
+public sealed class GpuEngineFixture() : EngineFixtureBase(ComputeBackend.Gpu);
+
+public class EndToEndTests(EngineFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
+    : EndToEndTestsBase(fixture, output), IClassFixture<EngineFixture>;
+
+/// <summary>The same end-to-end checks with every layer and the output head on the GPU.</summary>
+[Collection("gpu")]
+public class GpuEndToEndTests(GpuEngineFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
+    : EndToEndTestsBase(fixture, output), IClassFixture<GpuEngineFixture>
+{
+    [SkippableFact]
+    public void RunsOnTheGpu()
+    {
+        Engine engine = fixture.Require();
+        Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        Assert.NotNull(engine.Placement);
+        Assert.True(engine.Placement!.HeadOnGpu);
+        Assert.Equal(engine.Config.LayerCount, engine.Placement.GpuLayers);
+    }
+}
+
+public abstract class EndToEndTestsBase(EngineFixtureBase fixture, Xunit.Abstractions.ITestOutputHelper output)
 {
     /// <summary>llama-simple -m Qwen3-0.6B-Q8_0.gguf -n 32 "The capital of France is" (greedy).</summary>
     private const string LlamaSimpleReference =
@@ -183,8 +218,8 @@ public class EndToEndTests(EngineFixture fixture, Xunit.Abstractions.ITestOutput
     [SkippableFact]
     public void ContextOverflowStopsWithLength()
     {
-        Fixture06();
-        using Engine small = Engine.Load(TestModels.Qwen3_06B, new EngineOptions { ContextSize = 24 });
+        fixture.Require();
+        using Engine small = Engine.Load(TestModels.Qwen3_06B, fixture.Options(24));
         using Session s = small.CreateSession();
         List<int> prompt = small.Tokenizer.Encode("Count from one to one hundred: one, two, three,");
         var pieces = s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 1000 }).ToList();
@@ -223,6 +258,4 @@ public class EndToEndTests(EngineFixture fixture, Xunit.Abstractions.ITestOutput
         });
         Assert.Equal(3, n);
     }
-
-    private static void Fixture06() => TestModels.Require(TestModels.Qwen3_06B);
 }

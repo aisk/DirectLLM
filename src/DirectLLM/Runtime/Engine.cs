@@ -1,9 +1,25 @@
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
+using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Runtime;
+
+/// <summary>Where the model runs.</summary>
+public enum ComputeBackend
+{
+    /// <summary>GPU when a hardware D3D12 adapter is available and the model is dense, otherwise CPU; falls back to
+    /// the CPU if the GPU cannot be initialized.</summary>
+    Auto,
+
+    /// <summary>Everything on the CPU.</summary>
+    Cpu,
+
+    /// <summary>The first <see cref="EngineOptions.GpuLayers"/> layers on the GPU (all by default), the rest on the
+    /// CPU. MoE FFN blocks always stay on the CPU (attention of those layers runs on the GPU).</summary>
+    Gpu,
+}
 
 public sealed record EngineOptions
 {
@@ -18,6 +34,19 @@ public sealed record EngineOptions
 
     /// <summary>Receives warnings (e.g. a chat template that does not look like ChatML). Defaults to stderr.</summary>
     public Action<string>? Log { get; init; }
+
+    /// <summary>CPU, GPU, or pick automatically.</summary>
+    public ComputeBackend Backend { get; init; } = ComputeBackend.Auto;
+
+    /// <summary>Layers placed on the GPU, counted from the first (like llama.cpp -ngl); -1 = all that fit. The output
+    /// head runs on the GPU only when every layer does.</summary>
+    public int GpuLayers { get; init; } = -1;
+
+    /// <summary>DXGI adapter index (high-performance order); -1 = first hardware adapter.</summary>
+    public int AdapterIndex { get; init; } = -1;
+
+    /// <summary>Bytes of VRAM to occupy before loading, to simulate a smaller card (0 = none).</summary>
+    public long VramHog { get; init; }
 }
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
@@ -33,6 +62,15 @@ public sealed class Engine : IDisposable
     public bool ChatTemplateIsChatMl { get; }
     public int ContextSize { get; }
     public int Threads { get; }
+
+    /// <summary>The backend actually used (never Auto).</summary>
+    public ComputeBackend Backend { get; }
+
+    /// <summary>GPU placement when any layer runs on the GPU, else null.</summary>
+    public GpuPlacement? Placement { get; }
+
+    /// <summary>One-line description of where the model runs.</summary>
+    public string DeviceSummary => Placement is { } p ? $"gpu ({p})" : $"cpu ({Threads} threads)";
 
     private Engine(string path, EngineOptions options)
     {
@@ -51,7 +89,55 @@ public sealed class Engine : IDisposable
             }
             ContextSize = Math.Clamp(options.ContextSize, 16, Config.ContextLength);
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-            Model = CpuModel.Create(File, Config, Threads, options.BatchSize);
+
+            ComputeBackend backend = options.Backend;
+            if (backend == ComputeBackend.Auto)
+            {
+                if (options.GpuLayers == 0 || !GpuDevice.IsHardwareAvailable())
+                {
+                    backend = ComputeBackend.Cpu;
+                }
+                else if (Config.IsMoe)
+                {
+                    log("note: MoE layers run on the CPU (GPU MoE is not implemented yet); use --backend gpu to put " +
+                        "their attention on the GPU");
+                    backend = ComputeBackend.Cpu;
+                }
+                else
+                {
+                    backend = ComputeBackend.Gpu;
+                }
+            }
+
+            Transformer? model = null;
+            if (backend == ComputeBackend.Gpu && options.GpuLayers != 0)
+            {
+                var gpuOptions = new GpuModel.Options
+                {
+                    GpuLayers = options.GpuLayers,
+                    AdapterIndex = options.AdapterIndex,
+                    VramHog = options.VramHog,
+                    MaxBatch = options.BatchSize,
+                    ContextSize = ContextSize,
+                    Threads = Threads,
+                    Log = log,
+                };
+                try
+                {
+                    model = GpuModel.Create(File, Config, gpuOptions, out GpuPlacement placement);
+                    if (placement.GpuLayers > 0)
+                    {
+                        Placement = placement;
+                    }
+                }
+                catch (Exception e) when (options.Backend == ComputeBackend.Auto && e is not OperationCanceledException)
+                {
+                    log($"warning: GPU initialization failed ({e.Message}); running on the CPU");
+                    model = null;
+                }
+            }
+            Model = model ?? CpuModel.Create(File, Config, Threads, options.BatchSize);
+            Backend = Placement is null ? ComputeBackend.Cpu : ComputeBackend.Gpu;
         }
         catch
         {

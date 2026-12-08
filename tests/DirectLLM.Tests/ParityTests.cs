@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using DirectLLM.Runtime;
 using Xunit.Abstractions;
 
@@ -42,7 +42,7 @@ public class ParityTests(ITestOutputHelper output)
     {
         TestModels.Require(model);
         var reference = new LlamaLogitsFile(ReferenceFile(model, ctx, chunks));
-        using Engine engine = Engine.Load(model, new EngineOptions { ContextSize = ctx, BatchSize = ctx });
+        using Engine engine = Engine.Load(model, new EngineOptions { ContextSize = ctx, BatchSize = ctx, Backend = ComputeBackend.Cpu });
         ParityReport r = LogitsParity.Compare(engine, reference);
         output.WriteLine($"{Path.GetFileName(model)}: {r}");
         return r;

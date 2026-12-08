@@ -9,27 +9,78 @@ public enum BlockKind
     Moe,
 }
 
-/// <summary>The fp32 hidden state [n_tokens x n_embd] in host memory: the only contract between devices.
-/// Pinned, so executors may take pointers to it.</summary>
+/// <summary>A device that can hold the authoritative copy of a <see cref="HiddenState"/>.</summary>
+public interface IHiddenStateDevice
+{
+    /// <summary>Device name, matching <see cref="IBlockExecutor.Device"/> of its blocks.</summary>
+    string Device { get; }
+
+    /// <summary>Copies the device copy of <paramref name="hidden"/> into <paramref name="destination"/>
+    /// ([n_tokens x n_embd] host floats), waiting for the device as needed.</summary>
+    void Download(HiddenState hidden, Span<float> destination);
+}
+
+/// <summary>The fp32 hidden state [n_tokens x n_embd]: the only contract between devices. Pinned host memory, so
+/// executors may take pointers to it.
+///
+/// A device executor may keep the state on its device between consecutive blocks instead of copying it back after
+/// each one: it marks the state with <see cref="MarkOnDevice"/>, and every host accessor (<see cref="Data"/>,
+/// <see cref="Row"/>, <see cref="Span"/>, <see cref="Pointer"/>) first downloads it (<see cref="SyncToHost"/>).
+/// CPU executors therefore need no changes; a GPU->CPU boundary costs one download.</summary>
 public sealed class HiddenState
 {
-    public float[] Data { get; private set; }
-    public int NTokens { get; private set; }
-    public int NEmbd { get; }
+    private float[] _data;
+    private IHiddenStateDevice? _device;
 
     public HiddenState(int maxTokens, int nEmbd)
     {
         NEmbd = nEmbd;
-        Data = GC.AllocateArray<float>(Math.Max(1, maxTokens) * nEmbd, pinned: true);
+        _data = GC.AllocateArray<float>(Math.Max(1, maxTokens) * nEmbd, pinned: true);
     }
 
-    public int Capacity => Data.Length / NEmbd;
+    public int NTokens { get; private set; }
+    public int NEmbd { get; }
 
+    /// <summary>Host array (synchronized from the device first if needed).</summary>
+    public float[] Data
+    {
+        get
+        {
+            SyncToHost();
+            return _data;
+        }
+    }
+
+    public int Capacity => _data.Length / NEmbd;
+
+    /// <summary>The device holding the authoritative copy, or null when the host copy is current.</summary>
+    public IHiddenStateDevice? DeviceOwner => _device;
+
+    /// <summary>Called by a device executor after it updated its device copy: the host copy is stale from now on.</summary>
+    public void MarkOnDevice(IHiddenStateDevice device) => _device = device;
+
+    /// <summary>Makes the host copy current (downloads from the owning device, if any).</summary>
+    public void SyncToHost()
+    {
+        if (_device is { } device)
+        {
+            device.Download(this, _data.AsSpan(0, NTokens * NEmbd));
+            _device = null;
+        }
+    }
+
+    /// <summary>The host array without synchronizing, for a device uploading a current host copy
+    /// (<see cref="DeviceOwner"/> is null) or downloading into it.</summary>
+    public float[] RawData => _data;
+
+    /// <summary>Sets the token count for new contents written by the caller (e.g. the embedding lookup). Any device
+    /// copy is dropped: the host becomes authoritative.</summary>
     public void Resize(int nTokens)
     {
+        _device = null;
         if (nTokens > Capacity)
         {
-            Data = GC.AllocateArray<float>(nTokens * NEmbd, pinned: true);
+            _data = GC.AllocateArray<float>(nTokens * NEmbd, pinned: true);
         }
         NTokens = nTokens;
     }

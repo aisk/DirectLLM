@@ -1,0 +1,283 @@
+using DirectLLM.Gguf;
+using DirectLLM.Model;
+
+namespace DirectLLM.Gpu;
+
+/// <summary>A weight matrix resident in the GPU weight arena (GGUF layout).</summary>
+public readonly record struct GpuWeight(string Name, GgmlType Type, int Cols, int Rows, GpuBufferRange Range)
+{
+    public static GpuWeight Upload(GpuBackend b, GgufFile f, string name, int cols, int rows)
+    {
+        GgufTensor t = f.GetTensor(name);
+        if (t.Dims.Length > 2 || t.Ne(0) != cols || t.Ne(1) != rows)
+        {
+            throw new InvalidDataException($"{name}: expected {cols}x{rows}, got [{string.Join(", ", t.Dims)}]");
+        }
+        CheckSupported(t, cols);
+        return new GpuWeight(name, t.Type, cols, rows, b.UploadTensor(f, t));
+    }
+
+    public static void CheckSupported(GgufTensor t, int cols)
+    {
+        if (!GpuKernels.SupportsMatMul(t.Type))
+        {
+            throw new NotSupportedException($"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, Q8_0, Q4_K, Q6_K)");
+        }
+        if (cols % GpuKernels.RowGranularity(t.Type) != 0)
+        {
+            throw new NotSupportedException($"{t.Name}: row length {cols} is not a multiple of {GpuKernels.RowGranularity(t.Type)}");
+        }
+    }
+
+    /// <summary>Y (+)= X W^T for <paramref name="n"/> rows of X.</summary>
+    public void MatMul(GpuKernels k, GpuBufferRange x, int n, GpuBufferRange y, bool accumulate = false) =>
+        k.MatMul(Type, Range, Cols, Rows, x, n, y, accumulate);
+}
+
+/// <summary>KV storage of one layer in VRAM: K and V as fp16, [capacity x n_kv_head x head_dim] each.</summary>
+public sealed class GpuKvLayer : IKvLayer
+{
+    public GpuKvLayer(GpuDevice device, int layer, int capacity, int kvDim)
+    {
+        Capacity = capacity;
+        ulong bytes = (ulong)capacity * (ulong)kvDim * 2;
+        K = device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{layer}.k");
+        try
+        {
+            V = device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{layer}.v");
+        }
+        catch
+        {
+            K.Dispose();
+            throw;
+        }
+    }
+
+    public GpuBuffer K { get; }
+    public GpuBuffer V { get; }
+    public int Capacity { get; }
+    public string Device => "gpu";
+    public long Bytes => (long)(K.Size + V.Size);
+
+    public static ulong BytesFor(int capacity, int kvDim) => 2UL * (ulong)capacity * (ulong)kvDim * 2;
+
+    public void Dispose()
+    {
+        K.Dispose();
+        V.Dispose();
+    }
+}
+
+/// <summary>x += Wo · attention(rope(qk_norm(Wq,Wk,Wv · rms(x)))) on the GPU, with the layer's KV cache in VRAM.
+/// Records only; the hidden state stays on the GPU.</summary>
+public sealed class GpuAttnBlock : IAttentionBlock
+{
+    private readonly GpuBackend _b;
+    private readonly GpuBufferRange _attnNorm, _qkNorm;
+    private readonly GpuWeight _wq, _wk, _wv, _wo;
+
+    public int Layer { get; }
+    public BlockKind Kind => BlockKind.Attention;
+    public string Device => "gpu";
+
+    public GpuAttnBlock(GpuBackend backend, GgufFile f, int layer)
+    {
+        _b = backend;
+        Layer = layer;
+        ModelConfig c = backend.Config;
+        if (c.HeadDim is not (64 or 128 or 256))
+        {
+            throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
+        }
+        string p = $"blk.{layer}.";
+        _attnNorm = backend.UploadVectors(f, p + "attn_norm", c.EmbeddingLength, p + "attn_norm.weight");
+        _qkNorm = backend.UploadVectors(f, p + "attn_qk_norm", c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight");
+        _wq = GpuWeight.Upload(backend, f, p + "attn_q.weight", c.EmbeddingLength, c.QDim);
+        _wk = GpuWeight.Upload(backend, f, p + "attn_k.weight", c.EmbeddingLength, c.KvDim);
+        _wv = GpuWeight.Upload(backend, f, p + "attn_v.weight", c.EmbeddingLength, c.KvDim);
+        _wo = GpuWeight.Upload(backend, f, p + "attn_output.weight", c.QDim, c.EmbeddingLength);
+    }
+
+    /// <summary>Weight bytes this block uploads (for VRAM planning).</summary>
+    public static ulong WeightBytes(GgufFile f, int layer)
+    {
+        string p = $"blk.{layer}.";
+        return new[] { "attn_norm", "attn_q_norm", "attn_k_norm", "attn_q", "attn_k", "attn_v", "attn_output" }
+            .Aggregate(0UL, (s, n) => s + GpuArena.Footprint((ulong)f.GetTensor(p + n + ".weight").ByteSize));
+    }
+
+    public IKvLayer CreateKvLayer(int capacity)
+    {
+        _b.RopeTable(capacity);
+        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KvDim);
+    }
+
+    public void Run(HiddenState hidden, in BlockContext ctx)
+    {
+        ModelConfig c = _b.Config;
+        var kv = (GpuKvLayer)ctx.Kv[Layer];
+        int n = hidden.NTokens;
+        int pos0 = ctx.Pos0;
+        if (pos0 + n > kv.Capacity)
+        {
+            throw new InvalidOperationException($"Context overflow: {pos0 + n} > {kv.Capacity}");
+        }
+        GpuKernels k = _b.Kernels;
+        _b.EnsureOnGpu(hidden);
+        k.RmsNorm(_b.Hidden, _attnNorm, _b.Norm, n, c.EmbeddingLength, c.RmsEps);
+        _wq.MatMul(k, _b.Norm, n, _b.Q);
+        _wk.MatMul(k, _b.Norm, n, _b.K);
+        _wv.MatMul(k, _b.Norm, n, _b.V);
+        k.QkNormRope(_b.Q, _b.K, _b.V, _qkNorm, _b.RopeTable(kv.Capacity), kv.K, kv.V, n, pos0, c.HeadCount,
+            c.HeadCountKv, c.HeadDim, c.RmsEps, GpuBackend.RoundQueryLikeCpu && n < 64);
+        k.Attention(_b.Q, kv.K, kv.V, _b.Att, _b.Partials, _b.AttentionSlots, n, pos0, c.HeadCount, c.HeadCountKv,
+            c.HeadDim);
+        _wo.MatMul(k, _b.Att, n, _b.Hidden, accumulate: true);
+        hidden.MarkOnDevice(_b);
+    }
+
+    public void Dispose()
+    {
+    }
+}
+
+/// <summary>x += W_down · (silu(W_gate · h) * (W_up · h)), h = rms(x) on the GPU. Ends a GPU layer
+/// (<see cref="GpuBackend.EndLayer"/> may submit).</summary>
+public sealed class GpuFfnBlock : IBlockExecutor
+{
+    private readonly GpuBackend _b;
+    private readonly GpuBufferRange _norm;
+    private readonly GpuWeight _gate, _up, _down;
+
+    public int Layer { get; }
+    public BlockKind Kind => BlockKind.Ffn;
+    public string Device => "gpu";
+
+    public GpuFfnBlock(GpuBackend backend, GgufFile f, int layer)
+    {
+        _b = backend;
+        Layer = layer;
+        ModelConfig c = backend.Config;
+        string p = $"blk.{layer}.";
+        _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + "ffn_norm.weight");
+        _gate = GpuWeight.Upload(backend, f, p + "ffn_gate.weight", c.EmbeddingLength, c.FeedForwardLength);
+        _up = GpuWeight.Upload(backend, f, p + "ffn_up.weight", c.EmbeddingLength, c.FeedForwardLength);
+        _down = GpuWeight.Upload(backend, f, p + "ffn_down.weight", c.FeedForwardLength, c.EmbeddingLength);
+    }
+
+    public static ulong WeightBytes(GgufFile f, int layer)
+    {
+        string p = $"blk.{layer}.";
+        return new[] { "ffn_norm", "ffn_gate", "ffn_up", "ffn_down" }
+            .Aggregate(0UL, (s, n) => s + GpuArena.Footprint((ulong)f.GetTensor(p + n + ".weight").ByteSize));
+    }
+
+    public void Run(HiddenState hidden, in BlockContext ctx)
+    {
+        ModelConfig c = _b.Config;
+        int n = hidden.NTokens;
+        GpuKernels k = _b.Kernels;
+        _b.EnsureOnGpu(hidden);
+        k.RmsNorm(_b.Hidden, _norm, _b.Norm, n, c.EmbeddingLength, c.RmsEps);
+        _gate.MatMul(k, _b.Norm, n, _b.Gate);
+        _up.MatMul(k, _b.Norm, n, _b.Up);
+        k.SiluMul(_b.Gate, _b.Up, n * c.FeedForwardLength);
+        _down.MatMul(k, _b.Gate, n, _b.Hidden, accumulate: true);
+        hidden.MarkOnDevice(_b);
+        _b.EndLayer(n);
+    }
+
+    public void Dispose()
+    {
+    }
+}
+
+/// <summary>Final RmsNorm and output projection on the GPU, only for the requested rows (the last token during
+/// prefill). Uses token_embd when output.weight is absent (tied). Waits for the logits.</summary>
+public sealed unsafe class GpuOutputHead : IOutputHead
+{
+    private const int MaxRowsPerPass = 32;
+
+    private readonly GpuBackend _b;
+    private readonly GpuBufferRange _norm;
+    private readonly GpuWeight _w;
+    private readonly GpuBuffer _normed;
+    private readonly GpuBuffer _logits;
+    private readonly GpuBuffer _readback;
+
+    public GpuOutputHead(GpuBackend backend, GgufFile f)
+    {
+        _b = backend;
+        ModelConfig c = backend.Config;
+        _norm = backend.UploadVectors(f, "output_norm", c.EmbeddingLength, "output_norm.weight");
+        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
+        _w = GpuWeight.Upload(backend, f, t.Name, c.EmbeddingLength, checked((int)t.Ne(1)));
+        if (_w.Rows < c.VocabSize)
+        {
+            throw new InvalidDataException($"{t.Name} has {_w.Rows} rows, vocabulary has {c.VocabSize}");
+        }
+        int rows = Math.Min(MaxRowsPerPass, backend.MaxBatch);
+        _normed = backend.Device.CreateBuffer((ulong)rows * (ulong)c.EmbeddingLength * 4, GpuBufferKind.Device, "head-norm");
+        _logits = backend.Device.CreateBuffer((ulong)rows * (ulong)_w.Rows * 4, GpuBufferKind.Device, "logits");
+        _readback = backend.Device.CreateBuffer((ulong)rows * (ulong)_w.Rows * 4, GpuBufferKind.Readback, "logits-readback");
+    }
+
+    public static ulong WeightBytes(GgufFile f, ModelConfig c, int maxBatch)
+    {
+        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
+        int rows = Math.Min(MaxRowsPerPass, maxBatch);
+        return GpuArena.Footprint((ulong)t.ByteSize) + GpuArena.Footprint((ulong)c.EmbeddingLength * 4) +
+               (ulong)rows * (ulong)c.EmbeddingLength * 4 + (ulong)rows * (ulong)t.Ne(1) * 4;
+    }
+
+    public bool Tied => _w.Name == "token_embd.weight";
+
+    public void Logits(HiddenState hidden, ReadOnlySpan<int> rows, Span<float> logits)
+    {
+        ModelConfig c = _b.Config;
+        int vocab = _w.Rows;
+        int m = rows.Length;
+        if (logits.Length < (long)m * vocab)
+        {
+            throw new ArgumentException("Logits buffer too small");
+        }
+        _b.EnsureOnGpu(hidden);
+        GpuKernels k = _b.Kernels;
+        int perPass = (int)(_normed.Size / ((ulong)c.EmbeddingLength * 4));
+        for (int done = 0; done < m;)
+        {
+            int count = Math.Min(perPass, m - done);
+            // Normalize the requested rows into a dense [count x n_embd] block (one dispatch per contiguous run).
+            for (int i = 0; i < count;)
+            {
+                int run = 1;
+                while (i + run < count && rows[done + i + run] == rows[done + i] + run)
+                {
+                    run++;
+                }
+                int row = rows[done + i];
+                if ((uint)row >= (uint)hidden.NTokens)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(rows), $"row {row} of {hidden.NTokens}");
+                }
+                k.RmsNorm(_b.Hidden, _norm, _normed.Slice((ulong)i * (ulong)c.EmbeddingLength * 4), run,
+                    c.EmbeddingLength, c.RmsEps, row);
+                i += run;
+            }
+            _w.MatMul(k, _normed, count, _logits);
+            ulong bytes = (ulong)count * (ulong)vocab * 4;
+            _b.Device.Copy(_readback.Slice(0, bytes), _logits.Slice(0, bytes));
+            _b.Device.Wait(_b.Submit("logits"));
+            new ReadOnlySpan<float>(_readback.MappedPointer, count * vocab)
+                .CopyTo(logits.Slice(done * vocab, count * vocab));
+            done += count;
+        }
+    }
+
+    public void Dispose()
+    {
+        _normed.Dispose();
+        _logits.Dispose();
+        _readback.Dispose();
+    }
+}
