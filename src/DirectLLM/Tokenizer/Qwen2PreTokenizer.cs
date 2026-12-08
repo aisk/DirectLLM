@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 
 namespace DirectLLM.Tokenizer;
@@ -6,88 +5,54 @@ namespace DirectLLM.Tokenizer;
 /// <summary>The qwen2 pre-tokenizer: splits text into words for BPE. A port of llama.cpp's hand-written matcher
 /// (unicode_regex_split_custom_qwen2) for the pattern
 /// <c>(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+</c>,
-/// which matches llama.cpp exactly (including the lookahead at fragment ends) where a .NET Regex might not.</summary>
+/// which matches llama.cpp exactly (including the lookahead at fragment ends) where a .NET Regex might not.
+/// Code point classes come from llama.cpp's tables (<see cref="UnicodeFlags"/>), not from .NET.</summary>
 public static class Qwen2PreTokenizer
 {
     [Flags]
     private enum CpFlags : byte
     {
         None = 0,
-        Valid = 1,
-        Letter = 2,
-        Number = 4,
-        Whitespace = 8,
+        Valid = UnicodeFlags.Valid,
+        Letter = UnicodeFlags.Letter,
+        Number = UnicodeFlags.Number,
+        Whitespace = UnicodeFlags.Whitespace,
     }
-
-    private static CpFlags Classify(int cpt)
-    {
-        CpFlags f = CpFlags.Valid;
-        if (IsWhitespace(cpt))
-        {
-            f |= CpFlags.Whitespace;
-        }
-        switch (CharUnicodeInfo.GetUnicodeCategory(cpt))
-        {
-            case UnicodeCategory.UppercaseLetter:
-            case UnicodeCategory.LowercaseLetter:
-            case UnicodeCategory.TitlecaseLetter:
-            case UnicodeCategory.ModifierLetter:
-            case UnicodeCategory.OtherLetter:
-                f |= CpFlags.Letter;
-                break;
-            case UnicodeCategory.DecimalDigitNumber:
-            case UnicodeCategory.LetterNumber:
-            case UnicodeCategory.OtherNumber:
-                f |= CpFlags.Number;
-                break;
-        }
-        return f;
-    }
-
-    /// <summary>llama.cpp's whitespace set (unicode_set_whitespace).</summary>
-    private static bool IsWhitespace(int c) => c switch
-    {
-        >= 0x09 and <= 0x0D => true,
-        0x20 or 0x85 or 0xA0 or 0x1680 => true,
-        >= 0x2000 and <= 0x200A => true,
-        0x2028 or 0x2029 or 0x202F or 0x205F or 0x3000 => true,
-        _ => false,
-    };
 
     private static int ToLowerAscii(int c) => c is >= 'A' and <= 'Z' ? c + 32 : c;
 
     /// <summary>Splits <paramref name="text"/> into words.</summary>
     public static List<string> Split(string text)
     {
+        // Code points, their llama.cpp flags and their UTF-16 offsets (words are substrings of the input).
         var cpts = new List<int>(text.Length);
+        var offsets = new List<int>(text.Length + 1);
+        int charPos = 0;
         foreach (Rune r in text.EnumerateRunes())
         {
             cpts.Add(r.Value);
+            offsets.Add(charPos);
+            charPos += r.Utf16SequenceLength;
         }
+        offsets.Add(charPos);
         int n = cpts.Count;
         var flags = new CpFlags[n];
         for (int i = 0; i < n; i++)
         {
-            flags[i] = Classify(cpts[i]);
+            flags[i] = (CpFlags)UnicodeFlags.Get(cpts[i]);
         }
         const int OutOfRange = -1;
         int Get(int p) => p >= 0 && p < n ? cpts[p] : OutOfRange;
         CpFlags F(int p) => p >= 0 && p < n ? flags[p] : CpFlags.None;
 
         var words = new List<string>();
-        var sb = new StringBuilder();
         int prevEnd = 0;
         int Add(int end)
         {
             int len = end - prevEnd;
             if (len > 0)
             {
-                sb.Clear();
-                for (int i = prevEnd; i < end; i++)
-                {
-                    sb.Append(char.ConvertFromUtf32(cpts[i]));
-                }
-                words.Add(sb.ToString());
+                words.Add(text.Substring(offsets[prevEnd], offsets[end] - offsets[prevEnd]));
             }
             prevEnd = end;
             return len;
