@@ -87,6 +87,64 @@ double TimeRegion(Action record, int reps)
     return samples[samples.Count / 2];
 }
 
+if (sections.Contains("sync"))
+{
+    // Round trip of one tiny dispatch: record, submit, spin until the fence completes.
+    using GpuBuffer a = gpu.CreateBuffer(1024, GpuBufferKind.Device, "a");
+    using GpuBuffer b = gpu.CreateBuffer(1024, GpuBufferKind.Device, "b");
+    for (int pass = 0; pass < 2; pass++)
+    {
+        const int n = 2000;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        long submitTicks = 0;
+        for (int i = 0; i < n; i++)
+        {
+            kernels.SiluMul(a, b, 256);
+            long s0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            ulong f = gpu.Submit("sync");
+            submitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - s0;
+            while (!gpu.IsComplete(f))
+            {
+                Thread.SpinWait(20);
+            }
+        }
+        double us = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMicroseconds / n;
+        Console.WriteLine($"sync round trip: {us:F1} µs (Submit call {submitTicks * 1e6 / System.Diagnostics.Stopwatch.Frequency / n:F1} µs)");
+    }
+    // Pre-submitted work gated by a GPU-side wait on a fence the CPU signals.
+    var queue = (Vortice.Direct3D12.ID3D12CommandQueue)typeof(GpuDevice)
+        .GetField("_queue", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(gpu)!;
+    using Vortice.Direct3D12.ID3D12Fence gate = queue.GetDevice<Vortice.Direct3D12.ID3D12Device>().CreateFence(0);
+    for (int pass = 0; pass < 2; pass++)
+    {
+        const int n = 2000;
+        ulong baseV = gate.CompletedValue;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        queue.Wait(gate, baseV + 1);
+        kernels.SiluMul(a, b, 256);
+        ulong prev = gpu.Submit("gated");
+        gate.Signal(baseV + 1);
+        for (int i = 1; i < n; i++)
+        {
+            queue.Wait(gate, baseV + 1 + (ulong)i);
+            kernels.SiluMul(a, b, 256);
+            ulong f = gpu.Submit("gated");
+            while (!gpu.IsComplete(prev))
+            {
+                Thread.SpinWait(20);
+            }
+            gate.Signal(baseV + 1 + (ulong)i);
+            prev = f;
+        }
+        while (!gpu.IsComplete(prev))
+        {
+            Thread.SpinWait(20);
+        }
+        double us = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMicroseconds / n;
+        Console.WriteLine($"gated round trip: {us:F1} µs");
+    }
+}
+
 if (sections.Contains("expert"))
 {
     // Routed-expert matvecs of Qwen3-30B-A3B decode (8 pairs, n_embd 2048, expert ff 768): gate+up Q4_K
