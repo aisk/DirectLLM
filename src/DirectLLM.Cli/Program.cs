@@ -34,6 +34,7 @@ public static class Program
         root.Subcommands.Add(RunCommand());
         root.Subcommands.Add(ChatCommand());
         root.Subcommands.Add(ParityCommand());
+        root.Subcommands.Add(ServeCommand());
         return root.Parse(args).Invoke();
     }
 
@@ -217,6 +218,43 @@ public static class Program
             var sw = Stopwatch.StartNew();
             ParityReport report = LogitsParity.Compare(engine, reference, r.GetValue(chunks));
             Console.WriteLine($"{report} ({sw.Elapsed.TotalSeconds:F1}s)");
+        });
+        return cmd;
+    }
+
+    private static Command ServeCommand()
+    {
+        var host = new Option<string>("--host") { Description = "Address to bind", DefaultValueFactory = _ => "127.0.0.1" };
+        var port = new Option<int>("--port") { Description = "Port", DefaultValueFactory = _ => 8080 };
+        var alias = new Option<string?>("--alias", "-a") { Description = "Model id reported by the API (default: file name)" };
+        var apiKey = new Option<string?>("--api-key") { Description = "Require this bearer token on /v1 endpoints" };
+        var maxQueue = new Option<int>("--max-queue") { Description = "Requests that may wait before 503", DefaultValueFactory = _ => 16 };
+        var cors = new Option<bool>("--cors") { Description = "Allow cross-origin requests from any origin" };
+        var cmd = new Command("serve", "OpenAI-compatible HTTP server")
+        {
+            Model, host, port, alias, apiKey, maxQueue, cors, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink,
+        };
+        cmd.SetAction(async (r, ct) =>
+        {
+            using Engine engine = LoadEngine(r);
+            bool think = !r.GetValue(NoThink);
+            // Sampling flags given on the command line become the server defaults; otherwise the server picks per request.
+            bool customSampling = r.GetValue(Temp) != null || r.GetValue(TopK) != null || r.GetValue(TopP) != null || r.GetValue(MinP) != null ||
+                r.GetValue(Seed) != null || r.GetValue(RepeatPenalty) != 1.0f || r.GetValue(FreqPenalty) != 0 || r.GetValue(PresencePenalty) != 0;
+            var options = new DirectLLM.Server.DirectLlmServerOptions
+            {
+                Host = r.GetValue(host)!,
+                Port = r.GetValue(port),
+                ModelAlias = r.GetValue(alias),
+                ApiKey = r.GetValue(apiKey) ?? Environment.GetEnvironmentVariable("DLLM_API_KEY"),
+                MaxQueue = r.GetValue(maxQueue),
+                Cors = r.GetValue(cors),
+                EnableThinking = think,
+                Sampling = customSampling ? Sampling(r, think ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking) : null,
+            };
+            await using var server = new DirectLLM.Server.DirectLlmServer(engine, options);
+            await server.RunAsync(ct);
+            return 0;
         });
         return cmd;
     }
