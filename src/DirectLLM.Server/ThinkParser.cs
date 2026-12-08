@@ -5,25 +5,37 @@ namespace DirectLLM.Server;
 /// <summary>A piece of parsed output: answer text or reasoning text.</summary>
 public readonly record struct TextDelta(bool IsReasoning, string Text);
 
-/// <summary>Splits a generated text stream into reasoning (inside &lt;think&gt;...&lt;/think&gt;) and content, incrementally.
-/// Tags may arrive split across pieces: a suffix that could be the start of the next tag is held back until resolved.
-/// Whitespace around the tags is trimmed (leading whitespace of each section, trailing whitespace before a tag), the way
-/// llama.cpp's reasoning parser presents Qwen3 output.</summary>
+/// <summary>Splits a generated text stream into reasoning and content, incrementally. Only a single leading think
+/// block is reasoning (llama.cpp's behaviour): &lt;think&gt; must come first in the generation (after optional
+/// whitespace), or the prompt already opened it (<c>startInReasoning</c>). Everything after &lt;/think&gt;, or the whole
+/// output when it does not start with &lt;think&gt;, is content, including any later literal tags.
+/// Whitespace around the block is trimmed (leading whitespace of each section, trailing whitespace before
+/// &lt;/think&gt;), the way llama.cpp's reasoning parser presents Qwen3 output.</summary>
 public sealed class ThinkParser
 {
     public const string OpenTag = "<think>";
     public const string CloseTag = "</think>";
 
-    private readonly StringBuilder _buf = new();
+    private enum State
+    {
+        /// <summary>Nothing but whitespace seen yet: the output may still open a think block.</summary>
+        Start,
+        Reasoning,
+        Content,
+    }
+
+    // Only text that is not yet resolved: a possible tag prefix and the whitespace before it.
+    private readonly StringBuilder _held = new();
+    private State _state;
     private bool _sectionStart = true;
 
     public ThinkParser(bool startInReasoning = false)
     {
-        InReasoning = startInReasoning;
+        _state = startInReasoning ? State.Reasoning : State.Start;
     }
 
-    /// <summary>True while inside a think block.</summary>
-    public bool InReasoning { get; private set; }
+    /// <summary>True while inside the think block.</summary>
+    public bool InReasoning => _state == State.Reasoning;
 
     /// <summary>Adds text and returns the deltas that can be emitted now.</summary>
     public List<TextDelta> Push(string text)
@@ -33,38 +45,85 @@ public sealed class ThinkParser
         {
             return output;
         }
-        _buf.Append(text);
-        while (true)
+        switch (_state)
         {
-            string all = _buf.ToString();
-            string tag = InReasoning ? CloseTag : OpenTag;
-            int at = all.IndexOf(tag, StringComparison.Ordinal);
-            if (at >= 0)
-            {
-                // The section ends here: trailing whitespace before the tag is dropped.
-                Emit(output, all[..at].TrimEnd());
-                InReasoning = !InReasoning;
-                _sectionStart = true;
-                _buf.Clear().Append(all, at + tag.Length, all.Length - at - tag.Length);
-                continue;
-            }
-            int hold = PartialSuffix(all, tag);
-            string ready = all[..^hold];
-            // Trailing whitespace may turn out to precede a tag: hold it too.
-            string trimmed = ready.TrimEnd();
-            Emit(output, trimmed);
-            _buf.Remove(0, trimmed.Length);
-            return output;
+            case State.Content:
+                Emit(output, text);
+                break;
+            case State.Start:
+                PushStart(output, text);
+                break;
+            case State.Reasoning:
+                PushReasoning(output, text);
+                break;
         }
+        return output;
+    }
+
+    private void PushStart(List<TextDelta> output, string text)
+    {
+        _held.Append(text);
+        string all = _held.ToString();
+        string rest = all.TrimStart();
+        if (rest.Length == 0)
+        {
+            return; // only whitespace so far
+        }
+        if (rest.StartsWith(OpenTag, StringComparison.Ordinal))
+        {
+            _held.Clear();
+            _state = State.Reasoning;
+            _sectionStart = true;
+            PushReasoning(output, rest[OpenTag.Length..]);
+            return;
+        }
+        if (OpenTag.StartsWith(rest, StringComparison.Ordinal))
+        {
+            return; // could still become <think>
+        }
+        _held.Clear();
+        _state = State.Content;
+        _sectionStart = true;
+        Emit(output, all);
+    }
+
+    private void PushReasoning(List<TextDelta> output, string text)
+    {
+        if (text.Length == 0)
+        {
+            return;
+        }
+        _held.Append(text);
+        string all = _held.ToString();
+        int at = all.IndexOf(CloseTag, StringComparison.Ordinal);
+        if (at >= 0)
+        {
+            // The block ends here: trailing whitespace before the tag is dropped.
+            Emit(output, all[..at].TrimEnd());
+            _held.Clear();
+            _state = State.Content;
+            _sectionStart = true;
+            Emit(output, all[(at + CloseTag.Length)..]);
+            return;
+        }
+        int hold = PartialSuffix(all, CloseTag);
+        // Trailing whitespace may turn out to precede the tag: hold it too.
+        string ready = all[..^hold].TrimEnd();
+        Emit(output, ready);
+        _held.Remove(0, ready.Length);
     }
 
     /// <summary>Emits whatever is held back at the end of the stream.</summary>
     public List<TextDelta> Flush()
     {
         var output = new List<TextDelta>();
-        string rest = _buf.ToString();
-        _buf.Clear();
-        Emit(output, InReasoning ? rest.TrimEnd() : rest);
+        string rest = _held.ToString();
+        _held.Clear();
+        if (_state == State.Start)
+        {
+            _state = State.Content;
+        }
+        Emit(output, _state == State.Reasoning ? rest.TrimEnd() : rest);
         return output;
     }
 
@@ -79,13 +138,14 @@ public sealed class ThinkParser
             return;
         }
         _sectionStart = false;
-        if (output.Count > 0 && output[^1].IsReasoning == InReasoning)
+        bool reasoning = _state == State.Reasoning;
+        if (output.Count > 0 && output[^1].IsReasoning == reasoning)
         {
             output[^1] = output[^1] with { Text = output[^1].Text + text };
         }
         else
         {
-            output.Add(new TextDelta(InReasoning, text));
+            output.Add(new TextDelta(reasoning, text));
         }
     }
 

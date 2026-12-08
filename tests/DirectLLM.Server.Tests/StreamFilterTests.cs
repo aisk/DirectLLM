@@ -64,8 +64,52 @@ public class ThinkParserTests
     public void PartialTagAtEndIsReleased()
     {
         var p = new ThinkParser();
-        Assert.Equal("x", string.Concat(p.Push("x <th").Select(d => d.Text)));
-        Assert.Equal(" <th", string.Concat(p.Flush().Select(d => d.Text)));
+        Assert.Equal("x", string.Concat(p.Push("<think>x </th").Select(d => d.Text)));
+        Assert.Equal(" </th", string.Concat(p.Flush().Select(d => d.Text)));
+
+        var p2 = new ThinkParser();
+        Assert.Empty(p2.Push(" <th"));
+        Assert.Equal([new TextDelta(false, "<th")], p2.Flush());
+    }
+
+    [Fact]
+    public void LiteralThinkInContentStaysContent()
+    {
+        // Not at the start: the whole output is content, tags included.
+        var (r, c, _) = Run(new ThinkParser(), ["Use the ", "<think>", " tag like <think>x</think>."]);
+        Assert.Equal("", r);
+        Assert.Equal("Use the <think> tag like <think>x</think>.", c);
+
+        // After the leading block: a second block is content too.
+        const string text = "<think>a</think>\n\nb <think>c</think> d";
+        for (int i = 0; i <= text.Length; i++)
+        {
+            var (r2, c2, _) = Run(new ThinkParser(), [text[..i], text[i..]]);
+            Assert.Equal("a", r2);
+            Assert.Equal("b <think>c</think> d", c2);
+        }
+
+        // The prompt opened the block: a <think> inside the reasoning is reasoning text.
+        var (r3, c3, _) = Run(new ThinkParser(startInReasoning: true), ["x <think> y</think>z <think>"]);
+        Assert.Equal("x <think> y", r3);
+        Assert.Equal("z <think>", c3);
+    }
+
+    [Fact]
+    public void LeadingWhitespaceBeforeTheBlockIsAllowed()
+    {
+        var (r, c, _) = Run(new ThinkParser(), ["\n ", " <thi", "nk>r</think>c"]);
+        Assert.Equal("r", r);
+        Assert.Equal("c", c);
+    }
+
+    [Fact]
+    public void ContentIsNotHeldBack()
+    {
+        var p = new ThinkParser();
+        Assert.Equal([new TextDelta(false, "Hello ")], p.Push("Hello "));
+        Assert.Equal([new TextDelta(false, " \n")], p.Push(" \n"));
+        Assert.Empty(p.Flush());
     }
 
     [Fact]
@@ -213,5 +257,133 @@ public class InferenceQueueTests
         cts2.CancelAfter(50);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => t3);
         Assert.Equal([1], log);
+    }
+
+    [Fact]
+    public async Task CancellingAQueuedJobReleasesItsSlotAtOnce()
+    {
+        List<int> log = [];
+        await using var q = new InferenceQueue<List<int>>(log, capacity: 1);
+        var gate = new TaskCompletionSource();
+        Assert.True(q.TryEnqueue(async (l, ct) => { await gate.Task; l.Add(1); }, default, out Task t1, out Task s1));
+        await s1;
+        using var cts = new CancellationTokenSource();
+        Assert.True(q.TryEnqueue((l, ct) => { l.Add(2); return Task.CompletedTask; }, cts.Token, out Task t2, out Task s2));
+        Assert.Equal(1, q.Waiting);
+        Assert.True(q.IsFull);
+        Assert.False(q.TryEnqueue((l, ct) => Task.CompletedTask, default, out _));
+
+        // Cancelled while job 1 still runs: completes as cancelled right away and frees the slot.
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => t2.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s2);
+        Assert.Equal(0, q.Waiting);
+        Assert.False(q.IsFull);
+        Assert.True(q.TryEnqueue((l, ct) => { l.Add(3); return Task.CompletedTask; }, default, out Task t3));
+        Assert.False(t1.IsCompleted);
+
+        gate.SetResult();
+        await Task.WhenAll(t1, t3);
+        Assert.Equal([1, 3], log);
+    }
+
+    [Fact]
+    public async Task ZeroCapacityAdmitsOnlyWhenIdle()
+    {
+        await using var q = new InferenceQueue<int>(0, capacity: 0);
+        var gate = new TaskCompletionSource();
+        Assert.True(q.TryEnqueue((_, ct) => gate.Task, default, out Task t1));
+        Assert.False(q.TryEnqueue((_, ct) => Task.CompletedTask, default, out _));
+        gate.SetResult();
+        await t1;
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (q.IsFull && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+        Assert.True(q.TryEnqueue((_, ct) => Task.CompletedTask, default, out Task t2));
+        await t2;
+    }
+
+    [Fact]
+    public async Task DisposeAbandonsQueuedJobs()
+    {
+        var q = new InferenceQueue<int>(0, capacity: 4);
+        using var cts = new CancellationTokenSource();
+        var running = new TaskCompletionSource();
+        Assert.True(q.TryEnqueue(async (_, ct) => { running.SetResult(); await Task.Delay(Timeout.Infinite, ct); }, cts.Token, out Task t1));
+        Assert.True(q.TryEnqueue((_, ct) => Task.CompletedTask, default, out Task t2));
+        await running.Task;
+        cts.Cancel(); // the server cancels running jobs before disposing the queue
+        await q.DisposeAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => t1);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => t2);
+    }
+}
+
+public class OutputFilterTests
+{
+    private static (string Reasoning, string Content, bool Stopped) Run(OutputFilter f, IEnumerable<string> pieces)
+    {
+        var deltas = new List<TextDelta>();
+        foreach (string piece in pieces)
+        {
+            deltas.AddRange(f.Push(piece));
+            if (f.Stopped)
+            {
+                break;
+            }
+        }
+        deltas.AddRange(f.Flush());
+        return (string.Concat(deltas.Where(d => d.IsReasoning).Select(d => d.Text)),
+            string.Concat(deltas.Where(d => !d.IsReasoning).Select(d => d.Text)), f.Stopped);
+    }
+
+    [Fact]
+    public void StopStringsApplyToContentOnly()
+    {
+        const string text = "<think>\nline one\nline two\n</think>\n\nfirst\nsecond";
+        for (int i = 0; i <= text.Length; i++)
+        {
+            var (r, c, stopped) = Run(new OutputFilter(["\n"], parseThinking: true), [text[..i], text[i..]]);
+            Assert.Equal("line one\nline two", r);
+            Assert.Equal("first", c);
+            Assert.True(stopped);
+        }
+    }
+
+    [Fact]
+    public void TagsNeverMatchStopStrings()
+    {
+        var (r, c, stopped) = Run(new OutputFilter(["<think>", "</think>", "think"], parseThinking: true),
+            ["<think>", "plan", "</think>", "done"]);
+        Assert.Equal("plan", r);
+        Assert.Equal("done", c);
+        Assert.False(stopped);
+
+        // A stop string inside the content still works, even if it is a literal tag there.
+        var (r2, c2, stopped2) = Run(new OutputFilter(["<think>"], parseThinking: true), ["<think>a</think>b <think>c"]);
+        Assert.Equal("a", r2);
+        Assert.Equal("b ", c2);
+        Assert.True(stopped2);
+    }
+
+    [Fact]
+    public void WithoutThinkingStopsApplyToEverything()
+    {
+        var (r, c, stopped) = Run(new OutputFilter(["</think>"], parseThinking: false), ["<think>a</think>b"]);
+        Assert.Equal("", r);
+        Assert.Equal("<think>a", c);
+        Assert.True(stopped);
+    }
+}
+
+public class TokenizePieceTests
+{
+    [Fact]
+    public void InvalidUtf8PiecesAreReturnedAsBytes()
+    {
+        Assert.Equal("héllo", DirectLlmServer.Piece("héllo"u8.ToArray()).GetValue<string>());
+        Assert.Equal("[228,189]", DirectLlmServer.Piece([0xE4, 0xBD]).ToJsonString());
     }
 }
