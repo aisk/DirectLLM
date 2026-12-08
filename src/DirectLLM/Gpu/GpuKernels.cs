@@ -25,6 +25,12 @@ public sealed class GpuKernels
 
     public GpuDevice Device => _gpu;
 
+    /// <summary>Wrap every dispatch in a timestamp region named after the kernel
+    /// (adds global UAV barriers; for profiling only).</summary>
+    public bool Profile { get; set; }
+
+    private GpuDevice.TimingScope Region(string name) => Profile ? _gpu.Time(name) : default;
+
     /// <summary>Weight types with GPU matvec/GEMM kernels.</summary>
     public static bool SupportsMatMul(GgmlType type) =>
         type is GgmlType.F32 or GgmlType.F16 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q6_K;
@@ -91,6 +97,7 @@ public sealed class GpuKernels
         uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup);
         uint gx = Math.Min(total, 65535u);
         uint gy = (total + gx - 1) / gx;
+        using GpuDevice.TimingScope region = Region($"matvec.{type}");
         _gpu.Dispatch(kernel, gx, gy, 1, [(uint)nIn, (uint)nOut, gx, 0u], [w, x], [y]);
     }
 
@@ -112,6 +119,7 @@ public sealed class GpuKernels
             ("ACC", accumulate ? 1 : 0)));
         uint gx = (uint)((nOut + bn - 1) / bn);
         uint gy = (uint)((m + bm - 1) / bm);
+        using GpuDevice.TimingScope region = Region($"gemm.{type}");
         _gpu.Dispatch(kernel, gx, gy, 1, [(uint)m, (uint)nOut, (uint)nIn], [w, x], [y]);
     }
 
@@ -140,6 +148,7 @@ public sealed class GpuKernels
         x.Require((ulong)(row0 + rows) * (ulong)dim * 4, "rmsnorm X");
         w.Require((ulong)dim * 4, "rmsnorm w");
         y.Require((ulong)rows * (ulong)dim * 4, "rmsnorm Y");
+        using GpuDevice.TimingScope region = Region("rmsnorm");
         _gpu.Dispatch(_gpu.GetKernel("rmsnorm.hlsl"), (uint)rows, 1, 1,
             [(uint)dim, BitConverter.SingleToUInt32Bits(eps), (uint)row0], [x, w], [y]);
     }
@@ -167,6 +176,7 @@ public sealed class GpuKernels
         kCache.Require(slots * kvDim * 2, "K cache");
         vCache.Require(slots * kvDim * 2, "V cache");
         ComputeKernel kernel = _gpu.GetKernel("qk_norm_rope.hlsl", Defines(("HD", hd)));
+        using GpuDevice.TimingScope region = Region("qk_norm_rope");
         _gpu.Dispatch(kernel, (uint)(nHead + 2 * nKv), (uint)n, 1,
             [(uint)nHead, (uint)nKv, (uint)pos0, BitConverter.SingleToUInt32Bits(eps), roundQ ? 1u : 0u,
                 (uint)qDim, (uint)kvDim],
@@ -218,6 +228,7 @@ public sealed class GpuKernels
             .Slice(0, AttentionPartialBytes(n * nHead * chunks, hd));
         var defines = Defines(("HD", hd));
         float scale = 1.0f / MathF.Sqrt(hd);
+        using GpuDevice.TimingScope region = Region("attention");
         _gpu.Dispatch(_gpu.GetKernel("attn.hlsl", defines), (uint)nHead, (uint)chunks, (uint)n,
             [(uint)nHead, (uint)(nHead / nKv), (uint)pos0, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
                 BitConverter.SingleToUInt32Bits(scale)],
@@ -238,6 +249,7 @@ public sealed class GpuKernels
         uint groups = (uint)((count / 4 + 255) / 256);
         uint gx = Math.Min(groups, 65535u);
         uint gy = (groups + gx - 1) / gx;
+        using GpuDevice.TimingScope region = Region("silu_mul");
         _gpu.Dispatch(_gpu.GetKernel("silu_mul.hlsl"), gx, gy, 1, [(uint)count, gx], [u], [g]);
     }
 }

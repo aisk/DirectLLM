@@ -24,6 +24,14 @@ public static class GpuModel
     /// <summary>Fraction of the free VRAM budget the planner may use.</summary>
     public const double BudgetFraction = 0.92;
 
+    /// <summary>Free VRAM the planner always leaves (desktop composition, driver allocations). Filling the budget to
+    /// within a few percent makes the OS demote resources to system memory, which costs more than running the layers
+    /// on the CPU (measured: 19/36 8B layers in a 2.8 GiB budget decoded at 6 tok/s, 16 layers at 10 tok/s).</summary>
+    public const ulong ReserveBytes = 512UL << 20;
+
+    private static ulong Usable(ulong free) =>
+        Math.Min((ulong)(free * BudgetFraction), free > ReserveBytes ? free - ReserveBytes : 0);
+
     public sealed record Options
     {
         /// <summary>Layers on the GPU; -1 = all (reduced automatically when they do not fit).</summary>
@@ -141,10 +149,10 @@ public static class GpuModel
         ulong head = GpuOutputHead.WeightBytes(file, config, maxBatch);
 
         (ulong usage, ulong budget, _) = device.VideoMemory();
-        ulong available = budget > usage ? (ulong)((budget - usage) * BudgetFraction) : 0;
+        ulong available = budget > usage ? Usable(budget - usage) : 0;
         if (budget == 0)
         {
-            available = (ulong)(device.DedicatedVideoMemory * BudgetFraction);
+            available = Usable(device.DedicatedVideoMemory);
         }
 
         ulong Need(int n, bool withHead)
