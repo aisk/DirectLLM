@@ -1,1 +1,305 @@
-﻿Console.WriteLine("Hello, World!");
+﻿using System.CommandLine;
+using System.Diagnostics;
+using System.Text;
+using DirectLLM.Gguf;
+using DirectLLM.Model;
+using DirectLLM.Runtime;
+using DirectLLM.Tokenizer;
+
+namespace DirectLLM.Cli;
+
+public static class Program
+{
+    private static readonly Option<string> Model = new("--model", "-m") { Description = "Path to a GGUF model", Required = true };
+    private static readonly Option<int> Threads = new("--threads", "-t") { Description = "CPU threads (default: physical cores)" };
+    private static readonly Option<int> Ctx = new("--ctx", "-c") { Description = "Context size in tokens", DefaultValueFactory = _ => 4096 };
+    private static readonly Option<int> Batch = new("--batch", "-b") { Description = "Prefill batch size", DefaultValueFactory = _ => 256 };
+    private static readonly Option<float?> Temp = new("--temp") { Description = "Temperature (0 = greedy)" };
+    private static readonly Option<int?> TopK = new("--top-k") { Description = "Top-k (0 = off)" };
+    private static readonly Option<float?> TopP = new("--top-p") { Description = "Top-p (1 = off)" };
+    private static readonly Option<float?> MinP = new("--min-p") { Description = "Min-p (0 = off)" };
+    private static readonly Option<float> RepeatPenalty = new("--repeat-penalty") { DefaultValueFactory = _ => 1.0f };
+    private static readonly Option<float> FreqPenalty = new("--frequency-penalty") { DefaultValueFactory = _ => 0f };
+    private static readonly Option<float> PresencePenalty = new("--presence-penalty") { DefaultValueFactory = _ => 0f };
+    private static readonly Option<int?> Seed = new("--seed", "-s") { Description = "RNG seed" };
+    private static readonly Option<bool> NoThink = new("--no-think") { Description = "Disable Qwen3 thinking (empty think block)" };
+
+    public static int Main(string[] args)
+    {
+        Console.OutputEncoding = new UTF8Encoding(false);
+        Console.InputEncoding = new UTF8Encoding(false);
+        var root = new RootCommand("dllm - DirectLLM local inference");
+        root.Subcommands.Add(InspectCommand());
+        root.Subcommands.Add(TokenizeCommand());
+        root.Subcommands.Add(RunCommand());
+        root.Subcommands.Add(ChatCommand());
+        root.Subcommands.Add(ParityCommand());
+        return root.Parse(args).Invoke();
+    }
+
+    private static Command InspectCommand()
+    {
+        var all = new Option<bool>("--all") { Description = "List every tensor" };
+        var cmd = new Command("inspect", "Print GGUF metadata and tensors") { Model, all };
+        cmd.SetAction(r =>
+        {
+            using GgufFile f = GgufFile.Open(r.GetValue(Model)!);
+            Console.WriteLine($"GGUF v{f.Version}, {f.Tensors.Count} tensors, {f.Metadata.Count} metadata keys, alignment {f.Alignment}, data at {f.DataOffset}");
+            foreach (string k in f.MetadataKeys)
+            {
+                GgufValue v = f.Metadata[k];
+                string s = v.Value is Array a ? $"[{v.ElementType} x {a.Length}]" : v.Value.ToString() ?? "";
+                s = s.ReplaceLineEndings("\\n");
+                if (s.Length > 120)
+                {
+                    s = s[..120] + "...";
+                }
+                Console.WriteLine($"  {k} = {s}");
+            }
+            try
+            {
+                ModelConfig c = ModelConfig.FromGguf(f);
+                Console.WriteLine($"Config: {c}");
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"Config: not supported ({e.Message})");
+            }
+            long total = f.Tensors.Sum(t => t.ByteSize);
+            Console.WriteLine($"Tensors: {f.Tensors.Count}, {total / (1024.0 * 1024 * 1024):F2} GiB");
+            foreach (var g in f.Tensors.GroupBy(t => r.GetValue(all) || !t.Name.StartsWith("blk.") ? t.Name : "blk.*." + string.Join('.', t.Name.Split('.').Skip(2))))
+            {
+                var types = g.GroupBy(t => t.Type).Select(x => $"{x.Key}x{x.Count()}");
+                Console.WriteLine($"  {g.Key,-36} [{string.Join(", ", g.First().Dims),-20}] {string.Join(" ", types),-16} {g.Sum(t => t.ByteSize) / (1024.0 * 1024):F1} MiB");
+            }
+        });
+        return cmd;
+    }
+
+    private static Command TokenizeCommand()
+    {
+        var prompt = new Option<string>("--prompt", "-p") { Required = true };
+        var noSpecial = new Option<bool>("--no-parse-special");
+        var ids = new Option<bool>("--ids") { Description = "Print only the id list" };
+        var cmd = new Command("tokenize", "Tokenize a prompt") { Model, prompt, noSpecial, ids };
+        cmd.SetAction(r =>
+        {
+            using GgufFile f = GgufFile.Open(r.GetValue(Model)!);
+            BpeTokenizer tok = BpeTokenizer.FromGguf(f);
+            List<int> t = tok.Encode(r.GetValue(prompt)!, !r.GetValue(noSpecial));
+            if (r.GetValue(ids))
+            {
+                Console.WriteLine($"[{string.Join(", ", t)}]");
+                return;
+            }
+            foreach (int id in t)
+            {
+                Console.WriteLine($"{id,6} -> '{Encoding.UTF8.GetString(tok.TokenBytes(id))}'");
+            }
+            Console.WriteLine($"Total number of tokens: {t.Count}");
+        });
+        return cmd;
+    }
+
+    private static Engine LoadEngine(ParseResult r)
+    {
+        var sw = Stopwatch.StartNew();
+        var engine = Engine.Load(r.GetValue(Model)!, new EngineOptions
+        {
+            ContextSize = r.GetValue(Ctx),
+            Threads = r.GetValue(Threads),
+            BatchSize = r.GetValue(Batch),
+        });
+        ModelConfig c = engine.Config;
+        Console.Error.WriteLine($"Loaded {c.Name} ({c.Architecture}, {c.LayerCount} layers, n_embd {c.EmbeddingLength}" +
+            (c.IsMoe ? $", {c.ExpertCount} experts top-{c.ExpertUsedCount}" : "") +
+            $") in {sw.Elapsed.TotalSeconds:F2}s, ctx {engine.ContextSize}, {engine.Threads} threads");
+        return engine;
+    }
+
+    private static SamplingOptions Sampling(ParseResult r, SamplingOptions defaults) => defaults with
+    {
+        Temperature = r.GetValue(Temp) ?? defaults.Temperature,
+        TopK = r.GetValue(TopK) ?? defaults.TopK,
+        TopP = r.GetValue(TopP) ?? defaults.TopP,
+        MinP = r.GetValue(MinP) ?? defaults.MinP,
+        RepeatPenalty = r.GetValue(RepeatPenalty),
+        FrequencyPenalty = r.GetValue(FreqPenalty),
+        PresencePenalty = r.GetValue(PresencePenalty),
+        Seed = r.GetValue(Seed) ?? defaults.Seed,
+    };
+
+    private static Command RunCommand()
+    {
+        var prompt = new Option<string>("--prompt", "-p") { Required = true };
+        var n = new Option<int>("-n", "--n-predict") { Description = "Tokens to generate", DefaultValueFactory = _ => 256 };
+        var raw = new Option<bool>("--raw") { Description = "Do not apply the chat template" };
+        var system = new Option<string?>("--system") { Description = "System prompt (chat mode)" };
+        var showTop = new Option<int>("--show-top") { Description = "Print the top N candidates after the prompt (debug)" };
+        var cmd = new Command("run", "Generate from one prompt") { Model, prompt, n, raw, system, showTop, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink };
+        cmd.SetAction((r, ct) =>
+        {
+            using Engine engine = LoadEngine(r);
+            using Session session = engine.CreateSession();
+            if (Environment.GetEnvironmentVariable("DLLM_TRACE") == "1")
+            {
+                engine.Model.Trace = (name, h) =>
+                {
+                    Console.Error.WriteLine($"{name} sum = {h.Span.ToArray().Sum(x => (double)x):F6}");
+                    foreach (int t in new[] { 0, 1, 2, h.NTokens - 2, h.NTokens - 1 }.Where(t => t >= 0 && t < h.NTokens).Distinct())
+                    {
+                        Span<float> row = h.Row(t);
+                        Console.Error.WriteLine($"   [{t}] {row[0]:F4} {row[1]:F4} {row[2]:F4} ... {row[^3]:F4} {row[^2]:F4} {row[^1]:F4}");
+                    }
+                };
+            }
+            bool isRaw = r.GetValue(raw);
+            bool think = !r.GetValue(NoThink);
+            List<int> tokens;
+            if (isRaw)
+            {
+                tokens = engine.Tokenizer.Encode(r.GetValue(prompt)!, parseSpecial: true, addBos: engine.Tokenizer.AddBos);
+            }
+            else
+            {
+                var messages = new List<ChatMessage>();
+                if (r.GetValue(system) is string sys)
+                {
+                    messages.Add(ChatMessage.System(sys));
+                }
+                messages.Add(ChatMessage.User(r.GetValue(prompt)!));
+                tokens = session.BuildChatPrompt(messages, think);
+            }
+            SamplingOptions sampling = Sampling(r, isRaw ? new SamplingOptions() : think ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking);
+            var gen = new GenerationOptions { MaxTokens = r.GetValue(n), RenderSpecial = isRaw };
+            if (isRaw)
+            {
+                Console.Write(r.GetValue(prompt));
+            }
+            if (r.GetValue(showTop) is int top and > 0)
+            {
+                float[] logits = session.Sync(tokens, out _, ct);
+                double[] lp = LogitsParity.LogSoftmax(logits);
+                foreach (int id in Enumerable.Range(0, lp.Length).OrderByDescending(i => lp[i]).Take(top))
+                {
+                    Console.Error.WriteLine($"  {id,6} {logits[id],9:F4} logp {lp[id],8:F4} '{Encoding.UTF8.GetString(engine.Tokenizer.TokenBytes(id))}'");
+                }
+            }
+            foreach (TokenPiece piece in session.Generate(tokens, sampling, gen, ct))
+            {
+                Console.Write(piece.Text);
+            }
+            Console.WriteLine();
+            PrintStats(session.LastStats);
+            return Task.FromResult(0);
+        });
+        return cmd;
+    }
+
+    private static Command ParityCommand()
+    {
+        var file = new Option<string>("--kl-base") { Description = "Logits file from llama-perplexity --kl-divergence-base", Required = true };
+        var chunks = new Option<int>("--chunks") { DefaultValueFactory = _ => int.MaxValue };
+        var cmd = new Command("parity", "Teacher-forced logits comparison against llama.cpp") { Model, file, chunks, Threads, Batch };
+        cmd.SetAction(r =>
+        {
+            var reference = new LlamaLogitsFile(r.GetValue(file)!);
+            using Engine engine = Engine.Load(r.GetValue(Model)!, new EngineOptions
+            {
+                ContextSize = Math.Max(reference.NCtx, 16),
+                Threads = r.GetValue(Threads),
+                BatchSize = r.GetValue(Batch),
+            });
+            var sw = Stopwatch.StartNew();
+            ParityReport report = LogitsParity.Compare(engine, reference, r.GetValue(chunks));
+            Console.WriteLine($"{report} ({sw.Elapsed.TotalSeconds:F1}s)");
+        });
+        return cmd;
+    }
+
+    private static void PrintStats(GenerationStats s)
+    {
+        Console.Error.WriteLine(
+            $"prompt: {s.PromptTokens} tokens ({s.ReusedTokens} reused) in {s.PrefillSeconds:F2}s = {s.PrefillTokensPerSecond:F1} tok/s | " +
+            $"decode: {s.GeneratedTokens} tokens, {s.DecodeTokensPerSecond:F2} tok/s | finish: {s.FinishReason?.ToString().ToLowerInvariant()}");
+    }
+
+    private static Command ChatCommand()
+    {
+        var system = new Option<string?>("--system") { Description = "System prompt" };
+        var n = new Option<int>("-n", "--n-predict") { Description = "Max tokens per reply", DefaultValueFactory = _ => 2048 };
+        var cmd = new Command("chat", "Interactive chat (/clear, /stats, /quit)") { Model, system, n, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink };
+        cmd.SetAction(async (r, ct) =>
+        {
+            using Engine engine = LoadEngine(r);
+            using Session session = engine.CreateSession();
+            bool think = !r.GetValue(NoThink);
+            SamplingOptions sampling = Sampling(r, think ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking);
+            var history = new List<ChatMessage>();
+            if (r.GetValue(system) is string sys)
+            {
+                history.Add(ChatMessage.System(sys));
+            }
+            Console.Error.WriteLine("Type a message. Commands: /clear /stats /quit");
+            while (!ct.IsCancellationRequested)
+            {
+                Console.Write("\n> ");
+                string? line = Console.ReadLine();
+                if (line == null || line.Trim() == "/quit")
+                {
+                    break;
+                }
+                if (line.Trim() == "/clear")
+                {
+                    history.RemoveAll(m => m.Role != "system");
+                    session.Clear();
+                    continue;
+                }
+                if (line.Trim() == "/stats")
+                {
+                    PrintStats(session.LastStats);
+                    Console.Error.WriteLine($"KV: {session.Kv.Length}/{session.Kv.Capacity} tokens, {session.Kv.Bytes / (1024.0 * 1024):F0} MiB");
+                    continue;
+                }
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+                history.Add(ChatMessage.User(line));
+                var reply = new StringBuilder();
+                bool inReasoning = false;
+                using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; turnCts.Cancel(); };
+                Console.CancelKeyPress += onCancel;
+                try
+                {
+                    var options = new ChatOptions { EnableThinking = think, Generation = new GenerationOptions { MaxTokens = r.GetValue(n), RenderSpecial = false } };
+                    await foreach (TokenPiece piece in session.ChatAsync(history, sampling, options, turnCts.Token))
+                    {
+                        if (piece.IsReasoning != inReasoning)
+                        {
+                            Console.ForegroundColor = piece.IsReasoning ? ConsoleColor.DarkGray : ConsoleColor.Gray;
+                            inReasoning = piece.IsReasoning;
+                        }
+                        Console.Write(piece.Text);
+                        reply.Append(piece.Text);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    Console.Error.Write(" [interrupted]");
+                }
+                finally
+                {
+                    Console.CancelKeyPress -= onCancel;
+                    Console.ResetColor();
+                }
+                Console.WriteLine();
+                history.Add(ChatMessage.Assistant(reply.ToString()));
+                PrintStats(session.LastStats);
+            }
+            return 0;
+        });
+        return cmd;
+    }
+}
