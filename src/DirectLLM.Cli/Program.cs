@@ -191,6 +191,10 @@ public static class Program
             }
             Console.WriteLine();
             PrintStats(session.LastStats);
+            if (DirectLLM.Cpu.CpuProfiler.Enabled)
+            {
+                Console.Error.WriteLine(DirectLLM.Cpu.CpuProfiler.Report());
+            }
             return Task.FromResult(0);
         });
         return cmd;

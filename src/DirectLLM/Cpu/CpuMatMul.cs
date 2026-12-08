@@ -84,12 +84,31 @@ public sealed unsafe class CpuMatMul : IDisposable
             });
             return;
         }
+        bool x4 = VecDotX4.Supports(type);
         _pool.For(rows, (s, e) =>
         {
+            float* tmp = stackalloc float[4];
             for (int r0 = rowStart + s; r0 < rowStart + e; r0 += RowBlock)
             {
                 int r1 = Math.Min(r0 + RowBlock, rowStart + e);
-                for (int t = 0; t < nTokens; t++)
+                int t = 0;
+                if (x4)
+                {
+                    for (; t + 4 <= nTokens; t += 4)
+                    {
+                        byte* a = act + t * actRowBytes;
+                        float* yt = y + (long)t * ldy;
+                        for (int o = r0; o < r1; o++)
+                        {
+                            VecDotX4.Dot(type, w.Row(o), a, actRowBytes, cols, tmp);
+                            yt[o] = tmp[0];
+                            yt[ldy + o] = tmp[1];
+                            yt[2 * ldy + o] = tmp[2];
+                            yt[3 * ldy + o] = tmp[3];
+                        }
+                    }
+                }
+                for (; t < nTokens; t++)
                 {
                     byte* a = act + t * actRowBytes;
                     float* yt = y + (long)t * ldy;

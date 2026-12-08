@@ -73,6 +73,7 @@ public static unsafe class VecDot
 
     // ------------------------------------------------------------------ fp
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float F32(float* w, float* a, int n)
     {
         int i = 0;
@@ -96,6 +97,7 @@ public static unsafe class VecDot
         return sum;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float F16(ushort* w, float* a, int n)
     {
         int i = 0;
@@ -117,6 +119,7 @@ public static unsafe class VecDot
         return sum;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float BF16(ushort* w, float* a, int n)
     {
         int i = 0;
@@ -140,6 +143,7 @@ public static unsafe class VecDot
 
     // ------------------------------------------------------------------ Q8_0 x Q8_0
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q8_0(byte* x, byte* y, int nb)
     {
         if (UseAvx2)
@@ -158,6 +162,7 @@ public static unsafe class VecDot
         return Q8_0Scalar(x, y, nb);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q8_0Scalar(byte* x, byte* y, int nb)
     {
         float sum = 0;
@@ -177,6 +182,7 @@ public static unsafe class VecDot
 
     // ------------------------------------------------------------------ Q4_0/Q4_1/Q5_0/Q5_1 x Q8_0 (scalar)
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q4_0Scalar(byte* x, byte* y, int nb)
     {
         float sum = 0;
@@ -194,6 +200,7 @@ public static unsafe class VecDot
         return sum;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q4_1Scalar(byte* x, byte* y, int nb)
     {
         float sum = 0;
@@ -213,6 +220,7 @@ public static unsafe class VecDot
         return sum;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q5_0Scalar(byte* x, byte* y, int nb)
     {
         float sum = 0;
@@ -233,6 +241,7 @@ public static unsafe class VecDot
         return sum;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q5_1Scalar(byte* x, byte* y, int nb)
     {
         float sum = 0;
@@ -272,6 +281,7 @@ public static unsafe class VecDot
         return Vector128.Create(t0, t1, t2, t3);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q4_K(byte* x, byte* y, int nb)
     {
         if (!UseAvx2)
@@ -317,6 +327,7 @@ public static unsafe class VecDot
         return HSum(acc) + HSum(accM);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q4_KScalar(byte* x, byte* y, int nb)
     {
         float sum = 0;
@@ -349,6 +360,7 @@ public static unsafe class VecDot
         return sum;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q5_KScalar(byte* x, byte* y, int nb)
     {
         float sum = 0;
@@ -385,6 +397,7 @@ public static unsafe class VecDot
         return sum;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q6_K(byte* x, byte* y, int nb)
     {
         if (!UseAvx2)
@@ -452,6 +465,7 @@ public static unsafe class VecDot
     private static Vector256<short> Scale6(sbyte* sc, int k) =>
         Vector256.Create(Vector128.Create((short)sc[k]), Vector128.Create((short)sc[k + 1]));
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q6_KScalar(byte* x, byte* y, int nb)
     {
         float sum = 0;

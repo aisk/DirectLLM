@@ -127,8 +127,11 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         float* scores = _b.Scratch("scores", (long)pool.Threads * kv.Capacity);
         float* rope = _b.RopeTable(pos0, n);
 
+        long t0 = CpuProfiler.Start();
         CpuBlockUtil.NormRows(pool, x, _attnNorm, norm, n, nEmbd, eps);
         CpuBlockUtil.MatMulShared(_b.MatMul, norm, n, (_wq, (IntPtr)q), (_wk, (IntPtr)k), (_wv, (IntPtr)v));
+        CpuProfiler.Stop("attn.qkv", t0);
+        t0 = CpuProfiler.Start();
 
         float* qNorm = _qNorm, kNorm = _kNorm;
         pool.For(n * (nHead + nKv), (s, e) =>
@@ -145,10 +148,14 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         });
 
         CpuAttention.Store(kv, k, v, n, pos0);
+        CpuProfiler.Stop("attn.rope", t0);
+        t0 = CpuProfiler.Start();
         CpuAttention.Run(pool, kv, q, att, n, pos0, nHead, nKv, hd, scores);
-
+        CpuProfiler.Stop("attn.core", t0);
+        t0 = CpuProfiler.Start();
         _b.MatMul.Run(_wo, att, n, o);
         CpuOps.Add(x, o, (long)n * nEmbd);
+        CpuProfiler.Stop("attn.out", t0);
     }
 
     public void Dispose()
@@ -194,11 +201,17 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
         float* up = _b.Scratch("up", (long)n * nFf);
         float* o = _b.Scratch("o", (long)n * nEmbd);
 
+        long t0 = CpuProfiler.Start();
         CpuBlockUtil.NormRows(pool, x, _norm, norm, n, nEmbd, c.RmsEps);
         CpuBlockUtil.MatMulShared(_b.MatMul, norm, n, (_gate, (IntPtr)gate), (_up, (IntPtr)up));
+        CpuProfiler.Stop("ffn.gate_up", t0);
+        t0 = CpuProfiler.Start();
         pool.For(n, (s, e) => CpuOps.SiluMul(gate + (long)s * nFf, up + (long)s * nFf, (e - s) * nFf));
+        CpuProfiler.Stop("ffn.silu", t0);
+        t0 = CpuProfiler.Start();
         _b.MatMul.Run(_down, gate, n, o);
         CpuOps.Add(x, o, (long)n * nEmbd);
+        CpuProfiler.Stop("ffn.down", t0);
     }
 
     public void Dispose()
