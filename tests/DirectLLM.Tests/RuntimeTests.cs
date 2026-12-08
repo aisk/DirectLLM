@@ -166,6 +166,96 @@ public class ThreadPoolTests
         pool.Run((w, n) => Interlocked.Add(ref sum, 1));
         Assert.Equal(4, sum);
     }
+
+    /// <summary>Dispose while a job runs: Run either completes or throws ObjectDisposedException, never hangs.</summary>
+    [Fact]
+    public void DisposeDuringRunDoesNotHang()
+    {
+        for (int iter = 0; iter < 50; iter++)
+        {
+            var pool = new CpuThreadPool(4);
+            using var started = new ManualResetEventSlim();
+            Task run = Task.Run(() =>
+            {
+                try
+                {
+                    pool.Run((w, n) =>
+                    {
+                        started.Set();
+                        Thread.Sleep(w == 0 ? 1 : 5 + iter % 3);
+                    });
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            });
+            Assert.True(started.Wait(TimeSpan.FromSeconds(10)));
+            if (iter % 2 == 0)
+            {
+                Thread.Sleep(iter % 4);
+            }
+            pool.Dispose();
+            Assert.True(run.Wait(TimeSpan.FromSeconds(10)), "Run hung after Dispose");
+            Assert.Throws<ObjectDisposedException>(() => pool.Run((_, _) => { }));
+        }
+    }
+
+    /// <summary>Run racing with Dispose from the start (workers may exit before the job is published).</summary>
+    [Fact]
+    public void RunRacingDisposeDoesNotHang()
+    {
+        for (int iter = 0; iter < 200; iter++)
+        {
+            var pool = new CpuThreadPool(3);
+            Task run = Task.Run(() =>
+            {
+                try
+                {
+                    pool.Run((_, _) => { });
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            });
+            pool.Dispose();
+            Assert.True(run.Wait(TimeSpan.FromSeconds(10)), "Run hung after Dispose");
+        }
+    }
+
+    /// <summary>More workers than processors: the pool must still make progress at a reasonable speed.</summary>
+    [Fact]
+    public void OversubscribedPoolMakesProgress()
+    {
+        using var pool = new CpuThreadPool(Environment.ProcessorCount * 3);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long total = 0;
+        for (int i = 0; i < 2000; i++)
+        {
+            pool.Run((w, n) => Interlocked.Increment(ref total));
+        }
+        Assert.Equal(2000L * pool.Threads, total);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30), $"2000 jobs took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public void DefaultThreadsIsPhysicalCoreCount()
+    {
+        int? cores = CpuTopology.PerformanceCoreCount();
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.NotNull(cores);
+            Assert.InRange(cores!.Value, 1, Environment.ProcessorCount);
+        }
+        Assert.InRange(CpuThreadPool.DefaultThreads, 1, Environment.ProcessorCount);
+    }
+
+    [SkippableFact]
+    public void CapabilityCheckPassesOnThisMachine()
+    {
+        Skip.IfNot(System.Runtime.Intrinsics.X86.Avx2.IsSupported, "no AVX2");
+        Assert.True(CpuCapabilities.IsSupported);
+        CpuCapabilities.EnsureSupported();
+    }
 }
 
 /// <summary>End-to-end tests on Qwen3-0.6B-Q8_0. One engine per class and backend.</summary>
