@@ -8,7 +8,7 @@ using Xunit.Abstractions;
 namespace DirectLLM.Tests;
 
 /// <summary>The GPU MoE block against the CPU MoE block on real Qwen3-30B-A3B weights, in every expert mode (resident,
-/// slot cache with uploads, slot cache with CPU misses and a cache too small for a prefill batch, CPU), for decode
+/// slot cache with uploads, slot cache with CPU misses, a cache too small for a prefill batch (run in passes), CPU), for decode
 /// (one matvec per pair) and prefill (grouped GEMM) batches. As in GpuBlockTests, the CPU quantizes activations
 /// (Q8_K) and the GPU does not, so the blocks agree to about 1e-2; wiring mistakes give O(1) errors. Compared is the
 /// block's update of the hidden state (the residual would hide errors).</summary>
@@ -32,6 +32,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(ExpertMode.Resident, ExpertMissPolicy.Upload, 0)]
     [InlineData(ExpertMode.Cache, ExpertMissPolicy.Upload, 64)]
     [InlineData(ExpertMode.Cache, ExpertMissPolicy.Cpu, 16)]
+    [InlineData(ExpertMode.Cache, ExpertMissPolicy.Upload, 16)]
     [InlineData(ExpertMode.Cpu, ExpertMissPolicy.Upload, 0)]
     public void MoeBlockMatchesCpu(ExpertMode mode, ExpertMissPolicy policy, int slots)
     {
