@@ -1,0 +1,116 @@
+using DirectLLM.Runtime;
+
+namespace DirectLLM.Model;
+
+/// <summary>The forward driver: embedding, then per layer an attention block and an FFN (or MoE) block, then the head.
+/// Each block is an <see cref="IBlockExecutor"/> that may live on any device; the hidden state between blocks is fp32
+/// host memory. A planner can hand this class any mix of per-layer executors.</summary>
+public sealed class Transformer : IDisposable
+{
+    private readonly HiddenState _hidden;
+    private readonly IDisposable[] _owned;
+
+    public ModelConfig Config { get; }
+    public IEmbedding Embedding { get; }
+    public IReadOnlyList<IAttentionBlock> Attention { get; }
+    public IReadOnlyList<IBlockExecutor> Ffn { get; }
+    public IOutputHead Head { get; }
+
+    /// <summary>Largest number of tokens per forward step; longer inputs are split into chunks.</summary>
+    public int MaxBatch { get; }
+
+    public Transformer(ModelConfig config, IEmbedding embedding, IReadOnlyList<IAttentionBlock> attention,
+        IReadOnlyList<IBlockExecutor> ffn, IOutputHead head, int maxBatch, params IDisposable[] owned)
+    {
+        if (attention.Count != config.LayerCount || ffn.Count != config.LayerCount)
+        {
+            throw new ArgumentException("One attention and one FFN executor per layer are required");
+        }
+        for (int i = 0; i < config.LayerCount; i++)
+        {
+            if (attention[i].Layer != i || ffn[i].Layer != i)
+            {
+                throw new ArgumentException($"Executor for layer {i} reports a different layer");
+            }
+        }
+        Config = config;
+        Embedding = embedding;
+        Attention = attention;
+        Ffn = ffn;
+        Head = head;
+        MaxBatch = Math.Max(1, maxBatch);
+        _hidden = new HiddenState(MaxBatch, config.EmbeddingLength);
+        _owned = owned;
+    }
+
+    /// <summary>Debug hook: called with llama.cpp-style names ("ffn_inp-N" after attention, "l_out-N" after the FFN)
+    /// and the hidden state of the current chunk.</summary>
+    public Action<string, HiddenState>? Trace { get; set; }
+
+    public KvCache CreateKvCache(int capacity) => new(Attention, capacity);
+
+    /// <summary>Runs <paramref name="tokens"/> at positions [kv.Length, kv.Length + n) and appends them to the cache.
+    /// Returns logits of the last token [vocab], or of every token [n x vocab] when <paramref name="allLogits"/>.</summary>
+    public float[] Forward(ReadOnlySpan<int> tokens, KvCache kv, bool allLogits = false, CancellationToken ct = default)
+    {
+        if (tokens.Length == 0)
+        {
+            throw new ArgumentException("No tokens", nameof(tokens));
+        }
+        if (kv.Length + tokens.Length > kv.Capacity)
+        {
+            throw new InvalidOperationException($"Context overflow: {kv.Length} + {tokens.Length} > {kv.Capacity}");
+        }
+        int vocab = Config.VocabSize;
+        float[] logits = new float[(allLogits ? tokens.Length : 1) * (long)vocab];
+        int done = 0;
+        while (done < tokens.Length)
+        {
+            ct.ThrowIfCancellationRequested();
+            int n = Math.Min(MaxBatch, tokens.Length - done);
+            ReadOnlySpan<int> chunk = tokens.Slice(done, n);
+            Embedding.Lookup(chunk, _hidden);
+            Trace?.Invoke("embd", _hidden);
+            var ctx = new BlockContext(kv.Length, kv, ct);
+            for (int layer = 0; layer < Config.LayerCount; layer++)
+            {
+                ct.ThrowIfCancellationRequested();
+                Attention[layer].Run(_hidden, ctx);
+                Trace?.Invoke($"ffn_inp-{layer}", _hidden);
+                Ffn[layer].Run(_hidden, ctx);
+                Trace?.Invoke($"l_out-{layer}", _hidden);
+            }
+            kv.Length += n;
+
+            bool last = done + n == tokens.Length;
+            if (allLogits)
+            {
+                int[] rows = Enumerable.Range(0, n).ToArray();
+                Head.Logits(_hidden, rows, logits.AsSpan((int)((long)done * vocab), n * vocab));
+            }
+            else if (last)
+            {
+                Head.Logits(_hidden, [n - 1], logits);
+            }
+            done += n;
+        }
+        return logits;
+    }
+
+    public void Dispose()
+    {
+        foreach (IAttentionBlock a in Attention)
+        {
+            a.Dispose();
+        }
+        foreach (IBlockExecutor f in Ffn)
+        {
+            f.Dispose();
+        }
+        Head.Dispose();
+        foreach (IDisposable d in _owned)
+        {
+            d.Dispose();
+        }
+    }
+}
