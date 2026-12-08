@@ -26,7 +26,15 @@ public sealed class BpeTokenizer
     private readonly Dictionary<long, (int Rank, int Result)> _merges;
     private readonly (string Text, int Id, TokenType Type)[] _special;
     private readonly byte[]?[] _pieces;
-    private readonly ConcurrentDictionary<string, int[]> _cache = new();
+    private readonly Dictionary<char, int> _charToId;
+    private readonly ConcurrentDictionary<string, int[]> _cache = new(StringComparer.Ordinal);
+    private int _cacheCount;
+
+    /// <summary>Only words up to this many UTF-16 units are cached.</summary>
+    private const int MaxCachedWordLength = 64;
+
+    /// <summary>The word cache is cleared when it grows past this many entries.</summary>
+    private const int MaxCacheEntries = 1 << 16;
 
     public int VocabSize => _tokens.Length;
     public int BosId { get; }
@@ -42,12 +50,18 @@ public sealed class BpeTokenizer
         {
             throw new InvalidDataException("token_type and tokens differ in length");
         }
+        EnsurePreTokenizerSupported(pre);
         _tokens = tokens;
         _types = Array.ConvertAll(types, t => (TokenType)t);
         _tokenToId = new Dictionary<string, int>(tokens.Length, StringComparer.Ordinal);
+        _charToId = new Dictionary<char, int>();
         for (int i = 0; i < tokens.Length; i++)
         {
             _tokenToId.TryAdd(tokens[i], i);
+            if (tokens[i].Length == 1)
+            {
+                _charToId.TryAdd(tokens[i][0], i);
+            }
         }
 
         _merges = new Dictionary<long, (int, int)>(merges.Length);
@@ -111,19 +125,68 @@ public sealed class BpeTokenizer
         {
             throw new NotSupportedException($"Tokenizer model '{model}' is not supported (only gpt2 byte-level BPE)");
         }
+        // A missing pre-tokenizer means llama.cpp's "default" one, which is rejected below.
         string pre = f.GetStringOrDefault("tokenizer.ggml.pre", "default")!;
-        if (pre is not ("qwen2" or "default"))
-        {
-            Console.Error.WriteLine($"warning: pre-tokenizer '{pre}' is not implemented; using qwen2 rules");
-        }
+        EnsurePreTokenizerSupported(pre);
         string[] tokens = f.GetArray<string>("tokenizer.ggml.tokens");
-        int[] types = f.GetArrayOrDefault<int>("tokenizer.ggml.token_type") ?? Enumerable.Repeat(1, tokens.Length).ToArray();
+        int[] types = ReadTokenTypes(f.Find("tokenizer.ggml.token_type"), tokens.Length);
         string[] merges = f.GetArrayOrDefault<string>("tokenizer.ggml.merges") ?? [];
         int bos = f.GetInt32OrDefault("tokenizer.ggml.bos_token_id", -1);
         int eos = f.GetInt32OrDefault("tokenizer.ggml.eos_token_id", -1);
         int eot = f.GetInt32OrDefault("tokenizer.ggml.eot_token_id", -1);
         bool addBos = f.GetBoolOrDefault("tokenizer.ggml.add_bos_token", false);
         return new BpeTokenizer(tokens, types, merges, bos, eos, eot, addBos, pre);
+    }
+
+    /// <summary>tokenizer.ggml.pre values that llama.cpp maps to LLAMA_VOCAB_PRE_TYPE_QWEN2 (the only rules implemented).</summary>
+    public static IReadOnlyList<string> SupportedPreTokenizers { get; } = ["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge"];
+
+    /// <summary>Throws for pre-tokenizers other than qwen2's. llama.cpp's "default" (used when tokenizer.ggml.pre is
+    /// missing) and the others are different regex chains: using the qwen2 rules would silently give different ids.</summary>
+    public static void EnsurePreTokenizerSupported(string pre)
+    {
+        if (!SupportedPreTokenizers.Contains(pre))
+        {
+            throw new NotSupportedException(
+                $"Pre-tokenizer '{pre}' (tokenizer.ggml.pre) is not supported; supported: {string.Join(", ", SupportedPreTokenizers)}");
+        }
+    }
+
+    /// <summary>tokenizer.ggml.token_type as ints, accepting any integer element type; all Normal when absent.</summary>
+    internal static int[] ReadTokenTypes(GgufValue? value, int count)
+    {
+        if (value == null)
+        {
+            return Enumerable.Repeat((int)TokenType.Normal, count).ToArray();
+        }
+        int[] types;
+        try
+        {
+            // Switch on the declared element type: the CLR lets e.g. a uint[] pass an "is int[]" test.
+            types = (value.IsArray ? value.ElementType : (GgufValueType)(-1), value.Value) switch
+            {
+                (GgufValueType.Int32, int[] a) => a,
+                (GgufValueType.UInt32, uint[] a) => Array.ConvertAll(a, x => checked((int)x)),
+                (GgufValueType.Int8, sbyte[] a) => Array.ConvertAll(a, x => (int)x),
+                (GgufValueType.UInt8, byte[] a) => Array.ConvertAll(a, x => (int)x),
+                (GgufValueType.Int16, short[] a) => Array.ConvertAll(a, x => (int)x),
+                (GgufValueType.UInt16, ushort[] a) => Array.ConvertAll(a, x => (int)x),
+                (GgufValueType.Int64, long[] a) => Array.ConvertAll(a, x => checked((int)x)),
+                (GgufValueType.UInt64, ulong[] a) => Array.ConvertAll(a, x => checked((int)x)),
+                _ => throw new InvalidDataException(value.IsArray
+                    ? $"tokenizer.ggml.token_type must be an integer array, not an array of {value.ElementType}"
+                    : $"tokenizer.ggml.token_type must be an integer array, not {value.Type}"),
+            };
+        }
+        catch (OverflowException)
+        {
+            throw new InvalidDataException("tokenizer.ggml.token_type has an out-of-range value");
+        }
+        if (types.Length != count)
+        {
+            throw new InvalidDataException($"tokenizer.ggml.token_type has {types.Length} entries for {count} tokens");
+        }
+        return types;
     }
 
     private static long Key(int l, int r) => ((long)l << 32) | (uint)r;
@@ -212,50 +275,85 @@ public sealed class BpeTokenizer
 
     private int[] EncodeWord(string word)
     {
-        if (_cache.TryGetValue(word, out int[]? cached))
+        bool cacheable = word.Length <= MaxCachedWordLength;
+        if (cacheable && _cache.TryGetValue(word, out int[]? cached))
         {
             return cached;
         }
-        string encoded = ByteLevel.Encode(Encoding.UTF8.GetBytes(word));
-        // Symbols: one per code point of the byte-level string (all BMP, all single-char tokens).
-        var syms = new List<int>(encoded.Length);
-        foreach (char c in encoded)
+        int[] result = Merge(ByteLevel.Encode(Encoding.UTF8.GetBytes(word)));
+        if (cacheable)
         {
-            if (_tokenToId.TryGetValue(c.ToString(), out int id))
+            if (Interlocked.Increment(ref _cacheCount) > MaxCacheEntries)
             {
-                syms.Add(id);
+                // Size cap: start over rather than track recency (hot words come back quickly).
+                _cache.Clear();
+                Interlocked.Exchange(ref _cacheCount, 0);
             }
-            else
-            {
-                syms.Add(-1); // unmergeable; dropped below like llama.cpp's missing byte fallback
-            }
-        }
-        // Repeatedly merge the lowest-ranked adjacent pair (leftmost on ties).
-        while (syms.Count > 1)
-        {
-            int bestRank = int.MaxValue, bestAt = -1, bestResult = -1;
-            for (int i = 0; i + 1 < syms.Count; i++)
-            {
-                if (syms[i] >= 0 && syms[i + 1] >= 0 && _merges.TryGetValue(Key(syms[i], syms[i + 1]), out var m) && m.Rank < bestRank)
-                {
-                    bestRank = m.Rank;
-                    bestAt = i;
-                    bestResult = m.Result;
-                }
-            }
-            if (bestAt < 0)
-            {
-                break;
-            }
-            syms[bestAt] = bestResult;
-            syms.RemoveAt(bestAt + 1);
-        }
-        int[] result = syms.Where(s => s >= 0).ToArray();
-        if (word.Length < 64)
-        {
             _cache.TryAdd(word, result);
         }
         return result;
+    }
+
+    /// <summary>BPE over a byte-level string, like llama.cpp's llm_tokenizer_bpe_session: a priority queue of adjacent
+    /// pairs ordered by (merge rank, left position) over a linked list of symbols; entries made stale by an earlier
+    /// merge are skipped when popped. Equivalent to repeatedly merging the lowest-ranked, leftmost pair.</summary>
+    private int[] Merge(string encoded)
+    {
+        int n = encoded.Length;
+        // Symbols: one per char of the byte-level string (all BMP, all single-char tokens).
+        var ids = new int[n];
+        var next = new int[n];
+        var prev = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            ids[i] = _charToId.TryGetValue(encoded[i], out int id) ? id : -1; // -1: unmergeable, dropped below
+            prev[i] = i - 1;
+            next[i] = i + 1 < n ? i + 1 : -1;
+        }
+        var queue = new PriorityQueue<(int Left, int Right, int LeftId, int RightId), long>();
+        void AddPair(int left, int right)
+        {
+            if (left < 0 || right < 0 || ids[left] < 0 || ids[right] < 0)
+            {
+                return;
+            }
+            if (_merges.TryGetValue(Key(ids[left], ids[right]), out var m))
+            {
+                queue.Enqueue((left, right, ids[left], ids[right]), ((long)m.Rank << 32) | (uint)left);
+            }
+        }
+        for (int i = 1; i < n; i++)
+        {
+            AddPair(i - 1, i);
+        }
+        while (queue.TryDequeue(out var pair, out _))
+        {
+            // Stale: one side was merged away or changed since this pair was queued.
+            if (next[pair.Left] != pair.Right || ids[pair.Left] != pair.LeftId || ids[pair.Right] != pair.RightId)
+            {
+                continue;
+            }
+            ids[pair.Left] = _merges[Key(pair.LeftId, pair.RightId)].Result;
+            ids[pair.Right] = -2; // removed
+            int after = next[pair.Right];
+            next[pair.Left] = after;
+            if (after >= 0)
+            {
+                prev[after] = pair.Left;
+            }
+            next[pair.Right] = -1;
+            AddPair(prev[pair.Left], pair.Left);
+            AddPair(pair.Left, after);
+        }
+        var result = new List<int>();
+        for (int i = n > 0 ? 0 : -1; i >= 0; i = next[i])
+        {
+            if (ids[i] >= 0)
+            {
+                result.Add(ids[i]);
+            }
+        }
+        return result.ToArray();
     }
 
     // ------------------------------------------------------------------ decoding

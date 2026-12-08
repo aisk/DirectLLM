@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using DirectLLM.Gguf;
@@ -122,6 +123,78 @@ public class TokenizerTests(TokenizerFixture fixture) : IClassFixture<TokenizerF
             Qwen2PreTokenizer.Split("Hello, world's 123    x\n\n  "));
         // One leading non-letter, non-newline character may join a letter run, as in the GPT-4 style regex.
         Assert.Equal(["你好", "，世界"], Qwen2PreTokenizer.Split("你好，世界"));
+    }
+
+    /// <summary>Code points that .NET classifies as letters/numbers but llama.cpp's tables leave UNDEFINED
+    /// (Unicode 16 additions). The ids for text using them are in the corpus (tokenizer_qwen3.json).</summary>
+    [Theory]
+    [InlineData(0x1C89, UnicodeCategory.UppercaseLetter)]
+    [InlineData(0x105C0, UnicodeCategory.OtherLetter)]
+    [InlineData(0x10D40, UnicodeCategory.DecimalDigitNumber)]
+    public void UsesLlamaCppUnicodeClasses(int cpt, UnicodeCategory dotnet)
+    {
+        Assert.Equal(dotnet, CharUnicodeInfo.GetUnicodeCategory(cpt));
+        Assert.Equal(UnicodeFlags.Valid, UnicodeFlags.Get(cpt));
+        // Undefined code points are not letters: "ab!cd" style split (with .NET classes it would be one word).
+        Assert.Equal(["ab", "Ᲊcd"], Qwen2PreTokenizer.Split("abᲉcd"));
+    }
+
+    [Fact]
+    public void UnicodeFlagsKnownValues()
+    {
+        Assert.Equal(UnicodeFlags.Valid | UnicodeFlags.Letter, UnicodeFlags.Get('a'));
+        Assert.Equal(UnicodeFlags.Valid | UnicodeFlags.Letter, UnicodeFlags.Get('猫'));
+        Assert.Equal(UnicodeFlags.Valid | UnicodeFlags.Number, UnicodeFlags.Get('7'));
+        Assert.Equal(UnicodeFlags.Valid | UnicodeFlags.Number, UnicodeFlags.Get(0x00B2)); // superscript two
+        Assert.Equal(UnicodeFlags.Valid | UnicodeFlags.Whitespace, UnicodeFlags.Get(' '));
+        Assert.Equal(UnicodeFlags.Valid | UnicodeFlags.Whitespace, UnicodeFlags.Get(0x3000));
+        Assert.Equal(UnicodeFlags.Valid | UnicodeFlags.Whitespace, UnicodeFlags.Get('\n'));
+        Assert.Equal(UnicodeFlags.Valid, UnicodeFlags.Get(0x200B)); // zero width space is not \s
+        Assert.Equal(UnicodeFlags.Valid | UnicodeFlags.Letter, UnicodeFlags.Get(0x20000)); // CJK ext B
+        Assert.Equal(UnicodeFlags.Valid, UnicodeFlags.Get(0x1F600));
+        Assert.Equal(UnicodeFlags.Valid, UnicodeFlags.Get(0x10FFFF));
+    }
+
+    [Fact]
+    public void TokenTypesAcceptAnyIntegerArray()
+    {
+        Assert.Equal([1, 3], BpeTokenizer.ReadTokenTypes(new GgufValue(GgufValueType.Array, new ushort[] { 1, 3 }, GgufValueType.UInt16), 2));
+        Assert.Equal([1, 6], BpeTokenizer.ReadTokenTypes(new GgufValue(GgufValueType.Array, new byte[] { 1, 6 }, GgufValueType.UInt8), 2));
+        Assert.Equal([4, 5], BpeTokenizer.ReadTokenTypes(new GgufValue(GgufValueType.Array, new long[] { 4, 5 }, GgufValueType.Int64), 2));
+        Assert.Equal([1, 1, 1], BpeTokenizer.ReadTokenTypes(null, 3));
+        Assert.Throws<InvalidDataException>(() =>
+            BpeTokenizer.ReadTokenTypes(new GgufValue(GgufValueType.Array, new float[] { 1, 3 }, GgufValueType.Float32), 2));
+        Assert.Throws<InvalidDataException>(() =>
+            BpeTokenizer.ReadTokenTypes(new GgufValue(GgufValueType.Array, new int[] { 1 }, GgufValueType.Int32), 2));
+        Assert.Throws<InvalidDataException>(() =>
+            BpeTokenizer.ReadTokenTypes(new GgufValue(GgufValueType.Array, new ulong[] { ulong.MaxValue, 1 }, GgufValueType.UInt64), 2));
+    }
+
+    [Fact]
+    public void RejectsUnsupportedPreTokenizer()
+    {
+        BpeTokenizer.EnsurePreTokenizerSupported("qwen2");
+        BpeTokenizer.EnsurePreTokenizerSupported("deepseek-r1-qwen");
+        var e = Assert.Throws<NotSupportedException>(() => BpeTokenizer.EnsurePreTokenizerSupported("default"));
+        Assert.Contains("'default'", e.Message);
+        Assert.Throws<NotSupportedException>(() => BpeTokenizer.EnsurePreTokenizerSupported("llama-bpe"));
+        Assert.Throws<NotSupportedException>(() => new BpeTokenizer(["a"], [1], [], -1, -1, -1, false, "gpt-2"));
+    }
+
+    /// <summary>Long single words (one \p{L}+ run) must tokenize in linear-ish time (llama.cpp's priority-queue BPE).</summary>
+    [SkippableTheory]
+    [InlineData("a", 20000)]
+    [InlineData("天地玄黄宇宙洪荒", 500)]
+    public void LongWordsAreFast(string unit, int repeat)
+    {
+        BpeTokenizer tok = fixture.Require();
+        string text = string.Concat(Enumerable.Repeat(unit, repeat));
+        tok.Encode("warm up");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        List<int> ids = tok.Encode(text);
+        sw.Stop();
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"{text.Length} chars took {sw.Elapsed}");
+        Assert.Equal(text, tok.Decode(ids));
     }
 }
 
