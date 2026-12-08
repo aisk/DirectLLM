@@ -117,17 +117,30 @@ public sealed unsafe class ExpertUploader : IDisposable
     private int _next;
     private int _sinceSubmit;
 
+    // Background uploads (decode cache warming): a memcpy into a staging buffer on a worker thread; the caller
+    // records the GPU copy once it is done (TryTakeCompleted).
+    private readonly GpuBuffer[] _async;
+    private readonly Task?[] _asyncCopy;
+    private readonly (int Layer, int Expert, ulong Bytes)[] _asyncWhat;
+
     public ExpertUploader(GpuBackend backend, CpuThreadPool pool, ulong slotBytes, int ringSize, int uploadsPerSubmit)
     {
         _b = backend;
         _pool = pool;
         _uploadsPerSubmit = Math.Max(1, uploadsPerSubmit);
         _ring = new GpuBuffer[Math.Max(2, ringSize)];
+        _async = new GpuBuffer[AsyncSlots];
+        _asyncCopy = new Task?[AsyncSlots];
+        _asyncWhat = new (int, int, ulong)[AsyncSlots];
         try
         {
             for (int i = 0; i < _ring.Length; i++)
             {
                 _ring[i] = backend.Device.CreateBuffer(slotBytes, GpuBufferKind.HostVisible, $"expert-staging-{i}");
+            }
+            for (int i = 0; i < _async.Length; i++)
+            {
+                _async[i] = backend.Device.CreateBuffer(slotBytes, GpuBufferKind.HostVisible, $"expert-async-{i}");
             }
         }
         catch
@@ -137,7 +150,72 @@ public sealed unsafe class ExpertUploader : IDisposable
         }
     }
 
-    public ulong HostBytes => (ulong)_ring.Length * _ring[0].Size;
+    /// <summary>Background uploads in flight at most.</summary>
+    public const int AsyncSlots = 2;
+
+    public ulong HostBytes => (ulong)(_ring.Length + _async.Length) * _ring[0].Size;
+
+    /// <summary>Starts copying an expert into a free background staging buffer on a worker thread. Returns false
+    /// (and does nothing) when none is free: never blocks.</summary>
+    public bool TryBeginAsync(int layer, int expert, in ExpertWeights w)
+    {
+        GpuDevice device = _b.Device;
+        for (int i = 0; i < _async.Length; i++)
+        {
+            GpuBuffer staging = _async[i];
+            if (_asyncCopy[i] is not null || staging.Epoch == device.OpenEpoch || !device.IsComplete(staging.LastUseFence))
+            {
+                continue;
+            }
+            nint dst = (nint)staging.MappedPointer;
+            (nint Src, long Bytes) g = ((nint)w.Gate.Data, w.Gate.ByteSize);
+            (nint Src, long Bytes) u = ((nint)w.Up.Data, w.Up.ByteSize);
+            (nint Src, long Bytes) d = ((nint)w.Down.Data, w.Down.ByteSize);
+            _asyncWhat[i] = (layer, expert, (ulong)w.Bytes);
+            _asyncCopy[i] = Task.Run(() =>
+            {
+                Buffer.MemoryCopy((void*)g.Src, (void*)dst, g.Bytes, g.Bytes);
+                Buffer.MemoryCopy((void*)u.Src, (void*)(dst + (nint)g.Bytes), u.Bytes, u.Bytes);
+                Buffer.MemoryCopy((void*)d.Src, (void*)(dst + (nint)(g.Bytes + u.Bytes)), d.Bytes, d.Bytes);
+            });
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether a background upload of (layer, expert) is in flight.</summary>
+    public bool AsyncPending(int layer, int expert)
+    {
+        for (int i = 0; i < _async.Length; i++)
+        {
+            if (_asyncCopy[i] is not null && _asyncWhat[i].Layer == layer && _asyncWhat[i].Expert == expert)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Takes one finished background upload (waiting for one if <paramref name="wait"/> and any is in
+    /// flight): the caller records the copy from <paramref name="staging"/> into its slot. Rethrows a failed copy.</summary>
+    public bool TryTakeCompleted(bool wait, out int layer, out int expert, out GpuBufferRange staging)
+    {
+        for (int i = 0; i < _async.Length; i++)
+        {
+            Task? t = _asyncCopy[i];
+            if (t is null || (!wait && !t.IsCompleted))
+            {
+                continue;
+            }
+            _asyncCopy[i] = null;
+            t.GetAwaiter().GetResult();
+            (layer, expert, ulong bytes) = _asyncWhat[i];
+            staging = _async[i].Slice(0, bytes);
+            return true;
+        }
+        (layer, expert, staging) = (-1, -1, default);
+        return false;
+    }
 
     /// <summary>Records the copy of one expert (its matrices back to back) into <paramref name="destination"/>.</summary>
     public void Upload(GpuBufferRange destination, in ExpertWeights w)
@@ -204,7 +282,22 @@ public sealed unsafe class ExpertUploader : IDisposable
 
     public void Dispose()
     {
+        foreach (Task? t in _asyncCopy ?? [])
+        {
+            try
+            {
+                t?.Wait();
+            }
+            catch (Exception)
+            {
+                // The upload is dropped anyway.
+            }
+        }
         foreach (GpuBuffer? b in _ring)
+        {
+            b?.Dispose();
+        }
+        foreach (GpuBuffer? b in _async ?? [])
         {
             b?.Dispose();
         }
@@ -420,6 +513,40 @@ public sealed unsafe class GpuMoeShared : IDisposable
     public GpuExpertCache? Cache { get; }
     public ExpertUploader? Uploader { get; }
 
+    /// <summary>Records the GPU copies of finished background uploads and enters them into the cache (a later
+    /// layer or token may hit them). <paramref name="wait"/> also waits for the ones in flight.</summary>
+    public void CommitUploads(bool wait)
+    {
+        if (Cache is null || Uploader is null)
+        {
+            return;
+        }
+        while (Uploader.TryTakeCompleted(wait, out int layer, out int expert, out GpuBufferRange staging))
+        {
+            ExpertSlotLru lru = Cache.LruFor(layer, out int slotBase, out int keyBase);
+            int key = keyBase + expert;
+            if (lru.Find(key) >= 0)
+            {
+                continue; // uploaded meanwhile by a synchronous miss
+            }
+            int slot = lru.Allocate(key, out _);
+            if (slot < 0)
+            {
+                continue; // every slot pinned: drop it
+            }
+            try
+            {
+                Gpu.Device.Copy(Cache.SlotRange(slotBase + slot).Slice(0, staging.Length), staging);
+            }
+            catch
+            {
+                lru.Invalidate(key);
+                throw;
+            }
+            Stats.UploadedBytes += (long)staging.Length;
+        }
+    }
+
     public void Dispose()
     {
         Gpu.PendingWorkDiscarded -= OnPendingWorkDiscarded;
@@ -513,6 +640,10 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         GpuKernels kr = _b.Kernels;
         GpuDevice device = _b.Device;
         _b.EnsureOnGpu(hidden);
+        if (Mode == ExpertMode.Cache)
+        {
+            _m.CommitUploads(wait: n > 1);
+        }
         kr.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
         _router.MatMul(kr, _b.Norm, n, _m.Logits);
         kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k);
@@ -677,7 +808,14 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         }
         _m.Stats.Hits += distinct.Length - misses;
         _m.Stats.Misses += misses;
-        int uploads = policy == ExpertMissPolicy.Upload ? int.MaxValue : _m.Options.CpuPolicyUploadsPerLayer;
+        // Cpu policy: every miss runs on the CPU now; up to CpuPolicyUploadsPerLayer of them (the highest routing
+        // weight first) are copied into the cache in the background for later tokens (CommitUploads), so the
+        // memcpy never blocks the layer.
+        int uploads = policy == ExpertMissPolicy.Upload ? int.MaxValue : 0;
+        if (policy == ExpertMissPolicy.Cpu && misses > 0)
+        {
+            RequestBackgroundUploads();
+        }
         bool scan = _plan.Tokens >= _m.Options.ScanMinTokens;
         int cpu = 0;
         int inPass = distinct.Length - misses;
@@ -702,10 +840,18 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
                 cpu++;
                 continue;
             }
-            slot += slotBase;
             uploads--;
             ExpertWeights w = _experts.Get(e);
-            _m.Uploader!.Upload(cache.SlotRange(slot), w);
+            try
+            {
+                _m.Uploader!.Upload(cache.SlotRange(slotBase + slot), w);
+            }
+            catch
+            {
+                lru.Invalidate(keyBase + e); // the slot holds no valid copy of the expert
+                throw;
+            }
+            slot += slotBase;
             _m.Stats.UploadedBytes += w.Bytes;
             _slotOf[e] = slot;
             _onCpu[e] = false;
@@ -722,6 +868,33 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _b.Device.Wait(_b.Submit("moe norm"));
         }
         return cpu;
+    }
+
+    /// <summary>Starts background uploads for the misses of this layer (slot -1 in <see cref="_slotOf"/>) with the
+    /// largest routing weight, at most <see cref="GpuMoeOptions.CpuPolicyUploadsPerLayer"/>.</summary>
+    private void RequestBackgroundUploads()
+    {
+        ExpertUploader uploader = _m.Uploader!;
+        int k = _b.Config.ExpertUsedCount;
+        int pairs = _plan.Tokens * k;
+        for (int u = 0; u < _m.Options.CpuPolicyUploadsPerLayer; u++)
+        {
+            int best = -1;
+            float bestW = -1;
+            for (int p = 0; p < pairs; p++)
+            {
+                int e = _ids[p];
+                if (_slotOf[e] < 0 && _weights[p] > bestW && !uploader.AsyncPending(Layer, e))
+                {
+                    best = e;
+                    bestW = _weights[p];
+                }
+            }
+            if (best < 0 || !uploader.TryBeginAsync(Layer, best, _experts.Get(best)))
+            {
+                return;
+            }
+        }
     }
 
     /// <summary>Appends the tiles of the GPU experts of the current pass and records the grouped GEMMs for them.</summary>
