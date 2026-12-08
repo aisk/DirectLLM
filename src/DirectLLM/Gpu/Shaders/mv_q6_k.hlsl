@@ -6,7 +6,7 @@ float dot_q6(uint q, float4 x)
     return dot(u8x4(q) - 32.0, x);
 }
 
-void rows_partial(uint row0, uint lane, inout float acc[NR])
+void rows_partial_b(ByteAddressBuffer Wsrc, uint row0, uint lane, inout float acc[NR])
 {
     uint nb = n_in / 256u;
     uint units = nb * 4u;
@@ -24,11 +24,11 @@ void rows_partial(uint row0, uint lane, inout float acc[NR])
         for (uint r0 = 0; r0 < NR; r0++)
         {
             uint base = WB + (min(row0 + r0, n_out - 1u) * nb + b) * 210u;
-            qa[r0] = wload16_u(base + 64u * n + 16u * lh);
-            qb[r0] = wload16_u(base + 64u * n + 32u + 16u * lh);
-            qh[r0] = wload16_u(base + 128u + 32u * n + 16u * lh);
-            sc[r0] = wload8_u(base + 192u + 8u * n);
-            d[r0] = wload_half_a2(base + 208u);
+            qa[r0] = wload16_ub(Wsrc, base + 64u * n + 16u * lh);
+            qb[r0] = wload16_ub(Wsrc, base + 64u * n + 32u + 16u * lh);
+            qh[r0] = wload16_ub(Wsrc, base + 128u + 32u * n + 16u * lh);
+            sc[r0] = wload8_ub(Wsrc, base + 192u + 8u * n);
+            d[r0] = wload_half_b(Wsrc, base + 208u);
         }
         uint xi = b * 256u + 128u * n + 16u * lh;
         float4 x1[4], x2[4], x3[4], x4[4];

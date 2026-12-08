@@ -1,7 +1,7 @@
 // Shared driver for matvec kernels: y[row] = sum_i W[row, i] * x[i].
 //
 // The including file defines
-//   void rows_partial(uint row0, uint lane, inout float acc[NR])
+//   void rows_partial_b(ByteAddressBuffer W, uint row0, uint lane, inout float acc[NR])
 // which adds lane's share of the dot products of rows row0 .. row0+NR-1
 // (lane strides over the rows' work units by TPR). Rows past n_out must be
 // skipped by the caller-provided function (check row0 + r < n_out). Each
@@ -46,6 +46,11 @@
 #ifndef MATVEC_ACTIVE
 #define MATVEC_ACTIVE true
 #endif
+// MATVEC_ROWS(row0, lane, acc): the row code (rows_partial_b(W, ...) unless the
+// includer picks the weight buffer itself).
+#ifndef MATVEC_ROWS
+#define MATVEC_ROWS(row0, lane, acc) rows_partial_b(W, row0, lane, acc)
+#endif
 #ifndef MATVEC_PROLOGUE
 #define MATVEC_PROLOGUE(gid)
 #endif
@@ -84,7 +89,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     [unroll] for (uint r = 0; r < NR; r++) acc[r] = 0;
     if (row0 < n_out && MATVEC_ACTIVE)
     {
-        rows_partial(row0, lane, acc);
+        MATVEC_ROWS(row0, lane, acc);
     }
 
 #if TPR == 1

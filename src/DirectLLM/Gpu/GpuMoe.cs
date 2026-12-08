@@ -544,9 +544,13 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         {
             device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
         }
+        long ts = CpuProfiler.Start();
+        ulong routeFence = _b.Submit("moe route");
+        CpuProfiler.Stop("moe.submit-route", ts);
         long t0 = CpuProfiler.Start();
-        _b.WaitSpin(_b.Submit("moe route"));
+        _b.WaitSpin(routeFence);
         CpuProfiler.Stop("gpu.wait-route", t0);
+        long tp = CpuProfiler.Start();
         _m.Stats.Syncs++;
         if (_ids.Length < pairs)
         {
@@ -623,6 +627,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             }
         }
 
+        CpuProfiler.Stop("moe.resolve", tp);
         GpuBufferRange? extra = null;
         if (cpuExperts > 0)
         {

@@ -1,8 +1,9 @@
 // Q4_K matvec rows (layout: see matvec_q4_k.hlsl), shared by matvec_q4_k.hlsl
-// and matvec_expert.hlsl. Needs n_in, n_out, X, NR, TPR and the wld* loads.
+// and matvec_expert.hlsl. Needs n_in, n_out, X, NR, TPR; Wsrc is the weight
+// buffer (a parameter, so expert kernels pick their slot page once).
 #include "wload.hlsl"
 
-void rows_partial(uint row0, uint lane, inout float acc[NR])
+void rows_partial_b(ByteAddressBuffer Wsrc, uint row0, uint lane, inout float acc[NR])
 {
     uint nb = n_in / 256u;
     uint units = nb * 4u;
@@ -18,9 +19,9 @@ void rows_partial(uint row0, uint lane, inout float acc[NR])
         for (uint r0 = 0; r0 < NR; r0++)
         {
             uint base = WB + (min(row0 + r0, n_out - 1u) * nb + b) * 144u;
-            hd[r0] = wld4(base);
-            qa[r0] = wld4(base + 16u + 32u * j);
-            qb[r0] = wld4(base + 32u + 32u * j);
+            hd[r0] = Wsrc.Load4(base);
+            qa[r0] = Wsrc.Load4(base + 16u + 32u * j);
+            qb[r0] = Wsrc.Load4(base + 32u + 32u * j);
         }
         uint xi = b * 256u + 64u * j;
         float4 xl[8];

@@ -72,4 +72,19 @@ void expert_setup(uint3 gid)
 #error unsupported WTYPE
 #endif
 
+// Pick the slot page once per thread (uniform per group) rather than per load:
+// a branch around every load keeps the weight loads of several rows from
+// being in flight together.
+void expert_rows(uint row0, uint lane, inout float acc[NR])
+{
+    [branch] switch (g_page)
+    {
+        case 0: rows_partial_b(W0, row0, lane, acc); break;
+        case 1: rows_partial_b(W1, row0, lane, acc); break;
+        case 2: rows_partial_b(W2, row0, lane, acc); break;
+        default: rows_partial_b(W3, row0, lane, acc); break;
+    }
+}
+#define MATVEC_ROWS(row0, lane, acc) expert_rows(row0, lane, acc)
+
 #include "matvec_main.hlsl"
