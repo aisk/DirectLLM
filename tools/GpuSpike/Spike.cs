@@ -80,6 +80,14 @@ internal sealed partial class Spike
         return kernel;
     }
 
+    /// <summary>Submit what is recorded, then read a buffer back (transfers
+    /// never submit the open list themselves).</summary>
+    private T[] ReadBack<T>(GpuBuffer buffer, int count) where T : unmanaged
+    {
+        _gpu.Flush();
+        return _gpu.Readback<T>(buffer, count);
+    }
+
     /// <summary>Upload host bytes into a new device buffer (16 bytes of
     /// zero padding at the end for kernels that over-read).</summary>
     private GpuBuffer DeviceBuffer(ReadOnlySpan<byte> data, string name, GpuBufferKind kind = GpuBufferKind.Device)

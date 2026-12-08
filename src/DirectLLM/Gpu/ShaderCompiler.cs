@@ -6,12 +6,18 @@ using Vortice.Dxc;
 
 namespace DirectLLM.Gpu;
 
+/// <summary>DXIL bytecode plus the binding layout the kernel declares.</summary>
+public sealed record CompiledShader(string File, byte[] Bytecode, bool FromCache, string? CachePath,
+    int ConstantCount, int SrvCount, int UavCount);
+
 /// <summary>Compiles the embedded HLSL (resources named
 /// <c>DirectLLM.Shaders.&lt;file&gt;</c>) to DXIL at runtime with Vortice.Dxc,
 /// caching the bytecode on disk. The cache key is a SHA-256 over the fully
 /// expanded source (includes inlined), the compiler arguments and the dxc
-/// version, so editing a shader, a define or upgrading dxcompiler.dll all
-/// miss the cache. Thread-safe.</summary>
+/// version (or, if dxc does not report one, the size and timestamp of the
+/// loaded dxcompiler.dll), so editing a shader, a define or upgrading the
+/// compiler all miss the cache. Cache entries are validated (DXIL container
+/// header and size) on load; a bad entry is deleted and recompiled. Thread-safe.</summary>
 public sealed partial class ShaderCompiler
 {
     private const string ResourcePrefix = "DirectLLM.Shaders.";
@@ -49,7 +55,14 @@ public sealed partial class ShaderCompiler
 
     /// <summary>Compile <paramref name="file"/> (e.g. "matvec_q4_k.hlsl").</summary>
     public byte[] Compile(string file, string entryPoint = "main", string profile = "cs_6_0",
-        IReadOnlyDictionary<string, string>? defines = null)
+        IReadOnlyDictionary<string, string>? defines = null) =>
+        CompileShader(file, entryPoint, profile, defines).Bytecode;
+
+    /// <summary>Compile (or load from the disk cache) and describe the kernel's
+    /// binding layout, parsed from the expanded source: the number of dwords in
+    /// <c>cbuffer Constants : register(b0)</c> and the highest t/u registers.</summary>
+    public CompiledShader CompileShader(string file, string entryPoint = "main", string profile = "cs_6_0",
+        IReadOnlyDictionary<string, string>? defines = null, bool bypassCache = false)
     {
         string source = Expand(file, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
         var arguments = new List<string>
@@ -70,14 +83,28 @@ public sealed partial class ShaderCompiler
             }
         }
 
+        (int constants, int srvs, int uavs) = ParseBindings(source);
         string key = HashKey(source, arguments);
         string? cachePath = string.IsNullOrEmpty(CacheDirectory) ? null : Path.Combine(CacheDirectory, key + ".dxil");
         lock (CompileLock)
         {
-            if (cachePath is not null && File.Exists(cachePath))
+            if (!bypassCache && cachePath is not null && File.Exists(cachePath))
             {
-                CacheHits++;
-                return File.ReadAllBytes(cachePath);
+                byte[]? cached = null;
+                try
+                {
+                    cached = File.ReadAllBytes(cachePath);
+                }
+                catch (IOException)
+                {
+                }
+                if (cached is not null && LooksLikeDxil(cached))
+                {
+                    CacheHits++;
+                    return new CompiledShader(file, cached, true, cachePath, constants, srvs, uavs);
+                }
+                // Corrupt, truncated or unreadable: drop it and compile again.
+                Invalidate(cachePath);
             }
             CacheMisses++;
 
@@ -90,6 +117,10 @@ public sealed partial class ShaderCompiler
                         $"failed to compile {file} ({string.Join(' ', arguments)}):\n{result.GetErrors()}");
                 }
                 bytecode = result.GetObjectBytecodeArray();
+            }
+            if (!LooksLikeDxil(bytecode))
+            {
+                throw new InvalidOperationException($"dxc returned no DXIL container for {file}");
             }
 
             if (cachePath is not null)
@@ -109,9 +140,68 @@ public sealed partial class ShaderCompiler
                 {
                 }
             }
-            return bytecode;
+            return new CompiledShader(file, bytecode, false, cachePath, constants, srvs, uavs);
         }
     }
+
+    /// <summary>Delete a cache entry (e.g. after the driver rejected it).</summary>
+    public static void Invalidate(string? cachePath)
+    {
+        if (cachePath is null)
+        {
+            return;
+        }
+        try
+        {
+            File.Delete(cachePath);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>A DXIL container starts with "DXBC", a 16-byte digest, a version
+    /// and the total size, which must match the file.</summary>
+    private static bool LooksLikeDxil(byte[] bytes) =>
+        bytes.Length >= 32 && bytes[0] == (byte)'D' && bytes[1] == (byte)'X' && bytes[2] == (byte)'B' &&
+        bytes[3] == (byte)'C' && BitConverter.ToUInt32(bytes, 24) == (uint)bytes.Length;
+
+    private static (int Constants, int Srvs, int Uavs) ParseBindings(string source)
+    {
+        string code = LineCommentPattern().Replace(source, "");
+        int constants = 0;
+        Match cb = ConstantsPattern().Match(code);
+        if (cb.Success)
+        {
+            constants = cb.Groups[1].Value.Split(';').Count(d => !string.IsNullOrWhiteSpace(d));
+        }
+        int srvs = 0, uavs = 0;
+        foreach (Match m in RegisterPattern().Matches(code))
+        {
+            int index = int.Parse(m.Groups[2].Value) + 1;
+            if (m.Groups[1].Value == "t")
+            {
+                srvs = Math.Max(srvs, index);
+            }
+            else
+            {
+                uavs = Math.Max(uavs, index);
+            }
+        }
+        return (constants, srvs, uavs);
+    }
+
+    [GeneratedRegex(@"cbuffer\s+Constants\s*:\s*register\s*\(\s*b0\s*\)\s*\{([^}]*)\}")]
+    private static partial Regex ConstantsPattern();
+
+    [GeneratedRegex(@"register\s*\(\s*([tu])(\d+)\s*\)")]
+    private static partial Regex RegisterPattern();
+
+    [GeneratedRegex(@"//[^\n]*")]
+    private static partial Regex LineCommentPattern();
 
     private string HashKey(string source, List<string> arguments)
     {
@@ -127,18 +217,35 @@ public sealed partial class ShaderCompiler
     }
 
     /// <summary>Load a shader and inline its <c>#include "x.hlsl"</c> lines
-    /// (each file once, like #pragma once).</summary>
+    /// (each file once, like #pragma once), with <c>#line</c> directives so
+    /// compile errors point at the right file and line.</summary>
     private string Expand(string file, HashSet<string> included)
     {
         if (!included.Add(file))
         {
             return "";
         }
-        string text = LoadSource(file);
-        return IncludePattern().Replace(text, match => Expand(match.Groups[1].Value, included) + "\n");
+        string[] lines = LoadSource(file).Split('\n');
+        var builder = new StringBuilder();
+        builder.Append("#line 1 \"").Append(file).Append("\"\n");
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i].TrimEnd('\r');
+            Match match = IncludePattern().Match(line);
+            if (match.Success)
+            {
+                builder.Append(Expand(match.Groups[1].Value, included));
+                builder.Append("#line ").Append(i + 2).Append(" \"").Append(file).Append("\"\n");
+            }
+            else
+            {
+                builder.Append(line).Append('\n');
+            }
+        }
+        return builder.ToString();
     }
 
-    [GeneratedRegex("^[ \\t]*#[ \\t]*include[ \\t]+\"([^\"]+)\"[ \\t]*\\r?$", RegexOptions.Multiline)]
+    [GeneratedRegex("^[ \\t]*#[ \\t]*include[ \\t]+\"([^\"]+)\"[ \\t]*$")]
     private static partial Regex IncludePattern();
 
     private string LoadSource(string file)
@@ -170,13 +277,34 @@ public sealed partial class ShaderCompiler
         }
     }
 
+    /// <summary>Size and timestamp of the loaded dxcompiler.dll, so a cache keyed
+    /// on an unknown version still misses after the compiler changes.</summary>
+    private static string CompilerFileStamp()
+    {
+        try
+        {
+            foreach (System.Diagnostics.ProcessModule module in System.Diagnostics.Process.GetCurrentProcess().Modules)
+            {
+                if (string.Equals(module.ModuleName, "dxcompiler.dll", StringComparison.OrdinalIgnoreCase))
+                {
+                    var info = new FileInfo(module.FileName);
+                    return $"{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return Guid.NewGuid().ToString("N"); // nothing to key on: never reuse the cache
+    }
+
     private static string QueryCompilerVersion()
     {
         IDxcCompiler3 compiler = DxcCompiler.Compiler;
         using IDxcVersionInfo? info = compiler.QueryInterfaceOrNull<IDxcVersionInfo>();
         if (info is null)
         {
-            return "unknown";
+            return "unknown:" + CompilerFileStamp();
         }
         info.GetVersion(out uint major, out uint minor).CheckError();
         string version = $"{major}.{minor}";

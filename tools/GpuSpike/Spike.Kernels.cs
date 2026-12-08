@@ -108,7 +108,7 @@ internal sealed partial class Spike
                             string label = $"{section} {variant.Label} {size}";
                             double cold = Measure(label, i => Record(buffers[i % copies]));
                             double hot = Measure(label, _ => Record(buffers[0]));
-                            float[] y = _gpu.Readback<float>(yBuffer, nOut);
+                            float[] y = ReadBack<float>(yBuffer, nOut);
                             (double maxAbs, double rel) = QuantRef.Compare(y, reference);
                             _matvec.Add(new MatvecResult(section, variant, size, cold * 1e3, bytes / (cold * 1e6),
                                 bytes / (hot * 1e6), maxAbs, rel));
@@ -183,7 +183,7 @@ internal sealed partial class Spike
             _gpu.Dispatch(kernel, gx, gy, 1, constants, [hosts[i % 2], xBuffer], [yBuffer]);
             _gpu.UavBarrier(yBuffer);
         }, targetMs: 200, maxIterations: 50);
-        (double absDirect, double relDirect) = QuantRef.Compare(_gpu.Readback<float>(yBuffer, nOut), reference);
+        (double absDirect, double relDirect) = QuantRef.Compare(ReadBack<float>(yBuffer, nOut), reference);
 
         double copied = Measure("copy to VRAM + matvec", i =>
         {
@@ -191,7 +191,7 @@ internal sealed partial class Spike
             _gpu.Dispatch(kernel, gx, gy, 1, constants, [window, xBuffer], [yBuffer]);
             _gpu.UavBarrier(yBuffer);
         }, targetMs: 200, maxIterations: 50);
-        (double absCopied, double relCopied) = QuantRef.Compare(_gpu.Readback<float>(yBuffer, nOut), reference);
+        (double absCopied, double relCopied) = QuantRef.Compare(ReadBack<float>(yBuffer, nOut), reference);
 
         _report.Line($"Q4_K {nOut}x{nIn} ({weights.Length >> 20} MiB), kernel {variant.Label}:");
         _report.Line();
@@ -278,7 +278,7 @@ internal sealed partial class Spike
                         _gpu.Dispatch(kernel, gx, gy, 1, constants, [wBuffer, xBuffer], [yBuffer]);
                         _gpu.UavBarrier(yBuffer);
                     }, targetMs: 250, maxIterations: 100);
-                    (double abs, double rel) = CompareTokens(_gpu.Readback<float>(yBuffer, m * n), reference, tokens, n);
+                    (double abs, double rel) = CompareTokens(ReadBack<float>(yBuffer, m * n), reference, tokens, n);
                     rows.Add([shape, $"own Q4_K tile {bm}x{bn}", F(ms, "F2"), F(flops / (ms * 1e9), "F2"), $"{abs:E1} / {rel:E1}"]);
                     if (ms < best.Ms)
                     {
@@ -298,7 +298,7 @@ internal sealed partial class Spike
                         half.Record(x16Buffer, w16Buffer, y16Buffer);
                         _gpu.UavBarrier(y16Buffer);
                     }, targetMs: 250, maxIterations: 100);
-                    Half[] h16 = _gpu.Readback<Half>(y16Buffer, m * n);
+                    Half[] h16 = ReadBack<Half>(y16Buffer, m * n);
                     (double hAbs, double hRel) = CompareTokens(h16.Select(h => (float)h).ToArray(), reference, tokens, n);
                     rows.Add([shape, "DirectML GEMM fp16, AllowHalfPrecisionComputation", F(halfMs, "F2"),
                         F(flops / (halfMs * 1e9), "F2"), $"{hAbs:E1} / {hRel:E1}"]);
@@ -347,10 +347,10 @@ internal sealed partial class Spike
                 }
                 _gpu.Dispatch(bestKernel, bgx, bgy, 1, bestConstants, [wBuffer, xBuffer], [y2Buffer]);
                 IReadOnlyList<GpuTiming> mixed = _gpu.ExecuteAndWait("mixed list").Select(t => t with { Milliseconds = t.Milliseconds / calls }).ToList();
-                float[] y1 = _gpu.Readback<float>(yBuffer, m * n);
-                float[] y2 = _gpu.Readback<float>(y2Buffer, m * n);
+                float[] y1 = ReadBack<float>(yBuffer, m * n);
+                float[] y2 = ReadBack<float>(y2Buffer, m * n);
                 bool identical = y1.AsSpan().SequenceEqual(y2) && CompareTokens(y1, reference, tokens, n).Rel < 1e-4;
-                Half[] y16 = _gpu.Readback<Half>(y16Buffer, m * n);
+                Half[] y16 = ReadBack<Half>(y16Buffer, m * n);
                 (double dAbs, double dRel) = CompareTokens(y16.Select(h => (float)h).ToArray(), reference, tokens, n);
                 rows.Add([shape, "DirectML GEMM fp16", F(dmlMs, "F2"), F(flops / (dmlMs * 1e9), "F2"), $"{dAbs:E1} / {dRel:E1}"]);
                 rows.Add([shape, "mixed list: own / DML / own again (ms per call)",

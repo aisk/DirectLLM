@@ -14,6 +14,9 @@ public sealed class DmlGemm : IDisposable
     private readonly IDMLBindingTable _table;
     private readonly GpuBuffer? _temporary;
     private readonly GpuBuffer? _persistent;
+    private readonly uint _descriptorStart;
+    private readonly uint _descriptorCount;
+    private ulong _recordEpoch;
 
     public DmlGemm(GpuDevice device, uint m, uint n, uint k, TensorDataType dataType = TensorDataType.Float16,
         ExecutionFlags flags = ExecutionFlags.None)
@@ -49,8 +52,10 @@ public sealed class DmlGemm : IDisposable
         BindingProperties initProps = initializer.GetBindingProperties();
         BindingProperties execProps = _compiled.GetBindingProperties();
         uint descriptors = Math.Max(Math.Max(initProps.RequiredDescriptorCount, execProps.RequiredDescriptorCount), 1);
-        (Vortice.Direct3D12.CpuDescriptorHandle cpu, Vortice.Direct3D12.GpuDescriptorHandle gpu) =
+        (uint descriptorStart, Vortice.Direct3D12.CpuDescriptorHandle cpu, Vortice.Direct3D12.GpuDescriptorHandle gpu) =
             device.AllocateDmlDescriptors(descriptors);
+        _descriptorStart = descriptorStart;
+        _descriptorCount = descriptors;
 
         ulong temporarySize = Math.Max(initProps.TemporaryResourceSize, execProps.TemporaryResourceSize);
         if (temporarySize > 0)
@@ -86,8 +91,8 @@ public sealed class DmlGemm : IDisposable
                 Buffer = _temporary!.Resource, Offset = 0, SizeInBytes = initProps.TemporaryResourceSize,
             });
         }
-        device.RecordDml(initializer, _table, Buffers());
-        device.ExecuteAndWait("DirectML GEMM initialize");
+        // Initialize on an isolated list so whatever the caller has recorded stays unsubmitted.
+        device.Wait(device.ExecuteDmlIsolated(initializer, _table, "DirectML GEMM initialize"));
 
         _table.Reset(new BindingTableDescription
         {
@@ -133,9 +138,9 @@ public sealed class DmlGemm : IDisposable
         };
     }
 
-    private GpuBuffer[] Buffers(params GpuBuffer[] extra)
+    private GpuBufferRange[] Buffers(params GpuBufferRange[] extra)
     {
-        var list = new List<GpuBuffer>(extra);
+        var list = new List<GpuBufferRange>(extra);
         if (_temporary is not null)
         {
             list.Add(_temporary);
@@ -150,7 +155,8 @@ public sealed class DmlGemm : IDisposable
     /// <summary>Record the GEMM into the device's open command list. The
     /// binding table is rebound each call, so recording the same op twice
     /// with different buffers in one list is not supported (the second
-    /// binding would win); use one DmlGemm per call site.</summary>
+    /// binding would win); use one DmlGemm per call site. Offsets must be
+    /// 16-byte aligned (DML buffer tensor alignment).</summary>
     public void Record(GpuBufferRange x, GpuBufferRange w, GpuBufferRange y)
     {
         Check(x, XBytes, "X");
@@ -161,22 +167,31 @@ public sealed class DmlGemm : IDisposable
             new BufferBinding { Buffer = w.Buffer.Resource, Offset = w.Offset, SizeInBytes = WBytes },
             default(BindingDescription));
         _table.BindOutputs(new BufferBinding { Buffer = y.Buffer.Resource, Offset = y.Offset, SizeInBytes = YBytes });
-        _device.RecordDml(_compiled, _table, Buffers(x.Buffer, w.Buffer, y.Buffer));
+        _device.RecordDml(_compiled, _table, Buffers(x.Slice(0, XBytes), w.Slice(0, WBytes), y.Slice(0, YBytes)));
+        _recordEpoch = _device.OpenEpoch;
     }
 
     private static void Check(GpuBufferRange range, ulong bytes, string what)
     {
-        range.Buffer.CheckRange(range.Offset, bytes);
+        range.Require(bytes, what);
+        if ((range.Offset & 15) != 0)
+        {
+            throw new ArgumentException($"DML GEMM {what}: offset {range.Offset} must be 16-byte aligned");
+        }
         if (range.Buffer.Kind is not (GpuBufferKind.Device or GpuBufferKind.HostVisible))
         {
             throw new ArgumentException($"DML GEMM {what} must be a UAV-capable buffer");
         }
     }
 
+    /// <summary>Releases the operator, its descriptors and buffers once the GPU
+    /// no longer uses them.</summary>
     public void Dispose()
     {
-        _table.Dispose();
-        _compiled.Dispose();
+        ulong fence = _recordEpoch == _device.OpenEpoch ? ulong.MaxValue : _device.LastSubmittedFence;
+        _device.FreeDmlDescriptors(_descriptorStart, _descriptorCount, fence);
+        _device.ReleaseLater(_table, fence);
+        _device.ReleaseLater(_compiled, fence);
         _temporary?.Dispose();
         _persistent?.Dispose();
     }
