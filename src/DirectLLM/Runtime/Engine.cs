@@ -2,6 +2,7 @@ using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
+using DirectLLM.Storage;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Runtime;
@@ -67,6 +68,18 @@ public sealed record EngineOptions
     /// <summary>After the GPU device is lost (driver reset, TDR), rebuild it on the next forward pass (or session
     /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
     public bool AutoRecoverDevice { get; init; } = true;
+
+    /// <summary>Host copy of the routed experts: the mmap (page cache), the host arena (fixed RAM budget, unbuffered
+    /// SSD reads), or Auto (the planner: arena when the experts do not fit comfortably in free RAM or
+    /// <see cref="RamBudget"/> is set).</summary>
+    public ExpertSource ExpertSource { get; init; } = ExpertSource.Auto;
+
+    /// <summary>Bytes of host RAM for the expert arena (0 = automatic). Simulates a machine with less RAM: the arena
+    /// reads bypass the page cache, so misses really go to the SSD.</summary>
+    public long RamBudget { get; init; }
+
+    /// <summary>Advisory read-ahead of the next layer's experts into the arena (decode).</summary>
+    public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
 }
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
@@ -139,7 +152,19 @@ public sealed class Engine : IDisposable
     }
 
     /// <summary>One-line description of where the model runs.</summary>
-    public string DeviceSummary => Placement is { } p ? $"gpu ({p})" : $"cpu ({Threads} threads)";
+    public string DeviceSummary => (Placement is { } p ? $"gpu ({p})" : $"cpu ({Threads} threads)") +
+                                   (ArenaSummary is { } a ? $", {a}" : "");
+
+    /// <summary>The host expert arena, when the experts are read through one.</summary>
+    public string? ArenaSummary
+    {
+        get
+        {
+            ExpertStore? s = Model.Owned.OfType<ExpertStore>().FirstOrDefault();
+            return s is null ? null
+                : $"expert arena {s.Arena.Slots} slots ({s.Arena.Bytes >> 20} MiB, {(s.Reader.Unbuffered ? "unbuffered" : "buffered")} SSD reads)";
+        }
+    }
 
     private Engine(string path, EngineOptions options)
     {
@@ -200,6 +225,9 @@ public sealed class Engine : IDisposable
                 Threads = Threads,
                 Sessions = Math.Max(1, options.Sessions),
                 Log = _log,
+                ExpertSource = options.ExpertSource,
+                RamBudget = options.RamBudget,
+                Prefetch = options.Prefetch,
             };
             try
             {
@@ -222,7 +250,29 @@ public sealed class Engine : IDisposable
                 model = null;
             }
         }
-        return (model ?? CpuModel.Create(File, Config, Threads, options.BatchSize), placement);
+        return (model ?? CpuModel.Create(File, Config, Threads, options.BatchSize, CpuExpertStore), placement);
+    }
+
+    /// <summary>The host expert arena of a CPU-only MoE model, when the planner (or the options) choose it.</summary>
+    private ExpertStore? CpuExpertStore(CpuBackend cpu)
+    {
+        EngineOptions o = Options;
+        if (o.ExpertSource == ExpertSource.Mmap)
+        {
+            return null;
+        }
+        PlacementPlan plan = PlacementSolver.Solve(ModelInventory.FromGguf(File), HardwareInfo.Probe(null, Threads, File.Path),
+            new PlanOptions
+            {
+                GpuLayers = 0,
+                ContextSize = ContextSize,
+                MaxBatch = o.BatchSize,
+                ExpertSource = o.ExpertSource,
+                RamBudget = o.RamBudget,
+            });
+        return plan.ExpertSource == ExpertSource.Arena
+            ? GpuModel.CreateStore(File, Config, plan, o.Prefetch, cpu, _log)
+            : null;
     }
 
     public static Engine Load(string path, EngineOptions? options = null) => new(path, options ?? new EngineOptions());

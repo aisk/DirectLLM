@@ -5,6 +5,7 @@ using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Storage;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Cli;
@@ -32,6 +33,9 @@ public static class Program
     private static readonly Option<int> ExpertSlotsOpt = new("--expert-slots") { Description = "Cap on VRAM expert cache slots (0 = as many as fit)" };
     private static readonly Option<ExpertMissPolicy> MissOpt = new("--miss") { Description = "Expert cache misses in decode: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Cpu };
     private static readonly Option<ExpertMissPolicy> PrefillMissOpt = new("--prefill-miss") { Description = "Expert cache misses in prefill: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Upload };
+    private static readonly Option<string?> RamBudgetOpt = new("--ram-budget") { Description = "Host RAM for the MoE expert arena, e.g. 4G or 512M (selects the arena; simulates a smaller machine)" };
+    private static readonly Option<ExpertSource> ExpertSourceOpt = new("--expert-source") { Description = "Host copy of MoE experts: auto, mmap (page cache) or arena (RAM budget + unbuffered SSD reads)", DefaultValueFactory = _ => ExpertSource.Auto };
+    private static readonly Option<PrefetchMode> PrefetchOpt = new("--prefetch") { Description = "Read the next layer's predicted experts ahead into the arena: auto, on or off", DefaultValueFactory = _ => PrefetchMode.Auto };
 
     public static int Main(string[] args)
     {
@@ -114,7 +118,9 @@ public static class Program
     }
 
     /// <summary>The device options shared by every command that loads a model.</summary>
-    private static readonly Option[] DeviceOptions = [BackendOpt, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt, PrefillMissOpt];
+    private static readonly Option[] DeviceOptions = [BackendOpt, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt, PrefillMissOpt, RamBudgetOpt, ExpertSourceOpt, PrefetchOpt];
+
+    private static long ParseSize(string? s) => ByteSize.Parse(s);
 
     private static ExpertMode? ParseExperts(string? s) => s?.ToLowerInvariant() switch
     {
@@ -135,6 +141,9 @@ public static class Program
         MaxExpertSlots = r.GetValue(ExpertSlotsOpt),
         DecodeMissPolicy = r.GetValue(MissOpt),
         PrefillMissPolicy = r.GetValue(PrefillMissOpt),
+        RamBudget = ParseSize(r.GetValue(RamBudgetOpt)),
+        ExpertSource = r.GetValue(ExpertSourceOpt),
+        Prefetch = r.GetValue(PrefetchOpt),
     };
 
     private static Command WithDeviceOptions(Command cmd)
@@ -331,7 +340,7 @@ public static class Program
 
     private static Command PlanCommand()
     {
-        var cmd = new Command("plan", "Print the placement plan (VRAM / RAM / SSD tiers) without loading weights") { Model, Ctx, Batch, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt, Threads };
+        var cmd = new Command("plan", "Print the placement plan (VRAM / RAM / SSD tiers) without loading weights") { Model, Ctx, Batch, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt, Threads, RamBudgetOpt, ExpertSourceOpt };
         cmd.SetAction(r =>
         {
             using GgufFile f = GgufFile.Open(r.GetValue(Model)!);
@@ -351,7 +360,7 @@ public static class Program
                         hog = device.HoldVideoMemory((ulong)(hogGiB * (1L << 30)));
                     }
                 }
-                hw = HardwareInfo.Probe(device, r.GetValue(Threads));
+                hw = HardwareInfo.Probe(device, r.GetValue(Threads), r.GetValue(Model));
             }
             finally
             {
@@ -384,6 +393,8 @@ public static class Program
                 ExpertMode = ParseExperts(r.GetValue(ExpertsOpt)),
                 MaxExpertSlots = r.GetValue(ExpertSlotsOpt),
                 DecodeMissPolicy = r.GetValue(MissOpt),
+                RamBudget = ParseSize(r.GetValue(RamBudgetOpt)),
+                ExpertSource = r.GetValue(ExpertSourceOpt),
             });
             Console.WriteLine(plan.Describe());
         });
@@ -392,7 +403,8 @@ public static class Program
 
     private static Command CalibrateCommand()
     {
-        var cmd = new Command("calibrate", "Measure GPU/CPU/PCIe bandwidths and sync cost for the planner's cost model (cached per adapter, driver, CPU and thread count)") { AdapterOpt, Threads };
+        var model = new Option<string?>("--model", "-m") { Description = "Also measure unbuffered SSD reads from this file (read-only)" };
+        var cmd = new Command("calibrate", "Measure GPU/CPU/PCIe/SSD bandwidths and sync cost for the planner's cost model (cached per adapter, driver, CPU and thread count)") { AdapterOpt, Threads, model };
         cmd.SetAction(r =>
         {
             int threads = r.GetValue(Threads) is int t and > 0 ? t : DirectLLM.Cpu.CpuThreadPool.DefaultThreads;
@@ -401,7 +413,7 @@ public static class Program
                 : null;
             Console.WriteLine($"Calibrating {HardwareCalibration.KeyFor(device, threads)}");
             var sw = Stopwatch.StartNew();
-            CostModel m = HardwareCalibration.Measure(device, threads, s => Console.WriteLine("  " + s));
+            CostModel m = HardwareCalibration.Measure(device, threads, s => Console.WriteLine("  " + s), r.GetValue(model));
             Console.WriteLine($"Cost model: {m} ({sw.Elapsed.TotalSeconds:F1} s)");
             return 0;
         });

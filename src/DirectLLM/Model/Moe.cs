@@ -178,15 +178,40 @@ public readonly record struct ExpertWeights(WeightRef Gate, WeightRef Up, Weight
     public long Bytes => Gate.ByteSize + Up.ByteSize + Down.ByteSize;
 }
 
-/// <summary>Source of the routed experts' weights for one MoE layer. The canonical copy is the memory-mapped GGUF
-/// (RAM through the page cache, SSD when cold); device caches copy from it.</summary>
+/// <summary>Source of the routed experts' weights for one MoE layer: the memory-mapped GGUF (RAM through the page
+/// cache, SSD when cold; every pointer always valid) or the host expert arena (<see cref="Storage.ArenaExpertWeights"/>:
+/// explicit RAM tier filled by unbuffered SSD reads). Device caches copy from it.
+///
+/// Protocol: <see cref="Acquire"/> the experts a step uses (the arena reads the missing ones, several in flight, and
+/// pins them), <see cref="Get"/> their pointers, <see cref="Release"/> them all at the end of the step.
+/// <see cref="Hold"/> pins one expert independently (e.g. for a background upload that outlives the step).</summary>
 public interface IExpertWeightProvider
 {
     int Layer { get; }
 
     int ExpertCount { get; }
 
+    /// <summary>The expert's matrices. With an arena the expert must be acquired or held.</summary>
     ExpertWeights Get(int expert);
+
+    /// <summary>Whether <see cref="Get"/> needs <see cref="Acquire"/> first (false: the mmap).</summary>
+    bool NeedsAcquire => false;
+
+    /// <summary>Makes <paramref name="experts"/> readable through <see cref="Get"/> until <see cref="Release"/>
+    /// (experts already acquired are skipped). <paramref name="scan"/>: a large batch (prefill) that touches most
+    /// experts; the arena keeps them at the eviction end.</summary>
+    void Acquire(ReadOnlySpan<int> experts, bool scan = false)
+    {
+    }
+
+    /// <summary>Releases everything <see cref="Acquire"/> pinned.</summary>
+    void Release()
+    {
+    }
+
+    /// <summary>Pins one expert until the returned handle is disposed (thread safe); null when nothing needs
+    /// releasing.</summary>
+    IDisposable? Hold(int expert) => null;
 }
 
 /// <summary>Expert weights straight from the memory-mapped GGUF (zero copy).</summary>
@@ -280,21 +305,86 @@ public sealed class ExpertStats
     /// <summary>Tokens that went through the MoE layers (per forward step, counted once, not per layer).</summary>
     public long Tokens;
 
-    public ExpertStatsSnapshot Snapshot() => new(Hits, Misses, UploadedBytes, CpuExperts, Syncs, Tokens);
+    /// <summary>Host expert arena (RAM tier): lookups served from RAM (ready, or already being read by a prefetch)
+    /// and experts read from the SSD on demand.</summary>
+    public long ArenaHits;
+    public long ArenaMisses;
+
+    /// <summary>Bytes and reads from the SSD (aligned; demand and prefetch). Written by reader threads.</summary>
+    public long SsdBytes;
+    public long SsdReads;
+
+    /// <summary>Experts read ahead by the prefetcher, and how many of them a later step used.</summary>
+    public long Prefetched;
+    public long PrefetchUsed;
+
+    /// <summary>Whether a host expert arena feeds the experts (enables the RAM/SSD part of the summary).</summary>
+    public bool ArenaEnabled;
+
+    public ExpertStatsSnapshot Snapshot() => new(Hits, Misses, UploadedBytes, CpuExperts, Syncs, Tokens)
+    {
+        ArenaHits = Interlocked.Read(ref ArenaHits),
+        ArenaMisses = Interlocked.Read(ref ArenaMisses),
+        SsdBytes = Interlocked.Read(ref SsdBytes),
+        SsdReads = Interlocked.Read(ref SsdReads),
+        Prefetched = Interlocked.Read(ref Prefetched),
+        PrefetchUsed = Interlocked.Read(ref PrefetchUsed),
+        ArenaEnabled = ArenaEnabled,
+    };
 }
 
 public readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long UploadedBytes, long CpuExperts,
     long Syncs, long Tokens)
 {
+    public long ArenaHits { get; init; }
+    public long ArenaMisses { get; init; }
+    public long SsdBytes { get; init; }
+    public long SsdReads { get; init; }
+    public long Prefetched { get; init; }
+    public long PrefetchUsed { get; init; }
+    public bool ArenaEnabled { get; init; }
+
     public double HitRate => Hits + Misses > 0 ? (double)Hits / (Hits + Misses) : 0;
 
     public double UploadedBytesPerToken => Tokens > 0 ? (double)UploadedBytes / Tokens : 0;
 
+    /// <summary>Fraction of the arena lookups served from RAM.</summary>
+    public double ArenaHitRate => ArenaHits + ArenaMisses > 0 ? (double)ArenaHits / (ArenaHits + ArenaMisses) : 0;
+
+    public double SsdBytesPerToken => Tokens > 0 ? (double)SsdBytes / Tokens : 0;
+
     public static ExpertStatsSnapshot operator -(ExpertStatsSnapshot a, ExpertStatsSnapshot b) =>
         new(a.Hits - b.Hits, a.Misses - b.Misses, a.UploadedBytes - b.UploadedBytes, a.CpuExperts - b.CpuExperts,
-            a.Syncs - b.Syncs, a.Tokens - b.Tokens);
+            a.Syncs - b.Syncs, a.Tokens - b.Tokens)
+        {
+            ArenaHits = a.ArenaHits - b.ArenaHits,
+            ArenaMisses = a.ArenaMisses - b.ArenaMisses,
+            SsdBytes = a.SsdBytes - b.SsdBytes,
+            SsdReads = a.SsdReads - b.SsdReads,
+            Prefetched = a.Prefetched - b.Prefetched,
+            PrefetchUsed = a.PrefetchUsed - b.PrefetchUsed,
+            ArenaEnabled = a.ArenaEnabled,
+        };
 
-    public override string ToString() =>
-        $"experts: hit {HitRate:P1} ({Hits} hits, {Misses} misses), {UploadedBytesPerToken / (1 << 20):F1} MiB uploaded/token" +
-        (CpuExperts > 0 ? $", {CpuExperts} on CPU" : "");
+    /// <summary>The RAM arena / SSD part of the summary ("" without an arena).</summary>
+    public string ArenaSummary => !ArenaEnabled ? "" :
+        $"RAM arena: hit {ArenaHitRate:P1} ({ArenaHits} hits, {ArenaMisses} misses), " +
+        $"SSD {SsdBytesPerToken / (1 << 20):F1} MiB/token ({SsdBytes >> 20} MiB in {SsdReads} reads)" +
+        (Prefetched > 0 ? $", prefetched {Prefetched} ({PrefetchUsed} used)" : "");
+
+    public override string ToString()
+    {
+        var parts = new List<string>();
+        if (Hits + Misses > 0)
+        {
+            parts.Add($"experts: hit {HitRate:P1} ({Hits} hits, {Misses} misses), " +
+                      $"{UploadedBytesPerToken / (1 << 20):F1} MiB uploaded/token" +
+                      (CpuExperts > 0 ? $", {CpuExperts} on CPU" : ""));
+        }
+        if (ArenaEnabled)
+        {
+            parts.Add(ArenaSummary);
+        }
+        return parts.Count > 0 ? string.Join("; ", parts) : "experts: no cache lookups";
+    }
 }

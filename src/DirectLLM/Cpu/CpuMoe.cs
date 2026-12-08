@@ -1,6 +1,7 @@
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
+using DirectLLM.Storage;
 
 namespace DirectLLM.Cpu;
 
@@ -253,7 +254,9 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
     private readonly CpuBackend _b;
     private readonly float* _norm;
     private readonly WeightRef _router;
-    private readonly MmapExpertWeights _experts;
+    private readonly IExpertWeightProvider _experts;
+    private readonly ExpertStore? _store;
+    private readonly ExpertStats? _stats;
     private readonly CpuExpertCompute _compute;
     private readonly MoePlan _plan = new();
     private int[] _ids = [];
@@ -263,7 +266,9 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
     public BlockKind Kind => BlockKind.Moe;
     public string Device => "cpu";
 
-    public CpuMoeBlock(CpuBackend backend, GgufFile f, int layer)
+    /// <summary><paramref name="store"/>: read the experts from the host arena instead of the mmap.
+    /// <paramref name="stats"/> (default: the store's) counts the tokens when this is layer 0.</summary>
+    public CpuMoeBlock(CpuBackend backend, GgufFile f, int layer, ExpertStore? store = null, ExpertStats? stats = null)
     {
         _b = backend;
         Layer = layer;
@@ -272,8 +277,11 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
         _norm = CpuBlockUtil.F32Vector(f, p + "ffn_norm.weight", c.EmbeddingLength);
         _router = CpuBlockUtil.Weight(f, p + "ffn_gate_inp.weight");
         CpuBlockUtil.Check(_router, c.EmbeddingLength, c.ExpertCount);
-        _experts = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
-        foreach (GgmlType t in new[] { _experts.GateType, _experts.UpType, _experts.DownType })
+        var mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
+        _store = store;
+        _stats = stats ?? store?.Stats;
+        _experts = store is not null ? store.ForLayer(layer) : mmap;
+        foreach (GgmlType t in new[] { mmap.GateType, mmap.UpType, mmap.DownType })
         {
             if (!VecDot.HasDirect(t))
             {
@@ -284,6 +292,9 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
     }
 
     public IExpertWeightProvider Experts => _experts;
+
+    /// <summary>Batches of at least this many tokens touch most experts: their arena entries are evicted first.</summary>
+    public const int ScanMinTokens = 32;
 
     public void Run(HiddenState hidden, in BlockContext ctx)
     {
@@ -304,7 +315,28 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
         _b.MatMul.Run(_router, norm, n, logits);
         MoeRouting.Route(logits, n, nExp, k, _ids, _weights, Layer);
         _plan.Build(_ids, n, k, nExp);
-        _compute.Run(norm, _plan, _weights, _experts, o);
+        if (Layer == 0)
+        {
+            _store?.BeginStep(n);
+            if (_stats is not null)
+            {
+                _stats.Tokens += n;
+            }
+        }
+        if (n == 1)
+        {
+            _store?.Lookahead(Layer, x); // the next layer's experts are read while this one computes
+        }
+        try
+        {
+            _experts.Acquire(_plan.Experts, scan: n >= ScanMinTokens);
+            _compute.Run(norm, _plan, _weights, _experts, o);
+        }
+        finally
+        {
+            _experts.Release();
+        }
+        _store?.IssuePrefetch();
         CpuOps.Add(x, o, (long)n * nEmbd);
     }
 
