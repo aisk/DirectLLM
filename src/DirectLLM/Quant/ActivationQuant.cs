@@ -27,6 +27,7 @@ public static unsafe class ActivationQuant
         _ => (long)n * 4,
     };
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void QuantizeRow(GgmlType vecDotType, float* x, byte* y, int n)
     {
         switch (vecDotType)
@@ -38,6 +39,7 @@ public static unsafe class ActivationQuant
     }
 
     /// <summary>quantize_row_q8_0 (AVX2 variant): d = amax/127 stored as fp16, q = round_even(x * 127/amax).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void QuantizeQ8_0(float* x, byte* y, int n)
     {
         for (int i = 0; i < n / 32; i++, x += 32, y += Q8_0BlockBytes)
@@ -78,6 +80,7 @@ public static unsafe class ActivationQuant
 
     /// <summary>quantize_row_q8_K_ref: iscale = -127/max (max is the signed value of largest magnitude),
     /// q = min(127, round_even(iscale*x)), d = 1/iscale, bsums = sums of 16.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void QuantizeQ8_K(float* x, byte* y, int n)
     {
         for (int i = 0; i < n / 256; i++, x += 256, y += Q8_KBlockBytes)

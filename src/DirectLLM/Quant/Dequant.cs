@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using DirectLLM.Gguf;
 
 namespace DirectLLM.Quant;
@@ -10,6 +11,7 @@ public static unsafe class Dequant
         or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K;
 
     /// <summary>Dequantizes <paramref name="n"/> elements (a multiple of the block size) starting at <paramref name="src"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Row(GgmlType type, byte* src, float* dst, int n)
     {
         switch (type)
@@ -50,8 +52,10 @@ public static unsafe class Dequant
         return dst;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static float H(byte* p) => Fp16.ToFloat(*(ushort*)p);
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Q8_0(byte* x, float* y, int n)
     {
         for (int i = 0; i < n / 32; i++, x += 34, y += 32)
@@ -65,6 +69,7 @@ public static unsafe class Dequant
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Q4_0(byte* x, float* y, int n)
     {
         for (int i = 0; i < n / 32; i++, x += 18, y += 32)
@@ -79,6 +84,7 @@ public static unsafe class Dequant
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Q4_1(byte* x, float* y, int n)
     {
         for (int i = 0; i < n / 32; i++, x += 20, y += 32)
@@ -93,6 +99,7 @@ public static unsafe class Dequant
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Q5_0(byte* x, float* y, int n)
     {
         for (int i = 0; i < n / 32; i++, x += 22, y += 32)
@@ -110,6 +117,7 @@ public static unsafe class Dequant
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Q5_1(byte* x, float* y, int n)
     {
         for (int i = 0; i < n / 32; i++, x += 24, y += 32)
@@ -128,6 +136,7 @@ public static unsafe class Dequant
     }
 
     /// <summary>6-bit scale and min of sub-block j from the 12-byte K-quant scales array.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void ScaleMinK4(int j, byte* q, out byte d, out byte m)
     {
         if (j < 4)
@@ -142,6 +151,7 @@ public static unsafe class Dequant
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Q4_K(byte* x, float* y, int n)
     {
         for (int i = 0; i < n / 256; i++, x += 144)
@@ -170,6 +180,7 @@ public static unsafe class Dequant
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Q5_K(byte* x, float* y, int n)
     {
         for (int i = 0; i < n / 256; i++, x += 176)
@@ -202,6 +213,7 @@ public static unsafe class Dequant
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Q6_K(byte* x, float* y, int n)
     {
         for (int i = 0; i < n / 256; i++, x += 210)

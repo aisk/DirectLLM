@@ -47,6 +47,7 @@ public static unsafe class CpuAttention
 
     /// <summary>q: [n x nHead x hd] (rotated), out: [n x nHead x hd]. Token t sits at position pos0 + t and attends
     /// to cache slots [0, pos0 + t]. <paramref name="scores"/> is [workers x capacity] scratch.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Run(CpuThreadPool pool, CpuKvLayer kv, float* q, float* output, int n, int pos0,
         int nHead, int nHeadKv, int hd, float* scores)
     {
@@ -101,6 +102,7 @@ public static unsafe class CpuAttention
         return VecDot.HSum(acc0 + acc1);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void WeightedSumF16(ushort* v, int stride, float* w, int len, float* o, int hd)
     {
         if (hd == 128)
@@ -154,6 +156,7 @@ public static unsafe class CpuAttention
     }
 
     /// <summary>Stores rows of K and V (fp32, [n x kvDim]) into cache slots [pos0, pos0 + n).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Store(CpuKvLayer kv, float* k, float* v, int n, int pos0)
     {
         int kvDim = kv.KvDim;

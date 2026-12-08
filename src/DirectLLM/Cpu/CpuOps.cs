@@ -8,6 +8,7 @@ namespace DirectLLM.Cpu;
 public static unsafe class CpuOps
 {
     /// <summary>y = x / sqrt(mean(x^2) + eps) * w for one row (in place allowed). Sum in double like ggml (ggml_float).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void RmsNorm(float* x, float* w, float* y, int n, float eps)
     {
         double sum = 0;
@@ -30,6 +31,7 @@ public static unsafe class CpuOps
     }
 
     /// <summary>RmsNorm over <paramref name="rows"/> rows of <paramref name="n"/>, each normalized independently.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void RmsNormRows(float* x, float* w, float* y, int rows, int n, float eps)
     {
         for (int r = 0; r < rows; r++)
@@ -40,6 +42,7 @@ public static unsafe class CpuOps
 
     /// <summary>Rotation table for NEOX RoPE at one position: cos/sin pairs for i in [0, dims/2), computed like
     /// ggml_rope_cache_init (theta *= theta_scale iteratively, float).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void RopeCache(int pos, int dims, float freqBase, float* cache)
     {
         float thetaScale = MathF.Pow(freqBase, -2.0f / dims);
@@ -67,6 +70,7 @@ public static unsafe class CpuOps
     }
 
     /// <summary>gate = silu(gate) * up.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void SiluMul(float* gate, float* up, int n)
     {
         for (int i = 0; i < n; i++)
@@ -76,10 +80,12 @@ public static unsafe class CpuOps
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Add(float* dst, float* src, long n) =>
         TensorPrimitives.Add(new ReadOnlySpan<float>(dst, (int)n), new ReadOnlySpan<float>(src, (int)n), new Span<float>(dst, (int)n));
 
     /// <summary>In-place softmax over n values; returns nothing. Uses max subtraction.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Softmax(float* x, int n)
     {
         float max = float.NegativeInfinity;
