@@ -32,6 +32,14 @@ CORPUS = [
     "Tabs\tand\ttabs\t\tdouble",
     "'s 's 'S 'll 'LL 're don't won't y'all",
     "x" * 200,
+    # Code points whose class differs between llama.cpp's unicode-data.cpp and .NET (newer Unicode versions)
+    "abᲉcd Ᲊᲊ xᲉ Ᲊ1",
+    "x\U000105c0y \U000105c0\U000105c1\U000105c2 1\U000105c0",
+    "1\U00010d40\U00010d412 a\U00010d40b \U00010d40\U00010d41\U00010d42",
+    "a \U00010d40 b \U00010d40\U00010d41, \U00010d42.",
+    "x Ᲊ\n\n.Ᲊa Ᲊᲊ\r\n\U000105c0\n",
+    "a" * 3000,
+    "天地玄黄宇宙洪荒日月盈昃辰宿列张" * 64,
     "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
 ]
 
