@@ -45,6 +45,7 @@ public static class Program
         root.Subcommands.Add(ParityCommand());
         root.Subcommands.Add(ServeCommand());
         root.Subcommands.Add(PlanCommand());
+        root.Subcommands.Add(CalibrateCommand());
         return root.Parse(args).Invoke();
     }
 
@@ -330,7 +331,7 @@ public static class Program
 
     private static Command PlanCommand()
     {
-        var cmd = new Command("plan", "Print the placement plan (VRAM / RAM / SSD tiers) without loading weights") { Model, Ctx, Batch, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt };
+        var cmd = new Command("plan", "Print the placement plan (VRAM / RAM / SSD tiers) without loading weights") { Model, Ctx, Batch, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt, Threads };
         cmd.SetAction(r =>
         {
             using GgufFile f = GgufFile.Open(r.GetValue(Model)!);
@@ -350,7 +351,7 @@ public static class Program
                         hog = device.HoldVideoMemory((ulong)(hogGiB * (1L << 30)));
                     }
                 }
-                hw = HardwareInfo.Probe(device);
+                hw = HardwareInfo.Probe(device, r.GetValue(Threads));
             }
             finally
             {
@@ -367,6 +368,10 @@ public static class Program
                 (c.IsMoe ? $" ({inventory.ExpertBytes.Max() / 1024} KiB each)" : "") +
                 $", embeddings {G(inventory.EmbeddingBytes)}, head {G(inventory.HeadTensorBytes)}");
             Console.WriteLine($"Hardware: {hw.Adapter}, VRAM budget {G(hw.VramBudget)} (used {G(hw.VramUsage)}), RAM {G(hw.RamAvailable)} free of {G(hw.RamTotal)}");
+            if (!hw.Cost.Calibrated)
+            {
+                Console.WriteLine("Note: the cost model is not calibrated for this machine (fitted defaults); run `dllm calibrate`");
+            }
             if (inventory.FileBytes > hw.RamAvailable)
             {
                 Console.WriteLine($"Note: the file is larger than free RAM: cold parts are read from the SSD on demand");
@@ -381,6 +386,24 @@ public static class Program
                 DecodeMissPolicy = r.GetValue(MissOpt),
             });
             Console.WriteLine(plan.Describe());
+        });
+        return cmd;
+    }
+
+    private static Command CalibrateCommand()
+    {
+        var cmd = new Command("calibrate", "Measure GPU/CPU/PCIe bandwidths and sync cost for the planner's cost model (cached per adapter, driver, CPU and thread count)") { AdapterOpt, Threads };
+        cmd.SetAction(r =>
+        {
+            int threads = r.GetValue(Threads) is int t and > 0 ? t : DirectLLM.Cpu.CpuThreadPool.DefaultThreads;
+            using DirectLLM.Gpu.GpuDevice? device = DirectLLM.Gpu.GpuDevice.IsHardwareAvailable()
+                ? new DirectLLM.Gpu.GpuDevice(new DirectLLM.Gpu.GpuDeviceOptions { AdapterIndex = r.GetValue(AdapterOpt) })
+                : null;
+            Console.WriteLine($"Calibrating {HardwareCalibration.KeyFor(device, threads)}");
+            var sw = Stopwatch.StartNew();
+            CostModel m = HardwareCalibration.Measure(device, threads, s => Console.WriteLine("  " + s));
+            Console.WriteLine($"Cost model: {m} ({sw.Elapsed.TotalSeconds:F1} s)");
+            return 0;
         });
         return cmd;
     }
