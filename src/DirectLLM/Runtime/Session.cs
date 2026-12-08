@@ -80,7 +80,7 @@ public sealed class Session : IDisposable
 
     public void Clear()
     {
-        lock (_engine.Gate)
+        using (_engine.Gate.Enter())
         {
             _tokens.Clear();
             _kv.Clear();
@@ -100,7 +100,7 @@ public sealed class Session : IDisposable
         {
             throw new ContextOverflowException($"Prompt of {tokens.Count} tokens exceeds the context size {_kv.Capacity}");
         }
-        lock (_engine.Gate)
+        using (_engine.Gate.Enter())
         {
             // Before comparing with the history: a recovered device means an empty cache.
             BeginForward();
@@ -136,7 +136,7 @@ public sealed class Session : IDisposable
     public float[] Eval(ReadOnlySpan<int> tokens, CancellationToken ct = default)
     {
         float[] logits = new float[_engine.Config.VocabSize];
-        lock (_engine.Gate)
+        using (_engine.Gate.Enter())
         {
             BeginForward();
             _lastLogits = null;
@@ -150,7 +150,7 @@ public sealed class Session : IDisposable
     /// <summary>Decode step for <see cref="Generate"/>: logits go into a buffer reused for every token.</summary>
     private float[] EvalDecode(int token, CancellationToken ct)
     {
-        lock (_engine.Gate)
+        using (_engine.Gate.Enter())
         {
             BeginForward();
             _lastLogits = null;
@@ -167,7 +167,7 @@ public sealed class Session : IDisposable
     {
         int vocab = _engine.Config.VocabSize;
         float[] logits = new float[tokens.Length * (long)vocab];
-        lock (_engine.Gate)
+        using (_engine.Gate.Enter())
         {
             BeginForward();
             _lastLogits = null;
@@ -355,13 +355,23 @@ public sealed class Session : IDisposable
         }
     }
 
-    /// <summary>Async streaming wrapper: each step runs on the thread pool.</summary>
+    /// <summary>Async streaming wrapper: waits for the engine gate asynchronously (FIFO with other sessions), then
+    /// runs each step on the thread pool while holding it.</summary>
     public async IAsyncEnumerable<TokenPiece> GenerateAsync(IReadOnlyList<int> prompt, SamplingOptions sampling,
         GenerationOptions? options = null, [EnumeratorCancellation] CancellationToken ct = default)
     {
         using IEnumerator<TokenPiece> e = Generate(prompt, sampling, options, ct).GetEnumerator();
-        while (await Task.Run(e.MoveNext, ct).ConfigureAwait(false))
+        while (true)
         {
+            bool more;
+            using (EngineGate.Lease lease = await _engine.Gate.EnterAsync(ct).ConfigureAwait(false))
+            {
+                more = await Task.Run(() => lease.Run(e.MoveNext), ct).ConfigureAwait(false);
+            }
+            if (!more)
+            {
+                break;
+            }
             yield return e.Current;
         }
     }
@@ -383,7 +393,7 @@ public sealed class Session : IDisposable
 
     public void Dispose()
     {
-        lock (_engine.Gate)
+        using (_engine.Gate.Enter())
         {
             if (_disposed)
             {
