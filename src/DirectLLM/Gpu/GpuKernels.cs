@@ -252,4 +252,151 @@ public sealed class GpuKernels
         using GpuDevice.TimingScope region = Region("silu_mul");
         _gpu.Dispatch(_gpu.GetKernel("silu_mul.hlsl"), gx, gy, 1, [(uint)count, gx], [u], [g]);
     }
+
+    // ------------------------------------------------------------------ MoE
+
+    /// <summary>Weight types with routed-expert kernels (matvec_expert / gemm_expert).</summary>
+    public static bool SupportsExperts(GgmlType type) => type is GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q6_K;
+
+    /// <summary>Router softmax + top-k per token: ids [n x k] (uint) and renormalized weights [n x k].</summary>
+    public void MoeTopK(GpuBufferRange logits, GpuBufferRange ids, GpuBufferRange weights, int n, int nExp, int k)
+    {
+        if (nExp <= 0 || nExp > 256 || k <= 0 || k > 32 || k > nExp || n <= 0 || n > 65535)
+        {
+            throw new ArgumentException($"moe_topk: {n} tokens, top-{k} of {nExp} (at most 256 experts, k <= 32)");
+        }
+        logits.Require((ulong)n * (ulong)nExp * 4, "router logits");
+        ids.Require((ulong)n * (ulong)k * 4, "expert ids");
+        weights.Require((ulong)n * (ulong)k * 4, "expert weights");
+        using GpuDevice.TimingScope region = Region("moe_topk");
+        _gpu.Dispatch(_gpu.GetKernel("moe_topk.hlsl"), (uint)n, 1, 1, [(uint)nExp, (uint)k], [logits], [ids, weights]);
+    }
+
+    private static void CheckExpertMatrix(GgmlType type, ExpertPages pages, ulong offset, int nIn, int nOut, string what)
+    {
+        if (!SupportsExperts(type))
+        {
+            throw new NotSupportedException($"{what}: no expert kernel for {type}");
+        }
+        if (nIn <= 0 || nOut <= 0 || nIn % RowGranularity(type) != 0 || offset % 4 != 0)
+        {
+            throw new ArgumentException($"{what}: {type} {nIn}x{nOut} at slot offset {offset}");
+        }
+        if (offset + WeightBytes(type, nIn, nOut) + WeightTailPadding > pages.SlotStride)
+        {
+            throw new ArgumentException($"{what}: matrix at {offset} does not fit a {pages.SlotStride}-byte slot");
+        }
+    }
+
+    /// <summary>One matvec per (token, expert) pair: Y[p] = W_slot(T[p]) · X[p / xDiv] for p in [0, pairs). The
+    /// matrix sits at <paramref name="offset"/> inside each slot. T[p] = <see cref="ExpertPages.Skip"/> zeroes Y[p].</summary>
+    public void MatVecExpert(GgmlType type, ExpertPages pages, ulong offset, int nIn, int nOut, GpuBufferRange x,
+        int xDiv, GpuBufferRange table, int pairs, GpuBufferRange y)
+    {
+        CheckExpertMatrix(type, pages, offset, nIn, nOut, "matvec_expert");
+        if (pairs <= 0 || pairs > 65535 || xDiv <= 0)
+        {
+            throw new ArgumentException($"matvec_expert: {pairs} pairs, x_div {xDiv}");
+        }
+        x.Require((ulong)((pairs + xDiv - 1) / xDiv) * (ulong)nIn * 4, "matvec_expert X");
+        table.Require((ulong)pairs * 4, "matvec_expert slot table");
+        y.Require((ulong)pairs * (ulong)nOut * 4, "matvec_expert Y");
+        (_, int unit, int wtype) = MatVecInfo(type);
+        int units = nIn / unit;
+        int tpr = units >= 64 ? 64 : units >= 32 ? 32 : 16;
+        int rpg = 64 / tpr * (tpr < 64 ? 2 : 1);
+        const int nr = 4;
+        ComputeKernel kernel = _gpu.GetKernel("matvec_expert.hlsl", Defines(("WTYPE", wtype), ("TPR", tpr), ("NR", nr),
+            ("RPG", rpg)));
+        int rowsPerGroup = rpg * nr;
+        uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup);
+        using GpuDevice.TimingScope region = Region($"matvec_expert.{type}");
+        _gpu.Dispatch(kernel, total, 1, (uint)pairs,
+            [(uint)nIn, (uint)nOut, total, 0u, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
+                (uint)xDiv, 0u],
+            [pages.Page(0), pages.Page(1), pages.Page(2), pages.Page(3), x, table], [y]);
+    }
+
+    /// <summary>Tile rows of the grouped expert GEMM for an average number of pairs per expert.</summary>
+    public static int ExpertGemmTile(double pairsPerExpert) => pairsPerExpert <= 16 ? 16 : pairsPerExpert <= 32 ? 32 : 64;
+
+    /// <summary>Grouped expert GEMM: for each tile {slot, start, count} of the table (12 bytes each, at the start of
+    /// <paramref name="table"/>), Y[order[start + r]] = W_slot · X[order[start + r] / xDiv] for r &lt; count
+    /// (count &lt;= <paramref name="bm"/>). order[] (uint pair ids) starts at byte <paramref name="orderOffset"/>.</summary>
+    public void GemmExpert(GgmlType type, ExpertPages pages, ulong offset, int nIn, int nOut, GpuBufferRange x,
+        int xRows, int xDiv, GpuBufferRange table, ulong orderOffset, int orderCount, int tiles, int bm, int pairs,
+        GpuBufferRange y)
+    {
+        CheckExpertMatrix(type, pages, offset, nIn, nOut, "gemm_expert");
+        if (tiles <= 0 || tiles > 65535 || bm is not (16 or 32 or 64) || xDiv <= 0 || orderOffset % 4 != 0)
+        {
+            throw new ArgumentException($"gemm_expert: {tiles} tiles, BM {bm}, x_div {xDiv}");
+        }
+        x.Require((ulong)xRows * (ulong)nIn * 4, "gemm_expert X");
+        table.Require(Math.Max((ulong)tiles * 12, orderOffset + (ulong)orderCount * 4), "gemm_expert tiles");
+        y.Require((ulong)pairs * (ulong)nOut * 4, "gemm_expert Y");
+        (_, _, int wtype) = MatVecInfo(type);
+        int bn = 64;
+        ComputeKernel kernel = _gpu.GetKernel("gemm_expert.hlsl", Defines(("WTYPE", wtype), ("BM", bm), ("BN", bn)));
+        uint gx = (uint)((nOut + bn - 1) / bn);
+        using GpuDevice.TimingScope region = Region($"gemm_expert.{type}");
+        _gpu.Dispatch(kernel, gx, (uint)tiles, 1,
+            [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
+                (uint)xDiv, (uint)orderOffset, 0u],
+            [pages.Page(0), pages.Page(1), pages.Page(2), pages.Page(3), x, table], [y]);
+    }
+
+    /// <summary>A[p] = silu(GU[p][0, nff)) * GU[p][nff, 2 nff) for <paramref name="pairs"/> rows.</summary>
+    public void MoeSwiglu(GpuBufferRange gu, GpuBufferRange a, int pairs, int nff)
+    {
+        if (pairs <= 0 || nff <= 0 || nff % 4 != 0)
+        {
+            throw new ArgumentException($"moe_swiglu: {pairs} pairs, nff {nff}");
+        }
+        ulong count = (ulong)pairs * (ulong)nff;
+        gu.Require(count * 8, "moe_swiglu GU");
+        a.Require(count * 4, "moe_swiglu A");
+        uint groups = (uint)((count / 4 + 255) / 256);
+        uint gx = Math.Min(groups, 65535u);
+        uint gy = (groups + gx - 1) / gx;
+        using GpuDevice.TimingScope region = Region("moe_swiglu");
+        _gpu.Dispatch(_gpu.GetKernel("moe_swiglu.hlsl"), gx, gy, 1, [(uint)nff, (uint)count, gx], [gu], [a]);
+    }
+
+    /// <summary>H[t] += sum_j w[t k + j] D[t k + j] (+ E[t]) over pairs whose slot is not
+    /// <see cref="ExpertPages.Skip"/>.</summary>
+    public void MoeCombine(GpuBufferRange d, GpuBufferRange weights, GpuBufferRange table, GpuBufferRange? extra,
+        GpuBufferRange hidden, int n, int nEmbd, int k)
+    {
+        if (n <= 0 || n > 65535 || nEmbd % 4 != 0 || k <= 0)
+        {
+            throw new ArgumentException($"moe_combine: n {n}, n_embd {nEmbd}, k {k}");
+        }
+        ulong pairs = (ulong)n * (ulong)k;
+        d.Require(pairs * (ulong)nEmbd * 4, "moe_combine D");
+        weights.Require(pairs * 4, "moe_combine weights");
+        table.Require(pairs * 4, "moe_combine slots");
+        hidden.Require((ulong)n * (ulong)nEmbd * 4, "moe_combine H");
+        extra?.Require((ulong)n * (ulong)nEmbd * 4, "moe_combine E");
+        using GpuDevice.TimingScope region = Region("moe_combine");
+        _gpu.Dispatch(_gpu.GetKernel("moe_combine.hlsl"), (uint)((nEmbd / 4 + 255) / 256), (uint)n, 1,
+            [(uint)nEmbd, (uint)k, extra is null ? 0u : 1u], [d, weights, table, extra ?? weights], [hidden]);
+    }
+}
+
+/// <summary>Where routed experts live in VRAM for the expert kernels: up to four page buffers (each below 4 GiB) of
+/// fixed-size slots; slot s is page s / <see cref="SlotsPerPage"/> at byte (s % SlotsPerPage) * SlotStride.</summary>
+public readonly record struct ExpertPages(GpuBufferRange P0, GpuBufferRange P1, GpuBufferRange P2, GpuBufferRange P3,
+    ulong SlotStride, int SlotsPerPage)
+{
+    public const int MaxPages = 4;
+
+    /// <summary>Slot-table value of a pair the GPU skips (computed on the CPU).</summary>
+    public const uint Skip = 0xFFFFFFFFu;
+
+    /// <summary>One page holding every slot (resident experts of one layer).</summary>
+    public static ExpertPages Single(GpuBufferRange page, ulong slotStride) =>
+        new(page, page, page, page, slotStride, int.MaxValue);
+
+    public GpuBufferRange Page(int i) => i switch { 0 => P0, 1 => P1, 2 => P2, _ => P3 };
 }

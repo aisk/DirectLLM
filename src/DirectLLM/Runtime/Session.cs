@@ -41,6 +41,11 @@ public sealed record GenerationStats
     public double DecodeTokensPerSecond => DecodeSeconds > 0 ? DecodeEvals / DecodeSeconds : 0;
 
     public int DecodeEvals { get; set; }
+
+    /// <summary>Routed-expert statistics of the prompt and of the generated tokens (null unless MoE runs on the GPU).</summary>
+    public Model.ExpertStatsSnapshot? PrefillExperts { get; set; }
+
+    public Model.ExpertStatsSnapshot? DecodeExperts { get; set; }
 }
 
 /// <summary>A conversation state: the tokens in the KV cache and the cache itself.
@@ -111,7 +116,11 @@ public sealed class Session : IDisposable
     public float[] Eval(ReadOnlySpan<int> tokens, CancellationToken ct = default)
     {
         _lastLogits = null;
-        float[] logits = _engine.Model.Forward(tokens, Kv, false, ct);
+        float[] logits;
+        lock (_engine.Gate)
+        {
+            logits = _engine.Model.Forward(tokens, Kv, false, ct);
+        }
         _tokens.AddRange(tokens.ToArray());
         _lastLogits = logits;
         return logits;
@@ -121,7 +130,11 @@ public sealed class Session : IDisposable
     public float[] EvalAll(ReadOnlySpan<int> tokens, CancellationToken ct = default)
     {
         _lastLogits = null;
-        float[] logits = _engine.Model.Forward(tokens, Kv, true, ct);
+        float[] logits;
+        lock (_engine.Gate)
+        {
+            logits = _engine.Model.Forward(tokens, Kv, true, ct);
+        }
         _tokens.AddRange(tokens.ToArray());
         int vocab = _engine.Config.VocabSize;
         _lastLogits = logits.AsSpan(logits.Length - vocab).ToArray();
@@ -157,9 +170,15 @@ public sealed class Session : IDisposable
         var text = new System.Text.StringBuilder();
 
         var sw = Stopwatch.StartNew();
+        Model.ExpertStatsSnapshot? experts0 = _engine.ExpertStats;
         float[] logits = Sync(prompt, out int reused, ct);
         stats.ReusedTokens = reused;
         stats.PrefillSeconds = sw.Elapsed.TotalSeconds;
+        Model.ExpertStatsSnapshot? experts1 = _engine.ExpertStats;
+        if (experts0 is { } e0 && experts1 is { } e1)
+        {
+            stats.PrefillExperts = e1 - e0;
+        }
 
         // Thinking already open in the prompt (e.g. a template that opens <think>)?
         for (int i = prompt.Count - 1; i >= 0; i--)
@@ -237,6 +256,10 @@ public sealed class Session : IDisposable
             logits = Eval([token], ct);
             stats.DecodeEvals++;
             stats.DecodeSeconds = sw.Elapsed.TotalSeconds;
+            if (experts1 is { } d0 && _engine.ExpertStats is { } d1)
+            {
+                stats.DecodeExperts = d1 - d0;
+            }
         }
         string tail = detok.Flush();
         if (tail.Length > 0)
@@ -271,7 +294,13 @@ public sealed class Session : IDisposable
         return _engine.Tokenizer.Encode(text, parseSpecial: true);
     }
 
-    public void Dispose() => Kv.Dispose();
+    public void Dispose()
+    {
+        lock (_engine.Gate)
+        {
+            Kv.Dispose();
+        }
+    }
 }
 
 public sealed record ChatOptions

@@ -1,0 +1,664 @@
+using System.Diagnostics;
+using DirectLLM.Cpu;
+using DirectLLM.Gguf;
+using DirectLLM.Model;
+
+namespace DirectLLM.Gpu;
+
+/// <summary>Where the routed experts of GPU layers run.</summary>
+public enum ExpertMode
+{
+    /// <summary>On the CPU from the mmap (attention, norms and router of the layer stay on the GPU).</summary>
+    Cpu,
+
+    /// <summary>Every expert resident in VRAM; routed ids never leave the GPU in decode.</summary>
+    Resident,
+
+    /// <summary>A VRAM slot cache over the experts (LRU); ids are read back per layer to find misses.</summary>
+    Cache,
+}
+
+/// <summary>What the slot cache does with a miss.</summary>
+public enum ExpertMissPolicy
+{
+    /// <summary>Upload the expert into a slot (evicting the LRU one) and compute it on the GPU.</summary>
+    Upload,
+
+    /// <summary>Compute the miss on the CPU from the mmap while the GPU computes the hits; upload at most
+    /// <see cref="GpuMoeOptions.CpuPolicyUploadsPerLayer"/> misses per layer so the cache still warms up.</summary>
+    Cpu,
+}
+
+public sealed record GpuMoeOptions
+{
+    public ExpertMode Mode { get; init; } = ExpertMode.Cache;
+
+    /// <summary>Slots of the expert cache (Cache mode).</summary>
+    public int CacheSlots { get; init; }
+
+    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Upload;
+
+    public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;
+
+    public int CpuPolicyUploadsPerLayer { get; init; } = 1;
+
+    /// <summary>Batches of at least this many tokens use the grouped expert GEMM; smaller ones one matvec per pair.</summary>
+    public int GemmMinTokens { get; init; } = 8;
+
+    /// <summary>Expert uploads between submissions, so the GPU copies while the CPU fills the next staging buffer.</summary>
+    public int UploadsPerSubmit { get; init; } = 2;
+
+    /// <summary>Largest slot page (each page is one buffer, below 4 GiB).</summary>
+    public ulong MaxPageBytes { get; init; } = (4UL << 30) - (64UL << 20);
+}
+
+/// <summary>Byte layout of one expert in a VRAM slot: [gate | up | down] in GGUF layout, gate and up of the same type
+/// (so they form one [2 nff x n_embd] matrix).</summary>
+public readonly record struct ExpertSlotLayout(GgmlType GateUpType, GgmlType DownType, ulong GateBytes, ulong DownBytes)
+{
+    public ulong UpOffset => GateBytes;
+    public ulong DownOffset => 2 * GateBytes;
+
+    /// <summary>Bytes the expert occupies (without padding).</summary>
+    public ulong Bytes => 2 * GateBytes + DownBytes;
+
+    /// <summary>Slot stride: room for the kernels' tail reads, 256-byte aligned.</summary>
+    public ulong SlotBytes => (Bytes + GpuKernels.WeightTailPadding + 255) & ~255UL;
+
+    public static ExpertSlotLayout Of(GgufFile f, int layer, ModelConfig c)
+    {
+        string p = $"blk.{layer}.";
+        GgufTensor gate = f.GetTensor(p + "ffn_gate_exps.weight");
+        GgufTensor up = f.GetTensor(p + "ffn_up_exps.weight");
+        GgufTensor down = f.GetTensor(p + "ffn_down_exps.weight");
+        MmapExpertWeights.CheckExperts(gate, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
+        MmapExpertWeights.CheckExperts(up, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
+        MmapExpertWeights.CheckExperts(down, c.ExpertFeedForwardLength, c.EmbeddingLength, c.ExpertCount);
+        if (gate.Type != up.Type)
+        {
+            throw new NotSupportedException($"{p}: gate and up experts have different types ({gate.Type}, {up.Type})");
+        }
+        return new ExpertSlotLayout(gate.Type, down.Type,
+            GpuKernels.WeightBytes(gate.Type, c.EmbeddingLength, c.ExpertFeedForwardLength),
+            GpuKernels.WeightBytes(down.Type, c.ExpertFeedForwardLength, c.EmbeddingLength));
+    }
+
+    /// <summary>Whether the GPU expert kernels support this layer.</summary>
+    public bool GpuSupported(ModelConfig c) =>
+        GpuKernels.SupportsExperts(GateUpType) && GpuKernels.SupportsExperts(DownType) &&
+        c.EmbeddingLength % GpuKernels.RowGranularity(GateUpType) == 0 &&
+        c.ExpertFeedForwardLength % GpuKernels.RowGranularity(DownType) == 0 &&
+        c.ExpertFeedForwardLength % 4 == 0 && c.ExpertCount <= 256 && c.ExpertUsedCount <= 32;
+}
+
+/// <summary>Copies experts from the mmap into VRAM through a ring of write-combined staging buffers: the CPU fills
+/// one (in parallel, which also overlaps page faults on a cold page cache) while the GPU copies the previous ones;
+/// copies are recorded into the open command list, and every few experts the list is submitted.</summary>
+public sealed unsafe class ExpertUploader : IDisposable
+{
+    private readonly GpuBackend _b;
+    private readonly CpuThreadPool _pool;
+    private readonly GpuBuffer[] _ring;
+    private readonly int _uploadsPerSubmit;
+    private int _next;
+    private int _sinceSubmit;
+
+    public ExpertUploader(GpuBackend backend, CpuThreadPool pool, ulong slotBytes, int ringSize, int uploadsPerSubmit)
+    {
+        _b = backend;
+        _pool = pool;
+        _uploadsPerSubmit = Math.Max(1, uploadsPerSubmit);
+        _ring = new GpuBuffer[Math.Max(2, ringSize)];
+        try
+        {
+            for (int i = 0; i < _ring.Length; i++)
+            {
+                _ring[i] = backend.Device.CreateBuffer(slotBytes, GpuBufferKind.HostVisible, $"expert-staging-{i}");
+            }
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public ulong HostBytes => (ulong)_ring.Length * _ring[0].Size;
+
+    /// <summary>Records the copy of one expert (its matrices back to back) into <paramref name="destination"/>.</summary>
+    public void Upload(GpuBufferRange destination, in ExpertWeights w)
+    {
+        ulong bytes = (ulong)w.Bytes;
+        GpuBuffer staging = _ring[_next];
+        _next = (_next + 1) % _ring.Length;
+        GpuDevice device = _b.Device;
+        if (staging.Epoch == device.OpenEpoch)
+        {
+            _b.Submit("expert upload");
+            _sinceSubmit = 0;
+        }
+        if (!device.IsComplete(staging.LastUseFence))
+        {
+            device.Wait(staging.LastUseFence);
+        }
+        byte* dst = staging.MappedPointer;
+        long g = w.Gate.ByteSize, u = w.Up.ByteSize, d = w.Down.ByteSize;
+        byte* gs = w.Gate.Data, us = w.Up.Data, ds = w.Down.Data;
+        const long piece = 256 << 10;
+        long total = g + u + d;
+        int pieces = (int)((total + piece - 1) / piece);
+        _pool.For(pieces, (s, e) =>
+        {
+            for (int i = s; i < e; i++)
+            {
+                long o0 = i * piece, o1 = Math.Min(total, o0 + piece);
+                while (o0 < o1)
+                {
+                    byte* src;
+                    long off, len;
+                    if (o0 < g)
+                    {
+                        src = gs; off = o0; len = g;
+                    }
+                    else if (o0 < g + u)
+                    {
+                        src = us; off = o0 - g; len = u;
+                    }
+                    else
+                    {
+                        src = ds; off = o0 - g - u; len = d;
+                    }
+                    long n = Math.Min(o1 - o0, len - off);
+                    Buffer.MemoryCopy(src + off, dst + o0, n, n);
+                    o0 += n;
+                }
+            }
+        });
+        device.Copy(destination.Slice(0, bytes), staging.Slice(0, bytes));
+        if (++_sinceSubmit >= _uploadsPerSubmit)
+        {
+            _b.Submit("expert upload");
+            _sinceSubmit = 0;
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (GpuBuffer? b in _ring)
+        {
+            b?.Dispose();
+        }
+    }
+}
+
+/// <summary>The VRAM expert slot cache: up to <see cref="ExpertPages.MaxPages"/> page buffers of fixed-size slots
+/// shared by all MoE layers, with LRU bookkeeping (<see cref="ExpertSlotLru"/>).</summary>
+public sealed class GpuExpertCache : IDisposable
+{
+    private readonly GpuBuffer[] _pages;
+
+    public GpuExpertCache(GpuDevice device, int slots, ulong slotBytes, int layers, int nExp, ulong maxPageBytes)
+    {
+        if (slots <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(slots));
+        }
+        SlotBytes = slotBytes;
+        SlotsPerPage = (int)Math.Min(slots, (long)(maxPageBytes / slotBytes));
+        int pages = (slots + SlotsPerPage - 1) / SlotsPerPage;
+        if (SlotsPerPage <= 0 || pages > ExpertPages.MaxPages)
+        {
+            throw new ArgumentException($"{slots} slots of {slotBytes} bytes need more than {ExpertPages.MaxPages} pages");
+        }
+        _pages = new GpuBuffer[pages];
+        try
+        {
+            for (int i = 0; i < pages; i++)
+            {
+                int n = Math.Min(SlotsPerPage, slots - i * SlotsPerPage);
+                _pages[i] = device.CreateBuffer((ulong)n * slotBytes, GpuBufferKind.Device, $"expert-cache-{i}");
+            }
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+        Lru = new ExpertSlotLru(slots, layers * nExp);
+        Pages = new ExpertPages(_pages[0], _pages[Math.Min(1, pages - 1)], _pages[Math.Min(2, pages - 1)],
+            _pages[Math.Min(3, pages - 1)], slotBytes, SlotsPerPage);
+    }
+
+    public ExpertSlotLru Lru { get; }
+    public ExpertPages Pages { get; }
+    public ulong SlotBytes { get; }
+    public int SlotsPerPage { get; }
+    public int Slots => Lru.Capacity;
+    public ulong Bytes => (ulong)_pages.Sum(p => (long)p.Size);
+
+    public GpuBufferRange SlotRange(int slot) =>
+        _pages[slot / SlotsPerPage].Slice((ulong)(slot % SlotsPerPage) * SlotBytes, SlotBytes);
+
+    public void Dispose()
+    {
+        foreach (GpuBuffer? p in _pages)
+        {
+            p?.Dispose();
+        }
+    }
+}
+
+/// <summary>State shared by the GPU MoE blocks of one model: scratch sized for the largest batch, the host-visible
+/// tables the CPU writes for the kernels, the readback of routed ids, the uploader, the cache (Cache mode), the CPU
+/// fallback for misses, and the statistics.</summary>
+public sealed unsafe class GpuMoeShared : IDisposable
+{
+    public GpuMoeShared(GpuBackend gpu, CpuBackend cpu, GgufFile file, GpuMoeOptions options, int gpuLayers)
+    {
+        Gpu = gpu;
+        Cpu = cpu;
+        Options = options;
+        ModelConfig c = gpu.Config;
+        int b = gpu.MaxBatch, k = c.ExpertUsedCount, nExp = c.ExpertCount;
+        int pairs = b * k;
+        MaxPairs = pairs;
+        MaxTiles = pairs / 16 + nExp + 1;
+        TilesOffset = (ulong)pairs * 4;
+        OrderOffset = TilesOffset + (ulong)MaxTiles * 12;
+        ulong maxSlot = 0;
+        for (int i = 0; i < gpuLayers; i++)
+        {
+            maxSlot = Math.Max(maxSlot, ExpertSlotLayout.Of(file, i, c).SlotBytes);
+        }
+        MaxSlotBytes = maxSlot;
+        Compute = new CpuExpertCompute(cpu);
+        GpuDevice d = gpu.Device;
+        var created = new List<IDisposable>();
+        T Track<T>(T x) where T : IDisposable
+        {
+            created.Add(x);
+            return x;
+        }
+        try
+        {
+            Logits = Track(d.CreateBuffer((ulong)b * (ulong)nExp * 4, GpuBufferKind.Device, "moe-logits"));
+            Ids = Track(d.CreateBuffer((ulong)pairs * 4, GpuBufferKind.Device, "moe-ids"));
+            Weights = Track(d.CreateBuffer((ulong)pairs * 4, GpuBufferKind.Device, "moe-weights"));
+            GateUp = Track(d.CreateBuffer((ulong)pairs * (ulong)c.ExpertFeedForwardLength * 8, GpuBufferKind.Device, "moe-gateup"));
+            Act = Track(d.CreateBuffer((ulong)pairs * (ulong)c.ExpertFeedForwardLength * 4, GpuBufferKind.Device, "moe-act"));
+            Down = Track(d.CreateBuffer((ulong)pairs * (ulong)c.EmbeddingLength * 4, GpuBufferKind.Device, "moe-down"));
+            Table = Track(d.CreateBuffer(OrderOffset + (ulong)pairs * 4, GpuBufferKind.HostVisible, "moe-table"));
+            Extra = Track(d.CreateBuffer((ulong)b * (ulong)c.EmbeddingLength * 4, GpuBufferKind.HostVisible, "moe-extra"));
+            Readback = Track(d.CreateBuffer((ulong)pairs * 8 + (ulong)b * (ulong)c.EmbeddingLength * 4,
+                GpuBufferKind.Readback, "moe-readback"));
+            if (options.Mode == ExpertMode.Cache)
+            {
+                Cache = Track(new GpuExpertCache(d, options.CacheSlots, maxSlot, c.LayerCount, nExp, options.MaxPageBytes));
+            }
+            if (options.Mode != ExpertMode.Cpu)
+            {
+                Uploader = Track(new ExpertUploader(gpu, cpu.Pool, maxSlot, 8, options.UploadsPerSubmit));
+            }
+        }
+        catch
+        {
+            foreach (IDisposable x in created)
+            {
+                x.Dispose();
+            }
+            throw;
+        }
+    }
+
+    /// <summary>VRAM scratch bytes of the MoE blocks for a batch size (planning).</summary>
+    public static ulong ScratchBytes(ModelConfig c, int maxBatch)
+    {
+        ulong pairs = (ulong)Math.Max(1, maxBatch) * (ulong)c.ExpertUsedCount;
+        return (ulong)maxBatch * (ulong)c.ExpertCount * 4 + pairs * 8 +
+               pairs * (ulong)c.ExpertFeedForwardLength * 12 + pairs * (ulong)c.EmbeddingLength * 4;
+    }
+
+    public GpuBackend Gpu { get; }
+    public CpuBackend Cpu { get; }
+    public GpuMoeOptions Options { get; }
+    public CpuExpertCompute Compute { get; }
+    public ExpertStats Stats { get; } = new();
+    public int MaxPairs { get; }
+    public int MaxTiles { get; }
+    public ulong TilesOffset { get; }
+    public ulong OrderOffset { get; }
+    public ulong MaxSlotBytes { get; }
+
+    public GpuBuffer Logits { get; } = null!;
+    public GpuBuffer Ids { get; } = null!;
+    public GpuBuffer Weights { get; } = null!;
+    public GpuBuffer GateUp { get; } = null!;
+    public GpuBuffer Act { get; } = null!;
+    public GpuBuffer Down { get; } = null!;
+    public GpuBuffer Table { get; } = null!;
+    public GpuBuffer Extra { get; } = null!;
+    public GpuBuffer Readback { get; } = null!;
+    public GpuExpertCache? Cache { get; }
+    public ExpertUploader? Uploader { get; }
+
+    public void Dispose()
+    {
+        Uploader?.Dispose();
+        Cache?.Dispose();
+        foreach (GpuBuffer? x in new[] { Logits, Ids, Weights, GateUp, Act, Down, Table, Extra, Readback })
+        {
+            x?.Dispose();
+        }
+    }
+}
+
+/// <summary>Qwen3 MoE FFN with norm, router and top-k on the GPU and the routed experts resident in VRAM, in the slot
+/// cache, or (Cpu mode) on the CPU. Ends a GPU layer (<see cref="GpuBackend.EndLayer"/> may submit).
+///
+/// Resident decode never leaves the GPU: the expert kernels read the routed ids. Every other case reads the ids back
+/// once per layer (a submit and wait): the CPU plans the batch (<see cref="MoePlan"/>), resolves slots, uploads misses
+/// (or computes them on the CPU, see <see cref="ExpertMissPolicy"/>) and writes the slot / tile tables.</summary>
+public sealed unsafe class GpuMoeBlock : IBlockExecutor
+{
+    private readonly GpuBackend _b;
+    private readonly GpuMoeShared _m;
+    private readonly GpuBufferRange _norm;
+    private readonly GpuWeight _router;
+    private readonly MmapExpertWeights _experts;
+    private readonly ExpertSlotLayout _layout;
+    private readonly GpuBuffer? _resident;
+    private readonly MoePlan _plan = new();
+    private readonly MoePlan _cpuPlan = new();
+    private int[] _ids = [];
+    private float[] _weights = [];
+    private int[] _slotOf = [];
+    private bool[] _onCpu = [];
+
+    public int Layer { get; }
+    public BlockKind Kind => BlockKind.Moe;
+    public string Device => "gpu";
+
+    public ExpertMode Mode => _m.Options.Mode;
+
+    public GpuMoeBlock(GpuBackend backend, GpuMoeShared shared, GgufFile f, int layer)
+    {
+        _b = backend;
+        _m = shared;
+        Layer = layer;
+        ModelConfig c = backend.Config;
+        string p = $"blk.{layer}.";
+        _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + "ffn_norm.weight");
+        _router = GpuWeight.Upload(backend, f, p + "ffn_gate_inp.weight", c.EmbeddingLength, c.ExpertCount);
+        _experts = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
+        _layout = ExpertSlotLayout.Of(f, layer, c);
+        if (shared.Options.Mode != ExpertMode.Cpu && !_layout.GpuSupported(c))
+        {
+            throw new NotSupportedException($"{p}: no GPU expert kernels for {_layout.GateUpType}/{_layout.DownType}");
+        }
+        if (shared.Options.Mode == ExpertMode.Resident)
+        {
+            ulong stride = _layout.SlotBytes;
+            _resident = backend.Device.CreateBuffer(stride * (ulong)c.ExpertCount, GpuBufferKind.Device, $"experts.{layer}");
+            for (int e = 0; e < c.ExpertCount; e++)
+            {
+                shared.Uploader!.Upload(_resident.Slice((ulong)e * stride, stride), _experts.Get(e));
+            }
+            backend.Submit("expert load");
+        }
+    }
+
+    /// <summary>VRAM bytes this block keeps besides experts (norm, router).</summary>
+    public static ulong SharedWeightBytes(GgufFile f, int layer)
+    {
+        string p = $"blk.{layer}.";
+        return GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_norm.weight").ByteSize) +
+               GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_gate_inp.weight").ByteSize);
+    }
+
+    public IExpertWeightProvider Experts => _experts;
+
+    public void Run(HiddenState hidden, in BlockContext ctx)
+    {
+        ModelConfig c = _b.Config;
+        int n = hidden.NTokens;
+        int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength, nff = c.ExpertFeedForwardLength;
+        int pairs = n * k;
+        GpuKernels kr = _b.Kernels;
+        GpuDevice device = _b.Device;
+        _b.EnsureOnGpu(hidden);
+        kr.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
+        _router.MatMul(kr, _b.Norm, n, _m.Logits);
+        kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k);
+        if (Layer == 0)
+        {
+            _m.Stats.Tokens += n;
+        }
+        bool gemm = n >= _m.Options.GemmMinTokens;
+
+        if (Mode == ExpertMode.Resident && !gemm)
+        {
+            // Ids stay on the GPU: the expert kernels read them as slot indices of the layer's expert buffer.
+            ExpertPages pages = ExpertPages.Single(_resident!, _layout.SlotBytes);
+            RecordExperts(pages, _m.Ids, n, gemm: false, tiles: 0, bm: 0);
+            kr.MoeCombine(_m.Down, _m.Weights, _m.Ids, null, _b.Hidden, n, nEmbd, k);
+            hidden.MarkOnDevice(_b);
+            _b.EndLayer(n);
+            return;
+        }
+
+        // Read back the routing (and the normalized input when misses may run on the CPU).
+        ExpertMissPolicy policy = n == 1 ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
+        bool needNorm = Mode == ExpertMode.Cpu || (Mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
+        ulong idBytes = (ulong)pairs * 4, normBytes = (ulong)n * (ulong)nEmbd * 4;
+        ulong wOff = (ulong)_m.MaxPairs * 4, nOff = (ulong)_m.MaxPairs * 8;
+        device.Copy(_m.Readback.Slice(0, idBytes), _m.Ids.Slice(0, idBytes));
+        device.Copy(_m.Readback.Slice(wOff, idBytes), _m.Weights.Slice(0, idBytes));
+        if (needNorm)
+        {
+            device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
+        }
+        long t0 = CpuProfiler.Start();
+        device.Wait(_b.Submit("moe route"));
+        CpuProfiler.Stop("gpu.wait-route", t0);
+        _m.Stats.Syncs++;
+        if (_ids.Length < pairs)
+        {
+            _ids = new int[pairs];
+            _weights = new float[pairs];
+        }
+        new ReadOnlySpan<int>(_m.Readback.MappedPointer, pairs).CopyTo(_ids);
+        new ReadOnlySpan<float>(_m.Readback.MappedPointer + wOff, pairs).CopyTo(_weights);
+        _plan.Build(_ids, n, k, nExp);
+
+        // Resolve every distinct expert to a slot, or to the CPU.
+        if (_slotOf.Length < nExp)
+        {
+            _slotOf = new int[nExp];
+            _onCpu = new bool[nExp];
+        }
+        int cpuExperts = 0;
+        ReadOnlySpan<int> distinct = _plan.Experts;
+        if (Mode == ExpertMode.Cpu)
+        {
+            foreach (int e in distinct)
+            {
+                _onCpu[e] = true;
+            }
+            cpuExperts = distinct.Length;
+        }
+        else if (Mode == ExpertMode.Resident)
+        {
+            foreach (int e in distinct)
+            {
+                _slotOf[e] = e;
+                _onCpu[e] = false;
+            }
+            _m.Stats.Hits += distinct.Length;
+        }
+        else
+        {
+            cpuExperts = ResolveCache(distinct, policy);
+        }
+
+        bool anyGpu = cpuExperts < distinct.Length;
+        ExpertPages pagesUsed = Mode == ExpertMode.Resident
+            ? ExpertPages.Single(_resident!, _layout.SlotBytes)
+            : _m.Cache?.Pages ?? default;
+        // Slot table per pair (Skip for CPU pairs), then the tile table and order for the GEMM.
+        uint* table = (uint*)_m.Table.MappedPointer;
+        for (int p = 0; p < pairs; p++)
+        {
+            int e = _ids[p];
+            table[p] = _onCpu[e] ? ExpertPages.Skip : (uint)_slotOf[e];
+        }
+        int tiles = 0, bm = 16;
+        if (anyGpu && gemm)
+        {
+            int gpuPairs = 0;
+            for (int i = 0; i < distinct.Length; i++)
+            {
+                if (!_onCpu[distinct[i]])
+                {
+                    gpuPairs += _plan.PairsOf(i).Count;
+                }
+            }
+            bm = GpuKernels.ExpertGemmTile((double)gpuPairs / Math.Max(1, distinct.Length - cpuExperts));
+            uint* tileTab = (uint*)(_m.Table.MappedPointer + _m.TilesOffset);
+            uint* order = (uint*)(_m.Table.MappedPointer + _m.OrderOffset);
+            ReadOnlySpan<int> ord = _plan.Order;
+            for (int i = 0; i < ord.Length; i++)
+            {
+                order[i] = (uint)ord[i];
+            }
+            for (int i = 0; i < distinct.Length; i++)
+            {
+                int e = distinct[i];
+                if (_onCpu[e])
+                {
+                    continue;
+                }
+                (int start, int count) = _plan.PairsOf(i);
+                for (int s = 0; s < count; s += bm)
+                {
+                    tileTab[tiles * 3] = (uint)_slotOf[e];
+                    tileTab[tiles * 3 + 1] = (uint)(start + s);
+                    tileTab[tiles * 3 + 2] = (uint)Math.Min(bm, count - s);
+                    tiles++;
+                }
+            }
+        }
+        if (anyGpu)
+        {
+            RecordExperts(pagesUsed, _m.Table, n, gemm, tiles, bm);
+        }
+
+        GpuBufferRange? extra = null;
+        if (cpuExperts > 0)
+        {
+            // The GPU works on the hits while the CPU computes the rest.
+            if (anyGpu)
+            {
+                _b.Submit("moe experts");
+            }
+            _cpuPlan.Build(_ids, n, k, nExp, e => _onCpu[e]);
+            float* x = (float*)(_m.Readback.MappedPointer + nOff);
+            float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
+            long t1 = CpuProfiler.Start();
+            _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
+            CpuProfiler.Stop("moe.cpu-experts", t1);
+            Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
+            extra = _m.Extra.Slice(0, normBytes);
+            _m.Stats.CpuExperts += cpuExperts;
+        }
+        kr.MoeCombine(_m.Down, _m.Weights, _m.Table, extra, _b.Hidden, n, nEmbd, k);
+        hidden.MarkOnDevice(_b);
+        _b.EndLayer(n);
+    }
+
+    /// <summary>Hits, then misses: upload (policy and free slots permitting) or CPU. Returns the CPU expert count.</summary>
+    private int ResolveCache(ReadOnlySpan<int> distinct, ExpertMissPolicy policy)
+    {
+        GpuExpertCache cache = _m.Cache!;
+        ExpertSlotLru lru = cache.Lru;
+        int nExp = _b.Config.ExpertCount;
+        int keyBase = Layer * nExp;
+        lru.BeginBatch();
+        int misses = 0;
+        foreach (int e in distinct)
+        {
+            if (lru.TryHit(keyBase + e, out int slot))
+            {
+                _slotOf[e] = slot;
+                _onCpu[e] = false;
+            }
+            else
+            {
+                _slotOf[e] = -1;
+                misses++;
+            }
+        }
+        _m.Stats.Hits += distinct.Length - misses;
+        _m.Stats.Misses += misses;
+        int uploads = policy == ExpertMissPolicy.Upload ? int.MaxValue : _m.Options.CpuPolicyUploadsPerLayer;
+        int cpu = 0;
+        foreach (int e in distinct)
+        {
+            if (_slotOf[e] >= 0)
+            {
+                continue;
+            }
+            int slot = uploads > 0 ? lru.Allocate(keyBase + e, out _) : -1;
+            if (slot < 0)
+            {
+                _onCpu[e] = true;
+                cpu++;
+                continue;
+            }
+            uploads--;
+            ExpertWeights w = _experts.Get(e);
+            _m.Uploader!.Upload(cache.SlotRange(slot), w);
+            _m.Stats.UploadedBytes += w.Bytes;
+            _slotOf[e] = slot;
+            _onCpu[e] = false;
+        }
+        if (cpu > 0 && policy == ExpertMissPolicy.Upload && Mode == ExpertMode.Cache)
+        {
+            // Out of unpinned slots (a tiny cache): these misses need the normalized input on the CPU.
+            ModelConfig c = _b.Config;
+            ulong normBytes = (ulong)_plan.Tokens * (ulong)c.EmbeddingLength * 4;
+            ulong nOff = (ulong)_m.MaxPairs * 8;
+            _b.Device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
+            _b.Device.Wait(_b.Submit("moe norm"));
+        }
+        return cpu;
+    }
+
+    private void RecordExperts(ExpertPages pages, GpuBufferRange table, int n, bool gemm, int tiles, int bm)
+    {
+        ModelConfig c = _b.Config;
+        GpuKernels kr = _b.Kernels;
+        int k = c.ExpertUsedCount, nEmbd = c.EmbeddingLength, nff = c.ExpertFeedForwardLength;
+        int pairs = n * k;
+        if (!gemm)
+        {
+            kr.MatVecExpert(_layout.GateUpType, pages, 0, nEmbd, 2 * nff, _b.Norm, k, table, pairs, _m.GateUp);
+            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff);
+            kr.MatVecExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, 1, table, pairs, _m.Down);
+        }
+        else if (tiles > 0)
+        {
+            GpuBufferRange tileTable = table.Slice(_m.TilesOffset, table.Length - _m.TilesOffset);
+            ulong orderOffset = _m.OrderOffset - _m.TilesOffset;
+            kr.GemmExpert(_layout.GateUpType, pages, 0, nEmbd, 2 * nff, _b.Norm, n, k, tileTable, orderOffset,
+                _plan.PlannedPairs, tiles, bm, pairs, _m.GateUp);
+            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff);
+            kr.GemmExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, pairs, 1, tileTable,
+                orderOffset, _plan.PlannedPairs, tiles, bm, pairs, _m.Down);
+        }
+    }
+
+    public void Dispose()
+    {
+        _resident?.Dispose();
+    }
+}
