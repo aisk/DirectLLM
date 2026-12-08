@@ -3,8 +3,9 @@
 Local LLM inference in C# on Windows: GGUF models, D3D12 compute shaders (via the Vortice.Windows checkout used by NaiveDiffusion, with DirectML available), and AVX2 CPU kernels.
 It is a library with a CLI (`dllm`) and an OpenAI-compatible HTTP server.
 
-Weights can live in three tiers: VRAM, host RAM (the OS page cache of the memory-mapped GGUF) and SSD (the file itself).
+Weights can live in three tiers: VRAM, host RAM and SSD (the GGUF file itself).
 Layers or MoE experts that don't fit in VRAM run on the CPU or are cached and uploaded on demand. This lets low-VRAM cards run models bigger than their memory, more slowly.
+On the host, MoE experts come either from the memory-mapped file (OS page cache; the default when they fit in RAM) or from an explicit RAM arena of fixed slots filled by unbuffered SSD reads (the default when RAM is short, or with `--ram-budget`). See "RAM / SSD tiers" in `docs/design.md`.
 
 ## Status
 - Models: Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`).
@@ -21,6 +22,10 @@ Measured on an RX 6800 16 GB, Ryzen 7 5700X and 32 GB RAM, Release build. All fi
 | Qwen3-30B-A3B Q4_K_M (18.6 GB) | GPU + VRAM expert cache | ~280 | ~50 |
 | Qwen3-30B-A3B Q4_K_M | `--hog 8` (about an 8 GB card) | ~190 | ~28 |
 | Qwen3-30B-A3B Q4_K_M | CPU only | ~32 | ~11-14 |
+| Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 8G` (SATA SSD, 562 MB/s) | ~5.6 | ~5 |
+| Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 4G` (SATA SSD) | ~5.6 | ~1.6 |
+
+With a RAM budget smaller than the experts, decode is bound by the SSD: `dllm run` prints the SSD MiB read per token and the RAM arena hit rate, and `dllm plan` estimates both.
 
 ## Build
 Requirements:
@@ -38,7 +43,8 @@ The CLI ends up at `src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe`.
 ## CLI
 ```
 dllm inspect  -m model.gguf
-dllm plan     -m model.gguf [--hog 8]           # placement and estimated speed, without loading weights
+dllm plan     -m model.gguf [--hog 8] [--ram-budget 8G]  # placement and estimated speed, without loading weights
+dllm calibrate [-m model.gguf]                   # measure the cost model; with -m also the SSD holding the model
 dllm run      -m model.gguf -p "prompt" [-n 256] [--temp 0] [--no-think] [--raw]
 dllm chat     -m model.gguf                      # REPL: /clear /stats /quit
 dllm serve    -m model.gguf [--port 8080] [--api-key KEY]
@@ -55,6 +61,9 @@ Options shared by run, chat and serve:
 | `--experts auto\|resident\|cache\|cpu` | Where MoE experts of GPU layers live. |
 | `--expert-slots N` | Cap on VRAM expert cache slots. |
 | `--miss cpu\|upload`, `--prefill-miss cpu\|upload` | What to do on an expert cache miss. |
+| `--expert-source auto\|mmap\|arena` | Host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads. Auto uses the arena when the experts don't fit comfortably in free RAM. |
+| `--ram-budget SIZE` | Size of the RAM arena (`4G`, `512M`); implies the arena. |
+| `--prefetch auto\|on\|off` | Read ahead the next layer's predicted experts into the arena. Auto enables it only on SSDs calibrated at 2 GB/s or more. |
 | `-c` | Context size. |
 | `-b` | Prefill batch size. |
 | `-t` | CPU threads. |
