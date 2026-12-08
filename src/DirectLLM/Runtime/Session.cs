@@ -79,7 +79,7 @@ public sealed class Session : IDisposable
         }
         if (tokens.Count > Kv.Capacity)
         {
-            throw new InvalidOperationException($"Prompt of {tokens.Count} tokens exceeds the context size {Kv.Capacity}");
+            throw new ContextOverflowException($"Prompt of {tokens.Count} tokens exceeds the context size {Kv.Capacity}");
         }
         int lcp = 0;
         int max = Math.Min(_tokens.Count, tokens.Count);
