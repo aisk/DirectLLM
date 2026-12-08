@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DirectLLM.Cli/DirectLLM.Cli.csproj" />
+    <Project Path="src/DirectLLM.Server/DirectLLM.Server.csproj" />
+    <Project Path="src/DirectLLM/DirectLLM.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DirectLLM.Tests/DirectLLM.Tests.csproj" />
+  </Folder>
+</Solution>
