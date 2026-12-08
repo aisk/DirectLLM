@@ -23,6 +23,10 @@ public static class Program
     private static readonly Option<float> PresencePenalty = new("--presence-penalty") { DefaultValueFactory = _ => 0f };
     private static readonly Option<int?> Seed = new("--seed", "-s") { Description = "RNG seed" };
     private static readonly Option<bool> NoThink = new("--no-think") { Description = "Disable Qwen3 thinking (empty think block)" };
+    private static readonly Option<ComputeBackend> BackendOpt = new("--backend") { Description = "auto, cpu or gpu", DefaultValueFactory = _ => ComputeBackend.Auto };
+    private static readonly Option<int> GpuLayersOpt = new("--gpu-layers", "-ngl") { Description = "Layers on the GPU, from the first (-1 = all that fit)", DefaultValueFactory = _ => -1 };
+    private static readonly Option<int> AdapterOpt = new("--adapter") { Description = "DXGI adapter index (-1 = first hardware GPU)", DefaultValueFactory = _ => -1 };
+    private static readonly Option<double> HogOpt = new("--hog") { Description = "Occupy this many GiB of VRAM first (simulate a smaller card)" };
 
     public static int Main(string[] args)
     {
@@ -102,19 +106,39 @@ public static class Program
         return cmd;
     }
 
+    /// <summary>The device options shared by every command that loads a model.</summary>
+    private static readonly Option[] DeviceOptions = [BackendOpt, GpuLayersOpt, AdapterOpt, HogOpt];
+
+    private static EngineOptions DeviceEngineOptions(ParseResult r, EngineOptions options) => options with
+    {
+        Backend = r.GetValue(BackendOpt),
+        GpuLayers = r.GetValue(GpuLayersOpt),
+        AdapterIndex = r.GetValue(AdapterOpt),
+        VramHog = (long)(r.GetValue(HogOpt) * (1L << 30)),
+    };
+
+    private static Command WithDeviceOptions(Command cmd)
+    {
+        foreach (Option o in DeviceOptions)
+        {
+            cmd.Options.Add(o);
+        }
+        return cmd;
+    }
+
     private static Engine LoadEngine(ParseResult r)
     {
         var sw = Stopwatch.StartNew();
-        var engine = Engine.Load(r.GetValue(Model)!, new EngineOptions
+        var engine = Engine.Load(r.GetValue(Model)!, DeviceEngineOptions(r, new EngineOptions
         {
             ContextSize = r.GetValue(Ctx),
             Threads = r.GetValue(Threads),
             BatchSize = r.GetValue(Batch),
-        });
+        }));
         ModelConfig c = engine.Config;
         Console.Error.WriteLine($"Loaded {c.Name} ({c.Architecture}, {c.LayerCount} layers, n_embd {c.EmbeddingLength}" +
             (c.IsMoe ? $", {c.ExpertCount} experts top-{c.ExpertUsedCount}" : "") +
-            $") in {sw.Elapsed.TotalSeconds:F2}s, ctx {engine.ContextSize}, {engine.Threads} threads");
+            $") in {sw.Elapsed.TotalSeconds:F2}s, ctx {engine.ContextSize}, {engine.DeviceSummary}");
         return engine;
     }
 
@@ -137,7 +161,7 @@ public static class Program
         var raw = new Option<bool>("--raw") { Description = "Do not apply the chat template" };
         var system = new Option<string?>("--system") { Description = "System prompt (chat mode)" };
         var showTop = new Option<int>("--show-top") { Description = "Print the top N candidates after the prompt (debug)" };
-        var cmd = new Command("run", "Generate from one prompt") { Model, prompt, n, raw, system, showTop, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink };
+        var cmd = WithDeviceOptions(new Command("run", "Generate from one prompt") { Model, prompt, n, raw, system, showTop, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink });
         cmd.SetAction((r, ct) =>
         {
             using Engine engine = LoadEngine(r);
@@ -205,16 +229,17 @@ public static class Program
     {
         var file = new Option<string>("--kl-base") { Description = "Logits file from llama-perplexity --kl-divergence-base", Required = true };
         var chunks = new Option<int>("--chunks") { DefaultValueFactory = _ => int.MaxValue };
-        var cmd = new Command("parity", "Teacher-forced logits comparison against llama.cpp") { Model, file, chunks, Threads, Batch };
+        var cmd = WithDeviceOptions(new Command("parity", "Teacher-forced logits comparison against llama.cpp") { Model, file, chunks, Threads, Batch });
         cmd.SetAction(r =>
         {
             var reference = new LlamaLogitsFile(r.GetValue(file)!);
-            using Engine engine = Engine.Load(r.GetValue(Model)!, new EngineOptions
+            using Engine engine = Engine.Load(r.GetValue(Model)!, DeviceEngineOptions(r, new EngineOptions
             {
                 ContextSize = Math.Max(reference.NCtx, 16),
                 Threads = r.GetValue(Threads),
                 BatchSize = r.GetValue(Batch),
-            });
+            }));
+            Console.Error.WriteLine(engine.DeviceSummary);
             var sw = Stopwatch.StartNew();
             ParityReport report = LogitsParity.Compare(engine, reference, r.GetValue(chunks));
             Console.WriteLine($"{report} ({sw.Elapsed.TotalSeconds:F1}s)");
@@ -276,7 +301,7 @@ public static class Program
     {
         var system = new Option<string?>("--system") { Description = "System prompt" };
         var n = new Option<int>("-n", "--n-predict") { Description = "Max tokens per reply", DefaultValueFactory = _ => 2048 };
-        var cmd = new Command("chat", "Interactive chat (/clear, /stats, /quit)") { Model, system, n, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink };
+        var cmd = WithDeviceOptions(new Command("chat", "Interactive chat (/clear, /stats, /quit)") { Model, system, n, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink });
         cmd.SetAction(async (r, ct) =>
         {
             using Engine engine = LoadEngine(r);

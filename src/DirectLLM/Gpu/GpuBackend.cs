@@ -1,0 +1,261 @@
+using DirectLLM.Cpu;
+using DirectLLM.Gguf;
+using DirectLLM.Model;
+
+namespace DirectLLM.Gpu;
+
+/// <summary>State shared by the GPU blocks of one model: the device, the kernels,
+/// the weight arena, the RoPE table, activation scratch sized for the largest
+/// batch, and the hidden-state transfers. The device copy of the hidden state
+/// (<see cref="Hidden"/>) stays authoritative across consecutive GPU blocks;
+/// it is downloaded only when a CPU block or the host asks for it
+/// (<see cref="IHiddenStateDevice"/>).
+///
+/// Submission policy: blocks only record; <see cref="EndLayer"/> submits after
+/// every layer for batches (prefill: one layer is a few to ~30 ms on an 8B
+/// model) and every <see cref="DecodeLayersPerSubmit"/> layers for small
+/// batches, so no single submission runs long (TDR, desktop smoothness) and
+/// the CPU waits only for logits or at a GPU->CPU boundary.</summary>
+public sealed unsafe class GpuBackend : IHiddenStateDevice, IDisposable
+{
+    private readonly IDisposable? _hog;
+    private readonly bool _ownsDevice;
+    private readonly GpuBuffer[] _staging = new GpuBuffer[2];
+    private int _stagingIndex;
+    private readonly GpuBuffer _download;
+    private GpuBuffer? _rope;
+    private int _ropeSlots;
+    private int _layersSinceSubmit;
+
+    public GpuDevice Device { get; }
+    public GpuKernels Kernels { get; }
+    public ModelConfig Config { get; }
+    public GpuArena Weights { get; }
+    public int MaxBatch { get; }
+
+    /// <summary>(token, head, chunk) slots of the attention partial buffer.</summary>
+    public int AttentionSlots { get; }
+
+    public string Name => "gpu";
+
+    string IHiddenStateDevice.Device => Name;
+
+    // Activations [MaxBatch x dim], fp32.
+    public GpuBuffer Hidden { get; }
+    public GpuBuffer Norm { get; }
+    public GpuBuffer Q { get; }
+    public GpuBuffer K { get; }
+    public GpuBuffer V { get; }
+    public GpuBuffer Att { get; }
+    public GpuBuffer Gate { get; }
+    public GpuBuffer Up { get; }
+    public GpuBuffer Partials { get; }
+
+    /// <summary>Layers recorded per submission when a batch has fewer than 16 tokens.</summary>
+    public static int DecodeLayersPerSubmit { get; set; } = 4;
+
+    /// <summary>Round rotated queries to fp16 for batches under 64 tokens, like
+    /// the CPU path (<see cref="CpuAttention.RoundQueryToF16"/>) and llama.cpp's
+    /// CPU flash attention, so GPU and CPU layers produce the same numbers.</summary>
+    public static bool RoundQueryLikeCpu => CpuAttention.RoundQueryToF16;
+
+    public GpuBackend(GpuDevice device, ModelConfig config, int maxBatch, IDisposable? hog = null,
+        bool ownsDevice = true)
+    {
+        Device = device;
+        Config = config;
+        MaxBatch = Math.Max(1, maxBatch);
+        _hog = hog;
+        _ownsDevice = ownsDevice;
+        Kernels = new GpuKernels(device);
+        Weights = new GpuArena(device, "weights");
+        try
+        {
+            int nEmbd = config.EmbeddingLength;
+            int nFf = Math.Max(config.FeedForwardLength, config.ExpertFeedForwardLength);
+            ulong b = (ulong)MaxBatch * 4;
+            Hidden = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Device, "hidden");
+            Norm = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Device, "norm");
+            Q = device.CreateBuffer(b * (ulong)config.QDim, GpuBufferKind.Device, "q");
+            K = device.CreateBuffer(b * (ulong)config.KvDim, GpuBufferKind.Device, "k");
+            V = device.CreateBuffer(b * (ulong)config.KvDim, GpuBufferKind.Device, "v");
+            Att = device.CreateBuffer(b * (ulong)config.QDim, GpuBufferKind.Device, "att");
+            Gate = device.CreateBuffer(b * (ulong)Math.Max(nFf, 4), GpuBufferKind.Device, "gate");
+            Up = device.CreateBuffer(b * (ulong)Math.Max(nFf, 4), GpuBufferKind.Device, "up");
+            AttentionSlots = Math.Max(65536, MaxBatch * config.HeadCount);
+            Partials = device.CreateBuffer(GpuKernels.AttentionPartialBytes(AttentionSlots, config.HeadDim),
+                GpuBufferKind.Device, "attn-partials");
+            for (int i = 0; i < _staging.Length; i++)
+            {
+                _staging[i] = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.HostVisible, $"hidden-in-{i}");
+            }
+            _download = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Readback, "hidden-out");
+        }
+        catch
+        {
+            DisposeBuffers();
+            throw;
+        }
+    }
+
+    /// <summary>Scratch bytes this backend allocates besides weights and KV.</summary>
+    public static ulong ScratchBytes(ModelConfig config, int maxBatch)
+    {
+        ulong b = (ulong)Math.Max(1, maxBatch) * 4;
+        int nFf = Math.Max(config.FeedForwardLength, config.ExpertFeedForwardLength);
+        int slots = Math.Max(65536, maxBatch * config.HeadCount);
+        return b * (ulong)(2 * config.EmbeddingLength + 2 * config.QDim + 2 * config.KvDim + 2 * nFf) +
+               GpuKernels.AttentionPartialBytes(slots, config.HeadDim);
+    }
+
+    // ------------------------------------------------------------------ weights
+
+    /// <summary>Upload a tensor (GGUF bytes, unchanged) into the weight arena.</summary>
+    public GpuBufferRange UploadTensor(GgufFile file, GgufTensor tensor)
+    {
+        GpuBufferRange range = Weights.Allocate((ulong)tensor.ByteSize, tensor.Name);
+        Device.Upload(range, file.TensorData(tensor), (ulong)tensor.ByteSize);
+        return range;
+    }
+
+    /// <summary>Upload several F32 vectors back to back into one arena range.</summary>
+    public GpuBufferRange UploadVectors(GgufFile file, string name, int length, params string[] tensors)
+    {
+        GpuBufferRange range = Weights.Allocate((ulong)(length * tensors.Length * 4), name);
+        for (int i = 0; i < tensors.Length; i++)
+        {
+            GgufTensor t = file.GetTensor(tensors[i]);
+            if (t.Type != GgmlType.F32 || t.ElementCount != length)
+            {
+                throw new InvalidDataException($"{t.Name}: expected F32[{length}], got {t}");
+            }
+            Device.Upload(range.Slice((ulong)(i * length * 4), (ulong)length * 4), file.TensorData(t),
+                (ulong)length * 4);
+        }
+        return range;
+    }
+
+    /// <summary>The [slot][head_dim] RoPE cos/sin table, computed on the CPU with
+    /// <see cref="CpuOps.RopeCache"/> (bit-identical to the CPU path) and grown on demand.</summary>
+    public GpuBufferRange RopeTable(int slots)
+    {
+        if (_rope is null || slots > _ropeSlots)
+        {
+            int dims = Config.RopeDims;
+            var table = new float[(long)slots * dims];
+            fixed (float* t = table)
+            {
+                for (int p = 0; p < slots; p++)
+                {
+                    CpuOps.RopeCache(p, dims, Config.RopeFreqBase, t + (long)p * dims);
+                }
+            }
+            _rope?.Dispose();
+            _rope = Device.CreateBuffer((ulong)table.Length * 4, GpuBufferKind.Device, "rope");
+            Device.Upload(_rope, table.AsSpan());
+            _ropeSlots = slots;
+        }
+        return _rope;
+    }
+
+    // ------------------------------------------------------------ hidden state
+
+    /// <summary>Make <see cref="Hidden"/> hold the current hidden state: upload
+    /// the host copy unless this backend already owns it.</summary>
+    public void EnsureOnGpu(HiddenState hidden)
+    {
+        if (hidden.NTokens > MaxBatch)
+        {
+            throw new InvalidOperationException($"batch of {hidden.NTokens} tokens exceeds the GPU batch {MaxBatch}");
+        }
+        if (ReferenceEquals(hidden.DeviceOwner, this))
+        {
+            return;
+        }
+        hidden.SyncToHost(); // another device's copy, if any
+        ulong bytes = (ulong)hidden.NTokens * (ulong)hidden.NEmbd * 4;
+        GpuBuffer staging = _staging[_stagingIndex];
+        _stagingIndex = (_stagingIndex + 1) % _staging.Length;
+        if (staging.Epoch == Device.OpenEpoch)
+        {
+            Device.Submit("hidden upload");
+        }
+        if (!Device.IsComplete(staging.LastUseFence))
+        {
+            Device.Wait(staging.LastUseFence);
+        }
+        fixed (float* src = hidden.RawData)
+        {
+            Buffer.MemoryCopy(src, staging.MappedPointer, (long)staging.Size, (long)bytes);
+        }
+        Device.Copy(Hidden.Slice(0, bytes), staging.Slice(0, bytes));
+        hidden.MarkOnDevice(this);
+    }
+
+    /// <summary>Download the device copy (records a copy, submits, waits).</summary>
+    public void Download(HiddenState hidden, Span<float> destination)
+    {
+        ulong bytes = (ulong)destination.Length * 4;
+        Device.Copy(_download.Slice(0, bytes), Hidden.Slice(0, bytes));
+        Device.Wait(Device.Submit("hidden download"));
+        _layersSinceSubmit = 0;
+        new ReadOnlySpan<float>(_download.MappedPointer, destination.Length).CopyTo(destination);
+    }
+
+    /// <summary>Called after each GPU layer: submits per the policy in the class summary.</summary>
+    public void EndLayer(int nTokens)
+    {
+        if (++_layersSinceSubmit >= (nTokens >= 16 ? 1 : DecodeLayersPerSubmit))
+        {
+            Device.Submit("layers");
+            _layersSinceSubmit = 0;
+        }
+    }
+
+    /// <summary>Submit and wait (e.g. before reading results).</summary>
+    public ulong Submit(string what)
+    {
+        _layersSinceSubmit = 0;
+        return Device.Submit(what);
+    }
+
+    private void DisposeBuffers()
+    {
+        Hidden?.Dispose();
+        Norm?.Dispose();
+        Q?.Dispose();
+        K?.Dispose();
+        V?.Dispose();
+        Att?.Dispose();
+        Gate?.Dispose();
+        Up?.Dispose();
+        Partials?.Dispose();
+        foreach (GpuBuffer? s in _staging)
+        {
+            s?.Dispose();
+        }
+        _download?.Dispose();
+        _rope?.Dispose();
+        Weights.Dispose();
+    }
+
+    public void Dispose()
+    {
+        if (!Device.IsLost)
+        {
+            try
+            {
+                Device.Flush();
+            }
+            catch (Exception)
+            {
+            }
+        }
+        DisposeBuffers();
+        _hog?.Dispose();
+        if (_ownsDevice)
+        {
+            Device.Dispose();
+        }
+    }
+}
