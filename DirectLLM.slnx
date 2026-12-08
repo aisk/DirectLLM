@@ -9,6 +9,7 @@
     <Project Path="tests/DirectLLM.Tests/DirectLLM.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
+    <Project Path="tools/GpuBench/GpuBench.csproj" />
     <Project Path="tools/GpuSpike/GpuSpike.csproj" />
   </Folder>
 </Solution>

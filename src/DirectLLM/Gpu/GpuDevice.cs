@@ -120,6 +120,7 @@ public sealed unsafe class GpuDevice : IDisposable
     private readonly List<ComputeKernel> _touchedKernels = new();
     private bool _recorded;
     private readonly List<BarrierDescription> _barriers = new();
+    private ResourceBarrier[] _barrierScratch = [];
 
     private readonly ID3D12RootSignature _rootSignature;
     private bool _rootSignatureBound;
@@ -622,7 +623,7 @@ public sealed unsafe class GpuDevice : IDisposable
         {
             if (state == ResourceStates.UnorderedAccess && OverlapsPending(buffer, range))
             {
-                if (!_barriers.Any(b => b.Uav && ReferenceEquals(b.Buffer, buffer)))
+                if (!HasUavBarrier(buffer))
                 {
                     _barriers.Add(new BarrierDescription(buffer, state, state, uav: true));
                 }
@@ -639,6 +640,18 @@ public sealed unsafe class GpuDevice : IDisposable
         _barriers.Add(new BarrierDescription(buffer, buffer.State, state, uav: false));
         buffer.State = state;
         buffer.PendingWrites.Clear();
+    }
+
+    private bool HasUavBarrier(GpuBuffer buffer)
+    {
+        foreach (BarrierDescription b in _barriers)
+        {
+            if (b.Uav && ReferenceEquals(b.Buffer, buffer))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool OverlapsPending(GpuBuffer buffer, GpuBufferRange range)
@@ -659,7 +672,11 @@ public sealed unsafe class GpuDevice : IDisposable
         {
             return;
         }
-        var barriers = new ResourceBarrier[_barriers.Count];
+        if (_barrierScratch.Length < _barriers.Count)
+        {
+            _barrierScratch = new ResourceBarrier[Math.Max(16, _barriers.Count)];
+        }
+        Span<ResourceBarrier> barriers = _barrierScratch.AsSpan(0, _barriers.Count);
         for (int i = 0; i < barriers.Length; i++)
         {
             BarrierDescription b = _barriers[i];
@@ -773,7 +790,7 @@ public sealed unsafe class GpuDevice : IDisposable
         for (int i = 0; i < srvs.Length; i++)
         {
             GpuBufferRange srv = srvs[i];
-            CheckBindable(srv, kernel, $"t{i}");
+            CheckBindable(srv, kernel, 't', i);
             if (srv.Buffer.Kind is GpuBufferKind.Readback)
             {
                 throw new ArgumentException($"{kernel.Name}: readback buffer {srv.Buffer.Name} cannot be an SRV");
@@ -789,7 +806,7 @@ public sealed unsafe class GpuDevice : IDisposable
         }
         for (int i = 0; i < uavs.Length; i++)
         {
-            CheckBindable(uavs[i], kernel, $"u{i}");
+            CheckBindable(uavs[i], kernel, 'u', i);
             if (uavs[i].Buffer.Kind is GpuBufferKind.Upload or GpuBufferKind.Readback)
             {
                 throw new ArgumentException($"{kernel.Name}: {uavs[i].Buffer.Name} cannot be a UAV");
@@ -844,8 +861,13 @@ public sealed unsafe class GpuDevice : IDisposable
         }
     }
 
-    private static void CheckBindable(GpuBufferRange range, ComputeKernel kernel, string slot)
+    private static void CheckBindable(GpuBufferRange range, ComputeKernel kernel, char kind, int index)
     {
+        if (range.Buffer is not null && !range.Buffer.IsDisposed && (range.Offset & 3) == 0 && range.Length != 0)
+        {
+            return;
+        }
+        string slot = $"{kind}{index}";
         if (range.Buffer is null)
         {
             throw new ArgumentException($"{kernel.Name}: {slot} is not bound");

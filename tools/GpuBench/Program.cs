@@ -1,0 +1,230 @@
+using DirectLLM.Gguf;
+using DirectLLM.Gpu;
+
+// Kernel benchmark on real Qwen3-8B weight shapes: matvec GB/s per weight type
+// ("cold": rotates over weight copies larger than the 128 MiB Infinity Cache)
+// and prefill GEMM TFLOPS. Times whole regions of many back-to-back dispatches
+// (no per-kernel profiling barriers). Usage:
+//   dotnet run -c Release --project tools/GpuBench -- [matvec] [gemm] [--m 512] [--types Q4_K,Q6_K]
+var sections = args.Where(a => !a.StartsWith("--")).ToHashSet();
+int gemmM = 512;
+GgmlType[] types = [GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q8_0, GgmlType.F16];
+for (int i = 0; i < args.Length; i++)
+{
+    if (args[i] == "--m")
+    {
+        gemmM = int.Parse(args[++i]);
+    }
+    else if (args[i] == "--types")
+    {
+        types = args[++i].Split(',').Select(Enum.Parse<GgmlType>).ToArray();
+    }
+}
+if (sections.Count == 0)
+{
+    sections = ["matvec", "gemm"];
+}
+
+using var gpu = new GpuDevice(new GpuDeviceOptions { AdapterIndex = -1 });
+var kernels = new GpuKernels(gpu);
+var rng = new Random(1);
+Console.WriteLine($"# {gpu.AdapterName}");
+
+// (n_in, n_out, what) of Qwen3-8B: q/o, k/v, gate/up, down, output head.
+(int NIn, int NOut, string What)[] shapes =
+[
+    (4096, 4096, "q/o 4096x4096"),
+    (4096, 1024, "k/v 1024x4096"),
+    (4096, 12288, "gate/up 12288x4096"),
+    (12288, 4096, "down 4096x12288"),
+    (4096, 151936, "head 151936x4096"),
+];
+
+GpuBuffer RandomBuffer(ulong bytes, string name)
+{
+    var data = new byte[bytes + GpuKernels.WeightTailPadding];
+    rng.NextBytes(data);
+    // Keep fp16 fields finite-ish: clear the top exponent bit of every 16-bit word.
+    for (int i = 1; i < data.Length; i += 2)
+    {
+        data[i] &= 0x3F;
+    }
+    GpuBuffer b = gpu.CreateBuffer((ulong)data.Length, GpuBufferKind.Device, name);
+    gpu.Upload(b, data);
+    return b;
+}
+
+float[] RandomFloats(int n)
+{
+    var f = new float[n];
+    for (int i = 0; i < n; i++)
+    {
+        f[i] = (float)(rng.NextDouble() * 2 - 1);
+    }
+    return f;
+}
+
+double TimeRegion(Action record, int reps)
+{
+    var samples = new List<double>();
+    for (int r = 0; r < reps; r++)
+    {
+        using (gpu.Time("bench"))
+        {
+            record();
+        }
+        IReadOnlyList<GpuTiming> t = gpu.ExecuteAndWait("bench");
+        samples.Add(t.Single().Milliseconds);
+    }
+    samples.Sort();
+    return samples[samples.Count / 2];
+}
+
+if (sections.Contains("matvec"))
+{
+    Console.WriteLine();
+    Console.WriteLine("| type | shape | MiB | copies | µs/matvec | GB/s cold |");
+    Console.WriteLine("|---|---|---|---|---|---|");
+    foreach (GgmlType type in types)
+    {
+        foreach ((int nIn, int nOut, string what) in shapes)
+        {
+            ulong bytes = GpuKernels.WeightBytes(type, nIn, nOut);
+            if (bytes > (900UL << 20))
+            {
+                continue;
+            }
+            int copies = (int)Math.Clamp((512UL << 20) / bytes + 1, 2, 64);
+            var ws = new GpuBuffer[copies];
+            for (int c = 0; c < copies; c++)
+            {
+                ws[c] = RandomBuffer(bytes, $"w{c}");
+            }
+            using GpuBuffer x = gpu.CreateBuffer((ulong)nIn * 4, GpuBufferKind.Device, "x");
+            using GpuBuffer y = gpu.CreateBuffer((ulong)nOut * 4, GpuBufferKind.Device, "y");
+            gpu.Upload(x, RandomFloats(nIn).AsSpan());
+            // ~2 GB of weights per region (a few ms), at least two passes over the copies.
+            int iters = (int)Math.Max(2L * copies, (2L << 30) / (long)bytes);
+            iters = Math.Min(iters, 2000);
+            void Record()
+            {
+                for (int i = 0; i < iters; i++)
+                {
+                    kernels.MatVec(type, ws[i % copies], nIn, nOut, x, y);
+                }
+            }
+            TimeRegion(Record, 1); // warm up (compile)
+            double ms = TimeRegion(Record, 5);
+            double us = ms * 1000 / iters;
+            Console.WriteLine($"| {type} | {what} | {bytes / 1048576.0:F1} | {copies} | {us:F1} | {bytes / (us * 1e3):F0} |");
+            foreach (GpuBuffer w in ws)
+            {
+                w.Dispose();
+            }
+            gpu.Flush();
+        }
+    }
+}
+
+if (sections.Contains("gemm"))
+{
+    Console.WriteLine();
+    Console.WriteLine($"| type | shape | M | ms | TFLOPS |");
+    Console.WriteLine("|---|---|---|---|---|");
+    foreach (GgmlType type in types)
+    {
+        foreach ((int nIn, int nOut, string what) in shapes[..4])
+        {
+            ulong bytes = GpuKernels.WeightBytes(type, nIn, nOut);
+            using GpuBuffer w = RandomBuffer(bytes, "w");
+            using GpuBuffer x = gpu.CreateBuffer((ulong)gemmM * (ulong)nIn * 4, GpuBufferKind.Device, "x");
+            using GpuBuffer y = gpu.CreateBuffer((ulong)gemmM * (ulong)nOut * 4, GpuBufferKind.Device, "y");
+            gpu.Upload(x, RandomFloats(gemmM * nIn).AsSpan());
+            const int iters = 4;
+            void Record()
+            {
+                for (int i = 0; i < iters; i++)
+                {
+                    kernels.Gemm(type, w, nIn, nOut, x, gemmM, y);
+                }
+            }
+            TimeRegion(Record, 1);
+            double ms = TimeRegion(Record, 5) / iters;
+            Console.WriteLine($"| {type} | {what} | {gemmM} | {ms:F3} | {2.0 * gemmM * nIn * nOut / (ms * 1e9):F2} |");
+            gpu.Flush();
+        }
+    }
+}
+
+if (sections.Contains("record"))
+{
+    // CPU cost of recording one Qwen3-8B decode token (36 layers, same dispatch sequence as the GPU blocks; the
+    // weights are reused, so the GPU time is not representative).
+    const int nEmbd = 4096, nFf = 12288, qDim = 4096, kvDim = 1024, hd = 128, layers = 36;
+    GpuBuffer W(GgmlType t, int nIn, int nOut) => RandomBuffer(GpuKernels.WeightBytes(t, nIn, nOut), "w");
+    using GpuBuffer wq = W(GgmlType.Q4_K, nEmbd, qDim), wk = W(GgmlType.Q4_K, nEmbd, kvDim),
+        wv = W(GgmlType.Q6_K, nEmbd, kvDim), wo = W(GgmlType.Q4_K, qDim, nEmbd), wg = W(GgmlType.Q4_K, nEmbd, nFf),
+        wu = W(GgmlType.Q4_K, nEmbd, nFf), wd = W(GgmlType.Q6_K, nFf, nEmbd);
+    GpuBuffer F(int n, string name) => gpu.CreateBuffer((ulong)n * 4, GpuBufferKind.Device, name);
+    using GpuBuffer hidden = F(nEmbd, "h"), norm = F(nEmbd, "n"), nw = F(nEmbd, "nw"), q = F(qDim, "q"),
+        k = F(kvDim, "k"), v = F(kvDim, "v"), att = F(qDim, "att"), g = F(nFf, "g"), u = F(nFf, "u"),
+        qkn = F(2 * hd, "qkn"), rope = F(4096 * hd, "rope"), kc = F(4096 * kvDim / 2, "kc"),
+        vc = F(4096 * kvDim / 2, "vc"), part = F((int)(GpuKernels.AttentionPartialBytes(65536, hd) / 4), "part");
+    gpu.Upload(nw, RandomFloats(nEmbd).AsSpan());
+    gpu.Upload(hidden, RandomFloats(nEmbd).AsSpan());
+    gpu.Upload(qkn, RandomFloats(2 * hd).AsSpan());
+    void Layer(int pos)
+    {
+        kernels.RmsNorm(hidden, nw, norm, 1, nEmbd, 1e-6f);
+        kernels.MatVec(GgmlType.Q4_K, wq, nEmbd, qDim, norm, q);
+        kernels.MatVec(GgmlType.Q4_K, wk, nEmbd, kvDim, norm, k);
+        kernels.MatVec(GgmlType.Q6_K, wv, nEmbd, kvDim, norm, v);
+        kernels.QkNormRope(q, k, v, qkn, rope, kc, vc, 1, pos, 32, 8, hd, 1e-6f, true);
+        kernels.Attention(q, kc, vc, att, part, 65536, 1, pos, 32, 8, hd);
+        kernels.MatVec(GgmlType.Q4_K, wo, qDim, nEmbd, att, hidden, accumulate: true);
+        kernels.RmsNorm(hidden, nw, norm, 1, nEmbd, 1e-6f);
+        kernels.MatVec(GgmlType.Q4_K, wg, nEmbd, nFf, norm, g);
+        kernels.MatVec(GgmlType.Q4_K, wu, nEmbd, nFf, norm, u);
+        kernels.SiluMul(g, u, nFf);
+        kernels.MatVec(GgmlType.Q6_K, wd, nFf, nEmbd, g, hidden, accumulate: true);
+    }
+    void Token(int pos)
+    {
+        for (int l = 0; l < layers; l++)
+        {
+            Layer(pos);
+            if (l % 4 == 3)
+            {
+                gpu.Submit("layers");
+            }
+        }
+        gpu.Flush();
+    }
+    Token(100);
+    long alloc0 = GC.GetAllocatedBytesForCurrentThread();
+    const int tokens = 50;
+    var total = System.Diagnostics.Stopwatch.StartNew();
+    for (int t = 0; t < tokens; t++)
+    {
+        Token(100 + t);
+    }
+    total.Stop();
+    long alloc = GC.GetAllocatedBytesForCurrentThread() - alloc0;
+    // Record-only cost: the same sequence without submitting.
+    var recordTimes = new List<double>();
+    for (int rep = 0; rep < 5; rep++)
+    {
+        long r0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (int l = 0; l < layers; l++)
+        {
+            Layer(100);
+        }
+        recordTimes.Add(System.Diagnostics.Stopwatch.GetElapsedTime(r0).TotalMilliseconds);
+        gpu.Flush();
+    }
+    recordTimes.Sort();
+    double recordMs = recordTimes[2];
+    Console.WriteLine();
+    Console.WriteLine($"record: {recordMs:F3} ms CPU per token ({recordMs * 1000 / (layers * 13):F2} µs per dispatch), " +
+                      $"{alloc / tokens} bytes allocated per token, {total.Elapsed.TotalMilliseconds / tokens:F2} ms per token incl. GPU");
+}

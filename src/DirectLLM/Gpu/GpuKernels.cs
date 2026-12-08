@@ -31,6 +31,56 @@ public sealed class GpuKernels
 
     private GpuDevice.TimingScope Region(string name) => Profile ? _gpu.Time(name) : default;
 
+    private GpuDevice.TimingScope Region(string prefix, GgmlType type) =>
+        Profile ? _gpu.Time(prefix + "." + type) : default;
+
+    // ------------------------------------------------------------ kernel cache
+
+    /// <summary>Kernels of this class, cached per (kernel, parameters) so a dispatch does not build define
+    /// dictionaries or string keys (hundreds of dispatches per decoded token).</summary>
+    private enum KernelId
+    {
+        MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
+        MoeCombine,
+    }
+
+    private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
+
+    private readonly Dictionary<KernelKey, ComputeKernel> _kernels = new();
+
+    private ComputeKernel Kernel(KernelId id, int a = 0, int b = 0, int c = 0, int d = 0, int e = 0)
+    {
+        var key = new KernelKey(id, a, b, c, d, e);
+        if (!_kernels.TryGetValue(key, out ComputeKernel? kernel))
+        {
+            kernel = Build(key);
+            _kernels[key] = kernel;
+        }
+        return kernel;
+    }
+
+    private ComputeKernel Build(KernelKey k) => k.Id switch
+    {
+        // A = file index (MatVecInfo), B = TPR, C = NR, D = RPG, E = flags
+        KernelId.MatVec => _gpu.GetKernel(MatVecFiles[k.A], Defines(("TPR", k.B), ("NR", k.C), ("RPG", k.D),
+            ("ACC", k.E))),
+        KernelId.Gemm => _gpu.GetKernel("gemm.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
+            ("ACC", k.D))),
+        KernelId.RmsNorm => _gpu.GetKernel("rmsnorm.hlsl"),
+        KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", Defines(("HD", k.A))),
+        KernelId.Attn => _gpu.GetKernel("attn.hlsl", Defines(("HD", k.A))),
+        KernelId.AttnCombine => _gpu.GetKernel("attn_combine.hlsl", Defines(("HD", k.A))),
+        KernelId.SiluMul => _gpu.GetKernel("silu_mul.hlsl"),
+        KernelId.MoeTopK => _gpu.GetKernel("moe_topk.hlsl"),
+        KernelId.MatVecExpert => _gpu.GetKernel("matvec_expert.hlsl", Defines(("WTYPE", k.A), ("TPR", k.B),
+            ("NR", k.C), ("RPG", k.D))),
+        KernelId.GemmExpert => _gpu.GetKernel("gemm_expert.hlsl", Defines(("WTYPE", k.A), ("BM", k.B),
+            ("BN", k.C))),
+        KernelId.MoeSwiglu => _gpu.GetKernel("moe_swiglu.hlsl"),
+        KernelId.MoeCombine => _gpu.GetKernel("moe_combine.hlsl"),
+        _ => throw new ArgumentOutOfRangeException(nameof(k)),
+    };
+
     /// <summary>Weight types with GPU matvec/GEMM kernels.</summary>
     public static bool SupportsMatMul(GgmlType type) =>
         type is GgmlType.F32 or GgmlType.F16 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q6_K;
@@ -42,13 +92,18 @@ public sealed class GpuKernels
         _ => 32,
     };
 
-    private static (string File, int Unit, int WType) MatVecInfo(GgmlType type) => type switch
+    private static readonly string[] MatVecFiles =
+        ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl"];
+
+    /// <summary>Matvec file (index into <see cref="MatVecFiles"/>), work unit in elements and the WTYPE id of the
+    /// GEMM / expert kernels.</summary>
+    private static (int File, int Unit, int WType) MatVecInfo(GgmlType type) => type switch
     {
-        GgmlType.F32 => ("matvec_f32.hlsl", 32, 0),
-        GgmlType.F16 => ("matvec_f16.hlsl", 32, 1),
-        GgmlType.Q8_0 => ("matvec_q8_0.hlsl", 32, 8),
-        GgmlType.Q4_K => ("matvec_q4_k.hlsl", 64, 12),
-        GgmlType.Q6_K => ("matvec_q6_k.hlsl", 64, 14),
+        GgmlType.F32 => (0, 32, 0),
+        GgmlType.F16 => (1, 32, 1),
+        GgmlType.Q8_0 => (2, 32, 8),
+        GgmlType.Q4_K => (3, 64, 12),
+        GgmlType.Q6_K => (4, 64, 14),
         _ => throw new NotSupportedException($"no GPU matmul for {type}"),
     };
 
@@ -71,7 +126,10 @@ public sealed class GpuKernels
         {
             throw new ArgumentException($"{what}: {bytes} bytes; a tensor must stay below 4 GiB");
         }
-        w.Require(bytes + WeightTailPadding, what + " weights (incl. tail padding)");
+        if (w.Length < bytes + WeightTailPadding)
+        {
+            w.Require(bytes + WeightTailPadding, what + " weights (incl. tail padding)");
+        }
     }
 
     private static Dictionary<string, string> Defines(params (string Key, object Value)[] pairs) =>
@@ -84,20 +142,19 @@ public sealed class GpuKernels
         CheckWeight(type, w, nIn, nOut, "matvec");
         x.Require((ulong)nIn * 4, "matvec x");
         y.Require((ulong)nOut * 4, "matvec y");
-        (string file, int unit, _) = MatVecInfo(type);
+        (int file, int unit, _) = MatVecInfo(type);
         int units = nIn / unit;
         // Spike defaults: 64 threads per row group, 4 rows per thread; short rows
         // (few work units) use fewer threads per row and several row groups.
         int tpr = units >= 64 ? 64 : units >= 32 ? 32 : 16;
         int rpg = 64 / tpr * (tpr < 64 ? 2 : 1);
         const int nr = 4;
-        ComputeKernel kernel = _gpu.GetKernel(file, Defines(("TPR", tpr), ("NR", nr), ("RPG", rpg),
-            ("ACC", accumulate ? 1 : 0)));
+        ComputeKernel kernel = Kernel(KernelId.MatVec, file, tpr, nr, rpg, accumulate ? 1 : 0);
         int rowsPerGroup = rpg * nr;
         uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup);
         uint gx = Math.Min(total, 65535u);
         uint gy = (total + gx - 1) / gx;
-        using GpuDevice.TimingScope region = Region($"matvec.{type}");
+        using GpuDevice.TimingScope region = Region("matvec", type);
         _gpu.Dispatch(kernel, gx, gy, 1, [(uint)nIn, (uint)nOut, gx, 0u], [w, x], [y]);
     }
 
@@ -115,11 +172,10 @@ public sealed class GpuKernels
         (_, _, int wtype) = MatVecInfo(type);
         int bm = m <= 16 ? 16 : m <= 32 ? 32 : 64;
         int bn = m <= 32 ? 64 : 128;
-        ComputeKernel kernel = _gpu.GetKernel("gemm.hlsl", Defines(("WTYPE", wtype), ("BM", bm), ("BN", bn),
-            ("ACC", accumulate ? 1 : 0)));
+        ComputeKernel kernel = Kernel(KernelId.Gemm, wtype, bm, bn, accumulate ? 1 : 0);
         uint gx = (uint)((nOut + bn - 1) / bn);
         uint gy = (uint)((m + bm - 1) / bm);
-        using GpuDevice.TimingScope region = Region($"gemm.{type}");
+        using GpuDevice.TimingScope region = Region("gemm", type);
         _gpu.Dispatch(kernel, gx, gy, 1, [(uint)m, (uint)nOut, (uint)nIn], [w, x], [y]);
     }
 
@@ -149,7 +205,7 @@ public sealed class GpuKernels
         w.Require((ulong)dim * 4, "rmsnorm w");
         y.Require((ulong)rows * (ulong)dim * 4, "rmsnorm Y");
         using GpuDevice.TimingScope region = Region("rmsnorm");
-        _gpu.Dispatch(_gpu.GetKernel("rmsnorm.hlsl"), (uint)rows, 1, 1,
+        _gpu.Dispatch(Kernel(KernelId.RmsNorm), (uint)rows, 1, 1,
             [(uint)dim, BitConverter.SingleToUInt32Bits(eps), (uint)row0], [x, w], [y]);
     }
 
@@ -177,7 +233,7 @@ public sealed class GpuKernels
         rope.Require(slots * (ulong)hd * 4, "rope table");
         kCache.Require(slots * kvDim * 2, "K cache");
         vCache.Require(slots * kvDim * 2, "V cache");
-        ComputeKernel kernel = _gpu.GetKernel("qk_norm_rope.hlsl", Defines(("HD", hd)));
+        ComputeKernel kernel = Kernel(KernelId.QkNormRope, hd);
         using GpuDevice.TimingScope region = Region("qk_norm_rope");
         _gpu.Dispatch(kernel, (uint)(nHead + 2 * nKv), (uint)n, 1,
             [(uint)nHead, (uint)nKv, (uint)pos0, BitConverter.SingleToUInt32Bits(eps), roundQ ? 1u : 0u,
@@ -290,14 +346,13 @@ public sealed class GpuKernels
         output.Require((ulong)n * qDim * 4, "attention out");
         GpuBufferRange part = partials.Require(AttentionPartialBytes(n * nHead * chunks, hd), "attention partials")
             .Slice(0, AttentionPartialBytes(n * nHead * chunks, hd));
-        var defines = Defines(("HD", hd));
         float scale = 1.0f / MathF.Sqrt(hd);
         using GpuDevice.TimingScope region = Region("attention");
-        _gpu.Dispatch(_gpu.GetKernel("attn.hlsl", defines), (uint)nHead, (uint)chunks, (uint)n,
+        _gpu.Dispatch(Kernel(KernelId.Attn, hd), (uint)nHead, (uint)chunks, (uint)n,
             [(uint)nHead, (uint)(nHead / nKv), (uint)pos0, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
                 BitConverter.SingleToUInt32Bits(scale)],
             [q, kCache, vCache], [part]);
-        _gpu.Dispatch(_gpu.GetKernel("attn_combine.hlsl", defines), (uint)nHead, (uint)n, 1,
+        _gpu.Dispatch(Kernel(KernelId.AttnCombine, hd), (uint)nHead, (uint)n, 1,
             [(uint)nHead, (uint)chunks, (uint)qDim], [part], [output]);
     }
 
@@ -314,7 +369,7 @@ public sealed class GpuKernels
         uint gx = Math.Min(groups, 65535u);
         uint gy = (groups + gx - 1) / gx;
         using GpuDevice.TimingScope region = Region("silu_mul");
-        _gpu.Dispatch(_gpu.GetKernel("silu_mul.hlsl"), gx, gy, 1, [(uint)count, gx], [u], [g]);
+        _gpu.Dispatch(Kernel(KernelId.SiluMul), gx, gy, 1, [(uint)count, gx], [u], [g]);
     }
 
     // ------------------------------------------------------------------ MoE
@@ -333,7 +388,7 @@ public sealed class GpuKernels
         ids.Require((ulong)n * (ulong)k * 4, "expert ids");
         weights.Require((ulong)n * (ulong)k * 4, "expert weights");
         using GpuDevice.TimingScope region = Region("moe_topk");
-        _gpu.Dispatch(_gpu.GetKernel("moe_topk.hlsl"), (uint)n, 1, 1, [(uint)nExp, (uint)k], [logits], [ids, weights]);
+        _gpu.Dispatch(Kernel(KernelId.MoeTopK), (uint)n, 1, 1, [(uint)nExp, (uint)k], [logits], [ids, weights]);
     }
 
     private static void CheckExpertMatrix(GgmlType type, ExpertPages pages, ulong offset, int nIn, int nOut, string what)
@@ -370,11 +425,10 @@ public sealed class GpuKernels
         int tpr = units >= 64 ? 64 : units >= 32 ? 32 : 16;
         int rpg = 64 / tpr * (tpr < 64 ? 2 : 1);
         const int nr = 4;
-        ComputeKernel kernel = _gpu.GetKernel("matvec_expert.hlsl", Defines(("WTYPE", wtype), ("TPR", tpr), ("NR", nr),
-            ("RPG", rpg)));
+        ComputeKernel kernel = Kernel(KernelId.MatVecExpert, wtype, tpr, nr, rpg);
         int rowsPerGroup = rpg * nr;
         uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup);
-        using GpuDevice.TimingScope region = Region($"matvec_expert.{type}");
+        using GpuDevice.TimingScope region = Region("matvec_expert", type);
         _gpu.Dispatch(kernel, total, 1, (uint)pairs,
             [(uint)nIn, (uint)nOut, total, 0u, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
                 (uint)xDiv, 0u],
@@ -401,9 +455,9 @@ public sealed class GpuKernels
         y.Require((ulong)pairs * (ulong)nOut * 4, "gemm_expert Y");
         (_, _, int wtype) = MatVecInfo(type);
         int bn = 64;
-        ComputeKernel kernel = _gpu.GetKernel("gemm_expert.hlsl", Defines(("WTYPE", wtype), ("BM", bm), ("BN", bn)));
+        ComputeKernel kernel = Kernel(KernelId.GemmExpert, wtype, bm, bn);
         uint gx = (uint)((nOut + bn - 1) / bn);
-        using GpuDevice.TimingScope region = Region($"gemm_expert.{type}");
+        using GpuDevice.TimingScope region = Region("gemm_expert", type);
         _gpu.Dispatch(kernel, gx, (uint)tiles, 1,
             [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
                 (uint)xDiv, (uint)orderOffset, (uint)tile0],
@@ -424,7 +478,7 @@ public sealed class GpuKernels
         uint gx = Math.Min(groups, 65535u);
         uint gy = (groups + gx - 1) / gx;
         using GpuDevice.TimingScope region = Region("moe_swiglu");
-        _gpu.Dispatch(_gpu.GetKernel("moe_swiglu.hlsl"), gx, gy, 1, [(uint)nff, (uint)count, gx], [gu], [a]);
+        _gpu.Dispatch(Kernel(KernelId.MoeSwiglu), gx, gy, 1, [(uint)nff, (uint)count, gx], [gu], [a]);
     }
 
     /// <summary>H[t] += sum_j w[t k + j] D[t k + j] (+ E[t]) over pairs whose slot is not
@@ -443,7 +497,7 @@ public sealed class GpuKernels
         hidden.Require((ulong)n * (ulong)nEmbd * 4, "moe_combine H");
         extra?.Require((ulong)n * (ulong)nEmbd * 4, "moe_combine E");
         using GpuDevice.TimingScope region = Region("moe_combine");
-        _gpu.Dispatch(_gpu.GetKernel("moe_combine.hlsl"), (uint)((nEmbd / 4 + 255) / 256), (uint)n, 1,
+        _gpu.Dispatch(Kernel(KernelId.MoeCombine), (uint)((nEmbd / 4 + 255) / 256), (uint)n, 1,
             [(uint)nEmbd, (uint)k, extra is null ? 0u : 1u], [d, weights, table, extra ?? weights], [hidden]);
     }
 }
