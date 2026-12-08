@@ -68,6 +68,9 @@ void store_row(uint row, float v)
 #if TPR > 1
 // Tree: one slot per thread. Wave: one slot per wave (sized for the worst case).
 groupshared float partial[NR][GROUP_SIZE];
+// First-stage partial sums per row (see the reduction in main).
+#define RSPLIT ((TPR / NR) < 8 ? (TPR / NR) : 8)
+groupshared float stage[NR][RPG * RSPLIT];
 #endif
 
 [numthreads(GROUP_SIZE, 1, 1)]
@@ -115,20 +118,34 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
         store_row(row0 + lane, total);
     }
 #else
+    // Two-stage reduction (2 barriers instead of log2(TPR)): RSPLIT lanes per
+    // row each add TPR / RSPLIT partials (interleaved, so neighbouring lanes
+    // read neighbouring words), then one lane per row adds those.
     [unroll] for (uint r3 = 0; r3 < NR; r3++) partial[r3][gi] = acc[r3];
     GroupMemoryBarrierWithGroupSync();
-    [unroll]
-    for (uint s = TPR / 2; s > 0; s >>= 1)
+    uint gbase = local_group * TPR;
+    if (lane < NR * RSPLIT)
     {
-        if (lane < s)
+        uint rr = lane / RSPLIT;
+        uint ss = lane % RSPLIT;
+        float t = 0;
+        [unroll]
+        for (uint i = 0; i < TPR / RSPLIT; i++)
         {
-            [unroll] for (uint r4 = 0; r4 < NR; r4++) partial[r4][gi] += partial[r4][gi + s];
+            t += partial[rr][gbase + i * RSPLIT + ss];
         }
-        GroupMemoryBarrierWithGroupSync();
+        stage[rr][local_group * RSPLIT + ss] = t;
     }
+    GroupMemoryBarrierWithGroupSync();
     if (lane < NR && row0 + lane < n_out)
     {
-        store_row(row0 + lane, partial[lane][gi - lane]);
+        float total = 0;
+        [unroll]
+        for (uint s2 = 0; s2 < RSPLIT; s2++)
+        {
+            total += stage[lane][local_group * RSPLIT + s2];
+        }
+        store_row(row0 + lane, total);
     }
 #endif
 }

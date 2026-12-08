@@ -15,6 +15,21 @@ void rows_partial(uint row0, uint lane, inout float acc[NR])
         uint b = u >> 2;
         uint n = (u >> 1) & 1u;
         uint lh = u & 1u;
+        // All weight loads of the NR rows first (branch-free unaligned loads;
+        // rows past n_out are clamped and discarded by the caller).
+        uint4 qa[NR], qb[NR], qh[NR];
+        uint2 sc[NR];
+        float d[NR];
+        [unroll]
+        for (uint r0 = 0; r0 < NR; r0++)
+        {
+            uint base = WB + (min(row0 + r0, n_out - 1u) * nb + b) * 210u;
+            qa[r0] = wload16_u(base + 64u * n + 16u * lh);
+            qb[r0] = wload16_u(base + 64u * n + 32u + 16u * lh);
+            qh[r0] = wload16_u(base + 128u + 32u * n + 16u * lh);
+            sc[r0] = wload8_u(base + 192u + 8u * n);
+            d[r0] = wload_half_a2(base + 208u);
+        }
         uint xi = b * 256u + 128u * n + 16u * lh;
         float4 x1[4], x2[4], x3[4], x4[4];
         [unroll]
@@ -29,40 +44,30 @@ void rows_partial(uint row0, uint lane, inout float acc[NR])
         [unroll]
         for (uint r = 0; r < NR; r++)
         {
-            if (row0 + r < n_out)
+            // Scale bytes lh, lh+2, lh+4, lh+6 of the 8 scales of this half.
+            uint scw0 = sc[r].x >> (8u * lh);
+            uint scw1 = sc[r].y >> (8u * lh);
+            float s1 = float(int(scw0 << 24) >> 24);
+            float s2 = float(int(scw0 << 8) >> 24);
+            float s3 = float(int(scw1 << 24) >> 24);
+            float s4 = float(int(scw1 << 8) >> 24);
+            uint a[4] = { qa[r].x, qa[r].y, qa[r].z, qa[r].w };
+            uint c[4] = { qb[r].x, qb[r].y, qb[r].z, qb[r].w };
+            uint h[4] = { qh[r].x, qh[r].y, qh[r].z, qh[r].w };
+            float d1 = 0, d2 = 0, d3 = 0, d4 = 0;
+            [unroll]
+            for (uint k2 = 0; k2 < 4; k2++)
             {
-                uint base = WB + ((row0 + r) * nb + b) * 210u;
-                uint4 qa = wload16_a2(base + 64u * n + 16u * lh);
-                uint4 qb = wload16_a2(base + 64u * n + 32u + 16u * lh);
-                uint4 qh = wload16_a2(base + 128u + 32u * n + 16u * lh);
-                uint2 sc = wload8_a2(base + 192u + 8u * n);
-                float d = wload_half_a2(base + 208u);
-                // Scale bytes lh, lh+2, lh+4, lh+6 of the 8 scales of this half.
-                uint scw0 = sc.x >> (8u * lh);
-                uint scw1 = sc.y >> (8u * lh);
-                float s1 = float(int(scw0 << 24) >> 24);
-                float s2 = float(int(scw0 << 8) >> 24);
-                float s3 = float(int(scw1 << 24) >> 24);
-                float s4 = float(int(scw1 << 8) >> 24);
-                uint a[4] = { qa.x, qa.y, qa.z, qa.w };
-                uint c[4] = { qb.x, qb.y, qb.z, qb.w };
-                uint h[4] = { qh.x, qh.y, qh.z, qh.w };
-                float d1 = 0, d2 = 0, d3 = 0, d4 = 0;
-                [unroll]
-                for (uint k2 = 0; k2 < 4; k2++)
-                {
-                    uint q1 = (a[k2] & 0x0F0F0F0Fu) | ((h[k2] & 0x03030303u) << 4);
-                    uint q2 = (c[k2] & 0x0F0F0F0Fu) | (((h[k2] >> 2) & 0x03030303u) << 4);
-                    uint q3 = ((a[k2] >> 4) & 0x0F0F0F0Fu) | (((h[k2] >> 4) & 0x03030303u) << 4);
-                    uint q4 = ((c[k2] >> 4) & 0x0F0F0F0Fu) | (((h[k2] >> 6) & 0x03030303u) << 4);
-                    d1 += dot_q6(q1, x1[k2]);
-                    d2 += dot_q6(q2, x2[k2]);
-                    d3 += dot_q6(q3, x3[k2]);
-                    d4 += dot_q6(q4, x4[k2]);
-                }
-                acc[r] += d * (s1 * d1 + s2 * d2 + s3 * d3 + s4 * d4);
+                uint q1 = (a[k2] & 0x0F0F0F0Fu) | ((h[k2] & 0x03030303u) << 4);
+                uint q2 = (c[k2] & 0x0F0F0F0Fu) | (((h[k2] >> 2) & 0x03030303u) << 4);
+                uint q3 = ((a[k2] >> 4) & 0x0F0F0F0Fu) | (((h[k2] >> 4) & 0x03030303u) << 4);
+                uint q4 = ((c[k2] >> 4) & 0x0F0F0F0Fu) | (((h[k2] >> 6) & 0x03030303u) << 4);
+                d1 += dot_q6(q1, x1[k2]);
+                d2 += dot_q6(q2, x2[k2]);
+                d3 += dot_q6(q3, x3[k2]);
+                d4 += dot_q6(q4, x4[k2]);
             }
+            acc[r] += d[r] * (s1 * d1 + s2 * d2 + s3 * d3 + s4 * d4);
         }
     }
 }
-
