@@ -13,8 +13,10 @@
 //   NR        rows per thread (row group size).
 //   RPG       row groups per thread group. Group size = TPR * RPG, rows per
 //             thread group = RPG * NR.
-//   USE_WAVE  1 = reduce with WaveActiveSum (experiment; requires TPR to be a
-//             multiple of the wave size), 0 = groupshared tree reduction.
+//   USE_WAVE  1 = reduce with WaveActiveSum. EXPERIMENTAL, spike only: it
+//             assumes wave lanes map to contiguous SV_GroupIndex ranges and
+//             TPR is a multiple of the wave size. 0 = groupshared tree (default).
+//   ACC       1 = accumulate: y[row] += result (fused residual add).
 //
 // Constants: n_in, n_out, groups_x (rows are spread over a 2-D grid because a
 // dimension is limited to 65535 groups), aux (kernel specific).
@@ -32,7 +34,25 @@
 #ifndef USE_WAVE
 #define USE_WAVE 0
 #endif
+#ifndef ACC
+#define ACC 0
+#endif
 #define GROUP_SIZE (TPR * RPG)
+
+#if NR > TPR && TPR > 1
+#error NR must not exceed TPR (the final store uses one lane per row)
+#endif
+#if (TPR & (TPR - 1)) != 0
+#error TPR must be a power of two
+#endif
+
+void store_row(uint row, float v)
+{
+#if ACC
+    v += asfloat(Y.Load(row * 4u));
+#endif
+    Y.Store(row * 4u, asuint(v));
+}
 
 #if TPR > 1
 // Tree: one slot per thread. Wave: one slot per wave (sized for the worst case).
@@ -57,7 +77,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     {
         if (row0 + r1 < n_out)
         {
-            Y.Store((row0 + r1) * 4u, asuint(acc[r1]));
+            store_row(row0 + r1, acc[r1]);
         }
     }
 #elif USE_WAVE
@@ -80,7 +100,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
         {
             total += partial[lane][first + w];
         }
-        Y.Store((row0 + lane) * 4u, asuint(total));
+        store_row(row0 + lane, total);
     }
 #else
     [unroll] for (uint r3 = 0; r3 < NR; r3++) partial[r3][gi] = acc[r3];
@@ -96,7 +116,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     }
     if (lane < NR && row0 + lane < n_out)
     {
-        Y.Store((row0 + lane) * 4u, asuint(partial[lane][gi - lane]));
+        store_row(row0 + lane, partial[lane][gi - lane]);
     }
 #endif
 }
