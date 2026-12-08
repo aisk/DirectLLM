@@ -376,6 +376,39 @@ public abstract class EndToEndTestsBase(EngineFixtureBase fixture, Xunit.Abstrac
         Assert.Equal(b.Count, reused);
     }
 
+    /// <summary>Two sessions of one engine generating concurrently (the engine-wide gate serializes their forward
+    /// passes) give the same text as generating alone; without the gate they corrupted the shared scratch.</summary>
+    [SkippableFact]
+    public async Task ConcurrentSessionsMatchSequential()
+    {
+        Engine engine = fixture.Require();
+        var gen = new GenerationOptions { MaxTokens = 24 };
+        List<int> p1 = engine.Tokenizer.Encode("The capital of France is");
+        List<int> p2 = engine.Tokenizer.Encode("Water boils at a temperature of");
+        string Alone(List<int> p)
+        {
+            using Session s = engine.CreateSession();
+            return string.Concat(s.Generate(p, SamplingOptions.Greedy, gen).Select(x => x.Text));
+        }
+        async Task<string> Async(List<int> p)
+        {
+            using Session s = engine.CreateSession();
+            string text = "";
+            await foreach (TokenPiece x in s.GenerateAsync(p, SamplingOptions.Greedy, gen))
+            {
+                text += x.Text;
+            }
+            return text;
+        }
+        string e1 = Alone(p1), e2 = Alone(p2);
+        for (int round = 0; round < 3; round++)
+        {
+            string[] got = await Task.WhenAll(Task.Run(() => Async(p1)), Task.Run(() => Async(p2)));
+            Assert.Equal(e1, got[0]);
+            Assert.Equal(e2, got[1]);
+        }
+    }
+
     [SkippableFact]
     public void ContextOverflowStopsWithLength()
     {

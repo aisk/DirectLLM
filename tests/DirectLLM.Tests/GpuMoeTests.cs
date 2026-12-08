@@ -124,21 +124,26 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
 }
 
 /// <summary>Teacher-forced parity of Qwen3-30B-A3B on the GPU against llama.cpp: the default plan (slot cache on a
-/// 16 GB card) and a small cache (most prefill experts miss: uploads plus CPU fallback when the slots run out).
+/// 16 GB card), a small cache (most experts miss: uploads in prefill plus CPU fallback when the slots run out), and
+/// resident experts on a GPU prefix of 20 layers. MoE routing amplifies small numeric differences (an expert near
+/// the top-k boundary flips), so the bounds are looser than for dense models: the CPU path itself measures top-1
+/// 97.6%, mean KL 6.9e-3, median KL 3.2e-5 on this file; the GPU path 98.4%, 7.4e-3, 2.9e-5.
 /// Slow (llama-perplexity on the 30B model and an 18 GB load): set DLLM_SLOW_TESTS=1.</summary>
 [Collection("gpu")]
 public class GpuMoeParityTests(GpuFixture gpu, ITestOutputHelper output)
 {
     [SkippableTheory]
-    [InlineData(0)]
-    [InlineData(200)]
-    public void Qwen3_30B_A3B_TeacherForcedLogits(int maxSlots)
+    [InlineData(null, 0, -1)]
+    [InlineData(ExpertMode.Cache, 200, -1)]
+    [InlineData(ExpertMode.Resident, 0, 20)]
+    public void Qwen3_30B_A3B_TeacherForcedLogits(ExpertMode? mode, int maxSlots, int gpuLayers)
     {
         Skip.IfNot(Environment.GetEnvironmentVariable("DLLM_SLOW_TESTS") == "1", "set DLLM_SLOW_TESTS=1");
         gpu.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen3_30B_A3B, 256, 1, ComputeBackend.Gpu,
-            configure: o => o with { MaxExpertSlots = maxSlots });
-        Assert.True(r.Top1Agreement >= 0.97, r.ToString());
-        Assert.True(r.MedianKl < 2e-3, r.ToString());
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen3_30B_A3B, 256, 1, ComputeBackend.Gpu, gpuLayers,
+            o => o with { ExpertMode = mode, MaxExpertSlots = maxSlots });
+        Assert.True(r.Top1Agreement >= 0.96, r.ToString());
+        Assert.True(r.MedianKl < 1e-4, r.ToString());
+        Assert.True(r.MeanKl < 1.5e-2, r.ToString());
     }
 }
