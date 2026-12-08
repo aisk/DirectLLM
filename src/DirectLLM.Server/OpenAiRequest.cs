@@ -28,7 +28,7 @@ internal sealed record GenerationRequest
 /// <summary>Reads OpenAI-style request bodies with validation; problems become 400 errors.</summary>
 internal static class OpenAiRequest
 {
-    public static GenerationRequest ParseChat(JsonElement body, Engine engine, DirectLlmServerOptions options)
+    public static GenerationRequest ParseChat(JsonElement body, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue)
     {
         RequireObject(body);
         RejectUnsupported(body);
@@ -58,16 +58,21 @@ internal static class OpenAiRequest
             thinking = t2;
         }
 
-        string text = ChatTemplate.Render(messages, addGenerationPrompt: true, enableThinking: thinking);
-        List<int> prompt = engine.Tokenizer.Encode(text, parseSpecial: true);
-        int open = text.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
-        bool startInReasoning = open >= 0 && open > text.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
+        long bytes = messages.Sum(m => (long)Encoding.UTF8.GetByteCount(m.Content) + m.Role.Length + 16);
+        if (bytes > maxPromptBytes)
+        {
+            throw TooLong(engine.ContextSize);
+        }
+        List<int> prompt = EncodeChat(messages, thinking, engine.Tokenizer, out string generationPrompt);
+        // Only the generation prompt (template text after the last message) can open a think block for the output.
+        int open = generationPrompt.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
+        bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
 
         SamplingOptions baseSampling = options.Sampling ?? (thinking ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking);
         return Common(body, engine, prompt, baseSampling) with { ParseThinking = true, StartInReasoning = startInReasoning };
     }
 
-    public static GenerationRequest ParseCompletion(JsonElement body, Engine engine, DirectLlmServerOptions options)
+    public static GenerationRequest ParseCompletion(JsonElement body, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue)
     {
         RequireObject(body);
         RejectUnsupported(body);
@@ -79,8 +84,39 @@ internal static class OpenAiRequest
         {
             throw ApiException.BadRequest("'prompt' is required", "prompt");
         }
+        if (p.ValueKind == JsonValueKind.String && Encoding.UTF8.GetByteCount(p.GetString()!) > maxPromptBytes)
+        {
+            throw TooLong(engine.ContextSize);
+        }
         List<int> prompt = ParsePrompt(p, engine.Tokenizer);
         return Common(body, engine, prompt, options.Sampling ?? new SamplingOptions());
+    }
+
+    private static ApiException TooLong(int ctx) =>
+        ApiException.BadRequest($"The prompt is longer than the context size ({ctx} tokens)", "messages", "context_length_exceeded");
+
+    /// <summary>Tokenizes a chat with the ChatML template. Control tokens written inside message contents are not parsed
+    /// (so content cannot inject &lt;|im_end|&gt; / &lt;|im_start|&gt;); the template's own tokens are. ChatML puts a control
+    /// token on both sides of every content, and the tokenizer splits at control tokens, so encoding the parts
+    /// separately gives the same ids as encoding the whole rendered text.</summary>
+    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, bool enableThinking, BpeTokenizer tok, out string generationPrompt)
+    {
+        const string Start = "<|im_start|>", End = "<|im_end|>\n";
+        var ids = new List<int>();
+        foreach (ChatMessage m in messages)
+        {
+            string turn = ChatTemplate.Render([m], addGenerationPrompt: false);
+            if (!turn.StartsWith(Start, StringComparison.Ordinal) || !turn.EndsWith(End, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("Unexpected chat template output");
+            }
+            ids.AddRange(tok.Encode(Start, parseSpecial: true));
+            ids.AddRange(tok.Encode(turn[Start.Length..^End.Length], parseSpecial: false));
+            ids.AddRange(tok.Encode(End, parseSpecial: true));
+        }
+        generationPrompt = ChatTemplate.Render([], addGenerationPrompt: true, enableThinking: enableThinking);
+        ids.AddRange(tok.Encode(generationPrompt, parseSpecial: true));
+        return ids;
     }
 
     private static List<int> ParsePrompt(JsonElement p, BpeTokenizer tok)
@@ -136,12 +172,6 @@ internal static class OpenAiRequest
                 $"The prompt has {prompt.Count} tokens but the context size is {ctx}", "messages", "context_length_exceeded");
         }
 
-        int? n = GetInt(body, "n");
-        if (n is not null and not 1)
-        {
-            throw ApiException.BadRequest("Only n = 1 is supported", "n");
-        }
-
         float? temperature = GetFloat(body, "temperature");
         if (temperature is < 0 or > 2)
         {
@@ -169,7 +199,14 @@ internal static class OpenAiRequest
         {
             throw ApiException.BadRequest("'repeat_penalty' must be positive", "repeat_penalty");
         }
+        int? repeatLastN = GetInt(body, "repeat_last_n");
+        if (repeatLastN is < -1)
+        {
+            throw ApiException.BadRequest("'repeat_last_n' must be -1 (whole context), 0 (off) or positive", "repeat_last_n");
+        }
+        // llama.cpp convention: a negative seed (-1) asks for a random one.
         int? seed = GetInt(body, "seed");
+        bool randomSeed = seed is < 0;
 
         SamplingOptions sampling = s with
         {
@@ -180,7 +217,9 @@ internal static class OpenAiRequest
             PresencePenalty = presence ?? s.PresencePenalty,
             FrequencyPenalty = frequency ?? s.FrequencyPenalty,
             RepeatPenalty = repeat ?? s.RepeatPenalty,
-            Seed = seed ?? s.Seed,
+            // -1 means the whole context (llama.cpp); spelled out because the sampler's window arithmetic expects a size.
+            PenaltyLastN = repeatLastN is -1 ? ctx : repeatLastN ?? s.PenaltyLastN,
+            Seed = randomSeed ? null : seed ?? s.Seed,
         };
 
         int room = ctx - prompt.Count;
@@ -293,13 +332,59 @@ internal static class OpenAiRequest
         }
     }
 
+    /// <summary>Fields that would change the output in ways this server cannot honour are rejected instead of ignored.</summary>
     private static void RejectUnsupported(JsonElement body)
     {
-        if (body.TryGetProperty("tools", out JsonElement tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0)
+        int? n = GetInt(body, "n");
+        if (n is not null and not 1)
+        {
+            throw ApiException.BadRequest("Only n = 1 is supported", "n");
+        }
+        if (!IsEmpty(body, "tools"))
         {
             throw ApiException.BadRequest("Tools are not supported", "tools");
         }
+        if (!IsEmpty(body, "functions"))
+        {
+            throw ApiException.BadRequest("Function calling is not supported", "functions");
+        }
+        if (body.TryGetProperty("tool_choice", out JsonElement tc) &&
+            !(tc.ValueKind == JsonValueKind.Null || (tc.ValueKind == JsonValueKind.String && tc.GetString() == "none")))
+        {
+            throw ApiException.BadRequest("Tools are not supported ('tool_choice' must be absent or \"none\")", "tool_choice");
+        }
+        if (body.TryGetProperty("response_format", out JsonElement rf) && rf.ValueKind != JsonValueKind.Null &&
+            !(rf.ValueKind == JsonValueKind.Object && rf.TryGetProperty("type", out JsonElement rft) &&
+              rft.ValueKind == JsonValueKind.String && rft.GetString() == "text"))
+        {
+            throw ApiException.BadRequest("Only response_format {\"type\": \"text\"} is supported (no JSON mode or schemas)", "response_format");
+        }
+        // Chat: a boolean; text completions: a count (0 = off).
+        if (body.TryGetProperty("logprobs", out JsonElement lp) &&
+            (lp.ValueKind == JsonValueKind.True || (lp.ValueKind == JsonValueKind.Number && (!lp.TryGetInt32(out int k) || k != 0))))
+        {
+            throw ApiException.BadRequest("'logprobs' is not supported", "logprobs");
+        }
+        if (body.TryGetProperty("top_logprobs", out JsonElement tlp) && tlp.ValueKind == JsonValueKind.Number &&
+            (!tlp.TryGetInt32(out int tk) || tk != 0))
+        {
+            throw ApiException.BadRequest("'top_logprobs' is not supported", "top_logprobs");
+        }
+        if (!IsEmpty(body, "logit_bias"))
+        {
+            throw ApiException.BadRequest("'logit_bias' is not supported", "logit_bias");
+        }
     }
+
+    /// <summary>True if the field is absent, null, an empty array or an empty object.</summary>
+    private static bool IsEmpty(JsonElement body, string name) =>
+        !body.TryGetProperty(name, out JsonElement v) || v.ValueKind switch
+        {
+            JsonValueKind.Null => true,
+            JsonValueKind.Array => v.GetArrayLength() == 0,
+            JsonValueKind.Object => !v.EnumerateObject().Any(),
+            _ => false,
+        };
 
     public static bool? GetBool(JsonElement obj, string name)
     {

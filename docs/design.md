@@ -97,6 +97,7 @@ await foreach (var piece in chat.ChatAsync(messages, new SamplingOptions { Tempe
 ## HTTP server
 ASP.NET Core minimal API. One inference worker thread with a request queue (single session at a time in v1, KV prefix reuse across requests).
 `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (stream via SSE, `data: [DONE]`, `reasoning_content`, `usage`), `POST /v1/completions`, `POST /v1/tokenize`.
+After the server review: `--api-key` covers every endpoint except `/health`; POSTs need `Content-Type: application/json` (415); loopback binds accept only localhost/127.0.0.1/[::1] Host headers (`--allowed-host` adds more); non-loopback binds without a key log a warning. Only a single leading think block is reasoning; stop strings apply to content only. Streaming requests get SSE headers on enqueue and `: keep-alive` comments while queued; errors after that become an SSE `{"error":...}` event. Cancelled queued requests free their slot at once; shutdown cancels running and queued jobs. Unsupported fields (non-text `response_format`, `logprobs`, `logit_bias`, `n > 1`, tools) give 400; control tokens inside message contents are not parsed.
 
 ## Testing
 - Unit: GGUF parse, dequant per type, tokenizer vs `llama-tokenize` on a varied corpus (CJK, emoji, code, whitespace, digits).

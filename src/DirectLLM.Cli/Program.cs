@@ -227,12 +227,17 @@ public static class Program
         var host = new Option<string>("--host") { Description = "Address to bind", DefaultValueFactory = _ => "127.0.0.1" };
         var port = new Option<int>("--port") { Description = "Port", DefaultValueFactory = _ => 8080 };
         var alias = new Option<string?>("--alias", "-a") { Description = "Model id reported by the API (default: file name)" };
-        var apiKey = new Option<string?>("--api-key") { Description = "Require this bearer token on /v1 endpoints" };
+        var apiKey = new Option<string?>("--api-key") { Description = "Require this bearer token on every endpoint except /health" };
+        var allowedHost = new Option<string[]>("--allowed-host")
+        {
+            Description = "Also accept this Host header (repeatable; '*' disables the check). Loopback binds accept only localhost, 127.0.0.1 and [::1] by default",
+            AllowMultipleArgumentsPerToken = false,
+        };
         var maxQueue = new Option<int>("--max-queue") { Description = "Requests that may wait before 503", DefaultValueFactory = _ => 16 };
         var cors = new Option<bool>("--cors") { Description = "Allow cross-origin requests from any origin" };
         var cmd = new Command("serve", "OpenAI-compatible HTTP server")
         {
-            Model, host, port, alias, apiKey, maxQueue, cors, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink,
+            Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink,
         };
         cmd.SetAction(async (r, ct) =>
         {
@@ -247,6 +252,7 @@ public static class Program
                 Port = r.GetValue(port),
                 ModelAlias = r.GetValue(alias),
                 ApiKey = r.GetValue(apiKey) ?? Environment.GetEnvironmentVariable("DLLM_API_KEY"),
+                AllowedHosts = r.GetValue(allowedHost) ?? [],
                 MaxQueue = r.GetValue(maxQueue),
                 Cors = r.GetValue(cors),
                 EnableThinking = think,
