@@ -1,0 +1,102 @@
+// Shared driver for matvec kernels: y[row] = sum_i W[row, i] * x[i].
+//
+// The including file defines
+//   void rows_partial(uint row0, uint lane, inout float acc[NR])
+// which adds lane's share of the dot products of rows row0 .. row0+NR-1
+// (lane strides over the rows' work units by TPR). Rows past n_out must be
+// skipped by the caller-provided function (check row0 + r < n_out). Each
+// thread handles NR rows so that every activation it loads is reused NR
+// times from registers.
+//
+// Defines:
+//   TPR       threads per row group (power of two). 1 = one thread per row group.
+//   NR        rows per thread (row group size).
+//   RPG       row groups per thread group. Group size = TPR * RPG, rows per
+//             thread group = RPG * NR.
+//   USE_WAVE  1 = reduce with WaveActiveSum (experiment; requires TPR to be a
+//             multiple of the wave size), 0 = groupshared tree reduction.
+//
+// Constants: n_in, n_out, groups_x (rows are spread over a 2-D grid because a
+// dimension is limited to 65535 groups), aux (kernel specific).
+// Bindings: t0 = W, t1 = x (fp32), u0 = y (fp32).
+
+#ifndef TPR
+#define TPR 64
+#endif
+#ifndef NR
+#define NR 1
+#endif
+#ifndef RPG
+#define RPG 1
+#endif
+#ifndef USE_WAVE
+#define USE_WAVE 0
+#endif
+#define GROUP_SIZE (TPR * RPG)
+
+#if TPR > 1
+// Tree: one slot per thread. Wave: one slot per wave (sized for the worst case).
+groupshared float partial[NR][GROUP_SIZE];
+#endif
+
+[numthreads(GROUP_SIZE, 1, 1)]
+void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint local_group = gi / TPR;
+    uint lane = gi % TPR;
+    uint row0 = ((gid.y * groups_x + gid.x) * RPG + local_group) * NR;
+    float acc[NR];
+    [unroll] for (uint r = 0; r < NR; r++) acc[r] = 0;
+    if (row0 < n_out)
+    {
+        rows_partial(row0, lane, acc);
+    }
+
+#if TPR == 1
+    [unroll] for (uint r1 = 0; r1 < NR; r1++)
+    {
+        if (row0 + r1 < n_out)
+        {
+            Y.Store((row0 + r1) * 4u, asuint(acc[r1]));
+        }
+    }
+#elif USE_WAVE
+    uint lanes = WaveGetLaneCount();
+    [unroll] for (uint r2 = 0; r2 < NR; r2++)
+    {
+        float s = WaveActiveSum(acc[r2]);
+        if (WaveIsFirstLane())
+        {
+            partial[r2][gi / lanes] = s;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane < NR && row0 + lane < n_out)
+    {
+        uint first = (local_group * TPR) / lanes;
+        uint count = TPR / lanes;
+        float total = 0;
+        for (uint w = 0; w < count; w++)
+        {
+            total += partial[lane][first + w];
+        }
+        Y.Store((row0 + lane) * 4u, asuint(total));
+    }
+#else
+    [unroll] for (uint r3 = 0; r3 < NR; r3++) partial[r3][gi] = acc[r3];
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint s = TPR / 2; s > 0; s >>= 1)
+    {
+        if (lane < s)
+        {
+            [unroll] for (uint r4 = 0; r4 < NR; r4++) partial[r4][gi] += partial[r4][gi + s];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (lane < NR && row0 + lane < n_out)
+    {
+        Y.Store((row0 + lane) * 4u, asuint(partial[lane][gi - lane]));
+    }
+#endif
+}
