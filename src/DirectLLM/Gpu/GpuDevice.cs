@@ -104,6 +104,9 @@ public sealed unsafe class GpuDevice : IDisposable
 
     public bool HasDml => _dml is not null;
 
+    /// <summary>Whether the D3D12 debug layer could actually be enabled.</summary>
+    public bool DebugLayerActive { get; }
+
     /// <summary>Timings of the last <see cref="ExecuteAndWait"/>, in recording order.</summary>
     public IReadOnlyList<GpuTiming> LastTimings { get; private set; } = Array.Empty<GpuTiming>();
 
@@ -132,14 +135,27 @@ public sealed unsafe class GpuDevice : IDisposable
     public GpuDevice(GpuDeviceOptions? options = null)
     {
         options ??= new GpuDeviceOptions();
+        // The debug layers need the "Graphics Tools" optional feature (and
+        // DirectML.Debug.dll); without them the run continues without and
+        // DebugLayerActive says so.
         if (options.DebugLayer &&
             D3D12.D3D12GetDebugInterface(out Vortice.Direct3D12.Debug.ID3D12Debug? debug).Success)
         {
             debug!.EnableDebugLayer();
             debug.Dispose();
+            DebugLayerActive = true;
         }
 
-        using IDXGIFactory6 factory = DXGI.CreateDXGIFactory2<IDXGIFactory6>(options.DebugLayer);
+        IDXGIFactory6 factory;
+        try
+        {
+            factory = DXGI.CreateDXGIFactory2<IDXGIFactory6>(DebugLayerActive);
+        }
+        catch (SharpGenException)
+        {
+            factory = DXGI.CreateDXGIFactory2<IDXGIFactory6>(false);
+        }
+        using var factoryScope = factory;
         ID3D12Device? device = null;
         int adapterIndex = options.AdapterIndex;
         for (uint i = adapterIndex < 0 ? 0u : (uint)adapterIndex;
@@ -192,8 +208,15 @@ public sealed unsafe class GpuDevice : IDisposable
                 DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
             if (options.EnableDirectML)
             {
-                _dml = DML.DMLCreateDevice<IDMLDevice1>(_device,
-                    options.DebugLayer ? CreateDeviceFlags.Debug : CreateDeviceFlags.None);
+                try
+                {
+                    _dml = DML.DMLCreateDevice<IDMLDevice1>(_device,
+                        DebugLayerActive ? CreateDeviceFlags.Debug : CreateDeviceFlags.None);
+                }
+                catch (SharpGenException) when (DebugLayerActive)
+                {
+                    _dml = DML.DMLCreateDevice<IDMLDevice1>(_device, CreateDeviceFlags.None);
+                }
                 _dmlRecorder = _dml.CreateCommandRecorder();
                 _dmlHeapCapacity = (uint)options.DmlDescriptorCapacity;
                 _dmlHeap = _device.CreateDescriptorHeap(new DescriptorHeapDescription(

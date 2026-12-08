@@ -34,7 +34,7 @@ foreach (GpuAdapterInfo adapter in GpuDevice.EnumerateAdapters())
 using var gpu = new GpuDevice(new GpuDeviceOptions { AdapterIndex = settings.Adapter, DebugLayer = settings.Debug });
 (ulong usage, ulong budget, _) = gpu.VideoMemory();
 report.Line($"- using: {gpu.AdapterName}; VRAM budget {budget >> 20} MiB, in use {usage >> 20} MiB; " +
-            $"timestamp frequency {gpu.TimestampFrequency} Hz; DirectML {(gpu.HasDml ? "on" : "off")}");
+            $"timestamp frequency {gpu.TimestampFrequency} Hz; DirectML {(gpu.HasDml ? "on" : "off")}; debug layer {(gpu.DebugLayerActive ? "on" : "off")}");
 
 var spike = new Spike(gpu, report, settings);
 try
