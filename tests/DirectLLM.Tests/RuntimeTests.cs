@@ -1,4 +1,5 @@
 ﻿using DirectLLM.Cpu;
+using DirectLLM.Gpu;
 using DirectLLM.Runtime;
 
 namespace DirectLLM.Tests;
@@ -407,6 +408,66 @@ public abstract class EndToEndTestsBase(EngineFixtureBase fixture, Xunit.Abstrac
             Assert.Equal(e1, got[0]);
             Assert.Equal(e2, got[1]);
         }
+    }
+
+    /// <summary>A multi-chunk prefill cancelled in its second chunk keeps the first chunk: tokens and KV length
+    /// agree, no device work is left recorded, and continuing with Eval gives the same logits as an uninterrupted
+    /// evaluation (before the fix Eval wrote to positions after the discarded tokens).</summary>
+    [SkippableFact]
+    public void CancelledPrefillKeepsTokensAndKvConsistent()
+    {
+        Engine engine = fixture.Require();
+        List<int> prompt = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 30)));
+        int batch = engine.Model.MaxBatch;
+        Assert.True(prompt.Count > 2 * batch, $"{prompt.Count} tokens");
+        using Session s = engine.CreateSession();
+        using var cts = new CancellationTokenSource();
+        int seen = 0;
+        engine.Model.Trace = (name, _) =>
+        {
+            if (name == "l_out-5" && ++seen == 2)
+            {
+                cts.Cancel(); // second chunk, mid-way through the layers
+            }
+        };
+        try
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => s.Eval(prompt.ToArray(), cts.Token));
+        }
+        finally
+        {
+            engine.Model.Trace = null;
+        }
+        Assert.Equal(batch, s.Kv.Length);
+        Assert.Equal(prompt.Take(batch), s.Tokens);
+        foreach (GpuBackend g in engine.Model.Owned.OfType<GpuBackend>())
+        {
+            Assert.False(g.Device.HasPendingWork);
+        }
+
+        float[] resumed = s.Eval(prompt.Skip(batch).ToArray());
+        Assert.Equal(prompt, s.Tokens);
+        using Session fresh = engine.CreateSession();
+        float[] full = fresh.Sync(prompt, out _);
+        float maxDiff = full.Zip(resumed).Max(p => MathF.Abs(p.First - p.Second));
+        output.WriteLine($"max |logit diff| resumed vs full: {maxDiff}");
+        Assert.True(maxDiff < 0.05f, $"max diff {maxDiff}");
+    }
+
+    [SkippableFact]
+    public void KvCacheTruncateAndClear()
+    {
+        Engine engine = fixture.Require();
+        using Session s = engine.CreateSession();
+        s.Sync(engine.Tokenizer.Encode("one two three four"), out _);
+        int n = s.Kv.Length;
+        s.Kv.Truncate(n + 10);
+        Assert.Equal(n, s.Kv.Length);
+        s.Kv.Truncate(2);
+        Assert.Equal(2, s.Kv.Length);
+        s.Clear();
+        Assert.Equal(0, s.Kv.Length);
+        Assert.Empty(s.Tokens);
     }
 
     [SkippableFact]

@@ -519,6 +519,49 @@ public class ServerTests(ServerFixture fx)
         await PostOk("/v1/chat/completions", Chat("Say OK.", think: false, maxTokens: 4));
     }
 
+    /// <summary>GPU device loss during a request: that request gets a 503 (device_lost) or, once streaming, an SSE
+    /// error event; the server rebuilds the device and the next requests succeed (re-prefilling the prompt).</summary>
+    [SkippableFact]
+    public async Task DeviceLossGives503AndTheServerRecovers()
+    {
+        HttpClient client = Client;
+        Engine engine = fx.Engine!;
+        Skip.If(engine.Backend != ComputeBackend.Gpu, "the engine runs on the CPU");
+        DirectLlmServer server = fx.Server!;
+        await PostOk("/v1/chat/completions", Chat("Say OK.", think: false, maxTokens: 4));
+
+        // Non-streaming.
+        Assert.True(engine.SimulateDeviceLoss());
+        using (HttpResponseMessage res = await client.PostAsync("/v1/chat/completions", Json(Chat("Say OK.", think: false, maxTokens: 4))))
+        {
+            string text = await res.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
+            Assert.Equal("device_lost", (string?)JsonNode.Parse(text)!["error"]!["code"]);
+        }
+        await server.LastRecovery.WaitAsync(TimeSpan.FromSeconds(120));
+        Assert.False(engine.IsDeviceLost);
+        Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        JsonNode health = JsonNode.Parse(await client.GetStringAsync("/health"))!;
+        Assert.Equal("ok", (string?)health["status"]);
+        JsonNode ok = await PostOk("/v1/chat/completions", Chat("What is the capital of France? Answer in one word.", think: false, maxTokens: 20));
+        Assert.Contains("Paris", (string)ok["choices"]![0]!["message"]!["content"]!);
+
+        // Streaming: headers are already out, so the error is an SSE event.
+        Assert.True(engine.SimulateDeviceLoss());
+        var body = (Dictionary<string, object?>)Chat("Say OK.", think: false, maxTokens: 4, stream: true);
+        using (HttpResponseMessage res = await client.SendAsync(new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions") { Content = Json(body) },
+                   HttpCompletionOption.ResponseHeadersRead))
+        {
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var (chunks, done) = await ReadSse(res);
+            Assert.False(done);
+            Assert.Equal("device_lost", (string?)chunks[^1]["error"]!["code"]);
+        }
+        await server.LastRecovery.WaitAsync(TimeSpan.FromSeconds(120));
+        await PostOk("/v1/chat/completions", Chat("Say OK.", think: false, maxTokens: 4));
+        Assert.Equal(2, engine.Recoveries);
+    }
+
     private static async Task<(HttpResponseMessage Res, StreamReader Reader)> StartStream(HttpClient client, object body, CancellationToken ct)
     {
         var req = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions") { Content = Json(body) };

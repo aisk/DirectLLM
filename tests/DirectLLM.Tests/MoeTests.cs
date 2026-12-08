@@ -155,7 +155,7 @@ public class MoeTests
         Assert.True(lru.Find(0) >= 0 && lru.Find(1) >= 0 && lru.Find(2) >= 0);
     }
 
-    private static ModelInventory Synthetic(int layers, bool moe, ulong attn = 100 << 20, ulong ffn = 300 << 20,
+    internal static ModelInventory Synthetic(int layers, bool moe, ulong attn = 100 << 20, ulong ffn = 300 << 20,
         ulong expert = 3 << 20, int experts = 128)
     {
         var c = new ModelConfig
