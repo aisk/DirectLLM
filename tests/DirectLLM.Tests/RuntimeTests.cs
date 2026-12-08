@@ -1,0 +1,228 @@
+using DirectLLM.Cpu;
+using DirectLLM.Runtime;
+
+namespace DirectLLM.Tests;
+
+public class SamplerTests
+{
+    private static float[] Logits(params float[] v) => v;
+
+    [Fact]
+    public void GreedyPicksArgmax()
+    {
+        var s = new Sampler(SamplingOptions.Greedy);
+        Assert.Equal(2, s.Sample(Logits(0.1f, 1f, 3f, 2f)));
+    }
+
+    [Fact]
+    public void RepeatPenaltyFollowsLlamaCpp()
+    {
+        var s = new Sampler(SamplingOptions.Greedy with { RepeatPenalty = 2f, PenaltyLastN = 64 });
+        s.Accept(2);
+        // logit 3 -> 1.5 (divided), so token 3 (2.0) wins.
+        Assert.Equal(3, s.Sample(Logits(0.1f, 1f, 3f, 2f)));
+        var t = new Sampler(SamplingOptions.Greedy with { PresencePenalty = 2.5f });
+        t.Accept(2);
+        Assert.Equal(3, t.Sample(Logits(0.1f, 1f, 3f, 2f)));
+    }
+
+    [Fact]
+    public void TopKOneIsGreedy()
+    {
+        var s = new Sampler(new SamplingOptions { Temperature = 1.5f, TopK = 1, Seed = 1 });
+        for (int i = 0; i < 20; i++)
+        {
+            Assert.Equal(2, s.Sample(Logits(0.1f, 1f, 3f, 2f)));
+        }
+    }
+
+    [Fact]
+    public void SeedIsReproducibleAndMinPFilters()
+    {
+        float[] l = Enumerable.Range(0, 100).Select(i => (float)Math.Sin(i)).ToArray();
+        var a = new Sampler(new SamplingOptions { Temperature = 1f, Seed = 42, TopK = 0, TopP = 1, MinP = 0 });
+        var b = new Sampler(new SamplingOptions { Temperature = 1f, Seed = 42, TopK = 0, TopP = 1, MinP = 0 });
+        for (int i = 0; i < 50; i++)
+        {
+            Assert.Equal(a.Sample(l), b.Sample(l));
+        }
+        // min-p 0.9: only logits within log(0.9) of the max survive.
+        var c = new Sampler(new SamplingOptions { Temperature = 1f, Seed = 3, TopK = 0, TopP = 1, MinP = 0.9f });
+        float max = l.Max();
+        for (int i = 0; i < 50; i++)
+        {
+            Assert.True(l[c.Sample(l)] >= max + MathF.Log(0.9f));
+        }
+    }
+}
+
+public class ThreadPoolTests
+{
+    [Fact]
+    public void ForCoversEveryIndexOnce()
+    {
+        using var pool = new CpuThreadPool(4);
+        foreach (int count in new[] { 1, 3, 4, 7, 1000 })
+        {
+            var hits = new int[count];
+            pool.For(count, (s, e) =>
+            {
+                for (int i = s; i < e; i++)
+                {
+                    Interlocked.Increment(ref hits[i]);
+                }
+            });
+            Assert.All(hits, h => Assert.Equal(1, h));
+            var dyn = new int[count];
+            pool.ForDynamic(count, 3, (i, _) => Interlocked.Increment(ref dyn[i]));
+            Assert.All(dyn, h => Assert.Equal(1, h));
+        }
+    }
+
+    [Fact]
+    public void WorkerExceptionPropagates()
+    {
+        using var pool = new CpuThreadPool(4);
+        Assert.ThrowsAny<Exception>(() => pool.Run((w, n) =>
+        {
+            if (w == 2)
+            {
+                throw new InvalidOperationException("boom");
+            }
+        }));
+        // The pool stays usable.
+        int sum = 0;
+        pool.Run((w, n) => Interlocked.Add(ref sum, 1));
+        Assert.Equal(4, sum);
+    }
+}
+
+/// <summary>End-to-end tests on Qwen3-0.6B-Q8_0. One engine per class.</summary>
+public sealed class EngineFixture : IDisposable
+{
+    public Engine? Engine { get; }
+
+    public EngineFixture()
+    {
+        if (File.Exists(TestModels.Qwen3_06B))
+        {
+            Engine = Engine.Load(TestModels.Qwen3_06B, new EngineOptions { ContextSize = 512, BatchSize = 128 });
+        }
+    }
+
+    public Engine Require()
+    {
+        Skip.If(Engine == null, $"{TestModels.Qwen3_06B} not found");
+        return Engine!;
+    }
+
+    public void Dispose() => Engine?.Dispose();
+}
+
+public class EndToEndTests(EngineFixture fixture, Xunit.Abstractions.ITestOutputHelper output) : IClassFixture<EngineFixture>
+{
+    /// <summary>llama-simple -m Qwen3-0.6B-Q8_0.gguf -n 32 "The capital of France is" (greedy).</summary>
+    private const string LlamaSimpleReference =
+        " Paris. The capital of France is also the capital of the Republic of France. The capital of France is also the capital of the European Union. The capital of";
+
+    [SkippableFact]
+    public void GreedyMatchesLlamaSimple()
+    {
+        Engine engine = fixture.Require();
+        using Session s = engine.CreateSession();
+        List<int> prompt = engine.Tokenizer.Encode("The capital of France is");
+        Assert.Equal([785, 6722, 315, 9625, 374], prompt);
+        string text = string.Concat(s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 32 }).Select(p => p.Text));
+        output.WriteLine(text);
+        Assert.Equal(LlamaSimpleReference, text);
+        Assert.Equal(FinishReason.Length, s.LastStats.FinishReason);
+    }
+
+    [SkippableFact]
+    public void LastTokenLogitsMatchLlamaCpp()
+    {
+        // llama-eval-callback, same prompt: result_output starts 4.9821, 8.0272, 3.1938 (4.9601, 7.9955, 3.1769 with -fa off).
+        // Per-layer sums agree to ~0.1%; the residual stream carries outliers in the thousands, so final logits
+        // move by a few tenths, the same order as llama.cpp's own flash-attention on/off spread on other tokens.
+        Engine engine = fixture.Require();
+        using Session s = engine.CreateSession();
+        float[] logits = s.Sync([785, 6722, 315, 9625, 374], out _);
+        output.WriteLine($"{logits[0]} {logits[1]} {logits[2]}");
+        Assert.Equal(4.9821, logits[0], 0.3);
+        Assert.Equal(8.0272, logits[1], 0.3);
+        Assert.Equal(3.1938, logits[2], 0.3);
+        Assert.Equal(12095, Array.IndexOf(logits, logits.Max())); // " Paris"
+    }
+
+    [SkippableFact]
+    public void SyncReusesCommonPrefixAndMatchesFullEval()
+    {
+        Engine engine = fixture.Require();
+        List<int> a = engine.Tokenizer.Encode("The quick brown fox jumps over the lazy dog. The quick brown fox");
+        List<int> b = engine.Tokenizer.Encode("The quick brown fox jumps over the lazy dog. A slow green turtle");
+        using Session s = engine.CreateSession();
+        s.Sync(a, out int reused);
+        Assert.Equal(0, reused);
+        float[] incremental = s.Sync(b, out reused);
+        int lcp = a.Zip(b).TakeWhile(p => p.First == p.Second).Count();
+        Assert.Equal(lcp, reused);
+        Assert.Equal(b, s.Tokens);
+
+        using Session fresh = engine.CreateSession();
+        float[] full = fresh.Sync(b, out _);
+        float maxDiff = full.Zip(incremental).Max(p => MathF.Abs(p.First - p.Second));
+        output.WriteLine($"max |logit diff| incremental vs full: {maxDiff}");
+        Assert.True(maxDiff < 0.05f, $"max diff {maxDiff}");
+        Assert.Equal(Array.IndexOf(full, full.Max()), Array.IndexOf(incremental, incremental.Max()));
+
+        // Same prompt again: nothing to evaluate.
+        s.Sync(b, out reused);
+        Assert.Equal(b.Count, reused);
+    }
+
+    [SkippableFact]
+    public void ContextOverflowStopsWithLength()
+    {
+        Fixture06();
+        using Engine small = Engine.Load(TestModels.Qwen3_06B, new EngineOptions { ContextSize = 24 });
+        using Session s = small.CreateSession();
+        List<int> prompt = small.Tokenizer.Encode("Count from one to one hundred: one, two, three,");
+        var pieces = s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 1000 }).ToList();
+        Assert.Equal(FinishReason.Length, s.LastStats.FinishReason);
+        Assert.Equal(24, s.Kv.Length);
+        Assert.Equal(24 - prompt.Count + 1, s.LastStats.GeneratedTokens);
+    }
+
+    [SkippableFact]
+    public async Task ChatStopsOnImEndAndCancels()
+    {
+        Engine engine = fixture.Require();
+        using Session s = engine.CreateSession();
+        var options = new ChatOptions { EnableThinking = false, Generation = new GenerationOptions { MaxTokens = 64, RenderSpecial = false } };
+        string reply = "";
+        await foreach (TokenPiece p in s.ChatAsync([Tokenizer.ChatMessage.User("Reply with just the word: yes")], SamplingOptions.Greedy, options))
+        {
+            reply += p.Text;
+        }
+        output.WriteLine(reply);
+        Assert.Equal(FinishReason.Stop, s.LastStats.FinishReason);
+        Assert.Contains("yes", reply, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<|im_end|>", reply);
+
+        using var cts = new CancellationTokenSource();
+        int n = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (TokenPiece p in s.ChatAsync([Tokenizer.ChatMessage.User("Write a long story.")], SamplingOptions.Greedy, options, cts.Token))
+            {
+                if (++n == 3)
+                {
+                    cts.Cancel();
+                }
+            }
+        });
+        Assert.Equal(3, n);
+    }
+
+    private static void Fixture06() => TestModels.Require(TestModels.Qwen3_06B);
+}
