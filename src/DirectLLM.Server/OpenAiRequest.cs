@@ -15,6 +15,9 @@ internal sealed record GenerationRequest
     public bool Stream { get; init; }
     public bool IncludeUsage { get; init; }
 
+    /// <summary>Reuse the KV cache prefix of earlier requests (llama.cpp's cache_prompt); false starts from an empty cache.</summary>
+    public bool CachePrompt { get; init; } = true;
+
     /// <summary>Split &lt;think&gt; blocks into reasoning_content (chat only).</summary>
     public bool ParseThinking { get; init; }
 
@@ -202,6 +205,7 @@ internal static class OpenAiRequest
             Stop = ParseStop(body),
             Stream = stream,
             IncludeUsage = includeUsage,
+            CachePrompt = GetBool(body, "cache_prompt") ?? true,
         };
     }
 
