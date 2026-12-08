@@ -384,6 +384,9 @@ public sealed class GpuExpertCache : IDisposable
         return _lru[0];
     }
 
+    /// <summary>The (layer, expert) of an LRU key of <paramref name="layer"/>'s LRU (see <see cref="LruFor"/>).</summary>
+    public (int Layer, int Expert) KeyOwner(int layer, int key) => PerLayer ? (layer, key) : (key / _nExp, key % _nExp);
+
     public ExpertPages Pages { get; }
     public ulong SlotBytes { get; }
     public int SlotsPerPage { get; }
@@ -455,13 +458,21 @@ public sealed unsafe class GpuMoeShared : IDisposable
             Down = Track(d.CreateBuffer((ulong)pairs * (ulong)c.EmbeddingLength * 4, GpuBufferKind.Device, "moe-down"));
             Table = Track(d.CreateBuffer(OrderOffset + (ulong)pairs * 4, GpuBufferKind.HostVisible, "moe-table"));
             Extra = Track(d.CreateBuffer((ulong)b * (ulong)c.EmbeddingLength * 4, GpuBufferKind.HostVisible, "moe-extra"));
-            Readback = Track(d.CreateBuffer((ulong)pairs * 8 + (ulong)b * (ulong)c.EmbeddingLength * 4,
-                GpuBufferKind.Readback, "moe-readback"));
+            TableReadbackOffset = (ulong)pairs * 8 + (ulong)b * (ulong)c.EmbeddingLength * 4;
+            Readback = Track(d.CreateBuffer(TableReadbackOffset + (ulong)pairs * 4, GpuBufferKind.Readback,
+                "moe-readback"));
             if (options.Mode == ExpertMode.Cache)
             {
                 bool perLayer = options.PerLayerCache ?? options.CacheSlots < 2 * gpuLayers * k;
                 Cache = Track(new GpuExpertCache(d, options.CacheSlots, maxSlot, c.LayerCount, nExp, options.MaxPageBytes,
                     perLayer ? gpuLayers : 0));
+                // Slot map for decode: every (layer, expert) starts uncached.
+                SlotMap = Track(d.CreateBuffer((ulong)c.LayerCount * (ulong)nExp * 4, GpuBufferKind.Device, "moe-slot-map"));
+                var skip = new uint[c.LayerCount * nExp];
+                Array.Fill(skip, ExpertPages.Skip);
+                d.Upload(SlotMap, skip.AsSpan());
+                MapStaging = Track(d.CreateBuffer(MapStagingEntries * 4, GpuBufferKind.HostVisible, "moe-map-staging"));
+                GpuTable = Track(d.CreateBuffer((ulong)pairs * 4, GpuBufferKind.Device, "moe-gpu-table"));
             }
             if (options.Mode != ExpertMode.Cpu)
             {
@@ -513,6 +524,70 @@ public sealed unsafe class GpuMoeShared : IDisposable
     public GpuExpertCache? Cache { get; }
     public ExpertUploader? Uploader { get; }
 
+    /// <summary>Cache mode: the slot of every (layer, expert) on the GPU (<see cref="ExpertPages.Skip"/> = not
+    /// cached), kept in step with the LRU by <see cref="AllocateSlot"/> / <see cref="InvalidateSlot"/>; decode maps
+    /// routed ids to slots with it (moe_map) without a host round trip.</summary>
+    public GpuBuffer? SlotMap { get; }
+
+    /// <summary>Decode slot table written by moe_map (device memory, so no host write can race the GPU).</summary>
+    public GpuBuffer? GpuTable { get; }
+
+    /// <summary>Byte offset of the copy of <see cref="GpuTable"/> in <see cref="Readback"/>.</summary>
+    public ulong TableReadbackOffset { get; }
+
+    private const int MapStagingEntries = 16384;
+    private GpuBuffer? MapStaging { get; }
+    private int _mapNext;
+
+    /// <summary>Records map[layer][expert] = slot (ordered with the GPU work around it).</summary>
+    private void MapSet(int layer, int expert, uint slot)
+    {
+        GpuBuffer staging = MapStaging!;
+        GpuDevice device = Gpu.Device;
+        if (_mapNext == MapStagingEntries)
+        {
+            // The ring wrapped: earlier entries may still be pending copies.
+            if (staging.Epoch == device.OpenEpoch)
+            {
+                Gpu.Submit("moe map");
+            }
+            device.Wait(staging.LastUseFence);
+            _mapNext = 0;
+        }
+        ((uint*)staging.MappedPointer)[_mapNext] = slot;
+        int nExp = Gpu.Config.ExpertCount;
+        device.Copy(SlotMap!.Slice((ulong)(layer * nExp + expert) * 4, 4), staging.Slice((ulong)_mapNext * 4, 4));
+        _mapNext++;
+    }
+
+    /// <summary>Takes a cache slot for (layer, expert) (see <see cref="ExpertSlotLru.Allocate"/>) and updates the
+    /// slot map for it and for the evicted expert. Returns the global slot, or -1.</summary>
+    public int AllocateSlot(int layer, int expert, bool scan = false)
+    {
+        GpuExpertCache cache = Cache!;
+        ExpertSlotLru lru = cache.LruFor(layer, out int slotBase, out int keyBase);
+        int slot = lru.Allocate(keyBase + expert, out int evicted, scan);
+        if (slot < 0)
+        {
+            return -1;
+        }
+        if (evicted >= 0)
+        {
+            (int el, int ee) = cache.KeyOwner(layer, evicted);
+            MapSet(el, ee, ExpertPages.Skip);
+        }
+        MapSet(layer, expert, (uint)(slotBase + slot));
+        return slotBase + slot;
+    }
+
+    /// <summary>Forgets (layer, expert) in the cache (e.g. its upload failed).</summary>
+    public void InvalidateSlot(int layer, int expert)
+    {
+        ExpertSlotLru lru = Cache!.LruFor(layer, out _, out int keyBase);
+        lru.Invalidate(keyBase + expert);
+        MapSet(layer, expert, ExpertPages.Skip);
+    }
+
     /// <summary>Records the GPU copies of finished background uploads and enters them into the cache (a later
     /// layer or token may hit them). <paramref name="wait"/> also waits for the ones in flight.</summary>
     public void CommitUploads(bool wait)
@@ -523,24 +598,23 @@ public sealed unsafe class GpuMoeShared : IDisposable
         }
         while (Uploader.TryTakeCompleted(wait, out int layer, out int expert, out GpuBufferRange staging))
         {
-            ExpertSlotLru lru = Cache.LruFor(layer, out int slotBase, out int keyBase);
-            int key = keyBase + expert;
-            if (lru.Find(key) >= 0)
+            ExpertSlotLru lru = Cache.LruFor(layer, out _, out int keyBase);
+            if (lru.Find(keyBase + expert) >= 0)
             {
                 continue; // uploaded meanwhile by a synchronous miss
             }
-            int slot = lru.Allocate(key, out _);
+            int slot = AllocateSlot(layer, expert);
             if (slot < 0)
             {
                 continue; // every slot pinned: drop it
             }
             try
             {
-                Gpu.Device.Copy(Cache.SlotRange(slotBase + slot).Slice(0, staging.Length), staging);
+                Gpu.Device.Copy(Cache.SlotRange(slot).Slice(0, staging.Length), staging);
             }
             catch
             {
-                lru.Invalidate(key);
+                InvalidateSlot(layer, expert);
                 throw;
             }
             Stats.UploadedBytes += (long)staging.Length;
@@ -552,7 +626,8 @@ public sealed unsafe class GpuMoeShared : IDisposable
         Gpu.PendingWorkDiscarded -= OnPendingWorkDiscarded;
         Uploader?.Dispose();
         Cache?.Dispose();
-        foreach (GpuBuffer? x in new[] { Logits, Ids, Weights, GateUp, Act, Down, Table, Extra, Readback })
+        foreach (GpuBuffer? x in new[] { Logits, Ids, Weights, GateUp, Act, Down, Table, Extra, Readback, SlotMap,
+                     MapStaging, GpuTable })
         {
             x?.Dispose();
         }
@@ -664,6 +739,18 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             return;
         }
 
+        if (_slotOf.Length < nExp)
+        {
+            _slotOf = new int[nExp];
+            _onCpu = new bool[nExp];
+            _passOf = new int[nExp];
+        }
+        if (Mode == ExpertMode.Cache && !gemm && n == 1 && _m.Options.DecodeMissPolicy == ExpertMissPolicy.Cpu)
+        {
+            RunDecodeMapped(hidden);
+            return;
+        }
+
         // Read back the routing (and the normalized input when misses may run on the CPU).
         ExpertMissPolicy policy = n == 1 ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
         bool needNorm = Mode == ExpertMode.Cpu || (Mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
@@ -693,12 +780,6 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _plan.Build(_ids, n, k, nExp);
 
         // Resolve every distinct expert to a slot, or to the CPU.
-        if (_slotOf.Length < nExp)
-        {
-            _slotOf = new int[nExp];
-            _onCpu = new bool[nExp];
-            _passOf = new int[nExp];
-        }
         int cpuExperts = 0;
         ReadOnlySpan<int> distinct = _plan.Experts;
         if (Mode == ExpertMode.Cpu)
@@ -782,6 +863,97 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _b.EndLayer(n);
     }
 
+    /// <summary>Decode with the slot cache and CPU misses: the GPU maps the routed ids to slots itself (moe_map over
+    /// the slot map) and computes the cached experts while the host reads the routing back, so the per-layer host
+    /// round trip overlaps the expert kernels instead of stalling the GPU. The host then computes the experts the GPU
+    /// skipped (not cached), adds them through the combine, and queues background uploads for some of them.</summary>
+    private void RunDecodeMapped(HiddenState hidden)
+    {
+        ModelConfig c = _b.Config;
+        const int n = 1;
+        int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
+        int pairs = n * k;
+        GpuKernels kr = _b.Kernels;
+        GpuDevice device = _b.Device;
+        GpuBuffer table = _m.GpuTable!;
+        kr.MoeMap(_m.Ids, _m.SlotMap!, Layer * nExp, nExp, table, pairs);
+        ulong idBytes = (ulong)pairs * 4, normBytes = (ulong)n * (ulong)nEmbd * 4;
+        ulong wOff = (ulong)_m.MaxPairs * 4, nOff = (ulong)_m.MaxPairs * 8, tOff = _m.TableReadbackOffset;
+        device.Copy(_m.Readback.Slice(0, idBytes), _m.Ids.Slice(0, idBytes));
+        device.Copy(_m.Readback.Slice(wOff, idBytes), _m.Weights.Slice(0, idBytes));
+        device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
+        device.Copy(_m.Readback.Slice(tOff, idBytes), table.Slice(0, idBytes));
+        long ts = CpuProfiler.Start();
+        ulong routeFence = _b.Submit("moe route");
+        RecordExperts(_m.Cache!.Pages, table, n, gemm: false, tiles: 0, bm: 0);
+        _b.Submit("moe experts");
+        CpuProfiler.Stop("moe.submit-route", ts);
+        long t0 = CpuProfiler.Start();
+        _b.WaitSpin(routeFence);
+        CpuProfiler.Stop("gpu.wait-route", t0);
+        _m.Stats.Syncs++;
+        if (_ids.Length < pairs)
+        {
+            _ids = new int[pairs];
+            _weights = new float[pairs];
+        }
+        new ReadOnlySpan<int>(_m.Readback.MappedPointer, pairs).CopyTo(_ids);
+        new ReadOnlySpan<float>(_m.Readback.MappedPointer + wOff, pairs).CopyTo(_weights);
+        uint* gpuTable = (uint*)(_m.Readback.MappedPointer + tOff);
+        _plan.Build(_ids, n, k, nExp);
+
+        // The GPU's table decides what it computed; the LRU only learns the uses (recency).
+        ExpertSlotLru lru = _m.Cache.LruFor(Layer, out _, out int keyBase);
+        lru.BeginBatch();
+        ReadOnlySpan<int> distinct = _plan.Experts;
+        foreach (int e in distinct)
+        {
+            _slotOf[e] = -1;
+            _onCpu[e] = true;
+        }
+        for (int p = 0; p < pairs; p++)
+        {
+            if (gpuTable[p] != ExpertPages.Skip)
+            {
+                _slotOf[_ids[p]] = (int)gpuTable[p];
+                _onCpu[_ids[p]] = false;
+            }
+        }
+        int misses = 0;
+        foreach (int e in distinct)
+        {
+            if (_onCpu[e])
+            {
+                misses++;
+            }
+            else
+            {
+                lru.TryHit(keyBase + e, out _);
+            }
+        }
+        _m.Stats.Hits += distinct.Length - misses;
+        _m.Stats.Misses += misses;
+
+        GpuBufferRange? extra = null;
+        if (misses > 0)
+        {
+            RequestBackgroundUploads();
+            _cpuPlan.Build(_ids, n, k, nExp, e => _onCpu[e]);
+            float* x = (float*)(_m.Readback.MappedPointer + nOff);
+            float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
+            long t1 = CpuProfiler.Start();
+            _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
+            CpuProfiler.Stop("moe.cpu-experts", t1);
+            // The previous layer's combine, the last reader of Extra, ran before the route fence.
+            Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
+            extra = _m.Extra.Slice(0, normBytes);
+            _m.Stats.CpuExperts += misses;
+        }
+        kr.MoeCombine(_m.Down, _m.Weights, table, extra, _b.Hidden, n, nEmbd, k);
+        hidden.MarkOnDevice(_b);
+        _b.EndLayer(n);
+    }
+
     /// <summary>Hits, then misses: upload (policy and free slots permitting) or CPU. Returns the CPU expert count.
     /// With <paramref name="passes"/> (prefill, Upload policy), a cache too small for the layer's experts runs the
     /// layer in passes: when every slot is pinned, the experts resolved so far are recorded, the batch restarts
@@ -825,14 +997,14 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             {
                 continue;
             }
-            int slot = uploads > 0 ? lru.Allocate(keyBase + e, out _, scan) : -1;
+            int slot = uploads > 0 ? _m.AllocateSlot(Layer, e, scan) : -1;
             if (slot < 0 && uploads > 0 && passes && inPass > 0)
             {
                 RecordPass(pages);
                 _pass++;
                 inPass = 0;
                 lru.BeginBatch();
-                slot = lru.Allocate(keyBase + e, out _, scan);
+                slot = _m.AllocateSlot(Layer, e, scan);
             }
             if (slot < 0)
             {
@@ -844,14 +1016,13 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             ExpertWeights w = _experts.Get(e);
             try
             {
-                _m.Uploader!.Upload(cache.SlotRange(slotBase + slot), w);
+                _m.Uploader!.Upload(cache.SlotRange(slot), w);
             }
             catch
             {
-                lru.Invalidate(keyBase + e); // the slot holds no valid copy of the expert
+                _m.InvalidateSlot(Layer, e); // the slot holds no valid copy of the expert
                 throw;
             }
-            slot += slotBase;
             _m.Stats.UploadedBytes += w.Bytes;
             _slotOf[e] = slot;
             _onCpu[e] = false;
