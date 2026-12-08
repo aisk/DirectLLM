@@ -33,6 +33,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(ExpertMode.Cache, ExpertMissPolicy.Upload, 64)]
     [InlineData(ExpertMode.Cache, ExpertMissPolicy.Cpu, 16)]
     [InlineData(ExpertMode.Cache, ExpertMissPolicy.Upload, 16)]
+    [InlineData(ExpertMode.Cache, ExpertMissPolicy.Cpu, 3)] // fewer slots than GPU layers: no per-layer partitions
     [InlineData(ExpertMode.Cpu, ExpertMissPolicy.Upload, 0)]
     public void MoeBlockMatchesCpu(ExpertMode mode, ExpertMissPolicy policy, int slots)
     {

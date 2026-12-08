@@ -338,6 +338,11 @@ public sealed class GpuExpertCache : IDisposable
             Dispose();
             throw;
         }
+        if (partitions > slots)
+        {
+            throw new ArgumentException($"{slots} slots cannot be split into {partitions} per-layer partitions",
+                nameof(partitions));
+        }
         if (partitions > 0)
         {
             // One LRU per layer over its share of the slots: no layer can evict another's experts.
@@ -347,7 +352,7 @@ public sealed class GpuExpertCache : IDisposable
             {
                 int n = slots / partitions + (i < slots % partitions ? 1 : 0);
                 _slotBase[i + 1] = _slotBase[i] + n;
-                _lru[i] = new ExpertSlotLru(Math.Max(1, n), nExp);
+                _lru[i] = new ExpertSlotLru(n, nExp);
             }
             _nExp = 0;
         }
@@ -463,7 +468,9 @@ public sealed unsafe class GpuMoeShared : IDisposable
                 "moe-readback"));
             if (options.Mode == ExpertMode.Cache)
             {
-                bool perLayer = options.PerLayerCache ?? options.CacheSlots < 2 * gpuLayers * k;
+                // Per-layer partitions need a slot for every layer; with fewer, the global LRU still works.
+                bool perLayer = (options.PerLayerCache ?? options.CacheSlots < 2 * gpuLayers * k)
+                    && options.CacheSlots >= gpuLayers;
                 Cache = Track(new GpuExpertCache(d, options.CacheSlots, maxSlot, c.LayerCount, nExp, options.MaxPageBytes,
                     perLayer ? gpuLayers : 0));
                 // Slot map for decode: every (layer, expert) starts uncached.
