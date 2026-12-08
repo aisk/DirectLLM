@@ -9,7 +9,18 @@ namespace DirectLLM.Tests;
 /// The reference file is generated on first use and cached in the temp directory.</summary>
 public class ParityTests(ITestOutputHelper output)
 {
-    private static string ReferenceFile(string model, int ctx, int chunks)
+    private static readonly object ReferenceLock = new();
+
+    /// <summary>Serialized: CPU and GPU parity tests may ask for the same file concurrently.</summary>
+    internal static string ReferenceFile(string model, int ctx, int chunks)
+    {
+        lock (ReferenceLock)
+        {
+            return ReferenceFileLocked(model, ctx, chunks);
+        }
+    }
+
+    private static string ReferenceFileLocked(string model, int ctx, int chunks)
     {
         string perplexity = TestModels.RequireTool("llama-perplexity.exe");
         string corpus = TestModels.DataFile("parity_corpus.txt"); // excerpt of the llama.cpp README
@@ -38,15 +49,25 @@ public class ParityTests(ITestOutputHelper output)
         return file;
     }
 
-    private ParityReport Run(string model, int ctx, int chunks)
+    internal static ParityReport Run(ITestOutputHelper output, string model, int ctx, int chunks,
+        ComputeBackend backend = ComputeBackend.Cpu, int gpuLayers = -1)
     {
         TestModels.Require(model);
         var reference = new LlamaLogitsFile(ReferenceFile(model, ctx, chunks));
-        using Engine engine = Engine.Load(model, new EngineOptions { ContextSize = ctx, BatchSize = ctx, Backend = ComputeBackend.Cpu });
+        using Engine engine = Engine.Load(model, new EngineOptions
+        {
+            ContextSize = ctx, BatchSize = ctx, Backend = backend, GpuLayers = gpuLayers, Log = output.WriteLine,
+        });
+        if (backend == ComputeBackend.Gpu)
+        {
+            Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        }
         ParityReport r = LogitsParity.Compare(engine, reference);
-        output.WriteLine($"{Path.GetFileName(model)}: {r}");
+        output.WriteLine($"{Path.GetFileName(model)} [{engine.DeviceSummary}]: {r}");
         return r;
     }
+
+    private ParityReport Run(string model, int ctx, int chunks) => Run(output, model, ctx, chunks);
 
     /// <summary>Thresholds sit well above the spread llama.cpp shows against itself with flash attention on vs off
     /// (0.6B: mean KL 2e-3, median 3e-4, top-1 99.6%).</summary>
@@ -65,6 +86,39 @@ public class ParityTests(ITestOutputHelper output)
     {
         Skip.IfNot(Environment.GetEnvironmentVariable("DLLM_SLOW_TESTS") == "1", "set DLLM_SLOW_TESTS=1");
         ParityReport r = Run(TestModels.Qwen3_8B, 256, 1);
+        Assert.True(r.Top1Agreement >= 0.97, r.ToString());
+        Assert.True(r.MedianKl < 1e-3, r.ToString());
+    }
+}
+
+/// <summary>Teacher-forced parity of the GPU path against llama.cpp: every layer on the GPU, and a GPU prefix with a
+/// CPU suffix (the hidden state crosses devices once per forward). The GPU path uses fp32 activations where
+/// llama.cpp's CPU path quantizes them (Q8_0/Q8_K), so it is not bit-identical, but stays within the same bounds as
+/// the CPU path.</summary>
+[Collection("gpu")]
+public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
+{
+    [SkippableTheory]
+    [InlineData(-1)]
+    [InlineData(14)]
+    public void Qwen3_06B_TeacherForcedLogits(int gpuLayers)
+    {
+        gpu.Require();
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen3_06B, 256, 2, ComputeBackend.Gpu, gpuLayers);
+        Assert.True(r.Top1Agreement >= 0.98, r.ToString());
+        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        Assert.True(r.MeanKl < 5e-3, r.ToString());
+    }
+
+    /// <summary>Slow (generates the llama.cpp reference on first use): set DLLM_SLOW_TESTS=1.</summary>
+    [SkippableTheory]
+    [InlineData(-1)]
+    [InlineData(18)]
+    public void Qwen3_8B_TeacherForcedLogits(int gpuLayers)
+    {
+        Skip.IfNot(Environment.GetEnvironmentVariable("DLLM_SLOW_TESTS") == "1", "set DLLM_SLOW_TESTS=1");
+        gpu.Require();
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen3_8B, 256, 1, ComputeBackend.Gpu, gpuLayers);
         Assert.True(r.Top1Agreement >= 0.97, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
     }

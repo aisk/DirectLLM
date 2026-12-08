@@ -123,6 +123,19 @@ internal static unsafe class QuantRandom
         return x;
     }
 
+    /// <summary>sqrt(sum (a - b)^2 / sum b^2).</summary>
+    public static double RmsRelError(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    {
+        double num = 0, den = 1e-30;
+        for (int i = 0; i < a.Length; i++)
+        {
+            double d = (double)a[i] - b[i];
+            num += d * d;
+            den += (double)b[i] * b[i];
+        }
+        return Math.Sqrt(num / den);
+    }
+
     /// <summary>max |a - b| / max |b|.</summary>
     public static double RelError(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
     {
