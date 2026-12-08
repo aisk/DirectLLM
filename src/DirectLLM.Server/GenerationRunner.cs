@@ -11,6 +11,10 @@ internal static class GenerationRunner
     public static async Task<GenerationResult> RunAsync(Session session, GenerationRequest req, Func<TextDelta, ValueTask> onDelta,
         CancellationToken ct)
     {
+        if (!req.CachePrompt)
+        {
+            session.Clear();
+        }
         var stop = new StopStringFilter(req.Stop);
         ThinkParser? think = req.ParseThinking ? new ThinkParser(req.StartInReasoning) : null;
         var content = new StringBuilder();
