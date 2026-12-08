@@ -6,6 +6,7 @@ using DirectLLM.Gpu;
 // and prefill GEMM TFLOPS. Times whole regions of many back-to-back dispatches
 // (no per-kernel profiling barriers). Usage:
 //   dotnet run -c Release --project tools/GpuBench -- [matvec] [gemm] [--m 512] [--types Q4_K,Q6_K]
+var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
 var sections = args.Where(a => !a.StartsWith("--")).ToHashSet();
 int gemmM = 512;
 GgmlType[] types = [GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q8_0, GgmlType.F16];
@@ -25,6 +26,11 @@ if (sections.Count == 0)
     sections = ["matvec", "gemm"];
 }
 
+if (Environment.GetEnvironmentVariable("BENCH_MV") is string mv)
+{
+    int[] v = mv.Split(',').Select(int.Parse).ToArray();
+    GpuKernels.TuneHook = (t, nIn, nOut) => (v[0], v[1], v[2]);
+}
 using var gpu = new GpuDevice(new GpuDeviceOptions { AdapterIndex = -1 });
 var kernels = new GpuKernels(gpu);
 var rng = new Random(1);
@@ -173,20 +179,57 @@ if (sections.Contains("record"))
     gpu.Upload(nw, RandomFloats(nEmbd).AsSpan());
     gpu.Upload(hidden, RandomFloats(nEmbd).AsSpan());
     gpu.Upload(qkn, RandomFloats(2 * hd).AsSpan());
-    void Layer(int pos)
+    void Layer(int pos) => DecodeLayer(wq, wk, wv, wo, wg, wu, wd, GgmlType.Q6_K, pos);
+    void DecodeLayer(GpuBuffer wq, GpuBuffer wk, GpuBuffer wv, GpuBuffer wo, GpuBuffer wg, GpuBuffer wu, GpuBuffer wd,
+        GgmlType vdType, int pos)
     {
-        kernels.RmsNorm(hidden, nw, norm, 1, nEmbd, 1e-6f);
+        if (!skip.Contains("rms")) kernels.RmsNorm(hidden, nw, norm, 1, nEmbd, 1e-6f);
         kernels.MatVec(GgmlType.Q4_K, wq, nEmbd, qDim, norm, q);
         kernels.MatVec(GgmlType.Q4_K, wk, nEmbd, kvDim, norm, k);
-        kernels.MatVec(GgmlType.Q6_K, wv, nEmbd, kvDim, norm, v);
-        kernels.QkNormRope(q, k, v, qkn, rope, kc, vc, 1, pos, 32, 8, hd, 1e-6f, true);
-        kernels.Attention(q, kc, vc, att, part, 65536, 1, pos, 32, 8, hd);
+        kernels.MatVec(vdType, wv, nEmbd, kvDim, norm, v);
+        if (!skip.Contains("qk")) kernels.QkNormRope(q, k, v, qkn, rope, kc, vc, 1, pos, 32, 8, hd, 1e-6f, true);
+        if (!skip.Contains("attn")) kernels.Attention(q, kc, vc, att, part, 65536, 1, pos, 32, 8, hd);
         kernels.MatVec(GgmlType.Q4_K, wo, qDim, nEmbd, att, hidden, accumulate: true);
-        kernels.RmsNorm(hidden, nw, norm, 1, nEmbd, 1e-6f);
+        if (!skip.Contains("rms")) kernels.RmsNorm(hidden, nw, norm, 1, nEmbd, 1e-6f);
         kernels.MatVec(GgmlType.Q4_K, wg, nEmbd, nFf, norm, g);
         kernels.MatVec(GgmlType.Q4_K, wu, nEmbd, nFf, norm, u);
-        kernels.SiluMul(g, u, nFf);
-        kernels.MatVec(GgmlType.Q6_K, wd, nFf, nEmbd, g, hidden, accumulate: true);
+        if (!skip.Contains("silu")) kernels.SiluMul(g, u, nFf);
+        kernels.MatVec(vdType, wd, nFf, nEmbd, g, hidden, accumulate: true);
+    }
+    if (sections.Contains("decode"))
+    {
+        // GPU time of one cold 8B decode token: 36 layers of distinct weights (Q4_K_M mix: v/down Q6_K in every
+        // other layer) plus the Q6_K head, as one timed submission.
+        var lw = new List<GpuBuffer[]>();
+        for (int l = 0; l < layers; l++)
+        {
+            GgmlType vd = l % 2 == 0 ? GgmlType.Q6_K : GgmlType.Q4_K;
+            lw.Add([W(GgmlType.Q4_K, nEmbd, qDim), W(GgmlType.Q4_K, nEmbd, kvDim), W(vd, nEmbd, kvDim),
+                W(GgmlType.Q4_K, qDim, nEmbd), W(GgmlType.Q4_K, nEmbd, nFf), W(GgmlType.Q4_K, nEmbd, nFf),
+                W(vd, nFf, nEmbd)]);
+        }
+        using GpuBuffer head = W(GgmlType.Q6_K, nEmbd, 151936);
+        using GpuBuffer logits = F(151936, "logits");
+        void Run()
+        {
+            for (int l = 0; l < layers; l++)
+            {
+                GpuBuffer[] x = lw[l];
+                DecodeLayer(x[0], x[1], x[2], x[3], x[4], x[5], x[6], l % 2 == 0 ? GgmlType.Q6_K : GgmlType.Q4_K, 300);
+            }
+            kernels.RmsNorm(hidden, nw, norm, 1, nEmbd, 1e-6f);
+            kernels.MatVec(GgmlType.Q6_K, head, nEmbd, 151936, norm, logits);
+        }
+        TimeRegion(Run, 1);
+        double ms = TimeRegion(Run, 7);
+        Console.WriteLine($"decode: {ms:F2} ms GPU per token ({1000 / ms:F1} tok/s upper bound)");
+        foreach (GpuBuffer[] x in lw)
+        {
+            foreach (GpuBuffer b in x)
+            {
+                b.Dispose();
+            }
+        }
     }
     void Token(int pos)
     {

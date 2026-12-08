@@ -175,7 +175,7 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice gpu = fixture.Require();
         var kernels = new GpuKernels(gpu);
         var rng = new Random(1 + (int)type);
-        foreach ((int nIn, int nOut) in new[] { (1024, 301), (4096, 64), (512, 1000) })
+        foreach ((int nIn, int nOut) in new[] { (1024, 301), (4096, 64), (512, 1000), (12288, 37) })
         {
             byte[] w = QuantRandom.Weights(type, nIn, nOut, rng);
             float[] wf = QuantRandom.Dequantize(type, w, nIn, nOut);

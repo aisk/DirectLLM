@@ -92,6 +92,8 @@ public sealed class GpuKernels
         _ => 32,
     };
 
+    public static Func<GgmlType, int, int, (int Tpr, int Nr, int Rpg)?>? TuneHook;
+
     private static readonly string[] MatVecFiles =
         ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl"];
 
@@ -135,6 +137,20 @@ public sealed class GpuKernels
     private static Dictionary<string, string> Defines(params (string Key, object Value)[] pairs) =>
         pairs.ToDictionary(p => p.Key, p => p.Value.ToString()!);
 
+    /// <summary>Threads per row group, rows per thread and row groups per thread group of the matvec kernels for
+    /// rows of <paramref name="units"/> work units (GpuBench, Qwen3-8B shapes on the RX 6800): 64 threads per row
+    /// group and 4 rows per thread; Q6_K rows of 64 units are faster with 32 threads (2 units each); F16 prefers
+    /// 128 threads and one row per thread (its rows are 4x the bytes of Q4_K). Short rows use fewer threads per row
+    /// and several row groups.</summary>
+    private static (int Tpr, int Nr, int Rpg) MatVecShape(GgmlType type, int units) => type switch
+    {
+        GgmlType.F16 when units >= 128 => (128, 1, 1),
+        GgmlType.Q6_K when units is >= 32 and < 128 => (32, 4, 2),
+        _ when units >= 64 => (64, 4, 1),
+        _ when units >= 32 => (32, 4, 4),
+        _ => (16, 4, 8),
+    };
+
     /// <summary>y[o] (+)= sum_i W[o, i] x[i] for one token.</summary>
     public void MatVec(GgmlType type, GpuBufferRange w, int nIn, int nOut, GpuBufferRange x, GpuBufferRange y,
         bool accumulate = false)
@@ -143,12 +159,11 @@ public sealed class GpuKernels
         x.Require((ulong)nIn * 4, "matvec x");
         y.Require((ulong)nOut * 4, "matvec y");
         (int file, int unit, _) = MatVecInfo(type);
-        int units = nIn / unit;
-        // Spike defaults: 64 threads per row group, 4 rows per thread; short rows
-        // (few work units) use fewer threads per row and several row groups.
-        int tpr = units >= 64 ? 64 : units >= 32 ? 32 : 16;
-        int rpg = 64 / tpr * (tpr < 64 ? 2 : 1);
-        const int nr = 4;
+        (int tpr, int nr, int rpg) = MatVecShape(type, nIn / unit);
+        if (TuneHook?.Invoke(type, nIn, nOut) is (int t, int n, int g))
+        {
+            (tpr, nr, rpg) = (t, n, g);
+        }
         ComputeKernel kernel = Kernel(KernelId.MatVec, file, tpr, nr, rpg, accumulate ? 1 : 0);
         int rowsPerGroup = rpg * nr;
         uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup);
@@ -247,7 +262,9 @@ public sealed class GpuKernels
     /// <paramref name="maxSlots"/>.</summary>
     public static (int ChunkLen, int Chunks) AttentionChunks(int lenMax, int n, int nHead, int maxSlots)
     {
-        int byLength = (lenMax + 255) / 256;
+        // Decode has only n_head groups per chunk: one 128-key tile per chunk keeps the GPU busy (each tile is a
+        // serial chain of reductions). Batches have parallelism from their tokens.
+        int byLength = n < 16 ? (lenMax + AttentionTile - 1) / AttentionTile : (lenMax + 255) / 256;
         int byBudget = Math.Max(1, maxSlots / Math.Max(1, n * nHead));
         int chunks = Math.Clamp(byLength, 1, Math.Min(byBudget, 65535));
         int chunkLen = (lenMax + chunks - 1) / chunks;
