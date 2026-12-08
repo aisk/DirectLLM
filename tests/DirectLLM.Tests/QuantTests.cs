@@ -122,6 +122,51 @@ public unsafe class QuantTests
         }
     }
 
+    /// <summary>Q5_K from random fields, checked per element against the reference formula (dequantize_row_q5_K):
+    /// element e is in sub-block sb = e/32 at l = e%32; its low 4 bits are the low (even sb) or high (odd sb) nibble of
+    /// qs[32*(sb/2) + l], its 5th bit is bit sb of qh[l], and y = d*sc[sb]*q - dmin*m[sb].</summary>
+    [Fact]
+    public void Q5_KKnownValues()
+    {
+        var rnd = new Random(55);
+        byte[] sc = Enumerable.Range(0, 8).Select(_ => (byte)rnd.Next(64)).ToArray();
+        byte[] m = Enumerable.Range(0, 8).Select(_ => (byte)rnd.Next(64)).ToArray();
+        sc[7] = 63;
+        m[0] = 63;
+        var b = new byte[176 * 2];
+        for (int blk = 0; blk < 2; blk++)
+        {
+            int o = 176 * blk;
+            PutHalf(b, o, blk == 0 ? 0.5f : -0.125f);
+            PutHalf(b, o + 2, blk == 0 ? 0.25f : 2f);
+            PackScalesK4(sc, m).CopyTo(b, o + 4);
+            for (int i = 0; i < 32 + 128; i++)
+            {
+                b[o + 16 + i] = (byte)rnd.Next(256); // qh[32], then qs[128]
+            }
+        }
+        float[] y = Dequant.Row(GgmlType.Q5_K, b, 512);
+        for (int blk = 0; blk < 2; blk++)
+        {
+            int o = 176 * blk;
+            float d = blk == 0 ? 0.5f : -0.125f, dmin = blk == 0 ? 0.25f : 2f;
+            for (int e = 0; e < 256; e++)
+            {
+                int sb = e / 32, l = e % 32;
+                byte qs = b[o + 48 + 32 * (sb / 2) + l];
+                int low = sb % 2 == 0 ? qs & 0xF : qs >> 4;
+                int high = (b[o + 16 + l] >> sb) & 1;
+                int q = low + 16 * high;
+                float expected = d * sc[sb] * q - dmin * m[sb]; // all terms exact in float
+                Assert.True(expected == y[256 * blk + e], $"block {blk} element {e}: expected {expected}, got {y[256 * blk + e]}");
+            }
+        }
+        // Spot values that pin the layout: the first element of the last sub-block uses sc[7] = 63 and qh bit 7.
+        int q0 = (b[48 + 96] >> 4) + 16 * ((b[16] >> 7) & 1);
+        Assert.Equal(0.5f * 63 * q0 - 0.25f * m[7], y[224]);
+        Assert.Equal(0.5f * sc[0] * ((b[48] & 0xF) + 16 * (b[16] & 1)) - 0.25f * 63, y[0]);
+    }
+
     /// <summary>Inverse of get_scale_min_k4 for 6-bit values.</summary>
     private static byte[] PackScalesK4(byte[] d, byte[] m)
     {
