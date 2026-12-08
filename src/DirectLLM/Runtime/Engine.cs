@@ -74,8 +74,9 @@ public sealed record EngineOptions
 ///
 /// Thread safety: the blocks share per-model scratch (CPU thread pool, native buffers, GPU scratch, the expert cache
 /// and the D3D12 command list), so every forward pass and every KV allocation/release takes <see cref="Gate"/>, an
-/// engine-wide lock. Sessions may be used from different threads; their forward passes run one at a time (a
-/// generation step of one session can interleave with a step of another, but never overlap it).
+/// engine-wide FIFO gate. Sessions may be used from different threads; their forward passes run one at a time, in
+/// arrival order (a generation step of one session can interleave with a step of another, but never overlap it;
+/// <see cref="Session.GenerateAsync"/> waits for its turn without blocking a thread).
 /// <see cref="Dispose"/> cancels running forward passes and waits for the gate, so nothing in use is freed.
 ///
 /// Device loss: when a forward pass fails with <see cref="DeviceRemovedException"/> the engine marks the device
@@ -122,15 +123,15 @@ public sealed class Engine : IDisposable
     /// <summary>Number of completed device recoveries.</summary>
     public int Recoveries { get; private set; }
 
-    /// <summary>Engine-wide lock around forward passes and KV allocation (see the class summary).</summary>
-    public object Gate { get; } = new();
+    /// <summary>Engine-wide FIFO gate around forward passes and KV allocation (see the class summary).</summary>
+    public EngineGate Gate { get; } = new();
 
     /// <summary>Cumulative routed-expert statistics (expert cache hits/misses, uploads), when MoE runs on the GPU.</summary>
     public ExpertStatsSnapshot? ExpertStats
     {
         get
         {
-            lock (Gate)
+            using (Gate.Enter())
             {
                 return Model.ExpertStats?.Snapshot();
             }
@@ -215,7 +216,7 @@ public sealed class Engine : IDisposable
                 }
             }
             catch (Exception e) when ((fallbackToCpu || requested == ComputeBackend.Auto) &&
-                                      e is not OperationCanceledException)
+                                      e is not OperationCanceledException and not ArgumentException)
             {
                 _log($"warning: GPU initialization failed ({e.Message}); running on the CPU");
                 model = null;
@@ -228,7 +229,7 @@ public sealed class Engine : IDisposable
 
     public Session CreateSession()
     {
-        lock (Gate)
+        using (Gate.Enter())
         {
             EnsureReady();
             return new Session(this);
@@ -275,7 +276,7 @@ public sealed class Engine : IDisposable
     /// <paramref name="force"/>.</summary>
     public bool RecoverDevice(bool force = false)
     {
-        lock (Gate)
+        using (Gate.Enter())
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_deviceLost || force)
@@ -313,7 +314,7 @@ public sealed class Engine : IDisposable
     /// <see cref="DeviceRemovedException"/>). Returns false on a CPU-only engine.</summary>
     internal bool SimulateDeviceLoss()
     {
-        lock (Gate)
+        using (Gate.Enter())
         {
             if (FindGpu() is not { } gpu)
             {
@@ -333,7 +334,7 @@ public sealed class Engine : IDisposable
             return;
         }
         _disposeCts.Cancel();
-        lock (Gate)
+        using (Gate.Enter())
         {
             if (_disposed)
             {
