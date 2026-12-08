@@ -242,8 +242,12 @@ public class MoeTests
         Assert.True(PlacementSolver.Solve(inv, Gpu(15.2), Ctx4K with { DecodeMissPolicy = ExpertMissPolicy.Upload })
             .PcieBytesPerToken > 0);
 
+        // 100 slots: two per layer (a quarter of a token's experts hit at best); the CPU experts are estimated
+        // faster, so the solver drops the cache unless it is forced.
         PlacementPlan capped = PlacementSolver.Solve(inv, Gpu(15.2), Ctx4K with { MaxExpertSlots = 100 });
-        Assert.Equal(100, capped.ExpertSlots);
+        Assert.Equal(ExpertMode.Cpu, capped.ExpertMode);
+        Assert.Equal(100, PlacementSolver.Solve(inv, Gpu(15.2),
+            Ctx4K with { MaxExpertSlots = 100, ExpertMode = ExpertMode.Cache }).ExpertSlots);
         Assert.True(capped.EstimatedTokensPerSecond < card16.EstimatedTokensPerSecond);
 
         // Room for the non-expert weights only: experts go to the CPU.
