@@ -3,6 +3,7 @@ using System.Text;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
+using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
 
@@ -144,6 +145,9 @@ public sealed record ModelInventory
                (ulong)rows * (ulong)Config.EmbeddingLength * 4 + (ulong)rows * (ulong)HeadRows * 4;
     }
 
+    /// <summary>Largest expert (gate + up + down) of any layer: the host arena's slot size.</summary>
+    public ulong MaxExpertBytes => ExpertBytes.Length > 0 ? ExpertBytes.Max() : 0;
+
     /// <summary>Weight bytes read per decoded token by layer <paramref name="i"/> (attention + dense FFN or router +
     /// k experts).</summary>
     public ulong ActiveBytes(int i) => AttentionBytes[i] + FfnBytes[i] + MoeSharedBytes[i] +
@@ -179,11 +183,13 @@ public sealed record HardwareInfo
     }
 
     /// <summary>Probes RAM, and VRAM through <paramref name="device"/> (after any hog it holds), and loads the cached
-    /// calibration for this device and <paramref name="threads"/> CPU threads (0 = default), if any.</summary>
-    public static HardwareInfo Probe(GpuDevice? device, int threads = 0)
+    /// calibration for this device and <paramref name="threads"/> CPU threads (0 = default), if any, with the SSD
+    /// rates of the volume holding <paramref name="modelPath"/> (when measured there).</summary>
+    public static HardwareInfo Probe(GpuDevice? device, int threads = 0, string? modelPath = null)
     {
         (ulong avail, ulong total) = Memory();
-        CostModel cost = HardwareCalibration.LoadOrDefault(device, threads > 0 ? threads : Cpu.CpuThreadPool.DefaultThreads);
+        CostModel cost = HardwareCalibration.LoadOrDefault(device, threads > 0 ? threads : Cpu.CpuThreadPool.DefaultThreads)
+            .ForFile(modelPath);
         if (device is null)
         {
             return new HardwareInfo { RamAvailable = avail, RamTotal = total, Cost = cost };
@@ -245,6 +251,13 @@ public sealed record PlanOptions
 
     /// <summary>Sessions whose KV caches the plan reserves VRAM for (each session has its own).</summary>
     public int Sessions { get; init; } = 1;
+
+    /// <summary>Host copy of the routed experts: mmap, arena, or decided by the solver.</summary>
+    public ExpertSource ExpertSource { get; init; } = ExpertSource.Auto;
+
+    /// <summary>Bytes of host RAM for the expert arena (0 = automatic). Setting it selects the arena unless the mmap
+    /// is forced; with it a machine with less RAM can be simulated (reads bypass the page cache).</summary>
+    public long RamBudget { get; init; }
 }
 
 /// <summary>The solver's decision. Dense: the first <see cref="GpuLayers"/> layers on the GPU (like -ngl), the head
@@ -288,6 +301,27 @@ public sealed record PlacementPlan
     /// <summary>The cost model inputs the estimates used (calibrated or defaults).</summary>
     public CostModel CostModel { get; init; } = CostModel.Default;
 
+    /// <summary>Where the host copy of the routed experts lives (Mmap for dense models).</summary>
+    public ExpertSource ExpertSource { get; init; } = ExpertSource.Mmap;
+
+    /// <summary>Host expert arena slots and slot size (Arena source).</summary>
+    public int ArenaSlots { get; init; }
+    public ulong ArenaSlotBytes { get; init; }
+    public ulong ArenaBytes => (ulong)ArenaSlots * ArenaSlotBytes;
+
+    /// <summary>Routed expert bytes the host tiers back (every expert not resident in VRAM).</summary>
+    public ulong HostExpertBytes { get; init; }
+
+    /// <summary>Estimated share of the decode expert lookups that reach the host and are served from RAM (arena or
+    /// page cache) rather than the SSD.</summary>
+    public double EstimatedRamHitRate { get; init; } = 1;
+
+    /// <summary>Estimated bytes read from the SSD per decoded token (expert misses of every tier).</summary>
+    public ulong SsdReadPerToken { get; init; }
+
+    /// <summary>Remarks of the solver (e.g. a RAM budget raised to the minimum).</summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
+
     public bool GpuBeatsCpu => GpuLayers > 0 && EstimatedTokensPerSecond > EstimatedCpuTokensPerSecond;
 
     public ulong TotalBytes => WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes;
@@ -318,7 +352,22 @@ public sealed record PlacementPlan
                 ? $", slot {ExpertSlotBytes / 1024} KiB, est. decode hit rate {EstimatedHitRate:P0}" : ""));
         }
         s.AppendLine($"VRAM: weights {M(WeightBytes)}, experts {M(ExpertVramBytes)}, KV {M(KvBytes)}, scratch {M(ScratchBytes)} = {M(TotalBytes)}");
-        s.AppendLine($"RAM (mmap page cache): {M(RamBytes)} read by the CPU or copied on demand");
+        s.AppendLine($"RAM (mmap page cache): {M(RamBytes - (ExpertSource == ExpertSource.Arena ? HostExpertBytes : 0))} " +
+                     "read by the CPU or copied on demand");
+        if (IsMoe && HostExpertBytes > 0)
+        {
+            s.AppendLine(ExpertSource == ExpertSource.Arena
+                ? $"RAM arena: {ArenaSlots} slots of {ArenaSlotBytes / 1024} KiB = {M(ArenaBytes)} for {M(HostExpertBytes)} of experts, " +
+                  $"est. hit rate {EstimatedRamHitRate:P0} of the host lookups"
+                : $"Experts on the host: {M(HostExpertBytes)} through the mmap (page cache), est. hit rate {EstimatedRamHitRate:P0}");
+            s.AppendLine($"SSD: est. {M(SsdReadPerToken)} per decoded token at {CostModel.SsdRandomBandwidth / 1e6:F0} MB/s " +
+                         $"= {SsdReadPerToken / CostModel.SsdRandomBandwidth * 1e3:F1} ms" +
+                         (ExpertSource == ExpertSource.Arena ? " (unbuffered reads)" : ""));
+        }
+        foreach (string note in Notes)
+        {
+            s.AppendLine("Note: " + note);
+        }
         s.AppendLine($"Per decoded token: VRAM read {M(VramReadPerToken)}, PCIe upload {M(PcieBytesPerToken)}, RAM read {M(RamReadPerToken)}");
         s.AppendLine($"Cost model: {CostModel}");
         s.Append($"Estimated decode: {EstimatedTokensPerSecond:F1} tok/s (CPU only: {EstimatedCpuTokensPerSecond:F1} tok/s) -> " +
@@ -391,6 +440,39 @@ public static class PlacementSolver
         ulong Pcie)
     {
         public double TokensPerSecond => Seconds > 0 ? 1 / Seconds : 0;
+
+        /// <summary>Expert bytes read from the SSD per token.</summary>
+        public ulong SsdRead { get; init; }
+
+        /// <summary>Share of the host expert lookups served from RAM.</summary>
+        public double RamHitRate { get; init; } = 1;
+    }
+
+    /// <summary>The mmap source is chosen while the host experts and the other host-read weights take at most this
+    /// share of the free RAM; above it the arena (a fixed budget, no page-cache thrashing) is used.</summary>
+    public const double MmapComfortFraction = 0.75;
+
+    /// <summary>RAM left to the OS and other programs when sizing an automatic arena.</summary>
+    public const ulong HostReserveBytes = 4UL << 30;
+
+    /// <summary>RAM the page cache is assumed to leave to others when estimating mmap SSD reads.</summary>
+    public const ulong PageCacheReserveBytes = 2UL << 30;
+
+    /// <summary>Probability that a host lookup of an expert of a layer misses RAM, given the VRAM cache holds a
+    /// fraction <paramref name="vramFraction"/> of the layer's experts and RAM a fraction
+    /// <paramref name="ramFraction"/> of the host-backed experts (inclusive tiers, LRU hit-rate curve
+    /// <see cref="EstimateHitRate(double)"/> over the combined capacity). Returns (P(lookup reaches the host),
+    /// P(it reaches the SSD)).</summary>
+    public static (double Host, double Ssd) TierMissRates(double vramHit, double vramFraction, double ramFraction)
+    {
+        double host = 1 - vramHit;
+        if (ramFraction >= 1)
+        {
+            return (host, 0);
+        }
+        double combined = EstimateHitRate(Math.Min(1, vramFraction + ramFraction));
+        double ssd = Math.Clamp(1 - Math.Max(combined, vramHit), 0, host);
+        return (host, ssd);
     }
 
     /// <summary>The decode cost model for <paramref name="count"/> GPU layers with the given expert placement.
@@ -402,7 +484,8 @@ public static class PlacementSolver
     /// memcpy runs on a worker (taking memory bandwidth from the CPU experts), the GPU copy sits in the queue in
     /// line with the decode work (<see cref="CostModel.CopyBandwidth"/>).</summary>
     public static DecodeEstimate Estimate(ModelInventory inv, CostModel m, int count, bool headOnGpu, ExpertMode mode,
-        int slots, ExpertMissPolicy missPolicy, bool? perLayerOption = null)
+        int slots, ExpertMissPolicy missPolicy, bool? perLayerOption = null,
+        double ramExpertBytes = double.PositiveInfinity)
     {
         ModelConfig c = inv.Config;
         int layers = c.LayerCount, k = c.ExpertUsedCount;
@@ -415,6 +498,32 @@ public static class PlacementSolver
         double pLayerMiss = 1 - Math.Pow(hit, k); // a layer with any miss runs the CPU expert path
         ulong vramRead = 0, ramRead = 0, pcie = 0, background = 0;
         double gpu = 0, host = 0, cpu = 0;
+        // Host tiers: the experts not resident in VRAM are backed by RAM (arena or page cache) of ramExpertBytes.
+        double hostExperts = 0;
+        for (int i = 0; i < layers && c.IsMoe; i++)
+        {
+            if (i >= count || mode != ExpertMode.Resident)
+            {
+                hostExperts += (double)c.ExpertCount * inv.ExpertBytes[i];
+            }
+        }
+        double ramFraction = hostExperts <= 0 ? 1 : Math.Min(1, ramExpertBytes / hostExperts);
+        double vramFraction = mode == ExpertMode.Cache && count > 0 ? (double)slots / ((double)count * c.ExpertCount) : 0;
+        double ssdBytes = 0, hostLookups = 0, ssdLookups = 0;
+        for (int i = 0; i < layers && c.IsMoe; i++)
+        {
+            bool gpuLayer = i < count;
+            if (gpuLayer && mode == ExpertMode.Resident)
+            {
+                continue;
+            }
+            (double pHost, double pSsd) = gpuLayer && mode == ExpertMode.Cache
+                ? TierMissRates(hit, vramFraction, ramFraction)
+                : TierMissRates(0, 0, ramFraction);
+            hostLookups += k * pHost;
+            ssdLookups += k * pSsd;
+            ssdBytes += k * pSsd * inv.ExpertBytes[i];
+        }
         for (int i = 0; i < layers; i++)
         {
             ulong dense = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i];
@@ -485,8 +594,63 @@ public static class PlacementSolver
         pcie += background;
         cpu += background / m.CpuBandwidth; // the background memcpy reads RAM too
         gpu += background / m.CopyBandwidth;
-        double seconds = gpu + host + cpu;
-        return new DecodeEstimate(seconds, hit, vramRead, ramRead, pcie);
+        double ssd = ssdBytes / m.SsdRandomBandwidth; // serial with the rest: the step waits for its misses
+        double seconds = gpu + host + cpu + ssd;
+        return new DecodeEstimate(seconds, hit, vramRead, ramRead, pcie)
+        {
+            SsdRead = (ulong)ssdBytes,
+            RamHitRate = hostLookups > 0 ? 1 - ssdLookups / hostLookups : 1,
+        };
+    }
+
+    /// <summary>The host side of the experts: which source backs them and how much RAM it has for them.</summary>
+    public readonly record struct HostTier(ExpertSource Source, int ArenaSlots, ulong SlotBytes, ulong HostExpertBytes,
+        double RamExpertBytes, string? Note);
+
+    /// <summary>Picks the host expert source and sizes the arena. Explicit: <paramref name="o"/>.ExpertSource, or a
+    /// RAM budget (arena). Auto: the mmap while the host experts plus the other weights the host reads fit in
+    /// <see cref="MmapComfortFraction"/> of the free RAM, else an arena of the free RAM minus
+    /// <see cref="HostReserveBytes"/>. The arena gets at least <see cref="ExpertStore.MinSlots"/> slots.</summary>
+    public static HostTier PlanHostTier(ModelInventory inv, HardwareInfo hw, PlanOptions o, int count, bool headOnGpu,
+        ExpertMode mode)
+    {
+        ModelConfig c = inv.Config;
+        ulong hostExperts = 0, otherHost = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes);
+        int hostLayers = 0;
+        for (int i = 0; i < c.LayerCount; i++)
+        {
+            if (i >= count)
+            {
+                otherHost += inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i];
+            }
+            if (c.IsMoe && (i >= count || mode != ExpertMode.Resident))
+            {
+                hostExperts += (ulong)c.ExpertCount * inv.ExpertBytes[i];
+                hostLayers++;
+            }
+        }
+        if (!c.IsMoe || hostExperts == 0 || o.ExpertSource == ExpertSource.Mmap ||
+            (o.ExpertSource == ExpertSource.Auto && o.RamBudget <= 0 &&
+             (hw.RamAvailable == 0 || hostExperts + otherHost <= MmapComfortFraction * hw.RamAvailable)))
+        {
+            double cache = hw.RamAvailable == 0 ? double.PositiveInfinity
+                : Math.Max(0, (double)hw.RamAvailable - otherHost - PageCacheReserveBytes);
+            return new HostTier(ExpertSource.Mmap, 0, 0, hostExperts, cache, null);
+        }
+        ulong slotBytes = (inv.MaxExpertBytes + 63) / 64 * 64;
+        long budget = o.RamBudget > 0 ? o.RamBudget
+            : hw.RamAvailable > otherHost + HostReserveBytes ? (long)(hw.RamAvailable - otherHost - HostReserveBytes) : 0;
+        long maxSlots = (long)hostLayers * c.ExpertCount;
+        long slots = Math.Min(budget / (long)slotBytes, maxSlots);
+        string? note = null;
+        int min = ExpertStore.MinSlots(c);
+        if (slots < min)
+        {
+            note = $"the RAM budget ({budget >> 20} MiB) is below the arena minimum; using {min} slots " +
+                   $"({((ulong)min * slotBytes) >> 20} MiB)";
+            slots = min;
+        }
+        return new HostTier(ExpertSource.Arena, (int)slots, slotBytes, hostExperts, (double)slots * slotBytes, note);
     }
 
     public static PlacementPlan Solve(ModelInventory inv, HardwareInfo hw, PlanOptions o)
@@ -598,12 +762,18 @@ public static class PlacementSolver
             }
         }
 
+        // Host tiers (RAM arena or page cache, then the SSD) of the experts not resident in VRAM. Cache and Cpu
+        // expert modes back the same experts on the host, so the comparison below keeps the tier.
+        HostTier tier = PlanHostTier(inv, hw, o, count, headOnGpu, mode);
+        double ramExperts = tier.RamExpertBytes;
+
         // Cost model per decoded token; a small cache is only used when it beats computing the experts on the CPU.
         CostModel cost = hw.Cost;
-        DecodeEstimate est = Estimate(inv, cost, count, headOnGpu, mode, slots, o.DecodeMissPolicy);
+        DecodeEstimate est = Estimate(inv, cost, count, headOnGpu, mode, slots, o.DecodeMissPolicy, null, ramExperts);
         if (mode == ExpertMode.Cache && o.ExpertMode is null)
         {
-            DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.DecodeMissPolicy);
+            DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.DecodeMissPolicy,
+                null, ramExperts);
             if (cpuExperts.Seconds < est.Seconds)
             {
                 mode = ExpertMode.Cpu;
@@ -612,7 +782,10 @@ public static class PlacementSolver
                 est = cpuExperts;
             }
         }
-        DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.DecodeMissPolicy);
+        // CPU only: every expert on the host, with the RAM the same source would have.
+        HostTier cpuTier = PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
+        DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.DecodeMissPolicy, null,
+            cpuTier.RamExpertBytes);
 
         ulong ramBytes = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes);
         for (int i = 0; i < layers; i++)
@@ -646,6 +819,13 @@ public static class PlacementSolver
             EstimatedTokensPerSecond = count > 0 ? est.TokensPerSecond : cpuOnly.TokensPerSecond,
             EstimatedCpuTokensPerSecond = cpuOnly.TokensPerSecond,
             CostModel = cost,
+            ExpertSource = count > 0 ? tier.Source : cpuTier.Source,
+            ArenaSlots = count > 0 ? tier.ArenaSlots : cpuTier.ArenaSlots,
+            ArenaSlotBytes = count > 0 ? tier.SlotBytes : cpuTier.SlotBytes,
+            HostExpertBytes = count > 0 ? tier.HostExpertBytes : cpuTier.HostExpertBytes,
+            EstimatedRamHitRate = count > 0 ? est.RamHitRate : cpuOnly.RamHitRate,
+            SsdReadPerToken = count > 0 ? est.SsdRead : cpuOnly.SsdRead,
+            Notes = (count > 0 ? tier.Note : cpuTier.Note) is { } note ? [note] : [],
         };
     }
 }

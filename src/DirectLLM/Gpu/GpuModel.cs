@@ -2,6 +2,7 @@ using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Storage;
 
 namespace DirectLLM.Gpu;
 
@@ -47,8 +48,18 @@ public static class GpuModel
         /// <summary>Sessions whose KV caches the plan reserves VRAM for.</summary>
         public int Sessions { get; init; } = 1;
 
+        /// <summary>Host copy of the routed experts (see <see cref="PlanOptions.ExpertSource"/>).</summary>
+        public ExpertSource ExpertSource { get; init; } = ExpertSource.Auto;
+
+        /// <summary>Host RAM for the expert arena (0 = automatic).</summary>
+        public long RamBudget { get; init; }
+
+        public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
+
         public PlanOptions PlanOptions => new()
         {
+            ExpertSource = ExpertSource,
+            RamBudget = RamBudget,
             Sessions = Sessions,
             GpuLayers = GpuLayers,
             ContextSize = ContextSize,
@@ -61,7 +72,7 @@ public static class GpuModel
 
     /// <summary>Probes the device (after the hog), plans, and returns the plan without loading weights.</summary>
     public static PlacementPlan Plan(GgufFile file, Options options, GpuDevice device) =>
-        PlacementSolver.Solve(ModelInventory.FromGguf(file), HardwareInfo.Probe(device, options.Threads),
+        PlacementSolver.Solve(ModelInventory.FromGguf(file), HardwareInfo.Probe(device, options.Threads, file.Path),
             options.PlanOptions);
 
     /// <summary>Plans and builds. Returns null when the plan puts nothing on the GPU or (with
@@ -76,6 +87,7 @@ public static class GpuModel
         GpuBackend? gpu = null;
         CpuBackend? cpu = null;
         GpuMoeShared? moe = null;
+        ExpertStore? store = null;
         var built = new List<IDisposable>();
         try
         {
@@ -84,7 +96,8 @@ public static class GpuModel
                 hog = device.HoldVideoMemory((ulong)options.VramHog);
             }
             var inventory = ModelInventory.FromGguf(file);
-            placement = PlacementSolver.Solve(inventory, HardwareInfo.Probe(device, threads), options.PlanOptions);
+            placement = PlacementSolver.Solve(inventory, HardwareInfo.Probe(device, threads, file.Path),
+                options.PlanOptions);
             log($"GPU: {placement}");
             if (placement.GpuLayers == 0 || (onlyIfFaster && !placement.GpuBeatsCpu))
             {
@@ -117,6 +130,10 @@ public static class GpuModel
             hog = null; // owned by the backend now
             cpu = new CpuBackend(config, threads);
             int n = placement.GpuLayers;
+            if (config.IsMoe && placement.ExpertSource == ExpertSource.Arena)
+            {
+                store = CreateStore(file, config, placement, options.Prefetch, cpu, log);
+            }
             if (config.IsMoe)
             {
                 moe = new GpuMoeShared(gpu, cpu, file, new GpuMoeOptions
@@ -125,7 +142,7 @@ public static class GpuModel
                     CacheSlots = placement.ExpertSlots,
                     DecodeMissPolicy = options.DecodeMissPolicy,
                     PrefillMissPolicy = options.PrefillMissPolicy,
-                }, n);
+                }, n, store);
             }
             // Same request list as the planner's arena simulation, so chunks are sized the way it assumed.
             IEnumerable<ulong> requests = inventory.LayerArenaRequests!.Take(n).SelectMany(r => r);
@@ -147,7 +164,7 @@ public static class GpuModel
                 ffn[i] = (config.IsMoe, onGpu) switch
                 {
                     (true, true) => new GpuMoeBlock(gpu, moe!, file, i),
-                    (true, false) => new CpuMoeBlock(cpu, file, i),
+                    (true, false) => new CpuMoeBlock(cpu, file, i, store),
                     (false, true) => new GpuFfnBlock(gpu, file, i),
                     _ => new CpuFfnBlock(cpu, file, i),
                 };
@@ -171,11 +188,15 @@ public static class GpuModel
             {
                 owned.Add(moe);
             }
+            if (store is not null)
+            {
+                owned.Add(store); // after the MoE state: background uploads release their arena holds first
+            }
             owned.Add(cpu);
             owned.Add(gpu);
             return new Transformer(config, new CpuEmbedding(file), attn, ffn, head, options.MaxBatch, owned.ToArray())
             {
-                ExpertStats = moe?.Stats,
+                ExpertStats = moe?.Stats ?? store?.Stats,
             };
         }
         catch
@@ -185,6 +206,7 @@ public static class GpuModel
                 d.Dispose();
             }
             moe?.Dispose();
+            store?.Dispose();
             cpu?.Dispose();
             if (gpu is not null)
             {
@@ -197,6 +219,26 @@ public static class GpuModel
             }
             throw;
         }
+    }
+
+    /// <summary>The host expert arena of a plan whose expert source is the arena.</summary>
+    public static ExpertStore CreateStore(GgufFile file, ModelConfig config, PlacementPlan plan, PrefetchMode prefetch,
+        CpuBackend cpu, Action<string> log)
+    {
+        var store = new ExpertStore(file, config, new ExpertStoreOptions
+        {
+            Slots = plan.ArenaSlots,
+            Prefetch = prefetch,
+            Log = log,
+        }, cpu: cpu);
+        log($"experts: host arena of {store.Arena.Slots} slots ({store.Arena.Bytes >> 20} MiB) for " +
+            $"{plan.HostExpertBytes >> 20} MiB of experts, {(store.Reader.Unbuffered ? "unbuffered" : "buffered")} reads, " +
+            $"{store.Reader.QueueDepth} in flight, prefetch {prefetch.ToString().ToLowerInvariant()}");
+        foreach (string note in plan.Notes)
+        {
+            log("note: " + note);
+        }
+        return store;
     }
 
     /// <summary>Checks after loading: the weight arena against the plan's simulation, and video memory usage against

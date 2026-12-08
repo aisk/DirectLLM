@@ -41,6 +41,35 @@ public sealed record CostModel
     /// <summary>Fixed CPU cost per call of the CPU expert path (thread-pool jobs, quantization); 0 = not modeled.</summary>
     public double CpuCallSeconds { get; init; }
 
+    /// <summary>Unbuffered sequential read rate of the SSD holding the model (8 MiB reads, 4 in flight).</summary>
+    public double SsdSequentialBandwidth { get; init; } = 2e9;
+
+    /// <summary>Unbuffered random read rate of 3 MiB reads, 4 in flight (expert misses).</summary>
+    public double SsdRandomBandwidth { get; init; } = 1.5e9;
+
+    /// <summary>Volume (path root) the SSD rates were measured on; "" = the defaults above.</summary>
+    public string SsdVolume { get; init; } = "";
+
+    /// <summary>This model with the SSD rates of the volume holding <paramref name="path"/>: the measured ones when
+    /// they were measured there, else the defaults.</summary>
+    public CostModel ForFile(string? path)
+    {
+        if (path is null || SsdVolume.Length == 0 || string.Equals(VolumeOf(path), SsdVolume,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return this;
+        }
+        return this with
+        {
+            SsdSequentialBandwidth = Default.SsdSequentialBandwidth,
+            SsdRandomBandwidth = Default.SsdRandomBandwidth,
+            SsdVolume = "",
+        };
+    }
+
+    /// <summary>The volume of a file (its path root, e.g. "D:\").</summary>
+    public static string VolumeOf(string path) => Path.GetPathRoot(Path.GetFullPath(path))?.ToUpperInvariant() ?? "";
+
     /// <summary>Whether the numbers were measured on this machine (false = the fitted defaults).</summary>
     public bool Calibrated { get; init; }
 
@@ -57,6 +86,8 @@ public sealed record CostModel
         $"sync {SyncSeconds * 1e6:F0} us" + (SubmitSeconds > 0 ? $", submit {SubmitSeconds * 1e6:F0} us" : "") +
         (DispatchSeconds > 0 ? $", kernel {DispatchSeconds * 1e6:F1} us" : "") +
         (CpuCallSeconds > 0 ? $", CPU call {CpuCallSeconds * 1e6:F0} us" : "") +
+        $", SSD {SsdSequentialBandwidth / 1e6:F0}/{SsdRandomBandwidth / 1e6:F0} MB/s seq/random" +
+        (SsdVolume.Length > 0 ? $" ({SsdVolume.TrimEnd('\\')})" : " (default)") +
         (Calibrated ? $" (calibrated {MeasuredUtc:yyyy-MM-dd})" : " (defaults, not calibrated)");
 }
 
@@ -121,11 +152,26 @@ public static unsafe class HardwareCalibration
         }
     }
 
-    /// <summary>Measures this machine (GPU parts only with a device) and caches the result. Values that fail a
+    /// <summary>Measures this machine (GPU parts only with a device; the SSD only with <paramref name="modelPath"/>,
+    /// read-only, else the SSD rates of the cached calibration are kept) and caches the result. Values that fail a
     /// sanity check keep their default.</summary>
-    public static CostModel Measure(GpuDevice? device, int threads, Action<string>? log = null)
+    public static CostModel Measure(GpuDevice? device, int threads, Action<string>? log = null, string? modelPath = null)
     {
         CostModel d = CostModel.Default;
+        CostModel? previous = TryLoad(device, threads);
+        double ssdSeq = previous?.SsdSequentialBandwidth ?? d.SsdSequentialBandwidth;
+        double ssdRandom = previous?.SsdRandomBandwidth ?? d.SsdRandomBandwidth;
+        string ssdVolume = previous?.SsdVolume ?? "";
+        if (modelPath is not null)
+        {
+            (double seq, double rnd, bool unbuffered) = MeasureSsd(modelPath);
+            log?.Invoke($"SSD ({CostModel.VolumeOf(modelPath).TrimEnd('\\')}, {(unbuffered ? "unbuffered" : "BUFFERED")}): " +
+                        $"sequential {seq / 1e6:F0} MB/s, random 3 MiB reads {rnd / 1e6:F0} MB/s (queue depth 4)");
+            if (Sane(seq, 1e6, 1e12) && Sane(rnd, 1e6, 1e12))
+            {
+                (ssdSeq, ssdRandom, ssdVolume) = (seq, rnd, CostModel.VolumeOf(modelPath));
+            }
+        }
         double cpu = MeasureCpuBandwidth(threads);
         double cpuCall = MeasureCpuCall(threads);
         log?.Invoke($"CPU dot bandwidth ({threads} threads): {cpu / 1e9:F1} GB/s, expert call overhead {cpuCall * 1e6:F0} us");
@@ -156,6 +202,9 @@ public static unsafe class HardwareCalibration
             SyncSeconds = Sane(sync, 1e-6, 0.1) ? sync : d.SyncSeconds,
             DispatchSeconds = Sane(dispatch, 0.1e-6, 1e-3) ? dispatch : 0,
             SubmitSeconds = Sane(submit, 0.1e-6, 1e-2) ? submit : 0,
+            SsdSequentialBandwidth = ssdSeq,
+            SsdRandomBandwidth = ssdRandom,
+            SsdVolume = ssdVolume,
             Calibrated = true,
             Key = KeyFor(device, threads),
             MeasuredUtc = DateTime.UtcNow,
@@ -194,6 +243,85 @@ public static unsafe class HardwareCalibration
             return sb.ToString().Trim();
         }
         return $"{RuntimeInformation.ProcessArchitecture} x{Environment.ProcessorCount}";
+    }
+
+    // ------------------------------------------------------------------ SSD
+
+    /// <summary>Unbuffered read rates from <paramref name="path"/> (read-only; the page cache is bypassed, so a cached
+    /// file does not inflate them): sequential 8 MiB reads over up to 1 GiB from the middle of the file, then 3 MiB
+    /// reads at random aligned offsets, 4 in flight each (<see cref="Storage.ExpertFileReader"/>).</summary>
+    public static (double Sequential, double Random, bool Unbuffered) MeasureSsd(string path, int queueDepth = 4)
+    {
+        using var reader = new Storage.ExpertFileReader(path, queueDepth, 8 << 20);
+        long length = reader.FileLength;
+        const long chunk = 8 << 20, piece = 3 << 20;
+        nuint scratchBytes = (nuint)(chunk * queueDepth);
+        byte* scratch = (byte*)NativeMemory.AlignedAlloc(scratchBytes, 4096);
+        try
+        {
+            // Sequential: [mid - span/2, mid + span/2), destinations rotate over the scratch (contents are discarded).
+            long span = Math.Min(1L << 30, length / chunk * chunk);
+            long start = Math.Max(0, (length - span) / 2 / chunk * chunk);
+            var seq = new List<Storage.FileExtent>();
+            for (long o = 0; o + chunk <= span; o += chunk)
+            {
+                seq.Add(new Storage.FileExtent(start + o, chunk, (nint)(scratch + (seq.Count % queueDepth) * chunk)));
+            }
+            double seqRate = TimeReads(reader, seq);
+            // Random: 3 MiB at 4 KiB-aligned offsets, spread over the file; no two adjacent (nothing merges).
+            var rng = new Random(7);
+            var rnd = new List<Storage.FileExtent>();
+            int count = (int)Math.Min(128, Math.Max(8, length / piece / 4));
+            for (int i = 0; i < count; i++)
+            {
+                long o = (long)(rng.NextDouble() * (length - piece)) / 4096 * 4096;
+                rnd.Add(new Storage.FileExtent(o, piece, (nint)(scratch + (i % queueDepth) * chunk)));
+            }
+            rnd.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+            for (int i = 1; i < rnd.Count; i++)
+            {
+                if (rnd[i].Offset < rnd[i - 1].Offset + piece + 2 * 4096)
+                {
+                    rnd.RemoveAt(i--);
+                }
+            }
+            rnd = rnd.OrderBy(_ => rng.Next()).ToList();
+            double rndRate = TimeReads(reader, rnd);
+            return (seqRate, rndRate, reader.Unbuffered);
+        }
+        finally
+        {
+            NativeMemory.AlignedFree(scratch);
+        }
+    }
+
+    /// <summary>Bytes per second of reading <paramref name="extents"/> as separate groups kept 4 in flight (so merging
+    /// cannot join the sequential chunks into larger reads).</summary>
+    private static double TimeReads(Storage.ExpertFileReader reader, List<Storage.FileExtent> extents)
+    {
+        if (extents.Count == 0)
+        {
+            return double.NaN;
+        }
+        long bytes = extents.Sum(e => e.Length);
+        long t0 = Stopwatch.GetTimestamp();
+        var pending = new Queue<Storage.ReadGroup>();
+        foreach (Storage.FileExtent e in extents)
+        {
+            if (pending.Count >= reader.QueueDepth)
+            {
+                Storage.ReadGroup g = pending.Dequeue();
+                g.Wait();
+                g.ThrowIfFailed();
+            }
+            pending.Enqueue(reader.Submit([e]));
+        }
+        while (pending.TryDequeue(out Storage.ReadGroup? g))
+        {
+            g.Wait();
+            g.ThrowIfFailed();
+        }
+        return bytes / Stopwatch.GetElapsedTime(t0).TotalSeconds;
     }
 
     // ------------------------------------------------------------------ CPU
