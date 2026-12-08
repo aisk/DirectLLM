@@ -25,6 +25,11 @@ public sealed class GpuKernels
 
     public GpuDevice Device => _gpu;
 
+    /// <summary>Submits the open list when a kernel must split its work over several submissions (attention
+    /// slices). The owner (<see cref="GpuBackend"/>) routes it through its own submit so its submission policy
+    /// counters stay right; defaults to <see cref="GpuDevice.Submit"/>.</summary>
+    public Func<string, ulong>? Submitter { get; set; }
+
     /// <summary>Wrap every dispatch in a timestamp region named after the kernel
     /// (adds global UAV barriers; for profiling only).</summary>
     public bool Profile { get; set; }
@@ -333,7 +338,14 @@ public sealed class GpuKernels
         {
             if (passes > 0)
             {
-                _gpu.Submit("attention slice");
+                if (Submitter is { } submit)
+                {
+                    submit("attention slice");
+                }
+                else
+                {
+                    _gpu.Submit("attention slice");
+                }
             }
             // A slice is the same causal problem with its queries and outputs offset by t0 tokens.
             AttentionPass(q.Slice((ulong)t0 * qBytes, (ulong)count * qBytes), kCache, vCache,

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using DirectLLM.Cpu;
 using SharpGen.Runtime;
 using Vortice.Direct3D12;
 using Vortice.Direct3D12.Debug;
@@ -29,8 +30,11 @@ public sealed record GpuDeviceOptions
     public int TimestampCapacity { get; init; } = 1024;
 
     /// <summary>Command allocators rotated across submissions: at most this many
-    /// submissions are in flight before <see cref="GpuDevice.Submit"/> waits.</summary>
-    public int FramesInFlight { get; init; } = 3;
+    /// submissions are in flight before <see cref="GpuDevice.Submit"/> waits. MoE decode with the expert cache
+    /// submits twice per layer (route, experts); with 3 frames the expert submit of a layer waited for the previous
+    /// layer's experts (measured 350 ms of allocator waits per 256 tokens on Qwen3-30B), so the default is 8.</summary>
+    public int FramesInFlight { get; init; } =
+        int.TryParse(Environment.GetEnvironmentVariable("DLLM_GPU_FRAMES"), out int n) && n >= 2 ? n : 8;
 
     /// <summary>Shader-visible descriptors reserved for DirectML binding tables.</summary>
     public int DmlDescriptorCapacity { get; init; } = 4096;
@@ -1079,7 +1083,19 @@ public sealed unsafe class GpuDevice : IDisposable
         {
             try
             {
-                WaitCore(next.Fence, _waitTimeout, what);
+                if (CompletedFenceValue() < next.Fence)
+                {
+                    long tw = CpuProfiler.Start();
+                    // A blocking wait wakes up late (tens of microseconds or more); the oldest frame is usually
+                    // about to finish, so poll briefly first.
+                    long spinEnd = Stopwatch.GetTimestamp() + Stopwatch.Frequency * FrameSpinMicroseconds / 1_000_000;
+                    while (CompletedFenceValue() < next.Fence && Stopwatch.GetTimestamp() < spinEnd)
+                    {
+                        Thread.SpinWait(20);
+                    }
+                    WaitCore(next.Fence, _waitTimeout, what);
+                    CpuProfiler.Stop("gpu.frame-wait", tw);
+                }
             }
             catch (TimeoutException exception)
             {
@@ -1098,6 +1114,9 @@ public sealed unsafe class GpuDevice : IDisposable
         return value;
     }
 
+    private static readonly long FrameSpinMicroseconds =
+        long.TryParse(Environment.GetEnvironmentVariable("DLLM_GPU_FRAME_SPIN_US"), out long us) && us >= 0 ? us : 500;
+
     private void StartNewList()
     {
         _epoch++;
@@ -1109,9 +1128,11 @@ public sealed unsafe class GpuDevice : IDisposable
         InvalidateComputeState();
     }
 
-    /// <summary>Drop everything recorded: the list is reset onto its (idle) allocator.</summary>
+    /// <summary>Drop everything recorded: the list is reset onto its (idle) allocator. Raises
+    /// <see cref="WorkDiscarded"/> when anything had been recorded.</summary>
     private void Abandon(Frame frame)
     {
+        bool hadWork = _recorded;
         try
         {
             _list.Close();
@@ -1137,7 +1158,24 @@ public sealed unsafe class GpuDevice : IDisposable
         catch (SharpGenException)
         {
         }
+        if (hadWork)
+        {
+            try
+            {
+                WorkDiscarded?.Invoke();
+            }
+            catch (Exception exception)
+            {
+                _debugSink($"WorkDiscarded handler failed: {exception}");
+            }
+        }
     }
+
+    /// <summary>Raised whenever recorded work is dropped instead of executed (a failed submission,
+    /// <see cref="DiscardPendingWork"/>, a simulated loss), after the open list was reset. State that assumed the
+    /// recorded work would run (expert cache slots whose copies were recorded, GPU tables written by copies) must
+    /// be rolled back. Handlers must not throw; they may record new work.</summary>
+    public event Action? WorkDiscarded;
 
     /// <summary>Discard everything recorded since the last submission.</summary>
     public void DiscardPendingWork()

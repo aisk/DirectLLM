@@ -478,6 +478,9 @@ public sealed unsafe class GpuMoeShared : IDisposable
                 var skip = new uint[c.LayerCount * nExp];
                 Array.Fill(skip, ExpertPages.Skip);
                 d.Upload(SlotMap, skip.AsSpan());
+                // Source of the all-Skip map for Reset (copied in stream order, so it never races the GPU).
+                SkipMap = Track(d.CreateBuffer(SlotMap.Size, GpuBufferKind.HostVisible, "moe-slot-map-skip"));
+                skip.AsSpan().CopyTo(new Span<uint>(SkipMap.MappedPointer, skip.Length));
                 MapStaging = Track(d.CreateBuffer(MapStagingEntries * 4, GpuBufferKind.HostVisible, "moe-map-staging"));
                 GpuTable = Track(d.CreateBuffer((ulong)pairs * 4, GpuBufferKind.Device, "moe-gpu-table"));
             }
@@ -497,8 +500,52 @@ public sealed unsafe class GpuMoeShared : IDisposable
         gpu.PendingWorkDiscarded += OnPendingWorkDiscarded;
     }
 
-    /// <summary>Recorded expert uploads never ran: no cached slot can be trusted.</summary>
-    private void OnPendingWorkDiscarded() => Cache?.Reset();
+    /// <summary>Recorded work never ran (any failed or discarded submission): expert uploads and slot map updates
+    /// may be lost, so no cached slot can be trusted. The LRU is cleared now; the GPU slot map is reset (all Skip)
+    /// before its next use (<see cref="EnsureMapValid"/>), because the handler runs inside the device's failure
+    /// path and must not record work there.</summary>
+    private void OnPendingWorkDiscarded()
+    {
+        if (Cache is null)
+        {
+            return;
+        }
+        Cache.Reset();
+        _mapResetPending = true;
+        Resets++;
+    }
+
+    /// <summary>Forgets every cached expert (LRU and GPU slot map).</summary>
+    public void ResetCache() => OnPendingWorkDiscarded();
+
+    /// <summary>Times the cache was reset (discarded work, or <see cref="ResetCache"/>).</summary>
+    public int Resets { get; private set; }
+
+    private bool _mapResetPending;
+
+    /// <summary>Applies a pending slot map reset: records the all-Skip copy into the open list and restarts the
+    /// map staging ring (after the submitted copies that read it). Called before anything records map updates or
+    /// reads the map.</summary>
+    public void EnsureMapValid()
+    {
+        if (!_mapResetPending)
+        {
+            return;
+        }
+        GpuDevice device = Gpu.Device;
+        GpuBuffer staging = MapStaging!;
+        if (staging.Epoch == device.OpenEpoch)
+        {
+            Gpu.Submit("moe map");
+        }
+        if (!device.IsComplete(staging.LastUseFence))
+        {
+            device.Wait(staging.LastUseFence);
+        }
+        _mapNext = 0;
+        device.Copy(SlotMap!.Slice(0, SlotMap.Size), SkipMap!.Slice(0, SlotMap.Size));
+        _mapResetPending = false;
+    }
 
     /// <summary>VRAM scratch bytes of the MoE blocks for a batch size (planning).</summary>
     public static ulong ScratchBytes(ModelConfig c, int maxBatch)
@@ -544,11 +591,13 @@ public sealed unsafe class GpuMoeShared : IDisposable
 
     private const int MapStagingEntries = 16384;
     private GpuBuffer? MapStaging { get; }
+    private GpuBuffer? SkipMap { get; }
     private int _mapNext;
 
     /// <summary>Records map[layer][expert] = slot (ordered with the GPU work around it).</summary>
     private void MapSet(int layer, int expert, uint slot)
     {
+        EnsureMapValid();
         GpuBuffer staging = MapStaging!;
         GpuDevice device = Gpu.Device;
         if (_mapNext == MapStagingEntries)
@@ -591,6 +640,10 @@ public sealed unsafe class GpuMoeShared : IDisposable
     public void InvalidateSlot(int layer, int expert)
     {
         ExpertSlotLru lru = Cache!.LruFor(layer, out _, out int keyBase);
+        if (lru.Find(keyBase + expert) < 0)
+        {
+            return; // not cached (e.g. after a cache reset): the map says Skip already, or soon will
+        }
         lru.Invalidate(keyBase + expert);
         MapSet(layer, expert, ExpertPages.Skip);
     }
@@ -610,10 +663,14 @@ public sealed unsafe class GpuMoeShared : IDisposable
             {
                 continue; // uploaded meanwhile by a synchronous miss
             }
+            // Called between layer batches: the pins of the last batch protected work that is recorded already
+            // (the copy is ordered after it), so they no longer matter. Without this, a per-layer partition with
+            // fewer slots than k (all pinned by the layer's last token) dropped every background upload.
+            lru.BeginBatch();
             int slot = AllocateSlot(layer, expert);
             if (slot < 0)
             {
-                continue; // every slot pinned: drop it
+                continue; // cannot happen after BeginBatch
             }
             try
             {
@@ -634,7 +691,7 @@ public sealed unsafe class GpuMoeShared : IDisposable
         Uploader?.Dispose();
         Cache?.Dispose();
         foreach (GpuBuffer? x in new[] { Logits, Ids, Weights, GateUp, Act, Down, Table, Extra, Readback, SlotMap,
-                     MapStaging, GpuTable })
+                     MapStaging, SkipMap, GpuTable })
         {
             x?.Dispose();
         }
@@ -724,6 +781,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _b.EnsureOnGpu(hidden);
         if (Mode == ExpertMode.Cache)
         {
+            _m.EnsureMapValid();
             _m.CommitUploads(wait: n > 1);
         }
         kr.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
@@ -914,7 +972,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _plan.Build(_ids, n, k, nExp);
 
         // The GPU's table decides what it computed; the LRU only learns the uses (recency).
-        ExpertSlotLru lru = _m.Cache.LruFor(Layer, out _, out int keyBase);
+        ExpertSlotLru lru = _m.Cache.LruFor(Layer, out int slotBase, out int keyBase);
         lru.BeginBatch();
         ReadOnlySpan<int> distinct = _plan.Experts;
         foreach (int e in distinct)
@@ -937,9 +995,14 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             {
                 misses++;
             }
-            else
+            else if (!lru.TryHit(keyBase + e, out int slot) || slotBase + slot != _slotOf[e])
             {
-                lru.TryHit(keyBase + e, out _);
+                // The GPU computed this expert from a slot the LRU does not give it: the map and the LRU diverged
+                // (a bug). The output is wrong, so fail the forward and reset the cache.
+                _m.ResetCache();
+                throw new InvalidOperationException(
+                    $"blk.{Layer}: expert {e} was computed from slot {_slotOf[e]} but the cache has it in " +
+                    $"{(slot < 0 ? "no slot" : (slotBase + slot).ToString())}; the expert cache was reset");
             }
         }
         _m.Stats.Hits += distinct.Length - misses;

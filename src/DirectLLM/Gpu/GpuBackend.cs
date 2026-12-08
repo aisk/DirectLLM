@@ -75,6 +75,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         {
             Profile = CpuProfiler.Enabled && Environment.GetEnvironmentVariable("DLLM_PROFILE_GPU") != "0",
         };
+        Kernels.Submitter = Submit;
         if (CpuProfiler.Enabled)
         {
             _timingsHandler = timings =>
@@ -254,10 +255,14 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         Device.Wait(fence);
     }
 
-    /// <summary>Raised after recorded work was discarded instead of submitted (a failed forward whose work could
-    /// not be submitted): state that assumed the work would run (e.g. expert cache slots whose uploads were
-    /// recorded) must be reset.</summary>
-    public event Action? PendingWorkDiscarded;
+    /// <summary>Raised after recorded work was discarded instead of submitted (any failed submission, or a failed
+    /// forward whose work could not be submitted): state that assumed the work would run (e.g. expert cache slots
+    /// whose uploads were recorded) must be reset. Forwards <see cref="GpuDevice.WorkDiscarded"/>.</summary>
+    public event Action? PendingWorkDiscarded
+    {
+        add => Device.WorkDiscarded += value;
+        remove => Device.WorkDiscarded -= value;
+    }
 
     /// <summary>Ends a forward pass that threw (or was cancelled) part-way: the recorded work is submitted so that
     /// copies other state depends on (expert uploads) still happen and the next forward starts with an empty list;
@@ -283,12 +288,11 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         }
         try
         {
-            Device.DiscardPendingWork();
+            Device.DiscardPendingWork(); // raises PendingWorkDiscarded
         }
         catch (Exception)
         {
         }
-        PendingWorkDiscarded?.Invoke();
     }
 
     /// <summary>Throws <see cref="OutOfVideoMemoryException"/> when <paramref name="bytes"/> more (one layer of a

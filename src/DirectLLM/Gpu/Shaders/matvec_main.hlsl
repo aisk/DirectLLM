@@ -75,6 +75,9 @@ void store_row(uint row, float v)
 groupshared float partial[NR][GROUP_SIZE];
 // First-stage partial sums per row (see the reduction in main).
 #define RSPLIT ((TPR / NR) < 8 ? (TPR / NR) : 8)
+#if (TPR % RSPLIT) != 0
+#error TPR must be divisible by RSPLIT (min(TPR / NR, 8)): the first reduction stage splits each row's lanes evenly
+#endif
 groupshared float stage[NR][RPG * RSPLIT];
 #endif
 
