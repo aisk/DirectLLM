@@ -61,7 +61,8 @@ public static class GpuModel
 
     /// <summary>Probes the device (after the hog), plans, and returns the plan without loading weights.</summary>
     public static PlacementPlan Plan(GgufFile file, Options options, GpuDevice device) =>
-        PlacementSolver.Solve(ModelInventory.FromGguf(file), HardwareInfo.Probe(device), options.PlanOptions);
+        PlacementSolver.Solve(ModelInventory.FromGguf(file), HardwareInfo.Probe(device, options.Threads),
+            options.PlanOptions);
 
     /// <summary>Plans and builds. Returns null when the plan puts nothing on the GPU or (with
     /// <paramref name="onlyIfFaster"/>) when the cost model says the CPU is faster; the device is released then.</summary>
@@ -83,7 +84,7 @@ public static class GpuModel
                 hog = device.HoldVideoMemory((ulong)options.VramHog);
             }
             var inventory = ModelInventory.FromGguf(file);
-            placement = PlacementSolver.Solve(inventory, HardwareInfo.Probe(device), options.PlanOptions);
+            placement = PlacementSolver.Solve(inventory, HardwareInfo.Probe(device, threads), options.PlanOptions);
             log($"GPU: {placement}");
             if (placement.GpuLayers == 0 || (onlyIfFaster && !placement.GpuBeatsCpu))
             {

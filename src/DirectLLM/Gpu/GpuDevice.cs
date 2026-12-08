@@ -188,6 +188,12 @@ public sealed unsafe class GpuDevice : IDisposable
 
     public ulong DedicatedVideoMemory { get; }
 
+    /// <summary>User-mode driver version (a.b.c.d), or "unknown".</summary>
+    public string DriverVersion { get; } = "unknown";
+
+    /// <summary>PCI vendor:device:subsystem:revision of the adapter.</summary>
+    public string AdapterId { get; } = "unknown";
+
     /// <summary>Timestamp ticks per second of the compute queue.</summary>
     public ulong TimestampFrequency { get; }
 
@@ -305,6 +311,20 @@ public sealed unsafe class GpuDevice : IDisposable
                 {
                     AdapterName = description.Description;
                     DedicatedVideoMemory = (ulong)description.DedicatedVideoMemory;
+                    string driver = "unknown";
+                    try
+                    {
+                        if (adapter.CheckInterfaceSupport<IDXGIDevice>(out long umd))
+                        {
+                            driver = $"{(umd >> 48) & 0xFFFF}.{(umd >> 32) & 0xFFFF}.{(umd >> 16) & 0xFFFF}.{umd & 0xFFFF}";
+                        }
+                    }
+                    catch (SharpGenException)
+                    {
+                    }
+                    DriverVersion = driver;
+                    AdapterId = $"{description.VendorId:x4}:{description.DeviceId:x4}:{description.SubsystemId:x8}:" +
+                                $"{description.Revision:x2}";
                     _adapter3 = adapter.QueryInterfaceOrNull<IDXGIAdapter3>();
                     break;
                 }
