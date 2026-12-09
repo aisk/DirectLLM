@@ -2,6 +2,7 @@ using System.Text.Json;
 using DirectLLM.Cpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Storage;
 using DirectLLM.Tokenizer;
 using Xunit.Abstractions;
 
@@ -246,6 +247,29 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         float[] full = fresh.Sync(b, out _);
         float diff = LogitsDiff.MaxAbsDiff(full, incremental);
         Assert.True(diff < 1e-3f, $"max diff {diff}");
+    }
+
+    /// <summary>A CPU build reads the experts through the host expert arena when the plan picks it (the Qwen4 CPU
+    /// builder used to drop the store and read the mmap), with the logits of the mmap build, prefill and decode.</summary>
+    [SkippableFact]
+    public void ExpertArenaMatchesMmap()
+    {
+        Engine engine = fixture.Require();
+        Assert.Null(engine.ArenaSummary);
+        using Engine arena = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions
+        {
+            ContextSize = 4096, BatchSize = 64, Backend = ComputeBackend.Cpu, ExpertSource = ExpertSource.Arena,
+        });
+        Assert.NotNull(arena.ArenaSummary);
+        string text = File.ReadAllText(TestModels.DataFile("parity_corpus.txt"));
+        List<int> prompt = engine.Tokenizer.Encode(text).Take(40).ToList();
+        using Session a = engine.CreateSession(), b = arena.CreateSession();
+        for (int n = prompt.Count - 2; n <= prompt.Count; n++)
+        {
+            float[] x = a.Sync(prompt.Take(n).ToList(), out _), y = b.Sync(prompt.Take(n).ToList(), out _);
+            Assert.Equal(0f, LogitsDiff.MaxAbsDiff(x, y));
+        }
+        Assert.True(arena.ExpertStats!.Value.ArenaMisses > 0);
     }
 
     /// <summary>Qwen4-35B-A3B Q4_K_M (bartowski) on the CPU against llama.cpp on the CPU. Slow (the file is 37 GB and
