@@ -473,27 +473,36 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
 
     // ------------------------------------------------------------ sparse attention
 
-    public static TheoryData<int, int, int, int, bool, bool> SparseCases => new()
+    public static TheoryData<int, int, int, int, bool, bool, int, int, int, bool> SparseCases => new()
     {
-        // top, ratio, pos0, n, ties, sliced
-        { 512, 4, 2040, 20, true, false },   // Qwen4-35B-A3B: dense to 2050, sparse from 2051
-        { 512, 4, 2046, 9, false, true },    // the same boundary in token slices
-        { 16, 4, 0, 40, true, false },       // fewer than top pools: every cell, most chunks empty
-        { 16, 4, 60, 16, true, false },      // sparse from 67, tied scores
-        { 3, 2, 100, 1, true, false },       // decode, sparse
-        { 3, 2, 4, 1, false, false },        // decode, fewer than top pools
+        // top, ratio, pos0, n, ties, sliced, heads, KV heads, head dim, per query head (attn.hlsl for batches)
+        { 512, 4, 2040, 20, true, false, 4, 2, 64, false },     // Qwen4-35B-A3B: dense to 2050, sparse from 2051
+        { 512, 4, 2040, 20, true, false, 4, 2, 64, true },
+        { 512, 4, 2046, 9, false, true, 4, 2, 64, false },     // the same boundary in token slices
+        { 16, 4, 0, 40, true, false, 4, 2, 64, false },        // fewer than top pools: every cell, most chunks empty
+        { 16, 4, 60, 16, true, false, 4, 2, 64, false },       // sparse from 67, tied scores
+        { 3, 2, 100, 1, true, false, 4, 2, 64, false },        // decode, sparse
+        { 3, 2, 4, 1, false, false, 4, 2, 64, false },         // decode, fewer than top pools
+        // attn_sparse_group.hlsl: Qwen4-35B-A3B's heads (16 over 2 KV heads of 256), and the other group sizes
+        { 512, 4, 2030, 40, false, false, 16, 2, 256, false },
+        { 64, 4, 300, 32, true, true, 16, 2, 256, false },     // token slices
+        { 64, 4, 300, 17, false, false, 8, 2, 128, false },
+        { 64, 4, 300, 16, true, false, 8, 1, 128, false },
+        { 64, 4, 300, 20, false, false, 16, 4, 256, false },
     };
 
-    /// <summary>Selection (qsa_select) then attention over the selected cells (attn.hlsl SPARSE), against softmax
-    /// attention over the CPU rule's cells in double precision.</summary>
+    /// <summary>Selection (qsa_select) then attention over the selected cells (attn.hlsl SPARSE, or
+    /// attn_sparse_group.hlsl for batches of 16 tokens and more), against softmax attention over the CPU rule's cells
+    /// in double precision.</summary>
     [SkippableTheory]
     [MemberData(nameof(SparseCases))]
-    public void SparseAttentionMatchesTheReference(int top, int ratio, int pos0, int n, bool ties, bool sliced)
+    public void SparseAttentionMatchesTheReference(int top, int ratio, int pos0, int n, bool ties, bool sliced,
+        int nHead, int nKv, int hd, bool perHead)
     {
         GpuDevice gpu = fixture.Require();
-        var kernels = new GpuKernels(gpu);
+        var kernels = new GpuKernels(gpu) { SparseGroupAttention = !perHead };
         var rng = new Random(top + pos0 * 3 + n);
-        const int nHead = 4, nKv = 2, hd = 64, qDim = nHead * hd, kvDim = nKv * hd;
+        int qDim = nHead * hd, kvDim = nKv * hd;
         int capacity = pos0 + n, stride = capacity / ratio + 1, selStride = GpuKernels.QsaSelectionStride(top, ratio);
         float[] scores = Scores(n, pos0, ratio, stride, ties, rng);
         float[] q = Floats(n * qDim, rng, 3f);
