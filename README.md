@@ -1,5 +1,7 @@
 # DirectLLM
 
+English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
+
 DirectLLM is a local LLM inference engine for Windows, written in C#. It loads GGUF models and runs them on any D3D12 GPU, on the CPU, or split between the two. Models larger than the GPU's memory still run on small cards. It comes as a .NET library, a command-line tool (`dllm`) and an OpenAI-compatible HTTP server.
 
 ## What it supports
@@ -16,7 +18,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 - **Windows first, not Windows too.** Most consumer GPUs sit in Windows PCs, where local inference usually means WSL, a CUDA/ROCm toolkit or a Vulkan port. DirectLLM targets Windows directly, so it can tune for its memory manager, its I/O stack (unbuffered and overlapped reads, the page cache behind memory-mapped files) and its thread scheduling, and ship as a single .NET app with no SDK to install.
 - **Direct3D 12 runs on nearly every GPU.** That covers AMD, NVIDIA and Intel (Arc and integrated), Qualcomm Adreno on Snapdragon X laptops, and any other GPU with a WDDM driver. On Windows, D3D12 is the API every vendor ships, certifies and tunes for games. It is also the one drivers keep working when the CUDA or ROCm toolkits don't cover a device.
 - **No Vulkan.** On Windows, Vulkan driver quality varies by vendor, especially for compute and on Intel and Qualcomm hardware. D3D12 avoids that whole class of driver bugs and gaps.
-- **Direct3D features with no cross-platform equivalent**, today or in theory:
+- **Direct3D features with no cross-platform equivalent**, some already in use and some possible in theory:
   - **DXGI memory budgets.** The engine already plans against the OS VRAM budget. `SetVideoMemoryReservation`, budget-change notifications and residency priorities could let it reserve VRAM from the OS, and shrink or grow its expert cache as other applications come and go.
   - **DirectStorage.** NVMe reads straight into GPU memory, with GPU decompression. This fits expert streaming once a model no longer fits in RAM.
   - **Unified memory.** Integrated GPUs (Intel, AMD APUs, Snapdragon) share memory with the CPU. D3D12 heaps the CPU can see could run them without copies.
