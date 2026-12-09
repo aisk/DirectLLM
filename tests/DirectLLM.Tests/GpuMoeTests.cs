@@ -78,6 +78,81 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 
+    /// <summary>Qwen3.5-35B-A3B (qwen35moe: post_attention_norm before the router, Q5_K down experts, the gated
+    /// shared expert): GpuMoeShared builds the CPU expert warmer from the model's FFN norm (it hard-coded
+    /// ffn_norm.weight, so GPU init failed), and the GPU shared-expert MoE block matches the CPU one in CPU-expert mode
+    /// and with the slot cache. The warmer predicts layers 1..3 in decode steps only: neither a prompt batch nor a
+    /// one-token prompt chunk warms, and layer 0 never does (it has no previous layer in the step).</summary>
+    [SkippableTheory]
+    [InlineData(ExpertMode.Cpu, 0)]
+    [InlineData(ExpertMode.Cache, 64)]
+    public void Qwen35MoeBlockMatchesCpuAndWarmsOnlyInDecode(ExpertMode mode, int slots)
+    {
+        GpuDevice device = fixture.Require();
+        TestModels.Require(TestModels.Qwen35_35B_A3B);
+        using GgufFile f = GgufFile.Open(TestModels.Qwen35_35B_A3B);
+        ModelConfig c = ModelConfig.FromGguf(f);
+        Assert.Equal("blk.0.post_attention_norm.weight", "blk.0." + c.FfnNormName);
+        const int layers = 4;
+        using var cpu = new CpuBackend(c, 8);
+        using var gpu = new GpuBackend(device, c, 32, ownsDevice: false);
+        using var shared = new GpuMoeShared(gpu, cpu, f, new GpuMoeOptions
+        {
+            Mode = mode,
+            CacheSlots = slots,
+            DecodeMissPolicy = ExpertMissPolicy.Cpu,
+            PrefillMissPolicy = ExpertMissPolicy.Upload,
+        }, layers);
+        Assert.NotNull(shared.Warmer);
+        var gpuBlocks = Enumerable.Range(0, layers)
+            .Select(l => new GpuSharedExpertBlock(gpu, f, l, new GpuMoeBlock(gpu, shared, f, l))).ToArray();
+        var cpuBlocks = Enumerable.Range(0, layers)
+            .Select(l => new CpuSharedExpertBlock(cpu, f, l, new CpuMoeBlock(cpu, f, l))).ToArray();
+        try
+        {
+            using var kv = new KvCache([], 0);
+            long Warmed() => shared.Stats.Snapshot().Warmed;
+            void Step(int n, bool decode, int seed)
+            {
+                var ctx = new BlockContext(0, kv, default, decode);
+                for (int l = 0; l < layers; l++)
+                {
+                    HiddenState hc = RandomHidden(n, c.EmbeddingLength, 100 * seed + l);
+                    HiddenState hg = RandomHidden(n, c.EmbeddingLength, 100 * seed + l);
+                    float[] x0 = hc.Span.ToArray();
+                    cpuBlocks[l].Run(hc, ctx);
+                    gpuBlocks[l].Run(hg, ctx);
+                    float[] dc = hc.Span.ToArray(), dg = hg.Span.ToArray();
+                    for (int i = 0; i < x0.Length; i++)
+                    {
+                        dc[i] -= x0[i];
+                        dg[i] -= x0[i];
+                    }
+                    double err = QuantRandom.RmsRelError(dg, dc);
+                    output.WriteLine($"{mode}: layer {l}, n {n}, decode {decode}: rel err of the update {err:E2}");
+                    Assert.True(err < 3e-2, $"layer {l}, n {n}: rel err {err}");
+                }
+            }
+
+            Step(20, decode: false, seed: 1);
+            Step(1, decode: false, seed: 2);
+            Assert.Equal(0, Warmed());
+            Step(1, decode: true, seed: 3);
+            long once = Warmed();
+            Assert.InRange(once, 1, (layers - 1) * c.ExpertUsedCount);
+            Step(1, decode: true, seed: 4);
+            Assert.InRange(Warmed() - once, 1, (layers - 1) * c.ExpertUsedCount);
+            output.WriteLine(shared.Stats.Snapshot().ToString());
+        }
+        finally
+        {
+            foreach (IBlockExecutor b in gpuBlocks.Concat<IBlockExecutor>(cpuBlocks))
+            {
+                b.Dispose();
+            }
+        }
+    }
+
     /// <summary>The GPU top-k kernel against <see cref="MoeRouting"/> on random logits (well separated, so float
     /// rounding cannot reorder the selection).</summary>
     [SkippableFact]

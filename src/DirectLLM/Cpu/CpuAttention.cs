@@ -99,6 +99,10 @@ public static unsafe class CpuAttention
     public static long ScratchPerWorker(int capacity, int nHead, int nHeadKv) =>
         (long)capacity * Math.Max(1, nHead / nHeadKv) + 2L * GroupTile * 128;
 
+    /// <summary>The <paramref name="scores"/> scratch of <see cref="Run"/> on a pool of <paramref name="workers"/>.</summary>
+    public static long ScratchFloats(int workers, int capacity, int nHead, int nHeadKv) =>
+        workers * ScratchPerWorker(capacity, nHead, nHeadKv);
+
     private const int GroupTile = 32;
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

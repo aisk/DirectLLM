@@ -145,6 +145,7 @@ public sealed unsafe partial class GpuDevice
     private void Abandon(Frame frame)
     {
         bool hadWork = _recorded;
+        ulong discarded = _epoch;
         try
         {
             _list.Close();
@@ -162,6 +163,7 @@ public sealed unsafe partial class GpuDevice
         }
         frame.Regions.Clear();
         StartNewList();
+        DiscardedEpoch = discarded;
         try
         {
             frame.Allocator.Reset();
@@ -188,6 +190,10 @@ public sealed unsafe partial class GpuDevice
     /// recorded work would run (expert cache slots whose copies were recorded, GPU tables written by copies) must
     /// be rolled back. Handlers must not throw; they may record new work.</summary>
     public event Action? WorkDiscarded;
+
+    /// <summary>The <see cref="OpenEpoch"/> of the list the last <see cref="WorkDiscarded"/> dropped (0: none yet):
+    /// state recorded in that epoch never ran.</summary>
+    internal ulong DiscardedEpoch { get; private set; }
 
     /// <summary>Discard everything recorded since the last submission.</summary>
     public void DiscardPendingWork()

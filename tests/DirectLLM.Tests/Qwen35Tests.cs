@@ -312,6 +312,59 @@ public class Qwen35TemplateTests
                 kind: ChatTemplateKind.Qwen35));
     }
 
+    /// <summary>Edge cases of the GGUF template (expected text rendered with its jinja): reasoning given separately is
+    /// used as it is and the content is not split even if it contains &lt;/think&gt;; tool results become one user turn
+    /// of &lt;tool_response&gt; blocks, and a user message that is only a tool response is not the last query.</summary>
+    [Fact]
+    public void RendersReasoningContentAndToolResultsLikeTheGgufTemplate()
+    {
+        const ChatTemplateKind kind = ChatTemplateKind.Qwen35;
+        Assert.Equal(
+            "<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>\nr\n</think>\n\nx</think>y<|im_end|>\n",
+            ChatTemplate.Render([ChatMessage.User("q"), new ChatMessage("assistant", "x</think>y", " r ")],
+                addGenerationPrompt: false, kind: kind));
+        // Before the last query the reasoning goes, the content stays whole.
+        Assert.StartsWith("<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\nx</think>y<|im_end|>\n",
+            ChatTemplate.Render([ChatMessage.User("q"), new ChatMessage("assistant", "x</think>y", "r"), ChatMessage.User("z")],
+                kind: kind));
+
+        ChatMessage[] tools =
+        [
+            ChatMessage.User("weather?"),
+            new("assistant", "<think>\ncall it\n</think>\n\nLet me check."),
+            new("tool", " sunny "),
+            new("tool", "20C"),
+            ChatMessage.User("<tool_response>\nlate\n</tool_response>"),
+        ];
+        Assert.Equal(
+            "<|im_start|>user\nweather?<|im_end|>\n" +
+            "<|im_start|>assistant\n<think>\ncall it\n</think>\n\nLet me check.<|im_end|>\n" +
+            "<|im_start|>user\n<tool_response>\nsunny\n</tool_response>\n<tool_response>\n20C\n</tool_response><|im_end|>\n" +
+            "<|im_start|>user\n<tool_response>\nlate\n</tool_response><|im_end|>\n" +
+            "<|im_start|>assistant\n<think>\n",
+            ChatTemplate.Render(tools, enableThinking: true, kind: kind));
+    }
+
+    /// <summary>Where the GGUF template raises, rendering throws (the server answers 400).</summary>
+    [Fact]
+    public void RejectsWhatTheGgufTemplateRejects()
+    {
+        const ChatTemplateKind kind = ChatTemplateKind.Qwen35;
+        void Throws(string message, params ChatMessage[] messages)
+        {
+            var e = Assert.Throws<ArgumentException>(() => ChatTemplate.Render(messages, kind: kind));
+            Assert.Contains(message, e.Message);
+            Assert.Throws<ArgumentException>(() => ChatTemplate.RenderTurn(messages, 0, kind));
+        }
+        Throws("System message must be at the beginning", ChatMessage.User("q"), ChatMessage.System("s"));
+        Throws("Unexpected message role", ChatMessage.User("q"), new ChatMessage("function", "x"));
+        Throws("No user query found", ChatMessage.System("s"));
+        Throws("No user query found", ChatMessage.System("s"), ChatMessage.User("<tool_response>\nx\n</tool_response>"));
+        // Qwen3 renders them as before; an empty conversation is only the generation prompt.
+        Assert.Contains("<|im_start|>system\ns", ChatTemplate.Render([ChatMessage.User("q"), ChatMessage.System("s")]));
+        Assert.Equal("<|im_start|>assistant\n<think>\n", ChatTemplate.Render([], kind: kind));
+    }
+
     [Fact]
     public void PreTokenizerKeepsMarksInLetterRuns()
     {
@@ -525,6 +578,76 @@ public abstract class Qwen35SessionTests(Qwen35Fixture fixture, ITestOutputHelpe
         using Session fresh = engine.CreateSession();
         float[] full = fresh.Sync(prompt, out _);
         Assert.True(MaxDiff(full, resumed) < 1e-3f, $"max diff {MaxDiff(full, resumed)}");
+    }
+
+    /// <summary>Cancelling a generation while a decode step runs (between its layers) lets the step finish: the
+    /// session keeps the prompt and every token the generation yielded, the recurrent state is not rolled back to the
+    /// prompt's checkpoint, and the next prompt that extends the reply reuses all of it with the logits of a fresh
+    /// run.</summary>
+    [SkippableFact]
+    public void CancelledDecodeKeepsTheReply()
+    {
+        Engine engine = Fixture.Require();
+        using Session s = engine.CreateSession();
+        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], enableThinking: false);
+        using var cts = new CancellationTokenSource();
+        int decodeSteps = 0;
+        var yielded = new List<int>();
+        engine.Model.Trace = (name, h) =>
+        {
+            if (name == "l_out-5" && h.NTokens == 1 && ++decodeSteps == 5)
+            {
+                cts.Cancel(); // inside the fifth decode step, after layers 0-5
+            }
+        };
+        try
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() =>
+            {
+                foreach (TokenPiece p in s.Generate(prompt, SamplingOptions.Greedy,
+                             new GenerationOptions { MaxTokens = 32, RenderSpecial = false }, cts.Token))
+                {
+                    yielded.Add(p.Token);
+                }
+            });
+        }
+        finally
+        {
+            engine.Model.Trace = null;
+        }
+        Assert.Equal(5, yielded.Count);
+        Assert.Equal(prompt.Concat(yielded), s.Tokens);
+        Assert.Equal(s.Tokens.Count, s.Kv.Length);
+
+        List<int> next = [.. prompt, .. yielded, .. engine.Tokenizer.Encode(" and")];
+        float[] resumed = s.Sync(next, out int reused);
+        Assert.Equal(prompt.Count + yielded.Count, reused);
+        using Session fresh = engine.CreateSession();
+        float[] full = fresh.Sync(next, out _);
+        Assert.True(MaxDiff(full, resumed) < 1e-3f, $"max diff {MaxDiff(full, resumed)}");
+    }
+
+    /// <summary>Every prompt batch leaves a checkpoint, also a batch of one token: a prompt of 5 tokens (its first
+    /// part is one token) and one whose first part ends in a one-token chunk (batch + 1 tokens) can both be resumed
+    /// 4 tokens before their end.</summary>
+    [SkippableTheory]
+    [InlineData(5)]
+    [InlineData(69)] // batch 64 + 1 + the 4-token tail
+    public void OneTokenPromptChunksTakeACheckpoint(int length)
+    {
+        Engine engine = Fixture.Require();
+        Assert.Equal(64, engine.Model.MaxBatch);
+        List<int> a = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 8)))
+            .Take(length).ToList();
+        Assert.Equal(length, a.Count);
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        List<int> b = [.. a.Take(length - 1), a[^1] == a[^2] ? a[^3] : a[^2]];
+        float[] incremental = s.Sync(b, out int reused);
+        Assert.Equal(length - Session.RecurrentCheckpointTail, reused);
+        using Session fresh = engine.CreateSession();
+        float[] full = fresh.Sync(b, out _);
+        Assert.True(MaxDiff(full, incremental) < 1e-3f, $"max diff {MaxDiff(full, incremental)}");
     }
 
     [SkippableFact]
