@@ -269,7 +269,7 @@ Files inspected:
 - bartowski `Qwen_Qwen4-35B-A3B-GGUF`, Q4_K_M: 37.3 GB, 41 blocks.
 - `tiny-random/qwen4-moe`, converted with `convert_hf_to_gguf.py` to F32.
 
-DirectLLM runs both on the CPU (design: [design.md#qwen4-cpu-only](../design.md#qwen4-cpu-only)). The ds4 and strata cross-check is in [qwen4-ds4.md](qwen4-ds4.md).
+DirectLLM runs both on the CPU, and on the GPU since phase 2 (design: [design.md#qwen4](../design.md#qwen4); GPU results in section 8). The ds4 and strata cross-check is in [qwen4-ds4.md](qwen4-ds4.md).
 
 **Dimensions (Qwen4-35B-A3B).**
 - **Layers.** `block_count` is 41: 40 trunk layers plus an MTP layer (`blk.40.nextn.*`, Q4_0), which DirectLLM skips. n_embd is 2048.
@@ -306,7 +306,7 @@ DirectLLM runs both on the CPU (design: [design.md#qwen4-cpu-only](../design.md#
 - **Hash arithmetic.** llama.cpp hashes in uint64, while HF's torch code uses int64 and `remainder`. They agree because `token × multiplier` stays below 2^63: 248k × 2.4e13 ≈ 5.9e18 < 9.2e18, and the XOR of non-negative values is non-negative. DirectLLM copies llama.cpp. `Qwen4ModelTests.NgramRowsMatchTransformers` checks its rows against HF's `Qwen4MoeTextNGramEmbedding`.
 - **Quantization of the new tensors.** llama-quantize kept the HC up/down matrices, `attn_qkv_gate`, `ple_key` and `ple_value` in Q8_0. It kept the indexer projections and the output mixer in BF16, the norms, `ssm_beta_alpha` and `ffn_gate_inp` in F32, `ple_conv1d` in F16, and quantized the n-gram table to Q5_0. There are no FP8 or NVFP4 tensors.
 - **Truncation with PLE.** The PLE conv history (9 rows × 8192) and the last 2 tokens live in layer 1's `DeltaNetStateLayer` as extra floats, so they share its checkpoints. `Qwen4ModelTests.SyncResumesFromACheckpoint` checks a resumed prompt against a fresh one.
-- **GPU cost of HC.** Not measured: phase 1 runs on the CPU only (see below).
+- **GPU cost of HC.** Measured in phase 2 (section 8): the mixers add about 1 ms of GPU time per decoded token on the 35B, and decode matches Qwen3.5-35B-A3B.
 
 **Parity (teacher-forced log-probs, `LogitsParity`).**
 
@@ -335,9 +335,61 @@ Notes on the parity setup:
 
 The 35B is sensitive: llama.cpp against itself with another micro-batch already reaches a mean KL of 1.6e-2. DirectLLM matches its median and top-1; its mean is about twice that, which fits the BF16 activation rounding above.
 
-**Left for later.**
-- GPU kernels: HC mixer, QSA selection and sparse attention, and the PLE gather and conv. DirectLLM forces the CPU for `qwen4exp` and logs a note.
-- Planner support: `dllm plan` refuses the arch.
+**Left for later** (phase 1; the GPU kernels and the planner are done in phase 2, section 8).
 - The MTP head.
 - Tool definitions and calls in the template.
 - A faster sparse path for long prefill (strata's union-of-selection grouping, see qwen4-ds4.md).
+
+## 8. Phase 2: the GPU path (2026-12-09)
+
+Design: [design.md#qwen4](../design.md#qwen4). Every Qwen4 part runs on the GPU; the default 35B run puts all 40 layers and the head on the GPU with a VRAM expert cache of 3490 slots (1 GiB pages), like `qwen35moe`.
+
+**Kernels and their ds4 counterparts** (`ds4_qwen4_cuda.cuh:N`, `ds4_qwen4_index.cuh:N`):
+
+| DirectLLM shader | ds4 | Difference |
+|---|---|---|
+| `rmsnorm.hlsl` with `GROUPS` | `hc_norm` :1691 | ds4 also computes the inject dot products in the norm kernel; DirectLLM gets them from the merged `down_inject` matvec. |
+| `hc_lo.hlsl`, matvec, `hc_mix.hlsl` | `hc_lo` :1800, `hc_mix` :1752, `hc_rows` :1805 | ds4's `hc_mix` fuses silu(lo / hc), the up projection and the mix; DirectLLM runs three dispatches. |
+| `hc_combine.hlsl` | `hc_combine` :1791, `moe_reduce` :648 | ds4 fuses the MoE reduction (routed + shared) with the combine in decode. |
+| `qsa_store`, `qsa_pool.hlsl` | `block_key` :77 | Same pooled key: rope(rmsnorm(mean of the raw keys) · k_norm) at the pool's first position, fp16. |
+| `qsa_query`, `qsa_score.hlsl` | `idx_score` :95 | Same score, divided by sqrt(d) (monotonic). |
+| `qsa_select.hlsl` | `idx_select` (index :26-70), `idx_expand` :121 | Both: exact radix select on the float bits, ties keep the lower pool; DirectLLM selects and expands in one kernel. |
+| `attn.hlsl` `SPARSE` + `attn_combine.hlsl` | `attention` :132 | Split over chunks of the selection with an online-softmax merge. |
+| `gdn_norm_gate.hlsl` `SIGMOID` | `gdn_out` :1893 | |
+| `ple_gate.hlsl`, `ple_conv.hlsl` | `ngram_gate` :1902, `ngram_conv` :1928 | Same history layout (the last 9 rows); DirectLLM rounds the conv inputs to f16 when the taps are F16, as llama.cpp does. |
+
+**Choices.**
+- **BF16** (indexer projections, output mixer): widened to F32 at upload (no BF16 matvec kernel); the planner counts them at 4 bytes per weight.
+- **n-gram table**: the host hashes the rows and dequantizes the 16 rows a token needs from the mmap (Q5_0) into a write-combined staging buffer that the queue copies in. Nothing of the 14 GB table is resident; `dllm plan` lists it as left in the mmap. A Q5_0 GPU kernel is not needed.
+- **Recurrent state**: the PLE conv history follows layer 1's DeltaNet state in VRAM, and the last two token ids its host side, both in its 4 checkpoints, so rewinds behave as on the CPU.
+- **Sparse selection** is per token (`Qwen4GpuKernelTests.SelectionDoesNotDependOnTheBatchSplit`; `Qwen4GpuTests.BatchSplitDoesNotChangeTheLogits`: batches of 64 and 512 agree to 2.5e-10 KL past 2100).
+- **DirectML for long sparse prefill**: not used. MHA1 has no gather of selected keys, so it would compute the whole masked rectangle over the context; the own sparse kernel reads at most 2051 keys per token. Dense batches below position 2051 still use DirectML past 1536 keys (dml-evaluation.md).
+
+**Test models.** The tiny model (n_embd 8) is below the GPU kernels' 32-element rows. `tests/DirectLLM.Tests/Data/gen_qwen4_wide.py` keeps its metadata and writes random-weight models with n_embd 256, lr 32 and an 8 × 32 n-gram embedding (= n_embd, so llama.cpp loads it with PLE): Q8_0 / BF16 / F16 / Q5_0 tensors like the 35B (`tiny-qwen4-wide.gguf`), the same without PLE, and an F32-matrix variant (`tiny-qwen4-wide-f32.gguf`).
+
+**Parity** (teacher-forced log-probs; llama.cpp on the CPU: its build here has no GPU backend).
+
+| Model / reference | Positions | Mean KL | Median KL | Max KL | Top-1 |
+|---|---|---|---|---|---|
+| tiny-wide F32, GPU vs CPU path, 2560 tokens, dense part (< 2051) | 2051 | 7.3e-10 | | 1.7e-7 | 99.95% |
+| tiny-wide F32, GPU vs CPU path, sparse part (2051-2559) | 509 | 7.5e-10 | | 4.8e-8 | 100% |
+| tiny-wide F32, GPU vs llama.cpp, c256 | 254 | 1e-8 | 4.3e-9 | 1.8e-6 | 99.61% |
+| tiny-wide F32, GPU vs llama.cpp, c3072 (sparse from 2051), batch 512 | 1535 | 1.9e-7 | 1.4e-7 | 5.7e-6 | 100% |
+| tiny-wide Q8_0 with PLE, GPU vs llama.cpp, c256 | 254 | 4.3e-5 | 4.3e-5 | 6.3e-5 | 95.67% |
+| tiny-wide Q8_0 without PLE, GPU vs llama.cpp, c256 | 254 | 1.7e-3 | 1.5e-3 | 5.1e-3 | 88.19% |
+| (CPU path vs llama.cpp, the same two) | 254 | 3.2e-5 / 2.9e-4 | | | 96.06% / 95.28% |
+| Qwen4-35B-A3B Q4_K_M, GPU vs llama.cpp, c256 | 127 | 2.3e-2 | 5.2e-4 | 0.28 | 94.49% |
+| Qwen4-35B-A3B Q4_K_M, GPU vs llama.cpp, c3072 (QSA sparse from 2051), batch 512 | 1535 | 2.0e-2 | 1.5e-5 | 1.82 | 97.07% |
+
+On Q8_0 weights llama.cpp (and DirectLLM's CPU path) quantize the activations to Q8_0, the GPU keeps them in fp32; the random weights amplify that difference. On F32 weights the GPU matches both to about 1e-9 including the sparse range. The 35B on the GPU is as close to llama.cpp as the CPU path (phase 1: 3.4e-2 / 2.7e-4 / 94.49%) and as llama.cpp to itself with another micro-batch (1.6e-2 / 3.2e-4 / 95.28%).
+
+**Speed** (RX 6800, Ryzen 7 5700X, 32 GB, warm page cache, idle machine; `dllm run`, greedy).
+- Decode: 46.5-46.7 tok/s (256 tokens after a 33-token prompt), Qwen3.5-35B-A3B on the same prompt: 45.9-46.3. 40 tok/s at 11K context (QSA sparse). With a cold page cache the first runs give 10-32 tok/s (CPU expert misses read from the SSD).
+- Prefill: 224 tok/s (884 tokens, batch 256), 344 tok/s (4448 tokens, batch 512), 364 tok/s (11120 tokens, batch 512).
+- llama.cpp: no GPU build on this machine (`build\bin` has only `ggml-cpu.dll`), so no llama-bench GPU numbers; the CPU numbers are in section 7.
+- Profile (`DLLM_PROFILE=1`), decode: the route syncs and the CPU experts of cache misses dominate as for Qwen3.5; the mixer kernels (norm, lo, mix, combine) take about 0.9 ms of GPU time per token and their Q8_0 matvecs about 2 ms. Prefill of 4.4K tokens: expert uploads of misses dominate (about half), the sparse attention takes 8% (about 1 TFLOPS: one (token, head) per group, no K/V sharing within the GQA group).
+
+**Left for later.**
+- Fusing the mixer as ds4 does (up + mix, MoE reduce + combine) and a GQA-shared sparse attention kernel for long prefill.
+- A CPU expert warmer for Qwen4 (the existing one predicts from the FFN norm, which Qwen4 does not have).
+- The MTP head; tools in the template.
