@@ -56,7 +56,19 @@ Developer tools, hidden from `dllm --help` (`dllm dev` lists them):
 ```
 dllm dev tokenize -m model.gguf -p "text" [--ids] [--no-parse-special]
 dllm dev parity   -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
+dllm dev memory   [--probe-gib N] [--watch S]                 # the memory signals (DXGI, PDH, D3DKMT, RAM); with --probe-gib, N 1 GiB buffers and their read bandwidth
+dllm dev hog      --gib G [--seconds S]                       # hold G GiB of VRAM in a second process until killed (pressure tests)
 ```
+
+Memory reporting:
+- `dllm plan` prints the VRAM budget, the physically free VRAM (the card minus what all processes use), the usable VRAM and the bound that set it: `bound by the DXGI budget`, `bound by physically free - 816 MiB margin` (another program holds memory) or the VRAM limit. The plan's `GPU:` line repeats the bound.
+- `dllm run` prints three `memory:` lines after loading and after a `-p` reply, and `/stats` in the chat prints them with the KV and expert-cache totals:
+  ```
+  memory: DXGI 12.9/14.9 GiB budget, non-local 0.1 GiB; adapter 13.4/16.0 GiB used by all processes (2.5 GiB physically free); ours 12.9 GiB dedicated + 0.1 GiB shared; demoted 0.0 GiB; RAM 23.2/31.9 GiB free, commit headroom 14.6 GiB, working set 1.0 GiB
+  memory: expert cache 12/12 pages (12119/12119 MiB), last probe 459 456 469 490 496 496 503 468 497 496 496 493 GB/s
+  memory: governor on (RAM, DXGI, PDH, D3DKMT), 1 checks, 0 pages released (0 MiB)
+  ```
+  `ours ... shared` and `demoted` rise when Windows moves our buffers to system memory; the probe line gives each expert-cache page's read bandwidth (`-` = dropped). Each governor action is logged as it happens: `memory: dropped expert cache pages 2,3 (2.0 GiB in system memory; D3DKMT reports 2.0 GiB demoted to system memory (+1.2 GiB); 3.5 GiB of VRAM held by other processes); 9/12 pages left`.
 
 ## Options
 
@@ -126,6 +138,8 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 | `DLLM_PREFILL_STREAM_MIN_TOKENS` | int > 0 | unset | prefill stream: stream batches of at least this many tokens instead of the cost decision |
 | `DLLM_EXPERT_PER_LAYER` | 1 / 0 | auto | force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 | `DLLM_EXPERT_IO` | "buffered" | unbuffered | expert arena SSD reads through the OS page cache |
+| `DLLM_MEMORY_GOVERNOR` | flag (=0 turns off) | on | the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on |
+| `DLLM_KMT` | flag (=0 turns off) | on | read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
 | `DLLM_CPU_PREFETCH` | flag (=0 turns off) | on | CPU decode: idle threads prefetch the next step's weights (and the next layer's predicted CPU experts) into the CPU caches |
 | `DLLM_TRACE` | flag (=1) | off | `dllm run`: print hidden-state checksums of every block |
 | `DLLM_API_KEY` | string | none | `dllm serve`: bearer token when `--api-key` is not given |
@@ -149,6 +163,14 @@ Defaults and behaviour:
 - **Binding and auth.** The server binds to 127.0.0.1. When a key is set, every endpoint except `/health` requires it as a bearer token.
 - **Queueing.** Requests run one at a time from a bounded queue (503 when it is full), and the KV prefix is reused across turns.
 - **Device loss.** If the GPU device is lost, that request gets a 503 `device_lost` and the engine recovers before the next request.
+- **Memory.** `/health` has a `memory` object (null without a model governor), read without waiting for a running request. Bytes; `null` marks a signal this machine does not provide:
+  - `vram_budget`, `vram_usage`, `non_local_usage`: DXGI, this process (accounting: demoted buffers stay in `vram_usage`).
+  - `adapter_dedicated_total`, `adapter_dedicated_used`, `physical_free`: the card, all processes (PDH).
+  - `process_dedicated`, `process_shared`: this process (PDH; demoted buffers count as shared).
+  - `demoted`: bytes Windows demoted to system memory (D3DKMT); `demotion_detected`: that, or a probed page below the system-memory bandwidth.
+  - `ram_available`, `ram_total`, `commit_available`, `working_set`.
+  - `sources` (the signals in use), `governor` (`on`/`off`), `checks` (read probes run), `pages_released`, `bytes_released`, `last_action`, `last_action_time`.
+  - `elastic`: per shrinkable item (the expert cache) `name`, `bytes`, `max_bytes`, `pages`, `live_pages`, `last_probe_gb_per_s` (per page; null = dropped or not probed).
 
 Tool calling (chat, OpenAI format; Qwen3 writes JSON calls, Qwen3.5 and Qwen4 Qwen3-Coder XML calls, rendered and parsed as their GGUF templates define them):
 - **Request.** `tools` (`[{"type": "function", "function": {"name", "description", "parameters"}}]`), `tool_choice` (`"auto"` default, `"none"`, `"required"`, `{"type": "function", "function": {"name": "f"}}`) and `parallel_tool_calls` (default true; false ends the reply after the first call). History: assistant messages with `tool_calls` (`id`, `function.name`, `function.arguments` as a JSON string) and `tool` messages with `tool_call_id`. `reasoning_content` (or `reasoning`) on assistant messages is passed to the template.

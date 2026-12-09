@@ -1,6 +1,6 @@
 # Adaptive memory budgets
 
-Design only; nothing here is implemented. Written 2026-12-10 against master `61120d3`.
+Written 2026-12-10 against master `61120d3`. Phases 1 to 3 are implemented (probe and reporting, planning against physically free VRAM with a load back-off, shrinking the expert cache at step boundaries); `docs/design.md` describes them as built, and the answers they gave are marked **[answered]** under [Open questions](#open-questions-and-risks).
 
 Provenance tags used below:
 
@@ -358,10 +358,10 @@ Order notes:
 
 ## Open questions and risks
 
-1. **Does DXGI's NON_LOCAL usage rise on demotion?** Unknown. If yes, PDH and D3DKMT become optional.
-2. **Does `D3DKMTQueryStatistics` work as read from the header?** It is undocumented and "reserved for system use". The layout is taken from the SDK header, not from a run. The startup self-check guards it, and PDH is the fallback.
-3. **Was today's slowdown demotion?** Not shown. The per-process counters over-count (2.3). Phase 1 settles it.
-4. **Does Windows promote a demoted buffer back when VRAM frees?** Unknown. The design does not depend on it: it destroys and recreates. For critical buffers the only remedy is then the rebuild of phase 8.
+1. **Does DXGI's NON_LOCAL usage rise on demotion?** **[answered]** No. With 8 x 1 GiB buffers and a second process taking 10 GiB, one page went to system memory (13 GB/s probe); DXGI non-local usage stayed at 0.0 GiB and local usage at 8.0 GiB, while the DXGI budget fell to 7.4 GiB (below our usage). D3DKMT's demoted bytes showed the 1.0 GiB at the next sample, PDH's shared usage of our process one second later. PDH and D3DKMT are the signals; DXGI non-local is not.
+2. **Does `D3DKMTQueryStatistics` work as read from the header?** **[answered]** Yes, on the RX 6800 (driver of 2026-12): the local group's budget and usage match DXGI's (the runtime check passes), and `Demoted[]` reads exactly 0 until a buffer is demoted, then the demoted bytes. The call uses a zeroed 4 KiB buffer (the struct is 0x328 bytes) and the query union at 0x320, so a different layout can only fail the check.
+3. **Was today's slowdown demotion?** **[answered]** Reproduced with a second process holding 8 GiB after a 30B load: 4.0 GiB of the expert cache demoted (D3DKMT), our PDH shared usage 4.1 GiB, decode 20-23 tok/s, against 66-77 idle. With the governor the same run recovered to 54 tok/s (a 5-page cache). A leftover 7 GB process now plans 7.6 GiB (bound by the physically free VRAM) instead of failing at KV creation.
+4. **Does Windows promote a demoted buffer back when VRAM frees?** **[answered]** Yes: when the other process exited, the demoted page read at 333 GB/s again within a second and D3DKMT's demoted bytes went back to 0 (PDH's shared usage lagged). Not relied on: the governor drops a demoted page at once. Also seen: dropping our demoted pages let Windows move the other process's system-memory buffers into the freed VRAM and demote our next pages, so an 8 GiB hog at maximum priority cost 7 pages in four steps.
 5. **Do residency priorities order demotion on the AMD driver, across processes and at creation time?** Unverified. Without them, critical buffers can be demoted while cache pages stay, and level 1 does not help.
 6. **Is a committed buffer always demoted whole?** The 4 GiB page measurements say so. The probe samples two regions per buffer at first and records any disagreement.
 7. **Probe noise.** Another process's GPU work can stretch a timed dispatch. The fastest of three runs and the 35x gap should absorb it; a game at full load is the case to test.
