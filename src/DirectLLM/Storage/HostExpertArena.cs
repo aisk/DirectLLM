@@ -7,7 +7,8 @@ namespace DirectLLM.Storage;
 /// <list type="bullet">
 /// <item>Reserve / publish: a slot being filled is mapped to its key (so nobody reads the same expert twice) but is
 /// not ready; <see cref="TryPin"/> reports it as loading and the caller waits for the read. Partially read slots are
-/// never handed out as ready. <see cref="Abort"/> drops a failed fill.</item>
+/// never handed out as ready. <see cref="Abort"/> drops a failed fill; a failed fill someone pinned meanwhile is
+/// orphaned and freed when its last pin goes, unless a pinner fills and publishes it first.</item>
 /// <item>Pinning: a pin count per slot; pinned and loading slots are never evicted.</item>
 /// <item>O(1) LRU: an intrusive list over the slots that are ready and unpinned (the only eviction candidates), plus a
 /// free stack. Eviction takes the tail.</item>
@@ -31,6 +32,7 @@ public sealed unsafe class HostExpertArena : IDisposable
     private readonly State[] _state;
     private readonly long[] _lastUse;
     private readonly bool[] _scan;
+    private readonly bool[] _orphan;
     private readonly int[] _prev, _next;
     private readonly int[] _free;
     private int _freeCount;
@@ -53,6 +55,7 @@ public sealed unsafe class HostExpertArena : IDisposable
         _state = new State[slots];
         _lastUse = new long[slots];
         _scan = new bool[slots];
+        _orphan = new bool[slots];
         _prev = new int[slots];
         _next = new int[slots];
         Array.Fill(_prev, -1);
@@ -152,7 +155,9 @@ public sealed unsafe class HostExpertArena : IDisposable
 
     /// <summary>Reserves a slot for a missing <paramref name="key"/> (state loading): a free slot, else the least
     /// recently used ready and unpinned one (evicted). Demand reservations are pinned once; advisory ones are not, and
-    /// only evict an entry last used before <paramref name="protectFrom"/>. Returns -1 when no slot can be taken.
+    /// only evict an entry last used before <paramref name="protectFrom"/>. Both are stamped with
+    /// <paramref name="stamp"/>, so an unused prefetch is protected from later prefetches like a recent use. Returns -1
+    /// when no slot can be taken.
     /// <paramref name="scan"/>: once unpinned the entry goes to the LRU end (it is the next victim), so a prefill
     /// sweep over every expert streams through a few slots instead of flushing the arena.</summary>
     public int Reserve(int key, long stamp, bool advisory = false, long protectFrom = long.MaxValue, bool scan = false)
@@ -183,8 +188,9 @@ public sealed unsafe class HostExpertArena : IDisposable
             _slotOfKey[key] = slot;
             _state[slot] = State.Loading;
             _pins[slot] = advisory ? 0 : 1;
-            _lastUse[slot] = advisory ? 0 : stamp;
+            _lastUse[slot] = stamp;
             _scan[slot] = scan;
+            _orphan[slot] = false;
             return slot;
         }
     }
@@ -200,6 +206,7 @@ public sealed unsafe class HostExpertArena : IDisposable
                 throw new InvalidOperationException($"slot {slot} is not loading");
             }
             _state[slot] = State.Ready;
+            _orphan[slot] = false;
             if (_pins[slot] == 0)
             {
                 Release(slot);
@@ -207,8 +214,9 @@ public sealed unsafe class HostExpertArena : IDisposable
         }
     }
 
-    /// <summary>Drops a loading slot whose fill failed. Returns false (and keeps the reservation) when someone pinned
-    /// it meanwhile: that pinner must fill it again or abort it after unpinning.</summary>
+    /// <summary>Drops a loading slot whose fill failed. Returns false when someone pinned it meanwhile: the slot stays
+    /// reserved (orphaned) for that pinner to fill and publish, and is freed when its last pin is released without
+    /// that. <paramref name="force"/> drops it regardless of pins (the caller owns every pin).</summary>
     public bool Abort(int slot, bool force = false)
     {
         lock (_sync)
@@ -219,14 +227,55 @@ public sealed unsafe class HostExpertArena : IDisposable
             }
             if (_pins[slot] > 0 && !force)
             {
+                _orphan[slot] = true;
                 return false;
             }
-            _slotOfKey[_keyOfSlot[slot]] = -1;
-            _keyOfSlot[slot] = -1;
-            _state[slot] = State.Free;
-            _pins[slot] = 0;
-            _free[_freeCount++] = slot;
+            FreeLocked(slot);
             return true;
+        }
+    }
+
+    private void FreeLocked(int slot)
+    {
+        _slotOfKey[_keyOfSlot[slot]] = -1;
+        _keyOfSlot[slot] = -1;
+        _state[slot] = State.Free;
+        _pins[slot] = 0;
+        _orphan[slot] = false;
+        _free[_freeCount++] = slot;
+    }
+
+    /// <summary>Slots in the loading state (reads in flight or orphaned fills; diagnostics).</summary>
+    public int Loading
+    {
+        get
+        {
+            lock (_sync)
+            {
+                int n = 0;
+                foreach (State st in _state)
+                {
+                    n += st == State.Loading ? 1 : 0;
+                }
+                return n;
+            }
+        }
+    }
+
+    /// <summary>Total pins held (diagnostics, tests).</summary>
+    public int TotalPins
+    {
+        get
+        {
+            lock (_sync)
+            {
+                int n = 0;
+                foreach (int p in _pins)
+                {
+                    n += p;
+                }
+                return n;
+            }
         }
     }
 
@@ -238,9 +287,16 @@ public sealed unsafe class HostExpertArena : IDisposable
             {
                 throw new InvalidOperationException($"slot {slot} is not pinned");
             }
-            if (--_pins[slot] == 0 && _state[slot] == State.Ready)
+            if (--_pins[slot] == 0)
             {
-                Release(slot);
+                if (_state[slot] == State.Ready)
+                {
+                    Release(slot);
+                }
+                else if (_orphan[slot])
+                {
+                    FreeLocked(slot); // its fill failed and nobody filled it again
+                }
             }
         }
     }

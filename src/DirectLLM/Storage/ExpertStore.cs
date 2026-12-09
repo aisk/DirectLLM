@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
+using DirectLLM.Gpu;
 using DirectLLM.Model;
 
 namespace DirectLLM.Storage;
@@ -25,7 +27,9 @@ public enum PrefetchMode
 {
     /// <summary>On in decode when the SSD is fast (<see cref="ExpertStoreOptions.PrefetchMinSsdBandwidth"/>) and the
     /// measured demand volume is high enough to be worth hiding. On a bandwidth-bound SSD prefetch only adds reads
-    /// (measured on a SATA SSD: 6% slower), so auto leaves it off there.</summary>
+    /// (measured on a SATA SSD: 6% slower), so auto leaves it off there. An SSD that was never calibrated
+    /// (<see cref="ExpertStoreOptions.SsdBandwidth"/> 0) counts as unknown and auto leaves prefetch off too, with a
+    /// note at load: guessing "fast" would cost the measured 6% on the SATA SSDs where that guess is wrong.</summary>
     Auto,
     On,
     Off,
@@ -50,7 +54,7 @@ public sealed record ExpertStoreOptions
     /// <summary>Auto prefetch turns on when the demand reads average at least this many bytes per decoded token.</summary>
     public long PrefetchMinBytesPerToken { get; init; } = 16L << 20;
 
-    /// <summary>Random read rate of the SSD (bytes/s, from the calibration; 0 = unknown).</summary>
+    /// <summary>Random read rate of the SSD (bytes/s, from the calibration; 0 = unknown: auto prefetch stays off).</summary>
     public double SsdBandwidth { get; init; }
 
     /// <summary>Auto prefetch needs at least this SSD random read rate: below it the SSD is saturated by the demand
@@ -61,7 +65,15 @@ public sealed record ExpertStoreOptions
     public int PrefetchPerLayer { get; init; }
 
     /// <summary>Prefetch reads in flight at most (loading slots cannot be evicted).</summary>
-    public int MaxPrefetchInFlight { get; init; } = 24;
+    public int MaxPrefetchInFlight { get; init; } = ExpertStore.DefaultMaxPrefetchInFlight;
+
+    /// <summary>How long a demand reservation waits for prefetches in flight and background-upload holds to release
+    /// a slot before it gives up (the arena is too small for the step).</summary>
+    public TimeSpan SlotWaitTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long <see cref="ExpertStore.Dispose"/> waits for background-upload holds before it gives up and
+    /// leaks the arena memory instead of freeing memory a copy may still read.</summary>
+    public TimeSpan HoldDisposeTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Demote experts of large (prefill) batches to the eviction end. Off by default: the experts of the
     /// last prefill chunk are the ones the following decode is most likely to need, and the arena (unlike the VRAM
@@ -85,8 +97,10 @@ public sealed record ExpertStoreOptions
 /// neither in RAM nor (for GPU layers) in VRAM are read in the background. Prefetch reservations never evict pinned,
 /// loading or recently used entries, and demand reads are queued ahead of them.
 ///
-/// Not thread safe except where noted: the forward pass (under the engine gate) drives it; reader threads only
-/// publish finished reads and background uploads only release their holds.</summary>
+/// Not thread safe except where noted: the forward pass (under the engine gate) drives it (<see cref="BeginStep"/>,
+/// <see cref="Acquire"/>, <see cref="Lookahead"/>, <see cref="IssuePrefetch"/>, <see cref="Prefetch"/> and the
+/// <c>_loading</c> / <c>_prefetched</c> tables; debug builds assert that no two threads are inside them at once);
+/// reader threads only publish finished reads and background uploads only release their holds.</summary>
 public sealed unsafe class ExpertStore : IDisposable
 {
     private readonly ExpertStoreOptions _o;
@@ -99,6 +113,15 @@ public sealed unsafe class ExpertStore : IDisposable
     private readonly WeightRef[] _routers;
     private readonly nint[] _norms;
     private int _prefetchInFlight;
+    private int _holds;
+    private int _disposed;
+    private readonly object _releaseSignal = new();
+    private bool _prefetchErrorLogged;
+
+    // Per-step scratch of Acquire / Prefetch (forward thread only), reused to avoid allocations per step.
+    private readonly List<FileExtent> _extents = new(), _retryExtents = new(), _pfExtents = new();
+    private readonly List<int> _reserved = new(), _pfSlots = new();
+    private readonly List<(int Slot, ReadGroup? Group, int Expert)> _waits = new();
     private long _stamp = 1;
     private long _demandBytes, _demandBytesAtStep;
     private int _stepTokens;
@@ -174,11 +197,24 @@ public sealed unsafe class ExpertStore : IDisposable
         _prefetched = new bool[slots];
         _providers = new ArenaExpertWeights?[n];
         _bytesAtStart = Reader.BytesRead;
+        if (options.Prefetch == PrefetchMode.Auto && options.SsdBandwidth <= 0)
+        {
+            _log("note: prefetch auto stays off: the SSD holding the model is not calibrated " +
+                 "(dllm calibrate -m <model> measures it; --prefetch on forces it)");
+        }
     }
 
-    /// <summary>Fewest arena slots that work: every expert of one layer (a prefill batch) plus room for holds and
-    /// prefetches.</summary>
-    public static int MinSlots(ModelConfig c) => c.ExpertCount + 4 * c.ExpertUsedCount;
+    /// <summary>Default of <see cref="ExpertStoreOptions.MaxPrefetchInFlight"/>.</summary>
+    public const int DefaultMaxPrefetchInFlight = 24;
+
+    /// <summary>Holds in flight at most (background uploads of the GPU MoE path).</summary>
+    public const int MaxHolds = ExpertUploader.AsyncSlots;
+
+    /// <summary>Fewest arena slots that work: every expert of one layer (a prefill batch) plus headroom for a
+    /// decode step's experts, the prefetches in flight (loading slots cannot be evicted) and the holds:
+    /// max(4k, <see cref="DefaultMaxPrefetchInFlight"/> + <see cref="MaxHolds"/>).</summary>
+    public static int MinSlots(ModelConfig c) =>
+        c.ExpertCount + Math.Max(4 * c.ExpertUsedCount, DefaultMaxPrefetchInFlight + MaxHolds);
 
     public HostExpertArena Arena { get; }
 
@@ -187,6 +223,59 @@ public sealed unsafe class ExpertStore : IDisposable
     public ExpertStats Stats { get; }
 
     public ExpertStoreOptions Options => _o;
+
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    /// <summary>Prefetch reads in flight.</summary>
+    public int PrefetchesInFlight => Volatile.Read(ref _prefetchInFlight);
+
+    /// <summary>Holds (background uploads) not yet released.</summary>
+    public int HoldsInFlight => Volatile.Read(ref _holds);
+
+    // ------------------------------------------------------------------ forward-thread assertion (debug builds)
+
+    private int _forwardThread, _forwardDepth;
+
+    [Conditional("DEBUG")]
+    private void EnterForward()
+    {
+        int me = Environment.CurrentManagedThreadId;
+        int owner = Interlocked.CompareExchange(ref _forwardThread, me, 0);
+        Debug.Assert(owner == 0 || owner == me,
+            $"ExpertStore: forward-thread member entered by thread {me} while thread {owner} is inside");
+        _forwardDepth++;
+    }
+
+    [Conditional("DEBUG")]
+    private void ExitForward()
+    {
+        if (--_forwardDepth == 0)
+        {
+            Volatile.Write(ref _forwardThread, 0);
+        }
+    }
+
+    private void SignalRelease()
+    {
+        lock (_releaseSignal)
+        {
+            Monitor.PulseAll(_releaseSignal);
+        }
+    }
+
+    /// <summary>Waits until a prefetch completes or a hold is released (either may free a slot). Returns false at
+    /// once when none is outstanding (nothing will free a slot by itself), or after <paramref name="timeout"/>.</summary>
+    private bool WaitForRelease(TimeSpan timeout)
+    {
+        lock (_releaseSignal)
+        {
+            if (Volatile.Read(ref _prefetchInFlight) == 0 && Volatile.Read(ref _holds) == 0)
+            {
+                return false;
+            }
+            return Monitor.Wait(_releaseSignal, timeout > TimeSpan.Zero ? timeout : TimeSpan.Zero);
+        }
+    }
 
     private readonly ArenaExpertWeights?[] _providers;
     private readonly long _bytesAtStart;
@@ -210,6 +299,7 @@ public sealed unsafe class ExpertStore : IDisposable
     /// entries of the current and the previous step) and updates the measured demand volume per token.</summary>
     public void BeginStep(int tokens)
     {
+        EnterForward();
         if (_tokenSeen && _stepTokens > 0)
         {
             double perToken = (double)(_demandBytes - _demandBytesAtStep) / _stepTokens;
@@ -220,6 +310,7 @@ public sealed unsafe class ExpertStore : IDisposable
         _stepTokens = tokens;
         _stamp++;
         SyncReaderStats();
+        ExitForward();
     }
 
     /// <summary>Copies the reader's byte and read counters into <see cref="Stats"/>.</summary>
@@ -243,14 +334,22 @@ public sealed unsafe class ExpertStore : IDisposable
 
     /// <summary>Pins <paramref name="experts"/> of <paramref name="layer"/> in the arena, reading the missing ones
     /// from the file (one group, several reads in flight) and waiting for prefetches in flight; writes their slots
-    /// to <paramref name="slots"/>. A pending lookahead prefetch is queued behind the demand reads. On failure every
-    /// pin taken here is released.</summary>
+    /// to <paramref name="slots"/>. A pending lookahead prefetch is queued behind the demand reads. When every slot is
+    /// pinned or loading, waits for prefetches and holds to release one (up to
+    /// <see cref="ExpertStoreOptions.SlotWaitTimeout"/>). On failure every pin taken here is released, after the
+    /// reads into the slots reserved here have finished. <paramref name="count"/> = false leaves the hit / miss
+    /// statistics alone (holds).</summary>
     public void Acquire(int layer, ReadOnlySpan<int> experts, Span<int> slots, bool scan = false, bool count = true)
     {
+        EnterForward();
         long t0 = CpuProfiler.Start();
-        var extents = new List<FileExtent>();
-        List<int>? reserved = null;
-        List<(int Slot, ReadGroup? Group, int Expert)>? waits = null;
+        List<FileExtent> extents = _extents;
+        List<int> reserved = _reserved;
+        List<(int Slot, ReadGroup? Group, int Expert)> waits = _waits;
+        extents.Clear();
+        reserved.Clear();
+        waits.Clear();
+        ReadGroup? demand = null;
         int pinned = 0;
         try
         {
@@ -272,64 +371,60 @@ public sealed unsafe class ExpertStore : IDisposable
                     }
                     if (!ready)
                     {
-                        (waits ??= new()).Add((slot, _loading[slot], e));
+                        waits.Add((slot, _loading[slot], e));
                     }
                 }
                 else
                 {
-                    slot = Arena.Reserve(key, _stamp, scan: scan);
-                    if (slot < 0)
-                    {
-                        throw new InvalidOperationException(
-                            $"the expert arena ({Arena.Slots} slots) has no unpinned slot left for blk.{layer} expert {e}");
-                    }
+                    slot = ReserveDemand(layer, e, scan);
                     pinned = i + 1;
                     _prefetched[slot] = false;
-                    (reserved ??= new()).Add(slot);
+                    _loading[slot] = null;
+                    reserved.Add(slot);
                     AddExtents(extents, layer, e, slot);
-                    Interlocked.Increment(ref Stats.ArenaMisses);
+                    if (count)
+                    {
+                        Interlocked.Increment(ref Stats.ArenaMisses);
+                    }
                     _demandBytes += _layers[layer].Bytes;
                 }
                 slots[i] = slot;
             }
-            ReadGroup? demand = extents.Count > 0 ? Reader.Submit(extents.ToArray()) : null;
+            demand = extents.Count > 0 ? Reader.Submit(CollectionsMarshal.AsSpan(extents)) : null;
             IssuePrefetch();
             demand?.Wait();
             demand?.ThrowIfFailed();
-            if (waits is not null)
+            foreach ((int slot, ReadGroup? group, int e) in waits)
             {
-                foreach ((int slot, ReadGroup? group, int e) in waits)
+                group?.Wait();
+                if (!Arena.IsReady(slot))
                 {
-                    group?.Wait();
-                    if (!Arena.IsReady(slot))
-                    {
-                        // The prefetch failed while we held a pin: read it ourselves.
-                        var retry = new List<FileExtent>();
-                        AddExtents(retry, layer, e, slot);
-                        Reader.Read(retry.ToArray());
-                        Arena.Publish(slot);
-                    }
+                    // The prefetch failed while we held a pin (the slot is orphaned): read it ourselves. If this read
+                    // fails too, releasing our pin below frees the slot.
+                    _retryExtents.Clear();
+                    AddExtents(_retryExtents, layer, e, slot);
+                    Reader.Read(CollectionsMarshal.AsSpan(_retryExtents));
+                    Arena.Publish(slot);
                 }
             }
-            if (reserved is not null)
+            foreach (int s in reserved)
             {
-                foreach (int s in reserved)
-                {
-                    Arena.Publish(s);
-                }
+                Arena.Publish(s);
             }
         }
         catch
         {
+            // A lane may still be copying into a slot reserved here: never free one before its group is done.
+            demand?.Wait();
             for (int i = 0; i < pinned; i++)
             {
-                if (reserved?.Contains(slots[i]) == true)
+                if (reserved.Contains(slots[i]) && !Arena.IsReady(slots[i]))
                 {
                     Arena.Abort(slots[i], force: true);
                 }
-                else if (Arena.PinCount(slots[i]) > 0)
+                else
                 {
-                    Arena.Unpin(slots[i]);
+                    Arena.Unpin(slots[i]); // an orphaned slot (failed prefetch, failed re-read) goes with its last pin
                 }
             }
             throw;
@@ -338,6 +433,62 @@ public sealed unsafe class ExpertStore : IDisposable
         {
             SyncReaderStats();
             CpuProfiler.Stop("moe.arena-acquire", t0);
+            ExitForward();
+        }
+    }
+
+    /// <summary>Reserves a slot for a demand miss. Running out is usually transient: prefetch fills (loading) and
+    /// background-upload holds (pinned) release their slots on their own, so this waits for them and retries. It
+    /// fails only when nothing is outstanding (the step itself pins every slot) or the wait times out.</summary>
+    private int ReserveDemand(int layer, int expert, bool scan)
+    {
+        int key = Key(layer, expert);
+        long t0 = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            int slot = Arena.Reserve(key, _stamp, scan: scan);
+            if (slot >= 0)
+            {
+                return slot;
+            }
+            TimeSpan left = _o.SlotWaitTimeout - Stopwatch.GetElapsedTime(t0);
+            if (left <= TimeSpan.Zero || !WaitForRelease(left))
+            {
+                // Nothing outstanding, or the wait timed out. One more try: a release may have just happened.
+                slot = Arena.Reserve(key, _stamp, scan: scan);
+                if (slot >= 0)
+                {
+                    return slot;
+                }
+                throw new InvalidOperationException(
+                    $"the expert arena ({Arena.Slots} slots) has no unpinned slot left for blk.{layer} expert {expert} " +
+                    $"({PrefetchesInFlight} prefetches and {HoldsInFlight} holds outstanding)");
+            }
+        }
+    }
+
+    /// <summary>Pins one expert (read if missing) until the returned lease is disposed, from any thread (background
+    /// uploads). Not counted in the hit / miss statistics.</summary>
+    public IDisposable Hold(int layer, int expert)
+    {
+        Span<int> slot = stackalloc int[1];
+        Acquire(layer, [expert], slot, count: false);
+        Interlocked.Increment(ref _holds);
+        return new Lease(this, slot[0]);
+    }
+
+    private sealed class Lease(ExpertStore store, int slot) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                store.Arena.Unpin(slot);
+                Interlocked.Decrement(ref store._holds);
+                store.SignalRelease();
+            }
         }
     }
 
@@ -348,6 +499,19 @@ public sealed unsafe class ExpertStore : IDisposable
     /// <paramref name="skip"/> says are cached elsewhere (VRAM). The reads are issued by the next
     /// <see cref="Acquire"/> (behind its demand reads) or by <see cref="IssuePrefetch"/>.</summary>
     public void Lookahead(int layer, float* hidden, Func<int, int, bool>? skip = null)
+    {
+        EnterForward();
+        try
+        {
+            LookaheadCore(layer, hidden, skip);
+        }
+        finally
+        {
+            ExitForward();
+        }
+    }
+
+    private void LookaheadCore(int layer, float* hidden, Func<int, int, bool>? skip)
     {
         _pendingLayer = -1;
         int next = layer + 1;
@@ -380,7 +544,7 @@ public sealed unsafe class ExpertStore : IDisposable
             }
             _cpu.MatMul.Run(_routers[next], norm, 1, logits);
         }
-        int want = _o.PrefetchPerLayer > 0 ? _o.PrefetchPerLayer : _c.ExpertUsedCount;
+        int want = Math.Min(nExp, _o.PrefetchPerLayer > 0 ? _o.PrefetchPerLayer : _c.ExpertUsedCount);
         if (_pendingExperts.Length < want)
         {
             _pendingExperts = new int[want];
@@ -421,11 +585,31 @@ public sealed unsafe class ExpertStore : IDisposable
 
     /// <summary>Starts background reads of the experts of <paramref name="layer"/> that are not in the arena. Only
     /// free slots or entries unused in the current and previous step are taken; at most
-    /// <see cref="ExpertStoreOptions.MaxPrefetchInFlight"/> are in flight. Returns the number of reads started.</summary>
+    /// <see cref="ExpertStoreOptions.MaxPrefetchInFlight"/> are in flight. Returns the number of reads started.
+    /// Advisory: a failure to queue the reads (e.g. the reader is closed) drops them and returns 0.</summary>
     public int Prefetch(int layer, ReadOnlySpan<int> experts)
     {
-        var extents = new List<FileExtent>();
-        var slots = new List<int>();
+        EnterForward();
+        try
+        {
+            return PrefetchCore(layer, experts);
+        }
+        finally
+        {
+            ExitForward();
+        }
+    }
+
+    private int PrefetchCore(int layer, ReadOnlySpan<int> experts)
+    {
+        if (IsDisposed)
+        {
+            return 0;
+        }
+        List<FileExtent> extents = _pfExtents;
+        List<int> slots = _pfSlots;
+        extents.Clear();
+        slots.Clear();
         foreach (int e in experts)
         {
             if (Volatile.Read(ref _prefetchInFlight) + slots.Count >= _o.MaxPrefetchInFlight)
@@ -452,22 +636,44 @@ public sealed unsafe class ExpertStore : IDisposable
         }
         int[] filled = slots.ToArray();
         Interlocked.Add(ref _prefetchInFlight, filled.Length);
-        Interlocked.Add(ref Stats.Prefetched, filled.Length);
-        ReadGroup g = Reader.Submit(extents.ToArray(), advisory: true, onComplete: grp =>
+        ReadGroup g;
+        try
         {
+            g = Reader.Submit(CollectionsMarshal.AsSpan(extents), advisory: true, onComplete: grp =>
+            {
+                foreach (int s in filled)
+                {
+                    if (grp.Failed)
+                    {
+                        Arena.Abort(s); // a pinned slot stays reserved (orphaned): its waiter reads it again
+                    }
+                    else
+                    {
+                        Arena.Publish(s);
+                    }
+                }
+                Interlocked.Add(ref _prefetchInFlight, -filled.Length);
+                SignalRelease();
+            });
+        }
+        catch (Exception ex)
+        {
+            // Nothing was queued: nobody else knows these slots yet (only this thread pins), so drop them.
             foreach (int s in filled)
             {
-                if (grp.Failed)
-                {
-                    Arena.Abort(s); // a pinned slot stays reserved: its waiter reads it again
-                }
-                else
-                {
-                    Arena.Publish(s);
-                }
+                _prefetched[s] = false;
+                Arena.Abort(s);
             }
             Interlocked.Add(ref _prefetchInFlight, -filled.Length);
-        });
+            SignalRelease();
+            if (!_prefetchErrorLogged)
+            {
+                _prefetchErrorLogged = true;
+                _log($"warning: expert prefetch failed ({ex.Message}); continuing without it");
+            }
+            return 0;
+        }
+        Interlocked.Add(ref Stats.Prefetched, filled.Length);
         foreach (int s in filled)
         {
             _loading[s] = g;
@@ -475,20 +681,53 @@ public sealed unsafe class ExpertStore : IDisposable
         return filled.Length;
     }
 
-    /// <summary>Waits until no prefetch is in flight (tests, shutdown).</summary>
-    public void WaitForPrefetches()
+    /// <summary>Waits until no prefetch is in flight (tests, shutdown), at most <paramref name="timeout"/> (default
+    /// 30 s). Returns whether none is left.</summary>
+    public bool WaitForPrefetches(TimeSpan? timeout = null)
     {
-        var sw = Stopwatch.StartNew();
-        while (Volatile.Read(ref _prefetchInFlight) > 0 && sw.Elapsed < TimeSpan.FromSeconds(30))
+        TimeSpan limit = timeout ?? TimeSpan.FromSeconds(30);
+        long t0 = Stopwatch.GetTimestamp();
+        lock (_releaseSignal)
         {
-            Thread.Sleep(1);
+            while (Volatile.Read(ref _prefetchInFlight) > 0)
+            {
+                TimeSpan left = limit - Stopwatch.GetElapsedTime(t0);
+                if (left <= TimeSpan.Zero)
+                {
+                    return false;
+                }
+                Monitor.Wait(_releaseSignal, left);
+            }
         }
+        return true;
     }
 
+    /// <summary>Closes the reader (queued reads fail, reads in flight finish or are cancelled), waits for the holds of
+    /// background uploads (up to <see cref="ExpertStoreOptions.HoldDisposeTimeout"/>), then frees the arena. If a
+    /// hold is still out after that, the arena memory is leaked rather than freed under a running copy.</summary>
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
         _pendingLayer = -1;
-        Reader.Dispose(); // fails queued reads, joins the reader threads
+        Reader.Dispose(); // fails queued reads, joins (or cancels) the reads in flight
+        long t0 = Stopwatch.GetTimestamp();
+        lock (_releaseSignal)
+        {
+            while (Volatile.Read(ref _holds) > 0)
+            {
+                TimeSpan left = _o.HoldDisposeTimeout - Stopwatch.GetElapsedTime(t0);
+                if (left <= TimeSpan.Zero)
+                {
+                    _log($"warning: {Volatile.Read(ref _holds)} expert hold(s) still out after " +
+                         $"{_o.HoldDisposeTimeout.TotalSeconds:F0} s; the arena memory is not freed");
+                    return;
+                }
+                Monitor.Wait(_releaseSignal, left);
+            }
+        }
         Arena.Dispose();
     }
 }
@@ -596,23 +835,5 @@ public sealed unsafe class ArenaExpertWeights : IExpertWeightProvider
         _held.Clear();
     }
 
-    public IDisposable? Hold(int expert)
-    {
-        Span<int> slot = stackalloc int[1];
-        _store.Acquire(Layer, [expert], slot, count: false);
-        return new Lease(_store.Arena, slot[0]);
-    }
-
-    private sealed class Lease(HostExpertArena arena, int slot) : IDisposable
-    {
-        private int _disposed;
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
-            {
-                arena.Unpin(slot);
-            }
-        }
-    }
+    public IDisposable? Hold(int expert) => _store.Hold(Layer, expert);
 }

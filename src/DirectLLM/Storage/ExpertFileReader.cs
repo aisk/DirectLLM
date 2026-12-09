@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -18,61 +19,92 @@ public readonly record struct FileReadOp(long Offset, long Length, int FirstPiec
 /// worker threads issue synchronous reads on the overlapped handle, so that many reads are outstanding (an NVMe or
 /// SATA SSD needs ~4 to reach its bandwidth). Demand groups are served before advisory (prefetch) groups.
 ///
-/// If unbuffered I/O is refused (open or first read fails) the reader falls back to buffered reads with a warning:
-/// they are correct but go through (and fill) the page cache.</summary>
+/// The alignment is the volume's sector size (FILE_STORAGE_INFO, else GetDiskFreeSpace), at least 4 KiB. If
+/// unbuffered I/O is refused (on open, or ERROR_INVALID_PARAMETER / ERROR_INVALID_USER_BUFFER on a read) the reader
+/// falls back to buffered reads with a warning: they are correct but go through (and fill) the page cache.
+///
+/// <see cref="Dispose"/> fails queued reads and waits for the ones in flight; reads that do not finish within
+/// <see cref="DisposeGrace"/> are cancelled (CancelIoEx), and lanes still stuck after that are abandoned: their
+/// groups fail and they never write to a destination again.</summary>
 public sealed unsafe class ExpertFileReader : IDisposable
 {
-    /// <summary>Alignment of offsets, lengths and buffers for unbuffered reads. 4096 covers 512-byte and 4K-native
-    /// sectors.</summary>
-    public const int Alignment = 4096;
+    /// <summary>Smallest alignment of offsets, lengths and buffers for unbuffered reads (covers 512-byte, 512e and
+    /// 4K-native sectors; larger sectors raise it).</summary>
+    public const int DefaultAlignment = 4096;
 
     private const FileOptions NoBuffering = (FileOptions)0x20000000;
 
+    /// <summary>The handle reads go to and whether it is unbuffered; replaced as a whole on fallback, so a lane
+    /// always sees a consistent pair.</summary>
+    private sealed class IoMode(SafeFileHandle handle, bool unbuffered)
+    {
+        public SafeFileHandle Handle { get; } = handle;
+        public bool Unbuffered { get; } = unbuffered;
+    }
+
     private readonly string _path;
     private readonly Action<string> _log;
-    private SafeFileHandle _handle;
+    private volatile IoMode _mode;
+    private readonly List<SafeFileHandle> _retired = new();
     private readonly object _queueLock = new();
     private readonly Queue<(ReadGroup Group, int Op)> _demand = new();
     private readonly Queue<(ReadGroup Group, int Op)> _advisory = new();
     private readonly Thread[] _lanes;
+    private readonly LaneState[] _laneState;
+    private readonly CancellationTokenSource _abort = new();
     private bool _stopping;
     private long _bytesRead, _reads;
+
+    private sealed class LaneState
+    {
+        // Guards the copy out of the bounce buffer against abandonment by Dispose.
+        public readonly object CopyLock = new();
+        public (ReadGroup Group, int Op)? Current;
+        public bool Abandoned;
+    }
 
     public ExpertFileReader(string path, int queueDepth = 4, int maxReadBytes = 8 << 20, bool unbuffered = true,
         Action<string>? log = null)
     {
-        if (queueDepth < 1 || maxReadBytes < Alignment)
+        if (queueDepth < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(queueDepth));
         }
         _path = path;
         _log = log ?? (_ => { });
         QueueDepth = queueDepth;
-        MaxReadBytes = maxReadBytes / Alignment * Alignment;
         FileLength = new FileInfo(path).Length;
+        SafeFileHandle? handle = null;
         if (unbuffered)
         {
             try
             {
-                _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read,
                     FileOptions.Asynchronous | NoBuffering);
-                Unbuffered = true;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 _log($"warning: unbuffered reads of {path} are not available ({e.Message}); using buffered reads, " +
                      "which also fill the OS page cache");
-                _handle = OpenBuffered(path);
             }
         }
-        else
+        SectorSize = handle is not null ? QuerySectorSize(handle, path) : 512;
+        Alignment = Math.Max(DefaultAlignment, SectorSize);
+        MaxReadBytes = maxReadBytes / Alignment * Alignment;
+        if (MaxReadBytes < 3 * Alignment)
         {
-            _handle = OpenBuffered(path);
+            handle?.Dispose();
+            throw new ArgumentOutOfRangeException(nameof(maxReadBytes), maxReadBytes,
+                $"a read must hold at least 3 aligned blocks ({3 * Alignment} bytes)");
         }
+        _mode = handle is not null ? new IoMode(handle, true) : new IoMode(OpenBuffered(path), false);
         _lanes = new Thread[queueDepth];
+        _laneState = new LaneState[queueDepth];
         for (int i = 0; i < queueDepth; i++)
         {
-            _lanes[i] = new Thread(Lane) { IsBackground = true, Name = $"dllm-io-{i}" };
+            _laneState[i] = new LaneState();
+            LaneState state = _laneState[i];
+            _lanes[i] = new Thread(() => Lane(state)) { IsBackground = true, Name = $"dllm-io-{i}" };
             _lanes[i].Start();
         }
     }
@@ -86,8 +118,15 @@ public sealed unsafe class ExpertFileReader : IDisposable
 
     public long FileLength { get; }
 
+    /// <summary>The volume's logical sector size (the unit of unbuffered I/O).</summary>
+    public int SectorSize { get; }
+
+    /// <summary>Alignment of read offsets, lengths and buffers: the sector size, at least
+    /// <see cref="DefaultAlignment"/>.</summary>
+    public int Alignment { get; }
+
     /// <summary>Whether reads bypass the page cache (false after a fallback).</summary>
-    public bool Unbuffered { get; private set; }
+    public bool Unbuffered => _mode.Unbuffered;
 
     /// <summary>Bytes read from the file (aligned, including the slack around the requested ranges).</summary>
     public long BytesRead => Interlocked.Read(ref _bytesRead);
@@ -95,13 +134,28 @@ public sealed unsafe class ExpertFileReader : IDisposable
     /// <summary>Reads issued.</summary>
     public long Reads => Interlocked.Read(ref _reads);
 
+    /// <summary>How long <see cref="Dispose"/> waits for reads in flight before cancelling them, and again before
+    /// abandoning lanes that are still stuck.</summary>
+    public TimeSpan DisposeGrace { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Test hook, called by a lane before each read with (offset, length, unbuffered handle, abort token):
+    /// returns an exception to throw instead of reading, or null to read. It may block (a stuck disk); the token is
+    /// cancelled when <see cref="Dispose"/> cancels the reads in flight.</summary>
+    internal Func<long, int, bool, CancellationToken, Exception?>? ReadFault { get; set; }
+
     /// <summary>Plans the reads for <paramref name="extents"/>: sorted by offset, each widened to
     /// <paramref name="alignment"/>, merged with the next when their aligned ranges touch or overlap and the merged
     /// read stays within <paramref name="maxRead"/>, split when one extent is larger than that. The pieces (one per
-    /// extent, or several for a split extent) are returned in read order.</summary>
+    /// extent, or several for a split extent) are returned in read order. <paramref name="maxRead"/> must be at least
+    /// three aligned blocks.</summary>
     public static (FileReadOp[] Ops, FileExtent[] Pieces) Plan(ReadOnlySpan<FileExtent> extents, int alignment,
         int maxRead)
     {
+        if (alignment <= 0 || maxRead < 3L * alignment)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxRead), maxRead,
+                $"a read must hold at least 3 aligned blocks of {alignment} bytes");
+        }
         // Split extents whose aligned span is larger than one read, then sort the pieces by offset (a split extent's
         // later pieces may start after other extents).
         var pieces = new List<FileExtent>(extents.Length);
@@ -191,10 +245,10 @@ public sealed unsafe class ExpertFileReader : IDisposable
         g.ThrowIfFailed();
     }
 
-    private void Lane()
+    private void Lane(LaneState state)
     {
         nuint bounceBytes = (nuint)(MaxReadBytes + Alignment);
-        byte* bounce = (byte*)NativeMemory.AlignedAlloc(bounceBytes, Alignment);
+        byte* bounce = (byte*)NativeMemory.AlignedAlloc(bounceBytes, (nuint)Alignment);
         try
         {
             while (true)
@@ -210,31 +264,35 @@ public sealed unsafe class ExpertFileReader : IDisposable
                     if (_stopping)
                     {
                         // Fail what is still queued so nobody waits forever.
-                        while (_demand.TryDequeue(out var d))
-                        {
-                            d.Group.Fail(new ObjectDisposedException(nameof(ExpertFileReader)));
-                        }
-                        while (_advisory.TryDequeue(out var a))
-                        {
-                            a.Group.Fail(new ObjectDisposedException(nameof(ExpertFileReader)));
-                        }
+                        FailQueuedLocked();
                         return;
                     }
                     (g, op) = _demand.Count > 0 ? _demand.Dequeue() : _advisory.Dequeue();
+                    state.Current = (g, op);
                 }
                 if (g.Failed)
                 {
                     g.OpDone();
-                    continue;
                 }
-                try
+                else
                 {
-                    Execute(g, op, bounce);
-                    g.OpDone();
+                    try
+                    {
+                        Execute(g, op, bounce, state);
+                        g.OpDone();
+                    }
+                    catch (Exception e)
+                    {
+                        g.Fail(e);
+                    }
                 }
-                catch (Exception e)
+                lock (_queueLock)
                 {
-                    g.Fail(e);
+                    state.Current = null;
+                    if (state.Abandoned)
+                    {
+                        return;
+                    }
                 }
             }
         }
@@ -244,7 +302,19 @@ public sealed unsafe class ExpertFileReader : IDisposable
         }
     }
 
-    private void Execute(ReadGroup g, int opIndex, byte* bounce)
+    private void FailQueuedLocked()
+    {
+        while (_demand.TryDequeue(out var d))
+        {
+            d.Group.Fail(new ObjectDisposedException(nameof(ExpertFileReader)));
+        }
+        while (_advisory.TryDequeue(out var a))
+        {
+            a.Group.Fail(new ObjectDisposedException(nameof(ExpertFileReader)));
+        }
+    }
+
+    private void Execute(ReadGroup g, int opIndex, byte* bounce, LaneState state)
     {
         FileReadOp op = g.Ops[opIndex];
         long needed = 0;
@@ -257,34 +327,52 @@ public sealed unsafe class ExpertFileReader : IDisposable
         {
             throw new EndOfStreamException($"{_path}: read {got} of {needed} bytes at {op.Offset}");
         }
-        for (int p = op.FirstPiece; p < op.FirstPiece + op.PieceCount; p++)
+        lock (state.CopyLock)
         {
-            FileExtent e = g.Pieces[p];
-            if (e.Offset < op.Offset || e.Offset + e.Length > op.Offset + op.Length)
+            // An abandoned lane (Dispose gave up on it) must not write into destinations that may be freed by now.
+            if (state.Abandoned)
             {
-                throw new InvalidOperationException($"read plan error: {e} is outside {op}");
+                throw new OperationCanceledException("the reader was disposed");
             }
-            Buffer.MemoryCopy(bounce + (e.Offset - op.Offset), (void*)e.Destination, e.Length, e.Length);
+            for (int p = op.FirstPiece; p < op.FirstPiece + op.PieceCount; p++)
+            {
+                FileExtent e = g.Pieces[p];
+                if (e.Offset < op.Offset || e.Offset + e.Length > op.Offset + op.Length)
+                {
+                    throw new InvalidOperationException($"read plan error: {e} is outside {op}");
+                }
+                Buffer.MemoryCopy(bounce + (e.Offset - op.Offset), (void*)e.Destination, e.Length, e.Length);
+            }
         }
     }
 
+    private static bool RefusesUnbuffered(IOException e) => (e.HResult & 0xFFFF) is 87 or 1784;
+
     /// <summary>Reads up to <paramref name="length"/> bytes at <paramref name="offset"/> into the aligned buffer until
-    /// at least <paramref name="needed"/> arrived (or end of file). Falls back to buffered I/O once if the system
-    /// refuses the unbuffered read.</summary>
+    /// at least <paramref name="needed"/> arrived (or end of file). Falls back to buffered I/O if the system refuses
+    /// the unbuffered read; a lane that hits the refusal after another lane already fell back just retries.</summary>
     private long ReadAt(long offset, byte* buffer, long length, long needed)
     {
         long got = 0;
         while (got < needed)
         {
+            IoMode mode = _mode;
             int n;
             try
             {
-                n = RandomAccess.Read(_handle, new Span<byte>(buffer + got, (int)(length - got)), offset + got);
+                int count = (int)(length - got);
+                if (ReadFault is { } fault && fault(offset + got, count, mode.Unbuffered, _abort.Token) is { } injected)
+                {
+                    throw injected;
+                }
+                n = RandomAccess.Read(mode.Handle, new Span<byte>(buffer + got, count), offset + got);
             }
-            catch (IOException e) when (Unbuffered && (e.HResult & 0xFFFF) is 87 or 1784)
+            catch (IOException e) when (mode.Unbuffered && RefusesUnbuffered(e))
             {
-                // ERROR_INVALID_PARAMETER / ERROR_INVALID_USER_BUFFER: the volume rejects unbuffered I/O here.
-                FallBackToBuffered(e);
+                // ERROR_INVALID_PARAMETER / ERROR_INVALID_USER_BUFFER: the volume rejects unbuffered I/O here. The
+                // filter looks at the mode this read used, not the current one: another lane may have switched
+                // already, and then this read is simply retried on the buffered handle.
+                FallBackToBuffered(mode, e);
                 continue;
             }
             Interlocked.Add(ref _bytesRead, n);
@@ -294,34 +382,34 @@ public sealed unsafe class ExpertFileReader : IDisposable
                 break;
             }
             got += n;
-            if (Unbuffered && got % Alignment != 0 && got < needed)
+            if (mode.Unbuffered && got % SectorSize != 0 && got < needed)
             {
-                break; // a short unbuffered read only happens at the end of the file
+                // A read that ends inside a sector only happens at the end of the file. A short read that ends on a
+                // sector boundary is continued (offset and buffer stay sector aligned).
+                break;
             }
         }
         return got;
     }
 
-    private void FallBackToBuffered(Exception e)
+    private void FallBackToBuffered(IoMode failed, Exception e)
     {
         lock (_queueLock)
         {
-            if (!Unbuffered)
+            if (_mode != failed)
             {
-                return;
+                return; // another lane switched already
             }
             _log($"warning: unbuffered read of {_path} failed ({e.Message}); using buffered reads, which also fill " +
                  "the OS page cache");
-            SafeFileHandle old = _handle;
-            _handle = OpenBuffered(_path);
-            Unbuffered = false;
+            _mode = new IoMode(OpenBuffered(_path), false);
             // Other lanes may still be inside a read on the old handle; it is closed with the reader.
-            _retired.Add(old);
+            _retired.Add(failed.Handle);
         }
     }
 
-    private readonly List<SafeFileHandle> _retired = new();
-
+    /// <summary>Failed queued reads, waits for those in flight (cancelling them after <see cref="DisposeGrace"/>, and
+    /// abandoning lanes that are still stuck after another grace period), then closes the file.</summary>
     public void Dispose()
     {
         lock (_queueLock)
@@ -331,28 +419,139 @@ public sealed unsafe class ExpertFileReader : IDisposable
                 return;
             }
             _stopping = true;
+            FailQueuedLocked();
             Monitor.PulseAll(_queueLock);
         }
-        foreach (Thread t in _lanes)
+        if (!JoinLanes(DisposeGrace))
         {
-            t.Join();
+            _log($"warning: reads of {_path} did not finish within {DisposeGrace.TotalSeconds:F0} s; cancelling them");
+            _abort.Cancel();
+            CancelIo(_mode.Handle);
+            lock (_queueLock)
+            {
+                foreach (SafeFileHandle h in _retired)
+                {
+                    CancelIo(h);
+                }
+            }
+            if (!JoinLanes(DisposeGrace))
+            {
+                AbandonStuckLanes();
+            }
         }
-        _handle.Dispose();
-        foreach (SafeFileHandle h in _retired)
+        // SafeHandle reference counting keeps a handle open while an abandoned lane is still inside a read on it.
+        _mode.Handle.Dispose();
+        lock (_queueLock)
         {
-            h.Dispose();
+            foreach (SafeFileHandle h in _retired)
+            {
+                h.Dispose();
+            }
         }
     }
+
+    private bool JoinLanes(TimeSpan timeout)
+    {
+        var sw = Stopwatch.StartNew();
+        foreach (Thread t in _lanes)
+        {
+            TimeSpan left = timeout - sw.Elapsed;
+            if (!t.Join(left > TimeSpan.Zero ? left : TimeSpan.Zero))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void AbandonStuckLanes()
+    {
+        int stuck = 0;
+        foreach (LaneState s in _laneState)
+        {
+            (ReadGroup Group, int Op)? current;
+            lock (s.CopyLock)
+            {
+                lock (_queueLock)
+                {
+                    s.Abandoned = true;
+                    current = s.Current;
+                }
+            }
+            if (current is { } c)
+            {
+                stuck++;
+                c.Group.Fail(new TimeoutException($"a read of {_path} did not finish; the reader was disposed"));
+            }
+        }
+        _log($"warning: {stuck} read(s) of {_path} are stuck; abandoned them");
+    }
+
+    private static void CancelIo(SafeFileHandle h)
+    {
+        if (!h.IsClosed)
+        {
+            CancelIoEx(h, null);
+        }
+    }
+
+    // ------------------------------------------------------------------ Win32
+
+    private const int FileStorageInfoClass = 16;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileStorageInfo
+    {
+        public uint LogicalBytesPerSector;
+        public uint PhysicalBytesPerSectorForAtomicity;
+        public uint PhysicalBytesPerSectorForPerformance;
+        public uint FileSystemEffectivePhysicalBytesPerSectorForAtomicity;
+        public uint Flags;
+        public uint ByteOffsetForSectorAlignment;
+        public uint ByteOffsetForPartitionAlignment;
+    }
+
+    /// <summary>The logical sector size of the volume holding the file (FILE_STORAGE_INFO, else
+    /// GetDiskFreeSpace on the path root); 512 when neither answers.</summary>
+    internal static int QuerySectorSize(SafeFileHandle handle, string path)
+    {
+        if (GetFileInformationByHandleEx(handle, FileStorageInfoClass, out FileStorageInfo info,
+                (uint)sizeof(FileStorageInfo)) && IsSectorSize(info.LogicalBytesPerSector))
+        {
+            return (int)info.LogicalBytesPerSector;
+        }
+        string? root = Path.GetPathRoot(Path.GetFullPath(path));
+        if (root is not null && GetDiskFreeSpaceW(root, out _, out uint bytesPerSector, out _, out _) &&
+            IsSectorSize(bytesPerSector))
+        {
+            return (int)bytesPerSector;
+        }
+        return 512;
+    }
+
+    private static bool IsSectorSize(uint v) => v >= 512 && v <= (1u << 20) && (v & (v - 1)) == 0;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass,
+        out FileStorageInfo info, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool GetDiskFreeSpaceW(string root, out uint sectorsPerCluster, out uint bytesPerSector,
+        out uint freeClusters, out uint totalClusters);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CancelIoEx(SafeFileHandle file, NativeOverlapped* overlapped);
 }
 
 /// <summary>A set of reads submitted together; complete when every read finished or one failed.</summary>
 public sealed class ReadGroup
 {
     private readonly Action<ReadGroup>? _onComplete;
-    private readonly ManualResetEventSlim _done = new(false);
+    private readonly object _sync = new();
+    private volatile bool _done;
     private int _remaining;
     private int _completed;
-    private volatile Exception? _error;
+    private Exception? _error;
 
     internal ReadGroup(FileReadOp[] ops, FileExtent[] pieces, Action<ReadGroup>? onComplete, object? tag)
     {
@@ -373,19 +572,68 @@ public sealed class ReadGroup
     public int ReadCount => Ops.Length;
 
     /// <summary>Aligned bytes the group reads.</summary>
-    public long ReadBytes => Ops.Sum(o => o.Length);
+    public long ReadBytes
+    {
+        get
+        {
+            long sum = 0;
+            foreach (FileReadOp o in Ops)
+            {
+                sum += o.Length;
+            }
+            return sum;
+        }
+    }
 
-    public Exception? Error => _error;
+    public Exception? Error => Volatile.Read(ref _error);
 
-    public bool Failed => _error is not null;
+    public bool Failed => Volatile.Read(ref _error) is not null;
 
-    public bool IsCompleted => _done.IsSet;
+    public bool IsCompleted => _done;
 
-    public void Wait() => _done.Wait();
+    /// <summary>Waits for completion (spins briefly, then blocks; nothing to dispose).</summary>
+    public void Wait()
+    {
+        var spin = new SpinWait();
+        while (!_done && !spin.NextSpinWillYield)
+        {
+            spin.SpinOnce();
+        }
+        if (_done)
+        {
+            return;
+        }
+        lock (_sync)
+        {
+            while (!_done)
+            {
+                Monitor.Wait(_sync);
+            }
+        }
+    }
+
+    /// <summary>Waits up to <paramref name="timeout"/>; returns whether the group completed.</summary>
+    public bool Wait(TimeSpan timeout)
+    {
+        var sw = Stopwatch.StartNew();
+        lock (_sync)
+        {
+            while (!_done)
+            {
+                TimeSpan left = timeout - sw.Elapsed;
+                if (left <= TimeSpan.Zero)
+                {
+                    return false;
+                }
+                Monitor.Wait(_sync, left);
+            }
+        }
+        return true;
+    }
 
     public void ThrowIfFailed()
     {
-        if (_error is { } e)
+        if (Volatile.Read(ref _error) is { } e)
         {
             throw new IOException($"expert read failed: {e.Message}", e);
         }
@@ -401,7 +649,7 @@ public sealed class ReadGroup
 
     internal void Fail(Exception e)
     {
-        _error ??= e;
+        Interlocked.CompareExchange(ref _error, e, null);
         OpDone();
     }
 
@@ -417,8 +665,12 @@ public sealed class ReadGroup
         }
         catch (Exception e)
         {
-            _error ??= e;
+            Interlocked.CompareExchange(ref _error, e, null);
         }
-        _done.Set();
+        lock (_sync)
+        {
+            _done = true;
+            Monitor.PulseAll(_sync);
+        }
     }
 }
