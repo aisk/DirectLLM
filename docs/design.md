@@ -92,7 +92,7 @@ One cycle remains: Cpu ↔ Storage. The CPU MoE block reads experts from `Expert
   - `HostExpertArena` is a slot LRU with pins and reserve/publish. A slot that is still being filled is never handed out.
   - `ExpertFileReader` reads with `FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED`: 4 reads in flight, sector-aligned bounce buffers, extents merged and split at 8 MiB, demand reads before prefetches. If the volume refuses unbuffered I/O, it falls back to buffered reads. Dispose has bounded waits and abandons stuck reads.
   - `ExpertStore` implements the `IExpertWeightProvider` protocol: Acquire, Get, Release, and Hold for background uploads.
-  - A RAM budget (`--ram-budget`) selects the arena. Its reads bypass the page cache, so a small budget simulates a small-RAM machine honestly. Without a budget, auto picks the arena when RAM is short, sized at free RAM minus 4 GiB.
+  - A RAM budget (`--ram-budget`) selects the arena. Its reads bypass the page cache, so a small budget simulates a small-RAM machine honestly. Without a budget, auto picks the arena when RAM is short, sized at free RAM minus 4 GiB. The experts a VRAM slot cache holds do not count as short: the host then serves only the cache's misses, and the mmap stays warm in the page cache across runs while the arena starts cold every time (Qwen3.5-35B-A3B on 32 GB: prefill 117-152 tok/s instead of 14 from a cold arena).
 - **Prefetch** (`--prefetch auto|on|off`). In decode, layer L runs layer L+1's norm and router on its own residual, which takes about 45 µs on the CPU. It then queues reads for the predicted experts that are not cached, and 88-90% of the predictions are used. On the SATA SSD it is a net loss, because demand reads already saturate the disk. Auto therefore enables it only for an SSD calibrated at 2 GB/s or more random reads with at least 16 MiB of misses per token.
 
 ## Planner and calibration
@@ -106,7 +106,7 @@ The rules it applies:
 - **Expert modes for GPU MoE layers:**
   - Resident: every expert in VRAM, no readback.
   - Cache: a slot cache. It leaves min(768 MiB, 1/8 of the budget) free for the dense weights.
-  - Cpu: the experts run on the CPU.
+  - Cpu: the experts run on the CPU. Also the only mode when the expert kernels do not cover a layer's expert types (Q8_0, Q4_K, Q5_K, Q6_K); forcing `--experts resident|cache` then is an error.
 
   A thrashing small cache is compared against Cpu experts. `--expert-slots` below the minimum working set is an error. When Cpu experts win for decode, the slots stay reserved for prefill (`PrefillExpertSlots`, with `--prefill-miss upload`): grouped-GEMM prefill batches run the layer in Cache mode with uploaded experts, which beats the CPU experts several times over, while decode never touches the slots. `--experts cpu` gets the same prefill-only slots from the VRAM left after everything else (it fixes decode on the CPU, not prefill); `--prefill-miss cpu` keeps prefill on the CPU too, and `--expert-slots` caps them.
 - **Prefill stream** (`--prefill-stream auto|on|off`, default auto). A partial dense offload can reserve VRAM for a `GpuLayerStream`, which runs prefill batches of the CPU layers on the GPU, with their weights streamed over PCIe, the way llama.cpp offloads large batches. Each batch streams only when the cost model says it is faster (see [Prefill of the CPU layers](#prefill-of-the-cpu-layers)).
@@ -172,7 +172,7 @@ The rules it applies:
 | Shader | Purpose | Types / variants |
 |---|---|---|
 | `matvec_main.hlsl` + `matvec_<type>.hlsl`, `mv_<type>.hlsl` | Decode matvec `y = W x`, optionally `y += W x` (fused residual). Each thread issues all its rows' loads up front, reads unaligned data branch-free, and reduces in two stages through groupshared memory. Shapes per type and n_in are in `GpuKernels.MatVecShape`. | F32, F16, Q8_0 (GGUF 34-byte blocks), Q4_K, Q6_K (GGUF 210-byte blocks; no repack needed) |
-| `gemm.hlsl` + `gemm_body.hlsl` | Prefill GEMM with fused dequant: BM×BN tiles of 256 threads, K step 32, fp32 accumulate, optional accumulate into Y. `SPLITK` splits n_in over the z groups and stores partials. `GpuKernels.ChooseGemmTile` picks the tile and split by shape (see below) | F32, F16, Q8_0, Q4_K, Q6_K; BM 16-128, BN 64/128 |
+| `gemm.hlsl` + `gemm_body.hlsl` | Prefill GEMM with fused dequant: BM×BN tiles of 256 threads, K step 32, fp32 accumulate, optional accumulate into Y. `SPLITK` splits n_in over the z groups and stores partials. `GpuKernels.ChooseGemmTile` picks the tile and split by shape (see below) | F32, F16, Q8_0, Q4_K, Q5_K, Q6_K; BM 16-128, BN 64/128 |
 | `gemm_reduce.hlsl` | Split-K reduction: sums the partials in a fixed order (bitwise reproducible), optionally into Y | fp32 |
 | `rmsnorm.hlsl` | RMSNorm of rows | fp32 |
 | `qk_norm_rope.hlsl` | Qwen3 attention prologue: per-head q/k RMSNorm, NEOX RoPE, Q rounding, K/V stored as fp16 into the cache | head dim HD |
@@ -180,8 +180,8 @@ The rules it applies:
 | `silu_mul.hlsl` | `G = silu(G) * U` (dense FFN) | fp32 |
 | `moe_topk.hlsl` | Router softmax + top-k + renormalize, one token per group; sets a status word on non-finite logits | fp32 |
 | `moe_map.hlsl` | Routed ids → cache slots through the GPU-resident slot map (decode records expert kernels before the host sees the routing) | uint |
-| `matvec_expert.hlsl` | One matvec per (token, expert) pair, all pairs in one dispatch, slot table SRV, paged slots | Q8_0, Q4_K, Q6_K |
-| `gemm_expert.hlsl` | Grouped expert GEMM for prefill over a {slot, start, count} tile table | Q8_0, Q4_K, Q6_K |
+| `matvec_expert.hlsl` | One matvec per (token, expert) pair, all pairs in one dispatch, slot table SRV, paged slots | Q8_0, Q4_K, Q5_K, Q6_K |
+| `gemm_expert.hlsl` | Grouped expert GEMM for prefill over a {slot, start, count} tile table | Q8_0, Q4_K, Q5_K, Q6_K |
 | `moe_swiglu.hlsl` | SwiGLU over fused [gate\|up] expert outputs (`SPLIT` when gate and up have different types) | fp32 |
 | `moe_combine.hlsl` | Weighted sum of the expert outputs + residual (+ the CPU-computed experts) | fp32 |
 | `common.hlsl`, `wload.hlsl`, `wload_b.hlsl`, `expert_pages.hlsl` | Shared helpers: binding layout, unaligned loads, weight loads from one buffer / a parameter buffer / slot pages | - |
@@ -234,9 +234,10 @@ The pieces are shared by both devices:
 ## Qwen3.5 hybrid models
 `qwen35` and `qwen35moe` (issue #1; research, the GPU design and phase 2 results in [`research/qwen35.md`](research/qwen35.md)):
 - **Layers.** `ModelConfig.Linear` (`LinearAttentionConfig`) holds the DeltaNet hyperparameters and which layers are recurrent; the MTP layer after the trunk is not counted. A DeltaNet layer's attention block is `CpuDeltaNetBlock` (projection, causal conv1d + SiLU, L2-normed q/k, the gated delta rule per value head, gated RMSNorm, out projection; kernels in `Cpu/DeltaNet.cs`), a full-attention layer's is `CpuGatedAttnBlock` (sigmoid output gate, partial NEOX RoPE over 64 of 256 dims, which is what interleaved M-RoPE reduces to for text). The FFN is `CpuFfnBlock` with `post_attention_norm`.
-- **Recurrent state.** The DeltaNet block's `CreateKvLayer` returns a `DeltaNetStateLayer` (conv history + delta state, fp32), so the session's `KvCache` carries it like KV. It cannot drop tokens: it returns to 0, its position or one of its checkpoints (up to 4, taken after every multi-token batch). `IKvLayer.RestorableLength` lets `KvCache.Truncate` settle on a length every layer can restore, `Session.Sync` re-evaluates from there, and on a recurrent model it runs the last 4 prompt tokens as their own batch so the next chat turn finds a checkpoint before the generation prompt's think block. After a failed or cancelled forward the session truncates to the cache length, rolling layers that ran ahead back to the last checkpoint.
+- **Recurrent state.** The DeltaNet block's `CreateKvLayer` returns a `DeltaNetStateLayer` (conv history + delta state, fp32), so the session's `KvCache` carries it like KV. It cannot drop tokens: it returns to 0, its position or one of its checkpoints (up to 4, taken after every prompt batch whatever its size, never after a decode step: `BlockContext.Decode`). `IKvLayer.RestorableLength` lets `KvCache.Truncate` settle on a length every layer can restore, `Session.Sync` re-evaluates from there, and on a recurrent model it runs the last 4 prompt tokens as their own batch so the next chat turn finds a checkpoint before the generation prompt's think block. After a failed or cancelled forward the session truncates to the cache length, rolling layers that ran ahead back to the last checkpoint. A decode step checks cancellation only before it starts, so a cancelled generation keeps its whole reply (a step stopped between layers would roll back to the prompt's checkpoint).
+- **Recurrent state in VRAM.** `GpuDeltaNetStateLayer` allocates its 4 checkpoint buffers with the live state (`CheckKvBudget` and the plan count all 5). Work that is discarded instead of submitted (`GpuDevice.WorkDiscarded`) never ran: the layer drops the snapshots recorded in that list and, if the live state was written in it, restores it before the next update (from 0 or a checkpoint at its position, e.g. a discarded restore) or makes `KvCache.HoldsLength` false so the session truncates to an older checkpoint first.
 - **Tokenizer and template.** The `qwen35` pre-tokenizer (combining marks join letter runs) and `ChatTemplateKind.Qwen35` (trimmed contents, `<think>
-` generation prompt with thinking on).
+` generation prompt with thinking on). The template follows the GGUF jinja without tool definitions and tool calls: `ChatMessage.ReasoningContent` (the server's `reasoning_content`) is used as it is and the content then is not split at `</think>`; `tool` messages become one user turn of `<tool_response>` blocks; a system message after the first, an unknown role or no user query throw `ArgumentException` (400 from the server) where the jinja raises. The GGUF's `tokenizer.ggml.normalizer` says NFC, but neither DirectLLM nor llama.cpp normalizes; prompts are tokenized as given.
 - **Devices.** GPU kernels for the DeltaNet conv, gates, recurrence and gated norm; gated attention (head dim 256, 64-dim partial RoPE, sigmoid output gate) reuses the attention and DirectML paths. The recurrent state and its checkpoints live in VRAM for GPU layers with the CPU semantics. Prefill runs the recurrence sequentially within a batch (no chunked kernel: about 10% of prefill GPU time on 0.8B).
 - **Planner.** KV is counted for full-attention layers only, DeltaNet layers as state x 5 (state + 4 checkpoints); `-ngl` / `--hog` work; the prefill stream is off for hybrid models.
 - **MoE.** `qwen35moe` wraps the existing CPU/GPU MoE blocks with the shared expert and its sigmoid gate.
@@ -309,6 +310,7 @@ These are all the current numbers in one place. Machine: RX 6800 16 GB, Ryzen 7 
 | Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 4G` | 5.6 | 1.61 (est. 2.0) | 128-token prompt; 268 MiB SSD reads/token, SSD-bound |
 | Qwen3-30B-A3B Q4_K_M | `--backend cpu --ram-budget 8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |
 | Qwen3-30B-A3B Q4_K_M | CPU only | 38-40 | 13.2-13.7 | 474-token prompt, 128 tokens |
+| Qwen3.5-35B-A3B Q4_K_M | default (VRAM expert cache of 6060 slots, mmap) | 117-152 | 31-42 (est. 71) | 444-token prompt, 512 tokens, warm page cache; from a cold arena 13.8 / 38-41; before the Q5_K expert kernels (experts on the CPU): 7.7 / 4.8 |
 | Qwen3.5-0.8B Q8_0 | CPU only | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark; llama-bench at the same time: pp474 172 ± 57, tg128 19 ± 7 |
 
 With the same 474-token prompt and 128 tokens, all on the GPU:
