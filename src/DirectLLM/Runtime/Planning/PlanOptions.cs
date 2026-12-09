@@ -67,4 +67,11 @@ public sealed record PlanOptions
         get => Placement.DmlAttention;
         init => Forward(_placement with { DmlAttention = value });
     }
+
+    /// <inheritdoc cref="PlacementOptions.PrefillStream"/>
+    public PrefillStreamMode PrefillStream
+    {
+        get => Placement.PrefillStream;
+        init => Forward(_placement with { PrefillStream = value });
+    }
 }

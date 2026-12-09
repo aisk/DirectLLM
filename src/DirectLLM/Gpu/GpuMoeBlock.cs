@@ -32,6 +32,9 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     private int _pass, _tilesUsed, _bm = 16;
     private readonly Func<int, bool> _isOnCpu;
 
+    // Cpu mode with a prefill-only cache (GpuMoeOptions.PrefillCacheSlots): grouped-GEMM batches run as Cache mode.
+    private readonly bool _prefillCache;
+
     public int Layer { get; }
     public BlockKind Kind => BlockKind.Moe;
     public string Device => "gpu";
@@ -56,6 +59,8 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             throw new NotSupportedException(
                 $"{p}: no GPU expert kernels for {_layout.GateType}/{_layout.UpType}/{_layout.DownType}");
         }
+        _prefillCache = shared.Options.Mode == ExpertMode.Cpu && shared.Cache is not null &&
+                        shared.Options.PrefillMissPolicy == ExpertMissPolicy.Upload && _layout.GpuSupported(c);
         if (shared.Options.Mode == ExpertMode.Resident)
         {
             ulong stride = _layout.SlotBytes;
@@ -92,7 +97,9 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         GpuKernels kr = _b.Kernels;
         GpuDevice device = _b.Device;
         _b.EnsureOnGpu(hidden);
-        if (Mode == ExpertMode.Cache)
+        bool gemm = n >= _m.Options.GemmMinTokens;
+        ExpertMode mode = _prefillCache && gemm ? ExpertMode.Cache : Mode;
+        if (mode == ExpertMode.Cache)
         {
             _m.EnsureMapValid();
             _m.CommitUploads(wait: n > 1);
@@ -105,9 +112,8 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _m.Stats.Tokens += n;
             _m.Store?.BeginStep(n);
         }
-        bool gemm = n >= _m.Options.GemmMinTokens;
 
-        if (Mode == ExpertMode.Resident && !gemm)
+        if (mode == ExpertMode.Resident && !gemm)
         {
             // Ids stay on the GPU: the expert kernels read them as slot indices of the layer's expert buffer.
             ExpertPages pages = ExpertPages.Single(_resident!, _layout.SlotBytes);
@@ -130,7 +136,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _passOf = new int[nExp];
             _held = new bool[nExp];
         }
-        if (Mode == ExpertMode.Cache && !gemm && n == 1 && _m.Options.DecodeMissPolicy == ExpertMissPolicy.Cpu)
+        if (mode == ExpertMode.Cache && !gemm && n == 1 && _m.Options.DecodeMissPolicy == ExpertMissPolicy.Cpu)
         {
             try
             {
@@ -144,7 +150,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         }
         try
         {
-            RunReadBack(hidden, n, gemm);
+            RunReadBack(hidden, n, gemm, mode);
         }
         finally
         {
@@ -234,8 +240,9 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         return waited;
     }
 
-    /// <summary>The routing is read back, the batch planned on the CPU (every mode except mapped decode).</summary>
-    private void RunReadBack(HiddenState hidden, int n, bool gemm)
+    /// <summary>The routing is read back, the batch planned on the CPU (every mode except mapped decode).
+    /// <paramref name="mode"/>: the layer's mode, or Cache for a prefill batch over a prefill-only cache.</summary>
+    private void RunReadBack(HiddenState hidden, int n, bool gemm, ExpertMode mode)
     {
         ModelConfig c = _b.Config;
         int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
@@ -244,7 +251,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
 
         // Read back the routing (and the normalized input when misses may run on the CPU).
         ExpertMissPolicy policy = n == 1 ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
-        bool needNorm = Mode == ExpertMode.Cpu || (Mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
+        bool needNorm = mode == ExpertMode.Cpu || (mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
         ulong normBytes = (ulong)n * (ulong)nEmbd * 4;
         ulong routeFence = SubmitRouteReadback(n, needNorm, table: null, hidden: false);
         long tp = ReadRoute(routeFence, n);
@@ -252,7 +259,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         // Resolve every distinct expert to a slot, or to the CPU.
         int cpuExperts = 0;
         ReadOnlySpan<int> distinct = _plan.Experts;
-        if (Mode == ExpertMode.Cpu)
+        if (mode == ExpertMode.Cpu)
         {
             foreach (int e in distinct)
             {
@@ -260,7 +267,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             }
             cpuExperts = distinct.Length;
         }
-        else if (Mode == ExpertMode.Resident)
+        else if (mode == ExpertMode.Resident)
         {
             foreach (int e in distinct)
             {
@@ -269,7 +276,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             }
             _m.Stats.Hits += distinct.Length;
         }
-        ExpertPages pagesUsed = Mode == ExpertMode.Resident
+        ExpertPages pagesUsed = mode == ExpertMode.Resident
             ? ExpertPages.Single(_resident!, _layout.SlotBytes)
             : _m.Cache?.Pages ?? default;
         _tilesUsed = 0;
@@ -285,7 +292,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
                 order[i] = (uint)ord[i];
             }
         }
-        if (Mode == ExpertMode.Cache)
+        if (mode == ExpertMode.Cache)
         {
             cpuExperts = ResolveCache(distinct, policy, pagesUsed, gemm && policy == ExpertMissPolicy.Upload);
         }

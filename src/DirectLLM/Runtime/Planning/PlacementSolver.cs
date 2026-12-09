@@ -129,6 +129,19 @@ public static partial class PlacementSolver
         return temp + DmlAttention.MaskBytes(rows, keys);
     }
 
+    /// <summary>VRAM of the prefill stream (<see cref="GpuLayerStream"/>) for the CPU layers from
+    /// <paramref name="firstCpuLayer"/> on: the largest streamable layer plus the KV buffers. 0 for MoE models and
+    /// when no such layer can be streamed.</summary>
+    public static ulong StreamReserve(ModelInventory inv, int contextSize, int firstCpuLayer)
+    {
+        ulong max = 0;
+        for (int i = firstCpuLayer; i < inv.Layers; i++)
+        {
+            max = Math.Max(max, inv.StreamBytes(i));
+        }
+        return max == 0 ? 0 : GpuLayerStream.VramBytes(max, inv.Config, contextSize);
+    }
+
     /// <summary>Expert placement of the GPU layers: mode, cache slots, slot size and VRAM.</summary>
     public readonly record struct ExpertChoice(ExpertMode Mode, int Slots, ulong SlotBytes, ulong VramBytes);
 
@@ -221,8 +234,14 @@ public static partial class PlacementSolver
             dmlBytes = DmlAttentionReserve(c, hw, dmlRows, o.ContextSize);
         }
 
+        // Prefill streaming of a dense model's CPU layers: the largest layer's weights plus one layer's KV, reserved
+        // like weights whenever some layers stay on the CPU (it may cost a GPU layer).
+        ulong streamBytes = o.Placement.PrefillStream == PrefillStreamMode.Auto ? StreamReserve(inv, o.ContextSize, 0) : 0;
+        string? streamNote = null;
+
         ulong Need(int n, bool withHead) =>
-            Weights(n, withHead) + (ulong)n * kvPerLayer + (n > 0 ? scratch + dmlBytes : 0);
+            Weights(n, withHead) + (ulong)n * kvPerLayer + (n > 0 ? scratch + dmlBytes : 0) +
+            (n > 0 && n < layers ? streamBytes : 0);
 
         int Fit()
         {
@@ -239,13 +258,34 @@ public static partial class PlacementSolver
         {
             if (o.GpuLayers >= 0)
             {
-                int fit = Fit();
-                throw new OutOfVideoMemoryException(
-                    $"{count} GPU layers need {Need(count, HeadWith(count)) >> 20} MiB of video memory, " +
-                    $"{available >> 20} MiB are available; at most {fit} layers fit (--gpu-layers {fit})" +
-                    (dmlBytes > 0 ? $" (with {dmlBytes >> 20} MiB for DirectML attention; --dml-attention auto keeps layers instead)" : ""));
+                ulong stream = streamBytes;
+                streamBytes = 0;
+                if (stream == 0 || Need(count, HeadWith(count)) > available)
+                {
+                    int fit = Fit();
+                    throw new OutOfVideoMemoryException(
+                        $"{count} GPU layers need {Need(count, HeadWith(count)) >> 20} MiB of video memory, " +
+                        $"{available >> 20} MiB are available; at most {fit} layers fit (--gpu-layers {fit})" +
+                        (dmlBytes > 0 ? $" (with {dmlBytes >> 20} MiB for DirectML attention; --dml-attention auto keeps layers instead)" : ""));
+                }
+                streamNote = $"prefill streaming needs {stream >> 20} MiB more than --gpu-layers {count} leaves; " +
+                             "the CPU layers prefill on the CPU";
             }
-            count = Fit();
+            else
+            {
+                count = Fit();
+                if (count == 0 && streamBytes > 0)
+                {
+                    // Not even one layer next to the stream buffer: GPU layers without it.
+                    streamBytes = 0;
+                    count = Fit();
+                }
+            }
+        }
+        if (streamBytes > 0)
+        {
+            // Sized for the layers that actually stay on the CPU (0 when none of them can be streamed).
+            streamBytes = count > 0 && count < layers ? StreamReserve(inv, o.ContextSize, count) : 0;
         }
         bool headOnGpu = HeadWith(count);
         ulong weights = Weights(count, headOnGpu);
@@ -331,15 +371,19 @@ public static partial class PlacementSolver
         // Cost model per decoded token; a small cache is only used when it beats computing the experts on the CPU.
         CostModel cost = hw.Cost;
         DecodeEstimate est = Estimate(inv, cost, count, headOnGpu, mode, slots, o.DecodeMissPolicy, null, ramExperts);
+        int prefillSlots = 0;
         if (mode == ExpertMode.Cache && o.ExpertMode is null)
         {
             DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.DecodeMissPolicy,
                 null, ramExperts);
             if (cpuExperts.Seconds < est.Seconds)
             {
+                // Decode computes every expert on the CPU. Prefill keeps the slots (Upload policy): uploading a
+                // batch's experts and running the grouped GEMM beats the CPU by 4x even when every expert misses.
                 mode = ExpertMode.Cpu;
+                prefillSlots = o.Placement.PrefillMissPolicy == ExpertMissPolicy.Upload ? slots : 0;
                 slots = 0;
-                expertVram = 0;
+                expertVram = (ulong)prefillSlots * slotBytes;
                 est = cpuExperts;
             }
         }
@@ -365,6 +409,7 @@ public static partial class PlacementSolver
             IsMoe = c.IsMoe,
             ExpertMode = mode,
             ExpertSlots = slots,
+            PrefillExpertSlots = prefillSlots,
             ExpertSlotBytes = slotBytes,
             WeightBytes = weights,
             ExpertVramBytes = expertVram,
@@ -386,11 +431,12 @@ public static partial class PlacementSolver
             HostExpertBytes = count > 0 ? tier.HostExpertBytes : cpuTier.HostExpertBytes,
             EstimatedRamHitRate = count > 0 ? est.RamHitRate : cpuOnly.RamHitRate,
             SsdReadPerToken = count > 0 ? est.SsdRead : cpuOnly.SsdRead,
-            Notes = (count > 0 ? tier.Note : cpuTier.Note) is { } note ? [note] : [],
+            Notes = new[] { count > 0 ? tier.Note : cpuTier.Note, streamNote }.OfType<string>().ToArray(),
             DmlAttentionRows = dmlRows,
             DmlAttentionBytes = dmlBytes,
             DmlAttentionMinKeys = o.Placement.DmlAttentionMinKeys,
             DmlAttentionNote = dmlRows > 0 ? null : dmlNote,
+            StreamBytes = streamBytes,
         };
     }
 }

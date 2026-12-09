@@ -17,6 +17,10 @@ public sealed record PlacementPlan
     public required int ExpertSlots { get; init; }
     public required ulong ExpertSlotBytes { get; init; }
 
+    /// <summary>Cpu expert mode: VRAM slots that only prefill batches use, uploading their experts for the grouped
+    /// GEMM (<see cref="GpuMoeOptions.PrefillCacheSlots"/>); counted in <see cref="ExpertVramBytes"/>.</summary>
+    public int PrefillExpertSlots { get; init; }
+
     /// <summary>VRAM: resident non-expert weights (incl. head), experts, KV, scratch, and what was available.</summary>
     public required ulong WeightBytes { get; init; }
     public required ulong ExpertVramBytes { get; init; }
@@ -75,6 +79,10 @@ public sealed record PlacementPlan
 
     public bool DmlAttention => DmlAttentionRows > 0;
 
+    /// <summary>VRAM of the prefill stream (<see cref="GpuLayerStream"/>): prefill batches of the CPU layers run on
+    /// the GPU with their weights streamed in. 0 = the CPU layers prefill on the CPU.</summary>
+    public ulong StreamBytes { get; init; }
+
     public string DmlAttentionText => DmlAttention
         ? $"DirectML for prefill batches over {DmlAttentionMinKeys}+ keys, {DmlAttentionRows} rows per pass, " +
           $"{DmlAttentionBytes / (1024.0 * 1024):F0} MiB reserved"
@@ -82,7 +90,7 @@ public sealed record PlacementPlan
 
     public bool GpuBeatsCpu => GpuLayers > 0 && EstimatedTokensPerSecond > EstimatedCpuTokensPerSecond;
 
-    public ulong TotalBytes => WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes + DmlAttentionBytes;
+    public ulong TotalBytes => WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes + DmlAttentionBytes + StreamBytes;
 
     /// <summary>The old one-line summary.</summary>
     public override string ToString() =>
@@ -90,12 +98,14 @@ public sealed record PlacementPlan
         (IsMoe && GpuLayers > 0 ? $", experts {ExpertModeText}" : "") +
         $": weights {WeightBytes >> 20} MiB, {(ExpertVramBytes > 0 ? $"experts {ExpertVramBytes >> 20} MiB, " : "")}" +
         $"KV {KvBytes >> 20} MiB, scratch {ScratchBytes >> 20} MiB" +
-        (DmlAttention ? $", DML attention {DmlAttentionBytes >> 20} MiB" : "") + $" of {AvailableBytes >> 20} MiB available";
+        (DmlAttention ? $", DML attention {DmlAttentionBytes >> 20} MiB" : "") +
+        (StreamBytes > 0 ? $", prefill stream {StreamBytes >> 20} MiB" : "") + $" of {AvailableBytes >> 20} MiB available";
 
     public string ExpertModeText => ExpertMode switch
     {
         ExpertMode.Resident => "resident",
         ExpertMode.Cache => $"cached ({ExpertSlots} slots)",
+        _ when PrefillExpertSlots > 0 => $"on CPU (prefill: {PrefillExpertSlots} VRAM slots)",
         _ => "on CPU",
     };
 
@@ -111,10 +121,16 @@ public sealed record PlacementPlan
                 ? $", slot {ExpertSlotBytes / 1024} KiB, est. decode hit rate {EstimatedHitRate:P0}" : ""));
         }
         s.AppendLine($"VRAM: weights {M(WeightBytes)}, experts {M(ExpertVramBytes)}, KV {M(KvBytes)}, scratch {M(ScratchBytes)}, " +
-                     $"DML attention {M(DmlAttentionBytes)} = {M(TotalBytes)}");
+                     $"DML attention {M(DmlAttentionBytes)}" + (StreamBytes > 0 ? $", prefill stream {M(StreamBytes)}" : "") +
+                     $" = {M(TotalBytes)}");
         if (GpuLayers > 0)
         {
             s.AppendLine($"Prefill attention: {DmlAttentionText}");
+        }
+        if (StreamBytes > 0)
+        {
+            s.AppendLine($"Prefill of the CPU layers: on the GPU, weights streamed per layer, for batches of " +
+                         $"{GpuLayerStream.DefaultMinTokens}+ tokens");
         }
         s.AppendLine($"RAM (mmap page cache): {M(RamBytes - (ExpertSource == ExpertSource.Arena ? HostExpertBytes : 0))} " +
                      "read by the CPU or copied on demand");
