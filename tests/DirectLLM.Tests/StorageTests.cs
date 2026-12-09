@@ -11,7 +11,8 @@ namespace DirectLLM.Tests;
 
 /// <summary>The host RAM / SSD tiers of the routed experts: the arena's slot bookkeeping, the unbuffered reader
 /// (alignment, merging, splitting, against a temp file of known content), the expert store on real Qwen3-30B-A3B
-/// experts (bytes equal to the mmap, CPU MoE parity, prefetch), and the planner's RAM / SSD tiers.</summary>
+/// experts (bytes equal to the mmap, CPU MoE parity, prefetch) and its failure paths. The planner's side of the tiers is
+/// in PlannerTests, the SSD calibration in CalibrationTests.</summary>
 public class StorageTests(ITestOutputHelper output)
 {
     // ------------------------------------------------------------------ arena
@@ -155,20 +156,6 @@ public class StorageTests(ITestOutputHelper output)
         }
     }
 
-    private static byte Pattern(long i) => (byte)((i * 2654435761L) >> 13);
-
-    private static string PatternFile(long length)
-    {
-        string path = Path.Combine(Path.GetTempPath(), $"dllm-reader-{Guid.NewGuid():N}.bin");
-        var data = new byte[length];
-        for (long i = 0; i < length; i++)
-        {
-            data[i] = Pattern(i);
-        }
-        File.WriteAllBytes(path, data);
-        return path;
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -271,6 +258,7 @@ public class StorageTests(ITestOutputHelper output)
         CpuBackend? cpu = null) =>
         new(f, c, new ExpertStoreOptions { Slots = slots > 0 ? slots : ExpertStore.MinSlots(c), Prefetch = prefetch }, cpu: cpu);
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public unsafe void ArenaBytesEqualMmapBytes()
     {
@@ -315,19 +303,7 @@ public class StorageTests(ITestOutputHelper output)
         Assert.Equal(2, store.Stats.Snapshot().ArenaHits);
     }
 
-    private static HiddenState RandomHidden(int n, int nEmbd, int seed)
-    {
-        var h = new HiddenState(n, nEmbd);
-        h.Resize(n);
-        var rng = new Random(seed);
-        Span<float> s = h.Span;
-        for (int i = 0; i < s.Length; i++)
-        {
-            s[i] = (float)(rng.NextDouble() * 2 - 1);
-        }
-        return h;
-    }
-
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void CpuMoeFromArenaMatchesMmap()
     {
@@ -361,6 +337,7 @@ public class StorageTests(ITestOutputHelper output)
         Assert.Equal(0, store.Arena.LruOrder().Length - store.Arena.Used); // nothing left pinned or loading
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void PrefetchedExpertsAreHits()
     {
@@ -610,88 +587,6 @@ public class StorageTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void MeasureSsdWorksOnSmallFiles()
-    {
-        foreach (long length in new long[] { 1, 5000, 100_000, (3 << 20) - 1, 5 << 20 })
-        {
-            string path = PatternFile(length);
-            try
-            {
-                (double seq, double rnd, bool unbuffered) = HardwareCalibration.MeasureSsd(path);
-                output.WriteLine($"{length} bytes: seq {seq / 1e6:F0} MB/s, random {rnd / 1e6:F0} MB/s, unbuffered {unbuffered}");
-                Assert.True(double.IsFinite(seq) && seq > 0, $"{length}: seq {seq}");
-                Assert.True(double.IsFinite(rnd) && rnd > 0, $"{length}: random {rnd}");
-            }
-            finally
-            {
-                File.Delete(path);
-            }
-        }
-        string empty = Path.Combine(Path.GetTempPath(), $"dllm-empty-{Guid.NewGuid():N}.bin");
-        File.WriteAllBytes(empty, []);
-        try
-        {
-            Assert.True(double.IsNaN(HardwareCalibration.MeasureSsd(empty).Sequential));
-        }
-        finally
-        {
-            File.Delete(empty);
-        }
-    }
-
-    [Fact]
-    public void SsdCalibrationIsCachedPerVolumeForEveryConfiguration()
-    {
-        string dir = Path.Combine(Path.GetTempPath(), $"dllm-cal-{Guid.NewGuid():N}");
-        string? old = HardwareCalibration.Directory;
-        HardwareCalibration.Directory = dir;
-        string file = PatternFile(4096);
-        try
-        {
-            string volume = CostModel.VolumeOf(file);
-            string root = CostModel.VolumeRoot(file);
-            output.WriteLine($"{file}: volume {volume}, root {root}");
-            Assert.StartsWith(@"\\?\VOLUME{", volume);
-            Assert.Equal(Path.GetPathRoot(Path.GetFullPath(file))!.ToUpperInvariant(), root);
-            Assert.False(HardwareCalibration.WithSsdOf(CostModel.Default, file).SsdCalibrated);
-            HardwareCalibration.SaveSsd(new SsdCalibration(volume, root, 3e9, 2.5e9, true, DateTime.UtcNow));
-            CostModel m = HardwareCalibration.WithSsdOf(CostModel.Default, file);
-            Assert.True(m.SsdCalibrated);
-            Assert.Equal(2.5e9, m.SsdRandomBandwidth);
-            Assert.Contains(root.TrimEnd('\\'), m.ToString());
-            // The CPU-only probe (another calibration key) sees the same SSD numbers.
-            Assert.Equal(2.5e9, HardwareInfo.Probe(null, 3, file).Cost.SsdRandomBandwidth);
-            // Older caches stored the drive root: still recognized.
-            CostModel legacy = CostModel.Default with { SsdRandomBandwidth = 1e8, SsdVolume = root };
-            Assert.Equal(1e8, legacy.ForFile(file).SsdRandomBandwidth);
-        }
-        finally
-        {
-            HardwareCalibration.Directory = old;
-            File.Delete(file);
-            if (Directory.Exists(dir))
-            {
-                Directory.Delete(dir, true);
-            }
-        }
-    }
-
-    [Fact]
-    public void HostHitRateIsOneAtFullCoverage()
-    {
-        Assert.Equal(1.0, PlacementSolver.EstimateHostHitRate(1));
-        Assert.Equal(0.0, PlacementSolver.EstimateHostHitRate(0));
-        double prev = 0;
-        for (double f = 0.05; f < 1; f += 0.05)
-        {
-            double h = PlacementSolver.EstimateHostHitRate(f);
-            Assert.InRange(h, prev, 1);
-            prev = h;
-        }
-        Assert.Equal(0, PlacementSolver.TierMissRates(0.3, 0.6, 0.4).Ssd, 12);
-    }
-
-    [Fact]
     public void AdvisoryEntriesAreProtectedFromTheNextPrefetch()
     {
         using var a = new HostExpertArena(3, 64, 8);
@@ -730,7 +625,7 @@ public class StorageTests(ITestOutputHelper output)
     /// <summary>Publish, pin and unpin from several threads at once (reader threads publish while the forward thread
     /// and background uploads pin): no slot is handed out half-written, and the bookkeeping balances at the end.</summary>
     [Fact]
-    public unsafe void ArenaStressManyThreads()
+    public async Task ArenaStressManyThreads()
     {
         const int keys = 64, slots = 16;
         using var a = new HostExpertArena(slots, 64, keys);
@@ -739,7 +634,7 @@ public class StorageTests(ITestOutputHelper output)
         var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
         long stamp = 1, pinsChecked = 0;
 
-        void Owner(int part)
+        unsafe void Owner(int part)
         {
             var rng = new Random(part);
             while (!stop.IsCancellationRequested)
@@ -786,7 +681,7 @@ public class StorageTests(ITestOutputHelper output)
             }
         }
 
-        void Pinner(int seed)
+        unsafe void Pinner(int seed)
         {
             var rng = new Random(seed);
             while (!stop.IsCancellationRequested)
@@ -815,9 +710,9 @@ public class StorageTests(ITestOutputHelper output)
         Task[] owners = [Task.Run(() => Owner(0)), Task.Run(() => Owner(1))];
         Task reader = Task.Run(Reader);
         Task[] pinners = Enumerable.Range(0, 3).Select(i => Task.Run(() => Pinner(i))).ToArray();
-        Task.WaitAll([.. owners, .. pinners]);
+        await Task.WhenAll([.. owners, .. pinners]);
         toPublish.CompleteAdding();
-        reader.Wait();
+        await reader;
         Assert.Empty(errors);
         output.WriteLine($"{pinsChecked} ready pins checked, {a.Evictions} evictions");
         Assert.True(pinsChecked > 1000);
@@ -829,6 +724,7 @@ public class StorageTests(ITestOutputHelper output)
     // ------------------------------------------------------------------ store failure paths (real experts)
 
     /// <summary>A demand read fails: Acquire throws, nothing stays pinned or loading, and the next Acquire works.</summary>
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void DemandReadFailureReleasesEverything()
     {
@@ -854,6 +750,7 @@ public class StorageTests(ITestOutputHelper output)
 
     /// <summary>A prefetch fails while the forward thread waits for it: the waiter reads the expert itself; if that
     /// read fails too, the slot is freed instead of staying "loading" forever (review bug 3).</summary>
+    [Trait("Category", "Model")]
     [SkippableTheory]
     [InlineData(true)]
     [InlineData(false)]
@@ -915,6 +812,7 @@ public class StorageTests(ITestOutputHelper output)
 
     /// <summary>Every slot pinned by the step itself: a clear error at once, and the pins of the failed call are
     /// released. Slots that only prefetches in flight occupy: the demand waits for them and succeeds.</summary>
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void SlotExhaustionFailsWhenPermanentAndWaitsWhenTransient()
     {
@@ -966,6 +864,7 @@ public class StorageTests(ITestOutputHelper output)
     /// <summary>A hold keeps its expert through evictions; it is not counted as a miss; Dispose waits for an
     /// outstanding hold (a background upload still copying) before freeing the arena, and leaks it rather than free
     /// memory under a copy that never ends.</summary>
+    [Trait("Category", "Model")]
     [SkippableFact]
     public unsafe void HoldSurvivesEvictionAndDelaysDispose()
     {
@@ -1026,6 +925,7 @@ public class StorageTests(ITestOutputHelper output)
         leaky.Arena.Dispose();
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void StoreDisposeWithPrefetchesInFlight()
     {
@@ -1047,6 +947,7 @@ public class StorageTests(ITestOutputHelper output)
         Assert.Equal(0, store.Prefetch(7, [1])); // advisory after dispose: dropped, not thrown
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public unsafe void LookaheadWantsAtMostEveryExpert()
     {
@@ -1075,123 +976,19 @@ public class StorageTests(ITestOutputHelper output)
     [Fact]
     public void MinSlotsLeavesRoomForPrefetchesAndHolds()
     {
-        ModelConfig c = MoeFixTests.Moe30B().Config;
+        ModelConfig c = PlannerInputs.Moe30B().Config;
         Assert.Equal(c.ExpertCount + 4 * c.ExpertUsedCount, ExpertStore.MinSlots(c)); // 4k = 32 >= 26
         ModelConfig small = c with { ExpertUsedCount = 2 };
         Assert.Equal(c.ExpertCount + ExpertStore.DefaultMaxPrefetchInFlight + ExpertStore.MaxHolds,
             ExpertStore.MinSlots(small));
     }
 
-    // ------------------------------------------------------------------ GPU with the arena
-
-    // GPU parity lives in StorageGpuTests (the "gpu" collection).
-
-    // ------------------------------------------------------------------ planner
-
-    private static HardwareInfo Machine(double vramGiB, double ramGiB) => new()
-    {
-        Adapter = "test",
-        GpuAvailable = vramGiB > 0,
-        VramBudget = (ulong)(vramGiB * (1L << 30)),
-        RamAvailable = (ulong)(ramGiB * (1L << 30)),
-        Cost = MoeFixTests.Measured with { SsdRandomBandwidth = 0.5e9, SsdSequentialBandwidth = 0.5e9, SsdVolume = "D:\\" },
-    };
-
-    private static readonly PlanOptions Ctx4K = new() { ContextSize = 4096, MaxBatch = 256 };
-
-    [Fact]
-    public void PlannerKeepsMmapWhenExpertsFitInRam()
-    {
-        ModelInventory inv = MoeFixTests.Moe30B(); // 48 x 128 x 3 MiB = 18 GiB of experts
-        PlacementPlan p = PlacementSolver.Solve(inv, Machine(4, 32), Ctx4K);
-        Assert.Equal(ExpertSource.Mmap, p.ExpertSource);
-        Assert.Equal(0UL, p.SsdReadPerToken);
-        Assert.Equal(1.0, p.EstimatedRamHitRate);
-        // Resident experts: nothing for the host tiers.
-        PlacementPlan big = PlacementSolver.Solve(inv, Machine(40, 2), Ctx4K);
-        Assert.Equal(ExpertMode.Resident, big.ExpertMode);
-        Assert.Equal(ExpertSource.Mmap, big.ExpertSource);
-        Assert.Equal(0UL, big.HostExpertBytes);
-    }
-
-    [Fact]
-    public void PlannerUsesAnArenaForSmallRam()
-    {
-        ModelInventory inv = MoeFixTests.Moe30B();
-        // 16 GiB free: 18 GiB of experts do not fit comfortably -> arena of free - reserve.
-        PlacementPlan auto = PlacementSolver.Solve(inv, Machine(4, 16), Ctx4K);
-        Assert.Equal(ExpertSource.Arena, auto.ExpertSource);
-        Assert.InRange(auto.ArenaBytes, 10UL << 30, 12UL << 30);
-        Assert.True(auto.SsdReadPerToken > 0);
-        Assert.Contains("RAM arena", auto.Describe());
-        Assert.Contains("SSD", auto.Describe());
-
-        // An explicit budget on a big machine: the arena, sized by it; smaller budgets read more from the SSD and are
-        // slower.
-        PlacementPlan b8 = PlacementSolver.Solve(inv, Machine(4, 32), Ctx4K with { RamBudget = 8L << 30 });
-        PlacementPlan b4 = PlacementSolver.Solve(inv, Machine(4, 32), Ctx4K with { RamBudget = 4L << 30 });
-        Assert.Equal(ExpertSource.Arena, b4.ExpertSource);
-        Assert.Equal((int)((4L << 30) / (long)b4.ArenaSlotBytes), b4.ArenaSlots);
-        Assert.True(b4.SsdReadPerToken > b8.SsdReadPerToken);
-        Assert.True(b4.EstimatedRamHitRate < b8.EstimatedRamHitRate);
-        Assert.True(b4.EstimatedTokensPerSecond < b8.EstimatedTokensPerSecond);
-        // The estimate pays for the SSD reads at the calibrated random rate.
-        double ssdSeconds = b4.SsdReadPerToken / b4.CostModel.SsdRandomBandwidth;
-        Assert.True(1 / b4.EstimatedTokensPerSecond > ssdSeconds);
-
-        // Below the minimum: raised, with a note.
-        PlacementPlan tiny = PlacementSolver.Solve(inv, Machine(4, 32), Ctx4K with { RamBudget = 64L << 20 });
-        Assert.Equal(ExpertStore.MinSlots(inv.Config), tiny.ArenaSlots);
-        Assert.NotEmpty(tiny.Notes);
-
-        // Forced mmap ignores the budget.
-        PlacementPlan mmap = PlacementSolver.Solve(inv, Machine(4, 32),
-            Ctx4K with { RamBudget = 4L << 30, ExpertSource = ExpertSource.Mmap });
-        Assert.Equal(ExpertSource.Mmap, mmap.ExpertSource);
-
-        // CPU only (no GPU): every expert on the host.
-        PlacementPlan cpu = PlacementSolver.Solve(inv, Machine(0, 32), Ctx4K with { RamBudget = 4L << 30 });
-        Assert.Equal(0, cpu.GpuLayers);
-        Assert.Equal(ExpertSource.Arena, cpu.ExpertSource);
-        Assert.True(cpu.SsdReadPerToken > b4.SsdReadPerToken); // no VRAM tier in front of it
-    }
-
-    [Fact]
-    public void TierMissRatesAreConsistent()
-    {
-        (double host, double ssd) = PlacementSolver.TierMissRates(0.4, 0.05, 1);
-        Assert.Equal(0.6, host, 6);
-        Assert.Equal(0, ssd);
-        (host, ssd) = PlacementSolver.TierMissRates(0.4, 0.05, 0.2);
-        Assert.InRange(ssd, 0.001, host);
-        (_, double ssdMore) = PlacementSolver.TierMissRates(0.4, 0.05, 0.4);
-        Assert.True(ssdMore < ssd);
-        (_, double noVram) = PlacementSolver.TierMissRates(0, 0, 0.2);
-        Assert.True(noVram > ssd);
-    }
-
-    [Fact]
-    public void SsdCalibrationAppliesToItsVolumeOnly()
-    {
-        CostModel m = CostModel.Default with { SsdRandomBandwidth = 123e6, SsdVolume = "D:\\" };
-        Assert.Equal(123e6, m.ForFile(@"d:\downloads\x.gguf").SsdRandomBandwidth);
-        Assert.Equal(CostModel.Default.SsdRandomBandwidth, m.ForFile(@"c:\models\x.gguf").SsdRandomBandwidth);
-    }
-
-    [Fact]
-    public void SizesParse()
-    {
-        Assert.Equal(4L << 30, ByteSize.Parse("4G"));
-        Assert.Equal(512L << 20, ByteSize.Parse("512M"));
-        Assert.Equal(3L << 29, ByteSize.Parse("1.5GiB"));
-        Assert.Equal(2L << 30, ByteSize.Parse("2"));
-        Assert.Equal(0, ByteSize.Parse(null));
-        Assert.Throws<ArgumentException>(() => ByteSize.Parse("lots"));
-    }
 }
 
 /// <summary>The GPU MoE block reading its misses and uploads from the host arena, against the CPU block.</summary>
 [Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
 public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
 {
     [SkippableTheory]
@@ -1226,8 +1023,8 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
             using var cpuMoe = new CpuMoeBlock(cpu, f, layer);
             foreach ((int n, int seed) in new[] { (1, 1), (1, 1), (1, 2), (20, 3), (3, 4) })
             {
-                HiddenState hc = Hidden(n, c.EmbeddingLength, 10 * layer + seed);
-                HiddenState hg = Hidden(n, c.EmbeddingLength, 10 * layer + seed);
+                HiddenState hc = RandomHidden(n, c.EmbeddingLength, 10 * layer + seed);
+                HiddenState hg = RandomHidden(n, c.EmbeddingLength, 10 * layer + seed);
                 float[] x0 = hc.Span.ToArray();
                 cpuMoe.Run(hc, ctx);
                 gpuMoe.Run(hg, ctx);
@@ -1296,16 +1093,4 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.True(diff < 1e-2f, $"{diff}");
     }
 
-    private static HiddenState Hidden(int n, int nEmbd, int seed)
-    {
-        var h = new HiddenState(n, nEmbd);
-        h.Resize(n);
-        var rng = new Random(seed);
-        Span<float> s = h.Span;
-        for (int i = 0; i < s.Length; i++)
-        {
-            s[i] = (float)(rng.NextDouble() * 2 - 1);
-        }
-        return h;
-    }
 }

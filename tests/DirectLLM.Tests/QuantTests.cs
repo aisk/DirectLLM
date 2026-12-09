@@ -446,6 +446,7 @@ public unsafe class QuantTests
         }
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void EmbeddingRowsMatchLlamaCpp()
     {

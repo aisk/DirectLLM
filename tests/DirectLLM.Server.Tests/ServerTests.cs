@@ -13,7 +13,7 @@ namespace DirectLLM.Server.Tests;
 /// <summary>One engine (Qwen3 0.6B) and one in-memory server shared by the end-to-end tests. Skips when the model is absent.</summary>
 public sealed class ServerFixture : IAsyncLifetime
 {
-    public static string ModelPath => Path.Combine(Environment.GetEnvironmentVariable("DLLM_MODELS_DIR") ?? @"d:\downloads", "Qwen3-0.6B-Q8_0.gguf");
+    public static string ModelPath => TestModels.Qwen3_06B;
 
     public Engine? Engine { get; private set; }
     public DirectLlmServer? Server { get; private set; }
@@ -26,7 +26,13 @@ public sealed class ServerFixture : IAsyncLifetime
         {
             return;
         }
-        Engine = Engine.Load(ModelPath, new EngineOptions { ContextSize = 2048, Log = _ => { } });
+        // Auto picks the GPU when there is one; DLLM_NO_GPU=1 keeps the engine on the CPU like the other GPU tests.
+        Engine = Engine.Load(ModelPath, new EngineOptions
+        {
+            ContextSize = 2048,
+            Backend = GpuGate.Available ? ComputeBackend.Auto : ComputeBackend.Cpu,
+            Log = _ => { },
+        });
         (Server, App, Client) = await StartAsync(new DirectLlmServerOptions { ModelAlias = "qwen3-test", Log = null });
     }
 
@@ -56,6 +62,7 @@ public sealed class ServerFixture : IAsyncLifetime
 public class ServerCollection : ICollectionFixture<ServerFixture>;
 
 [Collection("server")]
+[Trait("Category", "Model")]
 public class ServerTests(ServerFixture fx)
 {
     private HttpClient Client

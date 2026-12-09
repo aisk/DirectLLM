@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using DirectLLM.Runtime;
 using Xunit.Abstractions;
 
@@ -7,6 +7,7 @@ namespace DirectLLM.Tests;
 /// <summary>Teacher-forced per-position comparison with llama.cpp: llama-perplexity saves its log-probs
 /// (--kl-divergence-base) for the second half of each chunk; we evaluate the same tokens and compare.
 /// The reference file is generated on first use and cached in the temp directory.</summary>
+[Trait("Category", "Model")]
 public class ParityTests(ITestOutputHelper output)
 {
     private static readonly object ReferenceLock = new();
@@ -82,10 +83,11 @@ public class ParityTests(ITestOutputHelper output)
     }
 
     /// <summary>Slow (about a minute): set DLLM_SLOW_TESTS=1.</summary>
+    [Trait("Category", "Slow")]
     [SkippableFact]
     public void Qwen3_8B_TeacherForcedLogits()
     {
-        Skip.IfNot(Environment.GetEnvironmentVariable("DLLM_SLOW_TESTS") == "1", "set DLLM_SLOW_TESTS=1");
+        Slow.Require();
         ParityReport r = Run(TestModels.Qwen3_8B, 256, 1);
         Assert.True(r.Top1Agreement >= 0.97, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
@@ -97,6 +99,8 @@ public class ParityTests(ITestOutputHelper output)
 /// llama.cpp's CPU path quantizes them (Q8_0/Q8_K), so it is not bit-identical, but stays within the same bounds as
 /// the CPU path.</summary>
 [Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
 public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
 {
     [SkippableTheory]
@@ -112,12 +116,13 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
     }
 
     /// <summary>Slow (generates the llama.cpp reference on first use): set DLLM_SLOW_TESTS=1.</summary>
+    [Trait("Category", "Slow")]
     [SkippableTheory]
     [InlineData(-1)]
     [InlineData(18)]
     public void Qwen3_8B_TeacherForcedLogits(int gpuLayers)
     {
-        Skip.IfNot(Environment.GetEnvironmentVariable("DLLM_SLOW_TESTS") == "1", "set DLLM_SLOW_TESTS=1");
+        Slow.Require();
         gpu.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen3_8B, 256, 1, ComputeBackend.Gpu, gpuLayers);
         Assert.True(r.Top1Agreement >= 0.97, r.ToString());

@@ -30,6 +30,7 @@ public sealed class TokenizerFixture : IDisposable
     }
 }
 
+[Trait("Category", "Model")]
 public class TokenizerTests(TokenizerFixture fixture) : IClassFixture<TokenizerFixture>
 {
     private sealed record Case(string Text, int[] Ids);
@@ -216,6 +217,7 @@ public class ChatTemplateTests
         Assert.Equal("<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", s);
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void GgufTemplateLooksLikeChatMl()
     {

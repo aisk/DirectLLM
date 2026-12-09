@@ -1,0 +1,66 @@
+namespace DirectLLM.TestSupport;
+
+/// <summary>Locations of the test models and the llama.cpp reference tools. Tests that need them skip when absent.
+/// Models: DLLM_MODELS_DIR (default d:\downloads). llama.cpp: DLLM_LLAMA_BIN, else <c>llama.cpp\build\bin</c> next to
+/// the repository or next to one of its parent folders (which also finds it from a git worktree).</summary>
+public static class TestModels
+{
+    public static string ModelsDir => EnvKnobs.ModelsDir ?? @"d:\downloads";
+
+    /// <summary>The llama.cpp binaries, or null when neither DLLM_LLAMA_BIN nor a sibling checkout exists.</summary>
+    public static string? LlamaBin => EnvKnobs.LlamaBin ?? s_siblingLlamaBin.Value;
+
+    private static readonly Lazy<string?> s_siblingLlamaBin = new(FindSiblingLlamaBin);
+
+    public static string Qwen3_06B => Path.Combine(ModelsDir, "Qwen3-0.6B-Q8_0.gguf");
+    public static string Qwen3_8B => Path.Combine(ModelsDir, "Qwen3-8B-Q4_K_M.gguf");
+    public static string Qwen3_30B_A3B => Path.Combine(ModelsDir, "Qwen3-30B-A3B-Q4_K_M.gguf");
+
+    public static string Require(string path)
+    {
+        Skip.IfNot(File.Exists(path), $"{path} not found");
+        return path;
+    }
+
+    public static string RequireTool(string name)
+    {
+        string? bin = LlamaBin;
+        Skip.If(bin == null, "llama.cpp tools not found: set DLLM_LLAMA_BIN or build llama.cpp next to the repository");
+        string path = Path.Combine(bin!, name);
+        Skip.IfNot(File.Exists(path), $"{path} not found");
+        return path;
+    }
+
+    public static string DataFile(string name) => Path.Combine(AppContext.BaseDirectory, "Data", name);
+
+    public static string RepoRoot() => TryRepoRoot() ?? throw new DirectoryNotFoundException("Repository root not found");
+
+    private static string? TryRepoRoot()
+    {
+        string? dir = AppContext.BaseDirectory;
+        while (dir != null && !File.Exists(Path.Combine(dir, "DirectLLM.slnx")))
+        {
+            dir = Path.GetDirectoryName(dir);
+        }
+        return dir;
+    }
+
+    /// <summary>The first <c>llama.cpp\build\bin</c> beside the repository root or beside one of its parents.</summary>
+    private static string? FindSiblingLlamaBin()
+    {
+        for (string? dir = TryRepoRoot(); dir != null; dir = Path.GetDirectoryName(dir))
+        {
+            string? parent = Path.GetDirectoryName(dir);
+            if (parent == null)
+            {
+                break;
+            }
+            string bin = Path.Combine(parent, "llama.cpp", "build", "bin");
+            if (Directory.Exists(bin))
+            {
+                return bin;
+            }
+        }
+        return null;
+    }
+}

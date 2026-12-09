@@ -1,4 +1,4 @@
-﻿using DirectLLM.Cpu;
+using DirectLLM.Cpu;
 using DirectLLM.Gpu;
 using DirectLLM.Runtime;
 
@@ -170,7 +170,7 @@ public class ThreadPoolTests
 
     /// <summary>Dispose while a job runs: Run either completes or throws ObjectDisposedException, never hangs.</summary>
     [Fact]
-    public void DisposeDuringRunDoesNotHang()
+    public async Task DisposeDuringRunDoesNotHang()
     {
         for (int iter = 0; iter < 50; iter++)
         {
@@ -196,14 +196,15 @@ public class ThreadPoolTests
                 Thread.Sleep(iter % 4);
             }
             pool.Dispose();
-            Assert.True(run.Wait(TimeSpan.FromSeconds(10)), "Run hung after Dispose");
+            Assert.True(await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10))) == run, "Run hung after Dispose");
+            await run;
             Assert.Throws<ObjectDisposedException>(() => pool.Run((_, _) => { }));
         }
     }
 
     /// <summary>Run racing with Dispose from the start (workers may exit before the job is published).</summary>
     [Fact]
-    public void RunRacingDisposeDoesNotHang()
+    public async Task RunRacingDisposeDoesNotHang()
     {
         for (int iter = 0; iter < 200; iter++)
         {
@@ -219,7 +220,8 @@ public class ThreadPoolTests
                 }
             });
             pool.Dispose();
-            Assert.True(run.Wait(TimeSpan.FromSeconds(10)), "Run hung after Dispose");
+            Assert.True(await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10))) == run, "Run hung after Dispose");
+            await run;
         }
     }
 
@@ -274,9 +276,9 @@ public abstract class EngineFixtureBase : IDisposable
             _error = $"{TestModels.Qwen3_06B} not found";
             return;
         }
-        if (backend == ComputeBackend.Gpu && (Environment.GetEnvironmentVariable("DLLM_NO_GPU") == "1" || !DirectLLM.Gpu.GpuDevice.IsHardwareAvailable()))
+        if (backend == ComputeBackend.Gpu && !GpuGate.Available)
         {
-            _error = "no D3D12 GPU";
+            _error = GpuGate.UnavailableReason;
             return;
         }
         Engine = Engine.Load(TestModels.Qwen3_06B, Options(512) with { BatchSize = 128 });
@@ -297,11 +299,14 @@ public sealed class EngineFixture() : EngineFixtureBase(ComputeBackend.Cpu);
 
 public sealed class GpuEngineFixture() : EngineFixtureBase(ComputeBackend.Gpu);
 
+[Trait("Category", "Model")]
 public class EndToEndTests(EngineFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
     : EndToEndTestsBase(fixture, output), IClassFixture<EngineFixture>;
 
 /// <summary>The same end-to-end checks with every layer and the output head on the GPU.</summary>
 [Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
 public class GpuEndToEndTests(GpuEngineFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
     : EndToEndTestsBase(fixture, output), IClassFixture<GpuEngineFixture>
 {

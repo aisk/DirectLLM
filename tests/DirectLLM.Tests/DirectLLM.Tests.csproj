@@ -17,6 +17,8 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="DirectLLM.TestSupport" />
+    <Using Include="DirectLLM.TestSupport.TestData" Static="true" />
   </ItemGroup>
 
   <ItemGroup>
