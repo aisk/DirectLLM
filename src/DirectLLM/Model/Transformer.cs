@@ -66,9 +66,14 @@ public sealed class Transformer : IDisposable
     }
 
     /// <summary><see cref="Forward"/> into a caller-owned buffer of at least [vocab] floats ([n x vocab] with
-    /// <paramref name="allLogits"/>), so decoding does not allocate a logits array per token.</summary>
+    /// <paramref name="allLogits"/>), so decoding does not allocate a logits array per token.
+    ///
+    /// <paramref name="decode"/> marks a generation step: recurrent layers take no checkpoint after it (prompt chunks
+    /// always do, whatever their size), and cancellation is only checked before it starts, so a cancelled generation
+    /// keeps every token it evaluated (a step stopped part-way would roll the recurrent state back to the last
+    /// checkpoint, the end of the prompt). Prompt chunks are also cancelled between layers.</summary>
     public void ForwardInto(ReadOnlySpan<int> tokens, KvCache kv, Span<float> logits, bool allLogits = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool decode = false)
     {
         CheckInput(tokens, kv);
         int vocab = Config.VocabSize;
@@ -86,10 +91,13 @@ public sealed class Transformer : IDisposable
                 ReadOnlySpan<int> chunk = tokens.Slice(done, n);
                 Embedding.Lookup(chunk, _hidden);
                 Trace?.Invoke("embd", _hidden);
-                var ctx = new BlockContext(kv.Length, kv, ct);
+                var ctx = new BlockContext(kv.Length, kv, ct, decode);
                 for (int layer = 0; layer < Config.LayerCount; layer++)
                 {
-                    ct.ThrowIfCancellationRequested();
+                    if (!decode)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                    }
                     Attention[layer].Run(_hidden, ctx);
                     Trace?.Invoke($"ffn_inp-{layer}", _hidden);
                     Ffn[layer].Run(_hidden, ctx);

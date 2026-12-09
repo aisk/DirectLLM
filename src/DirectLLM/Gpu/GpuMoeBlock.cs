@@ -140,7 +140,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         {
             try
             {
-                RunDecodeMapped(hidden);
+                RunDecodeMapped(hidden, ctx.Decode ? _m.Warmer : null);
             }
             finally
             {
@@ -150,7 +150,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         }
         try
         {
-            RunReadBack(hidden, n, gemm, mode);
+            RunReadBack(hidden, n, gemm, mode, ctx.Decode ? _m.Warmer : null);
         }
         finally
         {
@@ -241,8 +241,9 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     }
 
     /// <summary>The routing is read back, the batch planned on the CPU (every mode except mapped decode).
-    /// <paramref name="mode"/>: the layer's mode, or Cache for a prefill batch over a prefill-only cache.</summary>
-    private void RunReadBack(HiddenState hidden, int n, bool gemm, ExpertMode mode)
+    /// <paramref name="mode"/>: the layer's mode, or Cache for a prefill batch over a prefill-only cache.
+    /// <paramref name="warmer"/>: the CPU expert warmer in a decode step, else null.</summary>
+    private void RunReadBack(HiddenState hidden, int n, bool gemm, ExpertMode mode, ExpertWarmer? warmer)
     {
         ModelConfig c = _b.Config;
         int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
@@ -255,7 +256,10 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         ulong normBytes = (ulong)n * (ulong)nEmbd * 4;
         // Decode with CPU experts: the idle workers warm the caches with this layer's predicted experts while the
         // GPU runs, and this layer leaves the next one its input for the same.
-        ExpertWarmer? warmer = n == 1 && mode == ExpertMode.Cpu ? _m.Warmer : null;
+        if (n != 1 || mode != ExpertMode.Cpu)
+        {
+            warmer = null;
+        }
         bool remember = warmer is not null && Layer + 1 < _m.GpuLayers;
         ulong routeFence = SubmitRouteReadback(n, needNorm, table: null, hidden: remember);
         warmer?.Start(Layer, _experts);
@@ -357,7 +361,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     /// the slot map) and computes the cached experts while the host reads the routing back, so the per-layer host
     /// round trip overlaps the expert kernels instead of stalling the GPU. The host then computes the experts the GPU
     /// skipped (not cached), adds them through the combine, and queues background uploads for some of them.</summary>
-    private void RunDecodeMapped(HiddenState hidden)
+    private void RunDecodeMapped(HiddenState hidden, ExpertWarmer? warmer)
     {
         ModelConfig c = _b.Config;
         const int n = 1;
@@ -370,7 +374,6 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         MoeReadbackLayout rb = _m.ReadbackLayout;
         ExpertStore? store = _m.Store;
         bool lookahead = store is not null && store.PrefetchActive && Layer + 1 < c.LayerCount;
-        ExpertWarmer? warmer = _m.Warmer;
         bool remember = warmer is not null && Layer + 1 < _m.GpuLayers;
         ulong routeFence = SubmitRouteReadback(n, norm: true, table, hidden: lookahead || remember);
         long ts = CpuProfiler.Start();

@@ -39,24 +39,33 @@ public static class GpuQwen35Blocks
     /// Gated DeltaNet layer.</summary>
     public static ulong SessionBytes(ModelConfig c, int layer, int contextSize) =>
         c.Linear!.IsRecurrent(layer)
-            ? GpuDeltaNetStateLayer.BytesFor(c.Linear) * (1 + DeltaNetStateLayer.MaxCheckpoints)
+            ? GpuDeltaNetStateLayer.TotalBytesFor(c.Linear)
             : GpuKvLayer.BytesFor(contextSize, c.KvDim);
 }
 
 /// <summary>The recurrent state of one Gated DeltaNet layer of one session in VRAM: conv history then delta state
 /// (layouts as <see cref="DeltaNetStateLayer"/>), fp32, plus up to <see cref="DeltaNetStateLayer.MaxCheckpoints"/>
-/// snapshots in their own buffers. Same semantics as the CPU layer: it holds exactly the first
-/// <see cref="Position"/> tokens and can return to 0, to its position and to its checkpoints. Snapshots and restores
-/// are GPU copies recorded in order with the forward passes (a restore between two passes runs before the next
-/// one).</summary>
+/// snapshots. Same semantics as the CPU layer: it holds exactly the first <see cref="Position"/> tokens and can return
+/// to 0, to its position and to its checkpoints. Snapshots and restores are GPU copies recorded in order with the
+/// forward passes (a restore between two passes runs before the next one).
+///
+/// The checkpoint buffers are allocated with the layer (the planner reserves them, and the KV budget check covers
+/// them), so taking a checkpoint never allocates VRAM. Recorded work that is discarded instead of submitted
+/// (<see cref="GpuDevice.WorkDiscarded"/>) never ran: snapshots recorded in that list are dropped, and if the live
+/// state was written in it, the layer can only return to an older checkpoint or 0 (<see cref="RestorableLength"/>);
+/// the session truncates to such a length before its next forward pass.</summary>
 public sealed class GpuDeltaNetStateLayer : IKvLayer
 {
     private readonly GpuBackend _b;
     private readonly GpuBuffer _live;
-    private readonly List<(int Position, GpuBuffer Data)> _checkpoints = new();
+    private readonly List<(int Position, GpuBuffer Data, ulong Epoch)> _checkpoints = new();
+    private readonly Stack<GpuBuffer> _spare = new();
+    private readonly List<GpuBuffer> _owned = new();
     private readonly ulong _bytes;
     private readonly ulong _convBytes;
     private readonly int _layer;
+    private ulong _liveEpoch;
+    private bool _liveLost;
 
     public int Capacity { get; }
     public string Device => "gpu";
@@ -65,13 +74,20 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     /// <summary>Tokens the state has consumed.</summary>
     public int Position { get; private set; }
 
-    public long Bytes => (long)_bytes * (1 + _checkpoints.Count);
+    /// <summary>The live state and every checkpoint buffer (allocated up front).</summary>
+    public long Bytes => (long)_bytes * (1 + DeltaNetStateLayer.MaxCheckpoints);
 
     /// <summary>Positions of the checkpoints, ascending.</summary>
     public IReadOnlyList<int> CheckpointPositions => _checkpoints.Select(c => c.Position).ToArray();
 
+    /// <summary>True after discarded work wrote the live state: it no longer holds <see cref="Position"/> tokens.</summary>
+    public bool LiveStateLost => _liveLost;
+
     /// <summary>Bytes of one copy of the state (conv history + delta state).</summary>
     public static ulong BytesFor(LinearAttentionConfig c) => (ulong)(c.ConvStateFloats + c.StateFloats) * 4;
+
+    /// <summary>VRAM of one layer: the live state and <see cref="DeltaNetStateLayer.MaxCheckpoints"/> snapshots.</summary>
+    public static ulong TotalBytesFor(LinearAttentionConfig c) => BytesFor(c) * (1 + DeltaNetStateLayer.MaxCheckpoints);
 
     public GpuDeltaNetStateLayer(GpuBackend backend, int layer, int capacity, LinearAttentionConfig config)
     {
@@ -80,15 +96,50 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
         Capacity = capacity;
         _convBytes = (ulong)config.ConvStateFloats * 4;
         _bytes = BytesFor(config);
-        _live = backend.Device.CreateBuffer(_bytes, GpuBufferKind.Device, $"gdn.{layer}.state");
         try
         {
+            _live = Own(backend.Device.CreateBuffer(_bytes, GpuBufferKind.Device, $"gdn.{layer}.state"));
+            for (int i = 0; i < DeltaNetStateLayer.MaxCheckpoints; i++)
+            {
+                _spare.Push(Own(backend.Device.CreateBuffer(_bytes, GpuBufferKind.Device, $"gdn.{layer}.checkpoint")));
+            }
             backend.Kernels.Zero(_live.Slice(0, _live.Size));
         }
         catch
         {
-            _live.Dispose();
+            foreach (GpuBuffer b in _owned)
+            {
+                b.Dispose();
+            }
             throw;
+        }
+        TouchLive();
+        backend.PendingWorkDiscarded += OnWorkDiscarded;
+    }
+
+    private GpuBuffer Own(GpuBuffer b)
+    {
+        _owned.Add(b);
+        return b;
+    }
+
+    /// <summary>The live state is written by work recorded in the open list.</summary>
+    private void TouchLive() => _liveEpoch = _b.Device.OpenEpoch;
+
+    private void OnWorkDiscarded()
+    {
+        ulong epoch = _b.Device.DiscardedEpoch;
+        for (int i = _checkpoints.Count - 1; i >= 0; i--)
+        {
+            if (_checkpoints[i].Epoch == epoch)
+            {
+                _spare.Push(_checkpoints[i].Data);
+                _checkpoints.RemoveAt(i);
+            }
+        }
+        if (_liveEpoch == epoch)
+        {
+            _liveLost = true;
         }
     }
 
@@ -98,9 +149,27 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     /// <summary>The delta state of the live state.</summary>
     public GpuBufferRange State => _live.Slice(_convBytes, _bytes - _convBytes);
 
+    /// <summary>Called by the block before it records work on the live state. A live state lost with discarded work
+    /// is restored first when that is possible at <see cref="Position"/> (0 or a checkpoint there, e.g. a discarded
+    /// restore); otherwise the cache had to be truncated (<see cref="KvCache.HoldsLength"/> is false).</summary>
+    public void BeginUpdate()
+    {
+        if (_liveLost)
+        {
+            if (Position != 0 && !_checkpoints.Exists(c => c.Position == Position))
+            {
+                throw new InvalidOperationException(
+                    $"Layer {_layer}: the recurrent state was lost with discarded GPU work (truncate the cache first)");
+            }
+            Truncate(Position); // restores a lost state
+        }
+        TouchLive();
+    }
+
     /// <summary>Called by the block after it recorded <paramref name="n"/> tokens.</summary>
     public void Advance(int n, bool checkpoint)
     {
+        TouchLive();
         Position += n;
         if (checkpoint)
         {
@@ -111,27 +180,30 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     /// <summary>Records a snapshot of the live state at <see cref="Position"/> (replacing one at the same position).</summary>
     public void Checkpoint()
     {
-        GpuBuffer? buffer = null;
+        GpuBuffer buffer;
         int at = _checkpoints.FindIndex(c => c.Position == Position);
         if (at >= 0)
         {
             buffer = _checkpoints[at].Data;
             _checkpoints.RemoveAt(at);
         }
-        else if (_checkpoints.Count >= DeltaNetStateLayer.MaxCheckpoints)
+        else if (_spare.Count > 0)
+        {
+            buffer = _spare.Pop();
+        }
+        else
         {
             buffer = _checkpoints[0].Data; // the oldest position
             _checkpoints.RemoveAt(0);
         }
-        buffer ??= _b.Device.CreateBuffer(_bytes, GpuBufferKind.Device, $"gdn.{_layer}.checkpoint");
         _b.Device.Copy(buffer.Slice(0, _bytes), _live.Slice(0, _bytes));
-        _checkpoints.Add((Position, buffer));
+        _checkpoints.Add((Position, buffer, _b.Device.OpenEpoch));
         _checkpoints.Sort((a, b) => a.Position.CompareTo(b.Position));
     }
 
     public int RestorableLength(int length)
     {
-        if (Position <= length)
+        if (Position <= length && !_liveLost)
         {
             return Position;
         }
@@ -147,7 +219,7 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
 
     public void Truncate(int length)
     {
-        if (length != Position)
+        if (length != Position || _liveLost)
         {
             if (length == 0)
             {
@@ -164,12 +236,14 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
                 _b.Device.Copy(_live.Slice(0, _bytes), _checkpoints[at].Data.Slice(0, _bytes));
             }
             Position = length;
+            _liveLost = false;
+            TouchLive();
         }
         for (int i = _checkpoints.Count - 1; i >= 0; i--)
         {
             if (_checkpoints[i].Position > length)
             {
-                _checkpoints[i].Data.Dispose();
+                _spare.Push(_checkpoints[i].Data);
                 _checkpoints.RemoveAt(i);
             }
         }
@@ -180,23 +254,27 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
         if (!_b.Device.IsLost)
         {
             _b.Kernels.Zero(_live.Slice(0, _live.Size));
+            TouchLive();
         }
         Position = 0;
-        foreach ((_, GpuBuffer data) in _checkpoints)
+        _liveLost = false;
+        foreach ((_, GpuBuffer data, _) in _checkpoints)
         {
-            data.Dispose();
+            _spare.Push(data);
         }
         _checkpoints.Clear();
     }
 
     public void Dispose()
     {
-        _live.Dispose();
-        foreach ((_, GpuBuffer data) in _checkpoints)
+        _b.PendingWorkDiscarded -= OnWorkDiscarded;
+        foreach (GpuBuffer b in _owned)
         {
-            data.Dispose();
+            b.Dispose();
         }
+        _owned.Clear();
         _checkpoints.Clear();
+        _spare.Clear();
     }
 }
 
@@ -286,7 +364,7 @@ public sealed class GpuDeltaNetBlock : IAttentionBlock
 
     public IKvLayer CreateKvLayer(int capacity)
     {
-        _b.CheckKvBudget(GpuDeltaNetStateLayer.BytesFor(_lc));
+        _b.CheckKvBudget(GpuDeltaNetStateLayer.TotalBytesFor(_lc));
         return new GpuDeltaNetStateLayer(_b, Layer, capacity, _lc);
     }
 
@@ -300,10 +378,11 @@ public sealed class GpuDeltaNetBlock : IAttentionBlock
                 $"Layer {Layer}: recurrent state holds {st.Position} tokens, the batch starts at {ctx.Pos0}");
         }
         _b.EnsureOnGpu(hidden);
+        st.BeginUpdate();
         Record(n, st.Conv, st.State);
         hidden.MarkOnDevice(_b);
-        // Prefill batches leave a checkpoint behind (KvCache.Truncate can return to it); decode steps do not.
-        st.Advance(n, checkpoint: n > 1);
+        // Prompt batches leave a checkpoint behind (KvCache.Truncate can return to it); decode steps do not.
+        st.Advance(n, checkpoint: ctx.Checkpoint);
     }
 
     private void Record(int n, GpuBufferRange convState, GpuBufferRange state)

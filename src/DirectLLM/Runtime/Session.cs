@@ -170,7 +170,7 @@ public sealed class Session : IDisposable
             BeginForward();
             _lastLogits = null;
             _decodeLogits ??= new float[_engine.Config.VocabSize];
-            Forward([token], _decodeLogits, false, ct);
+            Forward([token], _decodeLogits, false, ct, decode: true);
             _lastLogits = _decodeLogits;
             _lastLogitsShared = true;
             return _decodeLogits;
@@ -207,11 +207,20 @@ public sealed class Session : IDisposable
             _kv = _engine.Model.CreateKvCache(_engine.ContextSize);
             _generation = _engine.Generation;
         }
+        else if (_kv.IsRecurrent && !_kv.HoldsLength)
+        {
+            // GPU work that updated a recurrent state was discarded (e.g. with another session's failed forward):
+            // back to a length every layer still holds.
+            Truncate(_kv.Length);
+        }
     }
 
     /// <summary>Runs the model (under the gate) and keeps <see cref="Tokens"/> consistent with the cache: tokens of
-    /// chunks that completed are recorded even if a later chunk fails or is cancelled.</summary>
-    private void Forward(ReadOnlySpan<int> tokens, Span<float> logits, bool all, CancellationToken ct)
+    /// chunks that completed are recorded even if a later chunk fails or is cancelled. A <paramref name="decode"/>
+    /// step takes no recurrent checkpoint and, once started, runs to the end even if cancelled (see
+    /// <see cref="Transformer.ForwardInto"/>), so a cancelled generation keeps its reply.</summary>
+    private void Forward(ReadOnlySpan<int> tokens, Span<float> logits, bool all, CancellationToken ct,
+        bool decode = false)
     {
         int before = _kv.Length;
         int generation = _generation;
@@ -222,7 +231,7 @@ public sealed class Session : IDisposable
             : null;
         try
         {
-            _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken);
+            _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken, decode);
             completed = true;
         }
         catch (Exception e) when (_engine.OnForwardFailed(e))

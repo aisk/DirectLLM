@@ -90,8 +90,15 @@ public sealed class HiddenState
     public unsafe float* Pointer => (float*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref Data[0]);
 }
 
-/// <summary>What a block needs besides the hidden state: where the batch sits in the sequence and the session's KV cache.</summary>
-public readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationToken Cancellation);
+/// <summary>What a block needs besides the hidden state: where the batch sits in the sequence and the session's KV cache.
+/// <paramref name="Decode"/>: a generation step (one token, see <see cref="Transformer.ForwardInto"/>). A recurrent
+/// layer snapshots its state after every other batch (<see cref="Checkpoint"/>), whatever its size; decode-only
+/// work (the CPU expert warmer) runs only in decode steps.</summary>
+public readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationToken Cancellation, bool Decode = false)
+{
+    /// <summary>Whether a recurrent layer takes a checkpoint after this batch: every prompt batch.</summary>
+    public bool Checkpoint => !Decode;
+}
 
 /// <summary>One block of one layer on one device. The seam between devices: a block reads and updates the
 /// hidden state in place (including its residual add); everything else is the implementation's business.</summary>

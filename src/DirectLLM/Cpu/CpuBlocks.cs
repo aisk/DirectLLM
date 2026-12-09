@@ -141,7 +141,7 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         float* v = _b.Scratch("v", (long)n * kvDim);
         float* att = _b.Scratch("att", (long)n * qDim);
         float* o = _b.Scratch("o", (long)n * nEmbd);
-        float* scores = _b.Scratch("scores", pool.Threads * CpuAttention.ScratchPerWorker(kv.Capacity, nHead, nKv));
+        float* scores = _b.Scratch("scores", CpuAttention.ScratchFloats(pool.Threads, kv.Capacity, nHead, nKv));
         float* rope = _b.RopeTable(pos0, n);
 
         long t0 = CpuProfiler.Start();

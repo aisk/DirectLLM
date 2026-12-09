@@ -60,6 +60,33 @@ public unsafe class CpuDecodeTests
         Assert.Equal(separate, fused);
     }
 
+    /// <summary><see cref="CpuAttention.ScratchFloats"/> covers the grouped decode path on a full cache: a guard
+    /// behind the scratch stays intact (Qwen3.5's gated attention sized it as threads x capacity, too small for a
+    /// head-dim-128 hybrid model with grouped heads).</summary>
+    [Theory]
+    [InlineData(8, 32, 4)]
+    [InlineData(3, 16, 2)]
+    public void GroupedDecodeStaysInsideItsScratch(int threads, int nHead, int nKv)
+    {
+        const int hd = 128, capacity = 96;
+        var rng = new Random(threads);
+        using var pool = new CpuThreadPool(threads);
+        using var kv = new CpuKvLayer(capacity, nKv * hd);
+        float[] k = QuantRandom.Floats(capacity * nKv * hd, rng), v = QuantRandom.Floats(capacity * nKv * hd, rng);
+        float[] q = QuantRandom.Floats(nHead * hd, rng);
+        float[] output = new float[nHead * hd];
+        long size = CpuAttention.ScratchFloats(threads, capacity, nHead, nKv);
+        Assert.True(size > (long)threads * capacity);
+        float[] scores = new float[size + 64];
+        scores.AsSpan((int)size).Fill(12345f);
+        fixed (float* kp = k, vp = v, sp = scores, qp = q, op = output)
+        {
+            CpuAttention.Store(kv, kp, vp, capacity, 0);
+            CpuAttention.Run(pool, kv, qp, op, 1, capacity - 1, nHead, nKv, hd, sp);
+        }
+        Assert.All(scores.AsSpan((int)size).ToArray(), g => Assert.Equal(12345f, g));
+    }
+
     /// <summary>One-token attention over a group of query heads per KV head matches the per-head path bit for bit
     /// (8B and 30B-A3B head layouts, contexts that are and are not a multiple of the tile).</summary>
     [Theory]

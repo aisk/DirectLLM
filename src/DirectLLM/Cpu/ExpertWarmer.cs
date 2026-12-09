@@ -93,7 +93,8 @@ public sealed unsafe class ExpertWarmer : IDisposable
     /// No-op without a remembered input, or for experts that need <see cref="IExpertWeightProvider.Acquire"/>.</summary>
     public void Start(int layer, IExpertWeightProvider experts, Func<int, int, bool>? skip = null)
     {
-        bool ready = _hiddenLayer == layer - 1;
+        // Layer 0 has no previous layer in this step (the remembered input, if any, is an older one).
+        bool ready = layer > 0 && _hiddenLayer == layer - 1;
         _hiddenLayer = -1;
         _predictedLayer = -1;
         if (!CpuBackend.IdlePrefetch || !ready || layer >= _routers.Length || experts.NeedsAcquire)

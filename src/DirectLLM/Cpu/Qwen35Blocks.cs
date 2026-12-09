@@ -75,7 +75,7 @@ public sealed unsafe class CpuGatedAttnBlock : IAttentionBlock
         float* v = _b.Scratch("v", (long)n * kvDim);
         float* att = _b.Scratch("att", (long)n * qDim);
         float* o = _b.Scratch("o", (long)n * nEmbd);
-        float* scores = _b.Scratch("scores", (long)pool.Threads * kv.Capacity);
+        float* scores = _b.Scratch("scores", CpuAttention.ScratchFloats(pool.Threads, kv.Capacity, nHead, nKv));
         float* rope = _b.RopeTable(pos0, n);
 
         long t0 = CpuProfiler.Start();
@@ -332,8 +332,8 @@ public sealed unsafe class CpuDeltaNetBlock : IAttentionBlock
         CpuOps.Add(x, o, (long)n * nEmbd);
         CpuProfiler.Stop("dn.out", t0);
 
-        // Prefill batches leave a checkpoint behind (KvCache.Truncate can return to it); decode steps do not.
-        st.Advance(n, checkpoint: n > 1);
+        // Prompt batches leave a checkpoint behind (KvCache.Truncate can return to it); decode steps do not.
+        st.Advance(n, checkpoint: ctx.Checkpoint);
     }
 
     public void Dispose() => _convT.Dispose();
