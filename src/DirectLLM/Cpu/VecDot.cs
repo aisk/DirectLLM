@@ -27,11 +27,11 @@ public static unsafe class VecDot
             case GgmlType.Q8_0: return Q8_0(w, a, n / 32);
             case GgmlType.Q4_K: return Q4_K(w, a, n / 256);
             case GgmlType.Q6_K: return Q6_K(w, a, n / 256);
-            case GgmlType.Q5_K: return Q5_KScalar(w, a, n / 256);
-            case GgmlType.Q4_0: return Q4_0Scalar(w, a, n / 32);
-            case GgmlType.Q4_1: return Q4_1Scalar(w, a, n / 32);
-            case GgmlType.Q5_0: return Q5_0Scalar(w, a, n / 32);
-            case GgmlType.Q5_1: return Q5_1Scalar(w, a, n / 32);
+            case GgmlType.Q5_K: return Q5_K(w, a, n / 256);
+            case GgmlType.Q4_0: return Q4_0(w, a, n / 32);
+            case GgmlType.Q4_1: return Q4_1(w, a, n / 32);
+            case GgmlType.Q5_0: return Q5_0(w, a, n / 32);
+            case GgmlType.Q5_1: return Q5_1(w, a, n / 32);
             case GgmlType.F32: return F32((float*)w, (float*)a, n);
             case GgmlType.F16: return F16((ushort*)w, (float*)a, n);
             case GgmlType.BF16: return BF16((ushort*)w, (float*)a, n);
@@ -180,7 +180,110 @@ public static unsafe class VecDot
         return sum;
     }
 
-    // ------------------------------------------------------------------ Q4_0/Q4_1/Q5_0/Q5_1 x Q8_0 (scalar)
+    // ------------------------------------------------------------------ Q4_0/Q4_1/Q5_0/Q5_1 x Q8_0
+
+    /// <summary>bytes_from_nibbles_32: 16 bytes of nibbles to 32 bytes in [0, 15], low nibbles first.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector256<byte> Nibbles32(byte* p)
+    {
+        Vector128<byte> t = Vector128.Load(p);
+        return Vector256.Create(t, Sse2.ShiftRightLogical(t.AsUInt16(), 4).AsByte()) & Vector256.Create((byte)0xF);
+    }
+
+    /// <summary>bytes_from_bits_32: byte i is 0xFF when bit i of the 32-bit word at <paramref name="p"/> is set.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector256<byte> Bits32(byte* p)
+    {
+        Vector256<byte> shuf = Vector256.Create(0x0000000000000000UL, 0x0101010101010101UL, 0x0202020202020202UL, 0x0303030303030303UL).AsByte();
+        Vector256<byte> bytes = Avx2.Shuffle(Vector256.Create(*(uint*)p).AsByte(), shuf);
+        bytes |= Vector256.Create(0x7fbfdfeff7fbfdfeUL).AsByte();
+        return Avx2.CompareEqual(bytes, Vector256<byte>.AllBitsSet);
+    }
+
+    /// <summary>Unsigned x signed int8 products, summed in groups of 4 into 8 int32 lanes (x in [0, 127]).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> MulSumU8I8(Vector256<byte> x, Vector256<sbyte> y) =>
+        Avx2.MultiplyAddAdjacent(Avx2.MultiplyAddAdjacent(x, y), Vector256<short>.One);
+
+    /// <summary>Sum of 32 int8 values in groups of 4 into 8 int32 lanes.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> SumI8(Vector256<sbyte> y) =>
+        Avx2.MultiplyAddAdjacent(Avx2.MultiplyAddAdjacent(Vector256<byte>.One, y), Vector256<short>.One);
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static float Q4_0(byte* x, byte* y, int nb)
+    {
+        if (!UseAvx2)
+        {
+            return Q4_0Scalar(x, y, nb);
+        }
+        Vector256<sbyte> off = Vector256.Create((sbyte)8);
+        Vector256<float> acc = default;
+        for (int ib = 0; ib < nb; ib++, x += 18, y += 34)
+        {
+            Vector256<sbyte> qx = Nibbles32(x + 2).AsSByte() - off;
+            Vector256<sbyte> qy = Vector256.Load((sbyte*)(y + 2));
+            acc = Fma.MultiplyAdd(Vector256.Create(H(x) * H(y)), Avx.ConvertToVector256Single(MulSumI8(qx, qy)), acc);
+        }
+        return HSum(acc);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static float Q4_1(byte* x, byte* y, int nb)
+    {
+        if (!UseAvx2)
+        {
+            return Q4_1Scalar(x, y, nb);
+        }
+        Vector256<float> acc = default, accM = default;
+        for (int ib = 0; ib < nb; ib++, x += 20, y += 34)
+        {
+            float dy = H(y);
+            Vector256<sbyte> qy = Vector256.Load((sbyte*)(y + 2));
+            acc = Fma.MultiplyAdd(Vector256.Create(H(x) * dy), Avx.ConvertToVector256Single(MulSumU8I8(Nibbles32(x + 4), qy)), acc);
+            accM = Fma.MultiplyAdd(Vector256.Create(H(x + 2) * dy), Avx.ConvertToVector256Single(SumI8(qy)), accM);
+        }
+        return HSum(acc) + HSum(accM);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static float Q5_0(byte* x, byte* y, int nb)
+    {
+        if (!UseAvx2)
+        {
+            return Q5_0Scalar(x, y, nb);
+        }
+        Vector256<byte> mF0 = Vector256.Create((byte)0xF0);
+        Vector256<float> acc = default;
+        for (int ib = 0; ib < nb; ib++, x += 22, y += 34)
+        {
+            // A clear fifth bit means value - 16: OR 0xF0 into the nibble (two's complement).
+            Vector256<sbyte> qx = (Nibbles32(x + 6) | Avx2.AndNot(Bits32(x + 2), mF0)).AsSByte();
+            Vector256<sbyte> qy = Vector256.Load((sbyte*)(y + 2));
+            acc = Fma.MultiplyAdd(Vector256.Create(H(x) * H(y)), Avx.ConvertToVector256Single(MulSumI8(qx, qy)), acc);
+        }
+        return HSum(acc);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static float Q5_1(byte* x, byte* y, int nb)
+    {
+        if (!UseAvx2)
+        {
+            return Q5_1Scalar(x, y, nb);
+        }
+        Vector256<byte> m10 = Vector256.Create((byte)0x10);
+        Vector256<float> acc = default, accM = default;
+        for (int ib = 0; ib < nb; ib++, x += 24, y += 34)
+        {
+            float dy = H(y);
+            Vector256<byte> qx = Nibbles32(x + 8) | (Bits32(x + 4) & m10);
+            Vector256<sbyte> qy = Vector256.Load((sbyte*)(y + 2));
+            acc = Fma.MultiplyAdd(Vector256.Create(H(x) * dy), Avx.ConvertToVector256Single(MulSumU8I8(qx, qy)), acc);
+            accM = Fma.MultiplyAdd(Vector256.Create(H(x + 2) * dy), Avx.ConvertToVector256Single(SumI8(qy)), accM);
+        }
+        return HSum(acc) + HSum(accM);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float Q4_0Scalar(byte* x, byte* y, int nb)
@@ -358,6 +461,71 @@ public static unsafe class VecDot
             sum += d * sumi - dmin * summ;
         }
         return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static float Q5_K(byte* x, byte* y, int nb)
+    {
+        if (!UseAvx2)
+        {
+            return Q5_KScalar(x, y, nb);
+        }
+        Vector256<byte> m4 = Vector256.Create((byte)0xF);
+        Vector256<float> acc = default;
+        Vector128<float> accM = default;
+        for (int i = 0; i < nb; i++, x += 176, y += 292)
+        {
+            float yd = *(float*)y;
+            float d = yd * H(x);
+            float dmin = -yd * H(x + 2);
+
+            Vector128<uint> utmp = UnpackScalesK4(x + 4);
+            Vector256<short> minsAndScales = Avx2.ConvertToVector256Int16(utmp.AsByte());
+
+            Vector256<short> q8sums = Vector256.Load((short*)(y + 4 + 256));
+            Vector128<short> q8s = Ssse3.HorizontalAdd(q8sums.GetLower(), q8sums.GetUpper());
+            Vector128<int> prod = Sse2.MultiplyAddAdjacent(minsAndScales.GetUpper(), q8s);
+            accM = Fma.MultiplyAdd(Vector128.Create(dmin), Sse2.ConvertToVector128Single(prod), accM);
+
+            Vector128<short> sc = minsAndScales.GetLower();
+            Vector256<ushort> hbits = Vector256.Load((ushort*)(x + 16));
+            byte* q5 = x + 48;
+            sbyte* q8 = (sbyte*)(y + 4);
+            // Bit 2j of qh is the fifth bit of group j's low nibbles, bit 2j+1 that of its high nibbles; each is moved
+            // to bit 4 (16-bit shifts are fine since only bit 4 of each byte is kept).
+            Vector256<int> sumi =
+                Q5Part(Vector256.Load(q5), Avx2.ShiftLeftLogical(hbits, 4), Avx2.ShiftLeftLogical(hbits, 3),
+                    sc.GetElement(0), sc.GetElement(1), m4, q8)
+                + Q5Part(Vector256.Load(q5 + 32), Avx2.ShiftLeftLogical(hbits, 2), Avx2.ShiftLeftLogical(hbits, 1),
+                    sc.GetElement(2), sc.GetElement(3), m4, q8 + 64)
+                + Q5Part(Vector256.Load(q5 + 64), hbits, Avx2.ShiftRightLogical(hbits, 1),
+                    sc.GetElement(4), sc.GetElement(5), m4, q8 + 128)
+                + Q5Part(Vector256.Load(q5 + 96), Avx2.ShiftRightLogical(hbits, 2), Avx2.ShiftRightLogical(hbits, 3),
+                    sc.GetElement(6), sc.GetElement(7), m4, q8 + 192);
+            acc = Fma.MultiplyAdd(Vector256.Create(d), Avx.ConvertToVector256Single(sumi), acc);
+        }
+        return HSum(acc) + HSum(accM);
+    }
+
+    /// <summary>One 64-element group of a Q5_K block against Q8_K: <paramref name="hl"/>/<paramref name="hh"/> carry the
+    /// fifth bit of the low/high nibbles at bit 4 of each byte.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> Q5Part(Vector256<byte> q5bits, Vector256<ushort> hl, Vector256<ushort> hh, short scL, short scH,
+        Vector256<byte> m4, sbyte* q8)
+    {
+        Q5Values(q5bits, hl, hh, m4, out Vector256<byte> q5l, out Vector256<byte> q5h);
+        Vector256<short> p16l = Avx2.MultiplyAddAdjacent(q5l, Vector256.Load(q8));
+        Vector256<short> p16h = Avx2.MultiplyAddAdjacent(q5h, Vector256.Load(q8 + 32));
+        return Avx2.MultiplyAddAdjacent(Vector256.Create(scL), p16l) + Avx2.MultiplyAddAdjacent(Vector256.Create(scH), p16h);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void Q5Values(Vector256<byte> q5bits, Vector256<ushort> hl, Vector256<ushort> hh, Vector256<byte> m4,
+        out Vector256<byte> q5l, out Vector256<byte> q5h)
+    {
+        Vector256<byte> m16 = Vector256.Create((byte)0x10);
+        q5l = (q5bits & m4) | (hl.AsByte() & m16);
+        q5h = (Avx2.ShiftRightLogical(q5bits.AsUInt16(), 4).AsByte() & m4) | (hh.AsByte() & m16);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
