@@ -445,8 +445,12 @@ public class ServerTests(ServerFixture fx)
             ("logprobs", true),
             ("logit_bias", new Dictionary<string, int> { ["15"] = 5 }),
             ("n", 2),
-            ("tools", new[] { new { type = "function", function = new { name = "f" } } }),
-            ("tool_choice", "auto"),
+            ("tools", new[] { new { type = "function", function = new { name = "" } } }),
+            ("tools", new { type = "function" }),
+            ("tool_choice", "required"),
+            ("tool_choice", "sometimes"),
+            ("tool_choice", new { type = "function", function = new { name = "missing" } }),
+            ("functions", new[] { new { name = "f" } }),
         };
         foreach (var (param, value) in cases)
         {

@@ -9,18 +9,21 @@ public sealed class StreamingDetokenizer
     private readonly BpeTokenizer _tokenizer;
     private readonly Decoder _decoder = new UTF8Encoding(false, false).GetDecoder();
     private readonly bool _special;
+    private readonly IReadOnlySet<int>? _always;
     private char[] _chars = new char[64];
 
-    public StreamingDetokenizer(BpeTokenizer tokenizer, bool renderSpecial)
+    /// <param name="alwaysRender">Control tokens rendered even without <paramref name="renderSpecial"/>.</param>
+    public StreamingDetokenizer(BpeTokenizer tokenizer, bool renderSpecial, IReadOnlySet<int>? alwaysRender = null)
     {
         _tokenizer = tokenizer;
         _special = renderSpecial;
+        _always = alwaysRender;
     }
 
     /// <summary>Text completed by this token (possibly empty).</summary>
     public string Push(int token)
     {
-        byte[] bytes = _tokenizer.TokenBytes(token, _special);
+        byte[] bytes = _tokenizer.TokenBytes(token, _special || _always?.Contains(token) == true);
         return Push(bytes);
     }
 

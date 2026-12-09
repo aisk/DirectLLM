@@ -47,6 +47,10 @@ public sealed record DirectLlmServerOptions
     /// <summary>Default for chat requests that do not set enable_thinking.</summary>
     public bool EnableThinking { get; init; } = true;
 
+    /// <summary>Qwen4: the reasoning effort of chat requests that do not set one (xhigh, high, low or off); null for
+    /// the template's default (high, or off without thinking).</summary>
+    public string? ReasoningEffort { get; init; }
+
     /// <summary>Base sampling settings; request fields override them. Null: Qwen3's recommended settings for chat
     /// (by thinking mode) and llama.cpp's defaults for text completions.</summary>
     public SamplingOptions? Sampling { get; init; }
@@ -581,12 +585,44 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
     private static JsonObject Message(GenerationResult r)
     {
-        var m = new JsonObject { ["role"] = "assistant", ["content"] = r.Content };
+        // With tool calls and no text the content is null, as OpenAI returns it.
+        var m = new JsonObject { ["role"] = "assistant", ["content"] = r.Content.Length == 0 && r.ToolCalls.Count > 0 ? null : r.Content };
         if (r.Reasoning.Length > 0)
         {
             m["reasoning_content"] = r.Reasoning;
         }
+        if (r.ToolCalls.Count > 0)
+        {
+            m["tool_calls"] = new JsonArray(r.ToolCalls.Select(c => (JsonNode)new JsonObject
+            {
+                ["id"] = c.Id,
+                ["type"] = "function",
+                ["function"] = new JsonObject { ["name"] = c.Name, ["arguments"] = c.Arguments },
+            }).ToArray());
+        }
         return m;
+    }
+
+    /// <summary>The <c>delta</c> of a streamed chat chunk: text, reasoning, or one tool call event (the first of a call
+    /// carries its id, type and name with empty arguments, later ones only argument text).</summary>
+    private static JsonObject ChatDelta(TextDelta d)
+    {
+        if (d.ToolCall is not { } t)
+        {
+            return new JsonObject { [d.IsReasoning ? "reasoning_content" : "content"] = d.Text };
+        }
+        var call = new JsonObject { ["index"] = t.Index };
+        if (t.Id is not null)
+        {
+            call["id"] = t.Id;
+            call["type"] = "function";
+            call["function"] = new JsonObject { ["name"] = t.Name, ["arguments"] = t.Arguments };
+        }
+        else
+        {
+            call["function"] = new JsonObject { ["arguments"] = t.Arguments };
+        }
+        return new JsonObject { ["tool_calls"] = new JsonArray(call) };
     }
 
     private async Task<GenerationResult> Stream(HttpContext ctx, Session session, GenerationRequest req, bool chat, string id, long created,
@@ -618,9 +654,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
         GenerationResult result = await GenerationRunner.RunAsync(session, req, OnDelta(async d =>
         {
-            JsonObject chunk = chat
-                ? Chunk(new JsonObject { [d.IsReasoning ? "reasoning_content" : "content"] = d.Text }, null, null)
-                : Chunk(null, d.Text, null);
+            JsonObject chunk = chat ? Chunk(ChatDelta(d), null, null) : Chunk(null, d.Text, null);
             await WriteSse(ctx, chunk, ct);
         }), ct);
 
