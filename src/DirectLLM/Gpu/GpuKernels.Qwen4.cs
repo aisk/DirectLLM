@@ -1,4 +1,23 @@
+using DirectLLM.Gguf;
+
 namespace DirectLLM.Gpu;
+
+/// <summary>A hyper-connection combine R[t][s] += Y[t] * 2 sigmoid(INJ[t * InjStride + InjOffset + s] / hc) that a
+/// block of layer <see cref="Layer"/> left for the next fused mixer (<see cref="GpuKernels.HcPre"/>,
+/// <see cref="GpuKernels.HcMixFused"/>) instead of running <see cref="GpuKernels.HcCombine"/> on its own.</summary>
+public sealed record HcPendingCombine(GpuBufferRange Y, GpuBufferRange Inject, int InjStride, int InjOffset, int Layer,
+    int Tokens)
+{
+    internal void Check(int n, int nEmbd, int hc)
+    {
+        if (n != Tokens || InjOffset < 0 || InjStride < InjOffset + hc)
+        {
+            throw new ArgumentException($"pending combine of {Tokens} tokens (inject {InjOffset}/{InjStride}) for {n}");
+        }
+        Y.Require((ulong)n * (ulong)nEmbd * 4, "pending combine Y");
+        Inject.Require(((ulong)(n - 1) * (ulong)InjStride + (ulong)(InjOffset + hc)) * 4, "pending combine INJ");
+    }
+}
 
 // GpuKernels: Qwen4 (qwen4exp) kernels: the hyper-connection mixer and combine, the QSA indexer (raw keys, pooled keys,
 // queries, scores, selection) and sparse attention, and the PLE n-gram embedding's gate and dilated conv.
@@ -9,6 +28,11 @@ public sealed partial class GpuKernels
         KernelId.HcLo => _gpu.GetKernel("hc_lo.hlsl"),
         KernelId.HcMix => _gpu.GetKernel("hc_mix.hlsl"),
         KernelId.HcCombine => _gpu.GetKernel("hc_combine.hlsl"),
+        KernelId.HcPre => _gpu.GetKernel("hc_pre.hlsl", Defines(("WQ8", k.A), ("HC", k.B), ("BPT", k.C),
+            ("RPG", HcPreRowsPerGroup), ("PENDING", k.D))),
+        KernelId.HcMixFused => _gpu.GetKernel("hc_mixf.hlsl", Defines(("WQ8", k.A), ("HC", k.B), ("TPR", k.C),
+            ("PENDING", k.D))),
+        KernelId.MoeCombineHc => _gpu.GetKernel("moe_combine.hlsl", Defines(("HC", k.A))),
         KernelId.QsaStore => _gpu.GetKernel("qsa_store.hlsl", Defines(("D", k.A))),
         KernelId.QsaPool => _gpu.GetKernel("qsa_pool.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
         KernelId.QsaQuery => _gpu.GetKernel("qsa_query.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
@@ -86,6 +110,114 @@ public sealed partial class GpuKernels
         using GpuDevice.TimingScope region = Region("hc_combine");
         _gpu.Dispatch(Kernel(KernelId.HcCombine), (uint)((nEmbd / 4 + 255) / 256), (uint)n, 1,
             [(uint)nEmbd, (uint)hc, (uint)injStride, (uint)injOffset, Bits(1.0f / hc)], [y, inj], [r]);
+    }
+
+    /// <summary>Rows of the merged down + inject matrix per group of hc_pre.hlsl. Each group reads its token's
+    /// residual and the norm weights from L2, so fewer, larger groups read less: on Qwen4-35B-A3B's mixer (260 x 8192
+    /// Q8_0) 8 rows beat 4 and 16 (RX 6800, cold weights: 10.0, 11.3 and 14.6 us with the timing region).</summary>
+    private const int HcPreRowsPerGroup = 8;
+
+    /// <summary>Most streams the fused mixer kernels take (hc_pre keeps one sum of squares per stream).</summary>
+    public const int HcFusedMaxStreams = 8;
+
+    /// <summary>Whether the fused mixer kernels (<see cref="HcPre"/>, <see cref="HcMixFused"/>) cover a mixer: F32
+    /// or Q8_0 matrices (Qwen4-35B-A3B's are Q8_0), rows of a multiple of 32, a low rank of at most 1024 in multiples
+    /// of 32 whose up rows split evenly over a group, and at most <see cref="HcFusedMaxStreams"/> streams.</summary>
+    public static bool HcFusedSupports(GgmlType down, GgmlType up, int nEmbd, int hc, int lr)
+    {
+        if (down is not (GgmlType.F32 or GgmlType.Q8_0) || up is not (GgmlType.F32 or GgmlType.Q8_0) ||
+            nEmbd % 32 != 0 || hc < 1 || hc > HcFusedMaxStreams || lr < 32 || lr % 32 != 0 || lr > 1024)
+        {
+            return false;
+        }
+        int rows = 256 / HcMixThreadsPerRow(lr);
+        return rows % hc == 0 && nEmbd % (rows / hc) == 0;
+    }
+
+    /// <summary>Threads per up row of hc_mixf.hlsl: one per 32-wide block, at most 8.</summary>
+    private static int HcMixThreadsPerRow(int lr) =>
+        Math.Min(8, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(lr / 32)));
+
+    /// <summary>The fused front half of the mixer (hc_pre.hlsl): the per-stream RMSNorm of the residual
+    /// <paramref name="r"/> and the merged down + inject projection into D [n][rows], and the per-stream norm scales
+    /// into SCALE [n][hc]. With <paramref name="pending"/> the residual is first combined with the previous block's
+    /// output, as <see cref="HcCombine"/> would (<see cref="HcMixFused"/> stores the combined residual).</summary>
+    public void HcPre(GpuBufferRange r, GpuBufferRange gamma, GgmlType type, GpuBufferRange w, int rows,
+        GpuBufferRange d, GpuBufferRange scale, int n, int nEmbd, int hc, float eps, HcPendingCombine? pending)
+    {
+        if (n <= 0 || n > 65535 || nEmbd % 32 != 0 || hc < 1 || hc > HcFusedMaxStreams || rows <= 0 ||
+            type is not (GgmlType.F32 or GgmlType.Q8_0))
+        {
+            throw new ArgumentException($"hc_pre: n {n}, n_embd {nEmbd}, hc {hc}, rows {rows}, {type}");
+        }
+        int width = hc * nEmbd;
+        CheckWeight(type, w, width, rows, "hc_pre");
+        r.Require((ulong)n * (ulong)width * 4, "hc_pre R");
+        gamma.Require((ulong)width * 4, "hc_pre gamma");
+        d.Require((ulong)n * (ulong)rows * 4, "hc_pre D");
+        scale.Require((ulong)n * (ulong)hc * 4, "hc_pre SCALE");
+        pending?.Check(n, nEmbd, hc);
+        int bpt = (width / 32 + 255) / 256;
+        using GpuDevice.TimingScope region = Region("hc_pre");
+        _gpu.Dispatch(Kernel(KernelId.HcPre, type == GgmlType.Q8_0 ? 1 : 0, hc, bpt, pending is null ? 0 : 1),
+            (uint)((rows + HcPreRowsPerGroup - 1) / HcPreRowsPerGroup), (uint)n, 1,
+            [(uint)nEmbd, (uint)rows, Bits(eps), Bits(1.0f / hc), (uint)(pending?.InjStride ?? 0),
+                (uint)(pending?.InjOffset ?? 0)],
+            [r, gamma, w, pending?.Y ?? r, pending?.Inject ?? r], [d, scale]);
+    }
+
+    /// <summary>The fused back half of the mixer (hc_mixf.hlsl): lo = silu(D / hc), the up projection, and the mix
+    /// M[t] = mean_s xn[t][s] * sigmoid(W_up[s] . lo[t]) with xn formed from <paramref name="r"/> and the scales of
+    /// <see cref="HcPre"/>. With <paramref name="pending"/> it stores the combined residual back into
+    /// <paramref name="r"/>.</summary>
+    public void HcMixFused(GpuBufferRange d, int dStride, GgmlType type, GpuBufferRange up, GpuBufferRange gamma,
+        GpuBufferRange scale, GpuBufferRange m, GpuBufferRange r, int n, int nEmbd, int hc, int lr,
+        HcPendingCombine? pending)
+    {
+        if (n <= 0 || n > 65535 || !HcFusedSupports(type, type, nEmbd, hc, lr) || dStride < lr)
+        {
+            throw new ArgumentException($"hc_mixf: n {n}, n_embd {nEmbd}, hc {hc}, lr {lr}, stride {dStride}, {type}");
+        }
+        int width = hc * nEmbd, tpr = HcMixThreadsPerRow(lr), dpg = 256 / tpr / hc;
+        CheckWeight(type, up, lr, width, "hc_mixf");
+        d.Require(((ulong)(n - 1) * (ulong)dStride + (ulong)lr) * 4, "hc_mixf D");
+        gamma.Require((ulong)width * 4, "hc_mixf gamma");
+        scale.Require((ulong)n * (ulong)hc * 4, "hc_mixf SCALE");
+        m.Require((ulong)n * (ulong)nEmbd * 4, "hc_mixf M");
+        r.Require((ulong)n * (ulong)width * 4, "hc_mixf R");
+        pending?.Check(n, nEmbd, hc);
+        using GpuDevice.TimingScope region = Region("hc_mixf");
+        _gpu.Dispatch(Kernel(KernelId.HcMixFused, type == GgmlType.Q8_0 ? 1 : 0, hc, tpr, pending is null ? 0 : 1),
+            (uint)(nEmbd / dpg), (uint)n, 1,
+            [(uint)nEmbd, (uint)lr, (uint)dStride, Bits(1.0f / hc), (uint)(pending?.InjStride ?? 0),
+                (uint)(pending?.InjOffset ?? 0)],
+            [d, up, gamma, scale, pending?.Y ?? gamma, pending?.Inject ?? gamma], [m, r]);
+    }
+
+    /// <summary><see cref="MoeCombine"/> with the hyper-connection combine fused in (ds4 moe_reduce):
+    /// R[t][s] += (Y[t] + sum_j w D (+ E[t])) * 2 sigmoid(INJ[t * injStride + injOffset + s] / hc). Y (the shared
+    /// expert's output, or zeros) is read, not written.</summary>
+    public void MoeCombineHc(GpuBufferRange d, GpuBufferRange weights, GpuBufferRange table, GpuBufferRange? extra,
+        GpuBufferRange y, GpuBufferRange inj, int injStride, int injOffset, GpuBufferRange r, int n, int nEmbd, int k,
+        int hc)
+    {
+        if (n <= 0 || n > 65535 || nEmbd % 4 != 0 || k <= 0 || hc < 1 || hc > HcFusedMaxStreams || injOffset < 0 ||
+            injStride < injOffset + hc)
+        {
+            throw new ArgumentException($"moe_combine hc: n {n}, n_embd {nEmbd}, k {k}, hc {hc}");
+        }
+        ulong pairs = (ulong)n * (ulong)k;
+        d.Require(pairs * (ulong)nEmbd * 4, "moe_combine D");
+        weights.Require(pairs * 4, "moe_combine weights");
+        table.Require(pairs * 4, "moe_combine slots");
+        extra?.Require((ulong)n * (ulong)nEmbd * 4, "moe_combine E");
+        y.Require((ulong)n * (ulong)nEmbd * 4, "moe_combine Y");
+        inj.Require(((ulong)(n - 1) * (ulong)injStride + (ulong)(injOffset + hc)) * 4, "moe_combine INJ");
+        r.Require((ulong)n * (ulong)hc * (ulong)nEmbd * 4, "moe_combine R");
+        using GpuDevice.TimingScope region = Region("moe_combine");
+        _gpu.Dispatch(Kernel(KernelId.MoeCombineHc, hc), (uint)((nEmbd / 4 + 255) / 256), (uint)n, 1,
+            [(uint)nEmbd, (uint)k, extra is null ? 0u : 1u, (uint)injStride, (uint)injOffset, Bits(1.0f / hc)],
+            [d, weights, table, extra ?? weights, y, inj], [r]);
     }
 
     // ------------------------------------------------------------ QSA indexer

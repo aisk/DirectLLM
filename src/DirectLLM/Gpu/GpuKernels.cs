@@ -48,7 +48,7 @@ public sealed partial class GpuKernels
         MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
         MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnNormGate,
         GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
-        QsaSelect, PleGate, PleConv,
+        QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnSparseGroup,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);

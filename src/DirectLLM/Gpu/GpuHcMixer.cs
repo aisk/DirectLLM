@@ -7,18 +7,28 @@ namespace DirectLLM.Gpu;
 /// <summary>One hyper-connection mixer on the GPU (see <see cref="CpuHcMixer"/>): per-stream RMSNorm (grouped
 /// rmsnorm.hlsl), the down (+ inject) projection, lo = silu(down / hc) (hc_lo.hlsl), gate = W_up · lo, and the mixed
 /// input mean_s(xn_s * sigmoid(gate_s)) (hc_mix.hlsl). <see cref="Combine"/> adds a block output into every stream with
-/// the weights 2 sigmoid(inject / hc) (hc_combine.hlsl). Scratch: <see cref="Scratch"/>.</summary>
+/// the weights 2 sigmoid(inject / hc) (hc_combine.hlsl). Scratch: <see cref="Scratch"/>.
+///
+/// Fused (<see cref="CanFuse"/>, decode-sized batches): <see cref="MixFused"/> runs the same math in two dispatches,
+/// hc_pre.hlsl (norm + down + inject) and hc_mixf.hlsl (lo + up + mix), and can apply a combine a previous block left
+/// pending (<see cref="HcPendingCombine"/>) on the way.</summary>
 public sealed class GpuHcMixer
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _gamma;
     private readonly GpuWeight _down, _up, _inject;
-    private readonly bool _merged, _hasInject;
+    private readonly bool _merged, _hasInject, _fusable;
     private readonly int _hc, _lr, _nEmbd;
-    private readonly GpuBuffer _xn, _gate, _downOut, _lo;
+    private readonly GpuBuffer _xn, _gate, _downOut, _lo, _scale;
 
-    /// <summary><paramref name="prefix"/>: "blk.N.hc_attn_", "blk.N.hc_ffn_" or "output_hc_" (no inject).</summary>
-    public GpuHcMixer(GpuBackend backend, GgufFile f, string prefix, bool inject)
+    /// <summary>Most tokens of a batch the fused kernels take: they read the mixer's matrices once per token, which
+    /// only pays in decode-sized batches (prefill runs the down and up projections as GEMMs).</summary>
+    public const int FusedMaxTokens = 4;
+
+    /// <summary><paramref name="prefix"/>: "blk.N.hc_attn_", "blk.N.hc_ffn_" or "output_hc_" (no inject).
+    /// <paramref name="downScratch"/>: the scratch that keeps the down / inject rows until <see cref="Combine"/>
+    /// (the FFN mixers use their own, so an attention block's pending combine survives the FFN mixer).</summary>
+    public GpuHcMixer(GpuBackend backend, GgufFile f, string prefix, bool inject, string downScratch = ScratchNames.HcDown)
     {
         _b = backend;
         ModelConfig c = backend.Config;
@@ -43,14 +53,30 @@ public sealed class GpuHcMixer
             }
         }
         _up = GpuWeight.Upload(backend, f, prefix + "up.weight", _lr, hcDim);
+        _fusable = _merged && GpuKernels.HcFusedSupports(_down.Type, _up.Type, _nEmbd, _hc, _lr);
         _xn = backend.Scratch[ScratchNames.HcXn];
         _gate = backend.Scratch[ScratchNames.HcGate];
-        _downOut = backend.Scratch[ScratchNames.HcDown];
+        _downOut = backend.Scratch[downScratch];
         _lo = backend.Scratch[ScratchNames.HcLo];
+        _scale = backend.Scratch[ScratchNames.HcScale];
+    }
+
+    /// <summary>Whether the fused kernels cover the mixer of <paramref name="prefix"/> (a merged down + inject
+    /// matrix of a type they read, see <see cref="GpuKernels.HcFusedSupports"/>).</summary>
+    public static bool Fusable(GgufFile f, ModelConfig c, string prefix, bool inject)
+    {
+        if (!inject || f.FindTensor(prefix + "down_inject.weight") is not { } down ||
+            f.FindTensor(prefix + "up.weight") is not { } up)
+        {
+            return false;
+        }
+        static GgmlType Uploaded(GgmlType t) => t == GgmlType.BF16 ? GgmlType.F32 : t;
+        return GpuKernels.HcFusedSupports(Uploaded(down.Type), Uploaded(up.Type), c.EmbeddingLength, c.Qwen4!.HcCount,
+            c.Qwen4.HcLowRank);
     }
 
     /// <summary>A mixer's manifest: its weights in upload order (norm, down + inject merged or split, up) and its
-    /// decode kernels (grouped norm, down, [inject], lo, up, mix).</summary>
+    /// decode kernels (the fused hc_pre and hc_mixf, or grouped norm, down, [inject], lo, up, mix).</summary>
     public static BlockManifest Manifest(GgufFile f, ModelConfig c, string prefix, bool inject)
     {
         var weights = new List<WeightSpec> { WeightSpec.Vectors(c.HiddenWidth, prefix + "norm.weight") };
@@ -67,11 +93,12 @@ public sealed class GpuHcMixer
             }
         }
         weights.Add(WeightSpec.Matrix(f, prefix + "up.weight"));
-        return BlockManifest.Of(weights.Count + 2, weights);
+        return BlockManifest.Of(Fusable(f, c, prefix, inject) ? 2 : weights.Count + 2, weights);
     }
 
     /// <summary>Scratch: the per-stream normalized residual and the gate [hc x n_embd], the down / inject projection
-    /// and the low-rank activation.</summary>
+    /// of the attention and the FFN mixers, the low-rank activation and the fused kernels' per-stream norm
+    /// scales.</summary>
     public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c)
     {
         Qwen4Config q = c.Qwen4!;
@@ -80,9 +107,14 @@ public sealed class GpuHcMixer
             ScratchBuffer.PerToken(ScratchNames.HcXn, c.HiddenWidth),
             ScratchBuffer.PerToken(ScratchNames.HcGate, c.HiddenWidth),
             ScratchBuffer.PerToken(ScratchNames.HcDown, q.HcLowRank + q.HcCount),
+            ScratchBuffer.PerToken(ScratchNames.HcDownFfn, q.HcLowRank + q.HcCount),
             ScratchBuffer.PerToken(ScratchNames.HcLo, q.HcLowRank),
+            ScratchBuffer.PerToken(ScratchNames.HcScale, q.HcCount),
         ];
     }
+
+    /// <summary>Whether <see cref="MixFused"/> takes a batch of <paramref name="n"/> tokens.</summary>
+    public bool CanFuse(int n) => _fusable && n <= FusedMaxTokens && _b.FuseHyperConnections;
 
     /// <summary>Normalizes the streams of <paramref name="count"/> tokens of <paramref name="r"/> from token
     /// <paramref name="token"/> on into the backend's HcXn at token <paramref name="dst"/>.</summary>
@@ -118,20 +150,52 @@ public sealed class GpuHcMixer
         MixNormalized(n, mixed);
     }
 
-    /// <summary>R[t, s] += y[t] * 2 sigmoid(inject[t, s] / hc), with the inject rows of the last <see cref="Mix"/>.</summary>
-    public void Combine(GpuBufferRange y, int n, GpuBufferRange r)
+    /// <summary><see cref="Mix"/> in the two fused dispatches (<see cref="CanFuse"/>). With <paramref name="pending"/>,
+    /// the residual is first combined with that block's output (stored back into <paramref name="r"/>), as
+    /// <see cref="Combine"/> would have done.</summary>
+    public void MixFused(GpuBufferRange r, int n, GpuBufferRange mixed, HcPendingCombine? pending)
+    {
+        if (!_fusable)
+        {
+            throw new InvalidOperationException("This mixer has no fused kernels (split down / inject or its types)");
+        }
+        GpuKernels k = _b.Kernels;
+        int rows = _lr + _hc;
+        k.HcPre(r, _gamma, _down.Type, _down.Range, rows, _downOut, _scale, n, _nEmbd, _hc, _b.Config.RmsEps, pending);
+        k.HcMixFused(_downOut, rows, _up.Type, _up.Range, _gamma, _scale, mixed, r, n, _nEmbd, _hc, _lr, pending);
+    }
+
+    /// <summary>Where the combine weights of the last mix are: the inject rows, their stride and offset.</summary>
+    private (GpuBufferRange Inject, int Stride, int Offset) InjectRows(int n)
     {
         if (!_hasInject)
         {
             throw new InvalidOperationException("The head mixer has no inject weights");
         }
-        if (_merged)
-        {
-            _b.Kernels.HcCombine(y, _downOut, _lr + _hc, _lr, r, n, _nEmbd, _hc);
-        }
-        else
-        {
-            _b.Kernels.HcCombine(y, _downOut.Slice((ulong)n * (ulong)_lr * 4), _hc, 0, r, n, _nEmbd, _hc);
-        }
+        return _merged ? (_downOut, _lr + _hc, _lr) : (_downOut.Slice((ulong)n * (ulong)_lr * 4), _hc, 0);
+    }
+
+    /// <summary>R[t, s] += y[t] * 2 sigmoid(inject[t, s] / hc), with the inject rows of the last <see cref="Mix"/>.</summary>
+    public void Combine(GpuBufferRange y, int n, GpuBufferRange r)
+    {
+        (GpuBufferRange inj, int stride, int offset) = InjectRows(n);
+        _b.Kernels.HcCombine(y, inj, stride, offset, r, n, _nEmbd, _hc);
+    }
+
+    /// <summary>The combine of block output <paramref name="y"/> with the inject rows of the last mix, left for the
+    /// next fused mixer (<see cref="GpuBackend.PendingCombine"/>).</summary>
+    public HcPendingCombine Pending(GpuBufferRange y, int n, int layer)
+    {
+        (GpuBufferRange inj, int stride, int offset) = InjectRows(n);
+        return new HcPendingCombine(y, inj, stride, offset, layer, n);
+    }
+
+    /// <summary>The routed experts' combine with this mixer's combine fused in (moe_combine.hlsl HC): R[t][s] +=
+    /// (y[t] + the weighted experts) * 2 sigmoid(inject[t][s] / hc).</summary>
+    public void CombineExperts(GpuKernels k, GpuBufferRange down, GpuBufferRange weights, GpuBufferRange table,
+        GpuBufferRange? extra, GpuBufferRange y, GpuBufferRange r, int n, int expertsPerToken)
+    {
+        (GpuBufferRange inj, int stride, int offset) = InjectRows(n);
+        k.MoeCombineHc(down, weights, table, extra, y, inj, stride, offset, r, n, _nEmbd, expertsPerToken, _hc);
     }
 }

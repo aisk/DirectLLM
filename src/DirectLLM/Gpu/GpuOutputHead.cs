@@ -142,6 +142,7 @@ public sealed unsafe class GpuOutputHead : IOutputHead
             throw new ArgumentException($"Logits buffer too small: {logits.Length} < {m} x {vocab}");
         }
         _b.EnsureOnGpu(hidden);
+        _b.FlushPendingCombine();
         GpuKernels k = _b.Kernels;
         int perPass = (int)(_normed.Size / ((ulong)c.EmbeddingLength * 4));
         for (int done = 0; done < m;)

@@ -246,6 +246,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
             return;
         }
         hidden.SyncToHost(); // another device's copy, if any
+        PendingCombine = null; // the upload replaces the residual it belonged to
         ulong bytes = (ulong)hidden.NTokens * (ulong)hidden.NEmbd * 4;
         GpuBuffer staging = _staging[_stagingIndex];
         _stagingIndex = (_stagingIndex + 1) % _staging.Length;
@@ -265,9 +266,31 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         hidden.MarkOnDevice(this);
     }
 
+    /// <summary>Whether Qwen4's mixers run their fused kernels in decode-sized batches
+    /// (<see cref="GpuHcMixer.CanFuse"/>); off runs the unfused dispatches (tests, A/B). Initially
+    /// <see cref="EnvKnobs.HcFused"/> (DLLM_HC_FUSED).</summary>
+    public bool FuseHyperConnections { get; set; } = EnvKnobs.HcFused;
+
+    /// <summary>A hyper-connection combine a block left for the next fused mixer (Qwen4: the attention block's, which
+    /// the FFN mixer of the same layer applies on its way). Until then <see cref="Hidden"/> lacks it: anything else
+    /// that reads the residual applies it first (<see cref="FlushPendingCombine"/>; <see cref="Download"/> does).</summary>
+    public HcPendingCombine? PendingCombine { get; set; }
+
+    /// <summary>Records the pending combine (<see cref="PendingCombine"/>) on its own, if there is one.</summary>
+    public void FlushPendingCombine()
+    {
+        if (PendingCombine is { } p)
+        {
+            PendingCombine = null;
+            Kernels.HcCombine(p.Y, p.Inject, p.InjStride, p.InjOffset, Hidden, p.Tokens, Config.EmbeddingLength,
+                Config.Qwen4!.HcCount);
+        }
+    }
+
     /// <summary>Download the device copy (records a copy, submits, waits).</summary>
     public void Download(HiddenState hidden, Span<float> destination)
     {
+        FlushPendingCombine();
         ulong bytes = (ulong)destination.Length * 4;
         Device.Copy(_download.Slice(0, bytes), Hidden.Slice(0, bytes));
         long t0 = CpuProfiler.Start();
@@ -322,6 +345,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     public void AbortForward()
     {
         _layersSinceSubmit = 0;
+        PendingCombine = null;
         if (Device.IsLost || !Device.HasPendingWork)
         {
             return;

@@ -21,6 +21,7 @@ namespace DirectLLM;
 /// | DLLM_EXPERT_IO | "buffered" | unbuffered | Expert arena SSD reads through the OS page cache instead of unbuffered |
 /// | DLLM_MEMORY_GOVERNOR | flag (=0 turns off) | on | The memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on |
 /// | DLLM_KMT | flag (=0 turns off) | on | Read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
+/// | DLLM_HC_FUSED | flag (=0 turns off) | on | Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches (initial value of <c>GpuBackend.FuseHyperConnections</c>) |
 /// | DLLM_TRACE | flag (=1) | off | <c>dllm run</c>: print the hidden-state checksums of every block to stderr |
 /// | DLLM_API_KEY | string | none | <c>dllm serve</c>: bearer token when --api-key is not given |
 /// | DLLM_SLOW_TESTS | flag (=1) | off | Tests: run the slow model parity tests |
@@ -50,6 +51,7 @@ public static class EnvKnobs
         new("DLLM_EXPERT_IO", "\"buffered\"", "unbuffered", "expert arena SSD reads through the OS page cache"),
         new("DLLM_MEMORY_GOVERNOR", "flag (=0 turns off)", "on", "the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on"),
         new("DLLM_KMT", "flag (=0 turns off)", "on", "read D3DKMTQueryStatistics (undocumented; used only after its layout check passes)"),
+        new("DLLM_HC_FUSED", "flag (=0 turns off)", "on", "Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches"),
         new("DLLM_TRACE", "flag (=1)", "off", "dllm run: print hidden-state checksums of every block"),
         new("DLLM_API_KEY", "string", "none", "dllm serve: bearer token when --api-key is not given"),
         new("DLLM_SLOW_TESTS", "flag (=1)", "off", "tests: run the slow model parity tests"),
@@ -123,6 +125,9 @@ public static class EnvKnobs
 
     /// <summary>DLLM_TRACE=1: the CLI prints hidden-state checksums.</summary>
     public static bool Trace { get; } = Get("DLLM_TRACE") == "1";
+
+    /// <summary>DLLM_HC_FUSED (anything but "0" = on): initial value of <c>GpuBackend.FuseHyperConnections</c>.</summary>
+    public static bool HcFused { get; } = Get("DLLM_HC_FUSED") != "0";
 
     /// <summary>DLLM_API_KEY: the server's bearer token when none is given on the command line.</summary>
     public static string? ApiKey { get; } = Get("DLLM_API_KEY");
