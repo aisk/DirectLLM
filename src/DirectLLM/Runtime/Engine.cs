@@ -44,49 +44,68 @@ public sealed record EngineOptions
     public bool AutoRecoverDevice { get; init; } = true;
 
     /// <summary>Where the weights go (GPU layers, experts, host tiers, device). The placement properties below
-    /// forward to it.</summary>
-    public PlacementOptions Placement { get; init; } = new();
+    /// forward to it. In one initializer, set Placement before them: <c>{ GpuLayers = 0, Placement = p }</c> throws
+    /// <see cref="InvalidOperationException"/> (p would replace GpuLayers); <c>{ Placement = p, GpuLayers = 0 }</c>
+    /// applies GpuLayers to p.</summary>
+    public PlacementOptions Placement
+    {
+        get => _placement;
+        init
+        {
+            _forwarded.ThrowIfSet(this, nameof(EngineOptions));
+            _placement = value;
+        }
+    }
+
+    private PlacementOptions _placement = new();
+    private ForwardingMark _forwarded;
+
+    private void Forward(PlacementOptions placement)
+    {
+        _placement = placement;
+        _forwarded.Set(this);
+    }
 
     /// <inheritdoc cref="PlacementOptions.GpuLayers"/>
-    public int GpuLayers { get => Placement.GpuLayers; init => Placement = Placement with { GpuLayers = value }; }
+    public int GpuLayers { get => Placement.GpuLayers; init => Forward(_placement with { GpuLayers = value }); }
 
     /// <inheritdoc cref="PlacementOptions.AdapterIndex"/>
-    public int AdapterIndex { get => Placement.AdapterIndex; init => Placement = Placement with { AdapterIndex = value }; }
+    public int AdapterIndex { get => Placement.AdapterIndex; init => Forward(_placement with { AdapterIndex = value }); }
 
     /// <inheritdoc cref="PlacementOptions.VramHog"/>
-    public long VramHog { get => Placement.VramHog; init => Placement = Placement with { VramHog = value }; }
+    public long VramHog { get => Placement.VramHog; init => Forward(_placement with { VramHog = value }); }
 
     /// <inheritdoc cref="PlacementOptions.ExpertMode"/>
-    public ExpertMode? ExpertMode { get => Placement.ExpertMode; init => Placement = Placement with { ExpertMode = value }; }
+    public ExpertMode? ExpertMode { get => Placement.ExpertMode; init => Forward(_placement with { ExpertMode = value }); }
 
     /// <inheritdoc cref="PlacementOptions.MaxExpertSlots"/>
-    public int MaxExpertSlots { get => Placement.MaxExpertSlots; init => Placement = Placement with { MaxExpertSlots = value }; }
+    public int MaxExpertSlots { get => Placement.MaxExpertSlots; init => Forward(_placement with { MaxExpertSlots = value }); }
 
     /// <inheritdoc cref="PlacementOptions.DecodeMissPolicy"/>
     public ExpertMissPolicy DecodeMissPolicy
     {
         get => Placement.DecodeMissPolicy;
-        init => Placement = Placement with { DecodeMissPolicy = value };
+        init => Forward(_placement with { DecodeMissPolicy = value });
     }
 
     /// <inheritdoc cref="PlacementOptions.PrefillMissPolicy"/>
     public ExpertMissPolicy PrefillMissPolicy
     {
         get => Placement.PrefillMissPolicy;
-        init => Placement = Placement with { PrefillMissPolicy = value };
+        init => Forward(_placement with { PrefillMissPolicy = value });
     }
 
     /// <inheritdoc cref="PlacementOptions.Sessions"/>
-    public int Sessions { get => Placement.Sessions; init => Placement = Placement with { Sessions = value }; }
+    public int Sessions { get => Placement.Sessions; init => Forward(_placement with { Sessions = value }); }
 
     /// <inheritdoc cref="PlacementOptions.ExpertSource"/>
-    public ExpertSource ExpertSource { get => Placement.ExpertSource; init => Placement = Placement with { ExpertSource = value }; }
+    public ExpertSource ExpertSource { get => Placement.ExpertSource; init => Forward(_placement with { ExpertSource = value }); }
 
     /// <inheritdoc cref="PlacementOptions.RamBudget"/>
-    public long RamBudget { get => Placement.RamBudget; init => Placement = Placement with { RamBudget = value }; }
+    public long RamBudget { get => Placement.RamBudget; init => Forward(_placement with { RamBudget = value }); }
 
     /// <inheritdoc cref="PlacementOptions.Prefetch"/>
-    public PrefetchMode Prefetch { get => Placement.Prefetch; init => Placement = Placement with { Prefetch = value }; }
+    public PrefetchMode Prefetch { get => Placement.Prefetch; init => Forward(_placement with { Prefetch = value }); }
 }
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
