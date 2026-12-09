@@ -18,11 +18,12 @@ internal static class CliOptions
     public static readonly Option<int?> TopK = new("--top-k") { Description = "Top-k (0 = off)" };
     public static readonly Option<float?> TopP = new("--top-p") { Description = "Top-p (1 = off)" };
     public static readonly Option<float?> MinP = new("--min-p") { Description = "Min-p (0 = off)" };
-    public static readonly Option<float> RepeatPenalty = new("--repeat-penalty") { DefaultValueFactory = _ => 1.0f };
-    public static readonly Option<float> FreqPenalty = new("--frequency-penalty") { DefaultValueFactory = _ => 0f };
-    public static readonly Option<float> PresencePenalty = new("--presence-penalty") { DefaultValueFactory = _ => 0f };
+    public static readonly Option<float?> RepeatPenalty = new("--repeat-penalty") { Description = "Repeat penalty (1 = off)" };
+    public static readonly Option<float?> FreqPenalty = new("--frequency-penalty") { Description = "Frequency penalty (0 = off)" };
+    public static readonly Option<float?> PresencePenalty = new("--presence-penalty") { Description = "Presence penalty (0 = off; the model's default otherwise)" };
     public static readonly Option<int?> Seed = new("--seed", "-s") { Description = "RNG seed" };
-    public static readonly Option<bool> NoThink = new("--no-think") { Description = "Disable Qwen3 thinking (empty think block)" };
+    public static readonly Option<bool> NoThink = new("--no-think") { Description = "Disable thinking (empty think block; Qwen4: reasoning effort off)" };
+    public static readonly Option<string?> ReasoningEffort = new("--reasoning-effort") { Description = "Qwen4 reasoning effort: xhigh, high (default), low or off (off = --no-think)" };
     public static readonly Option<ComputeBackend> Backend = new("--backend") { Description = "auto, cpu or gpu", DefaultValueFactory = _ => ComputeBackend.Auto };
     public static readonly Option<int> GpuLayers = new("--gpu-layers", "-ngl") { Description = "Layers on the GPU, from the first (-1 = all that fit)", DefaultValueFactory = _ => -1 };
     public static readonly Option<int> Adapter = new("--adapter") { Description = "DXGI adapter index (-1 = first hardware GPU)", DefaultValueFactory = _ => -1 };
@@ -46,7 +47,7 @@ internal static class CliOptions
     public static readonly Option[] Plan = [.. Device, Threads];
 
     /// <summary>The sampling options (and --no-think) of run, chat and serve.</summary>
-    public static readonly Option[] Sampling = [Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink];
+    public static readonly Option[] Sampling = [Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink, ReasoningEffort];
 
     public static Command WithDeviceOptions(Command cmd) => With(cmd, Device);
 
@@ -103,9 +104,9 @@ internal static class CliOptions
         TopK = r.GetValue(TopK) ?? defaults.TopK,
         TopP = r.GetValue(TopP) ?? defaults.TopP,
         MinP = r.GetValue(MinP) ?? defaults.MinP,
-        RepeatPenalty = r.GetValue(RepeatPenalty),
-        FrequencyPenalty = r.GetValue(FreqPenalty),
-        PresencePenalty = r.GetValue(PresencePenalty),
+        RepeatPenalty = r.GetValue(RepeatPenalty) ?? defaults.RepeatPenalty,
+        FrequencyPenalty = r.GetValue(FreqPenalty) ?? defaults.FrequencyPenalty,
+        PresencePenalty = r.GetValue(PresencePenalty) ?? defaults.PresencePenalty,
         Seed = r.GetValue(Seed) ?? defaults.Seed,
     };
 
@@ -116,5 +117,19 @@ internal static class CliOptions
     /// <summary>Whether any sampling flag differs from its default (serve: they then become the server defaults).</summary>
     public static bool HasCustomSampling(ParseResult r) =>
         r.GetValue(Temp) != null || r.GetValue(TopK) != null || r.GetValue(TopP) != null || r.GetValue(MinP) != null ||
-        r.GetValue(Seed) != null || r.GetValue(RepeatPenalty) != 1.0f || r.GetValue(FreqPenalty) != 0 || r.GetValue(PresencePenalty) != 0;
+        r.GetValue(Seed) != null || r.GetValue(RepeatPenalty) != null || r.GetValue(FreqPenalty) != null || r.GetValue(PresencePenalty) != null;
+
+    /// <summary>Thinking and the Qwen4 reasoning effort of run, chat and serve: --reasoning-effort off turns thinking
+    /// off; --no-think with another effort is a conflict (the template raises). The effort is null when not given.</summary>
+    public static (bool Think, string? Effort) Thinking(ParseResult r)
+    {
+        string? effort = r.GetValue(ReasoningEffort)?.ToLowerInvariant();
+        bool think = !r.GetValue(NoThink) && effort != "off";
+        if (effort != null)
+        {
+            // Validates the effort and the combination as the Qwen4 template does.
+            DirectLLM.Tokenizer.ChatTemplate.Qwen4Effort(think, effort);
+        }
+        return (think, effort);
+    }
 }

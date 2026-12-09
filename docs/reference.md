@@ -48,7 +48,7 @@ dllm inspect   -m model.gguf [--all]
 dllm tokenize  -m model.gguf -p "text" [--ids] [--no-parse-special]
 dllm plan      -m model.gguf [--hog 8] [--ram-budget 8G]   # placement and estimated speed, without loading weights
 dllm calibrate [-m model.gguf]                             # measure the cost model; with -m also the SSD holding the model
-dllm run       -m model.gguf -p "prompt" [-n 256] [--raw] [--system S] [--no-think]
+dllm run       -m model.gguf -p "prompt" [-n 256] [--raw] [--system S] [--no-think] [--reasoning-effort low]
 dllm chat      -m model.gguf [--system S] [-n 2048]        # REPL: /clear /stats /quit
 dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY]
 dllm parity    -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
@@ -81,9 +81,10 @@ dllm parity    -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp
 | `-c`, `--ctx N` | Context size in tokens (default 4096). |
 | `-b`, `--batch N` | Prefill batch size (default 256). |
 | `-t`, `--threads N` | CPU threads (default: physical cores). |
-| `--temp`, `--top-k`, `--top-p`, `--min-p`, `--seed` | Sampling. Without them, the Qwen3 presets for thinking on or off apply (also for Qwen3.5 and Qwen4 for now; the Qwen4 model card recommends temp 1.0 / top-p 0.95 / top-k 20 thinking, temp 0.7 / top-p 0.8 / top-k 20 / presence penalty 1.5 not thinking). |
-| `--repeat-penalty`, `--frequency-penalty`, `--presence-penalty` | Penalties (defaults 1, 0 and 0). |
-| `--no-think` | Disable thinking (an empty think block). |
+| `--temp`, `--top-k`, `--top-p`, `--min-p`, `--seed` | Sampling. Each flag left out keeps the model card's value for thinking on or off: Qwen3 temp 0.6 / top-p 0.95 / top-k 20 / min-p 0 thinking, 0.7 / 0.8 / 20 not; Qwen3.5 1.0 / 0.95 / 20 thinking and 0.7 / 0.8 / 20 not, both with presence penalty 1.5; Qwen4 1.0 / 0.95 / 20 / min-p 0 thinking, 0.7 / 0.8 / 20 with presence penalty 1.5 not thinking. |
+| `--repeat-penalty`, `--frequency-penalty`, `--presence-penalty` | Penalties (default: the model's, else 1, 0 and 0). |
+| `--no-think` | Disable thinking (an empty think block; Qwen4: reasoning effort off). |
+| `--reasoning-effort xhigh\|high\|low\|off` | Qwen4's reasoning effort (the template's "Reasoning effort is set to ..." line; default high). `off` disables thinking; another effort with `--no-think` is an error. `serve`: the default of requests that set neither `reasoning_effort` nor `enable_thinking`. Other models ignore it. |
 
 **Serve only.**
 
@@ -126,7 +127,7 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 Endpoints:
 - `GET /health`
 - `GET /v1/models`
-- `POST /v1/chat/completions`: SSE streaming, `reasoning_content` for thinking, `usage`, `stop`, `enable_thinking` / `chat_template_kwargs.enable_thinking`, and `reasoning_effort` (Qwen4).
+- `POST /v1/chat/completions`: SSE streaming, `reasoning_content` for thinking, `usage`, `stop`, `enable_thinking` / `chat_template_kwargs.enable_thinking`, `reasoning_effort` and `preserve_thinking` (Qwen4; top level or in `chat_template_kwargs`), and tool calling (below).
 - `POST /v1/completions`
 - `POST /v1/tokenize`
 - `POST /v1/detokenize`
@@ -136,11 +137,21 @@ Defaults and behaviour:
 - **Queueing.** Requests run one at a time from a bounded queue (503 when it is full), and the KV prefix is reused across turns.
 - **Device loss.** If the GPU device is lost, that request gets a 503 `device_lost` and the engine recovers before the next request.
 
+Tool calling (chat, OpenAI format; Qwen3 writes JSON calls, Qwen3.5 and Qwen4 Qwen3-Coder XML calls, rendered and parsed as their GGUF templates define them):
+- **Request.** `tools` (`[{"type": "function", "function": {"name", "description", "parameters"}}]`), `tool_choice` (`"auto"` default, `"none"`, `"required"`, `{"type": "function", "function": {"name": "f"}}`) and `parallel_tool_calls` (default true; false ends the reply after the first call). History: assistant messages with `tool_calls` (`id`, `function.name`, `function.arguments` as a JSON string) and `tool` messages with `tool_call_id`. `reasoning_content` (or `reasoning`) on assistant messages is passed to the template.
+- **Response.** `message.tool_calls` (`id` `call_...`, `type` `function`, `function.arguments` a JSON object as a string), `content` null when there is no text, `finish_reason` `"tool_calls"`. Streaming sends `delta.tool_calls` chunks: the first of a call has `index`, `id`, `type` and `function.name` with empty arguments, later ones `index` and `function.arguments` fragments (Qwen3.5/Qwen4: one parameter at a time; Qwen3: the whole call at its end). Reasoning still streams as `reasoning_content`; stop strings apply only to the answer text.
+- **tool_choice.** `none` leaves the tools out of the prompt. `required` and a named function make the answer start with a call (after the think block when thinking); there is no grammar, so the arguments are the model's own and are not validated against the schema. Output that only looks like a call (its start does not parse) is returned as content.
+
 It works with the official OpenAI clients:
 ```python
 from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
 print(client.chat.completions.create(model="x", messages=[{"role": "user", "content": "hi"}]).choices[0].message.content)
+
+tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {
+    "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+r = client.chat.completions.create(model="x", tools=tools, messages=[{"role": "user", "content": "Weather in Paris?"}])
+print(r.choices[0].finish_reason, r.choices[0].message.tool_calls)
 ```
 
 ## Library
