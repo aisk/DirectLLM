@@ -1,0 +1,264 @@
+# Qwen4 (`qwen4exp`) in llama.cpp: research for DirectLLM
+
+Sources: llama.cpp at `C:\Users\asaka\Source\llama.cpp`, commit `b40e0def7` (2026-12). Files read: `src/models/qwen4exp.cpp` (1518 lines, the whole model), `src/models/models.h:3141`, `src/models/delta-net-base.cpp`, `src/llama-arch.cpp/.h`, `src/llama-model.cpp`, `src/llama-hparams.h/.cpp`, `src/llama-memory-hybrid-idx.h/.cpp`, `src/llama-memory-recurrent.cpp`, `src/llama-graph.cpp`, `src/llama-context.cpp`, `src/llama-vocab.cpp`, `ggml/include/ggml.h`, `ggml/src/ggml-cpu/ops.cpp`, `conversion/qwen4exp.py`, `conversion/qwen.py`, `gguf-py/gguf/constants.py`, `tensor_mapping.py`, `gguf_writer.py`, `tests/test-backend-ops.cpp`, `tests/test-llama-archs.cpp`, `models/templates/Qwen4-35B-A3B.jinja`, and the git history of `qwen4exp.cpp`.
+
+**No Qwen4 GGUF was available locally** (`d:\downloads` has only Qwen3 / Qwen3.5 files), so every concrete dimension below is either read from code, or marked *(inferred)* when it comes from test fixtures or commit messages. Section 2 lists what to confirm with a real file.
+
+Naming: the architecture string is `qwen4exp`. It was added for "Qwen3.8-Flash-Next" (#27742, 2026-08-27) and PR #33626 "model: qwen4" (2026-12-03) mapped the released HF classes `Qwen4ForCausalLM`, `Qwen4MoeForCausalLM` (and the `...ForConditionalGeneration` ones) onto the same arch (`conversion/qwen4exp.py:17-19`). There is no separate `qwen4.cpp` / `qwen4moe.cpp`; dense and MoE share `qwen4exp`.
+
+## 1. Architecture as implemented
+
+Converter docstring (`conversion/qwen4exp.py:22-27`): "Shares the Qwen3.5 gated delta net and interleaved mrope, and adds three things: hyper-connections in place of every layer norm, QSA sparse attention on the full attention layers, and PLE n-gram hash embeddings on a single layer."
+
+```
+e      = token_embd[tok]                              # [n_embd]
+R      = repeat(e, hc)                                # [n_embd, hc]   the residual is hc parallel streams
+for layer l in 0 .. n_layer-1:
+    if is_ple(l):  R = ple(R, ngram_rows(tokens))     # one layer only; needs its own conv history
+    x, inj = hc_mix(R, hc_attn_*)                     # x [n_embd], inj [hc]
+    y      = is_recr(l) ? gated_delta_net(x) : gated_attention_qsa(x)
+    R      = hc_combine(R, y, inj)                    # R[:, s] += y * 2*sigmoid(inj[s])
+    x, inj = hc_mix(R, hc_ffn_*)
+    y      = n_expert == 0 ? swiglu_ffn(x) : moe(x) + shared_expert(x)
+    R      = hc_combine(R, y, inj)
+x, _   = hc_mix(R, output_hc_*)                       # the final mixer is the output norm
+logits = output · x                                   # output tied to token_embd when absent
+```
+(main loop `qwen4exp.cpp:460-588`.)
+
+### 1.1 Layer pattern
+- `attention.recurrent_layers` (bool per block) decides; fallback: every layer except each `full_attention_interval`-th (default 4) is recurrent (`qwen4exp.cpp:151-159`). So the pattern is Qwen3.5's 3 GDN : 1 full attention.
+- Model types: 40 trunk layers = `35B.A3B`, 48 = `A3B` (`qwen4exp.cpp:168-172`). 48 layers is Qwen3.8-Flash-Next (36 GDN layers per commit 749db7f03); 40 is the Qwen4-35B-A3B added by #33626 *(inferred from the type switch and the template name)*.
+- `block_count` includes `nextn_predict_layers` MTP blocks after the trunk, as in Qwen3.5.
+- There are **no** `attn_norm`, `post_attention_norm` or `output_norm` tensors (`gguf-py/gguf/constants.py:3951`, `qwen4exp.cpp:188`).
+
+### 1.2 Hyper-connections ("hc", multi-stream residual)
+The residual is `[n_embd, hc, n_tokens]` (`hc = hyper_connection.count`, must be > 1, `qwen4exp.cpp:45-54`). This is a *different* HC from DeepSeek-V4's (no sinkhorn, no comb matrix); it only reuses the `dsv4_hc_*` ggml ops and `hparams.dsv4_hc_mult`.
+
+`build_hc_mix` (`qwen4exp.cpp:360-428`), per token:
+1. Grouped RMSNorm: RMS over each stream's `n_embd` separately, times gamma `[n_embd, hc]` (the converter stored `1 + w`). Call it `xn` `[hc*n_embd]`.
+2. `lo = silu((W_down · xn) / hc)` `[lr]`, `lr = hyper_connection.low_rank`.
+3. `gate = W_up · lo` `[hc*n_embd]`.
+4. `mixed[i] = (1/hc) * sum_s xn[i, s] * sigmoid(gate[i, s])` → `[n_embd]`: the block input. Note it is built from the *normalized* streams, so it replaces the pre-norm.
+5. `inject = (W_inject · xn) / hc` `[hc]` (absent for the head mixer).
+`W_down` and `W_inject` read the same input and are normally stored merged as `hc_*_down_inject` (rows `lr` then `hc`).
+
+`build_hc_combine` (`qwen4exp.cpp:430-458`): `R[i, s] += y[i] * 2*sigmoid(inject[s])`. A zero injection is a plain residual add on every stream.
+
+The head mixer (`output_hc_norm/down/up`) is step 1-4 only, then the LM head (`qwen4exp.cpp:576-587`).
+
+### 1.3 Gated DeltaNet layers (the "SSM" part)
+**Same recurrence as Qwen3.5, not Mamba2.** The `ssm.*` keys are the Qwen3-Next reuse of Mamba key names: `ssm.state_size` = head dim (k and v), `ssm.group_count` = key heads, `ssm.time_step_rank` = value heads, `ssm.inner_size` = value heads x head dim, `ssm.conv_kernel` = conv taps (`qwen4exp.cpp:232-238`, `conversion/qwen.py:462-466`). The graph class derives from `llm_build_delta_net_base` and calls the same `ggml_gated_delta_net_ext` op (`delta-net-base.cpp:36,267`; CPU kernel `ggml/src/ggml-cpu/ops.cpp:11294`):
+```
+S *= exp(g_t);  delta = beta_t (v_t - S^T k_t);  S += k_t delta^T;  o_t = S^T q_t / sqrt(d)
+```
+`build_layer_attn_linear` (`qwen4exp.cpp:1099-1229`) is line-for-line Qwen3.5: `qkv|z` projection (`attn_qkv_gate`), `beta|alpha` (`ssm_beta_alpha`), `beta = sigmoid`, `g = softplus(alpha + ssm_dt) * ssm_a`, causal depthwise conv over `2*key_dim + value_dim` channels + SiLU, L2 norm of q and k (`build_gdn_l2_norm`, `models.h:14`), recurrence, gated RMSNorm, `ssm_out`. Value heads are in the same tiled order (`h % Hk`), since the converter class inherits `_LinearAttentionVReorderBase`.
+
+**The one numerical difference** (`qwen4exp.cpp:718-728`): the output gate is `rms_norm(o) * ssm_norm * sigmoid(z)`, where Qwen3.5 uses `silu(z)` (`qwen35moe.cpp:277`).
+
+The input is the HC-mixed `x`, not `rms_norm(R) * attn_norm`.
+
+### 1.4 Full-attention layers: gated attention + QSA
+`build_layer_attn` (`qwen4exp.cpp:1022-1097`). The dense part is Qwen3.5's gated attention: `attn_q` is `[q | gate]` per head (twice as wide), `attn_q_norm` / `attn_k_norm` per head, IMROPE on q and k (`llama-model.cpp:4025`), GQA, `attn * sigmoid(gate)`, `attn_output`. Scale `1/sqrt(head_dim)`.
+
+New: **QSA** (block-sparse attention through an indexer), active on a layer when `attention.compress_ratios[l] > 0` and the indexer tensors exist (`qwen4exp.cpp:1033`). `build_qsa_sel` (`qwen4exp.cpp:825-960`):
+1. Raw indexer key per token: `k_raw = indexer.k_proj · x` `[idx_dim]` (`idx_dim = attention.indexer.key_length`). Stored un-normed and un-rotated in a side cache, one row per KV cell: `[k_raw | pooled slot]` (`2*idx_dim`).
+2. Cells of a sequence are grouped, in sequence order, into **pools** of `kpool = compress_ratio` consecutive cells, starting at the sequence's first token (`indexer_kpool_by_order = true`, `qwen4exp.cpp:80-83`). All QSA layers must share one ratio (`qwen4exp.cpp:64-79`).
+3. When a pool completes: `pooled = rope(rms_norm(mean(k_raw of the kpool members)) * indexer.k_norm, pos of the pool's first member)`, written to the pooled slot of one member row. Only the pools a ubatch completes (or that a sequence edit regrouped) are re-pooled.
+4. Query: `q_idx = rope(rms_norm(indexer.q_proj · x) * indexer.q_norm, pos)` as `[idx_dim, n_idx_head]`.
+5. Score per visible pool: `sum_h relu(q_idx[h] · pooled) / sqrt(idx_dim)` (`ggml_lightning_indexer` with all head weights equal, `qwen4exp.cpp:883-887`; CPU `ops.cpp:12721`). A pool is visible to a token when it ends at or before it (`llama-memory-hybrid-idx.cpp:937`).
+6. Keep the top `indexer.top_k / kpool` pools (`ggml_top_k`), plus the **tail**: the up to `kpool - 1` most recent cells of the token's incomplete pool, itself included (`llama-memory-hybrid-idx.cpp:~975-1000`).
+7. Ordinary dense GQA attention over the kept cells only: the selection becomes the mask (0 / -inf) and replaces the causal mask (`build_attn_qsa`, `qwen4exp.cpp:963-1020`); backends with sparse flash-attention gather just the `n_sel = top_k + kpool - 1` finite cells (`ggml_flash_attn_ext_set_n_kv_max`, `llama-graph.cpp:3265`).
+
+*(Inferred from 5-6)*: while a sequence has at most `top_k / kpool` complete pools, i.e. roughly `n_ctx <= indexer.top_k`, every visible pool is picked and QSA equals dense causal attention exactly. The indexer only changes results on longer contexts.
+
+The indexer rotates with the main RoPE parameters, so `idx_dim >= rope.dimension_count` (`tests/test-llama-archs.cpp:610`). The HF checkpoint has one `index_qk_proj`; the converter splits it into `indexer.q_proj` and `indexer.k_proj` (`conversion/qwen4exp.py:199-204`).
+
+### 1.5 M-RoPE
+`LLAMA_ROPE_TYPE_IMROPE` as Qwen3.5 (`llama-model.cpp:4018-4027`); `rope.dimension_sections` is required (4 entries, `qwen4exp.cpp:31`), the converter writes `[11, 11, 10, 0]` when the checkpoint omits it (`conversion/qwen.py:745`). `rope.dimension_count = head_dim * partial_rotary_factor (0.25)` (`conversion/qwen.py:476-478`). For text the Qwen3.5 analysis in `qwen35.md` (plain NEOX over the rotated dims) should carry over *(inferred; same code path)*.
+
+### 1.6 MoE / FFN
+`build_layer_ffn` (`qwen4exp.cpp:1231-1285`) is Qwen3.5-MoE's: softmax top-k routing (`ffn_gate_inp`), SwiGLU experts, normalized weights, `expert_weights_scale`, plus a shared expert gated by `sigmoid(ffn_gate_inp_shexp · x)` (one scalar per token). Expert weights may be the fused `ffn_gate_up_exps` or separate gate/up (`llama-model.cpp:4231`).
+- `expert_feed_forward_length` may be a scalar **or a per-layer array** (`get_key_or_arr` into `n_ff_exp_arr`, `qwen4exp.cpp:27`), but the tensor loader uses `n_ff_exp()` = layer 0's value for every layer (`qwen4exp.cpp:229`), so as implemented the expert width is uniform.
+- `n_expert == 0` selects a dense SwiGLU FFN (`ffn_gate/up/down`, added by #33626, `qwen4exp.cpp:301-306`): dense Qwen4 models exist *(inferred)*.
+
+### 1.7 PLE: n-gram hash per-layer embedding
+Present only when `ple.layers` exists; exactly one layer is supported, and it must be a recurrent layer (`qwen4exp.cpp:85-166`). #33626 made the converter tolerate a missing/empty `ple_layer_ids` (`conversion/qwen4exp.py:138`), so **some released Qwen4 configs may have no PLE at all** *(inferred)*.
+
+Hash (host side, `qwen4exp.cpp:1287-1386`): for token at position p with predecessors `t[p-1] ..`, for each n-gram order `n = 2 .. ngram_size`:
+```
+mixed_n = (t[p]*m[0]) ^ (t[p-1]*m[1]) ^ ... ^ (t[p-n+1]*m[n-1])      # uint64, wrapping
+row[h]  = mixed_n % head_vocab_sizes[h] + head_offsets[h]            # heads h of order n: (n-2)*heads_per_ngram ...
+```
+An EOS (`ple.eos_token_id`) among the predecessors cuts the window: it and everything before it read as EOS; missing predecessors (sequence start) read as EOS. Image/embedding positions hash `ple.image_token_id` (or EOS). `ple_n_heads = (ngram_size - 1) * heads_per_ngram` rows are gathered per token from one shared table `per_layer_token_embd` `[head_dim, n_rows]` and concatenated to `[head_dim * n_heads]`. *(Inferred from fixtures: Qwen4-Exp uses 16 rows of 160 = 2560 = n_embd per token, `tests/test-backend-ops.cpp:16127`.)* The table is loaded lazily (`TENSOR_READ_LAZY`, mmap, rows prefetched with `llama_prefetch_rows`, `qwen4exp.cpp:217,1376-1383`); the converter comment says the shards concatenate to "well over 100 GB" for Qwen3.8-Flash-Next (`conversion/qwen4exp.py:227`).
+
+`build_ple` (`qwen4exp.cpp:1446-1518`), on the PLE layer before its first HC mix:
+1. `key = ple_key · emb` `[hc*n_embd]`, `value = ple_value · emb` `[n_embd]`.
+2. Per stream s: `sc_s = (grouped_norm(key)_s · grouped_norm(R)_s) / sqrt(n_embd)` (norm gammas `ple_norm_key`, `ple_norm_query`).
+3. `gate_s = sigmoid(sign(sc_s) * sqrt(max(|sc_s|, 1e-6)))`; `gated[:, s] = value * gate_s`.
+4. `conv_in = grouped_norm(gated) * ple_norm_conv`; causal depthwise conv over the `hc*n_embd` channels, kernel `ple.conv_kernel`, **dilation = `ple.ngram_size`**: `out[c, t] = sum_k w[k, c] * x[c, t - (K-1-k)*dil]`; then SiLU.
+5. `R += gated + conv_out`.
+The conv needs `(K - 1) * ngram_size` previous inputs per channel: a second recurrent state row on that layer.
+
+### 1.8 MTP head
+One extra block at index `n_layer` (`graph_mtp`, `qwen4exp.cpp:590-683`): a full-attention QSA layer with its own HC modules and FFN. Input per HC stream s: `eh_proj · [enorm(e) ; hnorm(h)_s]`, where `h` is the trunk's `hc*n_embd` residual before the head mixer and `hnorm` is one RMSNorm over the whole `hc*n_embd` width (#33778). Output through its own head mixer (`nextn.hc_head_*`) and the shared LM head. Loaded only with `load_mtp`; plain decoding never runs it. The converter merges HF `mtp.fc_embedding | mtp.fc_hidden` into `eh_proj` (`conversion/qwen4exp.py:190-197`).
+
+### 1.9 Tokenizer and template
+- `tokenizer.ggml.pre = "qwen4"`: the qwen35 pre-tokenizer plus `ignore_merges = true` (a word that is itself a vocab token is emitted directly; `llama-vocab.cpp:2585-2589`, `:740`).
+- Template (`models/templates/Qwen4-35B-A3B.jinja`): ChatML; `developer` role maps to `system`; assistant turns render as `<think>{reasoning}</think>{content}`; the generation prompt is `<|im_start|>assistant\n<think>` and, with `effort == 'off'`, `</think>` right after (no newlines, unlike Qwen3.5); tool results as `<|im_start|>tool`.
+- Vision tower: unmodified Qwen3-VL ViT (`conversion/qwen4exp.py:288-291`); out of scope.
+
+## 2. GGUF keys and tensors
+
+### 2.1 KV keys (prefix `qwen4exp.`)
+| key | type | meaning | read at |
+|---|---|---|---|
+| `block_count`, `nextn_predict_layers` | u32 | trunk + MTP blocks; MTP count | generic, `conversion/qwen.py:372` |
+| `embedding_length`, `attention.head_count`, `head_count_kv`, `key_length`, `value_length`, `context_length` | u32 | as Qwen3.5 (k and v head dims must match, `qwen4exp.cpp:464`) | generic |
+| `feed_forward_length` | u32 | dense n_ff, or fallback for expert widths | generic |
+| `expert_count`, `expert_used_count`, `expert_weights_scale` | | MoE (0 experts = dense) | generic |
+| `expert_feed_forward_length` | u32 **or u32[]** | expert width (layer 0's value is used) | `qwen4exp.cpp:27` |
+| `expert_shared_feed_forward_length` | u32 | shared expert width | `:28` |
+| `attention.layer_norm_rms_epsilon` | f32 | all RMS norms (HC, q/k, ssm, PLE, indexer, L2 eps) | `:29` |
+| `rope.dimension_sections` | i32[4] | required | `:31` |
+| `rope.dimension_count`, `rope.freq_base` | | partial rotary | generic |
+| `ssm.conv_kernel`, `ssm.inner_size`, `ssm.state_size`, `ssm.time_step_rank`, `ssm.group_count` | u32 | GDN: taps, Hv*d, d, Hv, Hk; all required non-zero | `:33-42` |
+| `attention.recurrent_layers` | bool[] | per block | `:152` |
+| `full_attention_interval` | u32 | fallback (4) | `:153-158` |
+| `hyper_connection.count` | u32 | hc streams, > 1 | `:45-52` |
+| `hyper_connection.low_rank` | u32 | lr of the mix gate, > 0 | `:46,53` |
+| `attention.indexer.head_count` | u32 | indexer query heads | `:56` |
+| `attention.indexer.key_length` | u32 | idx_dim | `:57` |
+| `attention.indexer.top_k` | u32 | cell budget; multiple of the ratio | `:58,76` |
+| `attention.compress_ratios` | u32[] | per block: 0 on GDN layers, kpool on attention layers (and MTP) | `:62-79` |
+| `ple.layers` | u32[] | 0-based PLE layer(s); only 1 supported; absent = no PLE | `:89-104` |
+| `ple.ngram_size`, `ple.heads_per_ngram`, `ple.conv_kernel` | u32 | ngram 2..8; heads <= 64 | `:106-126` |
+| `ple.eos_token_id`, `ple.image_token_id` (optional) | u32 | hash reset / image stand-in | `:109-111` |
+| `embedding_length_per_layer_input` | u32 | table row width (head dim) | `:112` |
+| `ple.layer_multipliers` | **u64[]** (>= ngram_size) | hash multipliers (~45 bit) | `:132` |
+| `ple.head_offsets`, `ple.head_vocab_sizes` | **u64[]** (>= n_heads) | row range of each head; must fit int32 | `:135-148` |
+| `tokenizer.ggml.pre` | str | `qwen4` | `llama-vocab.cpp:2586` |
+
+Key strings: `src/llama-arch.cpp:233-429`. Not read by qwen4exp although defined nearby: `hyper_connection.sinkhorn_iterations/epsilon/magnitude`, `attention.indexer.kpool*`, `block_size`.
+
+### 2.2 Tensors (ggml `ne` order = {in, out}; `hc_dim = hc * n_embd`)
+Global (`qwen4exp.cpp:186-224`):
+| tensor | shape |
+|---|---|
+| `token_embd.weight` | {n_embd, n_vocab} |
+| `output.weight` (optional, else tied) | {n_embd, n_vocab} |
+| `output_hc_norm.weight` | {n_embd, hc} (may be stored flat, `TENSOR_ALLOW_RESHAPE`) |
+| `output_hc_down.weight` / `output_hc_up.weight` | {hc_dim, lr} / {lr, hc_dim} |
+| `per_layer_token_embd.weight` | {ple_head_dim, n_rows}, n_rows >= max(offset + vocab) |
+| `per_layer_token_embd.scale` (optional) | {1} F32, when the table is kept as FP8 (`GGML_TYPE_F8_E4M3` = 43) |
+
+Every block `blk.N.` (`qwen4exp.cpp:257-315`):
+| tensor | shape | notes |
+|---|---|---|
+| `hc_attn_norm`, `hc_ffn_norm` | {n_embd, hc} | gamma already `1 + w` |
+| `hc_attn_up`, `hc_ffn_up` | {lr, hc_dim} | |
+| `hc_attn_down_inject`, `hc_ffn_down_inject` | {hc_dim, lr + hc} | or separate `hc_*_down` {hc_dim, lr} + `hc_*_inject` {hc_dim, hc} |
+| `ffn_gate_inp` | {n_embd, n_expert} | MoE |
+| `ffn_down_exps` | {n_ff_exp, n_embd, n_expert} | |
+| `ffn_gate_up_exps` or `ffn_gate_exps` + `ffn_up_exps` | {n_embd, 2*n_ff_exp, n_expert} or 2 x {n_embd, n_ff_exp, n_expert} | |
+| `ffn_gate_inp_shexp` | {n_embd} | |
+| `ffn_gate_shexp`, `ffn_up_shexp`, `ffn_down_shexp` | {n_embd, n_ff_shexp} x2, {n_ff_shexp, n_embd} | |
+| `ffn_gate`, `ffn_up`, `ffn_down` | dense variant only (n_expert == 0) | |
+
+GDN blocks add: `attn_qkv_gate` {n_embd, 2*key_dim + 2*value_dim} (or `attn_qkv` + `attn_gate`), `ssm_conv1d` {ssm.conv_kernel, 2*key_dim + value_dim}, `ssm_dt.bias` {Hv}, `ssm_a` {Hv} (no suffix, already `-exp(A_log)`), `ssm_beta_alpha` {n_embd, 2*Hv} (or `ssm_beta` + `ssm_alpha`), `ssm_norm` {d}, `ssm_out` {value_dim, n_embd}.
+
+Attention blocks add: `attn_q` {n_embd, 2*head_dim*n_head}, `attn_k`, `attn_v` {n_embd, head_dim*n_head_kv}, `attn_output` {head_dim*n_head, n_embd}, `attn_q_norm`, `attn_k_norm` {head_dim}, `indexer.q_proj` {n_embd, n_idx_head*idx_dim}, `indexer.k_proj` {n_embd, idx_dim}, `indexer.q_norm`, `indexer.k_norm` {idx_dim} (gammas `1 + w`). The loader also accepts a fused `attn_qkv` here (`create_tensor_qkv`, `llama-model.cpp:4248`), but the graph reads `wq/wk/wv` directly, so separate tensors are what works.
+
+PLE block adds (`qwen4exp.cpp:292-299`): `ple_key` {n_embd, hc_dim}, `ple_value` {n_embd, n_embd}, `ple_norm_key`, `ple_norm_query`, `ple_norm_conv` {n_embd, hc}, `ple_conv1d` {ple.conv_kernel, 1, hc_dim} (stored squeezed 2D).
+
+MTP block (`blk.{n_layer}`) adds: `nextn.eh_proj` {2*n_embd, n_embd}, `nextn.enorm` {n_embd}, `nextn.hnorm` {hc_dim}, `nextn.hc_head_norm` {n_embd, hc}, `nextn.hc_head_down` {hc_dim, lr}, `nextn.hc_head_up` {lr, hc_dim} (`qwen4exp.cpp:323-334`).
+
+HF name mapping: `gguf-py/gguf/tensor_mapping.py:3478` (`attn_hyper_connection.hc_norm / input_mix_weight_down / input_mix_weight_up / block_inject_weight`, `mlp_hyper_connection.*`, `hyper_connection_mixer.*`, `ple.key_proj`, ...).
+
+To confirm with a real Qwen4-35B-A3B GGUF: n_embd, hc, lr, head counts, expert count/width, indexer head count / key length / top_k / ratio, whether `ple.*` keys exist, the quant types of the HC / indexer / PLE matrices, and whether `expert_feed_forward_length` is an array. Fixture hints *(inferred)*: Qwen4-Exp `n_embd = 2560`, `hc = 4` (`tests/test-backend-ops.cpp:16142`); PLE conv kernel 4 with dilation 3 (history 9 tokens, `:16538`).
+
+## 3. State and memory semantics in llama.cpp
+
+`llama_memory_hybrid_idx` = `llama_memory_hybrid` (KV cache for attention layers + recurrent cache for GDN layers) plus a third cache for the indexer keys (`llama-memory-hybrid-idx.h:17`, created at `llama-model.cpp:3459-3505`).
+
+| state | where | size per sequence |
+|---|---|---|
+| KV (k, v) | attention layers | `n_ctx * n_head_kv * head_dim * 2`, as Qwen3.5 |
+| Indexer rows `[k_raw | pooled]` | QSA layers, one row per KV cell, same cell index as the KV cache | `n_ctx * 2 * idx_dim` (`llama-memory-hybrid-idx.cpp:52-56`) |
+| Pool layout (which cells form which pool) | host bookkeeping per sequence | small |
+| GDN conv history `cache_r_l` | GDN layers | `(kernel - 1) * (2*key_dim + value_dim)` fp32 |
+| GDN state `cache_s_l` | GDN layers | `Hv * d * d` fp32 (`llama-hparams.cpp:246-272`) |
+| PLE conv history `cache_ple_r_l` | the PLE layer | `(ple_kernel - 1) * ngram_size * hc * n_embd` fp32 (`llama-hparams.cpp:283-290`, `llama-memory-recurrent.cpp:138-148`) |
+| Previous tokens for the n-gram hash | read back from the attention KV cells' stored token ids (`get_prev_tokens`, `llama-kv-cache.cpp:2159`) | `ngram_size - 1` tokens |
+
+Recurrent (cannot drop tokens): GDN conv + state, PLE conv history. Positional (can be truncated): KV, indexer raw keys. Derived: pooled keys.
+
+- **Pooled keys and edits.** Pools are fixed relative to the sequence's first position, so appending never regroups. `seq_rm` / `seq_add` etc. mark a stale position; the next ubatch re-pools from there out of the still-valid raw keys (`llama-memory-hybrid-idx.cpp:156-181, 631-640`). A truncation at length L simply invalidates pools ending after L.
+- **Rollback.** As Qwen3.5: `llama_memory_recurrent::seq_rm` refuses a partial removal except a rollback inside the last short ubatch (`llama-memory-recurrent.cpp:234-260`). With `n_rs_seq > 0`, `rs_replay` is enabled for QWEN4EXP (`llama-context.cpp:193-199`): the cache keeps one committed state plus the inputs (k, v, gate, beta; conv columns) of up to `n_rs_seq + 1` pending tokens, and the GDN op replays the kept ones before the new tokens (`delta-net-base.cpp:127-283`, #31669). The PLE conv history uses the same window + pending layout (`build_conv_state_at` → `build_conv_state_replay`, `qwen4exp.cpp:1390-1421`).
+- **Prompt reuse** relies on the server's context checkpoints (full copies of the recurrent state), as documented in `qwen35.md` section 2; nothing Qwen4-specific was found in `qwen4exp.cpp`.
+- **Session files** append the indexer section after attention and recurrent (`llama-memory-hybrid-idx.cpp:254-294`).
+- **MTP context**: its own memory with the MTP block's attention + indexer only, no recurrent layer (`llama-model.cpp:3499-3505`).
+- FP8 KV cache is rejected for this arch (`llama-context.cpp:4559`).
+
+## 4. New or unusual ops and their cost
+
+| op | used for | CPU impl | GPU backends with it | cost |
+|---|---|---|---|---|
+| `ggml_dsv4_hc_pre_gated` | HC mix step 4 (fused sigmoid gate + stream mean) | `ops.cpp:11697` | CUDA, Metal, Vulkan, OpenCL, SYCL; unfused fallback = mul/sigmoid/add | elementwise over `hc*n_embd` |
+| `ggml_dsv4_hc_post` (identity comb) | HC combine | `ops.cpp:11777` | same | elementwise over `hc*n_embd` |
+| grouped `rms_norm` * gamma | HC, PLE | plain ops | all | `hc` norms of `n_embd` |
+| `ggml_lightning_indexer` | QSA pool scores | `ops.cpp:12721` | CUDA, Metal, Vulkan, OpenCL, SYCL | `n_pool * n_idx_head * idx_dim` per token |
+| `ggml_top_k` | pick pools | `ops.cpp:8913` | Vulkan has a radix-select variant for QSA (`ggml-vulkan.cpp:4272`) | per token over `n_pool` scores |
+| `ggml_top_k_mask` | selection → attention mask | `ops.cpp:11871` | CUDA (`top-k-mask.cu`), Metal, Vulkan, OpenCL, SYCL; fallback = `set_rows` scatter | writes `n_kv` mask entries per token |
+| sparse flash attention (`set_n_kv_max`) | attention over the selected cells only | | CUDA (#28770), Metal (#28098) | `n_sel` instead of `n_ctx` keys |
+| `ggml_gated_delta_net_ext` (+ replay) | GDN | `ops.cpp:11294` | CUDA, Metal, Vulkan, WebGPU, ... | as Qwen3.5 |
+| `ggml_ssm_conv` | GDN conv | existing | all | as Qwen3.5 |
+| `ggml_im2col` + `mul_mat` | PLE dilated depthwise conv | existing | all | `K` taps x `hc*n_embd` channels |
+| lazy `get_rows` on an mmapped (FP8) table | PLE gather | host + `llama_prefetch_rows` | | `n_heads` random row reads per token |
+| host uint64 hash | PLE rows | `qwen4exp.cpp:1315` | host only ("ggml has no int64 and no xor") | trivial |
+
+Decode (1 token), relative to Qwen3.5-MoE of the same widths:
+- The matmuls on the block input are unchanged (inputs are `n_embd`). HC adds per layer two `hc_dim → lr + hc` and two `lr → hc_dim` matvecs: `4 * hc_dim * (lr + hc/2)` MACs, small unless `lr` is large (unknown), plus elementwise work on an `hc`-times wider residual (40 KiB per token at 2560 x 4).
+- QSA layers add two small projections, the pool scoring (`n_ctx / kpool` pools) and a top-k; in exchange attention reads at most `top_k + kpool - 1` cells. Until the context exceeds `top_k`, it is pure overhead with identical output *(see 1.4)*.
+- PLE adds, once per token: `n_heads` table rows (cold rows = SSD reads), two matvecs (`n_embd → hc_dim`, `n_embd → n_embd`), and a `K`-tap conv over `hc_dim` channels.
+
+Prefill (n tokens): hidden state and every HC intermediate are `hc` times larger (`n * hc_dim` floats); QSA builds a score matrix `[n_pool, n]` and a mask `[n_kv, n]` (f16) per QSA layer, noted as a large compute buffer in the unfused path (`qwen4exp.cpp:919`); GDN is sequential within the batch as before; PLE gathers `n * n_heads` rows.
+
+Memory: the indexer cache adds `2 * idx_dim / (2 * n_head_kv * head_dim)` of the KV size on the attention layers (small); the PLE table can dwarf the rest of the model and is designed to stay on disk.
+
+## 5. Delta vs Qwen3.5 in DirectLLM
+
+Current seams: `ModelConfig` (`Model/ModelConfig.cs:44`, supported archs; `:89` `Linear`), `LinearAttentionConfig` (`Model/Qwen35Config.cs`), blocks update the hidden state in place including the residual add (`Model/Blocks.cs:96-108`), per-layer `IKvLayer` with `RestorableLength` (`Model/Blocks.cs:117-137`), `Transformer.ForwardInto` (`Model/Transformer.cs:74-126`), CPU blocks `Cpu/Qwen35Blocks.cs` (`CpuGatedAttnBlock:20`, `CpuDeltaNetBlock:143`), `Cpu/DeltaNet.cs`, `Cpu/DeltaNetState.cs`, `Cpu/Qwen35Moe.cs`, GPU `Gpu/GpuQwen35Blocks.cs` (`GpuDeltaNetStateLayer:52`, `GpuDeltaNetBlock:207`, `GpuGatedAttnBlock:353`), `Gpu/GpuQwen35Moe.cs`, `Gpu/GpuKernels.Qwen35.cs`, shaders `gdn_*.hlsl`, `gated_qk_norm_rope.hlsl`, `sigmoid_gate.hlsl`, `shexp_scale.hlsl`.
+
+Effort is a rough guess for CPU + GPU + tests, in working days.
+
+| # | item | reuse | new work | effort |
+|---|---|---|---|---|
+| 1 | Config / loader | `ModelConfig`, `LinearAttentionConfig.FromGguf` unchanged for `ssm.*`, recurrent layers, MTP exclusion | arch `qwen4exp`; HC, indexer, PLE configs; `expert_feed_forward_length` as scalar or array; u64 arrays (`GgufFile` already parses UInt64 arrays, `Gguf/GgufFile.cs:372`); no norm tensors (`FfnNormName`, `ModelConfig.cs:42` has no equivalent) | 1-2 |
+| 2 | Wide residual (HC) | `HiddenState` can simply be `hc * n_embd` wide; the "block owns its residual add" seam fits: each block does hc_mix → body → hc_combine | embedding lookup replicates `hc` times; CPU hc_mix / hc_combine; GPU kernels (grouped rmsnorm*gamma, gated stream mean, combine); matvecs with a fused residual add (`ssm_out`, `attn_output`, FFN down, MoE combine) must write a temp `y` instead; GPU↔CPU boundary transfers are `hc` times larger | 5-8 |
+| 3 | Output head | LM head matvec | head mixer instead of `output_norm` | 1 |
+| 4 | GDN block | everything: conv, L2 norm, recurrence kernels, state layers, checkpoints, tiled value heads, fused/separate tensor layouts | `sigmoid(z)` instead of `silu(z)` in the gated norm (`Cpu/Qwen35Blocks.cs:326`, `gdn_norm_gate.hlsl`); input from hc_mix instead of `attn_norm` | 1 |
+| 5 | Gated attention (dense) | `CpuGatedAttnBlock`, `GpuGatedAttnBlock`, `gated_qk_norm_rope`, DML MHA | input from hc_mix; valid as-is while `n_ctx <= indexer.top_k` *(inferred, 1.4)* | 0.5-1 |
+| 6 | QSA | KV cache; DML attention accepts a mask (`attn_mask.hlsl` builds the causal one today) | indexer key cache (`IKvLayer` extension, truncation = drop pools past the length); pooled-key maintenance; scoring, top-k, mask kernels; to actually save time the own `attn.hlsl` path needs gathered keys (DML with a mask stays O(n_ctx)) | CPU 4-6, GPU 7-10 |
+| 7 | PLE | `DeltaNetStateLayer`-style conv history with checkpoints | host hash needs the previous `ngram_size - 1` token ids: `BlockContext` (`Model/Blocks.cs:94`) carries no tokens today; lazy mmap gather from a table that may be FP8 (type 43 + `.scale`) or far larger than RAM (fits the SSD tier idea); key/value matvecs, gate, dilated conv; second state on a GDN layer | 4-7 (0 if the target file has no `ple.*`) |
+| 8 | MoE | routing, expert cache, VRAM/RAM/SSD tiers, `CpuSharedExpertBlock` / `GpuSharedExpertBlock`, fused `ffn_gate_up_exps` | the blocks and `ExpertWarmer` read a norm tensor by `FfnNormName`; here the normed input comes from hc_mix and the output goes to hc_combine, so the norm/residual ends of `CpuMoeBlock` / `GpuMoeBlock` / `GpuMoeShared` need a seam | 2-4 |
+| 9 | Dense FFN variant | `CpuFfnBlock` / GPU FFN | same norm/residual seam as 8 | 0.5 |
+| 10 | MTP | skipped like Qwen3.5 (`block_count - nextn_predict_layers`) | none (optional later: draft head) | 0 |
+| 11 | Tokenizer / template | qwen35 pre-tokenizer (`Tokenizer/BpeTokenizer.cs:101,145`) | `qwen4` = qwen35 + `ignore_merges` (not implemented in DirectLLM); new `ChatTemplateKind` (`<think>` without newline, effort off → `</think>`, developer role) | 1-2 |
+| 12 | Planner / inventory | `ModelInventory.SessionBytes`, `PlacementSolver` | weight bytes of HC / indexer / PLE tensors; session bytes for the indexer cache and PLE state; PLE table as a disk-resident tensor; prefill stream stays off for hybrids (`ModelInventory.cs:131`) | 2 |
+| 13 | Parity | `dllm parity`, per-layer trace hooks | reference dumps from llama.cpp (`hc_mixed`, `hc_combine`, `indexer_score`, `ple_conv_out` callbacks exist) | 2-3 |
+
+Suggested order: 1, 2, 3, 4, 5, 8 (CPU first) gives a working model for contexts up to `indexer.top_k` on files without PLE; then 11, 12, GPU kernels; then 7 and 6 as the target file requires.
+
+## 6. Open questions and risks
+
+- **"exp" = experimental.** The arch name, the HF class `Qwen4ExpFor...` and the churn (about 45 commits to `qwen4exp.cpp` between 2026-08-27 and 2026-12-05, including fixes to MTP norm semantics two days after the Qwen4 PR) say the format is young. Merged tensors (`*_down_inject`, `attn_qkv_gate`, `ssm_beta_alpha`) were added after the first GGUFs, so both layouts exist in the wild; the loader must accept both.
+- **Real dimensions unknown.** No Qwen4 GGUF was inspected. `hc`, `lr`, indexer sizes, `top_k`, PLE presence and the table size decide most of the cost above.
+- **Is PLE in the released Qwen4-35B-A3B?** #33626 made `ple_layer_ids` optional; if absent, item 7 disappears. If present, a table of "well over 100 GB" (Flash-Next figure) changes the download and storage story entirely.
+- **QSA exactness below the budget** (1.4) is my reading of the visibility mask + top-k, not a statement in the source; verify on a real model by comparing dense vs QSA logits before relying on it.
+- **Per-layer `n_ff_exp`.** The key can be an array but the loader uses layer 0's value; a model with truly varying expert widths would not load in llama.cpp today either.
+- **Hash arithmetic.** llama.cpp hashes in uint64 with `%`; the reference is int64 torch code. They agree while `mixed` stays below 2^63; DirectLLM should copy llama.cpp bit for bit and compare rows on a real prompt.
+- **Quantization of the new tensors.** Whether `llama-quantize` leaves HC / indexer / PLE matrices in F16/F32 or quantizes them (and to what) is not visible in the model code; FP8 (`F8_E4M3`, 43) and NVFP4 (40) tensors with `.scale` companions exist for checkpoints converted without re-quantization (#28898, #32669), which DirectLLM does not decode.
+- **Truncation with a recurrent PLE state.** The PLE conv history is one more state that only returns to checkpoints; it sits on a GDN layer, so it can share that layer's checkpoint schedule.
+- **GPU cost of the wide residual on RDNA2.** HC kernels are elementwise but touch `hc` times more data per layer; the fused-residual matvec variants in DirectLLM lose their fusion. Needs a measurement, not an estimate.
+- **Multimodal positions.** Pools are grouped by cell order, not position, because image tokens share a position; a text-only engine can group by position, which is the same thing for text.
