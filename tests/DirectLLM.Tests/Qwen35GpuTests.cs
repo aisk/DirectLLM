@@ -24,7 +24,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
         PlacementPlan plan = Engine.Plan(TestModels.Qwen35_08B,
             new EngineOptions { ContextSize = 4096, Backend = ComputeBackend.Gpu, Log = _ => { } }).Plan;
         using var f = Gguf.GgufFile.Open(TestModels.Qwen35_08B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         LinearAttentionConfig lc = c.Linear!;
         int recurrent = lc.RecurrentLayers.Count(r => r);
         ulong kv = (ulong)(c.LayerCount - recurrent) * 2UL * 4096 * (ulong)c.KvDim * 2;

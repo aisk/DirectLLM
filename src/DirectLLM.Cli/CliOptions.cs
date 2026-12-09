@@ -109,9 +109,9 @@ internal static class CliOptions
         Seed = r.GetValue(Seed) ?? defaults.Seed,
     };
 
-    /// <summary>The Qwen3 sampling defaults for thinking on or off, under the sampling flags.</summary>
-    public static SamplingOptions ChatSampling(ParseResult r, bool think) =>
-        ToSampling(r, think ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking);
+    /// <summary>The model architecture's sampling defaults for thinking on or off, under the sampling flags.</summary>
+    public static SamplingOptions ChatSampling(ParseResult r, IModelArchitecture architecture, bool think) =>
+        ToSampling(r, architecture.DefaultSampling(think));
 
     /// <summary>Whether any sampling flag differs from its default (serve: they then become the server defaults).</summary>
     public static bool HasCustomSampling(ParseResult r) =>

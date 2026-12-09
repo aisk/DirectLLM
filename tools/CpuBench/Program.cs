@@ -3,6 +3,7 @@ using System.Runtime.Intrinsics;
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
+using DirectLLM.Runtime;
 
 // CPU decode micro-benchmarks. Usage:
 //   dotnet run -c Release --project tools/CpuBench -- [membw] [moe <30B gguf>] [dense <dense gguf>] [--threads 8,16] [--iters N]
@@ -109,7 +110,7 @@ internal static unsafe class Bench
     public static void Moe(string path, int threads, int iters, double gapUs, bool prefetch)
     {
         using GgufFile f = GgufFile.Open(path);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var backend = new CpuBackend(c, threads);
         var compute = new CpuExpertCompute(backend);
         int nEmbd = c.EmbeddingLength, k = c.ExpertUsedCount, nExp = c.ExpertCount;
@@ -269,7 +270,7 @@ internal static unsafe class Bench
     public static void Dense(string path, int threads, int iters)
     {
         using GgufFile f = GgufFile.Open(path);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var pool = new CpuThreadPool(threads);
         using var mm = new CpuMatMul(pool);
         string[] names = ["attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down"];

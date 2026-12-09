@@ -120,7 +120,7 @@ public sealed record ModelInventory
 
     public static ModelInventory FromGguf(GgufFile f)
     {
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         int n = c.LayerCount;
         var attn = new ulong[n];
         var ffn = new ulong[n];

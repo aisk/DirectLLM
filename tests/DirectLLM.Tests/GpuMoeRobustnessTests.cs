@@ -38,7 +38,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         var cpu = new CpuBackend(c, 8);
         var gpu = new GpuBackend(device, c, maxBatch, ownsDevice: false);
         return new Setup { File = f, Config = c, Cpu = cpu, Gpu = gpu, Shared = new GpuMoeShared(gpu, cpu, f, options, gpuLayers) };
@@ -198,7 +198,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile probe = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(probe);
+        ModelConfig c = ModelArchitectures.ReadConfig(probe);
         ulong slotBytes = Enumerable.Range(0, 4).Max(l => ExpertSlotLayout.Of(probe, l, c).SlotBytes);
         using Setup s = Create(new GpuMoeOptions
         {

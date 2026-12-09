@@ -148,6 +148,9 @@ public sealed class Engine : IDisposable
 {
     public GgufFile File { get; }
     public ModelConfig Config { get; }
+
+    /// <summary>The model family: its blocks, chat template and sampling defaults.</summary>
+    public IModelArchitecture Architecture { get; }
     public BpeTokenizer Tokenizer { get; }
 
     /// <summary>The forward driver. Replaced by <see cref="RecoverDevice"/>; read it under <see cref="Gate"/>.</summary>
@@ -156,7 +159,7 @@ public sealed class Engine : IDisposable
     public string? ChatTemplateSource { get; }
     public bool ChatTemplateIsChatMl { get; }
 
-    /// <summary>The ChatML flavour chat prompts are rendered with (Qwen3 or Qwen3.5).</summary>
+    /// <summary>The ChatML flavour chat prompts are rendered with (picked by <see cref="Architecture"/>).</summary>
     public ChatTemplateKind ChatTemplateKind { get; }
     public int ContextSize { get; }
     public int Threads { get; }
@@ -223,11 +226,11 @@ public sealed class Engine : IDisposable
         File = GgufFile.Open(path);
         try
         {
-            Config = ModelConfig.FromGguf(File);
+            (Architecture, Config) = ModelArchitectures.Resolve(File);
             Tokenizer = BpeTokenizer.FromGguf(File);
             ChatTemplateSource = File.GetStringOrDefault("tokenizer.chat_template");
             ChatTemplateIsChatMl = ChatTemplate.LooksLikeChatMl(ChatTemplateSource);
-            ChatTemplateKind = ChatTemplate.Detect(ChatTemplateSource, Config.Architecture);
+            ChatTemplateKind = Architecture.ChatTemplate(ChatTemplateSource);
             if (!ChatTemplateIsChatMl)
             {
                 log("warning: tokenizer.chat_template does not look like ChatML; chat uses ChatML anyway");
@@ -292,7 +295,7 @@ public sealed class Engine : IDisposable
     {
         options ??= new EngineOptions();
         using GgufFile file = GgufFile.Open(path);
-        ModelConfig config = ModelConfig.FromGguf(file);
+        ModelConfig config = ModelArchitectures.ReadConfig(file);
         ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.Log);
         return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Backend, options.GpuLayers));
     }

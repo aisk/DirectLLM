@@ -29,7 +29,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         // Layer 1 has Q6_K down experts, layer 3 Q4_K (the file alternates).
         using var cpu = new CpuBackend(c, 8);
         using var gpu = new GpuBackend(device, c, 32, ownsDevice: false);
@@ -91,7 +91,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen35_35B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen35_35B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         Assert.Equal("blk.0.post_attention_norm.weight", "blk.0." + c.FfnNormName);
         const int layers = 4;
         using var cpu = new CpuBackend(c, 8);

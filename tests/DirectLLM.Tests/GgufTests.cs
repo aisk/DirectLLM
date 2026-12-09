@@ -1,5 +1,6 @@
 using DirectLLM.Gguf;
 using DirectLLM.Model;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.Tests;
 
@@ -24,7 +25,7 @@ public class GgufTests
         Assert.Equal(151936, f.GetArray<string>("tokenizer.ggml.tokens").Length);
         Assert.Equal(151645, f.GetInt32("tokenizer.ggml.eos_token_id"));
 
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         Assert.Equal(28, c.LayerCount);
         Assert.Equal(1024, c.EmbeddingLength);
         Assert.Equal(16, c.HeadCount);
@@ -39,7 +40,7 @@ public class GgufTests
     public void ParsesQwen3MoeConfig()
     {
         using GgufFile f = GgufFile.Open(TestModels.Require(TestModels.Qwen3_30B_A3B));
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         Assert.True(c.IsMoe);
         Assert.Equal(128, c.ExpertCount);
         Assert.Equal(8, c.ExpertUsedCount);
