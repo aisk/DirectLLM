@@ -1,5 +1,5 @@
-using System.Runtime.InteropServices;
 using DirectLLM.Gpu;
+using DirectLLM.Runtime.Memory;
 
 namespace DirectLLM.Runtime;
 
@@ -16,6 +16,19 @@ public sealed record HardwareInfo
     public ulong VramBudget { get; init; }
     public ulong VramUsage { get; init; }
     public ulong DedicatedVram { get; init; }
+
+    /// <summary>Dedicated memory in use on the adapter by all processes (PDH <c>GPU Adapter Memory</c>; null =
+    /// unknown). The DXGI budget does not subtract what other processes hold (docs/research/adaptive-memory.md 2.1).</summary>
+    public ulong? AdapterDedicatedUsed { get; init; }
+
+    /// <summary>VRAM DirectLLM may use at most (0 = no limit): the planned <c>--vram-limit</c>
+    /// (docs/reviews/options-review.md 5.1).</summary>
+    public ulong VramLimit { get; init; }
+
+    /// <summary>VRAM left to other programs below the physically free figure (null = <see cref="DefaultVramMargin"/>):
+    /// the planned <c>--vram-reserve</c>.</summary>
+    public ulong? VramReserve { get; init; }
+
     public ulong RamAvailable { get; init; }
     public ulong RamTotal { get; init; }
 
@@ -57,9 +70,9 @@ public sealed record HardwareInfo
         return this with { DmlAttentionUnsupported = null, DmlAttentionBytes = bytes };
     }
 
-    /// <summary>VRAM the planner may fill: min(92% of the free budget, free - 512 MiB). Filling the budget makes
-    /// Windows demote resources to system memory (measured: 6 vs 10 tok/s), a cliff rather than an error.</summary>
-    public ulong UsableVram
+    /// <summary>The bound on VRAM that DXGI's budget gives: min(92% of the free budget, free - 512 MiB). Filling the
+    /// budget makes Windows demote resources to system memory (measured: 6 vs 10 tok/s), a cliff rather than an error.</summary>
+    public ulong BudgetBound
     {
         get
         {
@@ -69,12 +82,68 @@ public sealed record HardwareInfo
         }
     }
 
+    /// <summary>Dedicated memory no process holds (null = unknown, or a UMA adapter whose "dedicated" memory is not
+    /// what it allocates from).</summary>
+    public ulong? PhysicalFree => AdapterDedicatedUsed is { } used && DedicatedVram > 0 && !Uma
+        ? DedicatedVram - Math.Min(used, DedicatedVram)
+        : null;
+
+    /// <summary>The margin kept below the physically free VRAM: max(512 MiB, 5% of the card). It covers what other
+    /// programs allocate between two governor checks (a browser tab, DWM resizing its surfaces: hundreds of MiB), not
+    /// a steady state: the governor corrects mistakes at run time (docs/research/adaptive-memory.md 4.1), so a large
+    /// fixed reserve would only cost speed on every run. Strata keeps 15% of the free memory and ds4 8 GiB because
+    /// they never adapt after load; llama.cpp's --fit keeps 1 GiB per device. 5% of a 16 GB card is 819 MiB.</summary>
+    public static ulong DefaultVramMargin(ulong dedicated) => Math.Max(512UL << 20, dedicated / 20);
+
+    /// <summary>The margin in effect: <see cref="VramReserve"/> or <see cref="DefaultVramMargin"/>.</summary>
+    public ulong VramMargin => VramReserve ?? DefaultVramMargin(DedicatedVram);
+
+    /// <summary>The bound the physically free VRAM gives (null = unknown): free - <see cref="VramMargin"/>.</summary>
+    public ulong? PhysicalBound => PhysicalFree is { } free ? (free > VramMargin ? free - VramMargin : 0) : null;
+
+    /// <summary>VRAM the planner may fill: the smallest of <see cref="BudgetBound"/>, <see cref="PhysicalBound"/> and
+    /// <see cref="VramLimit"/> (minus what this process already uses); <see cref="VramBoundBy"/> names it.</summary>
+    public ulong UsableVram => Bounds().Min(b => b.Bytes);
+
+    /// <summary>Which bound limits <see cref="UsableVram"/>.</summary>
+    public VramBound VramBoundBy => Bounds().MinBy(b => b.Bytes).Bound;
+
+    private IEnumerable<(VramBound Bound, ulong Bytes)> Bounds()
+    {
+        yield return (VramBound.Budget, BudgetBound);
+        if (PhysicalBound is { } p)
+        {
+            yield return (VramBound.PhysicalFree, p);
+        }
+        if (VramLimit > 0)
+        {
+            yield return (VramBound.Limit, VramLimit > VramUsage ? VramLimit - VramUsage : 0);
+        }
+    }
+
+    /// <summary>One line: budget, physically free and the bound the plan uses.</summary>
+    public string DescribeVram()
+    {
+        static string G(ulong b) => $"{b / (double)(1UL << 30):F2} GiB";
+        string physical = PhysicalFree is { } free
+            ? $", physically free {G(free)} (all processes use {G(AdapterDedicatedUsed!.Value)} of {G(DedicatedVram)})"
+            : ", physically free unknown";
+        string bound = VramBoundBy switch
+        {
+            VramBound.PhysicalFree => $"physically free - {VramMargin >> 20} MiB margin",
+            VramBound.Limit => "the VRAM limit",
+            _ => "the DXGI budget",
+        };
+        return $"VRAM budget {G(VramBudget)} (used {G(VramUsage)}){physical}; usable {G(UsableVram)}, bound by {bound}";
+    }
+
     /// <summary>Probes RAM, and VRAM through <paramref name="device"/> (after any hog it holds), and loads the cached
     /// calibration for this device and <paramref name="threads"/> CPU threads (0 = default), if any, with the SSD
     /// rates of the volume holding <paramref name="modelPath"/> (when measured there).</summary>
     public static HardwareInfo Probe(GpuDevice? device, int threads = 0, string? modelPath = null)
     {
-        (ulong avail, ulong total) = Memory();
+        SystemMemory.Info ram = SystemMemory.Query();
+        (ulong avail, ulong total) = (ram.Available, ram.Total);
         CostModel cost = HardwareCalibration.WithSsdOf(
             HardwareCalibration.LoadOrDefault(device, threads > 0 ? threads : Cpu.CpuThreadPool.DefaultThreads), modelPath);
         if (device is null)
@@ -82,6 +151,11 @@ public sealed record HardwareInfo
             return new HardwareInfo { RamAvailable = avail, RamTotal = total, Cost = cost };
         }
         (ulong usage, ulong budget, _) = device.VideoMemory();
+        MemorySnapshot memory;
+        using (var probe = new WindowsMemoryProbe(device, background: false))
+        {
+            memory = probe.Sample();
+        }
         return new HardwareInfo
         {
             Adapter = device.AdapterName,
@@ -90,32 +164,23 @@ public sealed record HardwareInfo
             VramBudget = budget,
             VramUsage = usage,
             DedicatedVram = device.DedicatedVideoMemory,
+            AdapterDedicatedUsed = memory.AdapterDedicatedUsed,
             RamAvailable = avail,
             RamTotal = total,
             Cost = cost,
         };
     }
+}
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MemoryStatusEx
-    {
-        public uint Length;
-        public uint MemoryLoad;
-        public ulong TotalPhys;
-        public ulong AvailPhys;
-        public ulong TotalPageFile;
-        public ulong AvailPageFile;
-        public ulong TotalVirtual;
-        public ulong AvailVirtual;
-        public ulong AvailExtendedVirtual;
-    }
+/// <summary>What limits the planner's VRAM (<see cref="HardwareInfo.VramBoundBy"/>).</summary>
+public enum VramBound
+{
+    /// <summary>DXGI's budget for this process (<see cref="HardwareInfo.BudgetBound"/>).</summary>
+    Budget,
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx status);
+    /// <summary>The adapter's physically free memory minus the margin (<see cref="HardwareInfo.PhysicalBound"/>).</summary>
+    PhysicalFree,
 
-    private static (ulong Available, ulong Total) Memory()
-    {
-        var s = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
-        return OperatingSystem.IsWindows() && GlobalMemoryStatusEx(ref s) ? (s.AvailPhys, s.TotalPhys) : (0, 0);
-    }
+    /// <summary>A user limit (<see cref="HardwareInfo.VramLimit"/>).</summary>
+    Limit,
 }

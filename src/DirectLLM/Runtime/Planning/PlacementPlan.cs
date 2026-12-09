@@ -28,6 +28,10 @@ public sealed record PlacementPlan
     public required ulong ScratchBytes { get; init; }
     public required ulong AvailableBytes { get; init; }
 
+    /// <summary>What limited <see cref="AvailableBytes"/> (null = no GPU): the DXGI budget, the physically free VRAM
+    /// or a user limit (<see cref="HardwareInfo.VramBoundBy"/>).</summary>
+    public VramBound? VramBound { get; init; }
+
     /// <summary>Bytes of the model the CPU reads from RAM (page cache of the mmap): CPU layers, embeddings, head when
     /// on the CPU, and the experts not in VRAM.</summary>
     public required ulong RamBytes { get; init; }
@@ -144,7 +148,13 @@ public sealed record PlacementPlan
     {
         static string M(ulong b) => $"{b / (1024.0 * 1024):F0} MiB";
         var s = new StringBuilder();
-        s.AppendLine($"GPU: {Adapter}, {M(AvailableBytes)} usable VRAM");
+        s.AppendLine($"GPU: {Adapter}, {M(AvailableBytes)} usable VRAM" + VramBound switch
+        {
+            Runtime.VramBound.PhysicalFree => " (bound by the physically free VRAM: other processes hold memory)",
+            Runtime.VramBound.Limit => " (bound by the VRAM limit)",
+            Runtime.VramBound.Budget => " (bound by the DXGI budget)",
+            _ => "",
+        });
         s.AppendLine($"Layers: {GpuLayers}/{LayerCount} on GPU{(HeadOnGpu ? ", output head on GPU" : ", output head on CPU")}");
         if (IsMoe)
         {
