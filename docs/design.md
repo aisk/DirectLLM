@@ -50,6 +50,9 @@ src/DirectLLM/                 the engine (classlib)
   Tokenizer/  DirectLLM.Tokenizer  BPE (GPT-2 byte level, Qwen2 pre-tokenizer), ChatTemplate (ChatML), streaming detokenizer
   Runtime/    DirectLLM.Runtime    Engine, EngineOptions, PlacementOptions, ModelBuilder, Session, Sampler, EngineGate,
                                    Calibration, LogitsParity, ByteSize; EnvKnobs (root namespace DirectLLM)
+  Runtime/Architectures/           IModelArchitecture (one per family: Qwen3, Qwen35, Qwen4; resolved from
+                                   general.architecture by ModelArchitectures): the family's config, its CPU and GPU
+                                   blocks, embedding and head, chat template and sampling defaults
   Runtime/Planning/                ModelInventory, HardwareInfo, CostModel, PlanOptions, PlacementSolver (+ cost model),
                                    PlacementPlan, PlanReport
 src/DirectLLM.Server/          OpenAI-compatible HTTP server (ASP.NET Core minimal API)
@@ -77,7 +80,7 @@ One cycle remains: Cpu ↔ Storage. The CPU MoE block reads experts from `Expert
 - **Placement is static per session.** Layers 0..N-1 run on the GPU and the rest on the CPU, like llama.cpp `-ngl`. Each layer's KV cache belongs to the device the layer runs on (`IKvLayer`, created by the attention block), and is fp16 on both devices.
 - **Output head.** It runs on the GPU only when every layer does and its type has a kernel, and only for the requested rows (the last token in prefill). The embedding lookup always reads the mmap on the CPU. A tied `output`/`token_embd` keeps one copy.
 - **The forward driver.** `Transformer` runs embedding → blocks → head. It checks cancellation per layer. A forward pass that fails or is cancelled submits or discards its recorded work and keeps its completed chunks, so `Session.Tokens` always equals the KV length (`IForwardParticipant`).
-- **Assembly.** `Runtime/ModelBuilder` plans and assembles the mixed model: the GPU backend, the CPU backend, the GPU MoE state and the expert store. `Engine.Load` and `Engine.Plan` (`dllm plan`) go through the same `ModelBuilder.Plan`, so the printed plan is the one loading builds.
+- **Assembly.** `Runtime/ModelBuilder` plans and assembles the mixed model: the GPU backend, the CPU backend, the GPU MoE state and the expert store. It asks the model's architecture (`IModelArchitecture`, `Runtime/Architectures/`) for each layer's blocks on the device the plan gives it, and for the embedding and head, so the CPU and GPU builds share one loop and every family gets the planned expert store. `Engine.Load` and `Engine.Plan` (`dllm plan`) go through the same `ModelBuilder.Plan`, so the printed plan is the one loading builds.
 
 ## Storage tiers
 | Tier | What lives there | How |
@@ -231,8 +234,8 @@ The pieces are shared by both devices:
 - **`Session`.**
   - **Prefix reuse.** `Sync(tokens)` keeps the longest common prefix of the cached tokens and the new prompt (ds4 `session_sync`).
   - **Generation.** Prefill runs in batch-size chunks, then decode. `Generate` / `GenerateAsync` / `ChatAsync` stream `TokenPiece`s with incremental UTF-8 detokenization and `<think>` marking. Generation stops on EOG tokens, stop strings, the token limit or a full context (finish reason `length`; `ContextOverflowException` when the prompt alone does not fit).
-- **`Sampler`.** It uses llama.cpp's order: repeat/frequency/presence penalties, top-k, top-p, min-p, temperature, then a seeded draw (greedy at temperature 0). It provides the Qwen3 presets `Qwen3Thinking` and `Qwen3NoThinking`.
-- **Tokenizer.** It is a GPT-2 byte-level BPE with Qwen2 pre-tokenization (llama.cpp's Unicode tables) and a priority-queue merge, with special tokens split first. `ChatTemplate` renders ChatML and checks the GGUF template with `LooksLikeChatMl`.
+- **`Sampler`.** It uses llama.cpp's order: repeat/frequency/presence penalties, top-k, top-p, min-p, temperature, then a seeded draw (greedy at temperature 0). It provides the Qwen3 presets `Qwen3Thinking` and `Qwen3NoThinking`; the architecture's `DefaultSampling` picks the defaults (these presets for every family so far).
+- **Tokenizer.** It is a GPT-2 byte-level BPE with Qwen2 pre-tokenization (llama.cpp's Unicode tables) and a priority-queue merge, with special tokens split first. `ChatTemplate` renders ChatML and checks the GGUF template with `LooksLikeChatMl`; the architecture picks the flavour (`IModelArchitecture.ChatTemplate`).
 - **`LogitsParity`.** It reads llama-perplexity KL base files and compares teacher-forced log-probs (max/mean error, top-1 agreement, KL). `dllm parity` and the parity tests use it.
 
 ## Qwen3.5 hybrid models

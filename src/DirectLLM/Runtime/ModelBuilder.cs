@@ -159,6 +159,7 @@ public static class ModelBuilder
         Action<string> log = options.Log ?? (_ => { });
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         PlacementOptions po = options.Placement;
+        IModelArchitecture arch = ModelArchitectures.Of(config);
         var device = new GpuDevice(options.DeviceOptions(config));
         IDisposable? hog = null;
         GpuBackend? gpu = null;
@@ -233,52 +234,17 @@ public static class ModelBuilder
             {
                 stream = TryCreateStream(gpu, cpu, file, placement, options.ContextSize, log);
             }
-            var attn = new IAttentionBlock[config.LayerCount];
-            var ffn = new IBlockExecutor[config.LayerCount];
-            for (int i = 0; i < config.LayerCount; i++)
+            var b = new BlockBuild { File = file, Config = config, Cpu = cpu, Gpu = gpu, Moe = moe, Store = store };
+            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, n, built);
+            if (stream is not null)
             {
-                bool onGpu = i < n;
-                if (config.IsQwen4)
-                {
-                    attn[i] = onGpu ? GpuQwen4Blocks.CreateAttention(gpu, file, i) : Qwen4Blocks.CreateAttention(cpu, file, i);
-                    built.Add(attn[i]);
-                    ffn[i] = onGpu ? GpuQwen4Blocks.CreateFfn(gpu, moe!, file, i) : Qwen4Blocks.CreateFfn(cpu, file, i, store);
-                    built.Add(ffn[i]);
-                    continue;
-                }
-                attn[i] = (config.IsHybrid, onGpu) switch
-                {
-                    (true, true) => GpuQwen35Blocks.Create(gpu, file, i),
-                    (true, false) => Qwen35Blocks.CreateCpu(cpu, file, i),
-                    (false, true) => new GpuAttnBlock(gpu, file, i),
-                    _ => new CpuAttnBlock(cpu, file, i),
-                };
-                built.Add(attn[i]);
-                ffn[i] = (config.IsMoe, onGpu) switch
-                {
-                    (true, true) when config.HasSharedExpert =>
-                        new GpuSharedExpertBlock(gpu, file, i, new GpuMoeBlock(gpu, moe!, file, i)),
-                    (true, false) when config.HasSharedExpert =>
-                        new CpuSharedExpertBlock(cpu, file, i, new CpuMoeBlock(cpu, file, i, store)),
-                    (true, true) => new GpuMoeBlock(gpu, moe!, file, i),
-                    (true, false) => new CpuMoeBlock(cpu, file, i, store),
-                    (false, true) => new GpuFfnBlock(gpu, file, i),
-                    _ => new CpuFfnBlock(cpu, file, i),
-                };
-                built.Add(ffn[i]);
-                if (!onGpu && stream is not null)
+                for (int i = n; i < config.LayerCount; i++)
                 {
                     attn[i] = new StreamedAttnBlock(attn[i], stream);
                     ffn[i] = new StreamedFfnBlock(ffn[i], stream);
                 }
             }
-            IOutputHead head = (config.IsQwen4, placement.HeadOnGpu) switch
-            {
-                (true, true) => new GpuQwen4Head(gpu, file),
-                (true, false) => new CpuQwen4Head(cpu, file),
-                (false, true) => new GpuOutputHead(gpu, file),
-                _ => new CpuOutputHead(cpu, file),
-            };
+            IOutputHead head = arch.CreateHead(b, placement.HeadOnGpu);
             built.Add(head);
             // Wait for the weight uploads before the first forward (and to surface errors here).
             device.Flush("load");
@@ -306,8 +272,7 @@ public static class ModelBuilder
             }
             owned.Add(cpu);
             owned.Add(gpu);
-            IEmbedding embedding = config.IsQwen4 ? new CpuQwen4Embedding(file, config) : new CpuEmbedding(file);
-            return new Transformer(config, embedding, attn, ffn, head, options.MaxBatch, owned.ToArray())
+            return new Transformer(config, arch.CreateEmbedding(b), attn, ffn, head, options.MaxBatch, owned.ToArray())
             {
                 ExpertStats = moe?.Stats ?? store?.Stats,
             };
@@ -369,31 +334,19 @@ public static class ModelBuilder
     public static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
         Func<CpuBackend, ExpertStore?>? createStore = null)
     {
-        if (config.IsQwen4)
-        {
-            return CreateQwen4Cpu(file, config, threads, maxBatch, createStore);
-        }
+        IModelArchitecture arch = ModelArchitectures.Of(config);
         var backend = new CpuBackend(config, threads);
         ExpertStore? store = null;
         var built = new List<IDisposable>();
         try
         {
             store = config.IsMoe ? createStore?.Invoke(backend) : null;
-            var attn = new IAttentionBlock[config.LayerCount];
-            var ffn = new IBlockExecutor[config.LayerCount];
-            for (int i = 0; i < config.LayerCount; i++)
-            {
-                attn[i] = config.IsHybrid ? Qwen35Blocks.CreateCpu(backend, file, i) : new CpuAttnBlock(backend, file, i);
-                built.Add(attn[i]);
-                ffn[i] = !config.IsMoe ? new CpuFfnBlock(backend, file, i)
-                    : config.HasSharedExpert
-                        ? new CpuSharedExpertBlock(backend, file, i, new CpuMoeBlock(backend, file, i, store))
-                        : new CpuMoeBlock(backend, file, i, store);
-                built.Add(ffn[i]);
-            }
+            var b = new BlockBuild { File = file, Config = config, Cpu = backend, Store = store };
+            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, 0, built);
+            IOutputHead head = arch.CreateHead(b, onGpu: false);
+            built.Add(head);
             IDisposable[] owned = store is not null ? [store, backend] : [backend];
-            return new Transformer(config, new CpuEmbedding(file), attn, ffn, new CpuOutputHead(backend, file), maxBatch,
-                owned)
+            return new Transformer(config, arch.CreateEmbedding(b), attn, ffn, head, maxBatch, owned)
             {
                 ExpertStats = store?.Stats,
             };
@@ -410,43 +363,24 @@ public static class ModelBuilder
         }
     }
 
-    /// <summary>Qwen4 (qwen4exp) on the CPU: hyper-connection blocks, experts from the host expert arena when
-    /// <paramref name="createStore"/> builds one (else the mmap), the n-gram table read from the mmap.</summary>
-    private static Transformer CreateQwen4Cpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
-        Func<CpuBackend, ExpertStore?>? createStore)
+    /// <summary>Every layer's attention and FFN block from <paramref name="arch"/>: layers below
+    /// <paramref name="gpuLayers"/> on the GPU, the rest on the CPU. Each block is added to <paramref name="built"/>
+    /// as it is created, so the caller can dispose them when a later one fails.</summary>
+    private static (IAttentionBlock[] Attention, IBlockExecutor[] Ffn) CreateLayers(IModelArchitecture arch,
+        BlockBuild b, int gpuLayers, List<IDisposable> built)
     {
-        var backend = new CpuBackend(config, threads);
-        ExpertStore? store = null;
-        var built = new List<IDisposable>();
-        try
+        int layers = b.Config.LayerCount;
+        var attn = new IAttentionBlock[layers];
+        var ffn = new IBlockExecutor[layers];
+        for (int i = 0; i < layers; i++)
         {
-            store = createStore?.Invoke(backend);
-            var attn = new IAttentionBlock[config.LayerCount];
-            var ffn = new IBlockExecutor[config.LayerCount];
-            for (int i = 0; i < config.LayerCount; i++)
-            {
-                attn[i] = Qwen4Blocks.CreateAttention(backend, file, i);
-                built.Add(attn[i]);
-                ffn[i] = Qwen4Blocks.CreateFfn(backend, file, i, store);
-                built.Add(ffn[i]);
-            }
-            IDisposable[] owned = store is not null ? [store, backend] : [backend];
-            return new Transformer(config, new CpuQwen4Embedding(file, config), attn, ffn, new CpuQwen4Head(backend, file),
-                maxBatch, owned)
-            {
-                ExpertStats = store?.Stats,
-            };
+            bool onGpu = i < gpuLayers;
+            attn[i] = arch.CreateAttention(b, i, onGpu);
+            built.Add(attn[i]);
+            ffn[i] = arch.CreateFfn(b, i, onGpu);
+            built.Add(ffn[i]);
         }
-        catch
-        {
-            foreach (IDisposable d in built)
-            {
-                d.Dispose();
-            }
-            store?.Dispose();
-            backend.Dispose();
-            throw;
-        }
+        return (attn, ffn);
     }
 
     /// <summary>Builds every block on the CPU, with the host expert arena when the CPU-only plan picks it.</summary>
