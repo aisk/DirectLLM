@@ -1,6 +1,6 @@
 # Builds the GPU-sized tiny Qwen4 test models (TestModels.Qwen4Wide, Qwen4WideNoPle) from the metadata of
-# tiny-qwen4-moe-x64.gguf (see gen_qwen4_tiny.py), with random weights:
-#   python gen_qwen4_wide.py <llama.cpp>/gguf-py <dir>/tiny-qwen4-moe-x64.gguf
+# tiny-qwen4-moe-x64.gguf (see gen_qwen4_tiny.py), with random weights. Run by tools/gen-test-models.ps1, or by hand:
+#   python -I gen_qwen4_wide.py <llama.cpp>/gguf-py <dir>/tiny-qwen4-moe-x64.gguf
 # writes tiny-qwen4-wide.gguf, tiny-qwen4-wide-nople.gguf and tiny-qwen4-wide-f32.gguf next to it.
 #
 # The tiny model's n_embd of 8 is below the GPU kernels' row granularity (32), so this one keeps every Qwen4 feature
@@ -16,7 +16,9 @@ import sys
 import numpy as np
 
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gguf  # noqa: E402
+import qwen4_gguf  # noqa: E402
 
 Q = gguf.GGMLQuantizationType
 
@@ -131,16 +133,7 @@ def variant(src, dst, with_ple, f32=False):
         "general.file_type": int(gguf.LlamaFileType.MOSTLY_Q8_0),
     }
     w = gguf.GGUFWriter(dst, arch)
-    for field in r.fields.values():
-        if field.name == "general.architecture" or field.name.startswith("GGUF.") or field.name == "general.size_label":
-            continue
-        if not with_ple and (field.name.startswith(arch + ".ple.") or
-                             field.name == arch + ".embedding_length_per_layer_input"):
-            continue
-        vt = field.types[0]
-        st = field.types[-1] if vt == gguf.GGUFValueType.ARRAY else None
-        value = overrides.get(field.name, field.contents())
-        w.add_key_value(field.name, value, vt, sub_type=st)
+    qwen4_gguf.copy_kv(r, w, arch, drop_ple=not with_ple, skip=("general.size_label",), overrides=overrides)
 
     vocab = next(int(t.shape[1]) for t in r.tensors if t.name == "token_embd.weight")
     layers = int(get("block_count"))
@@ -168,14 +161,7 @@ def variant(src, dst, with_ple, f32=False):
         else:
             q = gguf.quants.quantize(x, qtype)
         data.append((name, q, qtype))
-    for name, q, qtype in data:
-        w.add_tensor_info(name, q.shape, q.dtype, q.nbytes, qtype)
-    w.write_header_to_file()
-    w.write_kv_data_to_file()
-    w.write_ti_data_to_file()
-    for _, q, _ in data:
-        w.write_tensor_data(q)
-    w.close()
+    qwen4_gguf.write(w, data)
 
 
 src = sys.argv[2]
