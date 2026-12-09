@@ -19,16 +19,15 @@ DirectML compiles operators per shape. Its only weight quantization is an int8 D
 
 The engine therefore runs its own HLSL compute shaders on one D3D12 device. Shaders are compiled at runtime with DXC and cached on disk. They bind through root constants and root SRV/UAV descriptors on raw buffers, with no descriptor heap.
 
-DirectML stays in the library, isolated and off by default:
-- `GpuDeviceOptions.EnableDirectML` turns it on.
-- `GpuDevice.Dml.cs` holds the DML device, recorder and descriptor heap.
-- `Gpu/Dml/DmlGemm.cs` is an fp16 GEMM that records into the same command list as the custom kernels.
+DirectML is used where it measurably wins, isolated behind the GPU kernels:
+- `GpuDeviceOptions.EnableDirectML` creates the DML device, recorder and descriptor heap (`GpuDevice.Dml.cs`). `DirectMLOptional` (what the engine uses) leaves the device without DML instead of failing when DirectML.dll or the driver can't provide it.
+- `Gpu/Dml/DmlOperator.cs` records a compiled graph into the same command list as the custom kernels, with one binding set per distinct binding.
+- `Gpu/Dml/DmlAttention.cs` is the one production use: prefill attention over long contexts (below).
+- `DmlGemm` and `DmlLinear` exist for the benchmarks only.
 
-**DirectML policy (upcoming work).** The user's policy is to use DirectML on the paths where it measurably wins, and the engine's own HLSL elsewhere. The likely candidates are weights in a precision DML handles natively: F16/F32 GEMMs, or Q8_0-style block int8 through DML's int8 operators, mainly in prefill. Each candidate must be benchmarked against the own kernel on the same shapes, behind the same block seam, before it is enabled. Nothing depends on DML today.
-
-**Evaluation result** ([`reviews/dml-evaluation.md`](reviews/dml-evaluation.md)):
+**DirectML policy.** The user's policy is to use DirectML on the paths where it measurably wins, and the engine's own HLSL elsewhere. Each candidate is benchmarked against the own kernel on the same shapes before it is enabled. The evaluation ([`reviews/dml-evaluation.md`](reviews/dml-evaluation.md)) found:
 - For linear layers, own kernels win or tie for every supported type. DML's int8 dequant is not fused (24 GB/s), and K-quants can't be expressed in DML.
-- DML MultiheadAttention beats the own prefill attention by about 2.5x once a pass covers 1.3K or more keys. A prototype behind `DLLM_DML_ATTENTION=<min keys>` (off by default) gains +11% to +68% prefill tok/s at 2K to 8K context.
+- DML MultiheadAttention beats the own prefill attention by about 2.5x once a pass covers 1.5K or more keys. It is on by default (`--dml-attention auto`), see [DirectML prefill attention](#directml-prefill-attention).
 
 ## Module map
 ```
@@ -42,7 +41,7 @@ src/DirectLLM/                 the engine (classlib)
                                    GpuBackend, GPU blocks, MoE (GpuMoeBlock, GpuMoeShared, GpuExpertCache,
                                    ExpertSlotLru, ExpertUploader, ExpertSlotLayout, MoeReadbackLayout), GpuModel checks
   Gpu/Shaders/                     HLSL, embedded as DirectLLM.Shaders.<file>
-  Gpu/Dml/                         optional DirectML: DmlGemm, DmlOperator, DmlLinear, DmlAttention (prototype)
+  Gpu/Dml/                         DirectML: DmlOperator, DmlAttention (prefill attention); DmlGemm, DmlLinear (bench)
   Model/      DirectLLM.Model      ModelConfig, WeightRef, the block seam (Blocks.cs), HiddenState, KvCache,
                                    Transformer (forward driver), MoE routing / plan / expert providers / stats
   Storage/    DirectLLM.Storage    HostExpertArena, ExpertFileReader (unbuffered SSD reads), ExpertStore
@@ -111,6 +110,7 @@ The rules it applies:
   - The VRAM-cache hit rate is `1 − exp(−5.7 f^0.75)` for a global LRU. With per-layer partitions it is capped at slots / (layers × k).
   - The host hit rate uses a curve fitted to arena runs: miss rate `exp(−6.2 f^1.15)`, normalized so that f = 1 gives a hit rate of exactly 1.
   - `Auto` uses the GPU only when the estimate beats the CPU estimate.
+- **DirectML attention.** Its temporary and mask are reserved like scratch, see the rule under [DirectML prefill attention](#directml-prefill-attention).
 - **Calibration** (`dllm calibrate`, about 2 s). It measures VRAM matvec bandwidth, CPU Q4_K dot bandwidth, upload and copy bandwidth, round trip, submit, dispatch and the cost of a CPU expert call.
   - The result is cached in `%LOCALAPPDATA%\DirectLLM\calibration`, keyed by adapter, driver, CPU and threads. A CPU-only plan or load (no device) uses the most recent calibration of the same CPU and threads, whatever its adapter, so `dllm calibrate` on a machine with a GPU also calibrates `--backend cpu` and `--gpu-layers 0`.
   - `dllm calibrate -m model` also measures unbuffered sequential and random reads on the model's volume, cached per volume GUID.
@@ -135,7 +135,27 @@ The rules it applies:
   - RoPE cos/sin come from the CPU.
   - fp16 stores use round-to-nearest-even, because `f32tof16` truncates on RDNA2.
   - Q is rounded to fp16 for batches under 64 tokens, like llama.cpp's CPU flash attention.
-- **Attention.** It uses one split-K kernel (flash-decoding: chunks of keys, online softmax) plus a combine kernel, for decode and causal prefill alike. A causal batch is sliced so each pass stays under `AttentionWorkBudget` query-key pairs (2^25 by default, about 20 ms), with a submit between passes.
+- **Attention.** It uses one split-K kernel (flash-decoding: chunks of keys, online softmax) plus a combine kernel, for decode and causal prefill alike. A causal batch is sliced so each pass stays under `AttentionWorkBudget` query-key pairs (2^25 by default, about 20 ms), with a submit between passes. Long prefill batches go through DirectML instead (next section).
+
+### DirectML prefill attention
+`DmlAttention` runs causal GQA prefill attention through DirectML MultiheadAttention1 (feature level 6.3) over the fp16 KV cache, as one graph per shape: Cast(fp32 Q → fp16) → MHA1 with a Boolean causal mask (written by `attn_mask.hlsl`) → Cast(fp16 → fp32). Our split-K kernel runs at about 0.8 TFLOPS in long prefill; DML at about 2 TFLOPS even though it computes the whole masked rectangle.
+- **Selection** (`GpuKernels.TryDmlAttention`). A batch goes through DML when it has at least 64 queries and its last query sees at least `DmlAttentionMinKeys` keys (1536). Decode, short prompts and the tail of a chunked prompt stay on the own kernel. Below 64 rows DML loses at every key count; 64-row passes only win from about 3K keys.
+- **Shapes.** Compiling is about a millisecond, but each new shape also initializes on an isolated list (3-15 ms, measured), so shapes are bucketed and cached:
+  - query rows: the power of two covering the batch, from 128 (64 at 3K+ keys) up to the row cap (256). A larger batch runs as several passes, the last one overlapping the previous; a smaller one is padded into the spare rows of the Q and output buffers. Rows are independent, so overlapped or padded rows are harmless.
+  - keys: rounded up to multiples of 512 (1024 past 8K, 2048 past 16K), at least 2048, at most the KV capacity. 2048 is the smallest bucket because 1024-1792 keys hit slow per-shape algorithms (128 rows: 3.6-6.3 ms at 1024-1792 keys against 3.45 ms at 2048). Padded keys are masked; the KV cache is committed (zero-initialized) memory, so they are finite and contribute nothing.
+
+  An 8K prompt in 256-token chunks builds 13 shapes. At most 48 shapes are kept (least recently used ones are released).
+- **Resources.** One execution temporary is shared by all shapes (grown with a flush first, every shape rebound). Each shape has one binding set per distinct binding (layer x session x query offset): DML writes descriptors on the CPU at bind time and the GPU reads them at execution, so a set is never rebound while work using it may be in flight; when the sets run out the device flushes first.
+- **VRAM rule** (`PlacementSolver`, `--dml-attention auto|on|off`, `DLLM_DML_ATTENTION` overrides):
+  - The reservation is the temporary of the largest pass (row cap x the context) plus its mask. When planning on a device, `HardwareInfo.WithDmlAttention` compiles those shapes and uses the sizes DirectML reports; otherwise `DmlAttention.EstimateTemporaryBytes` (fitted, 3-8% above the reported sizes). For Qwen3-8B at 8K context with 256 rows: 300 MiB + 8 MiB of mask.
+  - `auto` (default): weights come first. The reservation is taken only from VRAM the plan leaves over: it must not cost a GPU layer, the output head or resident experts, and may cost an expert cache at most 2% of its estimated decode speed. Otherwise the row cap steps down (256 → 128 → 64, each about half the temporary and 15-20% slower per row), and if nothing fits DML attention is off. A partial offload (`-ngl` or a model that doesn't fit) therefore normally runs without it.
+  - `on`: the reservation counts like weights and may cost layers; an explicit `--gpu-layers` that only fits without it is an error that says so.
+  - `off`, an unsupported device (no DirectML, feature level below 6.3, a probe graph that fails), or a context below the threshold: no reservation.
+  - At run time a shape whose reported temporary exceeds the reservation runs on the own kernel, so DML never allocates more than planned.
+  - `dllm plan` prints the reservation in the VRAM line and a "Prefill attention" line with the reason when it is off.
+- **Failure.** Any DirectML error other than device loss (operator creation, compile, initialization, descriptor exhaustion) logs one warning and disables the instance; that batch and all later ones run on the own kernel. Device loss propagates as usual, and recovery builds a new `DmlAttention` with the new device (`DeviceLossTests`).
+- **Scope.** Only GPU attention layers use it (partial offload: the GPU prefix; MoE models too, since attention is dense). The KV cache must be on the GPU.
+- **Numerics.** Q and the output are fp16 inside DML (about 1e-3 relative against the own kernel). Parity with llama.cpp is unchanged (dml-evaluation.md).
 
 ### Kernel table
 | Shader | Purpose | Types / variants |
@@ -214,7 +234,7 @@ The pieces are shared by both devices:
 - run, chat, serve and parity take the device options. `plan` takes them too, plus `--threads`: every option `ToEngineOptions` reads is declared, because an undeclared option reads as default(T). `plan --backend gpu` without a hardware adapter prints an error; `plan` with auto prints the CPU-only plan on a machine without a GPU. The README has the option table.
 
 ## Environment knobs
-Every `DLLM_*` variable is parsed once in `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`). Its class summary and `EnvKnobs.All` are the reference table, and the README copies them. The runtime knobs cover profiling (`DLLM_PROFILE`, `DLLM_PROFILE_GPU`), submission (`DLLM_GPU_DECODE_LAYERS_PER_SUBMIT`, `DLLM_GPU_FRAMES`, `DLLM_GPU_FRAME_SPIN_US`), the expert cache and I/O (`DLLM_EXPERT_PER_LAYER`, `DLLM_EXPERT_IO`), tracing (`DLLM_TRACE`) and the server key (`DLLM_API_KEY`). The test knobs are `DLLM_SLOW_TESTS`, `DLLM_NO_GPU`, `DLLM_MODELS_DIR` and `DLLM_LLAMA_BIN`.
+Every `DLLM_*` variable is parsed once in `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`). Its class summary and `EnvKnobs.All` are the reference table, and the README copies them. The runtime knobs cover profiling (`DLLM_PROFILE`, `DLLM_PROFILE_GPU`), submission (`DLLM_GPU_DECODE_LAYERS_PER_SUBMIT`, `DLLM_GPU_FRAMES`, `DLLM_GPU_FRAME_SPIN_US`), DirectML attention (`DLLM_DML_ATTENTION`: auto / on / off, or a minimum key count), the expert cache and I/O (`DLLM_EXPERT_PER_LAYER`, `DLLM_EXPERT_IO`), tracing (`DLLM_TRACE`) and the server key (`DLLM_API_KEY`). The test knobs are `DLLM_SLOW_TESTS`, `DLLM_NO_GPU`, `DLLM_MODELS_DIR` and `DLLM_LLAMA_BIN`.
 
 ## Testing
 Tests are xUnit with `Xunit.SkippableFact`. Tests that need something the machine lacks skip with a reason:
@@ -284,7 +304,7 @@ Kernel-level numbers (RX 6800):
 - Cold page-cache numbers for the mmap need admin rights to measure.
 
 **Next:**
-- Prefill attention: an own tiled flash-attention kernel, or enable the DML prototype once the planner reserves its temporary (see the DirectML evaluation).
+- Prefill attention: an own tiled flash-attention kernel (LDS-tiled Q·K, causal tile skipping) should beat DML MultiheadAttention, which computes the whole masked rectangle, and would remove the VRAM reservation and the per-shape setup.
 - Own GEMM tile choice / split-K for small n_out at M ≤ 256 (DML F16 is 1.7-3.3x faster there).
 - Overlapped or speculative routing for Cache mode.
 - Faster prefill GEMM (register tiles, double-buffered LDS).

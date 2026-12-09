@@ -84,65 +84,60 @@ public static partial class PlacementSolver
         return new HostTier(ExpertSource.Arena, (int)slots, slotBytes, hostExperts, (double)slots * slotBytes, note);
     }
 
-    public static PlacementPlan Solve(ModelInventory inv, HardwareInfo hw, PlanOptions o)
+    /// <summary>Row caps (rows per DirectML attention pass) Auto tries, fastest first: at 8K keys a 256-row pass
+    /// costs 0.068 ms per row, 128 rows 0.086, 64 rows 0.103 (8B, RX 6800), while the temporary shrinks ~2x per
+    /// step.</summary>
+    public static readonly int[] DmlRowLadder = [DmlAttention.MaxRows, 128, DmlAttention.MinRows];
+
+    /// <summary>Share of the estimated decode speed an expert cache may lose to the DirectML attention reservation
+    /// (Auto): below it the cache keeps the VRAM.</summary>
+    public const double DmlCacheTolerance = 0.02;
+
+    /// <summary>Why the plan cannot use DirectML attention at all (mode off, device or model unsupported, context
+    /// below the threshold), else null.</summary>
+    public static string? DmlAttentionUnavailable(ModelConfig c, HardwareInfo hw, PlanOptions o)
+    {
+        if (o.DmlAttention == DmlAttentionMode.Off)
+        {
+            return "off";
+        }
+        if (!hw.GpuAvailable)
+        {
+            return "no GPU";
+        }
+        if (hw.DmlAttentionUnsupported is { } why)
+        {
+            return why;
+        }
+        if (o.ContextSize < Math.Max(o.Placement.DmlAttentionMinKeys, DmlAttention.MinQueries))
+        {
+            return $"context {o.ContextSize} below the {o.Placement.DmlAttentionMinKeys}-key threshold";
+        }
+        return null;
+    }
+
+    /// <summary>VRAM of DirectML attention with <paramref name="rows"/> rows per pass at a context of
+    /// <paramref name="contextSize"/> keys: the execution temporary of the largest pass (as DirectML reported it
+    /// when probed, <see cref="HardwareInfo.DmlAttentionBytes"/>, else <see cref="DmlAttention.EstimateTemporaryBytes"/>)
+    /// plus its causal mask.</summary>
+    public static ulong DmlAttentionReserve(ModelConfig c, HardwareInfo hw, int rows, int contextSize)
+    {
+        int keys = DmlAttention.KeyBucket(contextSize, contextSize);
+        ulong temp = hw.DmlAttentionBytes is { } measured && measured.TryGetValue((rows, keys), out ulong m)
+            ? m
+            : DmlAttention.EstimateTemporaryBytes(c.HeadCount, c.HeadCountKv, c.HeadDim, rows, keys);
+        return temp + DmlAttention.MaskBytes(rows, keys);
+    }
+
+    /// <summary>Expert placement of the GPU layers: mode, cache slots, slot size and VRAM.</summary>
+    public readonly record struct ExpertChoice(ExpertMode Mode, int Slots, ulong SlotBytes, ulong VramBytes);
+
+    /// <summary>Experts of the first <paramref name="count"/> layers: resident if they all fit next to
+    /// <paramref name="used"/> bytes, else a slot cache, else the CPU (or the forced mode; throws
+    /// <see cref="OutOfVideoMemoryException"/> when that does not fit).</summary>
+    public static ExpertChoice Experts(ModelInventory inv, PlanOptions o, int count, ulong available, ulong used)
     {
         ModelConfig c = inv.Config;
-        int layers = c.LayerCount;
-        int maxBatch = Math.Max(1, o.MaxBatch);
-        // KV is per session: reserve it for every session the caller plans to keep at once.
-        ulong kvPerLayer = GpuKvLayer.BytesFor(o.ContextSize, c.KvDim) * (ulong)Math.Max(1, o.Sessions);
-        ulong scratch = ScratchBytes(c, maxBatch, o.ContextSize);
-        ulong headBuffers = inv.HeadBufferBytes(maxBatch);
-        ulong available = hw.GpuAvailable ? hw.UsableVram : 0;
-        var perLayer = new ulong[layers];
-        for (int i = 0; i < layers; i++)
-        {
-            perLayer[i] = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i];
-        }
-
-        // The head runs on the GPU only when every layer does and its matrix type has a kernel.
-        bool HeadWith(int n) => n == layers && n > 0 && inv.HeadGpuSupported;
-
-        ulong Weights(int n, bool withHead) => inv.ArenaBytes(n, withHead) + (withHead ? headBuffers : 0);
-
-        ulong Need(int n, bool withHead) =>
-            Weights(n, withHead) + (ulong)n * kvPerLayer + (n > 0 ? scratch : 0);
-
-        int Fit()
-        {
-            int fit = 0;
-            while (fit < layers && Need(fit + 1, HeadWith(fit + 1)) <= available)
-            {
-                fit++;
-            }
-            return fit;
-        }
-
-        int count = !hw.GpuAvailable ? 0 : o.GpuLayers < 0 ? layers : Math.Min(o.GpuLayers, layers);
-        if (count > 0 && Need(count, HeadWith(count)) > available)
-        {
-            if (o.GpuLayers >= 0)
-            {
-                int fit = Fit();
-                throw new OutOfVideoMemoryException(
-                    $"{count} GPU layers need {Need(count, HeadWith(count)) >> 20} MiB of video memory, " +
-                    $"{available >> 20} MiB are available; at most {fit} layers fit (--gpu-layers {fit})");
-            }
-            count = Fit();
-        }
-        bool headOnGpu = HeadWith(count);
-        ulong weights = Weights(count, headOnGpu);
-        ulong used = Need(count, headOnGpu);
-
-        if (c.IsMoe && o.MaxExpertSlots > 0 && o.MaxExpertSlots < MinSlots(c) && o.ExpertMode != ExpertMode.Cpu)
-        {
-            throw new ArgumentOutOfRangeException(nameof(o), o.MaxExpertSlots,
-                $"--expert-slots {o.MaxExpertSlots} is below the smallest useful expert cache ({MinSlots(c)} slots, two " +
-                $"tokens' worth of top-{c.ExpertUsedCount} experts); use 0 (as many as fit), at least {MinSlots(c)}, " +
-                "or --experts cpu to compute the experts on the CPU");
-        }
-
-        // Experts of the GPU layers: resident if they all fit, else a slot cache, else the CPU.
         ExpertMode mode = ExpertMode.Cpu;
         int slots = 0;
         ulong slotBytes = 0, expertVram = 0;
@@ -192,6 +187,141 @@ public static partial class PlacementSolver
                 expertVram = (ulong)slots * slotBytes;
             }
         }
+        return new ExpertChoice(mode, slots, slotBytes, expertVram);
+    }
+
+    public static PlacementPlan Solve(ModelInventory inv, HardwareInfo hw, PlanOptions o)
+    {
+        ModelConfig c = inv.Config;
+        int layers = c.LayerCount;
+        int maxBatch = Math.Max(1, o.MaxBatch);
+        // KV is per session: reserve it for every session the caller plans to keep at once.
+        ulong kvPerLayer = GpuKvLayer.BytesFor(o.ContextSize, c.KvDim) * (ulong)Math.Max(1, o.Sessions);
+        ulong scratch = ScratchBytes(c, maxBatch, o.ContextSize);
+        ulong headBuffers = inv.HeadBufferBytes(maxBatch);
+        ulong available = hw.GpuAvailable ? hw.UsableVram : 0;
+        var perLayer = new ulong[layers];
+        for (int i = 0; i < layers; i++)
+        {
+            perLayer[i] = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i];
+        }
+
+        // The head runs on the GPU only when every layer does and its matrix type has a kernel.
+        bool HeadWith(int n) => n == layers && n > 0 && inv.HeadGpuSupported;
+
+        ulong Weights(int n, bool withHead) => inv.ArenaBytes(n, withHead) + (withHead ? headBuffers : 0);
+
+        // DirectML attention forced on: its VRAM counts like weights (it may cost layers). Auto decides below.
+        int dmlRows = 0;
+        ulong dmlBytes = 0;
+        string? dmlNote = DmlAttentionUnavailable(c, hw, o);
+        if (dmlNote is null && o.DmlAttention == DmlAttentionMode.On)
+        {
+            dmlRows = DmlAttention.MaxRows;
+            dmlBytes = DmlAttentionReserve(c, hw, dmlRows, o.ContextSize);
+        }
+
+        ulong Need(int n, bool withHead) =>
+            Weights(n, withHead) + (ulong)n * kvPerLayer + (n > 0 ? scratch + dmlBytes : 0);
+
+        int Fit()
+        {
+            int fit = 0;
+            while (fit < layers && Need(fit + 1, HeadWith(fit + 1)) <= available)
+            {
+                fit++;
+            }
+            return fit;
+        }
+
+        int count = !hw.GpuAvailable ? 0 : o.GpuLayers < 0 ? layers : Math.Min(o.GpuLayers, layers);
+        if (count > 0 && Need(count, HeadWith(count)) > available)
+        {
+            if (o.GpuLayers >= 0)
+            {
+                int fit = Fit();
+                throw new OutOfVideoMemoryException(
+                    $"{count} GPU layers need {Need(count, HeadWith(count)) >> 20} MiB of video memory, " +
+                    $"{available >> 20} MiB are available; at most {fit} layers fit (--gpu-layers {fit})" +
+                    (dmlBytes > 0 ? $" (with {dmlBytes >> 20} MiB for DirectML attention; --dml-attention auto keeps layers instead)" : ""));
+            }
+            count = Fit();
+        }
+        bool headOnGpu = HeadWith(count);
+        ulong weights = Weights(count, headOnGpu);
+        ulong used = Need(count, headOnGpu);
+
+        if (c.IsMoe && o.MaxExpertSlots > 0 && o.MaxExpertSlots < MinSlots(c) && o.ExpertMode != ExpertMode.Cpu)
+        {
+            throw new ArgumentOutOfRangeException(nameof(o), o.MaxExpertSlots,
+                $"--expert-slots {o.MaxExpertSlots} is below the smallest useful expert cache ({MinSlots(c)} slots, two " +
+                $"tokens' worth of top-{c.ExpertUsedCount} experts); use 0 (as many as fit), at least {MinSlots(c)}, " +
+                "or --experts cpu to compute the experts on the CPU");
+        }
+
+        // Experts of the GPU layers: resident if they all fit, else a slot cache, else the CPU.
+        ExpertChoice experts = Experts(inv, o, count, available, used);
+
+        if (count == 0)
+        {
+            dmlRows = 0;
+            dmlBytes = 0;
+            dmlNote ??= "no GPU layers";
+        }
+        else if (dmlNote is null && o.DmlAttention == DmlAttentionMode.Auto)
+        {
+            // Weights first: the reservation only takes VRAM the plan leaves over. It must not cost a layer, the
+            // head, resident experts, or more than DmlCacheTolerance of the estimated decode speed of an expert
+            // cache (which otherwise fills all free VRAM). Smaller row caps need less (slower per row).
+            DecodeEstimate? cacheBase = null;
+            foreach (int rows in DmlRowLadder)
+            {
+                ulong reserve = DmlAttentionReserve(c, hw, rows, o.ContextSize);
+                if (used + reserve > available)
+                {
+                    continue;
+                }
+                ExpertChoice with;
+                try
+                {
+                    with = Experts(inv, o, count, available, used + reserve);
+                }
+                catch (OutOfVideoMemoryException)
+                {
+                    continue;
+                }
+                if (with.Mode != experts.Mode)
+                {
+                    continue;
+                }
+                if (experts.Mode == ExpertMode.Cache)
+                {
+                    double ram = PlanHostTier(inv, hw, o, count, headOnGpu, experts.Mode).RamExpertBytes;
+                    cacheBase ??= Estimate(inv, hw.Cost, count, headOnGpu, experts.Mode, experts.Slots,
+                        o.DecodeMissPolicy, null, ram);
+                    DecodeEstimate smaller = Estimate(inv, hw.Cost, count, headOnGpu, with.Mode, with.Slots,
+                        o.DecodeMissPolicy, null, ram);
+                    if (with.Slots < MinSlots(c) ||
+                        smaller.TokensPerSecond < (1 - DmlCacheTolerance) * cacheBase.Value.TokensPerSecond)
+                    {
+                        continue;
+                    }
+                }
+                dmlRows = rows;
+                dmlBytes = reserve;
+                used += reserve;
+                experts = with;
+                break;
+            }
+            if (dmlRows == 0)
+            {
+                dmlNote = $"not enough spare VRAM (needs {DmlAttentionReserve(c, hw, DmlRowLadder[^1], o.ContextSize) >> 20} MiB " +
+                          "at the smallest row cap; weights come first)";
+            }
+        }
+        ExpertMode mode = experts.Mode;
+        int slots = experts.Slots;
+        ulong slotBytes = experts.SlotBytes, expertVram = experts.VramBytes;
 
         // Host tiers (RAM arena or page cache, then the SSD) of the experts not resident in VRAM. Cache and Cpu
         // expert modes back the same experts on the host, so the comparison below keeps the tier.
@@ -257,6 +387,10 @@ public static partial class PlacementSolver
             EstimatedRamHitRate = count > 0 ? est.RamHitRate : cpuOnly.RamHitRate,
             SsdReadPerToken = count > 0 ? est.SsdRead : cpuOnly.SsdRead,
             Notes = (count > 0 ? tier.Note : cpuTier.Note) is { } note ? [note] : [],
+            DmlAttentionRows = dmlRows,
+            DmlAttentionBytes = dmlBytes,
+            DmlAttentionMinKeys = o.Placement.DmlAttentionMinKeys,
+            DmlAttentionNote = dmlRows > 0 ? null : dmlNote,
         };
     }
 }

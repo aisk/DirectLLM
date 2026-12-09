@@ -718,14 +718,14 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
             }
             timeRegion(Own, 1);
             double ownMs = timeRegion(Own, 5) / iters;
-            // The engine prototype (GpuKernels.DmlAttention: fp32 Q cast in the graph, padded shapes, mask kernel).
+            // The engine prototype (GpuKernels.DmlAttention: fp32 Q cast in the graph, bucketed shapes, mask kernel).
             string protoCell;
             {
                 float[] ownOut = gpu.Readback<float>(out32, n * qd);
                 using GpuBuffer outP = gpu.CreateBuffer((ulong)n * (ulong)qd * 4 + (64UL * (ulong)qd * 4), GpuBufferKind.Device, "op");
                 using GpuBuffer qP = gpu.CreateBuffer((ulong)n * (ulong)qd * 4 + (64UL * (ulong)qd * 4), GpuBufferKind.Device, "qp");
                 gpu.Copy(qP, 0, q32, 0, (ulong)n * (ulong)qd * 4);
-                using var proto = new DmlAttention(gpu, nHead, nKv, hd, 1);
+                using var proto = new DmlAttention(gpu, nHead, nKv, hd, new DmlAttentionOptions { MinKeys = 1 });
                 kernels.DmlAttention = proto;
                 void P()
                 {
@@ -746,7 +746,7 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
                 }
                 protoCell = $"{pMs:F3} ms, err {e / r:E1}";
             }
-            Console.WriteLine($"prototype DmlAttention: {protoCell}");
+            Console.WriteLine($"engine DmlAttention: {protoCell}");
             string dmlCell, errCell = "-";
             try
             {
@@ -791,6 +791,94 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
             }
             Console.WriteLine($"| {model} | {nHead}/{nKv} x{hd} | {ownMs:F3} | {dmlCell} | {errCell} |");
             gpu.Flush();
+        }
+    }
+
+    /// <summary>MHA1 per (rows, keys): compile ms, temporary and persistent bytes (every head config), and for
+    /// <paramref name="timeModels"/> the time against the own kernel at the causal position pos0 = keys - rows.</summary>
+    public void AttentionSweep(int[] rowsList, int[] keysList, string[] timeModels)
+    {
+        Console.WriteLine();
+        Console.WriteLine("| model | rows | keys | compile ms | temp MiB | temp B/(rows*keys*heads) | persist | own ms | dml ms |");
+        Console.WriteLine("|---|---|---|---|---|---|---|---|---|");
+        kernels.AttentionWorkBudget = long.MaxValue;
+        IDMLDevice1 dml = gpu.Dml;
+        foreach ((string model, int nHead, int nKv, int hd) in new[] { ("0.6B", 16, 8, 128), ("8B", 32, 8, 128), ("30B-A3B", 32, 4, 128) })
+        {
+            bool time = timeModels.Contains(model);
+            int qd = nHead * hd, kvd = nKv * hd;
+            int maxRows = rowsList.Max(), maxKeys = keysList.Max();
+            float[] qf = RandomFloats(maxRows * qd);
+            using GpuBuffer q32 = gpu.CreateBuffer((ulong)maxRows * (ulong)qd * 4, GpuBufferKind.Device, "q32");
+            gpu.Upload(q32, qf.AsSpan());
+            using GpuBuffer q16 = Buffer(ToHalfBytes(qf), "q16");
+            using GpuBuffer kc = Buffer(ToHalfBytes(RandomFloats(maxKeys * kvd)), "k");
+            using GpuBuffer vc = Buffer(ToHalfBytes(RandomFloats(maxKeys * kvd)), "v");
+            using GpuBuffer out32 = gpu.CreateBuffer((ulong)maxRows * (ulong)qd * 4, GpuBufferKind.Device, "o");
+            using GpuBuffer out16 = gpu.CreateBuffer((ulong)maxRows * (ulong)qd * 2, GpuBufferKind.Device, "o16");
+            using GpuBuffer maskBuf = gpu.CreateBuffer((ulong)maxRows * (ulong)maxKeys * 4, GpuBufferKind.Device, "mask");
+            int slots = Math.Max(65536, maxRows * nHead);
+            using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(slots, hd), GpuBufferKind.Device, "p");
+            foreach (int n in rowsList)
+            {
+                foreach (int l in keysList)
+                {
+                    if (l < n)
+                    {
+                        continue;
+                    }
+                    long c0 = Stopwatch.GetTimestamp();
+                    IDMLCompiledOperator compiled;
+                    using (IDMLOperator mha = dml.CreateOperator(Mha(n, l, nHead, nKv, hd)))
+                    {
+                        compiled = dml.CompileOperator(mha, ExecutionFlags.None);
+                    }
+                    double compileMs = Stopwatch.GetElapsedTime(c0).TotalMilliseconds;
+                    BindingProperties p = compiled.GetBindingProperties();
+                    double per = (double)p.TemporaryResourceSize / ((double)n * l * nHead);
+                    string own = "-", dm = "-";
+                    if (time)
+                    {
+                        using var op = new DmlOperator(gpu, compiled, 12);
+                        int pos0 = l - n;
+                        const int iters = 3;
+                        void Own()
+                        {
+                            for (int i = 0; i < iters; i++)
+                            {
+                                kernels.Attention(q32, kc, vc, out32, part, slots, n, pos0, nHead, nKv, hd);
+                            }
+                        }
+                        timeRegion(Own, 1);
+                        own = (timeRegion(Own, 3) / iters).ToString("F2");
+                        GpuBufferRange none = default;
+                        GpuBufferRange[] ins =
+                        [
+                            q16.Slice(0, (ulong)n * (ulong)qd * 2), kc.Slice(0, (ulong)l * (ulong)kvd * 2),
+                            vc.Slice(0, (ulong)l * (ulong)kvd * 2), none, none, none, none,
+                            maskBuf.Slice(0, (ulong)n * (ulong)l * 4), none, none, none, none,
+                        ];
+                        GpuBufferRange o16 = out16.Slice(0, (ulong)n * (ulong)qd * 2);
+                        op.Bind(0, ins, [o16, none, none]);
+                        GpuBufferRange[] touched = [ins[0], ins[1], ins[2], ins[7], o16];
+                        void Dml()
+                        {
+                            for (int i = 0; i < iters; i++)
+                            {
+                                op.Record(0, touched);
+                            }
+                        }
+                        timeRegion(Dml, 1);
+                        dm = (timeRegion(Dml, 3) / iters).ToString("F2");
+                        gpu.Flush();
+                    }
+                    else
+                    {
+                        compiled.Dispose();
+                    }
+                    Console.WriteLine($"| {model} | {n} | {l} | {compileMs:F0} | {p.TemporaryResourceSize / 1048576.0:F1} | {per:F2} | {p.PersistentResourceSize} | {own} | {dm} |");
+                }
+            }
         }
     }
 

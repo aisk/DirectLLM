@@ -5,7 +5,7 @@ using Vortice.DirectML;
 namespace DirectLLM.Gpu;
 
 // GpuDevice: DirectML (off unless GpuDeviceOptions.EnableDirectML): the DML device and recorder, the shared
-// descriptor heap of its binding tables, DML dispatches. Only the spike and DmlGemm use it.
+// descriptor heap of its binding tables, DML dispatches. The engine uses it for prefill attention (DmlAttention).
 public sealed unsafe partial class GpuDevice
 {
     // DirectML.
@@ -19,6 +19,10 @@ public sealed unsafe partial class GpuDevice
     public IDMLDevice1 Dml => _dml ?? throw new InvalidOperationException("DirectML was not enabled");
 
     public bool HasDml => _dml is not null;
+
+    /// <summary>Why DirectML is unavailable on a device created with <see cref="GpuDeviceOptions.EnableDirectML"/>
+    /// and <see cref="GpuDeviceOptions.DirectMLOptional"/> (null when it is available or was not requested).</summary>
+    public string? DmlError { get; private set; }
 
     /// <summary>Size of one descriptor in the DirectML descriptor heap.</summary>
     public uint DmlDescriptorIncrement => _descriptorIncrement;
@@ -36,7 +40,11 @@ public sealed unsafe partial class GpuDevice
         heaps = null;
         descriptorIncrement = _device.GetDescriptorHandleIncrementSize(
             DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView);
-        if (options.EnableDirectML)
+        if (!options.EnableDirectML)
+        {
+            return;
+        }
+        try
         {
             try
             {
@@ -53,6 +61,18 @@ public sealed unsafe partial class GpuDevice
                 (uint)options.DmlDescriptorCapacity, DescriptorHeapFlags.ShaderVisible));
             heaps = [heap];
             _dmlFree.Add((0, (uint)options.DmlDescriptorCapacity));
+        }
+        catch (Exception e) when (options.DirectMLOptional && e is SharpGenException or DllNotFoundException
+                                      or EntryPointNotFoundException or BadImageFormatException)
+        {
+            heap?.Dispose();
+            recorder?.Dispose();
+            dml?.Dispose();
+            heap = null;
+            heaps = null;
+            recorder = null;
+            dml = null;
+            DmlError = e.Message.Split('\n')[0].Trim();
         }
     }
 

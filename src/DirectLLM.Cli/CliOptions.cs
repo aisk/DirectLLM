@@ -33,10 +33,11 @@ internal static class CliOptions
     public static readonly Option<ExpertMissPolicy> PrefillMiss = new("--prefill-miss") { Description = "Expert cache misses in prefill: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Upload };
     public static readonly Option<string?> RamBudget = new("--ram-budget") { Description = "Host RAM for the MoE expert arena, e.g. 4G or 512M (selects the arena; simulates a smaller machine)" };
     public static readonly Option<ExpertSource> Source = new("--expert-source") { Description = "Host copy of MoE experts: auto, mmap (page cache) or arena (RAM budget + unbuffered SSD reads)", DefaultValueFactory = _ => ExpertSource.Auto };
+    public static readonly Option<DmlAttentionMode> DmlAttention = new("--dml-attention") { Description = "Prefill attention over long contexts through DirectML: auto (when VRAM is to spare), on or off; DLLM_DML_ATTENTION overrides", DefaultValueFactory = _ => DmlAttentionMode.Auto };
     public static readonly Option<PrefetchMode> Prefetch = new("--prefetch") { Description = "Read the next layer's predicted experts ahead into the arena: auto, on or off", DefaultValueFactory = _ => PrefetchMode.Auto };
 
     /// <summary>The device options of every command that loads a model.</summary>
-    public static readonly Option[] Device = [Backend, GpuLayers, Adapter, Hog, Experts, ExpertSlots, Miss, PrefillMiss, RamBudget, Source, Prefetch];
+    public static readonly Option[] Device = [Backend, GpuLayers, Adapter, Hog, Experts, ExpertSlots, Miss, PrefillMiss, RamBudget, Source, Prefetch, DmlAttention];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model, context and batch: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -79,6 +80,7 @@ internal static class CliOptions
         RamBudget = ByteSize.Parse(r.GetValue(RamBudget)),
         ExpertSource = r.GetValue(Source),
         Prefetch = r.GetValue(Prefetch),
+        DmlAttention = r.GetValue(DmlAttention),
     };
 
     /// <summary>The engine options of a command; <paramref name="contextSize"/> overrides --ctx (parity sizes the

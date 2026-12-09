@@ -7,13 +7,15 @@ using DirectLLM.Gpu;
 // (no per-kernel profiling barriers). Usage:
 //   dotnet run -c Release --project tools/GpuBench -- [matvec] [gemm] [--m 512] [--types Q4_K,Q6_K]
 // DirectML vs own kernels (DmlBench): [dmlinfo] [dmllinear --ms 1,128,512 --models 0.6B,8B,30B-A3B --fp16io --all] [dmlint4]
-//   [dmlmha --attn 512,0] [dmlrecord]
+//   [dmlmha --attn 512,0] [dmlrecord] [dmlsweep --rows 64,128,256 --keys 1024,1536,2048 --models 8B]
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
 var sections = args.Where(a => !a.StartsWith("--")).ToHashSet();
 int gemmM = 512;
 int[] dmlMs = [1, 128, 512];
 string[] dmlModels = ["0.6B", "8B", "30B-A3B"];
 var attn = new List<(int N, int Pos0)>();
+int[] sweepRows = [64, 128, 256];
+int[] sweepKeys = Enumerable.Range(4, 29).Select(i => i * 256).ToArray();
 GgmlType[] types = [GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q8_0, GgmlType.F16];
 for (int i = 0; i < args.Length; i++)
 {
@@ -37,6 +39,14 @@ for (int i = 0; i < args.Length; i++)
             int[] a = pair.Split(',').Select(int.Parse).ToArray();
             attn.Add((a[0], a[1]));
         }
+    }
+    else if (args[i] == "--rows")
+    {
+        sweepRows = args[++i].Split(',').Select(int.Parse).ToArray();
+    }
+    else if (args[i] == "--keys")
+    {
+        sweepKeys = args[++i].Split(',').Select(int.Parse).ToArray();
     }
     else if (args[i] == "--types")
     {
@@ -138,6 +148,10 @@ if (sections.Contains("dmlmha"))
     {
         dmlBench.Attention(n, pos0, dmlModels);
     }
+}
+if (sections.Contains("dmlsweep"))
+{
+    dmlBench.AttentionSweep(sweepRows, sweepKeys, dmlModels);
 }
 if (sections.Contains("dmlrecord"))
 {

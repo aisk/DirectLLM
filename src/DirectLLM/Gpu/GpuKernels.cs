@@ -6,7 +6,7 @@ namespace DirectLLM.Gpu;
 /// shapes and the byte ranges the kernel will touch, picks its variant and
 /// dispatch geometry, and records it into the device's open list. Weights stay
 /// in the GGUF block layout. All activations are fp32, the KV cache fp16.</summary>
-public sealed class GpuKernels
+public sealed partial class GpuKernels
 {
     /// <summary>Bytes some kernels read past the last quant block (dword loads of
     /// 2-byte aligned Q8_0/Q6_K blocks): weight ranges must include them.</summary>
@@ -303,10 +303,6 @@ public sealed class GpuKernels
     /// single command list runs long enough to trip TDR or stall the desktop.</summary>
     public long AttentionWorkBudget { get; set; } = DefaultAttentionWorkBudget;
 
-    /// <summary>Prototype: prefill attention passes that <see cref="Gpu.DmlAttention.Applies"/> to go through
-    /// DirectML MultiheadAttention instead of the own split-K kernel (null = off, the default).</summary>
-    public DmlAttention? DmlAttention { get; set; }
-
     /// <summary>Number of attention passes the last <see cref="Attention"/> call recorded (for tests).</summary>
     public int LastAttentionPasses { get; private set; }
 
@@ -346,6 +342,10 @@ public sealed class GpuKernels
         if (n <= 0 || nHead <= 0 || pos0 < 0)
         {
             throw new ArgumentException($"attention: n {n}, heads {nHead}, pos0 {pos0}");
+        }
+        if (TryDmlAttention(q, kCache, vCache, output, n, pos0, nHead, nKv, hd))
+        {
+            return;
         }
         ulong qBytes = (ulong)nHead * (ulong)hd * 4;
         int passes = 0;
@@ -391,21 +391,6 @@ public sealed class GpuKernels
         output.Require((ulong)n * qDim * 4, "attention out");
         GpuBufferRange part = partials.Require(AttentionPartialBytes(n * nHead * chunks, hd), "attention partials")
             .Slice(0, AttentionPartialBytes(n * nHead * chunks, hd));
-        if (DmlAttention is { } dml && dml.Applies(n, pos0))
-        {
-            (int rows, int keys) = dml.Shape(n, pos0, q.Length / (qDim * 4), Math.Min(kCache.Length, vCache.Length) / (kvDim * 2));
-            if ((ulong)rows * qDim * 4 <= output.Length)
-            {
-                using GpuDevice.TimingScope dmlRegion = Region("attention.dml");
-                GpuBuffer mask = dml.Mask(rows, keys);
-                uint total = (uint)(((long)rows * keys / 4 + 255) / 256);
-                uint mx = Math.Min(total, 65535u);
-                _gpu.Dispatch(Kernel(KernelId.AttnMask), mx, (total + mx - 1) / mx, 1,
-                    [(uint)rows, (uint)keys, (uint)pos0, mx], [], [mask.Slice(0, (ulong)rows * (ulong)keys * 4)]);
-                dml.Record(q, kCache, vCache, output, mask, rows, keys);
-                return;
-            }
-        }
         float scale = 1.0f / MathF.Sqrt(hd);
         using GpuDevice.TimingScope region = Region("attention");
         _gpu.Dispatch(Kernel(KernelId.Attn, hd), (uint)nHead, (uint)chunks, (uint)n,

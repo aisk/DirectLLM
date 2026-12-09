@@ -187,6 +187,114 @@ public class PlannerTests
         Assert.True(p.TotalBytes <= p.AvailableBytes);
     }
 
+    /// <summary>A machine whose device runs DirectML attention (unprobed shapes use the estimate).</summary>
+    private static HardwareInfo DmlMachine(double vramGiB) => Machine(vramGiB, 32, Measured) with { DmlAttentionUnsupported = null };
+
+    [Fact]
+    public void DmlAttentionIsReservedWhenVramIsSpare()
+    {
+        ModelInventory inv = Inventory(36, moe: false);
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256 };
+        PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(16), ctx with { DmlAttention = DmlAttentionMode.Off });
+        PlacementPlan auto = PlacementSolver.Solve(inv, DmlMachine(16), ctx);
+        Assert.False(off.DmlAttention);
+        Assert.Equal(0UL, off.DmlAttentionBytes);
+        Assert.True(auto.DmlAttention);
+        Assert.Equal(DmlAttention.MaxRows, auto.DmlAttentionRows);
+        ulong expected = DmlAttention.EstimateTemporaryBytes(32, 4, 128, 256, 8192) + DmlAttention.MaskBytes(256, 8192);
+        Assert.Equal(expected, auto.DmlAttentionBytes);
+        Assert.Equal(off.TotalBytes + expected, auto.TotalBytes);
+        Assert.Equal(off.GpuLayers, auto.GpuLayers);
+        Assert.Contains("DirectML", auto.Describe());
+        Assert.Contains("DML attention", auto.ToString());
+
+        // Measured sizes (as probed from the device) replace the estimate.
+        HardwareInfo probed = DmlMachine(16) with { DmlAttentionBytes = new Dictionary<(int, int), ulong> { [(256, 8192)] = 100UL << 20 } };
+        Assert.Equal((100UL << 20) + DmlAttention.MaskBytes(256, 8192), PlacementSolver.Solve(inv, probed, ctx).DmlAttentionBytes);
+
+        // Unsupported devices, short contexts and CPU-only plans: off, with the reason.
+        PlacementPlan unsupported = PlacementSolver.Solve(inv, Machine(16) with { DmlAttentionUnsupported = "feature level 5.0" }, ctx);
+        Assert.False(unsupported.DmlAttention);
+        Assert.Contains("feature level", unsupported.DmlAttentionText);
+        Assert.False(PlacementSolver.Solve(inv, DmlMachine(16), ctx with { ContextSize = 1024 }).DmlAttention);
+        Assert.False(PlacementSolver.Solve(inv, DmlMachine(16), ctx with { GpuLayers = 0 }).DmlAttention);
+    }
+
+    [Fact]
+    public void DmlAttentionGivesWayToWeights()
+    {
+        ModelInventory inv = Inventory(36, moe: false);
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256 };
+        ulong r64 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 64, 8192);
+        ulong r128 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 128, 8192);
+        // A machine whose usable VRAM is what 20 layers need plus a little less than the smallest reservation.
+        PlacementPlan twenty = PlacementSolver.Solve(inv, DmlMachine(32), ctx with { DmlAttention = DmlAttentionMode.Off, GpuLayers = 20 });
+        HardwareInfo Usable(ulong bytes) => DmlMachine(0) with
+        {
+            GpuAvailable = true, VramBudget = (ulong)Math.Ceiling(bytes / PlacementSolver.BudgetFraction) + 1,
+        };
+        HardwareInfo small = Usable(twenty.TotalBytes + r64 / 2);
+
+        // Partial offload (the layers fill the VRAM): Auto keeps every layer and drops DirectML attention.
+        PlacementPlan off = PlacementSolver.Solve(inv, small, ctx with { DmlAttention = DmlAttentionMode.Off });
+        PlacementPlan auto = PlacementSolver.Solve(inv, small, ctx);
+        Assert.Equal(20, off.GpuLayers);
+        Assert.Equal(20, auto.GpuLayers);
+        Assert.False(auto.DmlAttention);
+        Assert.Contains("spare VRAM", auto.DmlAttentionNote);
+        // On: reserved like weights, at the cost of a layer.
+        PlacementPlan on = PlacementSolver.Solve(inv, small, ctx with { DmlAttention = DmlAttentionMode.On });
+        Assert.True(on.DmlAttention);
+        Assert.Equal(19, on.GpuLayers);
+        Assert.True(on.TotalBytes <= on.AvailableBytes);
+        // Explicit layers that only fit without it: On is an error naming the reservation, Auto drops it.
+        var e = Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv, small,
+            ctx with { DmlAttention = DmlAttentionMode.On, GpuLayers = 20 }));
+        Assert.Contains("DirectML attention", e.Message);
+        Assert.False(PlacementSolver.Solve(inv, small, ctx with { GpuLayers = 20 }).DmlAttention);
+
+        // Slack for a smaller row cap only: Auto steps down the ladder instead of giving up.
+        PlacementPlan stepped = PlacementSolver.Solve(inv, Usable(twenty.TotalBytes + (r64 + r128) / 2), ctx);
+        Assert.Equal(20, stepped.GpuLayers);
+        Assert.Equal(64, stepped.DmlAttentionRows);
+        Assert.Equal(r64, stepped.DmlAttentionBytes);
+    }
+
+    [Fact]
+    public void DmlAttentionKeepsExpertsFirst()
+    {
+        ModelInventory inv = Moe30B();
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256 };
+        foreach (double vram in new[] { 8.0, 12.0, 15.2, 40.0 })
+        {
+            PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(vram), ctx with { DmlAttention = DmlAttentionMode.Off });
+            PlacementPlan auto = PlacementSolver.Solve(inv, DmlMachine(vram), ctx);
+            Assert.Equal(off.GpuLayers, auto.GpuLayers);
+            Assert.Equal(off.ExpertMode, auto.ExpertMode);
+            Assert.True(auto.TotalBytes <= auto.AvailableBytes);
+            // An expert cache gives up at most the tolerance of its estimated decode speed.
+            Assert.True(auto.EstimatedTokensPerSecond >= (1 - PlacementSolver.DmlCacheTolerance) * off.EstimatedTokensPerSecond - 1e-9,
+                $"{vram} GiB: {auto.EstimatedTokensPerSecond} vs {off.EstimatedTokensPerSecond}");
+        }
+        // Resident experts with room to spare keep both.
+        PlacementPlan big = PlacementSolver.Solve(inv, DmlMachine(40), ctx);
+        Assert.Equal(ExpertMode.Resident, big.ExpertMode);
+        Assert.True(big.DmlAttention);
+    }
+
+    [Fact]
+    public void EnvironmentOverridesTheDmlAttentionMode()
+    {
+        var p = new PlacementOptions { DmlAttention = DmlAttentionMode.Off };
+        Assert.Same(p, ModelBuilder.Options.WithEnvironment(p, (null, 0)));
+        PlacementOptions on = ModelBuilder.Options.WithEnvironment(p, ("on", 2048));
+        Assert.Equal(DmlAttentionMode.On, on.DmlAttention);
+        Assert.Equal(2048, on.DmlAttentionMinKeys);
+        PlacementOptions auto = ModelBuilder.Options.WithEnvironment(p, ("auto", 0));
+        Assert.Equal(DmlAttentionMode.Auto, auto.DmlAttention);
+        Assert.Equal(DmlAttention.DefaultMinKeys, auto.DmlAttentionMinKeys);
+    }
+
     [Fact]
     public void LoadWarningsFlagOverBudgetUsage()
     {

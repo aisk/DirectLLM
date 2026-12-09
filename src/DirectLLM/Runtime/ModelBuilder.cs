@@ -30,6 +30,40 @@ public static class ModelBuilder
 
         public Action<string>? Log { get; init; }
 
+        /// <summary><paramref name="placement"/> with the DLLM_DML_ATTENTION override (mode "auto" / "on" / "off",
+        /// and a minimum key count when it was a number) applied.</summary>
+        public static PlacementOptions WithEnvironment(PlacementOptions placement, (string? Mode, int MinKeys) env) =>
+            env.Mode is null
+                ? placement
+                : placement with
+                {
+                    DmlAttention = Enum.Parse<DmlAttentionMode>(env.Mode, ignoreCase: true),
+                    DmlAttentionMinKeys = env.MinKeys > 0 ? env.MinKeys : placement.DmlAttentionMinKeys,
+                };
+
+        /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
+        /// runs) unless DirectML attention is off, with descriptors for its binding sets.</summary>
+        public GpuDeviceOptions DeviceOptions(ModelConfig config) => new()
+        {
+            AdapterIndex = Placement.AdapterIndex,
+            EnableDirectML = Placement.DmlAttention != DmlAttentionMode.Off,
+            DirectMLOptional = true,
+            DmlDescriptorCapacity = Placement.DmlAttention != DmlAttentionMode.Off
+                ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity
+                : 4096,
+        };
+
+        /// <summary>DirectML attention settings for <paramref name="gpuLayers"/> GPU layers (a binding set per layer and
+        /// query offset, per planned session).</summary>
+        public DmlAttentionOptions AttentionOptions(ModelConfig config, int gpuLayers, PlacementPlan? plan) => new()
+        {
+            MinKeys = Placement.DmlAttentionMinKeys,
+            RowCap = plan is { DmlAttention: true } ? plan.DmlAttentionRows : DmlAttention.MaxRows,
+            MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
+            BindingSets = Math.Max(8, 2 * Math.Max(1, gpuLayers) * Math.Max(1, Placement.Sessions)),
+            Log = Log,
+        };
+
         /// <summary>The solver's inputs for a plan with GPU layers.</summary>
         public PlanOptions PlanOptions => new() { Placement = Placement, ContextSize = ContextSize, MaxBatch = MaxBatch };
 
@@ -46,10 +80,11 @@ public static class ModelBuilder
             MaxBatch = MaxBatch,
         };
 
-        /// <summary>The engine's mapping: context clamped to [16, the model's training context], threads resolved.</summary>
+        /// <summary>The engine's mapping: context clamped to [16, the model's training context], threads resolved,
+        /// DLLM_DML_ATTENTION applied over the DirectML attention options.</summary>
         public static Options From(EngineOptions options, ModelConfig config, Action<string>? log) => new()
         {
-            Placement = options.Placement,
+            Placement = WithEnvironment(options.Placement, EnvKnobs.DmlAttention),
             ContextSize = Math.Clamp(options.ContextSize, 16, config.ContextLength),
             MaxBatch = options.BatchSize,
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
@@ -79,7 +114,7 @@ public static class ModelBuilder
             return PlanCpu(file, options);
         }
         PlacementOptions po = options.Placement;
-        using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = po.AdapterIndex });
+        using var device = new GpuDevice(options.DeviceOptions(ModelConfig.FromGguf(file)));
         using IDisposable? hog = po.VramHog > 0 ? device.HoldVideoMemory((ulong)po.VramHog) : null;
         return Plan(file, options, device);
     }
@@ -90,6 +125,10 @@ public static class ModelBuilder
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path);
+        if (options.Placement.DmlAttention != DmlAttentionMode.Off)
+        {
+            hw = hw.WithDmlAttention(device, inventory.Config, options.ContextSize);
+        }
         return new PlanReport(inventory, hw, options.PlanOptions);
     }
 
@@ -109,11 +148,7 @@ public static class ModelBuilder
         Action<string> log = options.Log ?? (_ => { });
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         PlacementOptions po = options.Placement;
-        var device = new GpuDevice(new GpuDeviceOptions
-        {
-            AdapterIndex = po.AdapterIndex, EnableDirectML = EnvKnobs.DmlAttentionMinKeys > 0,
-            DmlDescriptorCapacity = EnvKnobs.DmlAttentionMinKeys > 0 ? 1 << 18 : 4096,
-        });
+        var device = new GpuDevice(options.DeviceOptions(config));
         IDisposable? hog = null;
         GpuBackend? gpu = null;
         CpuBackend? cpu = null;
@@ -146,6 +181,15 @@ public static class ModelBuilder
 
             gpu = new GpuBackend(device, config, options.MaxBatch, hog);
             hog = null; // owned by the backend now
+            if (placement.DmlAttention)
+            {
+                gpu.Kernels.DmlAttention = new DmlAttention(device, config.HeadCount, config.HeadCountKv,
+                    config.HeadDim, options.AttentionOptions(config, placement.GpuLayers, placement));
+            }
+            if (po.DmlAttention != DmlAttentionMode.Off)
+            {
+                log($"GPU: prefill attention: {placement.DmlAttentionText}");
+            }
             cpu = new CpuBackend(config, threads);
             int n = placement.GpuLayers;
             if (config.IsMoe && placement.ExpertSource == ExpertSource.Arena)
