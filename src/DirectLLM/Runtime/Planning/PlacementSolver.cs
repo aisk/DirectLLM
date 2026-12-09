@@ -317,8 +317,9 @@ public static partial class PlacementSolver
         ModelConfig c = inv.Config;
         int layers = c.LayerCount;
         int maxBatch = Math.Max(1, o.MaxBatch);
-        // KV is per session: reserve it for every session the caller plans to keep at once.
-        ulong kvPerLayer = GpuKvLayer.BytesFor(o.ContextSize, c.KvDim) * (ulong)Math.Max(1, o.Sessions);
+        // KV (and a hybrid model's recurrent state) is per session: reserve it for every session the caller plans to
+        // keep at once.
+        ulong Kv(int n) => inv.SessionBytes(n, o.ContextSize, o.Sessions);
         ulong scratch = ScratchBytes(c, maxBatch, o.ContextSize);
         ulong headBuffers = inv.HeadBufferBytes(maxBatch);
         ulong available = hw.GpuAvailable ? hw.UsableVram : 0;
@@ -355,7 +356,7 @@ public static partial class PlacementSolver
         string? streamNote = null, streamReason = null;
 
         ulong Need(int n, bool withHead) =>
-            Weights(n, withHead) + (ulong)n * kvPerLayer + (n > 0 ? scratch + dmlBytes : 0) +
+            Weights(n, withHead) + Kv(n) + (n > 0 ? scratch + dmlBytes : 0) +
             (n > 0 && n < layers ? streamBytes : 0);
 
         int Fit()
@@ -581,7 +582,7 @@ public static partial class PlacementSolver
             ExpertSlotBytes = slotBytes,
             WeightBytes = weights,
             ExpertVramBytes = expertVram,
-            KvBytes = (ulong)count * kvPerLayer,
+            KvBytes = Kv(count),
             ScratchBytes = count > 0 ? scratch : 0,
             AvailableBytes = available,
             RamBytes = ramBytes,

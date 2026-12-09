@@ -25,7 +25,7 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
         return gpu.Readback<float>(b, count);
     }
 
-    public static TheoryData<GgmlType> MatTypes => new() { GgmlType.F32, GgmlType.F16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q6_K };
+    public static TheoryData<GgmlType> MatTypes => new() { GgmlType.F32, GgmlType.F16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K };
 
     [SkippableTheory]
     [MemberData(nameof(MatTypes))]
@@ -106,7 +106,7 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 
-    public static TheoryData<GgmlType> GemmTileTypes => new() { GgmlType.F32, GgmlType.F16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q6_K };
+    public static TheoryData<GgmlType> GemmTileTypes => new() { GgmlType.F32, GgmlType.F16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K };
 
     /// <summary>Every GEMM tile and split-K factor against a CPU reference on odd shapes (partial M and N tiles,
     /// split lengths that don't divide n_in), plain and accumulating.</summary>

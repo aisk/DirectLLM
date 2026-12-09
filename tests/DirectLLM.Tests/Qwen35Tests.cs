@@ -320,36 +320,61 @@ public class Qwen35TemplateTests
     }
 }
 
-public sealed class Qwen35Fixture : IDisposable
+public class Qwen35Fixture : IDisposable
 {
-    public Engine? Engine { get; }
+    private readonly Lazy<Engine?> _engine;
 
-    public Qwen35Fixture()
+    public Qwen35Fixture() : this(ComputeBackend.Cpu)
     {
-        if (File.Exists(TestModels.Qwen35_08B))
-        {
-            Engine = Engine.Load(TestModels.Qwen35_08B, new EngineOptions { ContextSize = 512, BatchSize = 64, Backend = ComputeBackend.Cpu });
-        }
     }
 
-    public Engine Require()
+    protected Qwen35Fixture(ComputeBackend backend)
+    {
+        // Loaded on first use, so a GPU fixture of a skipped class does not touch the device.
+        _engine = new(() => File.Exists(TestModels.Qwen35_08B)
+            ? Engine.Load(TestModels.Qwen35_08B, new EngineOptions { ContextSize = 512, BatchSize = 64, Backend = backend })
+            : null);
+    }
+
+    public Engine? Engine => _engine.Value;
+
+    public virtual Engine Require()
     {
         Skip.If(Engine == null, $"{TestModels.Qwen35_08B} not found");
         return Engine!;
     }
 
-    public void Dispose() => Engine?.Dispose();
+    public void Dispose()
+    {
+        if (_engine.IsValueCreated)
+        {
+            _engine.Value?.Dispose();
+        }
+    }
+}
+
+/// <summary>Qwen3.5-0.8B with every layer on the GPU.</summary>
+public sealed class Qwen35GpuFixture() : Qwen35Fixture(ComputeBackend.Gpu)
+{
+    public override Engine Require()
+    {
+        GpuGate.Require();
+        Engine e = base.Require();
+        Assert.Equal(ComputeBackend.Gpu, e.Backend);
+        return e;
+    }
 }
 
 /// <summary>Qwen3.5-0.8B (qwen35) on the CPU: tokenizer, logits against llama.cpp, and the session's handling of the
-/// recurrent state (prefix reuse through checkpoints, rollback after a cancelled prefill).</summary>
+/// recurrent state (<see cref="Qwen35SessionTests"/>).</summary>
 [Trait("Category", "Model")]
-public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output) : IClassFixture<Qwen35Fixture>
+public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output)
+    : Qwen35SessionTests(fixture, output), IClassFixture<Qwen35Fixture>
 {
     [SkippableFact]
     public void ConfigAndLayerPattern()
     {
-        Engine engine = fixture.Require();
+        Engine engine = Fixture.Require();
         ModelConfig c = engine.Config;
         Assert.True(c.IsHybrid);
         Assert.Equal(24, c.LayerCount); // block_count 25 minus the MTP layer
@@ -363,7 +388,7 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output) :
     [SkippableFact]
     public void TokenizerMatchesLlamaTokenize()
     {
-        Engine engine = fixture.Require();
+        Engine engine = Fixture.Require();
         using FileStream s = File.OpenRead(TestModels.DataFile("tokenizer_qwen35.json"));
         var failures = new List<string>();
         foreach (JsonElement e in JsonDocument.Parse(s).RootElement.EnumerateArray())
@@ -384,33 +409,32 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output) :
     [SkippableFact]
     public void TeacherForcedLogits()
     {
-        fixture.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_08B, 256, 2);
+        Fixture.Require();
+        ParityReport r = ParityTests.Run(Output, TestModels.Qwen35_08B, 256, 2);
         Assert.True(r.Top1Agreement >= 0.97, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
         Assert.True(r.MeanKl < 5e-3, r.ToString());
     }
 
-    [SkippableFact]
-    public void GpuRequestRunsOnTheCpu()
-    {
-        fixture.Require();
-        var logs = new List<string>();
-        using Engine e = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 64, Backend = ComputeBackend.Gpu, Log = logs.Add });
-        Assert.Equal(ComputeBackend.Cpu, e.Backend);
-        Assert.Contains(logs, l => l.Contains("CPU only"));
-        Assert.Throws<NotSupportedException>(() => Engine.Plan(TestModels.Qwen35_08B));
-    }
+}
 
-    private float MaxDiff(float[] a, float[] b) => a.Zip(b).Max(p => MathF.Abs(p.First - p.Second));
+/// <summary>The session's handling of the recurrent state (prefix reuse through checkpoints, chat continuation,
+/// rollback after a cancelled prefill) and a greedy answer, on the CPU (<see cref="Qwen35ModelTests"/>) and on the
+/// GPU (<see cref="Qwen35GpuModelTests"/>).</summary>
+public abstract class Qwen35SessionTests(Qwen35Fixture fixture, ITestOutputHelper output)
+{
+    protected Qwen35Fixture Fixture { get; } = fixture;
+
+    protected ITestOutputHelper Output { get; } = output;
+
+    private static float MaxDiff(float[] a, float[] b) => a.Zip(b).Max(p => MathF.Abs(p.First - p.Second));
 
     /// <summary>A new prompt sharing a prefix resumes from the latest checkpoint at or before the common prefix
     /// (the recurrent state cannot drop tokens), and gives the logits of a fresh evaluation.</summary>
     [SkippableFact]
     public void SyncResumesFromACheckpoint()
     {
-        Engine engine = fixture.Require();
+        Engine engine = Fixture.Require();
         List<int> a = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 4)) + "Then it");
         List<int> b = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 4)) + "A slow green turtle");
         int lcp = a.Zip(b).TakeWhile(p => p.First == p.Second).Count();
@@ -423,7 +447,7 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output) :
         int expectedReuse = Enumerable.Range(1, head / 64).Select(k => k * 64).Append(head).Append(0)
             .Where(p => p <= lcp).Max();
         float[] incremental = s.Sync(b, out reused);
-        output.WriteLine($"prompt {a.Count} tokens, common prefix {lcp}, reused {reused}");
+        Output.WriteLine($"prompt {a.Count} tokens, common prefix {lcp}, reused {reused}");
         Assert.Equal(expectedReuse, reused);
         Assert.Equal(b, s.Tokens);
         Assert.Equal(b.Count, s.Kv.Length);
@@ -449,7 +473,7 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output) :
     [SkippableFact]
     public async Task ChatContinuationReusesThePrompt()
     {
-        Engine engine = fixture.Require();
+        Engine engine = Fixture.Require();
         using Session s = engine.CreateSession();
         var options = new ChatOptions { EnableThinking = false, Generation = new GenerationOptions { MaxTokens = 16, RenderSpecial = false } };
         ChatMessage[] turn1 = [ChatMessage.User("Name a color.")];
@@ -463,7 +487,7 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output) :
         await foreach (TokenPiece _ in s.ChatAsync(turn2, SamplingOptions.Greedy, options))
         {
         }
-        output.WriteLine($"reply '{reply}', prompt 1: {prompt1} tokens, turn 2 reused {s.LastStats.ReusedTokens}");
+        Output.WriteLine($"reply '{reply}', prompt 1: {prompt1} tokens, turn 2 reused {s.LastStats.ReusedTokens}");
         Assert.Equal(prompt1 - Session.RecurrentCheckpointTail, s.LastStats.ReusedTokens);
     }
 
@@ -472,7 +496,7 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output) :
     [SkippableFact]
     public void CancelledPrefillRollsTheStateBack()
     {
-        Engine engine = fixture.Require();
+        Engine engine = Fixture.Require();
         List<int> prompt = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 15)));
         int batch = engine.Model.MaxBatch;
         Assert.True(prompt.Count > 2 * batch, $"{prompt.Count} tokens");
@@ -506,12 +530,12 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output) :
     [SkippableFact]
     public void GreedyAnswer()
     {
-        Engine engine = fixture.Require();
+        Engine engine = Fixture.Require();
         using Session s = engine.CreateSession();
         List<int> prompt = s.BuildChatPrompt([ChatMessage.User("What is the capital of France? Answer in one word.")], enableThinking: false);
         string text = string.Concat(s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 8, RenderSpecial = false })
             .Select(p => p.Text));
-        output.WriteLine(text);
+        Output.WriteLine(text);
         Assert.Contains("Paris", text);
     }
 }

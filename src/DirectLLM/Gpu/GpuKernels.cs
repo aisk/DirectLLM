@@ -46,7 +46,8 @@ public sealed partial class GpuKernels
     private enum KernelId
     {
         MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
-        MoeCombine, MoeMap, AttnMask, GemmReduce, Zero,
+        MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnChunk, GdnNormGate,
+        GatedQkNormRope, SigmoidGate,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -87,17 +88,29 @@ public sealed partial class GpuKernels
         KernelId.MoeMap => _gpu.GetKernel("moe_map.hlsl"),
         KernelId.AttnMask => _gpu.GetKernel("attn_mask.hlsl"),
         KernelId.Zero => _gpu.GetKernel("zero.hlsl"),
+        _ => BuildQwen35(k),
+    };
+
+    private ComputeKernel BuildQwen35(KernelKey k) => k.Id switch
+    {
+        KernelId.GdnConv => _gpu.GetKernel("gdn_conv.hlsl", Defines(("KERNEL", k.A))),
+        KernelId.GdnPrep => _gpu.GetKernel("gdn_prep.hlsl", Defines(("D", k.A))),
+        KernelId.GdnRecurrent => _gpu.GetKernel("gdn_recurrent.hlsl", Defines(("D", k.A), ("LANES", k.B))),
+        KernelId.GdnChunk => _gpu.GetKernel("gdn_chunk.hlsl", Defines(("D", k.A), ("C", k.B))),
+        KernelId.GdnNormGate => _gpu.GetKernel("gdn_norm_gate.hlsl", Defines(("D", k.A))),
+        KernelId.GatedQkNormRope => _gpu.GetKernel("gated_qk_norm_rope.hlsl", Defines(("HD", k.A), ("ROPE", k.B))),
+        KernelId.SigmoidGate => _gpu.GetKernel("sigmoid_gate.hlsl"),
         _ => throw new ArgumentOutOfRangeException(nameof(k)),
     };
 
     /// <summary>Weight types with GPU matvec/GEMM kernels.</summary>
     public static bool SupportsMatMul(GgmlType type) =>
-        type is GgmlType.F32 or GgmlType.F16 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q6_K;
+        type is GgmlType.F32 or GgmlType.F16 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K;
 
     /// <summary>Row length granularity per type (n_in must be a multiple).</summary>
     public static int RowGranularity(GgmlType type) => type switch
     {
-        GgmlType.Q4_K or GgmlType.Q6_K => 256,
+        GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K => 256,
         _ => 32,
     };
 
@@ -123,7 +136,7 @@ public sealed partial class GpuKernels
     public const int MaxGemmSplits = 64;
 
     private static readonly string[] MatVecFiles =
-        ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl"];
+        ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl", "matvec_q5_k.hlsl"];
 
     /// <summary>Matvec file (index into <see cref="MatVecFiles"/>), work unit in elements and the WTYPE id of the
     /// GEMM / expert kernels.</summary>
@@ -134,6 +147,7 @@ public sealed partial class GpuKernels
         GgmlType.Q8_0 => (2, 32, 8),
         GgmlType.Q4_K => (3, 64, 12),
         GgmlType.Q6_K => (4, 64, 14),
+        GgmlType.Q5_K => (5, 64, 13),
         _ => throw new NotSupportedException($"no GPU matmul for {type}"),
     };
 

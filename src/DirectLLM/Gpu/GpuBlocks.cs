@@ -21,7 +21,7 @@ public readonly record struct GpuWeight(string Name, GgmlType Type, int Cols, in
     {
         if (!GpuKernels.SupportsMatMul(t.Type))
         {
-            throw new NotSupportedException($"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, Q8_0, Q4_K, Q6_K)");
+            throw new NotSupportedException($"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, Q8_0, Q4_K, Q5_K, Q6_K)");
         }
         if (cols % GpuKernels.RowGranularity(t.Type) != 0)
         {
@@ -183,18 +183,14 @@ public sealed class GpuFfnBlock : IBlockExecutor
         Layer = layer;
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
-        _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + "ffn_norm.weight");
+        _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + c.FfnNormName);
         _gate = GpuWeight.Upload(backend, f, p + "ffn_gate.weight", c.EmbeddingLength, c.FeedForwardLength);
         _up = GpuWeight.Upload(backend, f, p + "ffn_up.weight", c.EmbeddingLength, c.FeedForwardLength);
         _down = GpuWeight.Upload(backend, f, p + "ffn_down.weight", c.FeedForwardLength, c.EmbeddingLength);
     }
 
-    public static ulong WeightBytes(GgufFile f, int layer)
-    {
-        string p = $"blk.{layer}.";
-        return new[] { "ffn_norm", "ffn_gate", "ffn_up", "ffn_down" }
-            .Aggregate(0UL, (s, n) => s + GpuArena.Footprint((ulong)f.GetTensor(p + n + ".weight").ByteSize));
-    }
+    public static ulong WeightBytes(GgufFile f, ModelConfig c, int layer) =>
+        ArenaRequests(f, c, layer).Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
 
     /// <summary>Weight-arena requests of this block in upload order (raw bytes).</summary>
     public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)

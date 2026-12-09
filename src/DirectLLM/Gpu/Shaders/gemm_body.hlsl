@@ -52,6 +52,23 @@ void dequant8(uint row, uint k0, uint part, out float4 lo, out float4 hi)
     bool high = (s & 1u) != 0;
     lo = scale * (high ? hi_nibbles(q.x) : lo_nibbles(q.x)) - bias;
     hi = scale * (high ? hi_nibbles(q.y) : lo_nibbles(q.y)) - bias;
+#elif WTYPE == 13
+    uint nb = K / 256u;
+    uint b = k0 / 256u;
+    uint s = (k0 % 256u) / 32u;
+    uint base = WB + (row * nb + b) * 176u;
+    uint4 h = wld4(base);
+    float sc, m;
+    scale_min_k4(s, h.yzw, sc, m);
+    float scale = half_lo(h.x) * sc;
+    float bias = half_hi(h.x) * m;
+    uint2 q = wld2(base + 48u + 32u * (s / 2u) + part * 8u);
+    uint2 qh = wld2(base + 16u + part * 8u);
+    bool high = (s & 1u) != 0;
+    uint q0 = ((high ? (q.x >> 4) : q.x) & 0x0F0F0F0Fu) | (((qh.x >> s) & 0x01010101u) << 4);
+    uint q1 = ((high ? (q.y >> 4) : q.y) & 0x0F0F0F0Fu) | (((qh.y >> s) & 0x01010101u) << 4);
+    lo = scale * u8x4(q0) - bias;
+    hi = scale * u8x4(q1) - bias;
 #else // Q6_K
     uint nb = K / 256u;
     uint b = k0 / 256u;

@@ -257,12 +257,7 @@ public sealed class Engine : IDisposable
     {
         Transformer? model = null;
         PlacementPlan? placement = null;
-        if (Config.IsHybrid && ModelBuilder.UsesGpu(requested, Options.GpuLayers))
-        {
-            // Phase 1 of Qwen3.5 support: the Gated DeltaNet layers have no GPU kernels yet.
-            _log($"note: '{Config.Architecture}' (Gated DeltaNet hybrid) runs on the CPU only for now; ignoring the GPU");
-        }
-        else if (ModelBuilder.UsesGpu(requested, Options.GpuLayers))
+        if (ModelBuilder.UsesGpu(requested, Options.GpuLayers))
         {
             try
             {

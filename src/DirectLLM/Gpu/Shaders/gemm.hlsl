@@ -7,7 +7,7 @@
 // Q8_0 block, one Q4_K sub-block, one Q6_K scale pair); both tiles are staged
 // in groupshared memory, the W tile dequantized on the way in.
 //
-// Defines: WTYPE (ggml type id: 0 F32, 1 F16, 8 Q8_0, 12 Q4_K, 14 Q6_K),
+// Defines: WTYPE (ggml type id: 0 F32, 1 F16, 8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K),
 // BM (16, 32, 64 or 128), BN (64 or 128), ACC (1 = Y += result),
 // SPLITK (1 = split-K: group z sums k in [z * KS, (z + 1) * KS) and writes its
 // partial result to Y + z * M * N floats; gemm_reduce.hlsl adds the parts).
@@ -44,7 +44,7 @@
 #if BN % 64 != 0 || BN > 128
 #error BN must be 64 or 128 (W tiles load 64 rows per pass)
 #endif
-#if WTYPE != 0 && WTYPE != 1 && WTYPE != 8 && WTYPE != 12 && WTYPE != 14
+#if WTYPE != 0 && WTYPE != 1 && WTYPE != 8 && WTYPE != 12 && WTYPE != 13 && WTYPE != 14
 #error unsupported WTYPE
 #endif
 

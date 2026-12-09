@@ -130,4 +130,34 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
         Assert.True(r.Top1Agreement >= 0.97, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
     }
+
+    /// <summary>Qwen3.5-0.8B (Gated DeltaNet hybrid): every layer on the GPU, and 14 (a mix of DeltaNet and
+    /// attention layers) with a CPU suffix. Thresholds of the CPU path (<see cref="Qwen35ModelTests.TeacherForcedLogits"/>).</summary>
+    [SkippableTheory]
+    [InlineData(-1)]
+    [InlineData(14)]
+    public void Qwen35_08B_TeacherForcedLogits(int gpuLayers)
+    {
+        gpu.Require();
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_08B, 256, 2, ComputeBackend.Gpu, gpuLayers);
+        Assert.True(r.Top1Agreement >= 0.97, r.ToString());
+        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        Assert.True(r.MeanKl < 5e-3, r.ToString());
+    }
+
+    /// <summary>Qwen3.5-9B Q4_K_M (Q5_K matrices, separate attn_qkv / attn_gate, 32 value heads over 16 key
+    /// heads). Slow: set DLLM_SLOW_TESTS=1. The top-1 bound is lower than Qwen3-8B's: the CPU path agrees with
+    /// llama.cpp on the same 127 positions only to about the same degree (see docs/research/qwen35.md).</summary>
+    [Trait("Category", "Slow")]
+    [SkippableTheory]
+    [InlineData(-1)]
+    [InlineData(18)]
+    public void Qwen35_9B_TeacherForcedLogits(int gpuLayers)
+    {
+        Slow.Require();
+        gpu.Require();
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_9B, 256, 1, ComputeBackend.Gpu, gpuLayers);
+        Assert.True(r.Top1Agreement >= 0.94, r.ToString());
+        Assert.True(r.MedianKl < 1e-3, r.ToString());
+    }
 }

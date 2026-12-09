@@ -46,11 +46,21 @@ public static class GpuModel
     private static void CheckLayerTypes(GgufFile file, ModelConfig config, int layer)
     {
         string p = $"blk.{layer}.";
-        var names = new List<string> { "attn_q", "attn_k", "attn_v", "attn_output" };
-        names.AddRange(config.IsMoe ? ["ffn_gate_inp"] : ["ffn_gate", "ffn_up", "ffn_down"]);
+        var names = new List<string>();
+        if (config.Linear is { } lc)
+        {
+            GpuDeltaNetBlock.CheckShapes(lc);
+            names.AddRange(GpuQwen35Blocks.MatrixNames(file, config, layer));
+        }
+        else
+        {
+            names.AddRange(new[] { "attn_q", "attn_k", "attn_v", "attn_output" }.Select(n => p + n + ".weight"));
+        }
+        names.AddRange((config.IsMoe ? ["ffn_gate_inp"] : new[] { "ffn_gate", "ffn_up", "ffn_down" })
+            .Select(n => p + n + ".weight"));
         foreach (string n in names)
         {
-            GgufTensor t = file.GetTensor(p + n + ".weight");
+            GgufTensor t = file.GetTensor(n);
             GpuWeight.CheckSupported(t, checked((int)t.Ne(0)));
         }
     }
