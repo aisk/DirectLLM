@@ -39,7 +39,7 @@ public abstract class QwenArchitecture : IModelArchitecture
         onGpu ? new GpuOutputHead(b.RequireGpu(), b.File) : new CpuOutputHead(b.Cpu, b.File);
 
     /// <summary>Qwen3's recommended presets (<see cref="SamplingOptions.Qwen3Thinking"/>,
-    /// <see cref="SamplingOptions.Qwen3NoThinking"/>); every family uses them for now.</summary>
+    /// <see cref="SamplingOptions.Qwen3NoThinking"/>); later families override them with their model cards'.</summary>
     public virtual SamplingOptions DefaultSampling(bool thinking) =>
         thinking ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking;
 
@@ -81,6 +81,11 @@ public sealed class Qwen35Architecture : QwenArchitecture
         onGpu ? GpuQwen35Blocks.Create(b.RequireGpu(), b.File, layer) : Qwen35Blocks.CreateCpu(b.Cpu, b.File, layer);
 
     public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Qwen35;
+
+    /// <summary>The Qwen3.5 model card's general-task presets (<see cref="SamplingOptions.Qwen35Thinking"/>,
+    /// <see cref="SamplingOptions.Qwen35NoThinking"/>).</summary>
+    public override SamplingOptions DefaultSampling(bool thinking) =>
+        thinking ? SamplingOptions.Qwen35Thinking : SamplingOptions.Qwen35NoThinking;
 }
 
 /// <summary>Qwen4 (<c>qwen4exp</c>): the Qwen3.5 hybrid under hyper-connections (a multi-stream residual mixed into
@@ -114,4 +119,9 @@ public sealed class Qwen4Architecture : QwenArchitecture
         onGpu ? new GpuQwen4Head(b.RequireGpu(), b.File) : new CpuQwen4Head(b.Cpu, b.File);
 
     public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Qwen4;
+
+    /// <summary>The Qwen4 model card's presets (<see cref="SamplingOptions.Qwen4Thinking"/>,
+    /// <see cref="SamplingOptions.Qwen4NoThinking"/>); thinking off is reasoning effort off.</summary>
+    public override SamplingOptions DefaultSampling(bool thinking) =>
+        thinking ? SamplingOptions.Qwen4Thinking : SamplingOptions.Qwen4NoThinking;
 }
