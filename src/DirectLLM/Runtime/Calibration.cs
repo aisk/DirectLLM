@@ -19,7 +19,9 @@ public sealed record SsdCalibration(string Volume, string Name, double Sequentia
 /// <summary>Quick hardware calibration for the planner (about a second or two): GPU matvec bandwidth, CPU dot
 /// bandwidth with the configured threads, upload bandwidth through the staging path, a submit/fence round trip and
 /// the cost of small dependent dispatches. Results are cached under %LOCALAPPDATA%\DirectLLM\calibration, keyed by
-/// adapter, driver, CPU and thread count; missing or unreadable caches fall back to <see cref="CostModel.Default"/>.
+/// adapter, driver, CPU and thread count (CPU-only planning uses any calibration of this CPU and thread count, see
+/// <see cref="TryLoad"/>; SSD rates are cached per volume); missing or unreadable caches fall back to
+/// <see cref="CostModel.Default"/>.
 /// GPU work is split into short submissions (the GPU drives the desktop).</summary>
 public static unsafe class HardwareCalibration
 {
@@ -32,7 +34,7 @@ public static unsafe class HardwareCalibration
     /// <summary>The key of a machine configuration: adapter + driver + CPU + threads.</summary>
     public static string KeyFor(GpuDevice? device, int threads) =>
         $"{(device is null ? "no-gpu" : $"{device.AdapterName} [{device.AdapterId}] driver {device.DriverVersion}")} | " +
-        $"{CpuName()} | {threads} threads";
+        CpuKeyFor(threads);
 
     private static string PathFor(string key)
     {
@@ -40,19 +42,59 @@ public static unsafe class HardwareCalibration
         return Path.Combine(CacheDirectory, Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".json");
     }
 
-    /// <summary>The cached calibration for this configuration, or null.</summary>
+    /// <summary>The CPU part of a key (CPU + threads): what a CPU-only configuration depends on.</summary>
+    private static string CpuKeyFor(int threads) => $"{CpuName()} | {threads} threads";
+
+    /// <summary>The cached calibration for this configuration, or null. Without a device (CPU-only planning and
+    /// loading) every calibration of this CPU and thread count qualifies, the most recent first: the no-GPU key, or a
+    /// GPU key written by <c>dllm calibrate</c> on a machine with a GPU (its CPU and SSD rates were measured on
+    /// this machine; its GPU rates are not used without GPU layers).</summary>
     public static CostModel? TryLoad(GpuDevice? device, int threads)
     {
         string key = KeyFor(device, threads);
+        if (device is not null)
+        {
+            return Read(PathFor(key), key);
+        }
+        string cpuKey = " | " + CpuKeyFor(threads);
+        CostModel? best = Read(PathFor(key), key);
         try
         {
-            string path = PathFor(key);
+            if (!System.IO.Directory.Exists(CacheDirectory))
+            {
+                return best;
+            }
+            foreach (string path in System.IO.Directory.EnumerateFiles(CacheDirectory, "*.json"))
+            {
+                if (Path.GetFileName(path).StartsWith("ssd-", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                if (Read(path, null) is { } m && m.Key.EndsWith(cpuKey, StringComparison.Ordinal) &&
+                    PathFor(m.Key) == path && (best is null || m.MeasuredUtc > best.MeasuredUtc))
+                {
+                    best = m;
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Keep what was found.
+        }
+        return best;
+    }
+
+    /// <summary>A plausible calibration from <paramref name="path"/> (with <paramref name="key"/>, if given), or null.</summary>
+    private static CostModel? Read(string path, string? key)
+    {
+        try
+        {
             if (!File.Exists(path))
             {
                 return null;
             }
             CostModel? m = JsonSerializer.Deserialize<CostModel>(File.ReadAllText(path));
-            return m is not null && m.Key == key && m.Calibrated && Plausible(m) ? m : null;
+            return m is not null && (key is null || m.Key == key) && m.Calibrated && Plausible(m) ? m : null;
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {

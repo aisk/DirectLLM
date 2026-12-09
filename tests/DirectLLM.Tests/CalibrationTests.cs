@@ -125,6 +125,54 @@ public class CalibrationTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void CpuOnlyProbeUsesThisCpusGpuCalibration()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"dllm-cal-{Guid.NewGuid():N}");
+        string? old = HardwareCalibration.Directory;
+        HardwareCalibration.Directory = dir;
+        string file = PatternFile(4096);
+        try
+        {
+            string cpu = HardwareCalibration.CpuName();
+            static DateTime At(int month) => new(2026, month, 1, 0, 0, 0, DateTimeKind.Utc);
+            // What `dllm calibrate` writes on a machine with a GPU (older caches kept the SSD rates in it).
+            CostModel gpu = Measured with
+            {
+                Key = $"Some GPU [1002:73bf] driver 1 | {cpu} | 3 threads",
+                MeasuredUtc = At(6),
+                SsdRandomBandwidth = 0.56e9,
+                SsdVolume = CostModel.VolumeRoot(file),
+            };
+            HardwareCalibration.Save(gpu);
+            HardwareCalibration.Save(Measured with { Key = $"Older GPU [1] driver 0 | {cpu} | 3 threads", MeasuredUtc = At(1) });
+            HardwareCalibration.Save(Measured with { Key = $"Newer GPU [2] driver 2 | {cpu} | 4 threads", MeasuredUtc = At(9) });
+            HardwareCalibration.Save(Measured with { Key = "Newer GPU [2] driver 2 | Another CPU | 3 threads", MeasuredUtc = At(9) });
+            // An older no-GPU calibration does not shadow the newer one of the same CPU.
+            HardwareCalibration.Save(Measured with { Key = HardwareCalibration.KeyFor(null, 3), MeasuredUtc = At(2) });
+
+            Assert.Equal(gpu, HardwareCalibration.TryLoad(null, 3));
+            CostModel probed = HardwareInfo.Probe(null, 3, file).Cost;
+            Assert.True(probed.Calibrated);
+            Assert.True(probed.SsdCalibrated);
+            Assert.Equal(0.56e9, probed.SsdRandomBandwidth);
+            Assert.Null(HardwareCalibration.TryLoad(null, 5)); // another thread count still needs its own run
+
+            CostModel noGpu = Measured with { Key = HardwareCalibration.KeyFor(null, 3), MeasuredUtc = At(12) };
+            HardwareCalibration.Save(noGpu);
+            Assert.Equal(noGpu, HardwareCalibration.TryLoad(null, 3)); // the most recent one wins
+        }
+        finally
+        {
+            HardwareCalibration.Directory = old;
+            File.Delete(file);
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, true);
+            }
+        }
+    }
+
+    [Fact]
     public void SsdCalibrationAppliesToItsVolumeOnly()
     {
         CostModel m = CostModel.Default with { SsdRandomBandwidth = 123e6, SsdVolume = "D:\\" };
