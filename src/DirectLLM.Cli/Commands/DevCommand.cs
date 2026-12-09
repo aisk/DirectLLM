@@ -2,7 +2,9 @@ using System.CommandLine;
 using System.Diagnostics;
 using System.Text;
 using DirectLLM.Gguf;
+using DirectLLM.Gpu;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Memory;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Cli.Commands;
@@ -12,9 +14,11 @@ internal static class DevCommand
 {
     public static Command Create()
     {
-        var cmd = new Command("dev", "Developer tools (tokenize, parity)") { Hidden = true };
+        var cmd = new Command("dev", "Developer tools (tokenize, parity, memory, hog)") { Hidden = true };
         cmd.Subcommands.Add(Tokenize());
         cmd.Subcommands.Add(Parity());
+        cmd.Subcommands.Add(Memory());
+        cmd.Subcommands.Add(Hog());
         // The help of a hidden command prints nothing, so `dllm dev` lists the tools itself.
         cmd.SetAction(_ =>
         {
@@ -67,6 +71,84 @@ internal static class DevCommand
             var sw = Stopwatch.StartNew();
             ParityReport report = LogitsParity.Compare(engine, reference, r.GetValue(chunks));
             Console.WriteLine($"{report} ({sw.Elapsed.TotalSeconds:F1}s)");
+        });
+        return cmd;
+    }
+
+    private static Command Memory()
+    {
+        var probe = new Option<int>("--probe-gib") { Description = "Also allocate this many 1 GiB buffers and time a GPU read of each (VRAM or system memory)" };
+        var watch = new Option<int>("--watch") { Description = "Sample every second for this many seconds" };
+        var cmd = new Command("memory", "Print the memory signals (DXGI, PDH, D3DKMT, RAM) and optionally probe buffers")
+        {
+            CliOptions.Adapter, probe, watch,
+        };
+        cmd.SetAction(r =>
+        {
+            using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = r.GetValue(CliOptions.Adapter) });
+            using var p = new WindowsMemoryProbe(device);
+            Console.WriteLine($"{device.AdapterName}: sources {p.Sources}");
+            var buffers = new List<GpuBuffer>();
+            try
+            {
+                for (int i = 0; i < r.GetValue(probe); i++)
+                {
+                    buffers.Add(device.CreateBuffer(1UL << 30, GpuBufferKind.Device, $"probe-{i}"));
+                }
+                using var rp = new ResidencyProbe(device);
+                for (int t = 0; t <= r.GetValue(watch); t++)
+                {
+                    if (t > 0)
+                    {
+                        Thread.Sleep(1000);
+                    }
+                    var sw = Stopwatch.StartNew();
+                    MemorySnapshot s = p.Sample();
+                    double sampleMs = sw.Elapsed.TotalMilliseconds;
+                    Console.WriteLine($"{s.Describe()} (sample {sampleMs:F2} ms, PDH collect {p.PdhCollectMilliseconds:F1} ms)");
+                    if (buffers.Count > 0)
+                    {
+                        sw.Restart();
+                        double[] bw = rp.MeasureReadBandwidth(buffers.Select(b => (GpuBufferRange)b).ToList());
+                        Console.WriteLine($"  read probe ({sw.Elapsed.TotalMilliseconds:F1} ms): " +
+                            string.Join(" ", bw.Select(b => $"{b / 1e9:F0}")) + " GB/s");
+                    }
+                }
+            }
+            finally
+            {
+                foreach (GpuBuffer b in buffers)
+                {
+                    b.Dispose();
+                }
+            }
+        });
+        return cmd;
+    }
+
+    private static Command Hog()
+    {
+        var gib = new Option<double>("--gib") { Description = "GiB of VRAM to hold", Required = true };
+        var seconds = new Option<int>("--seconds") { Description = "Release after this many seconds (0 = until killed or Enter)" };
+        var cmd = new Command("hog", "Hold VRAM in this process at maximum residency priority (the other-process pressure test)")
+        {
+            CliOptions.Adapter, gib, seconds,
+        };
+        cmd.SetAction(r =>
+        {
+            using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = r.GetValue(CliOptions.Adapter) });
+            using IDisposable held = device.HoldVideoMemory((ulong)(r.GetValue(gib) * (1UL << 30)));
+            VideoMemoryInfo v = device.QueryVideoMemory();
+            Console.WriteLine($"holding {r.GetValue(gib):F1} GiB of VRAM (pid {Environment.ProcessId}; DXGI usage " +
+                              $"{v.LocalUsage >> 20}/{v.LocalBudget >> 20} MiB)");
+            if (r.GetValue(seconds) > 0)
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(r.GetValue(seconds)));
+            }
+            else
+            {
+                Console.ReadLine();
+            }
         });
         return cmd;
     }

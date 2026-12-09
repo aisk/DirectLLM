@@ -30,6 +30,28 @@ public sealed unsafe partial class GpuDevice
         }
     }
 
+    /// <summary>DXGI's view of this process's video memory: budget and usage of the local (VRAM) and non-local
+    /// (system memory) segment groups. All zero on adapters that do not report. Usage is accounting: a buffer Windows
+    /// demoted to system memory may still count as local (docs/research/adaptive-memory.md 2.1).</summary>
+    public VideoMemoryInfo QueryVideoMemory()
+    {
+        if (_adapter3 is null)
+        {
+            return default;
+        }
+        try
+        {
+            QueryVideoMemoryInfo local = _adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+            QueryVideoMemoryInfo nonLocal = _adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.NonLocal);
+            return new VideoMemoryInfo(local.Budget, local.CurrentUsage, nonLocal.Budget, nonLocal.CurrentUsage);
+        }
+        catch (SharpGenException exception)
+        {
+            CheckDeviceRemoved(exception, "video memory query");
+            throw;
+        }
+    }
+
     private string DescribeBudget()
     {
         try
@@ -97,3 +119,7 @@ public sealed unsafe partial class GpuDevice
         }
     }
 }
+
+/// <summary>DXGI budget and usage of one process (<see cref="GpuDevice.QueryVideoMemory"/>).</summary>
+public readonly record struct VideoMemoryInfo(ulong LocalBudget, ulong LocalUsage, ulong NonLocalBudget,
+    ulong NonLocalUsage);

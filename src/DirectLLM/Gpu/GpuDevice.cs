@@ -63,6 +63,10 @@ public sealed unsafe partial class GpuDevice : IDisposable
 
     public ulong DedicatedVideoMemory { get; }
 
+    /// <summary>The adapter's locally unique id (DXGI_ADAPTER_DESC1.AdapterLuid): names its performance counter
+    /// instances and its kernel statistics.</summary>
+    public (uint Low, int High) AdapterLuid { get; }
+
     /// <summary>User-mode driver version (a.b.c.d), or "unknown".</summary>
     public string DriverVersion { get; } = "unknown";
 
@@ -165,6 +169,7 @@ public sealed unsafe partial class GpuDevice : IDisposable
                 {
                     AdapterName = description.Description;
                     DedicatedVideoMemory = (ulong)description.DedicatedVideoMemory;
+                    AdapterLuid = (description.Luid.LowPart, description.Luid.HighPart);
                     string driver = "unknown";
                     try
                     {
