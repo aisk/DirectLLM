@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
-using DirectLLM.Gpu;
 using DirectLLM.Model;
 
 namespace DirectLLM.Storage;
@@ -207,8 +206,9 @@ public sealed unsafe class ExpertStore : IDisposable
     /// <summary>Default of <see cref="ExpertStoreOptions.MaxPrefetchInFlight"/>.</summary>
     public const int DefaultMaxPrefetchInFlight = 24;
 
-    /// <summary>Holds in flight at most (background uploads of the GPU MoE path).</summary>
-    public const int MaxHolds = ExpertUploader.AsyncSlots;
+    /// <summary>Holds in flight at most (background uploads of the GPU MoE path): at least the GPU uploader's
+    /// async slots (Gpu.ExpertUploader.AsyncSlots, checked by a test). A literal, so Storage does not depend on Gpu.</summary>
+    public const int MaxHolds = 2;
 
     /// <summary>Fewest arena slots that work: every expert of one layer (a prefill batch) plus headroom for a
     /// decode step's experts, the prefetches in flight (loading slots cannot be evicted) and the holds:

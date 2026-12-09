@@ -983,6 +983,10 @@ public class StorageTests(ITestOutputHelper output)
             ExpertStore.MinSlots(small));
     }
 
+    [Fact]
+    public void MaxHoldsCoversTheUploadersAsyncSlots() =>
+        // A literal in Storage (no dependency on Gpu), so the two must be kept in step by hand.
+        Assert.True(ExpertStore.MaxHolds >= ExpertUploader.AsyncSlots);
 }
 
 /// <summary>The GPU MoE block reading its misses and uploads from the host arena, against the CPU block.</summary>

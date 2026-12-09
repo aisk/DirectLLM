@@ -60,7 +60,7 @@ The dependencies point downwards, by `using` directives:
 - `Cpu`, `Gpu` and `Storage` implement blocks and expert providers against `Model`. `Gpu` uses the CPU backend for MoE misses and the store for arena-backed experts.
 - `Runtime` assembles everything.
 
-One cycle remains: Cpu ↔ Storage. The CPU MoE block reads experts from `ExpertStore`, and the store's lookahead uses the CPU backend. The Gpu ↔ Runtime and Model → Runtime cycles were removed in the refactor (`ModelBuilder`, `KvCache` in Model).
+One cycle remains: Cpu ↔ Storage. The CPU MoE block reads experts from `ExpertStore`, and the store's lookahead uses the CPU backend. The Gpu ↔ Runtime and Model → Runtime cycles were removed in the refactor (`ModelBuilder`, `KvCache` in Model), and Gpu ↔ Storage after it: `Storage` no longer reads `ExpertUploader.AsyncSlots` (`ExpertStore.MaxHolds` is a literal, and a test checks that it covers the uploader's slots), so only `Gpu` → `Storage` is left.
 
 `EnvKnobs` lives in the root namespace so every layer can read it without adding a dependency.
 
@@ -108,7 +108,7 @@ The rules it applies:
   - The host hit rate uses a curve fitted to arena runs: miss rate `exp(−6.2 f^1.15)`, normalized so that f = 1 gives a hit rate of exactly 1.
   - `Auto` uses the GPU only when the estimate beats the CPU estimate.
 - **Calibration** (`dllm calibrate`, about 2 s). It measures VRAM matvec bandwidth, CPU Q4_K dot bandwidth, upload and copy bandwidth, round trip, submit, dispatch and the cost of a CPU expert call.
-  - The result is cached in `%LOCALAPPDATA%\DirectLLM\calibration`, keyed by adapter, driver, CPU and threads.
+  - The result is cached in `%LOCALAPPDATA%\DirectLLM\calibration`, keyed by adapter, driver, CPU and threads. A CPU-only plan or load (no device) uses the most recent calibration of the same CPU and threads, whatever its adapter, so `dllm calibrate` on a machine with a GPU also calibrates `--backend cpu` and `--gpu-layers 0`.
   - `dllm calibrate -m model` also measures unbuffered sequential and random reads on the model's volume, cached per volume GUID.
   - Without a cache the fitted constants (`CostModel.Default`) apply, and `dllm plan` says which one it used. Estimates vs measured are listed under [Performance](#performance-measured).
 
@@ -178,7 +178,7 @@ The pieces are shared by both devices:
   - **The gate.** Every forward pass and KV allocation takes `Engine.Gate`, a FIFO ticket gate (`EngineGate`). It is reentrant per thread, and `EnterAsync` lets streaming wait without holding a thread. Sessions on different threads therefore interleave but never overlap.
   - **Device loss.** On `DeviceRemovedException` the engine marks the device lost and bumps its generation. Sessions drop their KV and history. Before the next forward, `RecoverDevice` rebuilds the device and re-uploads the weights, or falls back to the CPU.
   - **Dispose.** `Dispose` cancels running forwards and waits for the gate.
-- **`EngineOptions`.** Context, threads, batch, backend and logging, with the placement in an embedded `PlacementOptions` record: GPU layers, adapter, hog, expert mode and slots, miss policies, sessions, expert source, RAM budget and prefetch. `PlacementOptions` is the one definition of these options, and the CLI, the planner and `ModelBuilder` all read it.
+- **`EngineOptions`.** Context, threads, batch, backend and logging, with the placement in an embedded `PlacementOptions` record: GPU layers, adapter, hog, expert mode and slots, miss policies, sessions, expert source, RAM budget and prefetch. `PlacementOptions` is the one definition of these options, and the CLI, the planner and `ModelBuilder` all read it. `EngineOptions` (and `PlanOptions`) also expose them as forwarding properties (`GpuLayers`, `RamBudget`, ...). In one initializer `Placement` must come first: set after a forwarding property, it throws instead of silently replacing it.
 - **`Session`.**
   - **Prefix reuse.** `Sync(tokens)` keeps the longest common prefix of the cached tokens and the new prompt (ds4 `session_sync`).
   - **Generation.** Prefill runs in batch-size chunks, then decode. `Generate` / `GenerateAsync` / `ChatAsync` stream `TokenPiece`s with incremental UTF-8 detokenization and `<think>` marking. Generation stops on EOG tokens, stop strings, the token limit or a full context (finish reason `length`; `ContextOverflowException` when the prompt alone does not fit).
@@ -207,7 +207,7 @@ The pieces are shared by both devices:
 ## CLI
 `dllm inspect | tokenize | run | chat | parity | serve | plan | calibrate`, built on System.CommandLine.
 - `CliOptions` is the one mapping from flags to `EngineOptions`, `PlacementOptions` and `SamplingOptions`.
-- run, chat, serve and parity take the device options. `plan` takes the planner's subset. The README has the option table.
+- run, chat, serve and parity take the device options. `plan` takes them too, plus `--threads`: every option `ToEngineOptions` reads is declared, because an undeclared option reads as default(T). `plan --backend gpu` without a hardware adapter prints an error; `plan` with auto prints the CPU-only plan on a machine without a GPU. The README has the option table.
 
 ## Environment knobs
 Every `DLLM_*` variable is parsed once in `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`). Its class summary and `EnvKnobs.All` are the reference table, and the README copies them. The runtime knobs cover profiling (`DLLM_PROFILE`, `DLLM_PROFILE_GPU`), submission (`DLLM_GPU_DECODE_LAYERS_PER_SUBMIT`, `DLLM_GPU_FRAMES`, `DLLM_GPU_FRAME_SPIN_US`), the expert cache and I/O (`DLLM_EXPERT_PER_LAYER`, `DLLM_EXPERT_IO`), tracing (`DLLM_TRACE`) and the server key (`DLLM_API_KEY`). The test knobs are `DLLM_SLOW_TESTS`, `DLLM_NO_GPU`, `DLLM_MODELS_DIR` and `DLLM_LLAMA_BIN`.
