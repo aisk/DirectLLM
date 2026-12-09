@@ -177,34 +177,50 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         }
     }
 
-    /// <summary>The routing is read back, the batch planned on the CPU (every mode except mapped decode).</summary>
-    private void RunReadBack(HiddenState hidden, int n, bool gemm)
+    /// <summary>Records the copies of this layer's routing into the readback buffer (see <see cref="MoeReadbackLayout"/>):
+    /// the routed ids and weights, optionally the normalized input (CPU experts), the GPU slot table and the residual
+    /// (lookahead prefetch), then the layer's status word; and submits them. Returns the route fence.</summary>
+    private ulong SubmitRouteReadback(int n, bool norm, GpuBuffer? table, bool hidden)
     {
         ModelConfig c = _b.Config;
-        int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
-        int pairs = n * k;
-        GpuKernels kr = _b.Kernels;
         GpuDevice device = _b.Device;
-
-        // Read back the routing (and the normalized input when misses may run on the CPU).
-        ExpertMissPolicy policy = n == 1 ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
-        bool needNorm = Mode == ExpertMode.Cpu || (Mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
-        ulong idBytes = (ulong)pairs * 4, normBytes = (ulong)n * (ulong)nEmbd * 4;
-        ulong wOff = (ulong)_m.MaxPairs * 4, nOff = (ulong)_m.MaxPairs * 8;
-        device.Copy(_m.Readback.Slice(0, idBytes), _m.Ids.Slice(0, idBytes));
-        device.Copy(_m.Readback.Slice(wOff, idBytes), _m.Weights.Slice(0, idBytes));
-        if (needNorm)
+        MoeReadbackLayout rb = _m.ReadbackLayout;
+        int pairs = n * c.ExpertUsedCount;
+        ulong idBytes = (ulong)pairs * 4, normBytes = (ulong)n * (ulong)c.EmbeddingLength * 4;
+        device.Copy(_m.Readback.Slice(rb.Ids, idBytes), _m.Ids.Slice(0, idBytes));
+        device.Copy(_m.Readback.Slice(rb.Weights, idBytes), _m.Weights.Slice(0, idBytes));
+        if (norm)
         {
-            device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
+            device.Copy(_m.Readback.Slice(rb.Norm, normBytes), _b.Norm.Slice(0, normBytes));
+        }
+        if (table is not null)
+        {
+            device.Copy(_m.Readback.Slice(rb.Table, idBytes), table.Slice(0, idBytes));
+        }
+        if (hidden)
+        {
+            device.Copy(_m.Readback.Slice(rb.Hidden, normBytes), _b.Hidden.Slice(0, normBytes));
         }
         _m.CopyStatus(Layer, 1);
         long ts = CpuProfiler.Start();
         ulong routeFence = _b.Submit("moe route");
         CpuProfiler.Stop("moe.submit-route", ts);
+        return routeFence;
+    }
+
+    /// <summary>Waits for <paramref name="routeFence"/> (see <see cref="SubmitRouteReadback"/>), checks the layer's
+    /// status word, copies the routed ids and weights into <c>_ids</c> / <c>_weights</c> and plans the batch.
+    /// Returns the profiler timestamp taken right after the wait.</summary>
+    private long ReadRoute(ulong routeFence, int n)
+    {
+        ModelConfig c = _b.Config;
+        int k = c.ExpertUsedCount, nExp = c.ExpertCount;
+        int pairs = n * k;
+        MoeReadbackLayout rb = _m.ReadbackLayout;
         long t0 = CpuProfiler.Start();
         _b.WaitSpin(routeFence);
         CpuProfiler.Stop("gpu.wait-route", t0);
-        long tp = CpuProfiler.Start();
+        long waited = CpuProfiler.Start();
         _m.Stats.Syncs++;
         _m.CheckStatus(Layer, 1);
         if (_ids.Length < pairs)
@@ -212,9 +228,26 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _ids = new int[pairs];
             _weights = new float[pairs];
         }
-        new ReadOnlySpan<int>(_m.Readback.MappedPointer, pairs).CopyTo(_ids);
-        new ReadOnlySpan<float>(_m.Readback.MappedPointer + wOff, pairs).CopyTo(_weights);
+        new ReadOnlySpan<int>(_m.Readback.MappedPointer + rb.Ids, pairs).CopyTo(_ids);
+        new ReadOnlySpan<float>(_m.Readback.MappedPointer + rb.Weights, pairs).CopyTo(_weights);
         _plan.Build(_ids, n, k, nExp);
+        return waited;
+    }
+
+    /// <summary>The routing is read back, the batch planned on the CPU (every mode except mapped decode).</summary>
+    private void RunReadBack(HiddenState hidden, int n, bool gemm)
+    {
+        ModelConfig c = _b.Config;
+        int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
+        int pairs = n * k;
+        GpuKernels kr = _b.Kernels;
+
+        // Read back the routing (and the normalized input when misses may run on the CPU).
+        ExpertMissPolicy policy = n == 1 ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
+        bool needNorm = Mode == ExpertMode.Cpu || (Mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
+        ulong normBytes = (ulong)n * (ulong)nEmbd * 4;
+        ulong routeFence = SubmitRouteReadback(n, needNorm, table: null, hidden: false);
+        long tp = ReadRoute(routeFence, n);
 
         // Resolve every distinct expert to a slot, or to the CPU.
         int cpuExperts = 0;
@@ -287,7 +320,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             }
             _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
             AcquireExperts(_cpuPlan.Experts, scan: n >= _m.Options.ScanMinTokens);
-            float* x = (float*)(_m.Readback.MappedPointer + nOff);
+            float* x = (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Norm);
             float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
             long t1 = CpuProfiler.Start();
             _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
@@ -312,45 +345,21 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
         int pairs = n * k;
         GpuKernels kr = _b.Kernels;
-        GpuDevice device = _b.Device;
         GpuBuffer table = _m.GpuTable!;
         kr.MoeMap(_m.Ids, _m.SlotMap!, Layer * nExp, nExp, table, pairs);
-        ulong idBytes = (ulong)pairs * 4, normBytes = (ulong)n * (ulong)nEmbd * 4;
-        ulong wOff = (ulong)_m.MaxPairs * 4, nOff = (ulong)_m.MaxPairs * 8, tOff = _m.TableReadbackOffset;
-        device.Copy(_m.Readback.Slice(0, idBytes), _m.Ids.Slice(0, idBytes));
-        device.Copy(_m.Readback.Slice(wOff, idBytes), _m.Weights.Slice(0, idBytes));
-        device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
-        device.Copy(_m.Readback.Slice(tOff, idBytes), table.Slice(0, idBytes));
+        ulong normBytes = (ulong)n * (ulong)nEmbd * 4;
+        MoeReadbackLayout rb = _m.ReadbackLayout;
         ExpertStore? store = _m.Store;
         bool lookahead = store is not null && store.PrefetchActive && Layer + 1 < c.LayerCount;
-        if (lookahead)
-        {
-            device.Copy(_m.Readback.Slice(_m.HiddenReadbackOffset, normBytes), _b.Hidden.Slice(0, normBytes));
-        }
-        _m.CopyStatus(Layer, 1);
+        ulong routeFence = SubmitRouteReadback(n, norm: true, table, hidden: lookahead);
         long ts = CpuProfiler.Start();
-        ulong routeFence = _b.Submit("moe route");
-        CpuProfiler.Stop("moe.submit-route", ts);
-        ts = CpuProfiler.Start();
         RecordExperts(_m.Cache!.Pages, table, n, gemm: false, tiles: 0, bm: 0);
         CpuProfiler.Stop("moe.record-experts", ts);
         ts = CpuProfiler.Start();
         _b.Submit("moe experts");
         CpuProfiler.Stop("moe.submit-experts", ts);
-        long t0 = CpuProfiler.Start();
-        _b.WaitSpin(routeFence);
-        CpuProfiler.Stop("gpu.wait-route", t0);
-        _m.Stats.Syncs++;
-        _m.CheckStatus(Layer, 1);
-        if (_ids.Length < pairs)
-        {
-            _ids = new int[pairs];
-            _weights = new float[pairs];
-        }
-        new ReadOnlySpan<int>(_m.Readback.MappedPointer, pairs).CopyTo(_ids);
-        new ReadOnlySpan<float>(_m.Readback.MappedPointer + wOff, pairs).CopyTo(_weights);
-        uint* gpuTable = (uint*)(_m.Readback.MappedPointer + tOff);
-        _plan.Build(_ids, n, k, nExp);
+        ReadRoute(routeFence, n);
+        uint* gpuTable = (uint*)(_m.Readback.MappedPointer + rb.Table);
 
         // The GPU's table decides what it computed; the LRU only learns the uses (recency).
         ExpertSlotLru lru = _m.Cache.LruFor(Layer, out int slotBase, out int keyBase);
@@ -392,7 +401,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         {
             // The next layer's likely experts that are in neither VRAM nor RAM start loading now, behind this
             // layer's own misses.
-            store!.Lookahead(Layer, (float*)(_m.Readback.MappedPointer + _m.HiddenReadbackOffset), _m.InVram);
+            store!.Lookahead(Layer, (float*)(_m.Readback.MappedPointer + rb.Hidden), _m.InVram);
         }
 
         GpuBufferRange? extra = null;
@@ -401,7 +410,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
             AcquireExperts(_cpuPlan.Experts, scan: false);
             RequestBackgroundUploads();
-            float* x = (float*)(_m.Readback.MappedPointer + nOff);
+            float* x = (float*)(_m.Readback.MappedPointer + rb.Norm);
             float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
             long t1 = CpuProfiler.Start();
             _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);

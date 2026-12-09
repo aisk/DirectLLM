@@ -51,11 +51,8 @@ public sealed unsafe class GpuMoeShared : IDisposable
             Down = Track(d.CreateBuffer((ulong)pairs * (ulong)c.EmbeddingLength * 4, GpuBufferKind.Device, "moe-down"));
             Table = Track(d.CreateBuffer(OrderOffset + (ulong)pairs * 4, GpuBufferKind.HostVisible, "moe-table"));
             Extra = Track(d.CreateBuffer((ulong)b * (ulong)c.EmbeddingLength * 4, GpuBufferKind.HostVisible, "moe-extra"));
-            TableReadbackOffset = (ulong)pairs * 8 + (ulong)b * (ulong)c.EmbeddingLength * 4;
-            StatusReadbackOffset = TableReadbackOffset + (ulong)pairs * 4;
-            HiddenReadbackOffset = (StatusReadbackOffset + (ulong)c.LayerCount * 4 + 15) & ~15UL;
-            Readback = Track(d.CreateBuffer(HiddenReadbackOffset + (ulong)c.EmbeddingLength * 4,
-                GpuBufferKind.Readback, "moe-readback"));
+            ReadbackLayout = MoeReadbackLayout.For(pairs, b, c.EmbeddingLength, c.LayerCount);
+            Readback = Track(d.CreateBuffer(ReadbackLayout.Size, GpuBufferKind.Readback, "moe-readback"));
             // Top-k status words (one per layer, nonzero = non-finite router logits) and their zero source.
             Status = Track(d.CreateBuffer((ulong)c.LayerCount * 4, GpuBufferKind.Device, "moe-status"));
             d.Upload(Status, new uint[c.LayerCount].AsSpan());
@@ -113,16 +110,10 @@ public sealed unsafe class GpuMoeShared : IDisposable
     /// <summary>Whether (layer, expert) is in VRAM (prefetch skips those).</summary>
     public Func<int, int, bool> InVram { get; }
 
-    /// <summary>Byte offset of the decode residual copy (lookahead prefetch input) in <see cref="Readback"/>.</summary>
-    public ulong HiddenReadbackOffset { get; }
-
     /// <summary>Device word per layer set by moe_topk when the router produced a NaN or infinite logit.</summary>
     public GpuBuffer Status { get; } = null!;
 
     private GpuBuffer StatusZero { get; } = null!;
-
-    /// <summary>Byte offset of the status words in <see cref="Readback"/>.</summary>
-    public ulong StatusReadbackOffset { get; }
 
     // Resident decode reads nothing back per layer: the last GPU MoE layer copies every status word, checked
     // when the chunk completes (before its KV is committed).
@@ -132,7 +123,7 @@ public sealed unsafe class GpuMoeShared : IDisposable
     public void CopyStatus(int first, int count)
     {
         ulong off = (ulong)first * 4, bytes = (ulong)count * 4;
-        Gpu.Device.Copy(Readback.Slice(StatusReadbackOffset + off, bytes), Status.Slice(off, bytes));
+        Gpu.Device.Copy(Readback.Slice(ReadbackLayout.Status + off, bytes), Status.Slice(off, bytes));
     }
 
     /// <summary>After the readback of <see cref="CopyStatus"/> landed: throws
@@ -140,7 +131,7 @@ public sealed unsafe class GpuMoeShared : IDisposable
     /// recording a reset of the status words (the failed forward's abort path submits it).</summary>
     public void CheckStatus(int first, int count)
     {
-        uint* words = (uint*)(Readback.MappedPointer + StatusReadbackOffset);
+        uint* words = (uint*)(Readback.MappedPointer + ReadbackLayout.Status);
         for (int l = first; l < first + count; l++)
         {
             if (words[l] != 0)
@@ -254,6 +245,9 @@ public sealed unsafe class GpuMoeShared : IDisposable
     public GpuBuffer Table { get; } = null!;
     public GpuBuffer Extra { get; } = null!;
     public GpuBuffer Readback { get; } = null!;
+
+    /// <summary>Where the routing, the status words and the decode copies go in <see cref="Readback"/>.</summary>
+    public MoeReadbackLayout ReadbackLayout { get; }
     public GpuExpertCache? Cache { get; }
     public ExpertUploader? Uploader { get; }
 
@@ -264,9 +258,6 @@ public sealed unsafe class GpuMoeShared : IDisposable
 
     /// <summary>Decode slot table written by moe_map (device memory, so no host write can race the GPU).</summary>
     public GpuBuffer? GpuTable { get; }
-
-    /// <summary>Byte offset of the copy of <see cref="GpuTable"/> in <see cref="Readback"/>.</summary>
-    public ulong TableReadbackOffset { get; }
 
     private const int MapStagingEntries = 16384;
     private GpuBuffer? MapStaging { get; }
