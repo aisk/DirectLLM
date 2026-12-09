@@ -33,6 +33,7 @@ public sealed partial class GpuKernels
         KernelId.HcMixFused => _gpu.GetKernel("hc_mixf.hlsl", Defines(("WQ8", k.A), ("HC", k.B), ("TPR", k.C),
             ("PENDING", k.D))),
         KernelId.MoeCombineHc => _gpu.GetKernel("moe_combine.hlsl", Defines(("HC", k.A))),
+        KernelId.AttnSparseGroup => _gpu.GetKernel("attn_sparse_group.hlsl", Defines(("HD", k.A), ("G", k.B))),
         KernelId.QsaStore => _gpu.GetKernel("qsa_store.hlsl", Defines(("D", k.A))),
         KernelId.QsaPool => _gpu.GetKernel("qsa_pool.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
         KernelId.QsaQuery => _gpu.GetKernel("qsa_query.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
@@ -329,6 +330,14 @@ public sealed partial class GpuKernels
             [(uint)pos0, (uint)ratio, (uint)top, (uint)stride, (uint)selStride], [s], [sel, cnt]);
     }
 
+    /// <summary>Fewest tokens for which <see cref="SparseAttention"/> attends per GQA group.</summary>
+    public const int SparseGroupMinTokens = 16;
+
+    /// <summary>Whether <see cref="SparseAttention"/> runs batches of at least <see cref="SparseGroupMinTokens"/>
+    /// through attn_sparse_group.hlsl (one group per KV head: each selected K/V row read once for its query heads;
+    /// 4 or 8 query heads per KV head, head_dim 128 or 256) rather than attn.hlsl SPARSE (for tests).</summary>
+    public bool SparseGroupAttention { get; set; } = true;
+
     /// <summary>GQA attention of <paramref name="n"/> rotated queries over the cells each one selected
     /// (<see cref="QsaSelect"/>: SEL [n][selStride], CNT [n]), split into chunks of the selection and merged like
     /// <see cref="Attention"/>. Long batches run as several token slices within <see cref="AttentionWorkBudget"/>.</summary>
@@ -348,6 +357,10 @@ public sealed partial class GpuKernels
         cnt.Require((ulong)n * 4, "attention CNT");
         output.Require((ulong)n * qDim * 4, "attention out");
         float scale = 1.0f / MathF.Sqrt(hd);
+        // Batches attend per GQA group (attn_sparse_group.hlsl); decode keeps a group per query head, which gives
+        // the GPU more groups for one token.
+        bool grouped = SparseGroupAttention && n >= SparseGroupMinTokens && (nHead / nKv) is 4 or 8 &&
+            hd is 128 or 256;
         int perSlice = (int)Math.Clamp(AttentionWorkBudget / Math.Max(1L, (long)selStride * nHead), 1, n);
         int passes = 0;
         for (int t0 = 0; t0 < n; t0 += perSlice)
@@ -372,14 +385,27 @@ public sealed partial class GpuKernels
             GpuBufferRange part = partials.Require(AttentionPartialBytes(count * nHead * chunks, hd), "attention partials")
                 .Slice(0, AttentionPartialBytes(count * nHead * chunks, hd));
             ulong qOff = (ulong)t0 * qDim * 4;
+            GpuBufferRange[] inputs =
+            [
+                q.Slice(qOff, (ulong)count * qDim * 4), kCache, vCache,
+                sel.Slice((ulong)t0 * (ulong)selStride * 4, (ulong)count * (ulong)selStride * 4),
+                cnt.Slice((ulong)t0 * 4, (ulong)count * 4),
+            ];
             using (GpuDevice.TimingScope region = Region("attention.sparse"))
             {
-                _gpu.Dispatch(Kernel(KernelId.Attn, hd, 1), (uint)nHead, (uint)chunks, (uint)count,
-                    [(uint)nHead, (uint)(nHead / nKv), 0u, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
-                        Bits(scale), (uint)selStride],
-                    [q.Slice(qOff, (ulong)count * qDim * 4), kCache, vCache,
-                        sel.Slice((ulong)t0 * (ulong)selStride * 4, (ulong)count * (ulong)selStride * 4),
-                        cnt.Slice((ulong)t0 * 4, (ulong)count * 4)], [part]);
+                if (grouped)
+                {
+                    _gpu.Dispatch(Kernel(KernelId.AttnSparseGroup, hd, nHead / nKv), (uint)nKv, (uint)chunks,
+                        (uint)count,
+                        [(uint)nHead, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks, Bits(scale),
+                            (uint)selStride], inputs, [part]);
+                }
+                else
+                {
+                    _gpu.Dispatch(Kernel(KernelId.Attn, hd, 1), (uint)nHead, (uint)chunks, (uint)count,
+                        [(uint)nHead, (uint)(nHead / nKv), 0u, (uint)kvDim, (uint)qDim, (uint)chunkLen,
+                            (uint)chunks, Bits(scale), (uint)selStride], inputs, [part]);
+                }
                 _gpu.Dispatch(Kernel(KernelId.AttnCombine, hd), (uint)nHead, (uint)count, 1,
                     [(uint)nHead, (uint)chunks, (uint)qDim], [part], [output.Slice(qOff, (ulong)count * qDim * 4)]);
             }
