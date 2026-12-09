@@ -47,7 +47,7 @@ public sealed record ExpertStoreOptions
     public int MaxReadBytes { get; init; } = 8 << 20;
 
     /// <summary>Bypass the OS page cache (falls back to buffered reads with a warning if refused).</summary>
-    public bool Unbuffered { get; init; } = Environment.GetEnvironmentVariable("DLLM_EXPERT_IO") != "buffered";
+    public bool Unbuffered { get; init; } = EnvKnobs.ExpertIoUnbuffered;
 
     public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
 

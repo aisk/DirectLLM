@@ -5,7 +5,7 @@ namespace DirectLLM.Cpu;
 /// <summary>Coarse wall-clock accounting of CPU kernel sections, enabled with DLLM_PROFILE=1.</summary>
 public static class CpuProfiler
 {
-    public static bool Enabled { get; set; } = Environment.GetEnvironmentVariable("DLLM_PROFILE") == "1";
+    public static bool Enabled { get; set; } = EnvKnobs.Profile;
 
     private static readonly Dictionary<string, (long Ticks, long Calls)> Sections = new();
 
