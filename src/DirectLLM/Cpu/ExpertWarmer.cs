@@ -44,7 +44,7 @@ public sealed unsafe class ExpertWarmer : IDisposable
         for (int l = 0; l < layers; l++)
         {
             string p = $"blk.{l}.";
-            _norms[l] = (nint)CpuBlockUtil.F32Vector(f, p + "ffn_norm.weight", nEmbd);
+            _norms[l] = (nint)CpuBlockUtil.F32Vector(f, p + c.FfnNormName, nEmbd);
             WeightRef router = CpuBlockUtil.Weight(f, p + "ffn_gate_inp.weight");
             CpuBlockUtil.Check(router, nEmbd, nExp);
             if (!requant || !Dequant.IsSupported(router.Type))
