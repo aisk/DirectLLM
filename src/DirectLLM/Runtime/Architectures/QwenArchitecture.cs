@@ -37,6 +37,11 @@ public abstract class QwenArchitecture : IModelArchitecture
     public virtual IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? new GpuOutputHead(b.RequireGpu(), b.File) : new CpuOutputHead(b.Cpu, b.File);
 
+    /// <summary>The FFN norm of the residual (<see cref="FfnNormRouterInput"/>): the pre-norm FFN's own router
+    /// input.</summary>
+    public virtual IRouterInput? CreateRouterInput(GgufFile f, ModelConfig c) =>
+        c.IsMoe ? new FfnNormRouterInput(f, c) : null;
+
     public abstract LayerManifest DescribeLayer(GgufFile f, ModelConfig c, int layer);
 
     public abstract IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c);
@@ -136,8 +141,6 @@ public sealed class Qwen4Architecture : QwenArchitecture
     {
         Linear = LinearAttentionConfig.FromGguf(f, common.Architecture, common.LayerCount),
         Qwen4 = Qwen4Config.FromGguf(f, common.Architecture, common.LayerCount),
-        // Not in the file (the mixer replaces it), so the expert store finds no router input to look ahead with.
-        FfnNormName = "post_attention_norm.weight",
         PartialRope = true,
     };
 

@@ -497,15 +497,17 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
     public string Device => "cpu";
 
     /// <summary><paramref name="store"/>: read the experts from the host arena instead of the mmap.
-    /// <paramref name="stats"/> (default: the store's) counts the tokens when this is layer 0.</summary>
-    public CpuMoeBlock(CpuBackend backend, GgufFile f, int layer, ExpertStore? store = null, ExpertStats? stats = null)
+    /// <paramref name="stats"/> (default: the store's) counts the tokens when this is layer 0. Without
+    /// <paramref name="preNorm"/> the block has no FFN norm and runs only through <see cref="Forward"/> (a wrapper
+    /// such as Qwen4's hyper-connection mixer gives the input).</summary>
+    public CpuMoeBlock(CpuBackend backend, GgufFile f, int layer, ExpertStore? store = null, ExpertStats? stats = null,
+        bool preNorm = true)
     {
         _b = backend;
         Layer = layer;
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
-        // Qwen4 has no FFN norm: its hyper-connection mixer gives the input (see Forward).
-        _norm = c.IsQwen4 ? null : CpuBlockUtil.F32Vector(f, p + c.FfnNormName, c.EmbeddingLength);
+        _norm = preNorm ? CpuBlockUtil.F32Vector(f, p + c.FfnNormName, c.EmbeddingLength) : null;
         _router = CpuBlockUtil.Weight(f, p + "ffn_gate_inp.weight");
         CpuBlockUtil.Check(_router, c.EmbeddingLength, c.ExpertCount);
         backend.RegisterStep(layer, CpuStep.FfnIn, _router);
@@ -532,7 +534,7 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
     {
         if (_norm is null)
         {
-            throw new InvalidOperationException("A Qwen4 MoE block runs through Forward");
+            throw new InvalidOperationException("A MoE block without its FFN norm runs through Forward");
         }
         ModelConfig c = _b.Config;
         int n = hidden.NTokens;

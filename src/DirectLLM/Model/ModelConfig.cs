@@ -46,8 +46,8 @@ public sealed record ModelConfig
     /// <summary>Floats per token of the hidden state: n_embd, or hc x n_embd for Qwen4's multi-stream residual.</summary>
     public int HiddenWidth => EmbeddingLength * (Qwen4?.HcCount ?? 1);
 
-    /// <summary>Name of the norm before the FFN: ffn_norm (Qwen3) or post_attention_norm (Qwen3.5); set by the
-    /// architecture.</summary>
+    /// <summary>Name of the norm before the FFN: ffn_norm (Qwen3) or post_attention_norm (Qwen3.5; Qwen4 has none, its
+    /// mixer gives the FFN input); set by the architecture.</summary>
     public string FfnNormName { get; init; } = "ffn_norm.weight";
 
     /// <summary>The family rotates only <see cref="RopeDims"/> of <see cref="HeadDim"/> (partial RoPE); set by the

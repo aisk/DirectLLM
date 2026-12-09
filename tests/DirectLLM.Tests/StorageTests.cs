@@ -256,7 +256,8 @@ public class StorageTests(ITestOutputHelper output)
 
     private static ExpertStore Store(GgufFile f, ModelConfig c, int slots = 0, PrefetchMode prefetch = PrefetchMode.Off,
         CpuBackend? cpu = null) =>
-        new(f, c, new ExpertStoreOptions { Slots = slots > 0 ? slots : ExpertStore.MinSlots(c), Prefetch = prefetch }, cpu: cpu);
+        new(f, c, new ExpertStoreOptions { Slots = slots > 0 ? slots : ExpertStore.MinSlots(c), Prefetch = prefetch }, cpu: cpu,
+            routerInput: cpu is null ? null : ModelArchitectures.Of(c).CreateRouterInput(f, c));
 
     [Trait("Category", "Model")]
     [SkippableFact]
@@ -961,7 +962,7 @@ public class StorageTests(ITestOutputHelper output)
             Prefetch = PrefetchMode.On,
             PrefetchPerLayer = c.ExpertCount + 50,
             MaxPrefetchInFlight = 4,
-        }, cpu: cpu);
+        }, cpu: cpu, routerInput: ModelArchitectures.Of(c).CreateRouterInput(f, c));
         store.BeginStep(1);
         HiddenState h = RandomHidden(1, c.EmbeddingLength, 3);
         fixed (float* x = h.Span)
@@ -1011,14 +1012,14 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         {
             Slots = ExpertStore.MinSlots(c) + 16,
             Prefetch = PrefetchMode.On,
-        }, cpu: cpu);
+        }, cpu: cpu, routerInput: ModelArchitectures.Of(c).CreateRouterInput(f, c));
         using var shared = new GpuMoeShared(gpu, cpu, f, new GpuMoeOptions
         {
             Mode = ExpertMode.Cache,
             CacheSlots = slots,
             DecodeMissPolicy = policy,
             PrefillMissPolicy = policy,
-        }, 4, store);
+        }, 4, store, store.RouterInput);
         using var kv = new KvCache([], 0);
         var ctx = new BlockContext(0, kv, default);
         foreach (int layer in new[] { 0, 1, 3 })

@@ -21,10 +21,10 @@ public sealed unsafe class CpuQwen4FfnBlock : IBlockExecutor
         _b = backend;
         Layer = layer;
         _mix = new CpuHcMixer(backend, f, $"blk.{layer}.hc_ffn_", inject: true);
-        var moe = new CpuMoeBlock(backend, f, layer, store);
+        var moe = new CpuMoeBlock(backend, f, layer, store, preNorm: false);
         if (backend.Config.HasSharedExpert)
         {
-            _shared = new CpuSharedExpertBlock(backend, f, layer, moe);
+            _shared = new CpuSharedExpertBlock(backend, f, layer, moe, preNorm: false);
         }
         else
         {

@@ -11,9 +11,11 @@ namespace DirectLLM.Gpu;
 public sealed unsafe class GpuMoeShared : IDisposable
 {
     /// <summary><paramref name="store"/>: the host expert arena the CPU misses and uploads read from (null = the
-    /// mmap); its statistics become <see cref="Stats"/>.</summary>
+    /// mmap); its statistics become <see cref="Stats"/>. <paramref name="routerInput"/>: the family's router-input
+    /// predictor, which the decode lookahead (the store's, or the <see cref="Warmer"/>) runs on the residual the MoE
+    /// body reads back (null: no lookahead).</summary>
     public GpuMoeShared(GpuBackend gpu, CpuBackend cpu, GgufFile file, GpuMoeOptions options, int gpuLayers,
-        ExpertStore? store = null)
+        ExpertStore? store = null, IRouterInput? routerInput = null)
     {
         Gpu = gpu;
         Cpu = cpu;
@@ -34,12 +36,15 @@ public sealed unsafe class GpuMoeShared : IDisposable
         }
         MaxSlotBytes = maxSlot;
         Compute = new CpuExpertCompute(cpu);
-        // The warmer predicts the next layer's experts from its FFN norm and router; Qwen4 has no FFN norm (its
-        // mixer gives the input), so it runs without one.
-        if (store is null && !c.IsQwen4 && (options.Mode == ExpertMode.Cpu ||
-                              (options.Mode == ExpertMode.Cache && options.DecodeMissPolicy == ExpertMissPolicy.Cpu)))
+        if (store?.RouterInput is { } storeInput && storeInput != routerInput)
         {
-            Warmer = new ExpertWarmer(cpu, file, gpuLayers, Stats);
+            throw new ArgumentException("The store's lookahead must predict from the same residual", nameof(routerInput));
+        }
+        RouterInput = routerInput;
+        if (store is null && routerInput is not null && (options.Mode == ExpertMode.Cpu ||
+                (options.Mode == ExpertMode.Cache && options.DecodeMissPolicy == ExpertMissPolicy.Cpu)))
+        {
+            Warmer = new ExpertWarmer(cpu, file, gpuLayers, routerInput, Stats);
         }
         GpuDevice d = gpu.Device;
         var created = new List<IDisposable>();
@@ -59,7 +64,8 @@ public sealed unsafe class GpuMoeShared : IDisposable
             Down = gpu.Scratch[GpuMoeBody.DownScratch];
             Table = Track(d.CreateBuffer(OrderOffset + (ulong)pairs * 4, GpuBufferKind.HostVisible, "moe-table"));
             Extra = Track(d.CreateBuffer((ulong)b * (ulong)c.EmbeddingLength * 4, GpuBufferKind.HostVisible, "moe-extra"));
-            ReadbackLayout = MoeReadbackLayout.For(pairs, b, c.EmbeddingLength, c.LayerCount);
+            ReadbackLayout = MoeReadbackLayout.For(pairs, b, c.EmbeddingLength, c.LayerCount,
+                routerInput?.Width ?? c.EmbeddingLength);
             Readback = Track(d.CreateBuffer(ReadbackLayout.Size, GpuBufferKind.Readback, "moe-readback"));
             // Top-k status words (one per layer, nonzero = non-finite router logits) and their zero source.
             Status = Track(d.CreateBuffer((ulong)c.LayerCount * 4, GpuBufferKind.Device, "moe-status"));
@@ -242,6 +248,11 @@ public sealed unsafe class GpuMoeShared : IDisposable
     public CpuBackend Cpu { get; }
     public GpuMoeOptions Options { get; }
     public CpuExpertCompute Compute { get; }
+
+    /// <summary>Predicts a layer's router input from the residual of the layer before (null: no decode lookahead).
+    /// Its <see cref="IRouterInput.Width"/> is how much of <see cref="GpuBackend.Hidden"/> the MoE body reads
+    /// back.</summary>
+    public IRouterInput? RouterInput { get; }
 
     /// <summary>Prefetches the next layer's predicted CPU experts while the CPU waits for the GPU (decode with CPU
     /// experts from the mmap), or null.</summary>

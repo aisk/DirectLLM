@@ -102,7 +102,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
             CacheSlots = slots,
             DecodeMissPolicy = ExpertMissPolicy.Cpu,
             PrefillMissPolicy = ExpertMissPolicy.Upload,
-        }, layers);
+        }, layers, routerInput: ModelArchitectures.Of(c).CreateRouterInput(f, c));
         Assert.NotNull(shared.Warmer);
         var gpuBlocks = Enumerable.Range(0, layers)
             .Select(l => GpuPreNormBlock.Moe(gpu, shared, f, l)).ToArray();
