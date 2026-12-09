@@ -161,7 +161,8 @@ The rules it applies:
 | Shader | Purpose | Types / variants |
 |---|---|---|
 | `matvec_main.hlsl` + `matvec_<type>.hlsl`, `mv_<type>.hlsl` | Decode matvec `y = W x`, optionally `y += W x` (fused residual). Each thread issues all its rows' loads up front, reads unaligned data branch-free, and reduces in two stages through groupshared memory. Shapes per type and n_in are in `GpuKernels.MatVecShape`. | F32, F16, Q8_0 (GGUF 34-byte blocks), Q4_K, Q6_K (GGUF 210-byte blocks; no repack needed) |
-| `gemm.hlsl` + `gemm_body.hlsl` | Prefill GEMM with fused dequant: BM×BN tiles of 256 threads, K step 32, fp32 accumulate, optional accumulate into Y | F32, F16, Q8_0, Q4_K, Q6_K; BM 16-128, BN 64/128 |
+| `gemm.hlsl` + `gemm_body.hlsl` | Prefill GEMM with fused dequant: BM×BN tiles of 256 threads, K step 32, fp32 accumulate, optional accumulate into Y. `SPLITK` splits n_in over the z groups and stores partials. `GpuKernels.ChooseGemmTile` picks the tile and split by shape (see below) | F32, F16, Q8_0, Q4_K, Q6_K; BM 16-128, BN 64/128 |
+| `gemm_reduce.hlsl` | Split-K reduction: sums the partials in a fixed order (bitwise reproducible), optionally into Y | fp32 |
 | `rmsnorm.hlsl` | RMSNorm of rows | fp32 |
 | `qk_norm_rope.hlsl` | Qwen3 attention prologue: per-head q/k RMSNorm, NEOX RoPE, Q rounding, K/V stored as fp16 into the cache | head dim HD |
 | `attn.hlsl`, `attn_combine.hlsl` | Causal GQA over the fp16 KV cache, split over key chunks, then merged | head dim HD |
@@ -173,6 +174,8 @@ The rules it applies:
 | `moe_swiglu.hlsl` | SwiGLU over fused [gate\|up] expert outputs (`SPLIT` when gate and up have different types) | fp32 |
 | `moe_combine.hlsl` | Weighted sum of the expert outputs + residual (+ the CPU-computed experts) | fp32 |
 | `common.hlsl`, `wload.hlsl`, `wload_b.hlsl`, `expert_pages.hlsl` | Shared helpers: binding layout, unaligned loads, weight loads from one buffer / a parameter buffer / slot pages | - |
+
+Prefill GEMM tiles: 128×128 does the most work per K step, so it is used while it still gives half a group per CU (60 CUs assumed, `GpuKernels.ComputeUnits`); smaller tiles below that. Each group walks K serially, so with few groups per CU the GPU waits on memory. Split-K raises the group count to about 16 per CU, in parts of at least 256 elements of K, within the attention partial buffer the backend lends as scratch. On Qwen3 shapes at M = 16-256 this is 1.3-7x faster than the old fixed 64×128 tile (k/v and o/down gain most), and 5-15% at M = 512-2048. `GpuBench gemmtune` sweeps tiles and splits per shape.
 
 `tools/GpuSpike/Shaders/gemm_q4_k.hlsl` is the spike's GEMM and is not used by the engine. Codegen is fragile: merely declaring the `wload_b.hlsl` helpers inside the GEMM kernels made them about 20% slower, so the helpers have their own include.
 

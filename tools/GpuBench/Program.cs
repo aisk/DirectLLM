@@ -8,6 +8,9 @@ using DirectLLM.Gpu;
 //   dotnet run -c Release --project tools/GpuBench -- [matvec] [gemm] [--m 512] [--types Q4_K,Q6_K]
 // DirectML vs own kernels (DmlBench): [dmlinfo] [dmllinear --ms 1,128,512 --models 0.6B,8B,30B-A3B --fp16io --all] [dmlint4]
 //   [dmlmha --attn 512,0] [dmlrecord] [dmlsweep --rows 64,128,256 --keys 1024,1536,2048 --models 8B]
+// GEMM tile / split-K sweep on Qwen3 0.6B/8B/30B-A3B shapes: [gemmtune --ms 16,64,128,512,2048 --models 8B --types Q4_K]
+//   (--quick: only the built-in choice and the old fixed tiles; BENCH_GEMM_PARAMS=groupsPerCu,minSplit)
+// [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
 var sections = args.Where(a => !a.StartsWith("--")).ToHashSet();
 int gemmM = 512;
@@ -72,10 +75,14 @@ if (Environment.GetEnvironmentVariable("BENCH_MV") is string mv)
 }
 if (Environment.GetEnvironmentVariable("BENCH_GEMM_TILE") is string gt)
 {
-    // BENCH_GEMM_TILE=bm,bn: fixed GEMM tile for every shape.
+    // BENCH_GEMM_TILE=bm,bn[,splitk]: fixed GEMM tile for every shape.
     int[] v = gt.Split(',').Select(int.Parse).ToArray();
-    kernels.GemmTileOverride = (m, nOut, nIn) => (v[0], v[1]);
+    kernels.GemmTileOverride = (m, nOut, nIn) => new GemmTile(v[0], v[1], v.Length > 2 ? v[2] : 1);
 }
+// Split-K scratch: the attention partials the backend lends (their minimum size, 34 MiB at head_dim 128).
+using GpuBuffer gemmScratch = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(65536, 128), GpuBufferKind.Device,
+    "gemm-scratch");
+kernels.GemmScratch = gemmScratch;
 var rng = new Random(1);
 Console.WriteLine($"# {gpu.AdapterName}");
 
@@ -348,6 +355,50 @@ if (sections.Contains("gemm"))
     }
 }
 
+if (sections.Contains("gemmcheck"))
+{
+    // Sanity check: tiles agree, and wall-clock time matches the timestamp regions.
+    int nIn = 4096, nOut = 12288, m = 128;
+    using GpuBuffer w = RandomBuffer(GpuKernels.WeightBytes(GgmlType.Q4_K, nIn, nOut), "w");
+    using GpuBuffer x = gpu.CreateBuffer((ulong)m * (ulong)nIn * 4, GpuBufferKind.Device, "x");
+    using GpuBuffer y = gpu.CreateBuffer((ulong)m * (ulong)nOut * 4, GpuBufferKind.Device, "y");
+    gpu.Upload(x, RandomFloats(m * nIn).AsSpan());
+    float[]? reference = null;
+    foreach (GemmTile t in new GemmTile[] { new(64, 64), new(64, 128), new(128, 128), new(64, 64, 8) })
+    {
+        kernels.GemmTileOverride = (_, _, _) => t;
+        kernels.Gemm(GgmlType.Q4_K, w, nIn, nOut, x, m, y);
+        gpu.ExecuteAndWait();
+        float[] r = gpu.Readback<float>(y, m * nOut);
+        reference ??= r;
+        double maxDiff = 0, maxAbs = 0;
+        for (int i = 0; i < r.Length; i++)
+        {
+            maxDiff = Math.Max(maxDiff, Math.Abs(r[i] - reference[i]));
+            maxAbs = Math.Max(maxAbs, Math.Abs(reference[i]));
+        }
+        const int n = 50;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using (gpu.Time("bench"))
+        {
+            for (int i = 0; i < n; i++)
+            {
+                kernels.Gemm(GgmlType.Q4_K, w, nIn, nOut, x, m, y);
+            }
+        }
+        double ts = gpu.ExecuteAndWait("bench").Single().Milliseconds / n;
+        double wall = sw.Elapsed.TotalMilliseconds / n;
+        Console.WriteLine($"{t}: max diff {maxDiff:E2} of {maxAbs:E2}, {ts:F3} ms (timestamps), {wall:F3} ms (wall), " +
+                          $"{2.0 * m * nIn * nOut / (wall * 1e9):F1} TFLOPS wall");
+    }
+    kernels.GemmTileOverride = null;
+}
+
+if (sections.Contains("gemmtune"))
+{
+    GemmTune();
+}
+
 if (sections.Contains("record"))
 {
     // CPU cost of recording one Qwen3-8B decode token (36 layers, same dispatch sequence as the GPU blocks; the
@@ -456,4 +507,111 @@ if (sections.Contains("record"))
     Console.WriteLine();
     Console.WriteLine($"record: {recordMs:F3} ms CPU per token ({recordMs * 1000 / (layers * 13):F2} µs per dispatch), " +
                       $"{alloc / tokens} bytes allocated per token, {total.Elapsed.TotalMilliseconds / tokens:F2} ms per token incl. GPU");
+}
+
+void GemmTune()
+{
+    bool quick = args.Contains("--quick");
+    // BENCH_GEMM_PARAMS=groupsPerCu,minSplit: the built-in choice with other parameters.
+    int[]? hp = Environment.GetEnvironmentVariable("BENCH_GEMM_PARAMS")?.Split(',').Select(int.Parse).ToArray();
+    GemmTile BuiltIn(GgmlType type, int m, int nOut, int nIn) => hp is null
+        ? GpuKernels.ChooseGemmTile(m, nOut, nIn, GpuKernels.RowGranularity(type), kernels.ComputeUnits,
+            kernels.GemmScratch?.Length ?? 0)
+        : GpuKernels.ChooseGemmTile(m, nOut, nIn, GpuKernels.RowGranularity(type), kernels.ComputeUnits,
+            kernels.GemmScratch?.Length ?? 0, hp[0], hp[1]);
+    GemmTile[] tiles =
+        [new(16, 64), new(32, 64), new(64, 64), new(16, 128), new(32, 128), new(64, 128), new(128, 128)];
+    int[] splitKs = [2, 3, 4, 6, 8, 12, 16];
+    Console.WriteLine();
+    Console.WriteLine("| type | model | shape | M | old ms | built-in | ms | best | ms | built-in / best |");
+    Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|");
+    foreach (GgmlType type in types)
+    {
+        foreach ((string model, (int NIn, int NOut, string What)[] modelShapes) in DmlBench.Models)
+        {
+            if (!dmlModels.Contains(model))
+            {
+                continue;
+            }
+            foreach ((int nIn, int nOut, string what) in modelShapes)
+            {
+                if (nOut > 100000 || what.StartsWith("expert"))
+                {
+                    continue;
+                }
+                ulong bytes = GpuKernels.WeightBytes(type, nIn, nOut);
+                using GpuBuffer w = RandomBuffer(bytes, "w");
+                int maxM = dmlMs.Max();
+                using GpuBuffer x = gpu.CreateBuffer((ulong)maxM * (ulong)nIn * 4, GpuBufferKind.Device, "x");
+                using GpuBuffer y = gpu.CreateBuffer((ulong)maxM * (ulong)nOut * 4, GpuBufferKind.Device, "y");
+                gpu.Upload(x, RandomFloats(maxM * nIn).AsSpan());
+                foreach (int m in dmlMs)
+                {
+                    double Measure(GemmTile? tile)
+                    {
+                        kernels.GemmTileOverride = tile is null ? null : (_, _, _) => tile;
+                        // ~10 ms per region and at least 4 GEMMs: shorter regions of a few heavy dispatches
+                        // read low (timestamps).
+                        double flop = 2.0 * m * nIn * nOut;
+                        int iters = (int)Math.Clamp(10e-3 * 8e12 / flop, 4, 400);
+                        void Record()
+                        {
+                            for (int i = 0; i < iters; i++)
+                            {
+                                kernels.Gemm(type, w, nIn, nOut, x, m, y);
+                            }
+                        }
+                        // Min of medians: the GPU may be shared, and other work comes in bursts.
+                        TimeRegion(Record, 1);
+                        double best = double.MaxValue;
+                        for (int r = 0; r < 3; r++)
+                        {
+                            best = Math.Min(best, TimeRegion(Record, 3));
+                        }
+                        return best / iters;
+                    }
+                    GemmTile builtIn = BuiltIn(type, m, nOut, nIn);
+                    var old = new GemmTile(m <= 16 ? 16 : m <= 32 ? 32 : 64, m <= 32 ? 64 : 128);
+                    double tOld = Measure(old);
+                    double tBuiltIn = Measure(builtIn);
+                    (GemmTile Tile, double Ms) best = (old, tOld);
+                    if (!quick)
+                    {
+                        foreach (GemmTile t in tiles)
+                        {
+                            int bm0 = Math.Clamp((int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)m), 16, 128);
+                            if (t.Bm != bm0 && t.Bm != bm0 / 2)
+                            {
+                                continue;
+                            }
+                            long groups = (long)((nOut + t.Bn - 1) / t.Bn) * ((m + t.Bm - 1) / t.Bm);
+                            double ms = Measure(t);
+                            if (ms < best.Ms)
+                            {
+                                best = (t, ms);
+                            }
+                            foreach (int s in splitKs)
+                            {
+                                if (groups * s > 32 * kernels.ComputeUnits || (ulong)s * (ulong)m * (ulong)nOut * 4 >
+                                    gemmScratch.Size || nIn / Math.Max(256, GpuKernels.RowGranularity(type)) < s)
+                                {
+                                    continue;
+                                }
+                                double mss = Measure(t with { SplitK = s });
+                                if (mss < best.Ms)
+                                {
+                                    best = (t with { SplitK = s }, mss);
+                                }
+                            }
+                        }
+                    }
+                    kernels.GemmTileOverride = null;
+                    static string Fmt(GemmTile t) => $"{t.Bm}x{t.Bn}" + (t.SplitK > 1 ? $" k{t.SplitK}" : "");
+                    Console.WriteLine($"| {type} | {model} | {what} | {m} | {tOld:F3} | {Fmt(builtIn)} | {tBuiltIn:F3} | " +
+                                      $"{Fmt(best.Tile)} | {best.Ms:F3} | {tBuiltIn / best.Ms:F2} |");
+                }
+                gpu.Flush();
+            }
+        }
+    }
 }

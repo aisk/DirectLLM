@@ -8,6 +8,12 @@
 #define GEMM_X_ROW(m0, r) ((m0) + (r))
 #define GEMM_Y_ROW(m0, r) ((m0) + (r))
 #endif
+// K range of a group and the byte offset of its Y (split-K, see gemm.hlsl).
+#ifndef GEMM_K_BEGIN
+#define GEMM_K_BEGIN(gid) 0u
+#define GEMM_K_END(gid) K
+#define GEMM_Y_BASE(gid) 0u
+#endif
 
 #include "wload.hlsl"
 
@@ -82,7 +88,8 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
         [unroll] for (uint j = 0; j < TN; j++)
             acc[i][j] = 0;
 
-    for (uint k0 = 0; k0 < K; k0 += BK)
+    uint kEnd = GEMM_K_END(gid);
+    for (uint k0 = GEMM_K_BEGIN(gid); k0 < kEnd; k0 += BK)
     {
         // X tile: BM rows x 32 columns, 8 floats per (thread, pass); 64 rows per pass.
         [unroll]
@@ -151,10 +158,11 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             if (n < N)
             {
                 float v = acc[i4][j4];
+                uint addr = GEMM_Y_BASE(gid) + (m * N + n) * 4u;
 #if ACC
-                v += asfloat(Y.Load((m * N + n) * 4u));
+                v += asfloat(Y.Load(addr));
 #endif
-                Y.Store((m * N + n) * 4u, asuint(v));
+                Y.Store(addr, asuint(v));
             }
         }
     }

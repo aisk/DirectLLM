@@ -106,6 +106,117 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 
+    public static TheoryData<GgmlType> GemmTileTypes => new() { GgmlType.F32, GgmlType.F16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q6_K };
+
+    /// <summary>Every GEMM tile and split-K factor against a CPU reference on odd shapes (partial M and N tiles,
+    /// split lengths that don't divide n_in), plain and accumulating.</summary>
+    [SkippableTheory]
+    [MemberData(nameof(GemmTileTypes))]
+    public void GemmTilesAndSplitKMatchCpu(GgmlType type)
+    {
+        GpuDevice gpu = fixture.Require();
+        using GpuBuffer scratch = gpu.CreateBuffer(4UL << 20, GpuBufferKind.Device, "gemm-scratch");
+        var kernels = new GpuKernels(gpu) { GemmScratch = scratch };
+        var rng = new Random(11 + (int)type);
+        int g = GpuKernels.RowGranularity(type);
+        foreach ((int nIn, int nOut, int m) in new[] { (5 * Math.Max(g, 256), 200, 37), (3 * g, 67, 130), (7 * g, 130, 9) })
+        {
+            byte[] w = QuantRandom.Weights(type, nIn, nOut, rng);
+            float[] wf = QuantRandom.Dequantize(type, w, nIn, nOut);
+            float[] x = QuantRandom.Floats(m * nIn, rng);
+            float[] y0 = QuantRandom.Floats(m * nOut, rng);
+            var expected = new float[m * nOut];
+            for (int t = 0; t < m; t++)
+            {
+                for (int r = 0; r < nOut; r++)
+                {
+                    double s = 0;
+                    for (int i = 0; i < nIn; i++)
+                    {
+                        s += (double)wf[(long)r * nIn + i] * x[t * nIn + i];
+                    }
+                    expected[t * nOut + r] = (float)s;
+                }
+            }
+            float[] expectedAcc = expected.Select((e, i) => e + y0[i]).ToArray();
+            using GpuBuffer wb = Buffer<byte>(gpu, w, "w");
+            using GpuBuffer xb = Buffer<float>(gpu, x, "x");
+            // Y plus 4 guard floats right behind it: no variant may write past m x n_out.
+            float[] yInit = [.. y0, 1f, 2f, 3f, 4f];
+            using GpuBuffer yb = Buffer<float>(gpu, yInit, "y");
+            void Check(GemmTile tile, float[] want, string what)
+            {
+                float[] got = Read(gpu, yb, yInit.Length);
+                double err = QuantRandom.RelError(got.AsSpan(0, m * nOut).ToArray(), want);
+                Assert.True(err < 1e-5, $"{type} {nIn}x{nOut} m={m} {tile} {what}: rel err {err}");
+                Assert.True(got.AsSpan(m * nOut).SequenceEqual(yInit.AsSpan(m * nOut)), $"{tile} {what}: wrote past Y");
+                gpu.Upload(yb, yInit.AsSpan());
+            }
+            foreach (int bm in new[] { 16, 32, 64, 128 })
+            {
+                foreach (int bn in new[] { 64, 128 })
+                {
+                    foreach (int split in new[] { 1, 2, 3, 5 })
+                    {
+                        var tile = new GemmTile(bm, bn, split);
+                        kernels.GemmTileOverride = (_, _, _) => tile;
+                        kernels.Gemm(type, wb, nIn, nOut, xb, m, yb);
+                        Check(tile, expected, "store");
+                        kernels.Gemm(type, wb, nIn, nOut, xb, m, yb, accumulate: true);
+                        Check(tile, expectedAcc, "accumulate");
+                    }
+                }
+            }
+            output.WriteLine($"{type} {nIn}x{nOut} m={m}: ok");
+        }
+    }
+
+    /// <summary>Split-K sums its parts in a fixed order: repeated runs give bitwise identical results.</summary>
+    [SkippableFact]
+    public void GemmSplitKIsDeterministic()
+    {
+        GpuDevice gpu = fixture.Require();
+        using GpuBuffer scratch = gpu.CreateBuffer(16UL << 20, GpuBufferKind.Device, "gemm-scratch");
+        var kernels = new GpuKernels(gpu)
+        {
+            GemmScratch = scratch, GemmTileOverride = (_, _, _) => new GemmTile(64, 64, 6),
+        };
+        var rng = new Random(5);
+        int nIn = 4096, nOut = 512, m = 128;
+        byte[] w = QuantRandom.Weights(GgmlType.Q4_K, nIn, nOut, rng);
+        using GpuBuffer wb = Buffer<byte>(gpu, w, "w");
+        using GpuBuffer xb = Buffer<float>(gpu, QuantRandom.Floats(m * nIn, rng), "x");
+        using GpuBuffer yb = gpu.CreateBuffer((ulong)(m * nOut * 4), GpuBufferKind.Device, "y");
+        float[]? first = null;
+        for (int run = 0; run < 5; run++)
+        {
+            kernels.Gemm(GgmlType.Q4_K, wb, nIn, nOut, xb, m, yb);
+            float[] y = Read(gpu, yb, m * nOut);
+            first ??= y;
+            Assert.True(first.AsSpan().SequenceEqual(y), $"run {run} differs");
+        }
+    }
+
+    /// <summary>The built-in tile choice uses a kernel variant that exists and splits K only within the scratch.</summary>
+    [Theory]
+    [InlineData(16, 1024, 4096)]
+    [InlineData(128, 1024, 4096)]
+    [InlineData(128, 512, 2048)]
+    [InlineData(512, 12288, 4096)]
+    [InlineData(2048, 4096, 12288)]
+    [InlineData(7, 100, 256)]
+    public void ChooseGemmTileStaysInBounds(int m, int nOut, int nIn)
+    {
+        foreach (ulong scratch in new[] { 0UL, 1UL << 20, 64UL << 20 })
+        {
+            GemmTile t = GpuKernels.ChooseGemmTile(m, nOut, nIn, 256, 60, scratch);
+            Assert.Contains(t.Bm, new[] { 16, 32, 64, 128 });
+            Assert.Contains(t.Bn, new[] { 64, 128 });
+            Assert.InRange(t.SplitK, 1, nIn / 256);
+            Assert.True(t.SplitK == 1 || (ulong)t.SplitK * (ulong)m * (ulong)nOut * 4 <= scratch, $"{t} scratch {scratch}");
+        }
+    }
+
     [SkippableFact]
     public void RmsNormMatchesCpu()
     {
