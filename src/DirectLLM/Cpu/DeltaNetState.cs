@@ -35,12 +35,15 @@ public sealed unsafe class DeltaNetStateLayer : IKvLayer
     /// <summary>Positions of the checkpoints, ascending.</summary>
     public IReadOnlyList<int> CheckpointPositions => _checkpoints.Select(c => c.Position).ToArray();
 
-    public DeltaNetStateLayer(int capacity, LinearAttentionConfig config)
+    /// <summary><paramref name="extraFloats"/>: more recurrent state of the same layer kept (and checkpointed) with
+    /// it, zeroed on reset: Qwen4's n-gram embedding history (<see cref="Extra"/>).</summary>
+    public DeltaNetStateLayer(int capacity, LinearAttentionConfig config, long extraFloats = 0)
     {
+        ExtraFloats = extraFloats;
         Capacity = capacity;
         ConvFloats = config.ConvStateFloats;
         StateFloats = config.StateFloats;
-        _bytes = (ConvFloats + StateFloats) * sizeof(float);
+        _bytes = (ConvFloats + StateFloats + extraFloats) * sizeof(float);
         _live = new NativeBuffer(_bytes);
         _live.Clear();
     }
@@ -50,6 +53,12 @@ public sealed unsafe class DeltaNetStateLayer : IKvLayer
 
     /// <summary>The delta state of the live state, head after head.</summary>
     public float* State => _live.Floats + ConvFloats;
+
+    /// <summary>Floats of <see cref="Extra"/>.</summary>
+    public long ExtraFloats { get; }
+
+    /// <summary>The extra state after the delta state (see the constructor).</summary>
+    public float* Extra => _live.Floats + ConvFloats + StateFloats;
 
     /// <summary>Called by the block after it consumed <paramref name="n"/> tokens.</summary>
     public void Advance(int n, bool checkpoint)

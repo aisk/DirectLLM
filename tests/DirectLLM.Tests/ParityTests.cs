@@ -13,18 +13,18 @@ public class ParityTests(ITestOutputHelper output)
     private static readonly object ReferenceLock = new();
 
     /// <summary>Serialized: CPU and GPU parity tests may ask for the same file concurrently.</summary>
-    internal static string ReferenceFile(string model, int ctx, int chunks)
+    internal static string ReferenceFile(string model, int ctx, int chunks, string? corpus = null)
     {
         lock (ReferenceLock)
         {
-            return ReferenceFileLocked(model, ctx, chunks);
+            return ReferenceFileLocked(model, ctx, chunks, corpus);
         }
     }
 
-    private static string ReferenceFileLocked(string model, int ctx, int chunks)
+    private static string ReferenceFileLocked(string model, int ctx, int chunks, string? corpus)
     {
         string perplexity = TestModels.RequireTool("llama-perplexity.exe");
-        string corpus = TestModels.DataFile("parity_corpus.txt"); // excerpt of the llama.cpp README
+        corpus ??= TestModels.DataFile("parity_corpus.txt"); // excerpt of the llama.cpp README
         string dir = Path.Combine(Path.GetTempPath(), "dllm-parity");
         Directory.CreateDirectory(dir);
         string file = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(model)}-c{ctx}-n{chunks}-{new FileInfo(corpus).Length}.bin");
@@ -51,10 +51,11 @@ public class ParityTests(ITestOutputHelper output)
     }
 
     internal static ParityReport Run(ITestOutputHelper output, string model, int ctx, int chunks,
-        ComputeBackend backend = ComputeBackend.Cpu, int gpuLayers = -1, Func<EngineOptions, EngineOptions>? configure = null)
+        ComputeBackend backend = ComputeBackend.Cpu, int gpuLayers = -1, Func<EngineOptions, EngineOptions>? configure = null,
+        string? corpus = null)
     {
         TestModels.Require(model);
-        var reference = new LlamaLogitsFile(ReferenceFile(model, ctx, chunks));
+        var reference = new LlamaLogitsFile(ReferenceFile(model, ctx, chunks, corpus));
         var options = new EngineOptions
         {
             ContextSize = ctx, BatchSize = ctx, Backend = backend, GpuLayers = gpuLayers, Log = output.WriteLine,

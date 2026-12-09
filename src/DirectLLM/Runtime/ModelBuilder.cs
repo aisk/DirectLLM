@@ -120,6 +120,7 @@ public static class ModelBuilder
     /// plan is solved when <see cref="PlanReport.Plan"/> is read.</summary>
     public static PlanReport Plan(GgufFile file, Options options, bool gpu)
     {
+        RejectQwen4(file);
         if (!gpu)
         {
             return PlanCpu(file, options);
@@ -143,9 +144,19 @@ public static class ModelBuilder
         return new PlanReport(inventory, hw, options.PlanOptions);
     }
 
+    /// <summary>The planner does not know Qwen4's tensors yet (hyper-connections, indexer, n-gram table).</summary>
+    private static void RejectQwen4(GgufFile file)
+    {
+        if (file.GetStringOrDefault("general.architecture") == "qwen4exp")
+        {
+            throw new NotSupportedException("Qwen4 (qwen4exp) runs on the CPU only for now and has no placement plan");
+        }
+    }
+
     /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
     public static PlanReport PlanCpu(GgufFile file, Options options)
     {
+        RejectQwen4(file);
         var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = HardwareInfo.Probe(null, options.Threads, file.Path);
         return new PlanReport(inventory, hw, options.CpuPlanOptions);
@@ -354,6 +365,10 @@ public static class ModelBuilder
     public static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
         Func<CpuBackend, ExpertStore?>? createStore = null)
     {
+        if (config.IsQwen4)
+        {
+            return CreateQwen4Cpu(file, config, threads, maxBatch);
+        }
         var backend = new CpuBackend(config, threads);
         ExpertStore? store = null;
         var built = new List<IDisposable>();
@@ -386,6 +401,37 @@ public static class ModelBuilder
                 d.Dispose();
             }
             store?.Dispose();
+            backend.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Qwen4 (qwen4exp) on the CPU: hyper-connection blocks, experts and the n-gram table read from the mmap
+    /// (no host expert arena yet).</summary>
+    private static Transformer CreateQwen4Cpu(GgufFile file, ModelConfig config, int threads, int maxBatch)
+    {
+        var backend = new CpuBackend(config, threads);
+        var built = new List<IDisposable>();
+        try
+        {
+            var attn = new IAttentionBlock[config.LayerCount];
+            var ffn = new IBlockExecutor[config.LayerCount];
+            for (int i = 0; i < config.LayerCount; i++)
+            {
+                attn[i] = Qwen4Blocks.CreateAttention(backend, file, i);
+                built.Add(attn[i]);
+                ffn[i] = Qwen4Blocks.CreateFfn(backend, file, i);
+                built.Add(ffn[i]);
+            }
+            return new Transformer(config, new CpuQwen4Embedding(file, config), attn, ffn, new CpuQwen4Head(backend, file),
+                maxBatch, backend);
+        }
+        catch
+        {
+            foreach (IDisposable d in built)
+            {
+                d.Dispose();
+            }
             backend.Dispose();
             throw;
         }

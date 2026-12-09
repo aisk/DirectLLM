@@ -498,6 +498,27 @@ public class ServerTests(ServerFixture fx)
         Assert.Equal(tok.Encode(rendered, parseSpecial: true), OpenAiRequest.EncodeChat(msgs, true, tok, out _, kind));
     }
 
+    /// <summary>With the Qwen4 template the per-message encoding includes the reasoning-effort system turn and
+    /// matches the whole rendered conversation.</summary>
+    [SkippableFact]
+    public void Qwen4EncodingMatchesTheRenderedConversation()
+    {
+        Engine engine = fx.Engine ?? throw new SkipException("model not found");
+        var tok = engine.Tokenizer;
+        const DirectLLM.Tokenizer.ChatTemplateKind kind = DirectLLM.Tokenizer.ChatTemplateKind.Qwen4;
+        var msgs = new List<DirectLLM.Tokenizer.ChatMessage>
+        {
+            new("user", "What is 2 + 2?"), new("assistant", "4", "add them"), new("user", "And 3 + 3?"),
+        };
+        foreach ((bool thinking, string? effort) in new[] { (true, (string?)null), (true, "low"), (false, null) })
+        {
+            string rendered = DirectLLM.Tokenizer.ChatTemplate.Render(msgs, true, thinking, kind, effort);
+            Assert.Equal(tok.Encode(rendered, parseSpecial: true),
+                OpenAiRequest.EncodeChat(msgs, thinking, tok, out string gen, kind, effort));
+            Assert.EndsWith(gen, rendered);
+        }
+    }
+
     [SkippableFact]
     public async Task StopStringsDoNotCutReasoning()
     {

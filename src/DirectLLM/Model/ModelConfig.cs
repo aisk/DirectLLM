@@ -2,8 +2,8 @@ using DirectLLM.Gguf;
 
 namespace DirectLLM.Model;
 
-/// <summary>Hyperparameters of a Qwen3 dense, Qwen3 MoE, Qwen3.5 dense or Qwen3.5 MoE (hybrid) model, read from GGUF
-/// metadata.</summary>
+/// <summary>Hyperparameters of a Qwen3 dense, Qwen3 MoE, Qwen3.5 dense or Qwen3.5 MoE (hybrid) or Qwen4 (qwen4exp) model,
+/// read from GGUF metadata.</summary>
 public sealed record ModelConfig
 {
     public required string Architecture { get; init; }
@@ -38,10 +38,18 @@ public sealed record ModelConfig
     /// <summary>A hybrid model: some layers keep a recurrent state instead of (only) a KV cache.</summary>
     public bool IsHybrid => Linear is not null;
 
+    /// <summary>Qwen4 (qwen4exp): hyper-connections, QSA and the PLE n-gram embedding on top of the Qwen3.5 hybrid.</summary>
+    public Qwen4Config? Qwen4 { get; init; }
+
+    public bool IsQwen4 => Qwen4 is not null;
+
+    /// <summary>Floats per token of the hidden state: n_embd, or hc x n_embd for Qwen4's multi-stream residual.</summary>
+    public int HiddenWidth => EmbeddingLength * (Qwen4?.HcCount ?? 1);
+
     /// <summary>Name of the norm before the FFN: ffn_norm (Qwen3) or post_attention_norm (Qwen3.5).</summary>
     public string FfnNormName => IsHybrid ? "post_attention_norm.weight" : "ffn_norm.weight";
 
-    public static readonly string[] SupportedArchitectures = ["qwen3", "qwen3moe", "qwen35", "qwen35moe"];
+    public static readonly string[] SupportedArchitectures = ["qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen4exp"];
 
     public static ModelConfig FromGguf(GgufFile f)
     {
@@ -86,7 +94,8 @@ public sealed record ModelConfig
                 ? f.GetInt32OrDefault(p + "expert_shared_feed_forward_length",
                     f.FindTensor("blk.0.ffn_up_shexp.weight") is { } shexp ? checked((int)shexp.Ne(1)) : 0)
                 : 0,
-            Linear = arch is "qwen35" or "qwen35moe" ? LinearAttentionConfig.FromGguf(f, arch, layers) : null,
+            Linear = arch is "qwen35" or "qwen35moe" or "qwen4exp" ? LinearAttentionConfig.FromGguf(f, arch, layers) : null,
+            Qwen4 = arch == "qwen4exp" ? Qwen4Config.FromGguf(f, arch, layers) : null,
         };
         cfg.Validate();
         return cfg;

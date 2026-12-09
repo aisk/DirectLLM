@@ -25,6 +25,21 @@ public static class TestModels
     /// <summary>unsloth/Qwen3.5-35B-A3B-GGUF, Q4_K_M (qwen35moe: 256 experts top-8 plus a shared expert).</summary>
     public static string Qwen35_35B_A3B => Path.Combine(ModelsDir, "Qwen3.5-35B-A3B-Q4_K_M.gguf");
 
+    /// <summary>tiny-random/qwen4-moe (random weights, every Qwen4 feature: hyper-connections, PLE, QSA indexer)
+    /// converted to F32 with llama.cpp's convert_hf_to_gguf.py, output.weight scaled by 64 so the random logits spread
+    /// (Data/gen_qwen4_tiny.py).</summary>
+    public static string Qwen4Tiny => Path.Combine(ModelsDir, "tiny-qwen4-moe", "tiny-qwen4-moe-x64.gguf");
+
+    /// <summary><see cref="Qwen4Tiny"/> without its PLE layer: llama.cpp rejects the tiny PLE tensors (their n-gram
+    /// embedding is wider than n_embd), so the llama.cpp parity of the tiny model runs on this one.</summary>
+    public static string Qwen4TinyNoPle => Path.Combine(ModelsDir, "tiny-qwen4-moe", "tiny-qwen4-moe-x64-nople.gguf");
+
+    /// <summary>bartowski/Qwen_Qwen4-35B-A3B-GGUF, Q4_K_M (qwen4exp), in the models folder or else E:\models.</summary>
+    public static string Qwen4_35B_A3B => FirstExisting(Path.Combine(ModelsDir, "Qwen4-35B-A3B-Q4_K_M.gguf"),
+        @"E:\models\Qwen4-35B-A3B-Q4_K_M.gguf");
+
+    private static string FirstExisting(params string[] paths) => paths.FirstOrDefault(File.Exists) ?? paths[0];
+
     public static string Require(string path)
     {
         Skip.IfNot(File.Exists(path), $"{path} not found");

@@ -257,7 +257,12 @@ public sealed class Engine : IDisposable
     {
         Transformer? model = null;
         PlacementPlan? placement = null;
-        if (ModelBuilder.UsesGpu(requested, Options.GpuLayers))
+        if (Config.IsQwen4 && ModelBuilder.UsesGpu(requested, Options.GpuLayers))
+        {
+            // No GPU kernels for hyper-connections, QSA and the n-gram embedding yet.
+            _log("note: Qwen4 (qwen4exp) runs on the CPU only for now; using the CPU");
+        }
+        else if (ModelBuilder.UsesGpu(requested, Options.GpuLayers))
         {
             try
             {

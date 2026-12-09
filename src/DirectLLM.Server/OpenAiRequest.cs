@@ -63,7 +63,33 @@ internal static class OpenAiRequest
         {
             throw TooLong(engine.ContextSize);
         }
-        List<int> prompt = EncodeChat(messages, thinking, engine.Tokenizer, out string generationPrompt, engine.ChatTemplateKind);
+        // Qwen4's template takes a reasoning effort (xhigh, high, low or off), top level or in chat_template_kwargs.
+        string? effort = null;
+        if (engine.ChatTemplateKind == ChatTemplateKind.Qwen4)
+        {
+            effort = GetString(body, "reasoning_effort");
+            if (body.TryGetProperty("chat_template_kwargs", out JsonElement kw2) && kw2.ValueKind == JsonValueKind.Object &&
+                GetString(kw2, "reasoning_effort") is string e2)
+            {
+                effort = e2;
+            }
+            if (effort == "off" && GetBool(body, "enable_thinking") is null &&
+                !(body.TryGetProperty("chat_template_kwargs", out JsonElement kw3) && kw3.ValueKind == JsonValueKind.Object &&
+                  GetBool(kw3, "enable_thinking") is not null))
+            {
+                thinking = false;
+            }
+            try
+            {
+                ChatTemplate.Qwen4Effort(thinking, effort);
+            }
+            catch (ArgumentException e)
+            {
+                throw ApiException.BadRequest(e.Message, "reasoning_effort");
+            }
+        }
+        List<int> prompt = EncodeChat(messages, thinking, engine.Tokenizer, out string generationPrompt, engine.ChatTemplateKind,
+            effort);
         // Only the generation prompt (template text after the last message) can open a think block for the output.
         int open = generationPrompt.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
         bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
@@ -100,10 +126,11 @@ internal static class OpenAiRequest
     /// token on both sides of every content, and the tokenizer splits at control tokens, so encoding the parts
     /// separately gives the same ids as encoding the whole rendered text.</summary>
     internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, bool enableThinking, BpeTokenizer tok, out string generationPrompt,
-        ChatTemplateKind kind = ChatTemplateKind.Qwen3)
+        ChatTemplateKind kind = ChatTemplateKind.Qwen3, string? reasoningEffort = null)
     {
         const string Start = "<|im_start|>", End = "<|im_end|>\n";
-        var ids = new List<int>();
+        // Template text before the first message (Qwen4's reasoning-effort system turn) is the template's own.
+        var ids = tok.Encode(ChatTemplate.Preamble(enableThinking, kind, reasoningEffort), parseSpecial: true);
         for (int i = 0; i < messages.Count; i++)
         {
             // One message at a time, each rendered as within the whole conversation (Qwen3.5 keeps the reasoning
@@ -125,7 +152,7 @@ internal static class OpenAiRequest
             ids.AddRange(tok.Encode(turn[Start.Length..^End.Length], parseSpecial: false));
             ids.AddRange(tok.Encode(End, parseSpecial: true));
         }
-        generationPrompt = ChatTemplate.Render([], addGenerationPrompt: true, enableThinking: enableThinking, kind: kind);
+        generationPrompt = ChatTemplate.GenerationPrompt(enableThinking, kind, reasoningEffort);
         ids.AddRange(tok.Encode(generationPrompt, parseSpecial: true));
         return ids;
     }
@@ -401,6 +428,17 @@ internal static class OpenAiRequest
             JsonValueKind.Object => !v.EnumerateObject().Any(),
             _ => false,
         };
+
+    public static string? GetString(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out JsonElement v) || v.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+        return v.ValueKind == JsonValueKind.String
+            ? v.GetString()
+            : throw ApiException.BadRequest($"'{name}' must be a string", name);
+    }
 
     public static bool? GetBool(JsonElement obj, string name)
     {

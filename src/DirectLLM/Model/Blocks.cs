@@ -96,6 +96,9 @@ public sealed class HiddenState
 /// work (the CPU expert warmer) runs only in decode steps.</summary>
 public readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationToken Cancellation, bool Decode = false)
 {
+    /// <summary>The token ids of the batch (Qwen4's n-gram embedding hashes them); empty when the caller has none.</summary>
+    public ReadOnlyMemory<int> Tokens { get; init; }
+
     /// <summary>Whether a recurrent layer takes a checkpoint after this batch: every prompt batch.</summary>
     public bool Checkpoint => !Decode;
 }
