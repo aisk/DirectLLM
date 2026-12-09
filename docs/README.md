@@ -1,0 +1,12 @@
+# Documentation
+
+| File | What it is |
+|---|---|
+| [`design.md`](design.md) | The current architecture: goals, module map, block seam, storage tiers, planner, GPU kernels, MoE cache, runtime, server, CLI, testing, the current performance numbers, known limits |
+| [`history.md`](history.md) | The project log: the original v1 design, review decisions, and the notes and measurements of each phase |
+| [`spike-results.md`](spike-results.md) | Phase 0 GPU spike on the RX 6800: matvec variants, uploads, own GEMM vs DirectML, TDR and timing |
+| [`spike-raw-rx6800.md`](spike-raw-rx6800.md) | Raw output of the spike run |
+| [`research/llama-cpp-reference.md`](research/llama-cpp-reference.md) | llama.cpp reference notes: GGUF, quant formats, Qwen3, tokenizer, sampling |
+| [`research/naivediffusion-dml.md`](research/naivediffusion-dml.md) | How NaiveDiffusion uses D3D12 and DirectML |
+| [`research/strata-ds4.md`](research/strata-ds4.md) | Notes on strata and ds4 (placement planner, session sync, expert lookahead) |
+| [`reviews/`](reviews) | Review notes per phase (CPU path, GPU foundation, GPU phase 2, MoE phase 4, perf/robustness, server, storage tiers) and the tech-debt assessment |
