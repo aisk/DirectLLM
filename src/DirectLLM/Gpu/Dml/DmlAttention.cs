@@ -20,10 +20,12 @@ public sealed record DmlAttentionOptions
     public ulong MaxBytes { get; init; } = ulong.MaxValue;
 
     /// <summary>KV capacity (context) the reservation was planned for; with <see cref="MaxBytes"/> the shared
-    /// temporary is allocated at its planned size on first use (0 = grow per shape).</summary>
+    /// temporary and the mask are allocated at their planned sizes when the instance is created (at model build, so
+    /// VRAM budget checks see them) and never grow (0 = no plan: they grow per shape on first use).</summary>
     public int KeyCapacity { get; init; }
 
-    /// <summary>Binding sets per compiled shape: one per distinct binding (layer x session x query offset).</summary>
+    /// <summary>Binding sets per compiled shape: one per distinct binding (layer x session x query offset, see
+    /// <see cref="DmlAttention.QueryOffsetsPerShape"/>).</summary>
     public int BindingSets { get; init; } = 48;
 
     /// <summary>Compiled shapes kept (least recently used ones are released beyond this).</summary>
@@ -48,15 +50,19 @@ public sealed record DmlAttentionOptions
 ///   (<see cref="Rows"/>); a batch runs as passes of that many rows, the last one overlapping the previous (rows are
 ///   independent, so recomputing them is harmless) or padded into the buffers' spare rows;
 /// - key slots: rounded up to <see cref="KeyBucket"/> (at least <see cref="MinKeyBucket"/>, which also skips the
-///   slow 1024-key algorithm). Padded keys are masked out; they are finite (the KV cache is zero-initialized
-///   committed memory or older finite entries), so masked products stay zero.
+///   slow 1024-key algorithm). Padded keys are masked out, but MHA1 still reads them (a masked score becomes the
+///   finite filter value, and NaN or Inf in K or V poisons every row), so the caller zeroes the cache slots a batch
+///   reads past its last key first (<see cref="GpuKernels"/>; they hold no valid position).
 ///
-/// All shapes share one execution temporary (grown with a flush first, every cached graph rebound). Binding sets
-/// are written on the CPU when bound and read by the GPU when the work runs, so a set is never rebound while work
-/// using it may be in flight: each distinct binding keeps its own set, and running out flushes first.
+/// All shapes share one execution temporary: allocated at its planned size up front, or without a plan grown with a
+/// flush first, every cached graph rebound. Binding sets are written on the CPU when bound and read by the GPU when
+/// the work runs, so a set is never rebound while work using it may be in flight: each distinct binding keeps its
+/// own set, and running out flushes first. The shapes of the batch being recorded are pinned: evicting least
+/// recently used shapes (beyond <see cref="DmlAttentionOptions.MaxShapes"/>, or to free descriptors) skips them.
 ///
-/// Any DirectML failure other than device loss (operator creation, compile, initialize, descriptors) disables the
-/// instance with one warning; the own kernel runs from then on.</summary>
+/// DirectML failures (operator creation, compile, initialize, descriptors) surface as
+/// <see cref="DmlAttentionException"/>; the caller disables the instance with one warning and the own kernel runs
+/// from then on. Device loss and running out of video memory propagate.</summary>
 public sealed class DmlAttention : IDisposable
 {
     /// <summary>Default <see cref="DmlAttentionOptions.MinKeys"/>: DirectML wins from ~1.3K keys at 256 rows and
@@ -92,6 +98,8 @@ public sealed class DmlAttention : IDisposable
 
     // null = a shape whose temporary exceeds the reservation (runs on the own kernel).
     private readonly Dictionary<(int Rows, int Keys), Shaped?> _ops = new();
+    // Shapes of the batch being prepared and recorded: never evicted.
+    private readonly HashSet<(int Rows, int Keys)> _pinned = new();
     private GpuBuffer? _temporary;
     private GpuBuffer? _mask;
     private long _useClock;
@@ -112,7 +120,34 @@ public sealed class DmlAttention : IDisposable
         _nHead = nHead;
         _nKv = nKv;
         _hd = hd;
+        if (PlannedTemporaryBytes is { } temporary)
+        {
+            // The reservation is part of the plan: take it now, so VRAM budget checks (a new session's KV cache) see
+            // it. If it cannot be allocated, the own kernel runs instead.
+            try
+            {
+                _mask = device.CreateBuffer(PlannedMaskBytes, GpuBufferKind.Device, "dml-attn-mask");
+                _temporary = device.CreateBuffer(Math.Max(temporary, 16), GpuBufferKind.Device, "dml-attn-temp");
+            }
+            catch (Exception e) when (e is OutOfVideoMemoryException or ArgumentOutOfRangeException)
+            {
+                _mask?.Dispose();
+                _mask = null;
+                Disable(e);
+            }
+        }
     }
+
+    /// <summary>Mask bytes of the largest planned pass (row cap x the bucket of the whole context); 0 without a
+    /// plan.</summary>
+    private ulong PlannedMaskBytes => _options.MaxBytes != ulong.MaxValue && _options.KeyCapacity > 0
+        ? MaskBytes(_options.RowCap, KeyBucket(_options.KeyCapacity, _options.KeyCapacity))
+        : 0;
+
+    /// <summary>The shared temporary of a plan: the reservation minus the largest mask; null without a plan.</summary>
+    private ulong? PlannedTemporaryBytes => _options.MaxBytes != ulong.MaxValue && _options.KeyCapacity > 0
+        ? _options.MaxBytes - Math.Min(_options.MaxBytes, PlannedMaskBytes)
+        : null;
 
     public DmlAttentionOptions Options => _options;
 
@@ -156,6 +191,19 @@ public sealed class DmlAttention : IDisposable
         int step = keys <= 8192 ? 512 : keys <= 16384 ? 1024 : 2048;
         long bucket = Math.Max(MinKeyBucket, (keys + (long)step - 1) / step * step);
         return (int)Math.Max(keys, Math.Min(bucket, capacity));
+    }
+
+    /// <summary>Distinct query offsets one shape sees per layer and session in a batch: the passes that share a key
+    /// bucket (the widest bucket over the rows of a pass, plus the overlapping last pass; the first bucket spans
+    /// <see cref="MinKeyBucket"/> keys), at most the passes of the largest batch. Sizes
+    /// <see cref="DmlAttentionOptions.BindingSets"/>; batches at other alignments add sets until they run out (then
+    /// a flush).</summary>
+    public static int QueryOffsetsPerShape(int maxBatch, int rowCap, int capacity)
+    {
+        int step = Math.Max(MinKeyBucket, capacity <= 8192 ? 512 : capacity <= 16384 ? 1024 : 2048);
+        int rows = Math.Min(rowCap, Math.Max(MinRows, 1 << BitOperations.Log2((uint)Math.Max(1, maxBatch))));
+        int passes = (Math.Max(1, maxBatch) + rows - 1) / rows;
+        return Math.Max(1, Math.Min(passes, (step + rows - 1) / rows + 1));
     }
 
     /// <summary>Fewest rows worth a pass over <paramref name="keyBucket"/> keys: 64-row passes lose below ~2.8K keys
@@ -250,26 +298,42 @@ public sealed class DmlAttention : IDisposable
 
     // ------------------------------------------------------------------ recording
 
-    /// <summary>The causal-mask scratch, grown on demand (bindings key on the buffer, so a replaced mask gets new
-    /// binding sets; the old buffer is released once recorded work no longer uses it).</summary>
+    /// <summary>The causal-mask scratch: allocated at its planned size up front, or without a plan grown on demand.
+    /// Bindings key on the buffer, so the sets of a replaced mask are dead: they are dropped after a flush (they may
+    /// still be in flight), and the old buffer is released once recorded work no longer uses it.</summary>
     internal GpuBuffer Mask(int rows, int keys)
     {
         ulong bytes = MaskBytes(rows, keys);
         if (_mask is null || _mask.Size < bytes)
         {
-            _mask?.Dispose();
+            if (_mask is not null)
+            {
+                _device.Flush("dml attention mask");
+                foreach (Shaped? s in _ops.Values)
+                {
+                    s?.Sets.Clear();
+                }
+                _mask.Dispose();
+                _mask = null;
+            }
             _mask = _device.CreateBuffer(bytes, GpuBufferKind.Device, "dml-attn-mask");
         }
         return _mask;
     }
 
-    /// <summary>Compiles (or finds) every shape of <paramref name="shapes"/>. False when one needs more VRAM than
-    /// reserved (the batch then runs on the own kernel). Throws on DirectML failures.</summary>
+    /// <summary>Compiles (or finds) every shape of <paramref name="shapes"/> and pins them until the next call, so
+    /// no eviction releases a shape the batch is about to record. False when one needs more VRAM than reserved (the
+    /// batch then runs on the own kernel). DirectML failures throw <see cref="DmlAttentionException"/>.</summary>
     internal bool Prepare(IEnumerable<(int Rows, int Keys)> shapes)
     {
-        foreach ((int rows, int keys) in shapes)
+        _pinned.Clear();
+        foreach ((int Rows, int Keys) shape in shapes)
         {
-            if (Get(rows, keys) is null)
+            _pinned.Add(shape);
+        }
+        foreach ((int rows, int keys) in _pinned)
+        {
+            if (Guard(() => Get(rows, keys)) is null)
             {
                 return false;
             }
@@ -277,14 +341,47 @@ public sealed class DmlAttention : IDisposable
         return true;
     }
 
+    /// <summary>Runs <paramref name="action"/>, turning DirectML-side failures (COM errors, descriptor exhaustion,
+    /// rejected operator arguments) into <see cref="DmlAttentionException"/>. Device loss, running out of video
+    /// memory and anything else propagate unchanged.</summary>
+    private T Guard<T>(Func<T> action)
+    {
+        try
+        {
+            return action();
+        }
+        catch (Exception e) when (!_device.IsLost && IsDmlFailure(e))
+        {
+            throw new DmlAttentionException(e);
+        }
+    }
+
+    private static bool IsDmlFailure(Exception e) =>
+        e is SharpGenException or ArgumentException or InvalidOperationException &&
+        e is not (OutOfVideoMemoryException or DeviceRemovedException or ObjectDisposedException);
+
     /// <summary>Record attention for <paramref name="rows"/> queries (Q and output ranges of exactly that many rows)
     /// over <paramref name="keys"/> cache slots (K/V ranges of exactly that many); <paramref name="mask"/> holds the
     /// causal mask of that shape. The shape must have been prepared.</summary>
     internal void Record(GpuBufferRange q, GpuBufferRange kCache, GpuBufferRange vCache, GpuBufferRange output,
         GpuBufferRange mask, int rows, int keys)
     {
-        Shaped shaped = _ops[(rows, keys)] ?? throw new InvalidOperationException($"DML attention shape {rows}x{keys} not prepared");
+        if (!_ops.TryGetValue((rows, keys), out Shaped? shaped) || shaped is null)
+        {
+            throw new InvalidOperationException($"DML attention shape {rows}x{keys} not prepared");
+        }
         shaped.LastUse = ++_useClock;
+        Guard(() =>
+        {
+            RecordCore(shaped, q, kCache, vCache, output, mask);
+            return 0;
+        });
+        Passes++;
+    }
+
+    private void RecordCore(Shaped shaped, GpuBufferRange q, GpuBufferRange kCache, GpuBufferRange vCache,
+        GpuBufferRange output, GpuBufferRange mask)
+    {
         GpuBufferRange[] ins = [q, kCache, vCache, mask];
         var key = (q, kCache, vCache, mask, output);
         if (!shaped.Sets.TryGetValue(key, out int set))
@@ -300,7 +397,6 @@ public sealed class DmlAttention : IDisposable
             shaped.Sets[key] = set;
         }
         shaped.Op.Record(set, [.. ins, output]);
-        Passes++;
     }
 
     /// <summary>Stops using DirectML after <paramref name="error"/>; logs one warning.</summary>
@@ -318,6 +414,10 @@ public sealed class DmlAttention : IDisposable
     {
         if (_ops.TryGetValue((rows, keys), out Shaped? shaped))
         {
+            if (shaped is not null)
+            {
+                shaped.LastUse = ++_useClock;
+            }
             return shaped;
         }
         if (SimulateFailure)
@@ -338,7 +438,12 @@ public sealed class DmlAttention : IDisposable
             compiled.Dispose();
             throw;
         }
-        if (props.TemporaryResourceSize + props.PersistentResourceSize + MaskBytes(rows, keys) > _options.MaxBytes)
+        // With a plan the temporary and mask were allocated at their planned sizes: a shape must fit them (so they
+        // never grow). Without one, the reservation bounds the shape.
+        ulong bytes = props.TemporaryResourceSize + props.PersistentResourceSize;
+        if (PlannedTemporaryBytes is { } planned
+                ? bytes > planned || MaskBytes(rows, keys) > PlannedMaskBytes
+                : bytes + MaskBytes(rows, keys) > _options.MaxBytes)
         {
             compiled.Dispose();
             _ops[(rows, keys)] = null;
@@ -352,9 +457,11 @@ public sealed class DmlAttention : IDisposable
                 op = new DmlOperator(_device, compiled, 4, _options.BindingSets, sharedTemporary: true,
                     initializeInOpenList: true);
             }
-            catch (InvalidOperationException) when (CompiledShapes > 0 && !_device.IsLost)
+            catch (InvalidOperationException e) when (e is not (OutOfVideoMemoryException or DeviceRemovedException) &&
+                                                      !_device.IsLost && Evictable > 0)
             {
-                // Descriptor heap exhausted: release every cached shape once the GPU is done with it, then retry.
+                // Descriptor heap exhausted: release every cached shape but the pinned ones once the GPU is done
+                // with them, then retry.
                 EvictBeyond(0);
                 _device.Flush("dml attention descriptors");
                 op = new DmlOperator(_device, compiled, 4, _options.BindingSets, sharedTemporary: true,
@@ -366,31 +473,33 @@ public sealed class DmlAttention : IDisposable
             compiled.Dispose();
             throw;
         }
-        shaped = new Shaped(op);
-        _ops[(rows, keys)] = shaped;
         if (_temporary is null || _temporary.Size < op.ExecutionTemporaryBytes)
         {
-            // Rebinding the temporary rewrites descriptors of work that may be in flight: drain first.
-            _device.Flush("dml attention temporary");
-            _temporary?.Dispose();
-            _temporary = null;
-            // With a planned reservation the first allocation takes all of it (minus the mask), so it never grows again.
-            ulong size = op.ExecutionTemporaryBytes;
-            if (_options.MaxBytes != ulong.MaxValue && _options.KeyCapacity > 0)
+            // Only without a plan: a planned temporary was allocated up front and every shape fits it. Rebinding the
+            // temporary rewrites descriptors of work that may be in flight: drain first.
+            try
             {
-                ulong mask = MaskBytes(_options.RowCap, KeyBucket(_options.KeyCapacity, _options.KeyCapacity));
-                size = Math.Max(size, _options.MaxBytes - Math.Min(_options.MaxBytes, mask));
+                _device.Flush("dml attention temporary");
+                _temporary?.Dispose();
+                _temporary = null;
+                _temporary = _device.CreateBuffer(Math.Max(op.ExecutionTemporaryBytes, 16), GpuBufferKind.Device,
+                    "dml-attn-temp");
             }
-            _temporary = _device.CreateBuffer(Math.Max(size, 16), GpuBufferKind.Device, "dml-attn-temp");
+            catch
+            {
+                // The cached shapes are bound to the released temporary: drop them all.
+                op.Dispose();
+                EvictAll();
+                throw;
+            }
             foreach (Shaped? o in _ops.Values)
             {
                 o?.Op.BindTemporary(_temporary);
             }
         }
-        else
-        {
-            op.BindTemporary(_temporary);
-        }
+        op.BindTemporary(_temporary);
+        shaped = new Shaped(op) { LastUse = ++_useClock };
+        _ops[(rows, keys)] = shaped;
         ShapesBuilt++;
         double ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
         BuildMilliseconds += ms;
@@ -398,13 +507,22 @@ public sealed class DmlAttention : IDisposable
         return shaped;
     }
 
-    /// <summary>Releases the least recently used shapes until at most <paramref name="keep"/> remain (their
-    /// descriptors return to the heap once the GPU no longer uses them).</summary>
+    /// <summary>Compiled shapes that are not pinned.</summary>
+    private int Evictable => _ops.Count(p => p.Value is not null && !_pinned.Contains(p.Key));
+
+    /// <summary>Releases the least recently used shapes that are not pinned until at most <paramref name="keep"/>
+    /// remain; pinned shapes may exceed it. Descriptors return to the heap once the GPU no longer uses them.</summary>
     private void EvictBeyond(int keep)
     {
         while (CompiledShapes > keep)
         {
-            var oldest = _ops.Where(p => p.Value is not null).MinBy(p => p.Value!.LastUse);
+            KeyValuePair<(int Rows, int Keys), Shaped?>[] candidates =
+                _ops.Where(p => p.Value is not null && !_pinned.Contains(p.Key)).ToArray();
+            if (candidates.Length == 0)
+            {
+                return;
+            }
+            var oldest = candidates.MinBy(p => p.Value!.LastUse);
             oldest.Value!.Op.Dispose();
             _ops.Remove(oldest.Key);
         }
@@ -473,14 +591,23 @@ public sealed class DmlAttention : IDisposable
         }
     }
 
-    public void Dispose()
+    private void EvictAll()
     {
         foreach (Shaped? s in _ops.Values)
         {
             s?.Op.Dispose();
         }
         _ops.Clear();
+    }
+
+    public void Dispose()
+    {
+        EvictAll();
         _temporary?.Dispose();
         _mask?.Dispose();
     }
 }
+
+/// <summary>A DirectML failure of <see cref="DmlAttention"/> (operator creation, compile, initialization,
+/// descriptors): the caller falls back to the own attention kernel.</summary>
+public sealed class DmlAttentionException(Exception inner) : Exception(inner.Message, inner);

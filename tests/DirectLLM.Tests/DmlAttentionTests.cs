@@ -64,6 +64,32 @@ public class DmlAttentionShapeTests
     }
 
     [Fact]
+    public void BindingSetsCoverTheQueryOffsetsOfABatch()
+    {
+        Assert.Equal(1, DmlAttention.QueryOffsetsPerShape(256, 256, 8192));   // one pass per batch
+        Assert.Equal(2, DmlAttention.QueryOffsetsPerShape(512, 256, 8192));
+        Assert.Equal(8, DmlAttention.QueryOffsetsPerShape(2048, 256, 8192));  // the first bucket spans 2048 keys
+        Assert.Equal(8, DmlAttention.QueryOffsetsPerShape(2048, 256, 32768)); // 2048-key buckets, 8 passes a batch
+        Assert.Equal(16, DmlAttention.QueryOffsetsPerShape(2048, 128, 16384)); // every pass of a batch
+        Assert.Equal(2, DmlAttention.QueryOffsetsPerShape(100, 256, 8192));   // 64-row passes in a 100-row buffer
+        // Every pass of every batch maps to a shape at one of at most that many query offsets.
+        foreach ((int maxBatch, int rowCap, int capacity) in new[] { (2048, 256, 32768), (2048, 128, 16384), (512, 256, 8192), (1024, 64, 8192) })
+        {
+            int bound = DmlAttention.QueryOffsetsPerShape(maxBatch, rowCap, capacity);
+            for (int pos0 = 0; pos0 + maxBatch <= capacity; pos0 += maxBatch / 4)
+            {
+                int rows = DmlAttention.Rows(maxBatch, DmlAttention.KeyBucket(pos0 + maxBatch, capacity), rowCap, maxBatch);
+                if (rows == 0)
+                {
+                    continue;
+                }
+                var perShape = DmlAttention.PassPlan(maxBatch, pos0, rows, capacity).GroupBy(p => p.Keys);
+                Assert.All(perShape, g => Assert.True(g.Count() <= bound, $"{maxBatch}/{rowCap}/{capacity} @ {pos0}: {g.Count()} > {bound}"));
+            }
+        }
+    }
+
+    [Fact]
     public void EnvironmentOverrideParses()
     {
         Assert.Equal(("on", 2048), EnvKnobs.ParseDmlAttention("2048"));
@@ -247,6 +273,143 @@ public sealed class DmlAttentionTests : IDisposable
         Run(gpu, kernels, p, 256, 1792, 32, 8, 128);
         Assert.True(kernels.LastAttentionUsedDml);
         Assert.True(dml.AllocatedBytes <= small + 64, $"{dml.AllocatedBytes} > {small}");
+    }
+
+    // Small heads keep the long-context cases cheap: 4 query / 2 KV heads of 64.
+    private const int SmallHeads = 4, SmallKv = 2, SmallHd = 64;
+
+    /// <summary>Runs <paramref name="batches"/> through <paramref name="dml"/> and checks each against the own
+    /// kernel: the DirectML path taken, still enabled, fp16-close.</summary>
+    private void MatchAll(GpuDevice gpu, DmlAttention dml, Problem p, params (int N, int Pos0)[] batches)
+    {
+        var own = new GpuKernels(gpu);
+        var kernels = new GpuKernels(gpu) { DmlAttention = dml };
+        foreach ((int n, int pos0) in batches)
+        {
+            float[] expected = Run(gpu, own, p, n, pos0, SmallHeads, SmallKv, SmallHd);
+            float[] got = Run(gpu, kernels, p, n, pos0, SmallHeads, SmallKv, SmallHd);
+            Assert.True(dml.Enabled, dml.DisabledReason);
+            Assert.True(kernels.LastAttentionUsedDml, $"n {n} @ {pos0}: DirectML path not taken");
+            Assert.All(got, v => Assert.True(float.IsFinite(v)));
+            double err = QuantRandom.RelError(got, expected);
+            _output.WriteLine($"n {n} @ {pos0}: {kernels.LastAttentionPasses} passes, shapes {dml.CompiledShapes}, rel err {err:E2}");
+            Assert.True(err < 2e-3, $"n {n} @ {pos0}: rel err {err}");
+        }
+    }
+
+    /// <summary>A batch needing more shapes than the cache keeps: the shapes it prepared are pinned, so eviction
+    /// releases only older ones and every pass records (regression: evicting a prepared shape threw in Record and
+    /// disabled DirectML).</summary>
+    [SkippableTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void EvictionKeepsTheShapesOfTheBatch(int maxShapes)
+    {
+        GpuDevice gpu = Require();
+        using Problem p = Create(gpu, 1024, 6144, SmallHeads, SmallKv, SmallHd, 17);
+        using var dml = new DmlAttention(gpu, SmallHeads, SmallKv, SmallHd, new DmlAttentionOptions { MaxShapes = maxShapes });
+        // 512 @ 1792: passes of 2048 and 2560 keys; 1024 @ 2700: four buckets; then back to the first.
+        MatchAll(gpu, dml, p, (512, 1792), (1024, 2700), (256, 1792), (512, 1792), (256, 5000));
+        Assert.True(dml.CompiledShapes <= Math.Max(maxShapes, 4), $"{dml.CompiledShapes} shapes cached");
+    }
+
+    /// <summary>One binding set per shape: a batch whose passes share a shape at different query offsets runs out of
+    /// sets and flushes before rebinding.</summary>
+    [SkippableFact]
+    public void BindingSetExhaustionFlushes()
+    {
+        GpuDevice gpu = Require();
+        using Problem p = Create(gpu, 1024, 6144, SmallHeads, SmallKv, SmallHd, 19);
+        using var dml = new DmlAttention(gpu, SmallHeads, SmallKv, SmallHd, new DmlAttentionOptions { BindingSets = 1 });
+        // 1024 @ 4096: two passes at 4608 keys and two at 5120, each pair at two query offsets.
+        MatchAll(gpu, dml, p, (1024, 4096), (1024, 4096), (512, 2048));
+    }
+
+    /// <summary>Two sessions (their own KV caches) alternate on one instance with few binding sets.</summary>
+    [SkippableFact]
+    public void SessionsAlternate()
+    {
+        GpuDevice gpu = Require();
+        using Problem a = Create(gpu, 512, 4096, SmallHeads, SmallKv, SmallHd, 23);
+        using Problem b = Create(gpu, 512, 4096, SmallHeads, SmallKv, SmallHd, 29);
+        using var dml = new DmlAttention(gpu, SmallHeads, SmallKv, SmallHd, new DmlAttentionOptions { BindingSets = 2, MaxShapes = 3 });
+        for (int i = 0; i < 3; i++)
+        {
+            MatchAll(gpu, dml, a, (512, 1600 + 300 * i));
+            MatchAll(gpu, dml, b, (256, 1800 + 500 * i));
+        }
+    }
+
+    /// <summary>Contexts past 8K and 16K (1024- and 2048-key buckets), several passes per shape.</summary>
+    [SkippableFact]
+    public void LongContextsMatch()
+    {
+        GpuDevice gpu = Require();
+        using Problem p = Create(gpu, 1024, 20480, SmallHeads, SmallKv, SmallHd, 31);
+        using var dml = new DmlAttention(gpu, SmallHeads, SmallKv, SmallHd);
+        MatchAll(gpu, dml, p, (256, 9000), (1024, 12000), (1024, 16500), (300, 20000));
+    }
+
+    /// <summary>Cache slots past the batch hold stale entries (an older, longer conversation): NaN, Inf or huge
+    /// values there must not reach the output, though a padded pass reads them.</summary>
+    [SkippableTheory]
+    [InlineData(true, float.NaN)]
+    [InlineData(false, float.NaN)]
+    [InlineData(true, float.PositiveInfinity)]
+    [InlineData(false, float.NegativeInfinity)]
+    [InlineData(true, 30000f)]
+    [InlineData(false, 60000f)]
+    public void StaleCacheSlotsPastTheBatchDoNotLeak(bool key, float value)
+    {
+        GpuDevice gpu = Require();
+        int kvd = SmallKv * SmallHd;
+        (int N, int Pos0)[] batches = [(256, 2100), (1024, 2400), (512, 9100), (256, 16900)];
+        foreach ((int n, int pos0) in batches)
+        {
+            int end = pos0 + n, capacity = end + 2560;
+            using Problem p = Create(gpu, 1024, capacity, SmallHeads, SmallKv, SmallHd, 37 + n);
+            var stale = new Half[(capacity - end) * kvd];
+            Array.Fill(stale, (Half)value);
+            gpu.Upload(key ? p.K : p.V, stale.AsSpan(), (ulong)end * (ulong)kvd * 2);
+            using var dml = new DmlAttention(gpu, SmallHeads, SmallKv, SmallHd);
+            MatchAll(gpu, dml, p, (n, pos0));
+        }
+    }
+
+    /// <summary>A planned reservation is allocated when the instance is created (model build), so VRAM budget
+    /// checks see it, and no shape grows it.</summary>
+    [SkippableFact]
+    public void PlannedReservationIsAllocatedUpFront()
+    {
+        GpuDevice gpu = Require();
+        const int capacity = 4096;
+        ulong planned = DmlAttention.MeasureBytes(gpu, SmallHeads, SmallKv, SmallHd, 256, capacity)!.Value +
+                        DmlAttention.MaskBytes(256, capacity);
+        using Problem p = Create(gpu, 1024, capacity, SmallHeads, SmallKv, SmallHd, 41);
+        using var dml = new DmlAttention(gpu, SmallHeads, SmallKv, SmallHd,
+            new DmlAttentionOptions { MaxBytes = planned, KeyCapacity = capacity });
+        ulong allocated = dml.AllocatedBytes;
+        Assert.InRange(allocated, planned, planned + 32);
+        MatchAll(gpu, dml, p, (256, 1792), (1024, 2048), (256, 3840));
+        Assert.Equal(allocated, dml.AllocatedBytes);
+    }
+
+    /// <summary>A planned reservation that cannot be allocated at build leaves the own kernel, with one
+    /// warning.</summary>
+    [SkippableFact]
+    public void UnallocatableReservationFallsBack()
+    {
+        GpuDevice gpu = Require();
+        using Problem p = Create(gpu, 256, 4096, SmallHeads, SmallKv, SmallHd, 43);
+        var log = new List<string>();
+        using var dml = new DmlAttention(gpu, SmallHeads, SmallKv, SmallHd,
+            new DmlAttentionOptions { MaxBytes = 5UL << 30, KeyCapacity = 4096, Log = log.Add });
+        Assert.False(dml.Enabled);
+        Assert.Single(log);
+        var kernels = new GpuKernels(gpu) { DmlAttention = dml };
+        Run(gpu, kernels, p, 256, 3000, SmallHeads, SmallKv, SmallHd);
+        Assert.False(kernels.LastAttentionUsedDml);
+        Assert.Equal(0UL, dml.AllocatedBytes);
     }
 
     /// <summary>The planner's fallback formula never under-reserves what DirectML reports.</summary>

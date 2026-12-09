@@ -16,8 +16,8 @@ public sealed partial class GpuKernels
     private long DmlWorkBudget => AttentionWorkBudget > long.MaxValue / 2 ? long.MaxValue : 2 * AttentionWorkBudget;
 
     /// <summary>Records the batch through DirectML when it applies; false = run the own kernel (not applicable, a
-    /// shape over the reserved VRAM, or DirectML failed, which disables it with one warning). Device loss is not
-    /// caught.</summary>
+    /// shape over the reserved VRAM, or DirectML failed, which disables it with one warning). Device loss, running
+    /// out of video memory and failures outside DirectML (submits, own dispatches) are not caught.</summary>
     private bool TryDmlAttention(GpuBufferRange q, GpuBufferRange kCache, GpuBufferRange vCache,
         GpuBufferRange output, int n, int pos0, int nHead, int nKv, int hd)
     {
@@ -51,6 +51,17 @@ public sealed partial class GpuKernels
             {
                 return false;
             }
+            // Slots [end, keys) of the last passes are padding: masked, but MHA1 still multiplies them, and stale
+            // entries there (an older, longer conversation of the session) may be NaN, Inf or huge. They hold no
+            // valid position (the cache is valid up to end after this batch), so zero them.
+            int maxKeys = passes.Max(p => p.Keys);
+            if (maxKeys > end)
+            {
+                ulong from = (ulong)end * kvRow, bytes = (ulong)(maxKeys - end) * kvRow;
+                using GpuDevice.TimingScope region = Region("attention.dml_pad");
+                ZeroFill(kCache.Slice(from, bytes));
+                ZeroFill(vCache.Slice(from, bytes));
+            }
             long work = 0;
             foreach ((int t0, int keys) in passes)
             {
@@ -79,14 +90,32 @@ public sealed partial class GpuKernels
                     rows, keys);
             }
         }
-        catch (Exception e) when (!_gpu.IsLost && e is not (DeviceRemovedException or OperationCanceledException))
+        catch (DmlAttentionException e) when (!_gpu.IsLost)
         {
-            // Whatever was recorded is overwritten: the own kernel below writes every output row.
+            // Only DirectML's own failures: device loss, out of video memory and submit errors propagate. Whatever
+            // was recorded is overwritten: the own kernel writes every output row.
             dml.Disable(e);
             return false;
         }
         LastAttentionUsedDml = true;
         LastAttentionPasses = passes.Count;
         return true;
+    }
+
+    /// <summary>Zeroes <paramref name="range"/> (a multiple of 16 bytes).</summary>
+    private void ZeroFill(GpuBufferRange range)
+    {
+        if (range.Length == 0)
+        {
+            return;
+        }
+        if (range.Length % 16 != 0 || range.Length / 16 > uint.MaxValue)
+        {
+            throw new ArgumentException($"zero fill: {range} must be a multiple of 16 bytes");
+        }
+        uint count = (uint)(range.Length / 16);
+        uint total = (count + 255) / 256;
+        uint gx = Math.Min(total, 65535u);
+        _gpu.Dispatch(Kernel(KernelId.Zero), gx, (total + gx - 1) / gx, 1, [count, gx], [], [range]);
     }
 }

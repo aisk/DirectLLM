@@ -13,6 +13,7 @@ namespace DirectLLM;
 /// | DLLM_GPU_DECODE_LAYERS_PER_SUBMIT | int &gt; 0 | 4 | Layers recorded per GPU submission for batches under 16 tokens |
 /// | DLLM_GPU_FRAMES | int &gt;= 2 | 8 | Command allocators in flight (default of <c>GpuDeviceOptions.FramesInFlight</c>) |
 /// | DLLM_GPU_FRAME_SPIN_US | long &gt;= 0 | 500 | Microseconds to spin on a frame fence before blocking on an event |
+/// | DLLM_GPU_COMPUTE_UNITS | int &gt; 0 | 60 | Compute units (AMD CUs, NVIDIA SMs) the GEMM tile and split-K choice assumes; D3D12 does not report them |
 /// | DLLM_DML_ATTENTION | auto / on / off / int &gt; 0 | unset | Overrides the DirectML prefill attention mode (<c>--dml-attention</c>); a number means on with that minimum key count (default 1536) |
 /// | DLLM_EXPERT_PER_LAYER | 1 / 0 | auto | Force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 /// | DLLM_EXPERT_IO | "buffered" | unbuffered | Expert arena SSD reads through the OS page cache instead of unbuffered |
@@ -36,6 +37,7 @@ public static class EnvKnobs
         new("DLLM_GPU_DECODE_LAYERS_PER_SUBMIT", "int > 0", "4", "layers recorded per GPU submission for batches under 16 tokens"),
         new("DLLM_GPU_FRAMES", "int >= 2", "8", "command allocators in flight"),
         new("DLLM_GPU_FRAME_SPIN_US", "long >= 0", "500", "microseconds to spin on a frame fence before blocking"),
+        new("DLLM_GPU_COMPUTE_UNITS", "int > 0", "60", "compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes"),
         new("DLLM_DML_ATTENTION", "auto / on / off / int > 0", "unset", "overrides --dml-attention; a number = on, with that minimum key count"),
         new("DLLM_EXPERT_PER_LAYER", "1 / 0", "auto", "force per-layer (1) or global (0) LRU partitions of the VRAM expert cache"),
         new("DLLM_EXPERT_IO", "\"buffered\"", "unbuffered", "expert arena SSD reads through the OS page cache"),
@@ -66,6 +68,11 @@ public static class EnvKnobs
     /// readonly field), so a value parsed once here keeps that.</summary>
     public static long GpuFrameSpinMicroseconds { get; } =
         long.TryParse(Get("DLLM_GPU_FRAME_SPIN_US"), out long us) && us >= 0 ? us : 500;
+
+    /// <summary>DLLM_GPU_COMPUTE_UNITS (&gt; 0, default 60, the RX 6800): neither D3D12 nor DXGI reports the compute
+    /// unit count, so GEMM tile selection assumes this many.</summary>
+    public static int GpuComputeUnits { get; } =
+        int.TryParse(Get("DLLM_GPU_COMPUTE_UNITS"), out int n) && n > 0 ? n : 60;
 
     /// <summary>DLLM_DML_ATTENTION: "auto", "on" or "off" (also "0") override the DirectML prefill attention mode
     /// (<c>PlacementOptions.DmlAttention</c>); a number &gt; 0 means "on" with that minimum key count (else 0). Mode

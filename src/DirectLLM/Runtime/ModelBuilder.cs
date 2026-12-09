@@ -53,17 +53,22 @@ public static class ModelBuilder
                 : 4096,
         };
 
-        /// <summary>DirectML attention settings for <paramref name="gpuLayers"/> GPU layers (a binding set per layer and
-        /// query offset, per planned session).</summary>
-        public DmlAttentionOptions AttentionOptions(ModelConfig config, int gpuLayers, PlacementPlan? plan) => new()
+        /// <summary>DirectML attention settings for <paramref name="gpuLayers"/> GPU layers (a binding set per layer,
+        /// query offset of a batch and planned session).</summary>
+        public DmlAttentionOptions AttentionOptions(ModelConfig config, int gpuLayers, PlacementPlan? plan)
         {
-            MinKeys = Placement.DmlAttentionMinKeys,
-            RowCap = plan is { DmlAttention: true } ? plan.DmlAttentionRows : DmlAttention.MaxRows,
-            MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
-            KeyCapacity = ContextSize,
-            BindingSets = Math.Max(8, 2 * Math.Max(1, gpuLayers) * Math.Max(1, Placement.Sessions)),
-            Log = Log,
-        };
+            int rowCap = plan is { DmlAttention: true } ? plan.DmlAttentionRows : DmlAttention.MaxRows;
+            int offsets = DmlAttention.QueryOffsetsPerShape(MaxBatch, rowCap, ContextSize);
+            return new DmlAttentionOptions
+            {
+                MinKeys = Placement.DmlAttentionMinKeys,
+                RowCap = rowCap,
+                MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
+                KeyCapacity = ContextSize,
+                BindingSets = Math.Max(8, offsets * Math.Max(1, gpuLayers) * Math.Max(1, Placement.Sessions)),
+                Log = Log,
+            };
+        }
 
         /// <summary>The solver's inputs for a plan with GPU layers.</summary>
         public PlanOptions PlanOptions => new() { Placement = Placement, ContextSize = ContextSize, MaxBatch = MaxBatch };

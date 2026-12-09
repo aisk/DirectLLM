@@ -136,6 +136,7 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 | `DLLM_GPU_DECODE_LAYERS_PER_SUBMIT` | int > 0 | 4 | layers recorded per GPU submission for batches under 16 tokens |
 | `DLLM_GPU_FRAMES` | int >= 2 | 8 | command allocators in flight |
 | `DLLM_GPU_FRAME_SPIN_US` | long >= 0 | 500 | microseconds to spin on a frame fence before blocking |
+| `DLLM_GPU_COMPUTE_UNITS` | int > 0 | 60 | compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes |
 | `DLLM_DML_ATTENTION` | auto / on / off / int > 0 | unset | overrides --dml-attention; a number = on, with that minimum key count |
 | `DLLM_EXPERT_PER_LAYER` | 1 / 0 | auto | force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 | `DLLM_EXPERT_IO` | "buffered" | unbuffered | expert arena SSD reads through the OS page cache |
