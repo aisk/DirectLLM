@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
 
@@ -23,6 +24,12 @@ internal sealed record GenerationRequest
 
     /// <summary>The prompt leaves a think block open, so output starts as reasoning.</summary>
     public bool StartInReasoning { get; init; }
+
+    /// <summary>Thinking is on (the reply may open or continue a think block before its answer).</summary>
+    public bool Thinking { get; init; }
+
+    /// <summary>Tool call parsing and forcing (chat with tools and tool_choice other than none), or null.</summary>
+    public ToolOutput? Tools { get; init; }
 }
 
 /// <summary>Reads OpenAI-style request bodies with validation; problems become 400 errors.</summary>
@@ -46,38 +53,56 @@ internal static class OpenAiRequest
         {
             throw ApiException.BadRequest("'messages' must not be empty", "messages");
         }
+        List<JsonNode> tools = ParseTools(body);
+        ToolChoice choice = ParseToolChoice(body, tools);
+        // tool_choice none: the model is not told about the tools at all (as ds4 does), so it cannot call them.
+        if (choice.Mode == ToolChoiceMode.None)
+        {
+            tools = [];
+        }
 
         bool thinking = options.EnableThinking;
-        if (GetBool(body, "enable_thinking") is bool t)
+        JsonElement? kwargs = body.TryGetProperty("chat_template_kwargs", out JsonElement kw) && kw.ValueKind == JsonValueKind.Object ? kw : null;
+        bool? thinkingSet = GetBool(body, "enable_thinking");
+        if (kwargs is { } k1 && GetBool(k1, "enable_thinking") is bool t2)
         {
-            thinking = t;
+            thinkingSet = t2;
         }
-        if (body.TryGetProperty("chat_template_kwargs", out JsonElement kw) && kw.ValueKind == JsonValueKind.Object &&
-            GetBool(kw, "enable_thinking") is bool t2)
-        {
-            thinking = t2;
-        }
+        thinking = thinkingSet ?? thinking;
 
-        long bytes = messages.Sum(m => (long)Encoding.UTF8.GetByteCount(m.Content) + m.Role.Length + 16);
+        long bytes = messages.Sum(m => (long)Encoding.UTF8.GetByteCount(m.Content) + m.Role.Length + 16 +
+                                       m.ToolCalls.Sum(c => (long)Encoding.UTF8.GetByteCount(c.Arguments) + c.Name.Length)) +
+                     tools.Sum(t => (long)Encoding.UTF8.GetByteCount(t.ToJsonString()));
         if (bytes > maxPromptBytes)
         {
             throw TooLong(engine.ContextSize);
         }
-        // Qwen4's template takes a reasoning effort (xhigh, high, low or off), top level or in chat_template_kwargs.
+        // Qwen4's template takes a reasoning effort (xhigh, high, low or off), top level or in chat_template_kwargs, and
+        // preserve_thinking (default true).
         string? effort = null;
-        if (engine.ChatTemplateKind == ChatTemplateKind.Qwen4)
+        bool preserveThinking = true;
+        ChatTemplateKind kind = engine.ChatTemplateKind;
+        if (kind == ChatTemplateKind.Qwen4)
         {
             effort = GetString(body, "reasoning_effort");
-            if (body.TryGetProperty("chat_template_kwargs", out JsonElement kw2) && kw2.ValueKind == JsonValueKind.Object &&
-                GetString(kw2, "reasoning_effort") is string e2)
+            if (kwargs is { } k2 && GetString(k2, "reasoning_effort") is string e2)
             {
                 effort = e2;
             }
-            if (effort == "off" && GetBool(body, "enable_thinking") is null &&
-                !(body.TryGetProperty("chat_template_kwargs", out JsonElement kw3) && kw3.ValueKind == JsonValueKind.Object &&
-                  GetBool(kw3, "enable_thinking") is not null))
+            // The server's default effort (dllm serve --reasoning-effort) applies unless the request sets either.
+            if (effort is null && thinkingSet is null)
             {
-                thinking = false;
+                effort = options.ReasoningEffort;
+            }
+            preserveThinking = GetBool(body, "preserve_thinking") ?? true;
+            if (kwargs is { } k3 && GetBool(k3, "preserve_thinking") is bool p3)
+            {
+                preserveThinking = p3;
+            }
+            if (thinkingSet is null && effort is not null)
+            {
+                // An effort without enable_thinking decides thinking (over the server's default).
+                thinking = effort != "off";
             }
             try
             {
@@ -88,14 +113,129 @@ internal static class OpenAiRequest
                 throw ApiException.BadRequest(e.Message, "reasoning_effort");
             }
         }
-        List<int> prompt = EncodeChat(messages, thinking, engine.Tokenizer, out string generationPrompt, engine.ChatTemplateKind,
-            effort);
+        var templateOptions = new ChatTemplateOptions
+        {
+            Kind = kind, EnableThinking = thinking, ReasoningEffort = effort, Tools = tools, PreserveThinking = preserveThinking,
+        };
+        List<int> prompt = EncodeChat(messages, templateOptions, engine.Tokenizer, out string generationPrompt);
         // Only the generation prompt (template text after the last message) can open a think block for the output.
         int open = generationPrompt.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
         bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
 
+        ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(body, kind, tools, choice, engine.Tokenizer);
         SamplingOptions baseSampling = options.Sampling ?? engine.Architecture.DefaultSampling(thinking);
-        return Common(body, engine, prompt, baseSampling) with { ParseThinking = true, StartInReasoning = startInReasoning };
+        return Common(body, engine, prompt, baseSampling) with
+        {
+            ParseThinking = true, StartInReasoning = startInReasoning, Thinking = thinking, Tools = toolOutput,
+        };
+    }
+
+    private enum ToolChoiceMode
+    {
+        Auto,
+        None,
+        Required,
+        Named,
+    }
+
+    private readonly record struct ToolChoice(ToolChoiceMode Mode, string? Name = null);
+
+    /// <summary>The tool definitions: OpenAI's <c>{"type": "function", "function": {"name": ..., ...}}</c>.</summary>
+    private static List<JsonNode> ParseTools(JsonElement body)
+    {
+        if (!body.TryGetProperty("tools", out JsonElement tools) || tools.ValueKind == JsonValueKind.Null)
+        {
+            return [];
+        }
+        if (tools.ValueKind != JsonValueKind.Array)
+        {
+            throw ApiException.BadRequest("'tools' must be an array", "tools");
+        }
+        var list = new List<JsonNode>();
+        foreach (JsonElement t in tools.EnumerateArray())
+        {
+            const string param = "tools";
+            if (t.ValueKind != JsonValueKind.Object || !t.TryGetProperty("function", out JsonElement f) || f.ValueKind != JsonValueKind.Object)
+            {
+                throw ApiException.BadRequest($"{param} must be an object with a 'function'", param);
+            }
+            if (t.TryGetProperty("type", out JsonElement type) && !(type.ValueKind == JsonValueKind.String && type.GetString() == "function"))
+            {
+                throw ApiException.BadRequest($"{param}.type must be \"function\"", param);
+            }
+            if (!f.TryGetProperty("name", out JsonElement name) || name.ValueKind != JsonValueKind.String || name.GetString()!.Length == 0)
+            {
+                throw ApiException.BadRequest($"{param}.function.name must be a non-empty string", param);
+            }
+            list.Add(JsonNode.Parse(t.GetRawText())!);
+        }
+        return list;
+    }
+
+    private static string ToolName(JsonNode tool) => (string)tool["function"]!["name"]!;
+
+    /// <summary>tool_choice: "auto" (default), "none", "required", or {"type": "function", "function": {"name": f}}.</summary>
+    private static ToolChoice ParseToolChoice(JsonElement body, List<JsonNode> tools)
+    {
+        if (!body.TryGetProperty("tool_choice", out JsonElement tc) || tc.ValueKind == JsonValueKind.Null)
+        {
+            return new ToolChoice(ToolChoiceMode.Auto);
+        }
+        ToolChoice choice;
+        if (tc.ValueKind == JsonValueKind.String)
+        {
+            choice = tc.GetString() switch
+            {
+                "auto" => new ToolChoice(ToolChoiceMode.Auto),
+                "none" => new ToolChoice(ToolChoiceMode.None),
+                "required" => new ToolChoice(ToolChoiceMode.Required),
+                _ => throw ApiException.BadRequest("'tool_choice' must be \"auto\", \"none\", \"required\" or a named function", "tool_choice"),
+            };
+        }
+        else if (tc.ValueKind == JsonValueKind.Object && tc.TryGetProperty("function", out JsonElement f) && f.ValueKind == JsonValueKind.Object &&
+                 f.TryGetProperty("name", out JsonElement n) && n.ValueKind == JsonValueKind.String)
+        {
+            string name = n.GetString()!;
+            if (!tools.Any(t => ToolName(t) == name))
+            {
+                throw ApiException.BadRequest($"'tool_choice' names the function '{name}', which is not in 'tools'", "tool_choice");
+            }
+            choice = new ToolChoice(ToolChoiceMode.Named, name);
+        }
+        else
+        {
+            throw ApiException.BadRequest("'tool_choice' must be \"auto\", \"none\", \"required\" or {\"type\": \"function\", \"function\": {\"name\": ...}}", "tool_choice");
+        }
+        if (choice.Mode == ToolChoiceMode.Required && tools.Count == 0)
+        {
+            throw ApiException.BadRequest("'tool_choice' is \"required\" but there are no 'tools'", "tool_choice");
+        }
+        return choice;
+    }
+
+    /// <summary>The output side of a request with tools: the family's call syntax and, for a required or named
+    /// tool_choice, the forced opening of a call.</summary>
+    private static ToolOutput MakeToolOutput(JsonElement body, ChatTemplateKind kind, List<JsonNode> tools, ToolChoice choice, BpeTokenizer tok)
+    {
+        ToolCallSyntax syntax = kind == ChatTemplateKind.Qwen3 ? ToolCallSyntax.Json : ToolCallSyntax.Xml;
+        string? forced = choice.Mode switch
+        {
+            ToolChoiceMode.Required => "\n",
+            ToolChoiceMode.Named when syntax == ToolCallSyntax.Xml => $"\n<function={choice.Name}>\n",
+            ToolChoiceMode.Named => $"\n{{\"name\": \"{choice.Name}\", \"arguments\": ",
+            _ => null,
+        };
+        string afterThink = kind == ChatTemplateKind.Qwen4 ? "" : "\n\n";
+        return new ToolOutput
+        {
+            Syntax = syntax,
+            Schemas = new ToolSchemas(tools),
+            Parallel = GetBool(body, "parallel_tool_calls") ?? true,
+            Forced = forced is null ? null : ToolCallParser.OpenTag + forced,
+            ForcedTokens = forced is null ? [] : [.. tok.Encode(ToolCallParser.OpenTag, parseSpecial: true), .. tok.Encode(forced, parseSpecial: false)],
+            AfterThink = afterThink,
+            AfterThinkTokens = tok.Encode(afterThink, parseSpecial: false),
+        };
     }
 
     public static GenerationRequest ParseCompletion(JsonElement body, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue)
@@ -114,6 +254,10 @@ internal static class OpenAiRequest
         {
             throw TooLong(engine.ContextSize);
         }
+        if (!IsEmpty(body, "tools"))
+        {
+            throw ApiException.BadRequest("Tools are only supported by /v1/chat/completions", "tools");
+        }
         List<int> prompt = ParsePrompt(p, engine.Tokenizer);
         return Common(body, engine, prompt, options.Sampling ?? new SamplingOptions());
     }
@@ -121,41 +265,30 @@ internal static class OpenAiRequest
     private static ApiException TooLong(int ctx) =>
         ApiException.BadRequest($"The prompt is longer than the context size ({ctx} tokens)", "messages", "context_length_exceeded");
 
-    /// <summary>Tokenizes a chat with the ChatML template. Control tokens written inside message contents are not parsed
-    /// (so content cannot inject &lt;|im_end|&gt; / &lt;|im_start|&gt;); the template's own tokens are. ChatML puts a control
-    /// token on both sides of every content, and the tokenizer splits at control tokens, so encoding the parts
-    /// separately gives the same ids as encoding the whole rendered text.</summary>
-    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, bool enableThinking, BpeTokenizer tok, out string generationPrompt,
-        ChatTemplateKind kind = ChatTemplateKind.Qwen3, string? reasoningEffort = null)
+    /// <summary>Tokenizes a chat with the model's template (<see cref="ChatTemplate.RenderSegments"/>): control tokens
+    /// written inside message contents are not parsed (so content cannot inject &lt;|im_end|&gt; / &lt;|im_start|&gt;);
+    /// the template's own tags are. Without such text in the data the ids are those of the whole rendered text.
+    /// Template errors become 400s.</summary>
+    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options, BpeTokenizer tok, out string generationPrompt)
     {
-        const string Start = "<|im_start|>", End = "<|im_end|>\n";
-        // Template text before the first message (Qwen4's reasoning-effort system turn) is the template's own.
-        var ids = tok.Encode(ChatTemplate.Preamble(enableThinking, kind, reasoningEffort), parseSpecial: true);
-        for (int i = 0; i < messages.Count; i++)
+        List<ChatSegment> segments;
+        try
         {
-            // One message at a time, each rendered as within the whole conversation (Qwen3.5 keeps the reasoning
-            // of replies after the last user message).
-            string turn;
-            try
-            {
-                turn = ChatTemplate.RenderTurn(messages, i, kind);
-            }
-            catch (ArgumentException e)
-            {
-                throw ApiException.BadRequest(e.Message, "messages");
-            }
-            if (!turn.StartsWith(Start, StringComparison.Ordinal) || !turn.EndsWith(End, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException("Unexpected chat template output");
-            }
-            ids.AddRange(tok.Encode(Start, parseSpecial: true));
-            ids.AddRange(tok.Encode(turn[Start.Length..^End.Length], parseSpecial: false));
-            ids.AddRange(tok.Encode(End, parseSpecial: true));
+            segments = ChatTemplate.RenderSegments(messages, options with { AddGenerationPrompt = true });
         }
-        generationPrompt = ChatTemplate.GenerationPrompt(enableThinking, kind, reasoningEffort);
-        ids.AddRange(tok.Encode(generationPrompt, parseSpecial: true));
-        return ids;
+        catch (ArgumentException e)
+        {
+            throw ApiException.BadRequest(e.Message, e.ParamName is "tools" or "tool_calls" ? e.ParamName : "messages");
+        }
+        generationPrompt = ChatTemplate.GenerationPrompt(options.EnableThinking, options.Kind, options.ReasoningEffort);
+        return ChatTemplate.Tokenize(tok, segments);
     }
+
+    /// <inheritdoc cref="EncodeChat(IReadOnlyList{ChatMessage}, ChatTemplateOptions, BpeTokenizer, out string)"/>
+    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, bool enableThinking, BpeTokenizer tok, out string generationPrompt,
+        ChatTemplateKind kind = ChatTemplateKind.Qwen3, string? reasoningEffort = null) =>
+        EncodeChat(messages, new ChatTemplateOptions { Kind = kind, EnableThinking = enableThinking, ReasoningEffort = reasoningEffort }, tok,
+            out generationPrompt);
 
     private static List<int> ParsePrompt(JsonElement p, BpeTokenizer tok)
     {
@@ -321,13 +454,10 @@ internal static class OpenAiRequest
             "system" or "developer" => "system",
             "user" => "user",
             "assistant" => "assistant",
+            "tool" => "tool",
             null => throw ApiException.BadRequest($"{param}.role is required", param),
-            _ => throw ApiException.BadRequest($"{param}.role '{role}' is not supported (system, developer, user, assistant)", param),
+            _ => throw ApiException.BadRequest($"{param}.role '{role}' is not supported (system, developer, user, assistant, tool)", param),
         };
-        if (m.TryGetProperty("tool_calls", out JsonElement tc) && tc.ValueKind == JsonValueKind.Array && tc.GetArrayLength() > 0)
-        {
-            throw ApiException.BadRequest("Tool calls are not supported", param);
-        }
         string content = "";
         if (m.TryGetProperty("content", out JsonElement c))
         {
@@ -343,13 +473,48 @@ internal static class OpenAiRequest
         {
             throw ApiException.BadRequest($"{param}.content is required", param);
         }
-        // Earlier assistant turns may carry their reasoning separately; the template keeps it (Qwen3.5, after the
-        // last user message) or drops it.
-        string? reasoning = role == "assistant" && m.TryGetProperty("reasoning_content", out JsonElement rc) &&
-                            rc.ValueKind == JsonValueKind.String
-            ? rc.GetString()
-            : null;
-        return new ChatMessage(role, content, reasoning);
+        // Earlier assistant turns may carry their reasoning separately (reasoning_content, or reasoning as the Qwen4
+        // template also reads); the template keeps it or drops it.
+        string? reasoning = null;
+        if (role == "assistant")
+        {
+            reasoning = GetString(m, "reasoning_content") ?? GetString(m, "reasoning");
+        }
+        List<ToolCall> calls = role == "assistant" ? ParseToolCalls(m, param) : [];
+        string? toolCallId = role == "tool" ? GetString(m, "tool_call_id") : null;
+        return new ChatMessage(role, content, reasoning) { ToolCalls = calls, ToolCallId = toolCallId };
+    }
+
+    /// <summary>An assistant message's tool_calls: <c>{"id", "type": "function", "function": {"name", "arguments"}}</c>,
+    /// arguments a JSON string (or, leniently, an object).</summary>
+    private static List<ToolCall> ParseToolCalls(JsonElement m, string param)
+    {
+        if (!m.TryGetProperty("tool_calls", out JsonElement tc) || tc.ValueKind == JsonValueKind.Null)
+        {
+            return [];
+        }
+        if (tc.ValueKind != JsonValueKind.Array)
+        {
+            throw ApiException.BadRequest($"{param}.tool_calls must be an array", param);
+        }
+        var calls = new List<ToolCall>();
+        foreach (JsonElement call in tc.EnumerateArray())
+        {
+            JsonElement f = call.ValueKind == JsonValueKind.Object && call.TryGetProperty("function", out JsonElement ff) ? ff : call;
+            if (f.ValueKind != JsonValueKind.Object || !f.TryGetProperty("name", out JsonElement name) || name.ValueKind != JsonValueKind.String)
+            {
+                throw ApiException.BadRequest($"{param}.tool_calls: each call needs function.name", param);
+            }
+            string arguments = !f.TryGetProperty("arguments", out JsonElement a) || a.ValueKind == JsonValueKind.Null ? "{}"
+                : a.ValueKind == JsonValueKind.String ? a.GetString()!
+                : a.ValueKind == JsonValueKind.Object ? a.GetRawText()
+                : throw ApiException.BadRequest($"{param}.tool_calls: function.arguments must be a JSON string", param);
+            string? id = call.ValueKind == JsonValueKind.Object && call.TryGetProperty("id", out JsonElement idv) && idv.ValueKind == JsonValueKind.String
+                ? idv.GetString()
+                : null;
+            calls.Add(new ToolCall(name.GetString()!, arguments, id));
+        }
+        return calls;
     }
 
     private static string ContentParts(JsonElement parts, string param)
@@ -383,18 +548,9 @@ internal static class OpenAiRequest
         {
             throw ApiException.BadRequest("Only n = 1 is supported", "n");
         }
-        if (!IsEmpty(body, "tools"))
-        {
-            throw ApiException.BadRequest("Tools are not supported", "tools");
-        }
         if (!IsEmpty(body, "functions"))
         {
-            throw ApiException.BadRequest("Function calling is not supported", "functions");
-        }
-        if (body.TryGetProperty("tool_choice", out JsonElement tc) &&
-            !(tc.ValueKind == JsonValueKind.Null || (tc.ValueKind == JsonValueKind.String && tc.GetString() == "none")))
-        {
-            throw ApiException.BadRequest("Tools are not supported ('tool_choice' must be absent or \"none\")", "tool_choice");
+            throw ApiException.BadRequest("The legacy 'functions' field is not supported: use 'tools'", "functions");
         }
         if (body.TryGetProperty("response_format", out JsonElement rf) && rf.ValueKind != JsonValueKind.Null &&
             !(rf.ValueKind == JsonValueKind.Object && rf.TryGetProperty("type", out JsonElement rft) &&

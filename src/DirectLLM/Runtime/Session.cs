@@ -25,6 +25,10 @@ public sealed record GenerationOptions
 
     /// <summary>Render control tokens (e.g. &lt;think&gt;) as text. EOG tokens are never rendered.</summary>
     public bool RenderSpecial { get; init; } = true;
+
+    /// <summary>Tokens rendered as text even without <see cref="RenderSpecial"/> (e.g. Qwen4's &lt;think&gt; and
+    /// &lt;tool_call&gt;, control tokens a parser needs to see); null for none. EOG tokens are never rendered.</summary>
+    public IReadOnlySet<int>? RenderTokens { get; init; }
 }
 
 public sealed record GenerationStats
@@ -71,6 +75,9 @@ public sealed class Session : IDisposable
     public IReadOnlyList<int> Tokens => _tokens;
     public GenerationStats LastStats { get; private set; } = new();
     public int ContextSize => _kv.Capacity;
+
+    /// <summary>The engine this session runs on.</summary>
+    public Engine Engine => _engine;
 
     internal Session(Engine engine)
     {
@@ -283,7 +290,7 @@ public sealed class Session : IDisposable
         {
             sampler.Accept(t);
         }
-        var detok = new StreamingDetokenizer(tok, options.RenderSpecial);
+        var detok = new StreamingDetokenizer(tok, options.RenderSpecial, options.RenderTokens);
         int thinkOpen = tok.Find("<think>") ?? -1, thinkClose = tok.Find("</think>") ?? -1;
         bool reasoning = false;
         var text = new System.Text.StringBuilder();
@@ -413,15 +420,21 @@ public sealed class Session : IDisposable
         ChatOptions? options = null, CancellationToken ct = default)
     {
         options ??= new ChatOptions();
-        List<int> prompt = BuildChatPrompt(messages, options.EnableThinking);
+        List<int> prompt = BuildChatPrompt(messages, options.EnableThinking, options.ReasoningEffort);
         return GenerateAsync(prompt, sampling, options.Generation, ct);
     }
 
-    public List<int> BuildChatPrompt(IEnumerable<ChatMessage> messages, bool enableThinking)
+    /// <summary>The prompt of a chat with the engine's template: the template's tags as special tokens, the message
+    /// contents as plain text. <paramref name="reasoningEffort"/>: Qwen4's effort (null: the default; ignored by the
+    /// other templates).</summary>
+    public List<int> BuildChatPrompt(IEnumerable<ChatMessage> messages, bool enableThinking, string? reasoningEffort = null)
     {
-        string text = ChatTemplate.Render(messages, addGenerationPrompt: true, enableThinking: enableThinking,
-            kind: _engine.ChatTemplateKind);
-        return _engine.Tokenizer.Encode(text, parseSpecial: true);
+        var options = new ChatTemplateOptions
+        {
+            Kind = _engine.ChatTemplateKind, EnableThinking = enableThinking,
+            ReasoningEffort = _engine.ChatTemplateKind == ChatTemplateKind.Qwen4 ? reasoningEffort : null,
+        };
+        return ChatTemplate.Tokenize(_engine.Tokenizer, ChatTemplate.RenderSegments(messages.ToList(), options));
     }
 
     public void Dispose()
@@ -441,5 +454,8 @@ public sealed class Session : IDisposable
 public sealed record ChatOptions
 {
     public bool EnableThinking { get; init; } = true;
+
+    /// <summary>Qwen4's reasoning effort (xhigh, high, low or off); null for the default of <see cref="EnableThinking"/>.</summary>
+    public string? ReasoningEffort { get; init; }
     public GenerationOptions Generation { get; init; } = new() { RenderSpecial = false };
 }

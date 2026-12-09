@@ -2,15 +2,18 @@ using System.Text;
 
 namespace DirectLLM.Server;
 
-/// <summary>A piece of parsed output: answer text or reasoning text.</summary>
-public readonly record struct TextDelta(bool IsReasoning, string Text);
+/// <summary>A piece of parsed output: answer text, reasoning text, or (<paramref name="ToolCall"/> set) a tool call
+/// event, whose <paramref name="Text"/> is empty.</summary>
+public readonly record struct TextDelta(bool IsReasoning, string Text, ToolCallDelta? ToolCall = null);
 
 /// <summary>Splits a generated text stream into reasoning and content, incrementally. Only a single leading think
 /// block is reasoning (llama.cpp's behaviour): &lt;think&gt; must come first in the generation (after optional
 /// whitespace), or the prompt already opened it (<c>startInReasoning</c>). Everything after &lt;/think&gt;, or the whole
 /// output when it does not start with &lt;think&gt;, is content, including any later literal tags.
 /// Whitespace around the block is trimmed (leading whitespace of each section, trailing whitespace before
-/// &lt;/think&gt;), the way llama.cpp's reasoning parser presents Qwen3 output.</summary>
+/// &lt;/think&gt;), the way llama.cpp's reasoning parser presents Qwen3 output. With an <c>endTag</c> (&lt;tool_call&gt;
+/// when tools are on) the block also ends where the model starts a tool call without closing it; the tag and what
+/// follows are content.</summary>
 public sealed class ThinkParser
 {
     public const string OpenTag = "<think>";
@@ -26,12 +29,14 @@ public sealed class ThinkParser
 
     // Only text that is not yet resolved: a possible tag prefix and the whitespace before it.
     private readonly StringBuilder _held = new();
+    private readonly string? _endTag;
     private State _state;
     private bool _sectionStart = true;
 
-    public ThinkParser(bool startInReasoning = false)
+    public ThinkParser(bool startInReasoning = false, string? endTag = null)
     {
         _state = startInReasoning ? State.Reasoning : State.Start;
+        _endTag = endTag;
     }
 
     /// <summary>True while inside the think block.</summary>
@@ -96,17 +101,25 @@ public sealed class ThinkParser
         _held.Append(text);
         string all = _held.ToString();
         int at = all.IndexOf(CloseTag, StringComparison.Ordinal);
-        if (at >= 0)
+        int end = _endTag is null ? -1 : all.IndexOf(_endTag, StringComparison.Ordinal);
+        if (at >= 0 || end >= 0)
         {
-            // The block ends here: trailing whitespace before the tag is dropped.
-            Emit(output, all[..at].TrimEnd());
+            // The block ends here: trailing whitespace before the tag is dropped. An end tag (not </think>) starts
+            // the content.
+            bool closed = at >= 0 && (end < 0 || at < end);
+            int cut = closed ? at : end;
+            Emit(output, all[..cut].TrimEnd());
             _held.Clear();
             _state = State.Content;
             _sectionStart = true;
-            Emit(output, all[(at + CloseTag.Length)..]);
+            Emit(output, all[(closed ? at + CloseTag.Length : end)..]);
             return;
         }
         int hold = PartialSuffix(all, CloseTag);
+        if (_endTag is not null)
+        {
+            hold = Math.Max(hold, PartialSuffix(all, _endTag));
+        }
         // Trailing whitespace may turn out to precede the tag: hold it too.
         string ready = all[..^hold].TrimEnd();
         Emit(output, ready);

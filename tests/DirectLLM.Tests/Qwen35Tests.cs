@@ -354,7 +354,6 @@ public class Qwen35TemplateTests
         {
             var e = Assert.Throws<ArgumentException>(() => ChatTemplate.Render(messages, kind: kind));
             Assert.Contains(message, e.Message);
-            Assert.Throws<ArgumentException>(() => ChatTemplate.RenderTurn(messages, 0, kind));
         }
         Throws("System message must be at the beginning", ChatMessage.User("q"), ChatMessage.System("s"));
         Throws("Unexpected message role", ChatMessage.User("q"), new ChatMessage("function", "x"));

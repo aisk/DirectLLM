@@ -63,12 +63,9 @@ public class Qwen4TemplateTests
             "<|im_start|>user\nAnd 3 + 3?<|im_end|>\n<|im_start|>assistant\n<think>add again</think>6<|im_end|>\n" +
             "<|im_start|>tool\nresult\n<|im_end|>\n<|im_start|>system\ndev<|im_end|>\n";
         Assert.Equal(Expected, ChatTemplate.Render(msgs, addGenerationPrompt: false, kind: Kind));
-        // Turn by turn (the server's per-message encoding) gives the same text.
-        string turns = ChatTemplate.Preamble(true, Kind) + string.Concat(msgs.Select((_, i) => ChatTemplate.RenderTurn(msgs, i, Kind)));
-        Assert.Equal(Expected, turns);
         // A reply as the session stores it (the generation prompt opened the think block).
-        Assert.Equal("<|im_start|>assistant\n<think>r</think>a<|im_end|>\n",
-            ChatTemplate.RenderTurn([ChatMessage.Assistant("r\n</think>\n\na")], 0, Kind));
+        Assert.EndsWith("<|im_start|>assistant\n<think>r</think>a<|im_end|>\n",
+            ChatTemplate.Render([ChatMessage.Assistant("r\n</think>\n\na")], addGenerationPrompt: false, kind: Kind));
     }
 
     [Fact]

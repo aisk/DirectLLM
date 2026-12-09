@@ -1,48 +1,91 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace DirectLLM.Tokenizer;
 
+/// <summary>A function call of an assistant message. <paramref name="Arguments"/>: the arguments as JSON text (OpenAI's
+/// <c>function.arguments</c> string), normally an object. <paramref name="Id"/>: the call id tool results refer to.</summary>
+public sealed record ToolCall(string Name, string Arguments, string? Id = null);
+
 /// <summary>One chat message. <paramref name="ReasoningContent"/>: an earlier assistant reply's reasoning given
-/// separately (OpenAI's reasoning_content); the Qwen3.5 template then takes the content as it is instead of splitting
-/// a think block off it.</summary>
+/// separately (OpenAI's reasoning_content); the templates then take the content as it is instead of splitting a think
+/// block off it. <see cref="ToolCalls"/>: an assistant message's function calls; <see cref="ToolCallId"/>: the call a
+/// <c>tool</c> message answers.</summary>
 public sealed record ChatMessage(string Role, string Content, string? ReasoningContent = null)
 {
+    public IReadOnlyList<ToolCall> ToolCalls { get; init; } = [];
+    public string? ToolCallId { get; init; }
+
     public static ChatMessage System(string content) => new("system", content);
     public static ChatMessage User(string content) => new("user", content);
     public static ChatMessage Assistant(string content) => new("assistant", content);
+    public static ChatMessage Tool(string content, string? toolCallId = null) => new("tool", content) { ToolCallId = toolCallId };
 }
 
-/// <summary>The ChatML flavours DirectLLM renders (without tools).</summary>
+/// <summary>The ChatML flavours DirectLLM renders, each as its GGUF's Jinja template does (tests/DirectLLM.Tests/Data
+/// holds the templates and renders of them). Media parts are not rendered.</summary>
 public enum ChatTemplateKind
 {
-    /// <summary>Qwen3 (models/templates/Qwen-Qwen3-0.6B.jinja): contents as given; thinking is on unless the
-    /// generation prompt adds an empty think block.</summary>
+    /// <summary>Qwen3 (the Qwen3 GGUFs' template, models/templates/Qwen-Qwen3-0.6B.jinja): contents as given; a reply
+    /// keeps its reasoning only after the last user query (a user message that is not a &lt;tool_response&gt;) and
+    /// only when it has some or is the last message; tools are JSON lines in the system turn and calls are
+    /// <c>&lt;tool_call&gt;\n{"name": ..., "arguments": ...}\n&lt;/tool_call&gt;</c>; tool results become user turns
+    /// of &lt;tool_response&gt; blocks; thinking is on unless the generation prompt adds an empty think block.</summary>
     Qwen3,
 
-    /// <summary>Qwen3.5: contents trimmed; past replies keep their reasoning only after the last user message; tool
-    /// results become user turns of &lt;tool_response&gt; blocks; the generation prompt opens a think block
-    /// (<c>&lt;think&gt;\n</c>) with thinking on, an empty one without. Invalid conversations throw
-    /// <see cref="ArgumentException"/> where the template raises (a system message after the first, an unknown role,
-    /// no user query); an empty list renders only the generation prompt.</summary>
+    /// <summary>Qwen3.5: contents trimmed; past replies keep their reasoning only after the last user query; tools are
+    /// JSON lines in the system turn and calls the Qwen3-Coder XML (<c>&lt;function=name&gt;</c>,
+    /// <c>&lt;parameter=key&gt;</c>); tool results become user turns of &lt;tool_response&gt; blocks; the generation
+    /// prompt opens a think block (<c>&lt;think&gt;\n</c>) with thinking on, an empty one without. Invalid
+    /// conversations throw <see cref="ArgumentException"/> where the template raises (a system message after the
+    /// first, an unknown role, no user query); an empty list renders only the generation prompt.</summary>
     Qwen35,
 
     /// <summary>Qwen4 (models/templates/Qwen4-35B-A3B.jinja): a system turn "Reasoning effort is set to {effort}."
-    /// always comes first; developer messages render as system; system, user and tool contents are taken as given
-    /// (tool results in their own <c>tool</c> turn), assistant turns render compactly as
-    /// <c>&lt;think&gt;{reasoning}&lt;/think&gt;{content}</c> and keep their reasoning in every turn; the generation
-    /// prompt is <c>&lt;think&gt;</c>, closed right away (<c>&lt;think&gt;&lt;/think&gt;</c>) when thinking is off.
-    /// One deviation: an assistant content holding a think block (a reply stored as generated, "reasoning&lt;/think&gt;answer")
-    /// has it split off into the reasoning, where the template would keep it in the content, so the turn re-renders as
-    /// it was generated. Not rendered: tool definitions and calls, media parts, and the reordering of tool results by
-    /// tool_call_id.</summary>
+    /// (with the tools after it) always comes first; developer messages render as system; system, user and tool
+    /// contents are taken as given (tool results in their own <c>tool</c> turn, a text-only run of them reordered to
+    /// the call order by tool_call_id), assistant turns render compactly as
+    /// <c>&lt;think&gt;{reasoning}&lt;/think&gt;{content}{calls}</c> with Qwen3-Coder XML calls and keep their
+    /// reasoning in every turn unless preserve_thinking is off; the generation prompt is <c>&lt;think&gt;</c>, closed
+    /// right away (<c>&lt;think&gt;&lt;/think&gt;</c>) when thinking is off. One deviation: an assistant content
+    /// holding a think block (a reply stored as generated, "reasoning&lt;/think&gt;answer") has it split off into the
+    /// reasoning, where the template would keep it in the content, so the turn re-renders as it was generated.</summary>
     Qwen4,
 }
 
-/// <summary>ChatML as Qwen3 and Qwen3.5 render it (see <see cref="ChatTemplateKind"/>): past assistant turns lose
-/// their &lt;think&gt; block; the generation prompt opens an assistant turn and, with thinking disabled, adds an empty
-/// think block.</summary>
+/// <summary>How to render a conversation.</summary>
+public sealed record ChatTemplateOptions
+{
+    public ChatTemplateKind Kind { get; init; } = ChatTemplateKind.Qwen3;
+    public bool AddGenerationPrompt { get; init; } = true;
+    public bool EnableThinking { get; init; } = true;
+
+    /// <summary>Qwen4 only: one of <see cref="ChatTemplate.Qwen4Efforts"/>, null for the default of
+    /// <see cref="EnableThinking"/>.</summary>
+    public string? ReasoningEffort { get; init; }
+
+    /// <summary>Tool definitions as the request gives them (OpenAI's <c>{"type": "function", "function": {...}}</c>);
+    /// null or empty renders none.</summary>
+    public IReadOnlyList<JsonNode>? Tools { get; init; }
+
+    /// <summary>Qwen4 only: keep the reasoning of replies before the last user message (the template's default).</summary>
+    public bool PreserveThinking { get; init; } = true;
+}
+
+/// <summary>A piece of a rendered prompt: text, or one of the template's own tags (<see cref="ChatTemplate.Tags"/>),
+/// which the tokenizer must read as its special token. Text holds message data and template text alike: the
+/// tokenizer does not parse control tokens in it, so message contents cannot inject them.</summary>
+public readonly record struct ChatSegment(string Text, bool IsTag);
+
+/// <summary>Renders conversations as the Qwen GGUF templates do (see <see cref="ChatTemplateKind"/>), and tokenizes
+/// them with the template's tags as special tokens and the message data as plain text.</summary>
 public static class ChatTemplate
 {
+    /// <summary>The tags the templates write that are special tokens of the Qwen vocabularies.</summary>
+    public static IReadOnlyList<string> Tags { get; } =
+        ["<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"];
+
     /// <summary>True if the GGUF template looks like ChatML (uses &lt;|im_start|&gt; / &lt;|im_end|&gt;).</summary>
     public static bool LooksLikeChatMl(string? template) =>
         template != null && template.Contains("<|im_start|>", StringComparison.Ordinal) && template.Contains("<|im_end|>", StringComparison.Ordinal);
@@ -59,82 +102,58 @@ public static class ChatTemplate
     /// <see cref="Qwen4Efforts"/>, null for the default of <paramref name="enableThinking"/>; a conflicting
     /// combination throws <see cref="ArgumentException"/> as the template raises.</summary>
     public static string Render(IEnumerable<ChatMessage> messages, bool addGenerationPrompt = true, bool enableThinking = true,
-        ChatTemplateKind kind = ChatTemplateKind.Qwen3, string? reasoningEffort = null)
+        ChatTemplateKind kind = ChatTemplateKind.Qwen3, string? reasoningEffort = null) =>
+        Render(messages.ToList(), new ChatTemplateOptions
+        {
+            Kind = kind, AddGenerationPrompt = addGenerationPrompt, EnableThinking = enableThinking, ReasoningEffort = reasoningEffort,
+        });
+
+    /// <summary>Renders <paramref name="messages"/> with <paramref name="options"/>.</summary>
+    public static string Render(IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options) =>
+        string.Concat(RenderSegments(messages, options).Select(s => s.Text));
+
+    /// <summary>The rendered conversation as text and tags (<see cref="ChatSegment"/>); throws
+    /// <see cref="ArgumentException"/> where the template raises.</summary>
+    public static List<ChatSegment> RenderSegments(IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options)
     {
-        if (kind == ChatTemplateKind.Qwen4)
+        var w = new Writer();
+        switch (options.Kind)
         {
-            var q4 = new StringBuilder(Preamble(enableThinking, kind, reasoningEffort));
-            foreach (ChatMessage m in messages)
-            {
-                AppendQwen4(q4, m);
-            }
-            if (addGenerationPrompt)
-            {
-                q4.Append(GenerationPrompt(enableThinking, kind, reasoningEffort));
-            }
-            return q4.ToString();
+            case ChatTemplateKind.Qwen4:
+                RenderQwen4(w, messages, options);
+                break;
+            case ChatTemplateKind.Qwen35:
+                RenderQwen35(w, messages, options);
+                break;
+            default:
+                RenderQwen3(w, messages, options);
+                break;
         }
-        if (kind == ChatTemplateKind.Qwen35)
-        {
-            return RenderQwen35(messages.ToList(), addGenerationPrompt, enableThinking);
-        }
-        var sb = new StringBuilder();
-        foreach (ChatMessage m in messages)
-        {
-            string content = m.Content;
-            if (m.Role == "assistant")
-            {
-                content = StripThinking(content);
-            }
-            sb.Append("<|im_start|>").Append(m.Role).Append('\n').Append(content).Append("<|im_end|>\n");
-        }
-        if (addGenerationPrompt)
-        {
-            sb.Append("<|im_start|>assistant\n");
-            if (!enableThinking)
-            {
-                sb.Append("<think>\n\n</think>\n\n");
-            }
-        }
-        return sb.ToString();
+        return w.Finish();
     }
 
-    /// <summary>Renders message <paramref name="index"/> of <paramref name="messages"/> alone (no generation prompt),
-    /// as <see cref="Render"/> renders it within the whole conversation: with Qwen3.5 an assistant reply after the
-    /// last user message keeps its reasoning.</summary>
-    public static string RenderTurn(IReadOnlyList<ChatMessage> messages, int index, ChatTemplateKind kind = ChatTemplateKind.Qwen3)
+    /// <summary>Tokenizes a rendered conversation: tags as special tokens, text without parsing control tokens (user-defined
+    /// ones such as Qwen3's &lt;think&gt; still match, as in the whole-text encoding). Text runs end only at tags, so for
+    /// a conversation whose data holds no control-token text the ids are those of encoding the whole rendered text.</summary>
+    public static List<int> Tokenize(BpeTokenizer tok, IEnumerable<ChatSegment> segments)
     {
-        if (kind == ChatTemplateKind.Qwen4)
+        var ids = new List<int>();
+        foreach (ChatSegment s in segments)
         {
-            var q4 = new StringBuilder();
-            AppendQwen4(q4, messages[index]);
-            return q4.ToString();
+            ids.AddRange(tok.Encode(s.Text, parseSpecial: s.IsTag));
         }
-        if (kind != ChatTemplateKind.Qwen35)
-        {
-            return Render([messages[index]], addGenerationPrompt: false, kind: kind);
-        }
-        int lastQuery = ValidateQwen35(messages);
-        if (messages[index].Role == "tool")
-        {
-            throw new NotSupportedException("Tool results render as part of a user turn: use Render");
-        }
-        var sb = new StringBuilder();
-        AppendQwen35(sb, messages[index], keepReasoning: index > lastQuery);
-        return sb.ToString();
+        return ids;
     }
-
-    /// <summary>Template text before the first message: Qwen4's reasoning-effort system turn, empty otherwise.</summary>
-    public static string Preamble(bool enableThinking, ChatTemplateKind kind, string? reasoningEffort = null) =>
-        kind == ChatTemplateKind.Qwen4
-            ? $"<|im_start|>system\nReasoning effort is set to {Qwen4Effort(enableThinking, reasoningEffort)}.<|im_end|>\n"
-            : "";
 
     /// <summary>Template text after the last message that opens the assistant reply.</summary>
-    public static string GenerationPrompt(bool enableThinking, ChatTemplateKind kind, string? reasoningEffort = null) =>
-        kind == ChatTemplateKind.Qwen4
-            ? Qwen4Effort(enableThinking, reasoningEffort) == "off" ? "<|im_start|>assistant\n<think></think>" : "<|im_start|>assistant\n<think>"
-            : Render([], addGenerationPrompt: true, enableThinking: enableThinking, kind: kind);
+    public static string GenerationPrompt(bool enableThinking, ChatTemplateKind kind, string? reasoningEffort = null) => kind switch
+    {
+        ChatTemplateKind.Qwen4 => Qwen4Effort(enableThinking, reasoningEffort) == "off"
+            ? "<|im_start|>assistant\n<think></think>"
+            : "<|im_start|>assistant\n<think>",
+        ChatTemplateKind.Qwen35 => enableThinking ? "<|im_start|>assistant\n<think>\n" : "<|im_start|>assistant\n<think>\n\n</think>\n\n",
+        _ => enableThinking ? "<|im_start|>assistant\n" : "<|im_start|>assistant\n<think>\n\n</think>\n\n",
+    };
 
     /// <summary>The effort the Qwen4 template settles on, raising where it raises.</summary>
     public static string Qwen4Effort(bool enableThinking, string? reasoningEffort)
@@ -157,42 +176,6 @@ public static class ChatTemplate
         return "off";
     }
 
-    /// <summary>One message as the Qwen4 template renders it. An assistant message without
-    /// <see cref="ChatMessage.ReasoningContent"/> whose content carries a think block (a reply stored as generated)
-    /// has it split off into the reasoning.</summary>
-    private static void AppendQwen4(StringBuilder sb, ChatMessage m)
-    {
-        string role = m.Role == "developer" ? "system" : m.Role;
-        switch (role)
-        {
-            case "system" or "user":
-                sb.Append("<|im_start|>").Append(role).Append('\n').Append(m.Content).Append("<|im_end|>\n");
-                break;
-            case "tool":
-                sb.Append("<|im_start|>tool\n").Append(m.Content).Append("\n<|im_end|>\n");
-                break;
-            case "assistant":
-                string content = m.Content;
-                string reasoning = m.ReasoningContent ?? "";
-                int close = content.LastIndexOf("</think>", StringComparison.Ordinal);
-                if (m.ReasoningContent is null && close >= 0)
-                {
-                    string before = content[..close];
-                    int open = before.LastIndexOf("<think>", StringComparison.Ordinal);
-                    reasoning = open >= 0 ? before[(open + "<think>".Length)..] : before;
-                    content = content[(close + "</think>".Length)..];
-                }
-                reasoning = reasoning.Trim();
-                // The template prefills "</think>" when effort is off and there is no reasoning; the text is the same.
-                sb.Append("<|im_start|>assistant\n<think>").Append(reasoning).Append("</think>")
-                    .Append(content.Trim()).Append("<|im_end|>\n");
-                break;
-            default:
-                throw new ArgumentException(
-                    $"Unexpected message role {m.Role}. Supported roles are system, developer, user, assistant and tool.", nameof(m));
-        }
-    }
-
     /// <summary>Removes a leading reasoning block: the text after the last &lt;/think&gt;, leading newlines trimmed.</summary>
     public static string StripThinking(string content)
     {
@@ -200,36 +183,232 @@ public static class ChatTemplate
         return end < 0 ? content : content[(end + "</think>".Length)..].TrimStart('\n');
     }
 
-    /// <summary>The Qwen3.5 GGUF template (tokenizer.chat_template of Qwen3.5-0.8B) without tool definitions, tool
-    /// calls and images.</summary>
-    private static string RenderQwen35(List<ChatMessage> messages, bool addGenerationPrompt, bool enableThinking)
+    // ------------------------------------------------------------------ Qwen3
+
+    private static void RenderQwen3(Writer w, IReadOnlyList<ChatMessage> messages, ChatTemplateOptions o)
     {
-        var sb = new StringBuilder();
-        int lastQuery = ValidateQwen35(messages);
+        bool firstSystem = messages.Count > 0 && messages[0].Role == "system";
+        if (o.Tools is { Count: > 0 } tools)
+        {
+            w.Template("<|im_start|>system\n");
+            if (firstSystem)
+            {
+                w.Data(messages[0].Content);
+                w.Template("\n\n");
+            }
+            w.Template("# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>");
+            foreach (JsonNode tool in tools)
+            {
+                w.Template("\n");
+                w.Data(PyJson.Dumps(tool));
+            }
+            w.Template("\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n");
+        }
+        else if (firstSystem)
+        {
+            w.Template("<|im_start|>system\n");
+            w.Data(messages[0].Content);
+            w.Template("<|im_end|>\n");
+        }
+
+        int lastQuery = messages.Count - 1;
+        for (int i = messages.Count - 1; i >= 0; i--)
+        {
+            string c = messages[i].Content;
+            if (messages[i].Role == "user" &&
+                !(c.Contains("<tool_response>", StringComparison.Ordinal) && c.Contains("</tool_response>", StringComparison.Ordinal)))
+            {
+                lastQuery = i;
+                break;
+            }
+        }
+
         for (int i = 0; i < messages.Count; i++)
         {
             ChatMessage m = messages[i];
-            if (m.Role != "tool")
+            if (m.Role == "user" || (m.Role == "system" && i > 0))
             {
-                AppendQwen35(sb, m, keepReasoning: i > lastQuery);
-                continue;
+                w.Template($"<|im_start|>{m.Role}\n");
+                w.Data(m.Content);
+                w.Template("<|im_end|>\n");
             }
-            // Consecutive tool results share one user turn (the template opens it only after another role).
-            if (i > 0 && messages[i - 1].Role != "tool")
+            else if (m.Role == "assistant")
             {
-                sb.Append("<|im_start|>user");
+                string content = m.Content;
+                string reasoning = "";
+                if (m.ReasoningContent is not null)
+                {
+                    reasoning = m.ReasoningContent;
+                }
+                else if (content.Contains("</think>", StringComparison.Ordinal))
+                {
+                    (reasoning, content) = SplitThink(content);
+                }
+                w.Template("<|im_start|>assistant\n");
+                if (i > lastQuery && (i == messages.Count - 1 || reasoning.Length > 0))
+                {
+                    w.Template("<think>\n");
+                    w.Data(reasoning.Trim('\n'));
+                    w.Template("\n</think>\n\n");
+                    w.Data(content.TrimStart('\n'));
+                }
+                else
+                {
+                    w.Data(content);
+                }
+                for (int k = 0; k < m.ToolCalls.Count; k++)
+                {
+                    if ((k == 0 && content.Length > 0) || k > 0)
+                    {
+                        w.Template("\n");
+                    }
+                    ToolCall call = m.ToolCalls[k];
+                    w.Template("<tool_call>\n{\"name\": \"");
+                    w.Data(call.Name);
+                    w.Template("\", \"arguments\": ");
+                    // The server hands the template parsed arguments (tojson); text that is not JSON goes as it is.
+                    w.Data(TryParse(call.Arguments, out JsonNode? args) ? PyJson.Dumps(args) : call.Arguments);
+                    w.Template("}\n</tool_call>");
+                }
+                w.Template("<|im_end|>\n");
             }
-            sb.Append("\n<tool_response>\n").Append(m.Content.Trim()).Append("\n</tool_response>");
-            if (i == messages.Count - 1 || messages[i + 1].Role != "tool")
+            else if (m.Role == "tool")
             {
-                sb.Append("<|im_end|>\n");
+                if (i == 0 || messages[i - 1].Role != "tool")
+                {
+                    w.Template("<|im_start|>user");
+                }
+                w.Template("\n<tool_response>\n");
+                w.Data(m.Content);
+                w.Template("\n</tool_response>");
+                if (i == messages.Count - 1 || messages[i + 1].Role != "tool")
+                {
+                    w.Template("<|im_end|>\n");
+                }
             }
         }
-        if (addGenerationPrompt)
+        if (o.AddGenerationPrompt)
         {
-            sb.Append("<|im_start|>assistant\n").Append(enableThinking ? "<think>\n" : "<think>\n\n</think>\n\n");
+            w.Template(GenerationPrompt(o.EnableThinking, ChatTemplateKind.Qwen3));
         }
-        return sb.ToString();
+    }
+
+    /// <summary>The Qwen3 / Qwen3.5 split of a content holding &lt;/think&gt;: the reasoning before the first
+    /// &lt;/think&gt; (after its last &lt;think&gt;), the content after the last one.</summary>
+    private static (string Reasoning, string Content) SplitThink(string content)
+    {
+        string before = content[..content.IndexOf("</think>", StringComparison.Ordinal)].TrimEnd('\n');
+        int open = before.LastIndexOf("<think>", StringComparison.Ordinal);
+        string reasoning = (open >= 0 ? before[(open + "<think>".Length)..] : before).TrimStart('\n');
+        string rest = content[(content.LastIndexOf("</think>", StringComparison.Ordinal) + "</think>".Length)..].TrimStart('\n');
+        return (reasoning, rest);
+    }
+
+    // ------------------------------------------------------------------ Qwen3.5
+
+    private const string Qwen35ToolsHeader = "# Tools\n\nYou have access to the following functions:\n\n<tools>";
+
+    private const string Qwen35ToolsFooter =
+        "\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>";
+
+    private static void RenderQwen35(Writer w, IReadOnlyList<ChatMessage> messages, ChatTemplateOptions o)
+    {
+        int lastQuery = ValidateQwen35(messages);
+        bool firstSystem = messages.Count > 0 && messages[0].Role == "system";
+        if (o.Tools is { Count: > 0 } tools)
+        {
+            w.Template("<|im_start|>system\n" + Qwen35ToolsHeader);
+            foreach (JsonNode tool in tools)
+            {
+                w.Template("\n");
+                w.Data(PyJson.Dumps(tool));
+            }
+            w.Template(Qwen35ToolsFooter);
+            string system = firstSystem ? messages[0].Content.Trim() : "";
+            if (system.Length > 0)
+            {
+                w.Template("\n\n");
+                w.Data(system);
+            }
+            w.Template("<|im_end|>\n");
+        }
+        else if (firstSystem)
+        {
+            w.Template("<|im_start|>system\n");
+            w.Data(messages[0].Content.Trim());
+            w.Template("<|im_end|>\n");
+        }
+
+        for (int i = 0; i < messages.Count; i++)
+        {
+            ChatMessage m = messages[i];
+            string content = m.Content.Trim();
+            switch (m.Role)
+            {
+                case "system":
+                    break;
+                case "user":
+                    w.Template("<|im_start|>user\n");
+                    w.Data(content);
+                    w.Template("<|im_end|>\n");
+                    break;
+                case "assistant":
+                    string reasoning = "";
+                    if (m.ReasoningContent is not null)
+                    {
+                        // Given separately: the content is used as it is, even with a think block in it.
+                        reasoning = m.ReasoningContent;
+                    }
+                    else if (content.Contains("</think>", StringComparison.Ordinal))
+                    {
+                        (reasoning, content) = SplitThink(content);
+                    }
+                    reasoning = reasoning.Trim();
+                    w.Template("<|im_start|>assistant\n");
+                    if (i > lastQuery)
+                    {
+                        w.Template("<think>\n");
+                        w.Data(reasoning);
+                        w.Template("\n</think>\n\n");
+                    }
+                    w.Data(content);
+                    for (int k = 0; k < m.ToolCalls.Count; k++)
+                    {
+                        w.Template(k > 0 ? "\n<tool_call>\n<function=" : content.Trim().Length > 0 ? "\n\n<tool_call>\n<function=" : "<tool_call>\n<function=");
+                        w.Data(m.ToolCalls[k].Name);
+                        w.Template(">\n");
+                        foreach ((string key, JsonNode? value) in Arguments(m.ToolCalls[k]))
+                        {
+                            w.Template("<parameter=");
+                            w.Data(key);
+                            w.Template(">\n");
+                            w.Data(value is JsonObject or JsonArray ? PyJson.Dumps(value) : PyJson.Str(value));
+                            w.Template("\n</parameter>\n");
+                        }
+                        w.Template("</function>\n</tool_call>");
+                    }
+                    w.Template("<|im_end|>\n");
+                    break;
+                case "tool":
+                    // Consecutive tool results share one user turn (the template opens it only after another role).
+                    if (i > 0 && messages[i - 1].Role != "tool")
+                    {
+                        w.Template("<|im_start|>user");
+                    }
+                    w.Template("\n<tool_response>\n");
+                    w.Data(content);
+                    w.Template("\n</tool_response>");
+                    if (i == messages.Count - 1 || messages[i + 1].Role != "tool")
+                    {
+                        w.Template("<|im_end|>\n");
+                    }
+                    break;
+            }
+        }
+        if (o.AddGenerationPrompt)
+        {
+            w.Template(GenerationPrompt(o.EnableThinking, ChatTemplateKind.Qwen35));
+        }
     }
 
     /// <summary>Checks a conversation as the Qwen3.5 template does (it raises on these) and returns the index of the
@@ -265,37 +444,237 @@ public static class ChatTemplate
         return lastQuery;
     }
 
-    private static void AppendQwen35(StringBuilder sb, ChatMessage m, bool keepReasoning)
+    // ------------------------------------------------------------------ Qwen4
+
+    private static void RenderQwen4(Writer w, IReadOnlyList<ChatMessage> messages, ChatTemplateOptions o)
     {
-        string content = m.Content.Trim();
-        if (m.Role == "assistant")
+        string effort = Qwen4Effort(o.EnableThinking, o.ReasoningEffort);
+        w.Template("<|im_start|>system\nReasoning effort is set to " + effort + ".");
+        if (o.Tools is { Count: > 0 } tools)
         {
-            string reasoning = "";
-            int close = content.IndexOf("</think>", StringComparison.Ordinal);
-            if (m.ReasoningContent is not null)
+            w.Template("\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n");
+            foreach (JsonNode tool in tools)
             {
-                // Given separately: the content is used as it is, even with a think block in it.
-                reasoning = m.ReasoningContent;
+                w.Data(PyJson.Dumps(Qwen4Tool(tool)));
+                w.Template("\n");
             }
-            else if (close >= 0)
-            {
-                string before = content[..close].TrimEnd('\n');
-                int open = before.LastIndexOf("<think>", StringComparison.Ordinal);
-                reasoning = (open >= 0 ? before[(open + "<think>".Length)..] : before).TrimStart('\n');
-                content = content[(content.LastIndexOf("</think>", StringComparison.Ordinal) + "</think>".Length)..]
-                    .TrimStart('\n');
-            }
-            reasoning = reasoning.Trim();
-            sb.Append("<|im_start|>assistant\n");
-            if (keepReasoning)
-            {
-                sb.Append("<think>\n").Append(reasoning).Append("\n</think>\n\n");
-            }
-            sb.Append(content).Append("<|im_end|>\n");
+            w.Template("</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>");
         }
-        else
+        w.Template("<|im_end|>\n");
+
+        IReadOnlyList<ChatMessage> ordered = OrderToolResults(messages);
+        int lastUser = -1;
+        if (!o.PreserveThinking)
         {
-            sb.Append("<|im_start|>").Append(m.Role).Append('\n').Append(content).Append("<|im_end|>\n");
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                if (ordered[i].Role == "user")
+                {
+                    lastUser = i;
+                }
+            }
+        }
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            ChatMessage m = ordered[i];
+            string role = m.Role == "developer" ? "system" : m.Role;
+            switch (role)
+            {
+                case "system" or "user":
+                    w.Template($"<|im_start|>{role}\n");
+                    w.Data(m.Content);
+                    w.Template("<|im_end|>\n");
+                    break;
+                case "tool":
+                    w.Template("<|im_start|>tool\n");
+                    w.Data(m.Content);
+                    w.Template("\n<|im_end|>\n");
+                    break;
+                case "assistant":
+                    string content = m.Content;
+                    string reasoning = m.ReasoningContent ?? "";
+                    int close = content.LastIndexOf("</think>", StringComparison.Ordinal);
+                    if (m.ReasoningContent is null && close >= 0)
+                    {
+                        string before = content[..close];
+                        int open = before.LastIndexOf("<think>", StringComparison.Ordinal);
+                        reasoning = open >= 0 ? before[(open + "<think>".Length)..] : before;
+                        content = content[(close + "</think>".Length)..];
+                    }
+                    reasoning = i < lastUser ? "" : reasoning.Trim();
+                    // The template prefills "</think>" when effort is off and there is no reasoning; the text is the same.
+                    w.Template("<|im_start|>assistant\n<think>");
+                    w.Data(reasoning);
+                    w.Template("</think>");
+                    w.Data(content.Trim());
+                    foreach (ToolCall call in m.ToolCalls)
+                    {
+                        w.Template("<tool_call>\n<function=");
+                        w.Data(call.Name);
+                        w.Template(">\n");
+                        foreach ((string key, JsonNode? value) in Arguments(call))
+                        {
+                            w.Template("<parameter=");
+                            w.Data(key);
+                            w.Template(">\n");
+                            w.Data(value is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : PyJson.Dumps(value));
+                            w.Template("\n</parameter>\n");
+                        }
+                        w.Template("</function>\n</tool_call>");
+                    }
+                    w.Template("<|im_end|>\n");
+                    break;
+                default:
+                    throw new ArgumentException(
+                        $"Unexpected message role {m.Role}. Supported roles are system, developer, user, assistant and tool.", nameof(messages));
+            }
+        }
+        if (o.AddGenerationPrompt)
+        {
+            w.Template(GenerationPrompt(o.EnableThinking, ChatTemplateKind.Qwen4, o.ReasoningEffort));
+        }
+    }
+
+    /// <summary>A tool definition as the Qwen4 template prints it: <c>{"type": "function", "function": ...}</c> whatever
+    /// shape it was given in.</summary>
+    private static JsonNode Qwen4Tool(JsonNode tool)
+    {
+        if (tool is not JsonObject o)
+        {
+            throw new ArgumentException($"Unexpected tool spec {tool.ToJsonString()}. Expected a function schema dict.", "tools");
+        }
+        if (o.TryGetPropertyValue("function", out JsonNode? function))
+        {
+            return o["type"] is JsonValue t && t.GetValueKind() == JsonValueKind.String && t.GetValue<string>() == "function"
+                ? o
+                : new JsonObject { ["type"] = "function", ["function"] = function?.DeepClone() };
+        }
+        return new JsonObject { ["type"] = "function", ["function"] = o.DeepClone() };
+    }
+
+    /// <summary>The Qwen4 template's reordering of tool results: a run of tool messages whose tool_call_ids all name
+    /// calls of the latest assistant message is put in the order of those calls (stable); any other run stays as it
+    /// is.</summary>
+    private static List<ChatMessage> OrderToolResults(IReadOnlyList<ChatMessage> messages)
+    {
+        var result = new List<ChatMessage>(messages.Count);
+        var callIds = new List<string>();
+        var pending = new List<(int Position, ChatMessage Message)>();
+        bool unresolved = false;
+        void FlushRun()
+        {
+            if (!unresolved)
+            {
+                pending = pending.OrderBy(p => p.Position).ToList(); // OrderBy is stable, like Jinja's sort
+            }
+            result.AddRange(pending.Select(p => p.Message));
+            pending.Clear();
+            unresolved = false;
+        }
+        foreach (ChatMessage m in messages)
+        {
+            if (m.Role != "tool")
+            {
+                FlushRun();
+                if (m.Role == "assistant")
+                {
+                    callIds = m.ToolCalls.Where(c => c.Id is not null).Select(c => c.Id!).ToList();
+                }
+                result.Add(m);
+                continue;
+            }
+            int position = m.ToolCallId is null ? -1 : callIds.IndexOf(m.ToolCallId);
+            if (position < 0)
+            {
+                unresolved = true;
+            }
+            pending.Add((position, m));
+        }
+        FlushRun();
+        return result;
+    }
+
+    // ------------------------------------------------------------------ shared
+
+    /// <summary>The arguments of a call as the Qwen3.5 / Qwen4 templates read them: an object's members in order. Empty
+    /// text is no arguments; anything else that is not an object raises, as the templates do.</summary>
+    private static IEnumerable<(string Key, JsonNode? Value)> Arguments(ToolCall call)
+    {
+        if (string.IsNullOrWhiteSpace(call.Arguments))
+        {
+            return [];
+        }
+        if (!TryParse(call.Arguments, out JsonNode? args) || args is not JsonObject obj)
+        {
+            throw new ArgumentException($"Unexpected argument types for tool call {call.Name}. Expected a JSON object.", "tool_calls");
+        }
+        return obj.Select(kv => (kv.Key, kv.Value)).ToList();
+    }
+
+    private static bool TryParse(string json, out JsonNode? node)
+    {
+        try
+        {
+            node = JsonNode.Parse(json);
+            return true;
+        }
+        catch (JsonException)
+        {
+            node = null;
+            return false;
+        }
+    }
+
+    /// <summary>Collects the rendered prompt: template text is split at <see cref="Tags"/>, data is kept whole; adjacent
+    /// text merges into one segment.</summary>
+    private sealed class Writer
+    {
+        private readonly List<ChatSegment> _segments = [];
+        private readonly StringBuilder _text = new();
+
+        public void Data(string s) => _text.Append(s);
+
+        public void Template(string s)
+        {
+            int pos = 0;
+            while (pos < s.Length)
+            {
+                int at = -1;
+                string? tag = null;
+                foreach (string t in Tags)
+                {
+                    int i = s.IndexOf(t, pos, StringComparison.Ordinal);
+                    if (i >= 0 && (at < 0 || i < at))
+                    {
+                        at = i;
+                        tag = t;
+                    }
+                }
+                if (tag is null)
+                {
+                    _text.Append(s, pos, s.Length - pos);
+                    return;
+                }
+                _text.Append(s, pos, at - pos);
+                FlushText();
+                _segments.Add(new ChatSegment(tag, true));
+                pos = at + tag.Length;
+            }
+        }
+
+        private void FlushText()
+        {
+            if (_text.Length > 0)
+            {
+                _segments.Add(new ChatSegment(_text.ToString(), false));
+                _text.Clear();
+            }
+        }
+
+        public List<ChatSegment> Finish()
+        {
+            FlushText();
+            return _segments;
         }
     }
 }
