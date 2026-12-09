@@ -103,6 +103,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
             AttentionSlots = Math.Max(65536, MaxBatch * config.HeadCount);
             Partials = device.CreateBuffer(GpuKernels.AttentionPartialBytes(AttentionSlots, config.HeadDim),
                 GpuBufferKind.Device, "attn-partials");
+            Kernels.GemmScratch = Partials;
             for (int i = 0; i < _staging.Length; i++)
             {
                 _staging[i] = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.HostVisible, $"hidden-in-{i}");

@@ -11,7 +11,7 @@ dotnet run -c Release --project tools/GpuBench -- dmlinfo dmllinear dmlmha dmlre
 dotnet run -c Release --project tools/GpuBench -- dmllinear --ms 1,128,512 --models 8B --all   # also int8+zp, elementwise, int4
 dotnet run -c Release --project tools/GpuBench -- dmlint4                                         # int4 packing / correctness
 dotnet run -c Release --project tools/GpuBench -- dmlmha --models 8B --attn "256,0;256,1792;256,7936"
-BENCH_GEMM_TILE=32,64 dotnet run -c Release --project tools/GpuBench -- gemm --m 128               # own GEMM tile experiment
+BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench -- gemm --m 128      # own GEMM tile experiment
 ```
 
 ## Summary
@@ -174,6 +174,7 @@ Reading:
     | 32×128 | | 0.494 | 1.470 |
 
   - So choosing the tile by thread-group count, plus split-K for small n_out, should close most of the gap to DML F16's 0.143 ms while keeping 4-bit weights. **Recommendation: fix the own GEMM tile selection (and add split-K) rather than route these shapes through DML**, which would need an fp16 or Q4_0 copy of the weights.
+  - **Done:** `GpuKernels.ChooseGemmTile` now picks the tile by group count and splits K (`gemm_reduce.hlsl`, fixed summation order). 8B Q4_K at M=128: k/v 0.44 → 0.13 ms, q/o 0.69 → 0.40 ms, down 1.8 → 1.1 ms (`GpuBench gemmtune`, same run). k/v is now at DML F16's speed.
 
 ## 4. Prefill attention
 Causal GQA over the fp16 KV cache, 8B heads (32 q / 8 kv × 128), ms per pass. Own = `attn.hlsl` + `attn_combine.hlsl` (split-K flash-decoding). DML = MultiheadAttention1 fp16 with a Boolean mask over [queries, keys]. DML matches own to about 1e-3 relative (fp16 output).
@@ -282,7 +283,7 @@ Parity at `-c 4096` (same reference as above): own 95.24% top-1, KL mean 5.321e-
 
 ## 5. Recommendations
 1. **Keep own kernels for all linear layers** in every GGUF type the GPU supports: Q8_0, Q4_K, Q6_K, F16. DML has no fused path for int8 and can't express K-quants. Its fp16 GEMM doesn't beat the own fused-dequant GEMM at M=512.
-2. **Fix the own GEMM's small-n_out occupancy at M ≤ 256** (tile choice by thread-group count, split-K). DML F16 showed the headroom there: 1.7-3.3x on k/v, o and down at M=128. A first tile experiment already recovers about 40% on k/v.
+2. **Fix the own GEMM's small-n_out occupancy at M ≤ 256** (tile choice by thread-group count, split-K). Done, see section 3. DML F16 showed the headroom there: 1.7-3.3x on k/v, o and down at M=128.
 3. **Prefill attention:** done as (a): DML attention is on by default with a planned VRAM reservation (previous section). (b) remains the long-term goal: an own tiled flash-attention for prefill, benchmarked against DML (no VRAM reservation, no per-shape setup, no DML dependency).
 4. **Q4_0 GGUFs:** an own Q4_0 matvec/GEMM is the simpler path. DML's uint4 GEMV only matches own Q4_K.
 5. **Vortice:** add the missing operator descriptions (MatrixMultiplyIntegerToFloat, Quantize, ...) and fix `CalculateMinimumImpliedSize` for 4-bit types on a branch, if they are ever needed. Nothing here depends on them.

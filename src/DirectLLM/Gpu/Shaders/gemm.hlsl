@@ -8,9 +8,11 @@
 // in groupshared memory, the W tile dequantized on the way in.
 //
 // Defines: WTYPE (ggml type id: 0 F32, 1 F16, 8 Q8_0, 12 Q4_K, 14 Q6_K),
-// BM (16, 32, 64 or 128), BN (64 or 128), ACC (1 = Y += result).
-// K must be a multiple of 32 (256 for K-quants); checked in C#.
-// Constants: M, N, K. Bindings: t0 = W, t1 = X, u0 = Y. Q8_0/Q6_K read up to 2
+// BM (16, 32, 64 or 128), BN (64 or 128), ACC (1 = Y += result),
+// SPLITK (1 = split-K: group z sums k in [z * KS, (z + 1) * KS) and writes its
+// partial result to Y + z * M * N floats; gemm_reduce.hlsl adds the parts).
+// K must be a multiple of 32 (256 for K-quants), and so must KS; checked in C#.
+// Constants: M, N, K, KS. Bindings: t0 = W, t1 = X, u0 = Y. Q8_0/Q6_K read up to 2
 // bytes past the last block: W needs tail padding.
 #include "common.hlsl"
 
@@ -25,6 +27,12 @@
 #endif
 #ifndef ACC
 #define ACC 0
+#endif
+#ifndef SPLITK
+#define SPLITK 0
+#endif
+#if SPLITK && ACC
+#error split-K partials are stored, not accumulated
 #endif
 #define BK 32
 #define TM (BM / 16)
@@ -45,10 +53,17 @@ cbuffer Constants : register(b0)
     uint M;
     uint N;
     uint K;
+    uint KS;
 };
 
 ByteAddressBuffer W : register(t0);
 ByteAddressBuffer X : register(t1);
 RWByteAddressBuffer Y : register(u0);
+
+#if SPLITK
+#define GEMM_K_BEGIN(gid) ((gid).z * KS)
+#define GEMM_K_END(gid) min(K, ((gid).z + 1u) * KS)
+#define GEMM_Y_BASE(gid) ((gid).z * M * N * 4u)
+#endif
 
 #include "gemm_body.hlsl"

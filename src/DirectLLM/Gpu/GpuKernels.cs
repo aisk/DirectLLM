@@ -46,7 +46,7 @@ public sealed partial class GpuKernels
     private enum KernelId
     {
         MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
-        MoeCombine, MoeMap, AttnMask,
+        MoeCombine, MoeMap, AttnMask, GemmReduce,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -70,7 +70,8 @@ public sealed partial class GpuKernels
         KernelId.MatVec => _gpu.GetKernel(MatVecFiles[k.A], Defines(("TPR", k.B), ("NR", k.C), ("RPG", k.D),
             ("ACC", k.E))),
         KernelId.Gemm => _gpu.GetKernel("gemm.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
-            ("ACC", k.D))),
+            ("ACC", k.D), ("SPLITK", k.E))),
+        KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
         KernelId.RmsNorm => _gpu.GetKernel("rmsnorm.hlsl"),
         KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", Defines(("HD", k.A))),
         KernelId.Attn => _gpu.GetKernel("attn.hlsl", Defines(("HD", k.A))),
@@ -104,8 +105,17 @@ public sealed partial class GpuKernels
     /// built-in <see cref="MatVecShape"/>.</summary>
     public Func<GgmlType, int, int, (int Tpr, int Nr, int Rpg)?>? MatVecShapeOverride { get; set; }
 
-    /// <summary>Tuning hook (GpuBench): overrides the GEMM tile (BM, BN) for (m, n_out, n_in). Null = built-in.</summary>
-    public Func<int, int, int, (int Bm, int Bn)?>? GemmTileOverride { get; set; }
+    /// <summary>Tuning hook (GpuBench, tests): overrides the GEMM tile for (m, n_out, n_in). Null = the built-in
+    /// <see cref="ChooseGemmTile"/>. A split-K factor above 1 needs <see cref="GemmScratch"/>.</summary>
+    public Func<int, int, int, GemmTile?>? GemmTileOverride { get; set; }
+
+    /// <summary>Scratch for split-K GEMM partial results (S x M x n_out floats); null disables split-K. The
+    /// backend lends its attention partial buffer: GEMMs and attention never overlap on the queue.</summary>
+    public GpuBufferRange? GemmScratch { get; set; }
+
+    /// <summary>Compute units of the adapter, for the GEMM tile choice. D3D12 does not report it; the default
+    /// is the RX 6800 the kernels are tuned on.</summary>
+    public int ComputeUnits { get; set; } = 60;
 
     private static readonly string[] MatVecFiles =
         ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl"];
@@ -198,17 +208,86 @@ public sealed partial class GpuKernels
         x.Require((ulong)m * (ulong)nIn * 4, "gemm X");
         y.Require((ulong)m * (ulong)nOut * 4, "gemm Y");
         (_, _, int wtype) = MatVecInfo(type);
-        int bm = m <= 16 ? 16 : m <= 32 ? 32 : 64;
-        int bn = m <= 32 ? 64 : 128;
-        if (GemmTileOverride?.Invoke(m, nOut, nIn) is (int obm, int obn))
+        GemmTile tile = GemmTileOverride?.Invoke(m, nOut, nIn) ??
+                        ChooseGemmTile(m, nOut, nIn, RowGranularity(type), ComputeUnits,
+                            GemmScratch?.Length ?? 0);
+        (int bm, int bn, int splits) = tile;
+        if (bm is not (16 or 32 or 64 or 128) || bn is not (64 or 128) || splits < 1 || splits > 64)
         {
-            (bm, bn) = (obm, obn);
+            throw new ArgumentException($"gemm: tile {tile}");
         }
-        ComputeKernel kernel = Kernel(KernelId.Gemm, wtype, bm, bn, accumulate ? 1 : 0);
         uint gx = (uint)((nOut + bn - 1) / bn);
         uint gy = (uint)((m + bm - 1) / bm);
-        using GpuDevice.TimingScope region = Region("gemm", type);
-        _gpu.Dispatch(kernel, gx, gy, 1, [(uint)m, (uint)nOut, (uint)nIn], [w, x], [y]);
+        if (splits == 1)
+        {
+            ComputeKernel kernel = Kernel(KernelId.Gemm, wtype, bm, bn, accumulate ? 1 : 0);
+            using GpuDevice.TimingScope region = Region("gemm", type);
+            _gpu.Dispatch(kernel, gx, gy, 1, [(uint)m, (uint)nOut, (uint)nIn, (uint)nIn], [w, x], [y]);
+            return;
+        }
+        int ks = SplitLength(nIn, splits, RowGranularity(type));
+        splits = (nIn + ks - 1) / ks;
+        ulong count = (ulong)m * (ulong)nOut;
+        ulong partBytes = (ulong)splits * count * 4;
+        if (GemmScratch is not GpuBufferRange scratch || partBytes >= uint.MaxValue)
+        {
+            throw new ArgumentException($"gemm: split-K {splits} needs {partBytes} bytes of GemmScratch");
+        }
+        GpuBufferRange parts = scratch.Require(partBytes, "gemm split-K partials").Slice(0, partBytes);
+        using (GpuDevice.TimingScope region = Region("gemm", type))
+        {
+            _gpu.Dispatch(Kernel(KernelId.Gemm, wtype, bm, bn, 0, 1), gx, gy, (uint)splits,
+                [(uint)m, (uint)nOut, (uint)nIn, (uint)ks], [w, x], [parts]);
+        }
+        uint total = (uint)(((count + 3) / 4 + 255) / 256);
+        uint rx = Math.Min(total, 65535u);
+        using (GpuDevice.TimingScope region = Region("gemm_reduce"))
+        {
+            _gpu.Dispatch(Kernel(KernelId.GemmReduce, accumulate ? 1 : 0), rx, (total + rx - 1) / rx, 1,
+                [(uint)count, (uint)splits, rx], [parts], [y]);
+        }
+    }
+
+    /// <summary>Elements of n_in per split-K part: n_in / splits rounded up to the row granularity.</summary>
+    private static int SplitLength(int nIn, int splits, int granularity)
+    {
+        int blocks = nIn / granularity;
+        return (blocks + splits - 1) / splits * granularity;
+    }
+
+    /// <summary>Built-in GEMM tile for (m, n_out, n_in) on <paramref name="computeUnits"/> CUs, with split-K
+    /// limited to <paramref name="scratchBytes"/> of partial results. Measured on Qwen3 0.6B / 8B / 30B-A3B
+    /// shapes (GpuBench gemmtune, RX 6800): the 128x128 tile does the most work per K step, so it is used
+    /// whenever it still gives half a group per CU; smaller tiles below that. Each group walks K serially
+    /// (load, barrier, 32 FMA steps, barrier), so a GPU with few groups per CU waits on memory: split-K up to
+    /// <paramref name="groupsPerCu"/> groups per CU, at least <paramref name="minSplit"/> elements of K per
+    /// part.</summary>
+    public static GemmTile ChooseGemmTile(int m, int nOut, int nIn, int granularity, int computeUnits,
+        ulong scratchBytes, int groupsPerCu = 16, int minSplit = 256)
+    {
+        int cus = Math.Max(1, computeUnits);
+        int bm = Math.Clamp((int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)m), 16, 128);
+        long Groups(int tm, int tn) => (long)((nOut + tn - 1) / tn) * ((m + tm - 1) / tm);
+        if (bm == 128 && Groups(128, 128) * 2 < cus)
+        {
+            bm = 64;
+        }
+        int bn = Groups(bm, 128) * 4 < cus ? 64 : 128;
+        long groups = Groups(bm, bn);
+        int maxSplit = nIn / Math.Max(granularity, minSplit);
+        long target = (long)groupsPerCu * cus;
+        int splits = (int)Math.Clamp((target + groups - 1) / groups, 1, Math.Max(1, maxSplit));
+        if (splits > 1)
+        {
+            // The kernel runs ceil(n_in / part) parts; keep the partials within the scratch.
+            splits = (nIn + SplitLength(nIn, splits, granularity) - 1) / SplitLength(nIn, splits, granularity);
+            ulong perSplit = (ulong)m * (ulong)nOut * 4;
+            while (splits > 1 && (ulong)splits * perSplit > scratchBytes)
+            {
+                splits = (nIn + SplitLength(nIn, splits - 1, granularity) - 1) / SplitLength(nIn, splits - 1, granularity);
+            }
+        }
+        return new GemmTile(bm, bn, splits);
     }
 
     /// <summary>Matvec for one token, GEMM otherwise.</summary>
@@ -590,3 +669,6 @@ public readonly record struct ExpertPages(GpuBufferRange P0, GpuBufferRange P1, 
 
     public GpuBufferRange Page(int i) => i switch { 0 => P0, 1 => P1, 2 => P2, _ => P3 };
 }
+
+/// <summary>GEMM dispatch shape: BM x BN output tile per thread group and the split-K factor (1 = none).</summary>
+public readonly record struct GemmTile(int Bm, int Bn, int SplitK = 1);
