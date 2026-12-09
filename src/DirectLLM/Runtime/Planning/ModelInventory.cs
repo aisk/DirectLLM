@@ -112,7 +112,7 @@ public sealed record ModelInventory
     /// <summary>The head's VRAM besides its arena weights: the normalized-rows and logits buffers.</summary>
     public ulong HeadBufferBytes(int maxBatch)
     {
-        int rows = Math.Min(32, Math.Max(1, maxBatch));
+        int rows = Math.Min(GpuOutputHead.RowsPerPass, Math.Max(1, maxBatch));
         return (ulong)rows * (ulong)Config.EmbeddingLength * 4 + (ulong)rows * (ulong)HeadRows * 4;
     }
 
@@ -200,7 +200,7 @@ public sealed record ModelInventory
     /// <summary>Output head VRAM: weights, norm and the logits/normalized-row buffers (as <see cref="GpuOutputHead"/>).</summary>
     public ulong HeadGpuBytes(int maxBatch)
     {
-        int rows = Math.Min(32, Math.Max(1, maxBatch));
+        int rows = Math.Min(GpuOutputHead.RowsPerPass, Math.Max(1, maxBatch));
         return GpuArena.Footprint(HeadTensorBytes) + GpuArena.Footprint((ulong)Config.EmbeddingLength * 4) +
                (ulong)rows * (ulong)Config.EmbeddingLength * 4 + (ulong)rows * (ulong)HeadRows * 4;
     }

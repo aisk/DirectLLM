@@ -39,9 +39,12 @@ src/DirectLLM/                 the engine (classlib)
                                    (predicted-expert prefetch beside GPU layers), CpuProfiler
   Gpu/        DirectLLM.Gpu        GpuDevice (partial files: lifecycle, resources, dispatch, submit, transfers, timing,
                                    memory/hog, Dml), GpuBuffer/GpuArena, ShaderCompiler, ComputeKernel, GpuKernels,
-                                   GpuBackend, GPU blocks, MoE (GpuMoeBlock, GpuMoeShared, GpuExpertCache,
-                                   ExpertSlotLru, ExpertUploader, ExpertSlotLayout, MoeReadbackLayout), GpuLayerStream
-                                   (prefill of CPU layers on the GPU), GpuModel checks
+                                   GpuBackend, GPU blocks: Qwen3's dense GpuAttnBlock / GpuFfnBlock, and bodies
+                                   (IGpuBody: GpuDeltaNetBody, GpuGatedAttention + GpuQsaIndexer, GpuMoeBody,
+                                   GpuSharedExpertBody) under wrappers (GpuPreNormBlock, GpuHyperConnectionBlock +
+                                   GpuHcMixer, GpuPle), GpuOutputHead (+ IGpuHeadNorm), MoE state (GpuMoeShared,
+                                   GpuExpertCache, ExpertSlotLru, ExpertUploader, ExpertSlotLayout, MoeReadbackLayout),
+                                   GpuLayerStream (prefill of CPU layers on the GPU), GpuModel checks
   Gpu/Shaders/                     HLSL, embedded as DirectLLM.Shaders.<file>
   Gpu/Dml/                         DirectML: DmlOperator, DmlAttention (prefill attention); DmlGemm, DmlLinear (bench)
   Model/      DirectLLM.Model      ModelConfig, WeightRef, the block seam (Blocks.cs), HiddenState, KvCache,
@@ -151,6 +154,20 @@ The rules it applies:
   - Q is rounded to fp16 for batches under 64 tokens, like llama.cpp's CPU flash attention.
 - **Attention.** It uses one split-K kernel (flash-decoding: chunks of keys, online softmax) plus a combine kernel, for decode and causal prefill alike. A causal batch is sliced so each pass stays under `AttentionWorkBudget` query-key pairs (2^25 by default, about 20 ms), with a submit between passes. Long prefill batches go through DirectML instead (next section).
 
+### Blocks: bodies and wrappers
+A Qwen3.5 or Qwen4 GPU block is a body inside a wrapper. The body is the layer's math; the wrapper is the residual handling, so both families run the same bodies.
+- **Body** (`IGpuBody`, `Gpu/GpuBody.cs`). `Record(input, n, ctx, output, accumulate)` reads `input` [n x n_embd] and writes `output.Range`, or adds into it. `Begin` and `End` open and commit the session state around the wrapper's work: a recurrent body checks its position and advances or checkpoints, attention checks for context overflow. A body touches neither `Hidden` (except the MoE lookahead, below) nor the wrapper's scratch, and leaves `EnsureOnGpu`, `MarkOnDevice` and the layer submit to the wrapper. Token mixers also create their session state (`IGpuAttentionBody.CreateKvLayer`).
+  - `GpuDeltaNetBody`: Gated DeltaNet; `sigmoidGate` picks Qwen4's output gate, and a wrapper part can reserve extra state after it (Qwen4's n-gram history).
+  - `GpuGatedAttention`: gated full attention (Qwen3.5 and Qwen4). Its optional key selector is `GpuQsaIndexer`, Qwen4's QSA: same projections and gate, indexer keys stored next to K/V, and past the dense range the sparse attention over each token's selection.
+  - `GpuMoeBody`: router, top-k and the routed experts in any expert mode. `GpuSharedExpertBody` adds the gated shared expert around it: added after the routed experts into an accumulated output, written before them into a written one.
+- **Wrappers.**
+  - `GpuPreNormBlock` / `GpuPreNormAttention` (Qwen3 MoE, Qwen3.5): `RmsNorm(Hidden)` into `Norm`, then the body accumulates into `Hidden`. One norm per block: Qwen3.5's shared expert and routed experts share it.
+  - `GpuHyperConnectionBlock` / `GpuHyperConnectionAttention` (Qwen4): `GpuPle` on its layer, the `GpuHcMixer` mix into `Norm`, the body writes `Y`, and the combine adds Y into every stream.
+  - FFN and MoE wrappers end the layer (`EndLayer`).
+- **Fusion seam.** A fused mixer is another wrapper over the same bodies. The body's output is a `GpuBodyOutput` the wrapper creates once. The MoE body's last kernel, the weighted expert combine, goes through `GpuBodyOutput.AddExperts`, so a wrapper can fold its hyper-connection combine into it (ds4's `moe_reduce`) without changing the body.
+- **Output head.** `GpuOutputHead` is the one head. An `IGpuHeadNorm` normalizes the requested rows: `GpuRmsHeadNorm` (output_norm) or `GpuHcHeadNorm` (Qwen4's `output_hc_` mixer, `GpuOutputHead.HyperConnection`). Then come the projection and the readback, in passes of `GpuOutputHead.RowsPerPass` rows.
+- Qwen3's dense `GpuAttnBlock` and `GpuFfnBlock` stay single blocks. The prefill stream records them with streamed weights.
+
 ### DirectML prefill attention
 `DmlAttention` runs causal GQA prefill attention through DirectML MultiheadAttention1 (feature level 6.3) over the fp16 KV cache, as one graph per shape: Cast(fp32 Q → fp16) → MHA1 with a Boolean causal mask (written by `attn_mask.hlsl`) → Cast(fp16 → fp32). Our split-K kernel runs at about 0.8 TFLOPS in long prefill; DML at about 2 TFLOPS even though it computes the whole masked rectangle.
 - **Selection** (`GpuKernels.TryDmlAttention`). A batch goes through DML when it has at least 64 queries and its last query sees at least `DmlAttentionMinKeys` keys (1536). Decode, short prompts and the tail of a chunked prompt stay on the own kernel. Below 64 rows DML loses at every key count; 64-row passes only win from about 3K keys.
@@ -210,7 +227,7 @@ The pieces are shared by both devices:
 - `MoePlan` groups the selected pairs per expert, so each expert is read once per batch.
 - `IExpertWeightProvider` hands out expert weights, from the mmap or from the arena.
 
-**GPU MoE block** (`GpuMoeBlock`, state shared by all layers in `GpuMoeShared`):
+**GPU MoE body** (`GpuMoeBody` under the FFN norm or Qwen4's mixer, state shared by all layers in `GpuMoeShared`):
 - **Layout.** The router matvec and `moe_topk` run on the GPU. An expert slot is laid out `[gate|up|down]`. When gate and up have the same type they form one fused matrix, so one kernel computes both. Slots live in up to 16 page buffers of 1 GiB (`ExpertSlotLayout`, `GpuExpertCache`), bound at t0..t15. Windows places each buffer whole: with other processes holding VRAM, buffers of 1.5 GiB and more went to system memory past about 8 GiB on the 16 GB card while 1 GiB buffers filled it, so 4 GiB pages left a third of the 30B cache in system memory (31 instead of 68-70 tok/s).
 - **Resident mode.** The expert kernels read the routed ids directly, with no host sync.
 - **Cache mode:**
@@ -281,10 +298,10 @@ The pieces are shared by both devices:
     - `preserve_thinking` (default true): off drops the reasoning of replies before the last user message
     - generation prompt `<think>`, or `<think></think>` with thinking off
   - The server accepts `reasoning_effort` and `preserve_thinking`, at the top level or in `chat_template_kwargs`; `dllm run/chat/serve --reasoning-effort` sets the effort.
-- **GPU** (`Gpu/GpuQwen4Blocks.cs`, kernels in `GpuKernels.Qwen4.cs`). The residual [n x hc x n_embd] lives in `GpuBackend.Hidden`; each block mixes it into `Norm`, its body writes `GpuBackend.Y`, and the combine adds Y into every stream.
-  - `GpuHcMixer`: grouped RMSNorm (4 streams, one dispatch), the merged down+inject matvec, `hc_lo`, the up matvec, `hc_mix`; the inject values stay in `HcDown` until `Combine`. The head mixer (`GpuQwen4Head`) normalizes only the requested rows.
-  - Bodies: `GpuDeltaNetBlock` and `GpuMoeBlock` / `GpuSharedExpertBlock` with a `qwen4` mode (no norm, sigmoid gate in `gdn_norm_gate`, output into Y: the shared expert writes Y, the routed experts' combine adds to it). The CPU expert warmer is off (it needs an FFN norm).
-  - `GpuQsaAttention`: gated attention, plus the indexer. Raw indexer keys and pooled keys are fp16 in `GpuQsaKvLayer` next to K/V; a batch rebuilds the pools it completes (pools past a truncation are stale until rebuilt, as on the CPU). Up to position 2050 the layer runs the dense attention (own kernel or DirectML); from 2051 each token scores the pools it sees, selects its top 512 plus its unfinished pool (`qsa_select`, per token, so the batch split does not change it) and attends to exactly those cells (`attn.hlsl` with `SPARSE`). Long sparse prefill does not use DirectML: MHA would compute the full masked rectangle over the whole context, while the sparse kernel reads at most 2051 keys per token (docs/reviews/dml-evaluation.md).
+- **GPU** (`Gpu/GpuQwen4Blocks.cs`, kernels in `GpuKernels.Qwen4.cs`). The residual [n x hc x n_embd] lives in `GpuBackend.Hidden`. Each block is the hyper-connection wrapper `GpuHyperConnectionBlock` around a Qwen3.5 body (see [Blocks: bodies and wrappers](#blocks-bodies-and-wrappers)): it mixes the residual into `Norm`, the body writes `GpuBackend.Y`, and the combine adds Y into every stream.
+  - `GpuHcMixer`: grouped RMSNorm (4 streams, one dispatch), the merged down+inject matvec, `hc_lo`, the up matvec, `hc_mix`; the inject values stay in `HcDown` until `Combine`. The head (`GpuOutputHead` with `GpuHcHeadNorm`) mixes only the requested rows.
+  - Bodies: `GpuDeltaNetBody` with the sigmoid output gate (`gdn_norm_gate`); `GpuSharedExpertBody` over `GpuMoeBody` (the shared expert writes Y, the routed experts' combine adds to it). The CPU expert warmer is off: it needs an FFN norm.
+  - `GpuGatedAttention` with `GpuQsaIndexer` as its key selector. Raw indexer keys and pooled keys are fp16 in `GpuQsaKvLayer` next to K/V; a batch rebuilds the pools it completes (pools past a truncation are stale until rebuilt, as on the CPU). Up to position 2050 the layer runs the dense attention (own kernel or DirectML); from 2051 each token scores the pools it sees, selects its top 512 plus its unfinished pool (`qsa_select`, per token, so the batch split does not change it) and attends to exactly those cells (`attn.hlsl` with `SPARSE`). Long sparse prefill does not use DirectML: MHA would compute the full masked rectangle over the whole context, while the sparse kernel reads at most 2051 keys per token (docs/reviews/dml-evaluation.md).
   - `GpuPle`: the host hashes each token's 16 rows and dequantizes them from the mmap (Q5_0, 88 bytes each) into a write-combined staging buffer that is copied in on the queue: the 14 GB table never reaches VRAM. Key/value matvecs, `ple_gate` and `ple_conv` run on the GPU. The conv history lives after the layer's DeltaNet state in VRAM (`GpuDeltaNetStateLayer.Extra`) and the last token ids on its host side (`Host`), so checkpoints and rewinds cover both.
   - Planner: the hyper-connection, indexer (BF16 counted as F32) and n-gram weights are per-layer arena requests; QSA layers count K/V + raw + pooled indexer keys; the PLE layer's state counts the conv history x 5. The n-gram table is listed by `dllm plan` as staying in the mmap and is in neither the VRAM nor the RAM figures.
   - Kernels need rows that are multiples of 32: the tiny test model (n_embd 8) stays on the CPU (`--backend gpu` fails with the reason). `tests/DirectLLM.Tests/Data/gen_qwen4_wide.py` (run by `tools\gen-test-models.ps1`) writes a GPU-sized tiny model (n_embd 256) for the GPU tests.
