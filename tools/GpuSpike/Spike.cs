@@ -13,7 +13,10 @@ internal sealed partial class Spike
     private readonly GpuDevice _gpu;
     private readonly Report _report;
     private readonly Settings _settings;
-    private readonly ShaderCompiler _compiler = new();
+    // Spike-only shaders (gemm_q4_k.hlsl) live next to the spike; their includes resolve to the library's
+    // embedded shaders.
+    private static readonly string ShaderDirectory = Path.Combine(AppContext.BaseDirectory, "Shaders");
+    private readonly ShaderCompiler _compiler = new(sourceDirectory: ShaderDirectory);
     private readonly Dictionary<string, ComputeKernel> _kernels = new();
     private double _longestDispatchMs;
     private string _longestDispatch = "";
@@ -129,7 +132,7 @@ internal sealed partial class Spike
     private void CompileInfo()
     {
         _report.Heading("Shader compiler");
-        var uncached = new ShaderCompiler(cacheDirectory: "");
+        var uncached = new ShaderCompiler(cacheDirectory: "", sourceDirectory: ShaderDirectory);
         var watch = Stopwatch.StartNew();
         uncached.Compile("matvec_q4_k.hlsl", defines: new Dictionary<string, string> { ["TPR"] = "64" });
         double first = watch.Elapsed.TotalMilliseconds;

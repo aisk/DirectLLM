@@ -11,4 +11,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <!-- Spike-only shaders, loaded through ShaderCompiler's source directory (see Spike.cs). -->
+  <ItemGroup>
+    <None Update="Shaders\**\*.hlsl" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
