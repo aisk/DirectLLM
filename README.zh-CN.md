@@ -11,7 +11,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 | **模型** | Qwen3 稠密与 MoE（`qwen3`、`qwen3moe`）；Qwen3.5 稠密与 MoE（`qwen35`、`qwen35moe`：Gated DeltaNet 混合架构）；Qwen4 MoE（`qwen4exp`：hyper-connections、QSA 稀疏注意力、n-gram embedding） |
 | **量化类型** | CPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、Q4_K、Q5_K、Q6_K。GPU：F32、F16、Q8_0、Q4_K、Q5_K、Q6_K（BF16 上传时转为更宽的类型） |
 | **硬件** | 任意 D3D12 显卡（开发机为 AMD RX 6800）、支持 AVX2/FMA 的 x64 CPU、Windows 10/11 |
-| **接口** | .NET 库、`dllm` CLI（run、chat、serve、plan、inspect、parity…）、兼容 OpenAI 的服务，支持 SSE 流式输出和思考内容输出 |
+| **接口** | .NET 库、`dllm` CLI（run、serve、plan、inspect…）、兼容 OpenAI 的服务，支持 SSE 流式输出和思考内容输出 |
 
 ## 为什么做这个
 
@@ -33,7 +33,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 - **三级存储：显存、内存和磁盘**（即通过内存映射直接使用 GGUF 文件本身）。规划器（`dllm plan`）根据本机实测校准的带宽，决定哪些层放到 GPU 上、显存里缓存多少个 MoE 专家。
   - **MoE 专家未命中。** 解码阶段由 CPU 直接从内存计算；预填充（prefill）阶段则上传到 GPU。
   - **混合架构模型（Qwen3.5、Qwen4）。** 会为循环状态保存检查点，因此对话可以回退并复用已有前缀。
-- **正确性。** logits 与 llama.cpp 逐一比对（`dllm parity` 和测试套件）。
+- **正确性。** logits 与 llama.cpp 逐一比对（`dllm dev parity` 和测试套件）。
 
 详细设计见 [`docs/design.md`](docs/design.md)，各项取舍背后的考虑见 [`docs/history.md`](docs/history.md)。
 
@@ -76,8 +76,8 @@ dotnet build -c Release
 set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
-%DLLM% chat -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/stats, /clear, /quit)
-%DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --no-think   # one prompt
+%DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/stats, /clear, /quit)
+%DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
 %DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI-compatible server
 ```
 
@@ -92,7 +92,7 @@ print(client.chat.completions.create(model="x", messages=[{"role": "user", "cont
 ```csharp
 using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { ContextSize = 4096 });
 using var session = engine.CreateSession();
-await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { EnableThinking = false }))
+await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
 

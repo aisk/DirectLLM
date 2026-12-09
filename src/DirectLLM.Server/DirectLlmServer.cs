@@ -44,16 +44,13 @@ public sealed record DirectLlmServerOptions
     /// <summary>How often a queued streaming request gets an SSE keep-alive comment.</summary>
     public TimeSpan KeepAliveInterval { get; init; } = TimeSpan.FromSeconds(10);
 
-    /// <summary>Default for chat requests that do not set enable_thinking.</summary>
-    public bool EnableThinking { get; init; } = true;
+    /// <summary>The reasoning effort of chat requests that set neither reasoning_effort nor enable_thinking.</summary>
+    public ReasoningEffort ReasoningEffort { get; init; }
 
-    /// <summary>Qwen4: the reasoning effort of chat requests that do not set one (xhigh, high, low or off); null for
-    /// the template's default (high, or off without thinking).</summary>
-    public string? ReasoningEffort { get; init; }
-
-    /// <summary>Base sampling settings; request fields override them. Null: Qwen3's recommended settings for chat
-    /// (by thinking mode) and llama.cpp's defaults for text completions.</summary>
-    public SamplingOptions? Sampling { get; init; }
+    /// <summary>Sampling defaults (dllm serve's flags), field by field. Each request starts from the model's preset for
+    /// its thinking mode (text completions: thinking off), these fields replace the preset's, and the request's own
+    /// fields replace both.</summary>
+    public SamplingOverrides Sampling { get; init; } = new();
 
     /// <summary>One line per finished request; null disables.</summary>
     public Action<string>? Log { get; init; } = s => Console.Error.WriteLine(s);

@@ -11,7 +11,7 @@ DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エ�
 | **モデル** | Qwen3 の密モデルと MoE（`qwen3`、`qwen3moe`）、Qwen3.5 の密モデルと MoE（`qwen35`、`qwen35moe`：Gated DeltaNet ハイブリッド）、Qwen4 MoE（`qwen4exp`：hyper-connections、QSA スパースアテンション、n-gram 埋め込み） |
 | **量子化形式** | CPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、Q4_K、Q5_K、Q6_K。GPU：F32、F16、Q8_0、Q4_K、Q5_K、Q6_K（BF16 は転送時により広い型に変換） |
 | **ハードウェア** | D3D12 対応の任意の GPU（開発環境は AMD RX 6800）、AVX2/FMA 対応の x64 CPU、Windows 10/11 |
-| **インターフェース** | .NET ライブラリ、`dllm` CLI（run、chat、serve、plan、inspect、parity など）、SSE ストリーミングと思考過程（reasoning）の出力に対応した OpenAI 互換サーバー |
+| **インターフェース** | .NET ライブラリ、`dllm` CLI（run、serve、plan、inspect など）、SSE ストリーミングと思考過程（reasoning）の出力に対応した OpenAI 互換サーバー |
 
 ## なぜ DirectLLM か
 
@@ -33,7 +33,7 @@ DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エ�
 - **VRAM・RAM・ディスクの 3 階層**（ディスクは GGUF ファイルそのものをメモリマップして使います）。配置計画器（`dllm plan`）が、そのマシンで実測・較正した帯域幅をもとに、どの層を GPU に置くか、MoE のエキスパートをいくつ VRAM にキャッシュするかを決めます。
   - **MoE エキスパートのキャッシュミス**：デコード時は CPU が RAM 上のデータで計算し、事前計算時は GPU に転送します。
   - **ハイブリッドモデル（Qwen3.5、Qwen4）**：再帰状態のチェックポイントを保持しているため、会話を巻き戻して共通の先頭部分を再利用できます。
-- **正しさの検証**：ロジットを llama.cpp と突き合わせて確認しています（`dllm parity` とテストスイート）。
+- **正しさの検証**：ロジットを llama.cpp と突き合わせて確認しています（`dllm dev parity` とテストスイート）。
 
 詳細は [`docs/design.md`](docs/design.md) を、各設計判断の経緯は [`docs/history.md`](docs/history.md) を参照してください。
 
@@ -76,8 +76,8 @@ dotnet build -c Release
 set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
-%DLLM% chat -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/stats, /clear, /quit)
-%DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --no-think   # one prompt
+%DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/stats, /clear, /quit)
+%DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
 %DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI-compatible server
 ```
 
@@ -92,7 +92,7 @@ print(client.chat.completions.create(model="x", messages=[{"role": "user", "cont
 ```csharp
 using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { ContextSize = 4096 });
 using var session = engine.CreateSession();
-await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { EnableThinking = false }))
+await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
 

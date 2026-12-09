@@ -1,0 +1,56 @@
+using System.CommandLine;
+using DirectLLM.Runtime;
+using DirectLLM.Server;
+
+namespace DirectLLM.Cli.Commands;
+
+/// <summary><c>dllm serve</c>: the OpenAI-compatible HTTP server.</summary>
+internal static class ServeCommand
+{
+    public static Command Create()
+    {
+        var host = new Option<string>("--host") { Description = "Address to bind", DefaultValueFactory = _ => "127.0.0.1" };
+        var port = new Option<int>("--port") { Description = "Port", DefaultValueFactory = _ => 8080 };
+        var alias = new Option<string?>("--alias") { Description = "Model id reported by the API (default: file name)" };
+        var apiKey = new Option<string?>("--api-key") { Description = "Require this bearer token on every endpoint except /health (default: DLLM_API_KEY)" };
+        var allowedHost = new Option<string[]>("--allowed-host")
+        {
+            Description = "Also accept this Host header (repeatable; '*' disables the check). Loopback binds accept only localhost, 127.0.0.1 and [::1] by default",
+            AllowMultipleArgumentsPerToken = false,
+        };
+        var maxQueue = new Option<int>("--max-queue") { Description = "Requests that may wait before 503", DefaultValueFactory = _ => 16 };
+        var cors = new Option<bool>("--cors") { Description = "Allow cross-origin requests from any origin" };
+        var cmd = new Command("serve", "OpenAI-compatible HTTP server; the sampling and thinking flags are defaults each request can override")
+        {
+            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, CliOptions.Threads, CliOptions.Ctx, CliOptions.Batch,
+        };
+        CliOptions.With(cmd, CliOptions.Sampling);
+        CliOptions.WithDeviceOptions(cmd);
+        cmd.SetAction(async (r, ct) =>
+        {
+            using Engine engine = CommandSupport.LoadEngine(r);
+            DirectLlmServerOptions options = ToServerOptions(r) with
+            {
+                Host = r.GetValue(host)!,
+                Port = r.GetValue(port),
+                ModelAlias = r.GetValue(alias),
+                ApiKey = r.GetValue(apiKey) ?? EnvKnobs.ApiKey,
+                AllowedHosts = r.GetValue(allowedHost) ?? [],
+                MaxQueue = r.GetValue(maxQueue),
+                Cors = r.GetValue(cors),
+            };
+            await using var server = new DirectLlmServer(engine, options);
+            await server.RunAsync(ct);
+            return 0;
+        });
+        return cmd;
+    }
+
+    /// <summary>The request defaults of the flags: the reasoning effort and the sampling fields given. A request's
+    /// thinking mode still picks the model's preset for every field neither the flags nor the request set.</summary>
+    internal static DirectLlmServerOptions ToServerOptions(ParseResult r) => new()
+    {
+        ReasoningEffort = CliOptions.Effort(r),
+        Sampling = CliOptions.ToSampling(r),
+    };
+}

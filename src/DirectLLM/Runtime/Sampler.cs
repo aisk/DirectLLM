@@ -1,19 +1,20 @@
 namespace DirectLLM.Runtime;
 
-/// <summary>Sampling parameters; defaults follow llama.cpp common_params_sampling.</summary>
+/// <summary>Sampling parameters. The record's own defaults are neutral (every filter and penalty off, temperature 1);
+/// the recommended settings come from the model architecture (<see cref="IModelArchitecture.DefaultSampling"/>).</summary>
 public sealed record SamplingOptions
 {
     /// <summary>&lt;= 0 means greedy (argmax after penalties).</summary>
-    public float Temperature { get; init; } = 0.8f;
+    public float Temperature { get; init; } = 1.0f;
 
     /// <summary>&lt;= 0 disables.</summary>
-    public int TopK { get; init; } = 40;
+    public int TopK { get; init; }
 
     /// <summary>&gt;= 1 disables.</summary>
-    public float TopP { get; init; } = 0.95f;
+    public float TopP { get; init; } = 1.0f;
 
     /// <summary>&lt;= 0 disables.</summary>
-    public float MinP { get; init; } = 0.05f;
+    public float MinP { get; init; }
 
     /// <summary>How many recent tokens the penalties look at (0 disables, -1 = whole context).</summary>
     public int PenaltyLastN { get; init; } = 64;
@@ -44,6 +45,34 @@ public sealed record SamplingOptions
 
     /// <summary>Qwen4's recommended settings with thinking disabled (reasoning effort off).</summary>
     public static SamplingOptions Qwen4NoThinking => new() { Temperature = 0.7f, TopK = 20, TopP = 0.8f, MinP = 0, PresencePenalty = 1.5f };
+}
+
+/// <summary>Sampling fields set by the user (CLI flags, <c>dllm serve</c> defaults); null fields keep the value of the
+/// preset they are applied to (<see cref="Apply"/>), so a preset chosen later (e.g. per request by thinking mode) still
+/// supplies the rest.</summary>
+public sealed record SamplingOverrides
+{
+    public float? Temperature { get; init; }
+    public int? TopK { get; init; }
+    public float? TopP { get; init; }
+    public float? MinP { get; init; }
+    public float? RepeatPenalty { get; init; }
+    public float? FrequencyPenalty { get; init; }
+    public float? PresencePenalty { get; init; }
+    public int? Seed { get; init; }
+
+    /// <summary><paramref name="preset"/> with the fields set here replaced.</summary>
+    public SamplingOptions Apply(SamplingOptions preset) => preset with
+    {
+        Temperature = Temperature ?? preset.Temperature,
+        TopK = TopK ?? preset.TopK,
+        TopP = TopP ?? preset.TopP,
+        MinP = MinP ?? preset.MinP,
+        RepeatPenalty = RepeatPenalty ?? preset.RepeatPenalty,
+        FrequencyPenalty = FrequencyPenalty ?? preset.FrequencyPenalty,
+        PresencePenalty = PresencePenalty ?? preset.PresencePenalty,
+        Seed = Seed ?? preset.Seed,
+    };
 }
 
 /// <summary>Token sampler in llama.cpp's order: penalties, top-k, top-p, min-p, temperature, then a random draw

@@ -20,7 +20,8 @@ public readonly record struct TokenPiece(int Token, string Text, bool IsReasonin
 
 public sealed record GenerationOptions
 {
-    public int MaxTokens { get; init; } = 512;
+    /// <summary>Most tokens to generate; null generates until the end of the turn or a full context.</summary>
+    public int? MaxTokens { get; init; }
     public IReadOnlyList<string> StopStrings { get; init; } = [];
 
     /// <summary>Render control tokens (e.g. &lt;think&gt;) as text. EOG tokens are never rendered.</summary>
@@ -328,7 +329,7 @@ public sealed class Session : IDisposable
         for (int n = 0; ; n++)
         {
             ct.ThrowIfCancellationRequested();
-            if (n >= options.MaxTokens)
+            if (options.MaxTokens is int max && n >= max)
             {
                 stats.FinishReason = FinishReason.Length;
                 break;
@@ -420,20 +421,17 @@ public sealed class Session : IDisposable
         ChatOptions? options = null, CancellationToken ct = default)
     {
         options ??= new ChatOptions();
-        List<int> prompt = BuildChatPrompt(messages, options.EnableThinking, options.ReasoningEffort);
+        List<int> prompt = BuildChatPrompt(messages, options.ReasoningEffort);
         return GenerateAsync(prompt, sampling, options.Generation, ct);
     }
 
     /// <summary>The prompt of a chat with the engine's template: the template's tags as special tokens, the message
-    /// contents as plain text. <paramref name="reasoningEffort"/>: Qwen4's effort (null: the default; ignored by the
-    /// other templates).</summary>
-    public List<int> BuildChatPrompt(IEnumerable<ChatMessage> messages, bool enableThinking, string? reasoningEffort = null)
+    /// contents as plain text. <paramref name="reasoningEffort"/>: thinking off, or on at the default or a given effort
+    /// (effort levels are Qwen4's; the other templates only think or not).</summary>
+    public List<int> BuildChatPrompt(IEnumerable<ChatMessage> messages, ReasoningEffort reasoningEffort = ReasoningEffort.Default)
     {
-        var options = new ChatTemplateOptions
-        {
-            Kind = _engine.ChatTemplateKind, EnableThinking = enableThinking,
-            ReasoningEffort = _engine.ChatTemplateKind == ChatTemplateKind.Qwen4 ? reasoningEffort : null,
-        };
+        (bool thinking, string? effort) = reasoningEffort.ForTemplate(_engine.ChatTemplateKind);
+        var options = new ChatTemplateOptions { Kind = _engine.ChatTemplateKind, EnableThinking = thinking, ReasoningEffort = effort };
         return ChatTemplate.Tokenize(_engine.Tokenizer, ChatTemplate.RenderSegments(messages.ToList(), options));
     }
 
@@ -453,9 +451,8 @@ public sealed class Session : IDisposable
 
 public sealed record ChatOptions
 {
-    public bool EnableThinking { get; init; } = true;
+    /// <summary>Thinking off, or on at the model's default or a given effort.</summary>
+    public ReasoningEffort ReasoningEffort { get; init; }
 
-    /// <summary>Qwen4's reasoning effort (xhigh, high, low or off); null for the default of <see cref="EnableThinking"/>.</summary>
-    public string? ReasoningEffort { get; init; }
     public GenerationOptions Generation { get; init; } = new() { RenderSpecial = false };
 }

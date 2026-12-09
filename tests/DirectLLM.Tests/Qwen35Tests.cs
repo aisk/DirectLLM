@@ -527,7 +527,7 @@ public abstract class Qwen35SessionTests(Qwen35Fixture fixture, ITestOutputHelpe
     {
         Engine engine = Fixture.Require();
         using Session s = engine.CreateSession();
-        var options = new ChatOptions { EnableThinking = false, Generation = new GenerationOptions { MaxTokens = 16, RenderSpecial = false } };
+        var options = new ChatOptions { ReasoningEffort = ReasoningEffort.Off, Generation = new GenerationOptions { MaxTokens = 16, RenderSpecial = false } };
         ChatMessage[] turn1 = [ChatMessage.User("Name a color.")];
         string reply = "";
         await foreach (TokenPiece p in s.ChatAsync(turn1, SamplingOptions.Greedy, options))
@@ -588,7 +588,7 @@ public abstract class Qwen35SessionTests(Qwen35Fixture fixture, ITestOutputHelpe
     {
         Engine engine = Fixture.Require();
         using Session s = engine.CreateSession();
-        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], enableThinking: false);
+        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off);
         using var cts = new CancellationTokenSource();
         int decodeSteps = 0;
         var yielded = new List<int>();
@@ -654,7 +654,7 @@ public abstract class Qwen35SessionTests(Qwen35Fixture fixture, ITestOutputHelpe
     {
         Engine engine = Fixture.Require();
         using Session s = engine.CreateSession();
-        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("What is the capital of France? Answer in one word.")], enableThinking: false);
+        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("What is the capital of France? Answer in one word.")], ReasoningEffort.Off);
         string text = string.Concat(s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 8, RenderSpecial = false })
             .Select(p => p.Text));
         Output.WriteLine(text);

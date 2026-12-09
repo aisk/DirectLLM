@@ -6,7 +6,7 @@ using DirectLLM.Storage;
 namespace DirectLLM.Cli;
 
 /// <summary>The command-line options shared by the commands, and the one mapping from them to
-/// <see cref="EngineOptions"/> (run, chat, serve, parity, plan) and <see cref="SamplingOptions"/> (run, chat, serve).
+/// <see cref="EngineOptions"/> (run, serve, plan, dev parity) and <see cref="SamplingOverrides"/> (run, serve).
 /// An option a command does not declare reads as default(T) (not its declared default).</summary>
 internal static class CliOptions
 {
@@ -14,16 +14,13 @@ internal static class CliOptions
     public static readonly Option<int> Threads = new("--threads", "-t") { Description = "CPU threads (default: physical cores)" };
     public static readonly Option<int> Ctx = new("--ctx", "-c") { Description = "Context size in tokens", DefaultValueFactory = _ => 4096 };
     public static readonly Option<int> Batch = new("--batch", "-b") { Description = "Prefill batch size", DefaultValueFactory = _ => 256 };
-    public static readonly Option<float?> Temp = new("--temp") { Description = "Temperature (0 = greedy)" };
-    public static readonly Option<int?> TopK = new("--top-k") { Description = "Top-k (0 = off)" };
-    public static readonly Option<float?> TopP = new("--top-p") { Description = "Top-p (1 = off)" };
-    public static readonly Option<float?> MinP = new("--min-p") { Description = "Min-p (0 = off)" };
-    public static readonly Option<float?> RepeatPenalty = new("--repeat-penalty") { Description = "Repeat penalty (1 = off)" };
-    public static readonly Option<float?> FreqPenalty = new("--frequency-penalty") { Description = "Frequency penalty (0 = off)" };
-    public static readonly Option<float?> PresencePenalty = new("--presence-penalty") { Description = "Presence penalty (0 = off; the model's default otherwise)" };
-    public static readonly Option<int?> Seed = new("--seed", "-s") { Description = "RNG seed" };
-    public static readonly Option<bool> NoThink = new("--no-think") { Description = "Disable thinking (empty think block; Qwen4: reasoning effort off)" };
-    public static readonly Option<string?> ReasoningEffort = new("--reasoning-effort") { Description = "Qwen4 reasoning effort: xhigh, high (default), low or off (off = --no-think)" };
+    public static readonly Option<int?> MaxTokens = new("--max-tokens", "-n") { Description = "Most tokens to generate per reply (default: until the end of the turn or a full context)" };
+    public static readonly Option<float?> Temperature = new("--temperature") { Description = "Temperature (0 = greedy; default: the model's)" };
+    public static readonly Option<int?> TopK = new("--top-k") { Description = "Top-k (0 = off; default: the model's)" };
+    public static readonly Option<float?> TopP = new("--top-p") { Description = "Top-p (1 = off; default: the model's)" };
+    public static readonly Option<float?> PresencePenalty = new("--presence-penalty") { Description = "Presence penalty (0 = off; default: the model's)" };
+    public static readonly Option<int?> Seed = new("--seed") { Description = "RNG seed (default: random)" };
+    public static readonly Option<string?> ReasoningEffort = new("--reasoning-effort") { Description = "Thinking: off, low, high or xhigh (default: the model's; levels are Qwen4's, other models only think or not)" };
     public static readonly Option<ComputeBackend> Backend = new("--backend") { Description = "auto, cpu or gpu", DefaultValueFactory = _ => ComputeBackend.Auto };
     public static readonly Option<int> GpuLayers = new("--gpu-layers", "-ngl") { Description = "Layers on the GPU, from the first (-1 = all that fit)", DefaultValueFactory = _ => -1 };
     public static readonly Option<int> Adapter = new("--adapter") { Description = "DXGI adapter index (-1 = first hardware GPU)", DefaultValueFactory = _ => -1 };
@@ -34,7 +31,7 @@ internal static class CliOptions
     public static readonly Option<ExpertMissPolicy> PrefillMiss = new("--prefill-miss") { Description = "Expert cache misses in prefill: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Upload };
     public static readonly Option<string?> RamBudget = new("--ram-budget") { Description = "Host RAM for the MoE expert arena, e.g. 4G or 512M (selects the arena; simulates a smaller machine)" };
     public static readonly Option<ExpertSource> Source = new("--expert-source") { Description = "Host copy of MoE experts: auto, mmap (page cache) or arena (RAM budget + unbuffered SSD reads)", DefaultValueFactory = _ => ExpertSource.Auto };
-    public static readonly Option<DmlAttentionMode> DmlAttention = new("--dml-attention") { Description = "Prefill attention over long contexts through DirectML: auto (when VRAM is to spare), on or off; DLLM_DML_ATTENTION overrides", DefaultValueFactory = _ => DmlAttentionMode.Auto };
+    public static readonly Option<DmlAttentionMode> DmlAttention = new("--dml-attention") { Description = "Prefill attention over long contexts through DirectML: auto (when VRAM is to spare), on or off; DLLM_DML_ATTENTION applies when this is auto", DefaultValueFactory = _ => DmlAttentionMode.Auto };
     public static readonly Option<PrefetchMode> Prefetch = new("--prefetch") { Description = "Read the next layer's predicted experts ahead into the arena: auto, on or off", DefaultValueFactory = _ => PrefetchMode.Auto };
     public static readonly Option<PrefillStreamMode> PrefillStream = new("--prefill-stream") { Description = "Prefill of a partial offload's CPU layers on the GPU, streaming their weights: auto (reserves VRAM for the largest quarter of a layer when it fits or pays for the GPU layers it costs; each batch streams when the cost model says it is faster), on (always reserve, stream every prefill batch) or off", DefaultValueFactory = _ => PrefillStreamMode.Auto };
 
@@ -46,8 +43,20 @@ internal static class CliOptions
     /// the GPU and the CPU-only plan; prefill misses and prefetch do not change the plan).</summary>
     public static readonly Option[] Plan = [.. Device, Threads];
 
-    /// <summary>The sampling options (and --no-think) of run, chat and serve.</summary>
-    public static readonly Option[] Sampling = [Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink, ReasoningEffort];
+    /// <summary>The sampling and thinking options of run and serve (serve: per-request defaults).</summary>
+    public static readonly Option[] Sampling = [Temperature, TopK, TopP, PresencePenalty, Seed, ReasoningEffort];
+
+    static CliOptions()
+    {
+        ReasoningEffort.AcceptOnlyFromAmong([.. ReasoningEfforts.Names]);
+        MaxTokens.Validators.Add(r =>
+        {
+            if (r.GetValueOrDefault<int?>() is < 1)
+            {
+                r.AddError("--max-tokens must be at least 1");
+            }
+        });
+    }
 
     public static Command WithDeviceOptions(Command cmd) => With(cmd, Device);
 
@@ -97,39 +106,17 @@ internal static class CliOptions
         Placement = ToPlacement(r),
     };
 
-    /// <summary>The sampling flags over <paramref name="defaults"/> (unset flags keep the defaults).</summary>
-    public static SamplingOptions ToSampling(ParseResult r, SamplingOptions defaults) => defaults with
+    /// <summary>The sampling flags given on the command line; the others stay null and keep the preset's values.</summary>
+    public static SamplingOverrides ToSampling(ParseResult r) => new()
     {
-        Temperature = r.GetValue(Temp) ?? defaults.Temperature,
-        TopK = r.GetValue(TopK) ?? defaults.TopK,
-        TopP = r.GetValue(TopP) ?? defaults.TopP,
-        MinP = r.GetValue(MinP) ?? defaults.MinP,
-        RepeatPenalty = r.GetValue(RepeatPenalty) ?? defaults.RepeatPenalty,
-        FrequencyPenalty = r.GetValue(FreqPenalty) ?? defaults.FrequencyPenalty,
-        PresencePenalty = r.GetValue(PresencePenalty) ?? defaults.PresencePenalty,
-        Seed = r.GetValue(Seed) ?? defaults.Seed,
+        Temperature = r.GetValue(Temperature),
+        TopK = r.GetValue(TopK),
+        TopP = r.GetValue(TopP),
+        PresencePenalty = r.GetValue(PresencePenalty),
+        Seed = r.GetValue(Seed),
     };
 
-    /// <summary>The model architecture's sampling defaults for thinking on or off, under the sampling flags.</summary>
-    public static SamplingOptions ChatSampling(ParseResult r, IModelArchitecture architecture, bool think) =>
-        ToSampling(r, architecture.DefaultSampling(think));
-
-    /// <summary>Whether any sampling flag differs from its default (serve: they then become the server defaults).</summary>
-    public static bool HasCustomSampling(ParseResult r) =>
-        r.GetValue(Temp) != null || r.GetValue(TopK) != null || r.GetValue(TopP) != null || r.GetValue(MinP) != null ||
-        r.GetValue(Seed) != null || r.GetValue(RepeatPenalty) != null || r.GetValue(FreqPenalty) != null || r.GetValue(PresencePenalty) != null;
-
-    /// <summary>Thinking and the Qwen4 reasoning effort of run, chat and serve: --reasoning-effort off turns thinking
-    /// off; --no-think with another effort is a conflict (the template raises). The effort is null when not given.</summary>
-    public static (bool Think, string? Effort) Thinking(ParseResult r)
-    {
-        string? effort = r.GetValue(ReasoningEffort)?.ToLowerInvariant();
-        bool think = !r.GetValue(NoThink) && effort != "off";
-        if (effort != null)
-        {
-            // Validates the effort and the combination as the Qwen4 template does.
-            DirectLLM.Tokenizer.ChatTemplate.Qwen4Effort(think, effort);
-        }
-        return (think, effort);
-    }
+    /// <summary>--reasoning-effort (Default when not given).</summary>
+    public static ReasoningEffort Effort(ParseResult r) =>
+        r.GetValue(ReasoningEffort) is string s ? ReasoningEfforts.Parse(s) : DirectLLM.Runtime.ReasoningEffort.Default;
 }

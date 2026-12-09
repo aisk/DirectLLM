@@ -5,6 +5,7 @@
     <Project Path="src/DirectLLM/DirectLLM.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/DirectLLM.Cli.Tests/DirectLLM.Cli.Tests.csproj" />
     <Project Path="tests/DirectLLM.Server.Tests/DirectLLM.Server.Tests.csproj" />
     <Project Path="tests/DirectLLM.Tests/DirectLLM.Tests.csproj" />
   </Folder>

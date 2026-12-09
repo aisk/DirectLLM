@@ -61,14 +61,12 @@ internal static class OpenAiRequest
             tools = [];
         }
 
-        bool thinking = options.EnableThinking;
         JsonElement? kwargs = body.TryGetProperty("chat_template_kwargs", out JsonElement kw) && kw.ValueKind == JsonValueKind.Object ? kw : null;
         bool? thinkingSet = GetBool(body, "enable_thinking");
         if (kwargs is { } k1 && GetBool(k1, "enable_thinking") is bool t2)
         {
             thinkingSet = t2;
         }
-        thinking = thinkingSet ?? thinking;
 
         long bytes = messages.Sum(m => (long)Encoding.UTF8.GetByteCount(m.Content) + m.Role.Length + 16 +
                                        m.ToolCalls.Sum(c => (long)Encoding.UTF8.GetByteCount(c.Arguments) + c.Name.Length)) +
@@ -77,45 +75,45 @@ internal static class OpenAiRequest
         {
             throw TooLong(engine.ContextSize);
         }
-        // Qwen4's template takes a reasoning effort (xhigh, high, low or off), top level or in chat_template_kwargs, and
-        // preserve_thinking (default true).
-        string? effort = null;
-        bool preserveThinking = true;
+        // The reasoning effort (off, low, high or xhigh), top level or in chat_template_kwargs, for every family:
+        // Qwen4's template takes the level, Qwen3 and Qwen3.5 only think or not. enable_thinking is the older switch.
+        string? effort = GetString(body, "reasoning_effort");
+        if (kwargs is { } k2 && GetString(k2, "reasoning_effort") is string e2)
+        {
+            effort = e2;
+        }
+        // The server's default effort (dllm serve --reasoning-effort) applies unless the request sets either.
+        if (effort is null && thinkingSet is null)
+        {
+            effort = options.ReasoningEffort.Name();
+        }
+        string settled;
+        try
+        {
+            // The Qwen4 template's rules settle the pair for every family: an unknown effort, or enable_thinking
+            // false with an effort other than off, raises.
+            settled = ChatTemplate.Qwen4Effort(thinkingSet ?? true, effort);
+        }
+        catch (ArgumentException e)
+        {
+            throw ApiException.BadRequest(e.Message, "reasoning_effort");
+        }
+        bool thinking = settled != "off";
         ChatTemplateKind kind = engine.ChatTemplateKind;
+        bool preserveThinking = true;
         if (kind == ChatTemplateKind.Qwen4)
         {
-            effort = GetString(body, "reasoning_effort");
-            if (kwargs is { } k2 && GetString(k2, "reasoning_effort") is string e2)
-            {
-                effort = e2;
-            }
-            // The server's default effort (dllm serve --reasoning-effort) applies unless the request sets either.
-            if (effort is null && thinkingSet is null)
-            {
-                effort = options.ReasoningEffort;
-            }
+            // Qwen4's template also takes preserve_thinking (default true).
             preserveThinking = GetBool(body, "preserve_thinking") ?? true;
             if (kwargs is { } k3 && GetBool(k3, "preserve_thinking") is bool p3)
             {
                 preserveThinking = p3;
             }
-            if (thinkingSet is null && effort is not null)
-            {
-                // An effort without enable_thinking decides thinking (over the server's default).
-                thinking = effort != "off";
-            }
-            try
-            {
-                ChatTemplate.Qwen4Effort(thinking, effort);
-            }
-            catch (ArgumentException e)
-            {
-                throw ApiException.BadRequest(e.Message, "reasoning_effort");
-            }
         }
         var templateOptions = new ChatTemplateOptions
         {
-            Kind = kind, EnableThinking = thinking, ReasoningEffort = effort, Tools = tools, PreserveThinking = preserveThinking,
+            Kind = kind, EnableThinking = thinking, ReasoningEffort = kind == ChatTemplateKind.Qwen4 ? settled : null, Tools = tools,
+            PreserveThinking = preserveThinking,
         };
         List<int> prompt = EncodeChat(messages, templateOptions, engine.Tokenizer, out string generationPrompt);
         // Only the generation prompt (template text after the last message) can open a think block for the output.
@@ -123,7 +121,8 @@ internal static class OpenAiRequest
         bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
 
         ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(body, kind, tools, choice, engine.Tokenizer);
-        SamplingOptions baseSampling = options.Sampling ?? engine.Architecture.DefaultSampling(thinking);
+        // The family's preset for this request's thinking mode, under the server's defaults, under the request's fields.
+        SamplingOptions baseSampling = options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking));
         return Common(body, engine, prompt, baseSampling) with
         {
             ParseThinking = true, StartInReasoning = startInReasoning, Thinking = thinking, Tools = toolOutput,
@@ -259,7 +258,7 @@ internal static class OpenAiRequest
             throw ApiException.BadRequest("Tools are only supported by /v1/chat/completions", "tools");
         }
         List<int> prompt = ParsePrompt(p, engine.Tokenizer);
-        return Common(body, engine, prompt, options.Sampling ?? new SamplingOptions());
+        return Common(body, engine, prompt, options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking: false)));
     }
 
     private static ApiException TooLong(int ctx) =>
