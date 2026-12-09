@@ -49,7 +49,7 @@ public static class Program
             }
             try
             {
-                ModelConfig c = ModelConfig.FromGguf(f);
+                ModelConfig c = ModelArchitectures.ReadConfig(f);
                 Console.WriteLine($"Config: {c}");
             }
             catch (Exception e)
@@ -145,7 +145,7 @@ public static class Program
                 messages.Add(ChatMessage.User(r.GetValue(prompt)!));
                 tokens = session.BuildChatPrompt(messages, think);
             }
-            SamplingOptions sampling = isRaw ? CliOptions.ToSampling(r, new SamplingOptions()) : CliOptions.ChatSampling(r, think);
+            SamplingOptions sampling = isRaw ? CliOptions.ToSampling(r, new SamplingOptions()) : CliOptions.ChatSampling(r, engine.Architecture, think);
             var gen = new GenerationOptions { MaxTokens = r.GetValue(n), RenderSpecial = isRaw };
             if (isRaw)
             {
@@ -244,7 +244,7 @@ public static class Program
                 MaxQueue = r.GetValue(maxQueue),
                 Cors = r.GetValue(cors),
                 EnableThinking = think,
-                Sampling = CliOptions.HasCustomSampling(r) ? CliOptions.ChatSampling(r, think) : null,
+                Sampling = CliOptions.HasCustomSampling(r) ? CliOptions.ChatSampling(r, engine.Architecture, think) : null,
             };
             await using var server = new DirectLLM.Server.DirectLlmServer(engine, options);
             await server.RunAsync(ct);
@@ -361,7 +361,7 @@ public static class Program
             using Engine engine = LoadEngine(r);
             using Session session = engine.CreateSession();
             bool think = !r.GetValue(CliOptions.NoThink);
-            SamplingOptions sampling = CliOptions.ChatSampling(r, think);
+            SamplingOptions sampling = CliOptions.ChatSampling(r, engine.Architecture, think);
             var history = new List<ChatMessage>();
             if (r.GetValue(system) is string sys)
             {

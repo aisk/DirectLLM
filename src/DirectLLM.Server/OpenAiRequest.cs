@@ -94,7 +94,7 @@ internal static class OpenAiRequest
         int open = generationPrompt.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
         bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
 
-        SamplingOptions baseSampling = options.Sampling ?? (thinking ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking);
+        SamplingOptions baseSampling = options.Sampling ?? engine.Architecture.DefaultSampling(thinking);
         return Common(body, engine, prompt, baseSampling) with { ParseThinking = true, StartInReasoning = startInReasoning };
     }
 

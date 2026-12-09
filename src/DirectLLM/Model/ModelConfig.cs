@@ -46,18 +46,18 @@ public sealed record ModelConfig
     /// <summary>Floats per token of the hidden state: n_embd, or hc x n_embd for Qwen4's multi-stream residual.</summary>
     public int HiddenWidth => EmbeddingLength * (Qwen4?.HcCount ?? 1);
 
-    /// <summary>Name of the norm before the FFN: ffn_norm (Qwen3) or post_attention_norm (Qwen3.5).</summary>
-    public string FfnNormName => IsHybrid ? "post_attention_norm.weight" : "ffn_norm.weight";
+    /// <summary>Name of the norm before the FFN: ffn_norm (Qwen3) or post_attention_norm (Qwen3.5); set by the
+    /// architecture.</summary>
+    public string FfnNormName { get; init; } = "ffn_norm.weight";
 
-    public static readonly string[] SupportedArchitectures = ["qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen4exp"];
+    /// <summary>The family rotates only <see cref="RopeDims"/> of <see cref="HeadDim"/> (partial RoPE); set by the
+    /// architecture.</summary>
+    public bool PartialRope { get; init; }
 
-    public static ModelConfig FromGguf(GgufFile f)
+    /// <summary>The fields every family shares, read under the "<paramref name="arch"/>." prefix. The architecture
+    /// (<c>Runtime/Architectures</c>) adds its own on top and then calls <see cref="Validated"/>.</summary>
+    public static ModelConfig ReadCommon(GgufFile f, string arch)
     {
-        string arch = f.GetString("general.architecture");
-        if (Array.IndexOf(SupportedArchitectures, arch) < 0)
-        {
-            throw new NotSupportedException($"Architecture '{arch}' is not supported (supported: {string.Join(", ", SupportedArchitectures)})");
-        }
         string p = arch + ".";
         int nEmbd = f.GetInt32(p + "embedding_length");
         int nHead = f.GetInt32(p + "attention.head_count");
@@ -69,7 +69,7 @@ public sealed record ModelConfig
             ?? checked((int)f.GetTensor("token_embd.weight").Ne(1));
         // Multi-token-prediction layers (Qwen3.5's nextn block) follow the trunk; they are not run.
         int layers = f.GetInt32(p + "block_count") - f.GetInt32OrDefault(p + "nextn_predict_layers", 0);
-        var cfg = new ModelConfig
+        return new ModelConfig
         {
             Architecture = arch,
             Name = f.GetStringOrDefault("general.name", System.IO.Path.GetFileNameWithoutExtension(f.Path))!,
@@ -94,14 +94,11 @@ public sealed record ModelConfig
                 ? f.GetInt32OrDefault(p + "expert_shared_feed_forward_length",
                     f.FindTensor("blk.0.ffn_up_shexp.weight") is { } shexp ? checked((int)shexp.Ne(1)) : 0)
                 : 0,
-            Linear = arch is "qwen35" or "qwen35moe" or "qwen4exp" ? LinearAttentionConfig.FromGguf(f, arch, layers) : null,
-            Qwen4 = arch == "qwen4exp" ? Qwen4Config.FromGguf(f, arch, layers) : null,
         };
-        cfg.Validate();
-        return cfg;
     }
 
-    private void Validate()
+    /// <summary>This config after the shape checks the engine relies on (throws when one fails).</summary>
+    public ModelConfig Validated()
     {
         if (HeadCount % HeadCountKv != 0)
         {
@@ -111,7 +108,7 @@ public sealed record ModelConfig
         {
             throw new NotSupportedException($"key_length {HeadDim} != value_length {ValueDim} is not supported");
         }
-        if (RopeDims != HeadDim && !(IsHybrid && RopeDims > 0 && RopeDims <= HeadDim && RopeDims % 2 == 0))
+        if (RopeDims != HeadDim && !(PartialRope && RopeDims > 0 && RopeDims <= HeadDim && RopeDims % 2 == 0))
         {
             throw new NotSupportedException($"Partial RoPE ({RopeDims} of {HeadDim}) is not supported");
         }
@@ -119,6 +116,7 @@ public sealed record ModelConfig
         {
             throw new InvalidDataException("Invalid MoE expert counts");
         }
+        return this;
     }
 
     public int QDim => HeadCount * HeadDim;

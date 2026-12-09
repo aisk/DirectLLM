@@ -125,7 +125,7 @@ public static class ModelBuilder
             return PlanCpu(file, options);
         }
         PlacementOptions po = options.Placement;
-        using var device = new GpuDevice(options.DeviceOptions(ModelConfig.FromGguf(file)));
+        using var device = new GpuDevice(options.DeviceOptions(ModelArchitectures.ReadConfig(file)));
         using IDisposable? hog = po.VramHog > 0 ? device.HoldVideoMemory((ulong)po.VramHog) : null;
         return Plan(file, options, device);
     }

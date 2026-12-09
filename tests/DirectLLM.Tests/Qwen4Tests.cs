@@ -16,8 +16,8 @@ public class Qwen4TemplateTests
     [Fact]
     public void DetectsTheArchitecture()
     {
-        Assert.Equal(ChatTemplateKind.Qwen4, ChatTemplate.Detect(null, "qwen4exp"));
-        Assert.Equal(ChatTemplateKind.Qwen4, ChatTemplate.Detect("<|im_start|>", "qwen4exp"));
+        Assert.Equal(ChatTemplateKind.Qwen4, ModelArchitectures.For("qwen4exp").ChatTemplate(null));
+        Assert.Equal(ChatTemplateKind.Qwen4, ModelArchitectures.For("qwen4exp").ChatTemplate("<|im_start|>"));
     }
 
     [Fact]

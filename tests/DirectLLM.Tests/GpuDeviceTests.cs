@@ -217,7 +217,7 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
     {
         GpuDevice gpu = fixture.Require();
         using GgufFile file = GgufFile.Open(TestModels.Require(TestModels.Qwen3_06B));
-        ModelConfig full = ModelConfig.FromGguf(file);
+        ModelConfig full = ModelArchitectures.ReadConfig(file);
         ModelConfig small = full with { VocabSize = full.VocabSize - 1000 };
         int m = 2;
         var hidden = new HiddenState(m, full.EmbeddingLength);
@@ -256,7 +256,7 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
     {
         GpuDevice gpu = fixture.Require();
         using GgufFile file = GgufFile.Open(TestModels.Require(TestModels.Qwen3_06B));
-        using var backend = new GpuBackend(gpu, ModelConfig.FromGguf(file), 4, ownsDevice: false);
+        using var backend = new GpuBackend(gpu, ModelArchitectures.ReadConfig(file), 4, ownsDevice: false);
         (_, ulong budget, _) = gpu.VideoMemory();
         Skip.If(budget == 0, "no budget reported");
         var e = Assert.Throws<OutOfVideoMemoryException>(() => backend.CheckKvBudget(budget));

@@ -34,7 +34,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen3_06B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 4);
         using var gpu = new GpuBackend(device, c, 32, ownsDevice: false);
         var cpuAttn = new CpuAttnBlock(cpu, f, layer);
@@ -82,7 +82,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen3_06B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         const int first = 20, capacity = 128;
         using var cpu = new CpuBackend(c, 4);
         using var gpu = new GpuBackend(device, c, 64, ownsDevice: false);
@@ -164,7 +164,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen3_06B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         const int layer = 5, streamCapacity = 64, capacity = 160;
         using var cpu = new CpuBackend(c, 4);
         using var gpu = new GpuBackend(device, c, 64, ownsDevice: false);
@@ -207,7 +207,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen3_06B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 4);
         using var gpu = new GpuBackend(device, c, 40, ownsDevice: false);
         using var cpuHead = new CpuOutputHead(cpu, f);

@@ -264,7 +264,7 @@ public class StorageTests(ITestOutputHelper output)
     {
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using ExpertStore store = Store(f, c);
         output.WriteLine($"reader unbuffered: {store.Reader.Unbuffered}");
         foreach (int layer in new[] { 0, 1, c.LayerCount - 1 })
@@ -309,7 +309,7 @@ public class StorageTests(ITestOutputHelper output)
     {
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 8);
         // A small arena: the prefill batch evicts earlier experts, decode steps re-read some.
         using ExpertStore store = Store(f, c, ExpertStore.MinSlots(c) + 8, PrefetchMode.On, cpu);
@@ -343,7 +343,7 @@ public class StorageTests(ITestOutputHelper output)
     {
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using ExpertStore store = Store(f, c, prefetch: PrefetchMode.On);
         store.BeginStep(1);
         Assert.Equal(3, store.Prefetch(5, [7, 8, 9]));
@@ -730,7 +730,7 @@ public class StorageTests(ITestOutputHelper output)
     {
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using ExpertStore store = Store(f, c);
         ArenaExpertWeights w = store.ForLayer(3);
         w.Acquire([1]); // a hit in the failing batch
@@ -758,7 +758,7 @@ public class StorageTests(ITestOutputHelper output)
     {
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using ExpertStore store = Store(f, c, prefetch: PrefetchMode.On);
         using var gate = new ManualResetEventSlim(false);
         int phase = 0, entered = 0; // 0: block then fail, 1: read, 2: fail
@@ -818,7 +818,7 @@ public class StorageTests(ITestOutputHelper output)
     {
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         int nExp = c.ExpertCount;
         using ExpertStore store = Store(f, c, prefetch: PrefetchMode.On);
         int slots = store.Arena.Slots, extra = slots - nExp;
@@ -870,7 +870,7 @@ public class StorageTests(ITestOutputHelper output)
     {
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         var store = Store(f, c);
         try
         {
@@ -931,7 +931,7 @@ public class StorageTests(ITestOutputHelper output)
     {
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         var store = Store(f, c, prefetch: PrefetchMode.On);
         store.Reader.DisposeGrace = TimeSpan.FromMilliseconds(200);
         store.Reader.ReadFault = (_, _, _, ct) =>
@@ -953,7 +953,7 @@ public class StorageTests(ITestOutputHelper output)
     {
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 4);
         using var store = new ExpertStore(f, c, new ExpertStoreOptions
         {
@@ -1004,7 +1004,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
-        ModelConfig c = ModelConfig.FromGguf(f);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 8);
         using var gpu = new GpuBackend(device, c, 32, ownsDevice: false);
         using var store = new ExpertStore(f, c, new ExpertStoreOptions

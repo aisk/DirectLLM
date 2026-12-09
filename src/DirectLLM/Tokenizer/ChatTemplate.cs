@@ -47,14 +47,10 @@ public static class ChatTemplate
     public static bool LooksLikeChatMl(string? template) =>
         template != null && template.Contains("<|im_start|>", StringComparison.Ordinal) && template.Contains("<|im_end|>", StringComparison.Ordinal);
 
-    /// <summary>The flavour for a model: Qwen3.5 by architecture, or by its template opening the think block in the
-    /// generation prompt when thinking is enabled.</summary>
-    public static ChatTemplateKind Detect(string? template, string architecture) =>
-        architecture == "qwen4exp" ? ChatTemplateKind.Qwen4 :
-        architecture.StartsWith("qwen35", StringComparison.Ordinal) ||
-        template?.Contains("enable_thinking is defined and enable_thinking is true", StringComparison.Ordinal) == true
-            ? ChatTemplateKind.Qwen35
-            : ChatTemplateKind.Qwen3;
+    /// <summary>True if the GGUF template opens the think block in the generation prompt when thinking is enabled
+    /// (Qwen3.5's flavour). The model's architecture picks the flavour (<c>IModelArchitecture.ChatTemplate</c>).</summary>
+    public static bool OpensThinkBlock(string? template) =>
+        template?.Contains("enable_thinking is defined and enable_thinking is true", StringComparison.Ordinal) == true;
 
     /// <summary>The Qwen4 reasoning efforts (<c>reasoning_effort</c>); thinking on defaults to high, off is off.</summary>
     public static IReadOnlyList<string> Qwen4Efforts { get; } = ["xhigh", "high", "low", "off"];
