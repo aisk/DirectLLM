@@ -129,7 +129,7 @@ public static class Program
                 };
             }
             bool isRaw = r.GetValue(raw);
-            bool think = !r.GetValue(CliOptions.NoThink);
+            (bool think, string? effort) = CliOptions.Thinking(r);
             List<int> tokens;
             if (isRaw)
             {
@@ -143,7 +143,7 @@ public static class Program
                     messages.Add(ChatMessage.System(sys));
                 }
                 messages.Add(ChatMessage.User(r.GetValue(prompt)!));
-                tokens = session.BuildChatPrompt(messages, think);
+                tokens = session.BuildChatPrompt(messages, think, effort);
             }
             SamplingOptions sampling = isRaw ? CliOptions.ToSampling(r, new SamplingOptions()) : CliOptions.ChatSampling(r, engine.Architecture, think);
             var gen = new GenerationOptions { MaxTokens = r.GetValue(n), RenderSpecial = isRaw };
@@ -231,8 +231,8 @@ public static class Program
         CliOptions.With(cmd, CliOptions.Sampling);
         cmd.SetAction(async (r, ct) =>
         {
+            (bool think, string? effort) = CliOptions.Thinking(r);
             using Engine engine = LoadEngine(r);
-            bool think = !r.GetValue(CliOptions.NoThink);
             // Sampling flags given on the command line become the server defaults; otherwise the server picks per request.
             var options = new DirectLLM.Server.DirectLlmServerOptions
             {
@@ -244,6 +244,7 @@ public static class Program
                 MaxQueue = r.GetValue(maxQueue),
                 Cors = r.GetValue(cors),
                 EnableThinking = think,
+                ReasoningEffort = effort,
                 Sampling = CliOptions.HasCustomSampling(r) ? CliOptions.ChatSampling(r, engine.Architecture, think) : null,
             };
             await using var server = new DirectLLM.Server.DirectLlmServer(engine, options);
@@ -360,7 +361,7 @@ public static class Program
         {
             using Engine engine = LoadEngine(r);
             using Session session = engine.CreateSession();
-            bool think = !r.GetValue(CliOptions.NoThink);
+            (bool think, string? effort) = CliOptions.Thinking(r);
             SamplingOptions sampling = CliOptions.ChatSampling(r, engine.Architecture, think);
             var history = new List<ChatMessage>();
             if (r.GetValue(system) is string sys)
@@ -394,13 +395,18 @@ public static class Program
                 }
                 history.Add(ChatMessage.User(line));
                 var reply = new StringBuilder();
+                var replyReasoning = new StringBuilder();
                 bool inReasoning = false;
                 using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; turnCts.Cancel(); };
                 Console.CancelKeyPress += onCancel;
                 try
                 {
-                    var options = new ChatOptions { EnableThinking = think, Generation = new GenerationOptions { MaxTokens = r.GetValue(n), RenderSpecial = false } };
+                    var options = new ChatOptions
+                    {
+                        EnableThinking = think, ReasoningEffort = effort,
+                        Generation = new GenerationOptions { MaxTokens = r.GetValue(n), RenderSpecial = false },
+                    };
                     await foreach (TokenPiece piece in session.ChatAsync(history, sampling, options, turnCts.Token))
                     {
                         if (piece.IsReasoning != inReasoning)
@@ -409,7 +415,7 @@ public static class Program
                             inReasoning = piece.IsReasoning;
                         }
                         Console.Write(piece.Text);
-                        reply.Append(piece.Text);
+                        (piece.IsReasoning ? replyReasoning : reply).Append(piece.Text);
                     }
                 }
                 catch (OperationCanceledException)
@@ -422,7 +428,10 @@ public static class Program
                     Console.ResetColor();
                 }
                 Console.WriteLine();
-                history.Add(ChatMessage.Assistant(reply.ToString()));
+                // The reasoning goes separately (the think tags are control tokens in some vocabularies and do not
+                // render), so every template sees the reply as it was generated.
+                string thought = replyReasoning.ToString().Replace("<think>", "").Replace("</think>", "").Trim();
+                history.Add(new ChatMessage("assistant", reply.ToString().Trim(), thought));
                 PrintStats(session.LastStats);
             }
             return 0;
