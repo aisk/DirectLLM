@@ -82,7 +82,7 @@ One cycle remains: Cpu ↔ Storage. The CPU MoE block reads experts from `Expert
 ## Storage tiers
 | Tier | What lives there | How |
 |---|---|---|
-| VRAM | GPU-layer weights; the KV of GPU layers; routed experts (all resident, or a slot cache) | `GpuArena` chunks (each tensor below 4 GiB, tail padding for 2-byte-aligned blocks); expert pages of fixed slots |
+| VRAM | GPU-layer weights; the KV of GPU layers; routed experts (all resident, or a slot cache) | `GpuArena` chunks (each tensor below 4 GiB, tail padding for 2-byte-aligned blocks); expert pages of fixed slots (1 GiB each) |
 | Host RAM | CPU-layer weights; non-expert weights; CPU KV; the host copy of routed experts | the GGUF mmap (OS page cache), or the **host expert arena**: one committed allocation of fixed slots |
 | SSD | the GGUF file | page faults on the mmap, or explicit unbuffered reads into the arena |
 
@@ -204,7 +204,7 @@ The pieces are shared by both devices:
 - `IExpertWeightProvider` hands out expert weights, from the mmap or from the arena.
 
 **GPU MoE block** (`GpuMoeBlock`, state shared by all layers in `GpuMoeShared`):
-- **Layout.** The router matvec and `moe_topk` run on the GPU. An expert slot is laid out `[gate|up|down]`. When gate and up have the same type they form one fused matrix, so one kernel computes both. Slots live in up to 4 page buffers, each below 4 GiB (`ExpertSlotLayout`, `GpuExpertCache`).
+- **Layout.** The router matvec and `moe_topk` run on the GPU. An expert slot is laid out `[gate|up|down]`. When gate and up have the same type they form one fused matrix, so one kernel computes both. Slots live in up to 16 page buffers of 1 GiB (`ExpertSlotLayout`, `GpuExpertCache`), bound at t0..t15. Windows places each buffer whole: with other processes holding VRAM, buffers of 1.5 GiB and more went to system memory past about 8 GiB on the 16 GB card while 1 GiB buffers filled it, so 4 GiB pages left a third of the 30B cache in system memory (31 instead of 68-70 tok/s).
 - **Resident mode.** The expert kernels read the routed ids directly, with no host sync.
 - **Cache mode:**
   - **Decode.** `moe_map` turns ids into slots through a GPU-resident slot map kept in step with the LRU. The expert kernels are recorded and submitted before the host has seen the routing. The route readback overlaps them, and only CPU-computed misses wait for it.
@@ -300,17 +300,17 @@ These are all the current numbers in one place. Machine: RX 6800 16 GB, Ryzen 7 
 
 | Model | Setup | Prefill | Decode | Conditions |
 |---|---|---|---|---|
-| Qwen3-8B Q4_K_M | all on GPU | ~520 | 74.2 (est. 75.1) | decode: 256 tokens after the MoE fix pass; prefill from the first README |
+| Qwen3-8B Q4_K_M | all on GPU | ~520 | 73.2-74.2 (est. 75.1) | decode: 256 tokens, 23-token prompt, idle machine (browser and desktop holding about 1.5-2 GB of VRAM); prefill from the first README |
 | Qwen3-8B Q4_K_M | `--hog 12` (about a 4 GB card): 16 layers + prefill stream | 411 | 9.7 (est. 10.9) | 474-token prompt, 128 tokens; `--prefill-stream off` (17 layers): 51 and 10.2 |
 | Qwen3-8B Q4_K_M | CPU only | 29 | 6.3 | 474-token prompt, 128 tokens |
-| Qwen3-30B-A3B Q4_K_M | default (VRAM expert cache, mmap) | 209-240 | 70.3 (est. 73.6); 54-61 | 256 tokens; second figure after a 903-token prompt on a shared machine |
+| Qwen3-30B-A3B Q4_K_M | default (VRAM expert cache, mmap) | 209-240 | 67.2-70.3 (est. 73.6); 54-61 | 256 tokens after a 23-token prompt, idle machine, 1 GiB expert pages (4 GiB pages: 31); second figure after a 903-token prompt on a shared machine |
 | Qwen3-30B-A3B Q4_K_M | `--hog 8` (about an 8 GB card) | 173 | 41.0 (est. 38.3); 26-28 | same two conditions |
 | Qwen3-30B-A3B Q4_K_M | `--hog 12` (experts on the CPU, 203 prefill-only VRAM slots) | 143 | 20.2 (est. 23.1) | 474-token prompt, 128 tokens; median of 3 on a shared machine (18.4 without the expert warmer) |
 | Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 8G` | 5.6 | 5.05 (est. 7.0) | 128-token prompt; 65 MiB SSD reads/token |
 | Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 4G` | 5.6 | 1.61 (est. 2.0) | 128-token prompt; 268 MiB SSD reads/token, SSD-bound |
 | Qwen3-30B-A3B Q4_K_M | `--backend cpu --ram-budget 8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |
 | Qwen3-30B-A3B Q4_K_M | CPU only | 38-40 | 13.2-13.7 | 474-token prompt, 128 tokens |
-| Qwen3.5-35B-A3B Q4_K_M | default (VRAM expert cache of 6060 slots, mmap) | 117-152 | 31-42 (est. 71) | 444-token prompt, 512 tokens, warm page cache; from a cold arena 13.8 / 38-41; before the Q5_K expert kernels (experts on the CPU): 7.7 / 4.8 |
+| Qwen3.5-35B-A3B Q4_K_M | default (VRAM expert cache of 6060 slots, mmap) | 117-152 | 46.0; 31-42 (est. 71) | first figure: 23-token prompt, 256 tokens, idle machine, 1 GiB expert pages (4 GiB pages: about 41); then 444-token prompt, 512 tokens, warm page cache; from a cold arena 13.8 / 38-41; before the Q5_K expert kernels (experts on the CPU): 7.7 / 4.8 |
 | Qwen3.5-0.8B Q8_0 | CPU only | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark; llama-bench at the same time: pp474 172 ± 57, tg128 19 ± 7 |
 
 With the same 474-token prompt and 128 tokens, all on the GPU:

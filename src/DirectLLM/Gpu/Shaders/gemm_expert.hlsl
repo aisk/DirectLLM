@@ -4,10 +4,10 @@
 //   Y[order[s + r]][n] = sum_k W_slot[n, k] * X[order[s + r] / x_div][k]
 // Tile i (SV_GroupID.y + tile0) = T[i * 12 ..]: {slot, start, count} with
 // count <= BM; order[] (pair ids, uint) starts at byte order_off of T. Slot
-// addressing as in matvec_expert.hlsl (pages t0..t3).
+// addressing as in matvec_expert.hlsl (pages t0..t15).
 //
 // Defines: WTYPE (8, 12, 13, 14), BM, BN, ACC as in gemm.hlsl.
-// Bindings: t0..t3 = W pages, t4 = X fp32 [rows][K], t5 = T, u0 = Y fp32 [pairs][N].
+// Bindings: t0..t15 = W pages, t16 = X fp32 [rows][K], t17 = T, u0 = Y fp32 [pairs][N].
 #include "common.hlsl"
 
 #ifndef WTYPE
@@ -47,8 +47,20 @@ ByteAddressBuffer W0 : register(t0);
 ByteAddressBuffer W1 : register(t1);
 ByteAddressBuffer W2 : register(t2);
 ByteAddressBuffer W3 : register(t3);
-ByteAddressBuffer X : register(t4);
-ByteAddressBuffer T : register(t5);
+ByteAddressBuffer W4 : register(t4);
+ByteAddressBuffer W5 : register(t5);
+ByteAddressBuffer W6 : register(t6);
+ByteAddressBuffer W7 : register(t7);
+ByteAddressBuffer W8 : register(t8);
+ByteAddressBuffer W9 : register(t9);
+ByteAddressBuffer W10 : register(t10);
+ByteAddressBuffer W11 : register(t11);
+ByteAddressBuffer W12 : register(t12);
+ByteAddressBuffer W13 : register(t13);
+ByteAddressBuffer W14 : register(t14);
+ByteAddressBuffer W15 : register(t15);
+ByteAddressBuffer X : register(t16);
+ByteAddressBuffer T : register(t17);
 RWByteAddressBuffer Y : register(u0);
 
 #include "expert_pages.hlsl"

@@ -57,6 +57,8 @@ public sealed record GpuMoeOptions
     /// <summary>Expert uploads between submissions, so the GPU copies while the CPU fills the next staging buffer.</summary>
     public int UploadsPerSubmit { get; init; } = 2;
 
-    /// <summary>Largest slot page (each page is one buffer, below 4 GiB).</summary>
-    public ulong MaxPageBytes { get; init; } = (4UL << 30) - (64UL << 20);
+    /// <summary>Largest slot page (each page is one buffer). 1 GiB like the weight arena chunks: Windows places a
+    /// buffer whole, and with other processes holding VRAM, buffers of 1.5 GiB and up landed in system memory
+    /// past about 8 GiB on a 16 GiB card while 1 GiB ones filled it (Qwen3-30B-A3B: 4 GiB pages, 31 tok/s; 1 GiB, 70+).</summary>
+    public ulong MaxPageBytes { get; init; } = 1UL << 30;
 }

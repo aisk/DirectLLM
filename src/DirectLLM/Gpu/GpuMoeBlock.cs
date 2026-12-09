@@ -22,6 +22,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     private bool[] _held = [];
     private readonly ExpertSlotLayout _layout;
     private readonly GpuBuffer? _resident;
+    private readonly ExpertPages _residentPages;
     private readonly MoePlan _plan = new();
     private readonly MoePlan _cpuPlan = new();
     private int[] _ids = [];
@@ -69,6 +70,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             {
                 shared.Uploader!.Upload(_resident.Slice((ulong)e * stride, stride), _mmap.Get(e));
             }
+            _residentPages = ExpertPages.Single(_resident, stride);
             backend.Submit("expert load");
         }
     }
@@ -116,8 +118,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         if (mode == ExpertMode.Resident && !gemm)
         {
             // Ids stay on the GPU: the expert kernels read them as slot indices of the layer's expert buffer.
-            ExpertPages pages = ExpertPages.Single(_resident!, _layout.SlotBytes);
-            RecordExperts(pages, _m.Ids, n, gemm: false, tiles: 0, bm: 0);
+            RecordExperts(_residentPages, _m.Ids, n, gemm: false, tiles: 0, bm: 0);
             kr.MoeCombine(_m.Down, _m.Weights, _m.Ids, null, _b.Hidden, n, nEmbd, k);
             if (Layer == _m.GpuLayers - 1)
             {
@@ -287,7 +288,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _m.Stats.Hits += distinct.Length;
         }
         ExpertPages pagesUsed = mode == ExpertMode.Resident
-            ? ExpertPages.Single(_resident!, _layout.SlotBytes)
+            ? _residentPages
             : _m.Cache?.Pages ?? default;
         _tilesUsed = 0;
         _pass = 0;

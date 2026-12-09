@@ -6,10 +6,10 @@
 // index; 0xFFFFFFFF = skip the pair (computed elsewhere), its row is zeroed.
 // Slot s lives in page s / slots_per_page at byte
 // (s % slots_per_page) * slot_stride + w_off. Pages are separate buffers
-// (each < 4 GiB) bound at t0..t3.
+// (1 GiB each) bound at t0..t15.
 //
 // Defines: WTYPE (8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K), TPR, NR, RPG, ACC as in matvec_main.hlsl.
-// Bindings: t0..t3 = W pages, t4 = X fp32 [rows][n_in], t5 = T, u0 = Y fp32 [pairs][n_out].
+// Bindings: t0..t15 = W pages, t16 = X fp32 [rows][n_in], t17 = T, u0 = Y fp32 [pairs][n_out].
 #include "common.hlsl"
 
 #ifndef NR
@@ -36,8 +36,20 @@ ByteAddressBuffer W0 : register(t0);
 ByteAddressBuffer W1 : register(t1);
 ByteAddressBuffer W2 : register(t2);
 ByteAddressBuffer W3 : register(t3);
-ByteAddressBuffer X : register(t4);
-ByteAddressBuffer T : register(t5);
+ByteAddressBuffer W4 : register(t4);
+ByteAddressBuffer W5 : register(t5);
+ByteAddressBuffer W6 : register(t6);
+ByteAddressBuffer W7 : register(t7);
+ByteAddressBuffer W8 : register(t8);
+ByteAddressBuffer W9 : register(t9);
+ByteAddressBuffer W10 : register(t10);
+ByteAddressBuffer W11 : register(t11);
+ByteAddressBuffer W12 : register(t12);
+ByteAddressBuffer W13 : register(t13);
+ByteAddressBuffer W14 : register(t14);
+ByteAddressBuffer W15 : register(t15);
+ByteAddressBuffer X : register(t16);
+ByteAddressBuffer T : register(t17);
 RWByteAddressBuffer Y : register(u0);
 
 #include "expert_pages.hlsl"
@@ -87,7 +99,19 @@ void expert_rows(uint row0, uint lane, inout float acc[NR])
         case 0: rows_partial_b(W0, row0, lane, acc); break;
         case 1: rows_partial_b(W1, row0, lane, acc); break;
         case 2: rows_partial_b(W2, row0, lane, acc); break;
-        default: rows_partial_b(W3, row0, lane, acc); break;
+        case 3: rows_partial_b(W3, row0, lane, acc); break;
+        case 4: rows_partial_b(W4, row0, lane, acc); break;
+        case 5: rows_partial_b(W5, row0, lane, acc); break;
+        case 6: rows_partial_b(W6, row0, lane, acc); break;
+        case 7: rows_partial_b(W7, row0, lane, acc); break;
+        case 8: rows_partial_b(W8, row0, lane, acc); break;
+        case 9: rows_partial_b(W9, row0, lane, acc); break;
+        case 10: rows_partial_b(W10, row0, lane, acc); break;
+        case 11: rows_partial_b(W11, row0, lane, acc); break;
+        case 12: rows_partial_b(W12, row0, lane, acc); break;
+        case 13: rows_partial_b(W13, row0, lane, acc); break;
+        case 14: rows_partial_b(W14, row0, lane, acc); break;
+        default: rows_partial_b(W15, row0, lane, acc); break;
     }
 }
 #define MATVEC_ROWS(row0, lane, acc) expert_rows(row0, lane, acc)

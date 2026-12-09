@@ -59,8 +59,7 @@ public sealed class GpuExpertCache : IDisposable
             _nExp = nExp;
         }
         Slots = slots;
-        Pages = new ExpertPages(_pages[0], _pages[Math.Min(1, pages - 1)], _pages[Math.Min(2, pages - 1)],
-            _pages[Math.Min(3, pages - 1)], slotBytes, SlotsPerPage);
+        Pages = new ExpertPages(_pages.Select(page => (GpuBufferRange)page).ToArray(), slotBytes, SlotsPerPage);
     }
 
     private readonly ExpertSlotLru[] _lru;
