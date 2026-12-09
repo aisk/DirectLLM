@@ -58,6 +58,9 @@ src/DirectLLM/                 the engine (classlib)
                                    blocks, embedding and head, chat template and sampling defaults
   Runtime/Planning/                ModelInventory, HardwareInfo, CostModel, PlanOptions, PlacementSolver (+ cost model),
                                    PlacementPlan, PlanReport
+  Runtime/Memory/                  the memory governor: MemorySnapshot / IMemoryProbe, WindowsMemoryProbe (DXGI, PDH,
+                                   D3DKMT, RAM), MemoryPolicy, MemoryGovernor, IElasticMemory (the VRAM expert cache:
+                                   GpuExpertCacheMemory in Gpu/, with ResidencyProbe and probe_read.hlsl)
 src/DirectLLM.Server/          OpenAI-compatible HTTP server (ASP.NET Core minimal API)
 src/DirectLLM.Cli/             dllm (System.CommandLine); CliOptions maps flags to EngineOptions / SamplingOptions
 tools/GpuSpike/                phase 0 GPU measurements (matvec variants, upload, DML vs own GEMM)
@@ -104,7 +107,7 @@ One cycle remains: Cpu ↔ Storage. The CPU MoE block reads experts from `Expert
 ## Planner and calibration
 The planner has three inputs and one pure function:
 - `ModelInventory` reads GGUF headers only, so no weights are touched. It reads the model's **weight manifest** (below) and records bytes per layer and class (attention, FFN, router and norms, experts, head, embedding, n-gram table), the arena request lists the GPU build will make, each layer's session state and decode kernel count.
-- `HardwareInfo.Probe` reads the DXGI budget and usage (after any hog) and free RAM, and loads the cached calibration.
+- `HardwareInfo.Probe` reads the DXGI budget and usage (after any hog), the adapter's dedicated memory in use by all processes (PDH, through `WindowsMemoryProbe`) and free RAM, and loads the cached calibration.
 - `PlacementSolver.Solve(inventory, hardware, PlanOptions)` returns a `PlacementPlan`: GPU layers, head placement, expert mode and slots, host expert source and arena size, KV bytes, estimated tok/s on the GPU and on the CPU, and notes. `dllm plan` prints it.
 
 **Weight manifest and scratch.** The architecture (`IModelArchitecture`) declares what its GPU build takes, so the planner, the support check and the build read one list instead of testing the family:
@@ -114,7 +117,13 @@ The planner has three inputs and one pure function:
 - Scratch: each part declares its buffers (`ScratchBuffer`: name, bytes as a function of batch and context). `GpuBackend` allocates one `GpuScratchPool` from the union by name (the largest size wins: the gated attention's `[q | gate]` and the DeltaNet's `q|k|v|z` share `qkvz`; the PLE borrows the mixer's buffers). Buffers that grow with the context (the RoPE table, QSA scores) are sized at session creation. The plan's scratch figure is `ScratchBuffer.TotalBytes` of the same list plus 8 MiB (`MiscVramBytes`).
 
 The rules it applies:
-- **VRAM budget.** The usable VRAM is min(92% of the free budget, free − 512 MiB). Filling the budget makes Windows demote resources to system memory, which is a performance cliff rather than an error. The arena chunking is simulated (`GpuArena.Simulate`), so chunk tails count. KV is reserved for `Sessions` sessions.
+- **VRAM budget.** The usable VRAM is the smallest of three bounds (`HardwareInfo.UsableVram`; `VramBoundBy` names the one that applies, and `dllm plan` and the load log print it):
+  - the DXGI budget: min(92% of the free budget, free − 512 MiB). Filling the budget makes Windows demote resources to system memory, which is a performance cliff rather than an error;
+  - the physically free VRAM: the adapter's dedicated memory minus what all processes use (PDH `GPU Adapter Memory`), minus a margin of max(512 MiB, 5% of the card) (819 MiB on 16 GB). The budget is a per-process cue that does not subtract other processes' memory: a browser and DWM holding 4 GB left a 15.6 GB budget on a card with 12 GB free, and the plan filled it. The margin covers what other programs allocate between two governor checks; strata keeps 15% of the free memory and ds4 8 GiB because they never adapt after load, llama.cpp's `--fit` 1 GiB. UMA adapters skip this bound;
+  - a user limit (`HardwareInfo.VramLimit`, for the planned `--vram-limit`; `VramReserve` replaces the margin for `--vram-reserve`). No CLI option sets them yet.
+
+  On an idle machine the budget bound is the smaller one, so plans are unchanged. The arena chunking is simulated (`GpuArena.Simulate`), so chunk tails count. KV is reserved for `Sessions` sessions.
+- **Out of video memory while loading** is a size hint, not an error (`ModelBuilder.CreateGpu`): everything built so far is released and the build is planned again one step smaller (`BackOff`): one expert-cache page less (the experts on the CPU below the minimum slots; resident experts become a cache a page smaller), then DirectML attention off, then an eighth of the GPU layers. At most 8 retries, each logged as a warning. A KV cache that cannot be allocated when a session is created releases expert-cache pages one at a time and retries (`Transformer.CreateKvCache`).
 - **Expert modes for GPU MoE layers:**
   - Resident: every expert in VRAM, no readback.
   - Cache: a slot cache. It leaves min(768 MiB, 1/8 of the budget) free for the dense weights.
@@ -247,6 +256,17 @@ The pieces are shared by both devices:
   - When the cache holds fewer than two tokens' worth of experts, the LRU is partitioned per layer (`DLLM_EXPERT_PER_LAYER` forces either choice).
 - **Robustness.** Discarded work (`GpuDevice.Abandon` → `WorkDiscarded`) resets the LRU and marks the slot map stale. Mapped decode checks the GPU table against the LRU and resets on a mismatch.
 - **Stats.** `ExpertStats` counts hits, misses, uploads, CPU experts, arena hits and misses, SSD bytes, and prefetches issued and used. `dllm run` prints them for prefill and decode.
+- **Droppable pages.** `GpuExpertCache.DropPage` releases one page between steps: its slots are retired in the LRU (`ExpertSlotLru.Retire`; `Allocate` never hands them out again), every expert they held is set to Skip in the GPU slot map in stream order, the page's binding points at a 256-byte placeholder no slot table refers to, and the buffer is released after the GPU work recorded so far. Slot numbers of the other pages do not move, and the per-layer partitions lose slots unevenly (a layer with none left computes on the CPU). The memory governor uses it.
+
+### Memory governor
+Windows does not fail an allocation when other processes take VRAM: it places or moves whole buffers into system memory, and the only symptom is speed (a browser and DWM took Qwen3-30B decode from 75 to 14 tok/s). The governor (`Runtime/Memory`, design in `docs/research/adaptive-memory.md`) measures that and shrinks the expert cache instead.
+- **Signals** (`WindowsMemoryProbe`, one `MemorySnapshot`): DXGI local and non-local budget and usage of our process; PDH `GPU Adapter Memory` (dedicated and shared usage of all processes) and `GPU Process Memory` of our process, collected by a background timer once a second (0.4 ms per collect); `D3DKMTQueryStatistics` (process segment group: budget, usage, demoted bytes by priority class), undocumented, so its layout (Windows SDK 10.0.28000 header) is used only after a runtime check that its local budget and usage match DXGI's, from a zeroed buffer larger than the struct so a wrong layout cannot write past it (`DLLM_KMT=0` turns it off); RAM free, commit headroom and our working set. Sampling is microseconds and safe from any thread.
+- **Measured on the RX 6800** (8 x 1 GiB buffers, then a second process taking 10 GiB): D3DKMT's demoted bytes rose by exactly the demoted page at the next sample; PDH's shared usage of our process one second later; the DXGI budget fell below our usage; DXGI's **non-local usage did not move** (a demoted buffer stays charged to the local group). When the other process exited, the demoted page came back to VRAM by itself.
+- **Read probe** (`ResidencyProbe`, `probe_read.hlsl`): one dispatch per page reads two 16 MiB windows (start and end) inside a timestamp region, three rounds in three submissions, median kept, windows moving each round so the 128 MiB Infinity Cache cannot serve a repeat. VRAM pages read at 300-500 GB/s, a demoted page at 13 GB/s; below `min(60 GB/s, VRAM bandwidth / 4)` a page counts as demoted. 12 pages take about 6 ms.
+- **When** (`MemoryGovernor.OnStepBoundary`, called by `Session.BeginForward` under the gate, where no MoE batch is open): a timestamp compare per step; once a second a sample; a probe when `MemoryPolicy.Decide` sees D3DKMT's demoted bytes rise by 64 MiB, our PDH shared usage by 256 MiB, DXGI usage cross over the budget, or physically free VRAM fall under 512 MiB (each against the best state since the last probe), and every 30 s regardless. After load, every page is probed once (pages placed in system memory are dropped before the first token).
+- **What**: the pages read below the threshold are dropped at once (`GpuExpertCacheMemory.DropDemoted`); below `PlacementSolver.MinSlots` live slots the rest goes too. Their experts take the existing CPU-miss path (decode) or are uploaded into the remaining pages (prefill), which beats a GPU reading them over PCIe. When D3DKMT reports exactly 0 demoted, slow reads are noise and nothing is dropped. KV, recurrent state and dense weights are never touched, and the cache does not grow back yet (phase 5 of the design). Each action is one `memory:` line on the log; `DLLM_MEMORY_GOVERNOR=0` turns the actions off (reporting stays).
+- **Reporting** (`MemoryStatus`, `Engine.MemoryStatus`, read without the gate): `dllm run` prints it after loading and after a one-shot reply, `/stats` in the chat, `/health` returns it as `memory`.
+- **Pressure test** (Qwen3-30B, two 400-token chat turns, a second process holding 8 GiB from 3 s into the first turn): with the governor, it dropped 7 of 12 pages in four steps (Windows moved the other process's buffers into the freed VRAM and demoted the next of ours) and the second turn decoded at 54 tok/s, the speed of a 5-page cache planned that way (53); without it, 4 GiB of the cache stayed in system memory and decode ran at 20-23 tok/s. Idle: 66 and 77 tok/s.
 
 ## Runtime
 - **`Engine`.** It owns the GGUF mmap, the tokenizer, the forward driver and the device state.
@@ -408,6 +428,7 @@ Kernel-level numbers (RX 6800):
 - **Correctness.** Top-1 agreement with llama.cpp is 98-100% and the mean KL 2-8e-3, the same order as llama.cpp with flash attention on vs off.
 
 ## Known limits and next steps
+- The memory governor only shrinks the expert cache; it does not grow it back after the other program exits, set residency priorities, shrink the RAM arena, or rebuild with fewer layers (phases 4-8 of `docs/research/adaptive-memory.md`). Dense models have nothing it can shrink.
 **Scope:**
 - Only Qwen3, Qwen3.5 (dense and MoE) and Qwen4 MoE.
 - API: no `/v1/responses` or Anthropic `/v1/messages` (ds4 has both), no images, audio or video (the templates' media placeholders are not rendered), no JSON mode / `response_format` schemas, and no grammar-constrained tool arguments (llama.cpp constrains them; here a forced call only forces its opening). Qwen4's exact reference token ids (its encoder tokenizes data and tags per field) are approximated by the tag/text split. Qwen3.5 and Qwen4 have no chunked prefill kernel and no prefill stream yet.
