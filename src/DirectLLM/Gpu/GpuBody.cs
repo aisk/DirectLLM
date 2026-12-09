@@ -9,9 +9,13 @@ namespace DirectLLM.Gpu;
 /// Contract: <see cref="Record"/> reads <c>input</c> [n x n_embd] and writes <c>output</c> [n x n_embd], or adds into
 /// it with <c>accumulate</c>. It does not touch <see cref="GpuBackend.Hidden"/> (except the MoE body's read-only
 /// expert lookahead, see <see cref="GpuMoeBody"/>), nor the wrapper's scratch (<see cref="GpuBackend.Norm"/> is the
-/// input the wrappers pass; <see cref="GpuBackend.Y"/> and the HC buffers belong to the hyper-connection wrapper).
-/// Records only: the wrapper owns <see cref="GpuBackend.EnsureOnGpu"/>, <see cref="HiddenState.MarkOnDevice"/> and the
-/// layer's submit (<see cref="GpuBackend.EndLayer"/>).</summary>
+/// input the wrappers pass; Y and the HC buffers, <see cref="GpuHyperConnectionBlock.Scratch"/>, belong to the
+/// hyper-connection wrapper). Records only: the wrapper owns <see cref="GpuBackend.EnsureOnGpu"/>,
+/// <see cref="HiddenState.MarkOnDevice"/> and the layer's submit (<see cref="GpuBackend.EndLayer"/>).
+///
+/// Each body declares its weights (a static <c>Manifest</c>, in upload order: the weight manifest the planner and
+/// the support check read) and its scratch (a static <c>Scratch</c>; it takes the buffers from
+/// <see cref="GpuBackend.Scratch"/> by name).</summary>
 public interface IGpuBody : IDisposable
 {
     int Layer { get; }

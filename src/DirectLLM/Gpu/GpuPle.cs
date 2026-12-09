@@ -20,10 +20,10 @@ public sealed unsafe class GpuPle : IDisposable
     private readonly byte* _tableData;
     private readonly long _tableRowBytes;
     private readonly float _tableScale;
-    private readonly GpuWeight _key, _value;
+    private readonly GpuWeight _wKey, _wValue;
     private readonly GpuBufferRange _gammas, _taps;
     private readonly bool _roundInputs;
-    private readonly GpuBuffer _emb, _normed;
+    private readonly GpuBuffer _emb, _normed, _key, _value, _gated;
     private readonly GpuBuffer[] _staging = new GpuBuffer[2];
     private int _stagingIndex;
     private readonly int _layer;
@@ -56,8 +56,8 @@ public sealed unsafe class GpuPle : IDisposable
         _tableScale = f.FindTensor("per_layer_token_embd.scale") is { } scale
             ? *(float*)f.TensorData(scale)
             : 1.0f;
-        _key = GpuWeight.Upload(backend, f, p + "ple_key.weight", embDim, hcDim);
-        _value = GpuWeight.Upload(backend, f, p + "ple_value.weight", embDim, nEmbd);
+        _wKey = GpuWeight.Upload(backend, f, p + "ple_key.weight", embDim, hcDim);
+        _wValue = GpuWeight.Upload(backend, f, p + "ple_value.weight", embDim, nEmbd);
         _gammas = backend.UploadVectors(f, p + "ple_norms", hcDim, p + "ple_norm_key.weight",
             p + "ple_norm_query.weight", p + "ple_norm_conv.weight");
         GgufTensor conv = f.GetTensor(p + "ple_conv1d.weight");
@@ -68,12 +68,15 @@ public sealed unsafe class GpuPle : IDisposable
         }
         _taps = backend.UploadAsF32(f, conv);
         _roundInputs = conv.Type == GgmlType.F16;
+        _emb = backend.Scratch[EmbScratch];
+        _normed = backend.Scratch[NormedScratch];
+        _key = backend.Scratch[ScratchNames.HcXn];
+        _value = backend.Scratch[ScratchNames.Y];
+        _gated = backend.Scratch[ScratchNames.HcGate];
         ulong b = (ulong)backend.MaxBatch * 4;
         var created = new List<GpuBuffer>();
         try
         {
-            _emb = Track(backend.Device.CreateBuffer(b * (ulong)embDim, GpuBufferKind.Device, "ple-emb"));
-            _normed = Track(backend.Device.CreateBuffer(b * (ulong)hcDim, GpuBufferKind.Device, "ple-normed"));
             for (int i = 0; i < _staging.Length; i++)
             {
                 _staging[i] = Track(backend.Device.CreateBuffer(b * (ulong)embDim, GpuBufferKind.HostVisible, $"ple-in-{i}"));
@@ -99,28 +102,46 @@ public sealed unsafe class GpuPle : IDisposable
     public static void CheckShapes(ModelConfig c)
     {
         Qwen4Config q = c.Qwen4!;
-        if (q.PleConvKernel is < 2 or > 8 || q.PleConvHistory > 64 || q.PleEmbedDim % 32 != 0 ||
-            c.EmbeddingLength % 4 != 0)
+        if (q.PleConvKernel < 2 || q.PleConvKernel > GpuKernels.PleMaxConvKernel ||
+            q.PleConvHistory > GpuKernels.PleMaxConvHistory || q.PleEmbedDim % 32 != 0 || c.EmbeddingLength % 4 != 0)
         {
             throw new NotSupportedException(
-                $"GPU n-gram embedding: conv kernel {q.PleConvKernel} (2-8), history {q.PleConvHistory} (at most 64), " +
-                $"embedding {q.PleEmbedDim} (a multiple of 32)");
+                $"GPU n-gram embedding: conv kernel {q.PleConvKernel} (2-{GpuKernels.PleMaxConvKernel}), history " +
+                $"{q.PleConvHistory} (at most {GpuKernels.PleMaxConvHistory}), embedding {q.PleEmbedDim} (a multiple of 32)");
         }
     }
 
-    /// <summary>Weight-arena requests in upload order.</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
+    private const string EmbScratch = "ple-emb", NormedScratch = "ple-normed";
+
+    /// <summary>The n-gram embedding's manifest on its layer: its weights in upload order (key, value, the three
+    /// norms, the conv taps widened to F32) and its decode kernels (key, value, gate, conv). The table itself stays
+    /// in the mmap (<see cref="TableManifest"/>).</summary>
+    public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
     {
         string p = $"blk.{layer}.";
-        yield return GpuWeight.UploadBytes(f.GetTensor(p + "ple_key.weight"));
-        yield return GpuWeight.UploadBytes(f.GetTensor(p + "ple_value.weight"));
-        yield return (ulong)c.HiddenWidth * 12;
-        yield return (ulong)c.HiddenWidth * (ulong)c.Qwen4!.PleConvKernel * 4;
+        return BlockManifest.Of(4,
+        [
+            WeightSpec.Matrix(f, p + "ple_key.weight"),
+            WeightSpec.Matrix(f, p + "ple_value.weight"),
+            WeightSpec.Vectors(c.HiddenWidth, p + "ple_norm_key.weight", p + "ple_norm_query.weight",
+                p + "ple_norm_conv.weight"),
+            WeightSpec.WidenedF32(f, p + "ple_conv1d.weight"),
+        ], () => CheckShapes(c));
     }
 
-    /// <summary>VRAM of the embedding and conv-input buffers (the staging is host memory).</summary>
-    public static ulong ScratchBytes(ModelConfig c, int maxBatch) =>
-        (ulong)Math.Max(1, maxBatch) * 4 * (ulong)(c.Qwen4!.PleEmbedDim + c.HiddenWidth);
+    /// <summary>The n-gram table: read on the host, only the rows a token hashes to.</summary>
+    public static WeightSpec TableManifest => WeightSpec.Host(WeightRole.Ngram, "per_layer_token_embd.weight");
+
+    /// <summary>Scratch: the gathered embedding and the conv input (the staging is host memory), and the
+    /// hyper-connection buffers it borrows for the key, value and gate (<see cref="GpuHcMixer.Scratch"/>).</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
+    [
+        ScratchBuffer.PerToken(EmbScratch, c.Qwen4!.PleEmbedDim),
+        ScratchBuffer.PerToken(NormedScratch, c.HiddenWidth),
+        ScratchBuffer.PerToken(ScratchNames.HcXn, c.HiddenWidth),
+        ScratchBuffer.PerToken(ScratchNames.HcGate, c.HiddenWidth),
+        ScratchBuffer.PerToken(ScratchNames.Y, c.EmbeddingLength),
+    ];
 
     /// <summary>Records the n-gram embedding of <paramref name="tokens"/> into the residual (Hidden) and moves the
     /// state on by n tokens.</summary>
@@ -192,10 +213,10 @@ public sealed unsafe class GpuPle : IDisposable
         b.Device.Copy(_emb.Slice(0, bytes), staging.Slice(0, bytes));
         CpuProfiler.Stop("ple.gather", t0);
 
-        _key.MatMul(k, _emb, n, b.HcXn!);
-        _value.MatMul(k, _emb, n, b.Y!);
-        k.PleGate(b.Hidden, b.HcXn!, b.Y!, _gammas, b.HcGate!, _normed, n, c.EmbeddingLength, q.HcCount, c.RmsEps);
-        k.PleConv(_normed, b.HcGate!, _taps, b.Hidden, st.Extra, n, c.HiddenWidth, q.PleConvKernel, q.PleNgramSize,
+        _wKey.MatMul(k, _emb, n, _key);
+        _wValue.MatMul(k, _emb, n, _value);
+        k.PleGate(b.Hidden, _key, _value, _gammas, _gated, _normed, n, c.EmbeddingLength, q.HcCount, c.RmsEps);
+        k.PleConv(_normed, _gated, _taps, b.Hidden, st.Extra, n, c.HiddenWidth, q.PleConvKernel, q.PleNgramSize,
             _roundInputs);
 
         // The last token ids move on with the state.
@@ -209,8 +230,6 @@ public sealed unsafe class GpuPle : IDisposable
 
     public void Dispose()
     {
-        _emb.Dispose();
-        _normed.Dispose();
         foreach (GpuBuffer s in _staging)
         {
             s.Dispose();

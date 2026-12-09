@@ -9,11 +9,17 @@ public static partial class PlacementSolver
     // The cost model's inputs come from HardwareInfo.Cost: measured by HardwareCalibration, or CostModel.Default
     // (the constants fitted on the dev machine, RX 6800 / Ryzen 7 5700X).
 
-    /// <summary>Dependent GPU kernels per decoded token and layer (launch + barrier cost, see
-    /// <see cref="CostModel.DispatchSeconds"/>): attention (norm, q, k, v, rope, attention, combine, o), dense FFN
-    /// (norm, gate, up, silu, down), MoE by expert mode (norm, router, top-k, [map], gate/up, swiglu, down, combine).</summary>
-    public const int AttentionKernels = 8, DenseFfnKernels = 5, MoeResidentKernels = 7, MoeCacheKernels = 8,
-        MoeCpuKernels = 4, HeadKernels = 2;
+    /// <summary>Qwen3's dependent GPU kernels per decoded token and layer, for inventories without a manifest
+    /// (synthetic ones): attention (norm, q, k, v, rope, attention, combine, o), dense FFN (norm, gate, up, silu,
+    /// down), the MoE FFN's norm; the head's norm and projection. A manifest's counts come from the architecture's
+    /// blocks (<see cref="LayerManifest.DecodeKernels"/>); the routed experts add theirs by expert mode
+    /// (<see cref="GpuMoeBody.DecodeKernels"/>).</summary>
+    public const int AttentionKernels = 8, DenseFfnKernels = 5, MoeNormKernels = 1, HeadKernels = 2;
+
+    /// <summary>Dependent GPU kernels per decoded token of layer <paramref name="i"/> besides its routed experts
+    /// (launch + barrier cost, see <see cref="CostModel.DispatchSeconds"/>).</summary>
+    public static int LayerKernels(ModelInventory inv, int i) =>
+        inv.LayerKernels?[i] ?? AttentionKernels + (inv.Config.IsMoe ? MoeNormKernels : DenseFfnKernels);
 
     /// <summary>Decode hit rate of an LRU that can hold fraction <paramref name="f"/> of the experts it serves.
     /// Routing is skewed and consecutive tokens share experts, so hits beat the uniform estimate f: miss rate
@@ -144,20 +150,19 @@ public static partial class PlacementSolver
             }
             vramRead += dense;
             gpu += dense / m.VramBandwidth;
-            int kernels = AttentionKernels;
+            int kernels = LayerKernels(inv, i) + (c.IsMoe ? GpuMoeBody.DecodeKernels(mode) : 0);
             if (!c.IsMoe)
             {
-                kernels += DenseFfnKernels;
+                gpu += kernels * m.DispatchSeconds;
+                continue;
             }
-            else if (mode == ExpertMode.Resident)
+            if (mode == ExpertMode.Resident)
             {
-                kernels += MoeResidentKernels;
                 vramRead += experts;
                 gpu += experts / m.VramBandwidth;
             }
             else if (mode == ExpertMode.Cache)
             {
-                kernels += MoeCacheKernels;
                 ulong hitBytes = (ulong)(hit * experts), missBytes = experts - hitBytes;
                 vramRead += hitBytes;
                 gpu += hitBytes / m.VramBandwidth;
@@ -177,7 +182,6 @@ public static partial class PlacementSolver
             }
             else
             {
-                kernels += MoeCpuKernels;
                 ramRead += experts;
                 cpu += experts / m.CpuBandwidth + m.CpuCallSeconds;
                 host += m.SyncSeconds + m.SubmitSeconds;
@@ -187,7 +191,7 @@ public static partial class PlacementSolver
         if (headOnGpu)
         {
             vramRead += inv.HeadTensorBytes;
-            gpu += inv.HeadTensorBytes / m.VramBandwidth + HeadKernels * m.DispatchSeconds;
+            gpu += inv.HeadTensorBytes / m.VramBandwidth + (inv.HeadKernels ?? HeadKernels) * m.DispatchSeconds;
         }
         else
         {

@@ -14,6 +14,7 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
     private readonly GpuBackend _b;
     private readonly LinearAttentionConfig _lc;
     private readonly GpuBufferRange _taps, _params, _ssmNorm;
+    private readonly GpuBuffer _qkvz, _conv, _ba, _gb, _core;
     private readonly GpuWeight _wQkv, _wZ, _wBeta, _wAlpha, _wOut;
     private readonly bool _fusedQkvz, _fusedBa, _sigmoidGate;
     private readonly long _extraStateFloats;
@@ -63,6 +64,28 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         _params = backend.UploadVectors(f, p + "ssm_dt_a", hv, p + "ssm_dt.bias", p + "ssm_a");
         _ssmNorm = backend.UploadVectors(f, p + "ssm_norm", lc.HeadDim, p + "ssm_norm.weight");
         _wOut = GpuWeight.Upload(backend, f, p + "ssm_out.weight", lc.ValueDim, nEmbd);
+        _qkvz = backend.Scratch[ScratchNames.Qkvz];
+        _conv = backend.Scratch[ConvScratch];
+        _ba = backend.Scratch[BaScratch];
+        _gb = backend.Scratch[GbScratch];
+        _core = backend.Scratch[CoreScratch];
+    }
+
+    private const string ConvScratch = "gdn-conv", BaScratch = "gdn-ba", GbScratch = "gdn-gb", CoreScratch = "gdn-core";
+
+    /// <summary>Scratch: the q|k|v|z projection (<see cref="ScratchNames.Qkvz"/>, shared with the gated attention's
+    /// [q | gate]), the conv output, the beta/alpha projection, the gates and the delta rule's output.</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c)
+    {
+        LinearAttentionConfig lc = c.Linear!;
+        return
+        [
+            ScratchBuffer.PerToken(ScratchNames.Qkvz, lc.ConvChannels + lc.ValueDim),
+            ScratchBuffer.PerToken(ConvScratch, lc.ConvChannels),
+            ScratchBuffer.PerToken(BaScratch, 2 * lc.ValueHeads),
+            ScratchBuffer.PerToken(GbScratch, 2 * lc.ValueHeads),
+            ScratchBuffer.PerToken(CoreScratch, lc.ValueDim),
+        ];
     }
 
     /// <summary>Throws when the GPU kernels do not cover the layer's shapes.</summary>
@@ -77,23 +100,33 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         }
     }
 
-    /// <summary>Weight-arena requests of this body in upload order (raw bytes).</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
+    /// <summary>The body's manifest: its weights in upload order (the fused q|k|v|z or q|k|v and z projections, the
+    /// fused or split beta/alpha, conv taps, dt/a, norm, ssm_out) and its decode kernels (the projections, conv,
+    /// prep, recurrent, norm-gate, out).</summary>
+    public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
     {
         LinearAttentionConfig lc = c.Linear!;
         string p = $"blk.{layer}.";
+        var weights = new List<WeightSpec>();
         foreach (string n in new[] { "attn_qkv_gate", "attn_qkv", "attn_gate", "ssm_beta_alpha", "ssm_beta", "ssm_alpha" })
         {
-            if (f.FindTensor(p + n + ".weight") is { } t)
+            if (f.FindTensor(p + n + ".weight") is not null)
             {
-                yield return (ulong)t.ByteSize;
+                weights.Add(WeightSpec.Matrix(f, p + n + ".weight"));
             }
         }
-        yield return (ulong)lc.ConvKernel * (ulong)lc.ConvChannels * 4;
-        yield return (ulong)lc.ValueHeads * 8;
-        yield return (ulong)lc.HeadDim * 4;
-        yield return (ulong)f.GetTensor(p + "ssm_out.weight").ByteSize;
+        int projections = weights.Count;
+        weights.Add(WeightSpec.Vectors(lc.ConvKernel * lc.ConvChannels, p + "ssm_conv1d.weight"));
+        weights.Add(WeightSpec.Vectors(lc.ValueHeads, p + "ssm_dt.bias", p + "ssm_a"));
+        weights.Add(WeightSpec.Vectors(lc.HeadDim, p + "ssm_norm.weight"));
+        weights.Add(WeightSpec.Matrix(f, p + "ssm_out.weight"));
+        return BlockManifest.Of(projections + 5, weights, () => CheckShapes(lc));
     }
+
+    /// <summary>VRAM of one session's state: the recurrent state with its checkpoints and the wrapper part's
+    /// <paramref name="extraStateFloats"/>.</summary>
+    public static ulong SessionBytes(ModelConfig c, long extraStateFloats = 0) =>
+        GpuDeltaNetStateLayer.TotalBytesFor(c.Linear!, extraStateFloats);
 
     public IKvLayer CreateKvLayer(int capacity)
     {
@@ -124,7 +157,7 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         GpuKernels k = b.Kernels;
         int channels = lc.ConvChannels, valueDim = lc.ValueDim, hv = lc.ValueHeads;
         int xStride, zStride, zOffset;
-        GpuBuffer qkvz = b.Qkvz!, ba = b.Ba!;
+        GpuBuffer qkvz = _qkvz, ba = _ba;
         _wQkv.MatMul(k, input, n, qkvz);
         if (_fusedQkvz)
         {
@@ -143,11 +176,11 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         {
             _wAlpha.MatMul(k, input, n, ba.Slice((ulong)n * (ulong)hv * 4));
         }
-        k.GdnConv(qkvz, xStride, _taps, st.Conv, b.Conv!, n, channels, lc.ConvKernel);
-        k.GdnPrep(ba, _fusedBa, _params, b.Conv!, b.Gb!, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
-        k.GdnRecurrent(b.Conv!, b.Gb!, st.State, b.Core!, n, lc.KeyHeads, hv, lc.HeadDim, channels);
-        k.GdnNormGate(qkvz, zStride, zOffset, _ssmNorm, b.Core!, n, hv, lc.HeadDim, c.RmsEps, sigmoid: _sigmoidGate);
-        _wOut.MatMul(k, b.Core!, n, output.Range, accumulate);
+        k.GdnConv(qkvz, xStride, _taps, st.Conv, _conv, n, channels, lc.ConvKernel);
+        k.GdnPrep(ba, _fusedBa, _params, _conv, _gb, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
+        k.GdnRecurrent(_conv, _gb, st.State, _core, n, lc.KeyHeads, hv, lc.HeadDim, channels);
+        k.GdnNormGate(qkvz, zStride, zOffset, _ssmNorm, _core, n, hv, lc.HeadDim, c.RmsEps, sigmoid: _sigmoidGate);
+        _wOut.MatMul(k, _core, n, output.Range, accumulate);
     }
 
     /// <summary>Advances the state past the batch. Prompt batches leave a checkpoint behind (KvCache.Truncate can

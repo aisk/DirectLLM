@@ -19,6 +19,7 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
     private readonly GpuBufferRange _qkNorm;
     private readonly GpuWeight _wq, _wk, _wv, _wo;
     private readonly GpuQsaIndexer? _qsa;
+    private readonly GpuBuffer _qg;
 
     public int Layer { get; }
 
@@ -29,10 +30,7 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
         _b = backend;
         Layer = layer;
         ModelConfig c = backend.Config;
-        if (c.HeadDim is not (64 or 128 or 256))
-        {
-            throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
-        }
+        CheckShapes(c);
         string p = $"blk.{layer}.";
         int nEmbd = c.EmbeddingLength;
         _qkNorm = backend.UploadVectors(f, p + "attn_qk_norm", c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight");
@@ -41,18 +39,41 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
         _wv = GpuWeight.Upload(backend, f, p + "attn_v.weight", nEmbd, c.KvDim);
         _wo = GpuWeight.Upload(backend, f, p + "attn_output.weight", c.QDim, nEmbd);
         _qsa = qsa?.Invoke();
+        _qg = backend.Scratch[ScratchNames.Qkvz];
     }
 
-    /// <summary>Weight-arena requests of the body without its key selector, in upload order (raw bytes).</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
+    /// <summary>Throws when the GPU attention kernels do not cover the head dim (64, 128 or 256).</summary>
+    public static void CheckShapes(ModelConfig c)
     {
-        string p = $"blk.{layer}.";
-        yield return (ulong)c.HeadDim * 8;
-        foreach (string n in new[] { "attn_q", "attn_k", "attn_v", "attn_output" })
+        if (c.HeadDim is not (64 or 128 or 256))
         {
-            yield return (ulong)f.GetTensor(p + n + ".weight").ByteSize;
+            throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
         }
     }
+
+    /// <summary>The body's manifest without its key selector: its weights in upload order and its decode kernels
+    /// (q, k, v, gated_qk_norm_rope, attention split and combine, sigmoid gate, o).</summary>
+    public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
+    {
+        string p = $"blk.{layer}.";
+        return BlockManifest.Of(8,
+        [
+            WeightSpec.Vectors(c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight"),
+            WeightSpec.Matrix(f, p + "attn_q.weight"),
+            WeightSpec.Matrix(f, p + "attn_k.weight"),
+            WeightSpec.Matrix(f, p + "attn_v.weight"),
+            WeightSpec.Matrix(f, p + "attn_output.weight"),
+        ], () => CheckShapes(c));
+    }
+
+    /// <summary>Scratch: the attention buffers (<see cref="GpuAttnBlock.Scratch"/>) and the [q | gate] projection
+    /// (<see cref="ScratchNames.Qkvz"/>, shared with the Gated DeltaNet).</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
+        GpuAttnBlock.Scratch(c).Append(ScratchBuffer.PerToken(ScratchNames.Qkvz, 2 * c.QDim));
+
+    /// <summary>VRAM of one session's state: the KV cache, with the indexer keys under a QSA key selector.</summary>
+    public static ulong SessionBytes(ModelConfig c, int contextSize, bool qsa) =>
+        qsa ? GpuQsaKvLayer.BytesFor(c, contextSize) : GpuAttnBlock.SessionBytes(c, contextSize);
 
     public IKvLayer CreateKvLayer(int capacity)
     {
@@ -84,17 +105,17 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
         GpuKernels k = b.Kernels;
         GpuKvLayer kv = KvOf(ctx);
         int pos0 = ctx.Pos0;
-        GpuBuffer qg = b.Qkvz!;
+        GpuBuffer qg = _qg;
         GpuBufferRange rope = b.RopeTable(kv.Capacity);
         _wq.MatMul(k, input, n, qg);
         _wk.MatMul(k, input, n, b.K);
         _wv.MatMul(k, input, n, b.V);
         k.GatedQkNormRope(qg, b.Q, b.K, b.V, _qkNorm, rope, kv.K, kv.V, n, pos0, c.HeadCount, c.HeadCountKv,
-            c.HeadDim, c.RopeDims, c.RmsEps, GpuBackend.RoundQueryLikeCpu && n < 64);
+            c.HeadDim, c.RopeDims, c.RmsEps, GpuBackend.RoundsQuery(n));
         if (_qsa is not null && _qsa.Select(input, n, pos0, (GpuQsaKvLayer)ctx.Kv[Layer], rope))
         {
-            k.SparseAttention(b.Q, kv.K, kv.V, b.IdxSel!, b.IdxCount!, b.QsaSelStride, b.Att, b.Partials,
-                b.AttentionSlots, n, c.HeadCount, c.HeadCountKv, c.HeadDim, kv.Capacity);
+            k.SparseAttention(b.Q, kv.K, kv.V, _qsa.Selection, _qsa.SelectionCount, _qsa.SelectionStride, b.Att,
+                b.Partials, b.AttentionSlots, n, c.HeadCount, c.HeadCountKv, c.HeadDim, kv.Capacity);
         }
         else
         {

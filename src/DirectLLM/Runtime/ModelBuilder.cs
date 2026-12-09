@@ -190,9 +190,10 @@ public static class ModelBuilder
                 return null;
             }
             // Checked before any upload, so an unsupported layer or head fails fast instead of after loading.
-            GpuModel.CheckSupported(file, config, placement.GpuLayers, placement.HeadOnGpu);
+            ModelManifest manifest = inventory.Manifest!;
+            manifest.CheckGpu(file, placement.GpuLayers, placement.HeadOnGpu);
 
-            gpu = new GpuBackend(device, config, options.MaxBatch, hog);
+            gpu = new GpuBackend(device, config, options.MaxBatch, arch.GpuScratch(config), hog);
             hog = null; // owned by the backend now
             if (placement.DmlAttention)
             {
@@ -221,12 +222,7 @@ public static class ModelBuilder
                 }, n, store);
             }
             // Same request list as the planner's arena simulation, so chunks are sized the way it assumed.
-            IEnumerable<ulong> requests = inventory.LayerArenaRequests!.Take(n).SelectMany(r => r);
-            if (placement.HeadOnGpu)
-            {
-                requests = requests.Concat(inventory.HeadArenaRequests!);
-            }
-            ulong[] requestList = requests.ToArray();
+            ulong[] requestList = manifest.ArenaRequests(n, placement.HeadOnGpu).ToArray();
             gpu.Weights.ExpectedBytes = requestList.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
             ulong plannedArena = GpuArena.Simulate(requestList);
 
@@ -249,10 +245,12 @@ public static class ModelBuilder
             // Wait for the weight uploads before the first forward (and to surface errors here).
             device.Flush("load");
             (ulong usage, ulong budget, _) = device.VideoMemory();
-            log($"GPU: uploaded {gpu.Weights.AllocatedBytes >> 20} MiB of weights" +
+            log($"GPU: uploaded {gpu.Weights.AllocatedBytes >> 20} MiB of weights (arena {gpu.Weights.ReservedBytes >> 20} " +
+                $"MiB, planned {plannedArena >> 20} MiB; scratch {gpu.Scratch.AllocatedBytes >> 20} MiB)" +
                 (placement.ExpertVramBytes > 0 ? $" + {placement.ExpertVramBytes >> 20} MiB for experts" : "") +
                 $"; video memory {usage >> 20}/{budget >> 20} MiB");
-            foreach (string warning in GpuModel.LoadWarnings(gpu.Weights.ReservedBytes, plannedArena, usage, budget))
+            foreach (string warning in GpuModel.LoadWarnings(gpu.Weights.Requests, requestList,
+                         gpu.Weights.ReservedBytes, plannedArena, usage, budget))
             {
                 log("warning: " + warning);
             }

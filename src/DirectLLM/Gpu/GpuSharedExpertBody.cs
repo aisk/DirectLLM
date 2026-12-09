@@ -20,7 +20,7 @@ public sealed class GpuSharedExpertBody : IGpuBody
     public GpuMoeBody Routed { get; }
 
     /// <summary>Wraps <paramref name="routed"/> (owned by this body); uploads after it, in the order of
-    /// <see cref="ArenaRequests"/>.</summary>
+    /// <see cref="Manifest"/>.</summary>
     public GpuSharedExpertBody(GpuBackend backend, GgufFile f, int layer, GpuMoeBody routed)
     {
         _b = backend;
@@ -43,28 +43,35 @@ public sealed class GpuSharedExpertBody : IGpuBody
         return backend.Config.HasSharedExpert ? new GpuSharedExpertBody(backend, f, layer, routed) : routed;
     }
 
-    /// <summary>Weight-arena requests of the MoE body of layer <paramref name="layer"/> in upload order: the router,
-    /// then the shared expert when the model has one.</summary>
-    public static IEnumerable<ulong> MoeArenaRequests(GgufFile f, ModelConfig c, int layer) =>
-        GpuMoeBody.ArenaRequests(f, c, layer).Concat(c.HasSharedExpert ? ArenaRequests(f, c, layer) : []);
+    /// <summary>The manifest of the MoE body of layer <paramref name="layer"/> (<see cref="CreateMoe"/>): the routed
+    /// experts, then the shared expert when the model has one.</summary>
+    public static BlockManifest MoeManifest(GgufFile f, ModelConfig c, int layer) =>
+        c.HasSharedExpert ? GpuMoeBody.Manifest(f, c, layer).Then(Manifest(f, c, layer)) : GpuMoeBody.Manifest(f, c, layer);
 
-    /// <summary>Weight-arena requests of the shared expert (after <see cref="GpuMoeBody.ArenaRequests"/>).</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
+    /// <summary>Scratch of the MoE body of <see cref="CreateMoe"/>.</summary>
+    public static IEnumerable<ScratchBuffer> MoeScratch(ModelConfig c) =>
+        c.HasSharedExpert ? GpuMoeBody.Scratch(c).Concat(Scratch(c)) : GpuMoeBody.Scratch(c);
+
+    /// <summary>The shared expert's manifest (after the routed body's): its gate input and SwiGLU matrices, and its
+    /// decode kernels (gate, up, silu, gate scale, down).</summary>
+    public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
     {
         string p = $"blk.{layer}.";
-        yield return (ulong)c.EmbeddingLength * 4;
-        foreach (string n in new[] { "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp" })
-        {
-            yield return (ulong)f.GetTensor(p + n + ".weight").ByteSize;
-        }
+        return BlockManifest.Of(5,
+        [
+            WeightSpec.Vectors(c.EmbeddingLength, p + "ffn_gate_inp_shexp.weight"),
+            WeightSpec.Matrix(f, p + "ffn_gate_shexp.weight"),
+            WeightSpec.Matrix(f, p + "ffn_up_shexp.weight"),
+            WeightSpec.Matrix(f, p + "ffn_down_shexp.weight"),
+        ]);
     }
 
-    public static ulong WeightBytes(GgufFile f, ModelConfig c, int layer) =>
-        ArenaRequests(f, c, layer).Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
-
-    /// <summary>Matrices that need GPU kernels.</summary>
-    public static IEnumerable<string> MatrixNames(int layer) =>
-        new[] { "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp" }.Select(n => $"blk.{layer}.{n}.weight");
+    /// <summary>Scratch: the shared expert's gate and up activations.</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
+    [
+        ScratchBuffer.PerToken(ScratchNames.Gate, c.SharedExpertFeedForwardLength),
+        ScratchBuffer.PerToken(ScratchNames.Up, c.SharedExpertFeedForwardLength),
+    ];
 
     public void Record(GpuBufferRange input, int n, in BlockContext ctx, GpuBodyOutput output, bool accumulate)
     {

@@ -18,6 +18,10 @@ public sealed class GpuQsaIndexer
     private readonly GpuWeight _iq, _ik;
     private readonly bool _indexer;
     private readonly int _layer;
+    private readonly GpuBuffer? _idxQ, _idxK, _sel, _count;
+
+    private const string IdxQ = "idx-q", IdxK = "idx-k", IdxScores = "idx-scores", IdxSel = "idx-sel",
+        IdxCount = "idx-count";
 
     public GpuQsaIndexer(GpuBackend backend, GgufFile f, int layer)
     {
@@ -35,8 +39,44 @@ public sealed class GpuQsaIndexer
             _ik = GpuWeight.Upload(backend, f, p + "indexer.k_proj.weight", nEmbd, dim);
             _idxNorms = backend.UploadVectors(f, p + "indexer_norms", dim, p + "indexer.q_norm.weight",
                 p + "indexer.k_norm.weight");
+            _idxQ = backend.Scratch[IdxQ];
+            _idxK = backend.Scratch[IdxK];
+            _sel = backend.Scratch[IdxSel];
+            _count = backend.Scratch[IdxCount];
         }
     }
+
+    /// <summary>The selected cells [n x <see cref="SelectionStride"/>] of the last sparse <see cref="Select"/>.</summary>
+    public GpuBuffer Selection => _sel!;
+
+    /// <summary>The number of selected cells per token [n].</summary>
+    public GpuBuffer SelectionCount => _count!;
+
+    /// <summary>Cells per row of <see cref="Selection"/>.</summary>
+    public int SelectionStride => GpuKernels.QsaSelectionStride(_q.TopPools, _q.CompressRatio);
+
+    /// <summary>Scratch of the indexer (none without indexer heads): queries [n x heads x dim], raw keys [n x dim],
+    /// pool scores [n x pools] (grown with the context: pools of the largest session), selections
+    /// [n x <see cref="SelectionStride"/>] and their counts [n].</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c)
+    {
+        Qwen4Config q = c.Qwen4!;
+        if (q.IndexerHeads == 0 || q.CompressRatio == 0)
+        {
+            return [];
+        }
+        return
+        [
+            ScratchBuffer.PerToken(IdxQ, q.IndexerHeads * q.IndexerDim),
+            ScratchBuffer.PerToken(IdxK, q.IndexerDim),
+            ScratchBuffer.OfContext(IdxScores, (b, context) => (ulong)b * (ulong)ScorePools(q, context) * 4),
+            ScratchBuffer.PerToken(IdxSel, GpuKernels.QsaSelectionStride(q.TopPools, q.CompressRatio)),
+            ScratchBuffer.PerToken(IdxCount, 1),
+        ];
+    }
+
+    /// <summary>Floats per token of the pool scores for sessions of <paramref name="context"/> tokens.</summary>
+    private static int ScorePools(Qwen4Config q, int context) => Math.Max(1, context / q.CompressRatio);
 
     private static bool HasIndexer(GgufFile f, ModelConfig c, int layer) =>
         c.Qwen4!.IsQsa(layer) && f.FindTensor($"blk.{layer}.indexer.k_proj.weight") is not null;
@@ -46,25 +86,35 @@ public sealed class GpuQsaIndexer
     {
         Qwen4Config q = c.Qwen4!;
         int dim = q.IndexerDim;
-        if (dim < 32 || dim > 512 || !System.Numerics.BitOperations.IsPow2(dim) || dim < c.RopeDims ||
-            q.IndexerHeads > 8)
+        if (!GpuKernels.QsaSupportsIndexerDim(dim) || dim < c.RopeDims || q.IndexerHeads > GpuKernels.QsaMaxIndexerHeads)
         {
             throw new NotSupportedException(
-                $"GPU QSA supports power-of-two indexer dims from 32 to 512 (at least the rope dims) and up to 8 " +
+                $"GPU QSA supports power-of-two indexer dims from {GpuKernels.QsaMinIndexerDim} to " +
+                $"{GpuKernels.QsaMaxIndexerDim} (at least the rope dims) and up to {GpuKernels.QsaMaxIndexerHeads} " +
                 $"indexer heads (dim {dim}, heads {q.IndexerHeads}, rope {c.RopeDims})");
         }
     }
 
-    /// <summary>Weight-arena requests in upload order (after <see cref="GpuGatedAttention.ArenaRequests"/>).</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
+    /// <summary>The key selector's manifest (after <see cref="GpuGatedAttention.Manifest"/>): the indexer weights of
+    /// a layer that has them, and its decode kernels in the dense range (k projection, key store; a pool every ratio
+    /// tokens is not counted).</summary>
+    public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
     {
-        string p = $"blk.{layer}.";
-        if (HasIndexer(f, c, layer))
+        if (!c.Qwen4!.IsQsa(layer))
         {
-            yield return GpuWeight.UploadBytes(f.GetTensor(p + "indexer.q_proj.weight"));
-            yield return GpuWeight.UploadBytes(f.GetTensor(p + "indexer.k_proj.weight"));
-            yield return (ulong)c.Qwen4!.IndexerDim * 8;
+            return BlockManifest.Empty;
         }
+        if (!HasIndexer(f, c, layer))
+        {
+            return BlockManifest.Of(0, [], () => CheckIndexer(c));
+        }
+        string p = $"blk.{layer}.";
+        return BlockManifest.Of(2,
+        [
+            WeightSpec.Matrix(f, p + "indexer.q_proj.weight"),
+            WeightSpec.Matrix(f, p + "indexer.k_proj.weight"),
+            WeightSpec.Vectors(c.Qwen4.IndexerDim, p + "indexer.q_norm.weight", p + "indexer.k_norm.weight"),
+        ], () => CheckIndexer(c));
     }
 
     public IKvLayer CreateKvLayer(int capacity)
@@ -72,7 +122,7 @@ public sealed class GpuQsaIndexer
         _b.RopeTable(capacity);
         if (_indexer)
         {
-            _b.EnsureQsaScratch(capacity);
+            _b.Scratch.Grow(IdxScores, capacity, out _);
         }
         _b.CheckKvBudget(GpuQsaKvLayer.BytesFor(_b.Config, capacity));
         return new GpuQsaKvLayer(_b.Device, _layer, capacity, _b.Config);
@@ -92,25 +142,26 @@ public sealed class GpuQsaIndexer
         GpuKernels k = b.Kernels;
         Qwen4Config q = _q;
         int dim = q.IndexerDim, ratio = q.CompressRatio;
-        _ik.MatMul(k, input, n, b.IdxK!);
-        k.QsaStore(b.IdxK!, layer.Raw, n, pos0, dim);
+        _ik.MatMul(k, input, n, _idxK!);
+        k.QsaStore(_idxK!, layer.Raw, n, pos0, dim);
         int first = pos0 / ratio, last = (pos0 + n) / ratio;
         if (last > first)
         {
             k.QsaPool(layer.Raw, _idxNorms.Slice((ulong)dim * 4, (ulong)dim * 4), rope, layer.Pooled, first,
                 last - first, ratio, dim, c.RopeDims, c.RmsEps);
         }
-        if (CpuQsaAttention.ForceDense || pos0 + n - 1 < CpuQsaAttention.SparseFrom(q))
+        if (CpuQsaAttention.ForceDense || pos0 + n - 1 < q.SparseFrom)
         {
             return false;
         }
-        _iq.MatMul(k, input, n, b.IdxQ!);
-        k.QsaQuery(b.IdxQ!, _idxNorms.Slice(0, (ulong)dim * 4), rope, n, pos0, q.IndexerHeads, dim, c.RopeDims,
+        GpuBuffer scores = b.Scratch[IdxScores];
+        int scoreStride = ScorePools(q, b.Scratch.ContextOf(IdxScores));
+        _iq.MatMul(k, input, n, _idxQ!);
+        k.QsaQuery(_idxQ!, _idxNorms.Slice(0, (ulong)dim * 4), rope, n, pos0, q.IndexerHeads, dim, c.RopeDims,
             c.RmsEps);
-        k.QsaScore(b.IdxQ!, layer.Pooled, b.IdxScores!, n, pos0, ratio, q.IndexerHeads, dim, b.QsaScoreStride,
+        k.QsaScore(_idxQ!, layer.Pooled, scores, n, pos0, ratio, q.IndexerHeads, dim, scoreStride,
             1.0f / MathF.Sqrt(dim));
-        k.QsaSelect(b.IdxScores!, b.IdxSel!, b.IdxCount!, n, pos0, ratio, q.TopPools, b.QsaScoreStride,
-            b.QsaSelStride);
+        k.QsaSelect(scores, _sel!, _count!, n, pos0, ratio, q.TopPools, scoreStride, SelectionStride);
         return true;
     }
 }

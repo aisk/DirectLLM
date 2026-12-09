@@ -13,7 +13,7 @@ public class GpuPreNormBlock : IBlockExecutor
     private readonly GpuBodyOutput _output;
 
     /// <summary>Uploads the norm <paramref name="normTensor"/>, then creates the body (the weight arena is filled in
-    /// <see cref="ArenaRequests"/> order: norm first).</summary>
+    /// <see cref="Manifest"/> order: norm first).</summary>
     public GpuPreNormBlock(GpuBackend backend, GgufFile f, int layer, BlockKind kind, string normTensor,
         Func<IGpuBody> body)
     {
@@ -34,20 +34,23 @@ public class GpuPreNormBlock : IBlockExecutor
     /// <summary>The FFN or MoE block of layer <paramref name="layer"/> over <paramref name="body"/>, normalized by the
     /// layer's FFN norm (ffn_norm, Qwen3.5's post_attention_norm).</summary>
     public static GpuPreNormBlock Ffn(GpuBackend backend, GgufFile f, int layer, BlockKind kind, Func<IGpuBody> body) =>
-        new(backend, f, layer, kind, $"blk.{layer}.{backend.Config.FfnNormName}", body);
+        new(backend, f, layer, kind, FfnNorm(backend.Config, layer), body);
 
     /// <summary>The MoE block of layer <paramref name="layer"/>: the routed experts (<see cref="GpuMoeBody"/>), with
     /// the shared expert when the model has one (<see cref="GpuSharedExpertBody"/>).</summary>
     public static GpuPreNormBlock Moe(GpuBackend backend, GpuMoeShared moe, GgufFile f, int layer) =>
         Ffn(backend, f, layer, BlockKind.Moe, () => GpuSharedExpertBody.CreateMoe(backend, moe, f, layer));
 
-    /// <summary>Weight-arena requests of a pre-norm block in upload order: the norm, then the body's.</summary>
-    public static IEnumerable<ulong> ArenaRequests(ModelConfig c, IEnumerable<ulong> body) =>
-        body.Prepend((ulong)c.EmbeddingLength * 4);
+    /// <summary>A pre-norm block's manifest: the norm <paramref name="normTensor"/> and its kernel, then the
+    /// body's.</summary>
+    public static BlockManifest Manifest(ModelConfig c, string normTensor, BlockManifest body) =>
+        BlockManifest.Of(1, [WeightSpec.Vectors(c.EmbeddingLength, normTensor)]).Then(body);
 
-    /// <summary>VRAM of the FFN norm of layer <paramref name="layer"/> (for the planner).</summary>
-    public static ulong FfnNormBytes(GgufFile f, ModelConfig c, int layer) =>
-        GpuArena.Footprint((ulong)f.GetTensor($"blk.{layer}.{c.FfnNormName}").ByteSize);
+    /// <summary>The FFN norm tensor of layer <paramref name="layer"/> (ffn_norm, Qwen3.5's post_attention_norm).</summary>
+    public static string FfnNorm(ModelConfig c, int layer) => $"blk.{layer}.{c.FfnNormName}";
+
+    /// <summary>The attention norm tensor of layer <paramref name="layer"/>.</summary>
+    public static string AttentionNorm(int layer) => $"blk.{layer}.attn_norm.weight";
 
     public void Run(HiddenState hidden, in BlockContext ctx)
     {
@@ -72,7 +75,7 @@ public class GpuPreNormBlock : IBlockExecutor
 /// <summary>A pre-norm token mixer (Qwen3.5's gated attention and Gated DeltaNet): the layer's attn_norm, then the
 /// body, which also creates the layer's session state.</summary>
 public sealed class GpuPreNormAttention(GpuBackend backend, GgufFile f, int layer, Func<IGpuAttentionBody> body)
-    : GpuPreNormBlock(backend, f, layer, BlockKind.Attention, $"blk.{layer}.attn_norm.weight", body), IAttentionBlock
+    : GpuPreNormBlock(backend, f, layer, BlockKind.Attention, AttentionNorm(layer), body), IAttentionBlock
 {
     public IKvLayer CreateKvLayer(int capacity) => ((IGpuAttentionBody)Body).CreateKvLayer(capacity);
 }

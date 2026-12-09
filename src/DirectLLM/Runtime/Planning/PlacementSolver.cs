@@ -20,9 +20,17 @@ public static partial class PlacementSolver
     /// (<see cref="PlanOptions.MaxExpertSlots"/>) is an error.</summary>
     public static int MinSlots(ModelConfig c) => 2 * c.ExpertUsedCount;
 
+    /// <summary>VRAM besides weights, KV and the declared scratch that a GPU build allocates or loses to rounding
+    /// (the MoE status words and slot map, DirectML descriptors, buffer alignment).</summary>
+    public const ulong MiscVramBytes = 8UL << 20;
+
+    /// <summary>The GPU scratch of a build for batches of <paramref name="maxBatch"/> and sessions of
+    /// <paramref name="contextSize"/>: the union of what the architecture's GPU parts declare
+    /// (<see cref="IModelArchitecture.GpuScratch"/>, the list <see cref="GpuBackend"/> allocates from) plus
+    /// <see cref="MiscVramBytes"/>.</summary>
     public static ulong ScratchBytes(ModelConfig c, int maxBatch, int contextSize) =>
-        GpuBackend.ScratchBytes(c, maxBatch, contextSize) + (ulong)contextSize * (ulong)c.HeadDim * 4 + (2UL << 20) * 4 +
-        (c.IsMoe ? GpuMoeShared.ScratchBytes(c, maxBatch) : 0);
+        ScratchBuffer.TotalBytes(GpuBackend.CoreScratch(c).Concat(ModelArchitectures.Of(c).GpuScratch(c)), maxBatch,
+            contextSize) + MiscVramBytes;
 
     /// <summary>The mmap source is chosen while the host experts and the other host-read weights take at most this
     /// share of the free RAM; above it the arena (a fixed budget, no page-cache thrashing) is used.</summary>

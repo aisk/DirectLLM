@@ -9,8 +9,10 @@ namespace DirectLLM.Runtime;
 
 /// <summary>One model family (Qwen3, Qwen3.5, Qwen4): every decision that depends on the family, resolved once from
 /// <c>general.architecture</c> (<see cref="ModelArchitectures"/>). It reads the family's config, builds its blocks,
-/// embedding and output head on either device, and picks its chat template and sampling defaults.
-/// <see cref="ModelBuilder"/> asks it instead of testing the family.</summary>
+/// embedding and output head on either device, declares what the GPU build of each takes (the weight manifest and
+/// the scratch), and picks its chat template and sampling defaults. <see cref="ModelBuilder"/>, the planner
+/// (<see cref="ModelInventory"/>) and the GPU support check (<see cref="GpuModel"/>) ask it instead of testing the
+/// family.</summary>
 public interface IModelArchitecture
 {
     /// <summary>Short family name, e.g. "Qwen3.5".</summary>
@@ -34,6 +36,22 @@ public interface IModelArchitecture
 
     /// <summary>The output head, on the GPU or the CPU.</summary>
     IOutputHead CreateHead(BlockBuild b, bool onGpu);
+
+    /// <summary>What the GPU blocks of <paramref name="layer"/> upload, in upload order, with their decode kernels,
+    /// shape checks, session state and prefill stream buffer: what <see cref="CreateAttention"/> and
+    /// <see cref="CreateFfn"/> build on the GPU.</summary>
+    LayerManifest DescribeLayer(GgufFile f, ModelConfig c, int layer);
+
+    /// <summary>What the GPU output head (<see cref="CreateHead"/>) uploads, in upload order.</summary>
+    BlockManifest DescribeHead(GgufFile f, ModelConfig c);
+
+    /// <summary>The weights outside the layers and the head that stay in the mmap: the token embedding, an n-gram
+    /// table.</summary>
+    IReadOnlyList<WeightSpec> DescribeGlobals(GgufFile f, ModelConfig c);
+
+    /// <summary>The VRAM scratch the GPU parts of this family declare (<see cref="GpuBackend"/> allocates their
+    /// union, the planner counts it).</summary>
+    IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c);
 
     /// <summary>The chat template flavour, given the GGUF's template source (null when it has none).</summary>
     ChatTemplateKind ChatTemplate(string? ggufTemplate);
@@ -60,6 +78,54 @@ public sealed class BlockBuild
     /// <summary>The GPU MoE state of a GPU MoE block.</summary>
     public GpuMoeShared RequireMoe() =>
         Moe ?? throw new InvalidOperationException("GPU MoE block requested without the GPU MoE state");
+}
+
+/// <summary>A model's weight manifest, read from GGUF headers only: per layer and for the head, the weights the GPU
+/// build uploads in order (<see cref="LayerManifest"/>, <see cref="BlockManifest"/>), and the weights that stay in the
+/// mmap. The inventory's byte classes, the arena simulation and the GPU support check all read it.</summary>
+public sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockManifest Head,
+    IReadOnlyList<WeightSpec> Globals)
+{
+    public static ModelManifest Read(GgufFile f, IModelArchitecture arch, ModelConfig c) => new(
+        Enumerable.Range(0, c.LayerCount).Select(i => arch.DescribeLayer(f, c, i)).ToArray(),
+        arch.DescribeHead(f, c), arch.DescribeGlobals(f, c));
+
+    /// <summary>The weight-arena requests of the first <paramref name="gpuLayers"/> layers, then the head's when
+    /// <paramref name="withHead"/>: the order the GPU build allocates in.</summary>
+    public IEnumerable<ulong> ArenaRequests(int gpuLayers, bool withHead)
+    {
+        IEnumerable<ulong> r = Layers.Take(gpuLayers).SelectMany(l => l.ArenaRequests);
+        return withHead ? r.Concat(Head.ArenaRequests) : r;
+    }
+
+    /// <summary>Throws <see cref="NotSupportedException"/> when a weight or shape of the first
+    /// <paramref name="gpuLayers"/> layers, or of the head when <paramref name="headOnGpu"/>, has no GPU kernel.</summary>
+    public void CheckGpu(GgufFile f, int gpuLayers, bool headOnGpu)
+    {
+        foreach (LayerManifest l in Layers.Take(gpuLayers))
+        {
+            l.Attention.CheckGpu(f);
+            l.Ffn.CheckGpu(f);
+        }
+        if (headOnGpu)
+        {
+            Head.CheckGpu(f);
+        }
+    }
+
+    /// <summary>Whether the GPU kernels cover the head.</summary>
+    public bool HeadGpuSupported(GgufFile f)
+    {
+        try
+        {
+            Head.CheckGpu(f);
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
 }
 
 /// <summary>The supported architectures and the lookup from <c>general.architecture</c>.</summary>

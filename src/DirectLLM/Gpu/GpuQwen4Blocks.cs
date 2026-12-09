@@ -38,37 +38,38 @@ public static class GpuQwen4Blocks
             () => GpuSharedExpertBody.CreateMoe(backend, moe, f, layer));
     }
 
-    /// <summary>Weight-arena requests of layer <paramref name="layer"/>'s attention block in upload order: the
-    /// mixer, the body, and the n-gram embedding on its layer.</summary>
-    public static IEnumerable<ulong> AttentionArenaRequests(GgufFile f, ModelConfig c, int layer)
+    /// <summary>Layer <paramref name="layer"/>'s manifest, in the order <see cref="CreateAttention"/> and
+    /// <see cref="CreateFfn"/> upload: the attention mixer, the DeltaNet or the gated attention with its QSA indexer,
+    /// the n-gram embedding on its layer; the FFN mixer and the MoE body. Session state: the recurrent state (with the
+    /// n-gram conv history on the PLE layer) times (1 + checkpoints), or K/V with the indexer keys.</summary>
+    public static LayerManifest Describe(GgufFile f, ModelConfig c, int layer)
     {
-        IEnumerable<ulong> r = GpuHcMixer.ArenaRequests(f, c, $"blk.{layer}.hc_attn_", inject: true);
-        r = r.Concat(c.Linear!.IsRecurrent(layer)
-            ? GpuDeltaNetBody.ArenaRequests(f, c, layer)
-            : GpuGatedAttention.ArenaRequests(f, c, layer).Concat(GpuQsaIndexer.ArenaRequests(f, c, layer)));
-        return c.Qwen4!.PleLayer == layer ? r.Concat(GpuPle.ArenaRequests(f, c, layer)) : r;
+        bool recurrent = c.Linear!.IsRecurrent(layer), ple = c.Qwen4!.PleLayer == layer;
+        BlockManifest body = recurrent
+            ? GpuDeltaNetBody.Manifest(f, c, layer)
+            : GpuGatedAttention.Manifest(f, c, layer).Then(GpuQsaIndexer.Manifest(f, c, layer));
+        BlockManifest attention = GpuHyperConnectionBlock.Manifest(f, c, $"blk.{layer}.hc_attn_", body,
+            ple ? GpuPle.Manifest(f, c, layer) : null).As(WeightRole.Attention);
+        BlockManifest ffn = GpuHyperConnectionBlock.Manifest(f, c, $"blk.{layer}.hc_ffn_",
+            GpuSharedExpertBody.MoeManifest(f, c, layer)).As(WeightRole.Router);
+        long pleState = PleStateFloats(c, layer);
+        return new LayerManifest(layer, attention, ffn, recurrent
+            ? _ => GpuDeltaNetBody.SessionBytes(c, pleState)
+            : context => GpuGatedAttention.SessionBytes(c, context, qsa: true));
     }
 
-    /// <summary>Weight-arena requests of layer <paramref name="layer"/>'s FFN block in upload order: the mixer, the
-    /// router, the shared expert.</summary>
-    public static IEnumerable<ulong> FfnArenaRequests(GgufFile f, ModelConfig c, int layer) =>
-        GpuHcMixer.ArenaRequests(f, c, $"blk.{layer}.hc_ffn_", inject: true)
-            .Concat(GpuSharedExpertBody.MoeArenaRequests(f, c, layer));
+    /// <summary>The output head's manifest: its mixer, then the output matrix.</summary>
+    public static BlockManifest DescribeHead(GgufFile f, ModelConfig c) => GpuOutputHead.HyperConnectionManifest(f, c);
 
-    /// <summary>Weight-arena requests of the output head: its mixer, then the output matrix.</summary>
-    public static IEnumerable<ulong> HeadArenaRequests(GgufFile f, ModelConfig c)
-    {
-        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
-        return GpuHcMixer.ArenaRequests(f, c, "output_hc_", inject: false).Append((ulong)t.ByteSize);
-    }
-
-    /// <summary>VRAM of one session's state for layer <paramref name="layer"/>: K/V and the indexer keys of an
-    /// attention layer, or the recurrent state (with the n-gram conv history on the PLE layer) times
-    /// (1 + checkpoints).</summary>
-    public static ulong SessionBytes(ModelConfig c, int layer, int contextSize) =>
-        c.Linear!.IsRecurrent(layer)
-            ? GpuDeltaNetStateLayer.TotalBytesFor(c.Linear, PleStateFloats(c, layer))
-            : GpuQsaKvLayer.BytesFor(c, contextSize);
+    /// <summary>Scratch of every Qwen4 part: the hyper-connection wrappers (and the head's mixer), the DeltaNet, the
+    /// gated attention with its indexer, the n-gram embedding and the MoE body.</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
+        GpuHyperConnectionBlock.Scratch(c)
+            .Concat(GpuDeltaNetBody.Scratch(c))
+            .Concat(GpuGatedAttention.Scratch(c))
+            .Concat(GpuQsaIndexer.Scratch(c))
+            .Concat(c.Qwen4!.HasPle ? GpuPle.Scratch(c) : [])
+            .Concat(GpuSharedExpertBody.MoeScratch(c));
 
     /// <summary>VRAM floats of the n-gram conv history on layer <paramref name="layer"/> (0 elsewhere).</summary>
     public static long PleStateFloats(ModelConfig c, int layer) =>
@@ -78,26 +79,4 @@ public static class GpuQwen4Blocks
     /// ngram_size - 1 token ids (+ 1, 0 = none).</summary>
     public static int PleHostInts(ModelConfig c, int layer) =>
         c.Qwen4!.PleLayer == layer ? c.Qwen4.PleNgramSize - 1 : 0;
-
-    /// <summary>Matrices of layer <paramref name="layer"/> that need GPU kernels.</summary>
-    public static IEnumerable<string> MatrixNames(GgufFile f, ModelConfig c, int layer)
-    {
-        string p = $"blk.{layer}.";
-        var names = new List<string>();
-        foreach (string m in new[] { "hc_attn_down_inject", "hc_attn_down", "hc_attn_inject", "hc_attn_up",
-                     "hc_ffn_down_inject", "hc_ffn_down", "hc_ffn_inject", "hc_ffn_up", "indexer.q_proj",
-                     "indexer.k_proj", "ple_key", "ple_value", "ffn_gate_inp" })
-        {
-            if (f.FindTensor(p + m + ".weight") is not null)
-            {
-                names.Add(p + m + ".weight");
-            }
-        }
-        names.AddRange(GpuQwen35Blocks.MatrixNames(f, c, layer));
-        if (c.HasSharedExpert)
-        {
-            names.AddRange(GpuSharedExpertBody.MatrixNames(layer));
-        }
-        return names;
-    }
 }

@@ -28,15 +28,24 @@ public readonly record struct GpuWeight(string Name, GgmlType Type, int Cols, in
 
     public static void CheckSupported(GgufTensor t, int cols)
     {
+        if (Problem(t, cols) is { } problem)
+        {
+            throw new NotSupportedException(problem);
+        }
+    }
+
+    /// <summary>Why the GPU matmul kernels cannot use <paramref name="t"/> with rows of <paramref name="cols"/>, or
+    /// null when they can.</summary>
+    public static string? Problem(GgufTensor t, int cols)
+    {
         GgmlType type = t.Type == GgmlType.BF16 ? GgmlType.F32 : t.Type;
         if (!GpuKernels.SupportsMatMul(type))
         {
-            throw new NotSupportedException($"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K)");
+            return $"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K)";
         }
-        if (cols % GpuKernels.RowGranularity(type) != 0)
-        {
-            throw new NotSupportedException($"{t.Name}: row length {cols} is not a multiple of {GpuKernels.RowGranularity(type)}");
-        }
+        return cols % GpuKernels.RowGranularity(type) != 0
+            ? $"{t.Name}: row length {cols} is not a multiple of {GpuKernels.RowGranularity(type)}"
+            : null;
     }
 
     /// <summary>Y (+)= X W^T for <paramref name="n"/> rows of X.</summary>
@@ -95,10 +104,7 @@ public sealed class GpuAttnBlock : IAttentionBlock
         _b = backend;
         Layer = layer;
         ModelConfig c = backend.Config;
-        if (c.HeadDim is not (64 or 128 or 256))
-        {
-            throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
-        }
+        CheckShapes(c);
         string p = $"blk.{layer}.";
         _attnNorm = backend.UploadVectors(f, p + "attn_norm", c.EmbeddingLength, p + "attn_norm.weight");
         _qkNorm = backend.UploadVectors(f, p + "attn_qk_norm", c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight");
@@ -108,25 +114,50 @@ public sealed class GpuAttnBlock : IAttentionBlock
         _wo = GpuWeight.Upload(backend, f, p + "attn_output.weight", c.QDim, c.EmbeddingLength);
     }
 
-    /// <summary>Weight bytes this block uploads (for VRAM planning).</summary>
-    public static ulong WeightBytes(GgufFile f, int layer)
+    /// <summary>Throws when the GPU attention kernels do not cover the config: head dims 64, 128 or 256, and
+    /// qk_norm_rope rotates whole heads (a [slot][head_dim] table; only the gated attention rotates part of a
+    /// head).</summary>
+    public static void CheckShapes(ModelConfig c)
     {
-        string p = $"blk.{layer}.";
-        return new[] { "attn_norm", "attn_q_norm", "attn_k_norm", "attn_q", "attn_k", "attn_v", "attn_output" }
-            .Aggregate(0UL, (s, n) => s + GpuArena.Footprint((ulong)f.GetTensor(p + n + ".weight").ByteSize));
-    }
-
-    /// <summary>Weight-arena requests of this block in upload order (raw bytes; see <see cref="GpuArena.Simulate"/>).</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
-    {
-        string p = $"blk.{layer}.";
-        yield return (ulong)c.EmbeddingLength * 4;
-        yield return (ulong)c.HeadDim * 8;
-        foreach (string n in new[] { "attn_q", "attn_k", "attn_v", "attn_output" })
+        if (c.HeadDim is not (64 or 128 or 256))
         {
-            yield return (ulong)f.GetTensor(p + n + ".weight").ByteSize;
+            throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
+        }
+        if (c.RopeDims != c.HeadDim)
+        {
+            throw new NotSupportedException($"GPU RoPE needs rope dims == head_dim ({c.RopeDims} vs {c.HeadDim})");
         }
     }
+
+    /// <summary>The block's manifest: its weights in upload order and its decode kernels (norm, q, k, v,
+    /// qk_norm_rope, attention split and combine, o).</summary>
+    public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
+    {
+        string p = $"blk.{layer}.";
+        return BlockManifest.Of(8,
+        [
+            WeightSpec.Vectors(c.EmbeddingLength, p + "attn_norm.weight"),
+            WeightSpec.Vectors(c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight"),
+            WeightSpec.Matrix(f, p + "attn_q.weight"),
+            WeightSpec.Matrix(f, p + "attn_k.weight"),
+            WeightSpec.Matrix(f, p + "attn_v.weight"),
+            WeightSpec.Matrix(f, p + "attn_output.weight"),
+        ], () => CheckShapes(c)).As(WeightRole.Attention);
+    }
+
+    /// <summary>Scratch of the attention parts (this block, <see cref="GpuGatedAttention"/>): Q, K, V, the
+    /// attention output and the RoPE table (<see cref="GpuBackend.RopeTable"/>, grown with the context).</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
+    [
+        ScratchBuffer.PerToken(ScratchNames.Q, c.QDim),
+        ScratchBuffer.PerToken(ScratchNames.K, c.KvDim),
+        ScratchBuffer.PerToken(ScratchNames.V, c.KvDim),
+        ScratchBuffer.PerToken(ScratchNames.Att, c.QDim),
+        ScratchBuffer.OfContext(ScratchNames.Rope, (_, context) => (ulong)context * (ulong)c.RopeDims * 4),
+    ];
+
+    /// <summary>VRAM of one session's KV cache at <paramref name="contextSize"/> positions.</summary>
+    public static ulong SessionBytes(ModelConfig c, int contextSize) => GpuKvLayer.BytesFor(contextSize, c.KvDim);
 
     public IKvLayer CreateKvLayer(int capacity)
     {
@@ -164,7 +195,7 @@ public sealed class GpuAttnBlock : IAttentionBlock
         wk.MatMul(k, b.Norm, n, b.K);
         wv.MatMul(k, b.Norm, n, b.V);
         k.QkNormRope(b.Q, b.K, b.V, qkNorm, b.RopeTable(kvCapacity), kCache, vCache, n, pos0, c.HeadCount,
-            c.HeadCountKv, c.HeadDim, c.RmsEps, GpuBackend.RoundQueryLikeCpu && n < 64);
+            c.HeadCountKv, c.HeadDim, c.RmsEps, GpuBackend.RoundsQuery(n));
         k.Attention(b.Q, kCache, vCache, b.Att, b.Partials, b.AttentionSlots, n, pos0, c.HeadCount, c.HeadCountKv,
             c.HeadDim);
         wo.MatMul(k, b.Att, n, b.Hidden, accumulate: true);
@@ -199,19 +230,26 @@ public sealed class GpuFfnBlock : IBlockExecutor
         _down = GpuWeight.Upload(backend, f, p + "ffn_down.weight", c.FeedForwardLength, c.EmbeddingLength);
     }
 
-    public static ulong WeightBytes(GgufFile f, ModelConfig c, int layer) =>
-        ArenaRequests(f, c, layer).Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
-
-    /// <summary>Weight-arena requests of this block in upload order (raw bytes).</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
+    /// <summary>The block's manifest: its weights in upload order and its decode kernels (norm, gate, up, silu,
+    /// down).</summary>
+    public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
     {
         string p = $"blk.{layer}.";
-        yield return (ulong)c.EmbeddingLength * 4;
-        foreach (string n in new[] { "ffn_gate", "ffn_up", "ffn_down" })
-        {
-            yield return (ulong)f.GetTensor(p + n + ".weight").ByteSize;
-        }
+        return BlockManifest.Of(5,
+        [
+            WeightSpec.Vectors(c.EmbeddingLength, p + c.FfnNormName),
+            WeightSpec.Matrix(f, p + "ffn_gate.weight"),
+            WeightSpec.Matrix(f, p + "ffn_up.weight"),
+            WeightSpec.Matrix(f, p + "ffn_down.weight"),
+        ]).As(WeightRole.DenseFfn);
     }
+
+    /// <summary>Scratch: the gate and up activations.</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
+    [
+        ScratchBuffer.PerToken(ScratchNames.Gate, c.FeedForwardLength),
+        ScratchBuffer.PerToken(ScratchNames.Up, c.FeedForwardLength),
+    ];
 
     public void Run(HiddenState hidden, in BlockContext ctx)
     {
