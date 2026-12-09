@@ -44,13 +44,13 @@ Any disk works, but an NVMe SSD is recommended.
 - **If it doesn't**, MoE experts are read from disk during decode, and disk speed sets the pace.
 
 The table below covers Qwen3-30B-A3B with its 17 GB of experts squeezed into a smaller RAM arena (`--ram-budget`).
-- The SATA column is measured.
+- The SATA column and the all-in-RAM baseline (`--hog 12`, about a 4 GB card) are measured; the percentages are the slowdown against that baseline.
 - The other columns are estimates from the bytes read per token (65 MiB at 8 GB, 268 MiB at 4 GB) plus the compute time measured alongside.
 
-| RAM for experts | HDD (est.) | SATA SSD, 560 MB/s | NVMe PCIe 3, ~3 GB/s (est.) | NVMe PCIe 4, ~6 GB/s (est.) |
-|---|---|---|---|---|
-| 8 GB | ~1-1.5 tok/s | 5.0 tok/s | ~10 tok/s | ~11 tok/s |
-| 4 GB | ~0.3 tok/s | 1.6 tok/s | ~4.5-5 tok/s | ~6 tok/s |
+| RAM for experts | All experts in RAM (no disk reads) | HDD (est.) | SATA SSD, 560 MB/s | NVMe PCIe 3, ~3 GB/s (est.) | NVMe PCIe 4, ~6 GB/s (est.) |
+|---|---|---|---|---|---|
+| 8 GB | 19 tok/s | ~1-1.5 tok/s (−93%) | 5.0 tok/s (−73%) | ~10 tok/s (−47%) | ~11 tok/s (−42%) |
+| 4 GB | 19 tok/s | ~0.3 tok/s (−98%) | 1.6 tok/s (−92%) | ~4.5-5 tok/s (−75%) | ~6 tok/s (−68%) |
 
 ## Performance
 
