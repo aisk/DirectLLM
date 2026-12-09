@@ -272,16 +272,20 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         Assert.True(MaxDiff(full, incremental) < 1e-3f, $"max diff {MaxDiff(full, incremental)}");
     }
 
-    /// <summary>Qwen4 has no GPU path yet: a GPU request runs on the CPU, with a note.</summary>
+    /// <summary>The tiny model's 8-wide residual is below the GPU kernels' row granularity: a GPU request fails
+    /// with the reason, auto falls back to the CPU (<see cref="Qwen4GpuTests"/> runs a GPU-sized one).</summary>
     [SkippableFact]
-    public void GpuRequestRunsOnTheCpu()
+    [Trait("Category", "Gpu")]
+    public void TooNarrowForTheGpu()
     {
         TestModels.Require(TestModels.Qwen4Tiny);
-        var log = new List<string>();
-        using Engine e = Engine.Load(TestModels.Qwen4Tiny,
-            new EngineOptions { ContextSize = 256, BatchSize = 64, Backend = ComputeBackend.Gpu, Log = log.Add });
-        Assert.Equal(ComputeBackend.Cpu, e.Backend);
-        Assert.Contains(log, l => l.Contains("runs on the CPU only", StringComparison.Ordinal));
+        GpuGate.Require();
+        var e = Assert.Throws<NotSupportedException>(() => Engine.Load(TestModels.Qwen4Tiny,
+            new EngineOptions { ContextSize = 256, BatchSize = 64, Backend = ComputeBackend.Gpu, Log = _ => { } }));
+        Assert.Contains("is not a multiple of 32", e.Message, StringComparison.Ordinal);
+        using Engine auto = Engine.Load(TestModels.Qwen4Tiny,
+            new EngineOptions { ContextSize = 256, BatchSize = 64, Backend = ComputeBackend.Auto, Log = _ => { } });
+        Assert.Equal(ComputeBackend.Cpu, auto.Backend);
     }
 
     /// <summary>Qwen4-35B-A3B Q4_K_M (bartowski) on the CPU against llama.cpp on the CPU. Slow (the file is 37 GB and

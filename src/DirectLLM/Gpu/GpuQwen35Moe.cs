@@ -15,6 +15,9 @@ public sealed class GpuSharedExpertBlock : IBlockExecutor
     private readonly GpuBufferRange _gateInp;
     private readonly GpuWeight _gate, _up, _down;
 
+    // Qwen4: no norm (the mixer leaves the input in Norm); the output goes to Y (see Run).
+    private readonly bool _qwen4;
+
     public int Layer { get; }
     public BlockKind Kind => BlockKind.Moe;
     public string Device => "gpu";
@@ -31,7 +34,11 @@ public sealed class GpuSharedExpertBlock : IBlockExecutor
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
         int nEmbd = c.EmbeddingLength, nff = c.SharedExpertFeedForwardLength;
-        _norm = backend.UploadVectors(f, p + "ffn_norm", nEmbd, p + c.FfnNormName);
+        _qwen4 = c.IsQwen4;
+        if (!_qwen4)
+        {
+            _norm = backend.UploadVectors(f, p + "ffn_norm", nEmbd, p + c.FfnNormName);
+        }
         _gateInp = backend.UploadVectors(f, p + "ffn_gate_inp_shexp", nEmbd, p + "ffn_gate_inp_shexp.weight");
         _gate = GpuWeight.Upload(backend, f, p + "ffn_gate_shexp.weight", nEmbd, nff);
         _up = GpuWeight.Upload(backend, f, p + "ffn_up_shexp.weight", nEmbd, nff);
@@ -42,7 +49,10 @@ public sealed class GpuSharedExpertBlock : IBlockExecutor
     public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
     {
         string p = $"blk.{layer}.";
-        yield return (ulong)c.EmbeddingLength * 4;
+        if (!c.IsQwen4)
+        {
+            yield return (ulong)c.EmbeddingLength * 4;
+        }
         yield return (ulong)c.EmbeddingLength * 4;
         foreach (string n in new[] { "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp" })
         {
@@ -64,11 +74,22 @@ public sealed class GpuSharedExpertBlock : IBlockExecutor
         int nEmbd = c.EmbeddingLength, nff = c.SharedExpertFeedForwardLength;
         GpuKernels k = _b.Kernels;
         _b.EnsureOnGpu(hidden);
-        k.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
+        if (!_qwen4)
+        {
+            k.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
+        }
         _gate.MatMul(k, _b.Norm, n, _b.Gate);
         _up.MatMul(k, _b.Norm, n, _b.Up);
         k.SiluMul(_b.Gate, _b.Up, n * nff);
         k.ShexpScale(_b.Norm, _gateInp, _b.Gate, n, nEmbd, nff);
+        if (_qwen4)
+        {
+            // Y = shared expert, then the routed experts add to it.
+            _down.MatMul(k, _b.Gate, n, _b.Y!);
+            _moe.Run(hidden, ctx);
+            hidden.MarkOnDevice(_b);
+            return;
+        }
         _moe.Run(hidden, ctx); // overwrites Norm, adds the routed experts to Hidden
         _down.MatMul(k, _b.Gate, n, _b.Hidden, accumulate: true);
         hidden.MarkOnDevice(_b);

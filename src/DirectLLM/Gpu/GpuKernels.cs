@@ -47,7 +47,8 @@ public sealed partial class GpuKernels
     {
         MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
         MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnNormGate,
-        GatedQkNormRope, SigmoidGate, ShexpScale,
+        GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
+        QsaSelect, PleGate, PleConv,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -73,9 +74,9 @@ public sealed partial class GpuKernels
         KernelId.Gemm => _gpu.GetKernel("gemm.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
             ("ACC", k.D), ("SPLITK", k.E))),
         KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
-        KernelId.RmsNorm => _gpu.GetKernel("rmsnorm.hlsl"),
+        KernelId.RmsNorm => k.A > 1 ? _gpu.GetKernel("rmsnorm.hlsl", Defines(("GROUPS", k.A))) : _gpu.GetKernel("rmsnorm.hlsl"),
         KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", Defines(("HD", k.A))),
-        KernelId.Attn => _gpu.GetKernel("attn.hlsl", Defines(("HD", k.A))),
+        KernelId.Attn => _gpu.GetKernel("attn.hlsl", k.B != 0 ? Defines(("HD", k.A), ("SPARSE", 1)) : Defines(("HD", k.A))),
         KernelId.AttnCombine => _gpu.GetKernel("attn_combine.hlsl", Defines(("HD", k.A))),
         KernelId.SiluMul => _gpu.GetKernel("silu_mul.hlsl"),
         KernelId.MoeTopK => _gpu.GetKernel("moe_topk.hlsl"),
@@ -97,10 +98,11 @@ public sealed partial class GpuKernels
         KernelId.GdnPrep => _gpu.GetKernel("gdn_prep.hlsl", Defines(("D", k.A))),
         KernelId.GdnRecurrent => _gpu.GetKernel("gdn_recurrent.hlsl", Defines(("D", k.A), ("LANES", k.B))),
         KernelId.ShexpScale => _gpu.GetKernel("shexp_scale.hlsl"),
-        KernelId.GdnNormGate => _gpu.GetKernel("gdn_norm_gate.hlsl", Defines(("D", k.A))),
+        KernelId.GdnNormGate => _gpu.GetKernel("gdn_norm_gate.hlsl",
+            k.B != 0 ? Defines(("D", k.A), ("SIGMOID", 1)) : Defines(("D", k.A))),
         KernelId.GatedQkNormRope => _gpu.GetKernel("gated_qk_norm_rope.hlsl", Defines(("HD", k.A), ("ROPE", k.B))),
         KernelId.SigmoidGate => _gpu.GetKernel("sigmoid_gate.hlsl"),
-        _ => throw new ArgumentOutOfRangeException(nameof(k)),
+        _ => BuildQwen4(k),
     };
 
     /// <summary>Weight types with GPU matvec/GEMM kernels.</summary>
@@ -325,17 +327,26 @@ public sealed partial class GpuKernels
 
     /// <summary>Y[r] = rms_norm(X[row0 + r]) * w for r in [0, rows).</summary>
     public void RmsNorm(GpuBufferRange x, GpuBufferRange w, GpuBufferRange y, int rows, int dim, float eps,
-        int row0 = 0)
+        int row0 = 0) => RmsNormGrouped(x, w, y, rows, dim, eps, row0, groups: 1);
+
+    /// <summary>Y[r] = rms_norm(X[row0 + r]) * w[(row0 + r) % groups] for r in [0, rows): Qwen4's per-stream norm of
+    /// the hyper-connection residual (w is [groups][dim]).</summary>
+    public void RmsNormGrouped(GpuBufferRange x, GpuBufferRange w, GpuBufferRange y, int rows, int dim, float eps,
+        int row0, int groups)
     {
         if (dim % 4 != 0 || rows <= 0 || rows > 65535 || row0 < 0)
         {
             throw new ArgumentException($"rmsnorm: rows {rows}, dim {dim} (multiple of 4), row0 {row0}");
         }
         x.Require((ulong)(row0 + rows) * (ulong)dim * 4, "rmsnorm X");
-        w.Require((ulong)dim * 4, "rmsnorm w");
+        if (groups < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(groups));
+        }
+        w.Require((ulong)groups * (ulong)dim * 4, "rmsnorm w");
         y.Require((ulong)rows * (ulong)dim * 4, "rmsnorm Y");
-        using GpuDevice.TimingScope region = Region("rmsnorm");
-        _gpu.Dispatch(Kernel(KernelId.RmsNorm), (uint)rows, 1, 1,
+        using GpuDevice.TimingScope region = Region(groups > 1 ? "hc_norm" : "rmsnorm");
+        _gpu.Dispatch(Kernel(KernelId.RmsNorm, groups), (uint)rows, 1, 1,
             [(uint)dim, BitConverter.SingleToUInt32Bits(eps), (uint)row0], [x, w], [y]);
     }
 
@@ -493,7 +504,7 @@ public sealed partial class GpuKernels
         using GpuDevice.TimingScope region = Region("attention");
         _gpu.Dispatch(Kernel(KernelId.Attn, hd), (uint)nHead, (uint)chunks, (uint)n,
             [(uint)nHead, (uint)(nHead / nKv), (uint)pos0, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
-                BitConverter.SingleToUInt32Bits(scale)],
+                BitConverter.SingleToUInt32Bits(scale), 0u],
             [q, kCache, vCache], [part]);
         _gpu.Dispatch(Kernel(KernelId.AttnCombine, hd), (uint)nHead, (uint)n, 1,
             [(uint)nHead, (uint)chunks, (uint)qDim], [part], [output]);

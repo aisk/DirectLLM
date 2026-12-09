@@ -34,6 +34,18 @@ public static class TestModels
     /// embedding is wider than n_embd), so the llama.cpp parity of the tiny model runs on this one.</summary>
     public static string Qwen4TinyNoPle => Path.Combine(ModelsDir, "tiny-qwen4-moe", "tiny-qwen4-moe-x64-nople.gguf");
 
+    /// <summary>A GPU-sized tiny Qwen4 (n_embd 256, hyper-connection low rank 32, an 8 x 32 n-gram embedding; Q8_0,
+    /// BF16, F16 and Q5_0 tensors like the 35B) with random weights, from <see cref="Qwen4Tiny"/>'s metadata
+    /// (Data/gen_qwen4_wide.py). llama.cpp loads it with its PLE layer.</summary>
+    public static string Qwen4Wide => Path.Combine(ModelsDir, "tiny-qwen4-moe", "tiny-qwen4-wide.gguf");
+
+    /// <summary><see cref="Qwen4Wide"/> without its PLE layer.</summary>
+    public static string Qwen4WideNoPle => Path.Combine(ModelsDir, "tiny-qwen4-moe", "tiny-qwen4-wide-nople.gguf");
+
+    /// <summary><see cref="Qwen4Wide"/> with F32 matrices (the embedding and n-gram table stay quantized): the CPU
+    /// path multiplies in fp32 like the GPU, so the two compare tightly.</summary>
+    public static string Qwen4WideF32 => Path.Combine(ModelsDir, "tiny-qwen4-moe", "tiny-qwen4-wide-f32.gguf");
+
     /// <summary>bartowski/Qwen_Qwen4-35B-A3B-GGUF, Q4_K_M (qwen4exp: hyper-connections, QSA, a 14 GB n-gram table).</summary>
     public static string Qwen4_35B_A3B => Path.Combine(ModelsDir, "Qwen4-35B-A3B-Q4_K_M.gguf");
 

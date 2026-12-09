@@ -34,7 +34,9 @@ public sealed unsafe class GpuMoeShared : IDisposable
         }
         MaxSlotBytes = maxSlot;
         Compute = new CpuExpertCompute(cpu);
-        if (store is null && (options.Mode == ExpertMode.Cpu ||
+        // The warmer predicts the next layer's experts from its FFN norm and router; Qwen4 has no FFN norm (its
+        // mixer gives the input), so it runs without one.
+        if (store is null && !c.IsQwen4 && (options.Mode == ExpertMode.Cpu ||
                               (options.Mode == ExpertMode.Cache && options.DecodeMissPolicy == ExpertMissPolicy.Cpu)))
         {
             Warmer = new ExpertWarmer(cpu, file, gpuLayers, Stats);

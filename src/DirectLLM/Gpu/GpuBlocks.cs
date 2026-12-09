@@ -3,7 +3,8 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Gpu;
 
-/// <summary>A weight matrix resident in the GPU weight arena (GGUF layout).</summary>
+/// <summary>A weight matrix resident in the GPU weight arena (GGUF layout). BF16 matrices (Qwen4's indexer
+/// projections and output mixer) are widened to F32 on upload: exact, and they are small.</summary>
 public readonly record struct GpuWeight(string Name, GgmlType Type, int Cols, int Rows, GpuBufferRange Range)
 {
     public static GpuWeight Upload(GpuBackend b, GgufFile f, string name, int cols, int rows)
@@ -14,18 +15,27 @@ public readonly record struct GpuWeight(string Name, GgmlType Type, int Cols, in
             throw new InvalidDataException($"{name}: expected {cols}x{rows}, got [{string.Join(", ", t.Dims)}]");
         }
         CheckSupported(t, cols);
+        if (t.Type == GgmlType.BF16)
+        {
+            return new GpuWeight(name, GgmlType.F32, cols, rows, b.UploadAsF32(f, t));
+        }
         return new GpuWeight(name, t.Type, cols, rows, b.UploadTensor(f, t));
     }
 
+    /// <summary>Arena bytes of <paramref name="t"/> as <see cref="Upload"/> stores it (BF16 widened to F32).</summary>
+    public static ulong UploadBytes(GgufTensor t) =>
+        t.Type == GgmlType.BF16 ? (ulong)t.ElementCount * 4 : (ulong)t.ByteSize;
+
     public static void CheckSupported(GgufTensor t, int cols)
     {
-        if (!GpuKernels.SupportsMatMul(t.Type))
+        GgmlType type = t.Type == GgmlType.BF16 ? GgmlType.F32 : t.Type;
+        if (!GpuKernels.SupportsMatMul(type))
         {
-            throw new NotSupportedException($"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, Q8_0, Q4_K, Q5_K, Q6_K)");
+            throw new NotSupportedException($"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K)");
         }
-        if (cols % GpuKernels.RowGranularity(t.Type) != 0)
+        if (cols % GpuKernels.RowGranularity(type) != 0)
         {
-            throw new NotSupportedException($"{t.Name}: row length {cols} is not a multiple of {GpuKernels.RowGranularity(t.Type)}");
+            throw new NotSupportedException($"{t.Name}: row length {cols} is not a multiple of {GpuKernels.RowGranularity(type)}");
         }
     }
 

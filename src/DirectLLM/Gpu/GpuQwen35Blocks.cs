@@ -58,12 +58,14 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
 {
     private readonly GpuBackend _b;
     private readonly GpuBuffer _live;
-    private readonly List<(int Position, GpuBuffer Data, ulong Epoch)> _checkpoints = new();
+    private readonly List<(int Position, GpuBuffer Data, ulong Epoch, int[] Host)> _checkpoints = new();
     private readonly Stack<GpuBuffer> _spare = new();
     private readonly List<GpuBuffer> _owned = new();
     private readonly ulong _bytes;
     private readonly ulong _convBytes;
+    private readonly ulong _stateBytes;
     private readonly int _layer;
+    private readonly int[] _host;
     private ulong _liveEpoch;
     private bool _liveLost;
 
@@ -83,19 +85,27 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     /// <summary>True after discarded work wrote the live state: it no longer holds <see cref="Position"/> tokens.</summary>
     public bool LiveStateLost => _liveLost;
 
-    /// <summary>Bytes of one copy of the state (conv history + delta state).</summary>
-    public static ulong BytesFor(LinearAttentionConfig c) => (ulong)(c.ConvStateFloats + c.StateFloats) * 4;
+    /// <summary>Bytes of one copy of the state (conv history + delta state, then <paramref name="extraFloats"/>).</summary>
+    public static ulong BytesFor(LinearAttentionConfig c, long extraFloats = 0) =>
+        (ulong)(c.ConvStateFloats + c.StateFloats + extraFloats) * 4;
 
     /// <summary>VRAM of one layer: the live state and <see cref="DeltaNetStateLayer.MaxCheckpoints"/> snapshots.</summary>
-    public static ulong TotalBytesFor(LinearAttentionConfig c) => BytesFor(c) * (1 + DeltaNetStateLayer.MaxCheckpoints);
+    public static ulong TotalBytesFor(LinearAttentionConfig c, long extraFloats = 0) =>
+        BytesFor(c, extraFloats) * (1 + DeltaNetStateLayer.MaxCheckpoints);
 
-    public GpuDeltaNetStateLayer(GpuBackend backend, int layer, int capacity, LinearAttentionConfig config)
+    /// <param name="extraFloats">More recurrent state of the same layer in VRAM after the delta state (Qwen4's
+    /// n-gram conv history, <see cref="Extra"/>), zeroed on reset and checkpointed with it.</param>
+    /// <param name="hostInts">Host-side state checkpointed with it (Qwen4's last token ids, <see cref="Host"/>).</param>
+    public GpuDeltaNetStateLayer(GpuBackend backend, int layer, int capacity, LinearAttentionConfig config,
+        long extraFloats = 0, int hostInts = 0)
     {
         _b = backend;
         _layer = layer;
         Capacity = capacity;
         _convBytes = (ulong)config.ConvStateFloats * 4;
-        _bytes = BytesFor(config);
+        _stateBytes = (ulong)config.StateFloats * 4;
+        _host = new int[hostInts];
+        _bytes = BytesFor(config, extraFloats);
         try
         {
             _live = Own(backend.Device.CreateBuffer(_bytes, GpuBufferKind.Device, $"gdn.{layer}.state"));
@@ -147,7 +157,14 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     public GpuBufferRange Conv => _live.Slice(0, _convBytes);
 
     /// <summary>The delta state of the live state.</summary>
-    public GpuBufferRange State => _live.Slice(_convBytes, _bytes - _convBytes);
+    public GpuBufferRange State => _live.Slice(_convBytes, _stateBytes);
+
+    /// <summary>The extra state after the delta state (see the constructor).</summary>
+    public GpuBufferRange Extra => _live.Slice(_convBytes + _stateBytes, _bytes - _convBytes - _stateBytes);
+
+    /// <summary>The host-side state of the live state (see the constructor), zeroed on reset; restored with the
+    /// checkpoints.</summary>
+    public Span<int> Host => _host;
 
     /// <summary>Called by the block before it records work on the live state. A live state lost with discarded work
     /// is restored first when that is possible at <see cref="Position"/> (0 or a checkpoint there, e.g. a discarded
@@ -197,7 +214,7 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
             _checkpoints.RemoveAt(0);
         }
         _b.Device.Copy(buffer.Slice(0, _bytes), _live.Slice(0, _bytes));
-        _checkpoints.Add((Position, buffer, _b.Device.OpenEpoch));
+        _checkpoints.Add((Position, buffer, _b.Device.OpenEpoch, (int[])_host.Clone()));
         _checkpoints.Sort((a, b) => a.Position.CompareTo(b.Position));
     }
 
@@ -224,6 +241,7 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
             if (length == 0)
             {
                 _b.Kernels.Zero(_live.Slice(0, _live.Size));
+                Array.Clear(_host);
             }
             else
             {
@@ -234,6 +252,7 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
                         $"Recurrent state at {Position} has no checkpoint at {length} (use KvCache.Truncate)");
                 }
                 _b.Device.Copy(_live.Slice(0, _bytes), _checkpoints[at].Data.Slice(0, _bytes));
+                _checkpoints[at].Host.CopyTo(_host, 0);
             }
             Position = length;
             _liveLost = false;
@@ -258,7 +277,8 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
         }
         Position = 0;
         _liveLost = false;
-        foreach ((_, GpuBuffer data, _) in _checkpoints)
+        Array.Clear(_host);
+        foreach ((_, GpuBuffer data, _, _) in _checkpoints)
         {
             _spare.Push(data);
         }
@@ -288,13 +308,16 @@ public sealed class GpuDeltaNetBlock : IAttentionBlock
     private readonly LinearAttentionConfig _lc;
     private readonly GpuBufferRange _attnNorm, _taps, _params, _ssmNorm;
     private readonly GpuWeight _wQkv, _wZ, _wBeta, _wAlpha, _wOut;
-    private readonly bool _fusedQkvz, _fusedBa;
+    private readonly bool _fusedQkvz, _fusedBa, _qwen4;
 
     public int Layer { get; }
     public BlockKind Kind => BlockKind.Attention;
     public string Device => "gpu";
 
-    public GpuDeltaNetBlock(GpuBackend backend, GgufFile f, int layer)
+    /// <param name="qwen4">Qwen4's variant: no attn_norm (the hyper-connection mixer leaves the input in
+    /// <see cref="GpuBackend.Norm"/>), a sigmoid output gate, and the output written to <see cref="GpuBackend.Y"/>
+    /// instead of added to the hidden state (see <see cref="Record"/>).</param>
+    public GpuDeltaNetBlock(GpuBackend backend, GgufFile f, int layer, bool qwen4 = false)
     {
         _b = backend;
         Layer = layer;
@@ -304,7 +327,11 @@ public sealed class GpuDeltaNetBlock : IAttentionBlock
         CheckShapes(lc);
         string p = $"blk.{layer}.";
         int nEmbd = c.EmbeddingLength, channels = lc.ConvChannels, hv = lc.ValueHeads;
-        _attnNorm = backend.UploadVectors(f, p + "attn_norm", nEmbd, p + "attn_norm.weight");
+        _qwen4 = qwen4;
+        if (!qwen4)
+        {
+            _attnNorm = backend.UploadVectors(f, p + "attn_norm", nEmbd, p + "attn_norm.weight");
+        }
         if (f.FindTensor(p + "attn_qkv_gate.weight") is not null)
         {
             _fusedQkvz = true;
@@ -348,7 +375,10 @@ public sealed class GpuDeltaNetBlock : IAttentionBlock
     {
         LinearAttentionConfig lc = c.Linear!;
         string p = $"blk.{layer}.";
-        yield return (ulong)c.EmbeddingLength * 4;
+        if (!c.IsQwen4)
+        {
+            yield return (ulong)c.EmbeddingLength * 4;
+        }
         foreach (string n in new[] { "attn_qkv_gate", "attn_qkv", "attn_gate", "ssm_beta_alpha", "ssm_beta", "ssm_alpha" })
         {
             if (f.FindTensor(p + n + ".weight") is { } t)
@@ -379,20 +409,26 @@ public sealed class GpuDeltaNetBlock : IAttentionBlock
         }
         _b.EnsureOnGpu(hidden);
         st.BeginUpdate();
-        Record(n, st.Conv, st.State);
+        Record(n, st.Conv, st.State, _b.Hidden);
         hidden.MarkOnDevice(_b);
         // Prompt batches leave a checkpoint behind (KvCache.Truncate can return to it); decode steps do not.
         st.Advance(n, checkpoint: ctx.Checkpoint);
     }
 
-    private void Record(int n, GpuBufferRange convState, GpuBufferRange state)
+    /// <summary>Records the layer for <paramref name="n"/> tokens over the given state. Qwen3.5: normalizes
+    /// <see cref="GpuBackend.Hidden"/> and adds the output into <paramref name="output"/> (the hidden state). Qwen4:
+    /// reads the mixed input from <see cref="GpuBackend.Norm"/> and writes the output to <paramref name="output"/>.</summary>
+    internal void Record(int n, GpuBufferRange convState, GpuBufferRange state, GpuBufferRange output)
     {
         GpuBackend b = _b;
         ModelConfig c = b.Config;
         LinearAttentionConfig lc = _lc;
         GpuKernels k = b.Kernels;
         int channels = lc.ConvChannels, valueDim = lc.ValueDim, hv = lc.ValueHeads;
-        k.RmsNorm(b.Hidden, _attnNorm, b.Norm, n, c.EmbeddingLength, c.RmsEps);
+        if (!_qwen4)
+        {
+            k.RmsNorm(b.Hidden, _attnNorm, b.Norm, n, c.EmbeddingLength, c.RmsEps);
+        }
         int xStride, zStride, zOffset;
         GpuBuffer qkvz = b.Qkvz!, ba = b.Ba!;
         _wQkv.MatMul(k, b.Norm, n, qkvz);
@@ -416,8 +452,8 @@ public sealed class GpuDeltaNetBlock : IAttentionBlock
         k.GdnConv(qkvz, xStride, _taps, convState, b.Conv!, n, channels, lc.ConvKernel);
         k.GdnPrep(ba, _fusedBa, _params, b.Conv!, b.Gb!, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
         k.GdnRecurrent(b.Conv!, b.Gb!, state, b.Core!, n, lc.KeyHeads, hv, lc.HeadDim, channels);
-        k.GdnNormGate(qkvz, zStride, zOffset, _ssmNorm, b.Core!, n, hv, lc.HeadDim, c.RmsEps);
-        _wOut.MatMul(k, b.Core!, n, b.Hidden, accumulate: true);
+        k.GdnNormGate(qkvz, zStride, zOffset, _ssmNorm, b.Core!, n, hv, lc.HeadDim, c.RmsEps, sigmoid: _qwen4);
+        _wOut.MatMul(k, b.Core!, n, output, accumulate: !_qwen4);
     }
 
     public void Dispose()

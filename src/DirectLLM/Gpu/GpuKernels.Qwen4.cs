@@ -1,0 +1,289 @@
+namespace DirectLLM.Gpu;
+
+// GpuKernels: Qwen4 (qwen4exp) kernels: the hyper-connection mixer and combine, the QSA indexer (raw keys, pooled keys,
+// queries, scores, selection) and sparse attention, and the PLE n-gram embedding's gate and dilated conv.
+public sealed partial class GpuKernels
+{
+    private ComputeKernel BuildQwen4(KernelKey k) => k.Id switch
+    {
+        KernelId.HcLo => _gpu.GetKernel("hc_lo.hlsl"),
+        KernelId.HcMix => _gpu.GetKernel("hc_mix.hlsl"),
+        KernelId.HcCombine => _gpu.GetKernel("hc_combine.hlsl"),
+        KernelId.QsaStore => _gpu.GetKernel("qsa_store.hlsl", Defines(("D", k.A))),
+        KernelId.QsaPool => _gpu.GetKernel("qsa_pool.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
+        KernelId.QsaQuery => _gpu.GetKernel("qsa_query.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
+        KernelId.QsaScore => _gpu.GetKernel("qsa_score.hlsl", Defines(("D", k.A), ("H", k.B))),
+        KernelId.QsaSelect => _gpu.GetKernel("qsa_select.hlsl"),
+        KernelId.PleGate => _gpu.GetKernel("ple_gate.hlsl"),
+        KernelId.PleConv => _gpu.GetKernel("ple_conv.hlsl", Defines(("K", k.A), ("DIL", k.B), ("ROUND", k.C))),
+        _ => throw new ArgumentOutOfRangeException(nameof(k)),
+    };
+
+    private static uint Bits(float f) => BitConverter.SingleToUInt32Bits(f);
+
+    // ------------------------------------------------------------ hyper-connections
+
+    /// <summary>LO[t][j] = silu(D[t * dStride + j] / hc) for <paramref name="n"/> tokens and j &lt; lr.</summary>
+    public void HcLo(GpuBufferRange d, int dStride, GpuBufferRange lo, int n, int lr, int hc)
+    {
+        if (n <= 0 || lr <= 0 || dStride < lr || hc <= 0)
+        {
+            throw new ArgumentException($"hc_lo: n {n}, lr {lr}, stride {dStride}, hc {hc}");
+        }
+        d.Require(((ulong)(n - 1) * (ulong)dStride + (ulong)lr) * 4, "hc_lo D");
+        lo.Require((ulong)n * (ulong)lr * 4, "hc_lo LO");
+        uint count = (uint)(n * lr);
+        (uint gx, uint gy) = Grid2((count + 255) / 256);
+        using GpuDevice.TimingScope region = Region("hc_lo");
+        _gpu.Dispatch(Kernel(KernelId.HcLo), gx, gy, 1, [count, (uint)lr, (uint)dStride, Bits(1.0f / hc), gx], [d],
+            [lo]);
+    }
+
+    /// <summary>M[t][i] = mean_s XN[t][s][i] * sigmoid(G[t][s][i]): the mixed block input of <paramref name="n"/>
+    /// tokens.</summary>
+    public void HcMix(GpuBufferRange xn, GpuBufferRange g, GpuBufferRange m, int n, int nEmbd, int hc)
+    {
+        if (n <= 0 || nEmbd % 4 != 0 || hc <= 0)
+        {
+            throw new ArgumentException($"hc_mix: n {n}, n_embd {nEmbd}, hc {hc}");
+        }
+        ulong wide = (ulong)n * (ulong)hc * (ulong)nEmbd * 4;
+        xn.Require(wide, "hc_mix XN");
+        g.Require(wide, "hc_mix G");
+        m.Require((ulong)n * (ulong)nEmbd * 4, "hc_mix M");
+        uint count = (uint)(n * nEmbd);
+        (uint gx, uint gy) = Grid2((count / 4 + 255) / 256);
+        using GpuDevice.TimingScope region = Region("hc_mix");
+        _gpu.Dispatch(Kernel(KernelId.HcMix), gx, gy, 1, [count, (uint)nEmbd, (uint)hc, Bits(1.0f / hc), gx], [xn, g],
+            [m]);
+    }
+
+    /// <summary>R[t][s] += Y[t] * 2 sigmoid(INJ[t * injStride + injOffset + s] / hc) for <paramref name="n"/>
+    /// tokens.</summary>
+    public void HcCombine(GpuBufferRange y, GpuBufferRange inj, int injStride, int injOffset, GpuBufferRange r, int n,
+        int nEmbd, int hc)
+    {
+        if (n <= 0 || n > 65535 || nEmbd % 4 != 0 || hc <= 0 || injOffset < 0 || injStride < injOffset + hc)
+        {
+            throw new ArgumentException($"hc_combine: n {n}, n_embd {nEmbd}, hc {hc}, inject {injOffset}/{injStride}");
+        }
+        y.Require((ulong)n * (ulong)nEmbd * 4, "hc_combine Y");
+        inj.Require(((ulong)(n - 1) * (ulong)injStride + (ulong)(injOffset + hc)) * 4, "hc_combine INJ");
+        r.Require((ulong)n * (ulong)hc * (ulong)nEmbd * 4, "hc_combine R");
+        using GpuDevice.TimingScope region = Region("hc_combine");
+        _gpu.Dispatch(Kernel(KernelId.HcCombine), (uint)((nEmbd / 4 + 255) / 256), (uint)n, 1,
+            [(uint)nEmbd, (uint)hc, (uint)injStride, (uint)injOffset, Bits(1.0f / hc)], [y, inj], [r]);
+    }
+
+    // ------------------------------------------------------------ QSA indexer
+
+    private static void CheckIndexerDim(int d, int ropeDims)
+    {
+        if (d < 32 || d > 512 || !System.Numerics.BitOperations.IsPow2(d) || ropeDims < 2 || ropeDims > d ||
+            ropeDims % 2 != 0)
+        {
+            throw new ArgumentException($"QSA indexer: head dim {d} (a power of two from 32 to 512), rope {ropeDims}");
+        }
+    }
+
+    /// <summary>RAW[pos0 + t] = fp16(K[t]) for <paramref name="n"/> tokens (raw indexer keys).</summary>
+    public void QsaStore(GpuBufferRange k, GpuBufferRange raw, int n, int pos0, int d)
+    {
+        CheckIndexerDim(d, 2);
+        if (n <= 0 || n > 65535 || pos0 < 0)
+        {
+            throw new ArgumentException($"qsa_store: n {n}, pos0 {pos0}");
+        }
+        k.Require((ulong)n * (ulong)d * 4, "qsa_store K");
+        raw.Require((ulong)(pos0 + n) * (ulong)d * 2, "qsa_store RAW");
+        using GpuDevice.TimingScope region = Region("qsa_store");
+        _gpu.Dispatch(Kernel(KernelId.QsaStore, d), (uint)n, 1, 1, [(uint)pos0], [k], [raw]);
+    }
+
+    /// <summary>The pooled keys of pools [pool0, pool0 + count): fp16(rope(rms_norm(mean of the pool's raw keys) *
+    /// kNorm, the pool's first position)).</summary>
+    public void QsaPool(GpuBufferRange raw, GpuBufferRange kNorm, GpuBufferRange rope, GpuBufferRange pooled,
+        int pool0, int count, int ratio, int d, int ropeDims, float eps)
+    {
+        CheckIndexerDim(d, ropeDims);
+        if (count <= 0 || count > 65535 || pool0 < 0 || ratio < 1)
+        {
+            throw new ArgumentException($"qsa_pool: pools {pool0}+{count}, ratio {ratio}");
+        }
+        ulong end = (ulong)(pool0 + count);
+        raw.Require(end * (ulong)ratio * (ulong)d * 2, "qsa_pool RAW");
+        kNorm.Require((ulong)d * 4, "qsa_pool k_norm");
+        rope.Require(((end - 1) * (ulong)ratio + 1) * (ulong)ropeDims * 4, "qsa_pool rope");
+        pooled.Require(end * (ulong)d * 2, "qsa_pool POOLED");
+        using GpuDevice.TimingScope region = Region("qsa_pool");
+        _gpu.Dispatch(Kernel(KernelId.QsaPool, d, ropeDims), (uint)count, 1, 1, [(uint)pool0, (uint)ratio, Bits(eps)],
+            [raw, kNorm, rope], [pooled]);
+    }
+
+    /// <summary>Indexer queries in place: Q[t][h] = rope(rms_norm(Q[t][h]) * qNorm, pos0 + t).</summary>
+    public void QsaQuery(GpuBufferRange q, GpuBufferRange qNorm, GpuBufferRange rope, int n, int pos0, int heads,
+        int d, int ropeDims, float eps)
+    {
+        CheckIndexerDim(d, ropeDims);
+        if (n <= 0 || n > 65535 || heads <= 0 || heads > 65535 || pos0 < 0)
+        {
+            throw new ArgumentException($"qsa_query: n {n}, heads {heads}, pos0 {pos0}");
+        }
+        q.Require((ulong)n * (ulong)heads * (ulong)d * 4, "qsa_query Q");
+        qNorm.Require((ulong)d * 4, "qsa_query q_norm");
+        rope.Require((ulong)(pos0 + n) * (ulong)ropeDims * 4, "qsa_query rope");
+        using GpuDevice.TimingScope region = Region("qsa_query");
+        _gpu.Dispatch(Kernel(KernelId.QsaQuery, d, ropeDims), (uint)heads, (uint)n, 1,
+            [(uint)heads, (uint)pos0, Bits(eps)], [qNorm, rope], [q]);
+    }
+
+    /// <summary>S[t][p] = sum_h relu(Q[t][h] . POOLED[p]) * scale for the pools token t sees
+    /// (p &lt; (pos0 + t + 1) / ratio); S rows are <paramref name="stride"/> floats.</summary>
+    public void QsaScore(GpuBufferRange q, GpuBufferRange pooled, GpuBufferRange s, int n, int pos0, int ratio,
+        int heads, int d, int stride, float scale)
+    {
+        CheckIndexerDim(d, 2);
+        int maxVisible = (pos0 + n) / ratio;
+        if (n <= 0 || n > 65535 || heads is <= 0 or > 8 || ratio < 1 || stride < maxVisible || maxVisible <= 0)
+        {
+            throw new ArgumentException($"qsa_score: n {n}, heads {heads}, ratio {ratio}, stride {stride}");
+        }
+        q.Require((ulong)n * (ulong)heads * (ulong)d * 4, "qsa_score Q");
+        pooled.Require((ulong)maxVisible * (ulong)d * 2, "qsa_score POOLED");
+        s.Require((ulong)n * (ulong)stride * 4, "qsa_score S");
+        using GpuDevice.TimingScope region = Region("qsa_score");
+        _gpu.Dispatch(Kernel(KernelId.QsaScore, d, heads), (uint)((maxVisible + 63) / 64), (uint)n, 1,
+            [(uint)pos0, (uint)ratio, (uint)stride, Bits(scale)], [q, pooled], [s]);
+    }
+
+    /// <summary>Cells per token of a QSA selection: <paramref name="top"/> pools of <paramref name="ratio"/> plus the
+    /// incomplete pool (at most ratio - 1 cells).</summary>
+    public static int QsaSelectionStride(int top, int ratio) => top * ratio + ratio - 1;
+
+    /// <summary>Per token, the cells it attends to into SEL [n][selStride] (ascending) and their count into CNT [n]:
+    /// all of [0, pos] while it sees at most <paramref name="top"/> pools, else the top pools by score (ties keep the
+    /// lower pool) expanded to their cells, then the incomplete pool. Reads the scores of
+    /// <see cref="QsaScore"/>.</summary>
+    public void QsaSelect(GpuBufferRange s, GpuBufferRange sel, GpuBufferRange cnt, int n, int pos0, int ratio,
+        int top, int stride, int selStride)
+    {
+        // A dense token writes pos + 1 <= (top + 1) * ratio - 1 cells, which is the selection stride; a sparse one
+        // reads the scores of its (pos + 1) / ratio pools.
+        bool sparse = (pos0 + n) / ratio > top;
+        if (n <= 0 || n > 65535 || ratio < 1 || top < 1 || pos0 < 0 || selStride < QsaSelectionStride(top, ratio) ||
+            (sparse && stride < (pos0 + n) / ratio))
+        {
+            throw new ArgumentException($"qsa_select: n {n}, ratio {ratio}, top {top}, strides {stride}/{selStride}");
+        }
+        s.Require((ulong)n * (ulong)Math.Max(1, stride) * 4, "qsa_select S");
+        sel.Require((ulong)n * (ulong)selStride * 4, "qsa_select SEL");
+        cnt.Require((ulong)n * 4, "qsa_select CNT");
+        using GpuDevice.TimingScope region = Region("qsa_select");
+        _gpu.Dispatch(Kernel(KernelId.QsaSelect), (uint)n, 1, 1,
+            [(uint)pos0, (uint)ratio, (uint)top, (uint)stride, (uint)selStride], [s], [sel, cnt]);
+    }
+
+    /// <summary>GQA attention of <paramref name="n"/> rotated queries over the cells each one selected
+    /// (<see cref="QsaSelect"/>: SEL [n][selStride], CNT [n]), split into chunks of the selection and merged like
+    /// <see cref="Attention"/>. Long batches run as several token slices within <see cref="AttentionWorkBudget"/>.</summary>
+    public void SparseAttention(GpuBufferRange q, GpuBufferRange kCache, GpuBufferRange vCache, GpuBufferRange sel,
+        GpuBufferRange cnt, int selStride, GpuBufferRange output, GpuBufferRange partials, int maxSlots, int n,
+        int nHead, int nKv, int hd, int capacity)
+    {
+        if (hd is not (64 or 128 or 256) || nHead % nKv != 0 || n <= 0 || n > 65535 || selStride <= 0)
+        {
+            throw new ArgumentException($"sparse attention: head_dim {hd} (64/128/256), heads {nHead}/{nKv}, n {n}");
+        }
+        ulong qDim = (ulong)nHead * (ulong)hd, kvDim = (ulong)nKv * (ulong)hd;
+        q.Require((ulong)n * qDim * 4, "attention Q");
+        kCache.Require((ulong)capacity * kvDim * 2, "K cache");
+        vCache.Require((ulong)capacity * kvDim * 2, "V cache");
+        sel.Require((ulong)n * (ulong)selStride * 4, "attention SEL");
+        cnt.Require((ulong)n * 4, "attention CNT");
+        output.Require((ulong)n * qDim * 4, "attention out");
+        float scale = 1.0f / MathF.Sqrt(hd);
+        int perSlice = (int)Math.Clamp(AttentionWorkBudget / Math.Max(1L, (long)selStride * nHead), 1, n);
+        int passes = 0;
+        for (int t0 = 0; t0 < n; t0 += perSlice)
+        {
+            int count = Math.Min(perSlice, n - t0);
+            if (passes > 0)
+            {
+                if (Submitter is { } submit)
+                {
+                    submit("attention slice");
+                }
+                else
+                {
+                    _gpu.Submit("attention slice");
+                }
+            }
+            (int chunkLen, int chunks) = AttentionChunks(selStride, count, nHead, maxSlots);
+            if ((long)count * nHead > maxSlots)
+            {
+                throw new ArgumentException($"attention: {count} tokens x {nHead} heads exceed {maxSlots} partial slots");
+            }
+            GpuBufferRange part = partials.Require(AttentionPartialBytes(count * nHead * chunks, hd), "attention partials")
+                .Slice(0, AttentionPartialBytes(count * nHead * chunks, hd));
+            ulong qOff = (ulong)t0 * qDim * 4;
+            using (GpuDevice.TimingScope region = Region("attention.sparse"))
+            {
+                _gpu.Dispatch(Kernel(KernelId.Attn, hd, 1), (uint)nHead, (uint)chunks, (uint)count,
+                    [(uint)nHead, (uint)(nHead / nKv), 0u, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
+                        Bits(scale), (uint)selStride],
+                    [q.Slice(qOff, (ulong)count * qDim * 4), kCache, vCache,
+                        sel.Slice((ulong)t0 * (ulong)selStride * 4, (ulong)count * (ulong)selStride * 4),
+                        cnt.Slice((ulong)t0 * 4, (ulong)count * 4)], [part]);
+                _gpu.Dispatch(Kernel(KernelId.AttnCombine, hd), (uint)nHead, (uint)count, 1,
+                    [(uint)nHead, (uint)chunks, (uint)qDim], [part], [output.Slice(qOff, (ulong)count * qDim * 4)]);
+            }
+            passes++;
+        }
+        LastAttentionPasses = passes;
+    }
+
+    // ------------------------------------------------------------ PLE n-gram embedding
+
+    /// <summary>The PLE gate per (stream, token): GATED = VALUE * gate(KEY, R), NORMED = rms_norm(GATED) * g_conv
+    /// (<paramref name="gammas"/> = [key | query | conv] norms, [3][hc][n_embd]).</summary>
+    public void PleGate(GpuBufferRange r, GpuBufferRange key, GpuBufferRange value, GpuBufferRange gammas,
+        GpuBufferRange gated, GpuBufferRange normed, int n, int nEmbd, int hc, float eps)
+    {
+        if (n <= 0 || n > 65535 || nEmbd % 4 != 0 || hc <= 0 || hc > 65535)
+        {
+            throw new ArgumentException($"ple_gate: n {n}, n_embd {nEmbd}, hc {hc}");
+        }
+        ulong wide = (ulong)n * (ulong)hc * (ulong)nEmbd * 4;
+        r.Require(wide, "ple_gate R");
+        key.Require(wide, "ple_gate KEY");
+        value.Require((ulong)n * (ulong)nEmbd * 4, "ple_gate VALUE");
+        gammas.Require(3UL * (ulong)hc * (ulong)nEmbd * 4, "ple_gate gammas");
+        gated.Require(wide, "ple_gate GATED");
+        normed.Require(wide, "ple_gate NORMED");
+        using GpuDevice.TimingScope region = Region("ple_gate");
+        _gpu.Dispatch(Kernel(KernelId.PleGate), (uint)hc, (uint)n, 1, [(uint)nEmbd, (uint)hc, Bits(eps)],
+            [r, key, value, gammas], [gated, normed]);
+    }
+
+    /// <summary>The dilated PLE conv over <paramref name="n"/> tokens and the residual add:
+    /// R[t][c] += GATED[t][c] + silu(conv(NORMED)[t][c]), with the history [(kernel - 1) x dilation][channels] moved
+    /// on in place. <paramref name="roundInputs"/>: an F16 kernel, whose inputs llama.cpp rounds to fp16.</summary>
+    public void PleConv(GpuBufferRange normed, GpuBufferRange gated, GpuBufferRange taps, GpuBufferRange r,
+        GpuBufferRange history, int n, int channels, int kernel, int dilation, bool roundInputs)
+    {
+        if (n <= 0 || channels <= 0 || kernel is < 2 or > 8 || dilation < 1 || (kernel - 1) * dilation > 64)
+        {
+            throw new ArgumentException($"ple_conv: n {n}, channels {channels}, kernel {kernel}, dilation {dilation}");
+        }
+        ulong rows = (ulong)n * (ulong)channels * 4;
+        normed.Require(rows, "ple_conv NORMED");
+        gated.Require(rows, "ple_conv GATED");
+        taps.Require((ulong)channels * (ulong)kernel * 4, "ple_conv taps");
+        r.Require(rows, "ple_conv R");
+        history.Require((ulong)(kernel - 1) * (ulong)dilation * (ulong)channels * 4, "ple_conv history");
+        (uint gx, uint gy) = Grid2((uint)((channels + 63) / 64));
+        using GpuDevice.TimingScope region = Region("ple_conv");
+        _gpu.Dispatch(Kernel(KernelId.PleConv, kernel, dilation, roundInputs ? 1 : 0), gx, gy, 1,
+            [(uint)channels, (uint)n, gx], [normed, gated, taps], [r, history]);
+    }
+}

@@ -21,7 +21,7 @@ public static partial class PlacementSolver
     public static int MinSlots(ModelConfig c) => 2 * c.ExpertUsedCount;
 
     public static ulong ScratchBytes(ModelConfig c, int maxBatch, int contextSize) =>
-        GpuBackend.ScratchBytes(c, maxBatch) + (ulong)contextSize * (ulong)c.HeadDim * 4 + (2UL << 20) * 4 +
+        GpuBackend.ScratchBytes(c, maxBatch, contextSize) + (ulong)contextSize * (ulong)c.HeadDim * 4 + (2UL << 20) * 4 +
         (c.IsMoe ? GpuMoeShared.ScratchBytes(c, maxBatch) : 0);
 
     /// <summary>The mmap source is chosen while the host experts and the other host-read weights take at most this
@@ -601,6 +601,7 @@ public static partial class PlacementSolver
             ScratchBytes = count > 0 ? scratch : 0,
             AvailableBytes = available,
             RamBytes = ramBytes,
+            PleTableBytes = inv.PleTableBytes,
             Adapter = hw.Adapter,
             EstimatedHitRate = est.HitRate,
             VramReadPerToken = est.VramRead,

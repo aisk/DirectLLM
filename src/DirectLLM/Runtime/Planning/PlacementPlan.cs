@@ -32,6 +32,10 @@ public sealed record PlacementPlan
     /// on the CPU, and the experts not in VRAM.</summary>
     public required ulong RamBytes { get; init; }
 
+    /// <summary>Qwen4's n-gram table (<see cref="ModelInventory.PleTableBytes"/>): read from the mmap a few rows
+    /// per token, so in neither the VRAM nor the RAM figures.</summary>
+    public ulong PleTableBytes { get; init; }
+
     public required string Adapter { get; init; }
 
     /// <summary>Estimated decode hit rate of the expert cache (<see cref="PlacementSolver.EstimateHitRate"/>).</summary>
@@ -167,6 +171,10 @@ public sealed record PlacementPlan
         }
         s.AppendLine($"RAM (mmap page cache): {M(RamBytes - (ExpertSource == ExpertSource.Arena ? HostExpertBytes : 0))} " +
                      "read by the CPU or copied on demand");
+        if (PleTableBytes > 0)
+        {
+            s.AppendLine($"n-gram table: {M(PleTableBytes)} left in the mmap (only the rows each token hashes to are read)");
+        }
         if (IsMoe && HostExpertBytes > 0)
         {
             s.AppendLine(ExpertSource == ExpertSource.Arena

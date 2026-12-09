@@ -1,6 +1,6 @@
 // Gated RMSNorm of a Gated DeltaNet layer's output, in place, one group per (value head, token):
 //   o = rms_norm(o) * ssm_norm * silu(z)   (per head of D floats; ssm_norm shared by every head)
-// Defines: D (head dim, a power of two from 16 to 1024).
+// Defines: D (head dim, a power of two from 16 to 1024); SIGMOID: Qwen4's gate, sigmoid(z) instead of silu(z).
 // Constants: value_dim (floats between O rows), z_stride (floats between Z rows), z_offset (float index of token
 //            0's value head 0 in Z), eps (float bits).
 // Grid: (hv, n).
@@ -52,6 +52,10 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     float4 w = asfloat(Wn.Load4(e * 4u));
     float4 z = asfloat(Z.Load4((z_offset + t * z_stride + h * D + e) * 4u));
     float4 y = o * scale * w;
+#if defined(SIGMOID) && SIGMOID
+    y *= 1.0 / (1.0 + exp(-z));
+#else
     y *= z / (1.0 + exp(-z));
+#endif
     O.Store4(oaddr, asuint(y));
 }

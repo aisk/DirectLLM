@@ -85,9 +85,10 @@ public sealed partial class GpuKernels
             [conv, gb], [state, o]);
     }
 
-    /// <summary>Gated RMSNorm in place: O[t, h] = rms_norm(O[t, h]) * norm * silu(Z[zOffset + t * zStride + h * d ..]).</summary>
+    /// <summary>Gated RMSNorm in place: O[t, h] = rms_norm(O[t, h]) * norm * silu(Z[zOffset + t * zStride + h * d ..])
+    /// (<paramref name="sigmoid"/>: Qwen4's sigmoid(Z) instead).</summary>
     public void GdnNormGate(GpuBufferRange z, int zStride, int zOffset, GpuBufferRange norm, GpuBufferRange o, int n,
-        int hv, int d, float eps)
+        int hv, int d, float eps, bool sigmoid = false)
     {
         if (n <= 0 || n > 65535 || hv <= 0 || d < 16 || d > 1024 || !System.Numerics.BitOperations.IsPow2(d) ||
             zStride < hv * d || zOffset < 0)
@@ -98,7 +99,7 @@ public sealed partial class GpuKernels
         norm.Require((ulong)d * 4, "gdn_norm_gate norm");
         o.Require((ulong)n * (ulong)hv * (ulong)d * 4, "gdn_norm_gate O");
         using GpuDevice.TimingScope region = Region("gdn_norm_gate");
-        _gpu.Dispatch(Kernel(KernelId.GdnNormGate, d), (uint)hv, (uint)n, 1,
+        _gpu.Dispatch(Kernel(KernelId.GdnNormGate, d, sigmoid ? 1 : 0), (uint)hv, (uint)n, 1,
             [(uint)(hv * d), (uint)zStride, (uint)zOffset, BitConverter.SingleToUInt32Bits(eps)], [z, norm], [o]);
     }
 

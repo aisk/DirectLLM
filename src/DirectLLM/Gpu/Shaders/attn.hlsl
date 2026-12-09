@@ -7,12 +7,14 @@
 // (one token) and prefill (a batch, causal) alike, and bounds the work per
 // group by chunk_len.
 //
-// Define HD (head dim: 64, 128 or 256).
+// Define HD (head dim: 64, 128 or 256). Define SPARSE (Qwen4 QSA): token t
+// attends to the slots SEL[t][0, CNT[t]) instead of [0, pos0 + t] (ds4
+// ds4_qwen4_cuda.cuh:132 attention), and chunks split that list.
 // Constants: n_head, group (= n_head / n_kv), pos0, kv_dim, q_dim, chunk_len,
-// n_chunks, scale (float bits). Grid: (n_head, n_chunks, n_tokens).
+// n_chunks, scale (float bits), sel_stride (SPARSE). Grid: (n_head, n_chunks, n_tokens).
 // Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache fp16 [slots][kv_dim],
-// t2 = V cache fp16, u0 = partials fp32 [n][n_head][n_chunks][HD + 2]
-// (o[HD], m, l).
+// t2 = V cache fp16, t3 = SEL uint [n][sel_stride], t4 = CNT uint [n] (SPARSE),
+// u0 = partials fp32 [n][n_head][n_chunks][HD + 2] (o[HD], m, l).
 #include "common.hlsl"
 
 #ifndef HD
@@ -40,12 +42,18 @@ cbuffer Constants : register(b0)
     uint chunk_len;
     uint n_chunks;
     uint scale_bits;
+    uint sel_stride;
 };
 
 ByteAddressBuffer Q : register(t0);
 ByteAddressBuffer KC : register(t1);
 ByteAddressBuffer VC : register(t2);
 RWByteAddressBuffer Part : register(u0);
+#if defined(SPARSE) && SPARSE
+ByteAddressBuffer SEL : register(t3);
+ByteAddressBuffer CNT : register(t4);
+groupshared uint slots[TILE];
+#endif
 
 groupshared float qs[HD];
 groupshared float ps[TILE];
@@ -95,7 +103,11 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     uint c = gid.y;
     uint t = gid.z;
     uint kvh = h / group;
+#if defined(SPARSE) && SPARSE
+    uint len = CNT.Load(t * 4u);
+#else
     uint len = pos0 + t + 1u;
+#endif
     uint start = c * chunk_len;
     uint end = min(start + chunk_len, len);
     uint out_base = (((t * n_head + h) * n_chunks) + c) * (HD + 2u) * 4u;
@@ -117,9 +129,15 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     {
         uint j = j0 + gi;
         float s = NEG_BIG;
+#if defined(SPARSE) && SPARSE
+        uint slot = j < end ? SEL.Load((t * sel_stride + j) * 4u) : 0u;
+        slots[gi] = slot;
+#else
+        uint slot = j;
+#endif
         if (j < end)
         {
-            uint kaddr = (j * kv_dim + kvh * HD) * 2u;
+            uint kaddr = (slot * kv_dim + kvh * HD) * 2u;
             float dotv = 0;
             [unroll]
             for (uint k = 0; k < HD / 8u; k++)
@@ -146,7 +164,11 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
         uint count = min(TILE, end - j0);
         for (uint i = part; i < count; i += PARTS)
         {
+#if defined(SPARSE) && SPARSE
+            uint vaddr = (slots[i] * kv_dim + kvh * HD + 2u * dp) * 2u;
+#else
             uint vaddr = ((j0 + i) * kv_dim + kvh * HD + 2u * dp) * 2u;
+#endif
             uint hv = VC.Load(vaddr);
             acc += ps[i] * float2(half_lo(hv), half_hi(hv));
         }
