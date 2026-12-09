@@ -608,6 +608,7 @@ public static partial class PlacementSolver
             KvBytes = Kv(count),
             ScratchBytes = count > 0 ? scratch : 0,
             AvailableBytes = available,
+            VramBound = hw.GpuAvailable ? hw.VramBoundBy : null,
             RamBytes = ramBytes,
             PleTableBytes = inv.PleTableBytes,
             Adapter = hw.Adapter,

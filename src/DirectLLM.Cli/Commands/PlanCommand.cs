@@ -48,7 +48,9 @@ internal static class PlanCommand
             Console.WriteLine($"Inventory: attention {G(attn)}, dense ffn {G(ffn)}, router+norms {G(moe)}, experts {G(inventory.TotalExpertBytes)}" +
                 (c.IsMoe ? $" ({inventory.ExpertBytes.Max() / 1024} KiB each)" : "") +
                 $", embeddings {G(inventory.EmbeddingBytes)}, head {G(inventory.HeadTensorBytes)}");
-            Console.WriteLine($"Hardware: {hw.Adapter}, VRAM budget {G(hw.VramBudget)} (used {G(hw.VramUsage)}), RAM {G(hw.RamAvailable)} free of {G(hw.RamTotal)}");
+            Console.WriteLine(hw.GpuAvailable
+                ? $"Hardware: {hw.Adapter}, {hw.DescribeVram()}; RAM {G(hw.RamAvailable)} free of {G(hw.RamTotal)}"
+                : $"Hardware: no GPU, RAM {G(hw.RamAvailable)} free of {G(hw.RamTotal)}");
             // The calibration is keyed by CPU and thread count (and adapter and driver for GPU plans; a CPU-only plan
             // uses any calibration of this CPU), the SSD rates by volume: the command below finds both.
             string calibrate = "dllm calibrate" + (r.GetValue(CliOptions.Threads) is int t and > 0 ? $" -t {t}" : "") +
