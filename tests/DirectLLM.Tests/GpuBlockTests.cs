@@ -36,7 +36,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 4);
-        using var gpu = new GpuBackend(device, c, 32, ownsDevice: false);
+        using var gpu = new GpuBackend(device, c, 32, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
         var cpuAttn = new CpuAttnBlock(cpu, f, layer);
         var gpuAttn = new GpuAttnBlock(gpu, f, layer);
         var cpuFfn = new CpuFfnBlock(cpu, f, layer);
@@ -85,7 +85,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         const int first = 20, capacity = 128;
         using var cpu = new CpuBackend(c, 4);
-        using var gpu = new GpuBackend(device, c, 64, ownsDevice: false);
+        using var gpu = new GpuBackend(device, c, 64, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
         using var stream = new GpuLayerStream(gpu, cpu.Pool, f, [first, first + 1], capacity,
             oneLayerKvOut ? 1 : GpuLayerStream.MaxKvOutBytes);
         Assert.Equal(oneLayerKvOut ? 1 : 2, stream.KvOutLayers);
@@ -167,7 +167,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         const int layer = 5, streamCapacity = 64, capacity = 160;
         using var cpu = new CpuBackend(c, 4);
-        using var gpu = new GpuBackend(device, c, 64, ownsDevice: false);
+        using var gpu = new GpuBackend(device, c, 64, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
         using var stream = new GpuLayerStream(gpu, cpu.Pool, f, [layer], streamCapacity);
         using var gpuAttn = new GpuAttnBlock(gpu, f, layer);
         using var gpuFfn = new GpuFfnBlock(gpu, f, layer);
@@ -209,7 +209,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 4);
-        using var gpu = new GpuBackend(device, c, 40, ownsDevice: false);
+        using var gpu = new GpuBackend(device, c, 40, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
         using var cpuHead = new CpuOutputHead(cpu, f);
         using var gpuHead = new GpuOutputHead(gpu, f);
         HiddenState h = RandomHidden(40, c.EmbeddingLength, 5);

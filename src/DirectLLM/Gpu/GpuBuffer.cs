@@ -261,6 +261,12 @@ public sealed class GpuArena : IDisposable
 
     public IReadOnlyList<GpuBuffer> Chunks => _chunks;
 
+    /// <summary>Every allocation so far: its name and the bytes requested, in order (compared with the weight
+    /// manifest after loading).</summary>
+    public IReadOnlyList<(string Name, ulong Bytes)> Requests => _requests;
+
+    private readonly List<(string Name, ulong Bytes)> _requests = new();
+
     /// <summary>Allocation state shared by <see cref="Allocate"/> and <see cref="Simulate"/>, so the planner's
     /// estimate follows exactly the same chunking: the unused tail of a chunk when the next tensor does not fit,
     /// and dedicated buffers for oversized tensors (which also count against <see cref="ExpectedBytes"/>).</summary>
@@ -340,6 +346,7 @@ public sealed class GpuArena : IDisposable
             range = _current!.Slice(offset, padded);
         }
         _cursor = next; // only once the allocation succeeded
+        _requests.Add((name, bytes));
         AllocatedBytes += padded;
         return range;
     }

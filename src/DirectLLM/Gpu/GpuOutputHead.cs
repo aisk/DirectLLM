@@ -80,7 +80,7 @@ public sealed unsafe class GpuOutputHead : IOutputHead
         _b = backend;
         _headNorm = headNorm;
         ModelConfig c = backend.Config;
-        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
+        GgufTensor t = Matrix(f);
         _w = GpuWeight.Upload(backend, f, t.Name, c.EmbeddingLength, checked((int)t.Ne(1)));
         if (_w.Rows < c.VocabSize)
         {
@@ -98,27 +98,28 @@ public sealed unsafe class GpuOutputHead : IOutputHead
 
     public IGpuHeadNorm HeadNorm => _headNorm;
 
-    public static ulong WeightBytes(GgufFile f, ModelConfig c, int maxBatch)
-    {
-        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
-        int rows = Math.Min(RowsPerPass, maxBatch);
-        return GpuArena.Footprint((ulong)t.ByteSize) + GpuArena.Footprint((ulong)c.EmbeddingLength * 4) +
-               (ulong)rows * (ulong)c.EmbeddingLength * 4 + (ulong)rows * (ulong)t.Ne(1) * 4;
-    }
+    /// <summary>The head matrix: output.weight, or token_embd when tied.</summary>
+    public static GgufTensor Matrix(GgufFile f) => f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
 
-    /// <summary>Weight-arena requests of the head in upload order (output_norm, then the matrix).</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c)
-    {
-        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
-        return [(ulong)c.EmbeddingLength * 4, (ulong)t.ByteSize];
-    }
+    /// <summary>Qwen3/3.5's head manifest: output_norm, then the matrix; kernels: norm, projection.</summary>
+    public static BlockManifest Manifest(GgufFile f, ModelConfig c) =>
+        BlockManifest.Of(1, [WeightSpec.Vectors(c.EmbeddingLength, "output_norm.weight")])
+            .Then(MatrixManifest(f, c)).As(WeightRole.Head);
 
-    /// <summary>Whether the head matrix has a GPU kernel (the planner keeps the head on the CPU otherwise).</summary>
-    public static bool Supported(GgufFile f, ModelConfig c)
+    /// <summary>Qwen4's head manifest: the output_hc_ mixer (no inject), then the matrix.</summary>
+    public static BlockManifest HyperConnectionManifest(GgufFile f, ModelConfig c) =>
+        GpuHcMixer.Manifest(f, c, "output_hc_", inject: false).Then(MatrixManifest(f, c)).As(WeightRole.Head);
+
+    private static BlockManifest MatrixManifest(GgufFile f, ModelConfig c)
     {
-        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
-        return GpuKernels.SupportsMatMul(t.Type) && t.Ne(0) == c.EmbeddingLength &&
-               t.Ne(0) % GpuKernels.RowGranularity(t.Type) == 0;
+        GgufTensor t = Matrix(f);
+        return BlockManifest.Of(1, [WeightSpec.Matrix(f, t.Name)], () =>
+        {
+            if (t.Ne(0) != c.EmbeddingLength)
+            {
+                throw new NotSupportedException($"{t.Name}: rows of {t.Ne(0)}, n_embd is {c.EmbeddingLength}");
+            }
+        }).As(WeightRole.Head);
     }
 
     public bool Tied => _w.Name == "token_embd.weight";

@@ -32,7 +32,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         // Layer 1 has Q6_K down experts, layer 3 Q4_K (the file alternates).
         using var cpu = new CpuBackend(c, 8);
-        using var gpu = new GpuBackend(device, c, 32, ownsDevice: false);
+        using var gpu = new GpuBackend(device, c, 32, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
         using var shared = new GpuMoeShared(gpu, cpu, f, new GpuMoeOptions
         {
             Mode = mode,
@@ -95,7 +95,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.Equal("blk.0.post_attention_norm.weight", "blk.0." + c.FfnNormName);
         const int layers = 4;
         using var cpu = new CpuBackend(c, 8);
-        using var gpu = new GpuBackend(device, c, 32, ownsDevice: false);
+        using var gpu = new GpuBackend(device, c, 32, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
         using var shared = new GpuMoeShared(gpu, cpu, f, new GpuMoeOptions
         {
             Mode = mode,

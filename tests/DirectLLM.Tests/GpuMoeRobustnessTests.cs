@@ -40,7 +40,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         var cpu = new CpuBackend(c, 8);
-        var gpu = new GpuBackend(device, c, maxBatch, ownsDevice: false);
+        var gpu = new GpuBackend(device, c, maxBatch, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
         return new Setup { File = f, Config = c, Cpu = cpu, Gpu = gpu, Shared = new GpuMoeShared(gpu, cpu, f, options, gpuLayers) };
     }
 

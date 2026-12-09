@@ -15,34 +15,19 @@ public static class GpuQwen35Blocks
             ? () => new GpuDeltaNetBody(backend, f, layer)
             : () => new GpuGatedAttention(backend, f, layer));
 
-    /// <summary>Weight bytes (GPU footprint) of layer <paramref name="layer"/>'s attention block.</summary>
-    public static ulong WeightBytes(GgufFile f, ModelConfig c, int layer) =>
-        ArenaRequests(f, c, layer).Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
-
-    /// <summary>Weight-arena requests of layer <paramref name="layer"/>'s attention block in upload order: the norm,
-    /// then the body.</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer) =>
-        GpuPreNormBlock.ArenaRequests(c, c.Linear!.IsRecurrent(layer)
-            ? GpuDeltaNetBody.ArenaRequests(f, c, layer)
-            : GpuGatedAttention.ArenaRequests(f, c, layer));
-
-    /// <summary>Matrix tensors of layer <paramref name="layer"/>'s attention block (for the GPU type check).</summary>
-    public static IEnumerable<string> MatrixNames(GgufFile f, ModelConfig c, int layer)
+    /// <summary>Layer <paramref name="layer"/>'s manifest: the attn_norm pre-norm around the Gated DeltaNet or the
+    /// gated attention, the FFN of <paramref name="ffn"/>, and the session state (the recurrent state with its
+    /// checkpoints, <see cref="DeltaNetStateLayer.MaxCheckpoints"/>, or the KV cache).</summary>
+    public static LayerManifest Describe(GgufFile f, ModelConfig c, int layer, BlockManifest ffn)
     {
-        string p = $"blk.{layer}.";
-        if (!c.Linear!.IsRecurrent(layer))
-        {
-            return new[] { "attn_q", "attn_k", "attn_v", "attn_output" }.Select(n => p + n + ".weight");
-        }
-        return new[] { "attn_qkv_gate", "attn_qkv", "attn_gate", "ssm_beta_alpha", "ssm_beta", "ssm_alpha", "ssm_out" }
-            .Select(n => p + n + ".weight").Where(n => f.FindTensor(n) is not null);
+        bool recurrent = c.Linear!.IsRecurrent(layer);
+        BlockManifest body = recurrent ? GpuDeltaNetBody.Manifest(f, c, layer) : GpuGatedAttention.Manifest(f, c, layer);
+        return new LayerManifest(layer,
+            GpuPreNormBlock.Manifest(c, GpuPreNormBlock.AttentionNorm(layer), body).As(WeightRole.Attention), ffn,
+            recurrent ? _ => GpuDeltaNetBody.SessionBytes(c) : context => GpuGatedAttention.SessionBytes(c, context, qsa: false));
     }
 
-    /// <summary>VRAM of one session's state for layer <paramref name="layer"/>: the KV cache of a full-attention
-    /// layer, or the recurrent state with its checkpoints (<see cref="DeltaNetStateLayer.MaxCheckpoints"/>) of a
-    /// Gated DeltaNet layer.</summary>
-    public static ulong SessionBytes(ModelConfig c, int layer, int contextSize) =>
-        c.Linear!.IsRecurrent(layer)
-            ? GpuDeltaNetStateLayer.TotalBytesFor(c.Linear)
-            : GpuKvLayer.BytesFor(contextSize, c.KvDim);
+    /// <summary>Scratch of the attention parts: the Gated DeltaNet's and the gated attention's.</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
+        GpuDeltaNetBody.Scratch(c).Concat(GpuGatedAttention.Scratch(c));
 }

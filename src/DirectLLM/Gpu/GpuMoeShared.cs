@@ -50,12 +50,13 @@ public sealed unsafe class GpuMoeShared : IDisposable
         }
         try
         {
-            Logits = Track(d.CreateBuffer((ulong)b * (ulong)nExp * 4, GpuBufferKind.Device, "moe-logits"));
-            Ids = Track(d.CreateBuffer((ulong)pairs * 4, GpuBufferKind.Device, "moe-ids"));
-            Weights = Track(d.CreateBuffer((ulong)pairs * 4, GpuBufferKind.Device, "moe-weights"));
-            GateUp = Track(d.CreateBuffer((ulong)pairs * (ulong)c.ExpertFeedForwardLength * 8, GpuBufferKind.Device, "moe-gateup"));
-            Act = Track(d.CreateBuffer((ulong)pairs * (ulong)c.ExpertFeedForwardLength * 4, GpuBufferKind.Device, "moe-act"));
-            Down = Track(d.CreateBuffer((ulong)pairs * (ulong)c.EmbeddingLength * 4, GpuBufferKind.Device, "moe-down"));
+            // The routed experts' scratch is the backend's (GpuMoeBody.Scratch), planned with the rest.
+            Logits = gpu.Scratch[GpuMoeBody.LogitsScratch];
+            Ids = gpu.Scratch[GpuMoeBody.IdsScratch];
+            Weights = gpu.Scratch[GpuMoeBody.WeightsScratch];
+            GateUp = gpu.Scratch[GpuMoeBody.GateUpScratch];
+            Act = gpu.Scratch[GpuMoeBody.ActScratch];
+            Down = gpu.Scratch[GpuMoeBody.DownScratch];
             Table = Track(d.CreateBuffer(OrderOffset + (ulong)pairs * 4, GpuBufferKind.HostVisible, "moe-table"));
             Extra = Track(d.CreateBuffer((ulong)b * (ulong)c.EmbeddingLength * 4, GpuBufferKind.HostVisible, "moe-extra"));
             ReadbackLayout = MoeReadbackLayout.For(pairs, b, c.EmbeddingLength, c.LayerCount);
@@ -236,13 +237,6 @@ public sealed unsafe class GpuMoeShared : IDisposable
     public static bool UsesPerLayerPartitions(int slots, int gpuLayers, int k, bool? option) =>
         (option ?? slots < 2 * gpuLayers * k) && slots >= gpuLayers;
 
-    /// <summary>VRAM scratch bytes of the MoE blocks for a batch size (planning).</summary>
-    public static ulong ScratchBytes(ModelConfig c, int maxBatch)
-    {
-        ulong pairs = (ulong)Math.Max(1, maxBatch) * (ulong)c.ExpertUsedCount;
-        return (ulong)maxBatch * (ulong)c.ExpertCount * 4 + pairs * 8 +
-               pairs * (ulong)c.ExpertFeedForwardLength * 12 + pairs * (ulong)c.EmbeddingLength * 4;
-    }
 
     public GpuBackend Gpu { get; }
     public CpuBackend Cpu { get; }
@@ -386,8 +380,8 @@ public sealed unsafe class GpuMoeShared : IDisposable
         Warmer?.Dispose();
         Uploader?.Dispose();
         Cache?.Dispose();
-        foreach (GpuBuffer? x in new[] { Logits, Ids, Weights, GateUp, Act, Down, Table, Extra, Readback, SlotMap,
-                     MapStaging, SkipMap, GpuTable, Status, StatusZero })
+        foreach (GpuBuffer? x in new[] { Table, Extra, Readback, SlotMap, MapStaging, SkipMap, GpuTable, Status,
+                     StatusZero })
         {
             x?.Dispose();
         }

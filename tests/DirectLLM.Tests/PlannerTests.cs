@@ -519,9 +519,20 @@ public class PlannerTests
     [Fact]
     public void LoadWarningsFlagOverBudgetUsage()
     {
-        Assert.Empty(GpuModel.LoadWarnings(100, 100, 10, 20));
-        Assert.Single(GpuModel.LoadWarnings(200, 100, 10, 20));
-        Assert.Single(GpuModel.LoadWarnings(100, 100, 30, 20));
+        (string, ulong)[] made = [("a", 10), ("b", 20)];
+        ulong[] planned = [10, 20];
+        Assert.Empty(GpuModel.LoadWarnings(made, planned, 100, 100, 10, 20));
+        Assert.Single(GpuModel.LoadWarnings(made, planned, 200, 100, 10, 20));
+        Assert.Single(GpuModel.LoadWarnings(made, planned, 100, 100, 30, 20));
+    }
+
+    /// <summary>An upload the manifest does not list (or a size it does not expect) is named after loading.</summary>
+    [Fact]
+    public void LoadWarningsNameTheFirstUploadThatDiffersFromTheManifest()
+    {
+        string w = Assert.Single(GpuModel.LoadWarnings([("a", 10), ("b", 21)], [10, 20], 100, 100, 10, 20));
+        Assert.Contains("upload 1 of 2: b (21 bytes)", w, StringComparison.Ordinal);
+        Assert.Single(GpuModel.LoadWarnings([("a", 10)], [10, 20], 100, 100, 10, 20));
     }
 
     [Fact]

@@ -83,14 +83,45 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         }
     }
 
-    /// <summary>VRAM bytes this body keeps besides experts (the router).</summary>
-    public static ulong SharedWeightBytes(GgufFile f, ModelConfig c, int layer) =>
-        ArenaRequests(f, c, layer).Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
+    /// <summary>The body's manifest: the router (the arena) and the expert stacks (VRAM slots, resident buffers or
+    /// the CPU). Its kernels depend on the expert mode (<see cref="DecodeKernels"/>).</summary>
+    public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
+    {
+        string p = $"blk.{layer}.";
+        return BlockManifest.Of(0,
+        [
+            WeightSpec.Matrix(f, p + "ffn_gate_inp.weight"),
+            WeightSpec.Experts(p + "ffn_gate_exps.weight", p + "ffn_up_exps.weight", p + "ffn_down_exps.weight"),
+        ]);
+    }
 
-    /// <summary>Weight-arena requests of this body in upload order (raw bytes); resident experts have their own
-    /// buffers.</summary>
-    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer) =>
-        [(ulong)f.GetTensor($"blk.{layer}.ffn_gate_inp.weight").ByteSize];
+    /// <summary>Dependent kernels per decoded token by expert mode: router and top-k, then resident: gate/up, swiglu,
+    /// down, combine; cache: the slot map first; cpu: only the combine of what the CPU computed.</summary>
+    public static int DecodeKernels(ExpertMode mode) => mode switch
+    {
+        ExpertMode.Resident => 6,
+        ExpertMode.Cache => 7,
+        _ => 3,
+    };
+
+    internal const string LogitsScratch = "moe-logits", IdsScratch = "moe-ids", WeightsScratch = "moe-weights",
+        GateUpScratch = "moe-gateup", ActScratch = "moe-act", DownScratch = "moe-down";
+
+    /// <summary>Scratch of the routed experts (<see cref="GpuMoeShared"/> holds it): router logits [n x experts],
+    /// the routed ids and weights [n x k], and per (token, expert) pair the gate|up, activation and down rows.</summary>
+    public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c)
+    {
+        int k = c.ExpertUsedCount, nff = c.ExpertFeedForwardLength;
+        return
+        [
+            ScratchBuffer.PerToken(LogitsScratch, c.ExpertCount),
+            ScratchBuffer.PerToken(IdsScratch, k),
+            ScratchBuffer.PerToken(WeightsScratch, k),
+            ScratchBuffer.PerToken(GateUpScratch, (long)k * nff * 2),
+            ScratchBuffer.PerToken(ActScratch, (long)k * nff),
+            ScratchBuffer.PerToken(DownScratch, (long)k * c.EmbeddingLength),
+        ];
+    }
 
     public IExpertWeightProvider Experts => _experts;
 

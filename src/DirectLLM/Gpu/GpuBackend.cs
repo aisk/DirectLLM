@@ -24,7 +24,6 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     private readonly GpuBuffer[] _staging = new GpuBuffer[2];
     private int _stagingIndex;
     private readonly GpuBuffer _download;
-    private GpuBuffer? _rope;
     private int _ropeSlots;
     private int _layersSinceSubmit;
 
@@ -41,62 +40,54 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
 
     string IHiddenStateDevice.Device => Name;
 
+    /// <summary>The activation scratch, allocated from the union of the declarations of the parts the model is built
+    /// from (<see cref="ScratchBuffer"/>), so the plan's scratch figure and the allocation come from the same list.
+    /// The buffers below are the ones every family's parts share; the others are looked up by name by the parts
+    /// that declare them.</summary>
+    public GpuScratchPool Scratch { get; }
+
     // Activations [MaxBatch x dim], fp32.
     public GpuBuffer Hidden { get; }
     public GpuBuffer Norm { get; }
-    public GpuBuffer Q { get; }
-    public GpuBuffer K { get; }
-    public GpuBuffer V { get; }
-    public GpuBuffer Att { get; }
-    public GpuBuffer Gate { get; }
-    public GpuBuffer Up { get; }
+
+    /// <summary>Attention partial results; also the grouped GEMM's split-K scratch.</summary>
     public GpuBuffer Partials { get; }
 
-    /// <summary>Scratch of the Qwen3.5 (hybrid) blocks, null otherwise: <see cref="Qkvz"/> holds a Gated DeltaNet
-    /// layer's q|k|v|z projection (or a gated attention layer's [q | gate] projection), <see cref="Conv"/> the conv
-    /// output, <see cref="Ba"/> the beta/alpha projection, <see cref="Gb"/> the gates and <see cref="Core"/> the
-    /// delta rule's output.</summary>
-    public GpuBuffer? Qkvz { get; }
-    public GpuBuffer? Conv { get; }
-    public GpuBuffer? Ba { get; }
-    public GpuBuffer? Gb { get; }
-    public GpuBuffer? Core { get; }
+    public GpuBuffer Q => _q ?? throw Undeclared(ScratchNames.Q);
+    public GpuBuffer K => _k ?? throw Undeclared(ScratchNames.K);
+    public GpuBuffer V => _v ?? throw Undeclared(ScratchNames.V);
+    public GpuBuffer Att => _att ?? throw Undeclared(ScratchNames.Att);
+    public GpuBuffer Gate => _gate ?? throw Undeclared(ScratchNames.Gate);
+    public GpuBuffer Up => _up ?? throw Undeclared(ScratchNames.Up);
 
-    /// <summary>Scratch of the Qwen4 blocks, null otherwise (see <see cref="Qwen4Scratch"/>): the per-stream normalized
-    /// residual <see cref="HcXn"/> and the mixer gate <see cref="HcGate"/> [hc x n_embd], the down / inject
-    /// projection <see cref="HcDown"/>, the low-rank activation <see cref="HcLo"/>, and the block output
-    /// <see cref="Y"/> [n_embd] that the combine adds into every stream. The QSA scratch grows with the context
-    /// (<see cref="EnsureQsaScratch"/>).</summary>
-    public GpuBuffer? HcXn { get; }
-    public GpuBuffer? HcGate { get; }
-    public GpuBuffer? HcDown { get; }
-    public GpuBuffer? HcLo { get; }
-    public GpuBuffer? Y { get; }
+    private readonly GpuBuffer? _q, _k, _v, _att, _gate, _up;
 
-    /// <summary>QSA indexer scratch: queries [n x heads x dim], raw keys [n x dim], pool scores [n x pools],
-    /// selections [n x <see cref="QsaSelStride"/>] and their counts [n].</summary>
-    public GpuBuffer? IdxQ { get; private set; }
-    public GpuBuffer? IdxK { get; private set; }
-    public GpuBuffer? IdxScores { get; private set; }
-    public GpuBuffer? IdxSel { get; private set; }
-    public GpuBuffer? IdxCount { get; private set; }
+    private static InvalidOperationException Undeclared(string name) =>
+        new($"no part of this model declared the scratch buffer '{name}'");
 
-    /// <summary>Floats per row of <see cref="IdxScores"/> (pools of the largest context seen).</summary>
-    public int QsaScoreStride { get; private set; }
-
-    /// <summary>Cells per row of <see cref="IdxSel"/>.</summary>
-    public int QsaSelStride { get; private set; }
-
-    /// <summary>Layers recorded per submission when a batch has fewer than 16 tokens.</summary>
+    /// <summary>Layers recorded per submission when a batch has fewer than <see cref="LayerSubmitMinTokens"/>
+    /// tokens.</summary>
     public static int DecodeLayersPerSubmit { get; set; } = EnvKnobs.GpuDecodeLayersPerSubmit;
 
-    /// <summary>Round rotated queries to fp16 for batches under 64 tokens, like
-    /// the CPU path (<see cref="CpuAttention.RoundQueryToF16"/>) and llama.cpp's
-    /// CPU flash attention, so GPU and CPU layers produce the same numbers.</summary>
+    /// <summary>Batches of at least this many tokens submit after every layer (prefill: one layer is a few to ~30 ms
+    /// on an 8B model); smaller ones every <see cref="DecodeLayersPerSubmit"/> layers.</summary>
+    public const int LayerSubmitMinTokens = 16;
+
+    /// <summary>Fewest (token, head, chunk) slots of the attention partial buffer.</summary>
+    public const int MinAttentionSlots = 65536;
+
+    /// <summary>Round rotated queries to fp16 for batches under <see cref="AttentionNumerics.RoundQueryBelow"/>
+    /// tokens, like the CPU path (<see cref="CpuAttention.RoundQueryToF16"/>) and llama.cpp's CPU flash attention, so
+    /// GPU and CPU layers produce the same numbers.</summary>
     public static bool RoundQueryLikeCpu => CpuAttention.RoundQueryToF16;
 
-    public GpuBackend(GpuDevice device, ModelConfig config, int maxBatch, IDisposable? hog = null,
-        bool ownsDevice = true)
+    /// <summary>Whether a batch of <paramref name="n"/> tokens rounds its queries (<see cref="RoundQueryLikeCpu"/>).</summary>
+    public static bool RoundsQuery(int n) => RoundQueryLikeCpu && n < AttentionNumerics.RoundQueryBelow;
+
+    /// <param name="scratch">The scratch the model's parts declare (the architecture's <c>GpuScratch</c>); the
+    /// backend adds its own (<see cref="CoreScratch"/>).</param>
+    public GpuBackend(GpuDevice device, ModelConfig config, int maxBatch, IEnumerable<ScratchBuffer> scratch,
+        IDisposable? hog = null, bool ownsDevice = true)
     {
         Device = device;
         Config = config;
@@ -124,45 +115,21 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         Weights = new GpuArena(device, "weights");
         try
         {
-            int nEmbd = config.EmbeddingLength;
-            int nFf = DenseFfnScratch(config);
+            Scratch = new GpuScratchPool(device, CoreScratch(config).Concat(scratch), MaxBatch);
+            Hidden = Scratch[ScratchNames.Hidden];
+            Norm = Scratch[ScratchNames.Norm];
+            Partials = Scratch[ScratchNames.Partials];
+            AttentionSlots = AttentionSlotsFor(MaxBatch, config);
+            Kernels.GemmScratch = Partials;
+            GpuBuffer? Find(string name) => Scratch.Contains(name) ? Scratch[name] : null;
+            _q = Find(ScratchNames.Q);
+            _k = Find(ScratchNames.K);
+            _v = Find(ScratchNames.V);
+            _att = Find(ScratchNames.Att);
+            _gate = Find(ScratchNames.Gate);
+            _up = Find(ScratchNames.Up);
             ulong b = (ulong)MaxBatch * 4;
             int width = config.HiddenWidth;
-            Hidden = device.CreateBuffer(b * (ulong)width, GpuBufferKind.Device, "hidden");
-            Norm = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Device, "norm");
-            Q = device.CreateBuffer(b * (ulong)config.QDim, GpuBufferKind.Device, "q");
-            K = device.CreateBuffer(b * (ulong)config.KvDim, GpuBufferKind.Device, "k");
-            V = device.CreateBuffer(b * (ulong)config.KvDim, GpuBufferKind.Device, "v");
-            Att = device.CreateBuffer(b * (ulong)config.QDim, GpuBufferKind.Device, "att");
-            Gate = device.CreateBuffer(b * (ulong)Math.Max(nFf, 4), GpuBufferKind.Device, "gate");
-            Up = device.CreateBuffer(b * (ulong)Math.Max(nFf, 4), GpuBufferKind.Device, "up");
-            AttentionSlots = Math.Max(65536, MaxBatch * config.HeadCount);
-            Partials = device.CreateBuffer(GpuKernels.AttentionPartialBytes(AttentionSlots, config.HeadDim),
-                GpuBufferKind.Device, "attn-partials");
-            Kernels.GemmScratch = Partials;
-            if (config.IsHybrid)
-            {
-                (int qkvz, int conv, int ba, int core) = HybridScratch(config);
-                Qkvz = device.CreateBuffer(b * (ulong)qkvz, GpuBufferKind.Device, "qkvz");
-                Conv = device.CreateBuffer(b * (ulong)conv, GpuBufferKind.Device, "gdn-conv");
-                Ba = device.CreateBuffer(b * (ulong)ba, GpuBufferKind.Device, "gdn-ba");
-                Gb = device.CreateBuffer(b * (ulong)ba, GpuBufferKind.Device, "gdn-gb");
-                Core = device.CreateBuffer(b * (ulong)core, GpuBufferKind.Device, "gdn-core");
-            }
-            if (config.Qwen4 is { } q4)
-            {
-                (int xn, int down, int lo) = Qwen4Scratch(config);
-                HcXn = device.CreateBuffer(b * (ulong)xn, GpuBufferKind.Device, "hc-xn");
-                HcGate = device.CreateBuffer(b * (ulong)xn, GpuBufferKind.Device, "hc-gate");
-                HcDown = device.CreateBuffer(b * (ulong)down, GpuBufferKind.Device, "hc-down");
-                HcLo = device.CreateBuffer(b * (ulong)lo, GpuBufferKind.Device, "hc-lo");
-                Y = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Device, "hc-y");
-                if (q4.IndexerHeads > 0)
-                {
-                    IdxQ = device.CreateBuffer(b * (ulong)(q4.IndexerHeads * q4.IndexerDim), GpuBufferKind.Device, "idx-q");
-                    IdxK = device.CreateBuffer(b * (ulong)q4.IndexerDim, GpuBufferKind.Device, "idx-k");
-                }
-            }
             for (int i = 0; i < _staging.Length; i++)
             {
                 _staging[i] = device.CreateBuffer(b * (ulong)width, GpuBufferKind.HostVisible, $"hidden-in-{i}");
@@ -176,87 +143,19 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         }
     }
 
-    /// <summary>Columns of the dense FFN gate/up scratch: the dense FFN or a MoE's shared expert (routed experts keep
-    /// their own, see <see cref="GpuMoeShared"/>).</summary>
-    private static int DenseFfnScratch(ModelConfig config) =>
-        config.IsMoe ? Math.Max(4, config.SharedExpertFeedForwardLength) : config.FeedForwardLength;
+    /// <summary>The scratch of the backend itself: the hidden state (<see cref="ModelConfig.HiddenWidth"/> per token),
+    /// the normalized input every wrapper hands its body, and the attention partials / GEMM split-K scratch.</summary>
+    public static IEnumerable<ScratchBuffer> CoreScratch(ModelConfig c) =>
+    [
+        ScratchBuffer.PerToken(ScratchNames.Hidden, c.HiddenWidth),
+        ScratchBuffer.PerToken(ScratchNames.Norm, c.EmbeddingLength),
+        ScratchBuffer.OfBatch(ScratchNames.Partials,
+            b => GpuKernels.AttentionPartialBytes(AttentionSlotsFor(b, c), c.HeadDim)),
+    ];
 
-    /// <summary>Scratch bytes this backend allocates besides weights and KV, for sessions of up to
-    /// <paramref name="contextSize"/> tokens (the QSA scores grow with it).</summary>
-    public static ulong ScratchBytes(ModelConfig config, int maxBatch, int contextSize = 0)
-    {
-        ulong b = (ulong)Math.Max(1, maxBatch) * 4;
-        int nFf = DenseFfnScratch(config);
-        int slots = Math.Max(65536, maxBatch * config.HeadCount);
-        (int qkvz, int conv, int ba, int core) = config.IsHybrid ? HybridScratch(config) : default;
-        ulong sum = b * (ulong)(config.HiddenWidth + config.EmbeddingLength + 2 * config.QDim + 2 * config.KvDim +
-                                2 * nFf) +
-                    GpuKernels.AttentionPartialBytes(slots, config.HeadDim) +
-                    b * (ulong)(qkvz + conv + 2 * ba + core);
-        if (config.Qwen4 is { } q4)
-        {
-            (int xn, int down, int lo) = Qwen4Scratch(config);
-            sum += b * (ulong)(2 * xn + down + lo + config.EmbeddingLength);
-            if (q4.IndexerHeads > 0)
-            {
-                sum += b * (ulong)((q4.IndexerHeads + 1) * q4.IndexerDim) + QsaScratchBytes(config, maxBatch, contextSize);
-            }
-            if (q4.HasPle)
-            {
-                sum += GpuPle.ScratchBytes(config, maxBatch);
-            }
-        }
-        return sum;
-    }
-
-    /// <summary>Floats per token of the Qwen4 mixer scratch (see <see cref="HcXn"/>).</summary>
-    private static (int Xn, int Down, int Lo) Qwen4Scratch(ModelConfig config)
-    {
-        Qwen4Config q = config.Qwen4!;
-        return (config.HiddenWidth, q.HcLowRank + q.HcCount, q.HcLowRank);
-    }
-
-    /// <summary>Bytes of the QSA scores, selections and counts for a context of <paramref name="contextSize"/>.</summary>
-    public static ulong QsaScratchBytes(ModelConfig config, int maxBatch, int contextSize)
-    {
-        Qwen4Config q = config.Qwen4!;
-        if (q.CompressRatio == 0)
-        {
-            return 0;
-        }
-        ulong b = (ulong)Math.Max(1, maxBatch) * 4;
-        int pools = Math.Max(1, contextSize / q.CompressRatio);
-        return b * (ulong)(pools + GpuKernels.QsaSelectionStride(q.TopPools, q.CompressRatio) + 1);
-    }
-
-    /// <summary>Grows the QSA score / selection scratch for sessions of <paramref name="capacity"/> tokens.</summary>
-    public void EnsureQsaScratch(int capacity)
-    {
-        Qwen4Config q = Config.Qwen4!;
-        int pools = Math.Max(1, capacity / q.CompressRatio);
-        if (IdxScores is not null && pools <= QsaScoreStride)
-        {
-            return;
-        }
-        ulong b = (ulong)MaxBatch * 4;
-        IdxScores?.Dispose();
-        IdxScores = Device.CreateBuffer(b * (ulong)pools, GpuBufferKind.Device, "idx-scores");
-        QsaScoreStride = pools;
-        if (IdxSel is null)
-        {
-            QsaSelStride = GpuKernels.QsaSelectionStride(q.TopPools, q.CompressRatio);
-            IdxSel = Device.CreateBuffer(b * (ulong)QsaSelStride, GpuBufferKind.Device, "idx-sel");
-            IdxCount = Device.CreateBuffer(b, GpuBufferKind.Device, "idx-count");
-        }
-    }
-
-    /// <summary>Floats per token of the hybrid scratch buffers (see <see cref="Qkvz"/>).</summary>
-    private static (int Qkvz, int Conv, int Ba, int Core) HybridScratch(ModelConfig config)
-    {
-        LinearAttentionConfig lc = config.Linear!;
-        return (Math.Max(lc.ConvChannels + lc.ValueDim, 2 * config.QDim), lc.ConvChannels, 2 * lc.ValueHeads,
-            lc.ValueDim);
-    }
+    /// <summary>(token, head, chunk) slots of the attention partial buffer for a batch of <paramref name="maxBatch"/>.</summary>
+    public static int AttentionSlotsFor(int maxBatch, ModelConfig c) =>
+        Math.Max(MinAttentionSlots, Math.Max(1, maxBatch) * c.HeadCount);
 
     // ------------------------------------------------------------------ weights
 
@@ -306,33 +205,28 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         return range;
     }
 
-    /// <summary>The [slot][head_dim] RoPE cos/sin table, computed on the CPU with
-    /// <see cref="CpuOps.RopeCache"/> (bit-identical to the CPU path) and grown on demand.</summary>
+    /// <summary>The [slot][rope_dims] RoPE cos/sin table (the <see cref="ScratchNames.Rope"/> scratch the attention
+    /// parts declare), computed on the CPU with <see cref="CpuOps.RopeCache"/> (bit-identical to the CPU path) and
+    /// grown on demand.</summary>
     public GpuBufferRange RopeTable(int slots)
     {
-        if (_rope is null || slots > _ropeSlots)
+        if (slots <= _ropeSlots)
         {
-            int dims = Config.RopeDims;
-            if (dims != Config.HeadDim && !Config.IsHybrid)
-            {
-                // qk_norm_rope rotates whole heads with a [slot][head_dim] table; only the gated attention of the
-                // hybrid models (gated_qk_norm_rope.hlsl, a [slot][rope_dims] table) rotates part of a head.
-                throw new NotSupportedException($"GPU RoPE needs rope dims == head_dim ({dims} vs {Config.HeadDim})");
-            }
-            var table = new float[(long)slots * dims];
-            fixed (float* t = table)
-            {
-                for (int p = 0; p < slots; p++)
-                {
-                    CpuOps.RopeCache(p, dims, Config.RopeFreqBase, t + (long)p * dims);
-                }
-            }
-            _rope?.Dispose();
-            _rope = Device.CreateBuffer((ulong)table.Length * 4, GpuBufferKind.Device, "rope");
-            Device.Upload(_rope, table.AsSpan());
-            _ropeSlots = slots;
+            return Scratch[ScratchNames.Rope];
         }
-        return _rope;
+        GpuBuffer rope = Scratch.Grow(ScratchNames.Rope, slots, out _);
+        int dims = Config.RopeDims;
+        var table = new float[(long)slots * dims];
+        fixed (float* t = table)
+        {
+            for (int p = 0; p < slots; p++)
+            {
+                CpuOps.RopeCache(p, dims, Config.RopeFreqBase, t + (long)p * dims);
+            }
+        }
+        Device.Upload(rope, table.AsSpan());
+        _ropeSlots = slots;
+        return rope;
     }
 
     // ------------------------------------------------------------ hidden state
@@ -384,7 +278,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     /// <summary>Called after each GPU layer: submits per the policy in the class summary.</summary>
     public void EndLayer(int nTokens)
     {
-        if (++_layersSinceSubmit >= (nTokens >= 16 ? 1 : DecodeLayersPerSubmit))
+        if (++_layersSinceSubmit >= (nTokens >= LayerSubmitMinTokens ? 1 : DecodeLayersPerSubmit))
         {
             Device.Submit("layers");
             _layersSinceSubmit = 0;
@@ -476,37 +370,13 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
 
     private void DisposeBuffers()
     {
-        Hidden?.Dispose();
-        Norm?.Dispose();
-        Q?.Dispose();
-        K?.Dispose();
-        V?.Dispose();
-        Att?.Dispose();
-        Gate?.Dispose();
-        Up?.Dispose();
-        Partials?.Dispose();
-        Qkvz?.Dispose();
-        Conv?.Dispose();
-        Ba?.Dispose();
-        Gb?.Dispose();
-        Core?.Dispose();
-        HcXn?.Dispose();
-        HcGate?.Dispose();
-        HcDown?.Dispose();
-        HcLo?.Dispose();
-        Y?.Dispose();
-        IdxQ?.Dispose();
-        IdxK?.Dispose();
-        IdxScores?.Dispose();
-        IdxSel?.Dispose();
-        IdxCount?.Dispose();
+        Scratch?.Dispose();
         Kernels.DmlAttention?.Dispose();
         foreach (GpuBuffer? s in _staging)
         {
             s?.Dispose();
         }
         _download?.Dispose();
-        _rope?.Dispose();
         Weights.Dispose();
     }
 

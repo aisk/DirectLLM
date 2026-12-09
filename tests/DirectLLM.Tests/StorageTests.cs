@@ -1006,7 +1006,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 8);
-        using var gpu = new GpuBackend(device, c, 32, ownsDevice: false);
+        using var gpu = new GpuBackend(device, c, 32, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
         using var store = new ExpertStore(f, c, new ExpertStoreOptions
         {
             Slots = ExpertStore.MinSlots(c) + 16,

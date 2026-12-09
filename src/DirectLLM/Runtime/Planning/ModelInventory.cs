@@ -60,12 +60,21 @@ public sealed record ModelInventory
     public int Layers => Config.LayerCount;
 
     /// <summary>VRAM of one session's state for layer <paramref name="layer"/> at a context of
-    /// <paramref name="contextSize"/>: its KV cache, or for a Gated DeltaNet layer of a hybrid model its recurrent
-    /// state with checkpoints (independent of the context).</summary>
+    /// <paramref name="contextSize"/> (<see cref="LayerManifest.SessionBytes"/>: a KV cache, or a recurrent state
+    /// with checkpoints, independent of the context). Without a manifest (synthetic inventories): a KV cache.</summary>
     public ulong SessionBytes(int layer, int contextSize) =>
-        Config.IsQwen4 ? GpuQwen4Blocks.SessionBytes(Config, layer, contextSize)
-        : Config.IsHybrid ? GpuQwen35Blocks.SessionBytes(Config, layer, contextSize)
-        : GpuKvLayer.BytesFor(contextSize, Config.KvDim);
+        Manifest?.Layers[layer].SessionBytes(contextSize) ?? GpuKvLayer.BytesFor(contextSize, Config.KvDim);
+
+    /// <summary>The weight manifest the byte classes, arena requests and kernel counts were read from (null: a
+    /// synthetic inventory).</summary>
+    public ModelManifest? Manifest { get; init; }
+
+    /// <summary>Dependent GPU kernels per decoded token of each layer besides the routed experts
+    /// (<see cref="LayerManifest.DecodeKernels"/>). Null: Qwen3's counts.</summary>
+    public int[]? LayerKernels { get; init; }
+
+    /// <summary>Dependent GPU kernels per decoded token of the head. Null: Qwen3's (norm, projection).</summary>
+    public int? HeadKernels { get; init; }
 
     /// <summary>Qwen4's n-gram table (per_layer_token_embd): it stays in the mmap and only the rows a token hashes
     /// to are read (16 per token for Qwen4-35B-A3B), so it is neither VRAM nor RAM the plan reserves; 0 without
@@ -120,7 +129,8 @@ public sealed record ModelInventory
 
     public static ModelInventory FromGguf(GgufFile f)
     {
-        ModelConfig c = ModelArchitectures.ReadConfig(f);
+        (IModelArchitecture arch, ModelConfig c) = ModelArchitectures.Resolve(f);
+        ModelManifest m = ModelManifest.Read(f, arch, c);
         int n = c.LayerCount;
         var attn = new ulong[n];
         var ffn = new ulong[n];
@@ -128,54 +138,38 @@ public sealed record ModelInventory
         var expert = new ulong[n];
         var slot = new ulong[n];
         var supported = new bool[n];
-        var requests = new ulong[n][];
         var stream = new ulong[n];
         for (int i = 0; i < n; i++)
         {
-            if (c.IsQwen4)
+            LayerManifest l = m.Layers[i];
+            foreach (WeightSpec w in l.Weights.Where(w => w.InArena))
             {
-                // Qwen4: the hyper-connection mixers are part of each block; the n-gram embedding's weights belong to
-                // its layer's attention block, its table to the mmap (PleTableBytes).
-                ulong[] attnReq = GpuQwen4Blocks.AttentionArenaRequests(f, c, i).ToArray();
-                ulong[] ffnReq = GpuQwen4Blocks.FfnArenaRequests(f, c, i).ToArray();
-                attn[i] = attnReq.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
-                moe[i] = ffnReq.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
-                requests[i] = attnReq.Concat(ffnReq).ToArray();
-                ExpertSlotLayout ql = ExpertSlotLayout.Of(f, i, c);
-                expert[i] = ql.Bytes;
-                slot[i] = ql.SlotBytes;
-                supported[i] = ql.GpuSupported(c);
-                continue;
+                ulong bytes = GpuArena.Footprint(w.ArenaBytes);
+                switch (w.Role)
+                {
+                    case WeightRole.DenseFfn:
+                        ffn[i] += bytes;
+                        break;
+                    case WeightRole.Router:
+                        moe[i] += bytes;
+                        break;
+                    default:
+                        attn[i] += bytes;
+                        break;
+                }
             }
-            // Hybrid (Qwen3.5) layers are not streamed: the prefill stream knows only Qwen3's attention block.
-            stream[i] = c.IsMoe || c.IsHybrid ? 0 : GpuLayerStream.LayerBytes(f, c, i);
-            IEnumerable<ulong> attnRequests = c.IsHybrid
-                ? GpuQwen35Blocks.ArenaRequests(f, c, i)
-                : GpuAttnBlock.ArenaRequests(f, c, i);
-            attn[i] = c.IsHybrid ? GpuQwen35Blocks.WeightBytes(f, c, i) : GpuAttnBlock.WeightBytes(f, i);
-            requests[i] = attnRequests
-                .Concat(c.IsMoe
-                    ? GpuPreNormBlock.ArenaRequests(c, GpuSharedExpertBody.MoeArenaRequests(f, c, i))
-                    : GpuFfnBlock.ArenaRequests(f, c, i)).ToArray();
-            if (c.IsMoe)
+            if (l.Ffn.HasExperts)
             {
-                // Norm, router and (Qwen3.5) the shared expert: read by every token like the dense weights.
-                moe[i] = GpuPreNormBlock.FfnNormBytes(f, c, i) + GpuMoeBody.SharedWeightBytes(f, c, i) +
-                         (c.HasSharedExpert ? GpuSharedExpertBody.WeightBytes(f, c, i) : 0);
-                ExpertSlotLayout l = ExpertSlotLayout.Of(f, i, c);
-                expert[i] = l.Bytes;
-                slot[i] = l.SlotBytes;
-                supported[i] = l.GpuSupported(c);
+                ExpertSlotLayout layout = ExpertSlotLayout.Of(f, i, c);
+                expert[i] = layout.Bytes;
+                slot[i] = layout.SlotBytes;
+                supported[i] = layout.GpuSupported(c);
             }
-            else
-            {
-                ffn[i] = GpuFfnBlock.WeightBytes(f, c, i);
-            }
+            stream[i] = l.StreamBytes;
         }
-        GgufTensor head = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
-        ulong[] headRequests = c.IsQwen4
-            ? GpuQwen4Blocks.HeadArenaRequests(f, c).ToArray()
-            : GpuOutputHead.ArenaRequests(f, c).ToArray();
+        GgufTensor head = GpuOutputHead.Matrix(f);
+        ulong HostBytes(WeightRole role) => m.Globals.Where(w => w.Role == role)
+            .Aggregate(0UL, (s, w) => s + (ulong)f.GetTensor(w.Name).ByteSize);
         return new ModelInventory
         {
             Config = c,
@@ -187,22 +181,17 @@ public sealed record ModelInventory
             ExpertGpuSupported = supported,
             HeadTensorBytes = (ulong)head.ByteSize,
             HeadRows = checked((int)head.Ne(1)),
-            EmbeddingBytes = (ulong)f.GetTensor("token_embd.weight").ByteSize,
+            EmbeddingBytes = HostBytes(WeightRole.Embedding),
             FileBytes = (ulong)new FileInfo(f.Path).Length,
-            LayerArenaRequests = requests,
-            HeadArenaRequests = headRequests,
-            HeadGpuSupported = GpuOutputHead.Supported(f, c),
+            LayerArenaRequests = m.Layers.Select(l => l.ArenaRequests.ToArray()).ToArray(),
+            HeadArenaRequests = m.Head.ArenaRequests.ToArray(),
+            HeadGpuSupported = m.HeadGpuSupported(f),
             StreamLayerBytes = stream,
-            PleTableBytes = c.Qwen4?.HasPle == true ? (ulong)f.GetTensor("per_layer_token_embd.weight").ByteSize : 0,
+            PleTableBytes = HostBytes(WeightRole.Ngram),
+            Manifest = m,
+            LayerKernels = m.Layers.Select(l => l.DecodeKernels).ToArray(),
+            HeadKernels = m.Head.DecodeKernels,
         };
-    }
-
-    /// <summary>Output head VRAM: weights, norm and the logits/normalized-row buffers (as <see cref="GpuOutputHead"/>).</summary>
-    public ulong HeadGpuBytes(int maxBatch)
-    {
-        int rows = Math.Min(GpuOutputHead.RowsPerPass, Math.Max(1, maxBatch));
-        return GpuArena.Footprint(HeadTensorBytes) + GpuArena.Footprint((ulong)Config.EmbeddingLength * 4) +
-               (ulong)rows * (ulong)Config.EmbeddingLength * 4 + (ulong)rows * (ulong)HeadRows * 4;
     }
 
     /// <summary>Largest expert (gate + up + down) of any layer: the host arena's slot size.</summary>

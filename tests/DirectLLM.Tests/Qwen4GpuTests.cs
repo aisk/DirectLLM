@@ -210,7 +210,9 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         ulong expected = 0;
         for (int i = 0; i < c.LayerCount; i++)
         {
-            expected += GpuQwen4Blocks.SessionBytes(c, i, 4096);
+            expected += c.Linear!.IsRecurrent(i)
+                ? GpuDeltaNetBody.SessionBytes(c, GpuQwen4Blocks.PleStateFloats(c, i))
+                : GpuGatedAttention.SessionBytes(c, 4096, qsa: true);
         }
         Assert.Equal(expected, plan.KvBytes);
         using Session s = e.CreateSession();

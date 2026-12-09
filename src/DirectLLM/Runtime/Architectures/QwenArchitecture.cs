@@ -37,6 +37,27 @@ public abstract class QwenArchitecture : IModelArchitecture
     public virtual IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? new GpuOutputHead(b.RequireGpu(), b.File) : new CpuOutputHead(b.Cpu, b.File);
 
+    public abstract LayerManifest DescribeLayer(GgufFile f, ModelConfig c, int layer);
+
+    public abstract IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c);
+
+    /// <summary>The FFN of <see cref="CreateFfn"/>: the dense FFN block, or the pre-norm MoE body (routed experts and
+    /// the shared expert when the model has one).</summary>
+    protected static BlockManifest DescribeFfn(GgufFile f, ModelConfig c, int layer) =>
+        !c.IsMoe
+            ? GpuFfnBlock.Manifest(f, c, layer)
+            : GpuPreNormBlock.Manifest(c, GpuPreNormBlock.FfnNorm(c, layer), GpuSharedExpertBody.MoeManifest(f, c, layer))
+                .As(WeightRole.Router);
+
+    /// <summary>Scratch of the FFN of <see cref="CreateFfn"/>.</summary>
+    protected static IEnumerable<ScratchBuffer> FfnScratch(ModelConfig c) =>
+        c.IsMoe ? GpuSharedExpertBody.MoeScratch(c) : GpuFfnBlock.Scratch(c);
+
+    public virtual BlockManifest DescribeHead(GgufFile f, ModelConfig c) => GpuOutputHead.Manifest(f, c);
+
+    public virtual IReadOnlyList<WeightSpec> DescribeGlobals(GgufFile f, ModelConfig c) =>
+        [WeightSpec.Host(WeightRole.Embedding, "token_embd.weight")];
+
     /// <summary>Qwen3's recommended presets (<see cref="SamplingOptions.Qwen3Thinking"/>,
     /// <see cref="SamplingOptions.Qwen3NoThinking"/>); later families override them with their model cards'.</summary>
     public virtual SamplingOptions DefaultSampling(bool thinking) =>
@@ -55,6 +76,16 @@ public sealed class Qwen3Architecture : QwenArchitecture
 
     public override IAttentionBlock CreateAttention(BlockBuild b, int layer, bool onGpu) =>
         onGpu ? new GpuAttnBlock(b.RequireGpu(), b.File, layer) : new CpuAttnBlock(b.Cpu, b.File, layer);
+
+    /// <summary>Qwen3's attention block and the FFN; a dense layer can be streamed for prefill
+    /// (<see cref="GpuLayerStream"/>, which records Qwen3's blocks).</summary>
+    public override LayerManifest DescribeLayer(GgufFile f, ModelConfig c, int layer) =>
+        new(layer, GpuAttnBlock.Manifest(f, c, layer), DescribeFfn(f, c, layer),
+            context => GpuAttnBlock.SessionBytes(c, context),
+            c.IsMoe ? 0 : GpuLayerStream.LayerBytes(f, c, layer));
+
+    public override IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c) =>
+        GpuAttnBlock.Scratch(c).Concat(FfnScratch(c));
 
     /// <summary>Qwen3, or Qwen3.5's flavour when the GGUF template opens the think block itself (a Qwen3 model
     /// shipped with the newer template).</summary>
@@ -78,6 +109,13 @@ public sealed class Qwen35Architecture : QwenArchitecture
 
     public override IAttentionBlock CreateAttention(BlockBuild b, int layer, bool onGpu) =>
         onGpu ? GpuQwen35Blocks.Create(b.RequireGpu(), b.File, layer) : Qwen35Blocks.CreateCpu(b.Cpu, b.File, layer);
+
+    /// <summary>The hybrid layers are not streamed: the prefill stream records only Qwen3's blocks.</summary>
+    public override LayerManifest DescribeLayer(GgufFile f, ModelConfig c, int layer) =>
+        GpuQwen35Blocks.Describe(f, c, layer, DescribeFfn(f, c, layer));
+
+    public override IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c) =>
+        GpuQwen35Blocks.Scratch(c).Concat(FfnScratch(c));
 
     public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Qwen35;
 
@@ -111,6 +149,18 @@ public sealed class Qwen4Architecture : QwenArchitecture
         // b.Moe is null only for a dense model, which CreateFfn rejects first.
         onGpu ? GpuQwen4Blocks.CreateFfn(b.RequireGpu(), b.Moe!, b.File, layer)
             : Qwen4Blocks.CreateFfn(b.Cpu, b.File, layer, b.Store);
+
+    public override LayerManifest DescribeLayer(GgufFile f, ModelConfig c, int layer) =>
+        GpuQwen4Blocks.Describe(f, c, layer);
+
+    public override BlockManifest DescribeHead(GgufFile f, ModelConfig c) => GpuQwen4Blocks.DescribeHead(f, c);
+
+    /// <summary>The token embedding and the n-gram table, which stays in the mmap (only the rows a token hashes to are
+    /// read).</summary>
+    public override IReadOnlyList<WeightSpec> DescribeGlobals(GgufFile f, ModelConfig c) =>
+        c.Qwen4!.HasPle ? [.. base.DescribeGlobals(f, c), GpuPle.TableManifest] : base.DescribeGlobals(f, c);
+
+    public override IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c) => GpuQwen4Blocks.Scratch(c);
 
     public override IEmbedding CreateEmbedding(BlockBuild b) => new CpuQwen4Embedding(b.File, b.Config);
 
