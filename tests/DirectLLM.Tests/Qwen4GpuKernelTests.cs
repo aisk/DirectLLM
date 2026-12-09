@@ -156,6 +156,130 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
         }
     }
 
+    /// <summary>The fused mixer (hc_pre.hlsl + hc_mixf.hlsl) with F32 and Q8_0 matrices, a low rank split over one
+    /// thread per up row (32) and over eight (256, as Qwen4-35B-A3B), and with a pending combine of the previous
+    /// block applied on the way (stored back into R): the mixed input, the inject rows and the residual against the
+    /// reference of the unfused mixer.</summary>
+    [SkippableTheory]
+    [InlineData(1, GgmlType.F32, 32, false)]
+    [InlineData(3, GgmlType.F32, 32, true)]
+    [InlineData(1, GgmlType.Q8_0, 256, false)]
+    [InlineData(1, GgmlType.Q8_0, 256, true)]
+    [InlineData(4, GgmlType.Q8_0, 64, true)]
+    public void FusedMixerMatchesTheReference(int n, GgmlType type, int lr, bool pending)
+    {
+        GpuDevice gpu = fixture.Require();
+        var kernels = new GpuKernels(gpu);
+        var rng = new Random(n * 31 + lr + (pending ? 1 : 0) + (int)type);
+        const int hc = 4, nEmbd = 256, hcDim = hc * nEmbd;
+        int rows = lr + hc;
+        Assert.True(GpuKernels.HcFusedSupports(type, type, nEmbd, hc, lr));
+        float[] r = Floats(n * hcDim, rng, 2f);
+        float[] gamma = Floats(hcDim, rng, 0.2f, 1f);
+        byte[] downW = QuantRandom.Weights(type, hcDim, rows, rng), upW = QuantRandom.Weights(type, lr, hcDim, rng);
+        float[] down = QuantRandom.Dequantize(type, downW, hcDim, rows), up = QuantRandom.Dequantize(type, upW, lr, hcDim);
+        float[] yPrev = Floats(n * nEmbd, rng);
+        float[] injPrev = Floats(n * rows, rng, 3f);
+        var wPrev = new double[n * hc];
+        for (int t = 0; t < n; t++)
+        {
+            for (int s = 0; s < hc; s++)
+            {
+                wPrev[t * hc + s] = 2 * R.Sigmoid(injPrev[t * rows + lr + s] / (double)hc);
+            }
+        }
+        double[] wantR = pending ? R.HcCombine(r, yPrev, wPrev, n, hc, nEmbd) : R.ToDouble(r);
+        R.Mixer want = R.HcMix(wantR.Select(v => (float)v).ToArray(), gamma, down, null, up, merged: true, n, hc,
+            nEmbd, lr, Eps);
+
+        using GpuBuffer rb = Buffer<float>(gpu, r, "r");
+        using GpuBuffer gb = Buffer<float>(gpu, gamma, "gamma");
+        using GpuBuffer db = Buffer<byte>(gpu, downW, "down");
+        using GpuBuffer ub = Buffer<byte>(gpu, upW, "up");
+        using GpuBuffer yb = Buffer<float>(gpu, yPrev, "y");
+        using GpuBuffer ib = Buffer<float>(gpu, injPrev, "inj");
+        using GpuBuffer d = Empty(gpu, n * rows, "d");
+        using GpuBuffer scale = Empty(gpu, n * hc, "scale");
+        using GpuBuffer m = Empty(gpu, n * nEmbd, "m");
+        HcPendingCombine? p = pending ? new HcPendingCombine(yb, ib, rows, lr, 0, n) : null;
+        kernels.HcPre(rb, gb, type, db, rows, d, scale, n, nEmbd, hc, Eps, p);
+        kernels.HcMixFused(d, rows, type, ub, gb, scale, m, rb, n, nEmbd, hc, lr, p);
+        float[] gotD = Read(gpu, d, n * rows);
+        var gotLo = new float[n * lr];
+        var gotW = new float[n * hc];
+        for (int t = 0; t < n; t++)
+        {
+            for (int j = 0; j < lr; j++)
+            {
+                gotLo[t * lr + j] = (float)R.Silu(gotD[t * rows + j] / (double)hc);
+            }
+            for (int s = 0; s < hc; s++)
+            {
+                gotW[t * hc + s] = (float)(2 * R.Sigmoid(gotD[t * rows + lr + s] / (double)hc));
+            }
+        }
+        Check("lo (from D)", gotLo, want.Lo, 1e-5);
+        Check("combine weights (from D)", gotW, want.Weights, 1e-5);
+        Check("mixed", Read(gpu, m, n * nEmbd), want.Mixed, 1e-5);
+        Check("residual", Read(gpu, rb, n * hcDim), wantR, 1e-6);
+    }
+
+    /// <summary>The routed experts' combine with the hyper-connection combine fused in (moe_combine.hlsl HC): skipped
+    /// (CPU) pairs, the CPU experts' sum and the shared expert's Y, added into every stream with the inject
+    /// weights.</summary>
+    [SkippableTheory]
+    [InlineData(1, true)]
+    [InlineData(5, false)]
+    public void FusedExpertCombineMatchesTheReference(int n, bool extra)
+    {
+        GpuDevice gpu = fixture.Require();
+        var kernels = new GpuKernels(gpu);
+        var rng = new Random(n + (extra ? 100 : 0));
+        const int hc = 4, nEmbd = 256, k = 3, stride = 36, offset = 32;
+        float[] r = Floats(n * hc * nEmbd, rng, 2f);
+        float[] down = Floats(n * k * nEmbd, rng);
+        float[] weights = Floats(n * k, rng, 0.5f, 0.5f);
+        var table = new uint[n * k];
+        for (int p = 0; p < table.Length; p++)
+        {
+            table[p] = p % 4 == 1 ? ExpertPages.Skip : (uint)p;
+        }
+        float[] e = Floats(n * nEmbd, rng);
+        float[] y = Floats(n * nEmbd, rng);
+        float[] inj = Floats(n * stride, rng, 3f);
+        var v = new float[n * nEmbd];
+        var w = new double[n * hc];
+        for (int t = 0; t < n; t++)
+        {
+            for (int i = 0; i < nEmbd; i++)
+            {
+                double acc = y[t * nEmbd + i] + (extra ? e[t * nEmbd + i] : 0);
+                for (int j = 0; j < k; j++)
+                {
+                    int p = t * k + j;
+                    acc += table[p] == ExpertPages.Skip ? 0 : (double)weights[p] * down[p * nEmbd + i];
+                }
+                v[t * nEmbd + i] = (float)acc;
+            }
+            for (int s = 0; s < hc; s++)
+            {
+                w[t * hc + s] = 2 * R.Sigmoid(inj[t * stride + offset + s] / (double)hc);
+            }
+        }
+        double[] want = R.HcCombine(r, v, w, n, hc, nEmbd);
+
+        using GpuBuffer rb = Buffer<float>(gpu, r, "r");
+        using GpuBuffer db = Buffer<float>(gpu, down, "down");
+        using GpuBuffer wb = Buffer<float>(gpu, weights, "weights");
+        using GpuBuffer tb = Buffer<uint>(gpu, table, "table");
+        using GpuBuffer eb = Buffer<float>(gpu, e, "extra");
+        using GpuBuffer yb = Buffer<float>(gpu, y, "y");
+        using GpuBuffer ib = Buffer<float>(gpu, inj, "inj");
+        kernels.MoeCombineHc(db, wb, tb, extra ? eb : (GpuBufferRange?)null, yb, ib, stride, offset, rb, n, nEmbd, k, hc);
+        Check("residual", Read(gpu, rb, n * hc * nEmbd), want, 1e-6);
+        Assert.Equal(y, Read(gpu, yb, n * nEmbd));
+    }
+
     // ------------------------------------------------------------ QSA indexer
 
     /// <summary>The indexer over two batches: the raw keys (fp16, exact), the pools each batch completes (one pool

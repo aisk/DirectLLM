@@ -180,6 +180,44 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Assert.True(r.MeanKl < 1e-4 && r.Top1 >= 0.97, r.ToString());
     }
 
+    /// <summary>The fused mixers (two dispatches, the token mixer's combine applied by the FFN mixer, the MoE combine
+    /// fused with the hyper-connection combine) give the logits of the unfused dispatches, for a prompt batch and for
+    /// decode steps; a hidden-state download between the blocks (a trace) applies the pending combine first.</summary>
+    [SkippableFact]
+    public void FusedMixersMatchTheUnfusedPath()
+    {
+        Engine engine = fixture.Require();
+        GpuBackend gpu = engine.Model.Owned.OfType<GpuBackend>().Single();
+        int[] tokens = LongTokens(engine, 48);
+        int vocab = engine.Config.VocabSize;
+        float[] Run(bool fused, bool trace)
+        {
+            gpu.FuseHyperConnections = fused;
+            engine.Model.Trace = trace ? (_, h) => h.SyncToHost() : null;
+            try
+            {
+                using Session s = engine.CreateSession();
+                var all = new List<float>(s.EvalAll(tokens.AsSpan(0, 32).ToArray()));
+                for (int t = 32; t < tokens.Length; t++)
+                {
+                    all.AddRange(s.EvalAll(tokens.AsSpan(t, 1).ToArray()));
+                }
+                return all.ToArray();
+            }
+            finally
+            {
+                gpu.FuseHyperConnections = true;
+                engine.Model.Trace = null;
+            }
+        }
+        float[] unfused = Run(fused: false, trace: false), fused = Run(fused: true, trace: false),
+            traced = Run(fused: true, trace: true);
+        LogitsDiff r = new LogitsDiff(vocab).AddAll(unfused, fused), rt = new LogitsDiff(vocab).AddAll(unfused, traced);
+        output.WriteLine($"fused: {r}; fused with a trace: {rt}");
+        Assert.True(r.MeanKl < 1e-7 && r.Top1 >= 0.99, r.ToString());
+        Assert.True(rt.MeanKl < 1e-7 && rt.Top1 >= 0.99, rt.ToString());
+    }
+
     /// <summary>Half the layers on the GPU, the rest (and the head) on the CPU.</summary>
     [SkippableFact]
     public void PartialOffloadMatchesTheFullOffload()

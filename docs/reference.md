@@ -141,6 +141,7 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 | `DLLM_MEMORY_GOVERNOR` | flag (=0 turns off) | on | the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on |
 | `DLLM_KMT` | flag (=0 turns off) | on | read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
 | `DLLM_CPU_PREFETCH` | flag (=0 turns off) | on | CPU decode: idle threads prefetch the next step's weights (and the next layer's predicted CPU experts) into the CPU caches |
+| `DLLM_HC_FUSED` | flag (=0 turns off) | on | Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches |
 | `DLLM_TRACE` | flag (=1) | off | `dllm run`: print hidden-state checksums of every block |
 | `DLLM_API_KEY` | string | none | `dllm serve`: bearer token when `--api-key` is not given |
 | `DLLM_SLOW_TESTS` | flag (=1) | off | tests: run the slow model parity tests |

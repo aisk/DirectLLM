@@ -44,6 +44,7 @@ public static class ScratchNames
     public const string Gate = "gate", Up = "up";
     public const string Qkvz = "qkvz";
     public const string HcXn = "hc-xn", HcGate = "hc-gate", HcDown = "hc-down", HcLo = "hc-lo", Y = "hc-y";
+    public const string HcDownFfn = "hc-down-ffn", HcScale = "hc-scale";
 }
 
 /// <summary>The scratch buffers of one <see cref="GpuBackend"/>, allocated from the union of the declarations of the
