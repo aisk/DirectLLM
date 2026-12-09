@@ -1,0 +1,324 @@
+using SharpGen.Runtime;
+using Vortice.Direct3D12;
+
+namespace DirectLLM.Gpu;
+
+// GpuDevice: Buffers (creation, deferred release, residency priority) and open-list recording: per-list buffer
+// state, automatic transitions and UAV barriers, copies.
+public sealed unsafe partial class GpuDevice
+{
+    private readonly ID3D12Pageable[] _residencyObject = new ID3D12Pageable[1];
+    private readonly ResidencyPriority[] _residencyPriority = new ResidencyPriority[1];
+
+    // Open-list bookkeeping: buffers/kernels with Epoch == _epoch are used by it.
+    private ulong _epoch = 1;
+    private readonly List<GpuBuffer> _touched = new();
+    private readonly List<ComputeKernel> _touchedKernels = new();
+    private bool _recorded;
+    private readonly List<BarrierDescription> _barriers = new();
+    private ResourceBarrier[] _barrierScratch = [];
+
+    // Deferred release: (fence, item); fence == ulong.MaxValue means "the open list".
+    private readonly List<(ulong Fence, IDisposable Item)> _releases = new();
+
+    private readonly Dictionary<GpuBufferKind, ulong> _allocated = new();
+
+    private readonly struct BarrierDescription(GpuBuffer buffer, ResourceStates before, ResourceStates after, bool uav)
+    {
+        public readonly GpuBuffer Buffer = buffer;
+        public readonly ResourceStates Before = before;
+        public readonly ResourceStates After = after;
+        public readonly bool Uav = uav;
+    }
+
+    internal ulong OpenEpoch => _epoch;
+
+    // ---------------------------------------------------------------- buffers
+
+    /// <summary>Create a committed buffer. Throws for sizes of 4 GiB or more;
+    /// <see cref="OutOfVideoMemoryException"/> when the allocation fails.</summary>
+    public GpuBuffer CreateBuffer(ulong size, GpuBufferKind kind, string name = "buffer")
+    {
+        ThrowIfLost();
+        if (size == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(size), "buffers cannot be empty");
+        }
+        ulong rounded = (size + 15) & ~15UL;
+        if (rounded >= GpuBuffer.MaxSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(size),
+                $"{name}: {size} bytes; buffers must stay below 4 GiB (split the tensor)");
+        }
+
+        (HeapProperties heap, ResourceFlags flags, ResourceStates state) = kind switch
+        {
+            GpuBufferKind.Device => (new HeapProperties(HeapType.Default), ResourceFlags.AllowUnorderedAccess,
+                ResourceStates.Common),
+            GpuBufferKind.HostVisible => (new HeapProperties(CpuPageProperty.WriteCombine, MemoryPool.L0),
+                ResourceFlags.AllowUnorderedAccess, ResourceStates.Common),
+            GpuBufferKind.Upload => (new HeapProperties(HeapType.Upload), ResourceFlags.None,
+                ResourceStates.GenericRead),
+            GpuBufferKind.Readback => (new HeapProperties(HeapType.Readback), ResourceFlags.None,
+                ResourceStates.CopyDest),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+
+        ID3D12Resource resource;
+        try
+        {
+            resource = _device.CreateCommittedResource(heap, HeapFlags.None,
+                ResourceDescription.Buffer(rounded, flags), state);
+        }
+        catch (SharpGenException exception)
+        {
+            CheckDeviceRemoved(exception, name);
+            throw new OutOfVideoMemoryException(
+                $"cannot allocate {name} ({rounded >> 20} MiB, {kind}){DescribeBudget()}", exception);
+        }
+        resource.Name = name;
+        _allocated[kind] = AllocatedBytes(kind) + rounded;
+        return new GpuBuffer(this, resource, rounded, kind, name);
+    }
+
+    /// <summary>Bytes currently held in buffers of one kind created by this device.</summary>
+    public ulong AllocatedBytes(GpuBufferKind kind) => _allocated.GetValueOrDefault(kind);
+
+    internal void ReleaseBuffer(GpuBuffer buffer)
+    {
+        _allocated[buffer.Kind] = AllocatedBytes(buffer.Kind) - buffer.Size;
+        ulong fence = buffer.Epoch == _epoch ? ulong.MaxValue : buffer.LastUseFence;
+        ReleaseLater(new BufferRelease(buffer), fence);
+    }
+
+    private sealed class BufferRelease(GpuBuffer buffer) : IDisposable
+    {
+        public void Dispose() => buffer.ReleaseNative();
+    }
+
+    /// <summary>Dispose <paramref name="item"/> once <paramref name="fence"/> has
+    /// completed (ulong.MaxValue = after the open list's submission).</summary>
+    internal void ReleaseLater(IDisposable item, ulong fence)
+    {
+        // A removed device runs nothing any more; a device marked lost after a hang (or a simulated loss) may still
+        // be executing, so its releases wait for the fence (or Dispose) like before.
+        if (_disposed || (_lost && IsRemoved()) || (fence != ulong.MaxValue && fence <= CompletedFenceValue()))
+        {
+            item.Dispose();
+            return;
+        }
+        _releases.Add((fence, item));
+    }
+
+    private void ReleaseCompleted()
+    {
+        if (_releases.Count == 0)
+        {
+            return;
+        }
+        ulong completed = CompletedFenceValue();
+        for (int i = _releases.Count - 1; i >= 0; i--)
+        {
+            if (_releases[i].Fence <= completed && _releases[i].Fence != ulong.MaxValue)
+            {
+                IDisposable item = _releases[i].Item;
+                _releases.RemoveAt(i);
+                item.Dispose();
+            }
+        }
+    }
+
+    /// <summary>Set a residency priority (e.g. high on weights).</summary>
+    public void SetResidencyPriority(GpuBuffer buffer, ResidencyPriority priority)
+    {
+        ThrowIfLost();
+        if (_device1 is null)
+        {
+            return;
+        }
+        _residencyObject[0] = buffer.Resource;
+        _residencyPriority[0] = priority;
+        try
+        {
+            _device1.SetResidencyPriority(1, _residencyObject, _residencyPriority);
+        }
+        finally
+        {
+            _residencyObject[0] = null!;
+        }
+    }
+
+    // -------------------------------------------------------------- recording
+
+    /// <summary>Note that the open list uses <paramref name="buffer"/>: resets its
+    /// per-list state on first use in this list.</summary>
+    private void Touch(GpuBuffer buffer)
+    {
+        if (buffer.IsDisposed)
+        {
+            throw new ObjectDisposedException(buffer.Name);
+        }
+        if (buffer.Device != this)
+        {
+            throw new ArgumentException($"{buffer.Name} belongs to another device");
+        }
+        if (buffer.Epoch != _epoch)
+        {
+            buffer.Epoch = _epoch;
+            buffer.State = buffer.BaseState;
+            buffer.PendingWrites.Clear();
+            _touched.Add(buffer);
+        }
+    }
+
+    /// <summary>Queue what <paramref name="range"/> needs before being accessed in
+    /// <paramref name="state"/>: implicit promotion from COMMON, a transition, or
+    /// a UAV barrier if it overlaps unordered writes.</summary>
+    private void Require(GpuBufferRange range, ResourceStates state)
+    {
+        GpuBuffer buffer = range.Buffer;
+        Touch(buffer);
+        if (buffer.Kind is GpuBufferKind.Upload or GpuBufferKind.Readback)
+        {
+            return; // fixed state
+        }
+        if (buffer.State == state)
+        {
+            if (state == ResourceStates.UnorderedAccess && OverlapsPending(buffer, range))
+            {
+                if (!HasUavBarrier(buffer))
+                {
+                    _barriers.Add(new BarrierDescription(buffer, state, state, uav: true));
+                }
+                buffer.PendingWrites.Clear();
+            }
+            return;
+        }
+        if (buffer.State == ResourceStates.Common)
+        {
+            // Buffers are promoted implicitly from COMMON to any state.
+            buffer.State = state;
+            return;
+        }
+        _barriers.Add(new BarrierDescription(buffer, buffer.State, state, uav: false));
+        buffer.State = state;
+        buffer.PendingWrites.Clear();
+    }
+
+    private bool HasUavBarrier(GpuBuffer buffer)
+    {
+        foreach (BarrierDescription b in _barriers)
+        {
+            if (b.Uav && ReferenceEquals(b.Buffer, buffer))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool OverlapsPending(GpuBuffer buffer, GpuBufferRange range)
+    {
+        foreach ((ulong offset, ulong length) in buffer.PendingWrites)
+        {
+            if (range.Overlaps(offset, length))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void FlushBarriers()
+    {
+        if (_barriers.Count == 0)
+        {
+            return;
+        }
+        if (_barrierScratch.Length < _barriers.Count)
+        {
+            _barrierScratch = new ResourceBarrier[Math.Max(16, _barriers.Count)];
+        }
+        Span<ResourceBarrier> barriers = _barrierScratch.AsSpan(0, _barriers.Count);
+        for (int i = 0; i < barriers.Length; i++)
+        {
+            BarrierDescription b = _barriers[i];
+            barriers[i] = b.Uav
+                ? ResourceBarrier.BarrierUnorderedAccessView(b.Buffer.Resource)
+                : ResourceBarrier.BarrierTransition(b.Buffer.Resource, b.Before, b.After);
+        }
+        _list.ResourceBarrier(barriers);
+        _barriers.Clear();
+        _recorded = true;
+    }
+
+    /// <summary>Record a state transition of a whole buffer (rarely needed: the
+    /// recording helpers transition automatically).</summary>
+    public void Transition(GpuBuffer buffer, ResourceStates state)
+    {
+        ThrowIfLost();
+        Require(buffer, state);
+        FlushBarriers();
+    }
+
+    /// <summary>UAV barrier on one buffer, or on all UAV accesses when null.
+    /// Rarely needed: dispatches insert barriers for overlapping writes.</summary>
+    public void UavBarrier(GpuBuffer? buffer = null)
+    {
+        ThrowIfLost();
+        _list.ResourceBarrier(ResourceBarrier.BarrierUnorderedAccessView(buffer?.Resource));
+        _recorded = true;
+        if (buffer is not null)
+        {
+            Touch(buffer);
+            buffer.PendingWrites.Clear();
+        }
+        else
+        {
+            foreach (GpuBuffer b in _touched)
+            {
+                b.PendingWrites.Clear();
+            }
+        }
+    }
+
+    /// <summary>Record a GPU copy between buffers (same byte count on both sides).</summary>
+    public void Copy(GpuBufferRange destination, GpuBufferRange source)
+    {
+        if (destination.Length != source.Length)
+        {
+            throw new ArgumentException($"copy {source} -> {destination}: lengths differ");
+        }
+        Copy(destination.Buffer, destination.Offset, source.Buffer, source.Offset, source.Length);
+    }
+
+    /// <summary>Record a GPU copy between buffers.</summary>
+    public void Copy(GpuBuffer destination, ulong destinationOffset, GpuBuffer source, ulong sourceOffset,
+        ulong bytes)
+    {
+        ThrowIfLost();
+        if (bytes == 0)
+        {
+            return;
+        }
+        var dst = new GpuBufferRange(destination, destinationOffset, bytes);
+        var src = new GpuBufferRange(source, sourceOffset, bytes);
+        if (destination.Kind is GpuBufferKind.Upload)
+        {
+            throw new ArgumentException("an upload buffer cannot be a copy destination");
+        }
+        if (source.Kind is GpuBufferKind.Readback)
+        {
+            throw new ArgumentException("a readback buffer cannot be a copy source");
+        }
+        if (ReferenceEquals(destination, source))
+        {
+            throw new ArgumentException($"{source.Name}: copies within one buffer are not supported");
+        }
+        Require(src, ResourceStates.CopySource);
+        Require(dst, ResourceStates.CopyDest);
+        FlushBarriers();
+        _list.CopyBufferRegion(destination.Resource, destinationOffset, source.Resource, sourceOffset, bytes);
+        _recorded = true;
+    }
+}
