@@ -108,7 +108,15 @@ internal static class OpenAiRequest
         {
             // One message at a time, each rendered as within the whole conversation (Qwen3.5 keeps the reasoning
             // of replies after the last user message).
-            string turn = ChatTemplate.RenderTurn(messages, i, kind);
+            string turn;
+            try
+            {
+                turn = ChatTemplate.RenderTurn(messages, i, kind);
+            }
+            catch (ArgumentException e)
+            {
+                throw ApiException.BadRequest(e.Message, "messages");
+            }
             if (!turn.StartsWith(Start, StringComparison.Ordinal) || !turn.EndsWith(End, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("Unexpected chat template output");
@@ -308,15 +316,13 @@ internal static class OpenAiRequest
         {
             throw ApiException.BadRequest($"{param}.content is required", param);
         }
-        // Earlier assistant turns may carry their reasoning separately: put it back as a think block, which the
-        // template keeps (Qwen3.5, after the last user message) or drops.
-        if (role == "assistant" && m.TryGetProperty("reasoning_content", out JsonElement rc) &&
-            rc.ValueKind == JsonValueKind.String && rc.GetString() is { Length: > 0 } reasoning &&
-            !content.Contains("</think>", StringComparison.Ordinal))
-        {
-            content = $"<think>\n{reasoning}\n</think>\n\n{content}";
-        }
-        return new ChatMessage(role, content);
+        // Earlier assistant turns may carry their reasoning separately; the template keeps it (Qwen3.5, after the
+        // last user message) or drops it.
+        string? reasoning = role == "assistant" && m.TryGetProperty("reasoning_content", out JsonElement rc) &&
+                            rc.ValueKind == JsonValueKind.String
+            ? rc.GetString()
+            : null;
+        return new ChatMessage(role, content, reasoning);
     }
 
     private static string ContentParts(JsonElement parts, string param)

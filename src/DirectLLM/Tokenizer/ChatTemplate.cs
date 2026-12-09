@@ -2,7 +2,10 @@ using System.Text;
 
 namespace DirectLLM.Tokenizer;
 
-public sealed record ChatMessage(string Role, string Content)
+/// <summary>One chat message. <paramref name="ReasoningContent"/>: an earlier assistant reply's reasoning given
+/// separately (OpenAI's reasoning_content); the Qwen3.5 template then takes the content as it is instead of splitting
+/// a think block off it.</summary>
+public sealed record ChatMessage(string Role, string Content, string? ReasoningContent = null)
 {
     public static ChatMessage System(string content) => new("system", content);
     public static ChatMessage User(string content) => new("user", content);
@@ -16,8 +19,11 @@ public enum ChatTemplateKind
     /// generation prompt adds an empty think block.</summary>
     Qwen3,
 
-    /// <summary>Qwen3.5: contents trimmed; past replies keep their reasoning only after the last user message; the
-    /// generation prompt opens a think block (<c>&lt;think&gt;\n</c>) with thinking on, an empty one without.</summary>
+    /// <summary>Qwen3.5: contents trimmed; past replies keep their reasoning only after the last user message; tool
+    /// results become user turns of &lt;tool_response&gt; blocks; the generation prompt opens a think block
+    /// (<c>&lt;think&gt;\n</c>) with thinking on, an empty one without. Invalid conversations throw
+    /// <see cref="ArgumentException"/> where the template raises (a system message after the first, an unknown role,
+    /// no user query); an empty list renders only the generation prompt.</summary>
     Qwen35,
 }
 
@@ -75,8 +81,13 @@ public static class ChatTemplate
         {
             return Render([messages[index]], addGenerationPrompt: false, kind: kind);
         }
+        int lastQuery = ValidateQwen35(messages);
+        if (messages[index].Role == "tool")
+        {
+            throw new NotSupportedException("Tool results render as part of a user turn: use Render");
+        }
         var sb = new StringBuilder();
-        AppendQwen35(sb, messages[index], keepReasoning: index > LastQuery(messages));
+        AppendQwen35(sb, messages[index], keepReasoning: index > lastQuery);
         return sb.ToString();
     }
 
@@ -87,14 +98,30 @@ public static class ChatTemplate
         return end < 0 ? content : content[(end + "</think>".Length)..].TrimStart('\n');
     }
 
-    /// <summary>The Qwen3.5 GGUF template (tokenizer.chat_template of Qwen3.5-0.8B) without tools and images.</summary>
+    /// <summary>The Qwen3.5 GGUF template (tokenizer.chat_template of Qwen3.5-0.8B) without tool definitions, tool
+    /// calls and images.</summary>
     private static string RenderQwen35(List<ChatMessage> messages, bool addGenerationPrompt, bool enableThinking)
     {
         var sb = new StringBuilder();
-        int lastQuery = LastQuery(messages);
+        int lastQuery = ValidateQwen35(messages);
         for (int i = 0; i < messages.Count; i++)
         {
-            AppendQwen35(sb, messages[i], keepReasoning: i > lastQuery);
+            ChatMessage m = messages[i];
+            if (m.Role != "tool")
+            {
+                AppendQwen35(sb, m, keepReasoning: i > lastQuery);
+                continue;
+            }
+            // Consecutive tool results share one user turn (the template opens it only after another role).
+            if (i > 0 && messages[i - 1].Role != "tool")
+            {
+                sb.Append("<|im_start|>user");
+            }
+            sb.Append("\n<tool_response>\n").Append(m.Content.Trim()).Append("\n</tool_response>");
+            if (i == messages.Count - 1 || messages[i + 1].Role != "tool")
+            {
+                sb.Append("<|im_end|>\n");
+            }
         }
         if (addGenerationPrompt)
         {
@@ -103,17 +130,37 @@ public static class ChatTemplate
         return sb.ToString();
     }
 
-    /// <summary>Index of the last user message (the last message when there is none).</summary>
-    private static int LastQuery(IReadOnlyList<ChatMessage> messages)
+    /// <summary>Checks a conversation as the Qwen3.5 template does (it raises on these) and returns the index of the
+    /// last user query: the last user message that is not only a &lt;tool_response&gt; block (-1 for no
+    /// messages).</summary>
+    private static int ValidateQwen35(IReadOnlyList<ChatMessage> messages)
     {
-        for (int i = messages.Count - 1; i >= 0; i--)
+        int lastQuery = -1;
+        for (int i = 0; i < messages.Count; i++)
         {
-            if (messages[i].Role == "user")
+            switch (messages[i].Role)
             {
-                return i;
+                case "system" when i > 0:
+                    throw new ArgumentException("System message must be at the beginning.", nameof(messages));
+                case "system" or "assistant" or "tool":
+                    break;
+                case "user":
+                    string content = messages[i].Content.Trim();
+                    if (!(content.StartsWith("<tool_response>", StringComparison.Ordinal) &&
+                          content.EndsWith("</tool_response>", StringComparison.Ordinal)))
+                    {
+                        lastQuery = i;
+                    }
+                    break;
+                default:
+                    throw new ArgumentException($"Unexpected message role '{messages[i].Role}'.", nameof(messages));
             }
         }
-        return messages.Count - 1;
+        if (messages.Count > 0 && lastQuery < 0)
+        {
+            throw new ArgumentException("No user query found in messages.", nameof(messages));
+        }
+        return lastQuery;
     }
 
     private static void AppendQwen35(StringBuilder sb, ChatMessage m, bool keepReasoning)
@@ -123,7 +170,12 @@ public static class ChatTemplate
         {
             string reasoning = "";
             int close = content.IndexOf("</think>", StringComparison.Ordinal);
-            if (close >= 0)
+            if (m.ReasoningContent is not null)
+            {
+                // Given separately: the content is used as it is, even with a think block in it.
+                reasoning = m.ReasoningContent;
+            }
+            else if (close >= 0)
             {
                 string before = content[..close].TrimEnd('\n');
                 int open = before.LastIndexOf("<think>", StringComparison.Ordinal);
