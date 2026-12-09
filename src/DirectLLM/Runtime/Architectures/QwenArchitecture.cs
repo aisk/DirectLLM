@@ -170,6 +170,9 @@ public sealed class Qwen4Architecture : QwenArchitecture
     public override IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : new CpuQwen4Head(b.Cpu, b.File);
 
+    /// <summary>The FFN mixer's per-stream norms, summed over the streams (<see cref="HcStreamMeanRouterInput"/>).</summary>
+    public override IRouterInput? CreateRouterInput(GgufFile f, ModelConfig c) => new HcStreamMeanRouterInput(f, c);
+
     public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Qwen4;
 
     /// <summary>The Qwen4 model card's presets (<see cref="SamplingOptions.Qwen4Thinking"/>,

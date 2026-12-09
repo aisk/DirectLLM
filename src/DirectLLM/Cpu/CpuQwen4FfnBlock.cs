@@ -43,11 +43,11 @@ public sealed unsafe class CpuQwen4FfnBlock : IBlockExecutor
         _mix.Mix(r, n, mixed, inject);
         if (_shared is not null)
         {
-            _shared.Forward(mixed, n, y);
+            _shared.Forward(mixed, n, y, r);
         }
         else
         {
-            _moe!.Forward(mixed, n, y);
+            _moe!.Forward(mixed, n, y, r);
         }
         CpuHcMixer.Combine(_b.Pool, r, y, inject, n, hc, nEmbd);
     }
