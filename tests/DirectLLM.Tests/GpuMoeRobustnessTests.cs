@@ -13,25 +13,9 @@ namespace DirectLLM.Tests;
 /// slot map, InvalidateSlot, background uploads, a cache split over several pages, the top-k kernel's ties, NaN and
 /// k == n_exp, the non-finite router diagnostic, Resident vs Cache equality, and gate/up of different quant types.</summary>
 [Collection("gpu")]
+[Trait("Category", "Gpu")]
 public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
 {
-    private static HiddenState RandomHidden(int n, int nEmbd, int seed, float nanAt = -1)
-    {
-        var h = new HiddenState(n, nEmbd);
-        h.Resize(n);
-        var rng = new Random(seed);
-        Span<float> s = h.Span;
-        for (int i = 0; i < s.Length; i++)
-        {
-            s[i] = (float)(rng.NextDouble() * 2 - 1);
-        }
-        if (nanAt >= 0)
-        {
-            s[(int)nanAt] = float.NaN;
-        }
-        return h;
-    }
-
     private sealed class Setup : IDisposable
     {
         public required GgufFile File;
@@ -86,6 +70,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         return s.Gpu.Device.Readback<uint>(s.Shared.SlotMap!, s.Config.LayerCount * s.Config.ExpertCount);
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void DiscardedWorkResetsCacheAndSlotMap()
     {
@@ -125,6 +110,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         _ = slotBase;
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void AbortForwardAfterFailedSubmitResetsTheCache()
     {
@@ -146,6 +132,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.True(Compare(cpuMoe, gpuMoe, 1, s.Config.EmbeddingLength, 5) < 3e-2);
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void InvalidateSlotUpdatesLruAndSlotMap()
     {
@@ -162,6 +149,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.Equal(ExpertPages.Skip, ReadMap(s)[2 * nExp + 7]);
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public unsafe void BackgroundUploadsLandInTheirSlots()
     {
@@ -201,6 +189,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     }
 
     /// <summary>Slots spread over several page buffers (small MaxPageBytes): the kernels pick the page per slot.</summary>
+    [Trait("Category", "Model")]
     [SkippableTheory]
     [InlineData(ExpertMissPolicy.Upload)]
     [InlineData(ExpertMissPolicy.Cpu)]
@@ -237,6 +226,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
 
     /// <summary>Resident experts and a warm slot cache run the same kernels on the same bytes: their outputs agree
     /// to rounding (a dropped or swapped low-weight expert would not hide under a loose tolerance).</summary>
+    [Trait("Category", "Model")]
     [SkippableTheory]
     [InlineData(1)]
     [InlineData(3)]
@@ -278,6 +268,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
 
     /// <summary>NaN activations reach the router: every path fails the forward with a clear error instead of
     /// routing to arbitrary experts, and the status is cleared for the next forward.</summary>
+    [Trait("Category", "Model")]
     [SkippableTheory]
     [InlineData(ExpertMode.Cache, 1)]
     [InlineData(ExpertMode.Cache, 20)]
@@ -416,99 +407,6 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
             float[] row = got[(p * nEmbd)..((p + 1) * nEmbd)];
             double err = QuantRandom.RmsRelError(row, want.Select(v => (float)v).ToArray());
             Assert.True(err < 1e-4, $"pair {p}: rel err {err}");
-        }
-    }
-}
-
-/// <summary>An expert with gate Q8_0, up Q4_K, down Q4_K (random valid blocks) and a double-precision reference.</summary>
-internal sealed unsafe class MixedExpert
-{
-    public required byte[] Gate, Up, Down;
-    public required int NEmbd, Nff;
-
-    public static MixedExpert Create(int nEmbd, int nff, Random rng) => new()
-    {
-        Gate = QuantRandom.Weights(GgmlType.Q8_0, nEmbd, nff, rng),
-        Up = QuantRandom.Weights(GgmlType.Q4_K, nEmbd, nff, rng),
-        Down = QuantRandom.Weights(GgmlType.Q4_K, nff, nEmbd, rng),
-        NEmbd = nEmbd,
-        Nff = nff,
-    };
-
-    private static double[] Dequantize(GgmlType type, byte[] w, int cols, int rows)
-    {
-        var f = new float[cols * rows];
-        long rowBytes = GgmlTypeInfo.RowSize(type, cols);
-        fixed (byte* src = w)
-        fixed (float* dst = f)
-        {
-            for (int r = 0; r < rows; r++)
-            {
-                Dequant.Row(type, src + r * rowBytes, dst + (long)r * cols, cols);
-            }
-        }
-        return f.Select(v => (double)v).ToArray();
-    }
-
-    /// <summary>W_down · (silu(W_gate · x) * (W_up · x)).</summary>
-    public double[] Reference(ReadOnlySpan<float> x)
-    {
-        double[] g = Dequantize(GgmlType.Q8_0, Gate, NEmbd, Nff);
-        double[] u = Dequantize(GgmlType.Q4_K, Up, NEmbd, Nff);
-        double[] d = Dequantize(GgmlType.Q4_K, Down, Nff, NEmbd);
-        var a = new double[Nff];
-        for (int r = 0; r < Nff; r++)
-        {
-            double gs = 0, us = 0;
-            for (int i = 0; i < NEmbd; i++)
-            {
-                gs += g[r * NEmbd + i] * x[i];
-                us += u[r * NEmbd + i] * x[i];
-            }
-            a[r] = gs / (1 + Math.Exp(-gs)) * us;
-        }
-        var y = new double[NEmbd];
-        for (int r = 0; r < NEmbd; r++)
-        {
-            double s = 0;
-            for (int i = 0; i < Nff; i++)
-            {
-                s += d[r * Nff + i] * a[i];
-            }
-            y[r] = s;
-        }
-        return y;
-    }
-
-    /// <summary>The expert's matrices as an <see cref="IExpertWeightProvider"/> over pinned copies.</summary>
-    public static IExpertWeightProvider Provider(MixedExpert[] experts) => new PinnedProvider(experts);
-
-    private sealed class PinnedProvider : IExpertWeightProvider
-    {
-        private readonly MixedExpert[] _experts;
-        private readonly List<GCHandle> _handles = new();
-
-        public PinnedProvider(MixedExpert[] experts)
-        {
-            _experts = experts;
-            foreach (MixedExpert e in experts)
-            {
-                _handles.Add(GCHandle.Alloc(e.Gate, GCHandleType.Pinned));
-                _handles.Add(GCHandle.Alloc(e.Up, GCHandleType.Pinned));
-                _handles.Add(GCHandle.Alloc(e.Down, GCHandleType.Pinned));
-            }
-        }
-
-        public int Layer => 0;
-        public int ExpertCount => _experts.Length;
-
-        public ExpertWeights Get(int expert)
-        {
-            MixedExpert e = _experts[expert];
-            return new ExpertWeights(
-                new WeightRef("gate", GgmlType.Q8_0, e.NEmbd, e.Nff, (byte*)_handles[3 * expert].AddrOfPinnedObject()),
-                new WeightRef("up", GgmlType.Q4_K, e.NEmbd, e.Nff, (byte*)_handles[3 * expert + 1].AddrOfPinnedObject()),
-                new WeightRef("down", GgmlType.Q4_K, e.Nff, e.NEmbd, (byte*)_handles[3 * expert + 2].AddrOfPinnedObject()));
         }
     }
 }

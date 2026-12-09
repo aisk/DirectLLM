@@ -1,0 +1,121 @@
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Runtime;
+
+namespace DirectLLM.TestSupport;
+
+/// <summary>Synthetic planner inputs: model inventories, a measured cost model and machines.</summary>
+internal static class PlannerInputs
+{
+    /// <summary>A Qwen3-shaped inventory (dense or MoE) with uniform layer sizes.</summary>
+    public static ModelInventory Inventory(int layers, bool moe, ulong attn = 100 << 20, ulong ffn = 300 << 20,
+        ulong expert = 3 << 20, int experts = 128)
+    {
+        var c = new ModelConfig
+        {
+            Architecture = moe ? "qwen3moe" : "qwen3",
+            Name = "synthetic",
+            LayerCount = layers,
+            ContextLength = 32768,
+            EmbeddingLength = 2048,
+            FeedForwardLength = 6144,
+            HeadCount = 32,
+            HeadCountKv = 4,
+            HeadDim = 128,
+            ValueDim = 128,
+            RmsEps = 1e-6f,
+            RopeFreqBase = 1e6f,
+            RopeDims = 128,
+            VocabSize = 151936,
+            ExpertCount = moe ? experts : 0,
+            ExpertUsedCount = moe ? 8 : 0,
+            ExpertFeedForwardLength = moe ? 768 : 0,
+        };
+        return new ModelInventory
+        {
+            Config = c,
+            AttentionBytes = Enumerable.Repeat(attn, layers).ToArray(),
+            FfnBytes = Enumerable.Repeat(moe ? 0 : ffn, layers).ToArray(),
+            MoeSharedBytes = Enumerable.Repeat(moe ? 1UL << 20 : 0, layers).ToArray(),
+            ExpertBytes = Enumerable.Repeat(moe ? expert : 0, layers).ToArray(),
+            ExpertSlotBytes = Enumerable.Repeat(moe ? expert + 256 : 0, layers).ToArray(),
+            ExpertGpuSupported = Enumerable.Repeat(moe, layers).ToArray(),
+            HeadTensorBytes = 250 << 20,
+            HeadRows = 151936,
+            EmbeddingBytes = 170 << 20,
+            FileBytes = 1,
+        };
+    }
+
+    /// <summary>Qwen3-30B-A3B-shaped: 48 layers x 128 experts of 3 MiB (18 GiB of experts).</summary>
+    public static ModelInventory Moe30B()
+    {
+        const int layers = 48;
+        var c = new ModelConfig
+        {
+            Architecture = "qwen3moe",
+            Name = "synthetic",
+            LayerCount = layers,
+            ContextLength = 32768,
+            EmbeddingLength = 2048,
+            FeedForwardLength = 6144,
+            HeadCount = 32,
+            HeadCountKv = 4,
+            HeadDim = 128,
+            ValueDim = 128,
+            RmsEps = 1e-6f,
+            RopeFreqBase = 1e6f,
+            RopeDims = 128,
+            VocabSize = 151936,
+            ExpertCount = 128,
+            ExpertUsedCount = 8,
+            ExpertFeedForwardLength = 768,
+        };
+        const ulong expert = 3UL << 20;
+        return new ModelInventory
+        {
+            Config = c,
+            AttentionBytes = Enumerable.Repeat(10UL << 20, layers).ToArray(),
+            FfnBytes = new ulong[layers],
+            MoeSharedBytes = Enumerable.Repeat(1UL << 20, layers).ToArray(),
+            ExpertBytes = Enumerable.Repeat(expert, layers).ToArray(),
+            ExpertSlotBytes = Enumerable.Repeat(expert + 256, layers).ToArray(),
+            ExpertGpuSupported = Enumerable.Repeat(true, layers).ToArray(),
+            HeadTensorBytes = 250 << 20,
+            HeadRows = 151936,
+            EmbeddingBytes = 170 << 20,
+            FileBytes = 1,
+        };
+    }
+
+    /// <summary>Calibrated costs close to the dev machine's (RX 6800, Ryzen 7 5700X).</summary>
+    public static readonly CostModel Measured = new()
+    {
+        VramBandwidth = 405e9,
+        CpuBandwidth = 34e9,
+        UploadBandwidth = 11e9,
+        CopyBandwidth = 14e9,
+        SyncSeconds = 60e-6,
+        SubmitSeconds = 9e-6,
+        DispatchSeconds = 3.7e-6,
+        CpuCallSeconds = 65e-6,
+        Calibrated = true,
+        Key = "test",
+    };
+
+    /// <summary>A machine with <paramref name="vramGiB"/> of VRAM budget (0 = no GPU) and <paramref name="ramGiB"/>
+    /// of free RAM; <paramref name="cost"/> defaults to the uncalibrated cost model.</summary>
+    public static HardwareInfo Machine(double vramGiB, double ramGiB = 32, CostModel? cost = null) => new()
+    {
+        Adapter = "test",
+        GpuAvailable = vramGiB > 0,
+        VramBudget = (ulong)(vramGiB * (1L << 30)),
+        RamAvailable = (ulong)(ramGiB * (1L << 30)),
+        Cost = cost ?? CostModel.Default,
+    };
+
+    /// <summary>The measured costs with a SATA SSD (0.5 GB/s) on D:.</summary>
+    public static readonly CostModel SataSsd = Measured with { SsdRandomBandwidth = 0.5e9, SsdSequentialBandwidth = 0.5e9, SsdVolume = "D:\\" };
+
+    public static readonly PlanOptions Ctx4K = new() { ContextSize = 4096, MaxBatch = 256 };
+}

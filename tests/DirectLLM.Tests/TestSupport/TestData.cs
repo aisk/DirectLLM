@@ -1,0 +1,42 @@
+using DirectLLM.Model;
+
+namespace DirectLLM.TestSupport;
+
+/// <summary>Random test data shared by the test classes.</summary>
+internal static class TestData
+{
+    /// <summary>A hidden state of <paramref name="n"/> tokens with values uniform in [-1, 1), optionally with a NaN
+    /// at flat index <paramref name="nanAt"/>.</summary>
+    public static HiddenState RandomHidden(int n, int nEmbd, int seed, int nanAt = -1)
+    {
+        var h = new HiddenState(n, nEmbd);
+        h.Resize(n);
+        var rng = new Random(seed);
+        Span<float> s = h.Span;
+        for (int i = 0; i < s.Length; i++)
+        {
+            s[i] = (float)(rng.NextDouble() * 2 - 1);
+        }
+        if (nanAt >= 0)
+        {
+            s[nanAt] = float.NaN;
+        }
+        return h;
+    }
+
+    /// <summary>The byte at offset <paramref name="i"/> of a <see cref="PatternFile"/>.</summary>
+    public static byte Pattern(long i) => (byte)((i * 2654435761L) >> 13);
+
+    /// <summary>A temp file of <paramref name="length"/> bytes of <see cref="Pattern"/>; the caller deletes it.</summary>
+    public static string PatternFile(long length)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"dllm-reader-{Guid.NewGuid():N}.bin");
+        var data = new byte[length];
+        for (long i = 0; i < length; i++)
+        {
+            data[i] = Pattern(i);
+        }
+        File.WriteAllBytes(path, data);
+        return path;
+    }
+}

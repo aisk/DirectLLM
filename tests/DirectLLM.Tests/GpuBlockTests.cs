@@ -14,21 +14,10 @@ namespace DirectLLM.Tests;
 /// norms of their factors, which amplifies it. The kernels themselves are checked against exact references in
 /// GpuKernelTests; these tests catch wiring mistakes (wrong tensor, order, cache slot), which show up as O(1) errors.</summary>
 [Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
 public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
 {
-    private static HiddenState RandomHidden(int n, int nEmbd, int seed)
-    {
-        var h = new HiddenState(n, nEmbd);
-        h.Resize(n);
-        var rng = new Random(seed);
-        Span<float> s = h.Span;
-        for (int i = 0; i < s.Length; i++)
-        {
-            s[i] = (float)(rng.NextDouble() * 2 - 1);
-        }
-        return h;
-    }
-
     private static HiddenState Copy(HiddenState h)
     {
         var c = new HiddenState(h.NTokens, h.NEmbd);

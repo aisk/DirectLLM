@@ -13,21 +13,10 @@ namespace DirectLLM.Tests;
 /// (Q8_K) and the GPU does not, so the blocks agree to about 1e-2; wiring mistakes give O(1) errors. Compared is the
 /// block's update of the hidden state (the residual would hide errors).</summary>
 [Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
 public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
 {
-    private static HiddenState RandomHidden(int n, int nEmbd, int seed)
-    {
-        var h = new HiddenState(n, nEmbd);
-        h.Resize(n);
-        var rng = new Random(seed);
-        Span<float> s = h.Span;
-        for (int i = 0; i < s.Length; i++)
-        {
-            s[i] = (float)(rng.NextDouble() * 2 - 1);
-        }
-        return h;
-    }
-
     [SkippableTheory]
     [InlineData(ExpertMode.Resident, ExpertMissPolicy.Upload, 0)]
     [InlineData(ExpertMode.Cache, ExpertMissPolicy.Upload, 64)]
@@ -134,15 +123,18 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
 /// 97.6%, mean KL 6.9e-3, median KL 3.2e-5 on this file; the GPU path 98.4%, 7.4e-3, 2.9e-5.
 /// Slow (llama-perplexity on the 30B model and an 18 GB load): set DLLM_SLOW_TESTS=1.</summary>
 [Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
 public class GpuMoeParityTests(GpuFixture gpu, ITestOutputHelper output)
 {
+    [Trait("Category", "Slow")]
     [SkippableTheory]
     [InlineData(null, 0, -1)]
     [InlineData(ExpertMode.Cache, 200, -1)]
     [InlineData(ExpertMode.Resident, 0, 20)]
     public void Qwen3_30B_A3B_TeacherForcedLogits(ExpertMode? mode, int maxSlots, int gpuLayers)
     {
-        Skip.IfNot(Environment.GetEnvironmentVariable("DLLM_SLOW_TESTS") == "1", "set DLLM_SLOW_TESTS=1");
+        Slow.Require();
         gpu.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen3_30B_A3B, 256, 1, ComputeBackend.Gpu, gpuLayers,
             o => o with { ExpertMode = mode, MaxExpertSlots = maxSlots });

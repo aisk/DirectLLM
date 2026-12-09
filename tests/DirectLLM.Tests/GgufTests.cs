@@ -3,6 +3,7 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Tests;
 
+[Trait("Category", "Model")]
 public class GgufTests
 {
     [SkippableFact]
