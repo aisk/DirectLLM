@@ -25,8 +25,7 @@ public sealed record GpuDeviceOptions
     /// submissions are in flight before <see cref="GpuDevice.Submit"/> waits. MoE decode with the expert cache
     /// submits twice per layer (route, experts); with 3 frames the expert submit of a layer waited for the previous
     /// layer's experts (measured 350 ms of allocator waits per 256 tokens on Qwen3-30B), so the default is 8.</summary>
-    public int FramesInFlight { get; init; } =
-        int.TryParse(Environment.GetEnvironmentVariable("DLLM_GPU_FRAMES"), out int n) && n >= 2 ? n : 8;
+    public int FramesInFlight { get; init; } = EnvKnobs.GpuFrames;
 
     /// <summary>Shader-visible descriptors reserved for DirectML binding tables.</summary>
     public int DmlDescriptorCapacity { get; init; } = 4096;
