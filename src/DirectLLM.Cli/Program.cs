@@ -195,7 +195,7 @@ public static class Program
         {
             using Engine engine = LoadEngine(r);
             using Session session = engine.CreateSession();
-            if (Environment.GetEnvironmentVariable("DLLM_TRACE") == "1")
+            if (EnvKnobs.Trace)
             {
                 engine.Model.Trace = (name, h) =>
                 {
@@ -309,7 +309,7 @@ public static class Program
                 Host = r.GetValue(host)!,
                 Port = r.GetValue(port),
                 ModelAlias = r.GetValue(alias),
-                ApiKey = r.GetValue(apiKey) ?? Environment.GetEnvironmentVariable("DLLM_API_KEY"),
+                ApiKey = r.GetValue(apiKey) ?? EnvKnobs.ApiKey,
                 AllowedHosts = r.GetValue(allowedHost) ?? [],
                 MaxQueue = r.GetValue(maxQueue),
                 Cors = r.GetValue(cors),
