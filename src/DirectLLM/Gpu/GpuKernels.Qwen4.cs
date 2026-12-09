@@ -21,6 +21,19 @@ public sealed partial class GpuKernels
 
     private static uint Bits(float f) => BitConverter.SingleToUInt32Bits(f);
 
+    /// <summary>Shape limits of the QSA kernels (qsa_*.hlsl): power-of-two indexer head dims in
+    /// [<see cref="QsaMinIndexerDim"/>, <see cref="QsaMaxIndexerDim"/>], at most <see cref="QsaMaxIndexerHeads"/>
+    /// indexer heads (qsa_score keeps one score per head in registers).</summary>
+    public const int QsaMinIndexerDim = 32, QsaMaxIndexerDim = 512, QsaMaxIndexerHeads = 8;
+
+    /// <summary>Shape limits of ple_conv.hlsl: 2 to <see cref="PleMaxConvKernel"/> taps and a history of at most
+    /// <see cref="PleMaxConvHistory"/> inputs per channel.</summary>
+    public const int PleMaxConvKernel = 8, PleMaxConvHistory = 64;
+
+    /// <summary>Whether the QSA kernels cover an indexer head dim.</summary>
+    public static bool QsaSupportsIndexerDim(int d) =>
+        d >= QsaMinIndexerDim && d <= QsaMaxIndexerDim && System.Numerics.BitOperations.IsPow2(d);
+
     // ------------------------------------------------------------ hyper-connections
 
     /// <summary>LO[t][j] = silu(D[t * dStride + j] / hc) for <paramref name="n"/> tokens and j &lt; lr.</summary>
@@ -79,10 +92,11 @@ public sealed partial class GpuKernels
 
     private static void CheckIndexerDim(int d, int ropeDims)
     {
-        if (d < 32 || d > 512 || !System.Numerics.BitOperations.IsPow2(d) || ropeDims < 2 || ropeDims > d ||
+        if (!QsaSupportsIndexerDim(d) || ropeDims < 2 || ropeDims > d ||
             ropeDims % 2 != 0)
         {
-            throw new ArgumentException($"QSA indexer: head dim {d} (a power of two from 32 to 512), rope {ropeDims}");
+            throw new ArgumentException(
+                $"QSA indexer: head dim {d} (a power of two from {QsaMinIndexerDim} to {QsaMaxIndexerDim}), rope {ropeDims}");
         }
     }
 
@@ -144,7 +158,7 @@ public sealed partial class GpuKernels
     {
         CheckIndexerDim(d, 2);
         int maxVisible = (pos0 + n) / ratio;
-        if (n <= 0 || n > 65535 || heads is <= 0 or > 8 || ratio < 1 || stride < maxVisible || maxVisible <= 0)
+        if (n <= 0 || n > 65535 || heads <= 0 || heads > QsaMaxIndexerHeads || ratio < 1 || stride < maxVisible || maxVisible <= 0)
         {
             throw new ArgumentException($"qsa_score: n {n}, heads {heads}, ratio {ratio}, stride {stride}");
         }
@@ -271,7 +285,8 @@ public sealed partial class GpuKernels
     public void PleConv(GpuBufferRange normed, GpuBufferRange gated, GpuBufferRange taps, GpuBufferRange r,
         GpuBufferRange history, int n, int channels, int kernel, int dilation, bool roundInputs)
     {
-        if (n <= 0 || channels <= 0 || kernel is < 2 or > 8 || dilation < 1 || (kernel - 1) * dilation > 64)
+        if (n <= 0 || channels <= 0 || kernel < 2 || kernel > PleMaxConvKernel || dilation < 1 ||
+            (kernel - 1) * dilation > PleMaxConvHistory)
         {
             throw new ArgumentException($"ple_conv: n {n}, channels {channels}, kernel {kernel}, dilation {dilation}");
         }

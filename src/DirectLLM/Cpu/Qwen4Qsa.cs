@@ -103,7 +103,7 @@ public sealed unsafe class CpuQsaAttention
     public IKvLayer CreateKvLayer(int capacity) => new CpuQsaKvLayer(capacity, _b.Config.KvDim, _q);
 
     /// <summary>First position whose token can drop a pool: it sees TopPools + 1 complete pools.</summary>
-    public static int SparseFrom(Qwen4Config q) => (q.TopPools + 1) * q.CompressRatio - 1;
+    public static int SparseFrom(Qwen4Config q) => q.SparseFrom;
 
     /// <summary><paramref name="o"/> [n x n_embd] = attention output for the mixed input <paramref name="x"/>.</summary>
     public void Forward(float* x, int n, float* o, in BlockContext ctx)
@@ -260,7 +260,7 @@ public sealed unsafe class CpuQsaAttention
         float eps = c.RmsEps;
         float scale = 1.0f / MathF.Sqrt(dim);
         float attScale = 1.0f / MathF.Sqrt(hd);
-        bool roundQ = CpuAttention.RoundQueryToF16 && n < 64;
+        bool roundQ = CpuAttention.RoundQueryToF16 && n < AttentionNumerics.RoundQueryBelow;
         int group = nHead / nKv;
         CpuThreadPool pool = _b.Pool;
         CpuKvLayer kv = layer.Kv;

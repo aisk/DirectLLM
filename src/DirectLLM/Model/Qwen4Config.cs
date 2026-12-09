@@ -66,6 +66,11 @@ public sealed record Qwen4Config
     /// <summary>Pools kept by the indexer per token.</summary>
     public int TopPools => CompressRatio > 0 ? IndexerTopK / CompressRatio : 0;
 
+    /// <summary>First position whose token can drop a pool (it sees <see cref="TopPools"/> + 1 complete pools):
+    /// below it QSA keeps every cell and equals dense attention: 2051 for Qwen4-35B-A3B (the top 2048 cells in pools of
+    /// 4), so a batch that ends at position 2050 still runs dense.</summary>
+    public int SparseFrom => (TopPools + 1) * CompressRatio - 1;
+
     public static Qwen4Config FromGguf(GgufFile f, string arch, int layers)
     {
         string p = arch + ".";
