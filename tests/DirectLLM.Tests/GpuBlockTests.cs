@@ -72,9 +72,12 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
     /// host cache, then CPU steps over the KV the GPU wrote. Streamed batches run the GPU blocks' kernels on the same
     /// inputs, so they match them exactly; CPU steps match to the usual CPU-vs-GPU error (a wrong KV write-back would
     /// be an O(1) error). Also checks that small batches stay on the CPU and that the second layer's weights are staged
-    /// by the first.</summary>
-    [SkippableFact]
-    public void StreamedLayersMatchGpuBlocks()
+    /// by the first. With <paramref name="oneLayerKvOut"/> the K/V readback buffer holds one layer's rows, so the
+    /// second layer flushes the first one's rows into the host cache mid-batch.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StreamedLayersMatchGpuBlocks(bool oneLayerKvOut)
     {
         GpuDevice device = fixture.Require();
         TestModels.Require(TestModels.Qwen3_06B);
@@ -83,7 +86,9 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         const int first = 20, capacity = 128;
         using var cpu = new CpuBackend(c, 4);
         using var gpu = new GpuBackend(device, c, 64, ownsDevice: false);
-        using var stream = new GpuLayerStream(gpu, cpu.Pool, f, [first, first + 1], capacity);
+        using var stream = new GpuLayerStream(gpu, cpu.Pool, f, [first, first + 1], capacity,
+            oneLayerKvOut ? 1 : GpuLayerStream.MaxKvOutBytes);
+        Assert.Equal(oneLayerKvOut ? 1 : 2, stream.KvOutLayers);
         var gpuAttn = new GpuAttnBlock[] { new(gpu, f, first), new(gpu, f, first + 1) };
         var gpuFfn = new GpuFfnBlock[] { new(gpu, f, first), new(gpu, f, first + 1) };
         var attn = new IAttentionBlock[2];
@@ -122,7 +127,14 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
             }
             double err = QuantRandom.RmsRelError(result, expected.Span);
             output.WriteLine($"n {n} at {pos0}: rel err {err:E2} ({(streams ? "streamed" : "cpu")})");
-            Assert.True(err < (streams ? 1e-6 : 3e-2), $"n {n} at {pos0}: rel err {err}");
+            if (streams)
+            {
+                Assert.Equal(expected.Span.ToArray(), result); // the same kernels on the same inputs: bitwise
+            }
+            else
+            {
+                Assert.True(err < 3e-2, $"n {n} at {pos0}: rel err {err}");
+            }
             refKv.Advance(n);
             kv.Advance(n);
             pos0 += n;
@@ -142,6 +154,51 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         {
             d.Dispose();
         }
+    }
+
+    /// <summary>A stream whose VRAM KV buffer is smaller than the session's cache: batches that would end past it
+    /// run on the CPU blocks (over the KV the stream wrote), and a batch that fits again streams.</summary>
+    [SkippableFact]
+    public void StreamFallsBackToTheCpuPastItsCapacity()
+    {
+        GpuDevice device = fixture.Require();
+        TestModels.Require(TestModels.Qwen3_06B);
+        using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
+        ModelConfig c = ModelConfig.FromGguf(f);
+        const int layer = 5, streamCapacity = 64, capacity = 160;
+        using var cpu = new CpuBackend(c, 4);
+        using var gpu = new GpuBackend(device, c, 64, ownsDevice: false);
+        using var stream = new GpuLayerStream(gpu, cpu.Pool, f, [layer], streamCapacity);
+        using var gpuAttn = new GpuAttnBlock(gpu, f, layer);
+        using var gpuFfn = new GpuFfnBlock(gpu, f, layer);
+        using var attn = new StreamedAttnBlock(new CpuAttnBlock(cpu, f, layer), stream);
+        using var ffn = new StreamedFfnBlock(new CpuFfnBlock(cpu, f, layer), stream);
+        using var refKv = new KvCache(Enumerable.Repeat<IAttentionBlock>(gpuAttn, layer + 1).ToArray(), capacity);
+        using var kv = new KvCache(Enumerable.Repeat<IAttentionBlock>(attn, layer + 1).ToArray(), capacity);
+        int pos0 = 0;
+        foreach ((int n, bool streams) in new[] { (48, true), (40, false), (40, false) })
+        {
+            Assert.Equal(streams, stream.Streams(layer, n, pos0));
+            long before = stream.LayersStreamed;
+            HiddenState got = RandomHidden(n, c.EmbeddingLength, 11 + pos0);
+            HiddenState expected = Copy(got);
+            attn.Run(got, new BlockContext(pos0, kv, default));
+            ffn.Run(got, new BlockContext(pos0, kv, default));
+            stream.CompleteChunk();
+            Assert.Equal(before + (streams ? 1 : 0), stream.LayersStreamed);
+            float[] result = got.Span.ToArray();
+            gpuAttn.Run(expected, new BlockContext(pos0, refKv, default));
+            gpuFfn.Run(expected, new BlockContext(pos0, refKv, default));
+            double err = QuantRandom.RmsRelError(result, expected.Span);
+            output.WriteLine($"n {n} at {pos0}: rel err {err:E2} ({(streams ? "streamed" : "cpu, past the stream capacity")})");
+            Assert.True(err < 3e-2, $"n {n} at {pos0}: rel err {err}");
+            refKv.Advance(n);
+            kv.Advance(n);
+            pos0 += n;
+        }
+        // Back within the capacity after a truncate: streams again.
+        kv.Truncate(8);
+        Assert.True(stream.Streams(layer, 48, 8));
     }
 
     [SkippableFact]

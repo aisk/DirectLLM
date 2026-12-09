@@ -101,7 +101,7 @@ dllm parity    -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp
 | `--ram-budget SIZE` | Size of the RAM arena (`4G`, `512M`). Implies the arena (plan). |
 | `--prefetch auto\|on\|off` | Read the next layer's predicted experts ahead into the arena. Auto enables it only on SSDs calibrated at 2 GB/s or more. |
 | `--dml-attention auto\|on\|off` | Prefill attention over long contexts (batches whose keys reach 1536) through DirectML MultiheadAttention, 1.1-1.7x faster prompt processing from 2K to 8K context. Auto reserves its VRAM only when the plan has some to spare (weights first); on reserves it even at the cost of GPU layers. |
-| `--prefill-stream auto\|off` | Prefill batches (32+ tokens) of a partial offload's CPU layers run on the GPU, with their weights streamed per layer over PCIe; several times faster prompt processing on small cards. Auto reserves VRAM for a quarter of a layer plus a context-size KV buffer (55 MiB for Qwen3-8B at 4K), which can cost one GPU layer. |
+| `--prefill-stream auto\|on\|off` | Prefill batches of a partial offload's CPU layers run on the GPU, with their weights streamed per layer over PCIe, when the calibrated cost model says that is faster for the batch (8B on the dev machine: 12+ tokens); several times faster prompt processing on small cards. Auto reserves VRAM for a quarter of a layer plus a context-size KV buffer (55 MiB for Qwen3-8B at 4K) when it fits, or when the prefill gain of a typical turn outweighs the decode loss of the GPU layer it costs; not on integrated (UMA) GPUs. On forces it. |
 
 **Run, chat and serve.** The context, batch and thread options also apply to `plan` and `parity` where they make sense.
 
@@ -139,6 +139,7 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 | `DLLM_GPU_FRAME_SPIN_US` | long >= 0 | 500 | microseconds to spin on a frame fence before blocking |
 | `DLLM_GPU_COMPUTE_UNITS` | int > 0 | 60 | compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes |
 | `DLLM_DML_ATTENTION` | auto / on / off / int > 0 | unset | overrides --dml-attention; a number = on, with that minimum key count |
+| `DLLM_PREFILL_STREAM_MIN_TOKENS` | int > 0 | unset | prefill stream: stream batches of at least this many tokens instead of the cost decision |
 | `DLLM_EXPERT_PER_LAYER` | 1 / 0 | auto | force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 | `DLLM_EXPERT_IO` | "buffered" | unbuffered | expert arena SSD reads through the OS page cache |
 | `DLLM_TRACE` | flag (=1) | off | `dllm run`: print hidden-state checksums of every block |

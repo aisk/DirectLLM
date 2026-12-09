@@ -75,6 +75,13 @@ public sealed unsafe partial class GpuDevice : IDisposable
     /// <summary>Set once the device has been removed.</summary>
     public bool IsLost => _lost;
 
+    /// <summary>Unified memory architecture (an integrated GPU: "VRAM" is system memory), from
+    /// D3D12_FEATURE_ARCHITECTURE of node 0.</summary>
+    public bool IsUma { get; }
+
+    /// <summary>UMA whose CPU and GPU caches are coherent (write-back upload memory is cheap).</summary>
+    public bool IsCacheCoherentUma { get; }
+
     public static IReadOnlyList<GpuAdapterInfo> EnumerateAdapters()
     {
         using IDXGIFactory6 factory = DXGI.CreateDXGIFactory2<IDXGIFactory6>(false);
@@ -193,6 +200,9 @@ public sealed unsafe partial class GpuDevice : IDisposable
         try
         {
             _device1 = _device.QueryInterfaceOrNull<ID3D12Device1>();
+            FeatureDataArchitecture arch = _device.Architecture;
+            IsUma = arch.Uma;
+            IsCacheCoherentUma = arch.CacheCoherentUMA;
             if (DebugLayerActive)
             {
                 _infoQueue = _device.QueryInterfaceOrNull<ID3D12InfoQueue>();

@@ -70,15 +70,25 @@ public sealed record PlacementOptions
     /// <summary>Prefill of the CPU layers of a dense model's partial offload on the GPU by streaming their weights
     /// (<see cref="GpuLayerStream"/>).</summary>
     public PrefillStreamMode PrefillStream { get; init; } = PrefillStreamMode.Auto;
+
+    /// <summary>When &gt; 0: stream exactly the prefill batches of at least this many tokens instead of deciding per
+    /// batch from the cost model (DLLM_PREFILL_STREAM_MIN_TOKENS).</summary>
+    public int PrefillStreamMinTokens { get; init; }
 }
 
 /// <summary>Whether prefill batches of a partial offload's CPU layers stream those layers' weights to the GPU.</summary>
 public enum PrefillStreamMode
 {
-    /// <summary>Dense models with CPU layers: VRAM for one layer's weights and the KV of one layer is reserved like
-    /// weights (it may cost a GPU layer: decode about 4% slower on Qwen3-8B with 17 GPU layers, prefill 5x faster).</summary>
+    /// <summary>Dense models with CPU layers, discrete GPUs: VRAM for the largest part of a layer and a KV buffer is
+    /// reserved when it fits next to the layers, or when it costs GPU layers but the cost model says a typical turn
+    /// gains more prefill time than it loses decode time (<see cref="PlacementSolver.StreamPaysOff"/>). Each prefill
+    /// batch then streams or stays on the CPU, whichever the cost model says is faster.</summary>
     Auto,
 
     /// <summary>Prefill of the CPU layers stays on the CPU.</summary>
     Off,
+
+    /// <summary>Always reserve (also on UMA adapters, also when it costs GPU layers) and stream every multi-token
+    /// prefill batch the stream can take.</summary>
+    On,
 }

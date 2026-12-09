@@ -19,6 +19,25 @@ public sealed record CostModel
     /// <summary>GPU copy rate from host-visible staging memory into VRAM (the GPU queue's share of an upload).</summary>
     public double CopyBandwidth { get; init; } = 9e9;
 
+    /// <summary>CPU matmul throughput of a prefill batch (FLOP/s, Q4_K weights, 64 tokens, the configured threads);
+    /// 0 = not measured (<see cref="DefaultCpuPrefillFlops"/>).</summary>
+    public double CpuPrefillFlops { get; init; }
+
+    /// <summary>GPU GEMM throughput of a prefill batch (FLOP/s, Q4_K weights, 256 tokens); 0 = not measured
+    /// (<see cref="DefaultGpuGemmFlops"/>).</summary>
+    public double GpuGemmFlops { get; init; }
+
+    /// <summary>Assumed when <see cref="CpuPrefillFlops"/> was not measured: on the fast side of desktop CPUs (the
+    /// dev machine's 8 cores measure ~0.4 TFLOP/s), so an unknown machine streams less rather than more.</summary>
+    public const double DefaultCpuPrefillFlops = 0.6e12;
+
+    /// <summary>Assumed when <see cref="GpuGemmFlops"/> was not measured: half the dev machine's ~10 TFLOP/s.</summary>
+    public const double DefaultGpuGemmFlops = 5e12;
+
+    /// <summary>Whether the prefill rates (<see cref="CpuPrefillFlops"/>, <see cref="GpuGemmFlops"/>) and the upload
+    /// rate were measured on this machine.</summary>
+    public bool PrefillCalibrated => Calibrated && CpuPrefillFlops > 0 && GpuGemmFlops > 0;
+
     /// <summary>Host round trip per cache-mode MoE layer (submit, wait for the routing, wake up).</summary>
     public double SyncSeconds { get; init; } = 0.25e-3;
 
@@ -140,6 +159,8 @@ public sealed record CostModel
         $"sync {SyncSeconds * 1e6:F0} us" + (SubmitSeconds > 0 ? $", submit {SubmitSeconds * 1e6:F0} us" : "") +
         (DispatchSeconds > 0 ? $", kernel {DispatchSeconds * 1e6:F1} us" : "") +
         (CpuCallSeconds > 0 ? $", CPU call {CpuCallSeconds * 1e6:F0} us" : "") +
+        (CpuPrefillFlops > 0 ? $", CPU prefill {CpuPrefillFlops / 1e9:F0} GFLOP/s" : "") +
+        (GpuGemmFlops > 0 ? $", GPU GEMM {GpuGemmFlops / 1e12:F1} TFLOP/s" : "") +
         $", SSD {SsdSequentialBandwidth / 1e6:F0}/{SsdRandomBandwidth / 1e6:F0} MB/s seq/random" +
         (SsdVolume.Length > 0 ? $" ({(SsdVolumeName.Length > 0 ? SsdVolumeName : SsdVolume).TrimEnd('\\')})" : " (default)") +
         (Calibrated ? $" (calibrated {MeasuredUtc:yyyy-MM-dd})" : " (defaults, not calibrated)");

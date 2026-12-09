@@ -41,6 +41,10 @@ public static class ModelBuilder
                     DmlAttentionMinKeys = env.MinKeys > 0 ? env.MinKeys : placement.DmlAttentionMinKeys,
                 };
 
+        /// <summary><paramref name="placement"/> with the DLLM_PREFILL_STREAM_MIN_TOKENS override (when &gt; 0).</summary>
+        public static PlacementOptions WithStreamEnvironment(PlacementOptions placement, int minTokens) =>
+            minTokens > 0 ? placement with { PrefillStreamMinTokens = minTokens } : placement;
+
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
         /// runs) unless DirectML attention is off, with descriptors for its binding sets.</summary>
         public GpuDeviceOptions DeviceOptions(ModelConfig config) => new()
@@ -90,7 +94,8 @@ public static class ModelBuilder
         /// DLLM_DML_ATTENTION applied over the DirectML attention options.</summary>
         public static Options From(EngineOptions options, ModelConfig config, Action<string>? log) => new()
         {
-            Placement = WithEnvironment(options.Placement, EnvKnobs.DmlAttention),
+            Placement = WithStreamEnvironment(WithEnvironment(options.Placement, EnvKnobs.DmlAttention),
+                EnvKnobs.PrefillStreamMinTokens),
             ContextSize = Math.Clamp(options.ContextSize, 16, config.ContextLength),
             MaxBatch = options.BatchSize,
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
@@ -226,8 +231,7 @@ public static class ModelBuilder
 
             if (placement.StreamBytes > 0)
             {
-                stream = new GpuLayerStream(gpu, cpu.Pool, file, Enumerable.Range(n, config.LayerCount - n),
-                    options.ContextSize);
+                stream = TryCreateStream(gpu, cpu, file, placement, options.ContextSize, log);
             }
             var attn = new IAttentionBlock[config.LayerCount];
             var ffn = new IBlockExecutor[config.LayerCount];
@@ -303,6 +307,35 @@ public static class ModelBuilder
                 device.Dispose();
             }
             throw;
+        }
+    }
+
+    /// <summary>Tests: the prefill stream's construction fails (in this async flow).</summary>
+    internal static readonly AsyncLocal<bool> FailStreamForTest = new();
+
+    /// <summary>The prefill stream of a plan's CPU layers, or null (with one warning) when it cannot be built: the
+    /// stream is an optimization, so its failure (out of memory, no layer it can stream) leaves the CPU layers
+    /// prefilling on the CPU instead of failing the load. Device loss still propagates.</summary>
+    private static GpuLayerStream? TryCreateStream(GpuBackend gpu, CpuBackend cpu, GgufFile file, PlacementPlan placement,
+        int contextSize, Action<string> log)
+    {
+        int n = placement.GpuLayers;
+        try
+        {
+            if (FailStreamForTest.Value)
+            {
+                throw new OutOfVideoMemoryException("prefill stream disabled by a test");
+            }
+            return new GpuLayerStream(gpu, cpu.Pool, file, Enumerable.Range(n, gpu.Config.LayerCount - n), contextSize)
+            {
+                Cost = placement.StreamCost,
+                Log = log,
+            };
+        }
+        catch (Exception e) when (e is not DeviceRemovedException && !gpu.Device.IsLost)
+        {
+            log($"warning: prefill stream disabled ({e.GetType().Name}: {e.Message}); the CPU layers prefill on the CPU");
+            return null;
         }
     }
 

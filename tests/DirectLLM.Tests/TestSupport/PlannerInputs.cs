@@ -47,6 +47,45 @@ internal static class PlannerInputs
         };
     }
 
+    /// <summary>Qwen3-8B Q4_K_M-shaped: 36 layers of 4096 x 12288, 24 MiB of attention and 86 MiB of FFN each,
+    /// a 41 MiB largest stream part.</summary>
+    public static ModelInventory Dense8B()
+    {
+        const int layers = 36;
+        var c = new ModelConfig
+        {
+            Architecture = "qwen3",
+            Name = "synthetic-8b",
+            LayerCount = layers,
+            ContextLength = 40960,
+            EmbeddingLength = 4096,
+            FeedForwardLength = 12288,
+            HeadCount = 32,
+            HeadCountKv = 8,
+            HeadDim = 128,
+            ValueDim = 128,
+            RmsEps = 1e-6f,
+            RopeFreqBase = 1e6f,
+            RopeDims = 128,
+            VocabSize = 151936,
+        };
+        return new ModelInventory
+        {
+            Config = c,
+            AttentionBytes = Enumerable.Repeat(24UL << 20, layers).ToArray(),
+            FfnBytes = Enumerable.Repeat(86UL << 20, layers).ToArray(),
+            MoeSharedBytes = new ulong[layers],
+            ExpertBytes = new ulong[layers],
+            ExpertSlotBytes = new ulong[layers],
+            ExpertGpuSupported = new bool[layers],
+            StreamLayerBytes = Enumerable.Repeat(41UL << 20, layers).ToArray(),
+            HeadTensorBytes = 486 << 20,
+            HeadRows = 151936,
+            EmbeddingBytes = 333 << 20,
+            FileBytes = 1,
+        };
+    }
+
     /// <summary>Qwen3-30B-A3B-shaped: 48 layers x 128 experts of 3 MiB (18 GiB of experts).</summary>
     public static ModelInventory Moe30B()
     {
@@ -99,6 +138,8 @@ internal static class PlannerInputs
         SubmitSeconds = 9e-6,
         DispatchSeconds = 3.7e-6,
         CpuCallSeconds = 65e-6,
+        CpuPrefillFlops = 460e9,
+        GpuGemmFlops = 8.9e12,
         Calibrated = true,
         Key = "test",
     };
