@@ -361,6 +361,92 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.Equal(0u, status);
     }
 
+    /// <summary>The expert matvec and the grouped expert GEMM of every expert weight type (Qwen3.5-35B-A3B has Q5_K
+    /// down experts) against a double-precision reference: three experts in slots, a slot table with a skipped pair,
+    /// and a tile table whose tiles cover an expert's pairs in two parts.</summary>
+    [SkippableTheory]
+    [InlineData(GgmlType.Q8_0)]
+    [InlineData(GgmlType.Q4_K)]
+    [InlineData(GgmlType.Q5_K)]
+    [InlineData(GgmlType.Q6_K)]
+    public unsafe void ExpertKernelsMatchReference(GgmlType type)
+    {
+        GpuDevice gpu = fixture.Require();
+        Assert.True(GpuKernels.SupportsExperts(type));
+        const int nIn = 512, nOut = 72, experts = 3, pairs = 6;
+        var rng = new Random(7 + (int)type);
+        ulong matBytes = GpuKernels.WeightBytes(type, nIn, nOut);
+        ulong stride = (matBytes + GpuKernels.WeightTailPadding + 255) & ~255UL;
+        var slots = new byte[stride * experts];
+        var wf = new float[experts][];
+        for (int e = 0; e < experts; e++)
+        {
+            byte[] w = QuantRandom.Weights(type, nIn, nOut, rng);
+            w.CopyTo(slots, (long)stride * e);
+            wf[e] = QuantRandom.Dequantize(type, w, nIn, nOut);
+        }
+        float[] x = QuantRandom.Floats(pairs * nIn, rng);
+        uint[] table = [2, 0, ExpertPages.Skip, 1, 2, 2];
+        double[] Want(int p, uint slot)
+        {
+            var y = new double[nOut];
+            for (int r = 0; r < nOut && slot != ExpertPages.Skip; r++)
+            {
+                double s = 0;
+                for (int i = 0; i < nIn; i++)
+                {
+                    s += (double)wf[slot][(long)r * nIn + i] * x[p * nIn + i];
+                }
+                y[r] = s;
+            }
+            return y;
+        }
+        using GpuBuffer page = gpu.CreateBuffer((ulong)slots.Length, GpuBufferKind.Device, "slots");
+        using GpuBuffer xb = gpu.CreateBuffer((ulong)x.Length * 4, GpuBufferKind.Device, "x");
+        using GpuBuffer tb = gpu.CreateBuffer(256, GpuBufferKind.Device, "table");
+        using GpuBuffer yb = gpu.CreateBuffer((ulong)pairs * nOut * 4, GpuBufferKind.Device, "y");
+        gpu.Upload(page, slots);
+        gpu.Upload(xb, x.AsSpan());
+        gpu.Upload(tb, table.AsSpan());
+        var kr = new GpuKernels(gpu);
+        ExpertPages pages = ExpertPages.Single(page, stride);
+
+        void Check(string what, Func<int, bool> computed)
+        {
+            gpu.Flush();
+            float[] got = gpu.Readback<float>(yb, pairs * nOut);
+            for (int p = 0; p < pairs; p++)
+            {
+                if (!computed(p))
+                {
+                    continue;
+                }
+                float[] want = Want(p, table[p]).Select(v => (float)v).ToArray();
+                double err = table[p] == ExpertPages.Skip
+                    ? got.AsSpan(p * nOut, nOut).ToArray().Max(MathF.Abs)
+                    : QuantRandom.RmsRelError(got[(p * nOut)..((p + 1) * nOut)], want);
+                Assert.True(err < 1e-4, $"{type} {what}, pair {p}: err {err}");
+            }
+        }
+
+        // Matvec: one pair per token (x_div 1); the skipped pair's row is zeroed.
+        kr.MatVecExpert(type, pages, 0, nIn, nOut, xb, 1, tb, pairs, yb);
+        Check("matvec", _ => true);
+
+        // Grouped GEMM: tiles {slot, start, count} over an order of pair ids (expert 2's pairs in two tiles).
+        uint[] order = [1, 3, 0, 4, 5];
+        uint[] tiles = [0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 4, 1];
+        const ulong orderOffset = 64;
+        uint[] tableData = new uint[64];
+        tiles.CopyTo(tableData, 0);
+        order.CopyTo(tableData, (int)(orderOffset / 4));
+        gpu.Upload(tb, tableData.AsSpan());
+        kr.GemmExpert(type, pages, 0, nIn, nOut, xb, pairs, 1, tb, orderOffset, order.Length, tiles: 4, bm: 16,
+            pairs, yb);
+        // The tiles give the same slots as the matvec table; pair 2 is in no tile.
+        Check("gemm", p => p != 2);
+    }
+
     /// <summary>Gate and up of different quant types (Q8_0 gate, Q4_K up, Q4_K down) in one slot: two gate/up
     /// kernels and the split swiglu against a double-precision reference.</summary>
     [SkippableFact]
