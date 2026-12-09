@@ -1,17 +1,29 @@
-# DirectLLM design (v1)
+# DirectLLM history
+
+The project log: the original v1 design, the review decisions, and the notes and measurements of each phase, in the
+order they were written. It used to be `design.md`; that file now describes the current architecture, and its
+performance table is the one place for current numbers. Entries below are kept as written (paths, option names and
+numbers are those of their time; for example `--vram-budget` became `--hog` / `-ngl`, and `GpuStreamed` was never
+built).
+
+Later work (not phase-logged here): the RAM / SSD tier failure-path fixes (`reviews/storage-tiers-review.md`) and the
+tech-debt refactor (`reviews/tech-debt-assessment.md`: PlacementOptions and `Engine.Plan`, GpuDevice / GpuMoe split into
+files, EnvKnobs, `Runtime/ModelBuilder` and `Runtime/Planning`, test regrouping, this split of the docs).
+
+## Original v1 design
 
 Local LLM inference engine in C# on Windows, built on the Vortice.Windows checkout NaiveDiffusion uses (D3D12 + DirectML).
 First version: a library, a CLI, and an OpenAI-compatible HTTP server. A GUI may follow.
 Research notes: `docs/research/*.md`.
 
-## Goals and constraints
+### Goals and constraints
 - GGUF input (Qwen3 dense, Qwen3 MoE first). Quant types: F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K. Own quant format later if needed.
 - Must run on low-VRAM GPUs, slower is acceptable. Weights may live in VRAM, host RAM, or on SSD (the GGUF file itself). Parts may run on the CPU.
 - Dev machine: RX 6800 16 GB (RDNA2), Ryzen 7 5700X (8C/16T, AVX2), 32 GB RAM, .NET 10. Low VRAM is simulated with a budget option plus a VRAM "hog" (NaiveDiffusion `--hog`).
 - Correctness reference: llama.cpp CPU build at `C:\Users\asaka\Source\llama.cpp\build\bin` (llama-simple, llama-tokenize, llama-eval-callback, llama-perplexity, llama-cli).
 - Test models in `d:\downloads`: Qwen3-0.6B-Q8_0, Qwen3-8B-Q4_K_M, Qwen3-30B-A3B-Q4_K_M.
 
-## Why not "DirectML graphs only"
+### Why not "DirectML graphs only"
 DirectML operators are compiled per shape and their only weight quantization is int8 Dequantize into a temporary fp16 buffer.
 For an autoregressive LLM this is a structural mismatch:
 1. Decode is a batch-1 matrix-vector product, memory-bandwidth bound. A separate dequantize-to-fp16 pass reads 4-bit weights and writes and re-reads 16-bit ones: roughly 3-5x the bytes of a fused kernel. Q4_K/Q6_K block layouts can't be expressed with DML Dequantize at all.
@@ -23,7 +35,7 @@ Decision: **one D3D12 device shared by DirectML and our own HLSL compute shaders
 - DirectML operators where shapes are static and they win: prefill GEMMs on fp16 weights (DML GEMM uses vendor metacommands), maybe prefill attention via MultiheadAttention with padded sizes. This is an optimization phase after correctness, kept behind the same op interface, benchmarked against our own tiled GEMM. If DML loses or is too awkward, drop it without changing the rest.
 - Shaders compiled at runtime with Vortice.Dxc (dxcompiler.dll from Vortice.Dxc.Native), SM 6.0+, cached on disk by source hash. Bindings: root signature with root constants + root UAV/SRV descriptors on raw ByteAddressBuffers (GPU virtual addresses). This needs no descriptor heap for custom kernels; DML still uses its descriptor heap and binding table.
 
-## Solution layout (created with dotnet CLI)
+### Solution layout (created with dotnet CLI)
 ```
 DirectLLM.slnx
 Directory.Build.props / Directory.Build.targets   (net10.0, unsafe, nullable; strip Vortice runtimes tree like NaiveDiffusion)
@@ -43,7 +55,7 @@ tests/DirectLLM.Tests/    xunit - GGUF, dequant, tokenizer, op parity CPU vs GPU
 ```
 Vortice referenced by ProjectReference to `..\..\..\Vortice.Windows\src\` (Direct3D12, DXGI, DirectML, Dxc), like NaiveDiffusion. Any Vortice gap: a branch in a git worktree beside the checkout (NaiveDiffusion keeps using main), with a change log file.
 
-## Core abstractions (revised after review, see "Review decisions")
+### Core abstractions (revised after review, see "Review decisions")
 - `GgufFile`: memory-mapped, zero-copy span / pointer per tensor, offsets validated. The mmap is the RAM/SSD tier.
 - `WeightRef`: tensor name, ggml type, shape (ne0 = n_in), byte range. Expert tensors sliced per expert.
 - **The seam is the block, not the op.** `IBlockExecutor` per layer and kind:
@@ -55,7 +67,7 @@ Vortice referenced by ProjectReference to `..\..\..\Vortice.Windows\src\` (Direc
 - Placement is static per session in v1: each layer lives on one device, and **its KV cache belongs to that device** (`KvCache.Export/Import(layer, range)` reserved for later). The planner counts KV for GPU layers against VRAM and for CPU layers against RAM.
 - Activations fp32. KV fp16. File and RAM tiers keep the GGUF block layout; **VRAM may hold a repacked layout** (e.g. 4-byte aligned SoA for Q8_0/Q6_K whose blocks are 34/210 bytes), decided by the spike.
 
-## Kernels (GPU)
+### Kernels (GPU)
 - Bindings: root constants + root SRV/UAV raw buffers (GPU VA). No bounds checks in hardware: every offset/count is validated in C#. Each tensor < 4 GiB.
 - No wave intrinsics for reductions in v1 (RDNA2 wave32/64 is not fixed): groupshared tree reduction or one thread per row; pick by benchmark.
 - `matvec_<type>` (n_tokens = 1), `gemm_<type>` (prefill, dequant tile to groupshared), `get_rows`, `rmsnorm`, `rmsnorm_heads`, `rope_neox`, `kv_store`, `attn_decode` (simple per-head loop over the cache), `attn_prefill` (causal), `silu_mul`, `add`, `softmax_topk`, `matvec_expert_<type>`.
@@ -64,7 +76,7 @@ Vortice referenced by ProjectReference to `..\..\..\Vortice.Windows\src\` (Direc
 - After a DML dispatch, re-set descriptor heaps, compute root signature and PSO.
 - Logits read back each step; sampling on CPU.
 
-## Placement and tiers (planner)
+### Placement and tiers (planner)
 Strata-shaped: inventory (GGUF headers) -> pure solver (inventory, hardware probe, options) -> plan; `dllm plan` prints it.
 - Hardware probe: DXGI budget, RAM, measured bandwidths (DRAM, PCIe upload, SSD) cached on disk; cost model with per-item decode_read_bytes.
 - VRAM budget is a hard limit (Windows silently spills to shared memory = performance cliff, not an error); watch budget-change notifications.
@@ -72,12 +84,12 @@ Strata-shaped: inventory (GGUF headers) -> pure solver (inventory, hardware prob
 - MoE: non-expert weights resident; routed experts through a VRAM slot cache (O(1) LRU, hits pinned before misses evict), canonical copy = GGUF mmap (RAM via page cache, SSD when cold). Router on GPU -> read back ids per layer -> ensure slots or compute misses on CPU. Fully resident MoE keeps ids on GPU (`matvec_expert`). On the 16 GB dev card the 18.6 GB Q4_K_M model makes the cache path the main path: measure hit rate early.
 - The host copy of the experts is either the mmap or an explicit RAM arena over unbuffered SSD reads, with advisory prefetch (see "RAM / SSD tiers"). Later: hot lists.
 
-## Runtime
+### Runtime
 - `Session`: token history + KV cache; `Sync(tokens)` reuses the longest common prefix (ds4 session_sync).
 - `Sampler`: greedy, temperature, top-k, top-p, min-p, repeat/frequency/presence penalties, seed. llama.cpp order.
 - `Generator`: prefill in chunks (e.g. 512 tokens), then decode; streaming `IAsyncEnumerable<TokenPiece>`; stop on EOG ids or stop strings; incremental UTF-8 detokenization. Separates `<think>...</think>` into reasoning for the server.
 
-## Library API (sketch)
+### Library API (sketch)
 ```csharp
 using var engine = Engine.Load("d:/downloads/Qwen3-8B-Q4_K_M.gguf", new EngineOptions { ContextSize = 4096, VramBudget = 2L << 30 });
 using var chat = engine.CreateSession();
@@ -85,7 +97,7 @@ await foreach (var piece in chat.ChatAsync(messages, new SamplingOptions { Tempe
     Console.Write(piece.Text);
 ```
 
-## CLI (`dllm`)
+### CLI (`dllm`)
 - `dllm inspect -m model.gguf` - metadata, tensors, types, sizes.
 - `dllm plan -m ... [--vram-budget 4G]` - placement dry run.
 - `dllm run -m ... -p "prompt" [-n 256] [--raw]` - one-shot.
@@ -94,18 +106,18 @@ await foreach (var piece in chat.ChatAsync(messages, new SamplingOptions { Tempe
 - `dllm bench -m ...` - prefill / decode tok/s.
 - Common: `--ctx --vram-budget --ram-budget --placement --hog --threads --backend gpu|cpu --temp --top-k --top-p --min-p --seed --no-think`.
 
-## HTTP server
+### HTTP server
 ASP.NET Core minimal API. One inference worker thread with a request queue (single session at a time in v1, KV prefix reuse across requests).
 `GET /health`, `GET /v1/models`, `POST /v1/chat/completions` (stream via SSE, `data: [DONE]`, `reasoning_content`, `usage`), `POST /v1/completions`, `POST /v1/tokenize`.
 After the server review: `--api-key` covers every endpoint except `/health`; POSTs need `Content-Type: application/json` (415); loopback binds accept only localhost/127.0.0.1/[::1] Host headers (`--allowed-host` adds more); non-loopback binds without a key log a warning. Only a single leading think block is reasoning; stop strings apply to content only. Streaming requests get SSE headers on enqueue and `: keep-alive` comments while queued; errors after that become an SSE `{"error":...}` event. Cancelled queued requests free their slot at once; shutdown cancels running and queued jobs. Unsupported fields (non-text `response_format`, `logprobs`, `logit_bias`, `n > 1`, tools) give 400; control tokens inside message contents are not parsed.
 
-## Testing
+### Testing
 - Unit: GGUF parse, dequant per type, tokenizer vs `llama-tokenize` on a varied corpus (CJK, emoji, code, whitespace, digits).
 - Kernel parity GPU vs CPU on random data; block parity GPU vs CPU.
 - End-to-end: **teacher-forced per-position logits** vs llama.cpp (max abs error, top-1 agreement), and perplexity vs `llama-perplexity`. Greedy text equality is only a smoke test: llama.cpp quantizes activations to Q8_K for K-quant dot products, so fp32 paths can diverge slightly.
 - Low-VRAM: same results with several `--vram-budget` values and with everything on CPU.
 
-## Phases (revised)
+### Phases (revised)
 0. GPU spike on the RX 6800: D3D12 device, runtime dxc, root-descriptor binding, Q4_K and Q8_0 matvec, one DML fp16 GEMM in the same command list, GPU timestamps. Measure matvec GB/s, DML GEMM vs own tiled GEMM, PCIe upload GB/s. Decide VRAM layout and reduction style. (parallel with 1)
 1. CPU path: GGUF, tokenizer, chat template, AVX2 kernels + thread pool, CPU blocks, Qwen3 dense forward, sampler, generator, `dllm run`; teacher-forced parity on 0.6B and 8B.
 2. GPU blocks: full-VRAM dense model, then prefill GEMM. Parity vs CPU.
