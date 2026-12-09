@@ -35,9 +35,10 @@ internal static class CliOptions
     public static readonly Option<ExpertSource> Source = new("--expert-source") { Description = "Host copy of MoE experts: auto, mmap (page cache) or arena (RAM budget + unbuffered SSD reads)", DefaultValueFactory = _ => ExpertSource.Auto };
     public static readonly Option<DmlAttentionMode> DmlAttention = new("--dml-attention") { Description = "Prefill attention over long contexts through DirectML: auto (when VRAM is to spare), on or off; DLLM_DML_ATTENTION overrides", DefaultValueFactory = _ => DmlAttentionMode.Auto };
     public static readonly Option<PrefetchMode> Prefetch = new("--prefetch") { Description = "Read the next layer's predicted experts ahead into the arena: auto, on or off", DefaultValueFactory = _ => PrefetchMode.Auto };
+    public static readonly Option<PrefillStreamMode> PrefillStream = new("--prefill-stream") { Description = "Prefill of a partial offload's CPU layers on the GPU, streaming their weights: auto (reserves VRAM for the largest quarter of a layer) or off", DefaultValueFactory = _ => PrefillStreamMode.Auto };
 
     /// <summary>The device options of every command that loads a model.</summary>
-    public static readonly Option[] Device = [Backend, GpuLayers, Adapter, Hog, Experts, ExpertSlots, Miss, PrefillMiss, RamBudget, Source, Prefetch, DmlAttention];
+    public static readonly Option[] Device = [Backend, GpuLayers, Adapter, Hog, Experts, ExpertSlots, Miss, PrefillMiss, RamBudget, Source, Prefetch, DmlAttention, PrefillStream];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model, context and batch: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -81,6 +82,7 @@ internal static class CliOptions
         ExpertSource = r.GetValue(Source),
         Prefetch = r.GetValue(Prefetch),
         DmlAttention = r.GetValue(DmlAttention),
+        PrefillStream = r.GetValue(PrefillStream),
     };
 
     /// <summary>The engine options of a command; <paramref name="contextSize"/> overrides --ctx (parity sizes the

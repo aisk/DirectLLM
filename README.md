@@ -101,6 +101,7 @@ dllm parity    -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp
 | `--ram-budget SIZE` | Size of the RAM arena (`4G`, `512M`). Implies the arena (plan). |
 | `--prefetch auto\|on\|off` | Read the next layer's predicted experts ahead into the arena. Auto enables it only on SSDs calibrated at 2 GB/s or more. |
 | `--dml-attention auto\|on\|off` | Prefill attention over long contexts (batches whose keys reach 1536) through DirectML MultiheadAttention, 1.1-1.7x faster prompt processing from 2K to 8K context. Auto reserves its VRAM only when the plan has some to spare (weights first); on reserves it even at the cost of GPU layers. |
+| `--prefill-stream auto\|off` | Prefill batches (32+ tokens) of a partial offload's CPU layers run on the GPU, with their weights streamed per layer over PCIe; several times faster prompt processing on small cards. Auto reserves VRAM for a quarter of a layer plus a context-size KV buffer (55 MiB for Qwen3-8B at 4K), which can cost one GPU layer. |
 
 **Run, chat and serve.** The context, batch and thread options also apply to `plan` and `parity` where they make sense.
 

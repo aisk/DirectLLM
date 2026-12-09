@@ -58,10 +58,18 @@ public sealed unsafe class GpuMoeShared : IDisposable
             d.Upload(Status, new uint[c.LayerCount].AsSpan());
             StatusZero = Track(d.CreateBuffer((ulong)c.LayerCount * 4, GpuBufferKind.HostVisible, "moe-status-zero"));
             new Span<uint>(StatusZero.MappedPointer, c.LayerCount).Clear();
-            if (options.Mode == ExpertMode.Cache)
+            int cacheSlots = options.Mode switch
             {
-                bool perLayer = UsesPerLayerPartitions(options.CacheSlots, gpuLayers, k, options.PerLayerCache);
-                Cache = Track(new GpuExpertCache(d, options.CacheSlots, maxSlot, c.LayerCount, nExp, options.MaxPageBytes,
+                ExpertMode.Cache => options.CacheSlots,
+                ExpertMode.Cpu => options.PrefillCacheSlots,
+                _ => 0,
+            };
+            if (cacheSlots > 0)
+            {
+                // A prefill-only cache (Cpu mode) is one global LRU: each layer's batch may use every slot.
+                bool perLayer = options.Mode == ExpertMode.Cache &&
+                                UsesPerLayerPartitions(options.CacheSlots, gpuLayers, k, options.PerLayerCache);
+                Cache = Track(new GpuExpertCache(d, cacheSlots, maxSlot, c.LayerCount, nExp, options.MaxPageBytes,
                     perLayer ? gpuLayers : 0));
                 // Slot map for decode: every (layer, expert) starts uncached.
                 SlotMap = Track(d.CreateBuffer((ulong)c.LayerCount * (ulong)nExp * 4, GpuBufferKind.Device, "moe-slot-map"));
@@ -74,7 +82,7 @@ public sealed unsafe class GpuMoeShared : IDisposable
                 MapStaging = Track(d.CreateBuffer(MapStagingEntries * 4, GpuBufferKind.HostVisible, "moe-map-staging"));
                 GpuTable = Track(d.CreateBuffer((ulong)pairs * 4, GpuBufferKind.Device, "moe-gpu-table"));
             }
-            if (options.Mode != ExpertMode.Cpu)
+            if (options.Mode != ExpertMode.Cpu || Cache is not null)
             {
                 Uploader = Track(new ExpertUploader(gpu, cpu.Pool, maxSlot, 8, options.UploadsPerSubmit));
             }
@@ -90,6 +98,10 @@ public sealed unsafe class GpuMoeShared : IDisposable
         GpuLayers = gpuLayers;
         InVram = (layer, expert) =>
         {
+            if (Options.Mode == ExpertMode.Cpu)
+            {
+                return false; // a prefill-only cache does not serve decode
+            }
             if (Cache is null || layer >= GpuLayers)
             {
                 return Options.Mode == ExpertMode.Resident && layer < GpuLayers;

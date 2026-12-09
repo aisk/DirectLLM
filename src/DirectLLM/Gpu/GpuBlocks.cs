@@ -135,18 +135,29 @@ public sealed class GpuAttnBlock : IAttentionBlock
         {
             throw new InvalidOperationException($"Context overflow: {pos0 + n} > {kv.Capacity}");
         }
-        GpuKernels k = _b.Kernels;
         _b.EnsureOnGpu(hidden);
-        k.RmsNorm(_b.Hidden, _attnNorm, _b.Norm, n, c.EmbeddingLength, c.RmsEps);
-        _wq.MatMul(k, _b.Norm, n, _b.Q);
-        _wk.MatMul(k, _b.Norm, n, _b.K);
-        _wv.MatMul(k, _b.Norm, n, _b.V);
-        k.QkNormRope(_b.Q, _b.K, _b.V, _qkNorm, _b.RopeTable(kv.Capacity), kv.K, kv.V, n, pos0, c.HeadCount,
-            c.HeadCountKv, c.HeadDim, c.RmsEps, GpuBackend.RoundQueryLikeCpu && n < 64);
-        k.Attention(_b.Q, kv.K, kv.V, _b.Att, _b.Partials, _b.AttentionSlots, n, pos0, c.HeadCount, c.HeadCountKv,
-            c.HeadDim);
-        _wo.MatMul(k, _b.Att, n, _b.Hidden, accumulate: true);
+        Record(_b, _attnNorm, _qkNorm, _wq, _wk, _wv, _wo, kv.K, kv.V, kv.Capacity, n, pos0);
         hidden.MarkOnDevice(_b);
+    }
+
+    /// <summary>Records the block for the <paramref name="n"/> tokens in <see cref="GpuBackend.Hidden"/> at
+    /// <paramref name="pos0"/>, with the given weights and a KV cache of <paramref name="kvCapacity"/> slots (also
+    /// used by <see cref="GpuLayerStream"/>, whose weights and KV are streamed in).</summary>
+    internal static void Record(GpuBackend b, GpuBufferRange attnNorm, GpuBufferRange qkNorm, in GpuWeight wq,
+        in GpuWeight wk, in GpuWeight wv, in GpuWeight wo, GpuBufferRange kCache, GpuBufferRange vCache,
+        int kvCapacity, int n, int pos0)
+    {
+        ModelConfig c = b.Config;
+        GpuKernels k = b.Kernels;
+        k.RmsNorm(b.Hidden, attnNorm, b.Norm, n, c.EmbeddingLength, c.RmsEps);
+        wq.MatMul(k, b.Norm, n, b.Q);
+        wk.MatMul(k, b.Norm, n, b.K);
+        wv.MatMul(k, b.Norm, n, b.V);
+        k.QkNormRope(b.Q, b.K, b.V, qkNorm, b.RopeTable(kvCapacity), kCache, vCache, n, pos0, c.HeadCount,
+            c.HeadCountKv, c.HeadDim, c.RmsEps, GpuBackend.RoundQueryLikeCpu && n < 64);
+        k.Attention(b.Q, kCache, vCache, b.Att, b.Partials, b.AttentionSlots, n, pos0, c.HeadCount, c.HeadCountKv,
+            c.HeadDim);
+        wo.MatMul(k, b.Att, n, b.Hidden, accumulate: true);
     }
 
     public void Dispose()
@@ -198,17 +209,25 @@ public sealed class GpuFfnBlock : IBlockExecutor
 
     public void Run(HiddenState hidden, in BlockContext ctx)
     {
-        ModelConfig c = _b.Config;
         int n = hidden.NTokens;
-        GpuKernels k = _b.Kernels;
         _b.EnsureOnGpu(hidden);
-        k.RmsNorm(_b.Hidden, _norm, _b.Norm, n, c.EmbeddingLength, c.RmsEps);
-        _gate.MatMul(k, _b.Norm, n, _b.Gate);
-        _up.MatMul(k, _b.Norm, n, _b.Up);
-        k.SiluMul(_b.Gate, _b.Up, n * c.FeedForwardLength);
-        _down.MatMul(k, _b.Gate, n, _b.Hidden, accumulate: true);
+        Record(_b, _norm, _gate, _up, _down, n);
         hidden.MarkOnDevice(_b);
         _b.EndLayer(n);
+    }
+
+    /// <summary>Records the block for the <paramref name="n"/> tokens in <see cref="GpuBackend.Hidden"/> with the
+    /// given weights (also used by <see cref="GpuLayerStream"/>).</summary>
+    internal static void Record(GpuBackend b, GpuBufferRange norm, in GpuWeight gate, in GpuWeight up,
+        in GpuWeight down, int n)
+    {
+        ModelConfig c = b.Config;
+        GpuKernels k = b.Kernels;
+        k.RmsNorm(b.Hidden, norm, b.Norm, n, c.EmbeddingLength, c.RmsEps);
+        gate.MatMul(k, b.Norm, n, b.Gate);
+        up.MatMul(k, b.Norm, n, b.Up);
+        k.SiluMul(b.Gate, b.Up, n * c.FeedForwardLength);
+        down.MatMul(k, b.Gate, n, b.Hidden, accumulate: true);
     }
 
     public void Dispose()

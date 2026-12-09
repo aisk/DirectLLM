@@ -67,6 +67,83 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 
+    /// <summary>Two CPU layers whose prefill batches stream their weights to the GPU (<see cref="GpuLayerStream"/>),
+    /// against the same two layers as GPU blocks: a first batch, a second one that reads the KV prefix back from the
+    /// host cache, then CPU steps over the KV the GPU wrote. Streamed batches run the GPU blocks' kernels on the same
+    /// inputs, so they match them exactly; CPU steps match to the usual CPU-vs-GPU error (a wrong KV write-back would
+    /// be an O(1) error). Also checks that small batches stay on the CPU and that the second layer's weights are staged
+    /// by the first.</summary>
+    [SkippableFact]
+    public void StreamedLayersMatchGpuBlocks()
+    {
+        GpuDevice device = fixture.Require();
+        TestModels.Require(TestModels.Qwen3_06B);
+        using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
+        ModelConfig c = ModelConfig.FromGguf(f);
+        const int first = 20, capacity = 128;
+        using var cpu = new CpuBackend(c, 4);
+        using var gpu = new GpuBackend(device, c, 64, ownsDevice: false);
+        using var stream = new GpuLayerStream(gpu, cpu.Pool, f, [first, first + 1], capacity);
+        var gpuAttn = new GpuAttnBlock[] { new(gpu, f, first), new(gpu, f, first + 1) };
+        var gpuFfn = new GpuFfnBlock[] { new(gpu, f, first), new(gpu, f, first + 1) };
+        var attn = new IAttentionBlock[2];
+        var ffn = new IBlockExecutor[2];
+        for (int i = 0; i < 2; i++)
+        {
+            attn[i] = new StreamedAttnBlock(new CpuAttnBlock(cpu, f, first + i), stream);
+            ffn[i] = new StreamedFfnBlock(new CpuFfnBlock(cpu, f, first + i), stream);
+        }
+        // KvCache indexes layers by Layer: pad the lists with the first layer's block.
+        IAttentionBlock[] Pad(IAttentionBlock[] b) => Enumerable.Repeat(b[0], first).Concat(b).ToArray();
+        using var refKv = new KvCache(Pad(gpuAttn), capacity);
+        using var kv = new KvCache(Pad(attn), capacity);
+
+        int pos0 = 0;
+        long streamed = 0;
+        foreach (int n in new[] { 48, 40, 1, 1, 8 })
+        {
+            HiddenState got = RandomHidden(n, c.EmbeddingLength, 7 + pos0);
+            HiddenState expected = Copy(got);
+            for (int i = 0; i < 2; i++)
+            {
+                attn[i].Run(got, new BlockContext(pos0, kv, default));
+                ffn[i].Run(got, new BlockContext(pos0, kv, default));
+            }
+            bool streams = n >= stream.MinTokens;
+            Assert.Equal(streams, ReferenceEquals(got.DeviceOwner, gpu));
+            stream.CompleteChunk();
+            streamed += streams ? 2 : 0;
+            Assert.Equal(streamed, stream.LayersStreamed);
+            float[] result = got.Span.ToArray(); // downloads: the reference blocks use the same device buffers
+            for (int i = 0; i < 2; i++)
+            {
+                gpuAttn[i].Run(expected, new BlockContext(pos0, refKv, default));
+                gpuFfn[i].Run(expected, new BlockContext(pos0, refKv, default));
+            }
+            double err = QuantRandom.RmsRelError(result, expected.Span);
+            output.WriteLine($"n {n} at {pos0}: rel err {err:E2} ({(streams ? "streamed" : "cpu")})");
+            Assert.True(err < (streams ? 1e-6 : 3e-2), $"n {n} at {pos0}: rel err {err}");
+            refKv.Advance(n);
+            kv.Advance(n);
+            pos0 += n;
+        }
+        // Each streamed layer's weights were copied once per batch (the second layer's staged by the first).
+        ulong layerBytes = 0;
+        for (int layer = first; layer < first + 2; layer++)
+        {
+            foreach (string t in new[] { "attn_norm", "attn_q_norm", "attn_k_norm", "attn_q", "attn_k", "attn_v",
+                         "attn_output", "ffn_norm", "ffn_gate", "ffn_up", "ffn_down" })
+            {
+                layerBytes += (ulong)f.GetTensor($"blk.{layer}.{t}.weight").ByteSize;
+            }
+        }
+        Assert.InRange((ulong)stream.BytesStreamed, 2 * layerBytes, 2 * layerBytes + 4 * 11 * 512);
+        foreach (IDisposable d in gpuAttn.Concat<IDisposable>(gpuFfn).Concat(attn).Concat(ffn))
+        {
+            d.Dispose();
+        }
+    }
+
     [SkippableFact]
     public void OutputHeadMatchesCpu()
     {

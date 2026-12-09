@@ -159,6 +159,7 @@ public static class ModelBuilder
         GpuBackend? gpu = null;
         CpuBackend? cpu = null;
         GpuMoeShared? moe = null;
+        GpuLayerStream? stream = null;
         ExpertStore? store = null;
         var built = new List<IDisposable>();
         try
@@ -208,6 +209,7 @@ public static class ModelBuilder
                 {
                     Mode = placement.ExpertMode,
                     CacheSlots = placement.ExpertSlots,
+                    PrefillCacheSlots = placement.PrefillExpertSlots,
                     DecodeMissPolicy = po.DecodeMissPolicy,
                     PrefillMissPolicy = po.PrefillMissPolicy,
                 }, n, store);
@@ -222,6 +224,11 @@ public static class ModelBuilder
             gpu.Weights.ExpectedBytes = requestList.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
             ulong plannedArena = GpuArena.Simulate(requestList);
 
+            if (placement.StreamBytes > 0)
+            {
+                stream = new GpuLayerStream(gpu, cpu.Pool, file, Enumerable.Range(n, config.LayerCount - n),
+                    options.ContextSize);
+            }
             var attn = new IAttentionBlock[config.LayerCount];
             var ffn = new IBlockExecutor[config.LayerCount];
             for (int i = 0; i < config.LayerCount; i++)
@@ -237,6 +244,11 @@ public static class ModelBuilder
                     _ => new CpuFfnBlock(cpu, file, i),
                 };
                 built.Add(ffn[i]);
+                if (!onGpu && stream is not null)
+                {
+                    attn[i] = new StreamedAttnBlock(attn[i], stream);
+                    ffn[i] = new StreamedFfnBlock(ffn[i], stream);
+                }
             }
             IOutputHead head = placement.HeadOnGpu ? new GpuOutputHead(gpu, file) : new CpuOutputHead(cpu, file);
             built.Add(head);
@@ -252,6 +264,10 @@ public static class ModelBuilder
             }
             // Disposal order: blocks (by the Transformer), then the MoE state, the CPU backend, the GPU backend (device last).
             var owned = new List<IDisposable>();
+            if (stream is not null)
+            {
+                owned.Add(stream);
+            }
             if (moe is not null)
             {
                 owned.Add(moe);
@@ -273,6 +289,7 @@ public static class ModelBuilder
             {
                 d.Dispose();
             }
+            stream?.Dispose();
             moe?.Dispose();
             store?.Dispose();
             cpu?.Dispose();

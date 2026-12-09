@@ -49,6 +49,14 @@ public sealed record ModelInventory
     /// <summary>Whether the output head's matrix type has a GPU kernel.</summary>
     public bool HeadGpuSupported { get; init; } = true;
 
+    /// <summary>Bytes of each dense layer's weights in the prefill stream's layer buffer
+    /// (<see cref="GpuLayerStream.LayerBytes"/>; 0 = the layer cannot be streamed). Null: the attention and FFN
+    /// footprints.</summary>
+    public ulong[]? StreamLayerBytes { get; init; }
+
+    /// <summary>Stream buffer bytes for layer <paramref name="i"/> (0 when it cannot be streamed).</summary>
+    public ulong StreamBytes(int i) => Config.IsMoe ? 0 : StreamLayerBytes?[i] ?? AttentionBytes[i] + FfnBytes[i];
+
     public int Layers => Config.LayerCount;
 
     /// <summary>VRAM of the weight arena holding the first <paramref name="gpuLayers"/> layers (and the head):
@@ -96,8 +104,10 @@ public sealed record ModelInventory
         var slot = new ulong[n];
         var supported = new bool[n];
         var requests = new ulong[n][];
+        var stream = new ulong[n];
         for (int i = 0; i < n; i++)
         {
+            stream[i] = c.IsMoe ? 0 : GpuLayerStream.LayerBytes(f, c, i);
             attn[i] = GpuAttnBlock.WeightBytes(f, i);
             requests[i] = GpuAttnBlock.ArenaRequests(f, c, i)
                 .Concat(c.IsMoe ? GpuMoeBlock.ArenaRequests(f, c, i) : GpuFfnBlock.ArenaRequests(f, c, i)).ToArray();
@@ -131,6 +141,7 @@ public sealed record ModelInventory
             LayerArenaRequests = requests,
             HeadArenaRequests = GpuOutputHead.ArenaRequests(f, c).ToArray(),
             HeadGpuSupported = GpuOutputHead.Supported(f, c),
+            StreamLayerBytes = stream,
         };
     }
 

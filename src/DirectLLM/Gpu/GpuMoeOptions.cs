@@ -31,6 +31,11 @@ public sealed record GpuMoeOptions
     /// <summary>Slots of the expert cache (Cache mode).</summary>
     public int CacheSlots { get; init; }
 
+    /// <summary>Cpu mode: VRAM slots for prefill only. Batches that run the grouped expert GEMM upload their experts
+    /// into these slots (in passes when they do not all fit) and compute them on the GPU, as the Cache mode does with
+    /// the Upload miss policy; decode keeps every expert on the CPU. 0 = prefill experts on the CPU too.</summary>
+    public int PrefillCacheSlots { get; init; }
+
     public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
 
     public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;

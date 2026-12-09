@@ -31,6 +31,45 @@ public class PlannerTests
     }
 
     [Fact]
+    public void PartialDenseOffloadReservesThePrefillStream()
+    {
+        ModelInventory inv = Inventory(36, moe: false);
+        PlacementPlan off = PlacementSolver.Solve(inv, Machine(4, 16), Ctx4K with { PrefillStream = PrefillStreamMode.Off });
+        PlacementPlan auto = PlacementSolver.Solve(inv, Machine(4, 16), Ctx4K);
+        Assert.Equal(0UL, off.StreamBytes);
+        ulong expected = PlacementSolver.StreamReserve(inv, 4096, auto.GpuLayers);
+        Assert.True(expected > 0);
+        Assert.Equal(expected, auto.StreamBytes);
+        Assert.InRange(auto.GpuLayers, Math.Max(1, off.GpuLayers - 2), off.GpuLayers);
+        Assert.True(auto.TotalBytes <= auto.AvailableBytes);
+        Assert.Contains("prefill stream", auto.ToString());
+        Assert.Contains("Prefill of the CPU layers", auto.Describe());
+
+        // Every layer on the GPU, or a MoE model: no stream.
+        Assert.Equal(0UL, PlacementSolver.Solve(inv, Machine(16, 16), Ctx4K).StreamBytes);
+        Assert.Equal(0UL, PlacementSolver.Solve(Moe30B(), Machine(4), Ctx4K).StreamBytes);
+
+        // Explicit layers that only fit without the stream keep the layers; the CPU layers prefill on the CPU.
+        if (auto.GpuLayers < off.GpuLayers)
+        {
+            PlacementPlan explicitLayers = PlacementSolver.Solve(inv, Machine(4, 16), Ctx4K with { GpuLayers = off.GpuLayers });
+            Assert.Equal(off.GpuLayers, explicitLayers.GpuLayers);
+            Assert.Equal(0UL, explicitLayers.StreamBytes);
+            Assert.Contains(explicitLayers.Notes, n => n.Contains("prefill streaming"));
+        }
+        // Room for a layer, but not for a layer and the stream: the layer wins.
+        ulong one = PlacementSolver.Solve(inv, Machine(16, 16), Ctx4K with { GpuLayers = 1, PrefillStream = PrefillStreamMode.Off }).TotalBytes;
+        HardwareInfo tight = Machine(0, 16) with
+        {
+            GpuAvailable = true,
+            VramBudget = Math.Max((ulong)Math.Ceiling(one / PlacementSolver.BudgetFraction) + 1, one + PlacementSolver.ReserveBytes + 1),
+        };
+        PlacementPlan single = PlacementSolver.Solve(inv, tight, Ctx4K);
+        Assert.Equal(1, single.GpuLayers);
+        Assert.Equal(0UL, single.StreamBytes);
+    }
+
+    [Fact]
     public void SolverPicksResidentCacheOrCpuExperts()
     {
         // 48 layers x 128 experts x 3 MiB = 18 GiB of experts.
@@ -52,6 +91,18 @@ public class PlannerTests
         // faster, so the solver drops the cache unless it is forced.
         PlacementPlan capped = PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { MaxExpertSlots = 100 });
         Assert.Equal(ExpertMode.Cpu, capped.ExpertMode);
+        // Prefill keeps the slots (its misses are uploaded for the grouped GEMM); decode uses none.
+        Assert.Equal(0, capped.ExpertSlots);
+        Assert.Equal(100, capped.PrefillExpertSlots);
+        Assert.Equal(100 * capped.ExpertSlotBytes, capped.ExpertVramBytes);
+        Assert.Contains("prefill: 100 VRAM slots", capped.ToString());
+        Assert.True(capped.TotalBytes <= capped.AvailableBytes);
+        PlacementPlan cpuPrefill = PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with
+        {
+            Placement = new PlacementOptions { MaxExpertSlots = 100, PrefillMissPolicy = ExpertMissPolicy.Cpu },
+        });
+        Assert.Equal(0, cpuPrefill.PrefillExpertSlots);
+        Assert.Equal(0UL, cpuPrefill.ExpertVramBytes);
         Assert.Equal(100, PlacementSolver.Solve(inv, Machine(15.2, 16),
             Ctx4K with { MaxExpertSlots = 100, ExpertMode = ExpertMode.Cache }).ExpertSlots);
         Assert.True(capped.EstimatedTokensPerSecond < card16.EstimatedTokensPerSecond);
@@ -194,7 +245,8 @@ public class PlannerTests
     public void DmlAttentionIsReservedWhenVramIsSpare()
     {
         ModelInventory inv = Inventory(36, moe: false);
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256 };
+        // Prefill streaming off: these partial offloads test the DirectML reservation alone.
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, PrefillStream = PrefillStreamMode.Off };
         PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(16), ctx with { DmlAttention = DmlAttentionMode.Off });
         PlacementPlan auto = PlacementSolver.Solve(inv, DmlMachine(16), ctx);
         Assert.False(off.DmlAttention);
@@ -224,7 +276,7 @@ public class PlannerTests
     public void DmlAttentionGivesWayToWeights()
     {
         ModelInventory inv = Inventory(36, moe: false);
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256 };
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, PrefillStream = PrefillStreamMode.Off };
         ulong r64 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 64, 8192);
         ulong r128 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 128, 8192);
         // A machine whose usable VRAM is what 20 layers need plus a little less than the smallest reservation.

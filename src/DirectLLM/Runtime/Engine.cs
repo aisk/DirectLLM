@@ -107,6 +107,13 @@ public sealed record EngineOptions
     /// <inheritdoc cref="PlacementOptions.Prefetch"/>
     public PrefetchMode Prefetch { get => Placement.Prefetch; init => Forward(_placement with { Prefetch = value }); }
 
+    /// <inheritdoc cref="PlacementOptions.PrefillStream"/>
+    public PrefillStreamMode PrefillStream
+    {
+        get => Placement.PrefillStream;
+        init => Forward(_placement with { PrefillStream = value });
+    }
+
     /// <inheritdoc cref="PlacementOptions.DmlAttention"/>
     public DmlAttentionMode DmlAttention
     {

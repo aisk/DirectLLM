@@ -39,7 +39,8 @@ src/DirectLLM/                 the engine (classlib)
   Gpu/        DirectLLM.Gpu        GpuDevice (partial files: lifecycle, resources, dispatch, submit, transfers, timing,
                                    memory/hog, Dml), GpuBuffer/GpuArena, ShaderCompiler, ComputeKernel, GpuKernels,
                                    GpuBackend, GPU blocks, MoE (GpuMoeBlock, GpuMoeShared, GpuExpertCache,
-                                   ExpertSlotLru, ExpertUploader, ExpertSlotLayout, MoeReadbackLayout), GpuModel checks
+                                   ExpertSlotLru, ExpertUploader, ExpertSlotLayout, MoeReadbackLayout), GpuLayerStream
+                                   (prefill of CPU layers on the GPU), GpuModel checks
   Gpu/Shaders/                     HLSL, embedded as DirectLLM.Shaders.<file>
   Gpu/Dml/                         DirectML: DmlOperator, DmlAttention (prefill attention); DmlGemm, DmlLinear (bench)
   Model/      DirectLLM.Model      ModelConfig, WeightRef, the block seam (Blocks.cs), HiddenState, KvCache,
@@ -105,7 +106,11 @@ The rules it applies:
   - Cache: a slot cache. It leaves min(768 MiB, 1/8 of the budget) free for the dense weights.
   - Cpu: the experts run on the CPU.
 
-  A thrashing small cache is compared against Cpu experts. `--expert-slots` below the minimum working set is an error.
+  A thrashing small cache is compared against Cpu experts. `--expert-slots` below the minimum working set is an error. When Cpu experts win for decode, the slots stay reserved for prefill (`PrefillExpertSlots`, with `--prefill-miss upload`): grouped-GEMM prefill batches run the layer in Cache mode with uploaded experts, which beats the CPU experts several times over, while decode never touches the slots.
+- **Prefill stream** (`--prefill-stream auto`, the default). A partial dense offload reserves VRAM for a `GpuLayerStream`. Prefill batches of 32 or more tokens run the CPU layers on the GPU, with their weights streamed over PCIe, the way llama.cpp offloads large batches. See [Prefill of the CPU layers](#prefill-of-the-cpu-layers).
+  - The reservation is the largest of a layer's four parts (attention; ffn_norm + gate; up; down) plus a VRAM KV buffer of the context size. That is 55 MiB for Qwen3-8B at 4K context.
+  - Layers come first. When an explicit `-ngl`, or a single layer in auto mode, only fits without the stream, the stream is dropped with a note.
+  - MoE models skip the stream; the prefill expert slots above play its part.
 - **Cost model.** Each decode token costs GPU bytes / VRAM bandwidth, plus kernels × dispatch cost, plus syncs and submits per layer, plus CPU miss bytes / CPU bandwidth and calls, plus background uploads, plus SSD bytes / random SSD bandwidth.
   - The VRAM-cache hit rate is `1 − exp(−5.7 f^0.75)` for a global LRU. With per-layer partitions it is capped at slots / (layers × k).
   - The host hit rate uses a curve fitted to arena runs: miss rate `exp(−6.2 f^1.15)`, normalized so that f = 1 gives a hit rate of exactly 1.
@@ -178,6 +183,12 @@ The rules it applies:
 Prefill GEMM tiles: 128×128 does the most work per K step, so it is used while it still gives half a group per CU (60 CUs assumed: D3D12 and DXGI do not report the count, `DLLM_GPU_COMPUTE_UNITS` overrides it, `GpuKernels.ComputeUnits`); smaller tiles below that. Each group walks K serially, so with few groups per CU the GPU waits on memory. Split-K raises the group count to about 16 per CU, in at most 64 parts of at least 256 elements of K, within the attention partial buffer the backend lends as scratch. On Qwen3 shapes at M = 16-256 this is 1.3-7x faster than the old fixed 64×128 tile (k/v and o/down gain most), and 5-15% at M = 512-2048. `GpuBench gemmtune` sweeps tiles and splits per shape.
 
 `tools/GpuSpike/Shaders/gemm_q4_k.hlsl` is the spike's GEMM and is not used by the engine. Codegen is fragile: merely declaring the `wload_b.hlsl` helpers inside the GEMM kernels made them about 20% slower, so the helpers have their own include.
+
+### Prefill of the CPU layers
+In a partial offload the CPU layers dominate prefill: a Qwen3-8B layer costs about 1 ms per token on the CPU. `GpuLayerStream` runs them on the GPU instead, through `StreamedAttnBlock` / `StreamedFfnBlock`, which wrap the CPU blocks and fall back to them for decode and for batches under 32 tokens.
+- **Weights.** Each layer streams in four parts, each copied into one VRAM buffer right before the kernels that read it. The copies and the kernels serialize on the one queue anyway, so the buffer only needs the largest part. The CPU fills a ring of write-combined staging buffers from the mmap with a parallel memcpy, while the GPU copies and computes the previous part. The next layer's attention part and KV prefix are staged while this layer's FFN runs.
+- **KV.** The cache stays in host memory, where decode reads it. A streamed layer copies its KV prefix [0, pos0) into a VRAM KV buffer and runs the GPU blocks' kernels (`GpuAttnBlock.Record`, `GpuFfnBlock.Record`). The new K/V rows go to a readback buffer, and `CompleteChunk` writes them into the host cache before the chunk's KV is committed.
+- **Cost.** About 120 MB of PCIe copies per Qwen3-8B layer and batch, against about 1 ms per token on the CPU, so a 256-token batch is several times faster. The reservation can cost one GPU layer, about 5% of decode.
 
 ### MoE expert cache
 The pieces are shared by both devices:
@@ -271,15 +282,23 @@ These are all the current numbers in one place. Machine: RX 6800 16 GB, Ryzen 7 
 | Model | Setup | Prefill | Decode | Conditions |
 |---|---|---|---|---|
 | Qwen3-8B Q4_K_M | all on GPU | ~520 | 74.2 (est. 75.1) | decode: 256 tokens after the MoE fix pass; prefill from the first README |
-| Qwen3-8B Q4_K_M | `--hog 12` (about a 4 GB card) | ~51 | 10.6 (est. 11.6) | 256 tokens |
-| Qwen3-8B Q4_K_M | CPU only | ~28 | ~5-7 | |
+| Qwen3-8B Q4_K_M | `--hog 12` (about a 4 GB card): 16 layers + prefill stream | 411 | 9.7 (est. 10.9) | 474-token prompt, 128 tokens; `--prefill-stream off` (17 layers): 51 and 10.2 |
+| Qwen3-8B Q4_K_M | CPU only | 29 | 6.3 | 474-token prompt, 128 tokens |
 | Qwen3-30B-A3B Q4_K_M | default (VRAM expert cache, mmap) | 209-240 | 70.3 (est. 73.6); 54-61 | 256 tokens; second figure after a 903-token prompt on a shared machine |
 | Qwen3-30B-A3B Q4_K_M | `--hog 8` (about an 8 GB card) | 173 | 41.0 (est. 38.3); 26-28 | same two conditions |
-| Qwen3-30B-A3B Q4_K_M | `--hog 12` (the planner puts the experts on the CPU) | 59 | 18.7 (est. 23.1); 19.0 | same two conditions (the second with `--backend gpu`) |
+| Qwen3-30B-A3B Q4_K_M | `--hog 12` (experts on the CPU, 203 prefill-only VRAM slots) | 138 | 20.4 (est. 23.1) | 474-token prompt, 128 tokens; without the prefill slots: 57 and 20.6 |
 | Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 8G` | 5.6 | 5.05 (est. 7.0) | 128-token prompt; 65 MiB SSD reads/token |
 | Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 4G` | 5.6 | 1.61 (est. 2.0) | 128-token prompt; 268 MiB SSD reads/token, SSD-bound |
 | Qwen3-30B-A3B Q4_K_M | `--backend cpu --ram-budget 8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |
-| Qwen3-30B-A3B Q4_K_M | CPU only | ~32 | ~11-14 | |
+| Qwen3-30B-A3B Q4_K_M | CPU only | 40 | 13.7 | 474-token prompt, 128 tokens |
+
+With the same 474-token prompt and 128 tokens, all on the GPU:
+- Qwen3-8B: 600 prefill, 74.2 decode.
+- Qwen3-30B-A3B: 185 prefill, 73 decode. With `--hog 8`: 152 and 30.
+
+llama.cpp CPU, for comparison (llama-bench, 8 threads, pp474 / tg128):
+- Qwen3-8B: 51.7 / 6.8.
+- Qwen3-30B-A3B: 64.5 / 14.7.
 
 Kernel-level numbers (RX 6800):
 - **Matvec, cold.** Q8_0 467-499 GB/s, Q4_K 310-493 GB/s, Q6_K 300-493 GB/s and F16 315-482 GB/s across the 8B shapes. Peak is about 512 GB/s.

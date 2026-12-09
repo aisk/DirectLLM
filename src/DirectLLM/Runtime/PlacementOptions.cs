@@ -66,4 +66,19 @@ public sealed record PlacementOptions
 
     /// <summary>Advisory read-ahead of the next layer's experts into the arena (decode).</summary>
     public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
+
+    /// <summary>Prefill of the CPU layers of a dense model's partial offload on the GPU by streaming their weights
+    /// (<see cref="GpuLayerStream"/>).</summary>
+    public PrefillStreamMode PrefillStream { get; init; } = PrefillStreamMode.Auto;
+}
+
+/// <summary>Whether prefill batches of a partial offload's CPU layers stream those layers' weights to the GPU.</summary>
+public enum PrefillStreamMode
+{
+    /// <summary>Dense models with CPU layers: VRAM for one layer's weights and the KV of one layer is reserved like
+    /// weights (it may cost a GPU layer: decode about 4% slower on Qwen3-8B with 17 GPU layers, prefill 5x faster).</summary>
+    Auto,
+
+    /// <summary>Prefill of the CPU layers stays on the CPU.</summary>
+    Off,
 }

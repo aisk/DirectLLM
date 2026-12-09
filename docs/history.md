@@ -211,3 +211,27 @@ Conclusions:
 - The default stays the mmap when the experts fit comfortably. The arena starts cold and fills from the SSD (13 GB at 0.5 GB/s before the default run is warm), while the page cache usually holds the file already. The arena is the default when RAM is short: it bounds memory instead of thrashing the page cache, and it is the only honest way to run with a RAM budget.
 - With a small RAM budget decode is SSD-bound, at 60-80% of the ceiling the SSD's measured rate gives for the measured bytes per token. Prefill reads every expert used in each 256-token chunk (86 MiB/token for a 128-token prompt, ~20 s).
 - Gaps: the arena is not locked in memory (Windows may page it out under pressure); prefetch benefit on NVMe is unmeasured; no hot-expert preload.
+
+## Low-VRAM prefill pass
+Profile of the low-VRAM cases (Release, RX 6800, 474-token prompt, 128 tokens, `DLLM_PROFILE=1`):
+- **Qwen3-8B `--hog 12`** (17/36 layers on the GPU). Decode is bound by the RAM bandwidth of the 19 CPU layers. Prefill (51 tok/s) is about 90% CPU layers: ffn.gate_up, ffn.down and attn.qkv are matmuls at about 1 ms per layer per token.
+- **Qwen3-30B-A3B `--hog 12`** (48 layers on the GPU, experts on the CPU). Decode is bound by the CPU experts at about 1 ms per layer (about 23 GB/s). Prefill (57 tok/s) ran every expert on the CPU, although the GPU grouped GEMM with uploaded experts is several times faster even when every expert misses.
+
+Changes:
+- **Prefill-only expert slots.** When the planner prefers Cpu experts for decode, it keeps the slots it would have given a cache, for prefill only (`PrefillExpertSlots`). Grouped-GEMM batches run the layer in Cache mode with uploads, and decode is unchanged. Prefill: 57 to 138 tok/s.
+- **Prefill stream** (`GpuLayerStream`, `--prefill-stream auto|off`). Prefill batches of 32 or more tokens run the CPU layers of a dense partial offload on the GPU, with their weights streamed in four parts through a 41 MiB buffer and the host KV copied in and out. Prefill: 51 to 411 tok/s. The 55 MiB reservation costs one GPU layer (17 to 16), so decode goes from 10.2 to 9.7 tok/s.
+
+Before / after (medians of 3 alternating runs; the reviewer shared the GPU, so contended runs were re-run):
+
+| Setup | Prefill before | Prefill after | Decode before | Decode after |
+|---|---|---|---|---|
+| 8B `--hog 12` | 51.2 | 411.8 | 10.18 | 9.69 |
+| 8B `--hog 8` (all on GPU) | 601 | 602 | 74.3 | 74.3 |
+| 8B CPU | 29.1 | 28.9 | 6.31 | 6.32 |
+| 8B full GPU | 600.6 | 600.0 | 74.25 | 74.24 |
+| 30B `--hog 12` | 56.8 | 138.0 | 20.58 | 20.38 |
+| 30B `--hog 8` | 152.2 | 152.5 | 30.25 | 30.26 |
+| 30B CPU | 40.0 | 40.0 | 13.69 | 13.66 |
+| 30B full GPU | 185.6 | 184.5 | 73.39 | 73.04 |
+
+llama.cpp CPU (llama-bench, 8 threads): 8B pp474 51.7, tg128 6.8; 30B pp474 64.5, tg128 14.7. A llama.cpp Vulkan comparison was not run.
