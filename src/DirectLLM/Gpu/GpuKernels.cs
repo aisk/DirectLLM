@@ -98,7 +98,10 @@ public sealed class GpuKernels
         _ => 32,
     };
 
-    public static Func<GgmlType, int, int, (int Tpr, int Nr, int Rpg)?>? TuneHook;
+    /// <summary>Tuning hook (GpuBench): overrides the matvec shape (threads per row group, rows per thread, row
+    /// groups per thread group) for (type, n_in, n_out); n_in is negated for the expert matvec. Null = the
+    /// built-in <see cref="MatVecShape"/>.</summary>
+    public Func<GgmlType, int, int, (int Tpr, int Nr, int Rpg)?>? MatVecShapeOverride { get; set; }
 
     private static readonly string[] MatVecFiles =
         ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl"];
@@ -166,7 +169,7 @@ public sealed class GpuKernels
         y.Require((ulong)nOut * 4, "matvec y");
         (int file, int unit, _) = MatVecInfo(type);
         (int tpr, int nr, int rpg) = MatVecShape(type, nIn / unit);
-        if (TuneHook?.Invoke(type, nIn, nOut) is (int t, int n, int g))
+        if (MatVecShapeOverride?.Invoke(type, nIn, nOut) is (int t, int n, int g))
         {
             (tpr, nr, rpg) = (t, n, g);
         }
@@ -477,7 +480,7 @@ public sealed class GpuKernels
         y.Require((ulong)pairs * (ulong)nOut * 4, "matvec_expert Y");
         (_, int unit, int wtype) = MatVecInfo(type);
         (int tpr, int nr, int rpg) = MatVecShape(type, nIn / unit);
-        if (TuneHook?.Invoke(type, -nIn, nOut) is (int t, int n, int g))
+        if (MatVecShapeOverride?.Invoke(type, -nIn, nOut) is (int t, int n, int g))
         {
             (tpr, nr, rpg) = (t, n, g);
         }
