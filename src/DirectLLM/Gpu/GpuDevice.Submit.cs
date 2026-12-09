@@ -127,8 +127,7 @@ public sealed unsafe partial class GpuDevice
         return value;
     }
 
-    private static readonly long FrameSpinMicroseconds =
-        long.TryParse(Environment.GetEnvironmentVariable("DLLM_GPU_FRAME_SPIN_US"), out long us) && us >= 0 ? us : 500;
+    private static readonly long FrameSpinMicroseconds = EnvKnobs.GpuFrameSpinMicroseconds;
 
     private void StartNewList()
     {

@@ -53,8 +53,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     public GpuBuffer Partials { get; }
 
     /// <summary>Layers recorded per submission when a batch has fewer than 16 tokens.</summary>
-    public static int DecodeLayersPerSubmit { get; set; } =
-        int.TryParse(Environment.GetEnvironmentVariable("DLLM_GPU_DECODE_LAYERS_PER_SUBMIT"), out int n) && n > 0 ? n : 4;
+    public static int DecodeLayersPerSubmit { get; set; } = EnvKnobs.GpuDecodeLayersPerSubmit;
 
     /// <summary>Round rotated queries to fp16 for batches under 64 tokens, like
     /// the CPU path (<see cref="CpuAttention.RoundQueryToF16"/>) and llama.cpp's
@@ -73,7 +72,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         // global barriers serialize the GPU and distort end-to-end timing).
         Kernels = new GpuKernels(device)
         {
-            Profile = CpuProfiler.Enabled && Environment.GetEnvironmentVariable("DLLM_PROFILE_GPU") != "0",
+            Profile = CpuProfiler.Enabled && EnvKnobs.ProfileGpu,
         };
         Kernels.Submitter = Submit;
         if (CpuProfiler.Enabled)
