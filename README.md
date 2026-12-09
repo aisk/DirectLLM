@@ -100,6 +100,7 @@ dllm parity    -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp
 | `--expert-source auto\|mmap\|arena` | Host copy of the experts: the mmap (page cache), or a RAM arena over unbuffered SSD reads. Auto uses the arena when the experts don't fit comfortably in free RAM (plan). |
 | `--ram-budget SIZE` | Size of the RAM arena (`4G`, `512M`). Implies the arena (plan). |
 | `--prefetch auto\|on\|off` | Read the next layer's predicted experts ahead into the arena. Auto enables it only on SSDs calibrated at 2 GB/s or more. |
+| `--dml-attention auto\|on\|off` | Prefill attention over long contexts (batches whose keys reach 1536) through DirectML MultiheadAttention, 1.1-1.7x faster prompt processing from 2K to 8K context. Auto reserves its VRAM only when the plan has some to spare (weights first); on reserves it even at the cost of GPU layers. |
 
 **Run, chat and serve.** The context, batch and thread options also apply to `plan` and `parity` where they make sense.
 
@@ -135,7 +136,7 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 | `DLLM_GPU_DECODE_LAYERS_PER_SUBMIT` | int > 0 | 4 | layers recorded per GPU submission for batches under 16 tokens |
 | `DLLM_GPU_FRAMES` | int >= 2 | 8 | command allocators in flight |
 | `DLLM_GPU_FRAME_SPIN_US` | long >= 0 | 500 | microseconds to spin on a frame fence before blocking |
-| `DLLM_DML_ATTENTION` | int > 0 | off | prototype: prefill attention passes over at least this many keys use DirectML MultiheadAttention |
+| `DLLM_DML_ATTENTION` | auto / on / off / int > 0 | unset | overrides --dml-attention; a number = on, with that minimum key count |
 | `DLLM_EXPERT_PER_LAYER` | 1 / 0 | auto | force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 | `DLLM_EXPERT_IO` | "buffered" | unbuffered | expert arena SSD reads through the OS page cache |
 | `DLLM_TRACE` | flag (=1) | off | `dllm run`: print hidden-state checksums of every block |
@@ -180,7 +181,7 @@ await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoT
   - `Gguf`: the GGUF reader.
   - `Quant`: dequantization and activation quantization.
   - `Cpu`: AVX2 kernels and CPU blocks.
-  - `Gpu`: the D3D12 device, HLSL shaders, GPU blocks and the MoE expert cache (`Gpu/Dml`: optional DirectML).
+  - `Gpu`: the D3D12 device, HLSL shaders, GPU blocks and the MoE expert cache (`Gpu/Dml`: DirectML prefill attention).
   - `Model`: config, the block seam, KV cache, MoE routing and the forward pass.
   - `Storage`: the host expert arena and unbuffered SSD reads.
   - `Tokenizer`: BPE and ChatML.

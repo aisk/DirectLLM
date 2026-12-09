@@ -19,6 +19,10 @@ public sealed record DmlAttentionOptions
     /// kernel instead.</summary>
     public ulong MaxBytes { get; init; } = ulong.MaxValue;
 
+    /// <summary>KV capacity (context) the reservation was planned for; with <see cref="MaxBytes"/> the shared
+    /// temporary is allocated at its planned size on first use (0 = grow per shape).</summary>
+    public int KeyCapacity { get; init; }
+
     /// <summary>Binding sets per compiled shape: one per distinct binding (layer x session x query offset).</summary>
     public int BindingSets { get; init; } = 48;
 
@@ -345,14 +349,16 @@ public sealed class DmlAttention : IDisposable
         {
             try
             {
-                op = new DmlOperator(_device, compiled, 4, _options.BindingSets, sharedTemporary: true);
+                op = new DmlOperator(_device, compiled, 4, _options.BindingSets, sharedTemporary: true,
+                    initializeInOpenList: true);
             }
             catch (InvalidOperationException) when (CompiledShapes > 0 && !_device.IsLost)
             {
                 // Descriptor heap exhausted: release every cached shape once the GPU is done with it, then retry.
                 EvictBeyond(0);
                 _device.Flush("dml attention descriptors");
-                op = new DmlOperator(_device, compiled, 4, _options.BindingSets, sharedTemporary: true);
+                op = new DmlOperator(_device, compiled, 4, _options.BindingSets, sharedTemporary: true,
+                    initializeInOpenList: true);
             }
         }
         catch
@@ -368,8 +374,14 @@ public sealed class DmlAttention : IDisposable
             _device.Flush("dml attention temporary");
             _temporary?.Dispose();
             _temporary = null;
-            _temporary = _device.CreateBuffer(Math.Max(op.ExecutionTemporaryBytes, 16), GpuBufferKind.Device,
-                "dml-attn-temp");
+            // With a planned reservation the first allocation takes all of it (minus the mask), so it never grows again.
+            ulong size = op.ExecutionTemporaryBytes;
+            if (_options.MaxBytes != ulong.MaxValue && _options.KeyCapacity > 0)
+            {
+                ulong mask = MaskBytes(_options.RowCap, KeyBucket(_options.KeyCapacity, _options.KeyCapacity));
+                size = Math.Max(size, _options.MaxBytes - Math.Min(_options.MaxBytes, mask));
+            }
+            _temporary = _device.CreateBuffer(Math.Max(size, 16), GpuBufferKind.Device, "dml-attn-temp");
             foreach (Shaped? o in _ops.Values)
             {
                 o?.Op.BindTemporary(_temporary);
@@ -380,7 +392,9 @@ public sealed class DmlAttention : IDisposable
             op.BindTemporary(_temporary);
         }
         ShapesBuilt++;
-        BuildMilliseconds += Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        double ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        BuildMilliseconds += ms;
+        Cpu.CpuProfiler.Add("dml-attention.build", ms);
         return shaped;
     }
 
