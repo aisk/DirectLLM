@@ -5,7 +5,7 @@ DirectLLM is a local LLM inference engine in C# for Windows. It reads GGUF model
 This document describes the architecture as it is now. The phase-by-phase log (plans, review decisions, experiments, rejected ideas and the measurements behind each choice) is in [`history.md`](history.md). Research notes are in [`research/`](research), the phase 0 GPU spike in [`spike-results.md`](spike-results.md), and the review notes in [`reviews/`](reviews).
 
 ## Goals and constraints
-- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet layers between gated full-attention layers), see [Qwen3.5](#qwen35-hybrid-models), and Qwen4 MoE (`qwen4exp`, CPU only), see [Qwen4](#qwen4-cpu-only). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K, Q5_K and Q6_K on the GPU.
+- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet layers between gated full-attention layers), see [Qwen3.5](#qwen35-hybrid-models), and Qwen4 MoE (`qwen4exp`: hyper-connections, QSA sparse attention, an n-gram embedding), see [Qwen4](#qwen4). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K, Q5_K and Q6_K on the GPU (BF16 matrices are widened to F32 on upload).
 - **Low VRAM must work.** Being slower is acceptable. Weights live in three tiers: VRAM, host RAM and SSD (the GGUF file itself). Layers that don't fit run on the CPU, and MoE experts that don't fit are cached.
 - **Correctness reference: llama.cpp.** Teacher-forced per-position logits are compared with `llama-perplexity --kl-divergence-base`. Greedy text equality is only a smoke test, because llama.cpp quantizes activations to Q8 for its dot products.
 - **Dev machine.** AMD Radeon RX 6800 16 GB (RDNA2), Ryzen 7 5700X (8C/16T, AVX2/FMA), 32 GB RAM, a SATA SSD (Samsung 850 PRO), Windows 11, .NET 10. Smaller cards are simulated with `--hog` (occupy VRAM first), and smaller RAM with `--ram-budget`.
@@ -174,7 +174,7 @@ The rules it applies:
 | `matvec_main.hlsl` + `matvec_<type>.hlsl`, `mv_<type>.hlsl` | Decode matvec `y = W x`, optionally `y += W x` (fused residual). Each thread issues all its rows' loads up front, reads unaligned data branch-free, and reduces in two stages through groupshared memory. Shapes per type and n_in are in `GpuKernels.MatVecShape`. | F32, F16, Q8_0 (GGUF 34-byte blocks), Q4_K, Q6_K (GGUF 210-byte blocks; no repack needed) |
 | `gemm.hlsl` + `gemm_body.hlsl` | Prefill GEMM with fused dequant: BM×BN tiles of 256 threads, K step 32, fp32 accumulate, optional accumulate into Y. `SPLITK` splits n_in over the z groups and stores partials. `GpuKernels.ChooseGemmTile` picks the tile and split by shape (see below) | F32, F16, Q8_0, Q4_K, Q5_K, Q6_K; BM 16-128, BN 64/128 |
 | `gemm_reduce.hlsl` | Split-K reduction: sums the partials in a fixed order (bitwise reproducible), optionally into Y | fp32 |
-| `rmsnorm.hlsl` | RMSNorm of rows | fp32 |
+| `rmsnorm.hlsl` | RMSNorm of rows; `GROUPS` cycles the weight over row groups (Qwen4's per-stream norm) | fp32 |
 | `qk_norm_rope.hlsl` | Qwen3 attention prologue: per-head q/k RMSNorm, NEOX RoPE, Q rounding, K/V stored as fp16 into the cache | head dim HD |
 | `attn.hlsl`, `attn_combine.hlsl` | Causal GQA over the fp16 KV cache, split over key chunks, then merged | head dim HD |
 | `silu_mul.hlsl` | `G = silu(G) * U` (dense FFN) | fp32 |
@@ -184,6 +184,10 @@ The rules it applies:
 | `gemm_expert.hlsl` | Grouped expert GEMM for prefill over a {slot, start, count} tile table | Q8_0, Q4_K, Q5_K, Q6_K |
 | `moe_swiglu.hlsl` | SwiGLU over fused [gate\|up] expert outputs (`SPLIT` when gate and up have different types) | fp32 |
 | `moe_combine.hlsl` | Weighted sum of the expert outputs + residual (+ the CPU-computed experts) | fp32 |
+| `hc_lo.hlsl`, `hc_mix.hlsl`, `hc_combine.hlsl` | Qwen4 hyper-connection mixer: lo = silu(down / hc); mixed = mean_s(xn_s · sigmoid(gate_s)); R_s += y · 2 sigmoid(inject_s / hc) | fp32 |
+| `qsa_store.hlsl`, `qsa_pool.hlsl`, `qsa_query.hlsl`, `qsa_score.hlsl`, `qsa_select.hlsl` | Qwen4 QSA indexer: raw keys to fp16, pooled keys (mean of `ratio`, k_norm, RoPE), queries (q_norm, RoPE), pool scores sum_h relu(q_h · k) / sqrt(d), per-token top-k by radix select (ties keep the lower pool) expanded to cells | fp32 / fp16 cache |
+| `attn.hlsl` `SPARSE` | Attention over each token's selected cells (SEL / CNT) instead of [0, pos] | head dim HD |
+| `ple_gate.hlsl`, `ple_conv.hlsl` | Qwen4 n-gram embedding: per-stream key/query norms and sigmoid gate; normed dilated causal conv with history, added to the residual | fp32 |
 | `common.hlsl`, `wload.hlsl`, `wload_b.hlsl`, `expert_pages.hlsl` | Shared helpers: binding layout, unaligned loads, weight loads from one buffer / a parameter buffer / slot pages | - |
 
 Prefill GEMM tiles: 128×128 does the most work per K step, so it is used while it still gives half a group per CU (60 CUs assumed: D3D12 and DXGI do not report the count, `DLLM_GPU_COMPUTE_UNITS` overrides it, `GpuKernels.ComputeUnits`); smaller tiles below that. Each group walks K serially, so with few groups per CU the GPU waits on memory. Split-K raises the group count to about 16 per CU, in at most 64 parts of at least 256 elements of K, within the attention partial buffer the backend lends as scratch. On Qwen3 shapes at M = 16-256 this is 1.3-7x faster than the old fixed 64×128 tile (k/v and o/down gain most), and 5-15% at M = 512-2048. `GpuBench gemmtune` sweeps tiles and splits per shape.
@@ -242,8 +246,8 @@ The pieces are shared by both devices:
 - **Planner.** KV is counted for full-attention layers only, DeltaNet layers as state x 5 (state + 4 checkpoints); `-ngl` / `--hog` work; the prefill stream is off for hybrid models.
 - **MoE.** `qwen35moe` wraps the existing CPU/GPU MoE blocks with the shared expert and its sigmoid gate.
 
-## Qwen4 (CPU only)
-`qwen4exp` (research and answers from the real GGUF in [`research/qwen4-llamacpp.md`](research/qwen4-llamacpp.md); ds4 and strata in [`research/qwen4-ds4.md`](research/qwen4-ds4.md)). It runs on the CPU only for now: a GPU request logs a note and uses the CPU, and `dllm plan` refuses the architecture.
+## Qwen4
+`qwen4exp` (research and answers from the real GGUF in [`research/qwen4-llamacpp.md`](research/qwen4-llamacpp.md); ds4 and strata in [`research/qwen4-ds4.md`](research/qwen4-ds4.md)). It runs on the CPU and on the GPU (below), with the planner, `-ngl` and the VRAM expert cache like `qwen35moe`.
 - **Config.** `ModelConfig.Qwen4` (`Qwen4Config`) holds the hyper-connection, indexer and n-gram embedding settings. `HiddenWidth` = hc x n_embd is the width of the residual (`HiddenState`). The DeltaNet hyperparameters stay in `Linear`.
 - **Blocks** (`Cpu/Qwen4Blocks.cs`).
   - Each layer's attention and FFN block is wrapped by a `CpuHcMixer`. The mixer reduces the 4 streams to one input and computes the inject weights; `Combine` adds the block output back into every stream.
@@ -267,6 +271,17 @@ The pieces are shared by both devices:
     - native `tool` role; developer is rendered as system
     - generation prompt `<think>`, or `<think></think>` with thinking off
   - The server accepts `reasoning_effort`, at the top level or in `chat_template_kwargs`.
+- **GPU** (`Gpu/GpuQwen4Blocks.cs`, kernels in `GpuKernels.Qwen4.cs`). The residual [n x hc x n_embd] lives in `GpuBackend.Hidden`; each block mixes it into `Norm`, its body writes `GpuBackend.Y`, and the combine adds Y into every stream.
+  - `GpuHcMixer`: grouped RMSNorm (4 streams, one dispatch), the merged down+inject matvec, `hc_lo`, the up matvec, `hc_mix`; the inject values stay in `HcDown` until `Combine`. The head mixer (`GpuQwen4Head`) normalizes only the requested rows.
+  - Bodies: `GpuDeltaNetBlock` and `GpuMoeBlock` / `GpuSharedExpertBlock` with a `qwen4` mode (no norm, sigmoid gate in `gdn_norm_gate`, output into Y: the shared expert writes Y, the routed experts' combine adds to it). The CPU expert warmer is off (it needs an FFN norm).
+  - `GpuQsaAttention`: gated attention, plus the indexer. Raw indexer keys and pooled keys are fp16 in `GpuQsaKvLayer` next to K/V; a batch rebuilds the pools it completes (pools past a truncation are stale until rebuilt, as on the CPU). Up to position 2050 the layer runs the dense attention (own kernel or DirectML); from 2051 each token scores the pools it sees, selects its top 512 plus its unfinished pool (`qsa_select`, per token, so the batch split does not change it) and attends to exactly those cells (`attn.hlsl` with `SPARSE`). Long sparse prefill does not use DirectML: MHA would compute the full masked rectangle over the whole context, while the sparse kernel reads at most 2051 keys per token (docs/reviews/dml-evaluation.md).
+  - `GpuPle`: the host hashes each token's 16 rows and dequantizes them from the mmap (Q5_0, 88 bytes each) into a write-combined staging buffer that is copied in on the queue: the 14 GB table never reaches VRAM. Key/value matvecs, `ple_gate` and `ple_conv` run on the GPU. The conv history lives after the layer's DeltaNet state in VRAM (`GpuDeltaNetStateLayer.Extra`) and the last token ids on its host side (`Host`), so checkpoints and rewinds cover both.
+  - Planner: the hyper-connection, indexer (BF16 counted as F32) and n-gram weights are per-layer arena requests; QSA layers count K/V + raw + pooled indexer keys; the PLE layer's state counts the conv history x 5. The n-gram table is listed by `dllm plan` as staying in the mmap and is in neither the VRAM nor the RAM figures.
+  - Kernels need rows that are multiples of 32: the tiny test model (n_embd 8) stays on the CPU (`--backend gpu` fails with the reason). `tests/DirectLLM.Tests/Data/gen_qwen4_wide.py` writes a GPU-sized tiny model (n_embd 256) for the GPU tests.
+  - Parity (teacher-forced, 256 tokens unless noted; llama.cpp on the CPU, no GPU build here):
+    - tiny-wide F32 weights, GPU vs CPU over 2560 tokens (sparse from 2051): KL mean 7e-10, top-1 99.95-100%. Against llama.cpp: KL 1e-8 (256), 1.9e-7 at 3072 tokens with QSA engaged, top-1 99.6-100%.
+    - tiny-wide Q8_0 against llama.cpp: KL 4.3e-5 (with PLE) and 1.7e-3 (without); the CPU path 3.2e-5 and 2.9e-4. llama.cpp and the CPU path quantize activations to Q8_0, the GPU does not, and random weights amplify the difference.
+    - Qwen4-35B-A3B on the GPU against llama.cpp: KL mean 2.3e-2, median 5.2e-4, top-1 94.5% (c256; the CPU path 3.4e-2 / 2.7e-4 / 94.5%, llama.cpp against itself with another micro-batch 1.6e-2 / 3.2e-4 / 95.3%); c3072 with QSA sparse from 2051: 2.0e-2 / 1.5e-5 / 97.1% (slow tests in `Qwen4GpuTests`).
 
 ## Server
 `DirectLLM.Server` is an ASP.NET Core minimal API (`DirectLlmServer`).
@@ -337,6 +352,7 @@ These are all the current numbers in one place. Machine: RX 6800 16 GB, Ryzen 7 
 | Qwen3-30B-A3B Q4_K_M | `--backend cpu --ram-budget 8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |
 | Qwen3-30B-A3B Q4_K_M | CPU only | 38-40 | 13.2-13.7 | 474-token prompt, 128 tokens |
 | Qwen3.5-35B-A3B Q4_K_M | default (VRAM expert cache of 6060 slots, mmap) | 117-152 | 46.0; 31-42 (est. 71) | first figure: 23-token prompt, 256 tokens, idle machine, 1 GiB expert pages (4 GiB pages: about 41); then 444-token prompt, 512 tokens, warm page cache; from a cold arena 13.8 / 38-41; before the Q5_K expert kernels (experts on the CPU): 7.7 / 4.8 |
+| Qwen4-35B-A3B Q4_K_M | default (VRAM expert cache of 3490 slots, mmap) | 224; 344-364 | 46.5-46.7; 40 | first figures: 884-token prompt (batch 256), then 4448- and 11120-token prompts (batch 512, QSA sparse past 2050); decode: 256 tokens after a 33-token prompt, warm page cache (cold: 10-32), then 64 tokens at 11K context |
 | Qwen3.5-0.8B Q8_0 | CPU only | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark; llama-bench at the same time: pp474 172 ± 57, tg128 19 ± 7 |
 
 With the same 474-token prompt and 128 tokens, all on the GPU:
@@ -356,7 +372,8 @@ Kernel-level numbers (RX 6800):
 
 ## Known limits and next steps
 **Scope:**
-- Only Qwen3 and Qwen3.5 (dense and MoE). Qwen3.5 has no chunked prefill kernel and no prefill stream yet.
+- Only Qwen3, Qwen3.5 (dense and MoE) and Qwen4 MoE. Qwen3.5 and Qwen4 have no chunked prefill kernel and no prefill stream yet.
+- Qwen4: the sparse attention runs at about 1 TFLOPS (one (token, head) per group, no K/V sharing across the GQA group): 8% of a 4.4K-token prefill. A mixer costs 6 dispatches; ds4 fuses up+mix and the MoE combine with the hyper-connection combine (`ds4_qwen4_cuda.cuh:1752`, `:648`). No CPU expert warmer for Qwen4 (it predicts from the FFN norm, which Qwen4 does not have).
 - GPU kernels for F32, F16, Q8_0, Q4_K, Q5_K and Q6_K only. Other types keep their layers on the CPU.
 - One session at a time per engine (FIFO), and static placement (no KV migration between devices).
 

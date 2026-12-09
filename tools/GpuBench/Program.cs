@@ -95,6 +95,12 @@ Console.WriteLine($"# {gpu.AdapterName}");
     (12288, 4096, "down 4096x12288"),
     (4096, 151936, "head 151936x4096"),
 ];
+if (Environment.GetEnvironmentVariable("BENCH_SHAPES") is string bs)
+{
+    // BENCH_SHAPES=n_in:n_out,... (e.g. Qwen4's mixer 8192:260,256:8192) instead of Qwen3-8B's.
+    shapes = bs.Split(',').Select(s => s.Split(':')).Select(p =>
+        (int.Parse(p[0]), int.Parse(p[1]), $"{p[1]}x{p[0]}")).ToArray();
+}
 
 GpuBuffer RandomBuffer(ulong bytes, string name)
 {

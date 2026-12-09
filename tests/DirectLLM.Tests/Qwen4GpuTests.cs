@@ -252,4 +252,32 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Assert.Equal((long)plan.KvBytes, s.Kv.Bytes);
         Assert.Contains("n-gram table", plan.Describe(), StringComparison.Ordinal);
     }
+    /// <summary>Qwen4-35B-A3B Q4_K_M with the default placement (every layer on the GPU, VRAM expert cache) against
+    /// llama.cpp on the CPU. Slow: set DLLM_SLOW_TESTS=1.</summary>
+    [Trait("Category", "Slow")]
+    [SkippableFact]
+    public void Qwen4_35B_A3B_TeacherForcedLogits()
+    {
+        Slow.Require();
+        GpuGate.Require();
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 256, 1, ComputeBackend.Gpu);
+        Assert.True(r.Top1Agreement >= 0.92, r.ToString());
+        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        Assert.True(r.MeanKl < 0.1, r.ToString());
+    }
+
+    /// <summary>The 35B over 3072 tokens in batches of 512 (as llama.cpp's -ub 512): the last third with QSA's sparse
+    /// selection. Slow: set DLLM_SLOW_TESTS=1.</summary>
+    [Trait("Category", "Slow")]
+    [SkippableFact]
+    public void Qwen4_35B_A3B_SparseAttentionTeacherForcedLogits()
+    {
+        Slow.Require();
+        GpuGate.Require();
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 3072, 1, ComputeBackend.Gpu,
+            configure: o => o with { BatchSize = 512 }, corpus: LongCorpus());
+        Assert.True(r.Top1Agreement >= 0.9, r.ToString());
+        Assert.True(r.MedianKl < 2e-3, r.ToString());
+        Assert.True(r.MeanKl < 0.1, r.ToString());
+    }
 }

@@ -43,6 +43,14 @@ llama.cpp loads the file. ds4 refuses it for three reasons:
 
 DirectLLM loads the file as it is.
 
+## GPU kernels (phase 2)
+
+DirectLLM's GPU path follows ds4's CUDA kernels; the mapping and the differences (fusions DirectLLM does not have yet) are in [qwen4-llamacpp.md section 8](qwen4-llamacpp.md#8-phase-2-the-gpu-path-2026-12-09). In short:
+- Mixer: `hc_norm` `ds4_qwen4_cuda.cuh:1691`, `hc_lo` :1800, `hc_mix` :1752 (fused silu, up projection and mix), `hc_rows` :1805, `hc_combine` :1791, and `moe_reduce` :648 (MoE reduction fused with the combine).
+- QSA: `block_key` :77 (pooled fp16 keys), `idx_score` :95, `idx_select` `ds4_qwen4_index.cuh:26-70` (exact radix select, ties to the lower pool), `idx_expand` :121, sparse `attention` :132.
+- DeltaNet output gate `gdn_out` :1893; n-gram `ngram_gate` :1902 and `ngram_conv` :1928.
+- The ROCm port (`rocm\ds4_rocm_qwen4.cuh`) has the same kernels.
+
 ## Lazy n-gram rows
 
 ds4 reads the n-gram table lazily (:60069-60237; file open :2965-2994; `model_preload_ngrams` :2998):
@@ -53,7 +61,7 @@ ds4 reads the n-gram table lazily (:60069-60237; file open :2965-2994; `model_pr
 - `--ngrams-in-ram` reads the whole table in 16 MiB chunks; the result is bit-identical to the disk mode.
 
 DirectLLM works the same way through its mmap:
-- 16 rows per token (Q5_0, 88 bytes per row) are dequantized straight from the mapped pages.
+- 16 rows per token (Q5_0, 88 bytes per row) are dequantized straight from the mapped pages (on the GPU path into a staging buffer the queue copies in).
 - The table is never read whole, and the OS page cache keeps the hot rows.
 - Nothing is pinned, so a 37 GB file runs in 32 GB of RAM.
 
