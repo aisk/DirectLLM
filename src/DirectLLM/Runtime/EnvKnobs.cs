@@ -13,7 +13,7 @@ namespace DirectLLM;
 /// | DLLM_GPU_DECODE_LAYERS_PER_SUBMIT | int &gt; 0 | 4 | Layers recorded per GPU submission for batches under 16 tokens |
 /// | DLLM_GPU_FRAMES | int &gt;= 2 | 8 | Command allocators in flight (default of <c>GpuDeviceOptions.FramesInFlight</c>) |
 /// | DLLM_GPU_FRAME_SPIN_US | long &gt;= 0 | 500 | Microseconds to spin on a frame fence before blocking on an event |
-/// | DLLM_DML_ATTENTION | int &gt; 0 | off | Prototype: prefill attention passes covering at least this many keys run through DirectML MultiheadAttention (e.g. 1536) |
+/// | DLLM_DML_ATTENTION | auto / on / off / int &gt; 0 | unset | Overrides the DirectML prefill attention mode (<c>--dml-attention</c>); a number means on with that minimum key count (default 1536) |
 /// | DLLM_EXPERT_PER_LAYER | 1 / 0 | auto | Force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 /// | DLLM_EXPERT_IO | "buffered" | unbuffered | Expert arena SSD reads through the OS page cache instead of unbuffered |
 /// | DLLM_TRACE | flag (=1) | off | <c>dllm run</c>: print the hidden-state checksums of every block to stderr |
@@ -36,7 +36,7 @@ public static class EnvKnobs
         new("DLLM_GPU_DECODE_LAYERS_PER_SUBMIT", "int > 0", "4", "layers recorded per GPU submission for batches under 16 tokens"),
         new("DLLM_GPU_FRAMES", "int >= 2", "8", "command allocators in flight"),
         new("DLLM_GPU_FRAME_SPIN_US", "long >= 0", "500", "microseconds to spin on a frame fence before blocking"),
-        new("DLLM_DML_ATTENTION", "int > 0", "off", "prototype: prefill attention passes over at least this many keys use DirectML MultiheadAttention"),
+        new("DLLM_DML_ATTENTION", "auto / on / off / int > 0", "unset", "overrides --dml-attention; a number = on, with that minimum key count"),
         new("DLLM_EXPERT_PER_LAYER", "1 / 0", "auto", "force per-layer (1) or global (0) LRU partitions of the VRAM expert cache"),
         new("DLLM_EXPERT_IO", "\"buffered\"", "unbuffered", "expert arena SSD reads through the OS page cache"),
         new("DLLM_TRACE", "flag (=1)", "off", "dllm run: print hidden-state checksums of every block"),
@@ -67,10 +67,18 @@ public static class EnvKnobs
     public static long GpuFrameSpinMicroseconds { get; } =
         long.TryParse(Get("DLLM_GPU_FRAME_SPIN_US"), out long us) && us >= 0 ? us : 500;
 
-    /// <summary>DLLM_DML_ATTENTION (&gt; 0 = on, the minimum key count of a pass; default off): the DirectML
-    /// prefill attention prototype (<c>DmlAttention</c>).</summary>
-    public static int DmlAttentionMinKeys { get; } =
-        int.TryParse(Get("DLLM_DML_ATTENTION"), out int k) && k > 0 ? k : 0;
+    /// <summary>DLLM_DML_ATTENTION: "auto", "on" or "off" (also "0") override the DirectML prefill attention mode
+    /// (<c>PlacementOptions.DmlAttention</c>); a number &gt; 0 means "on" with that minimum key count (else 0). Mode
+    /// null = not set (or not understood).</summary>
+    public static (string? Mode, int MinKeys) DmlAttention { get; } = ParseDmlAttention(Get("DLLM_DML_ATTENTION"));
+
+    internal static (string? Mode, int MinKeys) ParseDmlAttention(string? v) => v?.Trim().ToLowerInvariant() switch
+    {
+        "auto" or "on" or "off" => (v.Trim().ToLowerInvariant(), 0),
+        "0" => ("off", 0),
+        _ when int.TryParse(v, out int k) && k > 0 => ("on", k),
+        _ => (null, 0),
+    };
 
     /// <summary>DLLM_EXPERT_PER_LAYER: "1" = per-layer partitions, "0" = global LRU, else null (automatic).</summary>
     public static bool? ExpertPerLayer { get; } = Get("DLLM_EXPERT_PER_LAYER") switch

@@ -7,9 +7,9 @@ namespace DirectLLM.Runtime;
 /// batch sizes the VRAM is reserved for.</summary>
 public sealed record PlanOptions
 {
-    /// <summary>Placement choices (the solver reads GPU layers, expert mode/slots, decode miss policy, sessions and
-    /// the host expert source/budget). The placement properties below forward to it; in one initializer, set
-    /// Placement before them (set after one of them, it throws <see cref="InvalidOperationException"/> instead of
+    /// <summary>Placement choices (the solver reads GPU layers, expert mode/slots, decode miss policy, sessions, the
+    /// host expert source/budget and the DirectML attention mode and threshold). The placement properties below
+    /// forward to it; in one initializer, set Placement before them (set after one of them, it throws <see cref="InvalidOperationException"/> instead of
     /// replacing it).</summary>
     public PlacementOptions Placement
     {
@@ -60,4 +60,11 @@ public sealed record PlanOptions
 
     /// <inheritdoc cref="PlacementOptions.RamBudget"/>
     public long RamBudget { get => Placement.RamBudget; init => Forward(_placement with { RamBudget = value }); }
+
+    /// <inheritdoc cref="PlacementOptions.DmlAttention"/>
+    public DmlAttentionMode DmlAttention
+    {
+        get => Placement.DmlAttention;
+        init => Forward(_placement with { DmlAttention = value });
+    }
 }

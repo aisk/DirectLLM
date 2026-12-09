@@ -75,11 +75,6 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
             Profile = CpuProfiler.Enabled && EnvKnobs.ProfileGpu,
         };
         Kernels.Submitter = Submit;
-        if (EnvKnobs.DmlAttentionMinKeys > 0 && device.HasDml)
-        {
-            Kernels.DmlAttention = new DmlAttention(device, config.HeadCount, config.HeadCountKv, config.HeadDim,
-                EnvKnobs.DmlAttentionMinKeys);
-        }
         if (CpuProfiler.Enabled)
         {
             _timingsHandler = timings =>

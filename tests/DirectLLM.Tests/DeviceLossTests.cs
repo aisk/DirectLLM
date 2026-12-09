@@ -53,6 +53,42 @@ public class DeviceLossTests(GpuFixture gpu, ITestOutputHelper output)
         Assert.Equal(Array.IndexOf(before, before.Max()), Array.IndexOf(fresh, fresh.Max()));
     }
 
+    /// <summary>Recovery rebuilds the DirectML attention with the new device: the re-prefill runs through a fresh
+    /// instance (new operators, descriptors and temporary) and gives the same logits.</summary>
+    [SkippableFact]
+    public void RecoveryRebuildsDmlAttention()
+    {
+        RequireGpuModel();
+        using Engine engine = Engine.Load(TestModels.Qwen3_06B, new EngineOptions
+        {
+            ContextSize = 2048, BatchSize = 128, Backend = ComputeBackend.Gpu, Log = _ => { },
+            DmlAttention = DmlAttentionMode.On, DmlAttentionMinKeys = 64,
+        });
+        DmlAttention Dml() => engine.Model.Owned.OfType<GpuBackend>().Single().Kernels.DmlAttention
+                              ?? throw new Xunit.Sdk.XunitException($"no DML attention: {engine.Placement?.DmlAttentionText}");
+        Skip.If(engine.Placement?.DmlAttention == false, engine.Placement?.DmlAttentionText);
+        using Session s = engine.CreateSession();
+        List<int> prompt = engine.Tokenizer.Encode(string.Join(" ", Enumerable.Repeat("The capital of France is Paris.", 40)));
+        Assert.InRange(prompt.Count, 200, 1000);
+        DmlAttention before = Dml();
+        float[] logits = s.Sync(prompt, out _);
+        Assert.True(before.Passes > 0);
+
+        Assert.True(engine.SimulateDeviceLoss());
+        Assert.Throws<DeviceRemovedException>(() => s.Sync([.. prompt, 12095], out _));
+        float[] again = s.Sync(prompt, out int reused);
+        Assert.Equal(0, reused);
+        Assert.Equal(1, engine.Recoveries);
+        DmlAttention after = Dml();
+        Assert.NotSame(before, after);
+        Assert.True(after.Enabled);
+        Assert.True(after.Passes > 0);
+        float diff = logits.Zip(again).Max(p => MathF.Abs(p.First - p.Second));
+        output.WriteLine($"DML passes {after.Passes}, shapes {after.ShapesBuilt} built in {after.BuildMilliseconds:F0} ms, " +
+                         $"max |logit diff| {diff}");
+        Assert.True(diff < 1e-3f, $"{diff}");
+    }
+
     [SkippableFact]
     public void RecoveryFallsBackToTheCpu()
     {

@@ -106,6 +106,20 @@ public sealed record EngineOptions
 
     /// <inheritdoc cref="PlacementOptions.Prefetch"/>
     public PrefetchMode Prefetch { get => Placement.Prefetch; init => Forward(_placement with { Prefetch = value }); }
+
+    /// <inheritdoc cref="PlacementOptions.DmlAttention"/>
+    public DmlAttentionMode DmlAttention
+    {
+        get => Placement.DmlAttention;
+        init => Forward(_placement with { DmlAttention = value });
+    }
+
+    /// <inheritdoc cref="PlacementOptions.DmlAttentionMinKeys"/>
+    public int DmlAttentionMinKeys
+    {
+        get => Placement.DmlAttentionMinKeys;
+        init => Forward(_placement with { DmlAttentionMinKeys = value });
+    }
 }
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.

@@ -19,6 +19,41 @@ public sealed record HardwareInfo
     /// <summary>Inputs of the decode cost model: measured (<see cref="HardwareCalibration"/>) or the defaults.</summary>
     public CostModel Cost { get; init; } = CostModel.Default;
 
+    /// <summary>Why DirectML prefill attention cannot run on this device (null = it can). Unknown hardware (the
+    /// default) cannot; <see cref="WithDmlAttention"/> probes it.</summary>
+    public string? DmlAttentionUnsupported { get; init; } = "not probed";
+
+    /// <summary>Execution temporary + persistent bytes DirectML reported for the largest attention pass of each row
+    /// cap, keyed by (rows, keys); missing shapes use <see cref="DmlAttention.EstimateTemporaryBytes"/>.</summary>
+    public IReadOnlyDictionary<(int Rows, int Keys), ulong>? DmlAttentionBytes { get; init; }
+
+    /// <summary>This info with DirectML attention probed on <paramref name="device"/> for <paramref name="c"/>'s
+    /// heads: support (feature level 6.3, a probe graph compiles) and the bytes DirectML reports for the largest pass
+    /// of every row cap the planner may pick at <paramref name="contextSize"/> keys. Compiling allocates nothing
+    /// and takes about a millisecond per shape.</summary>
+    public HardwareInfo WithDmlAttention(GpuDevice? device, Model.ModelConfig c, int contextSize)
+    {
+        if (device is null)
+        {
+            return this with { DmlAttentionUnsupported = "no GPU" };
+        }
+        string? why = DmlAttention.Unsupported(device, c.HeadCount, c.HeadCountKv, c.HeadDim);
+        if (why is not null)
+        {
+            return this with { DmlAttentionUnsupported = why };
+        }
+        var bytes = new Dictionary<(int, int), ulong>();
+        int keys = DmlAttention.KeyBucket(contextSize, contextSize);
+        foreach (int rows in PlacementSolver.DmlRowLadder)
+        {
+            if (DmlAttention.MeasureBytes(device, c.HeadCount, c.HeadCountKv, c.HeadDim, rows, keys) is { } b)
+            {
+                bytes[(rows, keys)] = b;
+            }
+        }
+        return this with { DmlAttentionUnsupported = null, DmlAttentionBytes = bytes };
+    }
+
     /// <summary>VRAM the planner may fill: min(92% of the free budget, free - 512 MiB). Filling the budget makes
     /// Windows demote resources to system memory (measured: 6 vs 10 tok/s), a cliff rather than an error.</summary>
     public ulong UsableVram

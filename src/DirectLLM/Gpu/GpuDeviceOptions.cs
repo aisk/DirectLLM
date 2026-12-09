@@ -18,6 +18,11 @@ public sealed record GpuDeviceOptions
     /// <summary>Create a DirectML device on the same D3D12 device.</summary>
     public bool EnableDirectML { get; init; }
 
+    /// <summary>With <see cref="EnableDirectML"/>: a DirectML device that cannot be created (DirectML.dll missing,
+    /// driver without support) leaves the device without DirectML (<see cref="GpuDevice.HasDml"/> false,
+    /// <see cref="GpuDevice.DmlError"/> says why) instead of failing the constructor.</summary>
+    public bool DirectMLOptional { get; init; }
+
     /// <summary>Timestamp queries available per submission (two per region).</summary>
     public int TimestampCapacity { get; init; } = 1024;
 

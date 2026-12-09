@@ -66,16 +66,31 @@ public sealed record PlacementPlan
     /// <summary>Remarks of the solver (e.g. a RAM budget raised to the minimum).</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
 
+    /// <summary>DirectML prefill attention: rows per pass (0 = off, the own kernel only), the VRAM reserved for its
+    /// temporary and mask, the batches it applies to (pos0 + n keys at least), and why it is off.</summary>
+    public int DmlAttentionRows { get; init; }
+    public ulong DmlAttentionBytes { get; init; }
+    public int DmlAttentionMinKeys { get; init; } = Gpu.DmlAttention.DefaultMinKeys;
+    public string? DmlAttentionNote { get; init; }
+
+    public bool DmlAttention => DmlAttentionRows > 0;
+
+    public string DmlAttentionText => DmlAttention
+        ? $"DirectML for prefill batches over {DmlAttentionMinKeys}+ keys, {DmlAttentionRows} rows per pass, " +
+          $"{DmlAttentionBytes / (1024.0 * 1024):F0} MiB reserved"
+        : $"own kernel (DirectML: {DmlAttentionNote ?? "off"})";
+
     public bool GpuBeatsCpu => GpuLayers > 0 && EstimatedTokensPerSecond > EstimatedCpuTokensPerSecond;
 
-    public ulong TotalBytes => WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes;
+    public ulong TotalBytes => WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes + DmlAttentionBytes;
 
     /// <summary>The old one-line summary.</summary>
     public override string ToString() =>
         $"{GpuLayers}/{LayerCount} layers on {Adapter}{(HeadOnGpu ? " + output head" : "")}" +
         (IsMoe && GpuLayers > 0 ? $", experts {ExpertModeText}" : "") +
         $": weights {WeightBytes >> 20} MiB, {(ExpertVramBytes > 0 ? $"experts {ExpertVramBytes >> 20} MiB, " : "")}" +
-        $"KV {KvBytes >> 20} MiB, scratch {ScratchBytes >> 20} MiB of {AvailableBytes >> 20} MiB available";
+        $"KV {KvBytes >> 20} MiB, scratch {ScratchBytes >> 20} MiB" +
+        (DmlAttention ? $", DML attention {DmlAttentionBytes >> 20} MiB" : "") + $" of {AvailableBytes >> 20} MiB available";
 
     public string ExpertModeText => ExpertMode switch
     {
@@ -95,7 +110,12 @@ public sealed record PlacementPlan
             s.AppendLine($"Experts: {ExpertModeText}" + (ExpertMode == ExpertMode.Cache
                 ? $", slot {ExpertSlotBytes / 1024} KiB, est. decode hit rate {EstimatedHitRate:P0}" : ""));
         }
-        s.AppendLine($"VRAM: weights {M(WeightBytes)}, experts {M(ExpertVramBytes)}, KV {M(KvBytes)}, scratch {M(ScratchBytes)} = {M(TotalBytes)}");
+        s.AppendLine($"VRAM: weights {M(WeightBytes)}, experts {M(ExpertVramBytes)}, KV {M(KvBytes)}, scratch {M(ScratchBytes)}, " +
+                     $"DML attention {M(DmlAttentionBytes)} = {M(TotalBytes)}");
+        if (GpuLayers > 0)
+        {
+            s.AppendLine($"Prefill attention: {DmlAttentionText}");
+        }
         s.AppendLine($"RAM (mmap page cache): {M(RamBytes - (ExpertSource == ExpertSource.Arena ? HostExpertBytes : 0))} " +
                      "read by the CPU or copied on demand");
         if (IsMoe && HostExpertBytes > 0)

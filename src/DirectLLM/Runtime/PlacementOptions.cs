@@ -3,6 +3,19 @@ using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
 
+/// <summary>Whether prefill attention over long contexts runs through DirectML (<see cref="DmlAttention"/>).</summary>
+public enum DmlAttentionMode
+{
+    /// <summary>When the device supports it and the plan has VRAM to spare for its temporary (weights first).</summary>
+    Auto,
+
+    /// <summary>Whenever the device supports it; its VRAM is reserved like weights (may cost GPU layers).</summary>
+    On,
+
+    /// <summary>Own attention kernel only.</summary>
+    Off,
+}
+
 /// <summary>Where the weights go: GPU layers, the expert placement of GPU MoE layers, the host expert tiers and the
 /// GPU device. The one definition of these options and their defaults; <see cref="EngineOptions"/> and
 /// <see cref="PlanOptions"/> embed it (their same-named properties forward here).</summary>
@@ -44,6 +57,12 @@ public sealed record PlacementOptions
     /// is forced; it simulates a machine with less RAM: the arena reads bypass the page cache, so misses really go to
     /// the SSD.</summary>
     public long RamBudget { get; init; }
+
+    /// <summary>DirectML prefill attention (see <see cref="DmlAttentionMode"/>; DLLM_DML_ATTENTION overrides it).</summary>
+    public DmlAttentionMode DmlAttention { get; init; } = DmlAttentionMode.Auto;
+
+    /// <summary>Smallest key count (pos0 + n) of a prefill batch that uses DirectML attention.</summary>
+    public int DmlAttentionMinKeys { get; init; } = Gpu.DmlAttention.DefaultMinKeys;
 
     /// <summary>Advisory read-ahead of the next layer's experts into the arena (decode).</summary>
     public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
