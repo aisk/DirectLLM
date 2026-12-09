@@ -5,17 +5,24 @@ using DirectLLM.Storage;
 
 namespace DirectLLM.Gpu;
 
-/// <summary>Qwen3 MoE FFN with norm, router and top-k on the GPU and the routed experts resident in VRAM, in the slot
-/// cache, or (Cpu mode) on the CPU. Ends a GPU layer (<see cref="GpuBackend.EndLayer"/> may submit).
+/// <summary>The routed-expert MoE body on the GPU: router and top-k on the GPU, the routed experts resident in VRAM, in
+/// the slot cache, or (Cpu mode) on the CPU, and their weighted combine added into the output
+/// (<see cref="GpuBodyOutput.AddExperts"/>). Every family's MoE FFN runs it: under the FFN norm
+/// (<see cref="GpuPreNormBlock"/>), under Qwen4's mixer (<see cref="GpuHyperConnectionBlock"/>), and with Qwen3.5 and
+/// Qwen4's shared expert (<see cref="GpuSharedExpertBody"/>).
 ///
 /// Resident decode never leaves the GPU: the expert kernels read the routed ids. Every other case reads the ids back
 /// once per layer (a submit and wait): the CPU plans the batch (<see cref="MoePlan"/>), resolves slots, uploads misses
-/// (or computes them on the CPU, see <see cref="ExpertMissPolicy"/>) and writes the slot / tile tables.</summary>
-public sealed unsafe class GpuMoeBlock : IBlockExecutor
+/// (or computes them on the CPU from the input it reads back, see <see cref="ExpertMissPolicy"/>) and writes the slot
+/// / tile tables.
+///
+/// Besides its input, the body reads <see cref="GpuBackend.Hidden"/> (the residual) for the decode-time expert
+/// lookahead and warmer, which predict the next layer's experts from it with the next layer's FFN norm; both are off
+/// for Qwen4, whose router input is a mixer.</summary>
+public sealed unsafe class GpuMoeBody : IGpuBody
 {
     private readonly GpuBackend _b;
     private readonly GpuMoeShared _m;
-    private readonly GpuBufferRange _norm;
     private readonly GpuWeight _router;
     private readonly IExpertWeightProvider _experts;
     private readonly MmapExpertWeights _mmap;
@@ -36,18 +43,15 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     // Cpu mode with a prefill-only cache (GpuMoeOptions.PrefillCacheSlots): grouped-GEMM batches run as Cache mode.
     private readonly bool _prefillCache;
 
+    // The batch being recorded: its input [n x n_embd] and where the combine adds the experts.
+    private GpuBufferRange _input;
+    private GpuBodyOutput? _output;
+
     public int Layer { get; }
-    public BlockKind Kind => BlockKind.Moe;
-    public string Device => "gpu";
 
     public ExpertMode Mode => _m.Options.Mode;
 
-    /// <summary>Where the expert outputs are added: the hidden state (Qwen3), or Qwen4's block output
-    /// <see cref="GpuBackend.Y"/>. Qwen4 has no FFN norm: its mixer leaves the input in <see cref="GpuBackend.Norm"/>.</summary>
-    private readonly GpuBufferRange _output;
-    private readonly bool _qwen4;
-
-    public GpuMoeBlock(GpuBackend backend, GpuMoeShared shared, GgufFile f, int layer)
+    public GpuMoeBody(GpuBackend backend, GpuMoeShared shared, GgufFile f, int layer)
     {
         _b = backend;
         _m = shared;
@@ -55,12 +59,6 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _isOnCpu = e => _onCpu[e];
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
-        _qwen4 = c.IsQwen4;
-        _output = _qwen4 ? backend.Y! : backend.Hidden;
-        if (!_qwen4)
-        {
-            _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + c.FfnNormName);
-        }
         _router = GpuWeight.Upload(backend, f, p + "ffn_gate_inp.weight", c.EmbeddingLength, c.ExpertCount);
         _mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
         _experts = shared.Store is { } store ? store.ForLayer(layer) : _mmap;
@@ -85,32 +83,30 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         }
     }
 
-    /// <summary>VRAM bytes this block keeps besides experts (norm, router).</summary>
-    public static ulong SharedWeightBytes(GgufFile f, ModelConfig c, int layer)
-    {
-        string p = $"blk.{layer}.";
-        return (c.IsQwen4 ? 0 : GpuArena.Footprint((ulong)f.GetTensor(p + c.FfnNormName).ByteSize)) +
-               GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_gate_inp.weight").ByteSize);
-    }
+    /// <summary>VRAM bytes this body keeps besides experts (the router).</summary>
+    public static ulong SharedWeightBytes(GgufFile f, ModelConfig c, int layer) =>
+        ArenaRequests(f, c, layer).Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
 
-    /// <summary>Weight-arena requests of this block in upload order (raw bytes); resident experts have their own
+    /// <summary>Weight-arena requests of this body in upload order (raw bytes); resident experts have their own
     /// buffers.</summary>
     public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer) =>
-        c.IsQwen4
-            ? [(ulong)f.GetTensor($"blk.{layer}.ffn_gate_inp.weight").ByteSize]
-            : [(ulong)c.EmbeddingLength * 4, (ulong)f.GetTensor($"blk.{layer}.ffn_gate_inp.weight").ByteSize];
+        [(ulong)f.GetTensor($"blk.{layer}.ffn_gate_inp.weight").ByteSize];
 
     public IExpertWeightProvider Experts => _experts;
 
-    public void Run(HiddenState hidden, in BlockContext ctx)
+    /// <summary>Records the routed experts of the <paramref name="n"/> tokens of <paramref name="input"/>. The expert
+    /// combine adds into the output, so a written output is zeroed first.</summary>
+    public void Record(GpuBufferRange input, int n, in BlockContext ctx, GpuBodyOutput output, bool accumulate)
     {
         ModelConfig c = _b.Config;
-        int n = hidden.NTokens;
-        int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength, nff = c.ExpertFeedForwardLength;
-        int pairs = n * k;
+        int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
         GpuKernels kr = _b.Kernels;
-        GpuDevice device = _b.Device;
-        _b.EnsureOnGpu(hidden);
+        if (!accumulate)
+        {
+            kr.Zero(output.Range.Slice(0, (ulong)n * (ulong)nEmbd * 4));
+        }
+        _input = input;
+        _output = output;
         bool gemm = n >= _m.Options.GemmMinTokens;
         ExpertMode mode = _prefillCache && gemm ? ExpertMode.Cache : Mode;
         if (mode == ExpertMode.Cache)
@@ -118,11 +114,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _m.EnsureMapValid();
             _m.CommitUploads(wait: n > 1);
         }
-        if (!_qwen4)
-        {
-            kr.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
-        }
-        _router.MatMul(kr, _b.Norm, n, _m.Logits);
+        _router.MatMul(kr, input, n, _m.Logits);
         kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k, _m.Status, Layer);
         if (Layer == 0)
         {
@@ -134,14 +126,12 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         {
             // Ids stay on the GPU: the expert kernels read them as slot indices of the layer's expert buffer.
             RecordExperts(_residentPages, _m.Ids, n, gemm: false, tiles: 0, bm: 0);
-            kr.MoeCombine(_m.Down, _m.Weights, _m.Ids, null, _output, n, nEmbd, k);
+            output.AddExperts(kr, _m.Down, _m.Weights, _m.Ids, null, n, nEmbd, k);
             if (Layer == _m.GpuLayers - 1)
             {
                 _m.CopyStatus(0, _m.GpuLayers);
                 _m.StatusCopyRecorded();
             }
-            hidden.MarkOnDevice(_b);
-            _b.EndLayer(n);
             return;
         }
 
@@ -156,7 +146,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         {
             try
             {
-                RunDecodeMapped(hidden, ctx.Decode ? _m.Warmer : null);
+                RunDecodeMapped(ctx.Decode ? _m.Warmer : null);
             }
             finally
             {
@@ -166,7 +156,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         }
         try
         {
-            RunReadBack(hidden, n, gemm, mode, ctx.Decode ? _m.Warmer : null);
+            RunReadBack(n, gemm, mode, ctx.Decode ? _m.Warmer : null);
         }
         finally
         {
@@ -213,7 +203,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         device.Copy(_m.Readback.Slice(rb.Weights, idBytes), _m.Weights.Slice(0, idBytes));
         if (norm)
         {
-            device.Copy(_m.Readback.Slice(rb.Norm, normBytes), _b.Norm.Slice(0, normBytes));
+            device.Copy(_m.Readback.Slice(rb.Norm, normBytes), _input.Slice(0, normBytes));
         }
         if (table is not null)
         {
@@ -259,7 +249,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     /// <summary>The routing is read back, the batch planned on the CPU (every mode except mapped decode).
     /// <paramref name="mode"/>: the layer's mode, or Cache for a prefill batch over a prefill-only cache.
     /// <paramref name="warmer"/>: the CPU expert warmer in a decode step, else null.</summary>
-    private void RunReadBack(HiddenState hidden, int n, bool gemm, ExpertMode mode, ExpertWarmer? warmer)
+    private void RunReadBack(int n, bool gemm, ExpertMode mode, ExpertWarmer? warmer)
     {
         ModelConfig c = _b.Config;
         int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
@@ -368,16 +358,14 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
                 warmer!.Remember(Layer, (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Hidden), o);
             }
         }
-        kr.MoeCombine(_m.Down, _m.Weights, _m.Table, extra, _output, n, nEmbd, k);
-        hidden.MarkOnDevice(_b);
-        _b.EndLayer(n);
+        _output!.AddExperts(kr, _m.Down, _m.Weights, _m.Table, extra, n, nEmbd, k);
     }
 
     /// <summary>Decode with the slot cache and CPU misses: the GPU maps the routed ids to slots itself (moe_map over
     /// the slot map) and computes the cached experts while the host reads the routing back, so the per-layer host
     /// round trip overlaps the expert kernels instead of stalling the GPU. The host then computes the experts the GPU
     /// skipped (not cached), adds them through the combine, and queues background uploads for some of them.</summary>
-    private void RunDecodeMapped(HiddenState hidden, ExpertWarmer? warmer)
+    private void RunDecodeMapped(ExpertWarmer? warmer)
     {
         ModelConfig c = _b.Config;
         const int n = 1;
@@ -469,9 +457,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _m.Stats.CpuExperts += misses;
         }
         store?.IssuePrefetch();
-        kr.MoeCombine(_m.Down, _m.Weights, table, extra, _output, n, nEmbd, k);
-        hidden.MarkOnDevice(_b);
-        _b.EndLayer(n);
+        _output!.AddExperts(kr, _m.Down, _m.Weights, table, extra, n, nEmbd, k);
     }
 
     /// <summary>Hits, then misses: upload (policy and free slots permitting) or CPU. Returns the CPU expert count.
@@ -568,7 +554,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             ModelConfig c = _b.Config;
             ulong normBytes = (ulong)_plan.Tokens * (ulong)c.EmbeddingLength * 4;
             ulong nOff = (ulong)_m.MaxPairs * 8;
-            _b.Device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
+            _b.Device.Copy(_m.Readback.Slice(nOff, normBytes), _input.Slice(0, normBytes));
             _b.Device.Wait(_b.Submit("moe norm"));
         }
         return cpu;
@@ -674,10 +660,10 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         GpuBufferRange upOut = _m.GateUp.Slice(half, half);
         if (!gemm)
         {
-            kr.MatVecExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _b.Norm, k, table, pairs, gateOut);
+            kr.MatVecExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _input, k, table, pairs, gateOut);
             if (!fused)
             {
-                kr.MatVecExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _b.Norm, k, table, pairs, upOut);
+                kr.MatVecExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _input, k, table, pairs, upOut);
             }
             kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused);
             kr.MatVecExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, 1, table, pairs, _m.Down);
@@ -686,11 +672,11 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         {
             GpuBufferRange tileTable = table.Slice(_m.TilesOffset, table.Length - _m.TilesOffset);
             ulong orderOffset = _m.OrderOffset - _m.TilesOffset;
-            kr.GemmExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _b.Norm, n, k, tileTable,
+            kr.GemmExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _input, n, k, tileTable,
                 orderOffset, _plan.PlannedPairs, tiles, bm, pairs, gateOut, tile0);
             if (!fused)
             {
-                kr.GemmExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _b.Norm, n, k, tileTable,
+                kr.GemmExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _input, n, k, tileTable,
                     orderOffset, _plan.PlannedPairs, tiles, bm, pairs, upOut, tile0);
             }
             kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused);

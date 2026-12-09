@@ -34,7 +34,8 @@ public static class GpuQwen4Blocks
         {
             throw new NotSupportedException("Dense Qwen4 (no experts) is not supported yet");
         }
-        return new GpuQwen4FfnBlock(backend, moe, f, layer);
+        return new GpuHyperConnectionBlock(backend, f, layer, BlockKind.Moe, $"blk.{layer}.hc_ffn_",
+            () => GpuSharedExpertBody.CreateMoe(backend, moe, f, layer));
     }
 
     /// <summary>Weight-arena requests of layer <paramref name="layer"/>'s attention block in upload order: the
@@ -52,8 +53,7 @@ public static class GpuQwen4Blocks
     /// router, the shared expert.</summary>
     public static IEnumerable<ulong> FfnArenaRequests(GgufFile f, ModelConfig c, int layer) =>
         GpuHcMixer.ArenaRequests(f, c, $"blk.{layer}.hc_ffn_", inject: true)
-            .Concat(GpuMoeBlock.ArenaRequests(f, c, layer))
-            .Concat(c.HasSharedExpert ? GpuSharedExpertBlock.ArenaRequests(f, c, layer) : []);
+            .Concat(GpuSharedExpertBody.MoeArenaRequests(f, c, layer));
 
     /// <summary>Weight-arena requests of the output head: its mixer, then the output matrix.</summary>
     public static IEnumerable<ulong> HeadArenaRequests(GgufFile f, ModelConfig c)
@@ -96,7 +96,7 @@ public static class GpuQwen4Blocks
         names.AddRange(GpuQwen35Blocks.MatrixNames(f, c, layer));
         if (c.HasSharedExpert)
         {
-            names.AddRange(GpuSharedExpertBlock.MatrixNames(layer));
+            names.AddRange(GpuSharedExpertBody.MatrixNames(layer));
         }
         return names;
     }

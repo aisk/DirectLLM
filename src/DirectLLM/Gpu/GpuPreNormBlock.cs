@@ -36,6 +36,11 @@ public class GpuPreNormBlock : IBlockExecutor
     public static GpuPreNormBlock Ffn(GpuBackend backend, GgufFile f, int layer, BlockKind kind, Func<IGpuBody> body) =>
         new(backend, f, layer, kind, $"blk.{layer}.{backend.Config.FfnNormName}", body);
 
+    /// <summary>The MoE block of layer <paramref name="layer"/>: the routed experts (<see cref="GpuMoeBody"/>), with
+    /// the shared expert when the model has one (<see cref="GpuSharedExpertBody"/>).</summary>
+    public static GpuPreNormBlock Moe(GpuBackend backend, GpuMoeShared moe, GgufFile f, int layer) =>
+        Ffn(backend, f, layer, BlockKind.Moe, () => GpuSharedExpertBody.CreateMoe(backend, moe, f, layer));
+
     /// <summary>Weight-arena requests of a pre-norm block in upload order: the norm, then the body's.</summary>
     public static IEnumerable<ulong> ArenaRequests(ModelConfig c, IEnumerable<ulong> body) =>
         body.Prepend((ulong)c.EmbeddingLength * 4);

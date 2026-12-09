@@ -76,7 +76,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     {
         using Setup s = Create(new GpuMoeOptions { Mode = ExpertMode.Cache, CacheSlots = 64 });
         int nExp = s.Config.ExpertCount;
-        using var gpuMoe = new GpuMoeBlock(s.Gpu, s.Shared, s.File, 1);
+        using var gpuMoe = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
         using var cpuMoe = new CpuMoeBlock(s.Cpu, s.File, 1);
         // Warm the cache: decode steps (background uploads) and a prefill batch (synchronous uploads).
         Compare(cpuMoe, gpuMoe, 20, s.Config.EmbeddingLength, 1);
@@ -89,7 +89,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         int expert = Enumerable.Range(0, nExp).First(e => lru.Find(keyBase + e) < 0);
         int slot = s.Shared.AllocateSlot(1, expert);
         Assert.True(slot >= 0);
-        s.Shared.Uploader!.Upload(s.Shared.Cache.SlotRange(slot), gpuMoe.Experts.Get(expert));
+        s.Shared.Uploader!.Upload(s.Shared.Cache.SlotRange(slot), ((GpuMoeBody)gpuMoe.Body).Experts.Get(expert));
         // (The uploader may have submitted already: the next slot's map update stays recorded.)
         int expert2 = Enumerable.Range(expert + 1, nExp - expert - 1).First(e => lru.Find(keyBase + e) < 0);
         Assert.True(s.Shared.AllocateSlot(1, expert2) >= 0);
@@ -115,14 +115,14 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     public void AbortForwardAfterFailedSubmitResetsTheCache()
     {
         using Setup s = Create(new GpuMoeOptions { Mode = ExpertMode.Cache, CacheSlots = 64 });
-        using var gpuMoe = new GpuMoeBlock(s.Gpu, s.Shared, s.File, 1);
+        using var gpuMoe = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
         using var cpuMoe = new CpuMoeBlock(s.Cpu, s.File, 1);
         Compare(cpuMoe, gpuMoe, 20, s.Config.EmbeddingLength, 1);
         // The Engine path: a forward fails with work recorded, AbortForward cannot submit it and discards it.
-        using var other = new GpuMoeBlock(s.Gpu, s.Shared, s.File, 2);
+        using var other = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 2);
         s.Gpu.Device.Flush();
         int slot = s.Shared.AllocateSlot(2, 0);
-        s.Shared.Uploader!.Upload(s.Shared.Cache!.SlotRange(slot), other.Experts.Get(0));
+        s.Shared.Uploader!.Upload(s.Shared.Cache!.SlotRange(slot), ((GpuMoeBody)other.Body).Experts.Get(0));
         s.Shared.AllocateSlot(2, 1); // a recorded map update
         Assert.True(s.Gpu.Device.HasPendingWork);
         int resets = s.Shared.Resets;
@@ -213,7 +213,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.Equal(ExpertPages.MaxPages, s.Shared.Cache.Pages.Count);
         foreach (int layer in new[] { 1, 3 })
         {
-            using var gpuMoe = new GpuMoeBlock(s.Gpu, s.Shared, s.File, layer);
+            using var gpuMoe = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, layer);
             using var cpuMoe = new CpuMoeBlock(s.Cpu, s.File, layer);
             foreach ((int n, int seed) in new[] { (20, 1), (1, 2), (1, 2), (1, 3), (24, 4), (1, 5) })
             {
@@ -236,7 +236,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     {
         float[] r;
         using (Setup resident = Create(new GpuMoeOptions { Mode = ExpertMode.Resident }, gpuLayers: 2))
-        using (var rBlock = new GpuMoeBlock(resident.Gpu, resident.Shared, resident.File, 1))
+        using (var rBlock = GpuPreNormBlock.Moe(resident.Gpu, resident.Shared, resident.File, 1))
         {
             r = RunGpu(rBlock, n, 7);
         }
@@ -246,7 +246,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
             CacheSlots = 256,
             DecodeMissPolicy = ExpertMissPolicy.Upload,
         }, gpuLayers: 2);
-        using var cBlock = new GpuMoeBlock(cache.Gpu, cache.Shared, cache.File, 1);
+        using var cBlock = GpuPreNormBlock.Moe(cache.Gpu, cache.Shared, cache.File, 1);
         RunGpu(cBlock, n, 7); // misses: uploads
         float[] g = RunGpu(cBlock, n, 7); // all hits
         Assert.True(cache.Shared.Stats.Hits > 0);
@@ -259,7 +259,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.True(maxDiff <= 1e-6 * Math.Max(1, maxRef), $"max diff {maxDiff}");
     }
 
-    private static float[] RunGpu(GpuMoeBlock block, int n, int seed)
+    private static float[] RunGpu(GpuPreNormBlock block, int n, int seed)
     {
         using var kv = new KvCache([], 0);
         HiddenState h = RandomHidden(n, 2048, seed);
@@ -278,7 +278,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     public void NonFiniteRouterLogitsFailTheForward(ExpertMode mode, int n)
     {
         using Setup s = Create(new GpuMoeOptions { Mode = mode, CacheSlots = 64 }, gpuLayers: 2);
-        using var block = new GpuMoeBlock(s.Gpu, s.Shared, s.File, 1);
+        using var block = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
         using var kv = new KvCache([], 0);
         var ctx = new BlockContext(0, kv, default);
         HiddenState bad = RandomHidden(n, s.Config.EmbeddingLength, 1, nanAt: 5);
