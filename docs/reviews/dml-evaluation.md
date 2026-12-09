@@ -202,7 +202,7 @@ What the numbers say:
 - At 8K context, own attention alone costs about 42 ms per layer per 256-token chunk, which is more than all of that layer's GEMMs.
 - The DML temporary grows with queries × keys: about 0.9 GiB at 256 × 8K.
 
-### Prototype: `DLLM_DML_ATTENTION=<min keys>` (off by default)
+### Prototype: `DLLM_DML_ATTENTION=<min keys>` (superseded, see the next section)
 - **Code:**
   - `Gpu/Dml/DmlAttention.cs`.
   - `GpuKernels.DmlAttention` hook in `AttentionPass`.
@@ -247,12 +247,43 @@ The difference is in the noise. Q is rounded to fp16 for every DML pass, where t
 - It depends on DirectML.dll's algorithm choice, which may change between driver and DML versions. It needs re-measuring on other GPUs.
 - A good own flash-attention kernel (LDS-tiled Q·K, causal tile skipping) should beat both. The own kernel runs at 0.8 TFLOPS against a 16 TFLOPS fp32 peak.
 
+### Default since 2026-12-09 (`--dml-attention auto`)
+The prototype became a default-on feature; [design.md](../design.md#directml-prefill-attention) has the rules. What changed against the prototype, and why:
+- **VRAM is planned.** The planner reserves the temporary of the largest pass plus its mask, using the sizes DirectML reports when it compiles those shapes at plan time (about a millisecond each, nothing allocated). Weights come first: Auto only takes VRAM the plan leaves over, steps the row cap down (256 → 128 → 64) when that is short, and otherwise turns DML attention off. `on` reserves it like weights. `dllm plan` shows it.
+- **The engine's graph needs a third of the bare operator's temporary.** Cast → MHA1 → Cast reports 300 MiB at 256 × 8192 (8B heads), where the bare MHA1 above reported 940 MiB. Reserved at 8K context: 308 MiB on 8B, 292 MiB on 30B-A3B; 158 MiB at 4K.
+- **Shapes.** A sweep of rows × keys (`GpuBench dmlsweep`, 8B heads, ms per pass, own kernel at the same causal position):
+
+  | rows | 1024 | 1536 | 1792 | 2048 | 3072 | 4096 | 6144 | 8192 keys |
+  |---|---|---|---|---|---|---|---|---|
+  | 32 own / DML | 1.05 / 1.55 | 1.75 / 2.44 | 1.82 / 1.51 | 2.14 / 2.11 | 2.30 / 2.64 | 4.09 / 4.56 | 5.53 / 8.26 | 6.04 / 18.68 |
+  | 64 | 4.95 / 15.67 | 3.94 / 12.12 | 5.03 / 15.77 | 7.06 / 4.92 | 4.02 / 2.33 | 5.39 / 3.39 | 8.05 / 4.71 | 10.86 / 6.57 |
+  | 128 | 2.48 / 3.68 | 4.05 / 4.87 | 4.61 / 6.30 | 5.33 / 3.45 | 7.97 / 4.31 | 11.01 / 5.73 | 15.92 / 7.80 | 21.30 / 11.06 |
+  | 256 | 4.38 / 5.67 | 7.37 / 5.28 | 8.72 / 5.23 | 10.15 / 3.84 | 15.42 / 5.50 | 20.72 / 8.03 | 31.51 / 12.81 | 42.32 / 17.51 |
+
+  So: no DML below 64 queries; key buckets start at 2048 (faster than 1024-1792 at 128 and 256 rows, which also avoids the 1024-key cliff); 64-row passes only from 3072 keys; keys are rounded to 512 (13 shapes for an 8K prompt). Rows are powers of two up to 256: per row, 256-row passes are 20% faster than 128 at 8K keys.
+- **First use.** Compiling a shape takes about 1 ms. The prototype initialized each shape on an isolated list and waited for it, behind the queued prefill work, and grew the temporary with a flush: 1.83 s for the 13 shapes of an 8K prompt (`DLLM_PROFILE` section `dml-attention.build`). The initializer is now recorded into the open list ahead of the first pass (with descriptors of its own) and the temporary is allocated once at its planned size: 150 ms for the 13 shapes, included in the numbers below.
+- **Robustness.** Any DML failure but device loss logs one warning and falls back to the own kernel; recovery from device loss builds a new instance; shapes whose temporary exceeds the reservation run on the own kernel.
+
+End to end, all layers on the GPU, `--ctx 8192`, batch 256, `-n 64`, prompt tok/s (two alternated runs each, final code; the 1K and 30B rows are from the run before the first-use fix). Another agent shared the GPU and its VRAM, so single runs dip: decode tok/s, which DML does not touch, matched where both runs were undisturbed (8B: 65 / 63 at 2K, 44 / 45 at 8K) and varied 20-70 otherwise.
+
+| model | prompt tokens | own | DML (default) | change |
+|---|---|---|---|---|
+| 8B | 1018 | 467 / 408 | 393 / 417 | not used (below 1536 keys) |
+| 8B | 2016 | 420 / 435 | 480 / 489 | **+14%** |
+| 8B | 4009 | 289 / 286 | 411 / 479 | **+42-68%** |
+| 8B | 7994 | 212 / 210 | 401 / 335 | **+60-89%** |
+| 30B-A3B | 1018 | 169 / 165 | 170 / 167 | not used |
+| 30B-A3B | 2016 | 191 / 198 | 206 / 205 | **+6%** |
+| 30B-A3B | 4009 | 182 | 234 | **+29%** |
+
+The 30B runs cap the expert cache at 3600 slots (`--expert-slots`, both modes) because the other process took several GB of VRAM during the runs; its 8K runs and the second 4K pair ran with video memory over budget (demoted to system memory: 62 against 74 tok/s) and are not comparable. The 30B plan at 8K context keeps the cache (3971 slots, est. 98% hit rate) and reserves 292 MiB for DML, within the 2% decode-estimate tolerance.
+
+Parity at `-c 4096` (same reference as above): own 95.24% top-1, KL mean 5.321e-3, median 3.752e-3, max |dlogp| 8.46, 47.5 s; DML default 95.24%, 5.318e-3, 3.778e-3, 8.46, 40.8 s.
+
 ## 5. Recommendations
 1. **Keep own kernels for all linear layers** in every GGUF type the GPU supports: Q8_0, Q4_K, Q6_K, F16. DML has no fused path for int8 and can't express K-quants. Its fp16 GEMM doesn't beat the own fused-dequant GEMM at M=512.
 2. **Fix the own GEMM's small-n_out occupancy at M ≤ 256** (tile choice by thread-group count, split-K). DML F16 showed the headroom there: 1.7-3.3x on k/v, o and down at M=128. A first tile experiment already recovers about 40% on k/v.
-3. **Prefill attention:** the DML prototype is worth +11% to +68% prefill tok/s from 2K to 8K context on 8B, with unchanged parity. Options:
-   - (a) enable `DLLM_DML_ATTENTION=1536` by default once the planner reserves its temporary, or
-   - (b) treat it as the benchmark to beat and write an own tiled flash-attention for prefill (preferred long-term: no VRAM spike, no compile, no DML dependency).
+3. **Prefill attention:** done as (a): DML attention is on by default with a planned VRAM reservation (previous section). (b) remains the long-term goal: an own tiled flash-attention for prefill, benchmarked against DML (no VRAM reservation, no per-shape setup, no DML dependency).
 4. **Q4_0 GGUFs:** an own Q4_0 matvec/GEMM is the simpler path. DML's uint4 GEMV only matches own Q4_K.
 5. **Vortice:** add the missing operator descriptions (MatrixMultiplyIntegerToFloat, Quantize, ...) and fix `CalculateMinimumImpliedSize` for 4-bit types on a branch, if they are ever needed. Nothing here depends on them.
 6. **No download of an 8B Q8_0 or F16 model was needed:** the kernel tables already rule DML out for those formats.
@@ -260,5 +291,5 @@ The difference is in the noise. Q is rounded to fp16 for every DML pass, where t
 ## Code added
 - `src/DirectLLM/Gpu/Dml/DmlOperator.cs`: a compiled DML operator or graph with N binding sets, an optional shared temporary, and recording into the engine's command list.
 - `src/DirectLLM/Gpu/Dml/DmlLinear.cs`: the Cast → Dequantize (int8 / int4 / uint4 + zp / elementwise) → GEMM → Cast graph, used by the benchmark.
-- `src/DirectLLM/Gpu/Dml/DmlAttention.cs`, `Shaders/attn_mask.hlsl` and the `GpuKernels.DmlAttention` hook: the prototype.
-- `tools/GpuBench/DmlBench.cs`: the `dmlinfo`, `dmllinear`, `dmlint4`, `dmlmha` and `dmlrecord` sections. `BENCH_GEMM_TILE` and `GpuKernels.GemmTileOverride` are the tuning hook.
+- `src/DirectLLM/Gpu/Dml/DmlAttention.cs`, `Shaders/attn_mask.hlsl` and `GpuKernels.Dml.cs`: the prefill attention (default since 2026-12-09).
+- `tools/GpuBench/DmlBench.cs`: the `dmlinfo`, `dmllinear`, `dmlint4`, `dmlmha`, `dmlsweep` and `dmlrecord` sections. `BENCH_GEMM_TILE` and `GpuKernels.GemmTileOverride` are the tuning hook.

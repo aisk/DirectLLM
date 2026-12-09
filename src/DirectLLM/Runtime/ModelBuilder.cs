@@ -60,6 +60,7 @@ public static class ModelBuilder
             MinKeys = Placement.DmlAttentionMinKeys,
             RowCap = plan is { DmlAttention: true } ? plan.DmlAttentionRows : DmlAttention.MaxRows,
             MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
+            KeyCapacity = ContextSize,
             BindingSets = Math.Max(8, 2 * Math.Max(1, gpuLayers) * Math.Max(1, Placement.Sessions)),
             Log = Log,
         };

@@ -24,9 +24,11 @@ public sealed class DmlOperator : IDisposable
     private ulong _recordEpoch;
 
     /// <summary>Take ownership of <paramref name="compiled"/> (an operator or a graph with
-    /// <paramref name="inputCount"/> inputs) and initialize it (one submission).</summary>
+    /// <paramref name="inputCount"/> inputs) and initialize it: in a submission of its own that is waited for, or
+    /// with <paramref name="initializeInOpenList"/> recorded into the device's open list ahead of the work that uses
+    /// it (no wait; the initializer gets descriptors of its own, released with that list).</summary>
     public DmlOperator(GpuDevice device, IDMLCompiledOperator compiled, int inputCount, int bindingSets = 1,
-        bool sharedTemporary = false)
+        bool sharedTemporary = false, bool initializeInOpenList = false)
     {
         if (bindingSets < 1)
         {
@@ -38,12 +40,29 @@ public sealed class DmlOperator : IDisposable
         _ownsTemporary = !sharedTemporary;
         IDMLDevice1 dml = device.Dml;
 
-        using IDMLOperatorInitializer initializer = dml.CreateOperatorInitializer(_compiled);
+        IDMLOperatorInitializer initializer = dml.CreateOperatorInitializer(_compiled);
         BindingProperties initProps = initializer.GetBindingProperties();
         BindingProperties execProps = _compiled.GetBindingProperties();
         uint perSet = Math.Max(execProps.RequiredDescriptorCount, 1);
-        uint total = Math.Max(perSet * (uint)bindingSets, Math.Max(initProps.RequiredDescriptorCount, 1));
+        uint initCount = Math.Max(initProps.RequiredDescriptorCount, 1);
+        // A deferred initializer must not share descriptors with the binding sets: binding a set writes its
+        // descriptors on the CPU before the GPU has run the initializer.
+        uint total = initializeInOpenList ? perSet * (uint)bindingSets : Math.Max(perSet * (uint)bindingSets, initCount);
         (uint start, CpuDescriptorHandle cpu, GpuDescriptorHandle gpu) = device.AllocateDmlDescriptors(total);
+        (uint initStart, CpuDescriptorHandle initCpu, GpuDescriptorHandle initGpu) = (start, cpu, gpu);
+        if (initializeInOpenList)
+        {
+            try
+            {
+                (initStart, initCpu, initGpu) = device.AllocateDmlDescriptors(initCount);
+            }
+            catch
+            {
+                device.FreeDmlDescriptors(start, total, ulong.MaxValue);
+                initializer.Dispose();
+                throw;
+            }
+        }
         _descriptorStart = start;
         _descriptorCount = total;
         DescriptorsPerSet = perSet;
@@ -63,14 +82,15 @@ public sealed class DmlOperator : IDisposable
                 "dml-persistent");
         }
 
-        // Initialize (on an isolated list, so whatever the caller has recorded stays unsubmitted).
-        using (IDMLBindingTable init = dml.CreateBindingTable(new BindingTableDescription
+        // Initialize: on an isolated list (whatever the caller has recorded stays unsubmitted), or in the open list.
+        IDMLBindingTable init = dml.CreateBindingTable(new BindingTableDescription
         {
             Dispatchable = initializer,
-            CPUDescriptorHandle = cpu,
-            GPUDescriptorHandle = gpu,
-            SizeInDescriptors = total,
-        }))
+            CPUDescriptorHandle = initCpu,
+            GPUDescriptorHandle = initGpu,
+            SizeInDescriptors = initializeInOpenList ? initCount : total,
+        });
+        try
         {
             if (_persistent is not null)
             {
@@ -86,7 +106,38 @@ public sealed class DmlOperator : IDisposable
                     Buffer = temporary!.Resource, Offset = 0, SizeInBytes = initProps.TemporaryResourceSize,
                 });
             }
-            device.Wait(device.ExecuteDmlIsolated(initializer, init, "DirectML initialize"));
+            if (initializeInOpenList)
+            {
+                var touched = new List<GpuBufferRange>();
+                if (_persistent is not null)
+                {
+                    touched.Add(_persistent);
+                }
+                if (initProps.TemporaryResourceSize > 0)
+                {
+                    touched.Add(temporary!.Slice(0, initProps.TemporaryResourceSize));
+                }
+                device.RecordDml(initializer, init, touched.ToArray());
+            }
+            else
+            {
+                device.Wait(device.ExecuteDmlIsolated(initializer, init, "DirectML initialize"));
+            }
+        }
+        finally
+        {
+            if (initializeInOpenList)
+            {
+                device.ReleaseLater(init, ulong.MaxValue);
+                device.ReleaseLater(initializer, ulong.MaxValue);
+                device.FreeDmlDescriptors(initStart, initCount, ulong.MaxValue);
+                _recordEpoch = device.OpenEpoch;
+            }
+            else
+            {
+                init.Dispose();
+                initializer.Dispose();
+            }
         }
 
         _tables = new IDMLBindingTable[bindingSets];
