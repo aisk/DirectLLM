@@ -119,6 +119,10 @@ public sealed unsafe class GpuOutputHead : IOutputHead
             {
                 throw new NotSupportedException($"{t.Name}: rows of {t.Ne(0)}, n_embd is {c.EmbeddingLength}");
             }
+            if (t.Ne(1) < c.VocabSize)
+            {
+                throw new InvalidDataException($"{t.Name} has {t.Ne(1)} rows, vocabulary has {c.VocabSize}");
+            }
         }).As(WeightRole.Head);
     }
 
