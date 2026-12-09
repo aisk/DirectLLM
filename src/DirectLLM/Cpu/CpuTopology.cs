@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace DirectLLM.Cpu;
 
-/// <summary>Physical core topology from the OS.</summary>
+/// <summary>Core and cache topology from the OS.</summary>
 public static unsafe class CpuTopology
 {
     /// <summary>Physical cores of the highest efficiency class (the P-cores on hybrid CPUs, every core otherwise),
@@ -23,7 +23,69 @@ public static unsafe class CpuTopology
         }
     }
 
+    /// <summary>Size in bytes of the smallest last-level (L3, else L2) cache instance, or null when the OS does not
+    /// report it.</summary>
+    public static long? LastLevelCacheBytes()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+        try
+        {
+            return CacheWindows();
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
     private const int RelationProcessorCore = 0;
+    private const int RelationCache = 2;
+
+    private static long? CacheWindows()
+    {
+        uint length = 0;
+        if (GetLogicalProcessorInformationEx(RelationCache, null, ref length) != 0
+            || Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer || length == 0)
+        {
+            return null;
+        }
+        byte[] buffer = new byte[length];
+        fixed (byte* p = buffer)
+        {
+            if (GetLogicalProcessorInformationEx(RelationCache, p, ref length) == 0)
+            {
+                return null;
+            }
+            // SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX: Relationship (4), Size (4), then CACHE_RELATIONSHIP:
+            // Level (1), Associativity (1), LineSize (2), CacheSize (4), Type (4), ...
+            int bestLevel = 0;
+            long best = 0;
+            for (uint offset = 0; offset + 16 <= length;)
+            {
+                int relationship = *(int*)(p + offset);
+                uint size = *(uint*)(p + offset + 4);
+                if (size == 0)
+                {
+                    break;
+                }
+                if (relationship == RelationCache)
+                {
+                    int level = p[offset + 8];
+                    long bytes = *(uint*)(p + offset + 12);
+                    if (level > bestLevel || (level == bestLevel && bytes < best))
+                    {
+                        bestLevel = level;
+                        best = bytes;
+                    }
+                }
+                offset += size;
+            }
+            return bestLevel >= 2 && best > 0 ? best : null;
+        }
+    }
     private const int ErrorInsufficientBuffer = 122;
 
     [DllImport("kernel32.dll", SetLastError = true)]

@@ -121,5 +121,138 @@ public sealed unsafe class CpuMatMul : IDisposable
         });
     }
 
-    public void Dispose() => _act.Dispose();
+    /// <summary>One-token steps merge into single parallel regions: q, k and v (<see cref="ComputeOne"/>), and gate,
+    /// up, SiLU and the down activations (<see cref="GateUpSilu"/>). False: one region per weight (for comparison).</summary>
+    public static bool FusedDecode { get; set; } = true;
+
+    // State of the running ComputeOne call, read by the cached job.
+    private readonly WeightRef[] _mW = new WeightRef[4];
+    private readonly nint[] _mY = new nint[4];
+    private int _mCount, _mRows;
+    private byte* _mAct;
+    private CpuThreadPool.Job? _manyJob;
+
+    /// <summary>One token through up to four weights with the same activation format (e.g. q, k and v), in one
+    /// parallel region: their rows are concatenated and each worker computes one contiguous range, so there is
+    /// one barrier instead of one per weight. <paramref name="act"/> is the quantized activation row.</summary>
+    public void ComputeOne(ReadOnlySpan<(WeightRef W, IntPtr Y)> items, byte* act)
+    {
+        if (items.Length > _mW.Length)
+        {
+            throw new ArgumentException($"at most {_mW.Length} weights", nameof(items));
+        }
+        _mRows = 0;
+        for (int i = 0; i < items.Length; i++)
+        {
+            _mW[i] = items[i].W;
+            _mY[i] = items[i].Y;
+            _mRows += items[i].W.Rows;
+        }
+        _mCount = items.Length;
+        _mAct = act;
+        _manyJob ??= ComputeOneWorker;
+        _pool.Run(_manyJob);
+    }
+
+    private void ComputeOneWorker(int w, int n)
+    {
+        (int a0, int a1) = CpuThreadPool.Split(_mRows, w, n);
+        int base0 = 0;
+        for (int i = 0; i < _mCount && a0 < a1; i++)
+        {
+            WeightRef wt = _mW[i];
+            int rows = wt.Rows;
+            int r0 = Math.Max(a0 - base0, 0), r1 = Math.Min(a1 - base0, rows);
+            if (r0 < r1)
+            {
+                float* y = (float*)_mY[i];
+                GgmlType type = wt.Type;
+                int cols = wt.Cols;
+                for (int r = r0; r < r1; r++)
+                {
+                    y[r] = VecDot.Dot(type, wt.Row(r), _mAct, cols);
+                }
+            }
+            base0 += rows;
+        }
+    }
+
+    // State of the running GateUpSilu call, read by the cached job.
+    private WeightRef _fGate, _fUp;
+    private byte* _fActGate, _fActUp, _fActDown;
+    private float* _fH, _fU;
+    private GgmlType _fDownAct;
+    private long _fDownBlockBytes;
+    private readonly NativeBuffer _actUp = new(), _actDown = new();
+    private CpuThreadPool.Job? _gateUpSiluJob;
+
+    /// <summary>One token: h = SiLU(gate · x) * (up · x), quantized for a dot product with
+    /// <paramref name="downType"/> rows, in one parallel region: each worker computes the same rows of gate and up
+    /// (whole activation blocks), applies SiLU * up to them and quantizes them, so the down matmul needs no other
+    /// pass. The result is what the separate gate, up, SiLU and quantize steps give. Returns the quantized
+    /// activations (valid until the next call), or null when the shapes do not allow it (rows not a multiple of
+    /// 256); <paramref name="h"/> and <paramref name="u"/> are [gate.Rows] scratch.</summary>
+    public byte* GateUpSilu(in WeightRef gate, in WeightRef up, float* x, float* h, float* u, GgmlType downType,
+        out long actRowBytes)
+    {
+        int rows = gate.Rows;
+        GgmlType downAct = ActivationQuant.VecDotType(downType);
+        actRowBytes = ActivationQuant.RowBytes(downAct, rows);
+        if (rows % 256 != 0 || up.Rows != rows || up.Cols != gate.Cols || downAct == GgmlType.F32 ||
+            !VecDot.HasDirect(gate.Type) || !VecDot.HasDirect(up.Type))
+        {
+            return null;
+        }
+        GgmlType gateAct = ActivationQuant.VecDotType(gate.Type), upAct = ActivationQuant.VecDotType(up.Type);
+        if (gateAct != upAct)
+        {
+            byte* q = Quantize(up.Type, x, 1, up.Cols, out long arb);
+            byte* copy = _actUp.EnsureCapacity(arb);
+            Buffer.MemoryCopy(q, copy, arb, arb);
+            _fActUp = upAct == GgmlType.F32 ? (byte*)x : copy;
+            _fActGate = Quantize(gate.Type, x, 1, gate.Cols, out _);
+        }
+        else
+        {
+            _fActGate = _fActUp = Quantize(gate.Type, x, 1, gate.Cols, out _);
+        }
+        _fActDown = _actDown.EnsureCapacity(actRowBytes);
+        _fGate = gate;
+        _fUp = up;
+        _fH = h;
+        _fU = u;
+        _fDownAct = downAct;
+        _fDownBlockBytes = ActivationQuant.RowBytes(downAct, 256);
+        _gateUpSiluJob ??= GateUpSiluWorker;
+        _pool.Run(_gateUpSiluJob);
+        return _fActDown;
+    }
+
+    private void GateUpSiluWorker(int w, int n)
+    {
+        (int b0, int b1) = CpuThreadPool.Split(_fGate.Rows / 256, w, n);
+        if (b0 >= b1)
+        {
+            return;
+        }
+        int r0 = b0 * 256, r1 = b1 * 256, cols = _fGate.Cols;
+        GgmlType gt = _fGate.Type, ut = _fUp.Type;
+        for (int r = r0; r < r1; r++)
+        {
+            _fH[r] = VecDot.Dot(gt, _fGate.Row(r), _fActGate, cols);
+        }
+        for (int r = r0; r < r1; r++)
+        {
+            _fU[r] = VecDot.Dot(ut, _fUp.Row(r), _fActUp, cols);
+        }
+        CpuOps.SiluMul(_fH + r0, _fU + r0, r1 - r0);
+        ActivationQuant.QuantizeRow(_fDownAct, _fH + r0, _fActDown + b0 * _fDownBlockBytes, r1 - r0);
+    }
+
+    public void Dispose()
+    {
+        _act.Dispose();
+        _actUp.Dispose();
+        _actDown.Dispose();
+    }
 }

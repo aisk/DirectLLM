@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using DirectLLM.Gguf;
 
 namespace DirectLLM.Quant;
@@ -85,14 +86,39 @@ public static unsafe class ActivationQuant
     {
         for (int i = 0; i < n / 256; i++, x += 256, y += Q8_KBlockBytes)
         {
+            // The value of largest magnitude, first occurrence (NaNs never compare greater, as in the scalar scan).
             float max = 0, amax = 0;
-            for (int j = 0; j < 256; j++)
+            if (Avx.IsSupported)
             {
-                float ax = MathF.Abs(x[j]);
-                if (ax > amax)
+                Vector256<float> vmax = Vector256<float>.Zero;
+                for (int j = 0; j < 256; j += 8)
                 {
-                    amax = ax;
-                    max = x[j];
+                    vmax = Avx.Max(Vector256.Abs(Vector256.Load(x + j)), vmax); // a NaN lane keeps vmax
+                }
+                Vector128<float> m4 = Sse.Max(Sse.Max(vmax.GetLower(), vmax.GetUpper()), Vector128<float>.Zero);
+                amax = MathF.Max(MathF.Max(m4.GetElement(0), m4.GetElement(1)), MathF.Max(m4.GetElement(2), m4.GetElement(3)));
+                if (amax > 0)
+                {
+                    for (int j = 0; ; j++)
+                    {
+                        if (MathF.Abs(x[j]) == amax)
+                        {
+                            max = x[j];
+                            break;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                for (int j = 0; j < 256; j++)
+                {
+                    float ax = MathF.Abs(x[j]);
+                    if (ax > amax)
+                    {
+                        amax = ax;
+                        max = x[j];
+                    }
                 }
             }
             sbyte* qs = (sbyte*)(y + 4);
@@ -105,14 +131,14 @@ public static unsafe class ActivationQuant
             }
             float iscale = -127f / max;
             var vs = Vector256.Create(iscale);
-            for (int j = 0; j < 256; j += 8)
+            for (int j = 0; j < 256; j += 32)
             {
-                Vector256<int> r = Vector256.ConvertToInt32(Vector256.Round(Vector256.Load(x + j) * vs));
-                r = Vector256.Min(r, Vector256.Create(127));
-                for (int k = 0; k < 8; k++)
-                {
-                    qs[j + k] = (sbyte)r.GetElement(k);
-                }
+                // Truncating narrows keep the low byte, like the (sbyte) cast.
+                Vector256<int> r0 = Vector256.Min(Vector256.ConvertToInt32(Vector256.Round(Vector256.Load(x + j) * vs)), Vector256.Create(127));
+                Vector256<int> r1 = Vector256.Min(Vector256.ConvertToInt32(Vector256.Round(Vector256.Load(x + j + 8) * vs)), Vector256.Create(127));
+                Vector256<int> r2 = Vector256.Min(Vector256.ConvertToInt32(Vector256.Round(Vector256.Load(x + j + 16) * vs)), Vector256.Create(127));
+                Vector256<int> r3 = Vector256.Min(Vector256.ConvertToInt32(Vector256.Round(Vector256.Load(x + j + 24) * vs)), Vector256.Create(127));
+                Vector256.Narrow(Vector256.Narrow(r0, r1), Vector256.Narrow(r2, r3)).Store(qs + j);
             }
             for (int j = 0; j < 16; j++)
             {

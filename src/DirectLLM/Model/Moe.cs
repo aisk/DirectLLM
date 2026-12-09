@@ -321,6 +321,11 @@ public sealed class ExpertStats
     /// <summary>Whether a host expert arena feeds the experts (enables the RAM/SSD part of the summary).</summary>
     public bool ArenaEnabled;
 
+    /// <summary>CPU experts prefetched into the CPU caches ahead of their layer (<c>ExpertWarmer</c>), and how many of
+    /// them the layer used.</summary>
+    public long Warmed;
+    public long WarmUsed;
+
     public ExpertStatsSnapshot Snapshot() => new(Hits, Misses, UploadedBytes, CpuExperts, Syncs, Tokens)
     {
         ArenaHits = Interlocked.Read(ref ArenaHits),
@@ -330,6 +335,8 @@ public sealed class ExpertStats
         Prefetched = Interlocked.Read(ref Prefetched),
         PrefetchUsed = Interlocked.Read(ref PrefetchUsed),
         ArenaEnabled = ArenaEnabled,
+        Warmed = Warmed,
+        WarmUsed = WarmUsed,
     };
 }
 
@@ -343,6 +350,8 @@ public readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long U
     public long Prefetched { get; init; }
     public long PrefetchUsed { get; init; }
     public bool ArenaEnabled { get; init; }
+    public long Warmed { get; init; }
+    public long WarmUsed { get; init; }
 
     public double HitRate => Hits + Misses > 0 ? (double)Hits / (Hits + Misses) : 0;
 
@@ -364,6 +373,8 @@ public readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long U
             Prefetched = a.Prefetched - b.Prefetched,
             PrefetchUsed = a.PrefetchUsed - b.PrefetchUsed,
             ArenaEnabled = a.ArenaEnabled,
+            Warmed = a.Warmed - b.Warmed,
+            WarmUsed = a.WarmUsed - b.WarmUsed,
         };
 
     /// <summary>The RAM arena / SSD part of the summary ("" without an arena).</summary>
@@ -384,6 +395,10 @@ public readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long U
         if (ArenaEnabled)
         {
             parts.Add(ArenaSummary);
+        }
+        if (Warmed > 0)
+        {
+            parts.Add($"CPU cache warmed with {Warmed} predicted experts ({WarmUsed} used)");
         }
         return parts.Count > 0 ? string.Join("; ", parts) : "experts: no cache lookups";
     }

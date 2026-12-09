@@ -17,6 +17,7 @@ namespace DirectLLM;
 /// | DLLM_DML_ATTENTION | auto / on / off / int &gt; 0 | unset | Overrides the DirectML prefill attention mode (<c>--dml-attention</c>); a number means on with that minimum key count (default 1536) |
 /// | DLLM_PREFILL_STREAM_MIN_TOKENS | int &gt; 0 | unset | Prefill stream: stream exactly the batches of at least this many tokens instead of the per-batch cost decision |
 /// | DLLM_EXPERT_PER_LAYER | 1 / 0 | auto | Force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
+/// | DLLM_CPU_PREFETCH | flag (=0 turns off) | on | CPU decode: idle threads prefetch the next step's weights into the CPU caches (with CPU experts behind GPU layers: the next layer's predicted experts, while the CPU waits for the GPU) |
 /// | DLLM_EXPERT_IO | "buffered" | unbuffered | Expert arena SSD reads through the OS page cache instead of unbuffered |
 /// | DLLM_TRACE | flag (=1) | off | <c>dllm run</c>: print the hidden-state checksums of every block to stderr |
 /// | DLLM_API_KEY | string | none | <c>dllm serve</c>: bearer token when --api-key is not given |
@@ -42,6 +43,7 @@ public static class EnvKnobs
         new("DLLM_DML_ATTENTION", "auto / on / off / int > 0", "unset", "overrides --dml-attention; a number = on, with that minimum key count"),
         new("DLLM_PREFILL_STREAM_MIN_TOKENS", "int > 0", "unset", "prefill stream: stream batches of at least this many tokens instead of the cost decision"),
         new("DLLM_EXPERT_PER_LAYER", "1 / 0", "auto", "force per-layer (1) or global (0) LRU partitions of the VRAM expert cache"),
+        new("DLLM_CPU_PREFETCH", "flag (=0 turns off)", "on", "CPU decode: idle threads prefetch the next step's weights (and the next layer's predicted CPU experts) into the CPU caches"),
         new("DLLM_EXPERT_IO", "\"buffered\"", "unbuffered", "expert arena SSD reads through the OS page cache"),
         new("DLLM_TRACE", "flag (=1)", "off", "dllm run: print hidden-state checksums of every block"),
         new("DLLM_API_KEY", "string", "none", "dllm serve: bearer token when --api-key is not given"),
@@ -55,6 +57,9 @@ public static class EnvKnobs
 
     /// <summary>DLLM_PROFILE=1: initial value of <c>CpuProfiler.Enabled</c>.</summary>
     public static bool Profile { get; } = Get("DLLM_PROFILE") == "1";
+
+    /// <summary>DLLM_CPU_PREFETCH (anything but "0" = on): initial value of <c>CpuBackend.IdlePrefetch</c>.</summary>
+    public static bool CpuPrefetch { get; } = Get("DLLM_CPU_PREFETCH") != "0";
 
     /// <summary>DLLM_PROFILE_GPU (anything but "0" = on): per-kernel GPU regions when profiling.</summary>
     public static bool ProfileGpu { get; } = Get("DLLM_PROFILE_GPU") != "0";

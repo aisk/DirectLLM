@@ -46,7 +46,7 @@ public static unsafe class CpuAttention
     private const int LlamaFaTileQ = 64;
 
     /// <summary>q: [n x nHead x hd] (rotated), out: [n x nHead x hd]. Token t sits at position pos0 + t and attends
-    /// to cache slots [0, pos0 + t]. <paramref name="scores"/> is [workers x capacity] scratch.</summary>
+    /// to cache slots [0, pos0 + t]. <paramref name="scores"/> is [workers x <see cref="ScratchPerWorker"/>] scratch.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Run(CpuThreadPool pool, CpuKvLayer kv, float* q, float* output, int n, int pos0,
         int nHead, int nHeadKv, int hd, float* scores)
@@ -59,6 +59,11 @@ public static unsafe class CpuAttention
         ushort* kCache = kv.K;
         ushort* vCache = kv.V;
         bool roundQ = RoundQueryToF16 && n < LlamaFaTileQ;
+        if (n == 1 && hd == 128 && GroupedDecode)
+        {
+            RunDecodeGrouped(pool, kv, q, output, pos0, nHead, nHeadKv, scores);
+            return;
+        }
         pool.ForDynamic(n * nHead, n == 1 ? 1 : 4, (item, worker) =>
         {
             int t = item / nHead;
@@ -82,6 +87,129 @@ public static unsafe class CpuAttention
             CpuOps.Softmax(sc, len);
             float* o = output + (long)t * qDim + h * hd;
             WeightedSumF16(vCache + kvh * hd, kvDim, sc, len, o, hd);
+        });
+    }
+
+    /// <summary>One-token attention handles the query heads of a KV head together (head_dim 128): each K and V row
+    /// is converted from fp16 once per group of heads instead of once per head. The arithmetic per head is the same
+    /// as the per-head path (false: per head, for tests).</summary>
+    public static bool GroupedDecode { get; set; } = true;
+
+    /// <summary>Scratch floats per worker that <see cref="Run"/> needs for <paramref name="capacity"/> cache slots.</summary>
+    public static long ScratchPerWorker(int capacity, int nHead, int nHeadKv) =>
+        (long)capacity * Math.Max(1, nHead / nHeadKv) + 2L * GroupTile * 128;
+
+    private const int GroupTile = 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void RunDecodeGrouped(CpuThreadPool pool, CpuKvLayer kv, float* q, float* output, int pos0,
+        int nHead, int nHeadKv, float* scores)
+    {
+        const int hd = 128;
+        int group = nHead / nHeadKv;
+        int kvDim = nHeadKv * hd;
+        int capacity = kv.Capacity;
+        float scale = 1.0f / MathF.Sqrt(hd);
+        ushort* kCache = kv.K;
+        ushort* vCache = kv.V;
+        bool roundQ = RoundQueryToF16;
+        // Split each group so there are about as many items as workers.
+        int split = 1;
+        while (nHeadKv * split < pool.Threads && split < group && group % (split * 2) == 0)
+        {
+            split *= 2;
+        }
+        int m = group / split;
+        int len = pos0 + 1;
+        long perWorker = ScratchPerWorker(capacity, nHead, nHeadKv);
+        pool.ForDynamic(nHeadKv * split, 1, (item, worker) =>
+        {
+            int kvh = item / split;
+            int h0 = kvh * group + item % split * m;
+            float* sc = scores + worker * perWorker;
+            float* tile = sc + (long)capacity * group;
+            ushort* kb = kCache + kvh * hd;
+            ushort* vb = vCache + kvh * hd;
+            if (roundQ)
+            {
+                for (int i = 0; i < m; i++)
+                {
+                    float* qh = q + (h0 + i) * hd;
+                    for (int d = 0; d < hd; d++)
+                    {
+                        qh[d] = (float)(Half)qh[d];
+                    }
+                }
+            }
+
+            // Scores, a tile of K rows at a time (the same sums as DotF16).
+            for (int j0 = 0; j0 < len; j0 += GroupTile)
+            {
+                int j1 = Math.Min(j0 + GroupTile, len);
+                for (int j = j0; j < j1; j++)
+                {
+                    Fp16.ToFloat(kb + (long)j * kvDim, tile + (j - j0) * hd, hd);
+                }
+                for (int i = 0; i < m; i++)
+                {
+                    float* qh = q + (h0 + i) * hd;
+                    float* si = sc + (long)i * capacity;
+                    for (int j = j0; j < j1; j++)
+                    {
+                        float* kr = tile + (j - j0) * hd;
+                        Vector256<float> acc0 = default, acc1 = default;
+                        for (int d = 0; d < hd; d += 16)
+                        {
+                            acc0 = Fma.MultiplyAdd(Vector256.Load(kr + d), Vector256.Load(qh + d), acc0);
+                            acc1 = Fma.MultiplyAdd(Vector256.Load(kr + d + 8), Vector256.Load(qh + d + 8), acc1);
+                        }
+                        si[j] = VecDot.HSum(acc0 + acc1) * scale;
+                    }
+                }
+            }
+            for (int i = 0; i < m; i++)
+            {
+                CpuOps.Softmax(sc + (long)i * capacity, len);
+                new Span<float>(output + (h0 + i) * hd, hd).Clear();
+            }
+
+            // Weighted sum of V, a tile at a time; per output element the same sequence of FMAs as WeightedSumF16.
+            for (int j0 = 0; j0 < len; j0 += GroupTile)
+            {
+                int j1 = Math.Min(j0 + GroupTile, len);
+                for (int j = j0; j < j1; j++)
+                {
+                    Fp16.ToFloat(vb + (long)j * kvDim, tile + (j - j0) * hd, hd);
+                }
+                for (int i = 0; i < m; i++)
+                {
+                    float* w = sc + (long)i * capacity;
+                    float* o = output + (h0 + i) * hd;
+                    for (int half = 0; half < hd; half += 64)
+                    {
+                        float* oh = o + half;
+                        Vector256<float> a0 = Vector256.Load(oh), a1 = Vector256.Load(oh + 8);
+                        Vector256<float> a2 = Vector256.Load(oh + 16), a3 = Vector256.Load(oh + 24);
+                        Vector256<float> a4 = Vector256.Load(oh + 32), a5 = Vector256.Load(oh + 40);
+                        Vector256<float> a6 = Vector256.Load(oh + 48), a7 = Vector256.Load(oh + 56);
+                        for (int j = j0; j < j1; j++)
+                        {
+                            float* vr = tile + (j - j0) * hd + half;
+                            var s = Vector256.Create(w[j]);
+                            a0 = Fma.MultiplyAdd(Vector256.Load(vr), s, a0);
+                            a1 = Fma.MultiplyAdd(Vector256.Load(vr + 8), s, a1);
+                            a2 = Fma.MultiplyAdd(Vector256.Load(vr + 16), s, a2);
+                            a3 = Fma.MultiplyAdd(Vector256.Load(vr + 24), s, a3);
+                            a4 = Fma.MultiplyAdd(Vector256.Load(vr + 32), s, a4);
+                            a5 = Fma.MultiplyAdd(Vector256.Load(vr + 40), s, a5);
+                            a6 = Fma.MultiplyAdd(Vector256.Load(vr + 48), s, a6);
+                            a7 = Fma.MultiplyAdd(Vector256.Load(vr + 56), s, a7);
+                        }
+                        a0.Store(oh); a1.Store(oh + 8); a2.Store(oh + 16); a3.Store(oh + 24);
+                        a4.Store(oh + 32); a5.Store(oh + 40); a6.Store(oh + 48); a7.Store(oh + 56);
+                    }
+                }
+            }
         });
     }
 

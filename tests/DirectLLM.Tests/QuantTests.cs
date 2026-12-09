@@ -446,6 +446,78 @@ public unsafe class QuantTests
         }
     }
 
+    /// <summary>The vectorized Q8_K quantization gives the bytes of the scalar quantize_row_q8_K_ref port, including
+    /// ties of the largest magnitude (the first wins, whatever its sign), zero blocks and huge values.</summary>
+    [Fact]
+    public void Q8_KQuantizationMatchesScalarPort()
+    {
+        var rnd = new Random(11);
+        for (int iter = 0; iter < 200; iter++)
+        {
+            int blocks = 1 + iter % 4;
+            float scale = iter % 3 == 0 ? 1e-30f : iter % 3 == 1 ? 1f : 1e30f;
+            float[] x = Enumerable.Range(0, 256 * blocks).Select(_ => (float)(rnd.NextDouble() * 2 - 1) * scale).ToArray();
+            if (iter % 5 == 0)
+            {
+                Array.Clear(x, 0, 256); // a zero block
+            }
+            if (iter % 7 == 0)
+            {
+                x[3] = -2 * scale;
+                x[100] = 2 * scale; // tie: the first (negative) one sets the sign
+            }
+            var got = new byte[292 * blocks];
+            var want = new byte[292 * blocks];
+            fixed (float* px = x)
+            fixed (byte* pg = got, pw = want)
+            {
+                ActivationQuant.QuantizeQ8_K(px, pg, x.Length);
+                for (int b = 0; b < blocks; b++)
+                {
+                    ScalarQ8_K(px + 256 * b, pw + 292 * b);
+                }
+            }
+            Assert.Equal(want, got);
+        }
+    }
+
+    private static void ScalarQ8_K(float* x, byte* y)
+    {
+        float max = 0, amax = 0;
+        for (int j = 0; j < 256; j++)
+        {
+            float ax = MathF.Abs(x[j]);
+            if (ax > amax)
+            {
+                amax = ax;
+                max = x[j];
+            }
+        }
+        sbyte* qs = (sbyte*)(y + 4);
+        short* bsums = (short*)(y + 4 + 256);
+        if (amax == 0)
+        {
+            *(float*)y = 0;
+            new Span<byte>(qs, 256 + 32).Clear();
+            return;
+        }
+        float iscale = -127f / max;
+        for (int j = 0; j < 256; j++)
+        {
+            qs[j] = (sbyte)Math.Min(127, (int)MathF.Round(iscale * x[j], MidpointRounding.ToEven));
+        }
+        for (int j = 0; j < 16; j++)
+        {
+            int sum = 0;
+            for (int k = 0; k < 16; k++)
+            {
+                sum += qs[j * 16 + k];
+            }
+            bsums[j] = (short)sum;
+        }
+        *(float*)y = 1 / iscale;
+    }
+
     [Trait("Category", "Model")]
     [SkippableFact]
     public void EmbeddingRowsMatchLlamaCpp()

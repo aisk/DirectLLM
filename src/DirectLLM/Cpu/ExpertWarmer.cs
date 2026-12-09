@@ -1,0 +1,195 @@
+using DirectLLM.Gguf;
+using DirectLLM.Model;
+using DirectLLM.Quant;
+
+namespace DirectLLM.Cpu;
+
+/// <summary>Pulls the routed experts a MoE layer will probably use into the CPU caches while the CPU would otherwise
+/// wait for the GPU. With the experts on the CPU and everything else on the GPU (a low-VRAM decode), the CPU idles
+/// for the GPU part of every layer (attention, router, the route readback) and then reads about 20 MB of expert
+/// weights at the DRAM bandwidth. Layer L leaves its MoE input residual plus its MoE output (<see cref="Remember"/>,
+/// the next layer's attention input); once layer L+1 has submitted its GPU work, <see cref="Start"/> applies L+1's
+/// norm and router to it, takes the top-k experts, and queues their rows for the pool's idle prefetch (gate and up
+/// in rank order, then down, at most half the last-level cache; <see cref="CpuThreadPool.QueuePrefetch"/>). The
+/// prediction misses only the attention update, so most of the experts are right; a wrong one costs idle
+/// bandwidth only.</summary>
+public sealed unsafe class ExpertWarmer : IDisposable
+{
+    private readonly CpuBackend _b;
+    private readonly nint[] _norms;
+    private readonly WeightRef[] _routers;
+    private readonly NativeBuffer _hidden = new(), _norm = new(), _logits = new(), _routerQ = new();
+    private int _hiddenLayer = -1;
+    private int _predictedLayer = -1, _predictedCount;
+    private int[] _predicted = [];
+
+    private readonly ExpertStats _stats;
+
+    /// <summary><paramref name="layers"/>: MoE layers [0, layers) whose norms and routers are loaded.
+    /// <paramref name="stats"/> counts the experts warmed and used.</summary>
+    public ExpertWarmer(CpuBackend backend, GgufFile f, int layers, ExpertStats stats)
+    {
+        _b = backend;
+        _stats = stats;
+        ModelConfig c = backend.Config;
+        _norms = new nint[layers];
+        _routers = new WeightRef[layers];
+        // The prediction only ranks experts, so a Q8_0 copy of the routers does (a quarter of the F32 bytes to read
+        // while the window for the prefetch is open).
+        int nEmbd = c.EmbeddingLength, nExp = c.ExpertCount;
+        bool requant = nEmbd % 32 == 0;
+        long rowBytes = (long)nEmbd / 32 * ActivationQuant.Q8_0BlockBytes;
+        byte* q = requant ? _routerQ.EnsureCapacity(rowBytes * nExp * layers) : null;
+        float[] rowBuf = new float[nEmbd];
+        for (int l = 0; l < layers; l++)
+        {
+            string p = $"blk.{l}.";
+            _norms[l] = (nint)CpuBlockUtil.F32Vector(f, p + "ffn_norm.weight", nEmbd);
+            WeightRef router = CpuBlockUtil.Weight(f, p + "ffn_gate_inp.weight");
+            CpuBlockUtil.Check(router, nEmbd, nExp);
+            if (!requant || !Dequant.IsSupported(router.Type))
+            {
+                _routers[l] = router;
+                continue;
+            }
+            byte* dst = q + rowBytes * nExp * l;
+            fixed (float* r = rowBuf)
+            {
+                for (int e = 0; e < nExp; e++)
+                {
+                    Dequant.Row(router.Type, router.Row(e), r, nEmbd);
+                    ActivationQuant.QuantizeQ8_0(r, dst + rowBytes * e, nEmbd);
+                }
+            }
+            _routers[l] = new WeightRef(router.Name, GgmlType.Q8_0, nEmbd, nExp, dst);
+        }
+        _hidden.EnsureCapacity((long)c.EmbeddingLength * 4);
+        _norm.EnsureCapacity((long)c.EmbeddingLength * 4);
+        _logits.EnsureCapacity((long)c.ExpertCount * 4);
+    }
+
+    /// <summary>Layer <paramref name="layer"/>'s MoE input residual <paramref name="hidden"/> plus its MoE output
+    /// <paramref name="moeOut"/> (null: not available) for one token: the input of the next layer.</summary>
+    public void Remember(int layer, float* hidden, float* moeOut)
+    {
+        int nEmbd = _b.Config.EmbeddingLength;
+        float* h = _hidden.Floats;
+        if (moeOut is null)
+        {
+            Buffer.MemoryCopy(hidden, h, (long)nEmbd * 4, (long)nEmbd * 4);
+        }
+        else
+        {
+            for (int i = 0; i < nEmbd; i++)
+            {
+                h[i] = hidden[i] + moeOut[i];
+            }
+        }
+        _hiddenLayer = layer;
+    }
+
+    /// <summary>Predicts layer <paramref name="layer"/>'s experts from the remembered input of the previous layer
+    /// and starts prefetching them on the idle workers (skipping those <paramref name="skip"/> says are elsewhere).
+    /// No-op without a remembered input, or for experts that need <see cref="IExpertWeightProvider.Acquire"/>.</summary>
+    public void Start(int layer, IExpertWeightProvider experts, Func<int, int, bool>? skip = null)
+    {
+        bool ready = _hiddenLayer == layer - 1;
+        _hiddenLayer = -1;
+        _predictedLayer = -1;
+        if (!CpuBackend.IdlePrefetch || !ready || layer >= _routers.Length || experts.NeedsAcquire)
+        {
+            return;
+        }
+        long t0 = CpuProfiler.Start();
+        ModelConfig c = _b.Config;
+        int nEmbd = c.EmbeddingLength, nExp = c.ExpertCount, k = c.ExpertUsedCount;
+        CpuOps.RmsNorm(_hidden.Floats, (float*)_norms[layer], _norm.Floats, nEmbd, c.RmsEps);
+        _b.MatMul.Run(_routers[layer], _norm.Floats, 1, _logits.Floats);
+        float* logits = _logits.Floats;
+        if (_predicted.Length < k)
+        {
+            _predicted = new int[k];
+        }
+        Span<bool> taken = stackalloc bool[nExp];
+        _predictedCount = 0;
+        for (int j = 0; j < k; j++)
+        {
+            int best = -1;
+            for (int e = 0; e < nExp; e++)
+            {
+                if (!taken[e] && (best < 0 || logits[e] > logits[best]))
+                {
+                    best = e;
+                }
+            }
+            if (best < 0)
+            {
+                break;
+            }
+            taken[best] = true;
+            if (skip?.Invoke(layer, best) != true)
+            {
+                _predicted[_predictedCount++] = best;
+            }
+        }
+        _predictedLayer = layer;
+        _stats.Warmed += _predictedCount;
+
+        // Gate and up of every predicted expert in rank order (the compute reads them first), then down.
+        CpuThreadPool pool = _b.Pool;
+        pool.ClearPrefetch();
+        long budget = CpuBackend.PrefetchBudget;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int j = 0; j < _predictedCount; j++)
+            {
+                ExpertWeights w = experts.Get(_predicted[j]);
+                if (pass == 0)
+                {
+                    Queue(pool, w.Gate, ref budget);
+                    Queue(pool, w.Up, ref budget);
+                }
+                else
+                {
+                    Queue(pool, w.Down, ref budget);
+                }
+            }
+        }
+        CpuProfiler.Stop("moe.warm-start", t0);
+    }
+
+    /// <summary>Counts how many of the warmed experts layer <paramref name="layer"/> used.</summary>
+    public void Score(int layer, ReadOnlySpan<int> used)
+    {
+        if (_predictedLayer != layer)
+        {
+            return;
+        }
+        foreach (int e in used)
+        {
+            if (_predicted.AsSpan(0, _predictedCount).Contains(e))
+            {
+                _stats.WarmUsed++;
+            }
+        }
+        _predictedLayer = -1;
+    }
+
+    private static void Queue(CpuThreadPool pool, in WeightRef w, ref long budget)
+    {
+        long bytes = Math.Min(w.ByteSize, budget);
+        budget -= bytes;
+        pool.QueuePrefetch(w.Data, bytes);
+    }
+
+    /// <summary>Drops what is left of the prefetch (the layer's experts are computed).</summary>
+    public void Stop() => _b.Pool.ClearPrefetch();
+
+    public void Dispose()
+    {
+        _hidden.Dispose();
+        _routerQ.Dispose();
+        _norm.Dispose();
+        _logits.Dispose();
+    }
+}

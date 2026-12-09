@@ -240,6 +240,45 @@ public class ThreadPoolTests
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30), $"2000 jobs took {sw.Elapsed}");
     }
 
+    /// <summary>The idle prefetch queue only issues prefetches: any address (even unmapped) is safe, jobs still run
+    /// and see their results, sleeping workers wake for it, and Dispose with a queue pending does not hang.</summary>
+    [Fact]
+    public unsafe void IdlePrefetchIsHarmless()
+    {
+        var pool = new CpuThreadPool(4);
+        byte[] data = new byte[1 << 20];
+        fixed (byte* p = data)
+        {
+            pool.QueuePrefetch(p, data.Length);
+            pool.QueuePrefetch((byte*)0x10, 1 << 16); // unmapped
+            pool.QueuePrefetch((byte*)(nint)(-1L << 20), 1 << 16); // non-canonical / kernel space
+            long total = 0;
+            for (int i = 0; i < 200; i++)
+            {
+                pool.Run((w, n) => Interlocked.Increment(ref total));
+            }
+            Assert.Equal(200L * pool.Threads, total);
+            Thread.Sleep(10); // workers go to sleep after 2 ms; queuing wakes them
+            pool.ClearPrefetch();
+            pool.QueuePrefetch(p, data.Length);
+            pool.Run((w, n) => Interlocked.Increment(ref total));
+            Assert.Equal(201L * pool.Threads, total);
+            pool.QueuePrefetch(p, data.Length);
+        }
+        pool.Dispose();
+    }
+
+    [Fact]
+    public void LastLevelCacheIsReported()
+    {
+        long? llc = CpuTopology.LastLevelCacheBytes();
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.NotNull(llc);
+            Assert.InRange(llc!.Value, 256L << 10, 4L << 30);
+        }
+    }
+
     [Fact]
     public void DefaultThreadsIsPhysicalCoreCount()
     {
