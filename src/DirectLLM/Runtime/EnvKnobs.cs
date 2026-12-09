@@ -19,6 +19,8 @@ namespace DirectLLM;
 /// | DLLM_EXPERT_PER_LAYER | 1 / 0 | auto | Force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 /// | DLLM_CPU_PREFETCH | flag (=0 turns off) | on | CPU decode: idle threads prefetch the next step's weights into the CPU caches (with CPU experts behind GPU layers: the next layer's predicted experts, while the CPU waits for the GPU) |
 /// | DLLM_EXPERT_IO | "buffered" | unbuffered | Expert arena SSD reads through the OS page cache instead of unbuffered |
+/// | DLLM_MEMORY_GOVERNOR | flag (=0 turns off) | on | The memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on |
+/// | DLLM_KMT | flag (=0 turns off) | on | Read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
 /// | DLLM_TRACE | flag (=1) | off | <c>dllm run</c>: print the hidden-state checksums of every block to stderr |
 /// | DLLM_API_KEY | string | none | <c>dllm serve</c>: bearer token when --api-key is not given |
 /// | DLLM_SLOW_TESTS | flag (=1) | off | Tests: run the slow model parity tests |
@@ -46,6 +48,8 @@ public static class EnvKnobs
         new("DLLM_EXPERT_PER_LAYER", "1 / 0", "auto", "force per-layer (1) or global (0) LRU partitions of the VRAM expert cache"),
         new("DLLM_CPU_PREFETCH", "flag (=0 turns off)", "on", "CPU decode: idle threads prefetch the next step's weights (and the next layer's predicted CPU experts) into the CPU caches"),
         new("DLLM_EXPERT_IO", "\"buffered\"", "unbuffered", "expert arena SSD reads through the OS page cache"),
+        new("DLLM_MEMORY_GOVERNOR", "flag (=0 turns off)", "on", "the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on"),
+        new("DLLM_KMT", "flag (=0 turns off)", "on", "read D3DKMTQueryStatistics (undocumented; used only after its layout check passes)"),
         new("DLLM_TRACE", "flag (=1)", "off", "dllm run: print hidden-state checksums of every block"),
         new("DLLM_API_KEY", "string", "none", "dllm serve: bearer token when --api-key is not given"),
         new("DLLM_SLOW_TESTS", "flag (=1)", "off", "tests: run the slow model parity tests"),
@@ -110,6 +114,12 @@ public static class EnvKnobs
 
     /// <summary>DLLM_EXPERT_IO: unbuffered arena reads unless it is "buffered".</summary>
     public static bool ExpertIoUnbuffered { get; } = Get("DLLM_EXPERT_IO") != "buffered";
+
+    /// <summary>DLLM_MEMORY_GOVERNOR (anything but "0" = on): the memory governor acts at step boundaries.</summary>
+    public static bool MemoryGovernor { get; } = Get("DLLM_MEMORY_GOVERNOR") != "0";
+
+    /// <summary>DLLM_KMT (anything but "0" = on): the memory probe reads D3DKMTQueryStatistics.</summary>
+    public static bool Kmt { get; } = Get("DLLM_KMT") != "0";
 
     /// <summary>DLLM_TRACE=1: the CLI prints hidden-state checksums.</summary>
     public static bool Trace { get; } = Get("DLLM_TRACE") == "1";
