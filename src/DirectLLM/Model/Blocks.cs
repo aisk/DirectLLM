@@ -120,8 +120,16 @@ public interface IKvLayer : IDisposable
     string Device { get; }
     long Bytes { get; }
 
+    /// <summary>The longest length not above <paramref name="length"/> this layer can be truncated to. A KV layer can
+    /// return to any length (the default); a recurrent layer only to the positions it holds a state for (its current
+    /// one, its checkpoints and 0). <see cref="KvCache.Truncate"/> settles on a length every layer can restore.</summary>
+    int RestorableLength(int length) => length;
+
+    /// <summary>True for a recurrent state that can only return to checkpointed positions.</summary>
+    bool IsRecurrent => false;
+
     /// <summary>Called when the cache drops positions from <paramref name="length"/> on (they will be
-    /// overwritten). Default: nothing to do.</summary>
+    /// overwritten); <paramref name="length"/> is one <see cref="RestorableLength"/> accepted. Default: nothing to do.</summary>
     void Truncate(int length)
     {
     }

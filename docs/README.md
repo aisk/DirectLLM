@@ -7,6 +7,7 @@
 | [`spike-results.md`](spike-results.md) | Phase 0 GPU spike on the RX 6800: matvec variants, uploads, own GEMM vs DirectML, TDR and timing |
 | [`spike-raw-rx6800.md`](spike-raw-rx6800.md) | Raw output of the spike run |
 | [`research/llama-cpp-reference.md`](research/llama-cpp-reference.md) | llama.cpp reference notes: GGUF, quant formats, Qwen3, tokenizer, sampling |
+| [`research/qwen35.md`](research/qwen35.md) | Qwen3.5 (issue #1): architecture, Gated DeltaNet math and chunked form, what llama.cpp does, DirectLLM's recurrent state / rewind design, the GPU plan |
 | [`research/naivediffusion-dml.md`](research/naivediffusion-dml.md) | How NaiveDiffusion uses D3D12 and DirectML |
 | [`research/strata-ds4.md`](research/strata-ds4.md) | Notes on strata and ds4 (placement planner, session sync, expert lookahead) |
 | [`reviews/`](reviews) | Review notes per phase (CPU path, GPU foundation, GPU phase 2, MoE phase 4, perf/robustness, server, storage tiers) and the tech-debt assessment |

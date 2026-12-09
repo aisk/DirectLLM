@@ -155,6 +155,9 @@ public sealed class Engine : IDisposable
     public EngineOptions Options { get; }
     public string? ChatTemplateSource { get; }
     public bool ChatTemplateIsChatMl { get; }
+
+    /// <summary>The ChatML flavour chat prompts are rendered with (Qwen3 or Qwen3.5).</summary>
+    public ChatTemplateKind ChatTemplateKind { get; }
     public int ContextSize { get; }
     public int Threads { get; }
 
@@ -224,6 +227,7 @@ public sealed class Engine : IDisposable
             Tokenizer = BpeTokenizer.FromGguf(File);
             ChatTemplateSource = File.GetStringOrDefault("tokenizer.chat_template");
             ChatTemplateIsChatMl = ChatTemplate.LooksLikeChatMl(ChatTemplateSource);
+            ChatTemplateKind = ChatTemplate.Detect(ChatTemplateSource, Config.Architecture);
             if (!ChatTemplateIsChatMl)
             {
                 log("warning: tokenizer.chat_template does not look like ChatML; chat uses ChatML anyway");
@@ -253,7 +257,12 @@ public sealed class Engine : IDisposable
     {
         Transformer? model = null;
         PlacementPlan? placement = null;
-        if (ModelBuilder.UsesGpu(requested, Options.GpuLayers))
+        if (Config.IsHybrid && ModelBuilder.UsesGpu(requested, Options.GpuLayers))
+        {
+            // Phase 1 of Qwen3.5 support: the Gated DeltaNet layers have no GPU kernels yet.
+            _log($"note: '{Config.Architecture}' (Gated DeltaNet hybrid) runs on the CPU only for now; ignoring the GPU");
+        }
+        else if (ModelBuilder.UsesGpu(requested, Options.GpuLayers))
         {
             try
             {

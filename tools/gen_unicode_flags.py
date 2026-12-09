@@ -4,10 +4,10 @@
 import os, re, sys
 
 # llama.cpp unicode_cpt_flags bits (src/unicode.h)
-NUMBER, LETTER = 0x0002, 0x0004
+NUMBER, LETTER, ACCENT_MARK = 0x0002, 0x0004, 0x0010
 
-# Compact flags used by DirectLLM (UnicodeFlags / Qwen2PreTokenizer)
-VALID, C_LETTER, C_NUMBER, C_WHITESPACE = 1, 2, 4, 8
+# Compact flags used by DirectLLM (UnicodeFlags / Qwen2PreTokenizer; mark for the qwen35 rules)
+VALID, C_LETTER, C_NUMBER, C_WHITESPACE, C_MARK = 1, 2, 4, 8, 16
 
 
 def main():
@@ -28,6 +28,8 @@ def main():
             c |= C_LETTER
         if fl & NUMBER:
             c |= C_NUMBER
+        if fl & ACCENT_MARK:
+            c |= C_MARK
         cuts = {start}
         for w in whitespace:
             if start <= w < end:
@@ -50,7 +52,7 @@ def main():
         f.write("    private static ReadOnlySpan<int> RangeStarts =>\n    [\n")
         for i in range(0, len(merged), 10):
             f.write("        " + " ".join(f"0x{s:06X}," for s, _ in merged[i:i + 10]) + "\n")
-        f.write("    ];\n\n    /// <summary>Compact flags of each range: 1 valid, 2 letter, 4 number, 8 whitespace.</summary>\n")
+        f.write("    ];\n\n    /// <summary>Compact flags of each range: 1 valid, 2 letter, 4 number, 8 whitespace, 16 mark.</summary>\n")
         f.write("    private static ReadOnlySpan<byte> RangeFlags =>\n    [\n")
         for i in range(0, len(merged), 32):
             f.write("        " + " ".join(f"{c}," for _, c in merged[i:i + 32]) + "\n")

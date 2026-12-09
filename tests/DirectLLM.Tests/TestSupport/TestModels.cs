@@ -16,6 +16,9 @@ public static class TestModels
     public static string Qwen3_8B => Path.Combine(ModelsDir, "Qwen3-8B-Q4_K_M.gguf");
     public static string Qwen3_30B_A3B => Path.Combine(ModelsDir, "Qwen3-30B-A3B-Q4_K_M.gguf");
 
+    /// <summary>ggml-org/Qwen3.5-0.8B-GGUF, Q8_0 (qwen35: Gated DeltaNet hybrid).</summary>
+    public static string Qwen35_08B => Path.Combine(ModelsDir, "Qwen3.5-0.8B-Q8_0.gguf");
+
     public static string Require(string path)
     {
         Skip.IfNot(File.Exists(path), $"{path} not found");

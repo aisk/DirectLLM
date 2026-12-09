@@ -122,15 +122,29 @@ public sealed class Session : IDisposable
                 lcp--;
             }
             Truncate(lcp);
+            // A recurrent model may keep fewer tokens (it returns to its last checkpoint at or before lcp).
+            lcp = _kv.Length;
             reused = lcp;
             int[] rest = new int[tokens.Count - lcp];
             for (int i = 0; i < rest.Length; i++)
             {
                 rest[i] = tokens[lcp + i];
             }
+            if (_kv.IsRecurrent && rest.Length > RecurrentCheckpointTail)
+            {
+                // The last few prompt tokens get a forward pass of their own, so the recurrent layers checkpoint
+                // just before them: the next prompt of a chat re-renders the previous reply without the generation
+                // prompt's think block, so it shares the prefix up to about here (llama.cpp's server checkpoints 4
+                // tokens before the end of a prompt for the same reason).
+                Eval(rest.AsSpan(0, rest.Length - RecurrentCheckpointTail), ct);
+                return Eval(rest.AsSpan(rest.Length - RecurrentCheckpointTail), ct);
+            }
             return Eval(rest, ct);
         }
     }
+
+    /// <summary>Prompt tokens evaluated separately at the end of a <see cref="Sync"/> on a recurrent model (see there).</summary>
+    internal const int RecurrentCheckpointTail = 4;
 
     /// <summary>Appends tokens to the cache and returns the logits of the last one. After device loss the history
     /// is gone and the tokens start a new sequence (use <see cref="Sync"/> to re-prefill a whole prompt).</summary>
@@ -201,6 +215,7 @@ public sealed class Session : IDisposable
     {
         int before = _kv.Length;
         int generation = _generation;
+        bool completed = false;
         // Engine.Dispose cancels running work through its token.
         using CancellationTokenSource? linked = ct.CanBeCanceled
             ? CancellationTokenSource.CreateLinkedTokenSource(ct, _engine.DisposeToken)
@@ -208,6 +223,7 @@ public sealed class Session : IDisposable
         try
         {
             _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken);
+            completed = true;
         }
         catch (Exception e) when (_engine.OnForwardFailed(e))
         {
@@ -225,17 +241,23 @@ public sealed class Session : IDisposable
                 {
                     _tokens.AddRange(tokens[..done]);
                 }
+                if (!completed && _kv.IsRecurrent)
+                {
+                    // The failed chunk may have advanced some recurrent layers: back to a state all layers share.
+                    Truncate(_kv.Length);
+                }
             }
         }
     }
 
     private void Truncate(int length)
     {
-        if (length < _tokens.Count)
-        {
-            _tokens.RemoveRange(length, _tokens.Count - length);
-        }
         _kv.Truncate(length);
+        // The cache may keep fewer tokens than asked (a recurrent layer returns to a checkpoint).
+        if (_kv.Length < _tokens.Count)
+        {
+            _tokens.RemoveRange(_kv.Length, _tokens.Count - _kv.Length);
+        }
         _lastLogits = null;
     }
 
@@ -388,7 +410,8 @@ public sealed class Session : IDisposable
 
     public List<int> BuildChatPrompt(IEnumerable<ChatMessage> messages, bool enableThinking)
     {
-        string text = ChatTemplate.Render(messages, addGenerationPrompt: true, enableThinking: enableThinking);
+        string text = ChatTemplate.Render(messages, addGenerationPrompt: true, enableThinking: enableThinking,
+            kind: _engine.ChatTemplateKind);
         return _engine.Tokenizer.Encode(text, parseSpecial: true);
     }
 

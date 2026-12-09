@@ -16,7 +16,7 @@ public enum TokenType
     Byte = 6,
 }
 
-/// <summary>GPT-2 style byte-level BPE read from GGUF (tokenizer.ggml.*), with the qwen2 pre-tokenizer and
+/// <summary>GPT-2 style byte-level BPE read from GGUF (tokenizer.ggml.*), with the qwen2 (or qwen35) pre-tokenizer and
 /// llama.cpp's special-token partitioning.</summary>
 public sealed class BpeTokenizer
 {
@@ -27,6 +27,7 @@ public sealed class BpeTokenizer
     private readonly (string Text, int Id, TokenType Type)[] _special;
     private readonly byte[]?[] _pieces;
     private readonly Dictionary<char, int> _charToId;
+    private readonly bool _marks; // qwen35 pre-tokenizer: letter runs take combining marks
     private readonly ConcurrentDictionary<string, int[]> _cache = new(StringComparer.Ordinal);
     private int _cacheCount;
 
@@ -97,6 +98,7 @@ public sealed class BpeTokenizer
         EotId = eot;
         AddBos = addBos;
         PreTokenizer = pre;
+        _marks = pre == "qwen35";
 
         var eog = new HashSet<int>();
         if (eos >= 0)
@@ -138,10 +140,11 @@ public sealed class BpeTokenizer
         return new BpeTokenizer(tokens, types, merges, bos, eos, eot, addBos, pre);
     }
 
-    /// <summary>tokenizer.ggml.pre values that llama.cpp maps to LLAMA_VOCAB_PRE_TYPE_QWEN2 (the only rules implemented).</summary>
-    public static IReadOnlyList<string> SupportedPreTokenizers { get; } = ["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge"];
+    /// <summary>tokenizer.ggml.pre values that llama.cpp maps to LLAMA_VOCAB_PRE_TYPE_QWEN2, plus "qwen35"
+    /// (LLAMA_VOCAB_PRE_TYPE_QWEN35: the qwen2 rules with combining marks in letter runs).</summary>
+    public static IReadOnlyList<string> SupportedPreTokenizers { get; } = ["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "qwen35"];
 
-    /// <summary>Throws for pre-tokenizers other than qwen2's. llama.cpp's "default" (used when tokenizer.ggml.pre is
+    /// <summary>Throws for pre-tokenizers other than qwen2's and qwen35's. llama.cpp's "default" (used when tokenizer.ggml.pre is
     /// missing) and the others are different regex chains: using the qwen2 rules would silently give different ids.</summary>
     public static void EnsurePreTokenizerSupported(string pre)
     {
@@ -215,7 +218,7 @@ public sealed class BpeTokenizer
                 ids.Add(id);
                 continue;
             }
-            foreach (string word in Qwen2PreTokenizer.Split(raw))
+            foreach (string word in Qwen2PreTokenizer.Split(raw, _marks))
             {
                 ids.AddRange(EncodeWord(word));
             }
