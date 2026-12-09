@@ -120,7 +120,6 @@ public static class ModelBuilder
     /// plan is solved when <see cref="PlanReport.Plan"/> is read.</summary>
     public static PlanReport Plan(GgufFile file, Options options, bool gpu)
     {
-        RejectQwen4(file);
         if (!gpu)
         {
             return PlanCpu(file, options);
@@ -144,19 +143,9 @@ public static class ModelBuilder
         return new PlanReport(inventory, hw, options.PlanOptions);
     }
 
-    /// <summary>The planner does not know Qwen4's tensors yet (hyper-connections, indexer, n-gram table).</summary>
-    private static void RejectQwen4(GgufFile file)
-    {
-        if (file.GetStringOrDefault("general.architecture") == "qwen4exp")
-        {
-            throw new NotSupportedException("Qwen4 (qwen4exp) runs on the CPU only for now and has no placement plan");
-        }
-    }
-
     /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
     public static PlanReport PlanCpu(GgufFile file, Options options)
     {
-        RejectQwen4(file);
         var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = HardwareInfo.Probe(null, options.Threads, file.Path);
         return new PlanReport(inventory, hw, options.CpuPlanOptions);
@@ -249,6 +238,14 @@ public static class ModelBuilder
             for (int i = 0; i < config.LayerCount; i++)
             {
                 bool onGpu = i < n;
+                if (config.IsQwen4)
+                {
+                    attn[i] = onGpu ? GpuQwen4Blocks.CreateAttention(gpu, file, i) : Qwen4Blocks.CreateAttention(cpu, file, i);
+                    built.Add(attn[i]);
+                    ffn[i] = onGpu ? GpuQwen4Blocks.CreateFfn(gpu, moe!, file, i) : Qwen4Blocks.CreateFfn(cpu, file, i, store);
+                    built.Add(ffn[i]);
+                    continue;
+                }
                 attn[i] = (config.IsHybrid, onGpu) switch
                 {
                     (true, true) => GpuQwen35Blocks.Create(gpu, file, i),
@@ -275,7 +272,13 @@ public static class ModelBuilder
                     ffn[i] = new StreamedFfnBlock(ffn[i], stream);
                 }
             }
-            IOutputHead head = placement.HeadOnGpu ? new GpuOutputHead(gpu, file) : new CpuOutputHead(cpu, file);
+            IOutputHead head = (config.IsQwen4, placement.HeadOnGpu) switch
+            {
+                (true, true) => new GpuQwen4Head(gpu, file),
+                (true, false) => new CpuQwen4Head(cpu, file),
+                (false, true) => new GpuOutputHead(gpu, file),
+                _ => new CpuOutputHead(cpu, file),
+            };
             built.Add(head);
             // Wait for the weight uploads before the first forward (and to surface errors here).
             device.Flush("load");
@@ -303,7 +306,8 @@ public static class ModelBuilder
             }
             owned.Add(cpu);
             owned.Add(gpu);
-            return new Transformer(config, new CpuEmbedding(file), attn, ffn, head, options.MaxBatch, owned.ToArray())
+            IEmbedding embedding = config.IsQwen4 ? new CpuQwen4Embedding(file, config) : new CpuEmbedding(file);
+            return new Transformer(config, embedding, attn, ffn, head, options.MaxBatch, owned.ToArray())
             {
                 ExpertStats = moe?.Stats ?? store?.Stats,
             };

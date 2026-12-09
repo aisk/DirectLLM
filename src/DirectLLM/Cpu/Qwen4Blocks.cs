@@ -1,6 +1,7 @@
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
+using DirectLLM.Storage;
 
 namespace DirectLLM.Cpu;
 
@@ -15,14 +16,15 @@ public static class Qwen4Blocks
     public static IAttentionBlock CreateAttention(CpuBackend backend, GgufFile f, int layer) =>
         new CpuQwen4AttnBlock(backend, f, layer);
 
-    public static IBlockExecutor CreateFfn(CpuBackend backend, GgufFile f, int layer)
+    /// <param name="store">The host expert arena the experts are read from (null = the mmap).</param>
+    public static IBlockExecutor CreateFfn(CpuBackend backend, GgufFile f, int layer, ExpertStore? store = null)
     {
         ModelConfig c = backend.Config;
         if (!c.IsMoe)
         {
             throw new NotSupportedException("Dense Qwen4 (no experts) is not supported yet");
         }
-        return new CpuQwen4FfnBlock(backend, f, layer);
+        return new CpuQwen4FfnBlock(backend, f, layer, store);
     }
 }
 
@@ -254,12 +256,12 @@ public sealed unsafe class CpuQwen4FfnBlock : IBlockExecutor
     public BlockKind Kind => BlockKind.Moe;
     public string Device => "cpu";
 
-    public CpuQwen4FfnBlock(CpuBackend backend, GgufFile f, int layer)
+    public CpuQwen4FfnBlock(CpuBackend backend, GgufFile f, int layer, ExpertStore? store = null)
     {
         _b = backend;
         Layer = layer;
         _mix = new CpuHcMixer(backend, f, $"blk.{layer}.hc_ffn_", inject: true);
-        var moe = new CpuMoeBlock(backend, f, layer);
+        var moe = new CpuMoeBlock(backend, f, layer, store);
         if (backend.Config.HasSharedExpert)
         {
             _shared = new CpuSharedExpertBlock(backend, f, layer, moe);

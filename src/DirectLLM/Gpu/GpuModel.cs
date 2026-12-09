@@ -16,6 +16,14 @@ public static class GpuModel
         {
             CheckLayerTypes(file, config, i);
         }
+        if (headOnGpu && config.IsQwen4)
+        {
+            foreach (string n in new[] { "output_hc_down.weight", "output_hc_up.weight" })
+            {
+                GgufTensor t = file.GetTensor(n);
+                GpuWeight.CheckSupported(t, checked((int)t.Ne(0)));
+            }
+        }
         if (headOnGpu)
         {
             GgufTensor headTensor = file.FindTensor("output.weight") ?? file.GetTensor("token_embd.weight");
@@ -47,6 +55,24 @@ public static class GpuModel
     {
         string p = $"blk.{layer}.";
         var names = new List<string>();
+        if (config.IsQwen4)
+        {
+            GpuDeltaNetBlock.CheckShapes(config.Linear!);
+            if (config.Qwen4!.IsQsa(layer))
+            {
+                GpuQsaAttention.CheckIndexer(config);
+            }
+            if (config.Qwen4.PleLayer == layer)
+            {
+                GpuPle.CheckShapes(config);
+            }
+            foreach (string n in GpuQwen4Blocks.MatrixNames(file, config, layer))
+            {
+                GgufTensor t = file.GetTensor(n);
+                GpuWeight.CheckSupported(t, checked((int)t.Ne(0)));
+            }
+            return;
+        }
         if (config.Linear is { } lc)
         {
             GpuDeltaNetBlock.CheckShapes(lc);

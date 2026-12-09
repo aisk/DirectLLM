@@ -62,6 +62,31 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     public GpuBuffer? Gb { get; }
     public GpuBuffer? Core { get; }
 
+    /// <summary>Scratch of the Qwen4 blocks, null otherwise (see <see cref="Qwen4Scratch"/>): the per-stream normalized
+    /// residual <see cref="HcXn"/> and the mixer gate <see cref="HcGate"/> [hc x n_embd], the down / inject
+    /// projection <see cref="HcDown"/>, the low-rank activation <see cref="HcLo"/>, and the block output
+    /// <see cref="Y"/> [n_embd] that the combine adds into every stream. The QSA scratch grows with the context
+    /// (<see cref="EnsureQsaScratch"/>).</summary>
+    public GpuBuffer? HcXn { get; }
+    public GpuBuffer? HcGate { get; }
+    public GpuBuffer? HcDown { get; }
+    public GpuBuffer? HcLo { get; }
+    public GpuBuffer? Y { get; }
+
+    /// <summary>QSA indexer scratch: queries [n x heads x dim], raw keys [n x dim], pool scores [n x pools],
+    /// selections [n x <see cref="QsaSelStride"/>] and their counts [n].</summary>
+    public GpuBuffer? IdxQ { get; private set; }
+    public GpuBuffer? IdxK { get; private set; }
+    public GpuBuffer? IdxScores { get; private set; }
+    public GpuBuffer? IdxSel { get; private set; }
+    public GpuBuffer? IdxCount { get; private set; }
+
+    /// <summary>Floats per row of <see cref="IdxScores"/> (pools of the largest context seen).</summary>
+    public int QsaScoreStride { get; private set; }
+
+    /// <summary>Cells per row of <see cref="IdxSel"/>.</summary>
+    public int QsaSelStride { get; private set; }
+
     /// <summary>Layers recorded per submission when a batch has fewer than 16 tokens.</summary>
     public static int DecodeLayersPerSubmit { get; set; } = EnvKnobs.GpuDecodeLayersPerSubmit;
 
@@ -102,7 +127,8 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
             int nEmbd = config.EmbeddingLength;
             int nFf = DenseFfnScratch(config);
             ulong b = (ulong)MaxBatch * 4;
-            Hidden = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Device, "hidden");
+            int width = config.HiddenWidth;
+            Hidden = device.CreateBuffer(b * (ulong)width, GpuBufferKind.Device, "hidden");
             Norm = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Device, "norm");
             Q = device.CreateBuffer(b * (ulong)config.QDim, GpuBufferKind.Device, "q");
             K = device.CreateBuffer(b * (ulong)config.KvDim, GpuBufferKind.Device, "k");
@@ -123,11 +149,25 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
                 Gb = device.CreateBuffer(b * (ulong)ba, GpuBufferKind.Device, "gdn-gb");
                 Core = device.CreateBuffer(b * (ulong)core, GpuBufferKind.Device, "gdn-core");
             }
+            if (config.Qwen4 is { } q4)
+            {
+                (int xn, int down, int lo) = Qwen4Scratch(config);
+                HcXn = device.CreateBuffer(b * (ulong)xn, GpuBufferKind.Device, "hc-xn");
+                HcGate = device.CreateBuffer(b * (ulong)xn, GpuBufferKind.Device, "hc-gate");
+                HcDown = device.CreateBuffer(b * (ulong)down, GpuBufferKind.Device, "hc-down");
+                HcLo = device.CreateBuffer(b * (ulong)lo, GpuBufferKind.Device, "hc-lo");
+                Y = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Device, "hc-y");
+                if (q4.IndexerHeads > 0)
+                {
+                    IdxQ = device.CreateBuffer(b * (ulong)(q4.IndexerHeads * q4.IndexerDim), GpuBufferKind.Device, "idx-q");
+                    IdxK = device.CreateBuffer(b * (ulong)q4.IndexerDim, GpuBufferKind.Device, "idx-k");
+                }
+            }
             for (int i = 0; i < _staging.Length; i++)
             {
-                _staging[i] = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.HostVisible, $"hidden-in-{i}");
+                _staging[i] = device.CreateBuffer(b * (ulong)width, GpuBufferKind.HostVisible, $"hidden-in-{i}");
             }
-            _download = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.Readback, "hidden-out");
+            _download = device.CreateBuffer(b * (ulong)width, GpuBufferKind.Readback, "hidden-out");
         }
         catch
         {
@@ -141,16 +181,73 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     private static int DenseFfnScratch(ModelConfig config) =>
         config.IsMoe ? Math.Max(4, config.SharedExpertFeedForwardLength) : config.FeedForwardLength;
 
-    /// <summary>Scratch bytes this backend allocates besides weights and KV.</summary>
-    public static ulong ScratchBytes(ModelConfig config, int maxBatch)
+    /// <summary>Scratch bytes this backend allocates besides weights and KV, for sessions of up to
+    /// <paramref name="contextSize"/> tokens (the QSA scores grow with it).</summary>
+    public static ulong ScratchBytes(ModelConfig config, int maxBatch, int contextSize = 0)
     {
         ulong b = (ulong)Math.Max(1, maxBatch) * 4;
         int nFf = DenseFfnScratch(config);
         int slots = Math.Max(65536, maxBatch * config.HeadCount);
         (int qkvz, int conv, int ba, int core) = config.IsHybrid ? HybridScratch(config) : default;
-        return b * (ulong)(2 * config.EmbeddingLength + 2 * config.QDim + 2 * config.KvDim + 2 * nFf) +
-               GpuKernels.AttentionPartialBytes(slots, config.HeadDim) +
-               b * (ulong)(qkvz + conv + 2 * ba + core);
+        ulong sum = b * (ulong)(config.HiddenWidth + config.EmbeddingLength + 2 * config.QDim + 2 * config.KvDim +
+                                2 * nFf) +
+                    GpuKernels.AttentionPartialBytes(slots, config.HeadDim) +
+                    b * (ulong)(qkvz + conv + 2 * ba + core);
+        if (config.Qwen4 is { } q4)
+        {
+            (int xn, int down, int lo) = Qwen4Scratch(config);
+            sum += b * (ulong)(2 * xn + down + lo + config.EmbeddingLength);
+            if (q4.IndexerHeads > 0)
+            {
+                sum += b * (ulong)((q4.IndexerHeads + 1) * q4.IndexerDim) + QsaScratchBytes(config, maxBatch, contextSize);
+            }
+            if (q4.HasPle)
+            {
+                sum += GpuPle.ScratchBytes(config, maxBatch);
+            }
+        }
+        return sum;
+    }
+
+    /// <summary>Floats per token of the Qwen4 mixer scratch (see <see cref="HcXn"/>).</summary>
+    private static (int Xn, int Down, int Lo) Qwen4Scratch(ModelConfig config)
+    {
+        Qwen4Config q = config.Qwen4!;
+        return (config.HiddenWidth, q.HcLowRank + q.HcCount, q.HcLowRank);
+    }
+
+    /// <summary>Bytes of the QSA scores, selections and counts for a context of <paramref name="contextSize"/>.</summary>
+    public static ulong QsaScratchBytes(ModelConfig config, int maxBatch, int contextSize)
+    {
+        Qwen4Config q = config.Qwen4!;
+        if (q.CompressRatio == 0)
+        {
+            return 0;
+        }
+        ulong b = (ulong)Math.Max(1, maxBatch) * 4;
+        int pools = Math.Max(1, contextSize / q.CompressRatio);
+        return b * (ulong)(pools + GpuKernels.QsaSelectionStride(q.TopPools, q.CompressRatio) + 1);
+    }
+
+    /// <summary>Grows the QSA score / selection scratch for sessions of <paramref name="capacity"/> tokens.</summary>
+    public void EnsureQsaScratch(int capacity)
+    {
+        Qwen4Config q = Config.Qwen4!;
+        int pools = Math.Max(1, capacity / q.CompressRatio);
+        if (IdxScores is not null && pools <= QsaScoreStride)
+        {
+            return;
+        }
+        ulong b = (ulong)MaxBatch * 4;
+        IdxScores?.Dispose();
+        IdxScores = Device.CreateBuffer(b * (ulong)pools, GpuBufferKind.Device, "idx-scores");
+        QsaScoreStride = pools;
+        if (IdxSel is null)
+        {
+            QsaSelStride = GpuKernels.QsaSelectionStride(q.TopPools, q.CompressRatio);
+            IdxSel = Device.CreateBuffer(b * (ulong)QsaSelStride, GpuBufferKind.Device, "idx-sel");
+            IdxCount = Device.CreateBuffer(b, GpuBufferKind.Device, "idx-count");
+        }
     }
 
     /// <summary>Floats per token of the hybrid scratch buffers (see <see cref="Qkvz"/>).</summary>
@@ -168,6 +265,27 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     {
         GpuBufferRange range = Weights.Allocate((ulong)tensor.ByteSize, tensor.Name);
         Device.Upload(range, file.TensorData(tensor), (ulong)tensor.ByteSize);
+        return range;
+    }
+
+    /// <summary>Upload a tensor of any CPU-supported type dequantized to F32 (BF16 matrices, F16 conv taps).</summary>
+    public GpuBufferRange UploadAsF32(GgufFile file, GgufTensor tensor)
+    {
+        long count = tensor.ElementCount;
+        var data = new float[count];
+        int row = checked((int)tensor.Ne(0));
+        long rows = count / row;
+        long rowBytes = tensor.ByteSize / rows;
+        byte* src = file.TensorData(tensor);
+        GpuBufferRange range = Weights.Allocate((ulong)count * 4, tensor.Name);
+        fixed (float* dst = data)
+        {
+            for (long r = 0; r < rows; r++)
+            {
+                Quant.Dequant.Row(tensor.Type, src + r * rowBytes, dst + r * row, row);
+            }
+            Device.Upload(range, (byte*)dst, (ulong)count * 4);
+        }
         return range;
     }
 
@@ -372,6 +490,16 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         Ba?.Dispose();
         Gb?.Dispose();
         Core?.Dispose();
+        HcXn?.Dispose();
+        HcGate?.Dispose();
+        HcDown?.Dispose();
+        HcLo?.Dispose();
+        Y?.Dispose();
+        IdxQ?.Dispose();
+        IdxK?.Dispose();
+        IdxScores?.Dispose();
+        IdxSel?.Dispose();
+        IdxCount?.Dispose();
         Kernels.DmlAttention?.Dispose();
         foreach (GpuBuffer? s in _staging)
         {

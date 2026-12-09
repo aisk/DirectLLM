@@ -63,9 +63,14 @@ public sealed record ModelInventory
     /// <paramref name="contextSize"/>: its KV cache, or for a Gated DeltaNet layer of a hybrid model its recurrent
     /// state with checkpoints (independent of the context).</summary>
     public ulong SessionBytes(int layer, int contextSize) =>
-        Config.IsHybrid
-            ? GpuQwen35Blocks.SessionBytes(Config, layer, contextSize)
-            : GpuKvLayer.BytesFor(contextSize, Config.KvDim);
+        Config.IsQwen4 ? GpuQwen4Blocks.SessionBytes(Config, layer, contextSize)
+        : Config.IsHybrid ? GpuQwen35Blocks.SessionBytes(Config, layer, contextSize)
+        : GpuKvLayer.BytesFor(contextSize, Config.KvDim);
+
+    /// <summary>Qwen4's n-gram table (per_layer_token_embd): it stays in the mmap and only the rows a token hashes
+    /// to are read (16 per token for Qwen4-35B-A3B), so it is neither VRAM nor RAM the plan reserves; 0 without
+    /// one.</summary>
+    public ulong PleTableBytes { get; init; }
 
     /// <summary>VRAM of <paramref name="sessions"/> sessions' state for the first <paramref name="layers"/> layers
     /// (see <see cref="SessionBytes(int, int)"/>).</summary>
@@ -127,6 +132,21 @@ public sealed record ModelInventory
         var stream = new ulong[n];
         for (int i = 0; i < n; i++)
         {
+            if (c.IsQwen4)
+            {
+                // Qwen4: the hyper-connection mixers are part of each block; the n-gram embedding's weights belong to
+                // its layer's attention block, its table to the mmap (PleTableBytes).
+                ulong[] attnReq = GpuQwen4Blocks.AttentionArenaRequests(f, c, i).ToArray();
+                ulong[] ffnReq = GpuQwen4Blocks.FfnArenaRequests(f, c, i).ToArray();
+                attn[i] = attnReq.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
+                moe[i] = ffnReq.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
+                requests[i] = attnReq.Concat(ffnReq).ToArray();
+                ExpertSlotLayout ql = ExpertSlotLayout.Of(f, i, c);
+                expert[i] = ql.Bytes;
+                slot[i] = ql.SlotBytes;
+                supported[i] = ql.GpuSupported(c);
+                continue;
+            }
             // Hybrid (Qwen3.5) layers are not streamed: the prefill stream knows only Qwen3's attention block.
             stream[i] = c.IsMoe || c.IsHybrid ? 0 : GpuLayerStream.LayerBytes(f, c, i);
             IEnumerable<ulong> attnRequests = c.IsHybrid
@@ -152,6 +172,9 @@ public sealed record ModelInventory
             }
         }
         GgufTensor head = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
+        ulong[] headRequests = c.IsQwen4
+            ? GpuQwen4Blocks.HeadArenaRequests(f, c).ToArray()
+            : GpuOutputHead.ArenaRequests(f, c).ToArray();
         return new ModelInventory
         {
             Config = c,
@@ -166,9 +189,10 @@ public sealed record ModelInventory
             EmbeddingBytes = (ulong)f.GetTensor("token_embd.weight").ByteSize,
             FileBytes = (ulong)new FileInfo(f.Path).Length,
             LayerArenaRequests = requests,
-            HeadArenaRequests = GpuOutputHead.ArenaRequests(f, c).ToArray(),
+            HeadArenaRequests = headRequests,
             HeadGpuSupported = GpuOutputHead.Supported(f, c),
             StreamLayerBytes = stream,
+            PleTableBytes = c.Qwen4?.HasPle == true ? (ulong)f.GetTensor("per_layer_token_embd.weight").ByteSize : 0,
         };
     }
 

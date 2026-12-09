@@ -42,6 +42,11 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
 
     public ExpertMode Mode => _m.Options.Mode;
 
+    /// <summary>Where the expert outputs are added: the hidden state (Qwen3), or Qwen4's block output
+    /// <see cref="GpuBackend.Y"/>. Qwen4 has no FFN norm: its mixer leaves the input in <see cref="GpuBackend.Norm"/>.</summary>
+    private readonly GpuBufferRange _output;
+    private readonly bool _qwen4;
+
     public GpuMoeBlock(GpuBackend backend, GpuMoeShared shared, GgufFile f, int layer)
     {
         _b = backend;
@@ -50,7 +55,12 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _isOnCpu = e => _onCpu[e];
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
-        _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + c.FfnNormName);
+        _qwen4 = c.IsQwen4;
+        _output = _qwen4 ? backend.Y! : backend.Hidden;
+        if (!_qwen4)
+        {
+            _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + c.FfnNormName);
+        }
         _router = GpuWeight.Upload(backend, f, p + "ffn_gate_inp.weight", c.EmbeddingLength, c.ExpertCount);
         _mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
         _experts = shared.Store is { } store ? store.ForLayer(layer) : _mmap;
@@ -79,14 +89,16 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     public static ulong SharedWeightBytes(GgufFile f, ModelConfig c, int layer)
     {
         string p = $"blk.{layer}.";
-        return GpuArena.Footprint((ulong)f.GetTensor(p + c.FfnNormName).ByteSize) +
+        return (c.IsQwen4 ? 0 : GpuArena.Footprint((ulong)f.GetTensor(p + c.FfnNormName).ByteSize)) +
                GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_gate_inp.weight").ByteSize);
     }
 
     /// <summary>Weight-arena requests of this block in upload order (raw bytes); resident experts have their own
     /// buffers.</summary>
     public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer) =>
-        [(ulong)c.EmbeddingLength * 4, (ulong)f.GetTensor($"blk.{layer}.ffn_gate_inp.weight").ByteSize];
+        c.IsQwen4
+            ? [(ulong)f.GetTensor($"blk.{layer}.ffn_gate_inp.weight").ByteSize]
+            : [(ulong)c.EmbeddingLength * 4, (ulong)f.GetTensor($"blk.{layer}.ffn_gate_inp.weight").ByteSize];
 
     public IExpertWeightProvider Experts => _experts;
 
@@ -106,7 +118,10 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _m.EnsureMapValid();
             _m.CommitUploads(wait: n > 1);
         }
-        kr.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
+        if (!_qwen4)
+        {
+            kr.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
+        }
         _router.MatMul(kr, _b.Norm, n, _m.Logits);
         kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k, _m.Status, Layer);
         if (Layer == 0)
@@ -119,7 +134,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         {
             // Ids stay on the GPU: the expert kernels read them as slot indices of the layer's expert buffer.
             RecordExperts(_residentPages, _m.Ids, n, gemm: false, tiles: 0, bm: 0);
-            kr.MoeCombine(_m.Down, _m.Weights, _m.Ids, null, _b.Hidden, n, nEmbd, k);
+            kr.MoeCombine(_m.Down, _m.Weights, _m.Ids, null, _output, n, nEmbd, k);
             if (Layer == _m.GpuLayers - 1)
             {
                 _m.CopyStatus(0, _m.GpuLayers);
@@ -353,7 +368,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
                 warmer!.Remember(Layer, (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Hidden), o);
             }
         }
-        kr.MoeCombine(_m.Down, _m.Weights, _m.Table, extra, _b.Hidden, n, nEmbd, k);
+        kr.MoeCombine(_m.Down, _m.Weights, _m.Table, extra, _output, n, nEmbd, k);
         hidden.MarkOnDevice(_b);
         _b.EndLayer(n);
     }
@@ -454,7 +469,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             _m.Stats.CpuExperts += misses;
         }
         store?.IssuePrefetch();
-        kr.MoeCombine(_m.Down, _m.Weights, table, extra, _b.Hidden, n, nEmbd, k);
+        kr.MoeCombine(_m.Down, _m.Weights, table, extra, _output, n, nEmbd, k);
         hidden.MarkOnDevice(_b);
         _b.EndLayer(n);
     }
