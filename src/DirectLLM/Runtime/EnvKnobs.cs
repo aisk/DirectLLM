@@ -20,7 +20,7 @@ namespace DirectLLM;
 /// | DLLM_SLOW_TESTS | flag (=1) | off | Tests: run the slow model parity tests |
 /// | DLLM_NO_GPU | flag (=1) | off | Tests: skip the GPU tests |
 /// | DLLM_MODELS_DIR | path | d:\downloads | Tests: directory of the GGUF test models |
-/// | DLLM_LLAMA_BIN | path | (dev machine) | Tests: llama.cpp binaries for reference logits |
+/// | DLLM_LLAMA_BIN | path | llama.cpp build/bin next to the repo | Tests: llama.cpp binaries for reference logits |
 /// </summary>
 public static class EnvKnobs
 {
@@ -42,7 +42,7 @@ public static class EnvKnobs
         new("DLLM_SLOW_TESTS", "flag (=1)", "off", "tests: run the slow model parity tests"),
         new("DLLM_NO_GPU", "flag (=1)", "off", "tests: skip the GPU tests"),
         new("DLLM_MODELS_DIR", "path", @"d:\downloads", "tests: directory of the GGUF test models"),
-        new("DLLM_LLAMA_BIN", "path", "(dev machine)", "tests: llama.cpp binaries for reference logits"),
+        new("DLLM_LLAMA_BIN", "path", @"llama.cpp build/bin next to the repo", "tests: llama.cpp binaries for reference logits"),
     ];
 
     private static string? Get(string name) => Environment.GetEnvironmentVariable(name);
