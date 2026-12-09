@@ -122,12 +122,6 @@ public sealed unsafe class GpuPle : IDisposable
     public static ulong ScratchBytes(ModelConfig c, int maxBatch) =>
         (ulong)Math.Max(1, maxBatch) * 4 * (ulong)(c.Qwen4!.PleEmbedDim + c.HiddenWidth);
 
-    /// <summary>Host-side ints of the session state: the last ngram_size - 1 token ids (+ 1, 0 = none).</summary>
-    public int HostInts => _q.PleNgramSize - 1;
-
-    /// <summary>VRAM floats of the session state: the conv history.</summary>
-    public long StateFloats => (long)_q.PleConvHistory * _b.Config.HiddenWidth;
-
     /// <summary>Records the n-gram embedding of <paramref name="tokens"/> into the residual (Hidden) and moves the
     /// state on by n tokens.</summary>
     public void Record(ReadOnlySpan<int> tokens, GpuDeltaNetStateLayer st)
