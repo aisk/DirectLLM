@@ -1,0 +1,111 @@
+using DirectLLM.Cpu;
+using DirectLLM.Gguf;
+using DirectLLM.Model;
+
+namespace DirectLLM.Gpu;
+
+/// <summary>The gated full-attention body on the GPU (see <see cref="CpuGatedAttnBlock"/>): [q | gate] per head from
+/// one projection of the input, QK RMSNorm, partial NEOX RoPE and the fp16 KV store (gated_qk_norm_rope.hlsl), the
+/// shared attention kernels (own or DirectML) at head dim 64-256, then attn * sigmoid(gate) (sigmoid_gate.hlsl) and
+/// the output projection into the output. The KV cache lives in VRAM.
+///
+/// Qwen3.5 runs it dense under <see cref="GpuPreNormAttention"/>. Qwen4 runs it under
+/// <see cref="GpuHyperConnectionAttention"/> with QSA as its key selector (<see cref="GpuQsaIndexer"/>): the same
+/// projections and gate, the indexer's keys stored next to K/V, and past the dense range each token attends only to the
+/// cells it selected (attn.hlsl SPARSE).</summary>
+public sealed class GpuGatedAttention : IGpuAttentionBody
+{
+    private readonly GpuBackend _b;
+    private readonly GpuBufferRange _qkNorm;
+    private readonly GpuWeight _wq, _wk, _wv, _wo;
+    private readonly GpuQsaIndexer? _qsa;
+
+    public int Layer { get; }
+
+    /// <summary>Uploads the projections, then creates the key selector (<paramref name="qsa"/>; null: dense
+    /// attention over a <see cref="GpuKvLayer"/>), in the order of <see cref="ArenaRequests"/>.</summary>
+    public GpuGatedAttention(GpuBackend backend, GgufFile f, int layer, Func<GpuQsaIndexer>? qsa = null)
+    {
+        _b = backend;
+        Layer = layer;
+        ModelConfig c = backend.Config;
+        if (c.HeadDim is not (64 or 128 or 256))
+        {
+            throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
+        }
+        string p = $"blk.{layer}.";
+        int nEmbd = c.EmbeddingLength;
+        _qkNorm = backend.UploadVectors(f, p + "attn_qk_norm", c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight");
+        _wq = GpuWeight.Upload(backend, f, p + "attn_q.weight", nEmbd, 2 * c.QDim);
+        _wk = GpuWeight.Upload(backend, f, p + "attn_k.weight", nEmbd, c.KvDim);
+        _wv = GpuWeight.Upload(backend, f, p + "attn_v.weight", nEmbd, c.KvDim);
+        _wo = GpuWeight.Upload(backend, f, p + "attn_output.weight", c.QDim, nEmbd);
+        _qsa = qsa?.Invoke();
+    }
+
+    /// <summary>Weight-arena requests of the body without its key selector, in upload order (raw bytes).</summary>
+    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer)
+    {
+        string p = $"blk.{layer}.";
+        yield return (ulong)c.HeadDim * 8;
+        foreach (string n in new[] { "attn_q", "attn_k", "attn_v", "attn_output" })
+        {
+            yield return (ulong)f.GetTensor(p + n + ".weight").ByteSize;
+        }
+    }
+
+    public IKvLayer CreateKvLayer(int capacity)
+    {
+        if (_qsa is not null)
+        {
+            return _qsa.CreateKvLayer(capacity);
+        }
+        _b.RopeTable(capacity);
+        _b.CheckKvBudget(GpuKvLayer.BytesFor(capacity, _b.Config.KvDim));
+        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KvDim);
+    }
+
+    private GpuKvLayer KvOf(in BlockContext ctx) =>
+        _qsa is null ? (GpuKvLayer)ctx.Kv[Layer] : ((GpuQsaKvLayer)ctx.Kv[Layer]).Kv;
+
+    public void Begin(int n, in BlockContext ctx)
+    {
+        GpuKvLayer kv = KvOf(ctx);
+        if (ctx.Pos0 + n > kv.Capacity)
+        {
+            throw new InvalidOperationException($"Context overflow: {ctx.Pos0 + n} > {kv.Capacity}");
+        }
+    }
+
+    public void Record(GpuBufferRange input, int n, in BlockContext ctx, GpuBodyOutput output, bool accumulate)
+    {
+        GpuBackend b = _b;
+        ModelConfig c = b.Config;
+        GpuKernels k = b.Kernels;
+        GpuKvLayer kv = KvOf(ctx);
+        int pos0 = ctx.Pos0;
+        GpuBuffer qg = b.Qkvz!;
+        GpuBufferRange rope = b.RopeTable(kv.Capacity);
+        _wq.MatMul(k, input, n, qg);
+        _wk.MatMul(k, input, n, b.K);
+        _wv.MatMul(k, input, n, b.V);
+        k.GatedQkNormRope(qg, b.Q, b.K, b.V, _qkNorm, rope, kv.K, kv.V, n, pos0, c.HeadCount, c.HeadCountKv,
+            c.HeadDim, c.RopeDims, c.RmsEps, GpuBackend.RoundQueryLikeCpu && n < 64);
+        if (_qsa is not null && _qsa.Select(input, n, pos0, (GpuQsaKvLayer)ctx.Kv[Layer], rope))
+        {
+            k.SparseAttention(b.Q, kv.K, kv.V, b.IdxSel!, b.IdxCount!, b.QsaSelStride, b.Att, b.Partials,
+                b.AttentionSlots, n, c.HeadCount, c.HeadCountKv, c.HeadDim, kv.Capacity);
+        }
+        else
+        {
+            k.Attention(b.Q, kv.K, kv.V, b.Att, b.Partials, b.AttentionSlots, n, pos0, c.HeadCount, c.HeadCountKv,
+                c.HeadDim);
+        }
+        k.SigmoidGate(qg, b.Att, n, c.QDim, c.HeadDim);
+        _wo.MatMul(k, b.Att, n, output.Range, accumulate);
+    }
+
+    public void Dispose()
+    {
+    }
+}

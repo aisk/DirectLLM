@@ -4,23 +4,27 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Gpu;
 
-/// <summary>The GPU attention blocks of a Qwen3.5 (qwen35) hybrid model: <see cref="GpuDeltaNetBlock"/> for the
-/// recurrent layers, <see cref="GpuGatedAttnBlock"/> for the others (graph as the CPU blocks in
-/// <see cref="Qwen35Blocks"/>). The FFN is <see cref="GpuFfnBlock"/> (its norm is post_attention_norm).</summary>
+/// <summary>The GPU attention blocks of a Qwen3.5 (qwen35) hybrid model: the attn_norm pre-norm wrapper
+/// (<see cref="GpuPreNormAttention"/>) around <see cref="GpuDeltaNetBody"/> for the recurrent layers and
+/// <see cref="GpuGatedAttention"/> (dense) for the others (graph as the CPU blocks in <see cref="Qwen35Blocks"/>). The
+/// FFN is <see cref="GpuFfnBlock"/> or the pre-norm MoE (its norm is post_attention_norm).</summary>
 public static class GpuQwen35Blocks
 {
     public static IAttentionBlock Create(GpuBackend backend, GgufFile f, int layer) =>
-        backend.Config.Linear!.IsRecurrent(layer)
-            ? new GpuDeltaNetBlock(backend, f, layer)
-            : new GpuGatedAttnBlock(backend, f, layer);
+        new GpuPreNormAttention(backend, f, layer, backend.Config.Linear!.IsRecurrent(layer)
+            ? () => new GpuDeltaNetBody(backend, f, layer)
+            : () => new GpuGatedAttention(backend, f, layer));
 
     /// <summary>Weight bytes (GPU footprint) of layer <paramref name="layer"/>'s attention block.</summary>
     public static ulong WeightBytes(GgufFile f, ModelConfig c, int layer) =>
         ArenaRequests(f, c, layer).Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
 
-    /// <summary>Weight-arena requests of layer <paramref name="layer"/>'s attention block in upload order.</summary>
+    /// <summary>Weight-arena requests of layer <paramref name="layer"/>'s attention block in upload order: the norm,
+    /// then the body.</summary>
     public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer) =>
-        c.Linear!.IsRecurrent(layer) ? GpuDeltaNetBlock.ArenaRequests(f, c, layer) : GpuGatedAttnBlock.ArenaRequests(f, c, layer);
+        GpuPreNormBlock.ArenaRequests(c, c.Linear!.IsRecurrent(layer)
+            ? GpuDeltaNetBody.ArenaRequests(f, c, layer)
+            : GpuGatedAttention.ArenaRequests(f, c, layer));
 
     /// <summary>Matrix tensors of layer <paramref name="layer"/>'s attention block (for the GPU type check).</summary>
     public static IEnumerable<string> MatrixNames(GgufFile f, ModelConfig c, int layer)

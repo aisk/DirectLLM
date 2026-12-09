@@ -57,10 +57,10 @@ public static class GpuModel
         var names = new List<string>();
         if (config.IsQwen4)
         {
-            GpuDeltaNetBlock.CheckShapes(config.Linear!);
+            GpuDeltaNetBody.CheckShapes(config.Linear!);
             if (config.Qwen4!.IsQsa(layer))
             {
-                GpuQsaAttention.CheckIndexer(config);
+                GpuQsaIndexer.CheckIndexer(config);
             }
             if (config.Qwen4.PleLayer == layer)
             {
@@ -75,7 +75,7 @@ public static class GpuModel
         }
         if (config.Linear is { } lc)
         {
-            GpuDeltaNetBlock.CheckShapes(lc);
+            GpuDeltaNetBody.CheckShapes(lc);
             names.AddRange(GpuQwen35Blocks.MatrixNames(file, config, layer));
         }
         else

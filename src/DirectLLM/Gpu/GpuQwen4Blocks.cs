@@ -5,14 +5,28 @@ using DirectLLM.Model;
 namespace DirectLLM.Gpu;
 
 /// <summary>The GPU blocks of a Qwen4 (qwen4exp) model, graph as the CPU blocks in <see cref="Qwen4Blocks"/>. The
-/// hidden state is the hyper-connection residual [n x hc x n_embd] in <see cref="GpuBackend.Hidden"/>. Each block
-/// mixes it into one input in <see cref="GpuBackend.Norm"/> (<see cref="GpuHcMixer"/>), runs its body (Gated DeltaNet
-/// with a sigmoid gate, gated attention with QSA, MoE with the shared expert), which writes
-/// <see cref="GpuBackend.Y"/>, and adds Y back into every stream.</summary>
+/// hidden state is the hyper-connection residual [n x hc x n_embd] in <see cref="GpuBackend.Hidden"/>. Each block is
+/// the hyper-connection wrapper (<see cref="GpuHyperConnectionBlock"/>) around the body Qwen3.5 uses under its
+/// pre-norm: Gated DeltaNet with a sigmoid gate, gated attention with QSA as its key selector, MoE with the shared
+/// expert.</summary>
 public static class GpuQwen4Blocks
 {
-    public static IAttentionBlock CreateAttention(GpuBackend backend, GgufFile f, int layer) =>
-        new GpuQwen4AttnBlock(backend, f, layer);
+    public static IAttentionBlock CreateAttention(GpuBackend backend, GgufFile f, int layer)
+    {
+        ModelConfig c = backend.Config;
+        bool recurrent = c.Linear!.IsRecurrent(layer), ple = c.Qwen4!.PleLayer == layer;
+        if (ple && !recurrent)
+        {
+            throw new NotSupportedException($"The n-gram embedding layer {layer} must be a recurrent layer");
+        }
+        // The n-gram embedding keeps its conv history and last tokens in the DeltaNet layer's state.
+        return new GpuHyperConnectionAttention(backend, f, layer,
+            recurrent
+                ? () => new GpuDeltaNetBody(backend, f, layer, sigmoidGate: true, PleStateFloats(c, layer),
+                    PleHostInts(c, layer))
+                : () => new GpuGatedAttention(backend, f, layer, () => new GpuQsaIndexer(backend, f, layer)),
+            ple ? () => new GpuPle(backend, f, layer) : null);
+    }
 
     public static IBlockExecutor CreateFfn(GpuBackend backend, GpuMoeShared moe, GgufFile f, int layer)
     {
@@ -29,8 +43,8 @@ public static class GpuQwen4Blocks
     {
         IEnumerable<ulong> r = GpuHcMixer.ArenaRequests(f, c, $"blk.{layer}.hc_attn_", inject: true);
         r = r.Concat(c.Linear!.IsRecurrent(layer)
-            ? GpuDeltaNetBlock.ArenaRequests(f, c, layer)
-            : GpuQsaAttention.ArenaRequests(f, c, layer));
+            ? GpuDeltaNetBody.ArenaRequests(f, c, layer)
+            : GpuGatedAttention.ArenaRequests(f, c, layer).Concat(GpuQsaIndexer.ArenaRequests(f, c, layer)));
         return c.Qwen4!.PleLayer == layer ? r.Concat(GpuPle.ArenaRequests(f, c, layer)) : r;
     }
 
@@ -59,6 +73,11 @@ public static class GpuQwen4Blocks
     /// <summary>VRAM floats of the n-gram conv history on layer <paramref name="layer"/> (0 elsewhere).</summary>
     public static long PleStateFloats(ModelConfig c, int layer) =>
         c.Qwen4!.PleLayer == layer ? (long)c.Qwen4.PleConvHistory * c.HiddenWidth : 0;
+
+    /// <summary>Host ints of the n-gram embedding's state on layer <paramref name="layer"/> (0 elsewhere): the last
+    /// ngram_size - 1 token ids (+ 1, 0 = none).</summary>
+    public static int PleHostInts(ModelConfig c, int layer) =>
+        c.Qwen4!.PleLayer == layer ? c.Qwen4.PleNgramSize - 1 : 0;
 
     /// <summary>Matrices of layer <paramref name="layer"/> that need GPU kernels.</summary>
     public static IEnumerable<string> MatrixNames(GgufFile f, ModelConfig c, int layer)
