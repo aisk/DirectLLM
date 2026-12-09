@@ -46,8 +46,8 @@ public sealed partial class GpuKernels
     private enum KernelId
     {
         MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
-        MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnChunk, GdnNormGate,
-        GatedQkNormRope, SigmoidGate,
+        MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnNormGate,
+        GatedQkNormRope, SigmoidGate, ShexpScale,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -96,7 +96,7 @@ public sealed partial class GpuKernels
         KernelId.GdnConv => _gpu.GetKernel("gdn_conv.hlsl", Defines(("KERNEL", k.A))),
         KernelId.GdnPrep => _gpu.GetKernel("gdn_prep.hlsl", Defines(("D", k.A))),
         KernelId.GdnRecurrent => _gpu.GetKernel("gdn_recurrent.hlsl", Defines(("D", k.A), ("LANES", k.B))),
-        KernelId.GdnChunk => _gpu.GetKernel("gdn_chunk.hlsl", Defines(("D", k.A), ("C", k.B))),
+        KernelId.ShexpScale => _gpu.GetKernel("shexp_scale.hlsl"),
         KernelId.GdnNormGate => _gpu.GetKernel("gdn_norm_gate.hlsl", Defines(("D", k.A))),
         KernelId.GatedQkNormRope => _gpu.GetKernel("gated_qk_norm_rope.hlsl", Defines(("HD", k.A), ("ROPE", k.B))),
         KernelId.SigmoidGate => _gpu.GetKernel("sigmoid_gate.hlsl"),

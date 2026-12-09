@@ -2,7 +2,8 @@ using DirectLLM.Gguf;
 
 namespace DirectLLM.Model;
 
-/// <summary>Hyperparameters of a Qwen3 dense, Qwen3 MoE or Qwen3.5 dense (hybrid) model, read from GGUF metadata.</summary>
+/// <summary>Hyperparameters of a Qwen3 dense, Qwen3 MoE, Qwen3.5 dense or Qwen3.5 MoE (hybrid) model, read from GGUF
+/// metadata.</summary>
 public sealed record ModelConfig
 {
     public required string Architecture { get; init; }
@@ -25,6 +26,12 @@ public sealed record ModelConfig
 
     public bool IsMoe => ExpertCount > 0;
 
+    /// <summary>Qwen3.5 MoE: rows of the shared expert (ffn_*_shexp, gated per token by
+    /// sigmoid(ffn_gate_inp_shexp . x)) run besides the routed experts; 0 = none.</summary>
+    public int SharedExpertFeedForwardLength { get; init; }
+
+    public bool HasSharedExpert => SharedExpertFeedForwardLength > 0;
+
     /// <summary>Qwen3.5: Gated DeltaNet layers (see <see cref="Linear"/>) between gated full-attention layers.</summary>
     public LinearAttentionConfig? Linear { get; init; }
 
@@ -34,7 +41,7 @@ public sealed record ModelConfig
     /// <summary>Name of the norm before the FFN: ffn_norm (Qwen3) or post_attention_norm (Qwen3.5).</summary>
     public string FfnNormName => IsHybrid ? "post_attention_norm.weight" : "ffn_norm.weight";
 
-    public static readonly string[] SupportedArchitectures = ["qwen3", "qwen3moe", "qwen35"];
+    public static readonly string[] SupportedArchitectures = ["qwen3", "qwen3moe", "qwen35", "qwen35moe"];
 
     public static ModelConfig FromGguf(GgufFile f)
     {
@@ -75,7 +82,11 @@ public sealed record ModelConfig
             ExpertFeedForwardLength = expertCount > 0
                 ? f.GetInt32OrDefault(p + "expert_feed_forward_length", expertUsed > 0 ? nFf / expertUsed : 0)
                 : 0,
-            Linear = arch == "qwen35" ? LinearAttentionConfig.FromGguf(f, arch, layers) : null,
+            SharedExpertFeedForwardLength = expertCount > 0
+                ? f.GetInt32OrDefault(p + "expert_shared_feed_forward_length",
+                    f.FindTensor("blk.0.ffn_up_shexp.weight") is { } shexp ? checked((int)shexp.Ne(1)) : 0)
+                : 0,
+            Linear = arch is "qwen35" or "qwen35moe" ? LinearAttentionConfig.FromGguf(f, arch, layers) : null,
         };
         cfg.Validate();
         return cfg;

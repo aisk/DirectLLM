@@ -274,7 +274,7 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
         Layer = layer;
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
-        _norm = CpuBlockUtil.F32Vector(f, p + "ffn_norm.weight", c.EmbeddingLength);
+        _norm = CpuBlockUtil.F32Vector(f, p + c.FfnNormName, c.EmbeddingLength);
         _router = CpuBlockUtil.Weight(f, p + "ffn_gate_inp.weight");
         CpuBlockUtil.Check(_router, c.EmbeddingLength, c.ExpertCount);
         var mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);

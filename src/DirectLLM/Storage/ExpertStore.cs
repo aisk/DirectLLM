@@ -167,7 +167,7 @@ public sealed unsafe class ExpertStore : IDisposable
                 GgmlTypeInfo.RowSize(gate.Type, nEmbd) * nff, GgmlTypeInfo.RowSize(up.Type, nEmbd) * nff,
                 GgmlTypeInfo.RowSize(down.Type, nff) * nEmbd, gate.Type, up.Type, down.Type);
             slotBytes = Math.Max(slotBytes, _layers[l].Bytes);
-            if (file.FindTensor(p + "ffn_gate_inp.weight") is { } router && file.FindTensor(p + "ffn_norm.weight") is
+            if (file.FindTensor(p + "ffn_gate_inp.weight") is { } router && file.FindTensor(p + config.FfnNormName) is
                     { Type: GgmlType.F32 } norm && router.Dims.Length == 2)
             {
                 _routers[l] = WeightRef.From(file, router);

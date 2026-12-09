@@ -326,4 +326,39 @@ public unsafe class Qwen35GpuKernelTests(GpuFixture fixture, ITestOutputHelper o
         output.WriteLine($"q {qErr:E2}, k {kErr:E2}, v {vErr:E2}, gate {aErr:E2}");
         Assert.True(qErr < 2e-3 && kErr < 2e-3 && vErr == 0 && aErr < 1e-5, $"q {qErr}, k {kErr}, v {vErr}, gate {aErr}");
     }
+
+    /// <summary>Shared-expert gate of Qwen3.5 MoE: g[t] *= sigmoid(x[t] . w) against a double reference.</summary>
+    [SkippableTheory]
+    [InlineData(1, 2048, 512)]
+    [InlineData(7, 1024, 96)]
+    public void ShexpScaleMatchesReference(int n, int dim, int cols)
+    {
+        GpuDevice gpu = fixture.Require();
+        var kernels = new GpuKernels(gpu);
+        var rng = new Random(n * dim + cols);
+        float[] x = QuantRandom.Floats(n * dim, rng);
+        float[] w = QuantRandom.Floats(dim, rng, 0.05f);
+        float[] g = QuantRandom.Floats(n * cols, rng);
+        using GpuBuffer xb = Buffer<float>(gpu, x, "x");
+        using GpuBuffer wb = Buffer<float>(gpu, w, "w");
+        using GpuBuffer gb = Buffer<float>(gpu, g, "g");
+        kernels.ShexpScale(xb, wb, gb, n, dim, cols);
+        float[] got = Read(gpu, gb, n * cols);
+        double err = 0;
+        for (int t = 0; t < n; t++)
+        {
+            double dot = 0;
+            for (int i = 0; i < dim; i++)
+            {
+                dot += (double)x[t * dim + i] * w[i];
+            }
+            double s = 1 / (1 + Math.Exp(-dot));
+            for (int j = 0; j < cols; j++)
+            {
+                err = Math.Max(err, Math.Abs(got[t * cols + j] - g[t * cols + j] * s));
+            }
+        }
+        output.WriteLine($"max |err| {err:E2}");
+        Assert.True(err < 1e-5, $"{err}");
+    }
 }
