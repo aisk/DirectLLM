@@ -86,7 +86,7 @@ public static class GpuModel
             .Select(n => p + n + ".weight"));
         if (config.HasSharedExpert)
         {
-            names.AddRange(GpuSharedExpertBlock.MatrixNames(layer));
+            names.AddRange(GpuSharedExpertBody.MatrixNames(layer));
         }
         foreach (string n in names)
         {

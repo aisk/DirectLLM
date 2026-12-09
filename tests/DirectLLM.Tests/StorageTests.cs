@@ -1023,7 +1023,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         var ctx = new BlockContext(0, kv, default);
         foreach (int layer in new[] { 0, 1, 3 })
         {
-            using var gpuMoe = new GpuMoeBlock(gpu, shared, f, layer);
+            using var gpuMoe = GpuPreNormBlock.Moe(gpu, shared, f, layer);
             using var cpuMoe = new CpuMoeBlock(cpu, f, layer);
             foreach ((int n, int seed) in new[] { (1, 1), (1, 1), (1, 2), (20, 3), (3, 4) })
             {

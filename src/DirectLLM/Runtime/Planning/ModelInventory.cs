@@ -154,13 +154,14 @@ public sealed record ModelInventory
                 : GpuAttnBlock.ArenaRequests(f, c, i);
             attn[i] = c.IsHybrid ? GpuQwen35Blocks.WeightBytes(f, c, i) : GpuAttnBlock.WeightBytes(f, i);
             requests[i] = attnRequests
-                .Concat(c.IsMoe ? GpuMoeBlock.ArenaRequests(f, c, i) : GpuFfnBlock.ArenaRequests(f, c, i))
-                .Concat(c.HasSharedExpert ? GpuSharedExpertBlock.ArenaRequests(f, c, i) : []).ToArray();
+                .Concat(c.IsMoe
+                    ? GpuPreNormBlock.ArenaRequests(c, GpuSharedExpertBody.MoeArenaRequests(f, c, i))
+                    : GpuFfnBlock.ArenaRequests(f, c, i)).ToArray();
             if (c.IsMoe)
             {
                 // Norm, router and (Qwen3.5) the shared expert: read by every token like the dense weights.
-                moe[i] = GpuMoeBlock.SharedWeightBytes(f, c, i) +
-                         (c.HasSharedExpert ? GpuSharedExpertBlock.WeightBytes(f, c, i) : 0);
+                moe[i] = GpuPreNormBlock.FfnNormBytes(f, c, i) + GpuMoeBody.SharedWeightBytes(f, c, i) +
+                         (c.HasSharedExpert ? GpuSharedExpertBody.WeightBytes(f, c, i) : 0);
                 ExpertSlotLayout l = ExpertSlotLayout.Of(f, i, c);
                 expert[i] = l.Bytes;
                 slot[i] = l.SlotBytes;

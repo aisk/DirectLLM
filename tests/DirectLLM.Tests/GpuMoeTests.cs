@@ -42,7 +42,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         }, 4);
         foreach (int layer in new[] { 1, 3 })
         {
-            using var gpuMoe = new GpuMoeBlock(gpu, shared, f, layer);
+            using var gpuMoe = GpuPreNormBlock.Moe(gpu, shared, f, layer);
             using var cpuMoe = new CpuMoeBlock(cpu, f, layer);
             using var kv = new KvCache([], 0);
             var ctx = new BlockContext(0, kv, default);
@@ -105,7 +105,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         }, layers);
         Assert.NotNull(shared.Warmer);
         var gpuBlocks = Enumerable.Range(0, layers)
-            .Select(l => new GpuSharedExpertBlock(gpu, f, l, new GpuMoeBlock(gpu, shared, f, l))).ToArray();
+            .Select(l => GpuPreNormBlock.Moe(gpu, shared, f, l)).ToArray();
         var cpuBlocks = Enumerable.Range(0, layers)
             .Select(l => new CpuSharedExpertBlock(cpu, f, l, new CpuMoeBlock(cpu, f, l))).ToArray();
         try

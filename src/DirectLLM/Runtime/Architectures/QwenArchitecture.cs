@@ -26,8 +26,7 @@ public abstract class QwenArchitecture : IModelArchitecture
         }
         if (onGpu)
         {
-            var routed = new GpuMoeBlock(b.RequireGpu(), b.RequireMoe(), b.File, layer);
-            return c.HasSharedExpert ? new GpuSharedExpertBlock(b.Gpu!, b.File, layer, routed) : routed;
+            return GpuPreNormBlock.Moe(b.RequireGpu(), b.RequireMoe(), b.File, layer);
         }
         var moe = new CpuMoeBlock(b.Cpu, b.File, layer, b.Store);
         return c.HasSharedExpert ? new CpuSharedExpertBlock(b.Cpu, b.File, layer, moe) : moe;
