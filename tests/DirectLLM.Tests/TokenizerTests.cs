@@ -191,10 +191,18 @@ public class TokenizerTests(TokenizerFixture fixture) : IClassFixture<TokenizerF
         BpeTokenizer tok = fixture.Require();
         string text = string.Concat(Enumerable.Repeat(unit, repeat));
         tok.Encode("warm up");
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        List<int> ids = tok.Encode(text);
-        sw.Stop();
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"{text.Length} chars took {sw.Elapsed}");
+        // Best of three: the other test classes run in parallel and can stall one attempt; a quadratic merge would
+        // miss the bound every time.
+        List<int> ids = [];
+        TimeSpan best = TimeSpan.MaxValue;
+        for (int attempt = 0; attempt < 3 && best >= TimeSpan.FromSeconds(1); attempt++)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            ids = tok.Encode(text);
+            sw.Stop();
+            best = sw.Elapsed < best ? sw.Elapsed : best;
+        }
+        Assert.True(best < TimeSpan.FromSeconds(1), $"{text.Length} chars took {best}");
         Assert.Equal(text, tok.Decode(ids));
     }
 }
