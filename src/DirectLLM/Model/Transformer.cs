@@ -1,5 +1,3 @@
-using DirectLLM.Runtime;
-
 namespace DirectLLM.Model;
 
 /// <summary>The forward driver: embedding, then per layer an attention block and an FFN (or MoE) block, then the head.

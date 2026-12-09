@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using DirectLLM.Model;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Runtime;
