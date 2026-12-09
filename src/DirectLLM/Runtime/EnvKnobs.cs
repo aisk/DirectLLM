@@ -14,7 +14,7 @@ namespace DirectLLM;
 /// | DLLM_GPU_FRAMES | int &gt;= 2 | 8 | Command allocators in flight (default of <c>GpuDeviceOptions.FramesInFlight</c>) |
 /// | DLLM_GPU_FRAME_SPIN_US | long &gt;= 0 | 500 | Microseconds to spin on a frame fence before blocking on an event |
 /// | DLLM_GPU_COMPUTE_UNITS | int &gt; 0 | 60 | Compute units (AMD CUs, NVIDIA SMs) the GEMM tile and split-K choice assumes; D3D12 does not report them |
-/// | DLLM_DML_ATTENTION | auto / on / off / int &gt; 0 | unset | Overrides the DirectML prefill attention mode (<c>--dml-attention</c>); a number means on with that minimum key count (default 1536) |
+/// | DLLM_DML_ATTENTION | auto / on / off / int &gt; 0 | unset | The DirectML prefill attention mode when <c>--dml-attention</c> is auto (the flag wins); a number means on with that minimum key count (default 1536) |
 /// | DLLM_PREFILL_STREAM_MIN_TOKENS | int &gt; 0 | unset | Prefill stream: stream exactly the batches of at least this many tokens instead of the per-batch cost decision |
 /// | DLLM_EXPERT_PER_LAYER | 1 / 0 | auto | Force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 /// | DLLM_CPU_PREFETCH | flag (=0 turns off) | on | CPU decode: idle threads prefetch the next step's weights into the CPU caches (with CPU experts behind GPU layers: the next layer's predicted experts, while the CPU waits for the GPU) |
@@ -41,7 +41,7 @@ public static class EnvKnobs
         new("DLLM_GPU_FRAMES", "int >= 2", "8", "command allocators in flight"),
         new("DLLM_GPU_FRAME_SPIN_US", "long >= 0", "500", "microseconds to spin on a frame fence before blocking"),
         new("DLLM_GPU_COMPUTE_UNITS", "int > 0", "60", "compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes"),
-        new("DLLM_DML_ATTENTION", "auto / on / off / int > 0", "unset", "overrides --dml-attention; a number = on, with that minimum key count"),
+        new("DLLM_DML_ATTENTION", "auto / on / off / int > 0", "unset", "the mode when --dml-attention is auto (the flag wins); a number = on, with that minimum key count"),
         new("DLLM_PREFILL_STREAM_MIN_TOKENS", "int > 0", "unset", "prefill stream: stream batches of at least this many tokens instead of the cost decision"),
         new("DLLM_EXPERT_PER_LAYER", "1 / 0", "auto", "force per-layer (1) or global (0) LRU partitions of the VRAM expert cache"),
         new("DLLM_CPU_PREFETCH", "flag (=0 turns off)", "on", "CPU decode: idle threads prefetch the next step's weights (and the next layer's predicted CPU experts) into the CPU caches"),
@@ -83,7 +83,7 @@ public static class EnvKnobs
     public static int GpuComputeUnits { get; } =
         int.TryParse(Get("DLLM_GPU_COMPUTE_UNITS"), out int n) && n > 0 ? n : 60;
 
-    /// <summary>DLLM_DML_ATTENTION: "auto", "on" or "off" (also "0") override the DirectML prefill attention mode
+    /// <summary>DLLM_DML_ATTENTION: "auto", "on" or "off" (also "0"): the DirectML prefill attention mode when the options leave it at auto
     /// (<c>PlacementOptions.DmlAttention</c>); a number &gt; 0 means "on" with that minimum key count (else 0). Mode
     /// null = not set (or not understood).</summary>
     public static (string? Mode, int MinKeys) DmlAttention { get; } = ParseDmlAttention(Get("DLLM_DML_ATTENTION"));
