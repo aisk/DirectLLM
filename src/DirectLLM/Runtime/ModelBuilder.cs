@@ -305,7 +305,7 @@ public static class ModelBuilder
                     PrefillCacheSlots = placement.PrefillExpertSlots,
                     DecodeMissPolicy = po.DecodeMissPolicy,
                     PrefillMissPolicy = po.PrefillMissPolicy,
-                }, n, store);
+                }, n, store, store?.RouterInput ?? arch.CreateRouterInput(file, config));
             }
             // Same request list as the planner's arena simulation, so chunks are sized the way it assumed.
             ulong[] requestList = manifest.ArenaRequests(n, placement.HeadOnGpu).ToArray();
@@ -517,7 +517,8 @@ public static class ModelBuilder
         });
     }
 
-    /// <summary>The host expert arena of a plan whose expert source is the arena.</summary>
+    /// <summary>The host expert arena of a plan whose expert source is the arena, its lookahead predicting with the
+    /// architecture's router input.</summary>
     public static ExpertStore CreateStore(GgufFile file, ModelConfig config, PlacementPlan plan, PrefetchMode prefetch,
         CpuBackend cpu, Action<string> log)
     {
@@ -528,7 +529,7 @@ public static class ModelBuilder
             // Uncalibrated: unknown (0), so auto prefetch stays off with a note instead of judging a default rate.
             SsdBandwidth = plan.CostModel.SsdCalibrated ? plan.CostModel.SsdRandomBandwidth : 0,
             Log = log,
-        }, cpu: cpu);
+        }, cpu: cpu, routerInput: ModelArchitectures.Of(config).CreateRouterInput(file, config));
         log($"experts: host arena of {store.Arena.Slots} slots ({store.Arena.Bytes >> 20} MiB) for " +
             $"{plan.HostExpertBytes >> 20} MiB of experts, {(store.Reader.Unbuffered ? "unbuffered" : "buffered")} reads, " +
             $"{store.Reader.QueueDepth} in flight, prefetch {prefetch.ToString().ToLowerInvariant()}");

@@ -37,6 +37,10 @@ public interface IModelArchitecture
     /// <summary>The output head, on the GPU or the CPU.</summary>
     IOutputHead CreateHead(BlockBuild b, bool onGpu);
 
+    /// <summary>What the decode-time expert lookahead (the CPU expert warmer, the arena prefetch) predicts a MoE
+    /// layer's router input with, from the residual a layer earlier; null for a dense model.</summary>
+    IRouterInput? CreateRouterInput(GgufFile f, ModelConfig c);
+
     /// <summary>What the GPU blocks of <paramref name="layer"/> upload, in upload order, with their decode kernels,
     /// shape checks, session state and prefill stream buffer: what <see cref="CreateAttention"/> and
     /// <see cref="CreateFfn"/> build on the GPU.</summary>

@@ -16,9 +16,9 @@ namespace DirectLLM.Gpu;
 /// (or computes them on the CPU from the input it reads back, see <see cref="ExpertMissPolicy"/>) and writes the slot
 /// / tile tables.
 ///
-/// Besides its input, the body reads <see cref="GpuBackend.Hidden"/> (the residual) for the decode-time expert
-/// lookahead and warmer, which predict the next layer's experts from it with the next layer's FFN norm; both are off
-/// for Qwen4, whose router input is a mixer.</summary>
+/// Besides its input, the body reads back one decode token of <see cref="GpuBackend.Hidden"/> (the residual, as wide
+/// as <see cref="GpuMoeShared.RouterInput"/> reads it) for the expert lookahead and warmer, which predict the next
+/// layer's experts from it with the family's router-input predictor (<see cref="IRouterInput"/>).</summary>
 public sealed unsafe class GpuMoeBody : IGpuBody
 {
     private readonly GpuBackend _b;
@@ -242,7 +242,9 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         }
         if (hidden)
         {
-            device.Copy(_m.Readback.Slice(rb.Hidden, normBytes), _b.Hidden.Slice(0, normBytes));
+            // One decode token's residual, as wide as the router-input predictor reads it (the hc streams on Qwen4).
+            ulong residualBytes = (ulong)_m.RouterInput!.Width * 4;
+            device.Copy(_m.Readback.Slice(rb.Hidden, residualBytes), _b.Hidden.Slice(0, residualBytes));
         }
         _m.CopyStatus(Layer, 1);
         long ts = CpuProfiler.Start();
@@ -385,7 +387,8 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             _m.Stats.CpuExperts += cpuExperts;
             if (remember)
             {
-                // Every expert ran on the CPU: residual + o is exactly the next layer's input.
+                // Every routed expert ran on the CPU: in a pre-norm residual, residual + o is the next layer's input
+                // (without a shared expert, exactly).
                 warmer!.Remember(Layer, (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Hidden), o);
             }
         }
@@ -408,7 +411,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         ulong normBytes = (ulong)n * (ulong)nEmbd * 4;
         MoeReadbackLayout rb = _m.ReadbackLayout;
         ExpertStore? store = _m.Store;
-        bool lookahead = store is not null && store.PrefetchActive && Layer + 1 < c.LayerCount;
+        bool lookahead = store?.RouterInput is not null && store.PrefetchActive && Layer + 1 < c.LayerCount;
         bool remember = warmer is not null && Layer + 1 < _m.GpuLayers;
         ulong routeFence = SubmitRouteReadback(n, norm: true, table, hidden: lookahead || remember);
         long ts = CpuProfiler.Start();

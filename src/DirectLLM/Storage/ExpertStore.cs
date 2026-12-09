@@ -91,8 +91,9 @@ public sealed record ExpertStoreOptions
 /// extents (three per expert; consecutive experts of a matrix are adjacent in the file and merge) go to the reader as
 /// one group, several reads in flight.
 ///
-/// Prefetch (advisory, decode): before a layer waits for its own misses, the next layer's router is applied to the
-/// current hidden state (ds4's lookahead: the residual changes little in one layer) and the predicted experts that are
+/// Prefetch (advisory, decode): before a layer waits for its own misses, the next layer's router is applied to its
+/// input as predicted from the current hidden state (<see cref="IRouterInput"/>; ds4's lookahead: the residual changes
+/// little in one layer) and the predicted experts that are
 /// neither in RAM nor (for GPU layers) in VRAM are read in the background. Prefetch reservations never evict pinned,
 /// loading or recently used entries, and demand reads are queued ahead of them.
 ///
@@ -110,7 +111,6 @@ public sealed unsafe class ExpertStore : IDisposable
     private readonly Action<string> _log;
     private readonly CpuBackend? _cpu;
     private readonly WeightRef[] _routers;
-    private readonly nint[] _norms;
     private int _prefetchInFlight;
     private int _holds;
     private int _disposed;
@@ -139,11 +139,14 @@ public sealed unsafe class ExpertStore : IDisposable
         public long Bytes => GateBytes + UpBytes + DownBytes;
     }
 
+    /// <summary><paramref name="cpu"/> and <paramref name="routerInput"/> (the family's router-input predictor)
+    /// enable the decode lookahead (<see cref="Lookahead"/>).</summary>
     public ExpertStore(GgufFile file, ModelConfig config, ExpertStoreOptions options, ExpertStats? stats = null,
-        CpuBackend? cpu = null)
+        CpuBackend? cpu = null, IRouterInput? routerInput = null)
     {
         _o = options;
         _c = config;
+        RouterInput = routerInput;
         _cpu = cpu;
         _log = options.Log ?? (_ => { });
         Stats = stats ?? new ExpertStats();
@@ -151,7 +154,6 @@ public sealed unsafe class ExpertStore : IDisposable
         int n = config.LayerCount, nExp = config.ExpertCount;
         _layers = new LayerInfo[n];
         _routers = new WeightRef[n];
-        _norms = new nint[n];
         long slotBytes = 0;
         for (int l = 0; l < n; l++)
         {
@@ -167,11 +169,10 @@ public sealed unsafe class ExpertStore : IDisposable
                 GgmlTypeInfo.RowSize(gate.Type, nEmbd) * nff, GgmlTypeInfo.RowSize(up.Type, nEmbd) * nff,
                 GgmlTypeInfo.RowSize(down.Type, nff) * nEmbd, gate.Type, up.Type, down.Type);
             slotBytes = Math.Max(slotBytes, _layers[l].Bytes);
-            if (file.FindTensor(p + "ffn_gate_inp.weight") is { } router && file.FindTensor(p + config.FfnNormName) is
-                    { Type: GgmlType.F32 } norm && router.Dims.Length == 2)
+            if (file.FindTensor(p + "ffn_gate_inp.weight") is { Dims.Length: 2 } router &&
+                routerInput?.Covers(l) == true)
             {
                 _routers[l] = WeightRef.From(file, router);
-                _norms[l] = (nint)file.TensorData(norm);
             }
         }
         int minSlots = MinSlots(config);
@@ -285,6 +286,9 @@ public sealed unsafe class ExpertStore : IDisposable
         _providers[layer] ??= new ArenaExpertWeights(this, layer, _c.ExpertCount, _c.EmbeddingLength,
             _c.ExpertFeedForwardLength, _layers[layer].GateType, _layers[layer].UpType, _layers[layer].DownType,
             _layers[layer].GateBytes, _layers[layer].UpBytes);
+
+    /// <summary>Predicts a layer's router input for <see cref="Lookahead"/> (null: no lookahead).</summary>
+    public IRouterInput? RouterInput { get; }
 
     /// <summary>Whether prefetch is active for the current step (decode, and with Auto enough measured misses).</summary>
     public bool PrefetchActive => _o.Prefetch switch
@@ -494,8 +498,9 @@ public sealed unsafe class ExpertStore : IDisposable
 
     public void Unpin(int slot) => Arena.Unpin(slot);
 
-    /// <summary>Lookahead for decode: applies layer <paramref name="layer"/> + 1's norm and router to the residual
-    /// <paramref name="hidden"/> (one token, n_embd floats) and remembers its top experts for prefetch, skipping those
+    /// <summary>Lookahead for decode: predicts layer <paramref name="layer"/> + 1's router input from the residual
+    /// <paramref name="hidden"/> (one token, <see cref="IRouterInput.Width"/> floats; <see cref="RouterInput"/>),
+    /// applies its router and remembers its top experts for prefetch, skipping those
     /// <paramref name="skip"/> says are cached elsewhere (VRAM). The reads are issued by the next
     /// <see cref="Acquire"/> (behind its demand reads) or by <see cref="IssuePrefetch"/>.</summary>
     public void Lookahead(int layer, float* hidden, Func<int, int, bool>? skip = null)
@@ -531,17 +536,7 @@ public sealed unsafe class ExpertStore : IDisposable
         }
         fixed (float* norm = _laNorm, logits = _laLogits)
         {
-            float* w = (float*)_norms[next];
-            double ss = 0;
-            for (int i = 0; i < nEmbd; i++)
-            {
-                ss += (double)hidden[i] * hidden[i];
-            }
-            float scale = (float)(1 / Math.Sqrt(ss / nEmbd + _c.RmsEps));
-            for (int i = 0; i < nEmbd; i++)
-            {
-                norm[i] = hidden[i] * scale * w[i];
-            }
+            RouterInput!.Predict(next, hidden, norm);
             _cpu.MatMul.Run(_routers[next], norm, 1, logits);
         }
         int want = Math.Min(nExp, _o.PrefetchPerLayer > 0 ? _o.PrefetchPerLayer : _c.ExpertUsedCount);
