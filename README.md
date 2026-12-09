@@ -11,7 +11,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 | **Models** | Qwen3 dense and MoE (`qwen3`, `qwen3moe`); Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet hybrid); Qwen4 MoE (`qwen4exp`: hyper-connections, QSA sparse attention, n-gram embedding) |
 | **Quant types** | CPU: F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K. GPU: F32, F16, Q8_0, Q4_K, Q5_K, Q6_K (BF16 is widened on upload) |
 | **Hardware** | Any D3D12 GPU (developed on an AMD RX 6800), x64 CPU with AVX2/FMA, Windows 10/11 |
-| **Interfaces** | .NET library, `dllm` CLI (run, chat, serve, plan, inspect, parity…), OpenAI-compatible server with SSE streaming and reasoning output |
+| **Interfaces** | .NET library, `dllm` CLI (run, serve, plan, inspect…), OpenAI-compatible server with SSE streaming and reasoning output |
 
 ## Why
 
@@ -33,7 +33,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 - **Three tiers: VRAM, RAM and disk** (the GGUF file itself, memory-mapped). A planner (`dllm plan`) uses the calibrated bandwidths of your machine to decide which layers go to the GPU and how many MoE experts to cache in VRAM.
   - **MoE expert misses.** In decode, the CPU computes them from RAM. In prefill, they are uploaded.
   - **Hybrid models (Qwen3.5, Qwen4).** They keep checkpoints of their recurrent state, so a conversation can rewind and reuse its prefix.
-- **Correctness.** Logits are checked against llama.cpp (`dllm parity` and the test suite).
+- **Correctness.** Logits are checked against llama.cpp (`dllm dev parity` and the test suite).
 
 Details: [`docs/design.md`](docs/design.md). The reasoning behind each choice: [`docs/history.md`](docs/history.md).
 
@@ -76,8 +76,8 @@ dotnet build -c Release
 set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
-%DLLM% chat -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/stats, /clear, /quit)
-%DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --no-think   # one prompt
+%DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/stats, /clear, /quit)
+%DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
 %DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI-compatible server
 ```
 
@@ -92,7 +92,7 @@ And from .NET:
 ```csharp
 using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { ContextSize = 4096 });
 using var session = engine.CreateSession();
-await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { EnableThinking = false }))
+await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
 

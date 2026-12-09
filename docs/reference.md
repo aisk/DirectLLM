@@ -44,19 +44,23 @@ $env:DLLM_SLOW_TESTS=1; dotnet test -c Release                    # everything, 
 
 ## Commands
 ```
-dllm inspect   -m model.gguf [--all]
-dllm tokenize  -m model.gguf -p "text" [--ids] [--no-parse-special]
-dllm plan      -m model.gguf [--hog 8] [--ram-budget 8G]   # placement and estimated speed, without loading weights
-dllm calibrate [-m model.gguf]                             # measure the cost model; with -m also the SSD holding the model
-dllm run       -m model.gguf -p "prompt" [-n 256] [--raw] [--system S] [--no-think] [--reasoning-effort low]
-dllm chat      -m model.gguf [--system S] [-n 2048]        # REPL: /clear /stats /quit
+dllm run       -m model.gguf [--system S] [--reasoning-effort off]   # interactive chat: /clear /stats /quit
+dllm run       -m model.gguf -p "prompt" [-n 256] [--raw]             # one reply, then exit
 dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY]
-dllm parity    -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
+dllm plan      -m model.gguf [--hog 8] [--ram-budget 8G]   # placement and estimated speed, without loading weights
+dllm inspect   -m model.gguf [--all]
+dllm calibrate [-m model.gguf]                             # measure the cost model; with -m also the SSD holding the model
+```
+
+Developer tools, hidden from `dllm --help` (`dllm dev` lists them):
+```
+dllm dev tokenize -m model.gguf -p "text" [--ids] [--no-parse-special]
+dllm dev parity   -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
 ```
 
 ## Options
 
-**Device and placement.** `run`, `chat`, `serve`, `parity` and `plan` take all of these. The ones marked "plan" change the plan.
+**Device and placement.** `run`, `serve`, `plan` and `dev parity` take all of these. The ones marked "plan" change the plan.
 
 | Option | Meaning |
 |---|---|
@@ -74,17 +78,25 @@ dllm parity    -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp
 | `--dml-attention auto\|on\|off` | Prefill attention over long contexts (batches whose keys reach 1536) through DirectML MultiheadAttention, 1.1-1.7x faster prompt processing from 2K to 8K context. Auto reserves its VRAM only when the plan has some to spare (weights first); on reserves it even at the cost of GPU layers. |
 | `--prefill-stream auto\|on\|off` | Prefill batches of a partial offload's CPU layers run on the GPU, with their weights streamed per layer over PCIe, when the calibrated cost model says that is faster for the batch (8B on the dev machine: 12+ tokens); several times faster prompt processing on small cards. Auto reserves VRAM for a quarter of a layer plus a context-size KV buffer (55 MiB for Qwen3-8B at 4K) when it fits, or when the prefill gain of a typical turn outweighs the decode loss of the GPU layer it costs; not on integrated (UMA) GPUs. On forces it. |
 
-**Run, chat and serve.** The context, batch and thread options also apply to `plan` and `parity` where they make sense.
+**Run and serve.** The context, batch and thread options also apply to `plan` and `dev parity` where they make sense.
 
 | Option | Meaning |
 |---|---|
 | `-c`, `--ctx N` | Context size in tokens (default 4096). |
 | `-b`, `--batch N` | Prefill batch size (default 256). |
 | `-t`, `--threads N` | CPU threads (default: physical cores). |
-| `--temp`, `--top-k`, `--top-p`, `--min-p`, `--seed` | Sampling. Each flag left out keeps the model card's value for thinking on or off: Qwen3 temp 0.6 / top-p 0.95 / top-k 20 / min-p 0 thinking, 0.7 / 0.8 / 20 not; Qwen3.5 1.0 / 0.95 / 20 thinking and 0.7 / 0.8 / 20 not, both with presence penalty 1.5; Qwen4 1.0 / 0.95 / 20 / min-p 0 thinking, 0.7 / 0.8 / 20 with presence penalty 1.5 not thinking. |
-| `--repeat-penalty`, `--frequency-penalty`, `--presence-penalty` | Penalties (default: the model's, else 1, 0 and 0). |
-| `--no-think` | Disable thinking (an empty think block; Qwen4: reasoning effort off). |
-| `--reasoning-effort xhigh\|high\|low\|off` | Qwen4's reasoning effort (the template's "Reasoning effort is set to ..." line; default high). `off` disables thinking; another effort with `--no-think` is an error. `serve`: the default of requests that set neither `reasoning_effort` nor `enable_thinking`. Other models ignore it. |
+| `--temperature`, `--top-k`, `--top-p`, `--presence-penalty`, `--seed` | Sampling. Each flag left out keeps the model card's value for thinking on or off: Qwen3 temperature 0.6 / top-p 0.95 / top-k 20 thinking, 0.7 / 0.8 / 20 not; Qwen3.5 1.0 / 0.95 / 20 thinking and 0.7 / 0.8 / 20 not, both with presence penalty 1.5; Qwen4 1.0 / 0.95 / 20 thinking, 0.7 / 0.8 / 20 with presence penalty 1.5 not thinking. The seed is random by default. Min-p, repeat and frequency penalties are server request fields only. |
+| `--reasoning-effort off\|low\|high\|xhigh` | Thinking. `off` disables it (an empty think block); the default is the model's (thinking on; Qwen4: high). Qwen4 takes the level (the template's "Reasoning effort is set to ..." line); Qwen3 and Qwen3.5 only think or not, so `low`, `high` and `xhigh` mean thinking on. |
+
+**Run only.**
+
+| Option | Meaning |
+|---|---|
+| `-p`, `--prompt TEXT` | Answer this prompt and exit. Without it, `run` is an interactive chat (`/clear`, `/stats`, `/quit`; Ctrl+C stops a reply). |
+| `--system TEXT` | System prompt. |
+| `-n`, `--max-tokens N` | Most tokens per reply. Default: no limit; a reply ends at the end of the turn or when the context is full. |
+| `--raw` | Complete the prompt as plain text, without the chat template, with the model's non-thinking sampling (needs `-p`). |
+| `--show-top N` | Print the top N candidates after the prompt (debug; needs `-p`). |
 
 **Serve only.**
 
@@ -95,9 +107,9 @@ dllm parity    -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp
 | `--allowed-host H` | Also accept this Host header (repeatable; `*` disables the check). |
 | `--max-queue N` | Requests that may wait before a 503 (default 16). |
 | `--cors` | Allow cross-origin requests from any origin. |
-| `-a`, `--alias NAME` | Model id reported by the API (default: the file name). |
+| `--alias NAME` | Model id reported by the API (default: the file name). |
 
-Sampling flags given to `serve` become the server's defaults. Without them, each request's own settings apply.
+The sampling and `--reasoning-effort` flags given to `serve` are defaults, field by field. Each request starts from the model's preset for its own thinking mode (text completions: not thinking), the flags replace the fields they set, and the request's own fields replace both. `--reasoning-effort` applies to requests that set neither `reasoning_effort` nor `enable_thinking`.
 
 ## Environment variables
 Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`). This table copies `EnvKnobs.All`.
@@ -110,7 +122,7 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 | `DLLM_GPU_FRAMES` | int >= 2 | 8 | command allocators in flight |
 | `DLLM_GPU_FRAME_SPIN_US` | long >= 0 | 500 | microseconds to spin on a frame fence before blocking |
 | `DLLM_GPU_COMPUTE_UNITS` | int > 0 | 60 | compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes |
-| `DLLM_DML_ATTENTION` | auto / on / off / int > 0 | unset | overrides --dml-attention; a number = on, with that minimum key count |
+| `DLLM_DML_ATTENTION` | auto / on / off / int > 0 | unset | the mode when --dml-attention is auto (the flag wins); a number = on, with that minimum key count |
 | `DLLM_PREFILL_STREAM_MIN_TOKENS` | int > 0 | unset | prefill stream: stream batches of at least this many tokens instead of the cost decision |
 | `DLLM_EXPERT_PER_LAYER` | 1 / 0 | auto | force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 | `DLLM_EXPERT_IO` | "buffered" | unbuffered | expert arena SSD reads through the OS page cache |
@@ -127,12 +139,13 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 Endpoints:
 - `GET /health`
 - `GET /v1/models`
-- `POST /v1/chat/completions`: SSE streaming, `reasoning_content` for thinking, `usage`, `stop`, `enable_thinking` / `chat_template_kwargs.enable_thinking`, `reasoning_effort` and `preserve_thinking` (Qwen4; top level or in `chat_template_kwargs`), and tool calling (below).
+- `POST /v1/chat/completions`: SSE streaming, `reasoning_content` for thinking, `usage`, `stop`, `reasoning_effort` (`off`, `low`, `high`, `xhigh`; every model, levels as for `--reasoning-effort`) and its older switch `enable_thinking` (`false` with an effort other than `off` is a 400), `preserve_thinking` (Qwen4), all three at the top level or in `chat_template_kwargs`, and tool calling (below).
 - `POST /v1/completions`
 - `POST /v1/tokenize`
 - `POST /v1/detokenize`
 
 Defaults and behaviour:
+- **Sampling and length.** Request fields `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `repeat_last_n` (-1 = whole context), `seed` (negative = random) and `cache_prompt` (default true) apply over the `serve` defaults and the model's preset. `max_tokens` / `max_completion_tokens` default to the rest of the context.
 - **Binding and auth.** The server binds to 127.0.0.1. When a key is set, every endpoint except `/health` requires it as a bearer token.
 - **Queueing.** Requests run one at a time from a bounded queue (503 when it is full), and the KV prefix is reused across turns.
 - **Device loss.** If the GPU device is lost, that request gets a 503 `device_lost` and the engine recovers before the next request.
@@ -158,7 +171,7 @@ print(r.choices[0].finish_reason, r.choices[0].message.tool_calls)
 ```csharp
 using var engine = Engine.Load(@"d:\downloads\Qwen3-8B-Q4_K_M.gguf", new EngineOptions { ContextSize = 4096 });
 using var session = engine.CreateSession();
-await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { EnableThinking = false }))
+await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
 `EngineOptions.Placement` (`PlacementOptions`) holds the device and tier options; `EngineOptions.GpuLayers` and the other placement properties forward to it, so set `Placement` first in an initializer (after them it throws). `Engine.Plan(path, options)` returns the plan without loading the weights.
