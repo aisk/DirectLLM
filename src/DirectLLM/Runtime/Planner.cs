@@ -188,8 +188,8 @@ public sealed record HardwareInfo
     public static HardwareInfo Probe(GpuDevice? device, int threads = 0, string? modelPath = null)
     {
         (ulong avail, ulong total) = Memory();
-        CostModel cost = HardwareCalibration.LoadOrDefault(device, threads > 0 ? threads : Cpu.CpuThreadPool.DefaultThreads)
-            .ForFile(modelPath);
+        CostModel cost = HardwareCalibration.WithSsdOf(
+            HardwareCalibration.LoadOrDefault(device, threads > 0 ? threads : Cpu.CpuThreadPool.DefaultThreads), modelPath);
         if (device is null)
         {
             return new HardwareInfo { RamAvailable = avail, RamTotal = total, Cost = cost };
@@ -462,9 +462,9 @@ public static class PlacementSolver
     /// <paramref name="f"/> of the experts: miss rate exp(-6.2 f^1.15), fitted to Qwen3-30B-A3B at --hog 12 with a
     /// 4 and 8 GiB arena (combined fraction 0.27 -> 25% of lookups from the SSD, 0.50 -> 6%; 128 tokens after a
     /// 128-token prompt). Steeper than the VRAM-only curve: the arena sees the VRAM misses, the less local part of
-    /// the stream.</summary>
+    /// the stream. Normalized by the miss rate at f = 1 (0.2%) so full coverage is exactly 1.</summary>
     public static double EstimateHostHitRate(double f) =>
-        f <= 0 ? 0 : 1 - Math.Exp(-6.2 * Math.Pow(Math.Min(1, f), 1.15));
+        f <= 0 ? 0 : f >= 1 ? 1 : (1 - Math.Exp(-6.2 * Math.Pow(f, 1.15))) / (1 - Math.Exp(-6.2));
 
     /// <summary>Probability that a host lookup of an expert of a layer misses RAM, given the VRAM cache holds a
     /// fraction <paramref name="vramFraction"/> of the layer's experts and RAM a fraction

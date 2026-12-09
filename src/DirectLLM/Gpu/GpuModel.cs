@@ -229,7 +229,8 @@ public static class GpuModel
         {
             Slots = plan.ArenaSlots,
             Prefetch = prefetch,
-            SsdBandwidth = plan.CostModel.SsdRandomBandwidth,
+            // Uncalibrated: unknown (0), so auto prefetch stays off with a note instead of judging a default rate.
+            SsdBandwidth = plan.CostModel.SsdCalibrated ? plan.CostModel.SsdRandomBandwidth : 0,
             Log = log,
         }, cpu: cpu);
         log($"experts: host arena of {store.Arena.Slots} slots ({store.Arena.Bytes >> 20} MiB) for " +

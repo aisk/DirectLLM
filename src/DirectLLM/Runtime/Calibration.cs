@@ -47,15 +47,17 @@ public sealed record CostModel
     /// <summary>Unbuffered random read rate of 3 MiB reads, 4 in flight (expert misses).</summary>
     public double SsdRandomBandwidth { get; init; } = 1.5e9;
 
-    /// <summary>Volume (path root) the SSD rates were measured on; "" = the defaults above.</summary>
+    /// <summary>Volume the SSD rates were measured on (<see cref="VolumeOf"/>); "" = the defaults above.</summary>
     public string SsdVolume { get; init; } = "";
+
+    /// <summary>Display name of <see cref="SsdVolume"/> (its drive root, e.g. "D:\").</summary>
+    public string SsdVolumeName { get; init; } = "";
 
     /// <summary>This model with the SSD rates of the volume holding <paramref name="path"/>: the measured ones when
     /// they were measured there, else the defaults.</summary>
     public CostModel ForFile(string? path)
     {
-        if (path is null || SsdVolume.Length == 0 || string.Equals(VolumeOf(path), SsdVolume,
-                StringComparison.OrdinalIgnoreCase))
+        if (path is null || SsdVolume.Length == 0 || OnVolume(path, SsdVolume))
         {
             return this;
         }
@@ -67,8 +69,69 @@ public sealed record CostModel
         };
     }
 
-    /// <summary>The volume of a file (its path root, e.g. "D:\").</summary>
-    public static string VolumeOf(string path) => Path.GetPathRoot(Path.GetFullPath(path))?.ToUpperInvariant() ?? "";
+    /// <summary>Whether the SSD rates were measured (<see cref="SsdVolume"/> non-empty).</summary>
+    public bool SsdCalibrated => SsdVolume.Length > 0;
+
+    /// <summary>Whether <paramref name="path"/> lies on <paramref name="volume"/>: its volume GUID path, or (older
+    /// caches) its drive root.</summary>
+    public static bool OnVolume(string path, string volume) =>
+        string.Equals(VolumeOf(path), volume, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(VolumeRoot(path), volume, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The volume of a file, resolved through junctions, mount points, symbolic links and subst drives
+    /// (GetFinalPathNameByHandle): its volume GUID path ("\\?\VOLUME{...}\"), else the root of its final DOS path;
+    /// for a path that cannot be opened, the root of the path as given.</summary>
+    public static string VolumeOf(string path)
+    {
+        string? guid = FinalPath(path, VolumeNameGuid);
+        if (guid is not null)
+        {
+            int close = guid.IndexOf("}\\", StringComparison.Ordinal);
+            if (guid.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) && close > 0)
+            {
+                return guid[..(close + 2)].ToUpperInvariant();
+            }
+        }
+        return VolumeRoot(path);
+    }
+
+    /// <summary>The drive root ("D:\") or share root of a file's final path (display name of its volume).</summary>
+    public static string VolumeRoot(string path)
+    {
+        string full = FinalPath(path, VolumeNameDos) ?? Path.GetFullPath(path);
+        if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+        {
+            full = @"\\" + full[8..];
+        }
+        else if (full.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            full = full[4..];
+        }
+        return Path.GetPathRoot(full)?.ToUpperInvariant() ?? "";
+    }
+
+    private const uint VolumeNameDos = 0, VolumeNameGuid = 1;
+
+    private static string? FinalPath(string path, uint flags)
+    {
+        try
+        {
+            using Microsoft.Win32.SafeHandles.SafeFileHandle h = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            var buffer = new char[1024];
+            uint n = GetFinalPathNameByHandleW(h, buffer, (uint)buffer.Length, flags);
+            return n > 0 && n < buffer.Length ? new string(buffer, 0, (int)n) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or
+                                       NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle file,
+        [Out] char[] buffer, uint length, uint flags);
 
     /// <summary>Whether the numbers were measured on this machine (false = the fitted defaults).</summary>
     public bool Calibrated { get; init; }
@@ -87,9 +150,14 @@ public sealed record CostModel
         (DispatchSeconds > 0 ? $", kernel {DispatchSeconds * 1e6:F1} us" : "") +
         (CpuCallSeconds > 0 ? $", CPU call {CpuCallSeconds * 1e6:F0} us" : "") +
         $", SSD {SsdSequentialBandwidth / 1e6:F0}/{SsdRandomBandwidth / 1e6:F0} MB/s seq/random" +
-        (SsdVolume.Length > 0 ? $" ({SsdVolume.TrimEnd('\\')})" : " (default)") +
+        (SsdVolume.Length > 0 ? $" ({(SsdVolumeName.Length > 0 ? SsdVolumeName : SsdVolume).TrimEnd('\\')})" : " (default)") +
         (Calibrated ? $" (calibrated {MeasuredUtc:yyyy-MM-dd})" : " (defaults, not calibrated)");
 }
+
+/// <summary>Measured SSD read rates of one volume (cached per volume, see
+/// <see cref="HardwareCalibration.SaveSsd"/>).</summary>
+public sealed record SsdCalibration(string Volume, string Name, double Sequential, double Random, bool Unbuffered,
+    DateTime MeasuredUtc);
 
 /// <summary>Quick hardware calibration for the planner (about a second or two): GPU matvec bandwidth, CPU dot
 /// bandwidth with the configured threads, upload bandwidth through the staging path, a submit/fence round trip and
@@ -152,6 +220,70 @@ public static unsafe class HardwareCalibration
         }
     }
 
+    private static string SsdPathFor(string volume)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes("ssd | " + volume.ToUpperInvariant()));
+        return Path.Combine(CacheDirectory, "ssd-" + Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".json");
+    }
+
+    /// <summary>Caches SSD rates for their volume, independently of the adapter / CPU / threads key, so every
+    /// configuration (including the CPU-only probe) finds them.</summary>
+    public static void SaveSsd(SsdCalibration ssd)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(CacheDirectory);
+            File.WriteAllText(SsdPathFor(ssd.Volume), JsonSerializer.Serialize(ssd,
+                new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Not cached.
+        }
+    }
+
+    /// <summary>The cached SSD rates of <paramref name="volume"/> (<see cref="CostModel.VolumeOf"/>), or null.</summary>
+    public static SsdCalibration? TryLoadSsd(string volume)
+    {
+        try
+        {
+            string path = SsdPathFor(volume);
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+            SsdCalibration? s = JsonSerializer.Deserialize<SsdCalibration>(File.ReadAllText(path));
+            return s is not null && string.Equals(s.Volume, volume, StringComparison.OrdinalIgnoreCase) &&
+                   Sane(s.Sequential, 1e6, 1e12) && Sane(s.Random, 1e6, 1e12) ? s : null;
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary><paramref name="model"/> with the SSD rates of the volume holding <paramref name="path"/>: the
+    /// per-volume cache first, then the rates stored in the model when they belong to that volume, else the
+    /// defaults (<see cref="CostModel.SsdCalibrated"/> false).</summary>
+    public static CostModel WithSsdOf(CostModel model, string? path)
+    {
+        if (path is null)
+        {
+            return model;
+        }
+        if (TryLoadSsd(CostModel.VolumeOf(path)) is { } ssd)
+        {
+            return model with
+            {
+                SsdSequentialBandwidth = ssd.Sequential,
+                SsdRandomBandwidth = ssd.Random,
+                SsdVolume = ssd.Volume,
+                SsdVolumeName = ssd.Name,
+            };
+        }
+        return model.ForFile(path);
+    }
+
     /// <summary>Measures this machine (GPU parts only with a device; the SSD only with <paramref name="modelPath"/>,
     /// read-only, else the SSD rates of the cached calibration are kept) and caches the result. Values that fail a
     /// sanity check keep their default.</summary>
@@ -161,15 +293,17 @@ public static unsafe class HardwareCalibration
         CostModel? previous = TryLoad(device, threads);
         double ssdSeq = previous?.SsdSequentialBandwidth ?? d.SsdSequentialBandwidth;
         double ssdRandom = previous?.SsdRandomBandwidth ?? d.SsdRandomBandwidth;
-        string ssdVolume = previous?.SsdVolume ?? "";
+        string ssdVolume = previous?.SsdVolume ?? "", ssdName = previous?.SsdVolumeName ?? "";
         if (modelPath is not null)
         {
             (double seq, double rnd, bool unbuffered) = MeasureSsd(modelPath);
-            log?.Invoke($"SSD ({CostModel.VolumeOf(modelPath).TrimEnd('\\')}, {(unbuffered ? "unbuffered" : "BUFFERED")}): " +
+            string root = CostModel.VolumeRoot(modelPath);
+            log?.Invoke($"SSD ({root.TrimEnd('\\')}, {(unbuffered ? "unbuffered" : "BUFFERED")}): " +
                         $"sequential {seq / 1e6:F0} MB/s, random 3 MiB reads {rnd / 1e6:F0} MB/s (queue depth 4)");
             if (Sane(seq, 1e6, 1e12) && Sane(rnd, 1e6, 1e12))
             {
-                (ssdSeq, ssdRandom, ssdVolume) = (seq, rnd, CostModel.VolumeOf(modelPath));
+                (ssdSeq, ssdRandom, ssdVolume, ssdName) = (seq, rnd, CostModel.VolumeOf(modelPath), root);
+                SaveSsd(new SsdCalibration(ssdVolume, root, seq, rnd, unbuffered, DateTime.UtcNow));
             }
         }
         double cpu = MeasureCpuBandwidth(threads);
@@ -205,6 +339,7 @@ public static unsafe class HardwareCalibration
             SsdSequentialBandwidth = ssdSeq,
             SsdRandomBandwidth = ssdRandom,
             SsdVolume = ssdVolume,
+            SsdVolumeName = ssdName,
             Calibrated = true,
             Key = KeyFor(device, threads),
             MeasuredUtc = DateTime.UtcNow,
@@ -254,9 +389,14 @@ public static unsafe class HardwareCalibration
     {
         using var reader = new Storage.ExpertFileReader(path, queueDepth, 8 << 20);
         long length = reader.FileLength;
-        const long chunk = 8 << 20, piece = 3 << 20;
+        if (length <= 0)
+        {
+            return (double.NaN, double.NaN, reader.Unbuffered);
+        }
+        // Small files (tests) shrink the reads to fit.
+        long chunk = Math.Min(8L << 20, length), piece = Math.Min(3L << 20, length);
         nuint scratchBytes = (nuint)(chunk * queueDepth);
-        byte* scratch = (byte*)NativeMemory.AlignedAlloc(scratchBytes, 4096);
+        byte* scratch = (byte*)NativeMemory.AlignedAlloc(scratchBytes, (nuint)reader.Alignment);
         try
         {
             // Sequential: [mid - span/2, mid + span/2), destinations rotate over the scratch (contents are discarded).
@@ -270,22 +410,24 @@ public static unsafe class HardwareCalibration
             double seqRate = TimeReads(reader, seq);
             // Random: 3 MiB at 4 KiB-aligned offsets, spread over the file; no two adjacent (nothing merges).
             var rng = new Random(7);
-            var rnd = new List<Storage.FileExtent>();
+            var offsets = new List<long>();
             int count = (int)Math.Min(128, Math.Max(8, length / piece / 4));
             for (int i = 0; i < count; i++)
             {
-                long o = (long)(rng.NextDouble() * (length - piece)) / 4096 * 4096;
-                rnd.Add(new Storage.FileExtent(o, piece, (nint)(scratch + (i % queueDepth) * chunk)));
+                offsets.Add((long)(rng.NextDouble() * (length - piece)) / 4096 * 4096);
             }
-            rnd.Sort((a, b) => a.Offset.CompareTo(b.Offset));
-            for (int i = 1; i < rnd.Count; i++)
+            offsets.Sort();
+            for (int i = 1; i < offsets.Count; i++)
             {
-                if (rnd[i].Offset < rnd[i - 1].Offset + piece + 2 * 4096)
+                if (offsets[i] < offsets[i - 1] + piece + 2 * 4096)
                 {
-                    rnd.RemoveAt(i--);
+                    offsets.RemoveAt(i--);
                 }
             }
-            rnd = rnd.OrderBy(_ => rng.Next()).ToList();
+            // Destinations after the shuffle: the queueDepth reads in flight (consecutive in this order) never share
+            // a scratch buffer.
+            List<Storage.FileExtent> rnd = offsets.OrderBy(_ => rng.Next())
+                .Select((o, i) => new Storage.FileExtent(o, piece, (nint)(scratch + (i % queueDepth) * chunk))).ToList();
             double rndRate = TimeReads(reader, rnd);
             return (seqRate, rndRate, reader.Unbuffered);
         }

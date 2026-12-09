@@ -145,20 +145,41 @@ public sealed class Transformer : IDisposable
         }
     }
 
+    /// <summary>Disposes every block, the head and the owned resources, each even if an earlier one throws (an
+    /// expert store left behind would keep GiBs of arena, its reader threads and a file handle); the first exception
+    /// is rethrown at the end.</summary>
     public void Dispose()
     {
+        Exception? first = null;
+
+        void Run(IDisposable d)
+        {
+            try
+            {
+                d.Dispose();
+            }
+            catch (Exception e)
+            {
+                first ??= e;
+            }
+        }
+
         foreach (IAttentionBlock a in Attention)
         {
-            a.Dispose();
+            Run(a);
         }
         foreach (IBlockExecutor f in Ffn)
         {
-            f.Dispose();
+            Run(f);
         }
-        Head.Dispose();
+        Run(Head);
         foreach (IDisposable d in _owned)
         {
-            d.Dispose();
+            Run(d);
+        }
+        if (first is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(first);
         }
     }
 }
