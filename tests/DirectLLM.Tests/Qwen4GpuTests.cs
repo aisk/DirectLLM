@@ -17,7 +17,7 @@ public sealed class Qwen4GpuFixture : IDisposable
     public Engine Require()
     {
         GpuGate.Require();
-        Skip.If(_engine.Value == null, $"{TestModels.Qwen4Wide} not found");
+        TestModels.Require(TestModels.Qwen4Wide);
         Assert.Equal(ComputeBackend.Gpu, _engine.Value!.Backend);
         return _engine.Value!;
     }
@@ -40,52 +40,6 @@ public sealed class Qwen4GpuFixture : IDisposable
 [Trait("Category", "Model")]
 public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : IClassFixture<Qwen4GpuFixture>
 {
-    private static float MaxDiff(float[] a, float[] b) => a.Zip(b).Max(p => MathF.Abs(p.First - p.Second));
-
-    /// <summary>Mean KL(a || b) and top-1 agreement over the positions of two logits arrays.</summary>
-    private static (double MeanKl, double MaxKl, double Top1) Compare(float[] a, float[] b, int vocab, int from = 0)
-    {
-        int n = a.Length / vocab;
-        double sum = 0, max = 0;
-        int same = 0;
-        for (int t = from; t < n; t++)
-        {
-            double[] pa = LogitsParity.LogSoftmax(a.AsSpan(t * vocab, vocab));
-            double[] pb = LogitsParity.LogSoftmax(b.AsSpan(t * vocab, vocab));
-            double kl = 0;
-            int ia = 0, ib = 0;
-            for (int i = 0; i < vocab; i++)
-            {
-                kl += Math.Exp(pa[i]) * (pa[i] - pb[i]);
-                ia = pa[i] > pa[ia] ? i : ia;
-                ib = pb[i] > pb[ib] ? i : ib;
-            }
-            sum += kl;
-            max = Math.Max(max, kl);
-            same += ia == ib ? 1 : 0;
-        }
-        return (sum / (n - from), max, (double)same / (n - from));
-    }
-
-    private static string LongCorpus()
-    {
-        string path = Path.Combine(Path.GetTempPath(), "dllm-parity", "parity_corpus_x5.txt");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string all = string.Concat(Enumerable.Repeat(File.ReadAllText(TestModels.DataFile("parity_corpus.txt")), 5));
-        if (!File.Exists(path) || File.ReadAllText(path) != all)
-        {
-            File.WriteAllText(path, all);
-        }
-        return path;
-    }
-
-    private static int[] LongTokens(Engine e, int count)
-    {
-        int[] tokens = e.Tokenizer.Encode(File.ReadAllText(LongCorpus())).Take(count).ToArray();
-        Assert.Equal(count, tokens.Length);
-        return tokens;
-    }
-
     [SkippableFact]
     public void EveryLayerAndTheHeadRunOnTheGpu()
     {
@@ -97,7 +51,8 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     }
 
     /// <summary>2560 tokens in batches of 512 (dense to 2050, sparse after) against the CPU path, on F32 weights so
-    /// neither side quantizes activations (the CPU does for Q8_0 matrices, as llama.cpp; the GPU does not).</summary>
+    /// neither side quantizes activations (the CPU does for Q8_0 matrices, as llama.cpp; the GPU does not). Compared
+    /// chunk by chunk, so the logits are never all held (2.5 GB per side).</summary>
     [SkippableFact]
     public void MatchesTheCpuPath()
     {
@@ -107,14 +62,13 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
             new EngineOptions { ContextSize = 4096, BatchSize = 512, Backend = ComputeBackend.Gpu, Log = _ => { } });
         using Engine cpu = Engine.Load(TestModels.Qwen4WideF32,
             new EngineOptions { ContextSize = 4096, BatchSize = 512, Backend = ComputeBackend.Cpu });
-        int[] tokens = LongTokens(gpu, 2560);
+        int[] tokens = LongTokens(gpu, Qwen4ModelTests.LongPrompt);
         using Session g = gpu.CreateSession(), c = cpu.CreateSession();
-        float[] lg = g.EvalAll(tokens), lc = c.EvalAll(tokens);
         int vocab = gpu.Config.VocabSize, from = CpuQsaAttention.SparseFrom(gpu.Config.Qwen4!);
-        var dense = Compare(lc[..(from * vocab)], lg[..(from * vocab)], vocab);
-        var sparse = Compare(lc, lg, vocab, from);
-        output.WriteLine($"dense: KL mean {dense.MeanKl:E2} max {dense.MaxKl:E2} top-1 {dense.Top1:P2}; " +
-                         $"sparse: KL mean {sparse.MeanKl:E2} max {sparse.MaxKl:E2} top-1 {sparse.Top1:P2}");
+        LogitsDiff dense = new(vocab), sparse = new(vocab);
+        PairedEval.Run(t => c.EvalAll(t), t => g.EvalAll(t), tokens, Qwen4ModelTests.Chunk, vocab,
+            (pos, x, y) => (pos < from ? dense : sparse).Add(x, y));
+        output.WriteLine($"dense: {dense}; sparse: {sparse}");
         Assert.True(dense.MeanKl < 1e-7 && dense.Top1 >= 0.99, $"dense {dense}");
         Assert.True(sparse.MeanKl < 1e-7 && sparse.Top1 >= 0.99, $"sparse {sparse}");
     }
@@ -144,13 +98,16 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     }
 
     /// <summary>3072 tokens in batches of 512, as llama.cpp evaluates them (-b 3072, -ub 512): from position 2051
-    /// the QSA layers attend to the indexer's top 512 pools.</summary>
+    /// the QSA layers attend to the indexer's top 512 pools. Slow: the comparison holds 3072 x 248K logits (3 GB);
+    /// set DLLM_SLOW_TESTS=1.</summary>
+    [Trait("Category", "Slow")]
     [SkippableFact]
     public void SparseAttentionTeacherForcedLogits()
     {
+        Slow.Require();
         fixture.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4WideF32, 3072, 1, ComputeBackend.Gpu,
-            configure: o => o with { BatchSize = 512 }, corpus: LongCorpus());
+            configure: o => o with { BatchSize = 512 }, corpus: LongCorpusFile());
         Assert.True(r.Top1Agreement >= 0.99, r.ToString());
         Assert.True(r.MeanKl < 1e-5, r.ToString());
     }
@@ -163,14 +120,21 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Engine large = fixture.Require();
         using Engine small = Engine.Load(TestModels.Qwen4Wide,
             new EngineOptions { ContextSize = 4096, BatchSize = 64, Backend = ComputeBackend.Gpu, Log = _ => { } });
-        int[] tokens = LongTokens(large, 2560);
+        int[] tokens = LongTokens(large, Qwen4ModelTests.LongPrompt);
         using Session a = small.CreateSession(), b = large.CreateSession();
-        float[] la = a.EvalAll(tokens), lb = b.EvalAll(tokens);
         int vocab = large.Config.VocabSize;
-        var tail = Compare(lb, la, vocab, 2100);
-        output.WriteLine($"max |dlogit| {MaxDiff(la, lb)}; from 2100: KL mean {tail.MeanKl:E2} top-1 {tail.Top1:P2}");
-        Assert.True(MaxDiff(la, lb) < 2e-2f, $"max diff {MaxDiff(la, lb)}");
-        Assert.True(tail.Top1 >= 0.999, $"{tail}");
+        LogitsDiff all = new(vocab, kl: false), tail = new(vocab);
+        PairedEval.Run(t => b.EvalAll(t), t => a.EvalAll(t), tokens, Qwen4ModelTests.Chunk, vocab, (pos, x, y) =>
+        {
+            all.Add(x, y);
+            if (pos >= 2100)
+            {
+                tail.Add(x, y);
+            }
+        });
+        output.WriteLine($"all: {all}; from 2100: {tail}");
+        Assert.True(all.MaxAbs < 2e-2f, all.ToString());
+        Assert.True(tail.Top1 >= 0.999, tail.ToString());
     }
 
     /// <summary>A prompt sharing a prefix resumes from a checkpoint of the recurrent state and the n-gram conv history
@@ -192,7 +156,8 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Assert.True(reused is > 0 and <= 201, $"reused {reused}");
         using Session fresh = engine.CreateSession();
         float[] full = fresh.Sync(b, out _);
-        Assert.True(MaxDiff(full, incremental) < 1e-2f, $"max diff {MaxDiff(full, incremental)}");
+        float diff = LogitsDiff.MaxAbsDiff(full, incremental);
+        Assert.True(diff < 1e-2f, $"max diff {diff}");
     }
 
     /// <summary>Decode steps one token at a time give the logits of the prompt evaluated in one batch.</summary>
@@ -210,9 +175,9 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         {
             s.EvalAll(tokens.AsSpan(t, 1).ToArray()).CopyTo(steps, t * vocab);
         }
-        var r = Compare(batch, steps, vocab);
-        output.WriteLine($"KL mean {r.MeanKl:E2} max {r.MaxKl:E2} top-1 {r.Top1:P2}; max |dlogit| {MaxDiff(batch, steps)}");
-        Assert.True(r.MeanKl < 1e-4 && r.Top1 >= 0.97, $"{r}");
+        LogitsDiff r = new LogitsDiff(vocab).AddAll(batch, steps);
+        output.WriteLine(r.ToString());
+        Assert.True(r.MeanKl < 1e-4 && r.Top1 >= 0.97, r.ToString());
     }
 
     /// <summary>Half the layers on the GPU, the rest (and the head) on the CPU.</summary>
@@ -227,9 +192,9 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Assert.Equal(4, half.Placement!.GpuLayers);
         int[] tokens = LongTokens(full, 300);
         using Session a = full.CreateSession(), b = half.CreateSession();
-        var r = Compare(a.EvalAll(tokens), b.EvalAll(tokens), full.Config.VocabSize);
-        output.WriteLine($"KL mean {r.MeanKl:E2} max {r.MaxKl:E2} top-1 {r.Top1:P2}");
-        Assert.True(r.MeanKl < 1e-4 && r.Top1 >= 0.95, $"{r}");
+        LogitsDiff r = new LogitsDiff(full.Config.VocabSize).AddAll(a.EvalAll(tokens), b.EvalAll(tokens));
+        output.WriteLine(r.ToString());
+        Assert.True(r.MeanKl < 1e-4 && r.Top1 >= 0.95, r.ToString());
     }
 
     /// <summary>The plan counts the hyper-connection and indexer weights (BF16 widened to F32), the QSA layers' K/V
@@ -252,6 +217,22 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Assert.Equal((long)plan.KvBytes, s.Kv.Bytes);
         Assert.Contains("n-gram table", plan.Describe(), StringComparison.Ordinal);
     }
+
+    /// <summary>The tiny CPU model's 8-wide residual is below the GPU kernels' row granularity: a GPU request fails
+    /// with the reason, auto falls back to the CPU.</summary>
+    [SkippableFact]
+    public void TheTinyModelIsTooNarrowForTheGpu()
+    {
+        GpuGate.Require();
+        TestModels.Require(TestModels.Qwen4Tiny);
+        var e = Assert.Throws<NotSupportedException>(() => Engine.Load(TestModels.Qwen4Tiny,
+            new EngineOptions { ContextSize = 256, BatchSize = 64, Backend = ComputeBackend.Gpu, Log = _ => { } }));
+        Assert.Contains("is not a multiple of 32", e.Message, StringComparison.Ordinal);
+        using Engine auto = Engine.Load(TestModels.Qwen4Tiny,
+            new EngineOptions { ContextSize = 256, BatchSize = 64, Backend = ComputeBackend.Auto, Log = _ => { } });
+        Assert.Equal(ComputeBackend.Cpu, auto.Backend);
+    }
+
     /// <summary>Qwen4-35B-A3B Q4_K_M with the default placement (every layer on the GPU, VRAM expert cache) against
     /// llama.cpp on the CPU. Slow: set DLLM_SLOW_TESTS=1.</summary>
     [Trait("Category", "Slow")]
@@ -275,7 +256,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Slow.Require();
         GpuGate.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 3072, 1, ComputeBackend.Gpu,
-            configure: o => o with { BatchSize = 512 }, corpus: LongCorpus());
+            configure: o => o with { BatchSize = 512 }, corpus: LongCorpusFile());
         Assert.True(r.Top1Agreement >= 0.9, r.ToString());
         Assert.True(r.MedianKl < 2e-3, r.ToString());
         Assert.True(r.MeanKl < 0.1, r.ToString());

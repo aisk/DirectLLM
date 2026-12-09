@@ -89,7 +89,7 @@ public sealed class Qwen4Fixture : IDisposable
 
     public Engine Require()
     {
-        Skip.If(_engine.Value == null, $"{TestModels.Qwen4Tiny} not found");
+        TestModels.Require(TestModels.Qwen4Tiny);
         return _engine.Value!;
     }
 
@@ -108,21 +108,12 @@ public sealed class Qwen4Fixture : IDisposable
 [Trait("Category", "Model")]
 public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : IClassFixture<Qwen4Fixture>
 {
-    private static float MaxDiff(float[] a, float[] b) => a.Zip(b).Max(p => MathF.Abs(p.First - p.Second));
+    /// <summary>Tokens past the dense range (2050) for the long-prompt tests.</summary>
+    internal const int LongPrompt = 2560;
 
-    /// <summary>A corpus long enough for 3072 tokens: the parity corpus five times.</summary>
-    private static string LongCorpus()
-    {
-        string path = Path.Combine(Path.GetTempPath(), "dllm-parity", "parity_corpus_x5.txt");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string text = File.ReadAllText(TestModels.DataFile("parity_corpus.txt"));
-        string all = string.Concat(Enumerable.Repeat(text, 5));
-        if (!File.Exists(path) || File.ReadAllText(path) != all)
-        {
-            File.WriteAllText(path, all);
-        }
-        return path;
-    }
+    /// <summary>Long prompts are evaluated in chunks of this many tokens (a multiple of both batch sizes used), so
+    /// only one chunk of logits per session is alive.</summary>
+    internal const int Chunk = 512;
 
     [SkippableFact]
     public void ConfigAndLayers()
@@ -202,12 +193,15 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     /// <summary>3072 tokens: from position 2051 the QSA layers attend only to the indexer's top 512 pools. llama.cpp
     /// evaluates in micro-batches of 512 (-b 3072, default -ub 512) and so do we: llama.cpp's sparse selection depends
     /// on the batch split (ggml-org/llama.cpp#33751), ours does not (<see cref="BatchSplitDoesNotChangeTheLogits"/>).
-    /// Measured: KL mean 2.7e-6, top-1 99.9%; the f16 indexer cache makes near-tied pools flip.</summary>
+    /// Measured: KL mean 2.7e-6, top-1 99.9%; the f16 indexer cache makes near-tied pools flip. Slow: the comparison
+    /// holds 3072 x 248K logits (3 GB); set DLLM_SLOW_TESTS=1.</summary>
+    [Trait("Category", "Slow")]
     [SkippableFact]
     public void SparseAttentionTeacherForcedLogits()
     {
+        Slow.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4TinyNoPle, 3072, 1,
-            configure: o => o with { BatchSize = 512 }, corpus: LongCorpus());
+            configure: o => o with { BatchSize = 512 }, corpus: LongCorpusFile());
         Assert.True(r.Top1Agreement >= 0.99, r.ToString());
         Assert.True(r.MeanKl < 1e-4, r.ToString());
     }
@@ -218,39 +212,20 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     {
         Engine small = fixture.Require();
         using Engine large = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions { ContextSize = 4096, BatchSize = 512 });
-        int[] tokens = small.Tokenizer.Encode(File.ReadAllText(LongCorpus())).Take(2560).ToArray();
-        Assert.Equal(2560, tokens.Length);
+        int[] tokens = LongTokens(small, LongPrompt);
         using Session a = small.CreateSession(), b = large.CreateSession();
-        float[] la = a.EvalAll(tokens), lb = b.EvalAll(tokens);
         int vocab = small.Config.VocabSize;
-        float tailDiff = MaxDiff(la[(2100 * vocab)..], lb[(2100 * vocab)..]);
-        output.WriteLine($"max |dlogit| over all positions {MaxDiff(la, lb)}, from 2100 {tailDiff}");
-        Assert.True(MaxDiff(la, lb) < 1e-3f, $"max diff {MaxDiff(la, lb)}");
-    }
-
-    /// <summary>Below the sparse range the QSA layers are dense attention.</summary>
-    [SkippableFact]
-    public void ForcedDenseMatchesBelowTheBudget()
-    {
-        Engine engine = fixture.Require();
-        int[] tokens = engine.Tokenizer.Encode(File.ReadAllText(LongCorpus())).Take(2560).ToArray();
-        using Session s = engine.CreateSession();
-        float[] sparse = s.EvalAll(tokens);
-        float[] dense;
-        try
+        LogitsDiff all = new(vocab, kl: false), tail = new(vocab, kl: false);
+        PairedEval.Run(t => a.EvalAll(t), t => b.EvalAll(t), tokens, Chunk, vocab, (pos, x, y) =>
         {
-            CpuQsaAttention.ForceDense = true;
-            s.Clear();
-            dense = s.EvalAll(tokens);
-        }
-        finally
-        {
-            CpuQsaAttention.ForceDense = false;
-        }
-        int vocab = engine.Config.VocabSize, from = CpuQsaAttention.SparseFrom(engine.Config.Qwen4!);
-        Assert.Equal(0f, MaxDiff(sparse[..(from * vocab)], dense[..(from * vocab)]));
-        // Past it the selection drops pools: the logits move.
-        Assert.True(MaxDiff(sparse[(from * vocab)..], dense[(from * vocab)..]) > 1e-4f);
+            all.Add(x, y);
+            if (pos >= 2100)
+            {
+                tail.Add(x, y);
+            }
+        });
+        output.WriteLine($"all: {all}; from 2100: {tail}");
+        Assert.True(all.MaxAbs < 1e-3f, all.ToString());
     }
 
     /// <summary>A prompt sharing a prefix resumes from a checkpoint of the recurrent and n-gram state (and the QSA
@@ -269,23 +244,8 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         Assert.True(reused is > 0 and <= 201, $"reused {reused}");
         using Session fresh = engine.CreateSession();
         float[] full = fresh.Sync(b, out _);
-        Assert.True(MaxDiff(full, incremental) < 1e-3f, $"max diff {MaxDiff(full, incremental)}");
-    }
-
-    /// <summary>The tiny model's 8-wide residual is below the GPU kernels' row granularity: a GPU request fails
-    /// with the reason, auto falls back to the CPU (<see cref="Qwen4GpuTests"/> runs a GPU-sized one).</summary>
-    [SkippableFact]
-    [Trait("Category", "Gpu")]
-    public void TooNarrowForTheGpu()
-    {
-        TestModels.Require(TestModels.Qwen4Tiny);
-        GpuGate.Require();
-        var e = Assert.Throws<NotSupportedException>(() => Engine.Load(TestModels.Qwen4Tiny,
-            new EngineOptions { ContextSize = 256, BatchSize = 64, Backend = ComputeBackend.Gpu, Log = _ => { } }));
-        Assert.Contains("is not a multiple of 32", e.Message, StringComparison.Ordinal);
-        using Engine auto = Engine.Load(TestModels.Qwen4Tiny,
-            new EngineOptions { ContextSize = 256, BatchSize = 64, Backend = ComputeBackend.Auto, Log = _ => { } });
-        Assert.Equal(ComputeBackend.Cpu, auto.Backend);
+        float diff = LogitsDiff.MaxAbsDiff(full, incremental);
+        Assert.True(diff < 1e-3f, $"max diff {diff}");
     }
 
     /// <summary>Qwen4-35B-A3B Q4_K_M (bartowski) on the CPU against llama.cpp on the CPU. Slow (the file is 37 GB and
@@ -300,5 +260,53 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         Assert.True(r.Top1Agreement >= 0.92, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
         Assert.True(r.MeanKl < 0.1, r.ToString());
+    }
+}
+
+/// <summary><see cref="CpuQsaAttention.ForceDense"/> is a process-wide switch that the GPU blocks read as well: this
+/// class runs in the non-parallel <see cref="ProcessStaticsCollection"/>.</summary>
+[Collection(ProcessStaticsCollection.Name)]
+[Trait("Category", "Model")]
+public class Qwen4ForceDenseTests(Qwen4Fixture fixture) : IClassFixture<Qwen4Fixture>
+{
+    /// <summary>Below the sparse range the QSA layers are dense attention.</summary>
+    [SkippableFact]
+    public void ForcedDenseMatchesBelowTheBudget()
+    {
+        Engine engine = fixture.Require();
+        int[] tokens = LongTokens(engine, Qwen4ModelTests.LongPrompt);
+        using Session sparse = engine.CreateSession(), dense = engine.CreateSession();
+        int vocab = engine.Config.VocabSize, from = CpuQsaAttention.SparseFrom(engine.Config.Qwen4!);
+        LogitsDiff below = new(vocab, kl: false), past = new(vocab, kl: false);
+        PairedEval.Run(t => sparse.EvalAll(t), t =>
+        {
+            try
+            {
+                CpuQsaAttention.ForceDense = true;
+                return dense.EvalAll(t);
+            }
+            finally
+            {
+                CpuQsaAttention.ForceDense = false;
+            }
+        }, tokens, Qwen4ModelTests.Chunk, vocab, (pos, x, y) => (pos < from ? below : past).Add(x, y));
+        Assert.Equal(0f, below.MaxAbs);
+        // Past it the selection drops pools: the logits move.
+        Assert.True(past.MaxAbs > 1e-4f, past.ToString());
+    }
+}
+
+/// <summary>The models of tools\gen-test-models.ps1 exist. Without them this skips (naming the script), and with
+/// DLLM_REQUIRE_TEST_MODELS=1 it fails, as do the tests that need them.</summary>
+[Trait("Category", "Model")]
+public class GeneratedTestModelTests
+{
+    [SkippableFact]
+    public void GeneratedModelsArePresent()
+    {
+        foreach (string path in TestModels.Generated)
+        {
+            TestModels.Require(path);
+        }
     }
 }
