@@ -1,0 +1,152 @@
+using DirectLLM.Gguf;
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+
+namespace DirectLLM.Runtime;
+
+/// <summary>Bytes per tensor class, read from GGUF headers only (no weights are touched). GPU sizes include the
+/// weight arena's padding (<see cref="GpuArena.Footprint"/>), so they match what the GPU blocks allocate.</summary>
+public sealed record ModelInventory
+{
+    public required ModelConfig Config { get; init; }
+
+    /// <summary>Attention weights + norms per layer (GPU footprint).</summary>
+    public required ulong[] AttentionBytes { get; init; }
+
+    /// <summary>Dense FFN weights + norm per layer (GPU footprint; 0 for MoE).</summary>
+    public required ulong[] FfnBytes { get; init; }
+
+    /// <summary>MoE norm + router per layer (GPU footprint; 0 for dense).</summary>
+    public required ulong[] MoeSharedBytes { get; init; }
+
+    /// <summary>Bytes of one routed expert (gate + up + down) per layer, in the file.</summary>
+    public required ulong[] ExpertBytes { get; init; }
+
+    /// <summary>VRAM slot stride of one expert per layer (<see cref="ExpertSlotLayout.SlotBytes"/>).</summary>
+    public required ulong[] ExpertSlotBytes { get; init; }
+
+    /// <summary>Whether the GPU expert kernels support each layer's expert types.</summary>
+    public required bool[] ExpertGpuSupported { get; init; }
+
+    /// <summary>Output head tensor (output.weight, or token_embd when tied) bytes and rows.</summary>
+    public required ulong HeadTensorBytes { get; init; }
+
+    public required int HeadRows { get; init; }
+
+    public required ulong EmbeddingBytes { get; init; }
+
+    public required ulong FileBytes { get; init; }
+
+    /// <summary>Weight-arena requests (raw tensor bytes, in upload order) per layer: attention, then dense FFN or MoE
+    /// norm + router. With <see cref="HeadArenaRequests"/> the solver simulates the arena
+    /// (<see cref="GpuArena.Simulate"/>) instead of summing <see cref="AttentionBytes"/> etc., which counts the
+    /// space wasted at the end of each 1 GiB chunk. Null: sum the footprints.</summary>
+    public ulong[][]? LayerArenaRequests { get; init; }
+
+    /// <summary>Arena requests of the output head (output_norm, matrix), uploaded after every layer.</summary>
+    public ulong[]? HeadArenaRequests { get; init; }
+
+    /// <summary>Whether the output head's matrix type has a GPU kernel.</summary>
+    public bool HeadGpuSupported { get; init; } = true;
+
+    public int Layers => Config.LayerCount;
+
+    /// <summary>VRAM of the weight arena holding the first <paramref name="gpuLayers"/> layers (and the head):
+    /// simulated chunking when the request lists are known, else the sum of footprints.</summary>
+    public ulong ArenaBytes(int gpuLayers, bool withHead)
+    {
+        if (LayerArenaRequests is { } layers && HeadArenaRequests is { } head)
+        {
+            if (gpuLayers == 0 && !withHead)
+            {
+                return 0;
+            }
+            IEnumerable<ulong> requests = layers.Take(gpuLayers).SelectMany(r => r);
+            return GpuArena.Simulate(withHead ? requests.Concat(head) : requests);
+        }
+        ulong w = 0;
+        for (int i = 0; i < gpuLayers; i++)
+        {
+            w += AttentionBytes[i] + FfnBytes[i] + MoeSharedBytes[i];
+        }
+        if (withHead)
+        {
+            w += GpuArena.Footprint(HeadTensorBytes) + GpuArena.Footprint((ulong)Config.EmbeddingLength * 4);
+        }
+        return w;
+    }
+
+    /// <summary>The head's VRAM besides its arena weights: the normalized-rows and logits buffers.</summary>
+    public ulong HeadBufferBytes(int maxBatch)
+    {
+        int rows = Math.Min(32, Math.Max(1, maxBatch));
+        return (ulong)rows * (ulong)Config.EmbeddingLength * 4 + (ulong)rows * (ulong)HeadRows * 4;
+    }
+
+    public ulong TotalExpertBytes => (ulong)Config.ExpertCount * ExpertBytes.Aggregate(0UL, (s, b) => s + b);
+
+    public static ModelInventory FromGguf(GgufFile f)
+    {
+        ModelConfig c = ModelConfig.FromGguf(f);
+        int n = c.LayerCount;
+        var attn = new ulong[n];
+        var ffn = new ulong[n];
+        var moe = new ulong[n];
+        var expert = new ulong[n];
+        var slot = new ulong[n];
+        var supported = new bool[n];
+        var requests = new ulong[n][];
+        for (int i = 0; i < n; i++)
+        {
+            attn[i] = GpuAttnBlock.WeightBytes(f, i);
+            requests[i] = GpuAttnBlock.ArenaRequests(f, c, i)
+                .Concat(c.IsMoe ? GpuMoeBlock.ArenaRequests(f, c, i) : GpuFfnBlock.ArenaRequests(f, c, i)).ToArray();
+            if (c.IsMoe)
+            {
+                moe[i] = GpuMoeBlock.SharedWeightBytes(f, i);
+                ExpertSlotLayout l = ExpertSlotLayout.Of(f, i, c);
+                expert[i] = l.Bytes;
+                slot[i] = l.SlotBytes;
+                supported[i] = l.GpuSupported(c);
+            }
+            else
+            {
+                ffn[i] = GpuFfnBlock.WeightBytes(f, i);
+            }
+        }
+        GgufTensor head = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
+        return new ModelInventory
+        {
+            Config = c,
+            AttentionBytes = attn,
+            FfnBytes = ffn,
+            MoeSharedBytes = moe,
+            ExpertBytes = expert,
+            ExpertSlotBytes = slot,
+            ExpertGpuSupported = supported,
+            HeadTensorBytes = (ulong)head.ByteSize,
+            HeadRows = checked((int)head.Ne(1)),
+            EmbeddingBytes = (ulong)f.GetTensor("token_embd.weight").ByteSize,
+            FileBytes = (ulong)new FileInfo(f.Path).Length,
+            LayerArenaRequests = requests,
+            HeadArenaRequests = GpuOutputHead.ArenaRequests(f, c).ToArray(),
+            HeadGpuSupported = GpuOutputHead.Supported(f, c),
+        };
+    }
+
+    /// <summary>Output head VRAM: weights, norm and the logits/normalized-row buffers (as <see cref="GpuOutputHead"/>).</summary>
+    public ulong HeadGpuBytes(int maxBatch)
+    {
+        int rows = Math.Min(32, Math.Max(1, maxBatch));
+        return GpuArena.Footprint(HeadTensorBytes) + GpuArena.Footprint((ulong)Config.EmbeddingLength * 4) +
+               (ulong)rows * (ulong)Config.EmbeddingLength * 4 + (ulong)rows * (ulong)HeadRows * 4;
+    }
+
+    /// <summary>Largest expert (gate + up + down) of any layer: the host arena's slot size.</summary>
+    public ulong MaxExpertBytes => ExpertBytes.Length > 0 ? ExpertBytes.Max() : 0;
+
+    /// <summary>Weight bytes read per decoded token by layer <paramref name="i"/> (attention + dense FFN or router +
+    /// k experts).</summary>
+    public ulong ActiveBytes(int i) => AttentionBytes[i] + FfnBytes[i] + MoeSharedBytes[i] +
+                                       (ulong)Config.ExpertUsedCount * ExpertBytes[i];
+}
