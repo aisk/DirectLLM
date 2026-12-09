@@ -501,16 +501,19 @@ public class PlannerTests
     }
 
     [Fact]
-    public void EnvironmentOverridesTheDmlAttentionMode()
+    public void EnvironmentSetsTheDmlAttentionModeOnlyWhenTheOptionsLeaveItAuto()
     {
-        var p = new PlacementOptions { DmlAttention = DmlAttentionMode.Off };
+        var p = new PlacementOptions();
         Assert.Same(p, ModelBuilder.Options.WithEnvironment(p, (null, 0)));
         PlacementOptions on = ModelBuilder.Options.WithEnvironment(p, ("on", 2048));
         Assert.Equal(DmlAttentionMode.On, on.DmlAttention);
         Assert.Equal(2048, on.DmlAttentionMinKeys);
-        PlacementOptions auto = ModelBuilder.Options.WithEnvironment(p, ("auto", 0));
-        Assert.Equal(DmlAttentionMode.Auto, auto.DmlAttention);
-        Assert.Equal(DmlAttention.DefaultMinKeys, auto.DmlAttentionMinKeys);
+        PlacementOptions off = ModelBuilder.Options.WithEnvironment(p, ("off", 0));
+        Assert.Equal(DmlAttentionMode.Off, off.DmlAttention);
+        Assert.Equal(DmlAttention.DefaultMinKeys, off.DmlAttentionMinKeys);
+        // An explicit mode (the command line) wins over the variable.
+        var explicitOff = new PlacementOptions { DmlAttention = DmlAttentionMode.Off };
+        Assert.Same(explicitOff, ModelBuilder.Options.WithEnvironment(explicitOff, ("on", 2048)));
     }
 
     [Fact]

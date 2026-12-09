@@ -30,10 +30,10 @@ public static class ModelBuilder
 
         public Action<string>? Log { get; init; }
 
-        /// <summary><paramref name="placement"/> with the DLLM_DML_ATTENTION override (mode "auto" / "on" / "off",
-        /// and a minimum key count when it was a number) applied.</summary>
+        /// <summary><paramref name="placement"/> with DLLM_DML_ATTENTION (mode "auto" / "on" / "off", and a minimum key
+        /// count when it was a number) applied when the options leave the mode at auto: an explicit mode wins.</summary>
         public static PlacementOptions WithEnvironment(PlacementOptions placement, (string? Mode, int MinKeys) env) =>
-            env.Mode is null
+            env.Mode is null || placement.DmlAttention != DmlAttentionMode.Auto
                 ? placement
                 : placement with
                 {

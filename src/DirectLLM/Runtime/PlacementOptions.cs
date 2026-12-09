@@ -58,7 +58,7 @@ public sealed record PlacementOptions
     /// the SSD.</summary>
     public long RamBudget { get; init; }
 
-    /// <summary>DirectML prefill attention (see <see cref="DmlAttentionMode"/>; DLLM_DML_ATTENTION overrides it).</summary>
+    /// <summary>DirectML prefill attention (see <see cref="DmlAttentionMode"/>; DLLM_DML_ATTENTION applies when this is auto).</summary>
     public DmlAttentionMode DmlAttention { get; init; } = DmlAttentionMode.Auto;
 
     /// <summary>Smallest key count (pos0 + n) of a prefill batch that uses DirectML attention.</summary>
