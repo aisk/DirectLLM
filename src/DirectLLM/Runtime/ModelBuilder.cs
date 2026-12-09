@@ -69,26 +69,28 @@ public static class ModelBuilder
         return backend == ComputeBackend.Gpu && gpuLayers != 0;
     }
 
-    /// <summary>Plans without loading weights, the way a build with these options would: on the GPU (a device of the
-    /// configured adapter, after the VRAM hog) when <paramref name="gpu"/>, else the CPU-only plan.</summary>
+    /// <summary>Probes and plans without loading weights, the way a build with these options would: on the GPU (a
+    /// device of the configured adapter, after the VRAM hog) when <paramref name="gpu"/>, else the CPU-only plan. The
+    /// plan is solved when <see cref="PlanReport.Plan"/> is read.</summary>
     public static PlanReport Plan(GgufFile file, Options options, bool gpu)
     {
         if (!gpu)
         {
             return PlanCpu(file, options);
         }
-        using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = options.Placement.AdapterIndex });
-        using IDisposable? hog = options.Placement.VramHog > 0 ? device.HoldVideoMemory((ulong)options.Placement.VramHog) : null;
+        PlacementOptions po = options.Placement;
+        using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = po.AdapterIndex });
+        using IDisposable? hog = po.VramHog > 0 ? device.HoldVideoMemory((ulong)po.VramHog) : null;
         return Plan(file, options, device);
     }
 
-    /// <summary>Probes <paramref name="device"/> (after any hog it holds) and plans the GPU placement.</summary>
+    /// <summary>Probes <paramref name="device"/> (after any hog it holds) for the GPU placement.</summary>
     public static PlanReport Plan(GgufFile file, Options options, GpuDevice device)
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path);
-        return new PlanReport(inventory, hw, PlacementSolver.Solve(inventory, hw, options.PlanOptions));
+        return new PlanReport(inventory, hw, options.PlanOptions);
     }
 
     /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
@@ -96,7 +98,7 @@ public static class ModelBuilder
     {
         var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = HardwareInfo.Probe(null, options.Threads, file.Path);
-        return new PlanReport(inventory, hw, PlacementSolver.Solve(inventory, hw, options.CpuPlanOptions));
+        return new PlanReport(inventory, hw, options.CpuPlanOptions);
     }
 
     /// <summary>Plans and builds with GPU layers. Returns null when the plan puts nothing on the GPU or (with
