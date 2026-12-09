@@ -12,31 +12,6 @@ namespace DirectLLM.Cli;
 
 public static class Program
 {
-    private static readonly Option<string> Model = new("--model", "-m") { Description = "Path to a GGUF model", Required = true };
-    private static readonly Option<int> Threads = new("--threads", "-t") { Description = "CPU threads (default: physical cores)" };
-    private static readonly Option<int> Ctx = new("--ctx", "-c") { Description = "Context size in tokens", DefaultValueFactory = _ => 4096 };
-    private static readonly Option<int> Batch = new("--batch", "-b") { Description = "Prefill batch size", DefaultValueFactory = _ => 256 };
-    private static readonly Option<float?> Temp = new("--temp") { Description = "Temperature (0 = greedy)" };
-    private static readonly Option<int?> TopK = new("--top-k") { Description = "Top-k (0 = off)" };
-    private static readonly Option<float?> TopP = new("--top-p") { Description = "Top-p (1 = off)" };
-    private static readonly Option<float?> MinP = new("--min-p") { Description = "Min-p (0 = off)" };
-    private static readonly Option<float> RepeatPenalty = new("--repeat-penalty") { DefaultValueFactory = _ => 1.0f };
-    private static readonly Option<float> FreqPenalty = new("--frequency-penalty") { DefaultValueFactory = _ => 0f };
-    private static readonly Option<float> PresencePenalty = new("--presence-penalty") { DefaultValueFactory = _ => 0f };
-    private static readonly Option<int?> Seed = new("--seed", "-s") { Description = "RNG seed" };
-    private static readonly Option<bool> NoThink = new("--no-think") { Description = "Disable Qwen3 thinking (empty think block)" };
-    private static readonly Option<ComputeBackend> BackendOpt = new("--backend") { Description = "auto, cpu or gpu", DefaultValueFactory = _ => ComputeBackend.Auto };
-    private static readonly Option<int> GpuLayersOpt = new("--gpu-layers", "-ngl") { Description = "Layers on the GPU, from the first (-1 = all that fit)", DefaultValueFactory = _ => -1 };
-    private static readonly Option<int> AdapterOpt = new("--adapter") { Description = "DXGI adapter index (-1 = first hardware GPU)", DefaultValueFactory = _ => -1 };
-    private static readonly Option<double> HogOpt = new("--hog") { Description = "Occupy this many GiB of VRAM first (simulate a smaller card)" };
-    private static readonly Option<string> ExpertsOpt = new("--experts") { Description = "MoE experts of GPU layers: auto, resident, cache or cpu", DefaultValueFactory = _ => "auto" };
-    private static readonly Option<int> ExpertSlotsOpt = new("--expert-slots") { Description = "Cap on VRAM expert cache slots (0 = as many as fit)" };
-    private static readonly Option<ExpertMissPolicy> MissOpt = new("--miss") { Description = "Expert cache misses in decode: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Cpu };
-    private static readonly Option<ExpertMissPolicy> PrefillMissOpt = new("--prefill-miss") { Description = "Expert cache misses in prefill: upload or cpu", DefaultValueFactory = _ => ExpertMissPolicy.Upload };
-    private static readonly Option<string?> RamBudgetOpt = new("--ram-budget") { Description = "Host RAM for the MoE expert arena, e.g. 4G or 512M (selects the arena; simulates a smaller machine)" };
-    private static readonly Option<ExpertSource> ExpertSourceOpt = new("--expert-source") { Description = "Host copy of MoE experts: auto, mmap (page cache) or arena (RAM budget + unbuffered SSD reads)", DefaultValueFactory = _ => ExpertSource.Auto };
-    private static readonly Option<PrefetchMode> PrefetchOpt = new("--prefetch") { Description = "Read the next layer's predicted experts ahead into the arena: auto, on or off", DefaultValueFactory = _ => PrefetchMode.Auto };
-
     public static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
@@ -56,10 +31,10 @@ public static class Program
     private static Command InspectCommand()
     {
         var all = new Option<bool>("--all") { Description = "List every tensor" };
-        var cmd = new Command("inspect", "Print GGUF metadata and tensors") { Model, all };
+        var cmd = new Command("inspect", "Print GGUF metadata and tensors") { CliOptions.Model, all };
         cmd.SetAction(r =>
         {
-            using GgufFile f = GgufFile.Open(r.GetValue(Model)!);
+            using GgufFile f = GgufFile.Open(r.GetValue(CliOptions.Model)!);
             Console.WriteLine($"GGUF v{f.Version}, {f.Tensors.Count} tensors, {f.Metadata.Count} metadata keys, alignment {f.Alignment}, data at {f.DataOffset}");
             foreach (string k in f.MetadataKeys)
             {
@@ -97,10 +72,10 @@ public static class Program
         var prompt = new Option<string>("--prompt", "-p") { Required = true };
         var noSpecial = new Option<bool>("--no-parse-special");
         var ids = new Option<bool>("--ids") { Description = "Print only the id list" };
-        var cmd = new Command("tokenize", "Tokenize a prompt") { Model, prompt, noSpecial, ids };
+        var cmd = new Command("tokenize", "Tokenize a prompt") { CliOptions.Model, prompt, noSpecial, ids };
         cmd.SetAction(r =>
         {
-            using GgufFile f = GgufFile.Open(r.GetValue(Model)!);
+            using GgufFile f = GgufFile.Open(r.GetValue(CliOptions.Model)!);
             BpeTokenizer tok = BpeTokenizer.FromGguf(f);
             List<int> t = tok.Encode(r.GetValue(prompt)!, !r.GetValue(noSpecial));
             if (r.GetValue(ids))
@@ -117,71 +92,16 @@ public static class Program
         return cmd;
     }
 
-    /// <summary>The device options shared by every command that loads a model.</summary>
-    private static readonly Option[] DeviceOptions = [BackendOpt, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt, PrefillMissOpt, RamBudgetOpt, ExpertSourceOpt, PrefetchOpt];
-
-    private static long ParseSize(string? s) => ByteSize.Parse(s);
-
-    private static ExpertMode? ParseExperts(string? s) => s?.ToLowerInvariant() switch
-    {
-        null or "" or "auto" => null,
-        "resident" => ExpertMode.Resident,
-        "cache" => ExpertMode.Cache,
-        "cpu" => ExpertMode.Cpu,
-        _ => throw new ArgumentException($"--experts: expected auto, resident, cache or cpu, got '{s}'"),
-    };
-
-    private static EngineOptions DeviceEngineOptions(ParseResult r, EngineOptions options) => options with
-    {
-        Backend = r.GetValue(BackendOpt),
-        GpuLayers = r.GetValue(GpuLayersOpt),
-        AdapterIndex = r.GetValue(AdapterOpt),
-        VramHog = (long)(r.GetValue(HogOpt) * (1L << 30)),
-        ExpertMode = ParseExperts(r.GetValue(ExpertsOpt)),
-        MaxExpertSlots = r.GetValue(ExpertSlotsOpt),
-        DecodeMissPolicy = r.GetValue(MissOpt),
-        PrefillMissPolicy = r.GetValue(PrefillMissOpt),
-        RamBudget = ParseSize(r.GetValue(RamBudgetOpt)),
-        ExpertSource = r.GetValue(ExpertSourceOpt),
-        Prefetch = r.GetValue(PrefetchOpt),
-    };
-
-    private static Command WithDeviceOptions(Command cmd)
-    {
-        foreach (Option o in DeviceOptions)
-        {
-            cmd.Options.Add(o);
-        }
-        return cmd;
-    }
-
     private static Engine LoadEngine(ParseResult r)
     {
         var sw = Stopwatch.StartNew();
-        var engine = Engine.Load(r.GetValue(Model)!, DeviceEngineOptions(r, new EngineOptions
-        {
-            ContextSize = r.GetValue(Ctx),
-            Threads = r.GetValue(Threads),
-            BatchSize = r.GetValue(Batch),
-        }));
+        var engine = Engine.Load(r.GetValue(CliOptions.Model)!, CliOptions.ToEngineOptions(r));
         ModelConfig c = engine.Config;
         Console.Error.WriteLine($"Loaded {c.Name} ({c.Architecture}, {c.LayerCount} layers, n_embd {c.EmbeddingLength}" +
             (c.IsMoe ? $", {c.ExpertCount} experts top-{c.ExpertUsedCount}" : "") +
             $") in {sw.Elapsed.TotalSeconds:F2}s, ctx {engine.ContextSize}, {engine.DeviceSummary}");
         return engine;
     }
-
-    private static SamplingOptions Sampling(ParseResult r, SamplingOptions defaults) => defaults with
-    {
-        Temperature = r.GetValue(Temp) ?? defaults.Temperature,
-        TopK = r.GetValue(TopK) ?? defaults.TopK,
-        TopP = r.GetValue(TopP) ?? defaults.TopP,
-        MinP = r.GetValue(MinP) ?? defaults.MinP,
-        RepeatPenalty = r.GetValue(RepeatPenalty),
-        FrequencyPenalty = r.GetValue(FreqPenalty),
-        PresencePenalty = r.GetValue(PresencePenalty),
-        Seed = r.GetValue(Seed) ?? defaults.Seed,
-    };
 
     private static Command RunCommand()
     {
@@ -190,7 +110,8 @@ public static class Program
         var raw = new Option<bool>("--raw") { Description = "Do not apply the chat template" };
         var system = new Option<string?>("--system") { Description = "System prompt (chat mode)" };
         var showTop = new Option<int>("--show-top") { Description = "Print the top N candidates after the prompt (debug)" };
-        var cmd = WithDeviceOptions(new Command("run", "Generate from one prompt") { Model, prompt, n, raw, system, showTop, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink });
+        var cmd = CliOptions.WithDeviceOptions(CliOptions.With(new Command("run", "Generate from one prompt")
+            { CliOptions.Model, prompt, n, raw, system, showTop, CliOptions.Threads, CliOptions.Ctx, CliOptions.Batch }, CliOptions.Sampling));
         cmd.SetAction((r, ct) =>
         {
             using Engine engine = LoadEngine(r);
@@ -208,7 +129,7 @@ public static class Program
                 };
             }
             bool isRaw = r.GetValue(raw);
-            bool think = !r.GetValue(NoThink);
+            bool think = !r.GetValue(CliOptions.NoThink);
             List<int> tokens;
             if (isRaw)
             {
@@ -224,7 +145,7 @@ public static class Program
                 messages.Add(ChatMessage.User(r.GetValue(prompt)!));
                 tokens = session.BuildChatPrompt(messages, think);
             }
-            SamplingOptions sampling = Sampling(r, isRaw ? new SamplingOptions() : think ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking);
+            SamplingOptions sampling = isRaw ? CliOptions.ToSampling(r, new SamplingOptions()) : CliOptions.ChatSampling(r, think);
             var gen = new GenerationOptions { MaxTokens = r.GetValue(n), RenderSpecial = isRaw };
             if (isRaw)
             {
@@ -262,16 +183,12 @@ public static class Program
     {
         var file = new Option<string>("--kl-base") { Description = "Logits file from llama-perplexity --kl-divergence-base", Required = true };
         var chunks = new Option<int>("--chunks") { DefaultValueFactory = _ => int.MaxValue };
-        var cmd = WithDeviceOptions(new Command("parity", "Teacher-forced logits comparison against llama.cpp") { Model, file, chunks, Threads, Batch });
+        var cmd = CliOptions.WithDeviceOptions(new Command("parity", "Teacher-forced logits comparison against llama.cpp") { CliOptions.Model, file, chunks, CliOptions.Threads, CliOptions.Batch });
         cmd.SetAction(r =>
         {
             var reference = new LlamaLogitsFile(r.GetValue(file)!);
-            using Engine engine = Engine.Load(r.GetValue(Model)!, DeviceEngineOptions(r, new EngineOptions
-            {
-                ContextSize = Math.Max(reference.NCtx, 16),
-                Threads = r.GetValue(Threads),
-                BatchSize = r.GetValue(Batch),
-            }));
+            using Engine engine = Engine.Load(r.GetValue(CliOptions.Model)!,
+                CliOptions.ToEngineOptions(r, contextSize: Math.Max(reference.NCtx, 16)));
             Console.Error.WriteLine(engine.DeviceSummary);
             var sw = Stopwatch.StartNew();
             ParityReport report = LogitsParity.Compare(engine, reference, r.GetValue(chunks));
@@ -295,15 +212,15 @@ public static class Program
         var cors = new Option<bool>("--cors") { Description = "Allow cross-origin requests from any origin" };
         var cmd = new Command("serve", "OpenAI-compatible HTTP server")
         {
-            Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink,
+            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, CliOptions.Threads, CliOptions.Ctx, CliOptions.Batch,
         };
+        // No device options yet: they read as default(T) in CliOptions.ToEngineOptions (GpuLayers 0, so the CPU).
+        CliOptions.With(cmd, CliOptions.Sampling);
         cmd.SetAction(async (r, ct) =>
         {
             using Engine engine = LoadEngine(r);
-            bool think = !r.GetValue(NoThink);
+            bool think = !r.GetValue(CliOptions.NoThink);
             // Sampling flags given on the command line become the server defaults; otherwise the server picks per request.
-            bool customSampling = r.GetValue(Temp) != null || r.GetValue(TopK) != null || r.GetValue(TopP) != null || r.GetValue(MinP) != null ||
-                r.GetValue(Seed) != null || r.GetValue(RepeatPenalty) != 1.0f || r.GetValue(FreqPenalty) != 0 || r.GetValue(PresencePenalty) != 0;
             var options = new DirectLLM.Server.DirectLlmServerOptions
             {
                 Host = r.GetValue(host)!,
@@ -314,7 +231,7 @@ public static class Program
                 MaxQueue = r.GetValue(maxQueue),
                 Cors = r.GetValue(cors),
                 EnableThinking = think,
-                Sampling = customSampling ? Sampling(r, think ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking) : null,
+                Sampling = CliOptions.HasCustomSampling(r) ? CliOptions.ChatSampling(r, think) : null,
             };
             await using var server = new DirectLLM.Server.DirectLlmServer(engine, options);
             await server.RunAsync(ct);
@@ -340,33 +257,15 @@ public static class Program
 
     private static Command PlanCommand()
     {
-        var cmd = new Command("plan", "Print the placement plan (VRAM / RAM / SSD tiers) without loading weights") { Model, Ctx, Batch, GpuLayersOpt, AdapterOpt, HogOpt, ExpertsOpt, ExpertSlotsOpt, MissOpt, Threads, RamBudgetOpt, ExpertSourceOpt };
+        // The same option mapping and Engine.Plan as loading, so the printed plan is the one `run` would use.
+        var cmd = CliOptions.With(new Command("plan", "Print the placement plan (VRAM / RAM / SSD tiers) without loading weights")
+            { CliOptions.Model, CliOptions.Ctx, CliOptions.Batch }, CliOptions.Plan);
         cmd.SetAction(r =>
         {
-            using GgufFile f = GgufFile.Open(r.GetValue(Model)!);
-            var inventory = ModelInventory.FromGguf(f);
+            PlanReport report = Engine.Plan(r.GetValue(CliOptions.Model)!, CliOptions.ToEngineOptions(r));
+            ModelInventory inventory = report.Inventory;
             ModelConfig c = inventory.Config;
-            HardwareInfo hw;
-            DirectLLM.Gpu.GpuDevice? device = null;
-            IDisposable? hog = null;
-            try
-            {
-                if (DirectLLM.Gpu.GpuDevice.IsHardwareAvailable())
-                {
-                    device = new DirectLLM.Gpu.GpuDevice(new DirectLLM.Gpu.GpuDeviceOptions { AdapterIndex = r.GetValue(AdapterOpt) });
-                    double hogGiB = r.GetValue(HogOpt);
-                    if (hogGiB > 0)
-                    {
-                        hog = device.HoldVideoMemory((ulong)(hogGiB * (1L << 30)));
-                    }
-                }
-                hw = HardwareInfo.Probe(device, r.GetValue(Threads), r.GetValue(Model));
-            }
-            finally
-            {
-                hog?.Dispose();
-                device?.Dispose();
-            }
+            HardwareInfo hw = report.Hardware;
             static string G(ulong b) => $"{b / (1024.0 * 1024 * 1024):F2} GiB";
             Console.WriteLine($"Model: {c.Name} ({c.Architecture}), {c.LayerCount} layers" +
                 (c.IsMoe ? $", {c.ExpertCount} experts top-{c.ExpertUsedCount}" : "") + $", file {G(inventory.FileBytes)}");
@@ -385,17 +284,7 @@ public static class Program
             {
                 Console.WriteLine($"Note: the file is larger than free RAM: cold parts are read from the SSD on demand");
             }
-            PlacementPlan plan = PlacementSolver.Solve(inventory, hw, new PlanOptions
-            {
-                GpuLayers = r.GetValue(GpuLayersOpt),
-                ContextSize = Math.Clamp(r.GetValue(Ctx), 16, c.ContextLength),
-                MaxBatch = r.GetValue(Batch),
-                ExpertMode = ParseExperts(r.GetValue(ExpertsOpt)),
-                MaxExpertSlots = r.GetValue(ExpertSlotsOpt),
-                DecodeMissPolicy = r.GetValue(MissOpt),
-                RamBudget = ParseSize(r.GetValue(RamBudgetOpt)),
-                ExpertSource = r.GetValue(ExpertSourceOpt),
-            });
+            PlacementPlan plan = report.Plan;
             Console.WriteLine(plan.Describe());
         });
         return cmd;
@@ -404,12 +293,12 @@ public static class Program
     private static Command CalibrateCommand()
     {
         var model = new Option<string?>("--model", "-m") { Description = "Also measure unbuffered SSD reads from this file (read-only)" };
-        var cmd = new Command("calibrate", "Measure GPU/CPU/PCIe/SSD bandwidths and sync cost for the planner's cost model (cached per adapter, driver, CPU and thread count)") { AdapterOpt, Threads, model };
+        var cmd = new Command("calibrate", "Measure GPU/CPU/PCIe/SSD bandwidths and sync cost for the planner's cost model (cached per adapter, driver, CPU and thread count)") { CliOptions.Adapter, CliOptions.Threads, model };
         cmd.SetAction(r =>
         {
-            int threads = r.GetValue(Threads) is int t and > 0 ? t : DirectLLM.Cpu.CpuThreadPool.DefaultThreads;
+            int threads = r.GetValue(CliOptions.Threads) is int t and > 0 ? t : DirectLLM.Cpu.CpuThreadPool.DefaultThreads;
             using DirectLLM.Gpu.GpuDevice? device = DirectLLM.Gpu.GpuDevice.IsHardwareAvailable()
-                ? new DirectLLM.Gpu.GpuDevice(new DirectLLM.Gpu.GpuDeviceOptions { AdapterIndex = r.GetValue(AdapterOpt) })
+                ? new DirectLLM.Gpu.GpuDevice(new DirectLLM.Gpu.GpuDeviceOptions { AdapterIndex = r.GetValue(CliOptions.Adapter) })
                 : null;
             Console.WriteLine($"Calibrating {HardwareCalibration.KeyFor(device, threads)}");
             var sw = Stopwatch.StartNew();
@@ -424,13 +313,14 @@ public static class Program
     {
         var system = new Option<string?>("--system") { Description = "System prompt" };
         var n = new Option<int>("-n", "--n-predict") { Description = "Max tokens per reply", DefaultValueFactory = _ => 2048 };
-        var cmd = WithDeviceOptions(new Command("chat", "Interactive chat (/clear, /stats, /quit)") { Model, system, n, Threads, Ctx, Batch, Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink });
+        var cmd = CliOptions.WithDeviceOptions(CliOptions.With(new Command("chat", "Interactive chat (/clear, /stats, /quit)")
+            { CliOptions.Model, system, n, CliOptions.Threads, CliOptions.Ctx, CliOptions.Batch }, CliOptions.Sampling));
         cmd.SetAction(async (r, ct) =>
         {
             using Engine engine = LoadEngine(r);
             using Session session = engine.CreateSession();
-            bool think = !r.GetValue(NoThink);
-            SamplingOptions sampling = Sampling(r, think ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking);
+            bool think = !r.GetValue(CliOptions.NoThink);
+            SamplingOptions sampling = CliOptions.ChatSampling(r, think);
             var history = new List<ChatMessage>();
             if (r.GetValue(system) is string sys)
             {
