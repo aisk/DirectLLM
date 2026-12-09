@@ -371,7 +371,7 @@ public static class ModelBuilder
     {
         if (config.IsQwen4)
         {
-            return CreateQwen4Cpu(file, config, threads, maxBatch);
+            return CreateQwen4Cpu(file, config, threads, maxBatch, createStore);
         }
         var backend = new CpuBackend(config, threads);
         ExpertStore? store = null;
@@ -410,25 +410,32 @@ public static class ModelBuilder
         }
     }
 
-    /// <summary>Qwen4 (qwen4exp) on the CPU: hyper-connection blocks, experts and the n-gram table read from the mmap
-    /// (no host expert arena yet).</summary>
-    private static Transformer CreateQwen4Cpu(GgufFile file, ModelConfig config, int threads, int maxBatch)
+    /// <summary>Qwen4 (qwen4exp) on the CPU: hyper-connection blocks, experts from the host expert arena when
+    /// <paramref name="createStore"/> builds one (else the mmap), the n-gram table read from the mmap.</summary>
+    private static Transformer CreateQwen4Cpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
+        Func<CpuBackend, ExpertStore?>? createStore)
     {
         var backend = new CpuBackend(config, threads);
+        ExpertStore? store = null;
         var built = new List<IDisposable>();
         try
         {
+            store = createStore?.Invoke(backend);
             var attn = new IAttentionBlock[config.LayerCount];
             var ffn = new IBlockExecutor[config.LayerCount];
             for (int i = 0; i < config.LayerCount; i++)
             {
                 attn[i] = Qwen4Blocks.CreateAttention(backend, file, i);
                 built.Add(attn[i]);
-                ffn[i] = Qwen4Blocks.CreateFfn(backend, file, i);
+                ffn[i] = Qwen4Blocks.CreateFfn(backend, file, i, store);
                 built.Add(ffn[i]);
             }
+            IDisposable[] owned = store is not null ? [store, backend] : [backend];
             return new Transformer(config, new CpuQwen4Embedding(file, config), attn, ffn, new CpuQwen4Head(backend, file),
-                maxBatch, backend);
+                maxBatch, owned)
+            {
+                ExpertStats = store?.Stats,
+            };
         }
         catch
         {
@@ -436,6 +443,7 @@ public static class ModelBuilder
             {
                 d.Dispose();
             }
+            store?.Dispose();
             backend.Dispose();
             throw;
         }
