@@ -248,6 +248,7 @@ public sealed unsafe class GpuMoeShared : IDisposable
 
     /// <summary>Where the routing, the status words and the decode copies go in <see cref="Readback"/>.</summary>
     public MoeReadbackLayout ReadbackLayout { get; }
+
     public GpuExpertCache? Cache { get; }
     public ExpertUploader? Uploader { get; }
 
