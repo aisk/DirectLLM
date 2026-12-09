@@ -47,7 +47,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Assert.True(e.Config.IsQwen4);
         Assert.Equal(e.Config.LayerCount, e.Placement!.GpuLayers);
         Assert.True(e.Placement.HeadOnGpu);
-        Assert.IsType<GpuQwen4Head>(e.Model.Head);
+        Assert.IsType<GpuHcHeadNorm>(Assert.IsType<GpuOutputHead>(e.Model.Head).HeadNorm);
     }
 
     /// <summary>2560 tokens in batches of 512 (dense to 2050, sparse after) against the CPU path, on F32 weights so

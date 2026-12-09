@@ -115,7 +115,7 @@ public sealed class Qwen4Architecture : QwenArchitecture
     public override IEmbedding CreateEmbedding(BlockBuild b) => new CpuQwen4Embedding(b.File, b.Config);
 
     public override IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
-        onGpu ? new GpuQwen4Head(b.RequireGpu(), b.File) : new CpuQwen4Head(b.Cpu, b.File);
+        onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : new CpuQwen4Head(b.Cpu, b.File);
 
     public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Qwen4;
 
