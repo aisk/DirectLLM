@@ -248,6 +248,10 @@ public static class ModelBuilder
                 built.Add(attn[i]);
                 ffn[i] = (config.IsMoe, onGpu) switch
                 {
+                    (true, true) when config.HasSharedExpert =>
+                        new GpuSharedExpertBlock(gpu, file, i, new GpuMoeBlock(gpu, moe!, file, i)),
+                    (true, false) when config.HasSharedExpert =>
+                        new CpuSharedExpertBlock(cpu, file, i, new CpuMoeBlock(cpu, file, i, store)),
                     (true, true) => new GpuMoeBlock(gpu, moe!, file, i),
                     (true, false) => new CpuMoeBlock(cpu, file, i, store),
                     (false, true) => new GpuFfnBlock(gpu, file, i),
@@ -362,7 +366,10 @@ public static class ModelBuilder
             {
                 attn[i] = config.IsHybrid ? Qwen35Blocks.CreateCpu(backend, file, i) : new CpuAttnBlock(backend, file, i);
                 built.Add(attn[i]);
-                ffn[i] = config.IsMoe ? new CpuMoeBlock(backend, file, i, store) : new CpuFfnBlock(backend, file, i);
+                ffn[i] = !config.IsMoe ? new CpuFfnBlock(backend, file, i)
+                    : config.HasSharedExpert
+                        ? new CpuSharedExpertBlock(backend, file, i, new CpuMoeBlock(backend, file, i, store))
+                        : new CpuMoeBlock(backend, file, i, store);
                 built.Add(ffn[i]);
             }
             IDisposable[] owned = store is not null ? [store, backend] : [backend];

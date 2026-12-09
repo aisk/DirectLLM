@@ -22,6 +22,9 @@ public static class TestModels
     /// <summary>unsloth/Qwen3.5-9B-GGUF, Q4_K_M (Q4_K/Q5_K/Q6_K/Q8_0 matrices, separate attn_qkv + attn_gate).</summary>
     public static string Qwen35_9B => Path.Combine(ModelsDir, "Qwen3.5-9B-Q4_K_M.gguf");
 
+    /// <summary>unsloth/Qwen3.5-35B-A3B-GGUF, Q4_K_M (qwen35moe: 256 experts top-8 plus a shared expert).</summary>
+    public static string Qwen35_35B_A3B => Path.Combine(ModelsDir, "Qwen3.5-35B-A3B-Q4_K_M.gguf");
+
     public static string Require(string path)
     {
         Skip.IfNot(File.Exists(path), $"{path} not found");

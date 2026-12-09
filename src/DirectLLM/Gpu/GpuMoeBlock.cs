@@ -49,7 +49,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         _isOnCpu = e => _onCpu[e];
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
-        _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + "ffn_norm.weight");
+        _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + c.FfnNormName);
         _router = GpuWeight.Upload(backend, f, p + "ffn_gate_inp.weight", c.EmbeddingLength, c.ExpertCount);
         _mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
         _experts = shared.Store is { } store ? store.ForLayer(layer) : _mmap;
@@ -74,10 +74,10 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
     }
 
     /// <summary>VRAM bytes this block keeps besides experts (norm, router).</summary>
-    public static ulong SharedWeightBytes(GgufFile f, int layer)
+    public static ulong SharedWeightBytes(GgufFile f, ModelConfig c, int layer)
     {
         string p = $"blk.{layer}.";
-        return GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_norm.weight").ByteSize) +
+        return GpuArena.Footprint((ulong)f.GetTensor(p + c.FfnNormName).ByteSize) +
                GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_gate_inp.weight").ByteSize);
     }
 

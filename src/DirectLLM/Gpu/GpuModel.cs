@@ -58,6 +58,10 @@ public static class GpuModel
         }
         names.AddRange((config.IsMoe ? ["ffn_gate_inp"] : new[] { "ffn_gate", "ffn_up", "ffn_down" })
             .Select(n => p + n + ".weight"));
+        if (config.HasSharedExpert)
+        {
+            names.AddRange(GpuSharedExpertBlock.MatrixNames(layer));
+        }
         foreach (string n in names)
         {
             GgufTensor t = file.GetTensor(n);

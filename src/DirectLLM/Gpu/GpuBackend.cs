@@ -136,8 +136,10 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         }
     }
 
-    /// <summary>Columns of the dense FFN gate/up scratch (MoE blocks keep their own, see <see cref="GpuMoeShared"/>).</summary>
-    private static int DenseFfnScratch(ModelConfig config) => config.IsMoe ? 4 : config.FeedForwardLength;
+    /// <summary>Columns of the dense FFN gate/up scratch: the dense FFN or a MoE's shared expert (routed experts keep
+    /// their own, see <see cref="GpuMoeShared"/>).</summary>
+    private static int DenseFfnScratch(ModelConfig config) =>
+        config.IsMoe ? Math.Max(4, config.SharedExpertFeedForwardLength) : config.FeedForwardLength;
 
     /// <summary>Scratch bytes this backend allocates besides weights and KV.</summary>
     public static ulong ScratchBytes(ModelConfig config, int maxBatch)
