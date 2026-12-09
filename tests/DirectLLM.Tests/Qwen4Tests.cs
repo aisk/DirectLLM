@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DirectLLM.Cpu;
+using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Storage;
@@ -128,6 +129,46 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         Assert.Equal(2051, CpuQsaAttention.SparseFrom(c.Qwen4));
         Assert.Equal(ChatTemplateKind.Qwen4, engine.ChatTemplateKind);
         Assert.Equal("qwen4", engine.Tokenizer.PreTokenizer);
+    }
+
+    /// <summary>The expert lookahead's router input: each stream of the residual RMS-normalized with the layer's FFN
+    /// mixer gamma, summed over the streams.</summary>
+    [SkippableFact]
+    public unsafe void RouterInputSumsTheNormalizedStreams()
+    {
+        TestModels.Require(TestModels.Qwen4Tiny);
+        using GgufFile f = GgufFile.Open(TestModels.Qwen4Tiny);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
+        IRouterInput input = ModelArchitectures.Of(c).CreateRouterInput(f, c)!;
+        Assert.Equal(c.HiddenWidth, input.Width);
+        Assert.False(input.AddsBlockOutput);
+        int nEmbd = c.EmbeddingLength, hc = c.Qwen4!.HcCount;
+        float[] r = TestData.RandomHidden(1, c.HiddenWidth, 7).Span.ToArray();
+        float[] x = new float[nEmbd];
+        for (int l = 0; l < c.LayerCount; l++)
+        {
+            Assert.True(input.Covers(l));
+            float* gamma = (float*)f.TensorData(f.GetTensor($"blk.{l}.hc_ffn_norm.weight"));
+            fixed (float* pr = r, px = x)
+            {
+                input.Predict(l, pr, px);
+            }
+            for (int i = 0; i < nEmbd; i++)
+            {
+                double expected = 0;
+                for (int s = 0; s < hc; s++)
+                {
+                    double ss = 0;
+                    for (int j = 0; j < nEmbd; j++)
+                    {
+                        ss += (double)r[s * nEmbd + j] * r[s * nEmbd + j];
+                    }
+                    expected += r[s * nEmbd + i] / Math.Sqrt(ss / nEmbd + c.RmsEps) * gamma[s * nEmbd + i];
+                }
+                Assert.Equal(expected, x[i], 1e-4);
+            }
+        }
+        Assert.False(input.Covers(c.LayerCount));
     }
 
     /// <summary>Expected ids from llama-tokenize (Data/gen_tokenizer_data.py ... qwen4): the qwen35 rules plus
