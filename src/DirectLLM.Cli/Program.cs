@@ -214,7 +214,7 @@ public static class Program
         {
             CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, CliOptions.Threads, CliOptions.Ctx, CliOptions.Batch,
         };
-        // No device options yet: they read as default(T) in CliOptions.ToEngineOptions (GpuLayers 0, so the CPU).
+        CliOptions.WithDeviceOptions(cmd);
         CliOptions.With(cmd, CliOptions.Sampling);
         cmd.SetAction(async (r, ct) =>
         {
