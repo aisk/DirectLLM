@@ -147,4 +147,35 @@ Machine as in design.md (Ryzen 7 5700X, 8 threads), Qwen3.5-0.8B Q8_0 (ggml-org)
 - **Speed** (CPU, 8 threads, measured while another agent benchmarked on the same machine, so noisy): 772-token prompt 122-140 tok/s, decode 18-26 tok/s; llama-bench at the same time pp474 172 ± 57, tg128 19 ± 7. Decode is dominated by the 248K x 1024 Q8_0 tied output head (258 MiB per token), not by the recurrence (37 MFLOP per token over 18 layers).
 
 ## 5. Phase 2 results
-PHASE2_RESULTS
+Machine as in design.md (Ryzen 7 5700X, 8 threads; RX 6800 16 GB), llama.cpp CPU build as the reference.
+
+**Parity** (`dllm parity` against llama-perplexity `--kl-divergence-base`, chunks of 256 tokens):
+
+| Model | Path | Top-1 | KL mean | KL median |
+|---|---|---|---|---|
+| 0.8B Q8_0 (254 pos.) | CPU | 98.03% | 7.8e-4 | 1.6e-4 |
+| | GPU, all layers | 98.03% | 1.22e-3 | 2.0e-4 |
+| | GPU 14 layers + CPU | 97.24% | 1.39e-3 | 2.4e-4 |
+| 9B Q4_K_M (127 pos.) | CPU | 95.28% | 3.8e-3 | 1.0e-4 |
+| | GPU, all layers | 95.28% | 5.1e-3 | 1.9e-4 |
+| | GPU 18 layers + CPU | 95.28% | 5.8e-3 | — |
+| 35B-A3B Q4_K_M (127 pos.) | CPU | 97.64% | 5.1e-3 | 3.4e-4 |
+| | GPU (experts on CPU, planner default) | 96.85% | 4.2e-3 | 2.4e-4 |
+| | GPU 20 layers + CPU | 97.64% | 3.7e-3 | 2.8e-4 |
+
+The 9B's top-1 is 95.28% on the CPU path too (6 near-ties among 127 positions), so its GPU test asks 94% instead of Qwen3-8B's 97%; the KL medians stay under Qwen3's 1e-3 bound everywhere.
+
+**Speed** (1115-token raw prompt, batch 512, 128 decoded tokens, greedy; medians of 3 runs alternating the configurations; llama-bench pp512 / tg128, 8 threads):
+
+| Model | Configuration | Prefill tok/s | Decode tok/s |
+|---|---|---|---|
+| 0.8B Q8_0 | GPU, 24/24 layers | 4889 | 290 |
+| | GPU, `--hog 13.8` (9/24 layers) | 314 | 42 |
+| | CPU | 219 | 33 |
+| | llama.cpp CPU | 251 | 34 |
+| 9B Q4_K_M | GPU, 32/32 layers | 674 | 68 |
+| | GPU, `--hog 11` (25/32 layers) | 9.2 | 5.4 |
+| | CPU | 1.9 | 1.4 |
+| | llama.cpp CPU | 52 | 5.9 |
+
+The 9B CPU rows are limited by the scalar Q5_K CPU dot product (`VecDot.Q5_KScalar`; the 9B's `attn_qkv` and `ssm_out` are Q5_K), which is the CPU-kernel work's area; the partial-offload row inherits it for its CPU suffix. Qwen3.5-35B-A3B on the GPU with the experts on the CPU from a cold RAM arena: about 2 tok/s on the first request, as for Qwen3-30B-A3B (the experts tiers are unchanged).
