@@ -1,6 +1,7 @@
 # Regenerates tokenizer_<name>.json: expected token ids from llama.cpp's llama-tokenize for a varied corpus.
 # Usage: python gen_tokenizer_data.py <llama-tokenize.exe> <model.gguf> [name]
-#   name: qwen3 (default; Qwen3-0.6B) or qwen35 (Qwen3.5-0.8B, the qwen35 pre-tokenizer)
+#   name: qwen3 (default; Qwen3-0.6B), qwen35 (Qwen3.5-0.8B, the qwen35 pre-tokenizer) or qwen4 (a qwen4exp GGUF,
+#   e.g. tiny-random/qwen4-moe converted by convert_hf_to_gguf.py: the qwen35 rules plus ignore_merges)
 import json, os, subprocess, sys, tempfile
 
 CORPUS = [
@@ -47,6 +48,10 @@ CORPUS = [
     "สวัสดีชาวโลก ภาษาไทยมีสระและวรรณยุกต์",
     "x\u0301\u0302y \u0301a .\u0301. 1\u0301 \u20dd\u20dd!",
     "Z\u0351\u0358a\u0346\u0310l\u0352g\u0315o\u0362 text",
+    # Vocabulary tokens that BPE merges would not reach: the qwen4 pre-tokenizer (ignore_merges) keeps them whole
+    "\u4ff1\u4e50\u90e8\n\u4e0d\u53ef\u601d\u8bae\n\u52a0\u62ff\u5927\u7684\n\u65f6\u8bf7\u8bf4\u660e",
+    "\u041c\u0430\u0442\u0435\u0440\u0438\u0430\u043b\u044b dikkat derrota m\u00f6glicherweise azzur "
+    "\u0641\u064a\u0633\u0628\u0648\u0643 \u0437\u0430\u0434\u043e\u043b\u0436\u0435\u043d\u043d\u043e\u0441\u0442\u044c",
 ]
 
 def main():

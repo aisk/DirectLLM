@@ -27,7 +27,7 @@ public sealed unsafe class CpuSharedExpertBlock : IBlockExecutor
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
         int nEmbd = c.EmbeddingLength, nff = c.SharedExpertFeedForwardLength;
-        _norm = CpuBlockUtil.F32Vector(f, p + c.FfnNormName, nEmbd);
+        _norm = c.IsQwen4 ? null : CpuBlockUtil.F32Vector(f, p + c.FfnNormName, nEmbd);
         _gateInp = CpuBlockUtil.F32Vector(f, p + "ffn_gate_inp_shexp.weight", nEmbd);
         _gate = CpuBlockUtil.Weight(f, p + "ffn_gate_shexp.weight");
         _up = CpuBlockUtil.Weight(f, p + "ffn_up_shexp.weight");
@@ -39,19 +39,49 @@ public sealed unsafe class CpuSharedExpertBlock : IBlockExecutor
 
     public void Run(HiddenState hidden, in BlockContext ctx)
     {
+        if (_norm is null)
+        {
+            throw new InvalidOperationException("A Qwen4 MoE block runs through Forward");
+        }
         ModelConfig c = _b.Config;
         int n = hidden.NTokens;
-        int nEmbd = c.EmbeddingLength, nff = c.SharedExpertFeedForwardLength;
-        CpuThreadPool pool = _b.Pool;
+        int nEmbd = c.EmbeddingLength;
         float* x = hidden.Pointer;
         float* norm = _b.Scratch("shexp_norm", (long)n * nEmbd);
-        float* gate = _b.Scratch("shexp_gate", (long)n * nff);
-        float* up = _b.Scratch("shexp_up", (long)n * nff);
         float* o = _b.Scratch("shexp_o", (long)n * nEmbd);
 
         // The shared expert reads x before the routed experts add to it.
         long t0 = CpuProfiler.Start();
-        CpuBlockUtil.NormRows(pool, x, _norm, norm, n, nEmbd, c.RmsEps);
+        CpuBlockUtil.NormRows(_b.Pool, x, _norm, norm, n, nEmbd, c.RmsEps);
+        SharedExpert(norm, n, o);
+        CpuProfiler.Stop("shexp", t0);
+
+        _moe.Run(hidden, ctx);
+        CpuOps.Add(x, o, (long)n * nEmbd);
+    }
+
+    /// <summary>Without the norm and residual add (Qwen4): <paramref name="output"/> [n x n_embd] = moe(x) +
+    /// shared(x) for the mixed input <paramref name="x"/> [n x n_embd].</summary>
+    public void Forward(float* x, int n, float* output)
+    {
+        var moe = _moe as CpuMoeBlock ?? throw new InvalidOperationException("Forward needs CPU routed experts");
+        int nEmbd = _b.Config.EmbeddingLength;
+        float* o = _b.Scratch("shexp_o", (long)n * nEmbd);
+        long t0 = CpuProfiler.Start();
+        SharedExpert(x, n, o);
+        CpuProfiler.Stop("shexp", t0);
+        moe.Forward(x, n, output);
+        CpuOps.Add(output, o, (long)n * nEmbd);
+    }
+
+    /// <summary>o = sigmoid(w . norm) * down(silu(gate(norm)) * up(norm)).</summary>
+    private void SharedExpert(float* norm, int n, float* o)
+    {
+        ModelConfig c = _b.Config;
+        int nEmbd = c.EmbeddingLength, nff = c.SharedExpertFeedForwardLength;
+        CpuThreadPool pool = _b.Pool;
+        float* gate = _b.Scratch("shexp_gate", (long)n * nff);
+        float* up = _b.Scratch("shexp_up", (long)n * nff);
         CpuBlockUtil.MatMulShared(_b.MatMul, norm, n, (_gate, (IntPtr)gate), (_up, (IntPtr)up));
         float* w = _gateInp;
         pool.For(n, (s, e) =>
@@ -74,10 +104,6 @@ public sealed unsafe class CpuSharedExpertBlock : IBlockExecutor
             }
         });
         _b.MatMul.Run(_down, gate, n, o);
-        CpuProfiler.Stop("shexp", t0);
-
-        _moe.Run(hidden, ctx);
-        CpuOps.Add(x, o, (long)n * nEmbd);
     }
 
     public void Dispose() => _moe.Dispose();

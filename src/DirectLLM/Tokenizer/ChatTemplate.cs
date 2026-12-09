@@ -25,6 +25,17 @@ public enum ChatTemplateKind
     /// <see cref="ArgumentException"/> where the template raises (a system message after the first, an unknown role,
     /// no user query); an empty list renders only the generation prompt.</summary>
     Qwen35,
+
+    /// <summary>Qwen4 (models/templates/Qwen4-35B-A3B.jinja): a system turn "Reasoning effort is set to {effort}."
+    /// always comes first; developer messages render as system; system, user and tool contents are taken as given
+    /// (tool results in their own <c>tool</c> turn), assistant turns render compactly as
+    /// <c>&lt;think&gt;{reasoning}&lt;/think&gt;{content}</c> and keep their reasoning in every turn; the generation
+    /// prompt is <c>&lt;think&gt;</c>, closed right away (<c>&lt;think&gt;&lt;/think&gt;</c>) when thinking is off.
+    /// One deviation: an assistant content holding a think block (a reply stored as generated, "reasoning&lt;/think&gt;answer")
+    /// has it split off into the reasoning, where the template would keep it in the content, so the turn re-renders as
+    /// it was generated. Not rendered: tool definitions and calls, media parts, and the reordering of tool results by
+    /// tool_call_id.</summary>
+    Qwen4,
 }
 
 /// <summary>ChatML as Qwen3 and Qwen3.5 render it (see <see cref="ChatTemplateKind"/>): past assistant turns lose
@@ -39,14 +50,34 @@ public static class ChatTemplate
     /// <summary>The flavour for a model: Qwen3.5 by architecture, or by its template opening the think block in the
     /// generation prompt when thinking is enabled.</summary>
     public static ChatTemplateKind Detect(string? template, string architecture) =>
+        architecture == "qwen4exp" ? ChatTemplateKind.Qwen4 :
         architecture.StartsWith("qwen35", StringComparison.Ordinal) ||
         template?.Contains("enable_thinking is defined and enable_thinking is true", StringComparison.Ordinal) == true
             ? ChatTemplateKind.Qwen35
             : ChatTemplateKind.Qwen3;
 
+    /// <summary>The Qwen4 reasoning efforts (<c>reasoning_effort</c>); thinking on defaults to high, off is off.</summary>
+    public static IReadOnlyList<string> Qwen4Efforts { get; } = ["xhigh", "high", "low", "off"];
+
+    /// <summary>Renders <paramref name="messages"/>. <paramref name="reasoningEffort"/> (Qwen4 only): one of
+    /// <see cref="Qwen4Efforts"/>, null for the default of <paramref name="enableThinking"/>; a conflicting
+    /// combination throws <see cref="ArgumentException"/> as the template raises.</summary>
     public static string Render(IEnumerable<ChatMessage> messages, bool addGenerationPrompt = true, bool enableThinking = true,
-        ChatTemplateKind kind = ChatTemplateKind.Qwen3)
+        ChatTemplateKind kind = ChatTemplateKind.Qwen3, string? reasoningEffort = null)
     {
+        if (kind == ChatTemplateKind.Qwen4)
+        {
+            var q4 = new StringBuilder(Preamble(enableThinking, kind, reasoningEffort));
+            foreach (ChatMessage m in messages)
+            {
+                AppendQwen4(q4, m);
+            }
+            if (addGenerationPrompt)
+            {
+                q4.Append(GenerationPrompt(enableThinking, kind, reasoningEffort));
+            }
+            return q4.ToString();
+        }
         if (kind == ChatTemplateKind.Qwen35)
         {
             return RenderQwen35(messages.ToList(), addGenerationPrompt, enableThinking);
@@ -77,6 +108,12 @@ public static class ChatTemplate
     /// last user message keeps its reasoning.</summary>
     public static string RenderTurn(IReadOnlyList<ChatMessage> messages, int index, ChatTemplateKind kind = ChatTemplateKind.Qwen3)
     {
+        if (kind == ChatTemplateKind.Qwen4)
+        {
+            var q4 = new StringBuilder();
+            AppendQwen4(q4, messages[index]);
+            return q4.ToString();
+        }
         if (kind != ChatTemplateKind.Qwen35)
         {
             return Render([messages[index]], addGenerationPrompt: false, kind: kind);
@@ -89,6 +126,75 @@ public static class ChatTemplate
         var sb = new StringBuilder();
         AppendQwen35(sb, messages[index], keepReasoning: index > lastQuery);
         return sb.ToString();
+    }
+
+    /// <summary>Template text before the first message: Qwen4's reasoning-effort system turn, empty otherwise.</summary>
+    public static string Preamble(bool enableThinking, ChatTemplateKind kind, string? reasoningEffort = null) =>
+        kind == ChatTemplateKind.Qwen4
+            ? $"<|im_start|>system\nReasoning effort is set to {Qwen4Effort(enableThinking, reasoningEffort)}.<|im_end|>\n"
+            : "";
+
+    /// <summary>Template text after the last message that opens the assistant reply.</summary>
+    public static string GenerationPrompt(bool enableThinking, ChatTemplateKind kind, string? reasoningEffort = null) =>
+        kind == ChatTemplateKind.Qwen4
+            ? Qwen4Effort(enableThinking, reasoningEffort) == "off" ? "<|im_start|>assistant\n<think></think>" : "<|im_start|>assistant\n<think>"
+            : Render([], addGenerationPrompt: true, enableThinking: enableThinking, kind: kind);
+
+    /// <summary>The effort the Qwen4 template settles on, raising where it raises.</summary>
+    public static string Qwen4Effort(bool enableThinking, string? reasoningEffort)
+    {
+        if (reasoningEffort is not null && !Qwen4Efforts.Contains(reasoningEffort))
+        {
+            throw new ArgumentException(
+                $"Unexpected reasoning effort {reasoningEffort}. Supported efforts are xhigh, high, low and off.", nameof(reasoningEffort));
+        }
+        if (enableThinking)
+        {
+            // The template's default (enable_thinking unset) behaves like true here, but also accepts "off".
+            return reasoningEffort ?? "high";
+        }
+        if (reasoningEffort is not null && reasoningEffort != "off")
+        {
+            throw new ArgumentException(
+                $"Conflicting thinking settings: enable_thinking=false with reasoning_effort={reasoningEffort}.", nameof(reasoningEffort));
+        }
+        return "off";
+    }
+
+    /// <summary>One message as the Qwen4 template renders it. An assistant message without
+    /// <see cref="ChatMessage.ReasoningContent"/> whose content carries a think block (a reply stored as generated)
+    /// has it split off into the reasoning.</summary>
+    private static void AppendQwen4(StringBuilder sb, ChatMessage m)
+    {
+        string role = m.Role == "developer" ? "system" : m.Role;
+        switch (role)
+        {
+            case "system" or "user":
+                sb.Append("<|im_start|>").Append(role).Append('\n').Append(m.Content).Append("<|im_end|>\n");
+                break;
+            case "tool":
+                sb.Append("<|im_start|>tool\n").Append(m.Content).Append("\n<|im_end|>\n");
+                break;
+            case "assistant":
+                string content = m.Content;
+                string reasoning = m.ReasoningContent ?? "";
+                int close = content.LastIndexOf("</think>", StringComparison.Ordinal);
+                if (m.ReasoningContent is null && close >= 0)
+                {
+                    string before = content[..close];
+                    int open = before.LastIndexOf("<think>", StringComparison.Ordinal);
+                    reasoning = open >= 0 ? before[(open + "<think>".Length)..] : before;
+                    content = content[(close + "</think>".Length)..];
+                }
+                reasoning = reasoning.Trim();
+                // The template prefills "</think>" when effort is off and there is no reasoning; the text is the same.
+                sb.Append("<|im_start|>assistant\n<think>").Append(reasoning).Append("</think>")
+                    .Append(content.Trim()).Append("<|im_end|>\n");
+                break;
+            default:
+                throw new ArgumentException(
+                    $"Unexpected message role {m.Role}. Supported roles are system, developer, user, assistant and tool.", nameof(m));
+        }
     }
 
     /// <summary>Removes a leading reasoning block: the text after the last &lt;/think&gt;, leading newlines trimmed.</summary>

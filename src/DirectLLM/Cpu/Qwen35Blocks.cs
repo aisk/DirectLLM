@@ -145,7 +145,7 @@ public sealed unsafe class CpuDeltaNetBlock : IAttentionBlock
     private readonly CpuBackend _b;
     private readonly LinearAttentionConfig _lc;
     private readonly WeightRef _wQkv, _wZ, _wBeta, _wAlpha, _wOut;
-    private readonly bool _fusedQkvz, _fusedBa;
+    private readonly bool _fusedQkvz, _fusedBa, _sigmoidGate;
     private readonly float* _attnNorm, _dtBias, _a, _ssmNorm;
     private readonly NativeBuffer _convT; // conv taps as [kernel x channels]
 
@@ -153,8 +153,11 @@ public sealed unsafe class CpuDeltaNetBlock : IAttentionBlock
     public BlockKind Kind => BlockKind.Attention;
     public string Device => "cpu";
 
-    public CpuDeltaNetBlock(CpuBackend backend, GgufFile f, int layer)
+    /// <summary><paramref name="qwen4"/>: Qwen4's variant, without attn_norm (the caller's hyper-connection mixer
+    /// gives the input; use <see cref="Forward"/>) and with a sigmoid output gate instead of SiLU.</summary>
+    public CpuDeltaNetBlock(CpuBackend backend, GgufFile f, int layer, bool qwen4 = false)
     {
+        _sigmoidGate = qwen4;
         _b = backend;
         Layer = layer;
         ModelConfig c = backend.Config;
@@ -162,7 +165,7 @@ public sealed unsafe class CpuDeltaNetBlock : IAttentionBlock
         LinearAttentionConfig lc = _lc;
         string p = $"blk.{layer}.";
         int nEmbd = c.EmbeddingLength, channels = lc.ConvChannels, hv = lc.ValueHeads;
-        _attnNorm = CpuBlockUtil.F32Vector(f, p + "attn_norm.weight", nEmbd);
+        _attnNorm = qwen4 ? null : CpuBlockUtil.F32Vector(f, p + "attn_norm.weight", nEmbd);
         if (f.FindTensor(p + "attn_qkv_gate.weight") is not null)
         {
             _fusedQkvz = true;
@@ -209,10 +212,28 @@ public sealed unsafe class CpuDeltaNetBlock : IAttentionBlock
 
     public void Run(HiddenState hidden, in BlockContext ctx)
     {
+        if (_attnNorm is null)
+        {
+            throw new InvalidOperationException("A Qwen4 DeltaNet block runs through Forward");
+        }
+        ModelConfig c = _b.Config;
+        int n = hidden.NTokens, nEmbd = c.EmbeddingLength;
+        float* x = hidden.Pointer;
+        float* norm = _b.Scratch("norm", (long)n * nEmbd);
+        float* o = _b.Scratch("o", (long)n * nEmbd);
+        CpuBlockUtil.NormRows(_b.Pool, x, _attnNorm, norm, n, nEmbd, c.RmsEps);
+        Forward(norm, n, o, ctx);
+        CpuOps.Add(x, o, (long)n * nEmbd);
+    }
+
+    /// <summary>The block without its norm and residual add: <paramref name="o"/> [n x n_embd] =
+    /// W_out · gated_norm(delta_rule(...)) for the normalized input <paramref name="norm"/> [n x n_embd]; advances the
+    /// session's recurrent state.</summary>
+    public void Forward(float* norm, int n, float* o, in BlockContext ctx)
+    {
         ModelConfig c = _b.Config;
         LinearAttentionConfig lc = _lc;
         var st = (DeltaNetStateLayer)ctx.Kv[Layer];
-        int n = hidden.NTokens;
         if (st.Position != ctx.Pos0)
         {
             throw new InvalidOperationException(
@@ -222,8 +243,6 @@ public sealed unsafe class CpuDeltaNetBlock : IAttentionBlock
         int channels = lc.ConvChannels, keyDim = lc.KeyDim, valueDim = lc.ValueDim, kernel = lc.ConvKernel;
         float eps = c.RmsEps;
         CpuThreadPool pool = _b.Pool;
-        float* x = hidden.Pointer;
-        float* norm = _b.Scratch("norm", (long)n * nEmbd);
         int qkvzCols = _fusedQkvz ? channels + valueDim : channels;
         float* qkvz = _b.Scratch("dn.qkvz", (long)n * qkvzCols);
         float* zSep = _fusedQkvz ? null : _b.Scratch("dn.z", (long)n * valueDim);
@@ -231,10 +250,8 @@ public sealed unsafe class CpuDeltaNetBlock : IAttentionBlock
         float* conv = _b.Scratch("dn.conv", (long)n * channels);
         float* gb = _b.Scratch("dn.gb", (long)n * 2 * hv); // [n x hv] g, then [n x hv] beta
         float* core = _b.Scratch("dn.core", (long)n * valueDim);
-        float* o = _b.Scratch("o", (long)n * nEmbd);
 
         long t0 = CpuProfiler.Start();
-        CpuBlockUtil.NormRows(pool, x, _attnNorm, norm, n, nEmbd, eps);
         if (_fusedQkvz && _fusedBa)
         {
             CpuBlockUtil.MatMulShared(_b.MatMul, norm, n, (_wQkv, (IntPtr)qkvz), (_wBeta, (IntPtr)ba));
@@ -311,8 +328,9 @@ public sealed unsafe class CpuDeltaNetBlock : IAttentionBlock
         CpuProfiler.Stop("dn.core", t0);
         t0 = CpuProfiler.Start();
 
-        // Gated RMSNorm per head: rms_norm(core) * ssm_norm * silu(z).
+        // Gated RMSNorm per head: rms_norm(core) * ssm_norm * silu(z) (Qwen4: sigmoid(z)).
         float* ssmNorm = _ssmNorm;
+        bool sigmoidGate = _sigmoidGate;
         pool.For(n * hv, (s, e) =>
         {
             for (int i = s; i < e; i++)
@@ -324,12 +342,11 @@ public sealed unsafe class CpuDeltaNetBlock : IAttentionBlock
                 for (int j = 0; j < d; j++)
                 {
                     float zj = zh[j];
-                    oh[j] *= zj / (1.0f + MathF.Exp(-zj));
+                    oh[j] *= sigmoidGate ? 1.0f / (1.0f + MathF.Exp(-zj)) : zj / (1.0f + MathF.Exp(-zj));
                 }
             }
         });
         _b.MatMul.Run(_wOut, core, n, o);
-        CpuOps.Add(x, o, (long)n * nEmbd);
         CpuProfiler.Stop("dn.out", t0);
 
         // Prompt batches leave a checkpoint behind (KvCache.Truncate can return to it); decode steps do not.

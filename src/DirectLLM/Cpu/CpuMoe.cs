@@ -504,7 +504,8 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
         Layer = layer;
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
-        _norm = CpuBlockUtil.F32Vector(f, p + c.FfnNormName, c.EmbeddingLength);
+        // Qwen4 has no FFN norm: its hyper-connection mixer gives the input (see Forward).
+        _norm = c.IsQwen4 ? null : CpuBlockUtil.F32Vector(f, p + c.FfnNormName, c.EmbeddingLength);
         _router = CpuBlockUtil.Weight(f, p + "ffn_gate_inp.weight");
         CpuBlockUtil.Check(_router, c.EmbeddingLength, c.ExpertCount);
         backend.RegisterStep(layer, CpuStep.FfnIn, _router);
@@ -529,13 +530,34 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
 
     public void Run(HiddenState hidden, in BlockContext ctx)
     {
+        if (_norm is null)
+        {
+            throw new InvalidOperationException("A Qwen4 MoE block runs through Forward");
+        }
         ModelConfig c = _b.Config;
         int n = hidden.NTokens;
-        int nEmbd = c.EmbeddingLength, nExp = c.ExpertCount, k = c.ExpertUsedCount;
+        int nEmbd = c.EmbeddingLength;
         float* x = hidden.Pointer;
         float* norm = _b.Scratch("norm", (long)n * nEmbd);
-        float* logits = _b.Scratch("moe_logits", (long)n * nExp);
         float* o = _b.Scratch("o", (long)n * nEmbd);
+        if (n == 1)
+        {
+            // The experts are known only after the router: idle threads fetch the next layer's attention meanwhile.
+            _b.PrefetchNext(Layer, CpuStep.FfnIn);
+        }
+        CpuBlockUtil.NormRows(_b.Pool, x, _norm, norm, n, nEmbd, c.RmsEps);
+        Forward(norm, n, o, x);
+        CpuOps.Add(x, o, (long)n * nEmbd);
+    }
+
+    /// <summary>The routed experts without the norm and residual add: <paramref name="o"/> [n x n_embd] = moe(norm).
+    /// <paramref name="residual"/>: the hidden state the store's lookahead predicts the next layer from (null: no
+    /// lookahead).</summary>
+    public void Forward(float* norm, int n, float* o, float* residual = null)
+    {
+        ModelConfig c = _b.Config;
+        int nExp = c.ExpertCount, k = c.ExpertUsedCount;
+        float* logits = _b.Scratch("moe_logits", (long)n * nExp);
         if (_ids.Length < n * k)
         {
             _ids = new int[n * k];
@@ -543,12 +565,6 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
         }
 
         long t0 = CpuProfiler.Start();
-        if (n == 1)
-        {
-            // The experts are known only after the router: idle threads fetch the next layer's attention meanwhile.
-            _b.PrefetchNext(Layer, CpuStep.FfnIn);
-        }
-        CpuBlockUtil.NormRows(_b.Pool, x, _norm, norm, n, nEmbd, c.RmsEps);
         _b.MatMul.Run(_router, norm, n, logits);
         MoeRouting.Route(logits, n, nExp, k, _ids, _weights, Layer);
         _plan.Build(_ids, n, k, nExp);
@@ -561,9 +577,9 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
                 _stats.Tokens += n;
             }
         }
-        if (n == 1)
+        if (n == 1 && residual is not null)
         {
-            _store?.Lookahead(Layer, x); // the next layer's experts are read while this one computes
+            _store?.Lookahead(Layer, residual); // the next layer's experts are read while this one computes
         }
         try
         {
@@ -577,7 +593,6 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
             _experts.Release();
         }
         _store?.IssuePrefetch();
-        CpuOps.Add(x, o, (long)n * nEmbd);
     }
 
     public void Dispose()

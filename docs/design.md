@@ -5,7 +5,7 @@ DirectLLM is a local LLM inference engine in C# for Windows. It reads GGUF model
 This document describes the architecture as it is now. The phase-by-phase log (plans, review decisions, experiments, rejected ideas and the measurements behind each choice) is in [`history.md`](history.md). Research notes are in [`research/`](research), the phase 0 GPU spike in [`spike-results.md`](spike-results.md), and the review notes in [`reviews/`](reviews).
 
 ## Goals and constraints
-- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet layers between gated full-attention layers), see [Qwen3.5](#qwen35-hybrid-models). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K, Q5_K and Q6_K on the GPU.
+- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet layers between gated full-attention layers), see [Qwen3.5](#qwen35-hybrid-models), and Qwen4 MoE (`qwen4exp`, CPU only), see [Qwen4](#qwen4-cpu-only). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K, Q5_K and Q6_K on the GPU.
 - **Low VRAM must work.** Being slower is acceptable. Weights live in three tiers: VRAM, host RAM and SSD (the GGUF file itself). Layers that don't fit run on the CPU, and MoE experts that don't fit are cached.
 - **Correctness reference: llama.cpp.** Teacher-forced per-position logits are compared with `llama-perplexity --kl-divergence-base`. Greedy text equality is only a smoke test, because llama.cpp quantizes activations to Q8 for its dot products.
 - **Dev machine.** AMD Radeon RX 6800 16 GB (RDNA2), Ryzen 7 5700X (8C/16T, AVX2/FMA), 32 GB RAM, a SATA SSD (Samsung 850 PRO), Windows 11, .NET 10. Smaller cards are simulated with `--hog` (occupy VRAM first), and smaller RAM with `--ram-budget`.
@@ -241,6 +241,32 @@ The pieces are shared by both devices:
 - **Devices.** GPU kernels for the DeltaNet conv, gates, recurrence and gated norm; gated attention (head dim 256, 64-dim partial RoPE, sigmoid output gate) reuses the attention and DirectML paths. The recurrent state and its checkpoints live in VRAM for GPU layers with the CPU semantics. Prefill runs the recurrence sequentially within a batch (no chunked kernel: about 10% of prefill GPU time on 0.8B).
 - **Planner.** KV is counted for full-attention layers only, DeltaNet layers as state x 5 (state + 4 checkpoints); `-ngl` / `--hog` work; the prefill stream is off for hybrid models.
 - **MoE.** `qwen35moe` wraps the existing CPU/GPU MoE blocks with the shared expert and its sigmoid gate.
+
+## Qwen4 (CPU only)
+`qwen4exp` (research and answers from the real GGUF in [`research/qwen4-llamacpp.md`](research/qwen4-llamacpp.md); ds4 and strata in [`research/qwen4-ds4.md`](research/qwen4-ds4.md)). It runs on the CPU only for now: a GPU request logs a note and uses the CPU, and `dllm plan` refuses the architecture.
+- **Config.** `ModelConfig.Qwen4` (`Qwen4Config`) holds the hyper-connection, indexer and n-gram embedding settings. `HiddenWidth` = hc x n_embd is the width of the residual (`HiddenState`). The DeltaNet hyperparameters stay in `Linear`.
+- **Blocks** (`Cpu/Qwen4Blocks.cs`).
+  - Each layer's attention and FFN block is wrapped by a `CpuHcMixer`. The mixer reduces the 4 streams to one input and computes the inject weights; `Combine` adds the block output back into every stream.
+  - The inner blocks are the Qwen3.5 ones without their norms (`Forward` entry points):
+    - `CpuDeltaNetBlock` with a sigmoid output gate
+    - `CpuSharedExpertBlock` / `CpuMoeBlock`
+  - Embedding: the token row is copied into every stream. Head: a mixer without inject, then `output`.
+- **QSA** (`Cpu/Qwen4Qsa.cs`). The attention layers use gated attention with Qwen4's indexer.
+  - Below position (top_k/ratio + 1) x ratio - 1 (2051), every pool is kept, so `CpuAttention.Run` runs the layer dense.
+  - From there each token attends to its top 512 pools plus its unfinished pool. Equal scores keep the lower index.
+  - K/V and the indexer keys are rounded to fp16, like llama.cpp's cache.
+  - Selection is per token, so the batch split does not change it (unlike llama.cpp #33751).
+- **N-gram embedding (PLE)** (`Cpu/Qwen4Ple.cs`).
+  - Rows of the 14 GB table are hashed per token and dequantized from the mmap; the table is never read whole.
+  - The conv history and the previous tokens are stored in the DeltaNet layer's state (`DeltaNetStateLayer.Extra`), so they follow its checkpoints. `BlockContext.Tokens` carries the batch's ids.
+- **Tokenizer and template.**
+  - Pre-tokenizer `qwen4`: the `qwen35` rules plus ignore_merges (a word in the vocabulary is one token).
+  - `ChatTemplateKind.Qwen4`:
+    - always opens with a system turn "Reasoning effort is set to {xhigh|high|low|off}."
+    - assistant turns render as compact `<think>r</think>a` and keep their reasoning
+    - native `tool` role; developer is rendered as system
+    - generation prompt `<think>`, or `<think></think>` with thinking off
+  - The server accepts `reasoning_effort`, at the top level or in `chat_template_kwargs`.
 
 ## Server
 `DirectLLM.Server` is an ASP.NET Core minimal API (`DirectLlmServer`).

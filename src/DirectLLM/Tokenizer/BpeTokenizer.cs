@@ -28,6 +28,7 @@ public sealed class BpeTokenizer
     private readonly byte[]?[] _pieces;
     private readonly Dictionary<char, int> _charToId;
     private readonly bool _marks; // qwen35 pre-tokenizer: letter runs take combining marks
+    private readonly bool _ignoreMerges; // qwen4: a word that is itself a token is emitted whole
     private readonly ConcurrentDictionary<string, int[]> _cache = new(StringComparer.Ordinal);
     private int _cacheCount;
 
@@ -98,7 +99,8 @@ public sealed class BpeTokenizer
         EotId = eot;
         AddBos = addBos;
         PreTokenizer = pre;
-        _marks = pre == "qwen35";
+        _marks = pre is "qwen35" or "qwen4";
+        _ignoreMerges = pre == "qwen4";
 
         var eog = new HashSet<int>();
         if (eos >= 0)
@@ -141,8 +143,9 @@ public sealed class BpeTokenizer
     }
 
     /// <summary>tokenizer.ggml.pre values that llama.cpp maps to LLAMA_VOCAB_PRE_TYPE_QWEN2, plus "qwen35"
-    /// (LLAMA_VOCAB_PRE_TYPE_QWEN35: the qwen2 rules with combining marks in letter runs).</summary>
-    public static IReadOnlyList<string> SupportedPreTokenizers { get; } = ["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "qwen35"];
+    /// (LLAMA_VOCAB_PRE_TYPE_QWEN35: the qwen2 rules with combining marks in letter runs) and "qwen4" (qwen35's rules
+    /// with ignore_merges: a pre-tokenized word that is a vocabulary token is not merged).</summary>
+    public static IReadOnlyList<string> SupportedPreTokenizers { get; } = ["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "qwen35", "qwen4"];
 
     /// <summary>Throws for pre-tokenizers other than qwen2's and qwen35's. llama.cpp's "default" (used when tokenizer.ggml.pre is
     /// missing) and the others are different regex chains: using the qwen2 rules would silently give different ids.</summary>
@@ -283,7 +286,8 @@ public sealed class BpeTokenizer
         {
             return cached;
         }
-        int[] result = Merge(ByteLevel.Encode(Encoding.UTF8.GetBytes(word)));
+        string encoded = ByteLevel.Encode(Encoding.UTF8.GetBytes(word));
+        int[] result = _ignoreMerges && _tokenToId.TryGetValue(encoded, out int whole) ? [whole] : Merge(encoded);
         if (cacheable)
         {
             if (Interlocked.Increment(ref _cacheCount) > MaxCacheEntries)
