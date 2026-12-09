@@ -38,6 +38,7 @@ internal static unsafe class QuantRandom
                 }
                 break;
             case GgmlType.Q4_K:
+            case GgmlType.Q5_K:
                 for (int b = 0; b < blocks; b++)
                 {
                     MemoryMarshal.Write(span.Slice(b * ts), H((float)(rng.NextDouble() * 0.01)));

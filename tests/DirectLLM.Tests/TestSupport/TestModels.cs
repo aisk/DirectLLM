@@ -19,6 +19,9 @@ public static class TestModels
     /// <summary>ggml-org/Qwen3.5-0.8B-GGUF, Q8_0 (qwen35: Gated DeltaNet hybrid).</summary>
     public static string Qwen35_08B => Path.Combine(ModelsDir, "Qwen3.5-0.8B-Q8_0.gguf");
 
+    /// <summary>unsloth/Qwen3.5-9B-GGUF, Q4_K_M (Q4_K/Q5_K/Q6_K/Q8_0 matrices, separate attn_qkv + attn_gate).</summary>
+    public static string Qwen35_9B => Path.Combine(ModelsDir, "Qwen3.5-9B-Q4_K_M.gguf");
+
     public static string Require(string path)
     {
         Skip.IfNot(File.Exists(path), $"{path} not found");

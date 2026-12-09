@@ -52,6 +52,16 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     public GpuBuffer Up { get; }
     public GpuBuffer Partials { get; }
 
+    /// <summary>Scratch of the Qwen3.5 (hybrid) blocks, null otherwise: <see cref="Qkvz"/> holds a Gated DeltaNet
+    /// layer's q|k|v|z projection (or a gated attention layer's [q | gate] projection), <see cref="Conv"/> the conv
+    /// output, <see cref="Ba"/> the beta/alpha projection, <see cref="Gb"/> the gates and <see cref="Core"/> the
+    /// delta rule's output.</summary>
+    public GpuBuffer? Qkvz { get; }
+    public GpuBuffer? Conv { get; }
+    public GpuBuffer? Ba { get; }
+    public GpuBuffer? Gb { get; }
+    public GpuBuffer? Core { get; }
+
     /// <summary>Layers recorded per submission when a batch has fewer than 16 tokens.</summary>
     public static int DecodeLayersPerSubmit { get; set; } = EnvKnobs.GpuDecodeLayersPerSubmit;
 
@@ -104,6 +114,15 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
             Partials = device.CreateBuffer(GpuKernels.AttentionPartialBytes(AttentionSlots, config.HeadDim),
                 GpuBufferKind.Device, "attn-partials");
             Kernels.GemmScratch = Partials;
+            if (config.IsHybrid)
+            {
+                (int qkvz, int conv, int ba, int core) = HybridScratch(config);
+                Qkvz = device.CreateBuffer(b * (ulong)qkvz, GpuBufferKind.Device, "qkvz");
+                Conv = device.CreateBuffer(b * (ulong)conv, GpuBufferKind.Device, "gdn-conv");
+                Ba = device.CreateBuffer(b * (ulong)ba, GpuBufferKind.Device, "gdn-ba");
+                Gb = device.CreateBuffer(b * (ulong)ba, GpuBufferKind.Device, "gdn-gb");
+                Core = device.CreateBuffer(b * (ulong)core, GpuBufferKind.Device, "gdn-core");
+            }
             for (int i = 0; i < _staging.Length; i++)
             {
                 _staging[i] = device.CreateBuffer(b * (ulong)nEmbd, GpuBufferKind.HostVisible, $"hidden-in-{i}");
@@ -126,8 +145,18 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         ulong b = (ulong)Math.Max(1, maxBatch) * 4;
         int nFf = DenseFfnScratch(config);
         int slots = Math.Max(65536, maxBatch * config.HeadCount);
+        (int qkvz, int conv, int ba, int core) = config.IsHybrid ? HybridScratch(config) : default;
         return b * (ulong)(2 * config.EmbeddingLength + 2 * config.QDim + 2 * config.KvDim + 2 * nFf) +
-               GpuKernels.AttentionPartialBytes(slots, config.HeadDim);
+               GpuKernels.AttentionPartialBytes(slots, config.HeadDim) +
+               b * (ulong)(qkvz + conv + 2 * ba + core);
+    }
+
+    /// <summary>Floats per token of the hybrid scratch buffers (see <see cref="Qkvz"/>).</summary>
+    private static (int Qkvz, int Conv, int Ba, int Core) HybridScratch(ModelConfig config)
+    {
+        LinearAttentionConfig lc = config.Linear!;
+        return (Math.Max(lc.ConvChannels + lc.ValueDim, 2 * config.QDim), lc.ConvChannels, 2 * lc.ValueHeads,
+            lc.ValueDim);
     }
 
     // ------------------------------------------------------------------ weights
@@ -164,9 +193,10 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         if (_rope is null || slots > _ropeSlots)
         {
             int dims = Config.RopeDims;
-            if (dims != Config.HeadDim)
+            if (dims != Config.HeadDim && !Config.IsHybrid)
             {
-                // qk_norm_rope rotates whole heads with a [slot][head_dim] table: partial RoPE is not supported.
+                // qk_norm_rope rotates whole heads with a [slot][head_dim] table; only the gated attention of the
+                // hybrid models (gated_qk_norm_rope.hlsl, a [slot][rope_dims] table) rotates part of a head.
                 throw new NotSupportedException($"GPU RoPE needs rope dims == head_dim ({dims} vs {Config.HeadDim})");
             }
             var table = new float[(long)slots * dims];
@@ -335,6 +365,11 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         Gate?.Dispose();
         Up?.Dispose();
         Partials?.Dispose();
+        Qkvz?.Dispose();
+        Conv?.Dispose();
+        Ba?.Dispose();
+        Gb?.Dispose();
+        Core?.Dispose();
         Kernels.DmlAttention?.Dispose();
         foreach (GpuBuffer? s in _staging)
         {

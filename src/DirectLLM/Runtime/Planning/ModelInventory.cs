@@ -59,6 +59,26 @@ public sealed record ModelInventory
 
     public int Layers => Config.LayerCount;
 
+    /// <summary>VRAM of one session's state for layer <paramref name="layer"/> at a context of
+    /// <paramref name="contextSize"/>: its KV cache, or for a Gated DeltaNet layer of a hybrid model its recurrent
+    /// state with checkpoints (independent of the context).</summary>
+    public ulong SessionBytes(int layer, int contextSize) =>
+        Config.IsHybrid
+            ? GpuQwen35Blocks.SessionBytes(Config, layer, contextSize)
+            : GpuKvLayer.BytesFor(contextSize, Config.KvDim);
+
+    /// <summary>VRAM of <paramref name="sessions"/> sessions' state for the first <paramref name="layers"/> layers
+    /// (see <see cref="SessionBytes(int, int)"/>).</summary>
+    public ulong SessionBytes(int layers, int contextSize, int sessions)
+    {
+        ulong sum = 0;
+        for (int i = 0; i < layers; i++)
+        {
+            sum += SessionBytes(i, contextSize);
+        }
+        return sum * (ulong)Math.Max(1, sessions);
+    }
+
     /// <summary>VRAM of the weight arena holding the first <paramref name="gpuLayers"/> layers (and the head):
     /// simulated chunking when the request lists are known, else the sum of footprints.</summary>
     public ulong ArenaBytes(int gpuLayers, bool withHead)
@@ -107,9 +127,13 @@ public sealed record ModelInventory
         var stream = new ulong[n];
         for (int i = 0; i < n; i++)
         {
-            stream[i] = c.IsMoe ? 0 : GpuLayerStream.LayerBytes(f, c, i);
-            attn[i] = GpuAttnBlock.WeightBytes(f, i);
-            requests[i] = GpuAttnBlock.ArenaRequests(f, c, i)
+            // Hybrid (Qwen3.5) layers are not streamed: the prefill stream knows only Qwen3's attention block.
+            stream[i] = c.IsMoe || c.IsHybrid ? 0 : GpuLayerStream.LayerBytes(f, c, i);
+            IEnumerable<ulong> attnRequests = c.IsHybrid
+                ? GpuQwen35Blocks.ArenaRequests(f, c, i)
+                : GpuAttnBlock.ArenaRequests(f, c, i);
+            attn[i] = c.IsHybrid ? GpuQwen35Blocks.WeightBytes(f, c, i) : GpuAttnBlock.WeightBytes(f, i);
+            requests[i] = attnRequests
                 .Concat(c.IsMoe ? GpuMoeBlock.ArenaRequests(f, c, i) : GpuFfnBlock.ArenaRequests(f, c, i)).ToArray();
             if (c.IsMoe)
             {
@@ -121,7 +145,7 @@ public sealed record ModelInventory
             }
             else
             {
-                ffn[i] = GpuFfnBlock.WeightBytes(f, i);
+                ffn[i] = GpuFfnBlock.WeightBytes(f, c, i);
             }
         }
         GgufTensor head = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
