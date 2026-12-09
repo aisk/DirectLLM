@@ -292,3 +292,86 @@ public class PlannerTests
         Assert.Throws<ArgumentException>(() => ByteSize.Parse("lots"));
     }
 }
+
+/// <summary>The placement-forwarding properties of <see cref="EngineOptions"/> and <see cref="PlanOptions"/>.</summary>
+public class PlacementForwardingTests
+{
+    [Fact]
+    public void ForwardingPropertiesApplyToThePlacementSetBeforeThem()
+    {
+        var p = new PlacementOptions { RamBudget = 4L << 30 };
+        var o = new EngineOptions { Placement = p, GpuLayers = 0 };
+        Assert.Equal(0, o.Placement.GpuLayers);
+        Assert.Equal(4L << 30, o.RamBudget);
+        var plan = new PlanOptions { Placement = p, GpuLayers = 3 };
+        Assert.Equal(3, plan.Placement.GpuLayers);
+        Assert.Equal(4L << 30, plan.RamBudget);
+    }
+
+    [Fact]
+    public void PlacementAfterAForwardingPropertyThrows()
+    {
+        var p = new PlacementOptions { RamBudget = 4L << 30 };
+        Assert.Throws<InvalidOperationException>(() => new EngineOptions { GpuLayers = 0, Placement = p });
+        Assert.Throws<InvalidOperationException>(() => new PlanOptions { GpuLayers = 0, Placement = p });
+        var o = new EngineOptions { GpuLayers = 0 };
+        Assert.Throws<InvalidOperationException>(() => o with { RamBudget = 1, Placement = p });
+    }
+
+    [Fact]
+    public void WithCanReplaceThePlacementOfACopy()
+    {
+        var o = new EngineOptions { GpuLayers = 0, ContextSize = 512 };
+        var p = new PlacementOptions { RamBudget = 4L << 30 };
+        EngineOptions copy = o with { Placement = p };
+        Assert.Same(p, copy.Placement);
+        Assert.Equal(512, copy.ContextSize);
+        Assert.Equal(0, o.GpuLayers);
+        // The guard does not take part in equality.
+        Assert.Equal(new EngineOptions { Placement = new PlacementOptions { GpuLayers = 0 } }, new EngineOptions { GpuLayers = 0 });
+        Assert.Equal(new PlanOptions { Placement = new PlacementOptions { Sessions = 2 } }, new PlanOptions { Sessions = 2 });
+    }
+}
+
+/// <summary><see cref="Engine.Plan"/> returns the plan <see cref="Engine.Load"/> builds (Qwen3-0.6B on the CPU).</summary>
+[Trait("Category", "Model")]
+public class EnginePlanTests
+{
+    [SkippableFact]
+    public void CpuPlanMatchesTheCpuLoad()
+    {
+        TestModels.Require(TestModels.Qwen3_06B);
+        var options = new EngineOptions { ContextSize = 512, BatchSize = 128, GpuLayers = 0, Log = _ => { } };
+        PlanReport report = Engine.Plan(TestModels.Qwen3_06B, options);
+        using Engine engine = Engine.Load(TestModels.Qwen3_06B, options);
+        Assert.Equal(ComputeBackend.Cpu, engine.Backend);
+        Assert.Null(engine.Placement);
+        Assert.False(report.Hardware.GpuAvailable);
+        Assert.Equal(0, report.Plan.GpuLayers);
+        Assert.False(report.Plan.HeadOnGpu);
+        Assert.Equal(ExpertSource.Mmap, report.Plan.ExpertSource);
+    }
+}
+
+/// <summary><see cref="Engine.Plan"/> returns the GPU plan <see cref="Engine.Load"/> builds (Qwen3-0.6B).</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+public class GpuEnginePlanTests(GpuFixture gpu)
+{
+    [SkippableFact]
+    public void GpuPlanMatchesTheGpuLoad()
+    {
+        gpu.Require();
+        TestModels.Require(TestModels.Qwen3_06B);
+        var options = new EngineOptions { ContextSize = 512, BatchSize = 128, Log = _ => { } };
+        PlacementPlan planned = Engine.Plan(TestModels.Qwen3_06B, options).Plan;
+        using Engine engine = Engine.Load(TestModels.Qwen3_06B, options);
+        Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        PlacementPlan built = Assert.IsType<PlacementPlan>(engine.Placement);
+        // The free VRAM is probed twice (it moves with other processes); everything else must be the same.
+        Assert.Equal(planned.Notes, built.Notes);
+        Assert.Equal(planned with { AvailableBytes = 0, Notes = built.Notes }, built with { AvailableBytes = 0 });
+        Assert.Equal(planned.LayerCount, built.GpuLayers);
+    }
+}
