@@ -518,7 +518,8 @@ public sealed partial class GpuKernels
     // ------------------------------------------------------------------ MoE
 
     /// <summary>Weight types with routed-expert kernels (matvec_expert / gemm_expert).</summary>
-    public static bool SupportsExperts(GgmlType type) => type is GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q6_K;
+    public static bool SupportsExperts(GgmlType type) =>
+        type is GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K;
 
     /// <summary>Router softmax + top-k per token: ids [n x k] (uint) and renormalized weights [n x k]. A NaN or
     /// infinite logit sets the uint at word <paramref name="statusWord"/> of <paramref name="status"/> to 1 (the ids

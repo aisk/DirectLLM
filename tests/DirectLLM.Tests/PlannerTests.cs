@@ -240,6 +240,48 @@ public class PlannerTests
         Assert.Equal(ExpertMode.Cpu, PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { ExpertMode = ExpertMode.Cpu }).ExpertMode);
     }
 
+    /// <summary>Qwen3.5-35B-A3B Q4_K_M has Q5_K down experts: the GPU expert kernels cover them, so a 16 GB card gets
+    /// a VRAM expert cache (it got none, the experts ran on the CPU). Experts without GPU kernels stay on the CPU,
+    /// and forcing them into VRAM is an error rather than a silent CPU plan.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void Qwen35MoeGetsAVramExpertCache()
+    {
+        TestModels.Require(TestModels.Qwen35_35B_A3B);
+        using var f = Gguf.GgufFile.Open(TestModels.Qwen35_35B_A3B);
+        ModelInventory inv = ModelInventory.FromGguf(f);
+        Assert.All(inv.ExpertGpuSupported, Assert.True);
+        PlacementPlan p = PlacementSolver.Solve(inv, Machine(14, 20, Measured), Ctx4K);
+        Assert.Equal(inv.Config.LayerCount, p.GpuLayers);
+        Assert.Equal(ExpertMode.Cache, p.ExpertMode);
+        Assert.True(p.ExpertVramBytes > 8UL << 30, p.ToString());
+        // 18 GiB of experts do not fit comfortably in 20 GiB of free RAM, but with 11 GiB of them cached in VRAM the
+        // host only serves the misses: the mmap (warm across runs in the page cache), not a cold arena. With the
+        // experts on the CPU every expert is read from the host: the arena.
+        Assert.Equal(ExpertSource.Mmap, p.ExpertSource);
+        Assert.Equal(ExpertSource.Arena,
+            PlacementSolver.Solve(inv, Machine(14, 20, Measured), Ctx4K with { ExpertMode = ExpertMode.Cpu }).ExpertSource);
+
+        ModelInventory unsupported = Inventory(48, moe: true, attn: 10 << 20);
+        unsupported = new ModelInventory
+        {
+            Config = unsupported.Config,
+            AttentionBytes = unsupported.AttentionBytes,
+            FfnBytes = unsupported.FfnBytes,
+            MoeSharedBytes = unsupported.MoeSharedBytes,
+            ExpertBytes = unsupported.ExpertBytes,
+            ExpertSlotBytes = unsupported.ExpertSlotBytes,
+            ExpertGpuSupported = new bool[48],
+            HeadTensorBytes = unsupported.HeadTensorBytes,
+            HeadRows = unsupported.HeadRows,
+            EmbeddingBytes = unsupported.EmbeddingBytes,
+            FileBytes = unsupported.FileBytes,
+        };
+        Assert.Equal(ExpertMode.Cpu, PlacementSolver.Solve(unsupported, Machine(15.2, 16), Ctx4K).ExpertMode);
+        Assert.Throws<NotSupportedException>(() =>
+            PlacementSolver.Solve(unsupported, Machine(15.2, 16), Ctx4K with { ExpertMode = ExpertMode.Cache }));
+    }
+
     [Fact]
     public void PlannerUsesCalibratedInputs()
     {

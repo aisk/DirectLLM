@@ -39,11 +39,16 @@ public static partial class PlacementSolver
         double RamExpertBytes, string? Note);
 
     /// <summary>Picks the host expert source and sizes the arena. Explicit: <paramref name="o"/>.ExpertSource, or a
-    /// RAM budget (arena). Auto: the mmap while the host experts plus the other weights the host reads fit in
-    /// <see cref="MmapComfortFraction"/> of the free RAM, else an arena of the free RAM minus
-    /// <see cref="HostReserveBytes"/>. The arena gets at least <see cref="ExpertStore.MinSlots"/> slots.</summary>
+    /// RAM budget (arena). Auto: the mmap while the host experts the host keeps reading plus the other weights it
+    /// reads fit in <see cref="MmapComfortFraction"/> of the free RAM, else an arena of the free RAM minus
+    /// <see cref="HostReserveBytes"/>. The arena gets at least <see cref="ExpertStore.MinSlots"/> slots.
+    ///
+    /// <paramref name="vramCacheBytes"/>: experts a VRAM slot cache holds (Cache mode). Once it is warm, the host only
+    /// serves its misses, so those bytes do not count against the page cache: the mmap then keeps the file in the OS
+    /// page cache across runs, while the arena starts cold every time (its unbuffered reads bypass the page cache),
+    /// e.g. Qwen3.5-35B-A3B prefill at 14 tok/s from a cold arena vs 150 from a warm page cache.</summary>
     public static HostTier PlanHostTier(ModelInventory inv, HardwareInfo hw, PlanOptions o, int count, bool headOnGpu,
-        ExpertMode mode)
+        ExpertMode mode, ulong vramCacheBytes = 0)
     {
         ModelConfig c = inv.Config;
         ulong hostExperts = 0, otherHost = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes);
@@ -62,7 +67,8 @@ public static partial class PlacementSolver
         }
         if (!c.IsMoe || hostExperts == 0 || o.ExpertSource == ExpertSource.Mmap ||
             (o.ExpertSource == ExpertSource.Auto && o.RamBudget <= 0 &&
-             (hw.RamAvailable == 0 || hostExperts + otherHost <= MmapComfortFraction * hw.RamAvailable)))
+             (hw.RamAvailable == 0 ||
+              hostExperts - Math.Min(hostExperts, vramCacheBytes) + otherHost <= MmapComfortFraction * hw.RamAvailable)))
         {
             double cache = hw.RamAvailable == 0 ? double.PositiveInfinity
                 : Math.Max(0, (double)hw.RamAvailable - otherHost - PageCacheReserveBytes);
@@ -269,6 +275,12 @@ public static partial class PlacementSolver
             slotBytes = Math.Max(slotBytes, inv.ExpertSlotBytes[i]);
             gpuExperts += (ulong)c.ExpertCount;
             gpuSupported &= inv.ExpertGpuSupported[i];
+        }
+        if (c.IsMoe && count > 0 && !gpuSupported && o.ExpertMode is ExpertMode.Resident or ExpertMode.Cache)
+        {
+            throw new NotSupportedException(
+                $"--experts {o.ExpertMode.ToString()!.ToLowerInvariant()}: the GPU expert kernels do not cover this " +
+                "model's expert weight types (they cover Q8_0, Q4_K, Q5_K and Q6_K); use --experts cpu or auto");
         }
         if (c.IsMoe && count > 0 && gpuSupported)
         {
@@ -497,7 +509,8 @@ public static partial class PlacementSolver
                 }
                 if (experts.Mode == ExpertMode.Cache)
                 {
-                    double ram = PlanHostTier(inv, hw, o, count, headOnGpu, experts.Mode).RamExpertBytes;
+                    double ram = PlanHostTier(inv, hw, o, count, headOnGpu, experts.Mode,
+                        experts.VramBytes).RamExpertBytes;
                     cacheBase ??= Estimate(inv, hw.Cost, count, headOnGpu, experts.Mode, experts.Slots,
                         o.DecodeMissPolicy, null, ram);
                     DecodeEstimate smaller = Estimate(inv, hw.Cost, count, headOnGpu, with.Mode, with.Slots,
@@ -524,9 +537,9 @@ public static partial class PlacementSolver
         int slots = experts.Slots;
         ulong slotBytes = experts.SlotBytes, expertVram = experts.VramBytes;
 
-        // Host tiers (RAM arena or page cache, then the SSD) of the experts not resident in VRAM. Cache and Cpu
-        // expert modes back the same experts on the host, so the comparison below keeps the tier.
-        HostTier tier = PlanHostTier(inv, hw, o, count, headOnGpu, mode);
+        // Host tiers (RAM arena or page cache, then the SSD) of the experts not resident in VRAM. A slot cache keeps
+        // the host side to its misses (see PlanHostTier); the CPU experts compared below read every expert there.
+        HostTier tier = PlanHostTier(inv, hw, o, count, headOnGpu, mode, mode == ExpertMode.Cache ? expertVram : 0);
         double ramExperts = tier.RamExpertBytes;
 
         // Cost model per decoded token; a small cache is only used when it beats computing the experts on the CPU.
@@ -535,10 +548,12 @@ public static partial class PlacementSolver
         int prefillSlots = 0;
         if (mode == ExpertMode.Cache && o.ExpertMode is null)
         {
+            HostTier cpuHost = PlanHostTier(inv, hw, o, count, headOnGpu, ExpertMode.Cpu);
             DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.DecodeMissPolicy,
-                null, ramExperts);
+                null, cpuHost.RamExpertBytes);
             if (cpuExperts.Seconds < est.Seconds)
             {
+                tier = cpuHost;
                 // Decode computes every expert on the CPU. Prefill keeps the slots (Upload policy): uploading a
                 // batch's experts and running the grouped GEMM beats the CPU by 4x even when every expert misses.
                 mode = ExpertMode.Cpu;
