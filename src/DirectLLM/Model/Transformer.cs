@@ -50,7 +50,26 @@ public sealed class Transformer : IDisposable
     /// <summary>Counters of the routed-expert machinery when MoE layers run on a device with an expert cache.</summary>
     public ExpertStats? ExpertStats { get; set; }
 
-    public KvCache CreateKvCache(int capacity) => new(Attention, capacity);
+    /// <summary>Watches the memory signals and shrinks elastic memory (the VRAM expert cache) at step boundaries;
+    /// owned by the model (in <see cref="Owned"/>).</summary>
+    public Runtime.Memory.MemoryGovernor? Memory { get; init; }
+
+    /// <summary>A KV cache of <paramref name="capacity"/> positions. When its VRAM cannot be allocated, expert-cache
+    /// pages are released (<see cref="Runtime.Memory.MemoryGovernor.Release"/>) one at a time and the allocation is
+    /// retried: a cached copy of file data gives way to session state.</summary>
+    public KvCache CreateKvCache(int capacity)
+    {
+        while (true)
+        {
+            try
+            {
+                return new KvCache(Attention, capacity);
+            }
+            catch (Gpu.OutOfVideoMemoryException e) when (Memory?.Release(1, $"a new KV cache: {e.Message}") > 0)
+            {
+            }
+        }
+    }
 
     /// <summary>Owned shared state (backends), e.g. for device-loss handling.</summary>
     internal IReadOnlyList<IDisposable> Owned => _owned;

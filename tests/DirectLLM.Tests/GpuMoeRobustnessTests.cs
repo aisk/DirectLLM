@@ -225,6 +225,77 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.True(s.Shared.Stats.Hits > 0);
     }
 
+    /// <summary>Pages dropped between steps (the memory governor's shrink): their experts become uncached in the LRU
+    /// and the GPU slot map, their slots are never handed out again, the kernels bind a placeholder for them, and the
+    /// block still matches the CPU, down to a cache with no page left.</summary>
+    [Trait("Category", "Model")]
+    [SkippableTheory]
+    [InlineData(ExpertMissPolicy.Upload, false)]
+    [InlineData(ExpertMissPolicy.Cpu, false)]
+    [InlineData(ExpertMissPolicy.Cpu, true)]
+    public void DroppedPagesMatchCpu(ExpertMissPolicy policy, bool perLayer)
+    {
+        GpuDevice device = fixture.Require();
+        TestModels.Require(TestModels.Qwen3_30B_A3B);
+        using GgufFile probe = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        ModelConfig c = ModelArchitectures.ReadConfig(probe);
+        ulong slotBytes = Enumerable.Range(0, 4).Max(l => ExpertSlotLayout.Of(probe, l, c).SlotBytes);
+        using Setup s = Create(new GpuMoeOptions
+        {
+            Mode = ExpertMode.Cache,
+            CacheSlots = 64,
+            MaxPageBytes = 8 * slotBytes, // 8 pages of 8 slots
+            DecodeMissPolicy = policy,
+            PrefillMissPolicy = policy,
+            PerLayerCache = perLayer,
+        });
+        GpuExpertCache cache = s.Shared.Cache!;
+        Assert.Equal(8, cache.PageCount);
+        Assert.Equal(perLayer, cache.PerLayer);
+        int nExp = c.ExpertCount;
+        using var gpuMoe = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
+        using var cpuMoe = new CpuMoeBlock(s.Cpu, s.File, 1);
+        int seed = 0;
+        void Steps()
+        {
+            foreach (int n in new[] { 12, 1, 1, 1, 6, 1 })
+            {
+                double err = Compare(cpuMoe, gpuMoe, n, c.EmbeddingLength, ++seed);
+                output.WriteLine($"{policy}{(perLayer ? " per layer" : "")}, {cache.LivePages} pages, n {n}: {err:E2}");
+                Assert.True(err < 3e-2, $"{cache.LivePages} pages, n {n}: rel err {err}");
+            }
+        }
+        Steps();
+        ExpertSlotLru lru = cache.LruFor(1, out int slotBase, out int keyBase);
+        Assert.True(lru.Used > 0);
+        ulong freed = s.Shared.DropCachePage(2) + s.Shared.DropCachePage(5);
+        Assert.Equal(2 * 8 * slotBytes, freed);
+        Assert.Equal(0UL, s.Shared.DropCachePage(2)); // dropped already
+        Assert.Equal(6, cache.LivePages);
+        Assert.Equal(48, cache.LiveSlots);
+        // No expert maps to a dropped slot, in the LRU or on the GPU.
+        uint[] map = ReadMap(s);
+        foreach (uint slot in map.Where(x => x != ExpertPages.Skip))
+        {
+            Assert.False(slot / 8 is 2 or 5, $"slot {slot} of a dropped page is mapped");
+        }
+        Steps();
+        for (int e = 0; e < nExp; e++)
+        {
+            int slot = lru.Find(keyBase + e) is int l and >= 0 ? slotBase + l : -1;
+            Assert.False(slot >= 0 && slot / 8 is 2 or 5, $"expert {e} cached in dropped slot {slot}");
+        }
+        for (int p = 0; p < cache.PageCount; p++)
+        {
+            s.Shared.DropCachePage(p);
+        }
+        Assert.Equal(0, cache.LivePages);
+        Assert.All(ReadMap(s), x => Assert.Equal(ExpertPages.Skip, x));
+        long hits = s.Shared.Stats.Hits;
+        Steps(); // every expert on the CPU now
+        Assert.Equal(hits, s.Shared.Stats.Hits);
+    }
+
     /// <summary>Resident experts and a warm slot cache run the same kernels on the same bytes: their outputs agree
     /// to rounding (a dropped or swapped low-weight expert would not hide under a loose tolerance).</summary>
     [Trait("Category", "Model")]

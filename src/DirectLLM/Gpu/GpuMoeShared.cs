@@ -336,6 +336,12 @@ public sealed unsafe class GpuMoeShared : IDisposable
         MapSet(layer, expert, ExpertPages.Skip);
     }
 
+    /// <summary>Releases expert-cache page <paramref name="page"/> (<see cref="GpuExpertCache.DropPage"/>): the
+    /// experts it held become uncached in the LRU and, in stream order, in the GPU slot map, so the next step computes
+    /// them on the CPU or uploads them elsewhere. Call between steps. Returns the bytes released.</summary>
+    public ulong DropCachePage(int page) =>
+        Cache?.DropPage(page, (layer, expert) => MapSet(layer, expert, ExpertPages.Skip)) ?? 0;
+
     /// <summary>Records the GPU copies of finished background uploads and enters them into the cache (a later
     /// layer or token may hit them). <paramref name="wait"/> also waits for the ones in flight.</summary>
     public void CommitUploads(bool wait)

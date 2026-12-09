@@ -1,7 +1,9 @@
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
+using System.Runtime.ExceptionServices;
 using DirectLLM.Model;
+using DirectLLM.Runtime.Memory;
 using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
@@ -151,10 +153,84 @@ public static class ModelBuilder
         return new PlanReport(inventory, hw, options.CpuPlanOptions);
     }
 
+    /// <summary>Builds attempted after the first one ran out of video memory (<see cref="BackOff"/>).</summary>
+    public const int MaxLoadRetries = 8;
+
     /// <summary>Plans and builds with GPU layers. Returns null when the plan puts nothing on the GPU or (with
-    /// <paramref name="onlyIfFaster"/>) when the cost model says the CPU is faster; the device is released then.</summary>
+    /// <paramref name="onlyIfFaster"/>) when the cost model says the CPU is faster; the device is released then.
+    ///
+    /// An allocation that fails for lack of video memory while building (another program took memory after the
+    /// probe, or the free figure was stale) is a size hint, not a fatal error: everything is released, and the build
+    /// is planned again with one step less (<see cref="BackOff"/>: an expert-cache page, then DirectML attention, then
+    /// GPU layers), up to <see cref="MaxLoadRetries"/> times.</summary>
     public static Transformer? CreateGpu(GgufFile file, ModelConfig config, Options options, out PlacementPlan placement,
         bool onlyIfFaster = false)
+    {
+        Action<string> log = options.Log ?? (_ => { });
+        Options current = options;
+        for (int retry = 0; ; retry++)
+        {
+            try
+            {
+                return CreateGpuOnce(file, config, current, out placement, onlyIfFaster);
+            }
+            catch (BuildOutOfMemoryException e)
+            {
+                (Options Options, string What)? next = retry < MaxLoadRetries ? BackOff(e.Plan, current, config) : null;
+                if (next is null)
+                {
+                    ExceptionDispatchInfo.Throw(e.InnerException!);
+                }
+                log($"warning: out of video memory while loading ({e.InnerException!.Message}); retrying with " +
+                    next.Value.What);
+                current = next.Value.Options;
+            }
+        }
+    }
+
+    /// <summary>The next smaller build after <paramref name="plan"/> ran out of video memory, and what it gives up;
+    /// null when nothing is left to give up. Order (cheapest loss first): one expert-cache page (experts on the CPU
+    /// below <see cref="PlacementSolver.MinSlots"/>; resident experts become a cache a page smaller), then DirectML
+    /// attention, then an eighth of the GPU layers (at least one).</summary>
+    public static (Options Options, string What)? BackOff(PlacementPlan plan, Options options, ModelConfig config)
+    {
+        PlacementOptions po = options.Placement;
+        if (plan.GpuLayers > 0 && plan.ExpertMode is ExpertMode.Cache or ExpertMode.Resident && plan.ExpertSlotBytes > 0)
+        {
+            int perPage = (int)Math.Max(1, new GpuMoeOptions().MaxPageBytes / plan.ExpertSlotBytes);
+            int slots = plan.ExpertMode == ExpertMode.Cache ? plan.ExpertSlots : plan.GpuLayers * config.ExpertCount;
+            int fewer = slots - perPage;
+            return fewer >= PlacementSolver.MinSlots(config)
+                ? (options with { Placement = po with { ExpertMode = null, MaxExpertSlots = fewer } },
+                    $"{fewer} expert slots")
+                : (options with { Placement = po with { ExpertMode = ExpertMode.Cpu, MaxExpertSlots = 0 } },
+                    "the experts on the CPU");
+        }
+        if (plan.DmlAttention)
+        {
+            return (options with { Placement = po with { DmlAttention = DmlAttentionMode.Off } }, "DirectML attention off");
+        }
+        if (plan.GpuLayers > 1)
+        {
+            int layers = Math.Min(plan.GpuLayers - 1, plan.GpuLayers * 7 / 8);
+            return (options with { Placement = po with { GpuLayers = layers } }, $"{layers} GPU layers");
+        }
+        return null;
+    }
+
+    /// <summary>A build that ran out of video memory after planning <see cref="Plan"/> (everything is released).</summary>
+    private sealed class BuildOutOfMemoryException(PlacementPlan plan, OutOfVideoMemoryException inner)
+        : Exception(inner.Message, inner)
+    {
+        public PlacementPlan Plan { get; } = plan;
+    }
+
+    /// <summary>Tests: the next builds (this many, in this async flow) fail with
+    /// <see cref="OutOfVideoMemoryException"/> after planning, as if an allocation had failed.</summary>
+    internal static readonly AsyncLocal<int> FailBuildsForTest = new();
+
+    private static Transformer? CreateGpuOnce(GgufFile file, ModelConfig config, Options options,
+        out PlacementPlan placement, bool onlyIfFaster)
     {
         Action<string> log = options.Log ?? (_ => { });
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
@@ -167,6 +243,9 @@ public static class ModelBuilder
         GpuMoeShared? moe = null;
         GpuLayerStream? stream = null;
         ExpertStore? store = null;
+        MemoryGovernor? governor = null;
+        GpuExpertCacheMemory? cacheMemory = null;
+        PlacementPlan? planned = null;
         var built = new List<IDisposable>();
         try
         {
@@ -178,6 +257,7 @@ public static class ModelBuilder
             ModelInventory inventory = report.Inventory;
             placement = report.Plan;
             log($"GPU: {placement}");
+            log($"GPU: {report.Hardware.DescribeVram()}");
             if (placement.GpuLayers == 0 || (onlyIfFaster && !placement.GpuBeatsCpu))
             {
                 if (placement.GpuLayers > 0)
@@ -192,6 +272,12 @@ public static class ModelBuilder
             // Checked before any upload, so an unsupported layer or head fails fast instead of after loading.
             ModelManifest manifest = inventory.Manifest!;
             manifest.CheckGpu(file, placement.GpuLayers, placement.HeadOnGpu);
+            planned = placement;
+            if (FailBuildsForTest.Value > 0)
+            {
+                FailBuildsForTest.Value--;
+                throw new OutOfVideoMemoryException("allocation failure injected by a test");
+            }
 
             gpu = new GpuBackend(device, config, options.MaxBatch, arch.GpuScratch(config), hog);
             hog = null; // owned by the backend now
@@ -245,17 +331,40 @@ public static class ModelBuilder
             // Wait for the weight uploads before the first forward (and to surface errors here).
             device.Flush("load");
             (ulong usage, ulong budget, _) = device.VideoMemory();
+            governor = new MemoryGovernor(new WindowsMemoryProbe(device), new MemoryPolicy
+            {
+                PhysicalFreeFloor = Math.Min(report.Hardware.VramMargin, 512UL << 20),
+            }, log);
+            MemorySnapshot loaded = governor.Status().Snapshot;
             log($"GPU: uploaded {gpu.Weights.AllocatedBytes >> 20} MiB of weights (arena {gpu.Weights.ReservedBytes >> 20} " +
                 $"MiB, planned {plannedArena >> 20} MiB; scratch {gpu.Scratch.AllocatedBytes >> 20} MiB)" +
                 (placement.ExpertVramBytes > 0 ? $" + {placement.ExpertVramBytes >> 20} MiB for experts" : "") +
-                $"; video memory {usage >> 20}/{budget >> 20} MiB");
+                $"; video memory {usage >> 20}/{budget >> 20} MiB budget" +
+                (loaded.PhysicalFree is { } free ? $", {free >> 20} MiB physically free" : ""));
+            if (moe?.Cache is not null)
+            {
+                cacheMemory = new GpuExpertCacheMemory(moe, PlacementSolver.MinSlots(config),
+                    placement.CostModel.VramBandwidth, log);
+                governor.Register(cacheMemory);
+                // A stale or wrong free figure shows here: pages Windows placed in system memory are dropped before
+                // the first token.
+                if (governor.Verify("after load") > 0)
+                {
+                    log($"warning: {cacheMemory.Units - cacheMemory.LiveUnits} expert-cache pages were placed in " +
+                        "system memory and were dropped");
+                }
+            }
             foreach (string warning in GpuModel.LoadWarnings(gpu.Weights.Requests, requestList,
                          gpu.Weights.ReservedBytes, plannedArena, usage, budget))
             {
                 log("warning: " + warning);
             }
             // Disposal order: blocks (by the Transformer), then the MoE state, the CPU backend, the GPU backend (device last).
-            var owned = new List<IDisposable>();
+            var owned = new List<IDisposable> { governor };
+            if (cacheMemory is not null)
+            {
+                owned.Add(cacheMemory);
+            }
             if (stream is not null)
             {
                 owned.Add(stream);
@@ -273,14 +382,17 @@ public static class ModelBuilder
             return new Transformer(config, arch.CreateEmbedding(b), attn, ffn, head, options.MaxBatch, owned.ToArray())
             {
                 ExpertStats = moe?.Stats ?? store?.Stats,
+                Memory = governor,
             };
         }
-        catch
+        catch (Exception e)
         {
             foreach (IDisposable d in built)
             {
                 d.Dispose();
             }
+            governor?.Dispose();
+            cacheMemory?.Dispose();
             stream?.Dispose();
             moe?.Dispose();
             store?.Dispose();
@@ -293,6 +405,10 @@ public static class ModelBuilder
             {
                 hog?.Dispose();
                 device.Dispose();
+            }
+            if (e is OutOfVideoMemoryException oom && planned is not null && !device.IsLost)
+            {
+                throw new BuildOutOfMemoryException(planned, oom);
             }
             throw;
         }
@@ -343,10 +459,13 @@ public static class ModelBuilder
             (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, 0, built);
             IOutputHead head = arch.CreateHead(b, onGpu: false);
             built.Add(head);
-            IDisposable[] owned = store is not null ? [store, backend] : [backend];
+            // RAM only: a CPU model has nothing the governor shrinks yet, but its status reports the RAM signals.
+            var governor = new MemoryGovernor(new WindowsMemoryProbe(null), new MemoryPolicy(), _ => { });
+            IDisposable[] owned = store is not null ? [governor, store, backend] : [governor, backend];
             return new Transformer(config, arch.CreateEmbedding(b), attn, ffn, head, maxBatch, owned)
             {
                 ExpertStats = store?.Stats,
+                Memory = governor,
             };
         }
         catch

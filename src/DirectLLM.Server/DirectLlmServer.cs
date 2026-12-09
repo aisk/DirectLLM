@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DirectLLM.Gpu;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Memory;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -315,7 +316,53 @@ public sealed class DirectLlmServer : IAsyncDisposable
         ["device"] = _engine.DeviceSummary,
         ["busy"] = _queue.Busy,
         ["queued"] = _queue.Waiting,
+        ["memory"] = MemoryJson(_engine.MemoryStatus),
     });
+
+    /// <summary>The memory report of /health (bytes; null = the signal is not available on this machine).</summary>
+    internal static JsonObject? MemoryJson(MemoryStatus? m)
+    {
+        if (m is null)
+        {
+            return null;
+        }
+        MemorySnapshot s = m.Snapshot;
+        return new JsonObject
+        {
+            ["vram_budget"] = s.VramBudget,
+            ["vram_usage"] = s.VramUsage,
+            ["non_local_usage"] = s.NonLocalUsage,
+            ["adapter_dedicated_total"] = s.AdapterDedicatedTotal,
+            ["adapter_dedicated_used"] = s.AdapterDedicatedUsed,
+            ["physical_free"] = s.PhysicalFree,
+            ["process_dedicated"] = s.ProcessDedicated,
+            ["process_shared"] = s.ProcessShared,
+            ["demoted"] = s.KmtDemoted,
+            ["demotion_detected"] = m.Demoted,
+            ["ram_available"] = s.RamAvailable,
+            ["ram_total"] = s.RamTotal,
+            ["commit_available"] = s.CommitAvailable,
+            ["working_set"] = s.WorkingSet,
+            ["sources"] = m.Sources,
+            ["governor"] = m.Enabled ? "on" : "off",
+            ["checks"] = m.Checks,
+            ["pages_released"] = m.UnitsReleased,
+            ["bytes_released"] = m.BytesReleased,
+            ["last_action"] = m.LastAction,
+            ["last_action_time"] = m.LastActionTime?.ToString("O"),
+            ["elastic"] = new JsonArray(m.Items.Select(i => (JsonNode)new JsonObject
+            {
+                ["name"] = i.Name,
+                ["bytes"] = i.Bytes,
+                ["max_bytes"] = i.MaxBytes,
+                ["pages"] = i.Units,
+                ["live_pages"] = i.LiveUnits,
+                ["last_probe_gb_per_s"] = i.LastBandwidth is { } bw
+                    ? new JsonArray(bw.Select(b => (JsonNode?)(double.IsNaN(b) ? null : Math.Round(b / 1e9, 1))).ToArray())
+                    : null,
+            }).ToArray()),
+        };
+    }
 
     private Task Models(HttpContext ctx) => WriteJson(ctx, new JsonObject
     {

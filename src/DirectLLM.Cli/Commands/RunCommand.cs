@@ -106,6 +106,7 @@ internal static class RunCommand
         {
             Console.Error.WriteLine($"expert cache total: {total}, {total.Syncs} route syncs");
         }
+        CommandSupport.PrintMemory(engine);
         if (CpuProfiler.Enabled)
         {
             if (prefillProfile is not null)
@@ -148,6 +149,11 @@ internal static class RunCommand
             {
                 CommandSupport.PrintStats(session.LastStats);
                 Console.Error.WriteLine($"KV: {session.Kv.Length}/{session.Kv.Capacity} tokens, {session.Kv.Bytes / (1024.0 * 1024):F0} MiB");
+                if (engine.ExpertStats is { } cache)
+                {
+                    Console.Error.WriteLine($"expert cache total: {cache}, {cache.Syncs} route syncs");
+                }
+                CommandSupport.PrintMemory(engine);
                 continue;
             }
             if (line.Length == 0)
