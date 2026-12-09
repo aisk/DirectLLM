@@ -66,6 +66,20 @@ public static class ChatTemplate
         return sb.ToString();
     }
 
+    /// <summary>Renders message <paramref name="index"/> of <paramref name="messages"/> alone (no generation prompt),
+    /// as <see cref="Render"/> renders it within the whole conversation: with Qwen3.5 an assistant reply after the
+    /// last user message keeps its reasoning.</summary>
+    public static string RenderTurn(IReadOnlyList<ChatMessage> messages, int index, ChatTemplateKind kind = ChatTemplateKind.Qwen3)
+    {
+        if (kind != ChatTemplateKind.Qwen35)
+        {
+            return Render([messages[index]], addGenerationPrompt: false, kind: kind);
+        }
+        var sb = new StringBuilder();
+        AppendQwen35(sb, messages[index], keepReasoning: index > LastQuery(messages));
+        return sb.ToString();
+    }
+
     /// <summary>Removes a leading reasoning block: the text after the last &lt;/think&gt;, leading newlines trimmed.</summary>
     public static string StripThinking(string content)
     {
@@ -77,48 +91,57 @@ public static class ChatTemplate
     private static string RenderQwen35(List<ChatMessage> messages, bool addGenerationPrompt, bool enableThinking)
     {
         var sb = new StringBuilder();
-        int lastQuery = messages.Count - 1;
-        for (int i = messages.Count - 1; i >= 0; i--)
-        {
-            if (messages[i].Role == "user")
-            {
-                lastQuery = i;
-                break;
-            }
-        }
+        int lastQuery = LastQuery(messages);
         for (int i = 0; i < messages.Count; i++)
         {
-            ChatMessage m = messages[i];
-            string content = m.Content.Trim();
-            if (m.Role == "assistant")
-            {
-                string reasoning = "";
-                int close = content.IndexOf("</think>", StringComparison.Ordinal);
-                if (close >= 0)
-                {
-                    string before = content[..close].TrimEnd('\n');
-                    int open = before.LastIndexOf("<think>", StringComparison.Ordinal);
-                    reasoning = (open >= 0 ? before[(open + "<think>".Length)..] : before).TrimStart('\n');
-                    content = content[(content.LastIndexOf("</think>", StringComparison.Ordinal) + "</think>".Length)..]
-                        .TrimStart('\n');
-                }
-                reasoning = reasoning.Trim();
-                sb.Append("<|im_start|>assistant\n");
-                if (i > lastQuery)
-                {
-                    sb.Append("<think>\n").Append(reasoning).Append("\n</think>\n\n");
-                }
-                sb.Append(content).Append("<|im_end|>\n");
-            }
-            else
-            {
-                sb.Append("<|im_start|>").Append(m.Role).Append('\n').Append(content).Append("<|im_end|>\n");
-            }
+            AppendQwen35(sb, messages[i], keepReasoning: i > lastQuery);
         }
         if (addGenerationPrompt)
         {
             sb.Append("<|im_start|>assistant\n").Append(enableThinking ? "<think>\n" : "<think>\n\n</think>\n\n");
         }
         return sb.ToString();
+    }
+
+    /// <summary>Index of the last user message (the last message when there is none).</summary>
+    private static int LastQuery(IReadOnlyList<ChatMessage> messages)
+    {
+        for (int i = messages.Count - 1; i >= 0; i--)
+        {
+            if (messages[i].Role == "user")
+            {
+                return i;
+            }
+        }
+        return messages.Count - 1;
+    }
+
+    private static void AppendQwen35(StringBuilder sb, ChatMessage m, bool keepReasoning)
+    {
+        string content = m.Content.Trim();
+        if (m.Role == "assistant")
+        {
+            string reasoning = "";
+            int close = content.IndexOf("</think>", StringComparison.Ordinal);
+            if (close >= 0)
+            {
+                string before = content[..close].TrimEnd('\n');
+                int open = before.LastIndexOf("<think>", StringComparison.Ordinal);
+                reasoning = (open >= 0 ? before[(open + "<think>".Length)..] : before).TrimStart('\n');
+                content = content[(content.LastIndexOf("</think>", StringComparison.Ordinal) + "</think>".Length)..]
+                    .TrimStart('\n');
+            }
+            reasoning = reasoning.Trim();
+            sb.Append("<|im_start|>assistant\n");
+            if (keepReasoning)
+            {
+                sb.Append("<think>\n").Append(reasoning).Append("\n</think>\n\n");
+            }
+            sb.Append(content).Append("<|im_end|>\n");
+        }
+        else
+        {
+            sb.Append("<|im_start|>").Append(m.Role).Append('\n').Append(content).Append("<|im_end|>\n");
+        }
     }
 }

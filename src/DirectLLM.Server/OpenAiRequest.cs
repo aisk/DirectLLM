@@ -104,11 +104,11 @@ internal static class OpenAiRequest
     {
         const string Start = "<|im_start|>", End = "<|im_end|>\n";
         var ids = new List<int>();
-        foreach (ChatMessage m in messages)
+        for (int i = 0; i < messages.Count; i++)
         {
-            // One message at a time: a past reply loses its reasoning (with Qwen3.5 a reply after the last user
-            // message would keep it; the server does not render that case).
-            string turn = ChatTemplate.Render([m], addGenerationPrompt: false, kind: kind);
+            // One message at a time, each rendered as within the whole conversation (Qwen3.5 keeps the reasoning
+            // of replies after the last user message).
+            string turn = ChatTemplate.RenderTurn(messages, i, kind);
             if (!turn.StartsWith(Start, StringComparison.Ordinal) || !turn.EndsWith(End, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("Unexpected chat template output");
@@ -308,7 +308,14 @@ internal static class OpenAiRequest
         {
             throw ApiException.BadRequest($"{param}.content is required", param);
         }
-        // Earlier assistant turns may carry their reasoning separately; the template drops it anyway.
+        // Earlier assistant turns may carry their reasoning separately: put it back as a think block, which the
+        // template keeps (Qwen3.5, after the last user message) or drops.
+        if (role == "assistant" && m.TryGetProperty("reasoning_content", out JsonElement rc) &&
+            rc.ValueKind == JsonValueKind.String && rc.GetString() is { Length: > 0 } reasoning &&
+            !content.Contains("</think>", StringComparison.Ordinal))
+        {
+            content = $"<think>\n{reasoning}\n</think>\n\n{content}";
+        }
         return new ChatMessage(role, content);
     }
 

@@ -479,6 +479,25 @@ public class ServerTests(ServerFixture fx)
         Assert.Equal("<|im_start|>assistant\n", gen);
     }
 
+    /// <summary>With the Qwen3.5 template the per-message encoding matches the whole rendered conversation: a reply
+    /// before the last user message loses its reasoning, a reply after it keeps it.</summary>
+    [SkippableFact]
+    public void Qwen35ReplyAfterTheLastUserMessageKeepsItsReasoning()
+    {
+        Engine engine = fx.Engine ?? throw new SkipException("model not found");
+        var tok = engine.Tokenizer;
+        const DirectLLM.Tokenizer.ChatTemplateKind kind = DirectLLM.Tokenizer.ChatTemplateKind.Qwen35;
+        var msgs = new List<DirectLLM.Tokenizer.ChatMessage>
+        {
+            new("user", "What is 2 + 2?"), new("assistant", "<think>\nadd them\n</think>\n\n4"),
+            new("user", "And 3 + 3?"), new("assistant", "<think>\nadd again\n</think>\n\n6"),
+        };
+        string rendered = DirectLLM.Tokenizer.ChatTemplate.Render(msgs, true, true, kind);
+        Assert.DoesNotContain("add them", rendered);
+        Assert.Contains("<think>\nadd again\n</think>\n\n6", rendered);
+        Assert.Equal(tok.Encode(rendered, parseSpecial: true), OpenAiRequest.EncodeChat(msgs, true, tok, out _, kind));
+    }
+
     [SkippableFact]
     public async Task StopStringsDoNotCutReasoning()
     {
