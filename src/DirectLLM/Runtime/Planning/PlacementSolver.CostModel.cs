@@ -1,0 +1,213 @@
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+
+namespace DirectLLM.Runtime;
+
+/// <summary>The decode cost model of the solver: expert cache and host-tier hit rates and the per-token estimate.</summary>
+public static partial class PlacementSolver
+{
+    // The cost model's inputs come from HardwareInfo.Cost: measured by HardwareCalibration, or CostModel.Default
+    // (the constants fitted on the dev machine, RX 6800 / Ryzen 7 5700X).
+
+    /// <summary>Dependent GPU kernels per decoded token and layer (launch + barrier cost, see
+    /// <see cref="CostModel.DispatchSeconds"/>): attention (norm, q, k, v, rope, attention, combine, o), dense FFN
+    /// (norm, gate, up, silu, down), MoE by expert mode (norm, router, top-k, [map], gate/up, swiglu, down, combine).</summary>
+    public const int AttentionKernels = 8, DenseFfnKernels = 5, MoeResidentKernels = 7, MoeCacheKernels = 8,
+        MoeCpuKernels = 4, HeadKernels = 2;
+
+    /// <summary>Decode hit rate of an LRU that can hold fraction <paramref name="f"/> of the experts it serves.
+    /// Routing is skewed and consecutive tokens share experts, so hits beat the uniform estimate f: miss rate
+    /// exp(-5.7 f^0.75), fitted to Qwen3-30B-A3B decode with the CPU miss policy (global LRU: f 0.68 -> 98.6%,
+    /// 0.26 -> 89.6%; per-layer partitions: f 0.041 -> 36.8%).</summary>
+    public static double EstimateHitRate(double f) =>
+        f <= 0 ? 0 : 1 - Math.Exp(-5.7 * Math.Pow(Math.Min(1, f), 0.75));
+
+    /// <summary>Decode hit rate of a cache of <paramref name="slots"/> slots over <paramref name="gpuLayers"/> MoE
+    /// layers, by partition mode (<see cref="GpuMoeShared.UsesPerLayerPartitions"/>): per-layer partitions hold
+    /// slots / layers experts of each layer (and can hit at most that many of a token's k); a global LRU smaller
+    /// than one token's working set (layers x k) evicts every layer's experts before the next token needs them.</summary>
+    public static double EstimateHitRate(int slots, int gpuLayers, ModelConfig c, bool? perLayerOption = null)
+    {
+        if (slots <= 0 || gpuLayers <= 0)
+        {
+            return 0;
+        }
+        int k = c.ExpertUsedCount, nExp = c.ExpertCount;
+        if (GpuMoeShared.UsesPerLayerPartitions(slots, gpuLayers, k, perLayerOption))
+        {
+            double s = (double)slots / gpuLayers;
+            return Math.Min(EstimateHitRate(s / nExp), s / k);
+        }
+        if (slots < (long)gpuLayers * k)
+        {
+            return 0;
+        }
+        return EstimateHitRate((double)slots / ((long)gpuLayers * nExp));
+    }
+
+    /// <summary>Per-token decode estimate of a placement (see <see cref="Estimate"/>).</summary>
+    public readonly record struct DecodeEstimate(double Seconds, double HitRate, ulong VramRead, ulong RamRead,
+        ulong Pcie)
+    {
+        public double TokensPerSecond => Seconds > 0 ? 1 / Seconds : 0;
+
+        /// <summary>Expert bytes read from the SSD per token.</summary>
+        public ulong SsdRead { get; init; }
+
+        /// <summary>Share of the host expert lookups served from RAM.</summary>
+        public double RamHitRate { get; init; } = 1;
+    }
+
+    /// <summary>Share of decode expert lookups served by VRAM or RAM when together they hold fraction
+    /// <paramref name="f"/> of the experts: miss rate exp(-6.2 f^1.15), fitted to Qwen3-30B-A3B at --hog 12 with a
+    /// 4 and 8 GiB arena (combined fraction 0.27 -> 25% of lookups from the SSD, 0.50 -> 6%; 128 tokens after a
+    /// 128-token prompt). Steeper than the VRAM-only curve: the arena sees the VRAM misses, the less local part of
+    /// the stream. Normalized by the miss rate at f = 1 (0.2%) so full coverage is exactly 1.</summary>
+    public static double EstimateHostHitRate(double f) =>
+        f <= 0 ? 0 : f >= 1 ? 1 : (1 - Math.Exp(-6.2 * Math.Pow(f, 1.15))) / (1 - Math.Exp(-6.2));
+
+    /// <summary>Probability that a host lookup of an expert of a layer misses RAM, given the VRAM cache holds a
+    /// fraction <paramref name="vramFraction"/> of the layer's experts and RAM a fraction
+    /// <paramref name="ramFraction"/> of the host-backed experts (inclusive tiers, LRU hit-rate curve
+    /// <see cref="EstimateHostHitRate"/> over the combined capacity). Returns (P(lookup reaches the host),
+    /// P(it reaches the SSD)).</summary>
+    public static (double Host, double Ssd) TierMissRates(double vramHit, double vramFraction, double ramFraction)
+    {
+        double host = 1 - vramHit;
+        if (ramFraction >= 1)
+        {
+            return (host, 0);
+        }
+        double combined = EstimateHostHitRate(Math.Min(1, vramFraction + ramFraction));
+        double ssd = Math.Clamp(1 - Math.Max(combined, vramHit), 0, host);
+        return (host, ssd);
+    }
+
+    /// <summary>The decode cost model for <paramref name="count"/> GPU layers with the given expert placement.
+    /// Serial per token: GPU time (weights read at <see cref="CostModel.VramBandwidth"/> plus a launch/barrier cost
+    /// per dependent kernel), host syncs (a submit/fence round trip and two submits per cache- or CPU-mode MoE layer,
+    /// the GPU->CPU boundary, the logits), and CPU time (CPU layers, the head when on the CPU, and expert misses at
+    /// <see cref="CostModel.CpuBandwidth"/> plus a fixed cost per CPU expert call). Misses with the Upload policy
+    /// are copied synchronously; with the Cpu policy one per layer that missed is copied in the background: the
+    /// memcpy runs on a worker (taking memory bandwidth from the CPU experts), the GPU copy sits in the queue in
+    /// line with the decode work (<see cref="CostModel.CopyBandwidth"/>).</summary>
+    public static DecodeEstimate Estimate(ModelInventory inv, CostModel m, int count, bool headOnGpu, ExpertMode mode,
+        int slots, ExpertMissPolicy missPolicy, bool? perLayerOption = null,
+        double ramExpertBytes = double.PositiveInfinity)
+    {
+        ModelConfig c = inv.Config;
+        int layers = c.LayerCount, k = c.ExpertUsedCount;
+        double hit = !c.IsMoe || count == 0 ? 0 : mode switch
+        {
+            ExpertMode.Resident => 1,
+            ExpertMode.Cache => EstimateHitRate(slots, count, c, perLayerOption),
+            _ => 0,
+        };
+        double pLayerMiss = 1 - Math.Pow(hit, k); // a layer with any miss runs the CPU expert path
+        ulong vramRead = 0, ramRead = 0, pcie = 0, background = 0;
+        double gpu = 0, host = 0, cpu = 0;
+        // Host tiers: the experts not resident in VRAM are backed by RAM (arena or page cache) of ramExpertBytes.
+        double hostExperts = 0;
+        for (int i = 0; i < layers && c.IsMoe; i++)
+        {
+            if (i >= count || mode != ExpertMode.Resident)
+            {
+                hostExperts += (double)c.ExpertCount * inv.ExpertBytes[i];
+            }
+        }
+        double ramFraction = hostExperts <= 0 ? 1 : Math.Min(1, ramExpertBytes / hostExperts);
+        double vramFraction = mode == ExpertMode.Cache && count > 0 ? (double)slots / ((double)count * c.ExpertCount) : 0;
+        double ssdBytes = 0, hostLookups = 0, ssdLookups = 0;
+        for (int i = 0; i < layers && c.IsMoe; i++)
+        {
+            bool gpuLayer = i < count;
+            if (gpuLayer && mode == ExpertMode.Resident)
+            {
+                continue;
+            }
+            (double pHost, double pSsd) = gpuLayer && mode == ExpertMode.Cache
+                ? TierMissRates(hit, vramFraction, ramFraction)
+                : TierMissRates(0, 0, ramFraction);
+            hostLookups += k * pHost;
+            ssdLookups += k * pSsd;
+            ssdBytes += k * pSsd * inv.ExpertBytes[i];
+        }
+        for (int i = 0; i < layers; i++)
+        {
+            ulong dense = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i];
+            ulong experts = (ulong)k * inv.ExpertBytes[i];
+            if (i >= count)
+            {
+                ramRead += dense + experts;
+                cpu += (dense + experts) / m.CpuBandwidth + (c.IsMoe ? m.CpuCallSeconds : 0);
+                continue;
+            }
+            vramRead += dense;
+            gpu += dense / m.VramBandwidth;
+            int kernels = AttentionKernels;
+            if (!c.IsMoe)
+            {
+                kernels += DenseFfnKernels;
+            }
+            else if (mode == ExpertMode.Resident)
+            {
+                kernels += MoeResidentKernels;
+                vramRead += experts;
+                gpu += experts / m.VramBandwidth;
+            }
+            else if (mode == ExpertMode.Cache)
+            {
+                kernels += MoeCacheKernels;
+                ulong hitBytes = (ulong)(hit * experts), missBytes = experts - hitBytes;
+                vramRead += hitBytes;
+                gpu += hitBytes / m.VramBandwidth;
+                host += m.SyncSeconds + 2 * m.SubmitSeconds;
+                if (missPolicy == ExpertMissPolicy.Upload)
+                {
+                    pcie += missBytes;
+                    host += missBytes / m.UploadBandwidth;
+                }
+                else
+                {
+                    ramRead += missBytes;
+                    cpu += missBytes / m.CpuBandwidth + pLayerMiss * m.CpuCallSeconds;
+                    // One background upload per layer that missed (GpuMoeOptions.CpuPolicyUploadsPerLayer).
+                    background += (ulong)(pLayerMiss * inv.ExpertBytes[i]);
+                }
+            }
+            else
+            {
+                kernels += MoeCpuKernels;
+                ramRead += experts;
+                cpu += experts / m.CpuBandwidth + m.CpuCallSeconds;
+                host += m.SyncSeconds + m.SubmitSeconds;
+            }
+            gpu += kernels * m.DispatchSeconds;
+        }
+        if (headOnGpu)
+        {
+            vramRead += inv.HeadTensorBytes;
+            gpu += inv.HeadTensorBytes / m.VramBandwidth + HeadKernels * m.DispatchSeconds;
+        }
+        else
+        {
+            ramRead += inv.HeadTensorBytes;
+            cpu += inv.HeadTensorBytes / m.CpuBandwidth;
+        }
+        if (count > 0)
+        {
+            // Logits (or the hidden state at the GPU->CPU boundary) are waited for once per token.
+            host += m.SyncSeconds + m.SubmitSeconds;
+        }
+        pcie += background;
+        cpu += background / m.CpuBandwidth; // the background memcpy reads RAM too
+        gpu += background / m.CopyBandwidth;
+        double ssd = ssdBytes / m.SsdRandomBandwidth; // serial with the rest: the step waits for its misses
+        double seconds = gpu + host + cpu + ssd;
+        return new DecodeEstimate(seconds, hit, vramRead, ramRead, pcie)
+        {
+            SsdRead = (ulong)ssdBytes,
+            RamHitRate = hostLookups > 0 ? 1 - ssdLookups / hostLookups : 1,
+        };
+    }
+}
