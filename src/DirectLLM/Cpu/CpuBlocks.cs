@@ -180,7 +180,7 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
         Layer = layer;
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
-        _norm = CpuBlockUtil.F32Vector(f, p + "ffn_norm.weight", c.EmbeddingLength);
+        _norm = CpuBlockUtil.F32Vector(f, p + c.FfnNormName, c.EmbeddingLength);
         _gate = CpuBlockUtil.Weight(f, p + "ffn_gate.weight");
         _up = CpuBlockUtil.Weight(f, p + "ffn_up.weight");
         _down = CpuBlockUtil.Weight(f, p + "ffn_down.weight");

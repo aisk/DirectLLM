@@ -13,7 +13,7 @@ Weights live in three tiers: VRAM, host RAM and SSD (the GGUF file itself).
 This lets a low-VRAM card run a model bigger than its memory, more slowly. [`docs/design.md`](docs/design.md) describes the architecture.
 
 ## Status
-- **Models:** Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`).
+- **Models:** Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`); Qwen3.5 dense (`qwen35`, Gated DeltaNet hybrid) on the CPU only for now (see [`docs/research/qwen35.md`](docs/research/qwen35.md)).
 - **Quant types:** F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU. The GPU kernels cover F32, F16, Q8_0, Q4_K and Q6_K.
 - **Correctness:** `dllm parity` compares teacher-forced logits against llama.cpp. Top-1 agreement is 98-100% and the mean KL is 2-8e-3, the same order as llama.cpp with flash attention on vs off.
 

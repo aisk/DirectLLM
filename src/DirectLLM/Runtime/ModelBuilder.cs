@@ -120,6 +120,7 @@ public static class ModelBuilder
     /// plan is solved when <see cref="PlanReport.Plan"/> is read.</summary>
     public static PlanReport Plan(GgufFile file, Options options, bool gpu)
     {
+        EnsurePlannable(ModelConfig.FromGguf(file));
         if (!gpu)
         {
             return PlanCpu(file, options);
@@ -128,6 +129,16 @@ public static class ModelBuilder
         using var device = new GpuDevice(options.DeviceOptions(ModelConfig.FromGguf(file)));
         using IDisposable? hog = po.VramHog > 0 ? device.HoldVideoMemory((ulong)po.VramHog) : null;
         return Plan(file, options, device);
+    }
+
+    /// <summary>Hybrid (Qwen3.5) models run on the CPU only for now, and the planner does not know their layers.</summary>
+    public static void EnsurePlannable(ModelConfig config)
+    {
+        if (config.IsHybrid)
+        {
+            throw new NotSupportedException(
+                $"Placement planning is not supported for '{config.Architecture}' yet (it runs on the CPU only)");
+        }
     }
 
     /// <summary>Probes <paramref name="device"/> (after any hog it holds) for the GPU placement.</summary>
@@ -159,6 +170,7 @@ public static class ModelBuilder
         Action<string> log = options.Log ?? (_ => { });
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         PlacementOptions po = options.Placement;
+        EnsurePlannable(config);
         var device = new GpuDevice(options.DeviceOptions(config));
         IDisposable? hog = null;
         GpuBackend? gpu = null;
@@ -354,7 +366,7 @@ public static class ModelBuilder
             var ffn = new IBlockExecutor[config.LayerCount];
             for (int i = 0; i < config.LayerCount; i++)
             {
-                attn[i] = new CpuAttnBlock(backend, file, i);
+                attn[i] = config.IsHybrid ? Qwen35Blocks.CreateCpu(backend, file, i) : new CpuAttnBlock(backend, file, i);
                 built.Add(attn[i]);
                 ffn[i] = config.IsMoe ? new CpuMoeBlock(backend, file, i, store) : new CpuFfnBlock(backend, file, i);
                 built.Add(ffn[i]);

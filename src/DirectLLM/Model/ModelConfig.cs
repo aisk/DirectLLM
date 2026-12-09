@@ -2,7 +2,7 @@ using DirectLLM.Gguf;
 
 namespace DirectLLM.Model;
 
-/// <summary>Hyperparameters of a Qwen3 dense or Qwen3 MoE model, read from GGUF metadata.</summary>
+/// <summary>Hyperparameters of a Qwen3 dense, Qwen3 MoE or Qwen3.5 dense (hybrid) model, read from GGUF metadata.</summary>
 public sealed record ModelConfig
 {
     public required string Architecture { get; init; }
@@ -25,7 +25,16 @@ public sealed record ModelConfig
 
     public bool IsMoe => ExpertCount > 0;
 
-    public static readonly string[] SupportedArchitectures = ["qwen3", "qwen3moe"];
+    /// <summary>Qwen3.5: Gated DeltaNet layers (see <see cref="Linear"/>) between gated full-attention layers.</summary>
+    public LinearAttentionConfig? Linear { get; init; }
+
+    /// <summary>A hybrid model: some layers keep a recurrent state instead of (only) a KV cache.</summary>
+    public bool IsHybrid => Linear is not null;
+
+    /// <summary>Name of the norm before the FFN: ffn_norm (Qwen3) or post_attention_norm (Qwen3.5).</summary>
+    public string FfnNormName => IsHybrid ? "post_attention_norm.weight" : "ffn_norm.weight";
+
+    public static readonly string[] SupportedArchitectures = ["qwen3", "qwen3moe", "qwen35"];
 
     public static ModelConfig FromGguf(GgufFile f)
     {
@@ -43,11 +52,13 @@ public sealed record ModelConfig
         int nFf = f.GetInt32OrDefault(p + "feed_forward_length", 0);
         int vocab = f.GetArrayOrDefault<string>("tokenizer.ggml.tokens")?.Length
             ?? checked((int)f.GetTensor("token_embd.weight").Ne(1));
+        // Multi-token-prediction layers (Qwen3.5's nextn block) follow the trunk; they are not run.
+        int layers = f.GetInt32(p + "block_count") - f.GetInt32OrDefault(p + "nextn_predict_layers", 0);
         var cfg = new ModelConfig
         {
             Architecture = arch,
             Name = f.GetStringOrDefault("general.name", System.IO.Path.GetFileNameWithoutExtension(f.Path))!,
-            LayerCount = f.GetInt32(p + "block_count"),
+            LayerCount = layers,
             ContextLength = f.GetInt32OrDefault(p + "context_length", 4096),
             EmbeddingLength = nEmbd,
             FeedForwardLength = nFf,
@@ -64,6 +75,7 @@ public sealed record ModelConfig
             ExpertFeedForwardLength = expertCount > 0
                 ? f.GetInt32OrDefault(p + "expert_feed_forward_length", expertUsed > 0 ? nFf / expertUsed : 0)
                 : 0,
+            Linear = arch == "qwen35" ? LinearAttentionConfig.FromGguf(f, arch, layers) : null,
         };
         cfg.Validate();
         return cfg;
@@ -79,7 +91,7 @@ public sealed record ModelConfig
         {
             throw new NotSupportedException($"key_length {HeadDim} != value_length {ValueDim} is not supported");
         }
-        if (RopeDims != HeadDim)
+        if (RopeDims != HeadDim && !(IsHybrid && RopeDims > 0 && RopeDims <= HeadDim && RopeDims % 2 == 0))
         {
             throw new NotSupportedException($"Partial RoPE ({RopeDims} of {HeadDim}) is not supported");
         }

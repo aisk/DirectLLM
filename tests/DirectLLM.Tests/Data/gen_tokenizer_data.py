@@ -1,5 +1,6 @@
-# Regenerates tokenizer_qwen3.json: expected token ids from llama.cpp's llama-tokenize for a varied corpus.
-# Usage: python gen_tokenizer_data.py <llama-tokenize.exe> <model.gguf>
+# Regenerates tokenizer_<name>.json: expected token ids from llama.cpp's llama-tokenize for a varied corpus.
+# Usage: python gen_tokenizer_data.py <llama-tokenize.exe> <model.gguf> [name]
+#   name: qwen3 (default; Qwen3-0.6B) or qwen35 (Qwen3.5-0.8B, the qwen35 pre-tokenizer)
 import json, os, subprocess, sys, tempfile
 
 CORPUS = [
@@ -41,10 +42,16 @@ CORPUS = [
     "a" * 3000,
     "天地玄黄宇宙洪荒日月盈昃辰宿列张" * 64,
     "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
+    # Combining marks (\p{M}), where the qwen35 pre-tokenizer differs from qwen2's
+    "नमस्ते दुनिया, हिन्दी में लिखा गया वाक्य।",
+    "สวัสดีชาวโลก ภาษาไทยมีสระและวรรณยุกต์",
+    "x\u0301\u0302y \u0301a .\u0301. 1\u0301 \u20dd\u20dd!",
+    "Z\u0351\u0358a\u0346\u0310l\u0352g\u0315o\u0362 text",
 ]
 
 def main():
     exe, model = sys.argv[1], sys.argv[2]
+    name = sys.argv[3] if len(sys.argv) > 3 else "qwen3"
     out = []
     for text in CORPUS:
         with tempfile.NamedTemporaryFile("wb", delete=False, suffix=".txt") as f:
@@ -58,7 +65,7 @@ def main():
         line = [l for l in r.stdout.decode("utf-8").splitlines() if l.startswith("[")][-1]
         out.append({"text": text, "ids": json.loads(line)})
     here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "tokenizer_qwen3.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(here, f"tokenizer_{name}.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
 
 if __name__ == "__main__":

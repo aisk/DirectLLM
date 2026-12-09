@@ -63,7 +63,7 @@ internal static class OpenAiRequest
         {
             throw TooLong(engine.ContextSize);
         }
-        List<int> prompt = EncodeChat(messages, thinking, engine.Tokenizer, out string generationPrompt);
+        List<int> prompt = EncodeChat(messages, thinking, engine.Tokenizer, out string generationPrompt, engine.ChatTemplateKind);
         // Only the generation prompt (template text after the last message) can open a think block for the output.
         int open = generationPrompt.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
         bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
@@ -99,13 +99,16 @@ internal static class OpenAiRequest
     /// (so content cannot inject &lt;|im_end|&gt; / &lt;|im_start|&gt;); the template's own tokens are. ChatML puts a control
     /// token on both sides of every content, and the tokenizer splits at control tokens, so encoding the parts
     /// separately gives the same ids as encoding the whole rendered text.</summary>
-    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, bool enableThinking, BpeTokenizer tok, out string generationPrompt)
+    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, bool enableThinking, BpeTokenizer tok, out string generationPrompt,
+        ChatTemplateKind kind = ChatTemplateKind.Qwen3)
     {
         const string Start = "<|im_start|>", End = "<|im_end|>\n";
         var ids = new List<int>();
         foreach (ChatMessage m in messages)
         {
-            string turn = ChatTemplate.Render([m], addGenerationPrompt: false);
+            // One message at a time: a past reply loses its reasoning (with Qwen3.5 a reply after the last user
+            // message would keep it; the server does not render that case).
+            string turn = ChatTemplate.Render([m], addGenerationPrompt: false, kind: kind);
             if (!turn.StartsWith(Start, StringComparison.Ordinal) || !turn.EndsWith(End, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("Unexpected chat template output");
@@ -114,7 +117,7 @@ internal static class OpenAiRequest
             ids.AddRange(tok.Encode(turn[Start.Length..^End.Length], parseSpecial: false));
             ids.AddRange(tok.Encode(End, parseSpecial: true));
         }
-        generationPrompt = ChatTemplate.Render([], addGenerationPrompt: true, enableThinking: enableThinking);
+        generationPrompt = ChatTemplate.Render([], addGenerationPrompt: true, enableThinking: enableThinking, kind: kind);
         ids.AddRange(tok.Encode(generationPrompt, parseSpecial: true));
         return ids;
     }

@@ -16,6 +16,9 @@ internal static partial class UnicodeFlags
     /// <summary>llama.cpp's \s set (unicode_set_whitespace).</summary>
     public const byte Whitespace = 8;
 
+    /// <summary>\p{M} (combining marks; used by the qwen35 pre-tokenizer).</summary>
+    public const byte Mark = 16;
+
     private static readonly byte[] Bmp = BuildBmp();
 
     public static byte Get(int cpt)

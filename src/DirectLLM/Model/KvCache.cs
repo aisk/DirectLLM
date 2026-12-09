@@ -46,10 +46,31 @@ public sealed class KvCache : IDisposable
 
     public long Bytes => _layers.Sum(l => l?.Bytes ?? 0);
 
-    /// <summary>Drops positions from <paramref name="length"/> on.</summary>
+    /// <summary>True when some layer keeps a recurrent state (see <see cref="Truncate"/>).</summary>
+    public bool IsRecurrent => _layers.Any(l => l?.IsRecurrent == true);
+
+    /// <summary>Drops positions from <paramref name="length"/> on. A recurrent layer (Qwen3.5's Gated DeltaNet) can
+    /// only return to positions it holds a state for, so the cache may keep fewer: <see cref="Length"/> afterwards is
+    /// the longest length not above <paramref name="length"/> that every layer can restore (callers re-evaluate the
+    /// tokens from there). Truncating to the current length also rolls recurrent layers back to it after a forward
+    /// pass that failed part-way (it may have advanced some of them past <see cref="Length"/>).</summary>
     public void Truncate(int length)
     {
-        Length = Math.Clamp(length, 0, Length);
+        int target = Math.Clamp(length, 0, Length);
+        while (true)
+        {
+            int settled = target;
+            foreach (IKvLayer l in _layers)
+            {
+                settled = Math.Min(settled, Math.Clamp(l.RestorableLength(target), 0, target));
+            }
+            if (settled == target)
+            {
+                break;
+            }
+            target = settled; // 0 is always restorable, so this ends
+        }
+        Length = target;
         foreach (IKvLayer l in _layers)
         {
             l.Truncate(Length);

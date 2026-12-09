@@ -5,7 +5,7 @@ DirectLLM is a local LLM inference engine in C# for Windows. It reads GGUF model
 This document describes the architecture as it is now. The phase-by-phase log (plans, review decisions, experiments, rejected ideas and the measurements behind each choice) is in [`history.md`](history.md). Research notes are in [`research/`](research), the phase 0 GPU spike in [`spike-results.md`](spike-results.md), and the review notes in [`reviews/`](reviews).
 
 ## Goals and constraints
-- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K and Q6_K on the GPU.
+- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense (`qwen35`: Gated DeltaNet layers between gated full-attention layers) on the CPU only, see [Qwen3.5](#qwen35-hybrid-models). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K and Q6_K on the GPU.
 - **Low VRAM must work.** Being slower is acceptable. Weights live in three tiers: VRAM, host RAM and SSD (the GGUF file itself). Layers that don't fit run on the CPU, and MoE experts that don't fit are cached.
 - **Correctness reference: llama.cpp.** Teacher-forced per-position logits are compared with `llama-perplexity --kl-divergence-base`. Greedy text equality is only a smoke test, because llama.cpp quantizes activations to Q8 for its dot products.
 - **Dev machine.** AMD Radeon RX 6800 16 GB (RDNA2), Ryzen 7 5700X (8C/16T, AVX2/FMA), 32 GB RAM, a SATA SSD (Samsung 850 PRO), Windows 11, .NET 10. Smaller cards are simulated with `--hog` (occupy VRAM first), and smaller RAM with `--ram-budget`.
@@ -229,6 +229,14 @@ The pieces are shared by both devices:
 - **Tokenizer.** It is a GPT-2 byte-level BPE with Qwen2 pre-tokenization (llama.cpp's Unicode tables) and a priority-queue merge, with special tokens split first. `ChatTemplate` renders ChatML and checks the GGUF template with `LooksLikeChatMl`.
 - **`LogitsParity`.** It reads llama-perplexity KL base files and compares teacher-forced log-probs (max/mean error, top-1 agreement, KL). `dllm parity` and the parity tests use it.
 
+## Qwen3.5 hybrid models
+`qwen35` (phase 1 of issue #1; research and the GPU plan in [`research/qwen35.md`](research/qwen35.md)):
+- **Layers.** `ModelConfig.Linear` (`LinearAttentionConfig`) holds the DeltaNet hyperparameters and which layers are recurrent; the MTP layer after the trunk is not counted. A DeltaNet layer's attention block is `CpuDeltaNetBlock` (projection, causal conv1d + SiLU, L2-normed q/k, the gated delta rule per value head, gated RMSNorm, out projection; kernels in `Cpu/DeltaNet.cs`), a full-attention layer's is `CpuGatedAttnBlock` (sigmoid output gate, partial NEOX RoPE over 64 of 256 dims, which is what interleaved M-RoPE reduces to for text). The FFN is `CpuFfnBlock` with `post_attention_norm`.
+- **Recurrent state.** The DeltaNet block's `CreateKvLayer` returns a `DeltaNetStateLayer` (conv history + delta state, fp32), so the session's `KvCache` carries it like KV. It cannot drop tokens: it returns to 0, its position or one of its checkpoints (up to 4, taken after every multi-token batch). `IKvLayer.RestorableLength` lets `KvCache.Truncate` settle on a length every layer can restore, `Session.Sync` re-evaluates from there, and on a recurrent model it runs the last 4 prompt tokens as their own batch so the next chat turn finds a checkpoint before the generation prompt's think block. After a failed or cancelled forward the session truncates to the cache length, rolling layers that ran ahead back to the last checkpoint.
+- **Tokenizer and template.** The `qwen35` pre-tokenizer (combining marks join letter runs) and `ChatTemplateKind.Qwen35` (trimmed contents, `<think>
+` generation prompt with thinking on).
+- **Devices.** The engine builds the CPU model for any backend (with a note); `dllm plan` refuses hybrid models.
+
 ## Server
 `DirectLLM.Server` is an ASP.NET Core minimal API (`DirectLlmServer`).
 - **Endpoints:**
@@ -257,7 +265,7 @@ Every `DLLM_*` variable is parsed once in `EnvKnobs` (`src/DirectLLM/Runtime/Env
 
 ## Testing
 Tests are xUnit with `Xunit.SkippableFact`. Tests that need something the machine lacks skip with a reason:
-- a test model in `DLLM_MODELS_DIR` (default `d:\downloads`: Qwen3-0.6B-Q8_0, Qwen3-8B-Q4_K_M, Qwen3-30B-A3B-Q4_K_M);
+- a test model in `DLLM_MODELS_DIR` (default `d:\downloads`: Qwen3-0.6B-Q8_0, Qwen3-8B-Q4_K_M, Qwen3-30B-A3B-Q4_K_M, Qwen3.5-0.8B-Q8_0);
 - a GPU;
 - the llama.cpp tools in `DLLM_LLAMA_BIN`, or a `llama.cpp\build\bin` next to the repository or one of its parent folders;
 - `DLLM_SLOW_TESTS=1`.
@@ -297,6 +305,7 @@ These are all the current numbers in one place. Machine: RX 6800 16 GB, Ryzen 7 
 | Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 4G` | 5.6 | 1.61 (est. 2.0) | 128-token prompt; 268 MiB SSD reads/token, SSD-bound |
 | Qwen3-30B-A3B Q4_K_M | `--backend cpu --ram-budget 8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |
 | Qwen3-30B-A3B Q4_K_M | CPU only | 40 | 13.7 | 474-token prompt, 128 tokens |
+| Qwen3.5-0.8B Q8_0 | CPU only (the only option) | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark; llama-bench at the same time: pp474 172 ± 57, tg128 19 ± 7 |
 
 With the same 474-token prompt and 128 tokens, all on the GPU:
 - Qwen3-8B: 600 prefill, 74.2 decode.
@@ -315,7 +324,7 @@ Kernel-level numbers (RX 6800):
 
 ## Known limits and next steps
 **Scope:**
-- Only Qwen3 dense and MoE.
+- Only Qwen3 dense and MoE, and Qwen3.5 dense on the CPU (no GPU kernels, no planner support, no qwen35moe yet).
 - GPU kernels for F32, F16, Q8_0, Q4_K and Q6_K only. Other types keep their layers on the CPU.
 - One session at a time per engine (FIFO), and static placement (no KV migration between devices).
 

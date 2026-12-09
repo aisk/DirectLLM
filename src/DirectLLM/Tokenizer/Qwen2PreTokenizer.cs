@@ -6,7 +6,11 @@ namespace DirectLLM.Tokenizer;
 /// (unicode_regex_split_custom_qwen2) for the pattern
 /// <c>(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+</c>,
 /// which matches llama.cpp exactly (including the lookahead at fragment ends) where a .NET Regex might not.
-/// Code point classes come from llama.cpp's tables (<see cref="UnicodeFlags"/>), not from .NET.</summary>
+/// Code point classes come from llama.cpp's tables (<see cref="UnicodeFlags"/>), not from .NET.
+///
+/// With <c>marks</c> it is the qwen35 matcher (unicode_regex_split_custom_qwen35): letter runs also take combining
+/// marks, <c>[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+</c>, and the punctuation run excludes them,
+/// <c> ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*</c>.</summary>
 public static class Qwen2PreTokenizer
 {
     [Flags]
@@ -17,13 +21,16 @@ public static class Qwen2PreTokenizer
         Letter = UnicodeFlags.Letter,
         Number = UnicodeFlags.Number,
         Whitespace = UnicodeFlags.Whitespace,
+        Mark = UnicodeFlags.Mark,
     }
 
     private static int ToLowerAscii(int c) => c is >= 'A' and <= 'Z' ? c + 32 : c;
 
-    /// <summary>Splits <paramref name="text"/> into words.</summary>
-    public static List<string> Split(string text)
+    /// <summary>Splits <paramref name="text"/> into words; <paramref name="marks"/> selects the qwen35 rules.</summary>
+    public static List<string> Split(string text, bool marks = false)
     {
+        // Letter runs: \p{L} (qwen2) or [\p{L}\p{M}] (qwen35).
+        CpFlags letter = marks ? CpFlags.Letter | CpFlags.Mark : CpFlags.Letter;
         // Code points, their llama.cpp flags and their UTF-16 offsets (words are substrings of the input).
         var cpts = new List<int>(text.Length);
         var offsets = new List<int>(text.Length + 1);
@@ -83,13 +90,13 @@ public static class Qwen2PreTokenizer
                 }
             }
 
-            // [^\r\n\p{L}\p{N}]?\p{L}+
+            // [^\r\n\p{L}\p{N}]?\p{L}+ (qwen35: [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+)
             if (!(cpt == '\r' || cpt == '\n' || (fl & CpFlags.Number) != 0))
             {
-                if ((fl & CpFlags.Letter) != 0 || (F(pos + 1) & CpFlags.Letter) != 0)
+                if ((fl & letter) != 0 || (F(pos + 1) & letter) != 0)
                 {
                     pos++;
-                    while ((F(pos) & CpFlags.Letter) != 0)
+                    while ((F(pos) & letter) != 0)
                     {
                         pos++;
                     }
@@ -106,8 +113,8 @@ public static class Qwen2PreTokenizer
                 continue;
             }
 
-            // <space>?[^\s\p{L}\p{N}]+[\r\n]*
-            const CpFlags wln = CpFlags.Whitespace | CpFlags.Letter | CpFlags.Number;
+            // <space>?[^\s\p{L}\p{N}]+[\r\n]* (qwen35: <space>?[^\s\p{L}\p{M}\p{N}]+[\r\n]*)
+            CpFlags wln = CpFlags.Whitespace | CpFlags.Number | letter;
             CpFlags fl2 = cpt == ' ' ? F(pos + 1) : fl;
             if ((fl2 & wln) == 0 && fl != CpFlags.None)
             {
