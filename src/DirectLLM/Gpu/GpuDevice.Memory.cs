@@ -1,0 +1,99 @@
+using SharpGen.Runtime;
+using Vortice.Direct3D12;
+using Vortice.DXGI;
+
+namespace DirectLLM.Gpu;
+
+// GpuDevice: Video memory queries and the VRAM hog (simulates a smaller card).
+public sealed unsafe partial class GpuDevice
+{
+    // ---------------------------------------------------------------- memory
+
+    /// <summary>Local (VRAM) usage and budget, plus non-local (shared) usage.
+    /// Zero on adapters that do not report.</summary>
+    public (ulong Usage, ulong Budget, ulong SharedUsage) VideoMemory()
+    {
+        if (_adapter3 is null)
+        {
+            return (0, 0, 0);
+        }
+        try
+        {
+            QueryVideoMemoryInfo local = _adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+            QueryVideoMemoryInfo nonLocal = _adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.NonLocal);
+            return (local.CurrentUsage, local.Budget, nonLocal.CurrentUsage);
+        }
+        catch (SharpGenException exception)
+        {
+            CheckDeviceRemoved(exception, "video memory query");
+            throw;
+        }
+    }
+
+    private string DescribeBudget()
+    {
+        try
+        {
+            if (_adapter3 is null)
+            {
+                return "";
+            }
+            QueryVideoMemoryInfo local = _adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.Local);
+            QueryVideoMemoryInfo nonLocal = _adapter3.QueryVideoMemoryInfo(0, MemorySegmentGroup.NonLocal);
+            return local.Budget == 0 ? "" :
+                $" (video memory: {local.CurrentUsage >> 20} MiB of a {local.Budget >> 20} MiB budget, " +
+                $"{nonLocal.CurrentUsage >> 20} MiB shared)";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    /// <summary>Occupy <paramref name="bytes"/> of VRAM at maximum residency
+    /// priority until disposed, to simulate a smaller card.</summary>
+    public IDisposable HoldVideoMemory(ulong bytes)
+    {
+        ThrowIfLost();
+        const ulong chunk = 1UL << 30;
+        var buffers = new List<ID3D12Resource>();
+        try
+        {
+            for (ulong held = 0; held < bytes; held += chunk)
+            {
+                ID3D12Resource buffer = _device.CreateCommittedResource(new HeapProperties(HeapType.Default),
+                    HeapFlags.None, ResourceDescription.Buffer(Math.Min(chunk, bytes - held)), ResourceStates.Common);
+                buffer.Name = "vram-hog";
+                buffers.Add(buffer);
+            }
+            if (_device1 is not null && buffers.Count > 0)
+            {
+                _device1.SetResidencyPriority((uint)buffers.Count, buffers.Cast<ID3D12Pageable>().ToArray(),
+                    Enumerable.Repeat(ResidencyPriority.Maximum, buffers.Count).ToArray());
+            }
+        }
+        catch (SharpGenException exception)
+        {
+            foreach (ID3D12Resource buffer in buffers)
+            {
+                buffer.Dispose();
+            }
+            CheckDeviceRemoved(exception, "vram hog");
+            throw new OutOfVideoMemoryException($"cannot hold {bytes >> 20} MiB of video memory{DescribeBudget()}",
+                exception);
+        }
+        return new HeldMemory(buffers);
+    }
+
+    private sealed class HeldMemory(List<ID3D12Resource> buffers) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (ID3D12Resource buffer in buffers)
+            {
+                buffer.Dispose();
+            }
+            buffers.Clear();
+        }
+    }
+}

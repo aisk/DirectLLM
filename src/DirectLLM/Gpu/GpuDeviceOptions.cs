@@ -1,0 +1,44 @@
+namespace DirectLLM.Gpu;
+
+/// <summary>How to open a <see cref="GpuDevice"/>.</summary>
+public sealed record GpuDeviceOptions
+{
+    /// <summary>Index in DXGI high-performance order (see
+    /// <see cref="GpuDevice.EnumerateAdapters"/>); -1 picks the first hardware
+    /// adapter. An explicit index may select WARP.</summary>
+    public int AdapterIndex { get; init; } = -1;
+
+    /// <summary>Enable the D3D12 debug layer (and DML debug device). Its messages
+    /// go to <see cref="DebugMessages"/> after every submit and wait.</summary>
+    public bool DebugLayer { get; init; }
+
+    /// <summary>Receives debug-layer messages; defaults to stderr.</summary>
+    public Action<string>? DebugMessages { get; init; }
+
+    /// <summary>Create a DirectML device on the same D3D12 device.</summary>
+    public bool EnableDirectML { get; init; }
+
+    /// <summary>Timestamp queries available per submission (two per region).</summary>
+    public int TimestampCapacity { get; init; } = 1024;
+
+    /// <summary>Command allocators rotated across submissions: at most this many
+    /// submissions are in flight before <see cref="GpuDevice.Submit"/> waits. MoE decode with the expert cache
+    /// submits twice per layer (route, experts); with 3 frames the expert submit of a layer waited for the previous
+    /// layer's experts (measured 350 ms of allocator waits per 256 tokens on Qwen3-30B), so the default is 8.</summary>
+    public int FramesInFlight { get; init; } =
+        int.TryParse(Environment.GetEnvironmentVariable("DLLM_GPU_FRAMES"), out int n) && n >= 2 ? n : 8;
+
+    /// <summary>Shader-visible descriptors reserved for DirectML binding tables.</summary>
+    public int DmlDescriptorCapacity { get; init; } = 4096;
+
+    /// <summary>Default timeout of <see cref="GpuDevice.Wait"/>.</summary>
+    public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Shader disk cache directory (null = default, "" = off).</summary>
+    public string? ShaderCacheDirectory { get; init; }
+
+    /// <summary>Directory whose .hlsl files override the embedded shaders.</summary>
+    public string? ShaderSourceDirectory { get; init; }
+}
+
+public readonly record struct GpuAdapterInfo(int Index, string Name, ulong DedicatedVideoMemory, bool Software);
