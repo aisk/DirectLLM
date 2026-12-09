@@ -1053,10 +1053,13 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
     }
 
     /// <summary>Device loss on an engine whose experts come from the host arena: recovery disposes the old store
-    /// (reader threads, arena memory) and builds a new one, and decoding continues with the same result.</summary>
+    /// (reader threads, arena memory) and builds a new one, and decoding continues with the same result. Slow (a
+    /// whole 18 GB engine, twice): set DLLM_SLOW_TESTS=1.</summary>
+    [Trait("Category", "Slow")]
     [SkippableFact]
     public unsafe void DeviceLossRecoveryRebuildsTheArena()
     {
+        Slow.Require();
         fixture.Require();
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         var logs = new List<string>();

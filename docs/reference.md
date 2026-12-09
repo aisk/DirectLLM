@@ -22,7 +22,14 @@ Some tests need more than the build. Those skip, with a reason, when the machine
 |---|---|
 | `Gpu` | a hardware D3D12 adapter, and `DLLM_NO_GPU` not set to 1 |
 | `Model` | GGUF test models in `DLLM_MODELS_DIR` (default `d:\downloads`): the files listed in `tests/DirectLLM.Tests/TestSupport/TestModels.cs` (Qwen3 0.6B/8B/30B-A3B, Qwen3.5 0.8B/9B/35B-A3B, Qwen4-35B-A3B, the generated tiny Qwen4 models) |
-| `Slow` | `DLLM_SLOW_TESTS=1` (8B/30B parity, the 8K-context prefill; several minutes) |
+| `Slow` | `DLLM_SLOW_TESTS=1` (8B/30B/35B parity, the 8K-context prefill, the 3072-token tiny Qwen4 parity that holds 3 GB of logits, a 30B device-loss recovery; several minutes) |
+
+The tiny Qwen4 models (random weights; 31 MB for the CPU ones, 185-476 MB for the GPU-sized ones, so they are not in the repository) are built by a script; without them every Qwen4 model test skips with a reason that names it:
+```
+pwsh tools\gen-test-models.ps1                  # into $env:DLLM_MODELS_DIR (default d:\downloads)\tiny-qwen4-moe
+pwsh tools\gen-test-models.ps1 -LlamaCpp e:\src\llama.cpp -Force
+```
+It downloads `tiny-random/qwen4-moe` (pinned revision), converts it with llama.cpp's `convert_hf_to_gguf.py` (a llama.cpp checkout with `qwen4exp`, found next to the repository like the binaries below), then runs `tests/DirectLLM.Tests/Data/gen_qwen4_tiny.py` and `gen_qwen4_wide.py`. With `uv` on the PATH it brings its own Python packages (torch, numpy, transformers 5); otherwise pass `-Python` with them installed. The outputs are deterministic. Set `DLLM_REQUIRE_TEST_MODELS=1` on a machine that must run the Qwen4 tests: a missing generated model then fails instead of skipping.
 
 The llama.cpp parity tests also use `llama-perplexity.exe`, which is found in this order:
 1. `DLLM_LLAMA_BIN`;
@@ -113,6 +120,7 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 | `DLLM_NO_GPU` | flag (=1) | off | tests: skip the GPU tests |
 | `DLLM_MODELS_DIR` | path | `d:\downloads` | tests: directory of the GGUF test models |
 | `DLLM_LLAMA_BIN` | path | (dev machine) | tests: llama.cpp binaries for reference logits (else `llama.cpp\build\bin` next to the repository or a parent folder) |
+| `DLLM_REQUIRE_TEST_MODELS` | flag (=1) | off | tests: fail instead of skip when a generated test model (`tools\gen-test-models.ps1`) is missing |
 
 ## HTTP server
 Endpoints:

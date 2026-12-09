@@ -4,7 +4,9 @@ using DirectLLM.Model;
 namespace DirectLLM.Tests;
 
 /// <summary>Device-independent MoE pieces: routing (softmax top-k, ties, non-finite logits), the per-expert plan,
-/// and the CPU expert compute with gate/up of different quant types.</summary>
+/// and the CPU expert compute with gate/up of different quant types. It flips <c>CpuExpertCompute.UseDecodePath</c>, so
+/// it runs in the non-parallel <see cref="ProcessStaticsCollection"/>.</summary>
+[Collection(ProcessStaticsCollection.Name)]
 public class MoeRoutingTests
 {
     /// <summary>Straightforward double-precision reference of Qwen3 MoE routing.</summary>

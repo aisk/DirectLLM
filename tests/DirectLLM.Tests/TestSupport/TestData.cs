@@ -1,4 +1,5 @@
 using DirectLLM.Model;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.TestSupport;
 
@@ -38,5 +39,32 @@ internal static class TestData
         }
         File.WriteAllBytes(path, data);
         return path;
+    }
+
+    private static readonly object LongCorpusLock = new();
+
+    /// <summary>A corpus long enough for 3072 tokens (the parity corpus five times), written once to the temp
+    /// directory: the llama.cpp parity tests take a file.</summary>
+    public static string LongCorpusFile()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "dllm-parity", "parity_corpus_x5.txt");
+        string all = string.Concat(Enumerable.Repeat(File.ReadAllText(TestModels.DataFile("parity_corpus.txt")), 5));
+        lock (LongCorpusLock)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            if (!File.Exists(path) || File.ReadAllText(path) != all)
+            {
+                File.WriteAllText(path, all);
+            }
+        }
+        return path;
+    }
+
+    /// <summary>The first <paramref name="count"/> tokens of <see cref="LongCorpusFile"/>.</summary>
+    public static int[] LongTokens(Engine engine, int count)
+    {
+        int[] tokens = engine.Tokenizer.Encode(File.ReadAllText(LongCorpusFile())).Take(count).ToArray();
+        Assert.Equal(count, tokens.Length);
+        return tokens;
     }
 }

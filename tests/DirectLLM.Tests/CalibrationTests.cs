@@ -5,8 +5,9 @@ using static DirectLLM.TestSupport.PlannerInputs;
 namespace DirectLLM.Tests;
 
 /// <summary>The cost-model calibration: the cache per adapter / driver / CPU / threads key, the CPU measurement, and
-/// the SSD measurement cached per volume. One class, so the tests that swap HardwareCalibration.Directory run one
-/// at a time.</summary>
+/// the SSD measurement cached per volume. The tests swap HardwareCalibration.Directory, which every engine load reads,
+/// so the class runs in the non-parallel <see cref="ProcessStaticsCollection"/>.</summary>
+[Collection(ProcessStaticsCollection.Name)]
 public class CalibrationTests(ITestOutputHelper output)
 {
     [Fact]

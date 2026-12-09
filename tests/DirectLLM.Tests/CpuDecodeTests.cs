@@ -6,7 +6,9 @@ using DirectLLM.Quant;
 namespace DirectLLM.Tests;
 
 /// <summary>The one-token (decode) matmul paths that merge several steps into one parallel region give exactly what
-/// the separate steps give.</summary>
+/// the separate steps give. It flips <c>CpuAttention.GroupedDecode</c>, so it runs in the non-parallel
+/// <see cref="ProcessStaticsCollection"/>.</summary>
+[Collection(ProcessStaticsCollection.Name)]
 public unsafe class CpuDecodeTests
 {
     private sealed class Pinned : IDisposable

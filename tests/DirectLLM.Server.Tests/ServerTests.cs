@@ -569,6 +569,7 @@ public class ServerTests(ServerFixture fx)
     /// <summary>GPU device loss during a request: that request gets a 503 (device_lost) or, once streaming, an SSE
     /// error event; the server rebuilds the device and the next requests succeed (re-prefilling the prompt).</summary>
     [SkippableFact]
+    [Trait("Category", "Gpu")]
     public async Task DeviceLossGives503AndTheServerRecovers()
     {
         HttpClient client = Client;
