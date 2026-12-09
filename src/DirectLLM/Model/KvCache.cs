@@ -1,6 +1,4 @@
-using DirectLLM.Model;
-
-namespace DirectLLM.Runtime;
+namespace DirectLLM.Model;
 
 /// <summary>The KV cache of one session: one <see cref="IKvLayer"/> per layer, each created by (and living on the device of)
 /// that layer's attention block. Slot i holds position i; <see cref="Length"/> counts valid positions.</summary>
