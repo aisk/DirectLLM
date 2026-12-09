@@ -1,7 +1,7 @@
 // Shared helpers for DirectLLM compute kernels.
 // Binding model (see ComputeBinding in GpuDevice.Dispatch.cs): root constants at b0
 // (cbuffer Constants, max 16 dwords), raw ByteAddressBuffer root SRVs at
-// t0..t5 and RWByteAddressBuffer root UAVs at u0..u3. No bounds checks
+// t0..t17 and RWByteAddressBuffer root UAVs at u0..u3. No bounds checks
 // happen in hardware for root descriptors: the C# side validates every
 // offset and count before dispatching, and every bound range covers what
 // the kernel reads, including the tail padding noted per kernel.

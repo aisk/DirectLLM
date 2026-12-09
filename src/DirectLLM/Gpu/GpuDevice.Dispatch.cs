@@ -230,7 +230,9 @@ public sealed unsafe partial class GpuDevice
 public static class ComputeBinding
 {
     public const int MaxConstants = 16;
-    public const int MaxSrvs = 6;
+    // 16 expert pages + X + slot table (ExpertPages.MaxPages + 2); the root signature is
+    // MaxConstants + 2 (MaxSrvs + MaxUavs) = 60 of the 64 dwords D3D12 allows.
+    public const int MaxSrvs = 18;
     public const int MaxUavs = 4;
     public const uint ConstantsParameter = 0;
     public const uint FirstSrvParameter = 1;

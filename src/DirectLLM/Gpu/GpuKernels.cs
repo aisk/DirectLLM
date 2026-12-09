@@ -602,7 +602,21 @@ public sealed partial class GpuKernels
         _gpu.Dispatch(kernel, total, 1, (uint)pairs,
             [(uint)nIn, (uint)nOut, total, 0u, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
                 (uint)xDiv, 0u],
-            [pages.Page(0), pages.Page(1), pages.Page(2), pages.Page(3), x, table], [y]);
+            ExpertSrvs(pages, x, table), [y]);
+    }
+
+    // SRVs of the expert kernels: the slot pages at t0..t(MaxPages - 1), then X and the slot table.
+    private readonly GpuBufferRange[] _expertSrvs = new GpuBufferRange[ExpertPages.MaxPages + 2];
+
+    private GpuBufferRange[] ExpertSrvs(ExpertPages pages, GpuBufferRange x, GpuBufferRange table)
+    {
+        for (int i = 0; i < ExpertPages.MaxPages; i++)
+        {
+            _expertSrvs[i] = pages.Page(i);
+        }
+        _expertSrvs[ExpertPages.MaxPages] = x;
+        _expertSrvs[ExpertPages.MaxPages + 1] = table;
+        return _expertSrvs;
     }
 
     /// <summary>Tile rows of the grouped expert GEMM for an average number of pairs per expert.</summary>
@@ -631,7 +645,7 @@ public sealed partial class GpuKernels
         _gpu.Dispatch(kernel, gx, (uint)tiles, 1,
             [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
                 (uint)xDiv, (uint)orderOffset, (uint)tile0],
-            [pages.Page(0), pages.Page(1), pages.Page(2), pages.Page(3), x, table], [y]);
+            ExpertSrvs(pages, x, table), [y]);
     }
 
     /// <summary>A[p] = silu(GU[p][0, nff)) * GU[p][nff, 2 nff) for <paramref name="pairs"/> rows; with
@@ -673,21 +687,43 @@ public sealed partial class GpuKernels
     }
 }
 
-/// <summary>Where routed experts live in VRAM for the expert kernels: up to four page buffers (each below 4 GiB) of
-/// fixed-size slots; slot s is page s / <see cref="SlotsPerPage"/> at byte (s % SlotsPerPage) * SlotStride.</summary>
-public readonly record struct ExpertPages(GpuBufferRange P0, GpuBufferRange P1, GpuBufferRange P2, GpuBufferRange P3,
-    ulong SlotStride, int SlotsPerPage)
+/// <summary>Where routed experts live in VRAM for the expert kernels: up to <see cref="MaxPages"/> page buffers of
+/// fixed-size slots; slot s is page s / <see cref="SlotsPerPage"/> at byte (s % SlotsPerPage) * SlotStride. Unused
+/// page bindings repeat the last page.</summary>
+public readonly record struct ExpertPages
 {
-    public const int MaxPages = 4;
+    /// <summary>Page bindings of the expert kernels (t0..t15). Pages stay small (<see cref="GpuMoeOptions.MaxPageBytes"/>)
+    /// because Windows places each buffer whole: large ones may not find room in VRAM another process fragments, and
+    /// then the whole buffer lives in system memory.</summary>
+    public const int MaxPages = 16;
 
     /// <summary>Slot-table value of a pair the GPU skips (computed on the CPU).</summary>
     public const uint Skip = 0xFFFFFFFFu;
 
-    /// <summary>One page holding every slot (resident experts of one layer).</summary>
-    public static ExpertPages Single(GpuBufferRange page, ulong slotStride) =>
-        new(page, page, page, page, slotStride, int.MaxValue);
+    private readonly GpuBufferRange[] _pages;
 
-    public GpuBufferRange Page(int i) => i switch { 0 => P0, 1 => P1, 2 => P2, _ => P3 };
+    public ExpertPages(IReadOnlyList<GpuBufferRange> pages, ulong slotStride, int slotsPerPage)
+    {
+        if (pages.Count is 0 or > MaxPages)
+        {
+            throw new ArgumentException($"{pages.Count} expert pages; 1 to {MaxPages} are bound", nameof(pages));
+        }
+        _pages = pages.ToArray();
+        SlotStride = slotStride;
+        SlotsPerPage = slotsPerPage;
+    }
+
+    public ulong SlotStride { get; }
+    public int SlotsPerPage { get; }
+
+    /// <summary>Pages actually backed by distinct buffers.</summary>
+    public int Count => _pages.Length;
+
+    /// <summary>One page holding every slot (resident experts of one layer).</summary>
+    public static ExpertPages Single(GpuBufferRange page, ulong slotStride) => new([page], slotStride, int.MaxValue);
+
+    /// <summary>The buffer bound at page <paramref name="i"/> (the last page past <see cref="Count"/>).</summary>
+    public GpuBufferRange Page(int i) => _pages[Math.Min(i, _pages.Length - 1)];
 }
 
 /// <summary>GEMM dispatch shape: BM x BN output tile per thread group and the split-K factor (1 = none).</summary>

@@ -203,13 +203,14 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         using Setup s = Create(new GpuMoeOptions
         {
             Mode = ExpertMode.Cache,
-            CacheSlots = 36,
-            MaxPageBytes = 10 * slotBytes, // 4 pages: 10 + 10 + 10 + 6 slots
+            CacheSlots = 156,
+            MaxPageBytes = 10 * slotBytes, // ExpertPages.MaxPages (16) pages: 15 x 10 + 6 slots
             DecodeMissPolicy = policy,
             PrefillMissPolicy = policy,
             PerLayerCache = false,
         });
         Assert.Equal(10, s.Shared.Cache!.SlotsPerPage);
+        Assert.Equal(ExpertPages.MaxPages, s.Shared.Cache.Pages.Count);
         foreach (int layer in new[] { 1, 3 })
         {
             using var gpuMoe = new GpuMoeBlock(s.Gpu, s.Shared, s.File, layer);
