@@ -378,10 +378,153 @@ public unsafe class QuantTests
         }
     }
 
+    private static float ScalarDot(GgmlType type, byte* w, byte* a, int n) => type switch
+    {
+        GgmlType.Q8_0 => VecDot.Q8_0Scalar(w, a, n / 32),
+        GgmlType.Q4_0 => VecDot.Q4_0Scalar(w, a, n / 32),
+        GgmlType.Q4_1 => VecDot.Q4_1Scalar(w, a, n / 32),
+        GgmlType.Q5_0 => VecDot.Q5_0Scalar(w, a, n / 32),
+        GgmlType.Q5_1 => VecDot.Q5_1Scalar(w, a, n / 32),
+        GgmlType.Q4_K => VecDot.Q4_KScalar(w, a, n / 256),
+        GgmlType.Q5_K => VecDot.Q5_KScalar(w, a, n / 256),
+        GgmlType.Q6_K => VecDot.Q6_KScalar(w, a, n / 256),
+        _ => throw new NotSupportedException(type.ToString()),
+    };
+
+    public static TheoryData<GgmlType> QuantDotTypes => new()
+    {
+        GgmlType.Q8_0, GgmlType.Q4_0, GgmlType.Q4_1, GgmlType.Q5_0, GgmlType.Q5_1, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K,
+    };
+
+    /// <summary>Integer parts of the AVX2 kernels are exact: with every scale 1 (weights, mins, activations) the dot is an
+    /// integer, so AVX2, X4 and scalar must agree to the bit while it stays below 2^23. Covers all-zero, all-max and
+    /// random quants against extreme activations.</summary>
     [Theory]
-    [InlineData(GgmlType.Q8_0)]
-    [InlineData(GgmlType.Q4_K)]
-    [InlineData(GgmlType.Q6_K)]
+    [MemberData(nameof(QuantDotTypes))]
+    public void Avx2IsExactOnEdgeBlocks(GgmlType type)
+    {
+        Skip.IfNot(VecDot.UseAvx2, "no AVX2");
+        const int n = 256;
+        GgmlType vdt = ActivationQuant.VecDotType(type);
+        long arb = ActivationQuant.RowBytes(vdt, n);
+        int bs = GgmlTypeInfo.TypeSize(type), nb = n / GgmlTypeInfo.BlockSize(type);
+        var rnd = new Random(5);
+        float* o4 = stackalloc float[4];
+        for (int pattern = 0; pattern < 6; pattern++)
+        {
+            var w = new byte[nb * bs];
+            switch (pattern)
+            {
+                case 0: break;
+                case 1: Array.Fill(w, (byte)0xFF); break;
+                default: rnd.NextBytes(w); break;
+            }
+            for (int b = 0; b < nb; b++)
+            {
+                int o = b * bs;
+                switch (type)
+                {
+                    case GgmlType.Q8_0: case GgmlType.Q4_0: case GgmlType.Q5_0:
+                        PutHalf(w, o, 1f);
+                        break;
+                    case GgmlType.Q4_1: case GgmlType.Q5_1:
+                        PutHalf(w, o, 1f);
+                        PutHalf(w, o + 2, 1f);
+                        break;
+                    case GgmlType.Q4_K: case GgmlType.Q5_K:
+                        PutHalf(w, o, 1f);
+                        PutHalf(w, o + 2, 1f);
+                        if (pattern == 1)
+                        {
+                            // Scales and mins at their maximum (63).
+                            for (int k = 0; k < 12; k++)
+                            {
+                                w[o + 4 + k] = 0xFF;
+                            }
+                        }
+                        break;
+                    case GgmlType.Q6_K:
+                        PutHalf(w, o + 208, 1f);
+                        // Scales within ±63 keep each AVX2 int32 lane below 2^24, so its float conversion is exact.
+                        for (int k = 0; k < 16; k++)
+                        {
+                            w[o + 192 + k] = pattern == 1 ? (byte)(k % 2 == 0 ? 63 : -63) : (byte)(sbyte)rnd.Next(-63, 64);
+                        }
+                        break;
+                }
+            }
+            // Activations: pattern-dependent extremes, written directly with scale 1 and consistent block sums. The
+            // signed x signed kernels (Q8_0, Q4_0, Q5_0) use the sign trick, which like ggml cannot take -128; neither
+            // quantizer emits it.
+            int minQ = vdt == GgmlType.Q8_K ? -128 : -127;
+            var act = new byte[arb * 4];
+            for (int t = 0; t < 4; t++)
+            {
+                var q = new sbyte[n];
+                for (int i = 0; i < n; i++)
+                {
+                    q[i] = (pattern, t) switch
+                    {
+                        (_, 0) => 127,
+                        (_, 1) => -127,
+                        (_, 2) => (sbyte)(i % 2 == 0 ? minQ : 127),
+                        _ => (sbyte)rnd.Next(minQ, 128),
+                    };
+                }
+                int o = (int)(t * arb);
+                if (vdt == GgmlType.Q8_0)
+                {
+                    for (int b = 0; b < n / 32; b++)
+                    {
+                        PutHalf(act, o + 34 * b, 1f);
+                        for (int i = 0; i < 32; i++)
+                        {
+                            act[o + 34 * b + 2 + i] = (byte)q[32 * b + i];
+                        }
+                    }
+                }
+                else
+                {
+                    BitConverter.TryWriteBytes(act.AsSpan(o), 1f);
+                    for (int i = 0; i < 256; i++)
+                    {
+                        act[o + 4 + i] = (byte)q[i];
+                    }
+                    for (int g = 0; g < 16; g++)
+                    {
+                        short s = 0;
+                        for (int i = 0; i < 16; i++)
+                        {
+                            s += q[16 * g + i];
+                        }
+                        BitConverter.TryWriteBytes(act.AsSpan(o + 260 + 2 * g), s);
+                    }
+                }
+            }
+            fixed (byte* pw = w)
+            fixed (byte* pa = act)
+            {
+                bool x4 = VecDotX4.Supports(type);
+                if (x4)
+                {
+                    VecDotX4.Dot(type, pw, pa, arb, n, o4);
+                }
+                for (int t = 0; t < 4; t++)
+                {
+                    float scalar = ScalarDot(type, pw, pa + t * arb, n);
+                    float avx = VecDot.Dot(type, pw, pa + t * arb, n);
+                    // Exact while every partial sum is an integer below 2^24; beyond that only the float rounding of
+                    // the final additions may differ.
+                    float tol = Math.Abs(scalar) < 1 << 23 ? 0f : 1e-6f * Math.Abs(scalar);
+                    Assert.True(Math.Abs(scalar - avx) <= tol, $"{type} pattern {pattern} row {t}: avx2 {avx} vs scalar {scalar}");
+                    Assert.True(!x4 || Math.Abs(o4[t] - avx) <= tol, $"{type} pattern {pattern} row {t}: x4 {o4[t]} vs single {avx}");
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(QuantDotTypes))]
     public void Avx2MatchesScalarAndX4MatchesSingle(GgmlType type)
     {
         Skip.IfNot(VecDot.UseAvx2, "no AVX2");
@@ -401,18 +544,17 @@ public unsafe class QuantTests
                 ActivationQuant.QuantizeRow(vdt, px + t * n, pa + t * arb, n);
             }
             float* o4 = stackalloc float[4];
-            VecDotX4.Dot(type, pw, pa, arb, n, o4);
+            bool x4 = VecDotX4.Supports(type);
+            if (x4)
+            {
+                VecDotX4.Dot(type, pw, pa, arb, n, o4);
+            }
             for (int t = 0; t < 4; t++)
             {
                 float avx = VecDot.Dot(type, pw, pa + t * arb, n);
-                float scalar = type switch
-                {
-                    GgmlType.Q8_0 => VecDot.Q8_0Scalar(pw, pa + t * arb, n / 32),
-                    GgmlType.Q4_K => VecDot.Q4_KScalar(pw, pa + t * arb, n / 256),
-                    _ => VecDot.Q6_KScalar(pw, pa + t * arb, n / 256),
-                };
+                float scalar = ScalarDot(type, pw, pa + t * arb, n);
                 Assert.True(Math.Abs(avx - scalar) <= 1e-5f * (Math.Abs(scalar) + 1), $"{type}: avx2 {avx} vs scalar {scalar}");
-                Assert.True(Math.Abs(o4[t] - avx) <= 1e-5f * (Math.Abs(avx) + 1), $"{type}: x4 {o4[t]} vs single {avx}");
+                Assert.True(!x4 || Math.Abs(o4[t] - avx) <= 1e-5f * (Math.Abs(avx) + 1), $"{type}: x4 {o4[t]} vs single {avx}");
             }
         }
     }

@@ -11,7 +11,8 @@ namespace DirectLLM.Cpu;
 /// <see cref="VecDot.Dot"/> calls. Integer math is identical to the single-row kernels.</summary>
 public static unsafe class VecDotX4
 {
-    public static bool Supports(GgmlType type) => VecDot.UseAvx2 && type is GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q6_K;
+    public static bool Supports(GgmlType type) => VecDot.UseAvx2 && type is GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K
+        or GgmlType.Q4_0 or GgmlType.Q5_0;
 
     /// <summary>out[k] = dot(w, a + k * stride) for k in 0..3.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -21,6 +22,9 @@ public static unsafe class VecDotX4
         {
             case GgmlType.Q8_0: Q8_0(w, a, stride, n / 32, output); break;
             case GgmlType.Q4_K: Q4_K(w, a, stride, n / 256, output); break;
+            case GgmlType.Q5_K: Q5_K(w, a, stride, n / 256, output); break;
+            case GgmlType.Q4_0: Q4_0(w, a, stride, n / 32, output); break;
+            case GgmlType.Q5_0: Q5_0(w, a, stride, n / 32, output); break;
             case GgmlType.Q6_K: Q6_K(w, a, stride, n / 256, output); break;
             default: throw new NotSupportedException(type.ToString());
         }
@@ -59,6 +63,52 @@ public static unsafe class VecDotX4
             acc1 = Fma.MultiplyAdd(Vector256.Create(dx * H(y1)), SignedDot(ax, qx, (sbyte*)(y1 + 2)), acc1);
             acc2 = Fma.MultiplyAdd(Vector256.Create(dx * H(y2)), SignedDot(ax, qx, (sbyte*)(y2 + 2)), acc2);
             acc3 = Fma.MultiplyAdd(Vector256.Create(dx * H(y3)), SignedDot(ax, qx, (sbyte*)(y3 + 2)), acc3);
+        }
+        output[0] = VecDot.HSum(acc0);
+        output[1] = VecDot.HSum(acc1);
+        output[2] = VecDot.HSum(acc2);
+        output[3] = VecDot.HSum(acc3);
+    }
+
+    /// <summary>Signed int8 weights (32 per block, fp16 scale) against four Q8_0 rows; the weights' sign is applied once.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Signed32(Vector256<sbyte> qx, float dx, byte* y0, byte* y1, byte* y2, byte* y3,
+        ref Vector256<float> acc0, ref Vector256<float> acc1, ref Vector256<float> acc2, ref Vector256<float> acc3)
+    {
+        Vector256<byte> ax = Avx2.Sign(qx, qx).AsByte();
+        acc0 = Fma.MultiplyAdd(Vector256.Create(dx * H(y0)), SignedDot(ax, qx, (sbyte*)(y0 + 2)), acc0);
+        acc1 = Fma.MultiplyAdd(Vector256.Create(dx * H(y1)), SignedDot(ax, qx, (sbyte*)(y1 + 2)), acc1);
+        acc2 = Fma.MultiplyAdd(Vector256.Create(dx * H(y2)), SignedDot(ax, qx, (sbyte*)(y2 + 2)), acc2);
+        acc3 = Fma.MultiplyAdd(Vector256.Create(dx * H(y3)), SignedDot(ax, qx, (sbyte*)(y3 + 2)), acc3);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void Q4_0(byte* x, byte* y, long stride, int nb, float* output)
+    {
+        Vector256<sbyte> off = Vector256.Create((sbyte)8);
+        Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
+        byte* y0 = y, y1 = y + stride, y2 = y + 2 * stride, y3 = y + 3 * stride;
+        for (int ib = 0; ib < nb; ib++, x += 18, y0 += 34, y1 += 34, y2 += 34, y3 += 34)
+        {
+            Vector256<sbyte> qx = VecDot.Nibbles32(x + 2).AsSByte() - off;
+            Signed32(qx, H(x), y0, y1, y2, y3, ref acc0, ref acc1, ref acc2, ref acc3);
+        }
+        output[0] = VecDot.HSum(acc0);
+        output[1] = VecDot.HSum(acc1);
+        output[2] = VecDot.HSum(acc2);
+        output[3] = VecDot.HSum(acc3);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void Q5_0(byte* x, byte* y, long stride, int nb, float* output)
+    {
+        Vector256<byte> mF0 = Vector256.Create((byte)0xF0);
+        Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
+        byte* y0 = y, y1 = y + stride, y2 = y + 2 * stride, y3 = y + 3 * stride;
+        for (int ib = 0; ib < nb; ib++, x += 22, y0 += 34, y1 += 34, y2 += 34, y3 += 34)
+        {
+            Vector256<sbyte> qx = (VecDot.Nibbles32(x + 6) | Avx2.AndNot(VecDot.Bits32(x + 2), mF0)).AsSByte();
+            Signed32(qx, H(x), y0, y1, y2, y3, ref acc0, ref acc1, ref acc2, ref acc3);
         }
         output[0] = VecDot.HSum(acc0);
         output[1] = VecDot.HSum(acc1);
@@ -128,6 +178,59 @@ public static unsafe class VecDotX4
                 s1 += Q4Part(q4l, q4h, scaleL, scaleH, q81 + off);
                 s2 += Q4Part(q4l, q4h, scaleL, scaleH, q82 + off);
                 s3 += Q4Part(q4l, q4h, scaleL, scaleH, q83 + off);
+            }
+            acc0 = Fma.MultiplyAdd(Vector256.Create(yd0 * dw), Avx.ConvertToVector256Single(s0), acc0);
+            acc1 = Fma.MultiplyAdd(Vector256.Create(yd1 * dw), Avx.ConvertToVector256Single(s1), acc1);
+            acc2 = Fma.MultiplyAdd(Vector256.Create(yd2 * dw), Avx.ConvertToVector256Single(s2), acc2);
+            acc3 = Fma.MultiplyAdd(Vector256.Create(yd3 * dw), Avx.ConvertToVector256Single(s3), acc3);
+        }
+        output[0] = VecDot.HSum(acc0);
+        output[1] = VecDot.HSum(acc1);
+        output[2] = VecDot.HSum(acc2);
+        output[3] = VecDot.HSum(acc3);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void Q5_K(byte* x, byte* y, long stride, int nb, float* output)
+    {
+        Vector256<byte> m4 = Vector256.Create((byte)0xF);
+        Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
+        byte* y0 = y, y1 = y + stride, y2 = y + 2 * stride, y3 = y + 3 * stride;
+        for (int i = 0; i < nb; i++, x += 176, y0 += 292, y1 += 292, y2 += 292, y3 += 292)
+        {
+            float dw = H(x);
+            float dminw = H(x + 2);
+            uint* s = (uint*)(x + 4);
+            uint u0 = s[0], u1 = s[1], u2 = s[2];
+            Vector128<uint> utmp = Vector128.Create(u0 & KMask1, (u2 & KMask2) | (((u0 >> 6) & KMask3) << 4),
+                u1 & KMask1, ((u2 >> 4) & KMask2) | (((u1 >> 6) & KMask3) << 4));
+            Vector256<short> minsAndScales = Avx2.ConvertToVector256Int16(utmp.AsByte());
+            Vector128<short> mins = minsAndScales.GetUpper();
+            Vector128<short> sc = minsAndScales.GetLower();
+
+            float yd0 = *(float*)y0, yd1 = *(float*)y1, yd2 = *(float*)y2, yd3 = *(float*)y3;
+            acc0 = Fma.MultiplyAdd(Vector256.Create(-yd0 * dminw), MinsF(mins, y0), acc0);
+            acc1 = Fma.MultiplyAdd(Vector256.Create(-yd1 * dminw), MinsF(mins, y1), acc1);
+            acc2 = Fma.MultiplyAdd(Vector256.Create(-yd2 * dminw), MinsF(mins, y2), acc2);
+            acc3 = Fma.MultiplyAdd(Vector256.Create(-yd3 * dminw), MinsF(mins, y3), acc3);
+
+            Vector256<ushort> hbits = Vector256.Load((ushort*)(x + 16));
+            byte* q5 = x + 48;
+            sbyte* q80 = (sbyte*)(y0 + 4), q81 = (sbyte*)(y1 + 4), q82 = (sbyte*)(y2 + 4), q83 = (sbyte*)(y3 + 4);
+            Vector256<int> s0 = default, s1 = default, s2 = default, s3 = default;
+            for (int j = 0; j < 4; j++)
+            {
+                Vector256<short> scaleL = Vector256.Create(sc.GetElement(2 * j));
+                Vector256<short> scaleH = Vector256.Create(sc.GetElement(2 * j + 1));
+                // Bits 2j and 2j+1 of qh moved to bit 4 (see VecDot.Q5_K): shift right by 2j, then left by 4 / 3.
+                Vector256<ushort> hs = Avx2.ShiftRightLogical(hbits, Vector128.CreateScalar((ushort)(2 * j)));
+                VecDot.Q5Values(Vector256.Load(q5 + 32 * j), Avx2.ShiftLeftLogical(hs, 4), Avx2.ShiftLeftLogical(hs, 3), m4,
+                    out Vector256<byte> q5l, out Vector256<byte> q5h);
+                int off = 64 * j;
+                s0 += Q4Part(q5l, q5h, scaleL, scaleH, q80 + off);
+                s1 += Q4Part(q5l, q5h, scaleL, scaleH, q81 + off);
+                s2 += Q4Part(q5l, q5h, scaleL, scaleH, q82 + off);
+                s3 += Q4Part(q5l, q5h, scaleL, scaleH, q83 + off);
             }
             acc0 = Fma.MultiplyAdd(Vector256.Create(yd0 * dw), Avx.ConvertToVector256Single(s0), acc0);
             acc1 = Fma.MultiplyAdd(Vector256.Create(yd1 * dw), Avx.ConvertToVector256Single(s1), acc1);
