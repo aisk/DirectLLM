@@ -17,6 +17,7 @@ public sealed class ExpertSlotLru
     private readonly int[] _next;
     private readonly long[] _pinnedIn;
     private readonly int[] _free;
+    private readonly bool[] _retired;
     private readonly List<int> _scanned = new();
     private int _freeCount;
     private int _head = -1; // most recently used
@@ -38,6 +39,7 @@ public sealed class ExpertSlotLru
         _next = new int[slots];
         _pinnedIn = new long[slots];
         _free = new int[slots];
+        _retired = new bool[slots];
         // Free slots are handed out in slot order.
         for (int s = 0; s < slots; s++)
         {
@@ -54,7 +56,36 @@ public sealed class ExpertSlotLru
     public int Pinned { get; private set; }
 
     /// <summary>Slots that hold a key.</summary>
-    public int Used => Capacity - _freeCount;
+    public int Used => Capacity - _freeCount - Retired;
+
+    /// <summary>Slots taken out of use by <see cref="Retire"/> (their memory was released).</summary>
+    public int Retired { get; private set; }
+
+    public bool IsRetired(int slot) => _retired[slot];
+
+    /// <summary>Takes <paramref name="slot"/> out of use for good (its page was released): the key it held, if any,
+    /// is forgotten and returned (-1 when the slot was free), and <see cref="Allocate"/> never hands the slot out
+    /// again. Called between batches; a pinned slot is unpinned.</summary>
+    public int Retire(int slot)
+    {
+        if (_retired[slot])
+        {
+            return -1;
+        }
+        int key = _keyOfSlot[slot];
+        if (key >= 0)
+        {
+            Invalidate(key); // the slot goes to the free stack first
+        }
+        // Remove it from the free stack (order of the others kept).
+        int at = Array.LastIndexOf(_free, slot, _freeCount - 1, _freeCount);
+        Array.Copy(_free, at + 1, _free, at, _freeCount - at - 1);
+        _freeCount--;
+        _scanned.Remove(slot);
+        _retired[slot] = true;
+        Retired++;
+        return key;
+    }
 
     public long Hits { get; private set; }
     public long Misses { get; private set; }

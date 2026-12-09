@@ -1,0 +1,390 @@
+using System.Diagnostics;
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Runtime;
+using DirectLLM.Runtime.Memory;
+using DirectLLM.TestSupport;
+
+namespace DirectLLM.Tests;
+
+/// <summary>The memory governor's policy and bookkeeping with a scripted probe and a fake elastic item (no GPU), the
+/// planner's physical-free bound, the load back-off steps and the slot LRU's retirement.</summary>
+public class MemoryGovernorTests
+{
+    private const ulong GiB = 1UL << 30;
+
+    /// <summary>A probe that returns <see cref="Next"/>.</summary>
+    private sealed class FakeProbe : IMemoryProbe
+    {
+        public MemorySnapshot Next;
+        public int Samples;
+
+        public MemorySnapshot Sample()
+        {
+            Samples++;
+            return Next;
+        }
+
+        public string Sources => "fake";
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>Pages of 1 GiB; <see cref="Slow"/> holds the pages a probe finds in system memory.</summary>
+    private sealed class FakeCache(int pages) : IElasticMemory
+    {
+        public readonly bool[] Live = Enumerable.Repeat(true, pages).ToArray();
+        public readonly HashSet<int> Slow = new();
+        public int Probes;
+
+        public string Name => "fake cache";
+        public ulong Bytes => (ulong)LiveUnits * GiB;
+        public ulong MaxBytes => (ulong)Units * GiB;
+        public int LiveUnits => Live.Count(x => x);
+        public int Units => Live.Length;
+
+        public ElasticCheck DropDemoted(bool trustProbe)
+        {
+            Probes++;
+            double[] bw = Enumerable.Range(0, Units).Select(i => !Live[i] ? double.NaN : Slow.Contains(i) ? 12e9 : 450e9).ToArray();
+            if (!trustProbe)
+            {
+                return new ElasticCheck(bw, [], 0, 1);
+            }
+            int[] drop = Slow.Where(i => Live[i]).Order().ToArray();
+            foreach (int i in drop)
+            {
+                Live[i] = false;
+            }
+            return new ElasticCheck(bw, drop, (ulong)drop.Length * GiB, 1);
+        }
+
+        public ulong Shrink(ulong bytes, string reason)
+        {
+            ulong released = 0;
+            for (int i = Units - 1; i >= 0 && released < bytes; i--)
+            {
+                if (Live[i])
+                {
+                    Live[i] = false;
+                    released += GiB;
+                }
+            }
+            return released;
+        }
+    }
+
+    private static MemorySnapshot Idle => new()
+    {
+        VramBudget = 15 * GiB,
+        VramUsage = 13 * GiB,
+        AdapterDedicatedTotal = 16 * GiB,
+        AdapterDedicatedUsed = 14 * GiB,
+        ProcessDedicated = 13 * GiB,
+        ProcessShared = GiB / 8,
+        KmtDemoted = 0,
+    };
+
+    private sealed class Clock
+    {
+        public long Now;
+        public void Advance(double seconds) => Now += (long)(seconds * Stopwatch.Frequency);
+    }
+
+    private static (MemoryGovernor Governor, FakeProbe Probe, FakeCache Cache, Clock Clock, List<string> Log) Create(
+        int pages = 12)
+    {
+        var probe = new FakeProbe { Next = Idle };
+        var clock = new Clock();
+        var log = new List<string>();
+        var governor = new MemoryGovernor(probe, new MemoryPolicy { Enabled = true }, log.Add, () => clock.Now);
+        var cache = new FakeCache(pages);
+        governor.Register(cache);
+        return (governor, probe, cache, clock, log);
+    }
+
+    [Fact]
+    public void PolicyTriggersOnEachSignal()
+    {
+        var p = new MemoryPolicy();
+        MemorySnapshot best = Idle;
+        TimeSpan soon = TimeSpan.FromSeconds(1);
+        Assert.Null(p.Decide(Idle, best, soon));
+        Assert.Contains("D3DKMT", p.Decide(Idle with { KmtDemoted = GiB }, best, soon));
+        Assert.Null(p.Decide(Idle with { KmtDemoted = 32UL << 20 }, best, soon)); // below the step
+        Assert.Contains("shared", p.Decide(Idle with { ProcessShared = GiB }, best, soon));
+        Assert.Contains("exceeds the budget", p.Decide(Idle with { VramBudget = 12 * GiB }, best, soon));
+        Assert.Contains("physically free", p.Decide(Idle with { AdapterDedicatedUsed = 16 * GiB - (100UL << 20) }, best, soon));
+        Assert.Equal("periodic check", p.Decide(Idle, best, p.VerifyInterval));
+        // Transitions only: a budget already below usage at the reference does not trigger again.
+        MemorySnapshot over = Idle with { VramBudget = 12 * GiB };
+        Assert.Null(p.Decide(over, over, soon));
+    }
+
+    [Fact]
+    public void PolicyIgnoresMissingSignals()
+    {
+        var p = new MemoryPolicy();
+        var bare = new MemorySnapshot { VramBudget = 15 * GiB, VramUsage = 13 * GiB };
+        Assert.Null(p.Decide(bare, bare, TimeSpan.FromSeconds(2)));
+        Assert.Equal("periodic check", p.Decide(bare, bare, TimeSpan.FromMinutes(1)));
+    }
+
+    [Fact]
+    public void BestKeepsTheLowestDemotedAndShared()
+    {
+        MemorySnapshot best = MemoryPolicy.Best(Idle with { KmtDemoted = GiB, ProcessShared = 2 * GiB }, Idle);
+        Assert.Equal(0UL, best.KmtDemoted);
+        Assert.Equal(GiB / 8, best.ProcessShared);
+        // A fall then a rise still counts as a rise against the best.
+        Assert.NotNull(new MemoryPolicy().Decide(Idle with { KmtDemoted = GiB }, best, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void GovernorSamplesOncePerIntervalAndDropsDemotedPages()
+    {
+        var (g, probe, cache, clock, log) = Create();
+        int samples = probe.Samples;
+        g.OnStepBoundary(); // within the first second: nothing
+        Assert.Equal(samples, probe.Samples);
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.Equal(samples + 1, probe.Samples);
+        Assert.Equal(0, cache.Probes);
+
+        // Another process takes memory: pages 10 and 11 are demoted, D3DKMT sees 2 GiB.
+        cache.Slow.UnionWith([10, 11]);
+        probe.Next = Idle with { KmtDemoted = 2 * GiB, ProcessShared = 2 * GiB };
+        g.OnStepBoundary(); // same second: not yet
+        Assert.Equal(0, cache.Probes);
+        clock.Advance(1);
+        g.OnStepBoundary();
+        Assert.Equal(1, cache.Probes);
+        Assert.Equal(10, cache.LiveUnits);
+        Assert.Equal(2, g.UnitsReleased);
+        Assert.Equal(2 * GiB, g.BytesReleased);
+        Assert.Single(log);
+        Assert.Contains("pages 10,11", log[0]);
+        Assert.Contains("D3DKMT", log[0]);
+
+        // The demoted pages are gone: the signals fall back and nothing happens.
+        probe.Next = Idle;
+        clock.Advance(1);
+        g.OnStepBoundary();
+        Assert.Equal(1, cache.Probes);
+        MemoryStatus s = g.Status();
+        Assert.Equal(10, s.Items[0].LiveUnits);
+        Assert.Equal(1, s.Checks);
+        Assert.Contains("10/12 pages", s.Describe());
+    }
+
+    [Fact]
+    public void GovernorKeepsSlowPagesWhenTheKernelReportsNothingDemoted()
+    {
+        var (g, probe, cache, clock, log) = Create();
+        cache.Slow.Add(3);
+        clock.Advance(31); // periodic check
+        g.OnStepBoundary();
+        Assert.Equal(1, cache.Probes);
+        Assert.Equal(12, cache.LiveUnits);
+        Assert.Contains(log, l => l.Contains("kept"));
+        // Without D3DKMT (null) the probe is trusted.
+        probe.Next = Idle with { KmtDemoted = null };
+        clock.Advance(31);
+        g.OnStepBoundary();
+        Assert.Equal(11, cache.LiveUnits);
+    }
+
+    [Fact]
+    public void GovernorChecksPeriodicallyAndCanBeDisabled()
+    {
+        var (g, _, cache, clock, _) = Create();
+        for (int i = 0; i < 29; i++)
+        {
+            clock.Advance(1);
+            g.OnStepBoundary();
+        }
+        Assert.Equal(0, cache.Probes);
+        clock.Advance(1.5);
+        g.OnStepBoundary();
+        Assert.Equal(1, cache.Probes);
+
+        var probe = new FakeProbe { Next = Idle };
+        var off = new MemoryGovernor(probe, new MemoryPolicy { Enabled = false }, _ => { }, () => clock.Now);
+        var c2 = new FakeCache(4);
+        off.Register(c2);
+        probe.Next = Idle with { KmtDemoted = 4 * GiB };
+        c2.Slow.Add(0);
+        clock.Advance(60);
+        off.OnStepBoundary();
+        Assert.Equal(0, c2.Probes);
+        Assert.False(off.Status().Enabled);
+    }
+
+    [Fact]
+    public void ReleaseShrinksFromTheEnd()
+    {
+        var (g, _, cache, _, log) = Create(pages: 3);
+        Assert.Equal(GiB, g.Release(1, "a new KV cache"));
+        Assert.Equal([true, true, false], cache.Live);
+        Assert.Equal(2 * GiB, g.Release(2 * GiB, "test"));
+        Assert.Equal(0UL, g.Release(1, "test")); // nothing left
+        Assert.Equal(2, log.Count);
+    }
+
+    [Fact]
+    public void AFailingProbeStopsTheGovernorWithoutThrowing()
+    {
+        var probe = new ThrowingProbe();
+        var clock = new Clock();
+        var log = new List<string>();
+        var g = new MemoryGovernor(probe, new MemoryPolicy { Enabled = true }, log.Add, () => clock.Now);
+        g.Register(new FakeCache(2));
+        probe.Throw = true;
+        clock.Advance(2);
+        g.OnStepBoundary();
+        Assert.Contains(log, l => l.Contains("memory governor stopped"));
+        Assert.False(g.Status().Enabled);
+    }
+
+    private sealed class ThrowingProbe : IMemoryProbe
+    {
+        public bool Throw;
+        public MemorySnapshot Sample() => Throw ? throw new InvalidOperationException("boom") : Idle;
+        public string Sources => "throwing";
+
+        public void Dispose()
+        {
+        }
+    }
+
+    // ------------------------------------------------------------------ planner
+
+    [Fact]
+    public void UsableVramTakesThePhysicallyFreeBound()
+    {
+        var hw = new HardwareInfo
+        {
+            GpuAvailable = true,
+            VramBudget = 15 * GiB,
+            VramUsage = 0,
+            DedicatedVram = 16 * GiB,
+        };
+        Assert.Equal(VramBound.Budget, hw.VramBoundBy);
+        Assert.Equal(hw.BudgetBound, hw.UsableVram);
+
+        // Another process holds 7 GiB: 9 GiB physically free minus the 5% margin (819 MiB).
+        HardwareInfo busy = hw with { AdapterDedicatedUsed = 7 * GiB };
+        Assert.Equal(HardwareInfo.DefaultVramMargin(16 * GiB), busy.VramMargin);
+        Assert.Equal(819UL << 20, busy.VramMargin >> 20 << 20);
+        Assert.Equal(9 * GiB - busy.VramMargin, busy.UsableVram);
+        Assert.Equal(VramBound.PhysicalFree, busy.VramBoundBy);
+
+        // Idle (0.5 GiB used by the desktop): the budget bound is the smaller one, as before.
+        HardwareInfo idle = hw with { AdapterDedicatedUsed = GiB / 2 };
+        Assert.Equal(VramBound.Budget, idle.VramBoundBy);
+
+        // A small card keeps at least 512 MiB; a reserve and a limit plug in.
+        Assert.Equal(512UL << 20, HardwareInfo.DefaultVramMargin(4 * GiB));
+        Assert.Equal(9 * GiB - 2 * GiB, (busy with { VramReserve = 2 * GiB }).UsableVram);
+        HardwareInfo limited = busy with { VramLimit = 4 * GiB };
+        Assert.Equal(4 * GiB, limited.UsableVram);
+        Assert.Equal(VramBound.Limit, limited.VramBoundBy);
+
+        // UMA: the dedicated figure is not what the GPU allocates from.
+        Assert.Equal(VramBound.Budget, (busy with { Uma = true }).VramBoundBy);
+    }
+
+    [Fact]
+    public void SolverReportsTheBound()
+    {
+        ModelInventory inv = PlannerInputs.Inventory(48, moe: true);
+        var hw = new HardwareInfo
+        {
+            Adapter = "test",
+            GpuAvailable = true,
+            VramBudget = 15 * GiB,
+            DedicatedVram = 16 * GiB,
+            AdapterDedicatedUsed = 8 * GiB,
+            RamAvailable = 24 * GiB,
+            RamTotal = 32 * GiB,
+        };
+        PlacementPlan plan = PlacementSolver.Solve(inv, hw, new PlanOptions { ContextSize = 4096 });
+        Assert.Equal(VramBound.PhysicalFree, plan.VramBound);
+        Assert.Equal(hw.UsableVram, plan.AvailableBytes);
+        Assert.Contains("physically free", plan.Describe());
+        PlacementPlan idle = PlacementSolver.Solve(inv, hw with { AdapterDedicatedUsed = GiB / 2 },
+            new PlanOptions { ContextSize = 4096 });
+        Assert.True(idle.ExpertSlots > plan.ExpertSlots);
+    }
+
+    [Fact]
+    public void BackOffDropsAPageThenDirectMlThenLayers()
+    {
+        ModelConfig c = PlannerInputs.Inventory(48, moe: true).Config;
+        var options = new ModelBuilder.Options();
+        PlacementPlan Plan(ExpertMode mode, int slots, int layers, int dmlRows) => new()
+        {
+            GpuLayers = layers, LayerCount = 48, HeadOnGpu = layers == 48, IsMoe = true, ExpertMode = mode,
+            ExpertSlots = slots, ExpertSlotBytes = 3UL << 20, WeightBytes = 0, ExpertVramBytes = 0, KvBytes = 0,
+            ScratchBytes = 0, AvailableBytes = 0, RamBytes = 0, Adapter = "test", EstimatedHitRate = 0,
+            VramReadPerToken = 0, PcieBytesPerToken = 0, RamReadPerToken = 0, EstimatedTokensPerSecond = 0,
+            EstimatedCpuTokensPerSecond = 0, DmlAttentionRows = dmlRows,
+        };
+        int perPage = (int)((1UL << 30) / (3UL << 20)); // 341
+        var (o1, what1) = ModelBuilder.BackOff(Plan(ExpertMode.Cache, 4000, 48, 256), options, c)!.Value;
+        Assert.Equal(4000 - perPage, o1.Placement.MaxExpertSlots);
+        Assert.Contains("expert slots", what1);
+        var (o2, what2) = ModelBuilder.BackOff(Plan(ExpertMode.Cache, 100, 48, 256), options, c)!.Value;
+        Assert.Equal(ExpertMode.Cpu, o2.Placement.ExpertMode);
+        Assert.Contains("CPU", what2);
+        var (o3, _) = ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 48, 256), options, c)!.Value;
+        Assert.Equal(DmlAttentionMode.Off, o3.Placement.DmlAttention);
+        var (o4, what4) = ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 48, 0), options, c)!.Value;
+        Assert.Equal(42, o4.Placement.GpuLayers);
+        Assert.Contains("42 GPU layers", what4);
+        Assert.Equal(1, ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 2, 0), options, c)!.Value.Options.Placement.GpuLayers);
+        Assert.Null(ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 1, 0), options, c));
+    }
+
+    // ------------------------------------------------------------------ slot LRU
+
+    [Fact]
+    public void RetiredSlotsAreNeverHandedOutAgain()
+    {
+        var lru = new ExpertSlotLru(4, 10);
+        lru.BeginBatch();
+        for (int k = 0; k < 4; k++)
+        {
+            Assert.Equal(k, lru.Allocate(k, out _));
+        }
+        lru.BeginBatch();
+        Assert.Equal(1, lru.Retire(1)); // held key 1
+        Assert.Equal(-1, lru.Retire(1)); // already retired
+        Assert.Equal(-1, lru.Find(1));
+        Assert.Equal(3, lru.Used);
+        Assert.Equal(1, lru.Retired);
+        Assert.True(lru.IsRetired(1));
+        // Evictions cycle through the three live slots only.
+        for (int k = 4; k < 10; k++)
+        {
+            lru.BeginBatch();
+            Assert.NotEqual(1, lru.Allocate(k, out _));
+        }
+        // A free slot can be retired too, and a pinned one.
+        var lru2 = new ExpertSlotLru(3, 5);
+        lru2.BeginBatch();
+        lru2.Allocate(0, out _);
+        Assert.Equal(-1, lru2.Retire(2)); // free
+        Assert.Equal(0, lru2.Retire(0)); // pinned in this batch
+        Assert.Equal(0, lru2.Pinned);
+        Assert.Equal(1, lru2.Allocate(3, out _));
+        Assert.Equal(-1, lru2.Allocate(4, out _)); // the only live slot is pinned
+        lru2.Retire(1);
+        lru2.BeginBatch();
+        Assert.Equal(-1, lru2.Allocate(4, out _)); // nothing left
+        Assert.Equal(0, lru2.Used);
+    }
+}

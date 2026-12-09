@@ -221,6 +221,8 @@ public sealed class Session : IDisposable
             // back to a length every layer still holds.
             Truncate(_kv.Length);
         }
+        // A step boundary: no MoE batch is open, so the governor may release expert-cache pages here.
+        _engine.Model.Memory?.OnStepBoundary();
     }
 
     /// <summary>Runs the model (under the gate) and keeps <see cref="Tokens"/> consistent with the cache: tokens of

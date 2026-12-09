@@ -16,7 +16,18 @@ internal static class CommandSupport
         Console.Error.WriteLine($"Loaded {c.Name} ({c.Architecture}, {c.LayerCount} layers, n_embd {c.EmbeddingLength}" +
             (c.IsMoe ? $", {c.ExpertCount} experts top-{c.ExpertUsedCount}" : "") +
             $") in {sw.Elapsed.TotalSeconds:F2}s, ctx {engine.ContextSize}, {engine.DeviceSummary}");
+        PrintMemory(engine);
         return engine;
+    }
+
+    /// <summary>The memory report (<see cref="Engine.MemoryStatus"/>): the signals, the expert cache pages, what the
+    /// governor did.</summary>
+    public static void PrintMemory(Engine engine)
+    {
+        if (engine.MemoryStatus is { } m)
+        {
+            Console.Error.WriteLine(m.Describe());
+        }
     }
 
     public static void PrintStats(GenerationStats s)

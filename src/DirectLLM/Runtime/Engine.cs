@@ -204,6 +204,11 @@ public sealed class Engine : IDisposable
         }
     }
 
+    /// <summary>The memory signals and what the memory governor did (<see cref="Memory.MemoryGovernor"/>), with a
+    /// fresh sample; null when the model has no governor or the engine is disposed. Does not wait for the gate (the
+    /// server's /health reads it while a request runs).</summary>
+    public Memory.MemoryStatus? MemoryStatus => _disposed ? null : Model.Memory?.Status();
+
     /// <summary>One-line description of where the model runs.</summary>
     public string DeviceSummary => (Placement is { } p ? $"gpu ({p})" : $"cpu ({Threads} threads)") +
                                    (ArenaSummary is { } a ? $", {a}" : "");
