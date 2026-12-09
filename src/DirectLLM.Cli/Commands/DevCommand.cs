@@ -60,8 +60,9 @@ internal static class DevCommand
     {
         var file = new Option<string>("--kl-base") { Description = "Logits file from llama-perplexity --kl-divergence-base", Required = true };
         var chunks = new Option<int>("--chunks") { DefaultValueFactory = _ => int.MaxValue };
+        var save = new Option<string>("--save") { Description = "Also write our log-probs in the same layout, as a reference for another build" };
         var cmd = CliOptions.WithDeviceOptions(new Command("parity", "Teacher-forced logits comparison against llama.cpp")
-            { CliOptions.Model, file, chunks, CliOptions.Threads, CliOptions.Batch });
+            { CliOptions.Model, file, chunks, save, CliOptions.Threads, CliOptions.Batch });
         cmd.SetAction(r =>
         {
             var reference = new LlamaLogitsFile(r.GetValue(file)!);
@@ -69,7 +70,7 @@ internal static class DevCommand
                 CliOptions.ToEngineOptions(r, contextSize: Math.Max(reference.NCtx, 16)));
             Console.Error.WriteLine(engine.DeviceSummary);
             var sw = Stopwatch.StartNew();
-            ParityReport report = LogitsParity.Compare(engine, reference, r.GetValue(chunks));
+            ParityReport report = LogitsParity.Compare(engine, reference, r.GetValue(chunks), r.GetValue(save));
             Console.WriteLine($"{report} ({sw.Elapsed.TotalSeconds:F1}s)");
         });
         return cmd;

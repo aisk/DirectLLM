@@ -43,6 +43,52 @@ public sealed class LlamaLogitsFile
         Buffer.BlockCopy(bytes, 0, _records, 0, bytes.Length);
     }
 
+    /// <summary>Writes the header of a file in this layout (the tokens of every chunk); the records follow with
+    /// <see cref="WriteRecord"/>, so our own logits can serve as a reference (e.g. one build against another).</summary>
+    public static void WriteHeader(BinaryWriter w, int nCtx, int nVocab, int nChunk, ReadOnlySpan<int> tokens)
+    {
+        w.Write("_logits_"u8);
+        w.Write(nCtx);
+        w.Write(nVocab);
+        w.Write(nChunk);
+        foreach (int t in tokens.Slice(0, nChunk * nCtx))
+        {
+            w.Write(t);
+        }
+    }
+
+    /// <summary>Writes one position's record as llama-perplexity quantizes it (log_softmax in perplexity.cpp): scale,
+    /// min log-prob at most 16 nats below the top, u16 steps.</summary>
+    public static void WriteRecord(BinaryWriter w, ReadOnlySpan<float> logits)
+    {
+        float max = logits[0], min = logits[0];
+        foreach (float l in logits)
+        {
+            max = MathF.Max(max, l);
+            min = MathF.Min(min, l);
+        }
+        min = MathF.Max(min, max - 16);
+        double sumExp = 0;
+        foreach (float l in logits)
+        {
+            sumExp += MathF.Exp(l - max);
+        }
+        float lse = (float)Math.Log(sumExp);
+        float scale = (max - min) / 65535f;
+        w.Write(scale);
+        w.Write(min - max - lse);
+        var q = new ushort[2 * ((logits.Length + 1) / 2)];
+        if (scale != 0)
+        {
+            float inv = 1 / scale;
+            for (int i = 0; i < logits.Length; i++)
+            {
+                q[i] = logits[i] > min ? (ushort)MathF.Round(inv * (logits[i] - min), MidpointRounding.ToEven) : (ushort)0;
+            }
+        }
+        w.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(q.AsSpan()));
+    }
+
     /// <summary>Reference log-probs for chunk c at position First + j. Entries at or below the stored minimum are NaN.</summary>
     public float[] LogProbs(int chunk, int j)
     {
@@ -73,7 +119,9 @@ public static class LogitsParity
     /// <summary>Teacher-forced comparison: evaluates each chunk's tokens in a fresh cache and compares our log-softmax
     /// at every scored position with the reference. Errors are over tokens within the reference's stored range
     /// (16 nats below the top), which is where the quantized reference is meaningful.</summary>
-    public static ParityReport Compare(Engine engine, LlamaLogitsFile reference, int maxChunks = int.MaxValue)
+    /// <paramref name="save"/>: also write our log-probs in the reference's layout there.
+    public static ParityReport Compare(Engine engine, LlamaLogitsFile reference, int maxChunks = int.MaxValue,
+        string? save = null)
     {
         int vocab = engine.Config.VocabSize;
         if (reference.NVocab != vocab)
@@ -85,7 +133,13 @@ public static class LogitsParity
         long nErr = 0;
         int positions = 0, agree = 0;
         using Session s = engine.CreateSession();
-        for (int c = 0; c < Math.Min(reference.NChunk, maxChunks); c++)
+        int nChunk = Math.Min(reference.NChunk, maxChunks);
+        using BinaryWriter? writer = save is null ? null : new BinaryWriter(File.Create(save));
+        if (writer is not null)
+        {
+            LlamaLogitsFile.WriteHeader(writer, reference.NCtx, vocab, nChunk, reference.Tokens);
+        }
+        for (int c = 0; c < nChunk; c++)
         {
             s.Clear();
             int[] tokens = reference.Tokens.AsSpan(c * reference.NCtx, reference.NCtx).ToArray();
@@ -93,6 +147,10 @@ public static class LogitsParity
             for (int j = 0; j < reference.PositionsPerChunk; j++)
             {
                 int pos = reference.First + j;
+                if (writer is not null)
+                {
+                    LlamaLogitsFile.WriteRecord(writer, logits.AsSpan(pos * vocab, vocab));
+                }
                 float[] refLp = reference.LogProbs(c, j);
                 double[] ours = LogSoftmax(logits.AsSpan(pos * vocab, vocab));
                 int refTop = 0, ourTop = 0;
