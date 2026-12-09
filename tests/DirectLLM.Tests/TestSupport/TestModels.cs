@@ -34,11 +34,8 @@ public static class TestModels
     /// embedding is wider than n_embd), so the llama.cpp parity of the tiny model runs on this one.</summary>
     public static string Qwen4TinyNoPle => Path.Combine(ModelsDir, "tiny-qwen4-moe", "tiny-qwen4-moe-x64-nople.gguf");
 
-    /// <summary>bartowski/Qwen_Qwen4-35B-A3B-GGUF, Q4_K_M (qwen4exp), in the models folder or else E:\models.</summary>
-    public static string Qwen4_35B_A3B => FirstExisting(Path.Combine(ModelsDir, "Qwen4-35B-A3B-Q4_K_M.gguf"),
-        @"E:\models\Qwen4-35B-A3B-Q4_K_M.gguf");
-
-    private static string FirstExisting(params string[] paths) => paths.FirstOrDefault(File.Exists) ?? paths[0];
+    /// <summary>bartowski/Qwen_Qwen4-35B-A3B-GGUF, Q4_K_M (qwen4exp: hyper-connections, QSA, a 14 GB n-gram table).</summary>
+    public static string Qwen4_35B_A3B => Path.Combine(ModelsDir, "Qwen4-35B-A3B-Q4_K_M.gguf");
 
     public static string Require(string path)
     {
