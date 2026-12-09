@@ -142,8 +142,116 @@ public static partial class PlacementSolver
         return max == 0 ? 0 : GpuLayerStream.VramBytes(max, inv.Config, contextSize);
     }
 
+    /// <summary>Largest stream part and number of streamable layers from <paramref name="firstCpuLayer"/> on.</summary>
+    private static (ulong MaxPart, int Layers) StreamLayers(ModelInventory inv, int firstCpuLayer)
+    {
+        ulong max = 0;
+        int n = 0;
+        for (int i = firstCpuLayer; i < inv.Layers; i++)
+        {
+            ulong b = inv.StreamBytes(i);
+            max = Math.Max(max, b);
+            n += b > 0 ? 1 : 0;
+        }
+        return (max, n);
+    }
+
+    /// <summary>Host memory of the prefill stream for the CPU layers from <paramref name="firstCpuLayer"/> on
+    /// (<see cref="GpuLayerStream.HostBytesFor"/>: staging ring and K/V readback).</summary>
+    public static ulong StreamHostBytes(ModelInventory inv, int firstCpuLayer, int maxBatch)
+    {
+        (ulong maxPart, int n) = StreamLayers(inv, firstCpuLayer);
+        return GpuLayerStream.HostBytesFor(inv.Config, maxPart, n, Math.Max(1, maxBatch));
+    }
+
+    /// <summary>Margin of the stream decision with measured rates (<see cref="StreamCostModel.Margin"/>); 2 when
+    /// the prefill rates are the defaults.</summary>
+    public const double CalibratedStreamMargin = 1.2;
+
+    /// <summary>The per-batch cost model of the prefill stream for the CPU layers from
+    /// <paramref name="firstCpuLayer"/> on: the calibrated upload, GPU GEMM and CPU prefill rates (the defaults
+    /// and a 2x margin when not measured), the layers' mean weight bytes and the model's FLOPs per token.</summary>
+    public static StreamCostModel StreamCost(ModelInventory inv, CostModel m, PlacementOptions po, int firstCpuLayer)
+    {
+        ModelConfig c = inv.Config;
+        double bytes = 0;
+        int n = 0;
+        for (int i = firstCpuLayer; i < inv.Layers; i++)
+        {
+            if (inv.StreamBytes(i) > 0)
+            {
+                bytes += inv.AttentionBytes[i] + inv.FfnBytes[i];
+                n++;
+            }
+        }
+        double e = c.EmbeddingLength;
+        return new StreamCostModel
+        {
+            UploadBandwidth = m.UploadBandwidth,
+            GpuFlops = m.GpuGemmFlops > 0 ? m.GpuGemmFlops : CostModel.DefaultGpuGemmFlops,
+            CpuFlops = m.CpuPrefillFlops > 0 ? m.CpuPrefillFlops : CostModel.DefaultCpuPrefillFlops,
+            CpuBandwidth = m.CpuBandwidth,
+            SubmitSeconds = m.SubmitSeconds > 0 ? m.SubmitSeconds : 30e-6,
+            Margin = m.PrefillCalibrated ? CalibratedStreamMargin : 2,
+            LayerBytes = n > 0 ? bytes / n : 0,
+            LayerFlopsPerToken = 2 * (e * c.QDim + 2 * e * c.KvDim + (double)c.QDim * e + 3 * e * c.FeedForwardLength),
+            AttentionFlopsPerKey = 4.0 * c.QDim,
+            KvBytesPerPosition = 2.0 * c.KvDim * 2,
+            MinTokensOverride = po.PrefillStreamMinTokens,
+            Force = po.PrefillStream == PrefillStreamMode.On,
+            Calibrated = m.PrefillCalibrated,
+        };
+    }
+
+    /// <summary>The turn <see cref="StreamPaysOff"/> weighs: a prompt of this many new tokens (prefilled from
+    /// position 0 in batches of the configured size) ...</summary>
+    public const int TypicalPromptTokens = 512;
+
+    /// <summary>... followed by this many decoded tokens.</summary>
+    public const int TypicalGenerationTokens = 256;
+
+    /// <summary>Estimated prefill seconds of <paramref name="tokens"/> new tokens from position 0 with
+    /// <paramref name="gpuLayers"/> resident GPU layers and the rest on the CPU, streamed per batch as
+    /// <paramref name="m"/> decides when <paramref name="stream"/>.</summary>
+    public static double PrefillSeconds(StreamCostModel m, int gpuLayers, int layers, bool stream, int tokens, int maxBatch)
+    {
+        double t = 0;
+        for (int pos = 0; pos < tokens; pos += maxBatch)
+        {
+            int n = Math.Min(maxBatch, tokens - pos);
+            t += gpuLayers * m.GpuSeconds(n, pos) +
+                 (layers - gpuLayers) * (stream ? m.LayerSeconds(n, pos) : m.CpuSeconds(n, pos));
+        }
+        return t;
+    }
+
+    /// <summary>The reservation rule when the stream costs GPU layers (Auto): reserve it only if a typical turn
+    /// (<see cref="TypicalPromptTokens"/> new prompt tokens, then <see cref="TypicalGenerationTokens"/> decoded
+    /// ones) gets faster: the prefill time the stream saves, with <paramref name="withStream"/> GPU layers instead
+    /// of <paramref name="without"/>, must exceed the decode time lost per token times the generated tokens.
+    /// When the stream fits next to the layers (no GPU layer lost) it is always reserved: then each batch still
+    /// picks the faster side, so it cannot lose.</summary>
+    public static (bool Pays, double Gain, double Loss) StreamPaysOff(ModelInventory inv, HardwareInfo hw,
+        PlanOptions o, int withStream, int without, Func<int, bool> headWith)
+    {
+        ModelConfig c = inv.Config;
+        int maxBatch = Math.Max(1, o.MaxBatch);
+        StreamCostModel m = StreamCost(inv, hw.Cost, o.Placement, withStream);
+        double gain = PrefillSeconds(m, without, c.LayerCount, false, TypicalPromptTokens, maxBatch) -
+                      PrefillSeconds(m, withStream, c.LayerCount, true, TypicalPromptTokens, maxBatch);
+        double decodeWith = Estimate(inv, hw.Cost, withStream, headWith(withStream), ExpertMode.Cpu, 0,
+            o.DecodeMissPolicy).Seconds;
+        double decodeWithout = Estimate(inv, hw.Cost, without, headWith(without), ExpertMode.Cpu, 0,
+            o.DecodeMissPolicy).Seconds;
+        double loss = TypicalGenerationTokens * (decodeWith - decodeWithout);
+        return (gain > loss, gain, loss);
+    }
+
     /// <summary>Expert placement of the GPU layers: mode, cache slots, slot size and VRAM.</summary>
-    public readonly record struct ExpertChoice(ExpertMode Mode, int Slots, ulong SlotBytes, ulong VramBytes);
+    /// <summary><see cref="FitSlots"/>: cache slots that fit (whatever the mode; the prefill-only slots of Cpu
+    /// mode).</summary>
+    public readonly record struct ExpertChoice(ExpertMode Mode, int Slots, ulong SlotBytes, ulong VramBytes,
+        int FitSlots = 0);
 
     /// <summary>Experts of the first <paramref name="count"/> layers: resident if they all fit next to
     /// <paramref name="used"/> bytes, else a slot cache, else the CPU (or the forced mode; throws
@@ -152,7 +260,7 @@ public static partial class PlacementSolver
     {
         ModelConfig c = inv.Config;
         ExpertMode mode = ExpertMode.Cpu;
-        int slots = 0;
+        int slots = 0, fit = 0;
         ulong slotBytes = 0, expertVram = 0;
         ulong gpuExperts = 0;
         bool gpuSupported = true;
@@ -178,6 +286,7 @@ public static partial class PlacementSolver
                 fitSlots = Math.Min(fitSlots, o.MaxExpertSlots);
             }
             fitSlots = Math.Min(fitSlots, (long)gpuExperts);
+            fit = (int)Math.Max(0, fitSlots);
             ExpertMode? forced = o.ExpertMode;
             if (forced is ExpertMode.Resident && resident > free)
             {
@@ -200,7 +309,7 @@ public static partial class PlacementSolver
                 expertVram = (ulong)slots * slotBytes;
             }
         }
-        return new ExpertChoice(mode, slots, slotBytes, expertVram);
+        return new ExpertChoice(mode, slots, slotBytes, expertVram, fit);
     }
 
     public static PlacementPlan Solve(ModelInventory inv, HardwareInfo hw, PlanOptions o)
@@ -234,10 +343,16 @@ public static partial class PlacementSolver
             dmlBytes = DmlAttentionReserve(c, hw, dmlRows, o.ContextSize);
         }
 
-        // Prefill streaming of a dense model's CPU layers: the largest layer's weights plus one layer's KV, reserved
-        // like weights whenever some layers stay on the CPU (it may cost a GPU layer).
-        ulong streamBytes = o.Placement.PrefillStream == PrefillStreamMode.Auto ? StreamReserve(inv, o.ContextSize, 0) : 0;
-        string? streamNote = null;
+        // Prefill streaming of a dense model's CPU layers: the largest part of a layer plus one layer's KV, reserved
+        // like weights whenever some layers stay on the CPU; when that costs GPU layers, only if StreamPaysOff (Auto)
+        // or always (On). UMA adapters (Auto) skip it: their "VRAM" is system memory, so the stream would copy
+        // weights from RAM to RAM through a staging buffer; the layers themselves are the better use of the budget.
+        PrefillStreamMode streamMode = o.Placement.PrefillStream;
+        bool umaSkip = streamMode == PrefillStreamMode.Auto && hw.Uma;
+        ulong streamBytes = streamMode != PrefillStreamMode.Off && !umaSkip && !c.IsMoe
+            ? StreamReserve(inv, o.ContextSize, 0)
+            : 0;
+        string? streamNote = null, streamReason = null;
 
         ulong Need(int n, bool withHead) =>
             Weights(n, withHead) + (ulong)n * kvPerLayer + (n > 0 ? scratch + dmlBytes : 0) +
@@ -268,17 +383,54 @@ public static partial class PlacementSolver
                         $"{available >> 20} MiB are available; at most {fit} layers fit (--gpu-layers {fit})" +
                         (dmlBytes > 0 ? $" (with {dmlBytes >> 20} MiB for DirectML attention; --dml-attention auto keeps layers instead)" : ""));
                 }
+                if (streamMode == PrefillStreamMode.On)
+                {
+                    throw new OutOfVideoMemoryException(
+                        $"--prefill-stream on needs {stream >> 20} MiB more than --gpu-layers {count} leaves " +
+                        "(--prefill-stream auto keeps the layers)");
+                }
                 streamNote = $"prefill streaming needs {stream >> 20} MiB more than --gpu-layers {count} leaves; " +
                              "the CPU layers prefill on the CPU";
             }
             else
             {
                 count = Fit();
-                if (count == 0 && streamBytes > 0)
+                if (streamBytes > 0)
                 {
-                    // Not even one layer next to the stream buffer: GPU layers without it.
+                    ulong stream = streamBytes;
                     streamBytes = 0;
-                    count = Fit();
+                    int without = Fit();
+                    streamBytes = stream;
+                    if (count == 0)
+                    {
+                        // Not even one layer next to the stream buffer: GPU layers without it.
+                        streamBytes = 0;
+                        count = without;
+                    }
+                    else if (count < without)
+                    {
+                        int lost = without - count;
+                        if (streamMode == PrefillStreamMode.On)
+                        {
+                            streamReason = $"forced (--prefill-stream on), costs {lost} GPU layer(s)";
+                        }
+                        else
+                        {
+                            (bool pays, double gain, double loss) = StreamPaysOff(inv, hw, o, count, without, HeadWith);
+                            string why = $"a {TypicalPromptTokens}-token prompt prefills {gain:F2} s faster, " +
+                                         $"{TypicalGenerationTokens} decoded tokens take {loss:F2} s longer";
+                            if (pays)
+                            {
+                                streamReason = $"costs {lost} GPU layer(s): {why}";
+                            }
+                            else
+                            {
+                                streamBytes = 0;
+                                count = without;
+                                streamNote = $"prefill stream not reserved: it would cost {lost} GPU layer(s), and {why}";
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -286,7 +438,15 @@ public static partial class PlacementSolver
         {
             // Sized for the layers that actually stay on the CPU (0 when none of them can be streamed).
             streamBytes = count > 0 && count < layers ? StreamReserve(inv, o.ContextSize, count) : 0;
+            streamReason ??= "fits next to the layers (no GPU layer lost)";
         }
+        if (umaSkip && !c.IsMoe && count > 0 && count < layers)
+        {
+            streamNote = "UMA adapter: the CPU layers prefill on the CPU (the stream would copy weights from system " +
+                         "memory to system memory; --prefill-stream on forces it)";
+        }
+        StreamCostModel? streamCost = streamBytes > 0 ? StreamCost(inv, hw.Cost, o.Placement, count) : null;
+        ulong streamHost = streamBytes > 0 ? StreamHostBytes(inv, count, maxBatch) : 0;
         bool headOnGpu = HeadWith(count);
         ulong weights = Weights(count, headOnGpu);
         ulong used = Need(count, headOnGpu);
@@ -387,6 +547,14 @@ public static partial class PlacementSolver
                 est = cpuExperts;
             }
         }
+        else if (mode == ExpertMode.Cpu && o.ExpertMode is ExpertMode.Cpu && count > 0 &&
+                 o.Placement.PrefillMissPolicy == ExpertMissPolicy.Upload && experts.FitSlots >= MinSlots(c))
+        {
+            // --experts cpu: decode computes the experts on the CPU as asked, and prefill gets the VRAM that is
+            // left as slots like the automatic Cpu choice above (--prefill-miss cpu keeps prefill on the CPU too).
+            prefillSlots = experts.FitSlots;
+            expertVram = (ulong)prefillSlots * slotBytes;
+        }
         // CPU only: every expert on the host, with the RAM the same source would have.
         HostTier cpuTier = PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
         DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.DecodeMissPolicy, null,
@@ -437,6 +605,10 @@ public static partial class PlacementSolver
             DmlAttentionMinKeys = o.Placement.DmlAttentionMinKeys,
             DmlAttentionNote = dmlRows > 0 ? null : dmlNote,
             StreamBytes = streamBytes,
+            StreamHostBytes = streamHost,
+            StreamCost = streamCost,
+            StreamReason = streamBytes > 0 ? streamReason : null,
+            MaxBatch = maxBatch,
         };
     }
 }

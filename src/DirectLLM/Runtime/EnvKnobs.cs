@@ -15,6 +15,7 @@ namespace DirectLLM;
 /// | DLLM_GPU_FRAME_SPIN_US | long &gt;= 0 | 500 | Microseconds to spin on a frame fence before blocking on an event |
 /// | DLLM_GPU_COMPUTE_UNITS | int &gt; 0 | 60 | Compute units (AMD CUs, NVIDIA SMs) the GEMM tile and split-K choice assumes; D3D12 does not report them |
 /// | DLLM_DML_ATTENTION | auto / on / off / int &gt; 0 | unset | Overrides the DirectML prefill attention mode (<c>--dml-attention</c>); a number means on with that minimum key count (default 1536) |
+/// | DLLM_PREFILL_STREAM_MIN_TOKENS | int &gt; 0 | unset | Prefill stream: stream exactly the batches of at least this many tokens instead of the per-batch cost decision |
 /// | DLLM_EXPERT_PER_LAYER | 1 / 0 | auto | Force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 /// | DLLM_EXPERT_IO | "buffered" | unbuffered | Expert arena SSD reads through the OS page cache instead of unbuffered |
 /// | DLLM_TRACE | flag (=1) | off | <c>dllm run</c>: print the hidden-state checksums of every block to stderr |
@@ -39,6 +40,7 @@ public static class EnvKnobs
         new("DLLM_GPU_FRAME_SPIN_US", "long >= 0", "500", "microseconds to spin on a frame fence before blocking"),
         new("DLLM_GPU_COMPUTE_UNITS", "int > 0", "60", "compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes"),
         new("DLLM_DML_ATTENTION", "auto / on / off / int > 0", "unset", "overrides --dml-attention; a number = on, with that minimum key count"),
+        new("DLLM_PREFILL_STREAM_MIN_TOKENS", "int > 0", "unset", "prefill stream: stream batches of at least this many tokens instead of the cost decision"),
         new("DLLM_EXPERT_PER_LAYER", "1 / 0", "auto", "force per-layer (1) or global (0) LRU partitions of the VRAM expert cache"),
         new("DLLM_EXPERT_IO", "\"buffered\"", "unbuffered", "expert arena SSD reads through the OS page cache"),
         new("DLLM_TRACE", "flag (=1)", "off", "dllm run: print hidden-state checksums of every block"),
@@ -86,6 +88,10 @@ public static class EnvKnobs
         _ when int.TryParse(v, out int k) && k > 0 => ("on", k),
         _ => (null, 0),
     };
+
+    /// <summary>DLLM_PREFILL_STREAM_MIN_TOKENS (&gt; 0; 0 = unset): fixed minimum batch of the prefill stream.</summary>
+    public static int PrefillStreamMinTokens { get; } =
+        int.TryParse(Get("DLLM_PREFILL_STREAM_MIN_TOKENS"), out int n) && n > 0 ? n : 0;
 
     /// <summary>DLLM_EXPERT_PER_LAYER: "1" = per-layer partitions, "0" = global LRU, else null (automatic).</summary>
     public static bool? ExpertPerLayer { get; } = Get("DLLM_EXPERT_PER_LAYER") switch

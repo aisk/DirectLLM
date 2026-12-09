@@ -15,13 +15,21 @@ namespace DirectLLM.Gpu;
 /// from the mmap into a ring of write-combined staging buffers (in parallel) while the GPU works on the previous one.
 /// The layer's KV prefix [0, pos0) is copied from its host KV cache into a VRAM KV buffer, the attention and FFN
 /// kernels of the GPU blocks run on them, and the new K/V rows are copied into a readback buffer, which
-/// <see cref="CompleteChunk"/> writes into the host KV cache, where decode (on the CPU) reads them. Decode and small
-/// batches run on the CPU blocks.</summary>
+/// <see cref="CompleteChunk"/> writes into the host KV cache, where decode (on the CPU) reads them. Decode and the
+/// batches the cost model (<see cref="Cost"/>) gives to the CPU run on the CPU blocks.
+///
+/// The readback buffer holds the new rows of at most <see cref="MaxKvOutBytes"/>: when a batch streams more layers
+/// than fit, the rows of the layers so far are written into the host caches mid-batch (one wait) and the buffer is
+/// reused. Rows past the committed KV length are not read before they are rewritten, so an abort after such a flush
+/// leaves the cache consistent.</summary>
 public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
 {
-    /// <summary>Smallest batch streamed by default: a Qwen3-8B layer costs ~20 ms on the GPU with its weight copy
-    /// and ~1 ms per token on the CPU.</summary>
+    /// <summary>Smallest batch streamed without a cost model (<see cref="Cost"/> null, tests): a Qwen3-8B layer
+    /// costs ~20 ms on the GPU with its weight copy and ~1 ms per token on the CPU.</summary>
     public const int DefaultMinTokens = 32;
+
+    /// <summary>Cap of the K/V readback buffer (host memory, one buffer).</summary>
+    public const ulong MaxKvOutBytes = 256UL << 20;
 
     private const ulong ChunkBytes = 16UL << 20;
     private const long CopyPiece = 256 << 10;
@@ -33,7 +41,8 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
     private readonly GpuBuffer _k, _v;
     private readonly GpuBuffer[] _ring;
     private readonly GpuBuffer _kvOut;
-    private readonly int[] _kvOutSlot;
+    private readonly int _kvOutSlots;
+    private readonly int _firstLayer;
     private readonly ulong _kvRowBytes;
     private readonly ulong _kvOutStride;
     private readonly List<(CpuKvLayer Kv, int Pos0, int N, ulong Offset)> _pending = new();
@@ -43,8 +52,20 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
     private (int Layer, int Part) _loaded = (-1, -1);
     private (CpuKvLayer? Kv, int Pos0) _kvLoaded;
 
-    /// <summary>Batches of at least this many tokens are streamed.</summary>
+    /// <summary>Without a <see cref="Cost"/>: batches of at least this many tokens are streamed.</summary>
     public int MinTokens { get; init; } = DefaultMinTokens;
+
+    /// <summary>Per-batch decision (stream or CPU); null = <see cref="MinTokens"/>.</summary>
+    public StreamCostModel? Cost { get; init; }
+
+    /// <summary>With <see cref="Cpu.CpuProfiler"/> enabled: one line per prefill batch with the decision.</summary>
+    public Action<string>? Log { get; init; }
+
+    /// <summary>Host bytes of the staging ring and the K/V readback buffer.</summary>
+    public ulong HostBytes { get; }
+
+    /// <summary>Layers whose rows the K/V readback buffer holds before a mid-batch flush.</summary>
+    public int KvOutLayers => _kvOutSlots;
 
     /// <summary>KV slots of the VRAM KV buffer (batches that would end past it run on the CPU).</summary>
     public int Capacity { get; }
@@ -57,8 +78,10 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
 
     /// <summary><paramref name="layers"/>: the CPU layers to stream (each is checked: a layer whose weight types have
     /// no GPU kernel keeps running on the CPU). <paramref name="capacity"/>: KV slots of the VRAM KV buffer (the
-    /// context size).</summary>
-    public GpuLayerStream(GpuBackend backend, CpuThreadPool pool, GgufFile file, IEnumerable<int> layers, int capacity)
+    /// context size). <paramref name="maxKvOutBytes"/>: cap of the K/V readback buffer (tests use a small one to
+    /// flush mid-batch).</summary>
+    public GpuLayerStream(GpuBackend backend, CpuThreadPool pool, GgufFile file, IEnumerable<int> layers, int capacity,
+        ulong maxKvOutBytes = MaxKvOutBytes)
     {
         _b = backend;
         _pool = pool;
@@ -69,8 +92,7 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
         }
         Capacity = capacity;
         _layouts = new LayerLayout?[c.LayerCount];
-        _kvOutSlot = new int[c.LayerCount];
-        Array.Fill(_kvOutSlot, -1);
+        _firstLayer = -1;
         ulong maxBytes = 0;
         int streamed = 0;
         foreach (int layer in layers)
@@ -81,7 +103,11 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
                 continue;
             }
             _layouts[layer] = l;
-            _kvOutSlot[layer] = streamed++;
+            if (_firstLayer < 0 || layer < _firstLayer)
+            {
+                _firstLayer = layer;
+            }
+            streamed++;
             maxBytes = Math.Max(maxBytes, l.MaxPartBytes);
         }
         if (streamed == 0)
@@ -89,7 +115,8 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
             throw new NotSupportedException("no layer can be streamed (no GPU kernels for its weight types)");
         }
         _kvRowBytes = (ulong)c.KvDim * 2;
-        _kvOutStride = 2 * (ulong)backend.MaxBatch * _kvRowBytes;
+        _kvOutStride = KvOutStride(c, backend.MaxBatch);
+        _kvOutSlots = KvOutSlots(c, backend.MaxBatch, streamed, maxKvOutBytes);
         var created = new List<GpuBuffer>();
         GpuBuffer Track(GpuBuffer x)
         {
@@ -102,14 +129,15 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
             _k = Track(backend.Device.CreateBuffer((ulong)capacity * _kvRowBytes, GpuBufferKind.Device, "stream-k"));
             _v = Track(backend.Device.CreateBuffer((ulong)capacity * _kvRowBytes, GpuBufferKind.Device, "stream-v"));
             // Room for about two parts: the CPU fills the next part while the GPU copies and computes this one.
-            int chunks = (int)Math.Clamp(2 * maxBytes / ChunkBytes + 1, 4, 16);
+            int chunks = RingChunks(maxBytes);
             _ring = new GpuBuffer[chunks];
             for (int i = 0; i < chunks; i++)
             {
                 _ring[i] = Track(backend.Device.CreateBuffer(ChunkBytes, GpuBufferKind.HostVisible, $"stream-staging-{i}"));
             }
-            _kvOut = Track(backend.Device.CreateBuffer((ulong)streamed * _kvOutStride, GpuBufferKind.Readback,
+            _kvOut = Track(backend.Device.CreateBuffer((ulong)_kvOutSlots * _kvOutStride, GpuBufferKind.Readback,
                 "stream-kv-out"));
+            HostBytes = (ulong)chunks * ChunkBytes + (ulong)_kvOutSlots * _kvOutStride;
         }
         catch
         {
@@ -126,14 +154,43 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
     public static ulong VramBytes(ulong maxPartBytes, ModelConfig c, int capacity) =>
         maxPartBytes + 2UL * (ulong)capacity * (ulong)c.KvDim * 2;
 
+    /// <summary>Staging buffers of the ring for a largest part of <paramref name="maxPartBytes"/>: room for about two
+    /// parts (the CPU fills the next part while the GPU copies and computes this one).</summary>
+    private static int RingChunks(ulong maxPartBytes) => (int)Math.Clamp(2 * maxPartBytes / ChunkBytes + 1, 4, 16);
+
+    private static ulong KvOutStride(ModelConfig c, int maxBatch) => 2 * (ulong)maxBatch * (ulong)c.KvDim * 2;
+
+    private static int KvOutSlots(ModelConfig c, int maxBatch, int layers, ulong maxBytes = MaxKvOutBytes) =>
+        (int)Math.Clamp(maxBytes / KvOutStride(c, maxBatch), 1, (ulong)Math.Max(1, layers));
+
+    /// <summary>Host memory the stream allocates for <paramref name="layers"/> streamed layers: the staging ring
+    /// (write-combined upload heap) and the K/V readback buffer (capped at <see cref="MaxKvOutBytes"/>, or one
+    /// layer's rows).</summary>
+    public static ulong HostBytesFor(ModelConfig c, ulong maxPartBytes, int layers, int maxBatch) =>
+        layers == 0 ? 0 : (ulong)RingChunks(maxPartBytes) * ChunkBytes + (ulong)KvOutSlots(c, maxBatch, layers) * KvOutStride(c, maxBatch);
+
     /// <summary>Bytes of the stream buffer a layer needs (its largest part), or 0 when it cannot be streamed.</summary>
     public static ulong LayerBytes(GgufFile file, ModelConfig c, int layer) =>
         LayerLayout.TryCreate(file, c, layer)?.MaxPartBytes ?? 0;
 
     /// <summary>Whether <paramref name="layer"/> runs a batch of <paramref name="n"/> tokens at
     /// <paramref name="pos0"/> on the GPU.</summary>
-    public bool Streams(int layer, int n, int pos0) =>
-        n >= MinTokens && n <= _b.MaxBatch && pos0 + n <= Capacity && _layouts[layer] is not null;
+    public bool Streams(int layer, int n, int pos0)
+    {
+        if (_layouts[layer] is null || n > _b.MaxBatch || pos0 + n > Capacity)
+        {
+            return false;
+        }
+        bool streams = Cost?.Streams(n, pos0) ?? n >= MinTokens;
+        if (layer == _firstLayer && n > 1 && Log is not null && CpuProfiler.Enabled)
+        {
+            Log(Cost is { } m
+                ? $"prefill stream: batch {n} at {pos0}: {(streams ? "GPU" : "CPU")} (est. {m.StreamSeconds(n, pos0) * 1e3:F1} ms " +
+                  $"streamed vs {m.CpuSeconds(n, pos0) * 1e3:F1} ms on the CPU per layer)"
+                : $"prefill stream: batch {n} at {pos0}: {(streams ? "GPU" : "CPU")} (min {MinTokens} tokens)");
+        }
+        return streams;
+    }
 
     /// <summary>Attention of a streamed layer: loads its attention weights (unless the previous layer staged them) and
     /// its KV prefix, records the attention and the copy of the new K/V rows.</summary>
@@ -148,7 +205,12 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
         GpuAttnBlock.Record(_b, l.Range(_weights, l.AttnNorm), l.Range(_weights, l.QkNorm), l.Weight(_weights, 0),
             l.Weight(_weights, 1), l.Weight(_weights, 2), l.Weight(_weights, 3), _k, _v, Capacity, n, pos0);
         ulong rows = (ulong)n * _kvRowBytes, from = (ulong)pos0 * _kvRowBytes;
-        ulong off = (ulong)_kvOutSlot[layer] * _kvOutStride;
+        if (_pending.Count == _kvOutSlots)
+        {
+            // The readback buffer is full: write the rows so far into the host caches and reuse it.
+            CompleteChunk();
+        }
+        ulong off = (ulong)_pending.Count * _kvOutStride;
         _b.Device.Copy(_kvOut.Slice(off, rows), _k.Slice(from, rows));
         _b.Device.Copy(_kvOut.Slice(off + rows, rows), _v.Slice(from, rows));
         _pending.Add((kv, pos0, n, off));

@@ -9,6 +9,9 @@ public sealed record HardwareInfo
     public string Adapter { get; init; } = "none";
     public bool GpuAvailable { get; init; }
 
+    /// <summary>The adapter has a unified memory architecture (integrated GPU, <see cref="GpuDevice.IsUma"/>).</summary>
+    public bool Uma { get; init; }
+
     /// <summary>DXGI local budget and current usage (0 when unknown).</summary>
     public ulong VramBudget { get; init; }
     public ulong VramUsage { get; init; }
@@ -83,6 +86,7 @@ public sealed record HardwareInfo
         {
             Adapter = device.AdapterName,
             GpuAvailable = true,
+            Uma = device.IsUma,
             VramBudget = budget,
             VramUsage = usage,
             DedicatedVram = device.DedicatedVideoMemory,

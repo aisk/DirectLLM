@@ -83,6 +83,33 @@ public sealed record PlacementPlan
     /// the GPU with their weights streamed in. 0 = the CPU layers prefill on the CPU.</summary>
     public ulong StreamBytes { get; init; }
 
+    /// <summary>Host memory of the prefill stream: its write-combined staging ring and K/V readback buffer.</summary>
+    public ulong StreamHostBytes { get; init; }
+
+    /// <summary>The prefill stream's per-batch decision (null = no stream).</summary>
+    public StreamCostModel? StreamCost { get; init; }
+
+    /// <summary>Why the stream is reserved (spare VRAM, or the gain that pays for the GPU layers it costs).</summary>
+    public string? StreamReason { get; init; }
+
+    /// <summary>Prefill batch size the plan was made for.</summary>
+    public int MaxBatch { get; init; } = 256;
+
+    /// <summary>Batch sizes whose stream decision <see cref="Describe"/> lists.</summary>
+    public static readonly int[] StreamDecisionBatches = [16, 32, 64, 256];
+
+    /// <summary>The stream decision of each of <see cref="StreamDecisionBatches"/> (within the batch size) at
+    /// <paramref name="pos0"/>: "64: GPU 14.2 vs CPU 52.0 ms/layer".</summary>
+    public string StreamDecisions(int pos0)
+    {
+        if (StreamCost is not { } m)
+        {
+            return "";
+        }
+        return string.Join(", ", StreamDecisionBatches.Where(n => n <= MaxBatch).Select(n =>
+            $"{n}: {(m.Streams(n, pos0) ? "GPU" : "CPU")} {m.StreamSeconds(n, pos0) * 1e3:F1} vs {m.CpuSeconds(n, pos0) * 1e3:F1}"));
+    }
+
     public string DmlAttentionText => DmlAttention
         ? $"DirectML for prefill batches over {DmlAttentionMinKeys}+ keys, {DmlAttentionRows} rows per pass, " +
           $"{DmlAttentionBytes / (1024.0 * 1024):F0} MiB reserved"
@@ -127,10 +154,16 @@ public sealed record PlacementPlan
         {
             s.AppendLine($"Prefill attention: {DmlAttentionText}");
         }
-        if (StreamBytes > 0)
+        if (StreamBytes > 0 && StreamCost is { } sc)
         {
-            s.AppendLine($"Prefill of the CPU layers: on the GPU, weights streamed per layer, for batches of " +
-                         $"{GpuLayerStream.DefaultMinTokens}+ tokens");
+            int at0 = sc.MinStreamedTokens(0, MaxBatch), at2k = sc.MinStreamedTokens(2048, MaxBatch);
+            static string From(int n) => n > 0 ? $"{n}+ tokens" : "none";
+            s.AppendLine($"Prefill of the CPU layers: streamed through the GPU per batch when the cost model says it is " +
+                         $"faster ({StreamReason}); batches at position 0: {From(at0)}, at 2048: {From(at2k)}");
+            s.AppendLine($"  ms per CPU layer, streamed vs CPU, at position 0: {StreamDecisions(0)}; at 2048: {StreamDecisions(2048)}");
+            s.AppendLine($"  stream cost model: {sc}" + (sc.MinTokensOverride > 0
+                ? $" (DLLM_PREFILL_STREAM_MIN_TOKENS={sc.MinTokensOverride} overrides it)" : sc.Force ? " (forced on)" : ""));
+            s.AppendLine($"  host memory: {M(StreamHostBytes)} (staging ring + K/V readback)");
         }
         s.AppendLine($"RAM (mmap page cache): {M(RamBytes - (ExpertSource == ExpertSource.Arena ? HostExpertBytes : 0))} " +
                      "read by the CPU or copied on demand");

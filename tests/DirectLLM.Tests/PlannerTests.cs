@@ -33,29 +33,40 @@ public class PlannerTests
     [Fact]
     public void PartialDenseOffloadReservesThePrefillStream()
     {
-        ModelInventory inv = Inventory(36, moe: false);
-        PlacementPlan off = PlacementSolver.Solve(inv, Machine(4, 16), Ctx4K with { PrefillStream = PrefillStreamMode.Off });
-        PlacementPlan auto = PlacementSolver.Solve(inv, Machine(4, 16), Ctx4K);
+        ModelInventory inv = Dense8B();
+        HardwareInfo small = Machine(2.6, 16, Measured);
+        PlacementPlan off = PlacementSolver.Solve(inv, small, Ctx4K with { PrefillStream = PrefillStreamMode.Off });
+        PlacementPlan auto = PlacementSolver.Solve(inv, small, Ctx4K);
+        Assert.InRange(off.GpuLayers, 2, 35);
         Assert.Equal(0UL, off.StreamBytes);
+        Assert.Null(off.StreamCost);
         ulong expected = PlacementSolver.StreamReserve(inv, 4096, auto.GpuLayers);
         Assert.True(expected > 0);
         Assert.Equal(expected, auto.StreamBytes);
+        Assert.NotNull(auto.StreamCost);
         Assert.InRange(auto.GpuLayers, Math.Max(1, off.GpuLayers - 2), off.GpuLayers);
         Assert.True(auto.TotalBytes <= auto.AvailableBytes);
+        Assert.Equal(PlacementSolver.StreamHostBytes(inv, auto.GpuLayers, 256), auto.StreamHostBytes);
+        Assert.InRange(auto.StreamHostBytes, 64UL << 20, 256UL << 20);
         Assert.Contains("prefill stream", auto.ToString());
         Assert.Contains("Prefill of the CPU layers", auto.Describe());
+        Assert.Contains("staging ring", auto.Describe());
+        Assert.NotNull(auto.StreamReason);
 
         // Every layer on the GPU, or a MoE model: no stream.
-        Assert.Equal(0UL, PlacementSolver.Solve(inv, Machine(16, 16), Ctx4K).StreamBytes);
+        Assert.Equal(0UL, PlacementSolver.Solve(inv, Machine(16, 16, Measured), Ctx4K).StreamBytes);
         Assert.Equal(0UL, PlacementSolver.Solve(Moe30B(), Machine(4), Ctx4K).StreamBytes);
 
         // Explicit layers that only fit without the stream keep the layers; the CPU layers prefill on the CPU.
         if (auto.GpuLayers < off.GpuLayers)
         {
-            PlacementPlan explicitLayers = PlacementSolver.Solve(inv, Machine(4, 16), Ctx4K with { GpuLayers = off.GpuLayers });
+            PlacementPlan explicitLayers = PlacementSolver.Solve(inv, small, Ctx4K with { GpuLayers = off.GpuLayers });
             Assert.Equal(off.GpuLayers, explicitLayers.GpuLayers);
             Assert.Equal(0UL, explicitLayers.StreamBytes);
             Assert.Contains(explicitLayers.Notes, n => n.Contains("prefill streaming"));
+            // On: the stream is required, so the same layers are an error.
+            Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv, small,
+                Ctx4K with { GpuLayers = off.GpuLayers, PrefillStream = PrefillStreamMode.On }));
         }
         // Room for a layer, but not for a layer and the stream: the layer wins.
         ulong one = PlacementSolver.Solve(inv, Machine(16, 16), Ctx4K with { GpuLayers = 1, PrefillStream = PrefillStreamMode.Off }).TotalBytes;
@@ -67,6 +78,119 @@ public class PlannerTests
         PlacementPlan single = PlacementSolver.Solve(inv, tight, Ctx4K);
         Assert.Equal(1, single.GpuLayers);
         Assert.Equal(0UL, single.StreamBytes);
+    }
+
+    /// <summary>The reservation rule: free when it fits next to the layers; when it costs GPU layers, only if a
+    /// typical turn's prefill gain exceeds its decode loss (Auto), always with On; never on UMA adapters (Auto).</summary>
+    [Fact]
+    public void PrefillStreamReservationFollowsTheTurnCost()
+    {
+        ModelInventory inv = Dense8B();
+        // Find a budget where the stream costs exactly one layer, and one where it fits in the slack.
+        HardwareInfo? costs = null, slack = null;
+        for (double gib = 1.5; gib < 5 && (costs is null || slack is null); gib += 1.0 / 64)
+        {
+            HardwareInfo hw = Machine(gib, 16, Measured);
+            int without = PlacementSolver.Solve(inv, hw, Ctx4K with { PrefillStream = PrefillStreamMode.Off }).GpuLayers;
+            PlacementPlan forced = PlacementSolver.Solve(inv, hw, Ctx4K with { PrefillStream = PrefillStreamMode.On });
+            if (without >= 36 || forced.StreamBytes == 0)
+            {
+                continue;
+            }
+            if (forced.GpuLayers == without - 1)
+            {
+                costs ??= hw;
+            }
+            else if (forced.GpuLayers == without)
+            {
+                slack ??= hw;
+            }
+        }
+        Assert.NotNull(costs);
+        Assert.NotNull(slack);
+
+        PlacementPlan free = PlacementSolver.Solve(inv, slack, Ctx4K);
+        Assert.True(free.StreamBytes > 0);
+        Assert.Contains("no GPU layer lost", free.StreamReason);
+
+        // 8B on a 5700X-like CPU: one GPU layer costs ~5 ms per decoded token, the stream saves seconds of prefill.
+        PlacementPlan pays = PlacementSolver.Solve(inv, costs, Ctx4K);
+        Assert.True(pays.StreamBytes > 0);
+        Assert.Contains("costs 1 GPU layer", pays.StreamReason);
+        (bool ok, double gain, double loss) = PlacementSolver.StreamPaysOff(inv, costs, Ctx4K, pays.GpuLayers,
+            pays.GpuLayers + 1, n => n == 36);
+        Assert.True(ok && gain > loss && loss > 0, $"gain {gain}, loss {loss}");
+
+        // A CPU as fast as the GPU path makes streaming worthless: the layer is kept.
+        HardwareInfo fastCpu = costs with { Cost = Measured with { CpuPrefillFlops = 50e12 } };
+        PlacementPlan kept = PlacementSolver.Solve(inv, fastCpu, Ctx4K);
+        Assert.Equal(0UL, kept.StreamBytes);
+        Assert.Equal(pays.GpuLayers + 1, kept.GpuLayers);
+        Assert.Contains(kept.Notes, n => n.Contains("prefill stream not reserved"));
+        // On reserves it anyway.
+        PlacementPlan on = PlacementSolver.Solve(inv, fastCpu, Ctx4K with { PrefillStream = PrefillStreamMode.On });
+        Assert.True(on.StreamBytes > 0);
+        Assert.True(on.StreamCost!.Force);
+
+        // UMA: no stream in Auto (with a note), On forces it.
+        PlacementPlan uma = PlacementSolver.Solve(inv, slack with { Uma = true }, Ctx4K);
+        Assert.Equal(0UL, uma.StreamBytes);
+        Assert.Contains(uma.Notes, n => n.Contains("UMA"));
+        Assert.True(PlacementSolver.Solve(inv, slack with { Uma = true }, Ctx4K with { PrefillStream = PrefillStreamMode.On }).StreamBytes > 0);
+    }
+
+    /// <summary>The per-batch decision: small batches stay on the CPU, large ones stream; the KV prefix copy makes
+    /// long positions cost more on the streamed side; uncalibrated rates need a larger batch; the min-tokens
+    /// override and On replace the costs.</summary>
+    [Fact]
+    public void StreamCostModelDecidesPerBatch()
+    {
+        ModelInventory inv = Dense8B();
+        StreamCostModel m = PlacementSolver.StreamCost(inv, Measured, new PlacementOptions(), 20);
+        Assert.Equal(1.2, m.Margin);
+        Assert.False(m.Streams(1, 0));
+        Assert.False(m.Streams(8, 0));
+        Assert.True(m.Streams(64, 0));
+        Assert.True(m.Streams(256, 0));
+        int min0 = m.MinStreamedTokens(0, 256);
+        Assert.InRange(min0, 9, 40);
+        // The KV prefix: 4 KiB per position and layer, so 32K positions add ~128 MiB per layer to the streamed side.
+        Assert.True(m.StreamSeconds(64, 32768) > m.StreamSeconds(64, 0) + 100e6 / m.UploadBandwidth);
+        // A slow link (2 GB/s) needs larger batches.
+        StreamCostModel slow = PlacementSolver.StreamCost(inv, Measured with { UploadBandwidth = 2e9 }, new PlacementOptions(), 20);
+        Assert.True(slow.MinStreamedTokens(0, 256) > min0);
+        // Uncalibrated: default rates and a 2x margin.
+        StreamCostModel unknown = PlacementSolver.StreamCost(inv, CostModel.Default, new PlacementOptions(), 20);
+        Assert.Equal(2, unknown.Margin);
+        Assert.False(unknown.Calibrated);
+        Assert.True(unknown.MinStreamedTokens(0, 256) > min0);
+        // Overrides.
+        StreamCostModel fixedMin = PlacementSolver.StreamCost(inv, Measured, new PlacementOptions { PrefillStreamMinTokens = 100 }, 20);
+        Assert.False(fixedMin.Streams(99, 0));
+        Assert.True(fixedMin.Streams(100, 0));
+        StreamCostModel forced = PlacementSolver.StreamCost(inv, Measured, new PlacementOptions { PrefillStream = PrefillStreamMode.On }, 20);
+        Assert.True(forced.Streams(2, 0));
+        Assert.False(forced.Streams(1, 0));
+        Assert.Equal(7, ModelBuilder.Options.WithStreamEnvironment(new PlacementOptions(), 7).PrefillStreamMinTokens);
+    }
+
+    /// <summary>--experts cpu keeps the decode experts on the CPU and gives prefill the VRAM that is left as slots,
+    /// like the automatic Cpu choice; --prefill-miss cpu turns them off.</summary>
+    [Fact]
+    public void ForcedCpuExpertsGetPrefillSlots()
+    {
+        ModelInventory inv = Moe30B();
+        PlacementPlan cpu = PlacementSolver.Solve(inv, Machine(4, 32, Measured), Ctx4K with { ExpertMode = ExpertMode.Cpu });
+        Assert.Equal(ExpertMode.Cpu, cpu.ExpertMode);
+        Assert.Equal(0, cpu.ExpertSlots);
+        Assert.True(cpu.PrefillExpertSlots >= PlacementSolver.MinSlots(inv.Config), $"{cpu.PrefillExpertSlots}");
+        Assert.Equal((ulong)cpu.PrefillExpertSlots * cpu.ExpertSlotBytes, cpu.ExpertVramBytes);
+        Assert.True(cpu.TotalBytes <= cpu.AvailableBytes);
+        Assert.Contains("prefill:", cpu.ExpertModeText);
+        PlacementPlan none = PlacementSolver.Solve(inv, Machine(4, 32, Measured),
+            Ctx4K with { Placement = new PlacementOptions { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = ExpertMissPolicy.Cpu } });
+        Assert.Equal(0, none.PrefillExpertSlots);
+        Assert.Equal(0UL, none.ExpertVramBytes);
     }
 
     [Fact]

@@ -207,14 +207,17 @@ public static unsafe class HardwareCalibration
         }
         double cpu = MeasureCpuBandwidth(threads);
         double cpuCall = MeasureCpuCall(threads);
-        log?.Invoke($"CPU dot bandwidth ({threads} threads): {cpu / 1e9:F1} GB/s, expert call overhead {cpuCall * 1e6:F0} us");
+        double cpuFlops = MeasureCpuPrefill(threads);
+        log?.Invoke($"CPU dot bandwidth ({threads} threads): {cpu / 1e9:F1} GB/s, expert call overhead {cpuCall * 1e6:F0} us, " +
+                    $"prefill matmul {cpuFlops / 1e9:F0} GFLOP/s");
         double vram = d.VramBandwidth, upload = d.UploadBandwidth, sync = d.SyncSeconds, dispatch = 0, submit = 0,
-            copy = d.CopyBandwidth;
+            copy = d.CopyBandwidth, gemm = 0;
         if (device is not null)
         {
             var kernels = new GpuKernels(device);
             vram = MeasureMatVec(device, kernels);
-            log?.Invoke($"GPU matvec bandwidth: {vram / 1e9:F0} GB/s");
+            gemm = MeasureGemm(device, kernels);
+            log?.Invoke($"GPU matvec bandwidth: {vram / 1e9:F0} GB/s, prefill GEMM {gemm / 1e12:F1} TFLOP/s");
             using (var pool = new CpuThreadPool(threads))
             {
                 upload = MeasureUpload(device, pool, out copy);
@@ -229,6 +232,8 @@ public static unsafe class HardwareCalibration
         {
             CpuBandwidth = Sane(cpu, 1e9, 1e12) ? cpu : d.CpuBandwidth,
             CpuCallSeconds = Sane(cpuCall, 1e-6, 0.1) ? cpuCall : 0,
+            CpuPrefillFlops = Sane(cpuFlops, 1e9, 1e15) ? cpuFlops : 0,
+            GpuGemmFlops = Sane(gemm, 1e10, 1e16) ? gemm : 0,
             VramBandwidth = Sane(vram, 10e9, 10e12) ? vram : d.VramBandwidth,
             UploadBandwidth = Sane(upload, 0.2e9, 200e9) ? upload : d.UploadBandwidth,
             CopyBandwidth = Sane(copy, 0.2e9, 200e9) ? copy : d.CopyBandwidth,
@@ -420,6 +425,56 @@ public static unsafe class HardwareCalibration
         }
     }
 
+    /// <summary>Prefill-style matmul (64 tokens) over the q/k/v/o/gate/up/down shapes of a 4096-wide layer in Q4_K:
+    /// FLOP/s of the batched CPU path, which a prefill batch of a CPU layer runs (compute-bound, unlike decode).</summary>
+    private static double MeasureCpuPrefill(int threads)
+    {
+        const int tokens = 64;
+        (int NIn, int NOut)[] shapes =
+            [(4096, 4096), (4096, 1024), (4096, 1024), (4096, 4096), (4096, 12288), (4096, 12288), (12288, 4096)];
+        var rng = new Random(5);
+        var weights = new List<WeightRef>();
+        float* x = (float*)NativeMemory.AlignedAlloc((nuint)tokens * 12288 * 4, 64);
+        float* y = (float*)NativeMemory.AlignedAlloc((nuint)tokens * 12288 * 4, 64);
+        try
+        {
+            foreach ((int nIn, int nOut) in shapes)
+            {
+                weights.Add(new WeightRef("calibration", GgmlType.Q4_K, nIn, nOut, Q4KWeights(nOut, nIn, rng)));
+            }
+            for (int i = 0; i < tokens * 12288; i++)
+            {
+                x[i] = (float)(rng.NextDouble() * 2 - 1);
+            }
+            double flops = shapes.Sum(s => 2.0 * s.NIn * s.NOut * tokens);
+            using var pool = new CpuThreadPool(threads);
+            using var mm = new CpuMatMul(pool);
+            double best = double.MaxValue;
+            for (int r = 0; r < 4; r++)
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                foreach (WeightRef w in weights)
+                {
+                    mm.Run(w, x, tokens, y);
+                }
+                if (r > 0) // the first pass warms up
+                {
+                    best = Math.Min(best, Stopwatch.GetElapsedTime(t0).TotalSeconds);
+                }
+            }
+            return flops / best;
+        }
+        finally
+        {
+            foreach (WeightRef w in weights)
+            {
+                NativeMemory.AlignedFree(w.Data);
+            }
+            NativeMemory.AlignedFree(x);
+            NativeMemory.AlignedFree(y);
+        }
+    }
+
     /// <summary>Fixed cost of one small CPU expert computation (the CPU miss path of the expert cache): a
     /// 768x2048 gate/up and 2048x768 down of Q4_K, which reads ~2.7 MB, minus its bandwidth share.</summary>
     private static double MeasureCpuCall(int threads)
@@ -528,6 +583,58 @@ public static unsafe class HardwareCalibration
         finally
         {
             foreach ((GpuBuffer w, _, _, _) in weights)
+            {
+                w.Dispose();
+            }
+            x?.Dispose();
+            y?.Dispose();
+            device.Flush("calibration");
+        }
+    }
+
+    /// <summary>Prefill GEMM throughput (256 tokens) over the shapes of a 4096-wide layer in Q4_K, timed on the
+    /// GPU (the work of a streamed or resident layer's prefill batch, without the weight copy).</summary>
+    private static double MeasureGemm(GpuDevice device, GpuKernels kernels)
+    {
+        const int tokens = 256;
+        (int NIn, int NOut)[] shapes =
+            [(4096, 4096), (4096, 1024), (4096, 1024), (4096, 4096), (4096, 12288), (4096, 12288), (12288, 4096)];
+        var rng = new Random(6);
+        var weights = new List<(GpuBuffer W, int NIn, int NOut)>();
+        GpuBuffer? x = null, y = null;
+        try
+        {
+            foreach ((int nIn, int nOut) in shapes)
+            {
+                ulong bytes = GpuKernels.WeightBytes(GgmlType.Q4_K, nIn, nOut);
+                weights.Add((RandomDeviceBuffer(device, bytes + GpuKernels.WeightTailPadding, rng, "calib-gemm-w"), nIn, nOut));
+            }
+            x = device.CreateBuffer((ulong)tokens * 12288 * 4, GpuBufferKind.Device, "calib-gemm-x");
+            device.Upload(x, Enumerable.Range(0, tokens * 12288).Select(i => (float)Math.Sin(i)).ToArray().AsSpan());
+            y = device.CreateBuffer((ulong)tokens * 12288 * 4, GpuBufferKind.Device, "calib-gemm-y");
+            double flops = shapes.Sum(s => 2.0 * s.NIn * s.NOut * tokens);
+            var samples = new List<double>();
+            for (int r = 0; r < 6; r++)
+            {
+                using (device.Time("calib"))
+                {
+                    foreach ((GpuBuffer w, int nIn, int nOut) in weights)
+                    {
+                        kernels.MatMul(GgmlType.Q4_K, w, nIn, nOut, x, tokens, y);
+                    }
+                }
+                IReadOnlyList<GpuTiming> t = device.ExecuteAndWait("calibration gemm");
+                if (r > 0 && t.Count == 1 && t[0].Milliseconds > 0)
+                {
+                    samples.Add(flops / (t[0].Milliseconds * 1e-3));
+                }
+            }
+            samples.Sort();
+            return samples.Count > 0 ? samples[samples.Count / 2] : double.NaN;
+        }
+        finally
+        {
+            foreach ((GpuBuffer w, _, _) in weights)
             {
                 w.Dispose();
             }
