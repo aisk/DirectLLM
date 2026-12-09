@@ -5,7 +5,7 @@ DirectLLM is a local LLM inference engine in C# for Windows. It reads GGUF model
 This document describes the architecture as it is now. The phase-by-phase log (plans, review decisions, experiments, rejected ideas and the measurements behind each choice) is in [`history.md`](history.md). Research notes are in [`research/`](research), the phase 0 GPU spike in [`spike-results.md`](spike-results.md), and the review notes in [`reviews/`](reviews).
 
 ## Goals and constraints
-- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense (`qwen35`: Gated DeltaNet layers between gated full-attention layers) on the CPU only, see [Qwen3.5](#qwen35-hybrid-models). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K and Q6_K on the GPU.
+- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet layers between gated full-attention layers), see [Qwen3.5](#qwen35-hybrid-models). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K, Q5_K and Q6_K on the GPU.
 - **Low VRAM must work.** Being slower is acceptable. Weights live in three tiers: VRAM, host RAM and SSD (the GGUF file itself). Layers that don't fit run on the CPU, and MoE experts that don't fit are cached.
 - **Correctness reference: llama.cpp.** Teacher-forced per-position logits are compared with `llama-perplexity --kl-divergence-base`. Greedy text equality is only a smoke test, because llama.cpp quantizes activations to Q8 for its dot products.
 - **Dev machine.** AMD Radeon RX 6800 16 GB (RDNA2), Ryzen 7 5700X (8C/16T, AVX2/FMA), 32 GB RAM, a SATA SSD (Samsung 850 PRO), Windows 11, .NET 10. Smaller cards are simulated with `--hog` (occupy VRAM first), and smaller RAM with `--ram-budget`.
@@ -232,12 +232,14 @@ The pieces are shared by both devices:
 - **`LogitsParity`.** It reads llama-perplexity KL base files and compares teacher-forced log-probs (max/mean error, top-1 agreement, KL). `dllm parity` and the parity tests use it.
 
 ## Qwen3.5 hybrid models
-`qwen35` (phase 1 of issue #1; research and the GPU plan in [`research/qwen35.md`](research/qwen35.md)):
+`qwen35` and `qwen35moe` (issue #1; research, the GPU design and phase 2 results in [`research/qwen35.md`](research/qwen35.md)):
 - **Layers.** `ModelConfig.Linear` (`LinearAttentionConfig`) holds the DeltaNet hyperparameters and which layers are recurrent; the MTP layer after the trunk is not counted. A DeltaNet layer's attention block is `CpuDeltaNetBlock` (projection, causal conv1d + SiLU, L2-normed q/k, the gated delta rule per value head, gated RMSNorm, out projection; kernels in `Cpu/DeltaNet.cs`), a full-attention layer's is `CpuGatedAttnBlock` (sigmoid output gate, partial NEOX RoPE over 64 of 256 dims, which is what interleaved M-RoPE reduces to for text). The FFN is `CpuFfnBlock` with `post_attention_norm`.
 - **Recurrent state.** The DeltaNet block's `CreateKvLayer` returns a `DeltaNetStateLayer` (conv history + delta state, fp32), so the session's `KvCache` carries it like KV. It cannot drop tokens: it returns to 0, its position or one of its checkpoints (up to 4, taken after every multi-token batch). `IKvLayer.RestorableLength` lets `KvCache.Truncate` settle on a length every layer can restore, `Session.Sync` re-evaluates from there, and on a recurrent model it runs the last 4 prompt tokens as their own batch so the next chat turn finds a checkpoint before the generation prompt's think block. After a failed or cancelled forward the session truncates to the cache length, rolling layers that ran ahead back to the last checkpoint.
 - **Tokenizer and template.** The `qwen35` pre-tokenizer (combining marks join letter runs) and `ChatTemplateKind.Qwen35` (trimmed contents, `<think>
 ` generation prompt with thinking on).
-- **Devices.** The engine builds the CPU model for any backend (with a note); `dllm plan` refuses hybrid models.
+- **Devices.** GPU kernels for the DeltaNet conv, gates, recurrence and gated norm; gated attention (head dim 256, 64-dim partial RoPE, sigmoid output gate) reuses the attention and DirectML paths. The recurrent state and its checkpoints live in VRAM for GPU layers with the CPU semantics. Prefill runs the recurrence sequentially within a batch (no chunked kernel: about 10% of prefill GPU time on 0.8B).
+- **Planner.** KV is counted for full-attention layers only, DeltaNet layers as state x 5 (state + 4 checkpoints); `-ngl` / `--hog` work; the prefill stream is off for hybrid models.
+- **MoE.** `qwen35moe` wraps the existing CPU/GPU MoE blocks with the shared expert and its sigmoid gate.
 
 ## Server
 `DirectLLM.Server` is an ASP.NET Core minimal API (`DirectLlmServer`).
@@ -326,8 +328,8 @@ Kernel-level numbers (RX 6800):
 
 ## Known limits and next steps
 **Scope:**
-- Only Qwen3 dense and MoE, and Qwen3.5 dense on the CPU (no GPU kernels, no planner support, no qwen35moe yet).
-- GPU kernels for F32, F16, Q8_0, Q4_K and Q6_K only. Other types keep their layers on the CPU.
+- Only Qwen3 and Qwen3.5 (dense and MoE). Qwen3.5 has no chunked prefill kernel and no prefill stream yet.
+- GPU kernels for F32, F16, Q8_0, Q4_K, Q5_K and Q6_K only. Other types keep their layers on the CPU.
 - One session at a time per engine (FIFO), and static placement (no KV migration between devices).
 
 **Performance gaps:**
