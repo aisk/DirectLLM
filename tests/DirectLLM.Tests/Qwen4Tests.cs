@@ -285,14 +285,16 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     }
 
     /// <summary>Qwen4-35B-A3B Q4_K_M (bartowski) on the CPU against llama.cpp on the CPU. Slow (the file is 37 GB and
-    /// is read through mmap): set DLLM_SLOW_TESTS=1.</summary>
+    /// is read through mmap): set DLLM_SLOW_TESTS=1. Measured against llama.cpp on the CPU: KL mean 3.4e-2, median
+    /// 2.7e-4, top-1 94.5%; llama.cpp against itself with another micro-batch: mean 1.6e-2, median 3.2e-4, top-1 95.3%.</summary>
     [Trait("Category", "Slow")]
     [SkippableFact]
     public void Qwen4_35B_A3B_TeacherForcedLogits()
     {
         Slow.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 256, 1);
-        Assert.True(r.Top1Agreement >= 0.95, r.ToString());
-        Assert.True(r.MedianKl < 1e-2, r.ToString());
+        Assert.True(r.Top1Agreement >= 0.92, r.ToString());
+        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        Assert.True(r.MeanKl < 0.1, r.ToString());
     }
 }

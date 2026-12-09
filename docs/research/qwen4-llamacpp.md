@@ -262,3 +262,82 @@ Suggested order: 1, 2, 3, 4, 5, 8 (CPU first) gives a working model for contexts
 - **Truncation with a recurrent PLE state.** The PLE conv history is one more state that only returns to checkpoints; it sits on a GDN layer, so it can share that layer's checkpoint schedule.
 - **GPU cost of the wide residual on RDNA2.** HC kernels are elementwise but touch `hc` times more data per layer; the fused-residual matvec variants in DirectLLM lose their fusion. Needs a measurement, not an estimate.
 - **Multimodal positions.** Pools are grouped by cell order, not position, because image tokens share a position; a text-only engine can group by position, which is the same thing for text.
+
+## 7. Answers from the real files (2026-12-09)
+
+Files inspected:
+- bartowski `Qwen_Qwen4-35B-A3B-GGUF`, Q4_K_M: 37.3 GB, 41 blocks.
+- `tiny-random/qwen4-moe`, converted with `convert_hf_to_gguf.py` to F32.
+
+DirectLLM runs both on the CPU (design: [design.md#qwen4-cpu-only](../design.md#qwen4-cpu-only)). The ds4 and strata cross-check is in [qwen4-ds4.md](qwen4-ds4.md).
+
+**Dimensions (Qwen4-35B-A3B).**
+- **Layers.** `block_count` is 41: 40 trunk layers plus an MTP layer (`blk.40.nextn.*`, Q4_0), which DirectLLM skips. n_embd is 2048.
+- **Hyper-connections.** hc = 4 and lr = 256.
+  - `hc_*_down_inject` is merged, [8192, 260] Q8_0. `hc_*_up` is [256, 8192] Q8_0. `hc_*_norm` is F32, stored flat as [8192].
+  - `output_hc_down/up` are BF16, `output_hc_norm` is F32, and `output.weight` is Q8_0 and not tied.
+- **Attention.**
+  - Layers 3, 7, …, 39 are attention layers, plus the MTP layer.
+  - `attn_qkv_gate` is merged (Q8_0); `attn_q` is the gated [2048, 8192].
+  - 16 heads and 2 KV heads, head_dim 256, RoPE dims 64, freq base 1e7.
+- **Indexer.** 4 heads × 128, `top_k` 2048, `compress_ratios` 4 on every attention layer. `indexer.q/k_proj` are BF16.
+- **DeltaNet.** `ssm_beta_alpha` is merged (F32). The output gate is sigmoid.
+- **Experts.**
+  - The expert gate is Q4_K; up and down mix Q4_K, Q6_K and Q8_0.
+  - `expert_feed_forward_length` is a scalar (512), and so is the shared expert's.
+  - `ffn_gate_inp` is F32.
+- **Tokenizer.** Pre-tokenizer `qwen4`. eos is 248046 and pad is 248044.
+
+**The open questions of section 6.**
+- **Real dimensions.** See above. Both files use only the merged tensors (`*_down_inject`, `attn_qkv_gate`, `ssm_beta_alpha`). DirectLLM also accepts the older split layout (`*_down` + `*_inject`, `attn_qkv` + `attn_gate`, `ssm_beta` + `ssm_alpha`); no file with that layout has been tested.
+- **PLE is present.**
+  - Metadata:
+    - `ple.layers` [1], `ngram_size` 3, `heads_per_ngram` 8, `conv_kernel` 4
+    - `ple.eos_token_id` 248044, `embedding_length_per_layer_input` 128
+    - multipliers [23703573157769, 20109073645365, 8052911324071]
+    - 16 heads of about 10M rows each
+  - The table `per_layer_token_embd` is [128, 160003584] Q5_0, 14.08 GB, one 88-byte row per head.
+  - `ple_conv1d` is F16 [4, 8192]; `ple_key` and `ple_value` are Q8_0.
+  - DirectLLM reads 16 rows per token straight from the mmap and never loads the table, so the 37 GB file runs on a 32 GB machine.
+- **QSA exactness below the budget.** It is dense-equivalent up to position 2050, as section 1.4 read it. The first sparse token is at position 2051 = (512 + 1) × 4 − 1, because a token sees at most 512 complete pools before that. ds4 agrees (`ds4.c:1082`).
+  - DirectLLM runs dense attention below that point. `Qwen4ModelTests.ForcedDenseMatchesBelowTheBudget` checks that the logits are bit-identical there and differ after it.
+  - The default context (4096) does reach the sparse range, so QSA is implemented on the CPU: per-token top-512 pools, with equal scores keeping the lower index.
+- **Per-layer `n_ff_exp`.** It is a scalar in this file.
+- **Hash arithmetic.** llama.cpp hashes in uint64, while HF's torch code uses int64 and `remainder`. They agree because `token × multiplier` stays below 2^63: 248k × 2.4e13 ≈ 5.9e18 < 9.2e18, and the XOR of non-negative values is non-negative. DirectLLM copies llama.cpp. `Qwen4ModelTests.NgramRowsMatchTransformers` checks its rows against HF's `Qwen4MoeTextNGramEmbedding`.
+- **Quantization of the new tensors.** llama-quantize kept the HC up/down matrices, `attn_qkv_gate`, `ple_key` and `ple_value` in Q8_0. It kept the indexer projections and the output mixer in BF16, the norms, `ssm_beta_alpha` and `ffn_gate_inp` in F32, `ple_conv1d` in F16, and quantized the n-gram table to Q5_0. There are no FP8 or NVFP4 tensors.
+- **Truncation with PLE.** The PLE conv history (9 rows × 8192) and the last 2 tokens live in layer 1's `DeltaNetStateLayer` as extra floats, so they share its checkpoints. `Qwen4ModelTests.SyncResumesFromACheckpoint` checks a resumed prompt against a fresh one.
+- **GPU cost of HC.** Not measured: phase 1 runs on the CPU only (see below).
+
+**Parity (teacher-forced log-probs, `LogitsParity`).**
+
+| Model / reference | Positions | Mean KL | Median KL | Max KL | Top-1 |
+|---|---|---|---|---|---|
+| tiny without PLE vs llama.cpp, c256 | 254 | 5.2e-8 | 1.3e-8 | 2.2e-6 | 100% |
+| tiny without PLE vs llama.cpp, c3072 (sparse from 2051), batch 512 | 1535 | 2.7e-6 | 2.2e-7 | 3.5e-4 | 99.93% |
+| tiny with PLE vs transformers (fp32 eager), c256 | 254 | ≈0 | ≈0 | 2.0e-6 | 100% |
+| tiny with PLE vs transformers, c3072 | 1535 | 2.2e-6 | 1.7e-7 | 1.7e-4 | 99.80% |
+| Qwen4-35B-A3B Q4_K_M vs llama.cpp (CPU), c256 | 127 | 3.4e-2 | 2.7e-4 | 1.10 | 94.49% |
+| llama.cpp vs itself (-ub 32 vs 256), c256 | 127 | 1.6e-2 | 3.2e-4 | 0.21 | 95.28% |
+
+Notes on the parity setup:
+- The tiny model's random `output.weight` is scaled ×64 (`tests/DirectLLM.Tests/Data/gen_qwen4_tiny.py`); unscaled, every logit is within 0.25 and KL is meaningless.
+- llama.cpp rejects the tiny PLE tensors, because the n-gram embedding is 16 wide and n_embd is 8. So the tiny file is compared against llama.cpp without PLE, and against transformers with it.
+- In the c3072 runs, the rest of the gap is the fp16 indexer cache flipping near-tied pools.
+- The 35B differs in precision. llama.cpp rounds the activations into BF16 matmuls (indexer projections, output mixer) to BF16, where DirectLLM keeps them in fp32. For an F16 conv kernel, llama.cpp rounds the inputs to f16, and DirectLLM does the same.
+
+**llama.cpp #33751 (batch-split dependence).**
+- llama.cpp selects pools per micro-batch, so its sparse logits can depend on `-ub`. DirectLLM selects per token, so a batch of 64 and a batch of 512 give the same logits (`BatchSplitDoesNotChangeTheLogits`, 2560 tokens).
+- The parity runs use llama.cpp's default micro-batch of 512 and DirectLLM's batch 512.
+
+**Speed (CPU, 8 threads, 32 GB RAM, model on SSD, warm page cache).**
+- DirectLLM: decode 5.6 tok/s, prefill about 17 tok/s (256 tokens in 15.4 s).
+- llama.cpp `llama-bench -ngl 0 -t 8`: tg32 6.66 tok/s, pp256 31.3 tok/s.
+
+The 35B is sensitive: llama.cpp against itself with another micro-batch already reaches a mean KL of 1.6e-2. DirectLLM matches its median and top-1; its mean is about twice that, which fits the BF16 activation rounding above.
+
+**Left for later.**
+- GPU kernels: HC mixer, QSA selection and sparse attention, and the PLE gather and conv. DirectLLM forces the CPU for `qwen4exp` and logs a note.
+- Planner support: `dllm plan` refuses the arch.
+- The MTP head.
+- Tool definitions and calls in the template.
+- A faster sparse path for long prefill (strata's union-of-selection grouping, see qwen4-ds4.md).
