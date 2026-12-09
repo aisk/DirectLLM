@@ -27,7 +27,10 @@ public class ParityTests(ITestOutputHelper output)
         corpus ??= TestModels.DataFile("parity_corpus.txt"); // excerpt of the llama.cpp README
         string dir = Path.Combine(Path.GetTempPath(), "dllm-parity");
         Directory.CreateDirectory(dir);
-        string file = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(model)}-c{ctx}-n{chunks}-{new FileInfo(corpus).Length}.bin");
+        // The model's size and write time in the key: a regenerated model (tools\gen-test-models.ps1) gets new references.
+        var m = new FileInfo(model);
+        string file = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(model)}-{m.Length:x}-{m.LastWriteTimeUtc.Ticks:x}" +
+            $"-c{ctx}-n{chunks}-{new FileInfo(corpus).Length}.bin");
         if (!File.Exists(file))
         {
             var psi = new ProcessStartInfo(perplexity)

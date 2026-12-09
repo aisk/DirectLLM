@@ -1,8 +1,9 @@
 namespace DirectLLM.TestSupport;
 
 /// <summary>Locations of the test models and the llama.cpp reference tools. Tests that need them skip when absent.
-/// Models: DLLM_MODELS_DIR (default d:\downloads). llama.cpp: DLLM_LLAMA_BIN, else <c>llama.cpp\build\bin</c> next to
-/// the repository or next to one of its parent folders (which also finds it from a git worktree).</summary>
+/// Models: DLLM_MODELS_DIR (default d:\downloads); the tiny Qwen4 models are built by tools\gen-test-models.ps1.
+/// llama.cpp: DLLM_LLAMA_BIN, else <c>llama.cpp\build\bin</c> next to the repository or next to one of its parent
+/// folders (which also finds it from a git worktree).</summary>
 public static class TestModels
 {
     public static string ModelsDir => EnvKnobs.ModelsDir ?? @"d:\downloads";
@@ -49,9 +50,27 @@ public static class TestModels
     /// <summary>bartowski/Qwen_Qwen4-35B-A3B-GGUF, Q4_K_M (qwen4exp: hyper-connections, QSA, a 14 GB n-gram table).</summary>
     public static string Qwen4_35B_A3B => Path.Combine(ModelsDir, "Qwen4-35B-A3B-Q4_K_M.gguf");
 
+    /// <summary>The script that builds the generated models (<see cref="Generated"/>).</summary>
+    public const string GenerateScript = @"tools\gen-test-models.ps1";
+
+    /// <summary>The models built by <see cref="GenerateScript"/> rather than downloaded.</summary>
+    public static IReadOnlyList<string> Generated => [Qwen4Tiny, Qwen4TinyNoPle, Qwen4Wide, Qwen4WideNoPle, Qwen4WideF32];
+
+    /// <summary>Why a test needing <paramref name="path"/> cannot run, or null when the file exists.</summary>
+    public static string? MissingReason(string path) => File.Exists(path) ? null
+        : Generated.Contains(path, StringComparer.OrdinalIgnoreCase) ? $"{path} not found: run {GenerateScript}"
+        : $"{path} not found";
+
+    /// <summary>Skips when the model is absent; fails instead for a generated model with
+    /// DLLM_REQUIRE_TEST_MODELS=1, so a machine meant to run them cannot pass by skipping.</summary>
     public static string Require(string path)
     {
-        Skip.IfNot(File.Exists(path), $"{path} not found");
+        if (MissingReason(path) is string reason)
+        {
+            Assert.False(EnvKnobs.RequireTestModels && Generated.Contains(path, StringComparer.OrdinalIgnoreCase),
+                $"{reason} (DLLM_REQUIRE_TEST_MODELS=1)");
+            Skip.If(true, reason);
+        }
         return path;
     }
 

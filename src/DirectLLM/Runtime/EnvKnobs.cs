@@ -25,6 +25,7 @@ namespace DirectLLM;
 /// | DLLM_NO_GPU | flag (=1) | off | Tests: skip the GPU tests |
 /// | DLLM_MODELS_DIR | path | d:\downloads | Tests: directory of the GGUF test models |
 /// | DLLM_LLAMA_BIN | path | llama.cpp build/bin next to the repo | Tests: llama.cpp binaries for reference logits |
+/// | DLLM_REQUIRE_TEST_MODELS | flag (=1) | off | Tests: fail instead of skip when a generated test model (tools\gen-test-models.ps1) is missing |
 /// </summary>
 public static class EnvKnobs
 {
@@ -51,6 +52,7 @@ public static class EnvKnobs
         new("DLLM_NO_GPU", "flag (=1)", "off", "tests: skip the GPU tests"),
         new("DLLM_MODELS_DIR", "path", @"d:\downloads", "tests: directory of the GGUF test models"),
         new("DLLM_LLAMA_BIN", "path", @"llama.cpp build/bin next to the repo", "tests: llama.cpp binaries for reference logits"),
+        new("DLLM_REQUIRE_TEST_MODELS", "flag (=1)", "off", @"tests: fail instead of skip when a generated test model (tools\gen-test-models.ps1) is missing"),
     ];
 
     private static string? Get(string name) => Environment.GetEnvironmentVariable(name);
@@ -126,4 +128,7 @@ public static class EnvKnobs
 
     /// <summary>DLLM_LLAMA_BIN (tests only; null = the default directory).</summary>
     public static string? LlamaBin { get; } = Get("DLLM_LLAMA_BIN");
+
+    /// <summary>DLLM_REQUIRE_TEST_MODELS=1 (tests only).</summary>
+    public static bool RequireTestModels { get; } = Get("DLLM_REQUIRE_TEST_MODELS") == "1";
 }
