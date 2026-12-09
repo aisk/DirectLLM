@@ -26,14 +26,15 @@ if (sections.Count == 0)
     sections = ["matvec", "gemm"];
 }
 
+using var gpu = new GpuDevice(new GpuDeviceOptions { AdapterIndex = -1 });
+var kernels = new GpuKernels(gpu);
 if (Environment.GetEnvironmentVariable("BENCH_MV") is string mv)
 {
     int[] v = mv.Split(',').Select(int.Parse).ToArray();
     // BENCH_MV=tpr,nr,rpg[,tpr2,nr2,rpg2]: the second triple applies to Q6_K (expert down).
-    GpuKernels.TuneHook = (t, nIn, nOut) => t == GgmlType.Q6_K && v.Length > 3 ? (v[3], v[4], v[5]) : (v[0], v[1], v[2]);
+    kernels.MatVecShapeOverride = (t, nIn, nOut) =>
+        t == GgmlType.Q6_K && v.Length > 3 ? (v[3], v[4], v[5]) : (v[0], v[1], v[2]);
 }
-using var gpu = new GpuDevice(new GpuDeviceOptions { AdapterIndex = -1 });
-var kernels = new GpuKernels(gpu);
 var rng = new Random(1);
 Console.WriteLine($"# {gpu.AdapterName}");
 
