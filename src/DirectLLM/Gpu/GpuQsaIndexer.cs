@@ -19,6 +19,7 @@ public sealed class GpuQsaIndexer
     private readonly bool _indexer;
     private readonly int _layer;
     private readonly GpuBuffer? _idxQ, _idxK, _sel, _count;
+    private readonly ScratchSlot? _scores;
 
     private const string IdxQ = "idx-q", IdxK = "idx-k", IdxScores = "idx-scores", IdxSel = "idx-sel",
         IdxCount = "idx-count";
@@ -43,6 +44,7 @@ public sealed class GpuQsaIndexer
             _idxK = backend.Scratch[IdxK];
             _sel = backend.Scratch[IdxSel];
             _count = backend.Scratch[IdxCount];
+            _scores = backend.Scratch.Slot(IdxScores);
         }
     }
 
@@ -154,8 +156,8 @@ public sealed class GpuQsaIndexer
         {
             return false;
         }
-        GpuBuffer scores = b.Scratch[IdxScores];
-        int scoreStride = ScorePools(q, b.Scratch.ContextOf(IdxScores));
+        GpuBuffer scores = _scores!.Buffer!;
+        int scoreStride = ScorePools(q, _scores.Context);
         _iq.MatMul(k, input, n, _idxQ!);
         k.QsaQuery(_idxQ!, _idxNorms.Slice(0, (ulong)dim * 4), rope, n, pos0, q.IndexerHeads, dim, c.RopeDims,
             c.RmsEps);

@@ -25,6 +25,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     private int _stagingIndex;
     private readonly GpuBuffer _download;
     private int _ropeSlots;
+    private readonly ScratchSlot? _rope;
     private int _layersSinceSubmit;
 
     public GpuDevice Device { get; }
@@ -118,9 +119,6 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
             Scratch = new GpuScratchPool(device, CoreScratch(config).Concat(scratch), MaxBatch);
             Hidden = Scratch[ScratchNames.Hidden];
             Norm = Scratch[ScratchNames.Norm];
-            Partials = Scratch[ScratchNames.Partials];
-            AttentionSlots = AttentionSlotsFor(MaxBatch, config);
-            Kernels.GemmScratch = Partials;
             GpuBuffer? Find(string name) => Scratch.Contains(name) ? Scratch[name] : null;
             _q = Find(ScratchNames.Q);
             _k = Find(ScratchNames.K);
@@ -128,6 +126,10 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
             _att = Find(ScratchNames.Att);
             _gate = Find(ScratchNames.Gate);
             _up = Find(ScratchNames.Up);
+            Partials = Scratch[ScratchNames.Partials];
+            AttentionSlots = AttentionSlotsFor(MaxBatch, config);
+            Kernels.GemmScratch = Partials;
+            _rope = Scratch.Contains(ScratchNames.Rope) ? Scratch.Slot(ScratchNames.Rope) : null;
             ulong b = (ulong)MaxBatch * 4;
             int width = config.HiddenWidth;
             for (int i = 0; i < _staging.Length; i++)
@@ -212,7 +214,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     {
         if (slots <= _ropeSlots)
         {
-            return Scratch[ScratchNames.Rope];
+            return _rope!.Buffer!;
         }
         GpuBuffer rope = Scratch.Grow(ScratchNames.Rope, slots, out _);
         int dims = Config.RopeDims;

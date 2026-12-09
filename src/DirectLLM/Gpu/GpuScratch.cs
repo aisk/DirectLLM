@@ -49,55 +49,63 @@ public static class ScratchNames
 /// <summary>The scratch buffers of one <see cref="GpuBackend"/>, allocated from the union of the declarations of the
 /// parts the model is built from (the architecture's <c>GpuScratch</c>), so the planner's scratch figure
 /// (<see cref="ScratchBuffer.TotalBytes"/>) and the allocation come from the same list.</summary>
+/// <summary>One buffer of <see cref="GpuScratchPool"/>: the current buffer (null until a buffer that grows with the
+/// context is first sized) and the context it was sized for.</summary>
+public class ScratchSlot
+{
+    public GpuBuffer? Buffer { get; internal set; }
+    public int Context { get; internal set; }
+}
+
 public sealed class GpuScratchPool : IDisposable
 {
     private readonly GpuDevice _device;
     private readonly int _maxBatch;
     private readonly Dictionary<string, Entry> _entries = new();
 
-    private sealed class Entry(ScratchBuffer declaration)
+    private sealed class Entry(ScratchBuffer declaration) : ScratchSlot
     {
         public ScratchBuffer Declaration { get; } = declaration;
-        public GpuBuffer? Buffer { get; set; }
-        public int Context { get; set; }
     }
 
     public GpuScratchPool(GpuDevice device, IEnumerable<ScratchBuffer> declarations, int maxBatch)
     {
         _device = device;
         _maxBatch = Math.Max(1, maxBatch);
-        try
+        foreach (ScratchBuffer d in ScratchBuffer.Union(declarations))
         {
-            foreach (ScratchBuffer d in ScratchBuffer.Union(declarations))
-            {
-                var e = new Entry(d);
-                _entries.Add(d.Name, e);
-                if (!d.GrowsWithContext)
-                {
-                    e.Buffer = device.CreateBuffer(d.Bytes(_maxBatch, 0), GpuBufferKind.Device, d.Name);
-                }
-            }
-        }
-        catch
-        {
-            Dispose();
-            throw;
+            _entries.Add(d.Name, new Entry(d));
         }
     }
 
     /// <summary>Whether a part declared <paramref name="name"/>.</summary>
     public bool Contains(string name) => _entries.ContainsKey(name);
 
-    /// <summary>The buffer <paramref name="name"/> (allocated with the pool, or grown by <see cref="Grow"/>).</summary>
-    public GpuBuffer this[string name] => Find(name)?.Buffer ??
+    /// <summary>The buffer <paramref name="name"/>: allocated by the first part that asks for it (so each buffer is
+    /// created where its part is built, in load order), or grown by <see cref="Grow"/>.</summary>
+    public GpuBuffer this[string name] => Resolve(name)?.Buffer ??
         throw new InvalidOperationException(_entries.ContainsKey(name)
             ? $"scratch buffer '{name}' grows with the context and has not been sized yet (Grow)"
             : $"no part of this model declared the scratch buffer '{name}'");
 
     private Entry? Find(string name) => _entries.GetValueOrDefault(name);
 
-    /// <summary>The context a buffer that grows with it was last sized for (0: not yet).</summary>
-    public int ContextOf(string name) => Find(name)?.Context ?? 0;
+    private Entry? Resolve(string name)
+    {
+        Entry? e = Find(name);
+        if (e is { Buffer: null, Declaration.GrowsWithContext: false })
+        {
+            e.Buffer = _device.CreateBuffer(e.Declaration.Bytes(_maxBatch, 0), GpuBufferKind.Device, name);
+        }
+        return e;
+    }
+
+    /// <summary>The slot of buffer <paramref name="name"/>, resolved once by the part that records with it: a buffer
+    /// that grows with the context is replaced in the slot (<see cref="Grow"/>), so the record path reads a field
+    /// instead of looking the name up.</summary>
+    public ScratchSlot Slot(string name) => Find(name) ??
+        throw new InvalidOperationException($"no part of this model declared the scratch buffer '{name}'");
+
 
     /// <summary>Sizes buffer <paramref name="name"/> for sessions of <paramref name="context"/> tokens: allocated, or
     /// replaced by a larger one (<paramref name="replaced"/>; the old one is released once the GPU is done with it).
