@@ -39,47 +39,54 @@ public sealed record EngineOptions
     /// <summary>CPU, GPU, or pick automatically.</summary>
     public ComputeBackend Backend { get; init; } = ComputeBackend.Auto;
 
-    /// <summary>Layers placed on the GPU, counted from the first (like llama.cpp -ngl); -1 = all that fit. The output
-    /// head runs on the GPU only when every layer does.</summary>
-    public int GpuLayers { get; init; } = -1;
-
-    /// <summary>DXGI adapter index (high-performance order); -1 = first hardware adapter.</summary>
-    public int AdapterIndex { get; init; } = -1;
-
-    /// <summary>Bytes of VRAM to occupy before loading, to simulate a smaller card (0 = none).</summary>
-    public long VramHog { get; init; }
-
-    /// <summary>Force the expert placement of GPU MoE layers (null = planner).</summary>
-    public ExpertMode? ExpertMode { get; init; }
-
-    /// <summary>Cap on expert cache slots (0 = as many as fit).</summary>
-    public int MaxExpertSlots { get; init; }
-
-    /// <summary>Expert cache misses in decode: upload into VRAM, or compute on the CPU.</summary>
-    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
-
-    /// <summary>Expert cache misses in prefill.</summary>
-    public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;
-
-    /// <summary>Sessions the GPU plan reserves KV cache VRAM for. Creating more sessions than planned works while
-    /// video memory lasts; past the budget it fails with <see cref="OutOfVideoMemoryException"/>.</summary>
-    public int Sessions { get; init; } = 1;
-
     /// <summary>After the GPU device is lost (driver reset, TDR), rebuild it on the next forward pass (or session
     /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
     public bool AutoRecoverDevice { get; init; } = true;
 
-    /// <summary>Host copy of the routed experts: the mmap (page cache), the host arena (fixed RAM budget, unbuffered
-    /// SSD reads), or Auto (the planner: arena when the experts do not fit comfortably in free RAM or
-    /// <see cref="RamBudget"/> is set).</summary>
-    public ExpertSource ExpertSource { get; init; } = ExpertSource.Auto;
+    /// <summary>Where the weights go (GPU layers, experts, host tiers, device). The placement properties below
+    /// forward to it.</summary>
+    public PlacementOptions Placement { get; init; } = new();
 
-    /// <summary>Bytes of host RAM for the expert arena (0 = automatic). Simulates a machine with less RAM: the arena
-    /// reads bypass the page cache, so misses really go to the SSD.</summary>
-    public long RamBudget { get; init; }
+    /// <inheritdoc cref="PlacementOptions.GpuLayers"/>
+    public int GpuLayers { get => Placement.GpuLayers; init => Placement = Placement with { GpuLayers = value }; }
 
-    /// <summary>Advisory read-ahead of the next layer's experts into the arena (decode).</summary>
-    public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
+    /// <inheritdoc cref="PlacementOptions.AdapterIndex"/>
+    public int AdapterIndex { get => Placement.AdapterIndex; init => Placement = Placement with { AdapterIndex = value }; }
+
+    /// <inheritdoc cref="PlacementOptions.VramHog"/>
+    public long VramHog { get => Placement.VramHog; init => Placement = Placement with { VramHog = value }; }
+
+    /// <inheritdoc cref="PlacementOptions.ExpertMode"/>
+    public ExpertMode? ExpertMode { get => Placement.ExpertMode; init => Placement = Placement with { ExpertMode = value }; }
+
+    /// <inheritdoc cref="PlacementOptions.MaxExpertSlots"/>
+    public int MaxExpertSlots { get => Placement.MaxExpertSlots; init => Placement = Placement with { MaxExpertSlots = value }; }
+
+    /// <inheritdoc cref="PlacementOptions.DecodeMissPolicy"/>
+    public ExpertMissPolicy DecodeMissPolicy
+    {
+        get => Placement.DecodeMissPolicy;
+        init => Placement = Placement with { DecodeMissPolicy = value };
+    }
+
+    /// <inheritdoc cref="PlacementOptions.PrefillMissPolicy"/>
+    public ExpertMissPolicy PrefillMissPolicy
+    {
+        get => Placement.PrefillMissPolicy;
+        init => Placement = Placement with { PrefillMissPolicy = value };
+    }
+
+    /// <inheritdoc cref="PlacementOptions.Sessions"/>
+    public int Sessions { get => Placement.Sessions; init => Placement = Placement with { Sessions = value }; }
+
+    /// <inheritdoc cref="PlacementOptions.ExpertSource"/>
+    public ExpertSource ExpertSource { get => Placement.ExpertSource; init => Placement = Placement with { ExpertSource = value }; }
+
+    /// <inheritdoc cref="PlacementOptions.RamBudget"/>
+    public long RamBudget { get => Placement.RamBudget; init => Placement = Placement with { RamBudget = value }; }
+
+    /// <inheritdoc cref="PlacementOptions.Prefetch"/>
+    public PrefetchMode Prefetch { get => Placement.Prefetch; init => Placement = Placement with { Prefetch = value }; }
 }
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
@@ -181,11 +188,12 @@ public sealed class Engine : IDisposable
             {
                 log("warning: tokenizer.chat_template does not look like ChatML; chat uses ChatML anyway");
             }
-            ContextSize = Math.Clamp(options.ContextSize, 16, Config.ContextLength);
             CpuCapabilities.EnsureSupported();
-            Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-
             _log = log;
+            _build = ModelBuilder.Options.From(options, Config, log);
+            ContextSize = _build.ContextSize;
+            Threads = _build.Threads;
+
             (Model, Placement) = BuildModel(options.Backend, fallbackToCpu: false);
             Backend = Placement is null ? ComputeBackend.Cpu : ComputeBackend.Gpu;
         }
@@ -196,39 +204,17 @@ public sealed class Engine : IDisposable
         }
     }
 
+    /// <summary>The resolved build options (context clamped, threads resolved, placement).</summary>
+    private readonly ModelBuilder.Options _build;
+
     /// <summary>Builds the forward driver for <paramref name="requested"/>. With <paramref name="fallbackToCpu"/>
     /// (recovery) any GPU failure falls back to the CPU, otherwise only for <see cref="ComputeBackend.Auto"/>.</summary>
     private (Transformer Model, PlacementPlan? Placement) BuildModel(ComputeBackend requested, bool fallbackToCpu)
     {
-        EngineOptions options = Options;
-        ComputeBackend backend = requested;
-        if (backend == ComputeBackend.Auto)
-        {
-            backend = options.GpuLayers == 0 || !GpuDevice.IsHardwareAvailable() ? ComputeBackend.Cpu : ComputeBackend.Gpu;
-        }
-
         Transformer? model = null;
         PlacementPlan? placement = null;
-        if (backend == ComputeBackend.Gpu && options.GpuLayers != 0)
+        if (ModelBuilder.UsesGpu(requested, Options.GpuLayers))
         {
-            var gpuOptions = new GpuModel.Options
-            {
-                GpuLayers = options.GpuLayers,
-                AdapterIndex = options.AdapterIndex,
-                VramHog = options.VramHog,
-                ExpertMode = options.ExpertMode,
-                MaxExpertSlots = options.MaxExpertSlots,
-                DecodeMissPolicy = options.DecodeMissPolicy,
-                PrefillMissPolicy = options.PrefillMissPolicy,
-                MaxBatch = options.BatchSize,
-                ContextSize = ContextSize,
-                Threads = Threads,
-                Sessions = Math.Max(1, options.Sessions),
-                Log = _log,
-                ExpertSource = options.ExpertSource,
-                RamBudget = options.RamBudget,
-                Prefetch = options.Prefetch,
-            };
             try
             {
                 if (FailGpuBuildForTest)
@@ -237,7 +223,7 @@ public sealed class Engine : IDisposable
                 }
                 // Auto + MoE: only when the cost model says the GPU plan is faster than the CPU.
                 bool onlyIfFaster = requested == ComputeBackend.Auto && Config.IsMoe;
-                model = GpuModel.Create(File, Config, gpuOptions, out PlacementPlan plan, onlyIfFaster);
+                model = ModelBuilder.CreateGpu(File, Config, _build, out PlacementPlan plan, onlyIfFaster);
                 if (model is not null && plan.GpuLayers > 0)
                 {
                     placement = plan;
@@ -250,32 +236,22 @@ public sealed class Engine : IDisposable
                 model = null;
             }
         }
-        return (model ?? CpuModel.Create(File, Config, Threads, options.BatchSize, CpuExpertStore), placement);
-    }
-
-    /// <summary>The host expert arena of a CPU-only MoE model, when the planner (or the options) choose it.</summary>
-    private ExpertStore? CpuExpertStore(CpuBackend cpu)
-    {
-        EngineOptions o = Options;
-        if (o.ExpertSource == ExpertSource.Mmap)
-        {
-            return null;
-        }
-        PlacementPlan plan = PlacementSolver.Solve(ModelInventory.FromGguf(File), HardwareInfo.Probe(null, Threads, File.Path),
-            new PlanOptions
-            {
-                GpuLayers = 0,
-                ContextSize = ContextSize,
-                MaxBatch = o.BatchSize,
-                ExpertSource = o.ExpertSource,
-                RamBudget = o.RamBudget,
-            });
-        return plan.ExpertSource == ExpertSource.Arena
-            ? GpuModel.CreateStore(File, Config, plan, o.Prefetch, cpu, _log)
-            : null;
+        return (model ?? ModelBuilder.CreateCpu(File, Config, _build), placement);
     }
 
     public static Engine Load(string path, EngineOptions? options = null) => new(path, options ?? new EngineOptions());
+
+    /// <summary>The placement <see cref="Load"/> would use, without loading weights: the same option mapping, backend
+    /// choice, device probe (after the VRAM hog) and solver call. With GPU layers this is the GPU plan (whose
+    /// estimates also say whether Auto would run a MoE model on the CPU instead); otherwise the CPU-only plan.</summary>
+    public static PlanReport Plan(string path, EngineOptions? options = null)
+    {
+        options ??= new EngineOptions();
+        using GgufFile file = GgufFile.Open(path);
+        ModelConfig config = ModelConfig.FromGguf(file);
+        ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.Log);
+        return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Backend, options.GpuLayers));
+    }
 
     public Session CreateSession()
     {

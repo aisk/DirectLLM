@@ -3,30 +3,42 @@ using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
 
+/// <summary>Inputs of <see cref="PlacementSolver.Solve"/>: the <see cref="PlacementOptions"/> plus the context and
+/// batch sizes the VRAM is reserved for.</summary>
 public sealed record PlanOptions
 {
-    /// <summary>Layers on the GPU, from the first; -1 = as many as fit.</summary>
-    public int GpuLayers { get; init; } = -1;
+    /// <summary>Placement choices (the solver reads GPU layers, expert mode/slots, decode miss policy, sessions and
+    /// the host expert source/budget).</summary>
+    public PlacementOptions Placement { get; init; } = new();
 
+    /// <summary>KV cache capacity per session, in tokens (already clamped to the model).</summary>
     public int ContextSize { get; init; } = 4096;
 
+    /// <summary>Tokens per forward step during prefill.</summary>
     public int MaxBatch { get; init; } = 256;
 
-    /// <summary>Force an expert mode for GPU MoE layers (null = solver decides).</summary>
-    public ExpertMode? ExpertMode { get; init; }
+    /// <inheritdoc cref="PlacementOptions.GpuLayers"/>
+    public int GpuLayers { get => Placement.GpuLayers; init => Placement = Placement with { GpuLayers = value }; }
 
-    /// <summary>Cap on expert cache slots (0 = as many as fit).</summary>
-    public int MaxExpertSlots { get; init; }
+    /// <inheritdoc cref="PlacementOptions.ExpertMode"/>
+    public ExpertMode? ExpertMode { get => Placement.ExpertMode; init => Placement = Placement with { ExpertMode = value }; }
 
-    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
+    /// <inheritdoc cref="PlacementOptions.MaxExpertSlots"/>
+    public int MaxExpertSlots { get => Placement.MaxExpertSlots; init => Placement = Placement with { MaxExpertSlots = value }; }
 
-    /// <summary>Sessions whose KV caches the plan reserves VRAM for (each session has its own).</summary>
-    public int Sessions { get; init; } = 1;
+    /// <inheritdoc cref="PlacementOptions.DecodeMissPolicy"/>
+    public ExpertMissPolicy DecodeMissPolicy
+    {
+        get => Placement.DecodeMissPolicy;
+        init => Placement = Placement with { DecodeMissPolicy = value };
+    }
 
-    /// <summary>Host copy of the routed experts: mmap, arena, or decided by the solver.</summary>
-    public ExpertSource ExpertSource { get; init; } = ExpertSource.Auto;
+    /// <inheritdoc cref="PlacementOptions.Sessions"/>
+    public int Sessions { get => Placement.Sessions; init => Placement = Placement with { Sessions = value }; }
 
-    /// <summary>Bytes of host RAM for the expert arena (0 = automatic). Setting it selects the arena unless the mmap
-    /// is forced; with it a machine with less RAM can be simulated (reads bypass the page cache).</summary>
-    public long RamBudget { get; init; }
+    /// <inheritdoc cref="PlacementOptions.ExpertSource"/>
+    public ExpertSource ExpertSource { get => Placement.ExpertSource; init => Placement = Placement with { ExpertSource = value }; }
+
+    /// <inheritdoc cref="PlacementOptions.RamBudget"/>
+    public long RamBudget { get => Placement.RamBudget; init => Placement = Placement with { RamBudget = value }; }
 }
