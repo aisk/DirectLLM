@@ -194,32 +194,33 @@ public class TokenizerTests(TokenizerFixture fixture) : IClassFixture<TokenizerF
         tok.Encode("warm up");
         // Guards against a quadratic merge by how the time scales, not by a wall-clock bound (other test classes
         // and builds run in parallel and stall single attempts): 4x the text takes ~4x as long when the merge is
-        // n log n, 16x when quadratic. Best of five per length filters stalls; the small length is timed in a
-        // batch of four calls so both measurements cover the same amount of text.
-        TimeSpan Best(Action encode)
+        // n log n, 16x when quadratic. The two lengths are timed alternately (so a stall hits both alike), best of
+        // seven each; the small length runs in a batch of four calls so both cover the same amount of text. A
+        // failing ratio is re-measured up to three times before the test fails.
+        List<int> ids = [];
+        TimeSpan full = TimeSpan.MaxValue, quarters = TimeSpan.MaxValue;
+        double ratio = double.MaxValue;
+        for (int round = 0; round < 3 && ratio >= 3.0; round++)
         {
-            TimeSpan best = TimeSpan.MaxValue;
-            for (int attempt = 0; attempt < 5; attempt++)
+            full = quarters = TimeSpan.MaxValue;
+            for (int attempt = 0; attempt < 7; attempt++)
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                encode();
+                ids = tok.Encode(text);
                 sw.Stop();
-                best = sw.Elapsed < best ? sw.Elapsed : best;
+                full = sw.Elapsed < full ? sw.Elapsed : full;
+                sw.Restart();
+                for (int i = 0; i < 4; i++)
+                {
+                    tok.Encode(quarter);
+                }
+                sw.Stop();
+                quarters = sw.Elapsed < quarters ? sw.Elapsed : quarters;
             }
-            return best;
+            // Linear: ratio ~1; quadratic: ~4. Short absolute times are timer noise, so they always pass.
+            ratio = full < TimeSpan.FromMilliseconds(50) ? 0 : full.TotalMilliseconds / Math.Max(quarters.TotalMilliseconds, 1.0);
         }
-        List<int> ids = [];
-        TimeSpan full = Best(() => ids = tok.Encode(text));
-        TimeSpan quarters = Best(() =>
-        {
-            for (int i = 0; i < 4; i++)
-            {
-                tok.Encode(quarter);
-            }
-        });
-        // Linear: ratio ~1; quadratic: ~4. Short absolute times are timer noise, so they always pass.
-        double ratio = full.TotalMilliseconds / Math.Max(quarters.TotalMilliseconds, 1.0);
-        Assert.True(full < TimeSpan.FromMilliseconds(50) || ratio < 2.5,
+        Assert.True(ratio < 3.0,
             $"{text.Length} chars took {full.TotalMilliseconds:F1} ms, 4 x {quarter.Length} took {quarters.TotalMilliseconds:F1} ms");
         Assert.True(full < TimeSpan.FromSeconds(10), $"{text.Length} chars took {full}");
         Assert.Equal(text, tok.Decode(ids));
