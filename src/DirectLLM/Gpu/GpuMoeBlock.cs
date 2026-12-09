@@ -1,0 +1,649 @@
+using DirectLLM.Cpu;
+using DirectLLM.Gguf;
+using DirectLLM.Model;
+using DirectLLM.Storage;
+
+namespace DirectLLM.Gpu;
+
+/// <summary>Qwen3 MoE FFN with norm, router and top-k on the GPU and the routed experts resident in VRAM, in the slot
+/// cache, or (Cpu mode) on the CPU. Ends a GPU layer (<see cref="GpuBackend.EndLayer"/> may submit).
+///
+/// Resident decode never leaves the GPU: the expert kernels read the routed ids. Every other case reads the ids back
+/// once per layer (a submit and wait): the CPU plans the batch (<see cref="MoePlan"/>), resolves slots, uploads misses
+/// (or computes them on the CPU, see <see cref="ExpertMissPolicy"/>) and writes the slot / tile tables.</summary>
+public sealed unsafe class GpuMoeBlock : IBlockExecutor
+{
+    private readonly GpuBackend _b;
+    private readonly GpuMoeShared _m;
+    private readonly GpuBufferRange _norm;
+    private readonly GpuWeight _router;
+    private readonly IExpertWeightProvider _experts;
+    private readonly MmapExpertWeights _mmap;
+    private bool[] _held = [];
+    private readonly ExpertSlotLayout _layout;
+    private readonly GpuBuffer? _resident;
+    private readonly MoePlan _plan = new();
+    private readonly MoePlan _cpuPlan = new();
+    private int[] _ids = [];
+    private float[] _weights = [];
+    private int[] _slotOf = [];
+    private bool[] _onCpu = [];
+    private int[] _passOf = [];
+    private int _pass, _tilesUsed, _bm = 16;
+    private readonly Func<int, bool> _isOnCpu;
+
+    public int Layer { get; }
+    public BlockKind Kind => BlockKind.Moe;
+    public string Device => "gpu";
+
+    public ExpertMode Mode => _m.Options.Mode;
+
+    public GpuMoeBlock(GpuBackend backend, GpuMoeShared shared, GgufFile f, int layer)
+    {
+        _b = backend;
+        _m = shared;
+        Layer = layer;
+        _isOnCpu = e => _onCpu[e];
+        ModelConfig c = backend.Config;
+        string p = $"blk.{layer}.";
+        _norm = backend.UploadVectors(f, p + "ffn_norm", c.EmbeddingLength, p + "ffn_norm.weight");
+        _router = GpuWeight.Upload(backend, f, p + "ffn_gate_inp.weight", c.EmbeddingLength, c.ExpertCount);
+        _mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
+        _experts = shared.Store is { } store ? store.ForLayer(layer) : _mmap;
+        _layout = ExpertSlotLayout.Of(f, layer, c);
+        if (shared.Options.Mode != ExpertMode.Cpu && !_layout.GpuSupported(c))
+        {
+            throw new NotSupportedException(
+                $"{p}: no GPU expert kernels for {_layout.GateType}/{_layout.UpType}/{_layout.DownType}");
+        }
+        if (shared.Options.Mode == ExpertMode.Resident)
+        {
+            ulong stride = _layout.SlotBytes;
+            _resident = backend.Device.CreateBuffer(stride * (ulong)c.ExpertCount, GpuBufferKind.Device, $"experts.{layer}");
+            for (int e = 0; e < c.ExpertCount; e++)
+            {
+                shared.Uploader!.Upload(_resident.Slice((ulong)e * stride, stride), _mmap.Get(e));
+            }
+            backend.Submit("expert load");
+        }
+    }
+
+    /// <summary>VRAM bytes this block keeps besides experts (norm, router).</summary>
+    public static ulong SharedWeightBytes(GgufFile f, int layer)
+    {
+        string p = $"blk.{layer}.";
+        return GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_norm.weight").ByteSize) +
+               GpuArena.Footprint((ulong)f.GetTensor(p + "ffn_gate_inp.weight").ByteSize);
+    }
+
+    /// <summary>Weight-arena requests of this block in upload order (raw bytes); resident experts have their own
+    /// buffers.</summary>
+    public static IEnumerable<ulong> ArenaRequests(GgufFile f, ModelConfig c, int layer) =>
+        [(ulong)c.EmbeddingLength * 4, (ulong)f.GetTensor($"blk.{layer}.ffn_gate_inp.weight").ByteSize];
+
+    public IExpertWeightProvider Experts => _experts;
+
+    public void Run(HiddenState hidden, in BlockContext ctx)
+    {
+        ModelConfig c = _b.Config;
+        int n = hidden.NTokens;
+        int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength, nff = c.ExpertFeedForwardLength;
+        int pairs = n * k;
+        GpuKernels kr = _b.Kernels;
+        GpuDevice device = _b.Device;
+        _b.EnsureOnGpu(hidden);
+        if (Mode == ExpertMode.Cache)
+        {
+            _m.EnsureMapValid();
+            _m.CommitUploads(wait: n > 1);
+        }
+        kr.RmsNorm(_b.Hidden, _norm, _b.Norm, n, nEmbd, c.RmsEps);
+        _router.MatMul(kr, _b.Norm, n, _m.Logits);
+        kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k, _m.Status, Layer);
+        if (Layer == 0)
+        {
+            _m.Stats.Tokens += n;
+            _m.Store?.BeginStep(n);
+        }
+        bool gemm = n >= _m.Options.GemmMinTokens;
+
+        if (Mode == ExpertMode.Resident && !gemm)
+        {
+            // Ids stay on the GPU: the expert kernels read them as slot indices of the layer's expert buffer.
+            ExpertPages pages = ExpertPages.Single(_resident!, _layout.SlotBytes);
+            RecordExperts(pages, _m.Ids, n, gemm: false, tiles: 0, bm: 0);
+            kr.MoeCombine(_m.Down, _m.Weights, _m.Ids, null, _b.Hidden, n, nEmbd, k);
+            if (Layer == _m.GpuLayers - 1)
+            {
+                _m.CopyStatus(0, _m.GpuLayers);
+                _m.StatusCopyRecorded();
+            }
+            hidden.MarkOnDevice(_b);
+            _b.EndLayer(n);
+            return;
+        }
+
+        if (_slotOf.Length < nExp)
+        {
+            _slotOf = new int[nExp];
+            _onCpu = new bool[nExp];
+            _passOf = new int[nExp];
+            _held = new bool[nExp];
+        }
+        if (Mode == ExpertMode.Cache && !gemm && n == 1 && _m.Options.DecodeMissPolicy == ExpertMissPolicy.Cpu)
+        {
+            try
+            {
+                RunDecodeMapped(hidden);
+            }
+            finally
+            {
+                ReleaseExperts();
+            }
+            return;
+        }
+        try
+        {
+            RunReadBack(hidden, n, gemm);
+        }
+        finally
+        {
+            ReleaseExperts();
+        }
+    }
+
+    /// <summary>Releases the experts acquired from the host arena in this step (no-op for the mmap).</summary>
+    private void ReleaseExperts()
+    {
+        if (_experts.NeedsAcquire)
+        {
+            _experts.Release();
+            Array.Clear(_held);
+        }
+    }
+
+    /// <summary>Acquires <paramref name="experts"/> from the host arena (reads the missing ones from the SSD) and
+    /// remembers them as held.</summary>
+    private void AcquireExperts(ReadOnlySpan<int> experts, bool scan)
+    {
+        if (!_experts.NeedsAcquire)
+        {
+            return;
+        }
+        _experts.Acquire(experts, scan);
+        foreach (int e in experts)
+        {
+            _held[e] = true;
+        }
+    }
+
+    /// <summary>The routing is read back, the batch planned on the CPU (every mode except mapped decode).</summary>
+    private void RunReadBack(HiddenState hidden, int n, bool gemm)
+    {
+        ModelConfig c = _b.Config;
+        int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
+        int pairs = n * k;
+        GpuKernels kr = _b.Kernels;
+        GpuDevice device = _b.Device;
+
+        // Read back the routing (and the normalized input when misses may run on the CPU).
+        ExpertMissPolicy policy = n == 1 ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
+        bool needNorm = Mode == ExpertMode.Cpu || (Mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
+        ulong idBytes = (ulong)pairs * 4, normBytes = (ulong)n * (ulong)nEmbd * 4;
+        ulong wOff = (ulong)_m.MaxPairs * 4, nOff = (ulong)_m.MaxPairs * 8;
+        device.Copy(_m.Readback.Slice(0, idBytes), _m.Ids.Slice(0, idBytes));
+        device.Copy(_m.Readback.Slice(wOff, idBytes), _m.Weights.Slice(0, idBytes));
+        if (needNorm)
+        {
+            device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
+        }
+        _m.CopyStatus(Layer, 1);
+        long ts = CpuProfiler.Start();
+        ulong routeFence = _b.Submit("moe route");
+        CpuProfiler.Stop("moe.submit-route", ts);
+        long t0 = CpuProfiler.Start();
+        _b.WaitSpin(routeFence);
+        CpuProfiler.Stop("gpu.wait-route", t0);
+        long tp = CpuProfiler.Start();
+        _m.Stats.Syncs++;
+        _m.CheckStatus(Layer, 1);
+        if (_ids.Length < pairs)
+        {
+            _ids = new int[pairs];
+            _weights = new float[pairs];
+        }
+        new ReadOnlySpan<int>(_m.Readback.MappedPointer, pairs).CopyTo(_ids);
+        new ReadOnlySpan<float>(_m.Readback.MappedPointer + wOff, pairs).CopyTo(_weights);
+        _plan.Build(_ids, n, k, nExp);
+
+        // Resolve every distinct expert to a slot, or to the CPU.
+        int cpuExperts = 0;
+        ReadOnlySpan<int> distinct = _plan.Experts;
+        if (Mode == ExpertMode.Cpu)
+        {
+            foreach (int e in distinct)
+            {
+                _onCpu[e] = true;
+            }
+            cpuExperts = distinct.Length;
+        }
+        else if (Mode == ExpertMode.Resident)
+        {
+            foreach (int e in distinct)
+            {
+                _slotOf[e] = e;
+                _onCpu[e] = false;
+            }
+            _m.Stats.Hits += distinct.Length;
+        }
+        ExpertPages pagesUsed = Mode == ExpertMode.Resident
+            ? ExpertPages.Single(_resident!, _layout.SlotBytes)
+            : _m.Cache?.Pages ?? default;
+        _tilesUsed = 0;
+        _pass = 0;
+        if (gemm)
+        {
+            // Tile rows from the average pairs per expert; the order list covers every planned pair.
+            _bm = GpuKernels.ExpertGemmTile((double)_plan.PlannedPairs / Math.Max(1, distinct.Length));
+            uint* order = (uint*)(_m.Table.MappedPointer + _m.OrderOffset);
+            ReadOnlySpan<int> ord = _plan.Order;
+            for (int i = 0; i < ord.Length; i++)
+            {
+                order[i] = (uint)ord[i];
+            }
+        }
+        if (Mode == ExpertMode.Cache)
+        {
+            cpuExperts = ResolveCache(distinct, policy, pagesUsed, gemm && policy == ExpertMissPolicy.Upload);
+        }
+        // Slot table per pair (Skip for CPU pairs): the matvec path reads it, the combine skips CPU pairs.
+        uint* table = (uint*)_m.Table.MappedPointer;
+        for (int p = 0; p < pairs; p++)
+        {
+            int e = _ids[p];
+            table[p] = _onCpu[e] ? ExpertPages.Skip : (uint)_slotOf[e];
+        }
+        bool anyGpu = cpuExperts < distinct.Length;
+        if (anyGpu)
+        {
+            if (gemm)
+            {
+                RecordPass(pagesUsed);
+            }
+            else
+            {
+                RecordExperts(pagesUsed, _m.Table, n, gemm: false, tiles: 0, bm: 0);
+            }
+        }
+
+        CpuProfiler.Stop("moe.resolve", tp);
+        GpuBufferRange? extra = null;
+        if (cpuExperts > 0)
+        {
+            // The GPU works on the hits while the CPU computes the rest.
+            if (anyGpu)
+            {
+                _b.Submit("moe experts");
+            }
+            _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
+            AcquireExperts(_cpuPlan.Experts, scan: n >= _m.Options.ScanMinTokens);
+            float* x = (float*)(_m.Readback.MappedPointer + nOff);
+            float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
+            long t1 = CpuProfiler.Start();
+            _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
+            CpuProfiler.Stop("moe.cpu-experts", t1);
+            Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
+            extra = _m.Extra.Slice(0, normBytes);
+            _m.Stats.CpuExperts += cpuExperts;
+        }
+        kr.MoeCombine(_m.Down, _m.Weights, _m.Table, extra, _b.Hidden, n, nEmbd, k);
+        hidden.MarkOnDevice(_b);
+        _b.EndLayer(n);
+    }
+
+    /// <summary>Decode with the slot cache and CPU misses: the GPU maps the routed ids to slots itself (moe_map over
+    /// the slot map) and computes the cached experts while the host reads the routing back, so the per-layer host
+    /// round trip overlaps the expert kernels instead of stalling the GPU. The host then computes the experts the GPU
+    /// skipped (not cached), adds them through the combine, and queues background uploads for some of them.</summary>
+    private void RunDecodeMapped(HiddenState hidden)
+    {
+        ModelConfig c = _b.Config;
+        const int n = 1;
+        int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
+        int pairs = n * k;
+        GpuKernels kr = _b.Kernels;
+        GpuDevice device = _b.Device;
+        GpuBuffer table = _m.GpuTable!;
+        kr.MoeMap(_m.Ids, _m.SlotMap!, Layer * nExp, nExp, table, pairs);
+        ulong idBytes = (ulong)pairs * 4, normBytes = (ulong)n * (ulong)nEmbd * 4;
+        ulong wOff = (ulong)_m.MaxPairs * 4, nOff = (ulong)_m.MaxPairs * 8, tOff = _m.TableReadbackOffset;
+        device.Copy(_m.Readback.Slice(0, idBytes), _m.Ids.Slice(0, idBytes));
+        device.Copy(_m.Readback.Slice(wOff, idBytes), _m.Weights.Slice(0, idBytes));
+        device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
+        device.Copy(_m.Readback.Slice(tOff, idBytes), table.Slice(0, idBytes));
+        ExpertStore? store = _m.Store;
+        bool lookahead = store is not null && store.PrefetchActive && Layer + 1 < c.LayerCount;
+        if (lookahead)
+        {
+            device.Copy(_m.Readback.Slice(_m.HiddenReadbackOffset, normBytes), _b.Hidden.Slice(0, normBytes));
+        }
+        _m.CopyStatus(Layer, 1);
+        long ts = CpuProfiler.Start();
+        ulong routeFence = _b.Submit("moe route");
+        CpuProfiler.Stop("moe.submit-route", ts);
+        ts = CpuProfiler.Start();
+        RecordExperts(_m.Cache!.Pages, table, n, gemm: false, tiles: 0, bm: 0);
+        CpuProfiler.Stop("moe.record-experts", ts);
+        ts = CpuProfiler.Start();
+        _b.Submit("moe experts");
+        CpuProfiler.Stop("moe.submit-experts", ts);
+        long t0 = CpuProfiler.Start();
+        _b.WaitSpin(routeFence);
+        CpuProfiler.Stop("gpu.wait-route", t0);
+        _m.Stats.Syncs++;
+        _m.CheckStatus(Layer, 1);
+        if (_ids.Length < pairs)
+        {
+            _ids = new int[pairs];
+            _weights = new float[pairs];
+        }
+        new ReadOnlySpan<int>(_m.Readback.MappedPointer, pairs).CopyTo(_ids);
+        new ReadOnlySpan<float>(_m.Readback.MappedPointer + wOff, pairs).CopyTo(_weights);
+        uint* gpuTable = (uint*)(_m.Readback.MappedPointer + tOff);
+        _plan.Build(_ids, n, k, nExp);
+
+        // The GPU's table decides what it computed; the LRU only learns the uses (recency).
+        ExpertSlotLru lru = _m.Cache.LruFor(Layer, out int slotBase, out int keyBase);
+        lru.BeginBatch();
+        ReadOnlySpan<int> distinct = _plan.Experts;
+        foreach (int e in distinct)
+        {
+            _slotOf[e] = -1;
+            _onCpu[e] = true;
+        }
+        for (int p = 0; p < pairs; p++)
+        {
+            if (gpuTable[p] != ExpertPages.Skip)
+            {
+                _slotOf[_ids[p]] = (int)gpuTable[p];
+                _onCpu[_ids[p]] = false;
+            }
+        }
+        int misses = 0;
+        foreach (int e in distinct)
+        {
+            if (_onCpu[e])
+            {
+                misses++;
+            }
+            else if (!lru.TryHit(keyBase + e, out int slot) || slotBase + slot != _slotOf[e])
+            {
+                // The GPU computed this expert from a slot the LRU does not give it: the map and the LRU diverged
+                // (a bug). The output is wrong, so fail the forward and reset the cache.
+                _m.ResetCache();
+                throw new InvalidOperationException(
+                    $"blk.{Layer}: expert {e} was computed from slot {_slotOf[e]} but the cache has it in " +
+                    $"{(slot < 0 ? "no slot" : (slotBase + slot).ToString())}; the expert cache was reset");
+            }
+        }
+        _m.Stats.Hits += distinct.Length - misses;
+        _m.Stats.Misses += misses;
+        if (lookahead)
+        {
+            // The next layer's likely experts that are in neither VRAM nor RAM start loading now, behind this
+            // layer's own misses.
+            store!.Lookahead(Layer, (float*)(_m.Readback.MappedPointer + _m.HiddenReadbackOffset), _m.InVram);
+        }
+
+        GpuBufferRange? extra = null;
+        if (misses > 0)
+        {
+            _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
+            AcquireExperts(_cpuPlan.Experts, scan: false);
+            RequestBackgroundUploads();
+            float* x = (float*)(_m.Readback.MappedPointer + nOff);
+            float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
+            long t1 = CpuProfiler.Start();
+            _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
+            CpuProfiler.Stop("moe.cpu-experts", t1);
+            // The previous layer's combine, the last reader of Extra, ran before the route fence.
+            Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
+            extra = _m.Extra.Slice(0, normBytes);
+            _m.Stats.CpuExperts += misses;
+        }
+        store?.IssuePrefetch();
+        kr.MoeCombine(_m.Down, _m.Weights, table, extra, _b.Hidden, n, nEmbd, k);
+        hidden.MarkOnDevice(_b);
+        _b.EndLayer(n);
+    }
+
+    /// <summary>Hits, then misses: upload (policy and free slots permitting) or CPU. Returns the CPU expert count.
+    /// With <paramref name="passes"/> (prefill, Upload policy), a cache too small for the layer's experts runs the
+    /// layer in passes: when every slot is pinned, the experts resolved so far are recorded, the batch restarts
+    /// (unpinning them) and the next misses reuse their slots (the copies are ordered after the GEMMs that read them).</summary>
+    private int ResolveCache(ReadOnlySpan<int> distinct, ExpertMissPolicy policy, ExpertPages pages, bool passes)
+    {
+        GpuExpertCache cache = _m.Cache!;
+        ExpertSlotLru lru = cache.LruFor(Layer, out int slotBase, out int keyBase);
+        lru.BeginBatch();
+        int misses = 0;
+        foreach (int e in distinct)
+        {
+            _passOf[e] = 0;
+            if (lru.TryHit(keyBase + e, out int slot))
+            {
+                _slotOf[e] = slotBase + slot;
+                _onCpu[e] = false;
+            }
+            else
+            {
+                _slotOf[e] = -1;
+                misses++;
+            }
+        }
+        _m.Stats.Hits += distinct.Length - misses;
+        _m.Stats.Misses += misses;
+        // Cpu policy: every miss runs on the CPU now; up to CpuPolicyUploadsPerLayer of them (the highest routing
+        // weight first) are copied into the cache in the background for later tokens (CommitUploads), so the
+        // memcpy never blocks the layer.
+        int uploads = policy == ExpertMissPolicy.Upload ? int.MaxValue : 0;
+        bool scan = _plan.Tokens >= _m.Options.ScanMinTokens;
+        if (policy == ExpertMissPolicy.Cpu && misses > 0)
+        {
+            // Every miss runs on the CPU: read them all (in parallel) before the background uploads copy some.
+            AcquireMisses(distinct, 0, int.MaxValue, scan);
+            RequestBackgroundUploads();
+        }
+        int cpu = 0;
+        int inPass = distinct.Length - misses;
+        for (int di = 0; di < distinct.Length; di++)
+        {
+            int e = distinct[di];
+            if (_slotOf[e] >= 0)
+            {
+                continue;
+            }
+            int slot = uploads > 0 ? _m.AllocateSlot(Layer, e, scan) : -1;
+            if (slot < 0 && uploads > 0 && passes && inPass > 0)
+            {
+                RecordPass(pages);
+                _pass++;
+                inPass = 0;
+                lru.BeginBatch();
+                slot = _m.AllocateSlot(Layer, e, scan);
+            }
+            if (slot < 0)
+            {
+                _onCpu[e] = true;
+                cpu++;
+                continue;
+            }
+            uploads--;
+            if (_experts.NeedsAcquire && !_held[e])
+            {
+                // Uploads read from the arena in windows: the next misses are read together (merged, in flight).
+                ReleaseExperts();
+                AcquireMisses(distinct, di, UploadWindow, scan);
+            }
+            ExpertWeights w = _experts.Get(e);
+            try
+            {
+                _m.Uploader!.Upload(cache.SlotRange(slot), w);
+            }
+            catch
+            {
+                _m.InvalidateSlot(Layer, e); // the slot holds no valid copy of the expert
+                throw;
+            }
+            _m.Stats.UploadedBytes += w.Bytes;
+            _slotOf[e] = slot;
+            _onCpu[e] = false;
+            _passOf[e] = _pass;
+            inPass++;
+        }
+        if (policy == ExpertMissPolicy.Upload)
+        {
+            ReleaseExperts(); // the uploads copied them into staging already
+        }
+        if (cpu > 0 && policy == ExpertMissPolicy.Upload)
+        {
+            // Out of unpinned slots (a tiny cache): these misses need the normalized input on the CPU.
+            ModelConfig c = _b.Config;
+            ulong normBytes = (ulong)_plan.Tokens * (ulong)c.EmbeddingLength * 4;
+            ulong nOff = (ulong)_m.MaxPairs * 8;
+            _b.Device.Copy(_m.Readback.Slice(nOff, normBytes), _b.Norm.Slice(0, normBytes));
+            _b.Device.Wait(_b.Submit("moe norm"));
+        }
+        return cpu;
+    }
+
+    /// <summary>Misses read from the arena at once while uploading (3 MB each for Qwen3-30B-A3B).</summary>
+    private const int UploadWindow = 32;
+
+    /// <summary>Acquires up to <paramref name="max"/> misses (slot -1) of <paramref name="distinct"/> from index
+    /// <paramref name="from"/> on.</summary>
+    private void AcquireMisses(ReadOnlySpan<int> distinct, int from, int max, bool scan)
+    {
+        if (!_experts.NeedsAcquire)
+        {
+            return;
+        }
+        Span<int> list = stackalloc int[Math.Min(distinct.Length - from, Math.Min(max, 256))];
+        int count = 0;
+        for (int i = from; i < distinct.Length && count < list.Length; i++)
+        {
+            if (_slotOf[distinct[i]] < 0 && !_held[distinct[i]])
+            {
+                list[count++] = distinct[i];
+            }
+        }
+        AcquireExperts(list[..count], scan);
+    }
+
+    /// <summary>Starts background uploads for the misses of this layer (slot -1 in <see cref="_slotOf"/>) with the
+    /// largest routing weight, at most <see cref="GpuMoeOptions.CpuPolicyUploadsPerLayer"/>. With the arena the
+    /// misses are acquired already; each upload holds its expert until the copy is done.</summary>
+    private void RequestBackgroundUploads()
+    {
+        ExpertUploader uploader = _m.Uploader!;
+        int k = _b.Config.ExpertUsedCount;
+        int pairs = _plan.Tokens * k;
+        for (int u = 0; u < _m.Options.CpuPolicyUploadsPerLayer; u++)
+        {
+            int best = -1;
+            float bestW = -1;
+            for (int p = 0; p < pairs; p++)
+            {
+                int e = _ids[p];
+                if (_slotOf[e] < 0 && _weights[p] > bestW && !uploader.AsyncPending(Layer, e))
+                {
+                    best = e;
+                    bestW = _weights[p];
+                }
+            }
+            if (best < 0 || !uploader.CanBeginAsync)
+            {
+                return;
+            }
+            IDisposable? hold = _experts.Hold(best);
+            if (!uploader.TryBeginAsync(Layer, best, _experts.Get(best), hold))
+            {
+                hold?.Dispose();
+                return;
+            }
+        }
+    }
+
+    /// <summary>Appends the tiles of the GPU experts of the current pass and records the grouped GEMMs for them.</summary>
+    private void RecordPass(ExpertPages pages)
+    {
+        ReadOnlySpan<int> distinct = _plan.Experts;
+        uint* tileTab = (uint*)(_m.Table.MappedPointer + _m.TilesOffset);
+        int tile0 = _tilesUsed;
+        for (int i = 0; i < distinct.Length; i++)
+        {
+            int e = distinct[i];
+            if (_onCpu[e] || _slotOf[e] < 0 || _passOf[e] != _pass)
+            {
+                continue;
+            }
+            (int start, int count) = _plan.PairsOf(i);
+            for (int s = 0; s < count; s += _bm)
+            {
+                tileTab[_tilesUsed * 3] = (uint)_slotOf[e];
+                tileTab[_tilesUsed * 3 + 1] = (uint)(start + s);
+                tileTab[_tilesUsed * 3 + 2] = (uint)Math.Min(_bm, count - s);
+                _tilesUsed++;
+            }
+        }
+        if (_tilesUsed > tile0)
+        {
+            RecordExperts(pages, _m.Table, _plan.Tokens, gemm: true, _tilesUsed - tile0, _bm, tile0);
+        }
+    }
+
+    private void RecordExperts(ExpertPages pages, GpuBufferRange table, int n, bool gemm, int tiles, int bm,
+        int tile0 = 0)
+    {
+        ModelConfig c = _b.Config;
+        GpuKernels kr = _b.Kernels;
+        int k = c.ExpertUsedCount, nEmbd = c.EmbeddingLength, nff = c.ExpertFeedForwardLength;
+        int pairs = n * k;
+        // Fused: GateUp = [pairs][gate | up]. Split (gate and up of different types): GateUp = [pairs][gate] then
+        // [pairs][up].
+        bool fused = _layout.FusedGateUp;
+        ulong half = (ulong)pairs * (ulong)nff * 4;
+        GpuBufferRange gateOut = fused ? _m.GateUp : _m.GateUp.Slice(0, half);
+        GpuBufferRange upOut = _m.GateUp.Slice(half, half);
+        if (!gemm)
+        {
+            kr.MatVecExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _b.Norm, k, table, pairs, gateOut);
+            if (!fused)
+            {
+                kr.MatVecExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _b.Norm, k, table, pairs, upOut);
+            }
+            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused);
+            kr.MatVecExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, 1, table, pairs, _m.Down);
+        }
+        else if (tiles > 0)
+        {
+            GpuBufferRange tileTable = table.Slice(_m.TilesOffset, table.Length - _m.TilesOffset);
+            ulong orderOffset = _m.OrderOffset - _m.TilesOffset;
+            kr.GemmExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _b.Norm, n, k, tileTable,
+                orderOffset, _plan.PlannedPairs, tiles, bm, pairs, gateOut, tile0);
+            if (!fused)
+            {
+                kr.GemmExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _b.Norm, n, k, tileTable,
+                    orderOffset, _plan.PlannedPairs, tiles, bm, pairs, upOut, tile0);
+            }
+            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused);
+            kr.GemmExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, pairs, 1, tileTable,
+                orderOffset, _plan.PlannedPairs, tiles, bm, pairs, _m.Down, tile0);
+        }
+    }
+
+    public void Dispose()
+    {
+        _resident?.Dispose();
+    }
+}
