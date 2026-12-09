@@ -103,9 +103,15 @@ One cycle remains: Cpu ↔ Storage. The CPU MoE block reads experts from `Expert
 
 ## Planner and calibration
 The planner has three inputs and one pure function:
-- `ModelInventory` reads GGUF headers only, so no weights are touched. It records bytes per layer and class (attention, FFN, MoE shared, experts, head, embedding), plus the arena request lists the GPU build will make.
+- `ModelInventory` reads GGUF headers only, so no weights are touched. It reads the model's **weight manifest** (below) and records bytes per layer and class (attention, FFN, router and norms, experts, head, embedding, n-gram table), the arena request lists the GPU build will make, each layer's session state and decode kernel count.
 - `HardwareInfo.Probe` reads the DXGI budget and usage (after any hog) and free RAM, and loads the cached calibration.
 - `PlacementSolver.Solve(inventory, hardware, PlanOptions)` returns a `PlacementPlan`: GPU layers, head placement, expert mode and slots, host expert source and arena size, KV bytes, estimated tok/s on the GPU and on the CPU, and notes. `dllm plan` prints it.
+
+**Weight manifest and scratch.** The architecture (`IModelArchitecture`) declares what its GPU build takes, so the planner, the support check and the build read one list instead of testing the family:
+- `DescribeLayer` returns a `LayerManifest`: the attention and FFN `BlockManifest`s, the session state as a function of the context (KV cache, recurrent state with checkpoints, QSA indexer keys) and the prefill stream's buffer (Qwen3 dense only). A `BlockManifest` is the block's weights in upload order, its dependent decode kernels, and its shape checks. `DescribeHead` and `DescribeGlobals` cover the head and the weights that stay in the mmap (token embedding, n-gram table).
+- Each weight is a `WeightSpec`: tensor name(s), role (attention, dense FFN, router, expert, embedding, head, n-gram), form (`Matrix` for the matmul kernels, BF16 widened; packed F32 `Vectors`; `WidenedF32` conv taps; `Experts`, which go to expert slots; `Host`, which stays in the mmap) and its raw arena request. The form fixes the type requirements.
+- The bodies and wrappers state their own part (`GpuDeltaNetBody.Manifest`, `GpuHcMixer.Manifest`, `GpuPreNormBlock.Manifest`, ...) next to their constructors, and the architecture composes them the way `CreateAttention` / `CreateFfn` build them. The inventory sums the footprints by role, `ModelManifest.CheckGpu` checks every weight and shape before any upload, the arena simulation uses the request list, and after loading `GpuModel.LoadWarnings` compares the arena's actual allocations with it (and reserved with planned). The head check covers what the head uploads, so Qwen4's `output_hc_` mixer counts.
+- Scratch: each part declares its buffers (`ScratchBuffer`: name, bytes as a function of batch and context). `GpuBackend` allocates one `GpuScratchPool` from the union by name (the largest size wins: the gated attention's `[q | gate]` and the DeltaNet's `q|k|v|z` share `qkvz`; the PLE borrows the mixer's buffers). Buffers that grow with the context (the RoPE table, QSA scores) are sized at session creation. The plan's scratch figure is `ScratchBuffer.TotalBytes` of the same list plus 8 MiB (`MiscVramBytes`).
 
 The rules it applies:
 - **VRAM budget.** The usable VRAM is min(92% of the free budget, free − 512 MiB). Filling the budget makes Windows demote resources to system memory, which is a performance cliff rather than an error. The arena chunking is simulated (`GpuArena.Simulate`), so chunk tails count. KV is reserved for `Sessions` sessions.
@@ -124,6 +130,7 @@ The rules it applies:
   - A stream that fails to build (out of memory, no streamable layer) logs one warning and is dropped; the GPU layers stay.
   - MoE models skip the stream; the prefill expert slots above play its part.
 - **Cost model.** Each decode token costs GPU bytes / VRAM bandwidth, plus kernels × dispatch cost, plus syncs and submits per layer, plus CPU miss bytes / CPU bandwidth and calls, plus background uploads, plus SSD bytes / random SSD bandwidth.
+  - Kernels per layer come from the manifest (Qwen3: attention 8, dense FFN 5, MoE norm 1; Qwen3.5: 8-10 per DeltaNet or gated attention body plus the pre-norm, 5 for the shared expert; Qwen4: two mixers of 5-6 plus their combines, the QSA indexer's 2 in the dense range, PLE 4) plus the routed experts' by mode (`GpuMoeBody.DecodeKernels`: resident 6, cache 7, CPU 3), and the head's (2, or 6 with Qwen4's mixer).
   - The VRAM-cache hit rate is `1 − exp(−5.7 f^0.75)` for a global LRU. With per-layer partitions it is capped at slots / (layers × k).
   - The host hit rate uses a curve fitted to arena runs: miss rate `exp(−6.2 f^1.15)`, normalized so that f = 1 gives a hit rate of exactly 1.
   - `Auto` uses the GPU only when the estimate beats the CPU estimate.
@@ -146,12 +153,12 @@ The rules it applies:
   It is not thread-safe. The engine gate serializes its use.
 - **Bindings.** Every kernel uses one root signature: `cbuffer Constants : register(b0)` (at most 16 dwords), `ByteAddressBuffer` t0..t5 and `RWByteAddressBuffer` u0..u3 as root descriptors. Root descriptors have no hardware bounds checks, so C# validates every offset and count. Binding counts are parsed from the DXC-preprocessed source.
 - **Shaders.** Kernels are compiled at runtime with Vortice.Dxc (SM 6.x) and cached on disk by source hash, defines and compiler version. Kernel lookup is a struct-keyed cache, so a dispatch allocates nothing.
-- **`GpuBackend`.** It submits per layer for batches of 16 or more tokens, and every 4 layers in decode (`DLLM_GPU_DECODE_LAYERS_PER_SUBMIT`), which keeps each submission short for TDR and desktop smoothness. The CPU waits only for logits, at a GPU→CPU boundary, or for MoE routing. Decode logits are fetched with `WaitSpin`, which polls the fence for up to 3 ms before blocking.
+- **`GpuBackend`.** It submits per layer for batches of 16 or more tokens (`LayerSubmitMinTokens`), and every 4 layers in decode (`DLLM_GPU_DECODE_LAYERS_PER_SUBMIT`), which keeps each submission short for TDR and desktop smoothness. The CPU waits only for logits, at a GPU→CPU boundary, or for MoE routing. Decode logits are fetched with `WaitSpin`, which polls the fence for up to 3 ms before blocking.
 - **Numerics.**
   - Activations are fp32 on the GPU, while the CPU path quantizes them to Q8 like llama.cpp. GPU and CPU are therefore close but not bit-identical, and parity is judged against llama.cpp.
   - RoPE cos/sin come from the CPU.
   - fp16 stores use round-to-nearest-even, because `f32tof16` truncates on RDNA2.
-  - Q is rounded to fp16 for batches under 64 tokens, like llama.cpp's CPU flash attention.
+  - Q is rounded to fp16 for batches under 64 tokens (`AttentionNumerics.RoundQueryBelow`), like llama.cpp's CPU flash attention.
 - **Attention.** It uses one split-K kernel (flash-decoding: chunks of keys, online softmax) plus a combine kernel, for decode and causal prefill alike. A causal batch is sliced so each pass stays under `AttentionWorkBudget` query-key pairs (2^25 by default, about 20 ms), with a submit between passes. Long prefill batches go through DirectML instead (next section).
 
 ### Blocks: bodies and wrappers
@@ -281,7 +288,7 @@ The pieces are shared by both devices:
     - `CpuSharedExpertBlock` / `CpuMoeBlock`
   - Embedding: the token row is copied into every stream. Head: a mixer without inject, then `output`.
 - **QSA** (`Cpu/Qwen4Qsa.cs`). The attention layers use gated attention with Qwen4's indexer.
-  - Below position (top_k/ratio + 1) x ratio - 1 (2051), every pool is kept, so `CpuAttention.Run` runs the layer dense.
+  - Below position (top_k/ratio + 1) x ratio - 1 (`Qwen4Config.SparseFrom`, 2051), every pool is kept, so `CpuAttention.Run` runs the layer dense.
   - From there each token attends to its top 512 pools plus its unfinished pool. Equal scores keep the lower index.
   - K/V and the indexer keys are rounded to fp16, like llama.cpp's cache.
   - Selection is per token, so the batch split does not change it (unlike llama.cpp #33751).
@@ -298,7 +305,7 @@ The pieces are shared by both devices:
     - `preserve_thinking` (default true): off drops the reasoning of replies before the last user message
     - generation prompt `<think>`, or `<think></think>` with thinking off
   - The server accepts `reasoning_effort` and `preserve_thinking`, at the top level or in `chat_template_kwargs`; `dllm run/serve --reasoning-effort` sets the effort (every family: `off` disables thinking, the levels are Qwen4's).
-- **GPU** (`Gpu/GpuQwen4Blocks.cs`, kernels in `GpuKernels.Qwen4.cs`). The residual [n x hc x n_embd] lives in `GpuBackend.Hidden`. Each block is the hyper-connection wrapper `GpuHyperConnectionBlock` around a Qwen3.5 body (see [Blocks: bodies and wrappers](#blocks-bodies-and-wrappers)): it mixes the residual into `Norm`, the body writes `GpuBackend.Y`, and the combine adds Y into every stream.
+- **GPU** (`Gpu/GpuQwen4Blocks.cs`, kernels in `GpuKernels.Qwen4.cs`). The residual [n x hc x n_embd] lives in `GpuBackend.Hidden`. Each block is the hyper-connection wrapper `GpuHyperConnectionBlock` around a Qwen3.5 body (see [Blocks: bodies and wrappers](#blocks-bodies-and-wrappers)): it mixes the residual into `Norm`, the body writes the `hc-y` scratch (Y), and the combine adds Y into every stream.
   - `GpuHcMixer`: grouped RMSNorm (4 streams, one dispatch), the merged down+inject matvec, `hc_lo`, the up matvec, `hc_mix`; the inject values stay in `HcDown` until `Combine`. The head (`GpuOutputHead` with `GpuHcHeadNorm`) mixes only the requested rows.
   - Bodies: `GpuDeltaNetBody` with the sigmoid output gate (`gdn_norm_gate`); `GpuSharedExpertBody` over `GpuMoeBody` (the shared expert writes Y, the routed experts' combine adds to it). The CPU expert warmer is off: it needs an FFN norm.
   - `GpuGatedAttention` with `GpuQsaIndexer` as its key selector. Raw indexer keys and pooled keys are fp16 in `GpuQsaKvLayer` next to K/V; a batch rebuilds the pools it completes (pools past a truncation are stale until rebuilt, as on the CPU). Up to position 2050 the layer runs the dense attention (own kernel or DirectML); from 2051 each token scores the pools it sees, selects its top 512 plus its unfinished pool (`qsa_select`, per token, so the batch split does not change it) and attends to exactly those cells (`attn.hlsl` with `SPARSE`). Long sparse prefill does not use DirectML: MHA would compute the full masked rectangle over the whole context, while the sparse kernel reads at most 2051 keys per token (docs/reviews/dml-evaluation.md).
@@ -381,7 +388,7 @@ These are all the current numbers in one place. Machine: RX 6800 16 GB, Ryzen 7 
 | Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 4G` | 5.6 | 1.61 (est. 2.0) | 128-token prompt; 268 MiB SSD reads/token, SSD-bound |
 | Qwen3-30B-A3B Q4_K_M | `--backend cpu --ram-budget 8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |
 | Qwen3-30B-A3B Q4_K_M | CPU only | 38-40 | 13.2-13.7 | 474-token prompt, 128 tokens |
-| Qwen3.5-35B-A3B Q4_K_M | default (VRAM expert cache of 6060 slots, mmap) | 117-152 | 46.0; 31-42 (est. 71) | first figure: 23-token prompt, 256 tokens, idle machine, 1 GiB expert pages (4 GiB pages: about 41); then 444-token prompt, 512 tokens, warm page cache; from a cold arena 13.8 / 38-41; before the Q5_K expert kernels (experts on the CPU): 7.7 / 4.8 |
+| Qwen3.5-35B-A3B Q4_K_M | default (VRAM expert cache of 6060 slots, mmap) | 117-152 | 46.0; 31-42 (est. 67) | first figure: 23-token prompt, 256 tokens, idle machine, 1 GiB expert pages (4 GiB pages: about 41); then 444-token prompt, 512 tokens, warm page cache; from a cold arena 13.8 / 38-41; before the Q5_K expert kernels (experts on the CPU): 7.7 / 4.8 |
 | Qwen4-35B-A3B Q4_K_M | default (VRAM expert cache of 3490 slots, mmap) | 224; 344-364 | 46.5-46.7; 40 | first figures: 884-token prompt (batch 256), then 4448- and 11120-token prompts (batch 512, QSA sparse past 2050); decode: 256 tokens after a 33-token prompt, warm page cache (cold: 10-32), then 64 tokens at 11K context |
 | Qwen3.5-0.8B Q8_0 | CPU only | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark; llama-bench at the same time: pp474 172 ± 57, tg128 19 ± 7 |
 
