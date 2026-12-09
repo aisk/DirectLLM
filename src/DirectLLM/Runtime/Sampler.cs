@@ -32,6 +32,18 @@ public sealed record SamplingOptions
 
     /// <summary>Qwen3's recommended settings with thinking disabled.</summary>
     public static SamplingOptions Qwen3NoThinking => new() { Temperature = 0.7f, TopK = 20, TopP = 0.8f, MinP = 0 };
+
+    /// <summary>Qwen3.5's recommended settings for thinking mode (general tasks).</summary>
+    public static SamplingOptions Qwen35Thinking => new() { Temperature = 1.0f, TopK = 20, TopP = 0.95f, MinP = 0, PresencePenalty = 1.5f };
+
+    /// <summary>Qwen3.5's recommended settings with thinking disabled (general tasks).</summary>
+    public static SamplingOptions Qwen35NoThinking => new() { Temperature = 0.7f, TopK = 20, TopP = 0.8f, MinP = 0, PresencePenalty = 1.5f };
+
+    /// <summary>Qwen4's recommended settings for thinking mode.</summary>
+    public static SamplingOptions Qwen4Thinking => new() { Temperature = 1.0f, TopK = 20, TopP = 0.95f, MinP = 0 };
+
+    /// <summary>Qwen4's recommended settings with thinking disabled (reasoning effort off).</summary>
+    public static SamplingOptions Qwen4NoThinking => new() { Temperature = 0.7f, TopK = 20, TopP = 0.8f, MinP = 0, PresencePenalty = 1.5f };
 }
 
 /// <summary>Token sampler in llama.cpp's order: penalties, top-k, top-p, min-p, temperature, then a random draw
