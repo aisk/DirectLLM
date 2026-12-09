@@ -43,7 +43,7 @@ public static unsafe class CpuAttention
     /// keeps Q in fp32). On by default so outputs track llama.cpp closely; turn off for fp32 queries everywhere.</summary>
     public static bool RoundQueryToF16 { get; set; } = true;
 
-    private const int LlamaFaTileQ = 64;
+    private const int LlamaFaTileQ = AttentionNumerics.RoundQueryBelow;
 
     /// <summary>q: [n x nHead x hd] (rotated), out: [n x nHead x hd]. Token t sits at position pos0 + t and attends
     /// to cache slots [0, pos0 + t]. <paramref name="scores"/> is [workers x <see cref="ScratchPerWorker"/>] scratch.</summary>
