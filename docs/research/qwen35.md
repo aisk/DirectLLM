@@ -160,7 +160,7 @@ Machine as in design.md (Ryzen 7 5700X, 8 threads; RX 6800 16 GB), llama.cpp CPU
 | | GPU, all layers | 95.28% | 5.1e-3 | 1.9e-4 |
 | | GPU 18 layers + CPU | 95.28% | 5.8e-3 | — |
 | 35B-A3B Q4_K_M (127 pos.) | CPU | 97.64% | 5.1e-3 | 3.4e-4 |
-| | GPU (experts on CPU, planner default) | 96.85% | 4.2e-3 | 2.4e-4 |
+| | GPU (experts on CPU, the planner default before the Q5_K expert kernels) | 96.85% | 4.2e-3 | 2.4e-4 |
 | | GPU 20 layers + CPU | 97.64% | 3.7e-3 | 2.8e-4 |
 
 The 9B's top-1 is 95.28% on the CPU path too (6 near-ties among 127 positions), so its GPU test asks 94% instead of Qwen3-8B's 97%; the KL medians stay under Qwen3's 1e-3 bound everywhere.
@@ -179,3 +179,5 @@ The 9B's top-1 is 95.28% on the CPU path too (6 near-ties among 127 positions), 
 | | llama.cpp CPU | 52 | 5.9 |
 
 The 9B CPU rows are limited by the scalar Q5_K CPU dot product (`VecDot.Q5_KScalar`; the 9B's `attn_qkv` and `ssm_out` are Q5_K), which is the CPU-kernel work's area; the partial-offload row inherits it for its CPU suffix. Qwen3.5-35B-A3B on the GPU with the experts on the CPU from a cold RAM arena: about 2 tok/s on the first request, as for Qwen3-30B-A3B (the experts tiers are unchanged).
+
+**Review fixes** (`reviews/qwen35-cpu-decode-review.md`). The planner put 35B-A3B's experts on the CPU although 11 GiB of VRAM were free: its down experts are Q5_K and the expert kernels covered Q8_0/Q4_K/Q6_K only, so `ExpertGpuSupported` was false (and `--experts cache` silently fell back). `matvec_expert` / `gemm_expert` now take Q5_K (the dense `mv_q5_k` row code and the GEMM's Q5_K loads work on paged slots as they are). With a 444-token prompt and 512 tokens: before, 7.7 prefill / 4.8 decode (experts on the CPU, cold arena); now the default is a VRAM cache of 6060 slots (est. 71 tok/s, 98% hits), 13.8 / 38-41 from a cold arena, 117-152 / 31-42 with the mmap the planner now picks (warm page cache; the decode spread is the machine, shared with other agents). `--experts cpu`: 13.2 / 5.2.

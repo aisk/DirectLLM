@@ -19,3 +19,5 @@ Low
 Confirmed fine: delta rule numerics (L2 eps/d, softplus threshold 20, exp(g), key-head mapping, conv history across batches incl. n < kernel-1, lane reduction), shared expert gate, Truncate convergence loop, multi-session/device-loss state, think token matching, idle prefetch safety, single parallel region decode ordering, Q8_K vectorization.
 
 Also found after the fix (main agent): `dllm plan` for Qwen3.5-35B-A3B picks "experts on CPU" with 0 MiB VRAM expert cache although ~11.7 GiB VRAM is free (Qwen3-30B uses a VRAM cache), and a cold arena makes the first tokens SSD-bound (~2 tok/s).
+
+Status: items 1-8 and the planner finding are fixed (see `history.md`, "Qwen3.5 review fixes"); NFC is documented, not applied (as in llama.cpp).
