@@ -1,0 +1,62 @@
+namespace DirectLLM.Gpu;
+
+/// <summary>Where the routed experts of GPU layers run.</summary>
+public enum ExpertMode
+{
+    /// <summary>On the CPU from the mmap (attention, norms and router of the layer stay on the GPU).</summary>
+    Cpu,
+
+    /// <summary>Every expert resident in VRAM; routed ids never leave the GPU in decode.</summary>
+    Resident,
+
+    /// <summary>A VRAM slot cache over the experts (LRU); ids are read back per layer to find misses.</summary>
+    Cache,
+}
+
+/// <summary>What the slot cache does with a miss.</summary>
+public enum ExpertMissPolicy
+{
+    /// <summary>Upload the expert into a slot (evicting the LRU one) and compute it on the GPU.</summary>
+    Upload,
+
+    /// <summary>Compute the miss on the CPU from the mmap while the GPU computes the hits; upload at most
+    /// <see cref="GpuMoeOptions.CpuPolicyUploadsPerLayer"/> misses per layer so the cache still warms up.</summary>
+    Cpu,
+}
+
+public sealed record GpuMoeOptions
+{
+    public ExpertMode Mode { get; init; } = ExpertMode.Cache;
+
+    /// <summary>Slots of the expert cache (Cache mode).</summary>
+    public int CacheSlots { get; init; }
+
+    public ExpertMissPolicy DecodeMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
+
+    public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;
+
+    public int CpuPolicyUploadsPerLayer { get; init; } = 1;
+
+    /// <summary>Batches of at least this many tokens use the grouped expert GEMM; smaller ones one matvec per pair.</summary>
+    public int GemmMinTokens { get; init; } = 8;
+
+    /// <summary>Batches of at least this many tokens evict the most recently used unpinned slot on a full cache
+    /// (see <see cref="ExpertSlotLru.Allocate"/>): prefill sweeps every expert in layer order.</summary>
+    public int ScanMinTokens { get; init; } = 32;
+
+    /// <summary>Per-layer LRU partitions instead of one global LRU (null = per layer when the cache holds fewer than
+    /// two tokens' worth of experts: a global LRU smaller than one token's working set evicts each layer's experts
+    /// just before the next token needs them).</summary>
+    public bool? PerLayerCache { get; init; } = Environment.GetEnvironmentVariable("DLLM_EXPERT_PER_LAYER") switch
+    {
+        "1" => true,
+        "0" => false,
+        _ => null,
+    };
+
+    /// <summary>Expert uploads between submissions, so the GPU copies while the CPU fills the next staging buffer.</summary>
+    public int UploadsPerSubmit { get; init; } = 2;
+
+    /// <summary>Largest slot page (each page is one buffer, below 4 GiB).</summary>
+    public ulong MaxPageBytes { get; init; } = (4UL << 30) - (64UL << 20);
+}
