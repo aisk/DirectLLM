@@ -46,7 +46,7 @@ public sealed partial class GpuKernels
     private enum KernelId
     {
         MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
-        MoeCombine, MoeMap, AttnMask, GemmReduce,
+        MoeCombine, MoeMap, AttnMask, GemmReduce, Zero,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -86,6 +86,7 @@ public sealed partial class GpuKernels
         KernelId.MoeCombine => _gpu.GetKernel("moe_combine.hlsl"),
         KernelId.MoeMap => _gpu.GetKernel("moe_map.hlsl"),
         KernelId.AttnMask => _gpu.GetKernel("attn_mask.hlsl"),
+        KernelId.Zero => _gpu.GetKernel("zero.hlsl"),
         _ => throw new ArgumentOutOfRangeException(nameof(k)),
     };
 
@@ -113,9 +114,13 @@ public sealed partial class GpuKernels
     /// backend lends its attention partial buffer: GEMMs and attention never overlap on the queue.</summary>
     public GpuBufferRange? GemmScratch { get; set; }
 
-    /// <summary>Compute units of the adapter, for the GEMM tile choice. D3D12 does not report it; the default
-    /// is the RX 6800 the kernels are tuned on.</summary>
-    public int ComputeUnits { get; set; } = 60;
+    /// <summary>Compute units of the adapter, for the GEMM tile choice. Neither D3D12 nor DXGI reports it (only
+    /// vendor libraries do), so the default is the RX 6800 the kernels are tuned on (60), overridable with
+    /// DLLM_GPU_COMPUTE_UNITS (CUs on AMD, SMs on NVIDIA, Xe cores on Intel).</summary>
+    public int ComputeUnits { get; set; } = EnvKnobs.GpuComputeUnits;
+
+    /// <summary>Most split-K parts of one GEMM (the split kernel's dispatch limit).</summary>
+    public const int MaxGemmSplits = 64;
 
     private static readonly string[] MatVecFiles =
         ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl"];
@@ -212,7 +217,7 @@ public sealed partial class GpuKernels
                         ChooseGemmTile(m, nOut, nIn, RowGranularity(type), ComputeUnits,
                             GemmScratch?.Length ?? 0);
         (int bm, int bn, int splits) = tile;
-        if (bm is not (16 or 32 or 64 or 128) || bn is not (64 or 128) || splits < 1 || splits > 64)
+        if (bm is not (16 or 32 or 64 or 128) || bn is not (64 or 128) || splits < 1 || splits > MaxGemmSplits)
         {
             throw new ArgumentException($"gemm: tile {tile}");
         }
@@ -274,7 +279,7 @@ public sealed partial class GpuKernels
         }
         int bn = Groups(bm, 128) * 4 < cus ? 64 : 128;
         long groups = Groups(bm, bn);
-        int maxSplit = nIn / Math.Max(granularity, minSplit);
+        int maxSplit = Math.Min(MaxGemmSplits, nIn / Math.Max(granularity, minSplit));
         long target = (long)groupsPerCu * cus;
         int splits = (int)Math.Clamp((target + groups - 1) / groups, 1, Math.Max(1, maxSplit));
         if (splits > 1)

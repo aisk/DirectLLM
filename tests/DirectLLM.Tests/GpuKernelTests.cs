@@ -205,14 +205,16 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(512, 12288, 4096)]
     [InlineData(2048, 4096, 12288)]
     [InlineData(7, 100, 256)]
+    [InlineData(16, 64, 65536)]     // long K, one output tile: would ask for 256 parts
+    [InlineData(1, 128, 131072)]
     public void ChooseGemmTileStaysInBounds(int m, int nOut, int nIn)
     {
-        foreach (ulong scratch in new[] { 0UL, 1UL << 20, 64UL << 20 })
+        foreach ((ulong scratch, int cus) in new[] { (0UL, 60), (1UL << 20, 60), (64UL << 20, 60), (64UL << 20, 132) })
         {
-            GemmTile t = GpuKernels.ChooseGemmTile(m, nOut, nIn, 256, 60, scratch);
+            GemmTile t = GpuKernels.ChooseGemmTile(m, nOut, nIn, 256, cus, scratch);
             Assert.Contains(t.Bm, new[] { 16, 32, 64, 128 });
             Assert.Contains(t.Bn, new[] { 64, 128 });
-            Assert.InRange(t.SplitK, 1, nIn / 256);
+            Assert.InRange(t.SplitK, 1, Math.Max(1, Math.Min(GpuKernels.MaxGemmSplits, nIn / 256)));
             Assert.True(t.SplitK == 1 || (ulong)t.SplitK * (ulong)m * (ulong)nOut * 4 <= scratch, $"{t} scratch {scratch}");
         }
     }
