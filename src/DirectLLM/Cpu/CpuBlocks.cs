@@ -51,6 +51,21 @@ internal static unsafe class CpuBlockUtil
     /// <summary>Several matmuls over the same input; activations are quantized once per activation format.</summary>
     public static void MatMulShared(CpuMatMul mm, float* x, int n, params ReadOnlySpan<(WeightRef W, IntPtr Y)> items)
     {
+        if (n == 1 && CpuMatMul.FusedDecode)
+        {
+            GgmlType vdt = ActivationQuant.VecDotType(items[0].W.Type);
+            bool same = true;
+            foreach ((WeightRef w, IntPtr _) in items)
+            {
+                same &= ActivationQuant.VecDotType(w.Type) == vdt && VecDot.HasDirect(w.Type) && w.Cols == items[0].W.Cols;
+            }
+            if (same)
+            {
+                // One parallel region for all of them.
+                mm.ComputeOne(items, mm.Quantize(items[0].W.Type, x, 1, items[0].W.Cols, out _));
+                return;
+            }
+        }
         GgmlType? current = null;
         byte* act = null;
         long arb = 0;
@@ -95,6 +110,8 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         CpuBlockUtil.Check(_wk, c.EmbeddingLength, c.KvDim);
         CpuBlockUtil.Check(_wv, c.EmbeddingLength, c.KvDim);
         CpuBlockUtil.Check(_wo, c.QDim, c.EmbeddingLength);
+        backend.RegisterStep(layer, CpuStep.AttnIn, _wq, _wk, _wv);
+        backend.RegisterStep(layer, CpuStep.AttnOut, _wo);
         if (c.HeadDim % 16 != 0)
         {
             throw new NotSupportedException($"head_dim {c.HeadDim} must be a multiple of 16");
@@ -124,10 +141,14 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         float* v = _b.Scratch("v", (long)n * kvDim);
         float* att = _b.Scratch("att", (long)n * qDim);
         float* o = _b.Scratch("o", (long)n * nEmbd);
-        float* scores = _b.Scratch("scores", (long)pool.Threads * kv.Capacity);
+        float* scores = _b.Scratch("scores", pool.Threads * CpuAttention.ScratchPerWorker(kv.Capacity, nHead, nKv));
         float* rope = _b.RopeTable(pos0, n);
 
         long t0 = CpuProfiler.Start();
+        if (n == 1)
+        {
+            _b.PrefetchNext(Layer, CpuStep.AttnIn);
+        }
         CpuBlockUtil.NormRows(pool, x, _attnNorm, norm, n, nEmbd, eps);
         CpuBlockUtil.MatMulShared(_b.MatMul, norm, n, (_wq, (IntPtr)q), (_wk, (IntPtr)k), (_wv, (IntPtr)v));
         CpuProfiler.Stop("attn.qkv", t0);
@@ -153,6 +174,10 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         CpuAttention.Run(pool, kv, q, att, n, pos0, nHead, nKv, hd, scores);
         CpuProfiler.Stop("attn.core", t0);
         t0 = CpuProfiler.Start();
+        if (n == 1)
+        {
+            _b.PrefetchNext(Layer, CpuStep.AttnOut);
+        }
         _b.MatMul.Run(_wo, att, n, o);
         CpuOps.Add(x, o, (long)n * nEmbd);
         CpuProfiler.Stop("attn.out", t0);
@@ -187,6 +212,8 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
         CpuBlockUtil.Check(_gate, c.EmbeddingLength, c.FeedForwardLength);
         CpuBlockUtil.Check(_up, c.EmbeddingLength, c.FeedForwardLength);
         CpuBlockUtil.Check(_down, c.FeedForwardLength, c.EmbeddingLength);
+        backend.RegisterStep(layer, CpuStep.FfnIn, _gate, _up);
+        backend.RegisterStep(layer, CpuStep.FfnOut, _down);
     }
 
     public void Run(HiddenState hidden, in BlockContext ctx)
@@ -202,6 +229,23 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
         float* o = _b.Scratch("o", (long)n * nEmbd);
 
         long t0 = CpuProfiler.Start();
+        if (n == 1)
+        {
+            _b.PrefetchNext(Layer, CpuStep.FfnIn);
+            CpuOps.RmsNorm(x, _norm, norm, nEmbd, c.RmsEps);
+            long arb = 0;
+            byte* act = CpuMatMul.FusedDecode ? _b.MatMul.GateUpSilu(_gate, _up, norm, gate, up, _down.Type, out arb) : null;
+            if (act is not null)
+            {
+                CpuProfiler.Stop("ffn.gate_up", t0);
+                t0 = CpuProfiler.Start();
+                _b.PrefetchNext(Layer, CpuStep.FfnOut);
+                _b.MatMul.Compute(_down, act, arb, 1, o, nEmbd, 0, nEmbd);
+                CpuOps.Add(x, o, nEmbd);
+                CpuProfiler.Stop("ffn.down", t0);
+                return;
+            }
+        }
         CpuBlockUtil.NormRows(pool, x, _norm, norm, n, nEmbd, c.RmsEps);
         CpuBlockUtil.MatMulShared(_b.MatMul, norm, n, (_gate, (IntPtr)gate), (_up, (IntPtr)up));
         CpuProfiler.Stop("ffn.gate_up", t0);
@@ -209,6 +253,10 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
         pool.For(n, (s, e) => CpuOps.SiluMul(gate + (long)s * nFf, up + (long)s * nFf, (e - s) * nFf));
         CpuProfiler.Stop("ffn.silu", t0);
         t0 = CpuProfiler.Start();
+        if (n == 1)
+        {
+            _b.PrefetchNext(Layer, CpuStep.FfnOut);
+        }
         _b.MatMul.Run(_down, gate, n, o);
         CpuOps.Add(x, o, (long)n * nEmbd);
         CpuProfiler.Stop("ffn.down", t0);

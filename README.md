@@ -142,6 +142,7 @@ Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`)
 | `DLLM_PREFILL_STREAM_MIN_TOKENS` | int > 0 | unset | prefill stream: stream batches of at least this many tokens instead of the cost decision |
 | `DLLM_EXPERT_PER_LAYER` | 1 / 0 | auto | force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
 | `DLLM_EXPERT_IO` | "buffered" | unbuffered | expert arena SSD reads through the OS page cache |
+| `DLLM_CPU_PREFETCH` | flag (=0 turns off) | on | CPU decode: idle threads prefetch the next step's weights (and the next layer's predicted CPU experts) into the CPU caches |
 | `DLLM_TRACE` | flag (=1) | off | `dllm run`: print hidden-state checksums of every block |
 | `DLLM_API_KEY` | string | none | `dllm serve`: bearer token when `--api-key` is not given |
 | `DLLM_SLOW_TESTS` | flag (=1) | off | tests: run the slow model parity tests |

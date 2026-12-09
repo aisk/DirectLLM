@@ -34,6 +34,11 @@ public sealed unsafe class GpuMoeShared : IDisposable
         }
         MaxSlotBytes = maxSlot;
         Compute = new CpuExpertCompute(cpu);
+        if (store is null && (options.Mode == ExpertMode.Cpu ||
+                              (options.Mode == ExpertMode.Cache && options.DecodeMissPolicy == ExpertMissPolicy.Cpu)))
+        {
+            Warmer = new ExpertWarmer(cpu, file, gpuLayers, Stats);
+        }
         GpuDevice d = gpu.Device;
         var created = new List<IDisposable>();
         T Track<T>(T x) where T : IDisposable
@@ -241,6 +246,10 @@ public sealed unsafe class GpuMoeShared : IDisposable
     public CpuBackend Cpu { get; }
     public GpuMoeOptions Options { get; }
     public CpuExpertCompute Compute { get; }
+
+    /// <summary>Prefetches the next layer's predicted CPU experts while the CPU waits for the GPU (decode with CPU
+    /// experts from the mmap), or null.</summary>
+    public ExpertWarmer? Warmer { get; }
     public ExpertStats Stats { get; }
     public int MaxPairs { get; }
     public int MaxTiles { get; }
@@ -372,6 +381,7 @@ public sealed unsafe class GpuMoeShared : IDisposable
     {
         Gpu.PendingWorkDiscarded -= OnPendingWorkDiscarded;
         Gpu.ChunkCompleting -= OnChunkCompleting;
+        Warmer?.Dispose();
         Uploader?.Dispose();
         Cache?.Dispose();
         foreach (GpuBuffer? x in new[] { Logits, Ids, Weights, GateUp, Act, Down, Table, Extra, Readback, SlotMap,

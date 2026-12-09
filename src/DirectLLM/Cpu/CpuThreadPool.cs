@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.Intrinsics.X86;
 
 namespace DirectLLM.Cpu;
 
@@ -6,8 +7,13 @@ namespace DirectLLM.Cpu;
 /// <see cref="Run"/> calls the job once per worker (the caller is worker 0) and returns when all are done.
 /// Workers hot-spin for a short while after each job (decode issues hundreds of small jobs per token), then spin
 /// politely (yielding), then sleep on a monitor until the next job. The caller waits the same way, so an
-/// oversubscribed machine degrades instead of collapsing.</summary>
-public sealed class CpuThreadPool : IDisposable
+/// oversubscribed machine degrades instead of collapsing.
+///
+/// Idle prefetch: <see cref="QueuePrefetch"/> lists memory (weights a later step reads) that idle threads pull into
+/// the CPU caches in small chunks while they wait: workers between jobs, and the caller while it waits for the
+/// workers. Decode is bound by DRAM bandwidth, which is otherwise unused at the end of each job (workers that are
+/// done wait for the last one) and during work that reads little memory.</summary>
+public sealed unsafe class CpuThreadPool : IDisposable
 {
     /// <summary>A job: (worker index, worker count).</summary>
     public delegate void Job(int worker, int workers);
@@ -30,6 +36,14 @@ public sealed class CpuThreadPool : IDisposable
     private Action<int, int>? _forBody;
     private int _forCount, _forGrain, _forNext;
     private readonly Job _forJob, _forDynamicJob;
+
+    // Idle prefetch queue: chunks [0, _pfCount) of (_pfPtr, _pfLen), handed out by _pfNext. Written by the owner
+    // thread, read by any idle thread. A thread racing with ClearPrefetch may prefetch a stale chunk, which is
+    // harmless: prefetch instructions never fault.
+    private const int PrefetchChunkBytes = 8 << 10;
+    private nint[] _pfPtr = new nint[256];
+    private int[] _pfLen = new int[256];
+    private int _pfCount, _pfNext;
 
     public CpuThreadPool(int threads)
     {
@@ -95,6 +109,10 @@ public sealed class CpuThreadPool : IDisposable
                 WaitForWorkersAfterDispose();
                 break;
             }
+            if (TryPrefetchChunk())
+            {
+                continue;
+            }
             // Bounded hot spin, then give the time slice to other ready threads (the workers, when oversubscribed).
             if (++spins < 64 || Stopwatch.GetTimestamp() - start < HotSpinTicks)
             {
@@ -122,6 +140,76 @@ public sealed class CpuThreadPool : IDisposable
         {
             throw new AggregateException("A CPU worker failed", _error);
         }
+    }
+
+    /// <summary>Empties the idle prefetch queue (chunks already handed out still complete).</summary>
+    public void ClearPrefetch()
+    {
+        Volatile.Write(ref _pfCount, 0);
+        Volatile.Write(ref _pfNext, 0);
+    }
+
+    /// <summary>Appends <paramref name="bytes"/> bytes at <paramref name="p"/> to the idle prefetch queue: threads
+    /// waiting for work pull them into the CPU caches, in queue order, until the queue is cleared. Advisory: the
+    /// memory is only read by prefetch instructions, so any address is safe. Same thread as <see cref="Run"/>.</summary>
+    public void QueuePrefetch(byte* p, long bytes)
+    {
+        if (Threads == 1 || bytes <= 0 || !Sse.IsSupported)
+        {
+            return;
+        }
+        int count = _pfCount;
+        int add = (int)((bytes + PrefetchChunkBytes - 1) / PrefetchChunkBytes);
+        if (count + add > _pfPtr.Length)
+        {
+            int size = Math.Max(count + add, _pfPtr.Length * 2);
+            var ptr = new nint[size];
+            var len = new int[size];
+            Array.Copy(_pfPtr, ptr, count);
+            Array.Copy(_pfLen, len, count);
+            _pfPtr = ptr;
+            _pfLen = len;
+        }
+        for (long o = 0; o < bytes; o += PrefetchChunkBytes)
+        {
+            _pfPtr[count] = (nint)(p + o);
+            _pfLen[count] = (int)Math.Min(PrefetchChunkBytes, bytes - o);
+            count++;
+        }
+        Volatile.Write(ref _pfCount, count);
+        if (Volatile.Read(ref _sleepers) > 0)
+        {
+            lock (_lock)
+            {
+                Monitor.PulseAll(_lock);
+            }
+        }
+    }
+
+    private bool PrefetchPending => Volatile.Read(ref _pfNext) < Volatile.Read(ref _pfCount);
+
+    /// <summary>Prefetches the next queued chunk, if any.</summary>
+    private bool TryPrefetchChunk()
+    {
+        int count = Volatile.Read(ref _pfCount);
+        if (Volatile.Read(ref _pfNext) >= count)
+        {
+            return false;
+        }
+        int i = Interlocked.Increment(ref _pfNext) - 1;
+        nint[] ptrs = _pfPtr;
+        int[] lens = _pfLen;
+        if (i >= count || i >= ptrs.Length || i >= lens.Length)
+        {
+            return false;
+        }
+        byte* p = (byte*)ptrs[i];
+        int n = lens[i];
+        for (int o = 0; o < n; o += 64)
+        {
+            Sse.Prefetch1(p + o);
+        }
+        return true;
     }
 
     /// <summary>Runs <paramref name="body"/>(start, end) over [0, count) split into contiguous chunks, one per worker.</summary>
@@ -219,12 +307,18 @@ public sealed class CpuThreadPool : IDisposable
         int seen = 0;
         while (true)
         {
-            // Hot spin for a while, then sleep.
+            // Prefetch queued chunks, hot spin for a while, then sleep.
             long start = Stopwatch.GetTimestamp();
             int spins = 0;
             bool polite = false;
             while (Volatile.Read(ref _generation) == seen && !_disposed)
             {
+                if (TryPrefetchChunk())
+                {
+                    start = Stopwatch.GetTimestamp();
+                    polite = false;
+                    continue;
+                }
                 if (polite)
                 {
                     Thread.Yield();
@@ -244,13 +338,14 @@ public sealed class CpuThreadPool : IDisposable
                     lock (_lock)
                     {
                         Interlocked.Increment(ref _sleepers);
-                        while (Volatile.Read(ref _generation) == seen && !_disposed)
+                        while (Volatile.Read(ref _generation) == seen && !_disposed && !PrefetchPending)
                         {
                             Monitor.Wait(_lock);
                         }
                         Interlocked.Decrement(ref _sleepers);
                     }
-                    break;
+                    start = Stopwatch.GetTimestamp();
+                    polite = false;
                 }
             }
             // A job published before Dispose is still run, so a concurrent Run completes instead of hanging.

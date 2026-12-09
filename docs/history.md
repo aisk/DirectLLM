@@ -235,3 +235,34 @@ Before / after (medians of 3 alternating runs; the reviewer shared the GPU, so c
 | 30B full GPU | 185.6 | 184.5 | 73.39 | 73.04 |
 
 llama.cpp CPU (llama-bench, 8 threads): 8B pp474 51.7, tg128 6.8; 30B pp474 64.5, tg128 14.7. A llama.cpp Vulkan comparison was not run.
+
+## CPU decode pass (low-VRAM MoE and CPU-only decode)
+Profile (Release, Ryzen 7 5700X, DDR4-2667 dual channel, `DLLM_PROFILE=1`, now split into prompt and decode reports). `tools/CpuBench` measures the parts alone:
+- **Bandwidth.** Streaming reads reach 35.8 GB/s with 4 threads, 34.2 with 8 and 32.6 with 16 (contiguous ranges per thread; interleaved 4 KB chunks: 28.6).
+- **Kernels.** The Q4_K / Q6_K x Q8_K dots are already faithful ports of the ggml-cpu AVX2 kernels. With the expert pages mapped, one 30B MoE layer (8 experts, about 22.9 MB) takes 0.71 ms (31-32 GB/s), near the bandwidth roofline (0.65 ms). The kernels are not the bottleneck.
+- **`--hog 12` (30B).** Per layer: CPU experts 0.78 ms, waiting for the GPU attention and route readback about 0.25 ms. The CPU idles during that wait.
+- **Activation quantization and partitioning** are small next to the weight streams. First-touch page faults of the mmap inflate short-prompt CPU expert times. A long prefill maps most experts.
+
+Changes (all bit-identical to the paths they replace; the tests compare them):
+- **Expert warmer** (`ExpertWarmer`). With CPU experts beside GPU layers, each layer leaves its MoE input residual plus MoE output. While the next layer's GPU work runs, the CPU applies that layer's norm and router (a Q8_0 copy) to it, takes the top-k and queues the predicted experts for idle prefetch (gate and up in rank order, then down, at most half the L3). About 90% of the warmed experts are used. CPU expert time drops from 0.78 to 0.68 ms per layer.
+- **Idle prefetch** in `CpuThreadPool` (`QueuePrefetch`, `DLLM_CPU_PREFETCH=0` turns it off): idle workers, and the caller while it waits, pull queued memory into the caches 8 KB at a time. CPU blocks queue the next decode step's weights (`CpuBackend.PrefetchNext`).
+- **One parallel region per step** for one-token calls: MoE experts (contiguous row ranges over gate/up, then down, with per-expert ready flags and the weighted sum in selection order), FFN gate + up + SiLU + down activations (`CpuMatMul.GateUpSilu`), and q/k/v (`ComputeOne`).
+- **Grouped decode attention**: the query heads of a KV head share each fp16 to fp32 conversion of the K and V rows.
+- **Vectorized Q8_K quantization** (max search and narrowing).
+
+Before / after (474-token prompt, 128 tokens, medians of 3 alternating runs). Another agent ran 30B / 8B benchmarks and GPU tests throughout, so runs flagged as overlapping were re-run, and the spread is larger than usual:
+
+| Setup | Prefill before | Prefill after | Decode before | Decode after |
+|---|---|---|---|---|
+| 30B `--hog 12` | 145.9 | 143.3 | 18.37 | 20.16 |
+| 30B CPU | 37.9 | 37.7 | 12.81 | 13.17 |
+| 8B CPU | 22.8 | 28.5 | 5.98 | 6.26 |
+| 8B `--hog 12` | 387.7 | 406.3 | 9.50 | 9.47 |
+| 8B full GPU | 591.1 | 595.7 | 73.81 | 73.95 |
+| 30B full GPU | 195.8 | 194.5 | 60.03 | 60.61 |
+
+30B full GPU had only one clean pair; the other runs overlapped another agent's GPU tests.
+
+The `--hog 12` MoE gain (about +10%) is the warmer. The dense and CPU-only cases are within noise: they stream every weight once per token, close to the measured bandwidth, so there is little idle time to fill. llama.cpp CPU (llama-bench, 8 threads, measured in the previous pass): 8B tg128 6.8, 30B tg128 14.7. The remaining gap to it is about 7% on 30B.
+
+Parity: `dllm parity` gives identical reports before and after for 8B CPU (batch 1 and 256), 30B CPU (batch 1) and 30B `--hog 12` (batch 1). Batch 1 runs every position through the new one-token paths. For example, 30B: top-1 97.64%, mean KL 6.8e-3.

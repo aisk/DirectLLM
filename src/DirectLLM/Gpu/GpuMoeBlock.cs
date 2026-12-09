@@ -253,8 +253,14 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         ExpertMissPolicy policy = n == 1 ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
         bool needNorm = mode == ExpertMode.Cpu || (mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
         ulong normBytes = (ulong)n * (ulong)nEmbd * 4;
-        ulong routeFence = SubmitRouteReadback(n, needNorm, table: null, hidden: false);
+        // Decode with CPU experts: the idle workers warm the caches with this layer's predicted experts while the
+        // GPU runs, and this layer leaves the next one its input for the same.
+        ExpertWarmer? warmer = n == 1 && mode == ExpertMode.Cpu ? _m.Warmer : null;
+        bool remember = warmer is not null && Layer + 1 < _m.GpuLayers;
+        ulong routeFence = SubmitRouteReadback(n, needNorm, table: null, hidden: remember);
+        warmer?.Start(Layer, _experts);
         long tp = ReadRoute(routeFence, n);
+        warmer?.Score(Layer, _plan.Experts);
 
         // Resolve every distinct expert to a slot, or to the CPU.
         int cpuExperts = 0;
@@ -332,9 +338,15 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             long t1 = CpuProfiler.Start();
             _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
             CpuProfiler.Stop("moe.cpu-experts", t1);
+            warmer?.Stop();
             Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
             extra = _m.Extra.Slice(0, normBytes);
             _m.Stats.CpuExperts += cpuExperts;
+            if (remember)
+            {
+                // Every expert ran on the CPU: residual + o is exactly the next layer's input.
+                warmer!.Remember(Layer, (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Hidden), o);
+            }
         }
         kr.MoeCombine(_m.Down, _m.Weights, _m.Table, extra, _b.Hidden, n, nEmbd, k);
         hidden.MarkOnDevice(_b);
@@ -358,14 +370,23 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
         MoeReadbackLayout rb = _m.ReadbackLayout;
         ExpertStore? store = _m.Store;
         bool lookahead = store is not null && store.PrefetchActive && Layer + 1 < c.LayerCount;
-        ulong routeFence = SubmitRouteReadback(n, norm: true, table, hidden: lookahead);
+        ExpertWarmer? warmer = _m.Warmer;
+        bool remember = warmer is not null && Layer + 1 < _m.GpuLayers;
+        ulong routeFence = SubmitRouteReadback(n, norm: true, table, hidden: lookahead || remember);
         long ts = CpuProfiler.Start();
         RecordExperts(_m.Cache!.Pages, table, n, gemm: false, tiles: 0, bm: 0);
         CpuProfiler.Stop("moe.record-experts", ts);
         ts = CpuProfiler.Start();
         _b.Submit("moe experts");
         CpuProfiler.Stop("moe.submit-experts", ts);
+        warmer?.Start(Layer, _experts, _m.InVram);
         ReadRoute(routeFence, n);
+        warmer?.Score(Layer, _plan.Experts);
+        if (remember)
+        {
+            // Only the misses run on the CPU, so the residual alone predicts the next layer.
+            warmer!.Remember(Layer, (float*)(_m.Readback.MappedPointer + rb.Hidden), null);
+        }
         uint* gpuTable = (uint*)(_m.Readback.MappedPointer + rb.Table);
 
         // The GPU's table decides what it computed; the LRU only learns the uses (recency).
@@ -422,6 +443,7 @@ public sealed unsafe class GpuMoeBlock : IBlockExecutor
             long t1 = CpuProfiler.Start();
             _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
             CpuProfiler.Stop("moe.cpu-experts", t1);
+            warmer?.Stop();
             // The previous layer's combine, the last reader of Extra, ran before the route fence.
             Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
             extra = _m.Extra.Slice(0, normBytes);

@@ -2,6 +2,22 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Cpu;
 
+/// <summary>The weight-reading steps of a CPU layer in forward order (<see cref="CpuBackend.PrefetchNext"/>).</summary>
+public enum CpuStep
+{
+    /// <summary>Attention q, k, v.</summary>
+    AttnIn,
+
+    /// <summary>Attention output.</summary>
+    AttnOut,
+
+    /// <summary>FFN gate and up, or the MoE router.</summary>
+    FfnIn,
+
+    /// <summary>FFN down (none for MoE: the routed experts are known only after the router).</summary>
+    FfnOut,
+}
+
 /// <summary>State shared by the CPU blocks of one model: the worker pool, the matmul activation buffer and scratch.
 /// Blocks run one at a time, so one set of scratch buffers serves every layer.</summary>
 public sealed unsafe class CpuBackend : IDisposable
@@ -11,6 +27,7 @@ public sealed unsafe class CpuBackend : IDisposable
     public CpuMatMul MatMul { get; }
 
     private readonly Dictionary<string, NativeBuffer> _scratch = new();
+    private readonly Dictionary<(int Layer, CpuStep Step), WeightRef[]> _steps = new();
     private readonly NativeBuffer _rope = new();
     private int _ropePos0 = -1, _ropeCount;
 
@@ -19,6 +36,45 @@ public sealed unsafe class CpuBackend : IDisposable
         Config = config;
         Pool = new CpuThreadPool(threads);
         MatMul = new CpuMatMul(Pool);
+    }
+
+    /// <summary>Whether idle threads prefetch the weights of the next decode step (DLLM_CPU_PREFETCH=0 turns it
+    /// off; <see cref="CpuThreadPool.QueuePrefetch"/>).</summary>
+    public static bool IdlePrefetch { get; set; } = EnvKnobs.CpuPrefetch;
+
+    /// <summary>Most bytes queued for idle prefetch at once: half the last-level cache, so the prefetched weights
+    /// survive until their step streams the rest.</summary>
+    public static long PrefetchBudget { get; } = (CpuTopology.LastLevelCacheBytes() ?? 8 << 20) / 2;
+
+    /// <summary>Registers the weights a block reads in <paramref name="step"/> of <paramref name="layer"/>.</summary>
+    public void RegisterStep(int layer, CpuStep step, params WeightRef[] weights) => _steps[(layer, step)] = weights;
+
+    /// <summary>Decode, before <paramref name="layer"/> runs <paramref name="step"/>: queues the weights of the next
+    /// registered step (in this layer, else the first of the next layer) for idle prefetch, replacing the queue.</summary>
+    public void PrefetchNext(int layer, CpuStep step)
+    {
+        if (!IdlePrefetch)
+        {
+            return;
+        }
+        Pool.ClearPrefetch();
+        for (int l = layer; l <= layer + 1; l++)
+        {
+            for (CpuStep s = l == layer ? step + 1 : CpuStep.AttnIn; s <= CpuStep.FfnOut; s++)
+            {
+                if (_steps.TryGetValue((l, s), out WeightRef[]? weights))
+                {
+                    long budget = PrefetchBudget;
+                    foreach (WeightRef w in weights)
+                    {
+                        long bytes = Math.Min(w.ByteSize, budget);
+                        Pool.QueuePrefetch(w.Data, bytes);
+                        budget -= bytes;
+                    }
+                    return;
+                }
+            }
+        }
     }
 
     /// <summary>A named scratch buffer of at least <paramref name="floats"/> floats.</summary>

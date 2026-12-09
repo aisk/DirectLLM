@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
@@ -16,6 +17,9 @@ namespace DirectLLM.Cpu;
 public sealed unsafe class CpuExpertCompute
 {
     private const int UnitRows = 64;
+
+    /// <summary>One-token calls take the single-region decode path (false: the batched path; tests compare them).</summary>
+    public static bool UseDecodePath { get; set; } = true;
 
     private readonly CpuBackend _b;
     private (int E, int R0, int R1)[] _units = [];
@@ -41,6 +45,7 @@ public sealed unsafe class CpuExpertCompute
         _swigluItem = SwigluItem;
         _downUnit = DownUnit;
         _combineRange = CombineRange;
+        _decodeJob = DecodeWorker;
     }
 
     /// <summary>Computes the planned pairs of <paramref name="plan"/> for the normalized input
@@ -103,6 +108,12 @@ public sealed unsafe class CpuExpertCompute
         _k = k;
         _out = output;
         _accumulate = accumulate;
+        if (n == 1 && plan.PlannedPairs == plan.DistinctCount && UseDecodePath)
+        {
+            RunDecode(x);
+            _plan = null;
+            return;
+        }
 
         // Gate and up: units over (expert, rows of [gate | up]). CpuMatMul.Quantize reuses one buffer, so when the
         // two types need different activation formats the up activations are copied aside first.
@@ -237,6 +248,225 @@ public sealed unsafe class CpuExpertCompute
         }
     }
 
+    // ------------------------------------------------------------------ decode (one token)
+    //
+    // One parallel region per call. The rows of [gate_0 | up_0 | gate_1 | up_1 | ...] and then of
+    // [down_0 | down_1 | ...] are split into one contiguous range per worker (contiguous streams use DRAM better
+    // than interleaved units). The worker that finishes an expert's last gate/up rows applies SiLU * up and
+    // quantizes the result for the down matrix; down rows wait for their expert; the weighted sum (in selection
+    // order, as in CombineRange) waits for every down row. The arithmetic is the same as the batched path.
+
+    private int _decodeE;
+    private int[] _remaining = [];
+    private int[] _ready = [];
+    private int[] _pairOf = [];
+    private int _downDone, _callId;
+    private volatile bool _abort;
+    private readonly CpuThreadPool.Job _decodeJob;
+
+    private void RunDecode(float* x)
+    {
+        MoePlan plan = _plan!;
+        int e = plan.DistinctCount, nff = _nff, nEmbd = _nEmbd;
+        _decodeE = e;
+        if (_remaining.Length < e)
+        {
+            _remaining = new int[e];
+            _ready = new int[e];
+            _pairOf = new int[e];
+        }
+        for (int i = 0; i < e; i++)
+        {
+            _remaining[i] = 2 * nff;
+            _pairOf[i] = _order[_startOf[i]];
+        }
+        _callId++;
+        _downDone = 0;
+        _abort = false;
+        GgmlType gateAct = ActivationQuant.VecDotType(_gateType), upAct = ActivationQuant.VecDotType(_upType);
+        if (gateAct != upAct)
+        {
+            byte* q = _b.MatMul.Quantize(_upType, x, 1, nEmbd, out _arbUp);
+            byte* copy = (byte*)_b.Scratch("moe_act_up", (_arbUp + 3) / 4);
+            Buffer.MemoryCopy(q, copy, _arbUp, _arbUp);
+            _actUp = copy;
+            _actGate = _b.MatMul.Quantize(_gateType, x, 1, nEmbd, out _arbGate);
+        }
+        else
+        {
+            _actGate = _b.MatMul.Quantize(_gateType, x, 1, nEmbd, out _arbGate);
+            _actUp = _actGate;
+            _arbUp = _arbGate;
+        }
+        _arbDown = ActivationQuant.RowBytes(ActivationQuant.VecDotType(_downType), nff);
+        _actDown = (byte*)_b.Scratch("moe_act_down", (e * _arbDown + 3) / 4);
+        _b.Pool.Run(_decodeJob);
+    }
+
+    private void DecodeWorker(int w, int nw)
+    {
+        try
+        {
+            DecodeWork(w, nw);
+        }
+        catch
+        {
+            _abort = true;
+            throw;
+        }
+    }
+
+    private void DecodeWork(int w, int nw)
+    {
+        int e = _decodeE, nff = _nff, nEmbd = _nEmbd;
+        int call = _callId;
+        GgmlType downAct = ActivationQuant.VecDotType(_downType);
+
+        // Gate and up rows.
+        (int a0, int a1) = CpuThreadPool.Split(2 * e * nff, w, nw);
+        while (a0 < a1)
+        {
+            int seg = a0 / nff;
+            int r0 = a0 - seg * nff;
+            int r1 = Math.Min(nff, r0 + (a1 - a0));
+            int i = seg >> 1;
+            int ex = _experts[i];
+            bool isUp = (seg & 1) != 0;
+            GgmlType type = isUp ? _upType : _gateType;
+            long rowBytes = isUp ? _upRowBytes : _gateRowBytes;
+            byte* wrow = (isUp ? (byte*)_up[ex] : (byte*)_gate[ex]) + r0 * rowBytes;
+            byte* act = isUp ? _actUp : _actGate;
+            float* dst = (isUp ? _u : _g) + (long)i * nff;
+            for (int r = r0; r < r1; r++, wrow += rowBytes)
+            {
+                dst[r] = VecDot.Dot(type, wrow, act, nEmbd);
+            }
+            a0 += r1 - r0;
+            if (Interlocked.Add(ref _remaining[i], -(r1 - r0)) == 0)
+            {
+                // Last rows of expert i: SiLU(gate) * up, quantized for the down matrix.
+                float* g = _g + (long)i * nff;
+                CpuOps.SiluMul(g, _u + (long)i * nff, nff);
+                ActivationQuant.QuantizeRow(downAct, g, _actDown + i * _arbDown, nff);
+                Volatile.Write(ref _ready[i], call);
+            }
+        }
+
+        // Down rows.
+        (a0, a1) = CpuThreadPool.Split(e * nEmbd, w, nw);
+        int done = a1 - a0;
+        while (a0 < a1)
+        {
+            int i = a0 / nEmbd;
+            int r0 = a0 - i * nEmbd;
+            int r1 = Math.Min(nEmbd, r0 + (a1 - a0));
+            SpinUntil(ref _ready[i], call);
+            byte* wrow = (byte*)_down[_experts[i]] + r0 * _downRowBytes;
+            byte* act = _actDown + i * _arbDown;
+            float* dst = _d + (long)i * nEmbd;
+            for (int r = r0; r < r1; r++, wrow += _downRowBytes)
+            {
+                dst[r] = VecDot.Dot(_downType, wrow, act, nff);
+            }
+            a0 += r1 - r0;
+        }
+        Interlocked.Add(ref _downDone, done);
+
+        // Weighted sum in selection order (the same arithmetic as CombineRange), over 8-float column ranges.
+        for (int spins = 0; Volatile.Read(ref _downDone) != e * nEmbd; spins++)
+        {
+            if (_abort)
+            {
+                return;
+            }
+            Backoff(spins);
+        }
+        (int c0, int c1) = CpuThreadPool.Split(nEmbd / 8, w, nw);
+        c0 *= 8;
+        c1 = w == nw - 1 ? nEmbd : c1 * 8;
+        if (c0 < c1)
+        {
+            CombineDecode(c0, c1);
+        }
+    }
+
+    private void SpinUntil(ref int flag, int value)
+    {
+        for (int spins = 0; Volatile.Read(ref flag) != value; spins++)
+        {
+            if (_abort)
+            {
+                throw new OperationCanceledException("another CPU worker failed");
+            }
+            Backoff(spins);
+        }
+    }
+
+    // Waits are short (one expert's rows); past a few thousand spins the worker being waited for is probably
+    // descheduled (an oversubscribed machine), so give it the time slice.
+    private static void Backoff(int spins)
+    {
+        if (spins < 4096)
+        {
+            Thread.SpinWait(4);
+        }
+        else
+        {
+            Thread.Yield();
+        }
+    }
+
+    private void CombineDecode(int c0, int c1)
+    {
+        MoePlan plan = _plan!;
+        int k = _k, nEmbd = _nEmbd;
+        float* ot = _out;
+        bool first = !_accumulate;
+        for (int j = 0; j < k; j++)
+        {
+            if (!plan.IsPlanned(j))
+            {
+                continue;
+            }
+            int i = 0;
+            while (_pairOf[i] != j)
+            {
+                i++;
+            }
+            float w = _weights[j];
+            float* dp = _d + (long)i * nEmbd;
+            Vector256<float> vw = Vector256.Create(w);
+            int c = c0;
+            if (first)
+            {
+                for (; c + 8 <= c1; c += 8)
+                {
+                    (Vector256.Load(dp + c) * vw).Store(ot + c);
+                }
+                for (; c < c1; c++)
+                {
+                    ot[c] = dp[c] * w;
+                }
+                first = false;
+            }
+            else
+            {
+                for (; c + 8 <= c1; c += 8)
+                {
+                    (Vector256.Load(ot + c) + Vector256.Load(dp + c) * vw).Store(ot + c);
+                }
+                for (; c < c1; c++)
+                {
+                    ot[c] += dp[c] * w;
+                }
+            }
+        }
+        if (first)
+        {
+            new Span<float>(ot + c0, c1 - c0).Clear();
+        }
+    }
+
     private void EnsureUnits(int count)
     {
         if (_units.Length < count)
@@ -277,6 +507,7 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
         _norm = CpuBlockUtil.F32Vector(f, p + c.FfnNormName, c.EmbeddingLength);
         _router = CpuBlockUtil.Weight(f, p + "ffn_gate_inp.weight");
         CpuBlockUtil.Check(_router, c.EmbeddingLength, c.ExpertCount);
+        backend.RegisterStep(layer, CpuStep.FfnIn, _router);
         var mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
         _store = store;
         _stats = stats ?? store?.Stats;
@@ -311,10 +542,17 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
             _weights = new float[n * k];
         }
 
+        long t0 = CpuProfiler.Start();
+        if (n == 1)
+        {
+            // The experts are known only after the router: idle threads fetch the next layer's attention meanwhile.
+            _b.PrefetchNext(Layer, CpuStep.FfnIn);
+        }
         CpuBlockUtil.NormRows(_b.Pool, x, _norm, norm, n, nEmbd, c.RmsEps);
         _b.MatMul.Run(_router, norm, n, logits);
         MoeRouting.Route(logits, n, nExp, k, _ids, _weights, Layer);
         _plan.Build(_ids, n, k, nExp);
+        CpuProfiler.Stop("moe.route", t0);
         if (Layer == 0)
         {
             _store?.BeginStep(n);
@@ -330,7 +568,9 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
         try
         {
             _experts.Acquire(_plan.Experts, scan: n >= ScanMinTokens);
+            t0 = CpuProfiler.Start();
             _compute.Run(norm, _plan, _weights, _experts, o);
+            CpuProfiler.Stop("moe.experts", t0);
         }
         finally
         {

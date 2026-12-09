@@ -35,7 +35,8 @@ src/DirectLLM/                 the engine (classlib)
   Gguf/       DirectLLM.Gguf       GgufFile (memory-mapped reader, validated tensor table), GgmlType, block geometry
   Quant/      DirectLLM.Quant      scalar reference dequant, activation quantization (Q8_0 / Q8_K), fp16 / bf16
   Cpu/        DirectLLM.Cpu        AVX2 VecDot / VecDotX4, CpuMatMul, CpuAttention, CpuOps, thread pool, topology,
-                                   CPU blocks (attention, FFN, MoE, embedding, head), CpuExpertCompute, CpuProfiler
+                                   CPU blocks (attention, FFN, MoE, embedding, head), CpuExpertCompute, ExpertWarmer
+                                   (predicted-expert prefetch beside GPU layers), CpuProfiler
   Gpu/        DirectLLM.Gpu        GpuDevice (partial files: lifecycle, resources, dispatch, submit, transfers, timing,
                                    memory/hog, Dml), GpuBuffer/GpuArena, ShaderCompiler, ComputeKernel, GpuKernels,
                                    GpuBackend, GPU blocks, MoE (GpuMoeBlock, GpuMoeShared, GpuExpertCache,
@@ -55,6 +56,7 @@ src/DirectLLM.Server/          OpenAI-compatible HTTP server (ASP.NET Core minim
 src/DirectLLM.Cli/             dllm (System.CommandLine); CliOptions maps flags to EngineOptions / SamplingOptions
 tools/GpuSpike/                phase 0 GPU measurements (matvec variants, upload, DML vs own GEMM)
 tools/GpuBench/                kernel benchmark on Qwen3-8B shapes (matvec GB/s, GEMM TFLOPS)
+tools/CpuBench/                CPU decode benchmark: DRAM bandwidth, one-token MoE layer, dense layer matvecs
 tests/DirectLLM.Tests/         engine tests; TestSupport/ holds the shared helpers
 tests/DirectLLM.Server.Tests/  server tests
 ```
@@ -261,7 +263,7 @@ The pieces are shared by both devices:
 - run, chat, serve and parity take the device options. `plan` takes them too, plus `--threads`: every option `ToEngineOptions` reads is declared, because an undeclared option reads as default(T). `plan --backend gpu` without a hardware adapter prints an error; `plan` with auto prints the CPU-only plan on a machine without a GPU. The README has the option table.
 
 ## Environment knobs
-Every `DLLM_*` variable is parsed once in `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`). Its class summary and `EnvKnobs.All` are the reference table, and the README copies them. The runtime knobs cover profiling (`DLLM_PROFILE`, `DLLM_PROFILE_GPU`), submission (`DLLM_GPU_DECODE_LAYERS_PER_SUBMIT`, `DLLM_GPU_FRAMES`, `DLLM_GPU_FRAME_SPIN_US`), the GEMM tile choice (`DLLM_GPU_COMPUTE_UNITS`), DirectML attention (`DLLM_DML_ATTENTION`: auto / on / off, or a minimum key count), the prefill stream's minimum batch (`DLLM_PREFILL_STREAM_MIN_TOKENS`), the expert cache and I/O (`DLLM_EXPERT_PER_LAYER`, `DLLM_EXPERT_IO`), tracing (`DLLM_TRACE`) and the server key (`DLLM_API_KEY`). The test knobs are `DLLM_SLOW_TESTS`, `DLLM_NO_GPU`, `DLLM_MODELS_DIR` and `DLLM_LLAMA_BIN`.
+Every `DLLM_*` variable is parsed once in `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`). Its class summary and `EnvKnobs.All` are the reference table, and the README copies them. The runtime knobs cover profiling (`DLLM_PROFILE`, `DLLM_PROFILE_GPU`), submission (`DLLM_GPU_DECODE_LAYERS_PER_SUBMIT`, `DLLM_GPU_FRAMES`, `DLLM_GPU_FRAME_SPIN_US`), the GEMM tile choice (`DLLM_GPU_COMPUTE_UNITS`), DirectML attention (`DLLM_DML_ATTENTION`: auto / on / off, or a minimum key count), the prefill stream's minimum batch (`DLLM_PREFILL_STREAM_MIN_TOKENS`), the expert cache and I/O (`DLLM_EXPERT_PER_LAYER`, `DLLM_EXPERT_IO`), the CPU idle prefetch (`DLLM_CPU_PREFETCH`), tracing (`DLLM_TRACE`) and the server key (`DLLM_API_KEY`). The test knobs are `DLLM_SLOW_TESTS`, `DLLM_NO_GPU`, `DLLM_MODELS_DIR` and `DLLM_LLAMA_BIN`.
 
 ## Testing
 Tests are xUnit with `Xunit.SkippableFact`. Tests that need something the machine lacks skip with a reason:
@@ -300,12 +302,12 @@ These are all the current numbers in one place. Machine: RX 6800 16 GB, Ryzen 7 
 | Qwen3-8B Q4_K_M | CPU only | 29 | 6.3 | 474-token prompt, 128 tokens |
 | Qwen3-30B-A3B Q4_K_M | default (VRAM expert cache, mmap) | 209-240 | 70.3 (est. 73.6); 54-61 | 256 tokens; second figure after a 903-token prompt on a shared machine |
 | Qwen3-30B-A3B Q4_K_M | `--hog 8` (about an 8 GB card) | 173 | 41.0 (est. 38.3); 26-28 | same two conditions |
-| Qwen3-30B-A3B Q4_K_M | `--hog 12` (experts on the CPU, 203 prefill-only VRAM slots) | 138 | 20.4 (est. 23.1) | 474-token prompt, 128 tokens; without the prefill slots: 57 and 20.6 |
+| Qwen3-30B-A3B Q4_K_M | `--hog 12` (experts on the CPU, 203 prefill-only VRAM slots) | 143 | 20.2 (est. 23.1) | 474-token prompt, 128 tokens; median of 3 on a shared machine (18.4 without the expert warmer) |
 | Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 8G` | 5.6 | 5.05 (est. 7.0) | 128-token prompt; 65 MiB SSD reads/token |
 | Qwen3-30B-A3B Q4_K_M | `--hog 12 --backend gpu --ram-budget 4G` | 5.6 | 1.61 (est. 2.0) | 128-token prompt; 268 MiB SSD reads/token, SSD-bound |
 | Qwen3-30B-A3B Q4_K_M | `--backend cpu --ram-budget 8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |
-| Qwen3-30B-A3B Q4_K_M | CPU only | 40 | 13.7 | 474-token prompt, 128 tokens |
-| Qwen3.5-0.8B Q8_0 | CPU only (the only option) | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark; llama-bench at the same time: pp474 172 ± 57, tg128 19 ± 7 |
+| Qwen3-30B-A3B Q4_K_M | CPU only | 38-40 | 13.2-13.7 | 474-token prompt, 128 tokens |
+| Qwen3.5-0.8B Q8_0 | CPU only | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark; llama-bench at the same time: pp474 172 ± 57, tg128 19 ± 7 |
 
 With the same 474-token prompt and 128 tokens, all on the GPU:
 - Qwen3-8B: 600 prefill, 74.2 decode.
@@ -332,7 +334,7 @@ Kernel-level numbers (RX 6800):
 - The route readback still costs one sync per Cache-mode MoE layer.
 - Resident prefill reads the ids back to build per-expert token lists.
 - Decode attention is latency-bound (about 24-39 µs per layer).
-- CPU expert calls bound the `--hog` cases.
+- CPU expert calls bound the `--hog` cases. They run at 31-32 GB/s of about 34 GB/s measured streaming bandwidth once the pages are mapped; the expert warmer hides part of the rest behind the GPU phase.
 
 **Tiers:**
 - The arena is not locked in memory, so Windows may page it out under pressure.

@@ -160,8 +160,15 @@ public static class Program
                     Console.Error.WriteLine($"  {id,6} {logits[id],9:F4} logp {lp[id],8:F4} '{Encoding.UTF8.GetString(engine.Tokenizer.TokenBytes(id))}'");
                 }
             }
+            string? prefillProfile = null;
             foreach (TokenPiece piece in session.Generate(tokens, sampling, gen, ct))
             {
+                if (prefillProfile is null && DirectLLM.Cpu.CpuProfiler.Enabled)
+                {
+                    // The first piece comes right after the prompt: report prefill and decode separately.
+                    prefillProfile = DirectLLM.Cpu.CpuProfiler.Report();
+                    DirectLLM.Cpu.CpuProfiler.Reset();
+                }
                 Console.Write(piece.Text);
             }
             Console.WriteLine();
@@ -172,6 +179,12 @@ public static class Program
             }
             if (DirectLLM.Cpu.CpuProfiler.Enabled)
             {
+                if (prefillProfile is not null)
+                {
+                    Console.Error.WriteLine("profile, prompt and first token:");
+                    Console.Error.WriteLine(prefillProfile);
+                    Console.Error.WriteLine("profile, decode:");
+                }
                 Console.Error.WriteLine(DirectLLM.Cpu.CpuProfiler.Report());
             }
             return Task.FromResult(0);
