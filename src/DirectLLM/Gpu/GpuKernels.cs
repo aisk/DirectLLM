@@ -46,7 +46,7 @@ public sealed class GpuKernels
     private enum KernelId
     {
         MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
-        MoeCombine, MoeMap,
+        MoeCombine, MoeMap, AttnMask,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -84,6 +84,7 @@ public sealed class GpuKernels
         KernelId.MoeSwiglu => _gpu.GetKernel("moe_swiglu.hlsl", Defines(("SPLIT", k.A))),
         KernelId.MoeCombine => _gpu.GetKernel("moe_combine.hlsl"),
         KernelId.MoeMap => _gpu.GetKernel("moe_map.hlsl"),
+        KernelId.AttnMask => _gpu.GetKernel("attn_mask.hlsl"),
         _ => throw new ArgumentOutOfRangeException(nameof(k)),
     };
 
@@ -102,6 +103,9 @@ public sealed class GpuKernels
     /// groups per thread group) for (type, n_in, n_out); n_in is negated for the expert matvec. Null = the
     /// built-in <see cref="MatVecShape"/>.</summary>
     public Func<GgmlType, int, int, (int Tpr, int Nr, int Rpg)?>? MatVecShapeOverride { get; set; }
+
+    /// <summary>Tuning hook (GpuBench): overrides the GEMM tile (BM, BN) for (m, n_out, n_in). Null = built-in.</summary>
+    public Func<int, int, int, (int Bm, int Bn)?>? GemmTileOverride { get; set; }
 
     private static readonly string[] MatVecFiles =
         ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl"];
@@ -196,6 +200,10 @@ public sealed class GpuKernels
         (_, _, int wtype) = MatVecInfo(type);
         int bm = m <= 16 ? 16 : m <= 32 ? 32 : 64;
         int bn = m <= 32 ? 64 : 128;
+        if (GemmTileOverride?.Invoke(m, nOut, nIn) is (int obm, int obn))
+        {
+            (bm, bn) = (obm, obn);
+        }
         ComputeKernel kernel = Kernel(KernelId.Gemm, wtype, bm, bn, accumulate ? 1 : 0);
         uint gx = (uint)((nOut + bn - 1) / bn);
         uint gy = (uint)((m + bm - 1) / bm);
@@ -295,6 +303,10 @@ public sealed class GpuKernels
     /// single command list runs long enough to trip TDR or stall the desktop.</summary>
     public long AttentionWorkBudget { get; set; } = DefaultAttentionWorkBudget;
 
+    /// <summary>Prototype: prefill attention passes that <see cref="Gpu.DmlAttention.Applies"/> to go through
+    /// DirectML MultiheadAttention instead of the own split-K kernel (null = off, the default).</summary>
+    public DmlAttention? DmlAttention { get; set; }
+
     /// <summary>Number of attention passes the last <see cref="Attention"/> call recorded (for tests).</summary>
     public int LastAttentionPasses { get; private set; }
 
@@ -379,6 +391,21 @@ public sealed class GpuKernels
         output.Require((ulong)n * qDim * 4, "attention out");
         GpuBufferRange part = partials.Require(AttentionPartialBytes(n * nHead * chunks, hd), "attention partials")
             .Slice(0, AttentionPartialBytes(n * nHead * chunks, hd));
+        if (DmlAttention is { } dml && dml.Applies(n, pos0))
+        {
+            (int rows, int keys) = dml.Shape(n, pos0, q.Length / (qDim * 4), Math.Min(kCache.Length, vCache.Length) / (kvDim * 2));
+            if ((ulong)rows * qDim * 4 <= output.Length)
+            {
+                using GpuDevice.TimingScope dmlRegion = Region("attention.dml");
+                GpuBuffer mask = dml.Mask(rows, keys);
+                uint total = (uint)(((long)rows * keys / 4 + 255) / 256);
+                uint mx = Math.Min(total, 65535u);
+                _gpu.Dispatch(Kernel(KernelId.AttnMask), mx, (total + mx - 1) / mx, 1,
+                    [(uint)rows, (uint)keys, (uint)pos0, mx], [], [mask.Slice(0, (ulong)rows * (ulong)keys * 4)]);
+                dml.Record(q, kCache, vCache, output, mask, rows, keys);
+                return;
+            }
+        }
         float scale = 1.0f / MathF.Sqrt(hd);
         using GpuDevice.TimingScope region = Region("attention");
         _gpu.Dispatch(Kernel(KernelId.Attn, hd), (uint)nHead, (uint)chunks, (uint)n,

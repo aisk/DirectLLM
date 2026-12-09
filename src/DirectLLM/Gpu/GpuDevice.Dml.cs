@@ -20,6 +20,9 @@ public sealed unsafe partial class GpuDevice
 
     public bool HasDml => _dml is not null;
 
+    /// <summary>Size of one descriptor in the DirectML descriptor heap.</summary>
+    public uint DmlDescriptorIncrement => _descriptorIncrement;
+
     /// <summary>Constructor part: the descriptor increment and, with <see cref="GpuDeviceOptions.EnableDirectML"/>,
     /// the DirectML device, its command recorder and the shader-visible descriptor heap of its binding tables.
     /// Nothing DirectML is created when it is off. The outputs are the readonly fields themselves, so whatever was

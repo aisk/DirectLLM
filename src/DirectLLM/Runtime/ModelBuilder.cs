@@ -109,7 +109,11 @@ public static class ModelBuilder
         Action<string> log = options.Log ?? (_ => { });
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         PlacementOptions po = options.Placement;
-        var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = po.AdapterIndex });
+        var device = new GpuDevice(new GpuDeviceOptions
+        {
+            AdapterIndex = po.AdapterIndex, EnableDirectML = EnvKnobs.DmlAttentionMinKeys > 0,
+            DmlDescriptorCapacity = EnvKnobs.DmlAttentionMinKeys > 0 ? 1 << 18 : 4096,
+        });
         IDisposable? hog = null;
         GpuBackend? gpu = null;
         CpuBackend? cpu = null;

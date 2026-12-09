@@ -6,15 +6,37 @@ using DirectLLM.Gpu;
 // and prefill GEMM TFLOPS. Times whole regions of many back-to-back dispatches
 // (no per-kernel profiling barriers). Usage:
 //   dotnet run -c Release --project tools/GpuBench -- [matvec] [gemm] [--m 512] [--types Q4_K,Q6_K]
+// DirectML vs own kernels (DmlBench): [dmlinfo] [dmllinear --ms 1,128,512 --models 0.6B,8B,30B-A3B --fp16io --all] [dmlint4]
+//   [dmlmha --attn 512,0] [dmlrecord]
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
 var sections = args.Where(a => !a.StartsWith("--")).ToHashSet();
 int gemmM = 512;
+int[] dmlMs = [1, 128, 512];
+string[] dmlModels = ["0.6B", "8B", "30B-A3B"];
+var attn = new List<(int N, int Pos0)>();
 GgmlType[] types = [GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q8_0, GgmlType.F16];
 for (int i = 0; i < args.Length; i++)
 {
     if (args[i] == "--m")
     {
         gemmM = int.Parse(args[++i]);
+    }
+    else if (args[i] == "--ms")
+    {
+        dmlMs = args[++i].Split(',').Select(int.Parse).ToArray();
+    }
+    else if (args[i] == "--models")
+    {
+        dmlModels = args[++i].Split(',');
+    }
+    else if (args[i] == "--attn")
+    {
+        // --attn n,pos0[;n,pos0...]
+        foreach (string pair in args[++i].Split(';'))
+        {
+            int[] a = pair.Split(',').Select(int.Parse).ToArray();
+            attn.Add((a[0], a[1]));
+        }
     }
     else if (args[i] == "--types")
     {
@@ -26,7 +48,10 @@ if (sections.Count == 0)
     sections = ["matvec", "gemm"];
 }
 
-using var gpu = new GpuDevice(new GpuDeviceOptions { AdapterIndex = -1 });
+using var gpu = new GpuDevice(new GpuDeviceOptions
+{
+    AdapterIndex = -1, EnableDirectML = sections.Any(s => s.StartsWith("dml")),
+});
 var kernels = new GpuKernels(gpu);
 if (Environment.GetEnvironmentVariable("BENCH_MV") is string mv)
 {
@@ -34,6 +59,12 @@ if (Environment.GetEnvironmentVariable("BENCH_MV") is string mv)
     // BENCH_MV=tpr,nr,rpg[,tpr2,nr2,rpg2]: the second triple applies to Q6_K (expert down).
     kernels.MatVecShapeOverride = (t, nIn, nOut) =>
         t == GgmlType.Q6_K && v.Length > 3 ? (v[3], v[4], v[5]) : (v[0], v[1], v[2]);
+}
+if (Environment.GetEnvironmentVariable("BENCH_GEMM_TILE") is string gt)
+{
+    // BENCH_GEMM_TILE=bm,bn: fixed GEMM tile for every shape.
+    int[] v = gt.Split(',').Select(int.Parse).ToArray();
+    kernels.GemmTileOverride = (m, nOut, nIn) => (v[0], v[1]);
 }
 var rng = new Random(1);
 Console.WriteLine($"# {gpu.AdapterName}");
@@ -86,6 +117,31 @@ double TimeRegion(Action record, int reps)
     }
     samples.Sort();
     return samples[samples.Count / 2];
+}
+
+var dmlBench = new DmlBench(gpu, kernels, TimeRegion);
+if (sections.Contains("dmlinfo"))
+{
+    dmlBench.Info();
+}
+if (sections.Contains("dmlint4"))
+{
+    dmlBench.Int4Layout();
+}
+if (sections.Contains("dmllinear"))
+{
+    dmlBench.Linear(dmlMs, dmlModels, args.Contains("--fp16io"), args.Contains("--all"));
+}
+if (sections.Contains("dmlmha"))
+{
+    foreach ((int n, int pos0) in attn.Count > 0 ? attn : [(512, 0)])
+    {
+        dmlBench.Attention(n, pos0, dmlModels);
+    }
+}
+if (sections.Contains("dmlrecord"))
+{
+    dmlBench.RecordCost();
 }
 
 if (sections.Contains("sync"))

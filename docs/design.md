@@ -26,6 +26,10 @@ DirectML stays in the library, isolated and off by default:
 
 **DirectML policy (upcoming work).** The user's policy is to use DirectML on the paths where it measurably wins, and the engine's own HLSL elsewhere. The likely candidates are weights in a precision DML handles natively: F16/F32 GEMMs, or Q8_0-style block int8 through DML's int8 operators, mainly in prefill. Each candidate must be benchmarked against the own kernel on the same shapes, behind the same block seam, before it is enabled. Nothing depends on DML today.
 
+**Evaluation result** ([`reviews/dml-evaluation.md`](reviews/dml-evaluation.md)):
+- For linear layers, own kernels win or tie for every supported type. DML's int8 dequant is not fused (24 GB/s), and K-quants can't be expressed in DML.
+- DML MultiheadAttention beats the own prefill attention by about 2.5x once a pass covers 1.3K or more keys. A prototype behind `DLLM_DML_ATTENTION=<min keys>` (off by default) gains +11% to +68% prefill tok/s at 2K to 8K context.
+
 ## Module map
 ```
 src/DirectLLM/                 the engine (classlib)
@@ -38,7 +42,7 @@ src/DirectLLM/                 the engine (classlib)
                                    GpuBackend, GPU blocks, MoE (GpuMoeBlock, GpuMoeShared, GpuExpertCache,
                                    ExpertSlotLru, ExpertUploader, ExpertSlotLayout, MoeReadbackLayout), GpuModel checks
   Gpu/Shaders/                     HLSL, embedded as DirectLLM.Shaders.<file>
-  Gpu/Dml/                         DmlGemm (optional DirectML)
+  Gpu/Dml/                         optional DirectML: DmlGemm, DmlOperator, DmlLinear, DmlAttention (prototype)
   Model/      DirectLLM.Model      ModelConfig, WeightRef, the block seam (Blocks.cs), HiddenState, KvCache,
                                    Transformer (forward driver), MoE routing / plan / expert providers / stats
   Storage/    DirectLLM.Storage    HostExpertArena, ExpertFileReader (unbuffered SSD reads), ExpertStore
@@ -280,7 +284,8 @@ Kernel-level numbers (RX 6800):
 - Cold page-cache numbers for the mmap need admin rights to measure.
 
 **Next:**
-- The DirectML evaluation (see the policy above).
+- Prefill attention: an own tiled flash-attention kernel, or enable the DML prototype once the planner reserves its temporary (see the DirectML evaluation).
+- Own GEMM tile choice / split-K for small n_out at M ≤ 256 (DML F16 is 1.7-3.3x faster there).
 - Overlapped or speculative routing for Cache mode.
 - Faster prefill GEMM (register tiles, double-buffered LDS).
 - Fast-SSD measurements of prefetch.
