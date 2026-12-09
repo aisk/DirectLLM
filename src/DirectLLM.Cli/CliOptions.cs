@@ -38,8 +38,10 @@ internal static class CliOptions
     /// <summary>The device options of every command that loads a model.</summary>
     public static readonly Option[] Device = [Backend, GpuLayers, Adapter, Hog, Experts, ExpertSlots, Miss, PrefillMiss, RamBudget, Source, Prefetch];
 
-    /// <summary>The device options <c>dllm plan</c> takes (the planner ignores the backend, prefill and prefetch).</summary>
-    public static readonly Option[] Plan = [GpuLayers, Adapter, Hog, Experts, ExpertSlots, Miss, Threads, RamBudget, Source];
+    /// <summary>The options <c>dllm plan</c> takes besides the model, context and batch: every option
+    /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
+    /// the GPU and the CPU-only plan; prefill misses and prefetch do not change the plan).</summary>
+    public static readonly Option[] Plan = [.. Device, Threads];
 
     /// <summary>The sampling options (and --no-think) of run, chat and serve.</summary>
     public static readonly Option[] Sampling = [Temp, TopK, TopP, MinP, RepeatPenalty, FreqPenalty, PresencePenalty, Seed, NoThink];

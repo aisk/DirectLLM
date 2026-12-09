@@ -85,11 +85,11 @@ dllm parity    -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp
 
 ### Options
 
-**Device and placement.** `run`, `chat`, `serve` and `parity` take all of these. `plan` takes the ones marked "plan".
+**Device and placement.** `run`, `chat`, `serve`, `parity` and `plan` take all of these. The ones marked "plan" change the plan.
 
 | Option | Meaning |
 |---|---|
-| `--backend auto\|cpu\|gpu` | Where to run. Auto picks the GPU when there is one, and for MoE models only when the plan says it is faster. |
+| `--backend auto\|cpu\|gpu` | Where to run. Auto picks the GPU when there is one, and for MoE models only when the plan says it is faster. With `cpu`, `plan` prints the CPU-only plan (plan). |
 | `-ngl`, `--gpu-layers N` | Layers on the GPU, counted from the first. -1 means as many as fit (plan). |
 | `--adapter N` | DXGI adapter index. -1 means the first hardware GPU (plan). |
 | `--hog GiB` | Occupy this much VRAM first, to simulate a smaller card (plan). |
@@ -172,7 +172,7 @@ using var session = engine.CreateSession();
 await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { EnableThinking = false }))
     Console.Write(piece.Text);
 ```
-`EngineOptions.Placement` (`PlacementOptions`) holds the device and tier options. `Engine.Plan(path, options)` returns the plan without loading the weights.
+`EngineOptions.Placement` (`PlacementOptions`) holds the device and tier options; `EngineOptions.GpuLayers` and the other placement properties forward to it, so set `Placement` first in an initializer (after them it throws). `Engine.Plan(path, options)` returns the plan without loading the weights.
 
 ## Layout
 - `src/DirectLLM`: the engine.
