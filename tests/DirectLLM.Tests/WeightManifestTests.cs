@@ -109,7 +109,7 @@ public class WeightManifestGpuTests(ITestOutputHelper output)
         var log = new List<string>();
         using Engine e = Engine.Load(path, new EngineOptions
         {
-            ContextSize = 2048,
+            Context = 2048,
             Device = ComputeDevice.Gpu,
             Log = log.Add,
             Tuning = new TuningOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers, PrefillBatch = 64 },

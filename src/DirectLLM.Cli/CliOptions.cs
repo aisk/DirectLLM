@@ -12,7 +12,23 @@ internal static class CliOptions
 {
     public static readonly Option<string> Model = new("--model", "-m") { Description = "Path to a GGUF model", Required = true };
     public static readonly Option<int> Threads = new("--threads", "-t") { Description = "CPU threads (default: physical cores)" };
-    public static readonly Option<int> Ctx = new("--ctx", "-c") { Description = "Context size in tokens", DefaultValueFactory = _ => 4096 };
+    public static readonly Option<ContextSize> Ctx = new("--context", "-c")
+    {
+        Description = "Context per session: auto (the largest that costs no GPU layer and at most 10% of decode speed, 4096..32768), max (the model's trained length) or a token count such as 8192 or 32K",
+        DefaultValueFactory = _ => ContextSize.Auto,
+        CustomParser = r =>
+        {
+            try
+            {
+                return ContextSize.Parse(r.Tokens.Count > 0 ? r.Tokens[0].Value : "auto");
+            }
+            catch (ArgumentException e)
+            {
+                r.AddError($"--context: {e.Message}");
+                return ContextSize.Auto;
+            }
+        },
+    };
     public static readonly Option<int?> MaxTokens = new("--max-tokens", "-n") { Description = "Most tokens to generate per reply (default: until the end of the turn or a full context)" };
     public static readonly Option<float?> Temperature = new("--temperature") { Description = "Temperature (0 = greedy; default: the model's)" };
     public static readonly Option<int?> TopK = new("--top-k") { Description = "Top-k (0 = off; default: the model's)" };
@@ -144,11 +160,11 @@ internal static class CliOptions
     /// <summary>The mechanism overrides: <c>DLLM_DEBUG</c> and <c>--debug</c>.</summary>
     public static TuningOptions ToTuning(ParseResult r) => Tuning(r.GetValue(Debug) ?? []);
 
-    /// <summary>The engine options of a command; <paramref name="contextSize"/> overrides --ctx (parity sizes the
+    /// <summary>The engine options of a command; <paramref name="contextSize"/> overrides --context (parity sizes the
     /// context from the reference file).</summary>
-    public static EngineOptions ToEngineOptions(ParseResult r, int? contextSize = null) => new()
+    public static EngineOptions ToEngineOptions(ParseResult r, ContextSize? contextSize = null) => new()
     {
-        ContextSize = contextSize ?? r.GetValue(Ctx),
+        Context = contextSize ?? r.GetValue(Ctx),
         Threads = r.GetValue(Threads),
         Device = ParseDevice(r.GetValue(Device)).Device,
         AdapterIndex = ParseDevice(r.GetValue(Device)).Adapter,

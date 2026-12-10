@@ -44,7 +44,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
         };
         Engine e = Engine.Load(TestModels.Qwen3_06B, new EngineOptions
         {
-            ContextSize = context,
+            Context = context,
             Device = ComputeDevice.Gpu,
             Log = s =>
             {
@@ -295,7 +295,7 @@ public class PrefillExpertSlotTests(GpuFixture gpu, ITestOutputHelper output)
 {
     private static Engine Load(ExpertMissPolicy prefillMiss) => Engine.Load(TestModels.Qwen3_30B_A3B, new EngineOptions
     {
-        ContextSize = 1024,
+        Context = 1024,
         Device = ComputeDevice.Gpu,
         Log = _ => { },
         Tuning = new TuningOptions { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = prefillMiss, PrefillBatch = 256 },

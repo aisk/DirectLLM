@@ -11,6 +11,9 @@ internal sealed record PlanOptions
     /// <summary>KV cache capacity per session, in tokens.</summary>
     public int ContextSize { get; init; } = 4096;
 
+    /// <summary>How <see cref="ContextSize"/> was chosen (null = it was given); copied into the plan.</summary>
+    public string? ContextNote { get; init; }
+
     /// <summary>Tokens per forward step during prefill.</summary>
     public int MaxBatch { get; init; } = 256;
 

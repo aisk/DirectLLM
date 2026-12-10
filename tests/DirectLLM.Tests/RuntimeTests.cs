@@ -365,7 +365,7 @@ public abstract class EngineFixtureBase : IDisposable
         Engine = Engine.Load(TestModels.Qwen3_06B, Options(512) with { Tuning = new TuningOptions { PrefillBatch = 128 } });
     }
 
-    public EngineOptions Options(int ctx) => new() { ContextSize = ctx, Device = Backend };
+    public EngineOptions Options(int ctx) => new() { Context = ctx, Device = Backend };
 
     public Engine Require()
     {

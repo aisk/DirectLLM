@@ -18,7 +18,7 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
         Slow.Require();
         gpu.Require();
         TestModels.Require(TestModels.Qwen3_06B);
-        var options = new EngineOptions { ContextSize = 8192, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 512 } };
+        var options = new EngineOptions { Context = 8192, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 512 } };
         using Engine gpuEngine = Engine.Load(TestModels.Qwen3_06B, options with { Device = ComputeDevice.Gpu });
         Assert.Equal(ComputeDevice.Gpu, gpuEngine.Backend);
         string text = string.Concat(Enumerable.Range(0, 400).Select(i =>

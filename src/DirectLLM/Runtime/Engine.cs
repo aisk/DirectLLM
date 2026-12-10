@@ -26,8 +26,11 @@ public enum ComputeDevice
 /// <see cref="Tuning"/> forces them (the debug keys).</summary>
 public sealed record EngineOptions
 {
-    /// <summary>KV cache capacity per session, in tokens (clamped to the model's training context).</summary>
-    public int ContextSize { get; init; } = 4096;
+    /// <summary>KV cache capacity per session: <see cref="ContextSize.Auto"/> (the planner picks, see there),
+    /// <see cref="ContextSize.Max"/> (the model's trained length) or a token count (clamped to the trained length
+    /// with a warning). The engine's <see cref="Engine.ContextSize"/> is the result; it does not change afterwards,
+    /// not even when the device is rebuilt.</summary>
+    public ContextSize Context { get; init; } = ContextSize.Auto;
 
     /// <summary>Where to run: the CPU, the GPU, or the planner's choice.</summary>
     public ComputeDevice Device { get; init; } = ComputeDevice.Auto;
@@ -187,10 +190,10 @@ public sealed class Engine : IDisposable
             CpuCapabilities.EnsureSupported();
             _log = log;
             _build = ModelBuilder.Options.From(options, Config, log);
-            ContextSize = _build.ContextSize;
             Threads = _build.Threads;
 
             (Model, Placement) = BuildModel(options.Device, fallbackToCpu: false);
+            ContextSize = _build.ContextSize;
             Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
         }
         catch
@@ -200,8 +203,8 @@ public sealed class Engine : IDisposable
         }
     }
 
-    /// <summary>The resolved build options (context clamped, threads resolved, placement).</summary>
-    private readonly ModelBuilder.Options _build;
+    /// <summary>The resolved build options (threads resolved; the context fixed by the first build).</summary>
+    private ModelBuilder.Options _build;
 
     /// <summary>Builds the forward driver for <paramref name="requested"/>. With <paramref name="fallbackToCpu"/>
     /// (recovery) any GPU failure falls back to the CPU, otherwise only for <see cref="ComputeDevice.Auto"/>.</summary>
@@ -220,9 +223,10 @@ public sealed class Engine : IDisposable
                 // Auto + MoE: only when the cost model says the GPU plan is faster than the CPU.
                 bool onlyIfFaster = requested == ComputeDevice.Auto && Config.IsMoe;
                 model = ModelBuilder.CreateGpu(File, Config, _build, out PlacementPlan plan, onlyIfFaster);
-                if (model is not null && plan.GpuLayers > 0)
+                if (model is not null)
                 {
-                    placement = plan;
+                    _build = _build.WithContext(plan.ContextSize, plan.ContextNote);
+                    placement = plan.GpuLayers > 0 ? plan : null;
                 }
             }
             catch (Exception e) when ((fallbackToCpu || requested == ComputeDevice.Auto) &&
@@ -232,7 +236,12 @@ public sealed class Engine : IDisposable
                 model = null;
             }
         }
-        return (model ?? ModelBuilder.CreateCpu(File, Config, _build), placement);
+        if (model is null)
+        {
+            _build = ModelBuilder.ResolveCpuContext(File, _build);
+            model = ModelBuilder.CreateCpu(File, Config, _build);
+        }
+        return (model, placement);
     }
 
     public static Engine Load(string path, EngineOptions? options = null) => new(path, options ?? new EngineOptions());

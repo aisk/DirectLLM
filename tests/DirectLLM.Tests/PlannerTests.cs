@@ -660,7 +660,7 @@ public class EnginePlanTests
     public void CpuPlanMatchesTheCpuLoad()
     {
         TestModels.Require(TestModels.Qwen3_06B);
-        var options = new EngineOptions { ContextSize = 512, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 0, PrefillBatch = 128 } };
+        var options = new EngineOptions { Context = 512, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 0, PrefillBatch = 128 } };
         PlanReport report = Engine.Plan(TestModels.Qwen3_06B, options);
         using Engine engine = Engine.Load(TestModels.Qwen3_06B, options);
         Assert.Equal(ComputeDevice.Cpu, engine.Backend);
@@ -683,7 +683,7 @@ public class GpuEnginePlanTests(GpuFixture gpu)
     {
         gpu.Require();
         TestModels.Require(TestModels.Qwen3_06B);
-        var options = new EngineOptions { ContextSize = 512, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 128 } };
+        var options = new EngineOptions { Context = 512, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 128 } };
         // The plan and the load probe at different moments: both see the same fixed memory figures, so what other
         // processes allocate in between cannot change the plan.
         using var vram = new FixedVram();

@@ -61,7 +61,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         string path = TestModels.Require(TestModels.Qwen3_30B_A3B);
         const int prefill = 16, steps = 56;
         var log = new List<string>();
-        var options = new EngineOptions { ContextSize = 256, Device = ComputeDevice.Gpu, Log = log.Add };
+        var options = new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = log.Add };
         float[][] reference;
         int[] tokens;
         using (Engine cpu = Engine.Load(path, options with { Tuning = options.Tuning with { ExpertMode = ExpertMode.Cpu } }))
@@ -150,7 +150,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         ModelBuilder.FailBuildsForTest.Value = 2;
         using Engine e = Engine.Load(path, new EngineOptions
         {
-            ContextSize = 256,
+            Context = 256,
             Device = ComputeDevice.Gpu,
             Log = log.Add,
             Tuning = new TuningOptions { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
