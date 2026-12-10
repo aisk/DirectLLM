@@ -35,7 +35,8 @@ public sealed partial class MainWindow : Window
         double scale = GetDpiScale();
         AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(w * scale), (int)(h * scale)));
         Landing = new LandingViewModel(new ModelService(Library, () => Shell.Settings.HuggingFaceEndpoint), Shell, ui);
-        Pane.Content = new LandingView(Landing);
+        _landingView = new LandingView(Landing);
+        Pane.Content = _landingView;
         Root.Loaded += async (_, _) =>
         {
             await Shell.StartAsync(args.Use);
@@ -47,6 +48,12 @@ public sealed partial class MainWindow : Window
             if (args.Plan is not null)
             {
                 await Shell.ChooseModelAsync(args.Plan);
+            }
+            if (args.Send is not null)
+            {
+                ChatViewModel chat = NewChat();
+                chat.Input = args.Send;
+                await chat.SendCommand.ExecuteAsync(null);
             }
             if (args.Smoke)
             {
@@ -63,6 +70,35 @@ public sealed partial class MainWindow : Window
     public LandingViewModel Landing { get; }
     public AppPaths Paths { get; }
     public ModelLibrary Library { get; }
+
+    private readonly LandingView _landingView;
+
+    /// <summary>The conversation shown, or null on the models screen.</summary>
+    private ChatViewModel? _chat;
+
+    private ChatViewModel NewChat()
+    {
+        DateTimeOffset now = DateTimeOffset.Now;
+        var chat = new ChatViewModel(new Conversation { Created = now, Updated = now }, _host, Shell);
+        ShowChat(chat);
+        return chat;
+    }
+
+    private void ShowChat(ChatViewModel chat)
+    {
+        _chat = chat;
+        Pane.Content = new ChatView(chat);
+    }
+
+    private void ShowModels()
+    {
+        _chat = null;
+        Pane.Content = _landingView;
+    }
+
+    private void NewChat_Click(object sender, RoutedEventArgs e) => NewChat();
+
+    private void Models_Click(object sender, RoutedEventArgs e) => ShowModels();
 
     /// <summary>The model menu: the models the app knows (the one in use checked), Open a GGUF, Load now, Unload.</summary>
     private void ModelMenu_Opening(object sender, object e)

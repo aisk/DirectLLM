@@ -980,6 +980,7 @@ Order notes:
 | 3 | `gui-hosting` | Done (2026-12-11). `DirectLLM.Hosting`: `EngineHost` is the server's `IEngineSource` and owns the queue (`DirectLlmServer(source, queue, options)`; `InferenceQueue.Enqueue` ignores the capacity for the app's turns); a model change retires the old model and a job of its own disposes it after the running job. `PlanSummary` and `LoadSummary`; `dllm plan` and the load lines print from them. `AutoCalibration` moved from the CLI. `dllm serve` keeps its own sources |
 | 4a | `gui-load-plan` (first part of 4) | Done (2026-12-11). The header's model menu (the model in use, opened files, the library, Open a GGUF, Load now, Unload), the plan dialog (`PlanViewModel` over `EngineHost.PlanAsync`: Use, Load now, Cancel; a file that cannot be planned shows why), the status bar (state, load line, placement and memory), the model in use kept in `settings.json`. `--use`, `--load` and `--plan` for screenshots |
 | 4b | `gui-landing` (rest of 4) | Done (2026-12-11). `LandingViewModel` over `IModelService` (`ModelService`: `MachineSurvey`, `Recommender`, `LocalModels`, `Downloader`): the survey line, one or two recommendation cards (Download, or Use when on this PC), the starter line, the downloads list (progress, pause, resume, cancel deletes the `.part`, Use when done), the library of the models folder. Left for later: calibration before recommending (the first load calibrates; the screen says the speeds are rough until then), the catalog browser, "Add from Hugging Face", and the folder, endpoint and token settings (the endpoint is read from `settings.json`) |
+| 5 | `gui-chat` | Done (2026-12-11). `ChatViewModel`: Send (Enter; Shift+Enter is a new line), the first message loads the model in use (the answer shows "Loading …", then "Reading the prompt…"), streaming in 30 ms batches, the thinking part in a collapsed expander ("Thought for N s"), Stop keeps what was written, Regenerate, per-answer stats, the measured speed kept per model, errors in an `InfoBar` under the answer, the reasoning effort (Think, Don't think, Think hard). Checked with Qwen3-0.6B on the GPU: the process loads `DirectML.dll` from the app folder (Vortice's), not a Windows App SDK copy. Plain text only (Markdown is phase 7) |
 
 Spike finding of phase 0: with the display off (power saving), the compositor does not compose a WinUI window's content, so the window captures as an empty white area with `PrintWindow`, a screen copy and Windows Graphics Capture alike. `AppShot` turns the display on before capturing.
 
@@ -992,6 +993,8 @@ Spike finding of phase 0: with the display off (power saving), the compositor do
 ![Phase 4b: the landing screen](gui-screens/landing.png)
 
 ![Phase 4b: a paused download of the starter model](gui-screens/download-paused.png)
+
+![Phase 5: a chat with Qwen3-0.6B, thinking collapsed](gui-screens/chat.png)
 
 ### Test strategy
 
