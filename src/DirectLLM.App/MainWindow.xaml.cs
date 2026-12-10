@@ -1,6 +1,8 @@
 using DirectLLM.App.Platform;
+using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
 using DirectLLM.App.ViewModels;
+using DirectLLM.App.Views;
 using DirectLLM.Hosting;
 using DirectLLM.Models;
 using Microsoft.UI.Dispatching;
@@ -20,9 +22,10 @@ public sealed partial class MainWindow : Window
         _args = args;
         Paths = new AppPaths(args.DataDir ?? AppPaths.DefaultDataDir);
         Library = new ModelLibrary(args.ModelsDir);
-        _host = new EngineHost(new EngineHostOptions { Log = line => System.Diagnostics.Debug.WriteLine(line) });
+        _host = new EngineHost(new EngineHostOptions { Log = App.Log });
         var dialogs = new Dialogs(this);
-        Shell = new ShellViewModel(_host, new UiDispatcher(DispatcherQueue.GetForCurrentThread()), dialogs,
+        var ui = new UiDispatcher(DispatcherQueue.GetForCurrentThread());
+        Shell = new ShellViewModel(_host, ui, dialogs,
             new SettingsStore(Paths.SettingsFile));
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
@@ -31,11 +34,12 @@ public sealed partial class MainWindow : Window
         (int w, int h) = args.Size ?? (1100, 760);
         double scale = GetDpiScale();
         AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(w * scale), (int)(h * scale)));
-        Pane.Content = BuildLanding();
+        Landing = new LandingViewModel(new ModelService(Library, () => Shell.Settings.HuggingFaceEndpoint), Shell, ui);
+        Pane.Content = new LandingView(Landing);
         Root.Loaded += async (_, _) =>
         {
-            Shell.LibraryModels = SafeModels();
             await Shell.StartAsync(args.Use);
+            _ = Landing.RefreshAsync();
             if (args.Load)
             {
                 await Shell.LoadNowCommand.ExecuteAsync(null);
@@ -49,47 +53,16 @@ public sealed partial class MainWindow : Window
                 ExitAfter(args.SmokeDuration);
             }
         };
-        Closed += async (_, _) => await _host.DisposeAsync();
+        Closed += async (_, _) =>
+        {
+            await _host.DisposeAsync();
+        };
     }
 
     public ShellViewModel Shell { get; }
+    public LandingViewModel Landing { get; }
     public AppPaths Paths { get; }
     public ModelLibrary Library { get; }
-
-    private IReadOnlyList<string> SafeModels()
-    {
-        try
-        {
-            return Library.Models();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
-    }
-
-    private UIElement BuildLanding()
-    {
-        var open = new Button { Content = "Open a GGUF…", Command = Shell.OpenModelFileCommand };
-        var load = new Button { Content = "Load now", Command = Shell.LoadNowCommand, Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        var unload = new Button { Content = "Unload", Command = Shell.UnloadCommand };
-        return new StackPanel
-        {
-            Padding = new Thickness(32, 16, 32, 32),
-            Spacing = 12,
-            Children =
-            {
-                new TextBlock { Text = "DirectLLM", Style = (Style)Application.Current.Resources["TitleTextBlockStyle"] },
-                new TextBlock
-                {
-                    Text = "Runs language models on this PC. Everything stays on this computer.",
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-                },
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { open, load, unload } },
-            },
-        };
-    }
 
     /// <summary>The model menu: the models the app knows (the one in use checked), Open a GGUF, Load now, Unload.</summary>
     private void ModelMenu_Opening(object sender, object e)
@@ -127,16 +100,19 @@ public sealed partial class MainWindow : Window
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint hwnd);
 
+    // Held in a field: a DispatcherQueueTimer that only a local refers to can be collected before it ticks.
+    private DispatcherQueueTimer? _exitTimer;
+
     private void ExitAfter(TimeSpan delay)
     {
-        DispatcherQueueTimer timer = DispatcherQueue.CreateTimer();
-        timer.Interval = delay;
-        timer.IsRepeating = false;
-        timer.Tick += (_, _) =>
+        _exitTimer = DispatcherQueue.CreateTimer();
+        _exitTimer.Interval = delay;
+        _exitTimer.IsRepeating = false;
+        _exitTimer.Tick += (_, _) =>
         {
             Close();
             Application.Current.Exit();
         };
-        timer.Start();
+        _exitTimer.Start();
     }
 }

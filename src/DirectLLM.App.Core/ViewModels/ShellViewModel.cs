@@ -49,6 +49,10 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty]
     public partial HostState State { get; private set; }
 
+    /// <summary>The GGUF in use, or null.</summary>
+    [ObservableProperty]
+    public partial string? ModelPath { get; private set; }
+
     /// <summary>The model in use, or "No model".</summary>
     [ObservableProperty]
     public partial string ModelName { get; private set; } = "";
@@ -88,7 +92,8 @@ public sealed partial class ShellViewModel : ObservableObject
     private void Refresh()
     {
         State = _host.State;
-        HasModel = _host.ModelPath is not null;
+        ModelPath = _host.ModelPath;
+        HasModel = ModelPath is not null;
         ModelName = _host.ModelPath is { } p ? Gguf.GgufFile.ModelName(p) : "No model";
         IsBusy = State is HostState.Calibrating or HostState.Loading;
         IsLoaded = State is HostState.Ready or HostState.Generating;

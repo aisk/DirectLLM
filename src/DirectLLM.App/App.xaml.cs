@@ -19,11 +19,31 @@ public partial class App : Application
 
     public static AppArguments Arguments { get; private set; } = new();
 
-    /// <summary>Sets a non-zero exit code (the smoke test reads it) and writes the reason to stderr.</summary>
+    /// <summary>Sets a non-zero exit code (the smoke test reads it) and writes the reason to stderr and the log.</summary>
     public static void Fail(string reason)
     {
         Environment.ExitCode = 1;
         Console.Error.WriteLine("error: " + reason);
+        Log("error: " + reason);
+    }
+
+    private static readonly Lock LogLock = new();
+
+    /// <summary>Appends a line to <c>app.log</c> in the data folder (the engine's load lines, errors).</summary>
+    public static void Log(string line)
+    {
+        try
+        {
+            string dir = Arguments.DataDir ?? Storage.AppPaths.DefaultDataDir;
+            lock (LogLock)
+            {
+                Directory.CreateDirectory(dir);
+                File.AppendAllText(Path.Combine(dir, "app.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {line}{Environment.NewLine}");
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)

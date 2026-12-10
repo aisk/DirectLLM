@@ -323,6 +323,8 @@ Start the exe itself or use `dotnet run`, never `dotnet exec`: WinUI finds its r
 
 The development build is unpackaged (`WindowsPackageType=None`) and carries the Windows App SDK next to the exe (`WindowsAppSDKSelfContained`), so nothing has to be installed or registered. It references the SDK's component packages (`Microsoft.WindowsAppSDK.WinUI`, `.Foundation`, `.Runtime`, `.DWrite`) instead of the `Microsoft.WindowsAppSDK` metapackage: the metapackage brings `Microsoft.WindowsAppSDK.ML`, whose own `DirectML.dll` would land where the engine's goes. With the components, the output's `DirectML.dll` is Vortice's, the one the engine is tested with.
 
+The app keeps its data in `%LOCALAPPDATA%\DirectLLM` (`settings.json`, `app.log` with the load lines and errors) and downloads models to `%USERPROFILE%\DirectLLM\models`, the folder `dllm pull` uses. Nothing loads at start: the model in use loads on the first message or on Load now. The landing screen surveys the PC, plans the catalog on it (`dllm recommend`'s picks), and downloads with pause, resume and cancel (cancel deletes the `.part` file).
+
 Arguments for tests and screenshots (none is for users):
 
 | Argument | Effect |
