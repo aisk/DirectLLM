@@ -129,13 +129,58 @@ public sealed partial class GpuKernels
     /// backend lends its attention partial buffer: GEMMs and attention never overlap on the queue.</summary>
     public GpuBufferRange? GemmScratch { get; set; }
 
-    /// <summary>Compute units of the adapter, for the GEMM tile choice. Neither D3D12 nor DXGI reports it (only
-    /// vendor libraries do), so the default is the RX 6800 the kernels are tuned on (60), overridable with
-    /// the debug key gpu-compute-units (CUs on AMD, SMs on NVIDIA, Xe cores on Intel).</summary>
+    /// <summary>Compute units of the adapter, for the GEMM tile choice (CUs on AMD, SMs on NVIDIA, Xe cores on
+    /// Intel). Neither D3D12 nor DXGI reports it (only vendor libraries do): the builder sets it from
+    /// <see cref="ComputeUnitsOf"/>, or from the debug key gpu-compute-units.</summary>
     public int ComputeUnits { get; set; } = DefaultComputeUnits;
 
-    /// <summary>The compute units assumed when nothing better is known: the RX 6800's 60.</summary>
+    /// <summary>The compute units assumed for an adapter the table does not know: the RX 6800's 60, which the
+    /// kernels are tuned on.</summary>
     public const int DefaultComputeUnits = 60;
+
+    /// <summary>Compute units of desktop GPUs by the model in the adapter name (public specifications).</summary>
+    private static readonly (string Model, int Units)[] s_computeUnits =
+    [
+        // AMD RDNA 2-4: compute units.
+        ("RX 9070 XT", 64), ("RX 9070", 56), ("RX 9060 XT", 32),
+        ("RX 7900 XTX", 96), ("RX 7900 XT", 84), ("RX 7900 GRE", 80), ("RX 7800 XT", 60), ("RX 7700 XT", 54),
+        ("RX 7600 XT", 32), ("RX 7600", 32),
+        ("RX 6950 XT", 80), ("RX 6900 XT", 80), ("RX 6800 XT", 72), ("RX 6800", 60), ("RX 6750 XT", 40),
+        ("RX 6700 XT", 40), ("RX 6700", 36), ("RX 6650 XT", 32), ("RX 6600 XT", 32), ("RX 6600", 28),
+        // NVIDIA Ampere-Blackwell: streaming multiprocessors.
+        ("RTX 5090", 170), ("RTX 5080", 84), ("RTX 5070 Ti", 70), ("RTX 5070", 48), ("RTX 5060 Ti", 36), ("RTX 5060", 30),
+        ("RTX 4090", 128), ("RTX 4080 SUPER", 80), ("RTX 4080", 76), ("RTX 4070 Ti SUPER", 66), ("RTX 4070 Ti", 60),
+        ("RTX 4070 SUPER", 56), ("RTX 4070", 46), ("RTX 4060 Ti", 34), ("RTX 4060", 24),
+        ("RTX 3090 Ti", 84), ("RTX 3090", 82), ("RTX 3080 Ti", 80), ("RTX 3080", 68), ("RTX 3070 Ti", 48),
+        ("RTX 3070", 46), ("RTX 3060 Ti", 38), ("RTX 3060", 28),
+        // Intel Arc: Xe cores.
+        ("Arc B580", 20), ("Arc B570", 18), ("Arc A770", 32), ("Arc A750", 28), ("Arc A580", 24), ("Arc A380", 8),
+    ];
+
+    /// <summary>The compute units of <paramref name="adapterName"/> from the table (the longest model name it
+    /// contains, so "RX 6800 XT" is not read as "RX 6800"), else <see cref="DefaultComputeUnits"/>.</summary>
+    public static int ComputeUnitsOf(string? adapterName)
+    {
+        if (string.IsNullOrEmpty(adapterName))
+        {
+            return DefaultComputeUnits;
+        }
+        // "Intel(R) Arc(TM) A770 Graphics" -> "Intel Arc A770 Graphics".
+        adapterName = string.Join(' ', adapterName.Replace("(R)", " ", StringComparison.OrdinalIgnoreCase)
+            .Replace("(TM)", " ", StringComparison.OrdinalIgnoreCase).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        (string Model, int Units) best = ("", DefaultComputeUnits);
+        foreach ((string model, int units) in s_computeUnits)
+        {
+            int at = adapterName.IndexOf(model, StringComparison.OrdinalIgnoreCase);
+            int end = at + model.Length;
+            bool whole = at >= 0 && (end == adapterName.Length || !char.IsLetterOrDigit(adapterName[end]));
+            if (whole && model.Length > best.Model.Length)
+            {
+                best = (model, units);
+            }
+        }
+        return best.Units;
+    }
 
     /// <summary>Most split-K parts of one GEMM (the split kernel's dispatch limit).</summary>
     public const int MaxGemmSplits = 64;

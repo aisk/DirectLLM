@@ -63,7 +63,7 @@ public static class DebugKeys
             { Apply = (t, v) => t with { GpuFrameSpinMicroseconds = Int(v, 0) } },
         new("gpu-layers-per-submit", "N", "4", "layers recorded per GPU submission for batches under 16 tokens")
             { Apply = (t, v) => t with { GpuLayersPerSubmit = Int(v, 1) } },
-        new("gpu-compute-units", "auto / N", "auto", "compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes; auto: known for the adapter, else 60")
+        new("gpu-compute-units", "auto / N", "auto", "compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes; auto: from a table of known adapters, else 60")
             { Apply = (t, v) => t with { GpuComputeUnits = Auto(v) ? null : Int(v, 1) } },
         new("profile", "off / cpu / all", "off", "dllm run: section timing after the reply; all adds per-kernel GPU regions (their barriers serialize the GPU)")
             { Apply = (t, v) => t with { Profile = Flag(v) is { } on ? (on ? ProfileMode.All : ProfileMode.Off) : Choice(v, ("cpu", ProfileMode.Cpu), ("all", ProfileMode.All)) }, IsFlag = true },
