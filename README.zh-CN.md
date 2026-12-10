@@ -108,6 +108,10 @@ await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoT
 - [`docs/design.md`](docs/design.md)：架构、规划器、GPU kernel、MoE 缓存、实测性能和已知限制。
 - [`docs/README.md`](docs/README.md)：全部文档的索引，包括 Qwen3.5 和 Qwen4 的研究笔记以及评审记录。
 
+## 贡献性能数据
+
+引擎目前只在一台电脑（RX 6800）上调优过，所以其他硬件上测出的数据是最有价值的贡献，尤其欢迎 NVIDIA RTX、Intel Arc、Radeon RX 7000/9000、核显和骁龙 GPU。仓库自带一个 [Claude Code](https://www.anthropic.com/claude-code) skill，可以替你完成这些工作：在 Claude Code 里打开克隆下来的仓库，运行 `/tune-for-my-hardware` 即可。它会记录你的硬件信息，按固定的流程跑基准测试，尝试配置层面的设置（调试键和按显卡区分的默认值，不改 kernel，也不改架构），然后从你的 fork 发起 pull request：某项设置有可测量的提升时，提交一个只对这类硬件生效的默认值；没有的话，就在 `docs/hardware/` 下提交一份测试报告。每次下载和长时间运行之前它都会先征得你的同意，整个过程大约需要一到三个小时。它遵循的规则见 [`.claude/skills/tune-for-my-hardware`](.claude/skills/tune-for-my-hardware/SKILL.md)。
+
 ## 现状与限制
 
 - 目前只支持 Qwen 系列架构。
