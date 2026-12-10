@@ -102,6 +102,14 @@ public sealed class Transformer : IDisposable
     /// head (a multi-token-prediction draft head's input); without one nothing is copied.</summary>
     public void ForwardInto(ReadOnlySpan<int> tokens, KvCache kv, Span<float> logits, bool allLogits = false,
         CancellationToken ct = default, bool decode = false, IHiddenSink? sink = null)
+        => ForwardInto(tokens, kv, logits, allLogits, ct, decode, sink, null, 0);
+
+    /// <summary><see cref="ForwardInto(ReadOnlySpan{int}, KvCache, Span{float}, bool, CancellationToken, bool, IHiddenSink?)"/>
+    /// for tokens [<paramref name="mediaIndex"/>, mediaIndex + n) of a sequence with images: the rows of image
+    /// placeholder tokens take the encoder's embeddings (in every stream of Qwen4's residual) instead of the token
+    /// embedding, and the cache stages M-RoPE positions for them (<see cref="KvCache.StagePositions"/>).</summary>
+    public void ForwardInto(ReadOnlySpan<int> tokens, KvCache kv, Span<float> logits, bool allLogits,
+        CancellationToken ct, bool decode, IHiddenSink? sink, PromptMedia? media, int mediaIndex)
     {
         CheckInput(tokens, kv);
         int vocab = Config.VocabSize;
@@ -118,8 +126,16 @@ public sealed class Transformer : IDisposable
                 int n = Math.Min(MaxBatch, tokens.Length - done);
                 ReadOnlySpan<int> chunk = tokens.Slice(done, n);
                 Embedding.Lookup(chunk, _hidden);
+                if (media is not null)
+                {
+                    InsertMedia(media, mediaIndex + done, n);
+                }
                 Trace?.Invoke("embd", _hidden);
-                var ctx = new BlockContext(kv.Length, kv, ct, decode) { Tokens = kv.Stage(chunk) };
+                var ctx = new BlockContext(kv.Length, kv, ct, decode)
+                {
+                    Tokens = kv.Stage(chunk),
+                    Positions = kv.StagePositions(n, media, mediaIndex + done),
+                };
                 for (int layer = 0; layer < Config.LayerCount; layer++)
                 {
                     if (!decode)
@@ -171,6 +187,33 @@ public sealed class Transformer : IDisposable
                 }
             }
             throw;
+        }
+    }
+
+    /// <summary>Overwrites the embedding rows of the chunk's image tokens (sequence indexes [index, index + n)) with
+    /// the encoder's output, copied into every residual stream.</summary>
+    private void InsertMedia(PromptMedia media, int index, int n)
+    {
+        int nEmbd = Config.EmbeddingLength, width = Config.HiddenWidth;
+        Span<float> hidden = _hidden.Span;
+        for (int i = 0; i < n; i++)
+        {
+            MediaSpan? span = media.At(index + i);
+            if (span is null)
+            {
+                continue;
+            }
+            float[] rows = span.Embeddings;
+            if (rows.Length != (long)span.Count * nEmbd)
+            {
+                throw new InvalidOperationException(
+                    $"Image embeddings have {rows.Length} floats, expected {span.Count} x n_embd {nEmbd}");
+            }
+            ReadOnlySpan<float> row = rows.AsSpan((index + i - span.Start) * nEmbd, nEmbd);
+            for (int s = 0; s < width; s += nEmbd)
+            {
+                row.CopyTo(hidden.Slice(i * width + s, nEmbd));
+            }
         }
     }
 

@@ -74,7 +74,7 @@ public sealed unsafe class CpuGatedAttention : ICpuAttentionBody
         float* k = _b.Scratch("k", (long)n * kvDim);
         float* v = _b.Scratch("v", (long)n * kvDim);
         float* att = _b.Scratch("att", (long)n * qDim);
-        float* rope = _b.RopeTable(pos0, n);
+        float* rope = _b.RopeTable(ctx, n);
 
         long t0 = CpuProfiler.Start();
         // The indexer's projections share the input's quantized activations with q, k and v.
@@ -114,7 +114,7 @@ public sealed unsafe class CpuGatedAttention : ICpuAttentionBody
             }
         });
         CpuAttention.Store(kv, k, v, n, pos0);
-        qsa?.Store((CpuQsaKvLayer)ctx.Kv[Layer], n, pos0);
+        qsa?.Store((CpuQsaKvLayer)ctx.Kv[Layer], n, pos0, ctx.Kv);
         CpuProfiler.Stop("attn.rope", t0);
         t0 = CpuProfiler.Start();
         if (sparse)

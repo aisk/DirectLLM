@@ -106,6 +106,35 @@ public sealed unsafe class CpuBackend : IDisposable
             }
             _ropePos0 = pos0;
             _ropeCount = n;
+            _ropePositions = [];
+        }
+        return _rope.Floats;
+    }
+
+    private int[] _ropePositions = [];
+
+    /// <summary>The RoPE table of a batch: <see cref="RopeTable(int, int)"/> at its slots, or for its M-RoPE
+    /// positions (<see cref="BlockContext.Positions"/>) when it has them. Cached across the layers of one pass.</summary>
+    public float* RopeTable(in BlockContext ctx, int n)
+    {
+        ReadOnlySpan<int> positions = ctx.Positions.Span;
+        if (positions.IsEmpty)
+        {
+            return RopeTable(ctx.Pos0, n);
+        }
+        int dims = Config.RopeDims;
+        if (!positions.Slice(0, n * 3).SequenceEqual(_ropePositions))
+        {
+            int[] sections = Config.RopeSections
+                ?? throw new NotSupportedException($"{Config.Architecture} has no M-RoPE sections for image positions");
+            float* t = (float*)_rope.EnsureCapacity((long)n * dims * sizeof(float));
+            for (int i = 0; i < n; i++)
+            {
+                CpuOps.MRopeCache(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2], dims, Config.RopeFreqBase,
+                    sections, t + (long)i * dims);
+            }
+            _ropePositions = positions.Slice(0, n * 3).ToArray();
+            _ropePos0 = -1;
         }
         return _rope.Floats;
     }

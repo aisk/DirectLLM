@@ -254,6 +254,60 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         return rope;
     }
 
+    private GpuBuffer? _mrope;
+    private int _mropeSlots;
+    private readonly List<GpuBuffer> _mropeOld = [];
+    private (KvCache? Kv, int Pos0, int[] Positions) _mropeKey = (null, -1, []);
+
+    /// <summary>The RoPE table of a batch, indexed by slot like <see cref="RopeTable(int)"/> (the kernels read row
+    /// pos0 + t). With M-RoPE positions (<see cref="BlockContext.Positions"/>, the cache holds an image) it is a
+    /// host-visible table whose rows [pos0, pos0 + n) get the batch's angles, and the rows back to the start of the
+    /// QSA pool pos0 falls in those of the cached slots (a pool sits at its first member's position). Earlier rows
+    /// are not read by this batch; later batches rewrite theirs, and the GPU is idle between forward passes (the
+    /// logits are read back), so a session never sees another's rows.</summary>
+    public GpuBufferRange RopeTable(in BlockContext ctx, int n, int capacity)
+    {
+        ReadOnlySpan<int> positions = ctx.Positions.Span;
+        if (positions.IsEmpty)
+        {
+            return RopeTable(capacity);
+        }
+        int dims = Config.RopeDims;
+        int[] sections = Config.RopeSections
+            ?? throw new NotSupportedException($"{Config.Architecture} has no M-RoPE sections for image positions");
+        if (_mrope is null || _mropeSlots < capacity)
+        {
+            if (_mrope is not null)
+            {
+                _mropeOld.Add(_mrope); // recorded work may still read it; freed with the backend
+            }
+            _mrope = Device.CreateBuffer((ulong)capacity * (ulong)dims * 4, GpuBufferKind.HostVisible, "rope-mrope");
+            _mropeSlots = capacity;
+            _mropeKey = (null, -1, []);
+        }
+        int pos0 = ctx.Pos0;
+        if (_mropeKey.Kv != ctx.Kv || _mropeKey.Pos0 != pos0 || !positions.Slice(0, n * 3).SequenceEqual(_mropeKey.Positions))
+        {
+            int ratio = Config.Qwen4?.CompressRatio ?? 0;
+            int start = ratio > 0 ? pos0 - pos0 % ratio : pos0;
+            var rows = new float[(long)(pos0 + n - start) * dims];
+            fixed (float* r = rows)
+            {
+                for (int s = start; s < pos0 + n; s++)
+                {
+                    (int t, int h, int w) = s >= pos0
+                        ? (positions[(s - pos0) * 3], positions[(s - pos0) * 3 + 1], positions[(s - pos0) * 3 + 2])
+                        : ctx.Kv.RopePosition(s);
+                    CpuOps.MRopeCache(t, h, w, dims, Config.RopeFreqBase, sections, r + (long)(s - start) * dims);
+                }
+            }
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(rows.AsSpan())
+                .CopyTo(_mrope.AsSpan((ulong)start * (ulong)dims * 4, rows.Length * 4));
+            _mropeKey = (ctx.Kv, pos0, positions.Slice(0, n * 3).ToArray());
+        }
+        return _mrope;
+    }
+
     // ------------------------------------------------------------ hidden state
 
     /// <summary>Make <see cref="Hidden"/> hold the current hidden state: upload
@@ -418,6 +472,11 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
 
     private void DisposeBuffers()
     {
+        _mrope?.Dispose();
+        foreach (GpuBuffer b in _mropeOld)
+        {
+            b.Dispose();
+        }
         Scratch?.Dispose();
         Kernels.DmlAttention?.Dispose();
         foreach (GpuBuffer? s in _staging)

@@ -49,6 +49,77 @@ public sealed class KvCache : IDisposable
         Length += n;
     }
 
+    // M-RoPE state, allocated when a position first differs from its slot (an image): per slot the (t, h, w)
+    // rotary positions, the position the text after it takes, and its media key (0 for text).
+    private int[]? _rope;
+    private int[]? _next;
+    private ulong[]? _keys;
+
+    /// <summary>The rotary position the next text token takes: <see cref="Length"/> until an image, which spans
+    /// fewer positions than tokens (M-RoPE).</summary>
+    public int NextPosition => Length == 0 || _next is null ? Length : _next[Length - 1];
+
+    /// <summary>True when some cached position differs from its slot (the cache holds an image).</summary>
+    public bool HasMedia => _rope is not null;
+
+    /// <summary>The media key of valid or staged slot <paramref name="slot"/>: 0 for text.</summary>
+    public ulong MediaKey(int slot) => _keys is null ? 0 : _keys[slot];
+
+    /// <summary>The (t, h, w) rotary position of valid or staged slot <paramref name="slot"/>.</summary>
+    public (int T, int H, int W) RopePosition(int slot) =>
+        _rope is null ? (slot, slot, slot) : (_rope[slot * 3], _rope[slot * 3 + 1], _rope[slot * 3 + 2]);
+
+    /// <summary>Stages the rotary positions of the next <paramref name="n"/> slots [Length, Length + n), whose
+    /// tokens are sequence indexes [<paramref name="index"/>, index + n) of a prompt with <paramref name="media"/>
+    /// (null: text). Text continues from <see cref="NextPosition"/>; image token k of a span at position P sits at
+    /// (P, P + k / width, P + k % width) and the text after the span at P + max(width, height) (Qwen2-VL M-RoPE, as
+    /// llama.cpp's mtmd). Returns the (t, h, w) of each staged slot, or empty while every position equals its slot.</summary>
+    internal ReadOnlyMemory<int> StagePositions(int n, PromptMedia? media, int index)
+    {
+        if (Length + n > Capacity)
+        {
+            throw new ArgumentOutOfRangeException(nameof(n), $"{Length} + {n} exceeds the capacity {Capacity}");
+        }
+        if (_rope is null)
+        {
+            if (media is null || !media.Spans.Any(s => s.Start < index + n && s.End > index))
+            {
+                return ReadOnlyMemory<int>.Empty;
+            }
+            _rope = new int[Capacity * 3];
+            _next = new int[Capacity];
+            _keys = new ulong[Capacity];
+            for (int s = 0; s < Length; s++)
+            {
+                _rope[s * 3] = _rope[s * 3 + 1] = _rope[s * 3 + 2] = s;
+                _next[s] = s + 1;
+            }
+        }
+        int cur = NextPosition;
+        for (int i = 0; i < n; i++)
+        {
+            int slot = Length + i;
+            MediaSpan? span = media?.At(index + i);
+            if (span is null)
+            {
+                _rope[slot * 3] = _rope[slot * 3 + 1] = _rope[slot * 3 + 2] = cur;
+                _keys![slot] = 0;
+                _next![slot] = ++cur;
+                continue;
+            }
+            int k = index + i - span.Start;
+            // The span's base position: the current one at its first token, else that of its first slot (staged in
+            // this chunk or cached by an earlier one).
+            int p = k == 0 || slot - k < 0 ? cur : _rope[(slot - k) * 3];
+            _rope[slot * 3] = p;
+            _rope[slot * 3 + 1] = p + k / span.GridWidth;
+            _rope[slot * 3 + 2] = p + k % span.GridWidth;
+            _keys![slot] = span.Key;
+            _next![slot] = cur = p + span.PositionCount;
+        }
+        return _rope.AsMemory(Length * 3, n * 3);
+    }
+
     /// <summary>Forgets every position without touching the layers: their device was lost, and the cache is replaced
     /// before the next forward pass.</summary>
     internal void Forget() => Length = 0;
@@ -159,6 +230,9 @@ public sealed class KvCache : IDisposable
     public void Clear()
     {
         Length = 0;
+        _rope = null;
+        _next = null;
+        _keys = null;
         foreach (IKvLayer l in _layers)
         {
             l.Clear();

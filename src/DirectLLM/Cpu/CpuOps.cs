@@ -71,6 +71,35 @@ public static unsafe class CpuOps
         }
     }
 
+    /// <summary><see cref="RopeCache"/> for an interleaved M-RoPE position (ggml's IMROPE, Qwen3.5 and Qwen4): pair
+    /// i turns by the temporal position <paramref name="t"/>, the height <paramref name="h"/> or the width
+    /// <paramref name="w"/> as i % 3 says, while i stays below 3 x that section (pairs past every section take
+    /// <paramref name="t"/>; the [11, 11, 10] sections over 32 pairs leave none). With t = h = w it equals
+    /// <see cref="RopeCache"/>(t).</summary>
+    public static void MRopeCache(int t, int h, int w, int dims, float freqBase, int[] sections, float* cache)
+    {
+        float thetaScale = MathF.Pow(freqBase, -2.0f / dims);
+        int sectDims = 0;
+        foreach (int s in sections)
+        {
+            sectDims += s;
+        }
+        int s1 = sections[1], s2 = sections[2];
+        float tt = t, th = h, tw = w;
+        for (int i0 = 0; i0 < dims; i0 += 2)
+        {
+            int sector = i0 / 2 % sectDims;
+            float theta = sector % 3 == 1 && sector < 3 * s1 ? th
+                : sector % 3 == 2 && sector < 3 * s2 ? tw
+                : tt;
+            cache[i0] = MathF.Cos(theta);
+            cache[i0 + 1] = MathF.Sin(theta);
+            tt *= thetaScale;
+            th *= thetaScale;
+            tw *= thetaScale;
+        }
+    }
+
     /// <summary>NEOX rotation of one head in place: pairs (i, i + dims/2).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void RopeNeox(float* x, float* cache, int dims)

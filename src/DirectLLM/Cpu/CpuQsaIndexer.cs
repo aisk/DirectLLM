@@ -78,11 +78,11 @@ public sealed unsafe class CpuQsaIndexer
 
     /// <summary>After the batch's K/V were stored: stores its raw indexer keys and pools the pools they
     /// complete.</summary>
-    public void Store(CpuQsaKvLayer layer, int n, int pos0)
+    public void Store(CpuQsaKvLayer layer, int n, int pos0, KvCache kv)
     {
         if (_indexer)
         {
-            UpdateIndexer(layer, _kRaw, n, pos0);
+            UpdateIndexer(layer, _kRaw, n, pos0, kv);
         }
     }
 
@@ -93,7 +93,7 @@ public sealed unsafe class CpuQsaIndexer
 
     /// <summary>Stores the raw indexer keys of positions [pos0, pos0 + n) and pools the pools they complete:
     /// rope(rms_norm(mean of the members) * k_norm, the pool's first position).</summary>
-    private void UpdateIndexer(CpuQsaKvLayer layer, float* kRaw, int n, int pos0)
+    private void UpdateIndexer(CpuQsaKvLayer layer, float* kRaw, int n, int pos0, KvCache kv)
     {
         ModelConfig c = _b.Config;
         int dim = _q.IndexerDim, ratio = _q.CompressRatio;
@@ -126,7 +126,16 @@ public sealed unsafe class CpuQsaIndexer
             }
             float* dst = layer.Pooled + (long)pl * dim;
             CpuOps.RmsNorm(mean, _ikNorm, dst, dim, c.RmsEps);
-            CpuOps.RopeCache(pl * ratio, c.RopeDims, c.RopeFreqBase, cache);
+            if (kv.HasMedia)
+            {
+                // A pool sits at the M-RoPE position of its first member.
+                (int t, int h, int w) = kv.RopePosition(pl * ratio);
+                CpuOps.MRopeCache(t, h, w, c.RopeDims, c.RopeFreqBase, c.RopeSections!, cache);
+            }
+            else
+            {
+                CpuOps.RopeCache(pl * ratio, c.RopeDims, c.RopeFreqBase, cache);
+            }
             CpuOps.RopeNeox(dst, cache, c.RopeDims);
             for (int d = 0; d < dim; d++)
             {

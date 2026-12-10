@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DirectLLM.Vision;
 
 namespace DirectLLM.Tokenizer;
 
@@ -21,6 +22,46 @@ public sealed record ChatMessage(string Role, string Content, string? ReasoningC
     public static ChatMessage User(string content) => new("user", content);
     public static ChatMessage Assistant(string content) => new("assistant", content);
     public static ChatMessage Tool(string content, string? toolCallId = null) => new("tool", content) { ToolCallId = toolCallId };
+
+    /// <summary>The images of the content, each standing where <see cref="ChatTemplate.ImageMarker"/> of it appears
+    /// in <see cref="Content"/>. Build such a message with <see cref="FromParts"/>.</summary>
+    public IReadOnlyList<ImageData> Images { get; init; } = [];
+
+    /// <summary>A message whose content mixes text and images, in order (OpenAI's content parts).</summary>
+    public static ChatMessage FromParts(string role, IEnumerable<ChatPart> parts)
+    {
+        var text = new StringBuilder();
+        var images = new List<ImageData>();
+        foreach (ChatPart p in parts)
+        {
+            if (p.Image is { } image)
+            {
+                text.Append(ChatTemplate.ImageMarker(image));
+                images.Add(image);
+            }
+            else
+            {
+                text.Append(p.Text);
+            }
+        }
+        return new ChatMessage(role, text.ToString()) { Images = images };
+    }
+
+    /// <summary>A user message of text and images.</summary>
+    public static ChatMessage User(params IEnumerable<ChatPart> parts) => FromParts("user", parts);
+}
+
+/// <summary>A part of a message's content: text, or an image.</summary>
+public sealed record ChatPart
+{
+    public string? Text { get; private init; }
+    public ImageData? Image { get; private init; }
+
+    public static ChatPart FromText(string text) => new() { Text = text };
+    public static ChatPart FromImage(ImageData image) => new() { Image = image };
+
+    public static implicit operator ChatPart(string text) => FromText(text);
+    public static implicit operator ChatPart(ImageData image) => FromImage(image);
 }
 
 /// <summary>The ChatML flavours DirectLLM renders, each as its GGUF's Jinja template does (tests/DirectLLM.Tests/Data
@@ -76,7 +117,12 @@ public sealed record ChatTemplateOptions
 /// <summary>A piece of a rendered prompt: text, or one of the template's own tags (<see cref="ChatTemplate.Tags"/>),
 /// which the tokenizer must read as its special token. Text holds message data and template text alike: the
 /// tokenizer does not parse control tokens in it, so message contents cannot inject them.</summary>
-public readonly record struct ChatSegment(string Text, bool IsTag);
+public readonly record struct ChatSegment(string Text, bool IsTag)
+{
+    /// <summary>The image this segment stands for (its text is the <c>&lt;|image_pad|&gt;</c> tag, which the prompt
+    /// repeats once per image token: <see cref="Runtime.Engine.TokenizePrompt"/>), or null.</summary>
+    public ImageData? Image { get; init; }
+}
 
 /// <summary>Renders conversations as the Qwen GGUF templates do (see <see cref="ChatTemplateKind"/>), and tokenizes
 /// them with the template's tags as special tokens and the message data as plain text.</summary>
@@ -84,7 +130,24 @@ public static class ChatTemplate
 {
     /// <summary>The tags the templates write that are special tokens of the Qwen vocabularies.</summary>
     public static IReadOnlyList<string> Tags { get; } =
-        ["<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"];
+        ["<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>",
+            VisionStart, ImagePad, VisionEnd];
+
+    /// <summary>The tags around an image's tokens (Qwen3.5 and Qwen4); the image is <see cref="ImagePad"/> repeated
+    /// once per token.</summary>
+    public const string VisionStart = "<|vision_start|>", ImagePad = "<|image_pad|>", VisionEnd = "<|vision_end|>";
+
+    // Markers stand for images inside message content until the render splits them out. The process-wide random part
+    // keeps message text from forging one.
+    private const char MarkerClose = '\uE001';
+    private static readonly string MarkerPrefix = "\uE000" + Guid.NewGuid().ToString("N");
+
+    /// <summary>The text that stands for <paramref name="image"/> in <see cref="ChatMessage.Content"/>
+    /// (<see cref="ChatMessage.FromParts"/> writes it); the render puts the image's tags there.</summary>
+    public static string ImageMarker(ImageData image) => $"{MarkerPrefix}{image.Hash:x16}{MarkerClose}";
+
+    /// <summary>True if the template kind renders images (Qwen3.5 and Qwen4; Qwen3 has no vision tower).</summary>
+    public static bool SupportsImages(ChatTemplateKind kind) => kind is ChatTemplateKind.Qwen35 or ChatTemplateKind.Qwen4;
 
     /// <summary>True if the GGUF template looks like ChatML (uses &lt;|im_start|&gt; / &lt;|im_end|&gt;).</summary>
     public static bool LooksLikeChatMl(string? template) =>
@@ -129,7 +192,66 @@ public static class ChatTemplate
                 RenderQwen3(w, messages, options);
                 break;
         }
-        return w.Finish();
+        List<ChatSegment> segments = w.Finish();
+        if (messages.Any(m => m.Images.Count > 0))
+        {
+            if (!SupportsImages(options.Kind))
+            {
+                throw new NotSupportedException($"The {options.Kind} template has no image input");
+            }
+            segments = SplitImages(segments, messages);
+        }
+        return segments;
+    }
+
+    /// <summary>Replaces each image marker in the text segments by the image's tags, as the templates render an
+    /// image part: <c>&lt;|vision_start|&gt;&lt;|image_pad|&gt;&lt;|vision_end|&gt;</c>.</summary>
+    private static List<ChatSegment> SplitImages(List<ChatSegment> segments, IReadOnlyList<ChatMessage> messages)
+    {
+        var images = new Dictionary<ulong, ImageData>();
+        foreach (ImageData image in messages.SelectMany(m => m.Images))
+        {
+            images.TryAdd(image.Hash, image);
+        }
+        var result = new List<ChatSegment>();
+        foreach (ChatSegment s in segments)
+        {
+            if (s.IsTag)
+            {
+                result.Add(s);
+                continue;
+            }
+            string text = s.Text;
+            int pos = 0;
+            while (true)
+            {
+                int at = text.IndexOf(MarkerPrefix, pos, StringComparison.Ordinal);
+                int close = at < 0 ? -1 : text.IndexOf(MarkerClose, at + MarkerPrefix.Length);
+                if (close < 0)
+                {
+                    if (pos < text.Length)
+                    {
+                        result.Add(new ChatSegment(text[pos..], false));
+                    }
+                    break;
+                }
+                if (at > pos)
+                {
+                    result.Add(new ChatSegment(text[pos..at], false));
+                }
+                string hex = text[(at + MarkerPrefix.Length)..close];
+                if (!ulong.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out ulong hash)
+                    || !images.TryGetValue(hash, out ImageData? image))
+                {
+                    throw new ArgumentException("An image marker in a message has no image");
+                }
+                result.Add(new ChatSegment(VisionStart, true));
+                result.Add(new ChatSegment(ImagePad, true) { Image = image });
+                result.Add(new ChatSegment(VisionEnd, true));
+                pos = close + 1;
+            }
+        }
+        return result;
     }
 
     /// <summary>Tokenizes a rendered conversation: tags as special tokens, text without parsing control tokens (user-defined

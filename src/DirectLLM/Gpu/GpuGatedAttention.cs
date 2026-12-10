@@ -106,7 +106,7 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
         GpuKvLayer kv = KvOf(ctx);
         int pos0 = ctx.Pos0;
         GpuBuffer qg = _qg;
-        GpuBufferRange rope = b.RopeTable(kv.Capacity);
+        GpuBufferRange rope = b.RopeTable(ctx, n, kv.Capacity);
         _wq.MatMul(k, input, n, qg);
         _wk.MatMul(k, input, n, b.K);
         _wv.MatMul(k, input, n, b.V);

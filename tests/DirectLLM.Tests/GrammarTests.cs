@@ -199,7 +199,7 @@ public class GrammarGenerationTests(ITestOutputHelper output)
         int overthought = 0;
         foreach ((string schema, string prompt) in Schemas)
         {
-            List<int> tokens = session.BuildChatPrompt(
+            IReadOnlyList<int> tokens = session.BuildChatPrompt(
                 [ChatMessage.System("Reply with JSON only."), ChatMessage.User(prompt)], think ? ReasoningEffort.Low : ReasoningEffort.Off);
             var options = new GenerationOptions { MaxTokens = think && trained ? 3500 : 300, RenderSpecial = false, Grammar = Grammar.FromJsonSchema(schema) };
             SamplingOptions sampling = engine.Architecture.DefaultSampling(think) with { Seed = 1 };

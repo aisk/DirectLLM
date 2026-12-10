@@ -273,7 +273,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
     {
         Engine engine = Fixture.Require();
         using Session s = engine.CreateSession();
-        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off);
+        IReadOnlyList<int> prompt = s.BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off);
         using var cts = new CancellationTokenSource();
         int decodeSteps = 0;
         var yielded = new List<int>();
@@ -577,7 +577,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         Skip.If(engine.Backend == ComputeDevice.Gpu && engine.Model.ExpertStats is not null && !Fixture.GpuDecodeMisses &&
             engine.Placement?.ExpertMode != Gpu.ExpertMode.Resident, "decode steps depend on the expert cache (CPU misses)");
         List<int> prompt = Fixture.Trained
-            ? engine.CreateSession().BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off)
+            ? engine.CreateSession().BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off).ToList()
             : Repeated(engine, 2);
         const int tokens = 48;
         int[] Run(int depth, out GenerationStats stats, out int[] cache, SpeculationController? adaptive = null)
@@ -638,7 +638,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         Engine engine = Fixture.Require();
         Skip.IfNot(Fixture.Trained, "a random model");
         using Session s = engine.CreateSession();
-        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("What is the capital of France? Answer in one word.")], ReasoningEffort.Off);
+        IReadOnlyList<int> prompt = s.BuildChatPrompt([ChatMessage.User("What is the capital of France? Answer in one word.")], ReasoningEffort.Off);
         string text = string.Concat(s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 8, RenderSpecial = false })
             .Select(p => p.Text));
         Output.WriteLine(text);
