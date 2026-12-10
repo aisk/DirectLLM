@@ -44,7 +44,7 @@ $env:DLLM_SLOW_TESTS=1; dotnet test -c Release                    # everything, 
 
 ## Commands
 ```
-dllm run       -m model.gguf [--system S] [--reasoning-effort off]   # interactive chat: /clear /stats /quit
+dllm run       -m model.gguf [--system S] [--reasoning-effort off]   # interactive chat (/help lists its commands)
 dllm run       -m model.gguf -p "prompt" [-n 256] [--raw]             # one reply, then exit
 dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY]
 dllm plan      -m model.gguf [--hog 8] [--ram-budget 8G]   # placement and estimated speed, without loading weights
@@ -60,9 +60,32 @@ dllm dev memory   [--probe-gib N] [--watch S]                 # the memory signa
 dllm dev hog      --gib G [--seconds S]                       # hold G GiB of VRAM in a second process until killed (pressure tests)
 ```
 
+The chat (`dllm run` without `-p`):
+```
+Qwen3 0.6B Instruct (qwen3) · ctx 4096 · loaded in 1.3s
+gpu: 28/28 layers on AMD Radeon RX 6800 + output head · VRAM 0.7 GiB, RAM 0.8 GiB
+Type a message, or /help for commands. """ starts a multi-line block; Ctrl+C stops a reply.
+
+> What is 2+3? Answer briefly.
+Thinking…
+Okay, the user is asking what 2 plus 3 is. ... 2 plus 3 equals 5.
+
+2 + 3 = 5
+18 prompt tokens · 97 generated · 255.1 tok/s
+```
+- Loading shows one `Loading <file>…` status line on a terminal, then a two-line summary: the model and context, where it runs and the memory it takes. `-v`/`--verbose` prints the placement, upload and memory details instead (as `serve` does). Warnings and memory-governor actions are always printed.
+- The reasoning streams grey under `Thinking…`, the answer in the normal colour; `--show-thinking summary` replaces the reasoning with `thought for N tokens / Xs`, `none` leaves it out. Tool calls the model writes show as `tool call: name {arguments}` lines. Think and tool call tags never show (the reasoning comes from the session's token pieces, the calls from the server's tool call parser).
+- Input: `> ` prompts a message. A line ending in `\` continues on the next; a line starting with `"""` opens a block (for pasting) that the next `"""` closes. A message that starts with `//` is sent with one leading `/`.
+- Commands: `/help`, `/clear` (forget the conversation, keep the system prompt), `/system [TEXT]` (set the system prompt; no text clears it), `/think [on|off]` (no argument: toggle), `/reasoning [off|low|high|xhigh|default]` (no argument: show), `/show-thinking [full|summary|none]`, `/stats` (the last reply's full statistics, KV cache, expert cache and memory), `/quit`.
+- Ctrl+C stops a reply and keeps what it wrote (a reply stopped before any answer is dropped with its message). At the prompt, Ctrl+C asks for a second one; the second, `/quit` or the end of the input exits.
+- After each reply a grey line gives the prompt tokens (and how many came from the cache), the generated tokens and the decode speed.
+- Colours use ANSI escapes (virtual terminal processing on Windows); they are off when the output is redirected or `NO_COLOR` is set. Input and output are UTF-8.
+
+With `-p` the reply goes to stdout the same way, and the full statistics line to stderr (with `--verbose` also the expert-cache total and the memory lines). When stdout is redirected, only the answer is written there unless `--show-thinking` says otherwise, so `dllm run -m m.gguf -p "..." > answer.txt` gets just the answer.
+
 Memory reporting:
 - `dllm plan` prints the VRAM budget, the physically free VRAM (the card minus what all processes use), the usable VRAM and the bound that set it: `bound by the DXGI budget`, `bound by physically free - 816 MiB margin` (another program holds memory) or the VRAM limit. The plan's `GPU:` line repeats the bound.
-- `dllm run` prints three `memory:` lines after loading and after a `-p` reply, and `/stats` in the chat prints them with the KV and expert-cache totals:
+- `dllm run --verbose` prints three `memory:` lines after loading and after a `-p` reply (`serve` after loading), and `/stats` in the chat prints them with the KV and expert-cache totals:
   ```
   memory: DXGI 12.9/14.9 GiB budget, non-local 0.1 GiB; adapter 13.4/16.0 GiB used by all processes (2.5 GiB physically free); ours 12.9 GiB dedicated + 0.1 GiB shared; demoted 0.0 GiB; RAM 23.2/31.9 GiB free, commit headroom 14.6 GiB, working set 1.0 GiB
   memory: expert cache 12/12 pages (12119/12119 MiB), last probe 459 456 469 490 496 496 503 468 497 496 496 493 GB/s
@@ -104,8 +127,10 @@ Memory reporting:
 
 | Option | Meaning |
 |---|---|
-| `-p`, `--prompt TEXT` | Answer this prompt and exit. Without it, `run` is an interactive chat (`/clear`, `/stats`, `/quit`; Ctrl+C stops a reply). |
+| `-p`, `--prompt TEXT` | Answer this prompt and exit. Without it, `run` is an interactive chat (see [Commands](#commands); `/help` lists its commands, Ctrl+C stops a reply). |
 | `--system TEXT` | System prompt. |
+| `--show-thinking full\|summary\|none` | How the reasoning shows: streamed grey (`full`), one `thought for N tokens / Xs` line (`summary`) or not at all. Default: `full`, except `none` when `-p`'s stdout is redirected. `/show-thinking` changes it in the chat. |
+| `-v`, `--verbose` | Print the placement, upload and memory details while loading (instead of the two-line summary), and after a `-p` reply. |
 | `-n`, `--max-tokens N` | Most tokens per reply. Default: no limit; a reply ends at the end of the turn or when the context is full. |
 | `--raw` | Complete the prompt as plain text, without the chat template, with the model's non-thinking sampling (needs `-p`). |
 | `--show-top N` | Print the top N candidates after the prompt (debug; needs `-p`). |

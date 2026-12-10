@@ -1,13 +1,79 @@
 using System.CommandLine;
 using System.Diagnostics;
+using System.Globalization;
+using DirectLLM.Cli.Chat;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Memory;
 
 namespace DirectLLM.Cli.Commands;
 
 /// <summary>What several commands share: loading the engine and printing generation statistics.</summary>
 internal static class CommandSupport
 {
+    /// <summary>Loads the model with a "Loading …" status line on a terminal and the engine's notes dropped (warnings
+    /// and memory governor actions kept), then prints a short summary: the model, where it runs, the memory it takes.</summary>
+    public static Engine LoadEngineQuietly(ParseResult r)
+    {
+        string path = r.GetValue(CliOptions.Model)!;
+        var status = new StatusLine(Console.Error, Terminal.StderrColour);
+        status.Show($"Loading {Path.GetFileName(path)}…");
+        var sw = Stopwatch.StartNew();
+        Engine engine;
+        try
+        {
+            // Placement and upload details are for --verbose; warnings and the memory governor's actions still matter.
+            engine = Engine.Load(path, CliOptions.ToEngineOptions(r) with
+            {
+                Log = line =>
+                {
+                    if (line.StartsWith("warning", StringComparison.OrdinalIgnoreCase) || line.StartsWith("memory:", StringComparison.Ordinal))
+                    {
+                        status.Line(line);
+                    }
+                },
+            });
+        }
+        finally
+        {
+            status.Clear();
+        }
+        foreach (string line in Summary(engine, sw.Elapsed))
+        {
+            Console.Error.WriteLine(line);
+        }
+        return engine;
+    }
+
+    /// <summary>Two lines: the model and context, then where it runs and the memory it takes.</summary>
+    public static IEnumerable<string> Summary(Engine engine, TimeSpan loadTime)
+    {
+        ModelConfig c = engine.Config;
+        yield return string.Create(CultureInfo.InvariantCulture,
+            $"{c.Name} ({c.Architecture}{(c.IsMoe ? $", {c.ExpertCount} experts top-{c.ExpertUsedCount}" : "")}) · ctx {engine.ContextSize} · loaded in {loadTime.TotalSeconds:F1}s");
+        string where = engine.Placement is { } p
+            ? $"gpu: {p.GpuLayers}/{p.LayerCount} layers on {p.Adapter}{(p.HeadOnGpu ? " + output head" : "")}" +
+              (p.IsMoe && p.GpuLayers > 0 ? $", experts {p.ExpertModeText}" : "")
+            : $"cpu: {engine.Threads} threads";
+        if (engine.ArenaSummary is { } arena)
+        {
+            where += $", {arena}";
+        }
+        yield return where + " · " + MemoryLine(engine);
+    }
+
+    private static string MemoryLine(Engine engine)
+    {
+        static string G(ulong bytes) => string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 30):F1} GiB");
+        if (engine.MemoryStatus is { } m)
+        {
+            MemorySnapshot s = m.Snapshot;
+            return engine.Placement is null ? $"RAM {G(s.WorkingSet)}" : $"VRAM {G(s.ProcessDedicated ?? s.VramUsage)}, RAM {G(s.WorkingSet)}";
+        }
+        using var self = Process.GetCurrentProcess();
+        return $"RAM {G((ulong)self.WorkingSet64)}";
+    }
+
     public static Engine LoadEngine(ParseResult r)
     {
         var sw = Stopwatch.StartNew();

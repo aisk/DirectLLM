@@ -90,4 +90,31 @@ public class CliParseTests
         Assert.Equal(ReasoningEffort.Default, none.ReasoningEffort);
         Assert.Equal(new SamplingOverrides(), none.Sampling);
     }
+
+    [Fact]
+    public void RunTakesTheThinkingDisplayAndVerbose()
+    {
+        ParseResult r = Parse("run -m model.gguf --show-thinking summary -v");
+        Assert.Empty(r.Errors);
+        Assert.Equal("summary", r.GetValue(RunCommand.ShowThinking));
+        Assert.True(r.GetValue(RunCommand.Verbose));
+        Assert.NotEmpty(Parse("run -m model.gguf --show-thinking loud").Errors);
+    }
+
+    [Fact]
+    public void ThinkingIsShownOnATerminalAndLeftOutOfRedirectedOutput()
+    {
+        Assert.Equal(Chat.ThinkingDisplay.Full, RunCommand.DefaultDisplay(null, outputRedirected: false));
+        Assert.Equal(Chat.ThinkingDisplay.None, RunCommand.DefaultDisplay(null, outputRedirected: true));
+        Assert.Equal(Chat.ThinkingDisplay.Summary, RunCommand.DefaultDisplay("summary", outputRedirected: true));
+        Assert.Equal(Chat.ThinkingDisplay.Full, RunCommand.DefaultDisplay("full", outputRedirected: true));
+    }
+
+    [Fact]
+    public void OnlyTheInteractiveChatHandlesCtrlCItself()
+    {
+        Assert.True(Program.OwnsCtrlC(Parse("run -m model.gguf")));
+        Assert.False(Program.OwnsCtrlC(Parse("run -m model.gguf -p hi")));
+        Assert.False(Program.OwnsCtrlC(Parse("serve -m model.gguf")));
+    }
 }
