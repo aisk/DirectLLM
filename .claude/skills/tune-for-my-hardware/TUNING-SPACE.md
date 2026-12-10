@@ -8,7 +8,7 @@ A tuning PR is **config-level**: it changes which value a piece of hardware gets
 
 | Key | Try | Shows in | Applies when |
 |---|---|---|---|
-| `gpu-compute-units` | the adapter's real count (CUs, SMs, Xe cores) if `GpuKernels.s_computeUnits` lacks it; then half and double | chat prefill, ctx | any GPU; iGPUs and unknown adapters get 60, the RX 6800's |
+| `gpu-compute-units` | the adapter's real count (CUs, SMs, Xe cores) if `AdapterDefaults.Rows` lacks it; then half and double | chat prefill, ctx | any GPU; iGPUs and unknown adapters get 60, the RX 6800's |
 | `gpu-layers-per-submit` | 1, 2, 8, 16 | chat decode | all layers or most on the GPU |
 | `gpu-frame-spin-us` | 0, 100, 2000 | chat decode | any GPU; laptops and iGPUs share cores with the driver |
 | `gpu-frames` | 4, 16 | chat decode | any GPU |
@@ -41,23 +41,23 @@ Save the output verbatim to `.claude/tune/gpubench.txt`. A section that fails (o
 
 ## From a winning key to a default
 
-A confirmed winner becomes one of three things:
+Every hardware-dependent default lives in one table, `AdapterDefaults.Rows` in `src/DirectLLM/Gpu/AdapterDefaults.cs`. A row names a hardware class (`Match`) and sets optional values for the keys it has columns for: `ComputeUnits` (`gpu-compute-units`), `GpuFrames` (`gpu-frames`), `FrameSpinMicroseconds` (`gpu-frame-spin-us`), `LayersPerSubmit` (`gpu-layers-per-submit`) and `DmlAttentionMinKeys` (`dml-attention-min-keys`). Each key is resolved on its own from the most specific row that sets it, else from `AdapterDefaults.Fallback` (the RX 6800's values); a debug key given by the user still wins. A confirmed winner becomes one of three things:
 
-1. **A table row.** The adapter is missing from `s_computeUnits` in `src/DirectLLM/Gpu/GpuKernels.cs`: add its row with the count from the vendor's public specification, and an `InlineData` line to `ComputeUnitsComeFromTheAdapterName` in `tests/DirectLLM.Cli.Tests/AutoCalibrationTests.cs`. The table holds specifications: when a count other than the real one measures faster, keep the real one in the table and report the finding.
-2. **A per-adapter default for one debug key.** Follow the pattern compute units already use: the `TuningOptions` property becomes nullable (null = auto), a small static lookup keyed by hardware class returns the value, its fallback is today's constant, and the place that reads the option takes `option ?? Lookup(adapter)` (`ModelBuilder.cs` does this for `GpuComputeUnits`). The `DebugKeys` entry gains `auto` as its default; regenerate the table in docs/reference.md with `dllm dev keys --markdown`. A debug key given by the user still wins.
+1. **A data row.** Add the class's row under "Tuned values" (or set the value on the row this class already has), for example `new("RX 7900 XT") { LayersPerSubmit = 8 },`, and one `InlineData` line for the class to `ClassesGetTheirRows` in `tests/DirectLLM.Tests/AdapterDefaultsTests.cs` with every value it now gets. An adapter missing from the compute-unit rows gets its `Cu("...", n)` row with the count from the vendor's public specification and an `InlineData` line in `ComputeUnitsComeFromTheAdapterName`. Compute units are specifications: when a count other than the real one measures faster, keep the real one and report the finding. Nothing else changes: the debug key table in docs/reference.md already says `auto` comes from this table.
+2. **A finding about a key without a column** (`decode-miss`, `prefill-miss`, `expert-lru`, `prefill-stream`, `ssd-prefetch`, `cpu-warm`, threads, speculation, `mtp-device`). A new column is a code change, so it is report-only: name the key, the value and the numbers, and the maintainers decide whether the table grows.
 3. **A finding about the planner.** Forcing `gpu-layers`, `experts`, `expert-source`, `prefill-batch` or `--context` beats auto, or the plan's estimated decode speed is more than 20% from the measured one. The planner chose from a calibrated cost model, so the error is in the model or the calibration, which is not config. Report-only: give the plan, the estimate, the measured numbers and the key that won.
 
 ## Hardware class: who gets the new value
 
 The value applies to the narrowest class the evidence covers:
 
-| Evidence | Key the row by |
+| Evidence | `Match` of the row |
 |---|---|
-| one device measured (the usual case) | the model in the adapter name, matched as `ComputeUnitsOf` does (`"RX 7900 XT"`), or `vendor:device` from `GpuDevice.AdapterId` when names are ambiguous (laptop variants) |
-| two or more devices of one generation, here or in `docs/hardware/` | the list of those models |
-| vendor-wide or all integrated GPUs (`GpuDevice.IsUma`) | only with reports from three different devices of the class, one of them low-end |
+| one device measured (the usual case) | the model in the adapter name, matched as a whole word with the longest match winning (`"RX 7900 XT"` is not `"RX 7900 XTX"`), or `"pci:vvvv:dddd"` from `GpuDevice.AdapterId` (`collect-env.ps1` prints it) when names are ambiguous (laptop variants) |
+| two or more devices of one generation, here or in `docs/hardware/` | one row per model, same values |
+| vendor-wide (`"pci:vvvv"`) | only with reports from three different devices of the vendor, one of them low-end; all integrated GPUs have no row form: report it |
 
-Every other adapter, the unknown-adapter fallback included, must get exactly the value it gets on upstream `master`. Prove it in the same test: one `InlineData` for the new class, one for `"AMD Radeon RX 6800"` and one for an unknown name, the last two with today's value.
+Every other adapter, the unknown-adapter fallback included, must get exactly the value it gets on upstream `master`. `TheRx6800AndUnknownAdaptersKeepTodaysValues` proves it for the RX 6800 and unknown adapters and must pass unchanged; the new `InlineData` line proves the new class.
 
 CPU-side keys (`cpu-warm`, threads) have no adapter to key on: a win there is a finding for the report, with the CPU model, core layout and memory speed.
 
@@ -65,20 +65,18 @@ CPU-side keys (`cpu-warm`, threads) have no adapter to key on: a win there is a 
 
 A tuning PR may touch only:
 
-- `src/DirectLLM/Gpu/GpuKernels.cs`: rows of `s_computeUnits`;
-- `src/DirectLLM/Runtime/TuningOptions.cs`, `DebugKeys.cs`, `ModelBuilder.cs`, and the file that owns the constant (`Gpu/GpuDeviceOptions.cs`, `Gpu/Dml/DmlAttention.cs`, `Runtime/Planning/PlacementSolver.cs`): only the lines pattern 2 needs for one key, plus its lookup table;
-- `tests/`: new cases for the new rows;
-- `docs/reference.md`: the regenerated debug key table;
+- `src/DirectLLM/Gpu/AdapterDefaults.cs`: rows of `Rows`, nothing else (not `Fallback`, not the matching);
+- `tests/DirectLLM.Tests/AdapterDefaultsTests.cs`: new `InlineData` lines;
 - `docs/hardware/<slug>.md`.
 
-At most 60 changed lines outside `docs/hardware/`. A change that needs more is a design question: send the report and describe the idea in its Notes.
+At most 20 changed lines outside `docs/hardware/`: a row and its test line are two or three lines per class, so more than that is more than one class or more than tuning. A change that needs more, or any other file, is a design question: send the report and describe the idea in its Notes.
 
 ## Denylist
 
 These make a PR something other than tuning; the maintainers will ask for a report instead:
 
 - shaders (`*.hlsl`), CPU kernels, block and attention code, new kernels or new code paths: algorithm and architecture belong to the project's own roadmap;
-- a constant every adapter reads (`CostModel` defaults, `DefaultComputeUnits`, `PlacementSolver` reserves and tolerances, `DmlAttention` thresholds as global values), and `Calibration.cs`: a global value needs evidence from more than one machine;
+- a constant every adapter reads (`CostModel` defaults, `AdapterDefaults.Fallback`, `PlacementSolver` reserves and tolerances, `DmlAttention` thresholds), and `Calibration.cs`: a global value needs evidence from more than one machine;
 - anything keyed on a model, a file name or a quant type: the class is hardware, never the model;
 - an existing test expectation or a parity bound (`ParityBounds`), a skipped or deleted test;
 - a diagnostic key as a default; build files, the catalog, `README*.md`, the Vortice checkout;

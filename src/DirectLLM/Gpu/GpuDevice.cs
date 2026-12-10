@@ -74,6 +74,9 @@ public sealed unsafe partial class GpuDevice : IDisposable
     /// <summary>PCI vendor:device:subsystem:revision of the adapter.</summary>
     public string AdapterId { get; } = "unknown";
 
+    /// <summary>The hardware-dependent defaults of this adapter (<see cref="AdapterDefaults"/>).</summary>
+    public AdapterValues Defaults { get; }
+
     /// <summary>Whether the D3D12 debug layer could actually be enabled.</summary>
     public bool DebugLayerActive { get; }
 
@@ -130,7 +133,6 @@ public sealed unsafe partial class GpuDevice : IDisposable
         options ??= new GpuDeviceOptions();
         _debugSink = options.DebugMessages ?? (m => Console.Error.WriteLine(m));
         _waitTimeout = options.WaitTimeout;
-        _frameSpinMicroseconds = Math.Max(0, options.FrameSpinMicroseconds);
         _shaderCacheDirectory = options.ShaderCacheDirectory;
         _shaderSourceDirectory = options.ShaderSourceDirectory;
         // The debug layers need the "Graphics Tools" optional feature (and
@@ -203,6 +205,8 @@ public sealed unsafe partial class GpuDevice : IDisposable
         _device = device ?? throw new InvalidOperationException(
             adapterIndex < 0 ? "no hardware Direct3D 12 device is available" : $"no adapter at index {adapterIndex}");
         AdapterName ??= "unknown adapter";
+        Defaults = AdapterDefaults.For(AdapterName, AdapterId);
+        _frameSpinMicroseconds = Math.Max(0, options.FrameSpinMicroseconds ?? Defaults.FrameSpinMicroseconds);
 
         try
         {
@@ -219,7 +223,7 @@ public sealed unsafe partial class GpuDevice : IDisposable
             TimestampFrequency = frequency;
             _fence = _device.CreateFence();
 
-            int frames = Math.Max(2, options.FramesInFlight);
+            int frames = Math.Max(2, options.FramesInFlight ?? Defaults.GpuFrames);
             _queryCapacity = Math.Max(2, options.TimestampCapacity);
             _frames = new Frame[frames];
             for (int i = 0; i < frames; i++)

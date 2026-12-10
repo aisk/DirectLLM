@@ -9,7 +9,7 @@ namespace DirectLLM.Gpu;
 public sealed record DmlAttentionOptions
 {
     /// <summary>Smallest pos0 + n (keys of the last query) of a batch that goes through DirectML.</summary>
-    public int MinKeys { get; init; } = DmlAttention.DefaultMinKeys;
+    public int MinKeys { get; init; } = AdapterDefaults.Fallback.DmlAttentionMinKeys;
 
     /// <summary>Most query rows per DirectML pass (a power of two, at least <see cref="DmlAttention.MinRows"/>).
     /// The execution temporary grows with rows x keys, so the planner lowers it when VRAM is short.</summary>
@@ -65,10 +65,6 @@ public sealed record DmlAttentionOptions
 /// from then on. Device loss and running out of video memory propagate.</summary>
 public sealed class DmlAttention : IDisposable
 {
-    /// <summary>Default <see cref="DmlAttentionOptions.MinKeys"/>: DirectML wins from ~1.3K keys at 256 rows and
-    /// ~1.5K at 128 (dml-evaluation.md, section 4 and the 2026-12 sweep).</summary>
-    public const int DefaultMinKeys = 1536;
-
     /// <summary>Fewest queries of a batch that uses DirectML: at 32 rows DirectML loses at every key count.</summary>
     public const int MinQueries = 64;
 

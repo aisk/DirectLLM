@@ -29,12 +29,14 @@ public sealed record GpuDeviceOptions
     /// <summary>Command allocators rotated across submissions: at most this many
     /// submissions are in flight before <see cref="GpuDevice.Submit"/> waits. MoE decode with the expert cache
     /// submits twice per layer (route, experts); with 3 frames the expert submit of a layer waited for the previous
-    /// layer's experts (measured 350 ms of allocator waits per 256 tokens on Qwen3-30B), so the default is 8.</summary>
-    public int FramesInFlight { get; init; } = 8;
+    /// layer's experts (measured 350 ms of allocator waits per 256 tokens on Qwen3-30B), so the default is 8.
+    /// Null: the adapter's, from <see cref="AdapterDefaults"/>.</summary>
+    public int? FramesInFlight { get; init; }
 
     /// <summary>Microseconds to spin on a frame fence before blocking on an event: a blocking wait wakes up late (tens
-    /// of microseconds or more), and the oldest frame is usually about to finish.</summary>
-    public long FrameSpinMicroseconds { get; init; } = 500;
+    /// of microseconds or more), and the oldest frame is usually about to finish. Null: the adapter's, from
+    /// <see cref="AdapterDefaults"/>.</summary>
+    public long? FrameSpinMicroseconds { get; init; }
 
     /// <summary>Shader-visible descriptors reserved for DirectML binding tables.</summary>
     public int DmlDescriptorCapacity { get; init; } = 4096;

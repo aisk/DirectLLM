@@ -99,7 +99,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
 
     /// <summary>Layers recorded per submission when a batch has fewer than <see cref="LayerSubmitMinTokens"/>
     /// tokens.</summary>
-    public int DecodeLayersPerSubmit { get; init; } = 4;
+    public int DecodeLayersPerSubmit { get; init; } = AdapterDefaults.Fallback.LayersPerSubmit;
 
     /// <summary>Batches of at least this many tokens submit after every layer (prefill: one layer is a few to ~30 ms
     /// on an 8B model); smaller ones every <see cref="DecodeLayersPerSubmit"/> layers.</summary>

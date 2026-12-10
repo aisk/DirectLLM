@@ -199,6 +199,11 @@ public static partial class PlacementSolver
         return (bytes, null, with);
     }
 
+    /// <summary>The smallest key count of a prefill batch that uses DirectML attention: the debug key, else the
+    /// adapter's default (<see cref="AdapterDefaults"/>).</summary>
+    internal static int DmlAttentionMinKeys(HardwareInfo hw, PlanOptions o) =>
+        o.Tuning.DmlAttentionMinKeys ?? hw.Defaults.DmlAttentionMinKeys;
+
     /// <summary>Why the plan cannot use DirectML attention at all (mode off, device or model unsupported, context
     /// below the threshold), else null.</summary>
     internal static string? DmlAttentionUnavailable(ModelConfig c, HardwareInfo hw, PlanOptions o)
@@ -215,9 +220,10 @@ public static partial class PlacementSolver
         {
             return why;
         }
-        if (o.ContextSize < Math.Max(o.Tuning.DmlAttentionMinKeys, DmlAttention.MinQueries))
+        int minKeys = DmlAttentionMinKeys(hw, o);
+        if (o.ContextSize < Math.Max(minKeys, DmlAttention.MinQueries))
         {
-            return $"context {o.ContextSize} below the {o.Tuning.DmlAttentionMinKeys}-key threshold";
+            return $"context {o.ContextSize} below the {minKeys}-key threshold";
         }
         if (o.Tuning.DmlAttention == DmlAttentionMode.Auto && !hw.DmlAttentionBeatsGroupedKernel &&
             GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim))
@@ -865,7 +871,7 @@ public static partial class PlacementSolver
                 .OfType<string>().ToArray(),
             DmlAttentionRows = dmlRows,
             DmlAttentionBytes = dmlBytes,
-            DmlAttentionMinKeys = o.Tuning.DmlAttentionMinKeys,
+            DmlAttentionMinKeys = DmlAttentionMinKeys(hw, o),
             DmlAttentionNote = dmlRows > 0 ? null : dmlNote,
             StreamBytes = streamBytes,
             StreamHostBytes = streamHost,
