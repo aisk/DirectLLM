@@ -260,36 +260,56 @@ public class ThreadPoolTests
         Assert.Equal(4, sum);
     }
 
-    /// <summary>Dispose while a job runs: Run either completes or throws ObjectDisposedException, never hangs.</summary>
+    /// <summary>Dispose while a job runs: Run either completes or throws ObjectDisposedException, never hangs.
+    ///
+    /// The caller of Run is a thread of its own at the workers' priority, not a thread-pool task. The test used to
+    /// call Run through Task.Run, so the job could only start once the .NET thread pool scheduled that task on a
+    /// normal-priority thread; on a machine whose cores are busy with above-normal threads (the pool's own workers, in
+    /// this test run or in another process running a model) that took longer than the 10 s the test allowed, and the
+    /// wait for the job's start failed although the pool had done nothing wrong. Both waits below are kernel waits on
+    /// that thread and the job's start event, so they measure only threads that compete on equal terms with the
+    /// pool's workers.</summary>
     [Fact]
-    public async Task DisposeDuringRunDoesNotHang()
+    public void DisposeDuringRunDoesNotHang()
     {
         for (int iter = 0; iter < 50; iter++)
         {
             var pool = new CpuThreadPool(4);
             using var started = new ManualResetEventSlim();
-            Task run = Task.Run(() =>
+            Exception? failure = null;
+            int sleep = 5 + iter % 3;
+            var caller = new Thread(() =>
             {
                 try
                 {
                     pool.Run((w, n) =>
                     {
                         started.Set();
-                        Thread.Sleep(w == 0 ? 1 : 5 + iter % 3);
+                        Thread.Sleep(w == 0 ? 1 : sleep);
                     });
                 }
                 catch (ObjectDisposedException)
                 {
                 }
-            });
-            Assert.True(started.Wait(TimeSpan.FromSeconds(10)));
+                catch (Exception e)
+                {
+                    failure = e;
+                }
+            })
+            {
+                IsBackground = true,
+                Priority = ThreadPriority.AboveNormal,
+                Name = "pool-caller",
+            };
+            caller.Start();
+            Assert.True(started.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)), "The job did not start");
             if (iter % 2 == 0)
             {
                 Thread.Sleep(iter % 4);
             }
             pool.Dispose();
-            Assert.True(await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10))) == run, "Run hung after Dispose");
-            await run;
+            Assert.True(caller.Join(TimeSpan.FromSeconds(10)), "Run hung after Dispose");
+            Assert.Null(failure);
             Assert.Throws<ObjectDisposedException>(() => pool.Run((_, _) => { }));
         }
     }
