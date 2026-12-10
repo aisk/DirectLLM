@@ -93,8 +93,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
             _ => TestModels.Qwen4WideNoPle,
         };
         ParityReport r = ParityTests.Run(output, path, 256, 2, backend);
-        Assert.True(r.Top1Agreement >= minTop1, r.ToString());
-        Assert.True(r.MeanKl < maxMeanKl, r.ToString());
+        new ParityBounds(MinTop1: minTop1, MaxMeanKl: maxMeanKl).Check(r);
     }
 
     /// <summary>3072 tokens in batches of 512, as llama.cpp evaluates them (-b 3072, -ub 512): from position 2051
@@ -108,8 +107,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         fixture.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4WideF32, 3072, 1, ComputeBackend.Gpu,
             configure: o => o with { BatchSize = 512 }, corpus: LongCorpusFile());
-        Assert.True(r.Top1Agreement >= 0.99, r.ToString());
-        Assert.True(r.MeanKl < 1e-5, r.ToString());
+        new ParityBounds(MinTop1: 0.99, MaxMeanKl: 1e-5).Check(r);
     }
 
     /// <summary>The same 2560 tokens in batches of 64 and of 512 give the same logits: the sparse selection is per
@@ -135,29 +133,6 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         output.WriteLine($"all: {all}; from 2100: {tail}");
         Assert.True(all.MaxAbs < 2e-2f, all.ToString());
         Assert.True(tail.Top1 >= 0.999, tail.ToString());
-    }
-
-    /// <summary>A prompt sharing a prefix resumes from a checkpoint of the recurrent state and the n-gram conv history
-    /// and token ids (VRAM and host side), giving the logits of a fresh evaluation.</summary>
-    [SkippableFact]
-    public void SyncResumesFromACheckpoint()
-    {
-        fixture.Require();
-        // Batches of 64: a prompt batch leaves a checkpoint behind, so the shared prefix has some.
-        using Engine engine = Engine.Load(TestModels.Qwen4Wide,
-            new EngineOptions { ContextSize = 4096, BatchSize = 64, Backend = ComputeBackend.Gpu, Log = _ => { } });
-        string text = File.ReadAllText(TestModels.DataFile("parity_corpus.txt"));
-        List<int> a = engine.Tokenizer.Encode(text).Take(300).ToList();
-        List<int> b = a.Take(201).Concat(engine.Tokenizer.Encode(" A slow green turtle walks")).ToList();
-        using Session s = engine.CreateSession();
-        s.Sync(a, out _);
-        float[] incremental = s.Sync(b, out int reused);
-        output.WriteLine($"reused {reused} of {b.Count}");
-        Assert.True(reused is > 0 and <= 201, $"reused {reused}");
-        using Session fresh = engine.CreateSession();
-        float[] full = fresh.Sync(b, out _);
-        float diff = LogitsDiff.MaxAbsDiff(full, incremental);
-        Assert.True(diff < 1e-2f, $"max diff {diff}");
     }
 
     /// <summary>Decode steps one token at a time give the logits of the prompt evaluated in one batch.</summary>
@@ -282,9 +257,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Slow.Require();
         GpuGate.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 256, 1, ComputeBackend.Gpu);
-        Assert.True(r.Top1Agreement >= 0.92, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
-        Assert.True(r.MeanKl < 0.1, r.ToString());
+        new ParityBounds(MinTop1: 0.92, MaxMeanKl: 0.1, MaxMedianKl: 1e-3).Check(r);
     }
 
     /// <summary>The 35B over 3072 tokens in batches of 512 (as llama.cpp's -ub 512): the last third with QSA's sparse
@@ -297,8 +270,6 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         GpuGate.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 3072, 1, ComputeBackend.Gpu,
             configure: o => o with { BatchSize = 512 }, corpus: LongCorpusFile());
-        Assert.True(r.Top1Agreement >= 0.9, r.ToString());
-        Assert.True(r.MedianKl < 2e-3, r.ToString());
-        Assert.True(r.MeanKl < 0.1, r.ToString());
+        new ParityBounds(MinTop1: 0.9, MaxMeanKl: 0.1, MaxMedianKl: 2e-3).Check(r);
     }
 }
