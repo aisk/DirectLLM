@@ -1,5 +1,6 @@
 using System.CommandLine;
 using System.Text;
+using DirectLLM.Cli.Chat;
 using DirectLLM.Cpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
@@ -14,12 +15,21 @@ internal static class RunCommand
     public static readonly Option<string?> System = new("--system") { Description = "System prompt" };
     public static readonly Option<bool> Raw = new("--raw") { Description = "Complete the prompt as plain text, without the chat template (needs -p)" };
     public static readonly Option<int> ShowTop = new("--show-top") { Description = "Print the top N candidates after the prompt (debug; needs -p)" };
+    public static readonly Option<string?> ShowThinking = new("--show-thinking") { Description = "Reasoning display: full (grey), summary (one line) or none (default: full on a terminal, none when -p output is redirected)" };
+    public static readonly Option<bool> Verbose = new("--verbose", "-v") { Description = "Print the placement, upload and memory details while loading and after a -p reply" };
+
+    public static readonly IReadOnlyList<string> ThinkingDisplays = ["full", "summary", "none"];
+
+    static RunCommand()
+    {
+        ShowThinking.AcceptOnlyFromAmong([.. ThinkingDisplays]);
+    }
 
     public static Command Create()
     {
-        var cmd = new Command("run", "Generate from a prompt (-p), or chat interactively (/clear, /stats, /quit)")
+        var cmd = new Command("run", "Generate from a prompt (-p), or chat interactively (/help lists the chat commands)")
         {
-            CliOptions.Model, Prompt, System, Raw, CliOptions.MaxTokens, ShowTop, CliOptions.Threads, CliOptions.Ctx, CliOptions.Batch,
+            CliOptions.Model, Prompt, System, Raw, CliOptions.MaxTokens, ShowTop, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx, CliOptions.Batch,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithDeviceOptions(cmd);
@@ -32,7 +42,8 @@ internal static class RunCommand
         });
         cmd.SetAction((r, ct) =>
         {
-            using Engine engine = CommandSupport.LoadEngine(r);
+            bool verbose = r.GetValue(Verbose);
+            using Engine engine = verbose ? CommandSupport.LoadEngine(r) : CommandSupport.LoadEngineQuietly(r);
             using Session session = engine.CreateSession();
             if (EnvKnobs.Trace)
             {
@@ -46,15 +57,57 @@ internal static class RunCommand
                     }
                 };
             }
-            int result = r.GetValue(Prompt) is string prompt ? OneShot(r, engine, session, prompt, ct) : Interactive(r, engine, session, ct);
+            int result = r.GetValue(Prompt) is string prompt ? OneShot(r, engine, session, prompt, ct) : new Chat(r, engine, session).Run(ct);
             return Task.FromResult(result);
         });
         return cmd;
     }
 
+    public static ThinkingDisplay ParseDisplay(string name) => name.Trim().ToLowerInvariant() switch
+    {
+        "full" or "show" or "on" => ThinkingDisplay.Full,
+        "summary" => ThinkingDisplay.Summary,
+        "none" or "hide" or "off" => ThinkingDisplay.None,
+        _ => throw new ArgumentException($"Unexpected thinking display '{name}': expected full, summary or none."),
+    };
+
+    /// <summary>--show-thinking, else full on a terminal and none when stdout is redirected.</summary>
+    public static ThinkingDisplay DefaultDisplay(string? option, bool outputRedirected) =>
+        option is not null ? ParseDisplay(option) : outputRedirected ? ThinkingDisplay.None : ThinkingDisplay.Full;
+
     /// <summary>The model's preset for the thinking mode under the sampling flags (raw text: thinking off).</summary>
     private static SamplingOptions Sampling(ParseResult r, Engine engine, bool thinking) =>
         CliOptions.ToSampling(r).Apply(engine.Architecture.DefaultSampling(thinking));
+
+    /// <summary>Generates a reply and renders it through <paramref name="parser"/>; the parser is flushed even when the
+    /// generation stops early, so the held-back text is shown.</summary>
+    private static void StreamReply(Session session, List<int> tokens, SamplingOptions sampling, GenerationOptions gen,
+        ReplyParser parser, ChatRenderer renderer, CancellationToken ct, Action? onFirst = null)
+    {
+        bool first = true;
+        try
+        {
+            foreach (TokenPiece piece in session.Generate(tokens, sampling, gen, ct))
+            {
+                if (first)
+                {
+                    onFirst?.Invoke();
+                    first = false;
+                }
+                foreach (ReplyPiece p in parser.Push(piece))
+                {
+                    renderer.Write(p);
+                }
+            }
+        }
+        finally
+        {
+            foreach (ReplyPiece p in parser.Flush())
+            {
+                renderer.Write(p);
+            }
+        }
+    }
 
     private static int OneShot(ParseResult r, Engine engine, Session session, string prompt, CancellationToken ct)
     {
@@ -76,11 +129,6 @@ internal static class RunCommand
             tokens = session.BuildChatPrompt(messages, effort);
         }
         SamplingOptions sampling = Sampling(r, engine, !raw && effort.Thinks());
-        var gen = new GenerationOptions { MaxTokens = r.GetValue(CliOptions.MaxTokens), RenderSpecial = raw };
-        if (raw)
-        {
-            Console.Write(prompt);
-        }
         if (r.GetValue(ShowTop) is int top and > 0)
         {
             float[] logits = session.Sync(tokens, out _, ct);
@@ -91,7 +139,7 @@ internal static class RunCommand
             }
         }
         string? prefillProfile = null;
-        Stream(session.Generate(tokens, sampling, gen, ct), colour: !raw, onFirst: () =>
+        void OnFirst()
         {
             if (CpuProfiler.Enabled)
             {
@@ -99,14 +147,56 @@ internal static class RunCommand
                 prefillProfile = CpuProfiler.Report();
                 CpuProfiler.Reset();
             }
-        });
-        Console.WriteLine();
-        CommandSupport.PrintStats(session.LastStats);
-        if (engine.ExpertStats is { } total)
-        {
-            Console.Error.WriteLine($"expert cache total: {total}, {total.Syncs} route syncs");
         }
-        CommandSupport.PrintMemory(engine);
+        bool interrupted = false;
+        if (raw)
+        {
+            // Plain text completion: everything the model writes, control tokens included.
+            Console.Write(prompt);
+            var gen = new GenerationOptions { MaxTokens = r.GetValue(CliOptions.MaxTokens), RenderSpecial = true };
+            bool first = true;
+            try
+            {
+                foreach (TokenPiece piece in session.Generate(tokens, sampling, gen, ct))
+                {
+                    if (first)
+                    {
+                        OnFirst();
+                        first = false;
+                    }
+                    Console.Write(piece.Text);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                interrupted = true;
+            }
+            Console.WriteLine();
+        }
+        else
+        {
+            var renderer = new ChatRenderer(Console.Out, Terminal.StdoutColour, DefaultDisplay(r.GetValue(ShowThinking), Console.IsOutputRedirected));
+            renderer.BeginReply();
+            try
+            {
+                StreamReply(session, tokens, sampling, ReplyParser.Options(engine, r.GetValue(CliOptions.MaxTokens)), ReplyParser.For(engine),
+                    renderer, ct, OnFirst);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                interrupted = true;
+            }
+            renderer.EndReply(interrupted);
+        }
+        CommandSupport.PrintStats(session.LastStats);
+        if (r.GetValue(Verbose))
+        {
+            if (engine.ExpertStats is { } total)
+            {
+                Console.Error.WriteLine($"expert cache total: {total}, {total.Syncs} route syncs");
+            }
+            CommandSupport.PrintMemory(engine);
+        }
         if (CpuProfiler.Enabled)
         {
             if (prefillProfile is not null)
@@ -117,110 +207,301 @@ internal static class RunCommand
             }
             Console.Error.WriteLine(CpuProfiler.Report());
         }
-        return 0;
+        return interrupted ? 130 : 0;
     }
 
-    private static int Interactive(ParseResult r, Engine engine, Session session, CancellationToken ct)
+    /// <summary>The interactive chat: reads messages and commands, streams each reply, keeps the history.
+    /// Ctrl+C stops a reply; at the prompt it asks for a second Ctrl+C (or /quit) to exit.</summary>
+    private sealed class Chat
     {
-        ReasoningEffort effort = CliOptions.Effort(r);
-        SamplingOptions sampling = Sampling(r, engine, effort.Thinks());
-        var gen = new GenerationOptions { MaxTokens = r.GetValue(CliOptions.MaxTokens), RenderSpecial = false };
-        var history = new List<ChatMessage>();
-        if (r.GetValue(System) is string sys)
+        private readonly ParseResult _r;
+        private readonly Engine _engine;
+        private readonly Session _session;
+        private readonly ChatRenderer _renderer;
+        private readonly InputReader _input;
+        private readonly List<ChatMessage> _history = [];
+        private readonly Lock _gate = new();
+        private ReasoningEffort _effort;
+        private ReasoningEffort _lastThinkingEffort = ReasoningEffort.Default;
+        private CancellationTokenSource? _turn;
+        private bool _ctrlCArmed, _ctrlCDuringRead, _quit, _exiting;
+
+        public Chat(ParseResult r, Engine engine, Session session)
         {
-            history.Add(ChatMessage.System(sys));
+            _r = r;
+            _engine = engine;
+            _session = session;
+            _effort = CliOptions.Effort(r);
+            if (_effort.Thinks())
+            {
+                _lastThinkingEffort = _effort;
+            }
+            bool colour = Terminal.StdoutColour;
+            _renderer = new ChatRenderer(Console.Out, colour, r.GetValue(ShowThinking) is string s ? ParseDisplay(s) : ThinkingDisplay.Full);
+            _input = new InputReader(Console.In, Console.Out, colour, echo: Console.IsInputRedirected);
+            if (r.GetValue(System) is string sys)
+            {
+                _history.Add(ChatMessage.System(sys));
+            }
         }
-        Console.Error.WriteLine("Type a message. Commands: /clear /stats /quit");
-        while (!ct.IsCancellationRequested)
+
+        public int Run(CancellationToken ct)
         {
-            Console.Write("\n> ");
-            string? line = Console.ReadLine();
-            if (line == null || line.Trim() == "/quit")
-            {
-                break;
-            }
-            if (line.Trim() == "/clear")
-            {
-                history.RemoveAll(m => m.Role != "system");
-                session.Clear();
-                continue;
-            }
-            if (line.Trim() == "/stats")
-            {
-                CommandSupport.PrintStats(session.LastStats);
-                Console.Error.WriteLine($"KV: {session.Kv.Length}/{session.Kv.Capacity} tokens, {session.Kv.Bytes / (1024.0 * 1024):F0} MiB");
-                if (engine.ExpertStats is { } cache)
-                {
-                    Console.Error.WriteLine($"expert cache total: {cache}, {cache.Syncs} route syncs");
-                }
-                CommandSupport.PrintMemory(engine);
-                continue;
-            }
-            if (line.Length == 0)
-            {
-                continue;
-            }
-            history.Add(ChatMessage.User(line));
-            using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            ConsoleCancelEventHandler onCancel = (_, e) => { e.Cancel = true; turnCts.Cancel(); };
-            Console.CancelKeyPress += onCancel;
-            var replyText = new StringBuilder();
-            var reasoningText = new StringBuilder();
+            _renderer.Note("Type a message, or /help for commands. \"\"\" starts a multi-line block; Ctrl+C stops a reply.");
+            Console.CancelKeyPress += OnCancelKey;
             try
             {
-                List<int> tokens = session.BuildChatPrompt(history, effort);
-                Stream(session.Generate(tokens, sampling, gen, turnCts.Token), colour: true, reply: replyText, reasoning: reasoningText);
-            }
-            catch (OperationCanceledException)
-            {
-                Console.Error.Write(" [interrupted]");
+                while (!ct.IsCancellationRequested && !_quit)
+                {
+                    Console.WriteLine();
+                    string? line = _input.Read();
+                    if (line is null)
+                    {
+                        lock (_gate)
+                        {
+                            if (_ctrlCDuringRead && !_quit)
+                            {
+                                // Ctrl+C at the prompt ends the read; the handler printed the hint.
+                                _ctrlCDuringRead = false;
+                                continue;
+                            }
+                        }
+                        Console.WriteLine();
+                        break;
+                    }
+                    lock (_gate)
+                    {
+                        _ctrlCArmed = false;
+                        _ctrlCDuringRead = false;
+                    }
+                    string trimmed = line.Trim();
+                    if (trimmed.Length == 0)
+                    {
+                        continue;
+                    }
+                    if (trimmed.StartsWith('/') && !trimmed.StartsWith("//", StringComparison.Ordinal))
+                    {
+                        if (!Command(trimmed))
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    Reply(trimmed.StartsWith("//", StringComparison.Ordinal) ? line.TrimStart()[1..] : line, ct);
+                }
             }
             finally
             {
-                Console.CancelKeyPress -= onCancel;
-                Console.ResetColor();
+                lock (_gate)
+                {
+                    _exiting = true;
+                }
+                Console.CancelKeyPress -= OnCancelKey;
+                Console.Write(_renderer.Colour ? Terminal.Reset : "");
+            }
+            return 0;
+        }
+
+        private void OnCancelKey(object? sender, ConsoleCancelEventArgs e)
+        {
+            e.Cancel = true;
+            lock (_gate)
+            {
+                if (_turn is { } turn)
+                {
+                    turn.Cancel();
+                    return;
+                }
+                _ctrlCDuringRead = true;
+                if (_ctrlCArmed)
+                {
+                    _quit = true;
+                    // The read normally returns at Ctrl+C; if it does not, leave anyway.
+                    _ = Task.Delay(1000).ContinueWith(_ =>
+                    {
+                        lock (_gate)
+                        {
+                            if (!_exiting)
+                            {
+                                Environment.Exit(130);
+                            }
+                        }
+                    }, TaskScheduler.Default);
+                    return;
+                }
+                _ctrlCArmed = true;
             }
             Console.WriteLine();
-            // The reasoning goes separately (the think tags are control tokens in some vocabularies and do not
-            // render), so every template sees the reply as it was generated.
-            string thought = reasoningText.ToString().Replace("<think>", "").Replace("</think>", "").Trim();
-            history.Add(new ChatMessage("assistant", replyText.ToString().Trim(), thought));
-            CommandSupport.PrintStats(session.LastStats);
+            _renderer.Note("(Ctrl+C again or /quit to exit)");
         }
-        return 0;
-    }
 
-    /// <summary>Writes the pieces to stdout, the reasoning dimmed when <paramref name="colour"/> is set and stdout is a
-    /// console, and collects the reply and the reasoning.</summary>
-    private static void Stream(IEnumerable<TokenPiece> pieces, bool colour, Action? onFirst = null, StringBuilder? reply = null,
-        StringBuilder? reasoning = null)
-    {
-        colour &= !Console.IsOutputRedirected;
-        bool first = true, inReasoning = false;
-        try
+        private void Reply(string message, CancellationToken ct)
         {
-            foreach (TokenPiece piece in pieces)
+            _history.Add(ChatMessage.User(message));
+            var parser = ReplyParser.For(_engine);
+            using var turn = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            lock (_gate)
             {
-                if (first)
-                {
-                    onFirst?.Invoke();
-                    first = false;
-                }
-                if (colour && piece.IsReasoning != inReasoning)
-                {
-                    Console.ForegroundColor = piece.IsReasoning ? ConsoleColor.DarkGray : ConsoleColor.Gray;
-                    inReasoning = piece.IsReasoning;
-                }
-                Console.Write(piece.Text);
-                (piece.IsReasoning ? reasoning : reply)?.Append(piece.Text);
+                _turn = turn;
             }
+            bool interrupted = false;
+            _renderer.BeginReply();
+            try
+            {
+                List<int> tokens = _session.BuildChatPrompt(_history, _effort);
+                SamplingOptions sampling = Sampling(_r, _engine, _effort.Thinks());
+                StreamReply(_session, tokens, sampling, ReplyParser.Options(_engine, _r.GetValue(CliOptions.MaxTokens)), parser, _renderer, turn.Token);
+            }
+            catch (OperationCanceledException) when (turn.IsCancellationRequested)
+            {
+                interrupted = true;
+            }
+            catch (ContextOverflowException e)
+            {
+                _renderer.EndReply();
+                _renderer.Error($"{e.Message}. /clear starts a new conversation.");
+                _history.RemoveAt(_history.Count - 1);
+                return;
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _turn = null;
+                }
+            }
+            _renderer.EndReply(interrupted);
+            if (interrupted && parser.ContentText.Length == 0 && parser.Calls.Count == 0)
+            {
+                // Nothing of the answer yet: as if the message was not sent.
+                _history.RemoveAt(_history.Count - 1);
+            }
+            else
+            {
+                _history.Add(parser.ToMessage());
+            }
+            _renderer.WriteStats(_session.LastStats);
         }
-        finally
+
+        /// <summary>Runs a chat command; false to quit.</summary>
+        private bool Command(string line)
         {
-            if (colour)
+            int space = line.IndexOf(' ');
+            string name = (space < 0 ? line : line[..space]).ToLowerInvariant();
+            string arg = space < 0 ? "" : line[(space + 1)..].Trim();
+            switch (name)
             {
-                Console.ResetColor();
+                case "/quit" or "/exit" or "/q":
+                    return false;
+                case "/help" or "/?":
+                    Help();
+                    break;
+                case "/clear":
+                    _history.RemoveAll(m => m.Role != "system");
+                    _session.Clear();
+                    _renderer.Note("(conversation cleared)");
+                    break;
+                case "/stats":
+                    Stats();
+                    break;
+                case "/system":
+                    _history.RemoveAll(m => m.Role == "system");
+                    if (arg.Length > 0)
+                    {
+                        _history.Insert(0, ChatMessage.System(arg));
+                        _renderer.Note("(system prompt set)");
+                    }
+                    else
+                    {
+                        _renderer.Note("(system prompt cleared)");
+                    }
+                    break;
+                case "/think":
+                    SetEffort(arg.Length > 0 ? arg : _effort.Thinks() ? "off" : "on");
+                    break;
+                case "/reasoning":
+                    if (arg.Length == 0)
+                    {
+                        _renderer.Note($"reasoning: {EffortName(_effort)}, shown: {_renderer.Thinking.ToString().ToLowerInvariant()}");
+                    }
+                    else
+                    {
+                        SetEffort(arg);
+                    }
+                    break;
+                case "/show-thinking":
+                    try
+                    {
+                        _renderer.Thinking = arg.Length > 0 ? ParseDisplay(arg)
+                            : _renderer.Thinking == ThinkingDisplay.Full ? ThinkingDisplay.Summary : ThinkingDisplay.Full;
+                        _renderer.Note($"(thinking shown: {_renderer.Thinking.ToString().ToLowerInvariant()})");
+                    }
+                    catch (ArgumentException e)
+                    {
+                        _renderer.Error(e.Message);
+                    }
+                    break;
+                default:
+                    _renderer.Error($"Unknown command {name}; /help lists the commands (start a message with // to send a leading /).");
+                    break;
             }
+            return true;
+        }
+
+        private void SetEffort(string arg)
+        {
+            string a = arg.Trim().ToLowerInvariant();
+            try
+            {
+                _effort = a switch
+                {
+                    "on" => _lastThinkingEffort,
+                    "default" => ReasoningEffort.Default,
+                    _ => ReasoningEfforts.Parse(a),
+                };
+            }
+            catch (ArgumentException)
+            {
+                _renderer.Error($"Unexpected reasoning '{arg}': expected on, off, low, high, xhigh or default.");
+                return;
+            }
+            if (_effort.Thinks())
+            {
+                _lastThinkingEffort = _effort;
+            }
+            string levels = _engine.ChatTemplateKind == ChatTemplateKind.Qwen4 || _effort is ReasoningEffort.Off or ReasoningEffort.Default
+                ? "" : "; this model only thinks or not";
+            _renderer.Note($"(reasoning: {EffortName(_effort)}{levels})");
+        }
+
+        private static string EffortName(ReasoningEffort effort) => effort.Name() ?? "on (the model's default)";
+
+        private void Help()
+        {
+            _renderer.Note(""""
+                Commands:
+                  /help                     this list
+                  /clear                    forget the conversation (keeps the system prompt)
+                  /system [TEXT]            set the system prompt (empty: clear it)
+                  /think [on|off]           thinking on or off (no argument: toggle)
+                  /reasoning [LEVEL]        off, low, high, xhigh or default (no argument: show)
+                  /show-thinking [MODE]     reasoning display: full, summary or none (no argument: toggle full/summary)
+                  /stats                    last reply's statistics, KV cache and memory
+                  /quit                     exit (or Ctrl+C twice at the prompt, or end of input)
+                Input: end a line with \ to continue it; """ on its own line starts and ends a block.
+                Ctrl+C stops a reply. Start a message with // to send a leading /.
+                """");
+        }
+
+        private void Stats()
+        {
+            CommandSupport.PrintStats(_session.LastStats);
+            Console.Error.WriteLine($"KV: {_session.Kv.Length}/{_session.Kv.Capacity} tokens, {_session.Kv.Bytes / (1024.0 * 1024):F0} MiB");
+            if (_engine.ExpertStats is { } cache)
+            {
+                Console.Error.WriteLine($"expert cache total: {cache}, {cache.Syncs} route syncs");
+            }
+            CommandSupport.PrintMemory(_engine);
         }
     }
 }

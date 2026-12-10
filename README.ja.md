@@ -76,7 +76,7 @@ dotnet build -c Release
 set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
-%DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/stats, /clear, /quit)
+%DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
 %DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
 %DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI-compatible server
 ```

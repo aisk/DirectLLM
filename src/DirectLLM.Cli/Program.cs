@@ -10,8 +10,14 @@ public static class Program
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         Console.InputEncoding = new UTF8Encoding(false);
-        return BuildRoot().Parse(args).Invoke();
+        ParseResult parsed = BuildRoot().Parse(args);
+        return parsed.Invoke(new InvocationConfiguration { ProcessTerminationTimeout = OwnsCtrlC(parsed) ? null : TimeSpan.FromSeconds(2) });
     }
+
+    /// <summary>The interactive chat handles Ctrl+C itself (it stops a reply, not the program), so System.CommandLine
+    /// must not turn it into cancellation and a forced exit.</summary>
+    internal static bool OwnsCtrlC(ParseResult parsed) =>
+        parsed.Errors.Count == 0 && parsed.CommandResult.Command.Name == "run" && parsed.GetValue(RunCommand.Prompt) is null;
 
     /// <summary>The <c>dllm</c> command tree: the user commands and the hidden <c>dev</c> group.</summary>
     internal static RootCommand BuildRoot()
