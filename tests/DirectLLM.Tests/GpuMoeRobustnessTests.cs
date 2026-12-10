@@ -77,7 +77,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         using Setup s = Create(new GpuMoeOptions { Mode = ExpertMode.Cache, CacheSlots = 64 });
         int nExp = s.Config.ExpertCount;
         using var gpuMoe = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
-        using var cpuMoe = new CpuMoeBlock(s.Cpu, s.File, 1);
+        using var cpuMoe = CpuPreNormBlock.Moe(s.Cpu, s.File, 1);
         // Warm the cache: decode steps (background uploads) and a prefill batch (synchronous uploads).
         Compare(cpuMoe, gpuMoe, 20, s.Config.EmbeddingLength, 1);
         Compare(cpuMoe, gpuMoe, 1, s.Config.EmbeddingLength, 2);
@@ -116,7 +116,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     {
         using Setup s = Create(new GpuMoeOptions { Mode = ExpertMode.Cache, CacheSlots = 64 });
         using var gpuMoe = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
-        using var cpuMoe = new CpuMoeBlock(s.Cpu, s.File, 1);
+        using var cpuMoe = CpuPreNormBlock.Moe(s.Cpu, s.File, 1);
         Compare(cpuMoe, gpuMoe, 20, s.Config.EmbeddingLength, 1);
         // The Engine path: a forward fails with work recorded, AbortForward cannot submit it and discards it.
         using var other = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 2);
@@ -214,7 +214,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         foreach (int layer in new[] { 1, 3 })
         {
             using var gpuMoe = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, layer);
-            using var cpuMoe = new CpuMoeBlock(s.Cpu, s.File, layer);
+            using var cpuMoe = CpuPreNormBlock.Moe(s.Cpu, s.File, layer);
             foreach ((int n, int seed) in new[] { (20, 1), (1, 2), (1, 2), (1, 3), (24, 4), (1, 5) })
             {
                 double err = Compare(cpuMoe, gpuMoe, n, c.EmbeddingLength, 10 * layer + seed);
@@ -254,7 +254,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.Equal(perLayer, cache.PerLayer);
         int nExp = c.ExpertCount;
         using var gpuMoe = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
-        using var cpuMoe = new CpuMoeBlock(s.Cpu, s.File, 1);
+        using var cpuMoe = CpuPreNormBlock.Moe(s.Cpu, s.File, 1);
         int seed = 0;
         void Steps()
         {

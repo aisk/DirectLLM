@@ -195,7 +195,7 @@ public sealed class GpuAttnBlock : IAttentionBlock
         wk.MatMul(k, b.Norm, n, b.K);
         wv.MatMul(k, b.Norm, n, b.V);
         k.QkNormRope(b.Q, b.K, b.V, qkNorm, b.RopeTable(kvCapacity), kCache, vCache, n, pos0, c.HeadCount,
-            c.HeadCountKv, c.HeadDim, c.RmsEps, GpuBackend.RoundsQuery(n));
+            c.HeadCountKv, c.HeadDim, c.RmsEps, b.Attention.RoundsQuery(n));
         k.Attention(b.Q, kCache, vCache, b.Att, b.Partials, b.AttentionSlots, n, pos0, c.HeadCount, c.HeadCountKv,
             c.HeadDim);
         wo.MatMul(k, b.Att, n, b.Hidden, accumulate: true);

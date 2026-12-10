@@ -66,7 +66,7 @@ public static class EnvKnobs
     /// <summary>DLLM_PROFILE=1: initial value of <c>CpuProfiler.Enabled</c>.</summary>
     public static bool Profile { get; } = Get("DLLM_PROFILE") == "1";
 
-    /// <summary>DLLM_CPU_PREFETCH (anything but "0" = on): initial value of <c>CpuBackend.IdlePrefetch</c>.</summary>
+    /// <summary>DLLM_CPU_PREFETCH (anything but "0" = on): default of <c>CpuTuning.IdlePrefetch</c>.</summary>
     public static bool CpuPrefetch { get; } = Get("DLLM_CPU_PREFETCH") != "0";
 
     /// <summary>DLLM_PROFILE_GPU (anything but "0" = on): per-kernel GPU regions when profiling.</summary>

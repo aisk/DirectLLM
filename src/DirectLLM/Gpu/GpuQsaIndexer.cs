@@ -4,7 +4,7 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Gpu;
 
-/// <summary>Qwen4's QSA on the GPU (see <see cref="CpuQsaAttention"/> for the math): the key selector of a
+/// <summary>Qwen4's QSA on the GPU (see <see cref="CpuQsaIndexer"/> for the math): the key selector of a
 /// <see cref="GpuGatedAttention"/> body. Every Qwen4 attention layer keeps its K/V in a <see cref="GpuQsaKvLayer"/>;
 /// a layer with indexer weights also stores the indexer's raw keys of each batch (qsa_store.hlsl) and the pools they
 /// complete (qsa_pool.hlsl). Below position (top / ratio + 1) x ratio - 1 every pool is kept, so the layer runs the
@@ -152,7 +152,7 @@ public sealed class GpuQsaIndexer
             k.QsaPool(layer.Raw, _idxNorms.Slice((ulong)dim * 4, (ulong)dim * 4), rope, layer.Pooled, first,
                 last - first, ratio, dim, c.RopeDims, c.RmsEps);
         }
-        if (CpuQsaAttention.ForceDense || pos0 + n - 1 < q.SparseFrom)
+        if (b.Attention.ForceDenseQsa || pos0 + n - 1 < q.SparseFrom)
         {
             return false;
         }

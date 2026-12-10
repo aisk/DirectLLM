@@ -43,6 +43,12 @@ public sealed record EngineOptions
     /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
     public bool AutoRecoverDevice { get; init; } = true;
 
+    /// <summary>The CPU kernels' fast-path switches of this engine (defaults from the environment).</summary>
+    public CpuTuning CpuTuning { get; init; } = CpuTuning.Default;
+
+    /// <summary>The attention switches this engine's CPU and GPU layers share (fp16 query rounding, dense QSA).</summary>
+    public AttentionTuning AttentionTuning { get; init; } = AttentionTuning.Default;
+
     /// <summary>Where the weights go (GPU layers, experts, host tiers, device). The placement properties below
     /// forward to it. In one initializer, set Placement before them: <c>{ GpuLayers = 0, Placement = p }</c> throws
     /// <see cref="InvalidOperationException"/> (p would replace GpuLayers); <c>{ Placement = p, GpuLayers = 0 }</c>

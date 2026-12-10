@@ -4,7 +4,7 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Gpu;
 
-/// <summary>The Gated DeltaNet body on the GPU (see <see cref="CpuDeltaNetBlock"/> for the math): the q|k|v|z and
+/// <summary>The Gated DeltaNet body on the GPU (see <see cref="CpuDeltaNetBody"/> for the math): the q|k|v|z and
 /// beta|alpha projections of the input, the causal conv (gdn_conv.hlsl), the L2 norms and gates (gdn_prep.hlsl), the
 /// delta rule over the session's VRAM state (gdn_recurrent.hlsl), the gated RMSNorm (gdn_norm_gate.hlsl) and ssm_out
 /// into the output. Qwen3.5 wraps it in <see cref="GpuPreNormAttention"/>, Qwen4 (sigmoid output gate) in

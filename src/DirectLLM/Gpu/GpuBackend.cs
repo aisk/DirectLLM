@@ -77,13 +77,10 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     /// <summary>Fewest (token, head, chunk) slots of the attention partial buffer.</summary>
     public const int MinAttentionSlots = 65536;
 
-    /// <summary>Round rotated queries to fp16 for batches under <see cref="AttentionNumerics.RoundQueryBelow"/>
-    /// tokens, like the CPU path (<see cref="CpuAttention.RoundQueryToF16"/>) and llama.cpp's CPU flash attention, so
-    /// GPU and CPU layers produce the same numbers.</summary>
-    public static bool RoundQueryLikeCpu => CpuAttention.RoundQueryToF16;
-
-    /// <summary>Whether a batch of <paramref name="n"/> tokens rounds its queries (<see cref="RoundQueryLikeCpu"/>).</summary>
-    public static bool RoundsQuery(int n) => RoundQueryLikeCpu && n < AttentionNumerics.RoundQueryBelow;
+    /// <summary>The attention switches this engine's CPU backend shares (<see cref="CpuBackend.Attention"/>): rotated
+    /// queries are rounded to fp16 for batches under <see cref="AttentionNumerics.RoundQueryBelow"/> tokens like the
+    /// CPU path and llama.cpp's CPU flash attention, so GPU and CPU layers produce the same numbers.</summary>
+    public AttentionTuning Attention { get; init; } = AttentionTuning.Default;
 
     /// <param name="scratch">The scratch the model's parts declare (the architecture's <c>GpuScratch</c>); the
     /// backend adds its own (<see cref="CoreScratch"/>).</param>

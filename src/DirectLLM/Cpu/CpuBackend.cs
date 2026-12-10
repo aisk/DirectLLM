@@ -31,16 +31,20 @@ public sealed unsafe class CpuBackend : IDisposable
     private readonly NativeBuffer _rope = new();
     private int _ropePos0 = -1, _ropeCount;
 
-    public CpuBackend(ModelConfig config, int threads)
+    /// <param name="tuning">The CPU kernels' switches (default: <see cref="CpuTuning.Default"/>).</param>
+    /// <param name="attention">The attention switches the engine's GPU backend shares (default:
+    /// <see cref="AttentionTuning.Default"/>).</param>
+    public CpuBackend(ModelConfig config, int threads, CpuTuning? tuning = null, AttentionTuning? attention = null)
     {
         Config = config;
+        Tuning = tuning ?? CpuTuning.Default;
+        Attention = attention ?? AttentionTuning.Default;
         Pool = new CpuThreadPool(threads);
-        MatMul = new CpuMatMul(Pool);
+        MatMul = new CpuMatMul(Pool) { FusedDecode = Tuning.FusedDecode };
     }
 
-    /// <summary>Whether idle threads prefetch the weights of the next decode step (DLLM_CPU_PREFETCH=0 turns it
-    /// off; <see cref="CpuThreadPool.QueuePrefetch"/>).</summary>
-    public static bool IdlePrefetch { get; set; } = EnvKnobs.CpuPrefetch;
+    public CpuTuning Tuning { get; }
+    public AttentionTuning Attention { get; }
 
     /// <summary>Most bytes queued for idle prefetch at once: half the last-level cache, so the prefetched weights
     /// survive until their step streams the rest.</summary>
@@ -53,7 +57,7 @@ public sealed unsafe class CpuBackend : IDisposable
     /// registered step (in this layer, else the first of the next layer) for idle prefetch, replacing the queue.</summary>
     public void PrefetchNext(int layer, CpuStep step)
     {
-        if (!IdlePrefetch)
+        if (!Tuning.IdlePrefetch)
         {
             return;
         }

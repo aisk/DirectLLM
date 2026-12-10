@@ -4,7 +4,7 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Gpu;
 
-/// <summary>The gated full-attention body on the GPU (see <see cref="CpuGatedAttnBlock"/>): [q | gate] per head from
+/// <summary>The gated full-attention body on the GPU (see <see cref="CpuGatedAttention"/>): [q | gate] per head from
 /// one projection of the input, QK RMSNorm, partial NEOX RoPE and the fp16 KV store (gated_qk_norm_rope.hlsl), the
 /// shared attention kernels (own or DirectML) at head dim 64-256, then attn * sigmoid(gate) (sigmoid_gate.hlsl) and
 /// the output projection into the output. The KV cache lives in VRAM.
@@ -111,7 +111,7 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
         _wk.MatMul(k, input, n, b.K);
         _wv.MatMul(k, input, n, b.V);
         k.GatedQkNormRope(qg, b.Q, b.K, b.V, _qkNorm, rope, kv.K, kv.V, n, pos0, c.HeadCount, c.HeadCountKv,
-            c.HeadDim, c.RopeDims, c.RmsEps, GpuBackend.RoundsQuery(n));
+            c.HeadDim, c.RopeDims, c.RmsEps, b.Attention.RoundsQuery(n));
         if (_qsa is not null && _qsa.Select(input, n, pos0, (GpuQsaKvLayer)ctx.Kv[Layer], rope))
         {
             k.SparseAttention(b.Q, kv.K, kv.V, _qsa.Selection, _qsa.SelectionCount, _qsa.SelectionStride, b.Att,

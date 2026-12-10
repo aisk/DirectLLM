@@ -51,7 +51,7 @@ internal static unsafe class CpuBlockUtil
     /// <summary>Several matmuls over the same input; activations are quantized once per activation format.</summary>
     public static void MatMulShared(CpuMatMul mm, float* x, int n, params ReadOnlySpan<(WeightRef W, IntPtr Y)> items)
     {
-        if (n == 1 && CpuMatMul.FusedDecode)
+        if (n == 1 && mm.FusedDecode)
         {
             GgmlType vdt = ActivationQuant.VecDotType(items[0].W.Type);
             bool same = true;
@@ -171,7 +171,8 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         CpuAttention.Store(kv, k, v, n, pos0);
         CpuProfiler.Stop("attn.rope", t0);
         t0 = CpuProfiler.Start();
-        CpuAttention.Run(pool, kv, q, att, n, pos0, nHead, nKv, hd, scores);
+        CpuAttention.Run(pool, kv, q, att, n, pos0, nHead, nKv, hd, scores, _b.Attention.RoundQueryToF16,
+            _b.Tuning.GroupedDecode);
         CpuProfiler.Stop("attn.core", t0);
         t0 = CpuProfiler.Start();
         if (n == 1)
@@ -234,7 +235,7 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
             _b.PrefetchNext(Layer, CpuStep.FfnIn);
             CpuOps.RmsNorm(x, _norm, norm, nEmbd, c.RmsEps);
             long arb = 0;
-            byte* act = CpuMatMul.FusedDecode ? _b.MatMul.GateUpSilu(_gate, _up, norm, gate, up, _down.Type, out arb) : null;
+            byte* act = _b.MatMul.FusedDecode ? _b.MatMul.GateUpSilu(_gate, _up, norm, gate, up, _down.Type, out arb) : null;
             if (act is not null)
             {
                 CpuProfiler.Stop("ffn.gate_up", t0);
@@ -294,66 +295,5 @@ public sealed unsafe class CpuEmbedding : IEmbedding
             }
             Dequant.Row(_w.Type, _w.Row(id), x + (long)t * _w.Cols, _w.Cols);
         }
-    }
-}
-
-/// <summary>Final RmsNorm and output projection on the CPU. Uses token_embd when output.weight is absent (tied).</summary>
-public sealed unsafe class CpuOutputHead : IOutputHead
-{
-    private readonly CpuBackend _b;
-    private readonly float* _norm;
-    private readonly WeightRef _w;
-
-    public CpuOutputHead(CpuBackend backend, GgufFile f)
-    {
-        _b = backend;
-        ModelConfig c = backend.Config;
-        _norm = CpuBlockUtil.F32Vector(f, "output_norm.weight", c.EmbeddingLength);
-        GgufTensor t = f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
-        _w = WeightRef.From(f, t);
-        CpuBlockUtil.Check(_w, c.EmbeddingLength, _w.Rows);
-        if (_w.Rows < c.VocabSize)
-        {
-            throw new InvalidDataException($"{t.Name} has {_w.Rows} rows, vocabulary has {c.VocabSize}");
-        }
-    }
-
-    public bool Tied => _w.Name == "token_embd.weight";
-
-    public void Logits(HiddenState hidden, ReadOnlySpan<int> rows, Span<float> logits)
-    {
-        int nEmbd = hidden.NEmbd;
-        int m = rows.Length;
-        int vocab = _b.Config.VocabSize;
-        int stride = _w.Rows;
-        if (logits.Length < (long)m * vocab)
-        {
-            throw new ArgumentException($"Logits buffer too small: {logits.Length} < {m} x {vocab}");
-        }
-        float* x = hidden.Pointer;
-        float* norm = _b.Scratch("head_norm", (long)m * nEmbd);
-        for (int i = 0; i < m; i++)
-        {
-            CpuOps.RmsNorm(x + (long)rows[i] * nEmbd, _norm, norm + (long)i * nEmbd, nEmbd, _b.Config.RmsEps);
-        }
-        if (stride == vocab)
-        {
-            fixed (float* y = logits)
-            {
-                _b.MatMul.Run(_w, norm, m, y);
-            }
-            return;
-        }
-        // A padded head (more rows than the vocabulary): compute every row, keep the first vocab of each.
-        float* full = _b.Scratch("head_logits", (long)m * stride);
-        _b.MatMul.Run(_w, norm, m, full);
-        for (int i = 0; i < m; i++)
-        {
-            new ReadOnlySpan<float>(full + (long)i * stride, vocab).CopyTo(logits.Slice(i * vocab, vocab));
-        }
-    }
-
-    public void Dispose()
-    {
     }
 }

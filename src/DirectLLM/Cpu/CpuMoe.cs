@@ -10,7 +10,7 @@ namespace DirectLLM.Cpu;
 /// w[t, j] * W_down · (silu(W_gate · x[t]) * (W_up · x[t])), summed in selection order. Each expert's rows are read
 /// once per batch: gate/up and down each run as one parallel pass over (expert, row block) units. Gate and up may
 /// have different quant types (each gets activations quantized for its own dot product). Used by
-/// <see cref="CpuMoeBlock"/> and by GPU MoE blocks that compute cache misses on the CPU.
+/// <see cref="CpuMoeBody"/> and by GPU MoE blocks that compute cache misses on the CPU.
 ///
 /// The per-call state lives in fields read by delegates created once, so a call allocates nothing once the
 /// buffers have grown to the batch size (it runs once per layer and token).</summary>
@@ -18,8 +18,9 @@ public sealed unsafe class CpuExpertCompute
 {
     private const int UnitRows = 64;
 
-    /// <summary>One-token calls take the single-region decode path (false: the batched path; tests compare them).</summary>
-    public static bool UseDecodePath { get; set; } = true;
+    /// <summary>One-token calls take the single-region decode path (false: the batched path; tests compare them).
+    /// Starts as the backend's <see cref="CpuTuning.ExpertDecodePath"/>.</summary>
+    public bool UseDecodePath { get; set; }
 
     private readonly CpuBackend _b;
     private (int E, int R0, int R1)[] _units = [];
@@ -41,6 +42,7 @@ public sealed unsafe class CpuExpertCompute
     public CpuExpertCompute(CpuBackend backend)
     {
         _b = backend;
+        UseDecodePath = backend.Tuning.ExpertDecodePath;
         _gateUpUnit = GateUpUnit;
         _swigluItem = SwigluItem;
         _downUnit = DownUnit;
@@ -476,13 +478,14 @@ public sealed unsafe class CpuExpertCompute
     }
 }
 
-/// <summary>Qwen3 MoE FFN on the CPU, split into the device-neutral pieces: route (<see cref="MoeRouting"/>), plan
-/// (<see cref="MoePlan"/>, experts deduplicated over the batch), weights (<see cref="IExpertWeightProvider"/>, the
-/// mmap) and compute (<see cref="CpuExpertCompute"/>).</summary>
-public sealed unsafe class CpuMoeBlock : IBlockExecutor
+/// <summary>The routed-experts body on the CPU (every MoE family), split into the device-neutral pieces: route
+/// (<see cref="MoeRouting"/>), plan (<see cref="MoePlan"/>, experts deduplicated over the batch), weights
+/// (<see cref="IExpertWeightProvider"/>: the mmap or the store) and compute (<see cref="CpuExpertCompute"/>). Wrapped
+/// by <see cref="CpuPreNormBlock.Moe"/> (Qwen3 MoE, Qwen3.5 MoE) or <see cref="CpuHyperConnectionBlock"/> (Qwen4),
+/// with the shared expert around it when the model has one (<see cref="CpuSharedExpertBody"/>).</summary>
+public sealed unsafe class CpuMoeBody : ICpuBody
 {
     private readonly CpuBackend _b;
-    private readonly float* _norm;
     private readonly WeightRef _router;
     private readonly IExpertWeightProvider _experts;
     private readonly ExpertStore? _store;
@@ -493,21 +496,15 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
     private float[] _weights = [];
 
     public int Layer { get; }
-    public BlockKind Kind => BlockKind.Moe;
-    public string Device => "cpu";
 
     /// <summary><paramref name="store"/>: read the experts from the host arena instead of the mmap.
-    /// <paramref name="stats"/> (default: the store's) counts the tokens when this is layer 0. Without
-    /// <paramref name="preNorm"/> the block has no FFN norm and runs only through <see cref="Forward"/> (a wrapper
-    /// such as Qwen4's hyper-connection mixer gives the input).</summary>
-    public CpuMoeBlock(CpuBackend backend, GgufFile f, int layer, ExpertStore? store = null, ExpertStats? stats = null,
-        bool preNorm = true)
+    /// <paramref name="stats"/> (default: the store's) counts the tokens when this is layer 0.</summary>
+    public CpuMoeBody(CpuBackend backend, GgufFile f, int layer, ExpertStore? store = null, ExpertStats? stats = null)
     {
         _b = backend;
         Layer = layer;
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
-        _norm = preNorm ? CpuBlockUtil.F32Vector(f, p + c.FfnNormName, c.EmbeddingLength) : null;
         _router = CpuBlockUtil.Weight(f, p + "ffn_gate_inp.weight");
         CpuBlockUtil.Check(_router, c.EmbeddingLength, c.ExpertCount);
         backend.RegisterStep(layer, CpuStep.FfnIn, _router);
@@ -530,32 +527,17 @@ public sealed unsafe class CpuMoeBlock : IBlockExecutor
     /// <summary>Batches of at least this many tokens touch most experts: their arena entries are evicted first.</summary>
     public const int ScanMinTokens = 32;
 
-    public void Run(HiddenState hidden, in BlockContext ctx)
+    /// <summary><paramref name="output"/> [n x n_embd] = moe(<paramref name="input"/>), or += with
+    /// <paramref name="accumulate"/>. <paramref name="residual"/>: the hidden state the store's lookahead predicts the
+    /// next layer from (null: no lookahead).</summary>
+    public void Forward(float* input, int n, float* output, bool accumulate, float* residual, in BlockContext ctx)
     {
-        if (_norm is null)
-        {
-            throw new InvalidOperationException("A MoE block without its FFN norm runs through Forward");
-        }
-        ModelConfig c = _b.Config;
-        int n = hidden.NTokens;
-        int nEmbd = c.EmbeddingLength;
-        float* x = hidden.Pointer;
-        float* norm = _b.Scratch("norm", (long)n * nEmbd);
-        float* o = _b.Scratch("o", (long)n * nEmbd);
-        if (n == 1)
-        {
-            // The experts are known only after the router: idle threads fetch the next layer's attention meanwhile.
-            _b.PrefetchNext(Layer, CpuStep.FfnIn);
-        }
-        CpuBlockUtil.NormRows(_b.Pool, x, _norm, norm, n, nEmbd, c.RmsEps);
-        Forward(norm, n, o, x);
-        CpuOps.Add(x, o, (long)n * nEmbd);
+        float* o = CpuBodyOutput.Target(_b, output, accumulate, n);
+        Route(input, n, o, residual);
+        CpuBodyOutput.Finish(_b, output, o, n);
     }
 
-    /// <summary>The routed experts without the norm and residual add: <paramref name="o"/> [n x n_embd] = moe(norm).
-    /// <paramref name="residual"/>: the hidden state the store's lookahead predicts the next layer from (null: no
-    /// lookahead).</summary>
-    public void Forward(float* norm, int n, float* o, float* residual = null)
+    private void Route(float* norm, int n, float* o, float* residual)
     {
         ModelConfig c = _b.Config;
         int nExp = c.ExpertCount, k = c.ExpertUsedCount;

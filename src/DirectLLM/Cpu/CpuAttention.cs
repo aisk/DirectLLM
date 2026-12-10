@@ -38,18 +38,14 @@ public sealed unsafe class CpuKvLayer : IKvLayer
 /// <summary>Causal grouped-query attention over an fp16 KV cache.</summary>
 public static unsafe class CpuAttention
 {
-    /// <summary>For batches under 64 tokens, round each query head to fp16 before the K dot products, as llama.cpp's CPU
-    /// flash attention does there (its one-chunk path converts Q to the K cache type; its tiled path for >= 64 queries
-    /// keeps Q in fp32). On by default so outputs track llama.cpp closely; turn off for fp32 queries everywhere.</summary>
-    public static bool RoundQueryToF16 { get; set; } = true;
-
-    private const int LlamaFaTileQ = AttentionNumerics.RoundQueryBelow;
-
     /// <summary>q: [n x nHead x hd] (rotated), out: [n x nHead x hd]. Token t sits at position pos0 + t and attends
-    /// to cache slots [0, pos0 + t]. <paramref name="scores"/> is [workers x <see cref="ScratchPerWorker"/>] scratch.</summary>
+    /// to cache slots [0, pos0 + t]. <paramref name="scores"/> is [workers x <see cref="ScratchPerWorker"/>] scratch.
+    /// <paramref name="roundQueryToF16"/>: batches under <see cref="AttentionNumerics.RoundQueryBelow"/> tokens round
+    /// the queries to fp16 (<see cref="AttentionTuning.RoundQueryToF16"/>). <paramref name="groupedDecode"/>: one-token
+    /// attention at head_dim 128 takes the grouped path (<see cref="CpuTuning.GroupedDecode"/>).</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Run(CpuThreadPool pool, CpuKvLayer kv, float* q, float* output, int n, int pos0,
-        int nHead, int nHeadKv, int hd, float* scores)
+        int nHead, int nHeadKv, int hd, float* scores, bool roundQueryToF16, bool groupedDecode)
     {
         int group = nHead / nHeadKv;
         int kvDim = nHeadKv * hd;
@@ -58,10 +54,10 @@ public static unsafe class CpuAttention
         float scale = 1.0f / MathF.Sqrt(hd);
         ushort* kCache = kv.K;
         ushort* vCache = kv.V;
-        bool roundQ = RoundQueryToF16 && n < LlamaFaTileQ;
-        if (n == 1 && hd == 128 && GroupedDecode)
+        bool roundQ = roundQueryToF16 && n < AttentionNumerics.RoundQueryBelow;
+        if (n == 1 && hd == 128 && groupedDecode)
         {
-            RunDecodeGrouped(pool, kv, q, output, pos0, nHead, nHeadKv, scores);
+            RunDecodeGrouped(pool, kv, q, output, pos0, nHead, nHeadKv, scores, roundQ);
             return;
         }
         pool.ForDynamic(n * nHead, n == 1 ? 1 : 4, (item, worker) =>
@@ -90,11 +86,6 @@ public static unsafe class CpuAttention
         });
     }
 
-    /// <summary>One-token attention handles the query heads of a KV head together (head_dim 128): each K and V row
-    /// is converted from fp16 once per group of heads instead of once per head. The arithmetic per head is the same
-    /// as the per-head path (false: per head, for tests).</summary>
-    public static bool GroupedDecode { get; set; } = true;
-
     /// <summary>Scratch floats per worker that <see cref="Run"/> needs for <paramref name="capacity"/> cache slots.</summary>
     public static long ScratchPerWorker(int capacity, int nHead, int nHeadKv) =>
         (long)capacity * Math.Max(1, nHead / nHeadKv) + 2L * GroupTile * 128;
@@ -105,9 +96,12 @@ public static unsafe class CpuAttention
 
     private const int GroupTile = 32;
 
+    /// <summary>One-token attention with the query heads of a KV head together (head_dim 128): each K and V row is
+    /// converted from fp16 once per group of heads instead of once per head. The arithmetic per head is the same as
+    /// the per-head path.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void RunDecodeGrouped(CpuThreadPool pool, CpuKvLayer kv, float* q, float* output, int pos0,
-        int nHead, int nHeadKv, float* scores)
+        int nHead, int nHeadKv, float* scores, bool roundQ)
     {
         const int hd = 128;
         int group = nHead / nHeadKv;
@@ -116,7 +110,6 @@ public static unsafe class CpuAttention
         float scale = 1.0f / MathF.Sqrt(hd);
         ushort* kCache = kv.K;
         ushort* vCache = kv.V;
-        bool roundQ = RoundQueryToF16;
         // Split each group so there are about as many items as workers.
         int split = 1;
         while (nHeadKv * split < pool.Threads && split < group && group % (split * 2) == 0)

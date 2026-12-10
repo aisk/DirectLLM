@@ -64,7 +64,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
             new EngineOptions { ContextSize = 4096, BatchSize = 512, Backend = ComputeBackend.Cpu });
         int[] tokens = LongTokens(gpu, Qwen4ModelTests.LongPrompt);
         using Session g = gpu.CreateSession(), c = cpu.CreateSession();
-        int vocab = gpu.Config.VocabSize, from = CpuQsaAttention.SparseFrom(gpu.Config.Qwen4!);
+        int vocab = gpu.Config.VocabSize, from = gpu.Config.Qwen4!.SparseFrom;
         LogitsDiff dense = new(vocab), sparse = new(vocab);
         PairedEval.Run(t => c.EvalAll(t), t => g.EvalAll(t), tokens, Qwen4ModelTests.Chunk, vocab,
             (pos, x, y) => (pos < from ? dense : sparse).Add(x, y));

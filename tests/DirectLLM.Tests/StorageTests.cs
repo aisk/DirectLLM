@@ -318,8 +318,8 @@ public class StorageTests(ITestOutputHelper output)
         var ctx = new BlockContext(0, kv, default);
         foreach (int layer in new[] { 0, 1 })
         {
-            using var mmapBlock = new CpuMoeBlock(cpu, f, layer);
-            using var arenaBlock = new CpuMoeBlock(cpu, f, layer, store);
+            using var mmapBlock = CpuPreNormBlock.Moe(cpu, f, layer);
+            using var arenaBlock = CpuPreNormBlock.Moe(cpu, f, layer, store);
             foreach ((int n, int seed) in new[] { (1, 1), (40, 2), (1, 3), (1, 1) })
             {
                 HiddenState a = RandomHidden(n, c.EmbeddingLength, 10 * layer + seed);
@@ -1025,7 +1025,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         foreach (int layer in new[] { 0, 1, 3 })
         {
             using var gpuMoe = GpuPreNormBlock.Moe(gpu, shared, f, layer);
-            using var cpuMoe = new CpuMoeBlock(cpu, f, layer);
+            using var cpuMoe = CpuPreNormBlock.Moe(cpu, f, layer);
             foreach ((int n, int seed) in new[] { (1, 1), (1, 1), (1, 2), (20, 3), (3, 4) })
             {
                 HiddenState hc = RandomHidden(n, c.EmbeddingLength, 10 * layer + seed);
