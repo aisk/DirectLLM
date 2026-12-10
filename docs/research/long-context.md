@@ -327,5 +327,19 @@ Decode by fill point, Qwen4-35B-A3B, two warm runs (master / grouped attention),
 
 The drop is not the attention. With `--debug profile=all` at 2K and 11K (64 decoded tokens each) the attention-side kernels (`attention.sparse`, `qsa_query`, `qsa_score`, `qsa_select`, `qsa_store`) take 0.66 and 0.76 ms per token for all 10 QSA layers, and 1.0 ms at 32K (`qsa_select` grows with the pooled keys): 0.1 ms per token from 2K to 11K. The expert misses grow instead: CPU expert calls 1005 → 1487 per 64 tokens, `moe.cpu-experts` +0.9 ms and the GPU's wait on the route +1.6 ms per token. Decode tracks the hit rate across the whole matrix (16K, at 90%, decodes faster than 4K and 8K), and the hit rate depends on what the text at that point routes to, not on its length. The 52 → 40 tok/s seen before (52 at 2K of chat, 40 after an 11K prompt) is the same effect: the long prompt's experts take the cache slots that the short chat's decode had to itself. So past 2K Qwen4's decode is flat, as QSA promises, up to the expert cache's hit rate; that is a matter for the expert cache, not for the attention.
 
+### 5.4 GQA-grouped decode attention (LC-2.1)
+`attn_group.hlsl` (the former `attn_sparse_group.hlsl` with a dense causal key range next to `SPARSE`) now runs every attention of a shape it covers: head dim 128 or 256 and 4 or 8 query heads per KV head, which is every test model except Qwen3-0.6B (2 per KV head). One thread group per (KV head, chunk, token) stages each K/V row once in groupshared memory for the whole GQA group. Decode cuts the key range so a token has about 256 groups in flight (one 32-key tile per chunk at short context, up to 512 keys per chunk); batches chunk as before. Qwen4's sparse decode uses it too.
+
+Kernel, cold KV (`GpuBench attndecode`, ms per layer per token; 512 MiB of KV rotated so the Infinity Cache does not hold it):
+
+| Shape | 1K | 4K | 8K | 16K | 32K | 64K |
+|---|---|---|---|---|---|---|
+| Qwen3-8B (32/8 x 128) per head / grouped | 0.040 / 0.018 | 0.137 / 0.053 | 0.248 / 0.094 | 0.477 / 0.171 | 0.942 / 0.326 | 1.915 / 0.62 |
+| Qwen3-30B-A3B (32/4 x 128) | 0.032 / 0.015 | 0.126 / 0.042 | 0.227 / 0.062 | 0.430 / 0.108 | 0.840 / 0.197 | 1.659 / 0.379 |
+| Qwen3.5/Qwen4-35B-A3B (16/2 x 256) | 0.050 / 0.018 | 0.226 / 0.066 | 0.346 / 0.087 | 0.567 / 0.126 | 0.988 / 0.202 | 1.822 / 0.354 |
+
+- The grouped kernel streams K/V at 340-410 GB/s from 16K on, against 405 GB/s for the calibrated matvec. The old kernel read each row once per query head; counting the repeats it was already near the card's bandwidth, which confirms the hypothesis of section 2.1 (LC-0.3 a). Short contexts gain too (2-3x at 1K), since a token's work is spread over more groups.
+- Model gains (5.2): Qwen3-8B decode +38% at 8K, +57% at 16K, +95% at 32K (21.5 → 42.0 tok/s); Qwen3-30B-A3B +44% at 8K, +99% at 16K, +139% at 32K (18.6 → 44.4); Qwen3.5-35B-A3B +12% at 8K, +23% at 16K, +36% at 32K, +61% at 64K (25.8 → 41.5). Short context does not regress (8B 1K 70.2 → 75.2). The own prefill kernel gains the same way (30B 32K average 59 → 224 tok/s).
+- Gate: against the per-head kernel the outputs agree to fp32 rounding (rel. error under 1e-5, max |diff| about 1e-7 to 4e-7 up to 64K keys; `GpuKernelTests.GroupedAttentionMatchesPerHead`, decode at tile and chunk edges up to 40K keys, verify batches, causal batches, head dim 128 and 256, groups 4 and 8). Not bitwise: the summation order changed. The grouped path won everywhere it was measured, so the old one is kept only for the shapes the new one does not cover (no debug key).
 
 

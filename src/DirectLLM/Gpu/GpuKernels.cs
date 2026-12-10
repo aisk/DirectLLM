@@ -48,7 +48,7 @@ public sealed partial class GpuKernels
         MatVec, Gemm, RmsNorm, QkNormRope, Attn, AttnCombine, SiluMul, MoeTopK, MatVecExpert, GemmExpert, MoeSwiglu,
         MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnNormGate,
         GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
-        QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnSparseGroup,
+        QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnGroup,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -459,6 +459,48 @@ public sealed partial class GpuKernels
         return (chunkLen, chunks);
     }
 
+    /// <summary>Whether <see cref="Attention"/> runs the own kernel per GQA group (attn_group.hlsl: one thread group
+    /// per KV head reads each K/V row once for its 4 or 8 query heads) rather than per query head (attn.hlsl, which
+    /// reads every row once per head): head_dim 128 or 256 and 4 or 8 query heads per KV head.</summary>
+    public bool UsesGroupedAttention(int nHead, int nKv, int hd) => GroupedAttention && GroupedShape(nHead, nKv, hd);
+
+    /// <summary>Whether attn_group.hlsl covers the shape: head_dim 128 or 256, 4 or 8 query heads per KV head.</summary>
+    public static bool GroupedShape(int nHead, int nKv, int hd) =>
+        nKv > 0 && nHead % nKv == 0 && (nHead / nKv) is 4 or 8 && hd is 128 or 256;
+
+    /// <summary>Run <see cref="Attention"/> per GQA group where the shape allows (<see cref="UsesGroupedAttention"/>);
+    /// off: per query head everywhere (for tests and A/B).</summary>
+    public bool GroupedAttention { get; set; } = true;
+
+    /// <summary>Thread groups (KV heads x chunks) a grouped decode aims for: fewer leave the GPU's compute units
+    /// idle while the key range is short.</summary>
+    public const int GroupedDecodeGroups = 256;
+
+    /// <summary>Keys per chunk of a grouped decode once the context is long enough for <see cref="GroupedDecodeGroups"/>.</summary>
+    public const int GroupedDecodeChunk = 512;
+
+    /// <summary>Chunking of the key range for attn_group.hlsl: chunks are multiples of its 32-key tile. Decode
+    /// (under 16 tokens) has one group per KV head and chunk, so short ranges are cut finer, down to one tile per
+    /// chunk, to keep <see cref="GroupedDecodeGroups"/> groups in flight; long ones use
+    /// <see cref="GroupedDecodeChunk"/> keys per chunk. Batches chunk as <see cref="AttentionChunks"/>.</summary>
+    public static (int ChunkLen, int Chunks) GroupedAttentionChunks(int lenMax, int n, int nHead, int nKv,
+        int maxSlots)
+    {
+        if (n >= 16)
+        {
+            return AttentionChunks(lenMax, n, nHead, maxSlots);
+        }
+        const int tile = 32;
+        int wanted = Math.Max((lenMax + GroupedDecodeChunk - 1) / GroupedDecodeChunk,
+            (GroupedDecodeGroups + nKv - 1) / nKv);
+        int byBudget = Math.Max(1, maxSlots / Math.Max(1, n * nHead));
+        int chunks = Math.Clamp(wanted, 1, Math.Min(byBudget, 65535));
+        int chunkLen = (lenMax + chunks - 1) / chunks;
+        chunkLen = Math.Max(tile, (chunkLen + tile - 1) / tile * tile);
+        chunks = (lenMax + chunkLen - 1) / chunkLen;
+        return (chunkLen, chunks);
+    }
+
     /// <summary>Bytes of the attention partial-result buffer for a number of
     /// (token, head, chunk) slots.</summary>
     public static ulong AttentionPartialBytes(int slots, int hd) => (ulong)slots * (ulong)(hd + 2) * 4;
@@ -553,7 +595,10 @@ public sealed partial class GpuKernels
         }
         ulong qDim = (ulong)nHead * (ulong)hd, kvDim = (ulong)nKv * (ulong)hd;
         int lenMax = pos0 + n;
-        (int chunkLen, int chunks) = AttentionChunks(lenMax, n, nHead, maxSlots);
+        bool grouped = UsesGroupedAttention(nHead, nKv, hd);
+        (int chunkLen, int chunks) = grouped
+            ? GroupedAttentionChunks(lenMax, n, nHead, nKv, maxSlots)
+            : AttentionChunks(lenMax, n, nHead, maxSlots);
         q.Require((ulong)n * qDim * 4, "attention Q");
         kCache.Require((ulong)lenMax * kvDim * 2, "K cache");
         vCache.Require((ulong)lenMax * kvDim * 2, "V cache");
@@ -562,10 +607,20 @@ public sealed partial class GpuKernels
             .Slice(0, AttentionPartialBytes(n * nHead * chunks, hd));
         float scale = 1.0f / MathF.Sqrt(hd);
         using GpuDevice.TimingScope region = Region("attention");
-        _gpu.Dispatch(Kernel(KernelId.Attn, hd), (uint)nHead, (uint)chunks, (uint)n,
-            [(uint)nHead, (uint)(nHead / nKv), (uint)pos0, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
-                BitConverter.SingleToUInt32Bits(scale), 0u],
-            [q, kCache, vCache], [part]);
+        if (grouped)
+        {
+            _gpu.Dispatch(Kernel(KernelId.AttnGroup, hd, nHead / nKv, 0), (uint)nKv, (uint)chunks, (uint)n,
+                [(uint)nHead, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
+                    BitConverter.SingleToUInt32Bits(scale), 0u, (uint)pos0],
+                [q, kCache, vCache], [part]);
+        }
+        else
+        {
+            _gpu.Dispatch(Kernel(KernelId.Attn, hd), (uint)nHead, (uint)chunks, (uint)n,
+                [(uint)nHead, (uint)(nHead / nKv), (uint)pos0, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
+                    BitConverter.SingleToUInt32Bits(scale), 0u],
+                [q, kCache, vCache], [part]);
+        }
         _gpu.Dispatch(Kernel(KernelId.AttnCombine, hd), (uint)nHead, (uint)n, 1,
             [(uint)nHead, (uint)chunks, (uint)qDim], [part], [output]);
     }

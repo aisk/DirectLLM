@@ -1,9 +1,11 @@
-// Qwen4 QSA sparse attention for prefill batches, one group per (KV head, chunk, token): all G = n_head / n_kv
-// query heads of a GQA group attend to the token's selected cells SEL[t][0, CNT[t]) (qsa_select.hlsl) together,
-// so each selected K and V row is read from the cache once per token and KV head rather than once per query head
-// (attn.hlsl SPARSE, ds4 ds4_qwen4_cuda.cuh:132). Chunks split the selection as in attn.hlsl, whose partial
-// results this writes in the same layout for attn_combine.hlsl.
-// Per tile of TC = 32 selected cells (K and V rows staged in groupshared memory as fp16, rows padded by 16 bytes):
+// GQA attention with one group per (KV head, chunk, token): all G = n_head / n_kv query heads of a GQA group attend
+// together, so each K and V row is read from the cache once per token and KV head rather than once per query head
+// (attn.hlsl, ds4 ds4_qwen4_cuda.cuh:132). Two key sets:
+//  - dense (default): token t (position pos0 + t) attends to slots [0, pos0 + t], causal decode and prefill;
+//  - SPARSE (Qwen4 QSA): token t attends to its selected cells SEL[t][0, CNT[t]) (qsa_select.hlsl).
+// Chunks split the key list as in attn.hlsl, whose partial results this writes in the same layout for
+// attn_combine.hlsl.
+// Per tile of TC = 32 keys (K and V rows staged in groupshared memory as fp16, rows padded by 16 bytes):
 //  1. scores: thread (head pair, cell lane, part) dots 2 heads with cells lane + 8k over the 8-dim blocks
 //     part + 8j of the head dim, holding those query dims in registers; each fp16 K value is converted once for
 //     two heads. The 8 parts' sums meet in groupshared memory;
@@ -14,14 +16,14 @@
 //  3. P.V: thread (head quad, dim pair, cell split) accumulates 2 dims of 4 heads over every CS-th cell of the tile
 //     (one dword of V and one float4 of p per cell), each fp16 V value converted once for four heads, with the
 //     running sums of p.
-// RX 6800, Qwen4-35B-A3B's shapes (512 tokens x 2048 cells x 16 heads of 256): 4.4 TFLOPS (4 * HD flops per head and
-// cell), against 0.8 for attn.hlsl SPARSE.
+// RX 6800, Qwen4-35B-A3B's shapes (SPARSE, 512 tokens x 2048 cells x 16 heads of 256): 4.4 TFLOPS (4 * HD flops per
+// head and cell), against 0.8 for attn.hlsl SPARSE.
 // The cell splits (CS = 256 / HD) are added at the end; o and l rescale alike, so the order does not matter.
-// Cells past the chunk end repeat the last selected cell and get p = 0.
-// Define HD (128 or 256), G (query heads per KV head: 4 or 8).
-// Constants: n_head, kv_dim, q_dim, chunk_len (a multiple of 32), n_chunks, scale (float bits), sel_stride.
-// Grid: (n_kv, n_chunks, n_tokens). Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache fp16 [slots][kv_dim],
-// t2 = V cache fp16, t3 = SEL uint [n][sel_stride], t4 = CNT uint [n],
+// Keys past the chunk end repeat the last key and get p = 0.
+// Define HD (128 or 256), G (query heads per KV head: 4 or 8), SPARSE (0 or 1).
+// Constants: n_head, kv_dim, q_dim, chunk_len (a multiple of 32), n_chunks, scale (float bits), sel_stride (SPARSE),
+// pos0 (dense). Grid: (n_kv, n_chunks, n_tokens). Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache fp16
+// [slots][kv_dim], t2 = V cache fp16, t3 = SEL uint [n][sel_stride], t4 = CNT uint [n] (SPARSE),
 // u0 = partials fp32 [n][n_head][n_chunks][HD + 2] (o[HD], m, l).
 #include "common.hlsl"
 
@@ -39,6 +41,9 @@
 #define NB (U4 / 8)
 #define CS (256 / HD)
 #define NEG_BIG (-1e30)
+#ifndef SPARSE
+#define SPARSE 0
+#endif
 
 cbuffer Constants : register(b0)
 {
@@ -49,13 +54,16 @@ cbuffer Constants : register(b0)
     uint n_chunks;
     uint scale_bits;
     uint sel_stride;
+    uint pos0;
 };
 
 ByteAddressBuffer Q : register(t0);
 ByteAddressBuffer KC : register(t1);
 ByteAddressBuffer VC : register(t2);
+#if SPARSE
 ByteAddressBuffer SEL : register(t3);
 ByteAddressBuffer CNT : register(t4);
+#endif
 RWByteAddressBuffer Part : register(u0);
 
 // fp16 K or V rows as dwords (rows of ROW4 uint4), read as uint4 by the scores and as dwords by P.V.
@@ -79,7 +87,7 @@ groupshared float4 pp[TC][G / 4];
 groupshared float4 fac[G / 4];
 
 // The K and V rows of tile [j0, j0 + TC) this thread copies (elements gi + k * THREADS of the tile's TC x U4
-// uint4), rows past `end` clamped to the last selected cell.
+// uint4), rows past `end` clamped to the last key.
 void load_tile(uint t, uint g, uint gi, uint j0, uint end, out uint4 kr[LOADS], out uint4 vr[LOADS])
 {
     [unroll]
@@ -87,7 +95,11 @@ void load_tile(uint t, uint g, uint gi, uint j0, uint end, out uint4 kr[LOADS], 
     {
         uint e = gi + k * THREADS;
         uint row = e / U4;
+#if SPARSE
         uint slot = SEL.Load((t * sel_stride + min(j0 + row, end - 1u)) * 4u);
+#else
+        uint slot = min(j0 + row, end - 1u);
+#endif
         uint addr = (slot * kv_dim + g * HD) * 2u + (e % U4) * 16u;
         kr[k] = KC.Load4(addr);
         vr[k] = VC.Load4(addr);
@@ -115,7 +127,11 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     uint g = gid.x;
     uint c = gid.y;
     uint t = gid.z;
+#if SPARSE
     uint len = CNT.Load(t * 4u);
+#else
+    uint len = pos0 + t + 1u;
+#endif
     uint start = c * chunk_len;
     uint end = min(start + chunk_len, len);
     float scale = asfloat(scale_bits);

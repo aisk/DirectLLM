@@ -377,8 +377,11 @@ public class Qwen35Fixture() : SessionModelFixture(TestModels.Qwen35_08B, Comput
 {
 }
 
-/// <summary>Qwen3.5-0.8B with every layer on the GPU.</summary>
-public sealed class Qwen35GpuFixture() : SessionModelFixture(TestModels.Qwen35_08B, ComputeDevice.Gpu, contextSize: 512)
+/// <summary>Qwen3.5-0.8B with every layer on the GPU. A resumed and a fresh session differ by up to about 1.2e-3 in
+/// a logit: their KV rows come from GEMMs or matvecs, and the grouped attention splits the keys of a batch and of a
+/// decode step into other chunks.</summary>
+public sealed class Qwen35GpuFixture() : SessionModelFixture(TestModels.Qwen35_08B, ComputeDevice.Gpu, contextSize: 512,
+    tolerance: 2e-3f)
 {
 }
 
