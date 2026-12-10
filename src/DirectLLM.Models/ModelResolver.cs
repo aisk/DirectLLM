@@ -42,8 +42,8 @@ public static class ModelResolver
     }
 }
 
-/// <summary>Checks catalog entries against the live Hub: every file exists at the pinned commit with the catalog's
-/// size and SHA-256.</summary>
+/// <summary>Checks catalog entries against the live Hub: every file (and the vision encoder) exists at the pinned
+/// commit with the catalog's size and SHA-256.</summary>
 public static class CatalogVerifier
 {
     /// <summary>One line per problem; empty when every entry matches.</summary>
@@ -66,7 +66,12 @@ public static class CatalogVerifier
             }
             foreach (CatalogEntry e in g)
             {
-                foreach (CatalogFile f in e.Files)
+                IEnumerable<(string Path, long Size, string Sha256)> wanted = e.Files.Select(f => (f.Path, f.Size, f.Sha256));
+                if (e.Mmproj is { } m)
+                {
+                    wanted = wanted.Append((m.Path, m.Size, m.Sha256));
+                }
+                foreach ((string Path, long Size, string Sha256) f in wanted)
                 {
                     if (!files.TryGetValue(f.Path, out HfFile? live))
                     {

@@ -16,6 +16,17 @@ public sealed record CatalogFile
     [JsonPropertyName("header")] public required string Header { get; init; }
 }
 
+/// <summary>An optional file next to a catalog entry's model, from the same repository and commit: the vision encoder
+/// (<c>mmproj</c>) of a model that takes images. The engine finds it beside the model.</summary>
+public sealed record CatalogCompanion
+{
+    [JsonPropertyName("path")] public required string Path { get; init; }
+    [JsonPropertyName("size")] public required long Size { get; init; }
+    [JsonPropertyName("sha256")] public required string Sha256 { get; init; }
+
+    public DownloadFile ToDownload() => new(Path, Size, Sha256);
+}
+
 /// <summary>One model and quantization the catalog offers.</summary>
 public sealed record CatalogEntry
 {
@@ -42,11 +53,17 @@ public sealed record CatalogEntry
 
     [JsonPropertyName("minAppVersion")] public string? MinAppVersion { get; init; }
 
+    /// <summary>The model's vision encoder (an mmproj GGUF in the same repository), or null for a text-only model.
+    /// <c>dllm pull</c> fetches it with the model unless told not to.</summary>
+    [JsonPropertyName("mmproj")] public CatalogCompanion? Mmproj { get; init; }
+
     [JsonIgnore] public long Size => Files.Sum(f => f.Size);
 
-    /// <summary>The download of this entry into <paramref name="library"/>.</summary>
-    public DownloadRequest Request(ModelLibrary library) =>
-        library.Request(Repo, Revision, Files.Select(f => new DownloadFile(f.Path, f.Size, f.Sha256)).ToArray());
+    /// <summary>The download of this entry into <paramref name="library"/>: the model's files, then its
+    /// <see cref="Mmproj"/> when <paramref name="withMmproj"/> (the model stays <see cref="DownloadRequest.LocalPaths"/>[0]).</summary>
+    public DownloadRequest Request(ModelLibrary library, bool withMmproj = false) =>
+        library.Request(Repo, Revision, Files.Select(f => new DownloadFile(f.Path, f.Size, f.Sha256))
+            .Concat(withMmproj && Mmproj is { } m ? [m.ToDownload()] : []).ToArray());
 
     /// <summary>The header-only model of this entry (for <see cref="Engine.Plan(GgufFile, HardwareInfo, EngineOptions?)"/>);
     /// the caller disposes it.</summary>
@@ -168,6 +185,12 @@ public sealed class Catalog
             {
                 throw new InvalidDataException($"{where}: file {f.Path} needs a .gguf path, a size, a SHA-256 and a header");
             }
+        }
+        if (e.Mmproj is { } m && (m.Size <= 0 || m.Sha256.Length != 64 || !m.Sha256.All(Uri.IsHexDigit) ||
+                                  !m.Path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ||
+                                  !m.Path.Contains("mmproj", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidDataException($"{where}: mmproj {m.Path} needs an mmproj*.gguf path, a size and a SHA-256");
         }
         if (e.Files.Count > 1)
         {
