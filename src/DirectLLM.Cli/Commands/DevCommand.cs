@@ -14,7 +14,7 @@ internal static class DevCommand
 {
     public static Command Create()
     {
-        var cmd = new Command("dev", "Developer tools (keys, tokenize, parity, memory, hog, catalog, ctxbench)") { Hidden = true };
+        var cmd = new Command("dev", "Developer tools (keys, tokenize, parity, memory, hog, catalog, ctxbench, env)") { Hidden = true };
         cmd.Subcommands.Add(Keys());
         cmd.Subcommands.Add(Tokenize());
         cmd.Subcommands.Add(Parity());
@@ -22,6 +22,7 @@ internal static class DevCommand
         cmd.Subcommands.Add(Hog());
         cmd.Subcommands.Add(CatalogCommand.Create());
         cmd.Subcommands.Add(CtxBenchCommand.Create());
+        cmd.Subcommands.Add(EnvCommand.Create());
         // The help of a hidden command prints nothing, so `dllm dev` lists the tools itself.
         cmd.SetAction(_ =>
         {
