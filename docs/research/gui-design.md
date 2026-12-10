@@ -978,10 +978,15 @@ Order notes:
 | 1 | `models-pull` | Done (`DirectLLM.Models`, `dllm pull`) |
 | 2 | `models-recommend` | Done (`dllm recommend`, the catalog) |
 | 3 | `gui-hosting` | Done (2026-12-11). `DirectLLM.Hosting`: `EngineHost` is the server's `IEngineSource` and owns the queue (`DirectLlmServer(source, queue, options)`; `InferenceQueue.Enqueue` ignores the capacity for the app's turns); a model change retires the old model and a job of its own disposes it after the running job. `PlanSummary` and `LoadSummary`; `dllm plan` and the load lines print from them. `AutoCalibration` moved from the CLI. `dllm serve` keeps its own sources |
+| 4a | `gui-load-plan` (first part of 4) | Done (2026-12-11). The header's model menu (the model in use, opened files, the library, Open a GGUF, Load now, Unload), the plan dialog (`PlanViewModel` over `EngineHost.PlanAsync`: Use, Load now, Cancel; a file that cannot be planned shows why), the status bar (state, load line, placement and memory), the model in use kept in `settings.json`. `--use`, `--load` and `--plan` for screenshots |
 
 Spike finding of phase 0: with the display off (power saving), the compositor does not compose a WinUI window's content, so the window captures as an empty white area with `PrintWindow`, a screen copy and Windows Graphics Capture alike. `AppShot` turns the display on before capturing.
 
 ![Phase 0](gui-screens/skeleton.png)
+
+![Phase 4a: the plan dialog](gui-screens/plan.png)
+
+![Phase 4a: Qwen3-0.6B loaded](gui-screens/loaded.png)
 
 ### Test strategy
 

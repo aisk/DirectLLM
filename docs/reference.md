@@ -330,6 +330,8 @@ Arguments for tests and screenshots (none is for users):
 | `--smoke [seconds]` | show the window, run a layout pass, exit 0 after 2 s (non-zero on an unhandled exception or a binding failure) |
 | `--data-dir D` | app data in `D` instead of `%LOCALAPPDATA%\DirectLLM` |
 | `--models-dir D` | the download folder instead of the settings' one |
+| `--load` | load the model in use at start (Load now) |
+| `--plan FILE` | open the plan dialog for `FILE` at start, as Open a GGUF does |
 | `--use FILE` | make `FILE` the model in use at start (nothing is loaded) |
 | `--send TEXT` | send `TEXT` in a new conversation once the window shows |
 | `--size WxH` | window size in device-independent pixels |

@@ -1,9 +1,229 @@
+using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Services;
+using DirectLLM.App.Storage;
+using DirectLLM.Hosting;
 
 namespace DirectLLM.App.ViewModels;
 
-/// <summary>The main window: its title and the pane on the right.</summary>
+/// <summary>A model file the picker offers: downloaded or opened.</summary>
+public sealed record ModelChoice(string Path, bool InUse)
+{
+    public string Name => Gguf.GgufFile.ModelName(Path);
+    public bool Exists => File.Exists(Path);
+    public string Size => Exists ? Models.Format.Bytes(new FileInfo(Path).Length) : "file not found";
+}
+
+/// <summary>The main window: the model in use and its state (header and status bar), choosing a model through the
+/// plan dialog, Load now and Unload. The pane on the right is the landing screen or a conversation.</summary>
 public sealed partial class ShellViewModel : ObservableObject
 {
+    private readonly IEngineHost _host;
+    private readonly IUiDispatcher _ui;
+    private readonly IDialogs _dialogs;
+    private readonly SettingsStore _settingsStore;
+
+    public ShellViewModel(IEngineHost host, IUiDispatcher ui, IDialogs dialogs, SettingsStore settings)
+    {
+        _host = host;
+        _ui = ui;
+        _dialogs = dialogs;
+        _settingsStore = settings;
+        Settings = settings.Load();
+        _host.Changed += () => _ui.Post(Refresh);
+        Refresh();
+    }
+
     public string Title => "DirectLLM";
+
+    public AppSettings Settings { get; }
+
+    /// <summary>The models the picker lists: opened files first, then other downloaded ones (filled by the landing
+    /// screen's library).</summary>
+    public ObservableCollection<ModelChoice> Choices { get; } = [];
+
+    /// <summary>Downloaded models from the library (the landing screen sets them).</summary>
+    public IReadOnlyList<string> LibraryModels { get; set; } = [];
+
+    [ObservableProperty]
+    public partial HostState State { get; private set; }
+
+    /// <summary>The model in use, or "No model".</summary>
+    [ObservableProperty]
+    public partial string ModelName { get; private set; } = "";
+
+    [ObservableProperty]
+    public partial bool HasModel { get; private set; }
+
+    /// <summary>"Not loaded", "Loading…", "Ready" and so on (the header and the status bar).</summary>
+    [ObservableProperty]
+    public partial string StateText { get; private set; } = "";
+
+    /// <summary>The status bar's detail: the load's last line, or where the loaded model runs and its memory.</summary>
+    [ObservableProperty]
+    public partial string StatusDetail { get; private set; } = "";
+
+    [ObservableProperty]
+    public partial bool IsBusy { get; private set; }
+
+    [ObservableProperty]
+    public partial bool IsLoaded { get; private set; }
+
+    /// <summary>An error to show in the status bar (a failed load).</summary>
+    [ObservableProperty]
+    public partial string? Error { get; private set; }
+
+    /// <summary>Restores the model in use from the settings (loads nothing).</summary>
+    public async Task StartAsync(string? use = null)
+    {
+        string? path = use ?? Settings.ModelInUse;
+        if (path is not null && File.Exists(path))
+        {
+            await UseAsync(path);
+        }
+        RefreshChoices();
+    }
+
+    private void Refresh()
+    {
+        State = _host.State;
+        HasModel = _host.ModelPath is not null;
+        ModelName = _host.ModelPath is { } p ? Gguf.GgufFile.ModelName(p) : "No model";
+        IsBusy = State is HostState.Calibrating or HostState.Loading;
+        IsLoaded = State is HostState.Ready or HostState.Generating;
+        Error = State == HostState.Failed ? _host.LoadError : null;
+        StateText = State switch
+        {
+            HostState.NoModel => "No model",
+            HostState.Unloaded => "Not loaded",
+            HostState.Calibrating => "Measuring this PC…",
+            HostState.Loading => "Loading…",
+            HostState.Ready => "Ready",
+            HostState.Generating => "Generating",
+            HostState.Failed => "Load failed",
+            _ => State.ToString(),
+        };
+        StatusDetail = State switch
+        {
+            HostState.Calibrating or HostState.Loading => _host.Status ?? "",
+            HostState.Ready or HostState.Generating when _host.Loaded is { } l =>
+                $"{l.Placement} · {l.Memory} · ctx {l.ContextSize} · loaded in {l.LoadTime.TotalSeconds:F1} s",
+            HostState.Failed => _host.LoadError ?? "",
+            HostState.NoModel => "Choose a model to start",
+            _ => "Loads when you send a message",
+        };
+        LoadNowCommand.NotifyCanExecuteChanged();
+        UnloadCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>Rebuilds the picker list: the model in use, the opened files, the library.</summary>
+    public void RefreshChoices()
+    {
+        string? inUse = _host.ModelPath;
+        IEnumerable<string> paths = (inUse is null ? [] : new[] { inUse })
+            .Concat(Settings.OpenedModels).Concat(LibraryModels)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        Choices.Clear();
+        foreach (string p in paths)
+        {
+            Choices.Add(new ModelChoice(p, string.Equals(p, inUse, StringComparison.OrdinalIgnoreCase)));
+        }
+    }
+
+    /// <summary>Makes <paramref name="path"/> the model in use without a dialog, and remembers it.</summary>
+    public async Task UseAsync(string path)
+    {
+        await _host.UseAsync(path);
+        Settings.ModelInUse = path;
+        Save();
+        RefreshChoices();
+    }
+
+    /// <summary>The plan dialog for <paramref name="path"/>: Use makes it the model in use, Load now also loads it.
+    /// The model in use opens no dialog.</summary>
+    [RelayCommand]
+    public async Task ChooseModelAsync(string path)
+    {
+        if (string.Equals(path, _host.ModelPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        var plan = new PlanViewModel(path);
+        Task planning = plan.LoadAsync(_host);
+        PlanChoice choice = await _dialogs.ShowPlanAsync(plan);
+        await planning;
+        if (choice == PlanChoice.Cancel || !plan.CanUse)
+        {
+            return;
+        }
+        await UseAsync(path);
+        if (choice == PlanChoice.LoadNow)
+        {
+            await LoadNowAsync();
+        }
+    }
+
+    /// <summary>Open a GGUF: adds a file from anywhere (not copied) and offers it through the plan dialog.</summary>
+    [RelayCommand]
+    private async Task OpenModelFileAsync()
+    {
+        string? path = await _dialogs.PickModelFileAsync();
+        if (path is null)
+        {
+            return;
+        }
+        Settings.OpenedModels.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+        Settings.OpenedModels.Insert(0, path);
+        Save();
+        RefreshChoices();
+        await ChooseModelAsync(path);
+    }
+
+    private bool CanLoadNow() => State is HostState.Unloaded or HostState.Failed;
+
+    [RelayCommand(CanExecute = nameof(CanLoadNow))]
+    private async Task LoadNowAsync()
+    {
+        try
+        {
+            await _host.LoadAsync();
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // The state shows the failure (Failed and the reason).
+        }
+        Refresh();
+    }
+
+    private bool CanUnload() => State is HostState.Ready or HostState.Generating;
+
+    [RelayCommand(CanExecute = nameof(CanUnload))]
+    private async Task UnloadAsync()
+    {
+        await _host.UnloadAsync();
+        Refresh();
+    }
+
+    /// <summary>Records the measured decode speed of the model in use (shown beside the estimate).</summary>
+    public void RecordSpeed(string path, double tokensPerSecond)
+    {
+        if (tokensPerSecond > 0)
+        {
+            Settings.MeasuredSpeed[path] = Math.Round(tokensPerSecond, 1);
+            Save();
+        }
+    }
+
+    public void Save()
+    {
+        try
+        {
+            _settingsStore.Save(Settings);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Error = $"Could not save the settings: {e.Message}";
+        }
+    }
 }

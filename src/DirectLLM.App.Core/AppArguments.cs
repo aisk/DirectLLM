@@ -20,6 +20,12 @@ public sealed record AppArguments
     /// <summary>A GGUF to make the model in use at start (nothing is loaded).</summary>
     public string? Use { get; init; }
 
+    /// <summary>Load the model in use at start (Load now).</summary>
+    public bool Load { get; init; }
+
+    /// <summary>A GGUF to open the plan dialog for at start, as "Open a GGUF" does (screenshots).</summary>
+    public string? Plan { get; init; }
+
     /// <summary>A message to send in a new conversation once the window shows (screenshots).</summary>
     public string? Send { get; init; }
 
@@ -51,6 +57,12 @@ public sealed record AppArguments
                     break;
                 case "--use":
                     a = a with { Use = Next() };
+                    break;
+                case "--load":
+                    a = a with { Load = true };
+                    break;
+                case "--plan":
+                    a = a with { Plan = Next() };
                     break;
                 case "--send":
                     a = a with { Send = Next() };

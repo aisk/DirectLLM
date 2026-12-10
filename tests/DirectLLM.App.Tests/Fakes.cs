@@ -1,0 +1,162 @@
+using System.Runtime.CompilerServices;
+using DirectLLM.App.Services;
+using DirectLLM.App.ViewModels;
+using DirectLLM.Hosting;
+using DirectLLM.Runtime;
+
+namespace DirectLLM.App.Tests;
+
+/// <summary>An engine host without an engine: loads succeed (or fail) at once, and chat turns replay a script.</summary>
+internal sealed class FakeEngineHost : IEngineHost
+{
+    public string? ModelPath { get; private set; }
+    public HostState State { get; set; } = HostState.NoModel;
+    public string? Status { get; set; }
+    public string? LoadError { get; set; }
+    public LoadSummary? Loaded { get; set; }
+    public event Action? Changed;
+
+    /// <summary>The load fails with this message.</summary>
+    public string? FailLoad { get; set; }
+
+    public int Loads { get; private set; }
+    public List<ChatTurnRequest> Turns { get; } = [];
+
+    /// <summary>The pieces a turn replays: (text, reasoning).</summary>
+    public List<(string Text, bool Reasoning)> Script { get; set; } = [("Hello", false), ("!", false)];
+
+    /// <summary>Waits before each piece (lets tests stop a turn).</summary>
+    public TimeSpan PieceDelay { get; set; }
+
+    /// <summary>A turn throws this after its pieces.</summary>
+    public Exception? FailTurn { get; set; }
+
+    public PlanSummary? Plan { get; set; }
+
+    public void Raise() => Changed?.Invoke();
+
+    public Task UseAsync(string? path)
+    {
+        ModelPath = path;
+        State = path is null ? HostState.NoModel : HostState.Unloaded;
+        Loaded = null;
+        LoadError = null;
+        Raise();
+        return Task.CompletedTask;
+    }
+
+    public Task LoadAsync(CancellationToken ct = default)
+    {
+        if (ModelPath is null)
+        {
+            throw new Server.ModelUnavailableException("no_model", "No model");
+        }
+        Loads++;
+        if (FailLoad is not null)
+        {
+            State = HostState.Failed;
+            LoadError = FailLoad;
+            Raise();
+            throw new Server.ModelUnavailableException("model_load_failed", FailLoad);
+        }
+        State = HostState.Ready;
+        Loaded = new LoadSummary
+        {
+            Model = "Fake", ContextSize = 4096, LoadTime = TimeSpan.FromSeconds(1.5), Placement = "GPU 28/28 layers",
+            Where = "gpu: 28/28 layers on Fake GPU", Memory = "VRAM 0.8 GiB, RAM 0.8 GiB",
+        };
+        Raise();
+        return Task.CompletedTask;
+    }
+
+    public Task UnloadAsync()
+    {
+        State = ModelPath is null ? HostState.NoModel : HostState.Unloaded;
+        Loaded = null;
+        Raise();
+        return Task.CompletedTask;
+    }
+
+    public Task<PlanSummary> PlanAsync(string path, CancellationToken ct = default) =>
+        Plan is null ? Task.FromException<PlanSummary>(new InvalidDataException("not a GGUF file")) : Task.FromResult(Plan);
+
+    public async IAsyncEnumerable<ChatEvent> ChatAsync(ChatTurnRequest request, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        Turns.Add(request);
+        if (State != HostState.Ready)
+        {
+            yield return new ChatEvent.Loading(ModelPath ?? "");
+            await LoadAsync(ct);
+        }
+        yield return new ChatEvent.Started();
+        int n = 0;
+        bool stopped = false;
+        foreach ((string text, bool reasoning) in Script)
+        {
+            if (PieceDelay > TimeSpan.Zero)
+            {
+                try
+                {
+                    await Task.Delay(PieceDelay, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    stopped = true;
+                    break;
+                }
+            }
+            n++;
+            yield return new ChatEvent.Piece(text, reasoning);
+        }
+        if (FailTurn is not null)
+        {
+            throw FailTurn;
+        }
+        yield return new ChatEvent.Finished(new GenerationStats { GeneratedTokens = n, DecodeEvals = n, DecodeSeconds = n / 42.5, FinishReason = FinishReason.Stop }, stopped);
+    }
+}
+
+internal sealed class FakeDialogs : IDialogs
+{
+    public string? PickedFile { get; set; }
+    public PlanChoice PlanChoice { get; set; } = PlanChoice.Use;
+    public bool Confirm { get; set; } = true;
+    public string? Prompt { get; set; }
+    public List<PlanViewModel> Plans { get; } = [];
+
+    public Task<string?> PickModelFileAsync() => Task.FromResult(PickedFile);
+
+    public Task<PlanChoice> ShowPlanAsync(PlanViewModel plan)
+    {
+        Plans.Add(plan);
+        return Task.FromResult(PlanChoice);
+    }
+
+    public Task<bool> ConfirmAsync(string title, string message, string primary) => Task.FromResult(Confirm);
+
+    public Task<string?> PromptAsync(string title, string initial) => Task.FromResult(Prompt);
+}
+
+/// <summary>A temporary data folder, deleted at the end of the test.</summary>
+internal sealed class TempDir : IDisposable
+{
+    public string Path { get; } = Directory.CreateTempSubdirectory("dllm-app-test-").FullName;
+
+    public string File(string name, string text = "")
+    {
+        string p = System.IO.Path.Combine(Path, name);
+        System.IO.File.WriteAllText(p, text);
+        return p;
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(Path, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+}
