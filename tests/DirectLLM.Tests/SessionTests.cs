@@ -1,0 +1,433 @@
+using DirectLLM.Cpu;
+using DirectLLM.Runtime;
+using DirectLLM.Tokenizer;
+using Xunit.Abstractions;
+
+namespace DirectLLM.Tests;
+
+/// <summary>An engine for the session tests, loaded on first use, so a skipped class touches neither the file nor the
+/// device.</summary>
+public abstract class SessionModelFixture : IDisposable
+{
+    private readonly Lazy<Engine> _engine;
+
+    /// <param name="tolerance">Largest |dlogit| between a resumed and a fresh evaluation (they split the batches
+    /// differently).</param>
+    /// <param name="maxKl">Instead of <paramref name="tolerance"/>, the largest KL between them: on a 35B GPU model a
+    /// prompt batch and decode steps (GEMM vs matvec) can pick other experts, which moves single logits by units.</param>
+    /// <param name="trained">A trained model: its greedy replies are text (the random test models give arbitrary
+    /// tokens), so the chat tests run.</param>
+    /// <param name="longPrompts">Run the prompts past Qwen4's sparse attention start (fast models only).</param>
+    protected SessionModelFixture(string path, ComputeBackend backend, int contextSize = 4096, int batch = 64,
+        bool slow = false, float tolerance = 1e-3f, bool trained = true, bool longPrompts = false, double? maxKl = null)
+    {
+        ModelPath = path;
+        Backend = backend;
+        IsSlow = slow;
+        Tolerance = tolerance;
+        MaxKl = maxKl;
+        Trained = trained;
+        LongPrompts = longPrompts;
+        _engine = new(() => Engine.Load(path,
+            new EngineOptions { ContextSize = contextSize, BatchSize = batch, Backend = backend, Log = _ => { } }));
+    }
+
+    public string ModelPath { get; }
+    public ComputeBackend Backend { get; }
+    public bool IsSlow { get; }
+    public float Tolerance { get; }
+    public double? MaxKl { get; }
+    public bool Trained { get; }
+    public bool LongPrompts { get; }
+
+    /// <summary>The engine, or a skip: slow without DLLM_SLOW_TESTS=1, no GPU, or no model file.</summary>
+    public Engine Require()
+    {
+        if (IsSlow)
+        {
+            Slow.Require();
+        }
+        if (Backend == ComputeBackend.Gpu)
+        {
+            GpuGate.Require();
+        }
+        TestModels.Require(ModelPath);
+        Engine e = _engine.Value;
+        Assert.Equal(Backend, e.Backend);
+        return e;
+    }
+
+    public void Dispose()
+    {
+        if (_engine.IsValueCreated)
+        {
+            _engine.Value.Dispose();
+        }
+    }
+}
+
+/// <summary>The session over a recurrent model: prefix reuse through the recurrent checkpoints, rewinds, chat
+/// continuation, cancellation in prefill and in decode, and (Qwen4) rewinds past the start of the sparse attention.
+/// Every test compares a resumed session with a fresh one. Run for Qwen3.5 and Qwen4 on the CPU and the GPU: the
+/// small models always, the 35B ones as slow tests.</summary>
+public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelper output)
+{
+    protected SessionModelFixture Fixture { get; } = fixture;
+
+    protected ITestOutputHelper Output { get; } = output;
+
+    private void AssertClose(float[] expected, float[] actual, string what = "")
+    {
+        var d = new LogitsDiff(expected.Length);
+        d.Add(expected, actual);
+        Output.WriteLine($"{what} {d}");
+        if (Fixture.MaxKl is double maxKl)
+        {
+            Assert.True(d.MeanKl < maxKl, $"{what} {d} (KL limit {maxKl})");
+        }
+        else
+        {
+            Assert.True(d.MaxAbs < Fixture.Tolerance, $"{what} {d} (tolerance {Fixture.Tolerance})");
+        }
+    }
+
+    private static List<int> Repeated(Engine engine, int times) =>
+        engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", times)));
+
+    /// <summary>The checkpoints a prompt of <paramref name="count"/> tokens leaves through <see cref="Session.Sync"/>
+    /// from an empty cache: at the chunk ends of all but the last 4 tokens, 4 tokens before the end and at the end;
+    /// the newest <see cref="DeltaNetStateLayer.MaxCheckpoints"/> are kept.</summary>
+    private static int[] Checkpoints(int count, int batch)
+    {
+        int head = count - Session.RecurrentCheckpointTail;
+        return Enumerable.Range(1, head / batch).Select(k => k * batch).Append(head).Append(count).Distinct()
+            .TakeLast(DeltaNetStateLayer.MaxCheckpoints).ToArray();
+    }
+
+    /// <summary>A layer in the middle of the trunk, for a trace hook that cancels between layers.</summary>
+    private static int MiddleLayer(Engine engine) => Math.Min(5, engine.Config.LayerCount - 2);
+
+    /// <summary>A new prompt sharing a prefix resumes from the latest checkpoint at or before the common prefix
+    /// (the recurrent state cannot drop tokens), and gives the logits of a fresh evaluation.</summary>
+    [SkippableFact]
+    public void SyncResumesFromACheckpoint()
+    {
+        Engine engine = Fixture.Require();
+        List<int> a = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 4)) + "Then it");
+        List<int> b = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 4)) + "A slow green turtle");
+        int lcp = a.Zip(b).TakeWhile(p => p.First == p.Second).Count();
+        using Session s = engine.CreateSession();
+        s.Sync(a, out int reused);
+        Assert.Equal(0, reused);
+        int expectedReuse = Checkpoints(a.Count, engine.Model.MaxBatch).Append(0).Where(p => p <= lcp).Max();
+        float[] incremental = s.Sync(b, out reused);
+        Output.WriteLine($"prompt {a.Count} tokens, common prefix {lcp}, reused {reused}");
+        Assert.Equal(expectedReuse, reused);
+        Assert.Equal(b, s.Tokens);
+        Assert.Equal(b.Count, s.Kv.Length);
+
+        using Session fresh = engine.CreateSession();
+        AssertClose(fresh.Sync(b, out _), incremental);
+
+        // The same prompt again: nothing to evaluate. Its last token again (lcp = count - 1): back to the
+        // checkpoint 4 tokens before the end.
+        s.Sync(b, out reused);
+        Assert.Equal(b.Count, reused);
+        List<int> c = b.Take(b.Count - 1).Append(b[^2]).ToList();
+        Assert.NotEqual(b[^1], b[^2]);
+        float[] changedLast = s.Sync(c, out reused);
+        Assert.Equal(b.Count - Session.RecurrentCheckpointTail, reused);
+        using Session fresh2 = engine.CreateSession();
+        AssertClose(fresh2.Sync(c, out _), changedLast);
+    }
+
+    /// <summary>A prompt of six chunks keeps only the newest checkpoints: a rewind into the first chunks goes back to
+    /// the oldest one left at or before the common prefix, or to 0.</summary>
+    [SkippableFact]
+    public void RewindPastEvictedCheckpointsFallsBack()
+    {
+        Engine engine = Fixture.Require();
+        int batch = engine.Model.MaxBatch;
+        List<int> a = Repeated(engine, 60).Take(6 * batch + 10).ToList();
+        Assert.Equal(6 * batch + 10, a.Count);
+        int[] kept = Checkpoints(a.Count, batch);
+        using Session s = engine.CreateSession();
+        foreach (int lcp in new[] { 3 * batch + 5, kept[0] + 1, kept[1] + 2 })
+        {
+            s.Sync(a, out _);
+            List<int> b = [.. a.Take(lcp), a[lcp] == 11 ? 12 : 11, .. a.Skip(lcp + 1).Take(5)];
+            float[] resumed = s.Sync(b, out int reused);
+            Output.WriteLine($"common prefix {lcp}, reused {reused}, checkpoints {string.Join(",", kept)}");
+            Assert.Equal(kept.Append(0).Where(p => p <= lcp).Max(), reused);
+            using Session fresh = engine.CreateSession();
+            AssertClose(fresh.Sync(b, out _), resumed, $"lcp {lcp}");
+        }
+    }
+
+    /// <summary>Generated tokens leave no checkpoint: a prompt that keeps the original prompt and changes the reply
+    /// resumes at the end of the prompt, with the logits of a fresh evaluation.</summary>
+    [SkippableFact]
+    public void RewindAfterDecodeResumesAtThePrompt()
+    {
+        Engine engine = Fixture.Require();
+        List<int> prompt = Repeated(engine, 3);
+        using Session s = engine.CreateSession();
+        List<int> reply = s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 6, RenderSpecial = false })
+            .Where(p => p.Token >= 0).Select(p => p.Token).ToList();
+        Assert.Equal(6, reply.Count);
+        Assert.Equal(prompt.Count + reply.Count, s.Kv.Length); // the last token is evaluated too
+        List<int> next = [.. prompt, reply.Count > 0 && reply[0] == 11 ? 12 : 11, 13];
+        float[] resumed = s.Sync(next, out int reused);
+        Assert.Equal(prompt.Count, reused);
+        using Session fresh = engine.CreateSession();
+        AssertClose(fresh.Sync(next, out _), resumed);
+    }
+
+    /// <summary>A chat's second turn reuses the first prompt up to its generation prompt's think block.</summary>
+    [SkippableFact]
+    public async Task ChatContinuationReusesThePrompt()
+    {
+        Engine engine = Fixture.Require();
+        Skip.IfNot(Fixture.Trained, "a random model's reply does not survive detokenizing");
+        using Session s = engine.CreateSession();
+        var options = new ChatOptions { ReasoningEffort = ReasoningEffort.Off, Generation = new GenerationOptions { MaxTokens = 16, RenderSpecial = false } };
+        ChatMessage[] turn1 = [ChatMessage.User("Name a color.")];
+        string reply = "";
+        await foreach (TokenPiece p in s.ChatAsync(turn1, SamplingOptions.Greedy, options))
+        {
+            reply += p.Text;
+        }
+        int prompt1 = s.LastStats.PromptTokens;
+        ChatMessage[] turn2 = [.. turn1, ChatMessage.Assistant(reply), ChatMessage.User("Another one.")];
+        await foreach (TokenPiece _ in s.ChatAsync(turn2, SamplingOptions.Greedy, options))
+        {
+        }
+        Output.WriteLine($"reply '{reply}', prompt 1: {prompt1} tokens, turn 2 reused {s.LastStats.ReusedTokens}");
+        // Qwen3.5's template re-renders the reply without the think block, so the second prompt resumes from the
+        // checkpoint 4 tokens before the first one's end; Qwen4 keeps the block and may reuse the reply too.
+        Assert.InRange(s.LastStats.ReusedTokens, prompt1 - Session.RecurrentCheckpointTail,
+            engine.Config.IsQwen4 ? int.MaxValue : prompt1 - Session.RecurrentCheckpointTail);
+    }
+
+    /// <summary>A prefill cancelled in its second chunk keeps the first chunk: the layers that ran part of the second
+    /// chunk go back to the first chunk's checkpoint, and continuing gives the logits of an uninterrupted run.</summary>
+    [SkippableFact]
+    public void CancelledPrefillRollsTheStateBack()
+    {
+        Engine engine = Fixture.Require();
+        int batch = engine.Model.MaxBatch;
+        List<int> prompt = Repeated(engine, 15);
+        Assert.True(prompt.Count > 2 * batch, $"{prompt.Count} tokens");
+        using Session s = engine.CreateSession();
+        using var cts = new CancellationTokenSource();
+        int seen = 0;
+        string at = $"l_out-{MiddleLayer(engine)}";
+        engine.Model.Trace = (name, _) =>
+        {
+            if (name == at && ++seen == 2)
+            {
+                cts.Cancel(); // second chunk, after the first layers (recurrent ones among them) advanced
+            }
+        };
+        try
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => s.Eval(prompt.ToArray(), cts.Token));
+        }
+        finally
+        {
+            engine.Model.Trace = null;
+        }
+        Assert.Equal(batch, s.Kv.Length);
+        Assert.Equal(prompt.Take(batch), s.Tokens);
+
+        float[] resumed = s.Eval(prompt.Skip(batch).ToArray());
+        using Session fresh = engine.CreateSession();
+        AssertClose(fresh.Sync(prompt, out _), resumed);
+    }
+
+    /// <summary>Cancelling a generation while a decode step runs (between its layers) lets the step finish: the
+    /// session keeps the prompt and every token the generation yielded, the recurrent state is not rolled back to the
+    /// prompt's checkpoint, and the next prompt that extends the reply reuses all of it with the logits of a fresh
+    /// run.</summary>
+    [SkippableFact]
+    public void CancelledDecodeKeepsTheReply()
+    {
+        Engine engine = Fixture.Require();
+        using Session s = engine.CreateSession();
+        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off);
+        using var cts = new CancellationTokenSource();
+        int decodeSteps = 0;
+        var yielded = new List<int>();
+        string at = $"l_out-{MiddleLayer(engine)}";
+        engine.Model.Trace = (name, h) =>
+        {
+            if (name == at && h.NTokens == 1 && ++decodeSteps == 5)
+            {
+                cts.Cancel(); // inside the fifth decode step
+            }
+        };
+        try
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() =>
+            {
+                foreach (TokenPiece p in s.Generate(prompt, SamplingOptions.Greedy,
+                             new GenerationOptions { MaxTokens = 32, RenderSpecial = false }, cts.Token))
+                {
+                    yielded.Add(p.Token);
+                }
+            });
+        }
+        finally
+        {
+            engine.Model.Trace = null;
+        }
+        Assert.Equal(5, yielded.Count);
+        Assert.Equal(prompt.Concat(yielded), s.Tokens);
+        Assert.Equal(s.Tokens.Count, s.Kv.Length);
+
+        List<int> next = [.. prompt, .. yielded, .. engine.Tokenizer.Encode(" and")];
+        float[] resumed = s.Sync(next, out int reused);
+        Assert.Equal(prompt.Count + yielded.Count, reused);
+        using Session fresh = engine.CreateSession();
+        AssertClose(fresh.Sync(next, out _), resumed);
+    }
+
+    /// <summary>Every prompt batch leaves a checkpoint, also a batch of one token: a prompt of 5 tokens (its first
+    /// part is one token) and one whose first part ends in a one-token chunk (batch + 1 tokens) can both be resumed
+    /// 4 tokens before their end.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)] // batch + 1 + the 4-token tail
+    public void OneTokenPromptChunksTakeACheckpoint(bool afterAFullChunk)
+    {
+        Engine engine = Fixture.Require();
+        int length = (afterAFullChunk ? engine.Model.MaxBatch : 0) + 1 + Session.RecurrentCheckpointTail;
+        List<int> a = Repeated(engine, 30).Take(length).ToList();
+        Assert.Equal(length, a.Count);
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        List<int> b = [.. a.Take(length - 1), a[^1] == a[^2] ? a[^3] : a[^2]];
+        float[] incremental = s.Sync(b, out int reused);
+        Assert.Equal(length - Session.RecurrentCheckpointTail, reused);
+        using Session fresh = engine.CreateSession();
+        AssertClose(fresh.Sync(b, out _), incremental);
+    }
+
+    /// <summary>Qwen4: a prompt past the start of the sparse attention, rewound to a checkpoint in the sparse range
+    /// (the pools past it are stale until rebuilt), then decode steps there: the logits of a fresh evaluation.</summary>
+    [SkippableFact]
+    public void RewindAcrossTheSparseThreshold()
+    {
+        Engine engine = Fixture.Require();
+        Skip.If(engine.Config.Qwen4 is null || !Fixture.LongPrompts, "Qwen4's sparse range on a small model only");
+        int from = engine.Config.Qwen4!.SparseFrom;
+        int[] a = LongTokens(engine, from + 250);
+        int lcp = from + 150;
+        int[] b = [.. a.Take(lcp), a[lcp] == 11 ? 12 : 11, .. a.Skip(lcp + 1).Take(20)];
+        using Session s = engine.CreateSession(), fresh = engine.CreateSession();
+        s.Sync(a, out _);
+        float[] resumed = s.Sync(b, out int reused);
+        Output.WriteLine($"sparse from {from}, common prefix {lcp}, reused {reused}");
+        Assert.InRange(reused, from, lcp);
+        AssertClose(fresh.Sync(b, out _), resumed, "prompt");
+        foreach (int t in a.Skip(lcp + 30).Take(4))
+        {
+            AssertClose(fresh.Eval([t]), s.Eval([t]), "decode");
+        }
+    }
+
+    [SkippableFact]
+    public void GreedyAnswer()
+    {
+        Engine engine = Fixture.Require();
+        Skip.IfNot(Fixture.Trained, "a random model");
+        using Session s = engine.CreateSession();
+        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("What is the capital of France? Answer in one word.")], ReasoningEffort.Off);
+        string text = string.Concat(s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 8, RenderSpecial = false })
+            .Select(p => p.Text));
+        Output.WriteLine(text);
+        Assert.Contains("Paris", text);
+    }
+}
+
+/// <summary>The tiny Qwen4 (<see cref="TestModels.Qwen4Tiny"/>) on the CPU.</summary>
+public sealed class Qwen4Fixture() : SessionModelFixture(TestModels.Qwen4Tiny, ComputeBackend.Cpu, trained: false,
+    longPrompts: true)
+{
+}
+
+/// <summary>The GPU-sized tiny Qwen4 (<see cref="TestModels.Qwen4Wide"/>) with every layer on the GPU, in batches of
+/// 64.</summary>
+public sealed class Qwen4GpuSessionFixture() : SessionModelFixture(TestModels.Qwen4Wide, ComputeBackend.Gpu,
+    tolerance: 1e-2f, trained: false, longPrompts: true)
+{
+}
+
+[Trait("Category", "Model")]
+public class Qwen4SessionTests(Qwen4Fixture fixture, ITestOutputHelper output)
+    : SessionTests(fixture, output), IClassFixture<Qwen4Fixture>
+{
+}
+
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+public class Qwen4GpuSessionTests(Qwen4GpuSessionFixture fixture, ITestOutputHelper output)
+    : SessionTests(fixture, output), IClassFixture<Qwen4GpuSessionFixture>
+{
+}
+
+public sealed class Qwen35BigCpuFixture() : SessionModelFixture(TestModels.Qwen35_35B_A3B, ComputeBackend.Cpu,
+    contextSize: 1024, slow: true, tolerance: 2e-2f)
+{
+}
+
+public sealed class Qwen35BigGpuFixture() : SessionModelFixture(TestModels.Qwen35_35B_A3B, ComputeBackend.Gpu,
+    contextSize: 1024, slow: true, maxKl: 0.05)
+{
+}
+
+public sealed class Qwen4BigCpuFixture() : SessionModelFixture(TestModels.Qwen4_35B_A3B, ComputeBackend.Cpu,
+    contextSize: 1024, slow: true, tolerance: 2e-2f)
+{
+}
+
+public sealed class Qwen4BigGpuFixture() : SessionModelFixture(TestModels.Qwen4_35B_A3B, ComputeBackend.Gpu,
+    contextSize: 1024, slow: true, maxKl: 0.05)
+{
+}
+
+/// <summary>Qwen3.5-35B-A3B on the CPU. Slow; in the gpu collection so one 35B model is loaded at a time.</summary>
+[Collection("gpu")]
+[Trait("Category", "Slow")]
+[Trait("Category", "Model")]
+public class Qwen35BigCpuSessionTests(Qwen35BigCpuFixture fixture, ITestOutputHelper output)
+    : SessionTests(fixture, output), IClassFixture<Qwen35BigCpuFixture>
+{
+}
+
+[Collection("gpu")]
+[Trait("Category", "Slow")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+public class Qwen35BigGpuSessionTests(Qwen35BigGpuFixture fixture, ITestOutputHelper output)
+    : SessionTests(fixture, output), IClassFixture<Qwen35BigGpuFixture>
+{
+}
+
+[Collection("gpu")]
+[Trait("Category", "Slow")]
+[Trait("Category", "Model")]
+public class Qwen4BigCpuSessionTests(Qwen4BigCpuFixture fixture, ITestOutputHelper output)
+    : SessionTests(fixture, output), IClassFixture<Qwen4BigCpuFixture>
+{
+}
+
+[Collection("gpu")]
+[Trait("Category", "Slow")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+public class Qwen4BigGpuSessionTests(Qwen4BigGpuFixture fixture, ITestOutputHelper output)
+    : SessionTests(fixture, output), IClassFixture<Qwen4BigGpuFixture>
+{
+}

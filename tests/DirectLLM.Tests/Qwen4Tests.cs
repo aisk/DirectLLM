@@ -79,28 +79,6 @@ public class Qwen4TemplateTests
     }
 }
 
-/// <summary>The tiny Qwen4 model (<see cref="TestModels.Qwen4Tiny"/>) on the CPU.</summary>
-public sealed class Qwen4Fixture : IDisposable
-{
-    private readonly Lazy<Engine?> _engine = new(() => File.Exists(TestModels.Qwen4Tiny)
-        ? Engine.Load(TestModels.Qwen4Tiny, new EngineOptions { ContextSize = 4096, BatchSize = 64 })
-        : null);
-
-    public Engine Require()
-    {
-        TestModels.Require(TestModels.Qwen4Tiny);
-        return _engine.Value!;
-    }
-
-    public void Dispose()
-    {
-        if (_engine.IsValueCreated)
-        {
-            _engine.Value?.Dispose();
-        }
-    }
-}
-
 /// <summary>Qwen4 (qwen4exp) on the CPU: hyper-connections, the sigmoid-gated DeltaNet, QSA attention, MoE with a
 /// shared expert and the n-gram embedding (PLE), checked against llama.cpp (tiny model without PLE, which llama.cpp
 /// cannot load for the tiny config; the 35B with it) and for batch-split and rewind consistency.</summary>
@@ -225,8 +203,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     public void TeacherForcedLogits()
     {
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4TinyNoPle, 256, 2);
-        Assert.True(r.Top1Agreement >= 0.99, r.ToString());
-        Assert.True(r.MeanKl < 1e-5, r.ToString());
+        new ParityBounds(MinTop1: 0.99, MaxMeanKl: 1e-5).Check(r);
     }
 
     /// <summary>3072 tokens: from position 2051 the QSA layers attend only to the indexer's top 512 pools. llama.cpp
@@ -241,8 +218,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         Slow.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4TinyNoPle, 3072, 1,
             configure: o => o with { BatchSize = 512 }, corpus: LongCorpusFile());
-        Assert.True(r.Top1Agreement >= 0.99, r.ToString());
-        Assert.True(r.MeanKl < 1e-4, r.ToString());
+        new ParityBounds(MinTop1: 0.99, MaxMeanKl: 1e-4).Check(r);
     }
 
     /// <summary>The same 2560 tokens (past the dense range) in batches of 64 and of 512 give the same logits.</summary>
@@ -265,26 +241,6 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         });
         output.WriteLine($"all: {all}; from 2100: {tail}");
         Assert.True(all.MaxAbs < 1e-3f, all.ToString());
-    }
-
-    /// <summary>A prompt sharing a prefix resumes from a checkpoint of the recurrent and n-gram state (and the QSA
-    /// pools past it are rebuilt), giving the logits of a fresh evaluation.</summary>
-    [SkippableFact]
-    public void SyncResumesFromACheckpoint()
-    {
-        Engine engine = fixture.Require();
-        string text = File.ReadAllText(TestModels.DataFile("parity_corpus.txt"));
-        List<int> a = engine.Tokenizer.Encode(text).Take(300).ToList();
-        List<int> b = a.Take(201).Concat(engine.Tokenizer.Encode(" A slow green turtle walks")).ToList();
-        using Session s = engine.CreateSession();
-        s.Sync(a, out _);
-        float[] incremental = s.Sync(b, out int reused);
-        output.WriteLine($"reused {reused} of {b.Count}");
-        Assert.True(reused is > 0 and <= 201, $"reused {reused}");
-        using Session fresh = engine.CreateSession();
-        float[] full = fresh.Sync(b, out _);
-        float diff = LogitsDiff.MaxAbsDiff(full, incremental);
-        Assert.True(diff < 1e-3f, $"max diff {diff}");
     }
 
     /// <summary>A CPU build reads the experts through the host expert arena when the plan picks it (the Qwen4 CPU
@@ -319,9 +275,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     {
         Slow.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 256, 1);
-        Assert.True(r.Top1Agreement >= 0.92, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
-        Assert.True(r.MeanKl < 0.1, r.ToString());
+        new ParityBounds(MinTop1: 0.92, MaxMeanKl: 0.1, MaxMedianKl: 1e-3).Check(r);
     }
 }
 

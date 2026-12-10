@@ -7,13 +7,13 @@ using Xunit.Abstractions;
 namespace DirectLLM.Tests;
 
 /// <summary>Qwen3.5-0.8B with every layer on the GPU: the session's handling of the recurrent state in VRAM
-/// (<see cref="Qwen35SessionTests"/>: checkpoints, rewinds, cancelled prefill), the plan's per-layer state, and
+/// (<see cref="SessionTests"/>: checkpoints, rewinds, cancelled prefill), the plan's per-layer state, and
 /// device loss.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]
 public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper output)
-    : Qwen35SessionTests(fixture, output), IClassFixture<Qwen35GpuFixture>
+    : SessionTests(fixture, output), IClassFixture<Qwen35GpuFixture>
 {
     /// <summary>The plan reserves KV only for the full-attention layers and the recurrent state with its
     /// checkpoints for the Gated DeltaNet layers.</summary>

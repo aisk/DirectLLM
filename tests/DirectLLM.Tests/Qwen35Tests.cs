@@ -372,56 +372,21 @@ public class Qwen35TemplateTests
     }
 }
 
-public class Qwen35Fixture : IDisposable
+/// <summary>Qwen3.5-0.8B on the CPU (context 512, batch 64).</summary>
+public class Qwen35Fixture() : SessionModelFixture(TestModels.Qwen35_08B, ComputeBackend.Cpu, contextSize: 512)
 {
-    private readonly Lazy<Engine?> _engine;
-
-    public Qwen35Fixture() : this(ComputeBackend.Cpu)
-    {
-    }
-
-    protected Qwen35Fixture(ComputeBackend backend)
-    {
-        // Loaded on first use, so a GPU fixture of a skipped class does not touch the device.
-        _engine = new(() => File.Exists(TestModels.Qwen35_08B)
-            ? Engine.Load(TestModels.Qwen35_08B, new EngineOptions { ContextSize = 512, BatchSize = 64, Backend = backend })
-            : null);
-    }
-
-    public Engine? Engine => _engine.Value;
-
-    public virtual Engine Require()
-    {
-        Skip.If(Engine == null, $"{TestModels.Qwen35_08B} not found");
-        return Engine!;
-    }
-
-    public void Dispose()
-    {
-        if (_engine.IsValueCreated)
-        {
-            _engine.Value?.Dispose();
-        }
-    }
 }
 
 /// <summary>Qwen3.5-0.8B with every layer on the GPU.</summary>
-public sealed class Qwen35GpuFixture() : Qwen35Fixture(ComputeBackend.Gpu)
+public sealed class Qwen35GpuFixture() : SessionModelFixture(TestModels.Qwen35_08B, ComputeBackend.Gpu, contextSize: 512)
 {
-    public override Engine Require()
-    {
-        GpuGate.Require();
-        Engine e = base.Require();
-        Assert.Equal(ComputeBackend.Gpu, e.Backend);
-        return e;
-    }
 }
 
 /// <summary>Qwen3.5-0.8B (qwen35) on the CPU: tokenizer, logits against llama.cpp, and the session's handling of the
 /// recurrent state (<see cref="Qwen35SessionTests"/>).</summary>
 [Trait("Category", "Model")]
 public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output)
-    : Qwen35SessionTests(fixture, output), IClassFixture<Qwen35Fixture>
+    : SessionTests(fixture, output), IClassFixture<Qwen35Fixture>
 {
     [SkippableFact]
     public void ConfigAndLayerPattern()
@@ -463,201 +428,7 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output)
     {
         Fixture.Require();
         ParityReport r = ParityTests.Run(Output, TestModels.Qwen35_08B, 256, 2);
-        Assert.True(r.Top1Agreement >= 0.97, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
-        Assert.True(r.MeanKl < 5e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.97, MaxMeanKl: 5e-3, MaxMedianKl: 1e-3).Check(r);
     }
 
-}
-
-/// <summary>The session's handling of the recurrent state (prefix reuse through checkpoints, chat continuation,
-/// rollback after a cancelled prefill) and a greedy answer, on the CPU (<see cref="Qwen35ModelTests"/>) and on the
-/// GPU (<see cref="Qwen35GpuModelTests"/>).</summary>
-public abstract class Qwen35SessionTests(Qwen35Fixture fixture, ITestOutputHelper output)
-{
-    protected Qwen35Fixture Fixture { get; } = fixture;
-
-    protected ITestOutputHelper Output { get; } = output;
-
-    private static float MaxDiff(float[] a, float[] b) => a.Zip(b).Max(p => MathF.Abs(p.First - p.Second));
-
-    /// <summary>A new prompt sharing a prefix resumes from the latest checkpoint at or before the common prefix
-    /// (the recurrent state cannot drop tokens), and gives the logits of a fresh evaluation.</summary>
-    [SkippableFact]
-    public void SyncResumesFromACheckpoint()
-    {
-        Engine engine = Fixture.Require();
-        List<int> a = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 4)) + "Then it");
-        List<int> b = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 4)) + "A slow green turtle");
-        int lcp = a.Zip(b).TakeWhile(p => p.First == p.Second).Count();
-        using Session s = engine.CreateSession();
-        s.Sync(a, out int reused);
-        Assert.Equal(0, reused);
-        // Checkpoints at the chunk ends (batch 64) of all but the last 4 prompt tokens, 4 tokens before the end, and
-        // at the end; the next prompt resumes from the last one within the common prefix.
-        int head = a.Count - Session.RecurrentCheckpointTail;
-        int expectedReuse = Enumerable.Range(1, head / 64).Select(k => k * 64).Append(head).Append(0)
-            .Where(p => p <= lcp).Max();
-        float[] incremental = s.Sync(b, out reused);
-        Output.WriteLine($"prompt {a.Count} tokens, common prefix {lcp}, reused {reused}");
-        Assert.Equal(expectedReuse, reused);
-        Assert.Equal(b, s.Tokens);
-        Assert.Equal(b.Count, s.Kv.Length);
-
-        using Session fresh = engine.CreateSession();
-        float[] full = fresh.Sync(b, out _);
-        Assert.True(MaxDiff(full, incremental) < 1e-3f, $"max diff {MaxDiff(full, incremental)}");
-
-        // The same prompt again: nothing to evaluate. Its last token again (lcp = count - 1): back to the
-        // checkpoint 4 tokens before the end.
-        s.Sync(b, out reused);
-        Assert.Equal(b.Count, reused);
-        List<int> c = b.Take(b.Count - 1).Append(b[^2]).ToList();
-        Assert.NotEqual(b[^1], b[^2]);
-        float[] changedLast = s.Sync(c, out reused);
-        Assert.Equal(b.Count - Session.RecurrentCheckpointTail, reused);
-        using Session fresh2 = engine.CreateSession();
-        float[] expected = fresh2.Sync(c, out _);
-        Assert.True(MaxDiff(expected, changedLast) < 1e-3f, $"max diff {MaxDiff(expected, changedLast)}");
-    }
-
-    /// <summary>A chat's second turn reuses the first prompt up to its generation prompt's think block.</summary>
-    [SkippableFact]
-    public async Task ChatContinuationReusesThePrompt()
-    {
-        Engine engine = Fixture.Require();
-        using Session s = engine.CreateSession();
-        var options = new ChatOptions { ReasoningEffort = ReasoningEffort.Off, Generation = new GenerationOptions { MaxTokens = 16, RenderSpecial = false } };
-        ChatMessage[] turn1 = [ChatMessage.User("Name a color.")];
-        string reply = "";
-        await foreach (TokenPiece p in s.ChatAsync(turn1, SamplingOptions.Greedy, options))
-        {
-            reply += p.Text;
-        }
-        int prompt1 = s.LastStats.PromptTokens;
-        ChatMessage[] turn2 = [.. turn1, ChatMessage.Assistant(reply), ChatMessage.User("Another one.")];
-        await foreach (TokenPiece _ in s.ChatAsync(turn2, SamplingOptions.Greedy, options))
-        {
-        }
-        Output.WriteLine($"reply '{reply}', prompt 1: {prompt1} tokens, turn 2 reused {s.LastStats.ReusedTokens}");
-        Assert.Equal(prompt1 - Session.RecurrentCheckpointTail, s.LastStats.ReusedTokens);
-    }
-
-    /// <summary>A prefill cancelled in its second chunk keeps the first chunk: the layers that ran part of the second
-    /// chunk go back to the first chunk's checkpoint, and continuing gives the logits of an uninterrupted run.</summary>
-    [SkippableFact]
-    public void CancelledPrefillRollsTheStateBack()
-    {
-        Engine engine = Fixture.Require();
-        List<int> prompt = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 15)));
-        int batch = engine.Model.MaxBatch;
-        Assert.True(prompt.Count > 2 * batch, $"{prompt.Count} tokens");
-        using Session s = engine.CreateSession();
-        using var cts = new CancellationTokenSource();
-        int seen = 0;
-        engine.Model.Trace = (name, _) =>
-        {
-            if (name == "l_out-5" && ++seen == 2)
-            {
-                cts.Cancel(); // second chunk, after layers 0-5 (recurrent ones among them) advanced
-            }
-        };
-        try
-        {
-            Assert.ThrowsAny<OperationCanceledException>(() => s.Eval(prompt.ToArray(), cts.Token));
-        }
-        finally
-        {
-            engine.Model.Trace = null;
-        }
-        Assert.Equal(batch, s.Kv.Length);
-        Assert.Equal(prompt.Take(batch), s.Tokens);
-
-        float[] resumed = s.Eval(prompt.Skip(batch).ToArray());
-        using Session fresh = engine.CreateSession();
-        float[] full = fresh.Sync(prompt, out _);
-        Assert.True(MaxDiff(full, resumed) < 1e-3f, $"max diff {MaxDiff(full, resumed)}");
-    }
-
-    /// <summary>Cancelling a generation while a decode step runs (between its layers) lets the step finish: the
-    /// session keeps the prompt and every token the generation yielded, the recurrent state is not rolled back to the
-    /// prompt's checkpoint, and the next prompt that extends the reply reuses all of it with the logits of a fresh
-    /// run.</summary>
-    [SkippableFact]
-    public void CancelledDecodeKeepsTheReply()
-    {
-        Engine engine = Fixture.Require();
-        using Session s = engine.CreateSession();
-        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off);
-        using var cts = new CancellationTokenSource();
-        int decodeSteps = 0;
-        var yielded = new List<int>();
-        engine.Model.Trace = (name, h) =>
-        {
-            if (name == "l_out-5" && h.NTokens == 1 && ++decodeSteps == 5)
-            {
-                cts.Cancel(); // inside the fifth decode step, after layers 0-5
-            }
-        };
-        try
-        {
-            Assert.ThrowsAny<OperationCanceledException>(() =>
-            {
-                foreach (TokenPiece p in s.Generate(prompt, SamplingOptions.Greedy,
-                             new GenerationOptions { MaxTokens = 32, RenderSpecial = false }, cts.Token))
-                {
-                    yielded.Add(p.Token);
-                }
-            });
-        }
-        finally
-        {
-            engine.Model.Trace = null;
-        }
-        Assert.Equal(5, yielded.Count);
-        Assert.Equal(prompt.Concat(yielded), s.Tokens);
-        Assert.Equal(s.Tokens.Count, s.Kv.Length);
-
-        List<int> next = [.. prompt, .. yielded, .. engine.Tokenizer.Encode(" and")];
-        float[] resumed = s.Sync(next, out int reused);
-        Assert.Equal(prompt.Count + yielded.Count, reused);
-        using Session fresh = engine.CreateSession();
-        float[] full = fresh.Sync(next, out _);
-        Assert.True(MaxDiff(full, resumed) < 1e-3f, $"max diff {MaxDiff(full, resumed)}");
-    }
-
-    /// <summary>Every prompt batch leaves a checkpoint, also a batch of one token: a prompt of 5 tokens (its first
-    /// part is one token) and one whose first part ends in a one-token chunk (batch + 1 tokens) can both be resumed
-    /// 4 tokens before their end.</summary>
-    [SkippableTheory]
-    [InlineData(5)]
-    [InlineData(69)] // batch 64 + 1 + the 4-token tail
-    public void OneTokenPromptChunksTakeACheckpoint(int length)
-    {
-        Engine engine = Fixture.Require();
-        Assert.Equal(64, engine.Model.MaxBatch);
-        List<int> a = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 8)))
-            .Take(length).ToList();
-        Assert.Equal(length, a.Count);
-        using Session s = engine.CreateSession();
-        s.Sync(a, out _);
-        List<int> b = [.. a.Take(length - 1), a[^1] == a[^2] ? a[^3] : a[^2]];
-        float[] incremental = s.Sync(b, out int reused);
-        Assert.Equal(length - Session.RecurrentCheckpointTail, reused);
-        using Session fresh = engine.CreateSession();
-        float[] full = fresh.Sync(b, out _);
-        Assert.True(MaxDiff(full, incremental) < 1e-3f, $"max diff {MaxDiff(full, incremental)}");
-    }
-
-    [SkippableFact]
-    public void GreedyAnswer()
-    {
-        Engine engine = Fixture.Require();
-        using Session s = engine.CreateSession();
-        List<int> prompt = s.BuildChatPrompt([ChatMessage.User("What is the capital of France? Answer in one word.")], ReasoningEffort.Off);
-        string text = string.Concat(s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 8, RenderSpecial = false })
-            .Select(p => p.Text));
-        Output.WriteLine(text);
-        Assert.Contains("Paris", text);
-    }
 }
