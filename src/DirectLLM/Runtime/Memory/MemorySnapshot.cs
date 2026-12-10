@@ -94,6 +94,10 @@ public interface IMemoryProbe : IDisposable
 {
     MemorySnapshot Sample();
 
+    /// <summary>Whether an event asked for an early sample since the last call (DXGI's budget changed), and clears it.
+    /// The governor then samples at the next step boundary instead of waiting out its interval.</summary>
+    bool TakeSignal() => false;
+
     /// <summary>Which signals this probe provides, and why the missing ones are missing.</summary>
     string Sources { get; }
 }

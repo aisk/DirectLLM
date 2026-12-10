@@ -91,7 +91,7 @@ public sealed class MemoryGovernor : IDisposable
             return;
         }
         long now = _clock();
-        if (now < _nextSample)
+        if (now < _nextSample && !_probe.TakeSignal())
         {
             return;
         }
@@ -152,7 +152,7 @@ public sealed class MemoryGovernor : IDisposable
                 UnitsReleased += c.Released.Count;
                 BytesReleased += c.ReleasedBytes;
                 Shrunk(item);
-                Act($"dropped {item.Name} pages {string.Join(",", c.Released)} ({Gib(c.ReleasedBytes)} in system " +
+                Act(MemoryEventKind.Shrink, item, c.ReleasedBytes, $"dropped {item.Name} pages {string.Join(",", c.Released)} ({Gib(c.ReleasedBytes)} in system " +
                     $"memory; {reason}{Others(s)}); {item.LiveUnits}/{item.Units} pages left");
             }
             else if (!trust && c.Bandwidth.Any(b => b < Gpu.ResidencyProbe.MaxSystemMemoryBandwidth))
@@ -195,7 +195,7 @@ public sealed class MemoryGovernor : IDisposable
                 UnitsReleased += before - item.LiveUnits;
                 BytesReleased += r;
                 Shrunk(item);
-                Act($"released {Gib(r)} of {item.Name} (RAM {Gib(s.RamAvailable)} available, commit headroom " +
+                Act(MemoryEventKind.Shrink, item, r, $"released {Gib(r)} of {item.Name} (RAM {Gib(s.RamAvailable)} available, commit headroom " +
                     $"{Gib(s.CommitAvailable)}, reserve {Gib(Policy.RamReserve)}); {item.LiveUnits}/{item.Units} {Unit(item)}s");
             }
         }
@@ -246,7 +246,7 @@ public sealed class MemoryGovernor : IDisposable
                 UnitsGrown += r.Count;
                 BytesGrown += r.Bytes;
                 string which = r.Count == 1 ? $"{unit} {r.First}" : $"{r.Count} {unit}s from {r.First}";
-                Act($"grew {item.Name} by {which} ({Gib(r.Bytes)}; {Gib(Free(item.Tier, s))} free); " +
+                Act(MemoryEventKind.Grow, item, r.Bytes, $"grew {item.Name} by {which} ({Gib(r.Bytes)}; {Gib(Free(item.Tier, s))} free); " +
                     $"{item.LiveUnits}/{item.Units} {unit}s");
             }
             else
@@ -254,7 +254,7 @@ public sealed class MemoryGovernor : IDisposable
                 FailedGrows++;
                 g.LastShrink = now;
                 g.Quiet = Policy.Longer(g.Quiet);
-                Act($"could not grow {item.Name} ({r.Failure}); next try in {g.Quiet.TotalSeconds:F0} s");
+                Act(MemoryEventKind.GrowFailed, item, 0, $"could not grow {item.Name} ({r.Failure}); next try in {g.Quiet.TotalSeconds:F0} s");
             }
             _best = _probe.Sample();
             return;
@@ -283,7 +283,7 @@ public sealed class MemoryGovernor : IDisposable
         if (c >= _criticalWarned + Policy.DemotedStep)
         {
             _criticalWarned = c;
-            Act($"{Gib(c)} of high-priority buffers (dense weights, KV) are in system memory{Others(s)}; " +
+            Act(MemoryEventKind.Warning, null, c, $"{Gib(c)} of high-priority buffers (dense weights, KV) are in system memory{Others(s)}; " +
                 "the expert cache cannot absorb it");
         }
     }
@@ -311,7 +311,7 @@ public sealed class MemoryGovernor : IDisposable
                 UnitsReleased += before - item.LiveUnits;
                 BytesReleased += r;
                 Shrunk(item);
-                Act($"released {Gib(r)} of {item.Name} ({reason}); {item.LiveUnits}/{item.Units} {Unit(item)}s left");
+                Act(MemoryEventKind.Shrink, item, r, $"released {Gib(r)} of {item.Name} ({reason}); {item.LiveUnits}/{item.Units} {Unit(item)}s left");
             }
         }
         _best = _probe.Sample();
@@ -345,16 +345,55 @@ public sealed class MemoryGovernor : IDisposable
             UnitsGrown = UnitsGrown,
             BytesGrown = BytesGrown,
             FailedGrows = FailedGrows,
+            Events = Events(),
             LastAction = LastAction,
             LastActionTime = LastActionTime,
         };
     }
 
-    private void Act(string message)
+    /// <summary>Events kept for <see cref="Status"/> (the most recent <see cref="MaxEvents"/>).</summary>
+    public const int MaxEvents = 32;
+
+    private readonly Queue<MemoryEvent> _events = new();
+    private long _sequence;
+
+    /// <summary>Raised on the forward thread after each action is logged (a GUI status bar subscribes through
+    /// <c>Engine.MemoryEvent</c>). A handler must not block or call into the engine.</summary>
+    public event Action<MemoryEvent>? Event;
+
+    private void Act(MemoryEventKind kind, IElasticMemory? item, ulong bytes, string message)
     {
+        DateTime now = DateTime.Now;
         LastAction = message;
-        LastActionTime = DateTime.Now;
-        _log("memory: " + message);
+        LastActionTime = now;
+        _log(kind == MemoryEventKind.Warning ? "warning: memory: " + message : "memory: " + message);
+        var e = new MemoryEvent(++_sequence, now, kind, item?.Name, item?.Tier, bytes, item?.LiveUnits ?? 0,
+            item?.Units ?? 0, message);
+        lock (_events)
+        {
+            _events.Enqueue(e);
+            if (_events.Count > MaxEvents)
+            {
+                _events.Dequeue();
+            }
+        }
+        try
+        {
+            Event?.Invoke(e);
+        }
+        catch (Exception ex)
+        {
+            _log($"warning: a memory event handler failed ({ex.GetType().Name}: {ex.Message})");
+        }
+    }
+
+    /// <summary>The last events, oldest first.</summary>
+    public IReadOnlyList<MemoryEvent> Events()
+    {
+        lock (_events)
+        {
+            return _events.ToArray();
+        }
     }
 
     private static string Others(MemorySnapshot s) =>
@@ -386,6 +425,8 @@ public sealed record MemoryStatus
     public ulong BytesGrown { get; init; }
     public int FailedGrows { get; init; }
 
+    /// <summary>The governor's last actions, oldest first (at most <see cref="MemoryGovernor.MaxEvents"/>).</summary>
+    public IReadOnlyList<MemoryEvent> Events { get; init; } = [];
     public string? LastAction { get; init; }
     public DateTime? LastActionTime { get; init; }
 
@@ -409,6 +450,10 @@ public sealed record MemoryStatus
                   $"{UnitsReleased} units released ({BytesReleased >> 20} MiB), {UnitsGrown} grown ({BytesGrown >> 20} MiB)" +
                   (FailedGrows > 0 ? $", {FailedGrows} failed grows" : "") +
                   (LastAction is { } a ? $"; last: {a} at {LastActionTime:HH:mm:ss}" : ""));
+        foreach (MemoryEvent e in Events.Skip(Math.Max(0, Events.Count - 5)).SkipLast(1))
+        {
+            lines.Add($"memory: earlier: {e.Message} at {e.Time:HH:mm:ss}");
+        }
         return string.Join(Environment.NewLine, lines);
     }
 }

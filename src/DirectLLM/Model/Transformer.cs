@@ -153,6 +153,12 @@ public sealed class Transformer : IDisposable
                 // Only now is the chunk complete (its KV written and its logits produced).
                 kv.Advance(n);
                 done += n;
+                if (done < tokens.Length)
+                {
+                    // Between two chunks of a long prompt every participant completed its chunk, as between steps:
+                    // the governor reacts within a prefill instead of after it.
+                    Memory?.OnStepBoundary();
+                }
             }
         }
         catch
