@@ -679,6 +679,7 @@ public class StorageTests(ITestOutputHelper output)
     public void ArenaStressManyThreads()
     {
         const int keys = 64, slots = 16, Reservations = 200_000, Checks = 50_000;
+        var stallLimit = TimeSpan.FromSeconds(30);
         using var a = new HostExpertArena(slots, 64, keys);
         var toPublish = new System.Collections.Concurrent.BlockingCollection<int>();
         var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -761,21 +762,34 @@ public class StorageTests(ITestOutputHelper output)
             }
         }
 
-        static Thread Start(Action body)
-        {
-            var t = new Thread(() => body()) { IsBackground = true };
-            t.Start();
-            return t;
-        }
-
-        Thread[] workers = [Start(() => Owner(0)), Start(() => Owner(1)), .. Enumerable.Range(0, 3).Select(i => Start(() => Pinner(i)))];
-        Thread reader = Start(Reader);
-        // A guard against a livelock or a deadlock only: on an idle machine the work takes well under a second.
+        // The threads run at the CPU workers' priority (WorkerThreads), so CPU tests running in parallel do not
+        // starve them.
+        Thread[] workers =
+        [
+            WorkerThreads.Start(() => Owner(0), "arena-owner-0"), WorkerThreads.Start(() => Owner(1), "arena-owner-1"),
+            .. Enumerable.Range(0, 3).Select(i => WorkerThreads.Start(() => Pinner(i), $"arena-pinner-{i}")),
+        ];
+        Thread reader = WorkerThreads.Start(Reader, "arena-reader");
+        // A guard against a livelock or a deadlock only: it fails when a count still short of its target has not moved
+        // for stallLimit. On an idle machine the work takes well under a second; on one core next to other tests it
+        // took minutes while both counts kept moving, which a fixed limit on the whole run (two minutes) called a
+        // livelock.
         var guard = System.Diagnostics.Stopwatch.StartNew();
-        while ((Interlocked.Read(ref reserved) < Reservations || Interlocked.Read(ref pinsChecked) < Checks) &&
-               guard.Elapsed < TimeSpan.FromMinutes(2) && errors.IsEmpty)
+        TimeSpan reservedMoved = TimeSpan.Zero, pinsMoved = TimeSpan.Zero;
+        long lastReserved = 0, lastPins = 0;
+        bool stalled = false;
+        while ((Interlocked.Read(ref reserved) < Reservations || Interlocked.Read(ref pinsChecked) < Checks) && errors.IsEmpty)
         {
             Thread.Sleep(1);
+            long r = Interlocked.Read(ref reserved), p = Interlocked.Read(ref pinsChecked);
+            TimeSpan now = guard.Elapsed;
+            (lastReserved, reservedMoved) = r != lastReserved ? (r, now) : (lastReserved, reservedMoved);
+            (lastPins, pinsMoved) = p != lastPins ? (p, now) : (lastPins, pinsMoved);
+            if ((r < Reservations && now - reservedMoved > stallLimit) || (p < Checks && now - pinsMoved > stallLimit))
+            {
+                stalled = true;
+                break;
+            }
         }
         Volatile.Write(ref stop, true);
         foreach (Thread t in workers)
@@ -786,7 +800,8 @@ public class StorageTests(ITestOutputHelper output)
         reader.Join();
         output.WriteLine($"{pinsChecked} ready pins checked, {reserved} reservations, {a.Evictions} evictions in {guard.ElapsedMilliseconds} ms");
         Assert.Empty(errors);
-        Assert.True(reserved >= Reservations && pinsChecked >= Checks, "no progress for two minutes: a livelock or a deadlock");
+        Assert.False(stalled, $"no progress for {stallLimit.TotalSeconds:F0} s: a livelock or a deadlock");
+        Assert.True(reserved >= Reservations && pinsChecked >= Checks);
         Assert.Equal(0, a.TotalPins);
         Assert.Equal(0, a.Loading);
         Assert.Equal(a.Used, a.LruOrder().Length); // every mapped slot is an eviction candidate again

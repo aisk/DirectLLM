@@ -120,13 +120,18 @@ public class WeightManifestGpuTests(ITestOutputHelper output)
             _ => TestModels.Qwen4Wide,
         });
         var log = new List<string>();
-        using Engine e = Engine.Load(path, new EngineOptions
+        var options = new EngineOptions
         {
             Context = 2048,
             Device = ComputeDevice.Gpu,
             Log = log.Add,
             Tuning = new TuningOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers, PrefillBatch = 64 },
-        });
+        };
+        // Fixed memory figures: with the live probe the plan depends on what other processes hold. While a big model
+        // in another run held the card, the planner's margin (5% of the card below what is physically free) left
+        // less than the tiny model's 3 forced layers need (37 MiB), and the load threw before uploading anything.
+        using var vram = new FixedVram();
+        using Engine e = Engine.Load(path, options);
         foreach (string line in log)
         {
             output.WriteLine(line);

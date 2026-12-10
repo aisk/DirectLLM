@@ -110,6 +110,8 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     public void PartialOffloadAgreesWithFullGpu()
     {
         Engine full = Fixture.Require();
+        // Fixed memory figures: the forced 10 layers did not fit the VRAM another process's model left free.
+        using var vram = new FixedVram();
         using Engine partial = Engine.Load(TestModels.Qwen35_08B,
             new EngineOptions { Context = 512, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 10, PrefillBatch = 64 } });
         Assert.Equal(10, partial.Placement!.GpuLayers);
@@ -132,17 +134,24 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     public void DeviceLossResetsTheRecurrentState()
     {
         Fixture.Require();
+        // Fixed memory figures, so the rebuild places the layers as the first build did. With the live probe and a
+        // card held by another process's model, the rebuild saw less free VRAM (the lost device's memory was not
+        // all back yet) and put 10 layers on the GPU instead of 14: other numerics, logits 0.2 apart.
+        using var vram = new FixedVram();
         using Engine engine = Engine.Load(TestModels.Qwen35_08B,
             new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 32 } });
         using Session s = engine.CreateSession();
         List<int> prompt = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The capital of France is Paris. ", 6)));
         float[] before = s.Sync(prompt, out _);
+        string placed = engine.DeviceSummary;
         Assert.True(engine.SimulateDeviceLoss());
         Assert.Throws<DeviceRemovedException>(() => s.Sync([.. prompt, 12095], out _));
         Assert.Empty(s.Tokens);
         float[] after = s.Sync(prompt, out int reused);
         Assert.Equal(0, reused);
         Assert.Equal(ComputeDevice.Gpu, engine.Backend);
+        Output.WriteLine($"before: {placed}\nafter:  {engine.DeviceSummary}");
+        Assert.Equal(placed, engine.DeviceSummary);
         float diff = before.Zip(after).Max(p => MathF.Abs(p.First - p.Second));
         Output.WriteLine($"max |logit diff| before/after recovery: {diff}");
         Assert.True(diff < 1e-3f, $"{diff}");

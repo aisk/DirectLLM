@@ -26,8 +26,12 @@ internal sealed class FakeEngineHost : IEngineHost
     /// <summary>The pieces a turn replays: (text, reasoning).</summary>
     public List<(string Text, bool Reasoning)> Script { get; set; } = [("Hello", false), ("!", false)];
 
-    /// <summary>Waits before each piece (lets tests stop a turn).</summary>
-    public TimeSpan PieceDelay { get; set; }
+    /// <summary>After this many pieces a turn holds until it is cancelled (lets tests stop a turn at a known point,
+    /// where a delay per piece raced with the test's own delay on a busy machine).</summary>
+    public int? HoldAfter { get; set; }
+
+    /// <summary>Completed when a turn holds (<see cref="HoldAfter"/>).</summary>
+    public TaskCompletionSource Holding { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>A turn throws this after its pieces.</summary>
     public Exception? FailTurn { get; set; }
@@ -131,11 +135,12 @@ internal sealed class FakeEngineHost : IEngineHost
         bool stopped = false;
         foreach ((string text, bool reasoning) in Script)
         {
-            if (PieceDelay > TimeSpan.Zero)
+            if (n == HoldAfter)
             {
+                Holding.TrySetResult();
                 try
                 {
-                    await Task.Delay(PieceDelay, ct);
+                    await Task.Delay(Timeout.Infinite, ct);
                 }
                 catch (OperationCanceledException)
                 {

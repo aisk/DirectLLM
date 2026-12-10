@@ -314,14 +314,17 @@ public class ThreadPoolTests
         }
     }
 
-    /// <summary>Run racing with Dispose from the start (workers may exit before the job is published).</summary>
+    /// <summary>Run racing with Dispose from the start (workers may exit before the job is published). The caller is
+    /// a thread of the workers' priority, as in <see cref="DisposeDuringRunDoesNotHang"/>: through <c>Task.Run</c> the
+    /// limit measured how long a busy machine took to start a thread-pool task.</summary>
     [Fact]
-    public async Task RunRacingDisposeDoesNotHang()
+    public void RunRacingDisposeDoesNotHang()
     {
         for (int iter = 0; iter < 200; iter++)
         {
             var pool = new CpuThreadPool(3);
-            Task run = Task.Run(() =>
+            Exception? failure = null;
+            Thread caller = WorkerThreads.Start(() =>
             {
                 try
                 {
@@ -330,26 +333,33 @@ public class ThreadPoolTests
                 catch (ObjectDisposedException)
                 {
                 }
-            });
+                catch (Exception e)
+                {
+                    failure = e;
+                }
+            }, "pool-caller");
             pool.Dispose();
-            Assert.True(await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10))) == run, "Run hung after Dispose");
-            await run;
+            Assert.True(caller.Join(WorkerThreads.Hang), "Run hung after Dispose");
+            Assert.Null(failure);
         }
     }
 
-    /// <summary>More workers than processors: the pool must still make progress at a reasonable speed.</summary>
+    /// <summary>More workers than processors: the pool must still make progress at a reasonable speed. The caller
+    /// (worker 0) runs at the workers' priority: at normal priority it competed with its own above-normal workers'
+    /// spinning, and with every other test's, so the limit measured the machine's load instead of the pool.</summary>
     [Fact]
     public void OversubscribedPoolMakesProgress()
     {
         using var pool = new CpuThreadPool(Environment.ProcessorCount * 3);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
         long total = 0;
-        for (int i = 0; i < 2000; i++)
+        WorkerThreads.Run(() =>
         {
-            pool.Run((w, n) => Interlocked.Increment(ref total));
-        }
+            for (int i = 0; i < 2000; i++)
+            {
+                pool.Run((w, n) => Interlocked.Increment(ref total));
+            }
+        }, "pool-caller", hang: TimeSpan.FromSeconds(30));
         Assert.Equal(2000L * pool.Threads, total);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30), $"2000 jobs took {sw.Elapsed}");
     }
 
     /// <summary>The idle prefetch queue only issues prefetches: any address (even unmapped) is safe, jobs still run
@@ -397,11 +407,17 @@ public class ThreadPoolTests
         int? cores = CpuTopology.PerformanceCoreCount();
         if (OperatingSystem.IsWindows())
         {
+            // The machine's cores, against the machine's logical processors: Environment.ProcessorCount is what this
+            // process may use (DOTNET_PROCESSOR_COUNT, the affinity mask), which can be fewer than the cores.
             Assert.NotNull(cores);
-            Assert.InRange(cores!.Value, 1, Environment.ProcessorCount);
+            Assert.InRange(cores!.Value, 1, (int)GetActiveProcessorCount(0xFFFF));
         }
+        // The default never exceeds what the process may use.
         Assert.InRange(CpuThreadPool.DefaultThreads, 1, Environment.ProcessorCount);
     }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint GetActiveProcessorCount(ushort group);
 
     [SkippableFact]
     public void CapabilityCheckPassesOnThisMachine()

@@ -3,23 +3,32 @@ using DirectLLM.Runtime;
 namespace DirectLLM.Tests;
 
 /// <summary>The FIFO engine gate that serializes forward passes: arrival order, no starvation, reentrancy,
-/// cancellation.</summary>
+/// cancellation.
+///
+/// Every thread these tests wait for is their own, at the CPU workers' priority, and every wait is a kernel wait
+/// (<see cref="WorkerThreads"/>). They used to queue async waiters through <c>Task.Run</c>, poll with
+/// <c>Task.Delay</c> and await turns on the thread pool: under a parallel test run the CPU tests' above-normal
+/// workers kept the cores, those normal-priority pool threads ran only after seconds of starvation, and the 5-10 s
+/// limits failed although the gate had granted every turn in order. An async waiter is now queued by calling
+/// <see cref="EngineGate.EnterAsync"/> on the test's thread (its place in the queue is fixed by that call) and its
+/// turn is taken with a synchronous wait on the task.</summary>
 public class EngineGateTests
 {
     [Fact]
-    public async Task GateServesWaitersInArrivalOrder()
+    public void GateServesWaitersInArrivalOrder() => WorkerThreads.Run(() =>
     {
         var gate = new EngineGate();
         var order = new List<int>();
-        var holder = gate.Enter();
-        var tasks = new List<Task>();
+        EngineGate.Releaser holder = gate.Enter();
+        var blocking = new List<Thread>();
+        var turns = new List<(int Id, Task<EngineGate.Lease> Turn)>();
         for (int i = 0; i < 6; i++)
         {
             int id = i;
             if (i % 2 == 0)
             {
                 // Blocking waiter on its own thread.
-                tasks.Add(Task.Factory.StartNew(() =>
+                blocking.Add(WorkerThreads.Start(() =>
                 {
                     using (gate.Enter())
                     {
@@ -28,37 +37,42 @@ public class EngineGateTests
                             order.Add(id);
                         }
                     }
-                }, TaskCreationOptions.LongRunning));
+                }, $"gate-waiter-{id}"));
+                WorkerThreads.WaitUntil(() => gate.Waiting == id + 1, $"waiter {id} to queue");
             }
             else
             {
-                // Async waiter: no thread blocked while queued.
-                tasks.Add(Task.Run(async () =>
-                {
-                    using EngineGate.Lease lease = await gate.EnterAsync();
-                    lock (order)
-                    {
-                        order.Add(id);
-                    }
-                }));
+                // Async waiter: queued by the call, no thread blocked while it waits.
+                turns.Add((id, gate.EnterAsync()));
+                Assert.Equal(id + 1, gate.Waiting);
             }
-            await WaitUntil(() => gate.Waiting == id + 1);
         }
         holder.Dispose();
-        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10));
+        foreach ((int id, Task<EngineGate.Lease> turn) in turns)
+        {
+            using EngineGate.Lease lease = WorkerThreads.Wait(turn, $"waiter {id}'s turn");
+            lock (order)
+            {
+                order.Add(id);
+            }
+        }
+        foreach (Thread t in blocking)
+        {
+            Assert.True(t.Join(WorkerThreads.Hang), $"{t.Name} hung");
+        }
         Assert.Equal(Enumerable.Range(0, 6), order);
         Assert.False(gate.IsHeld);
-    }
+    });
 
     [Fact]
-    public async Task GateDoesNotLetAHotLoopStarveOthers()
+    public void GateDoesNotLetAHotLoopStarveOthers() => WorkerThreads.Run(() =>
     {
         var gate = new EngineGate();
         int hotTurns = 0;
-        using var stop = new CancellationTokenSource();
-        Task hot = Task.Factory.StartNew(() =>
+        bool stop = false;
+        Thread hot = WorkerThreads.Start(() =>
         {
-            while (!stop.IsCancellationRequested)
+            while (!Volatile.Read(ref stop))
             {
                 using (gate.Enter())
                 {
@@ -66,20 +80,19 @@ public class EngineGateTests
                     Thread.SpinWait(200);
                 }
             }
-        }, TaskCreationOptions.LongRunning);
-        await WaitUntil(() => Volatile.Read(ref hotTurns) > 10);
+        }, "gate-hot-loop");
+        WorkerThreads.WaitUntil(() => Volatile.Read(ref hotTurns) > 10, "the hot loop to run");
         // A FIFO gate hands over to a queued waiter at the hot loop's next release.
         for (int i = 0; i < 20; i++)
         {
-            Task<EngineGate.Lease> turn = gate.EnterAsync();
-            using EngineGate.Lease lease = await turn.WaitAsync(TimeSpan.FromSeconds(5));
+            using EngineGate.Lease lease = WorkerThreads.Wait(gate.EnterAsync(), $"turn {i} next to the hot loop");
         }
-        stop.Cancel();
-        await hot.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+        Volatile.Write(ref stop, true);
+        Assert.True(hot.Join(WorkerThreads.Hang), "the hot loop hung");
+    });
 
     [Fact]
-    public async Task GateIsReentrantAndCancellable()
+    public void GateIsReentrantAndCancellable() => WorkerThreads.Run(() =>
     {
         var gate = new EngineGate();
         using (gate.Enter())
@@ -94,14 +107,16 @@ public class EngineGateTests
         Assert.False(gate.IsHeld);
 
         // A lease taken asynchronously is reentrant inside Lease.Run (on another thread).
-        EngineGate.Lease lease = await gate.EnterAsync();
-        bool nested = await Task.Run(() => lease.Run(() =>
+        EngineGate.Lease lease = WorkerThreads.Wait(gate.EnterAsync(), "a free gate");
+        bool nested = false;
+        Thread other = WorkerThreads.Start(() => nested = lease.Run(() =>
         {
             using (gate.Enter())
             {
                 return gate.IsHeldByCurrentContext;
             }
-        }));
+        }), "gate-lease-run");
+        Assert.True(other.Join(WorkerThreads.Hang), "Lease.Run on another thread hung");
         Assert.True(nested);
         Assert.False(gate.IsHeldByCurrentContext);
 
@@ -111,20 +126,10 @@ public class EngineGateTests
         Task<EngineGate.Lease> next = gate.EnterAsync();
         Assert.Equal(2, gate.Waiting);
         cts.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        Assert.True(cancelled.IsCanceled); // the registration ran in Cancel
         Assert.Equal(1, gate.Waiting);
         lease.Dispose();
-        using EngineGate.Lease second = await next.WaitAsync(TimeSpan.FromSeconds(5));
+        using EngineGate.Lease second = WorkerThreads.Wait(next, "the waiter after the cancelled one");
         Assert.True(gate.IsHeld);
-    }
-
-    private static async Task WaitUntil(Func<bool> condition)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < deadline, "timed out");
-            await Task.Delay(5);
-        }
-    }
+    });
 }
