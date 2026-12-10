@@ -1,0 +1,364 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Services;
+using DirectLLM.Models;
+
+namespace DirectLLM.App.ViewModels;
+
+/// <summary>One of the two recommendation cards (or the starter line): a catalog entry with its estimate on this PC,
+/// and Download or Use.</summary>
+public sealed partial class PickViewModel(LandingViewModel owner, string title, string reason, CatalogEntry entry, Estimate? estimate,
+    string? installedPath, bool rough) : ObservableObject
+{
+    public string Title { get; } = title;
+
+    /// <summary>Why this pick: "The largest model that runs at a usable speed here".</summary>
+    public string Reason { get; } = reason;
+
+    public CatalogEntry Entry { get; } = entry;
+    public string Name => $"{Entry.Name} {Entry.Quant}";
+
+    /// <summary>"0.6 GB download" or "0.6 GB on disk".</summary>
+    public string Size => $"{Format.Bytes(Entry.Size)} {(InstalledPath is null ? "download" : "on disk")}";
+
+    /// <summary>"est. 240 tok/s · fits in VRAM".</summary>
+    public string Speed => estimate is null ? "" :
+        $"{(rough ? "rough est." : "est.")} {Recommender.Speed(estimate.TokensPerSecond)} tok/s  ·  {estimate.FitText}";
+
+    public string? InstalledPath { get; } = installedPath;
+    public bool IsInstalled => InstalledPath is not null;
+    public string Action => IsInstalled ? "Use" : "Download";
+
+    [RelayCommand]
+    private Task GoAsync() => IsInstalled ? owner.UseAsync(InstalledPath!) : owner.DownloadAsync(Entry);
+}
+
+public enum DownloadState
+{
+    Downloading,
+    Paused,
+    Verifying,
+    Done,
+    Failed,
+}
+
+/// <summary>A download in the downloads list: progress, Pause/Resume and Cancel, and Use once it is done.</summary>
+public sealed partial class DownloadViewModel : ObservableObject
+{
+    private readonly LandingViewModel _owner;
+    private CancellationTokenSource? _cts;
+    private bool _cancelling;
+
+    public DownloadViewModel(LandingViewModel owner, CatalogEntry entry, DownloadRequest request)
+    {
+        _owner = owner;
+        Entry = entry;
+        Request = request;
+    }
+
+    public CatalogEntry Entry { get; }
+    public DownloadRequest Request { get; }
+    public string Name => $"{Entry.Name} {Entry.Quant}";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsActive), nameof(IsPaused), nameof(IsDone), nameof(CanPause), nameof(IsActiveOrPaused))]
+    [NotifyCanExecuteChangedFor(nameof(PauseCommand), nameof(ResumeCommand), nameof(CancelCommand), nameof(UseCommand))]
+    public partial DownloadState State { get; private set; }
+
+    /// <summary>0 to 100.</summary>
+    [ObservableProperty]
+    public partial double Percent { get; private set; }
+
+    /// <summary>"120 MB / 610 MB · 25 MB/s · 20 s left", "Paused", "Verifying", the error.</summary>
+    [ObservableProperty]
+    public partial string Text { get; private set; } = "";
+
+    public string? Path { get; private set; }
+
+    public bool IsActive => State is DownloadState.Downloading or DownloadState.Verifying;
+    public bool IsPaused => State == DownloadState.Paused;
+    public bool IsDone => State == DownloadState.Done;
+    public bool IsActiveOrPaused => State != DownloadState.Done;
+    public bool CanPause => State == DownloadState.Downloading;
+
+    internal void Report(DownloadProgress p)
+    {
+        if (p.Phase == DownloadPhase.Verifying)
+        {
+            State = DownloadState.Verifying;
+            Percent = p.FileBytes > 0 ? 100.0 * p.FileBytesDone / p.FileBytes : 100;
+            Text = "Verifying";
+            return;
+        }
+        Percent = p.BytesTotal > 0 ? 100.0 * p.BytesDone / p.BytesTotal : 0;
+        Text = $"{Format.Bytes(p.BytesDone)} / {Format.Bytes(p.BytesTotal)}" +
+               (p.BytesPerSecond > 0 ? $"  ·  {Format.Bytes(p.BytesPerSecond)}/s" : "") +
+               (p.Remaining is { } left ? $"  ·  {Format.Duration(left)} left" : "");
+    }
+
+    /// <summary>Runs (or resumes) the download until it ends, is paused or is cancelled.</summary>
+    internal async Task RunAsync(IModelService models, IProgress<DownloadProgress> progress)
+    {
+        _cts = new CancellationTokenSource();
+        State = DownloadState.Downloading;
+        long remaining = models.RemainingBytes(Request);
+        Text = remaining < Request.TotalBytes ? $"Resuming, {Format.Bytes(remaining)} to go" : "Starting";
+        try
+        {
+            IReadOnlyList<string> paths = await models.DownloadAsync(Request, progress, _cts.Token);
+            Path = paths[0];
+            Percent = 100;
+            State = DownloadState.Done;
+            Text = $"Downloaded and verified, {Format.Bytes(Request.TotalBytes)}";
+            await _owner.DownloadedAsync(this);
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            if (_cancelling)
+            {
+                models.DeletePartial(Request);
+                _owner.Remove(this);
+            }
+            else
+            {
+                State = DownloadState.Paused;
+                Text = $"Paused at {Format.Bytes(Request.TotalBytes - models.RemainingBytes(Request))} of {Format.Bytes(Request.TotalBytes)}";
+            }
+        }
+        catch (Exception e) when (e is DownloadException or HttpRequestException or IOException or HuggingFaceException or UnauthorizedAccessException)
+        {
+            State = DownloadState.Failed;
+            Text = e.Message;
+        }
+        finally
+        {
+            _cts.Dispose();
+            _cts = null;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanPause))]
+    private void Pause() => _cts?.Cancel();
+
+    private bool CanResume() => State is DownloadState.Paused or DownloadState.Failed;
+
+    [RelayCommand(CanExecute = nameof(CanResume))]
+    private Task ResumeAsync() => _owner.StartAsync(this);
+
+    private bool CanCancel() => State != DownloadState.Done;
+
+    /// <summary>Stops the download and deletes the partial file.</summary>
+    [RelayCommand(CanExecute = nameof(CanCancel))]
+    private void Cancel()
+    {
+        _cancelling = true;
+        if (_cts is not null)
+        {
+            _cts.Cancel();
+        }
+        else
+        {
+            _owner.Models.DeletePartial(Request);
+            _owner.Remove(this);
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(IsDone))]
+    private Task UseAsync() => _owner.UseAsync(Path!);
+}
+
+/// <summary>A model in the library list.</summary>
+public sealed partial class LibraryItemViewModel(LandingViewModel owner, LibraryModel model, bool inUse) : ObservableObject
+{
+    public string Path => model.Path;
+    public string Name => model.Name;
+    public string Detail => $"{Format.Bytes(model.Size)}{(model.Detail is { } d ? $"  ·  {d}" : "")}";
+    public bool InUse { get; } = inUse;
+    public string Action => InUse ? "In use" : "Use";
+
+    [RelayCommand(CanExecute = nameof(CanUse))]
+    private Task UseAsync() => owner.UseAsync(Path);
+
+    private bool CanUse() => !InUse;
+}
+
+/// <summary>The landing screen (docs/research/gui-design.md 3.2): this PC in one line, the two recommendations, the
+/// starter model, Open a GGUF, the downloads and the library. Use goes through the shell's plan dialog.</summary>
+public sealed partial class LandingViewModel : ObservableObject
+{
+    private readonly ShellViewModel _shell;
+    private readonly IUiDispatcher _ui;
+    private LandingData? _data;
+
+    public LandingViewModel(IModelService models, ShellViewModel shell, IUiDispatcher ui)
+    {
+        Models = models;
+        _shell = shell;
+        _ui = ui;
+        _shell.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ShellViewModel.ModelPath))
+            {
+                FillLibrary();
+            }
+        };
+    }
+
+    internal IModelService Models { get; }
+
+    public ShellViewModel Shell => _shell;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNoLibrary))]
+    public partial bool IsSurveying { get; private set; }
+
+    [ObservableProperty]
+    public partial string SurveyLine { get; private set; } = "Looking at this PC…";
+
+    /// <summary>"Speeds are rough estimates until this PC is calibrated (on the first load)", or null.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCalibrationNote))]
+    public partial string? CalibrationNote { get; private set; }
+
+    public bool HasCalibrationNote => CalibrationNote is not null;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasError))]
+    public partial string? Error { get; private set; }
+
+    public bool HasError => Error is not null;
+
+    /// <summary>The cards: one when both picks are the same model, none when nothing can be planned.</summary>
+    public ObservableCollection<PickViewModel> Picks { get; } = [];
+
+    /// <summary>The recommender's notes ("No model reaches a comfortable speed on this PC").</summary>
+    public ObservableCollection<string> Notes { get; } = [];
+
+    /// <summary>"New here? Start with the small starter model" (hidden once it is on this PC).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStarter), nameof(StarterText))]
+    public partial PickViewModel? Starter { get; private set; }
+
+    public bool HasStarter => Starter is not null;
+
+    public string StarterText => Starter is { } s ? $"New here? Start with {s.Name}, a small model ({s.Size})." : "";
+
+    public ObservableCollection<DownloadViewModel> Downloads { get; } = [];
+    public ObservableCollection<LibraryItemViewModel> Library { get; } = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNoLibrary))]
+    public partial bool HasLibrary { get; private set; }
+
+    public bool HasNoLibrary => !HasLibrary && !IsSurveying;
+
+    [ObservableProperty]
+    public partial bool HasDownloads { get; private set; }
+
+    /// <summary>Surveys this PC and fills the screen.</summary>
+    [RelayCommand]
+    public async Task RefreshAsync()
+    {
+        IsSurveying = true;
+        Error = null;
+        try
+        {
+            _data = await Models.SurveyAsync();
+            Fill(_data);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Error = $"Could not survey this PC: {e.Message}";
+            SurveyLine = "";
+        }
+        finally
+        {
+            IsSurveying = false;
+        }
+    }
+
+    private void Fill(LandingData data)
+    {
+        SurveyLine = data.SurveyLine;
+        CalibrationNote = data.Calibrated ? null : "Speeds are rough estimates until this PC is calibrated (a few seconds, on the first load).";
+        Recommendation rec = data.Recommendation;
+        Picks.Clear();
+        PickViewModel Pick(string title, string reason, Estimate e) =>
+            new(this, title, reason, e.Entry, e, data.Installed.GetValueOrDefault(e.Entry.Id), rec.Rough);
+        if (rec.Same && rec.MostCapable is { } both)
+        {
+            Picks.Add(Pick("Recommended", "The most capable model here, and it runs comfortably", both));
+        }
+        else
+        {
+            if (rec.MostCapable is { } capable)
+            {
+                Picks.Add(Pick("Most capable", "The strongest model that runs at a usable speed here", capable));
+            }
+            if (rec.BestExperience is { } best)
+            {
+                Picks.Add(Pick("Best experience", "Fast replies; the strongest model that stays comfortable", best));
+            }
+        }
+        Notes.Clear();
+        foreach (string note in rec.Notes)
+        {
+            Notes.Add(note);
+        }
+        Starter = data.Starter is { } s && !data.Installed.ContainsKey(s.Id) && Picks.All(p => p.Entry.Id != s.Id)
+            ? new PickViewModel(this, "New here?", "Start with the small starter model", s,
+                rec.All.FirstOrDefault(e => e.Entry.Id == s.Id), null, rec.Rough)
+            : null;
+        FillLibrary();
+    }
+
+    private void FillLibrary()
+    {
+        Library.Clear();
+        if (_data is not null)
+        {
+            foreach (LibraryModel m in _data.Library)
+            {
+                Library.Add(new LibraryItemViewModel(this, m, string.Equals(m.Path, _shell.ModelPath, StringComparison.OrdinalIgnoreCase)));
+            }
+        }
+        HasLibrary = Library.Count > 0;
+        _shell.LibraryModels = Library.Select(l => l.Path).ToArray();
+    }
+
+    /// <summary>Use from a card, the library or a finished download: the plan dialog, then Use or Load now.</summary>
+    public Task UseAsync(string path) => _shell.ChooseModelAsync(path);
+
+    /// <summary>Starts downloading <paramref name="entry"/> (or shows the download already running).</summary>
+    public Task DownloadAsync(CatalogEntry entry)
+    {
+        if (Downloads.FirstOrDefault(d => d.Entry.Id == entry.Id) is { } existing)
+        {
+            return existing.IsPaused || existing.State == DownloadState.Failed ? StartAsync(existing) : Task.CompletedTask;
+        }
+        var item = new DownloadViewModel(this, entry, Models.Request(entry));
+        Downloads.Insert(0, item);
+        HasDownloads = true;
+        return StartAsync(item);
+    }
+
+    internal Task StartAsync(DownloadViewModel item) => item.RunAsync(Models, new UiProgress<DownloadProgress>(_ui, item.Report));
+
+    internal void Remove(DownloadViewModel item)
+    {
+        Downloads.Remove(item);
+        HasDownloads = Downloads.Count > 0;
+    }
+
+    internal async Task DownloadedAsync(DownloadViewModel item)
+    {
+        await RefreshAsync();
+    }
+
+    /// <summary>Reports on the UI thread (a download reports from the thread pool).</summary>
+    private sealed class UiProgress<T>(IUiDispatcher ui, Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => ui.Post(() => report(value));
+    }
+}
