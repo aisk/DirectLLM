@@ -8,7 +8,10 @@ namespace DirectLLM.Runtime;
 /// <summary>Whether prefill attention over long contexts runs through DirectML (<see cref="DmlAttention"/>).</summary>
 public enum DmlAttentionMode
 {
-    /// <summary>When the device supports it and the plan has VRAM to spare for its temporary (weights first).</summary>
+    /// <summary>For attention shapes the own grouped kernel (attn_group.hlsl) does not cover, when the device supports
+    /// it and the plan has VRAM to spare for its temporary (weights first). Where the grouped kernel runs it prefills
+    /// as fast or faster on the RX 6800 (RDNA2) at 2K-32K keys, so DirectML's reservation would only cost expert
+    /// slots (<see cref="Planning.HardwareInfo.DmlAttentionBeatsGroupedKernel"/>).</summary>
     Auto,
 
     /// <summary>Whenever the device supports it; its VRAM is reserved like weights (may cost GPU layers).</summary>

@@ -55,7 +55,7 @@ public static class DebugKeys
             { Apply = (t, v) => t with { Prefetch = Choice(v, ("auto", PrefetchMode.Auto), ("on", PrefetchMode.On), ("off", PrefetchMode.Off)) } },
         new("cpu-warm", "on / off", "on", "CPU decode: idle threads warm the CPU caches with the next step's weights and predicted experts")
             { Apply = (t, v) => t with { Cpu = t.Cpu with { IdlePrefetch = Bool(v) } }, IsFlag = true },
-        new("dml-attention", "auto / on / off", "auto", "prefill attention over long contexts through DirectML; auto reserves its VRAM only when the plan has some to spare, on even at the cost of GPU layers")
+        new("dml-attention", "auto / on / off", "auto", "prefill attention over long contexts through DirectML; auto only for attention shapes the own grouped kernel does not cover (GQA groups other than 4 or 8, e.g. Qwen3-0.6B; elsewhere the own kernel is as fast) and only when the plan has VRAM to spare, on for every shape even at the cost of GPU layers")
             { Apply = (t, v) => t with { DmlAttention = Choice(v, ("auto", DmlAttentionMode.Auto), ("on", DmlAttentionMode.On), ("off", DmlAttentionMode.Off)) } },
         new("dml-attention-min-keys", "N", DmlAttention.DefaultMinKeys.ToString(CultureInfo.InvariantCulture), "smallest key count (pos0 + n) of a prefill batch that uses DirectML attention")
             { Apply = (t, v) => t with { DmlAttentionMinKeys = Int(v, 1) } },
