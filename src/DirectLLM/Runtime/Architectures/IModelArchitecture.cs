@@ -41,6 +41,11 @@ public interface IModelArchitecture
     /// the family's routing (<see cref="ExpertHitCurve"/>).</summary>
     ExpertHitCurve ExpertHitCurve { get; }
 
+    /// <summary>Decode time per MoE layer that runs the CPU expert path beyond the calibrated call
+    /// (<see cref="Planning.CostModel.CpuCallSeconds"/>) and the expert bytes, fitted to the family like
+    /// <see cref="ExpertHitCurve"/>; 0 where the calibrated cost already matches.</summary>
+    double CpuExpertLayerSeconds { get; }
+
     /// <summary>What the decode-time expert lookahead (the CPU expert warmer, the arena prefetch) predicts a MoE
     /// layer's router input with, from the residual a layer earlier; null for a dense model.</summary>
     IRouterInput? CreateRouterInput(GgufFile f, ModelConfig c);

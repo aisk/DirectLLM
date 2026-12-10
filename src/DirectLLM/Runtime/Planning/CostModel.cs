@@ -51,6 +51,11 @@ public sealed record CostModel
     /// <summary>Fixed CPU cost per call of the CPU expert path (thread-pool jobs, quantization); 0 = not modeled.</summary>
     public double CpuCallSeconds { get; init; }
 
+    /// <summary>One row of a table read from the memory-mapped file on the forward path (Qwen4's n-gram embedding:
+    /// 16 rows of 88 bytes a token, scattered over 13 GiB, so each can be a page the OS has to fetch). Not
+    /// calibrated: 0.8-1.0 ms a token measured on Qwen4-35B-A3B decode (`ple.gather`, NVMe, the docs as text).</summary>
+    public double MappedRowSeconds { get; init; } = 55e-6;
+
     /// <summary>Unbuffered sequential read rate of the SSD holding the model (8 MiB reads, 4 in flight).</summary>
     public double SsdSequentialBandwidth { get; init; } = 2e9;
 
