@@ -30,6 +30,10 @@ public sealed record GenerationOptions
     /// <summary>Tokens rendered as text even without <see cref="RenderSpecial"/> (e.g. Qwen4's &lt;think&gt; and
     /// &lt;tool_call&gt;, control tokens a parser needs to see); null for none. EOG tokens are never rendered.</summary>
     public IReadOnlySet<int>? RenderTokens { get; init; }
+
+    /// <summary>Drafts per speculative decode step, when the engine loaded the model's MTP draft head: null = the
+    /// engine's (<see cref="Engine.SpeculativeDepth"/>), 0 = decode plainly, at most the engine's.</summary>
+    public int? SpeculativeDepth { get; init; }
 }
 
 public sealed record GenerationStats
@@ -46,7 +50,20 @@ public sealed record GenerationStats
     /// <summary>Decode speed: forward passes after the first sampled token over their time.</summary>
     public double DecodeTokensPerSecond => DecodeSeconds > 0 ? DecodeEvals / DecodeSeconds : 0;
 
+    /// <summary>Tokens the decode steps advanced (one per plain step; the accepted drafts and one more per
+    /// speculative step).</summary>
     public int DecodeEvals { get; set; }
+
+    /// <summary>Speculative decode steps (a draft and its verify pass).</summary>
+    public int SpeculativeSteps { get; set; }
+
+    /// <summary>Tokens the MTP draft head proposed, and how many of them the model accepted.</summary>
+    public int DraftedTokens { get; set; }
+
+    public int AcceptedDrafts { get; set; }
+
+    /// <summary>Accepted drafts over drafted ones (0 without speculation).</summary>
+    public double AcceptanceRate => DraftedTokens > 0 ? (double)AcceptedDrafts / DraftedTokens : 0;
 
     /// <summary>Routed-expert statistics of the prompt and of the generated tokens (null unless MoE runs on the GPU).</summary>
     public Model.ExpertStatsSnapshot? PrefillExperts { get; set; }
@@ -68,6 +85,8 @@ public sealed class Session : IDisposable
     private float[]? _lastLogits;
     private bool _lastLogitsShared; // _lastLogits is _decodeLogits (reused per token)
     private float[]? _decodeLogits;
+    private float[]? _verifyLogits;
+    private MtpSpeculator? _spec;
     private bool _disposed;
 
     /// <summary>The KV cache (replaced after device loss).</summary>
@@ -85,13 +104,24 @@ public sealed class Session : IDisposable
         _engine = engine;
         _generation = engine.Generation;
         _kv = engine.Model.CreateKvCache(engine.ContextSize);
+        _spec = CreateSpeculator();
     }
+
+    /// <summary>The MTP draft head's side of this session when the model has one (it follows every forward pass of
+    /// the session, so it can draft at any point), else null.</summary>
+    private MtpSpeculator? CreateSpeculator() =>
+        _engine.Model.Mtp is { } head ? new MtpSpeculator(head, _kv.Capacity) { Main = _kv } : null;
+
+    /// <summary>Whether <see cref="Generate"/> speculates with the model's MTP draft head
+    /// (<see cref="Runtime.Engine.SpeculativeDepth"/>).</summary>
+    public bool Speculates => _spec is not null && _engine.SpeculativeDepth > 0;
 
     public void Clear()
     {
         using (_engine.Gate.Enter())
         {
             _kv.Clear();
+            _spec?.Clear();
             _lastLogits = null;
         }
     }
@@ -210,8 +240,11 @@ public sealed class Session : IDisposable
         if (_generation != _engine.Generation)
         {
             _lastLogits = null;
+            _spec?.Dispose();
+            _spec = null;
             _kv.Dispose();
             _kv = _engine.Model.CreateKvCache(_engine.ContextSize);
+            _spec = CreateSpeculator();
             _generation = _engine.Generation;
         }
         else if (_kv.IsRecurrent && !_kv.HoldsLength)
@@ -239,7 +272,7 @@ public sealed class Session : IDisposable
             : null;
         try
         {
-            _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken, decode);
+            _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken, decode, _spec);
             completed = true;
         }
         catch (Exception e) when (_engine.OnForwardFailed(e))
@@ -253,9 +286,10 @@ public sealed class Session : IDisposable
         {
             if (generation == _engine.Generation)
             {
-                if (!completed && _kv.IsRecurrent)
+                if (!completed && (_kv.IsRecurrent || _spec is not null))
                 {
-                    // The failed chunk may have advanced some recurrent layers: back to a state all layers share.
+                    // The failed chunk may have advanced some recurrent layers (and the MTP layer): back to a state all
+                    // layers share.
                     Truncate(_kv.Length);
                 }
             }
@@ -267,7 +301,96 @@ public sealed class Session : IDisposable
         // The cache may keep fewer tokens than asked (a recurrent layer returns to a checkpoint); its token log
         // follows.
         _kv.Truncate(length);
+        _spec?.Truncate(_kv.Length);
         _lastLogits = null;
+    }
+
+    /// <summary>One speculative decode step after <paramref name="token"/> (sampled, not evaluated yet): the MTP head
+    /// drafts up to <paramref name="depth"/> tokens, one forward pass evaluates the token and the drafts, and the
+    /// sampler walks the rows: a draft it accepts (greedy: the argmax; else speculative sampling, which keeps the
+    /// distribution) is decided and evaluated already; the first one it rejects is replaced by its own sample, and
+    /// after all drafts the last row gives one more. Returns the decided tokens, all accepted by the sampler: the
+    /// cache holds the token and every decided one but the last. The recurrent layers roll the rejected rows back
+    /// through their speculation slots.</summary>
+    private int[] SpeculativeStep(int token, Sampler sampler, int depth, GenerationStats stats, CancellationToken ct)
+    {
+        using (_engine.Gate.Enter())
+        {
+            BeginForward();
+            MtpSpeculator spec = _spec ?? throw new InvalidOperationException("the model has no MTP draft head");
+            _lastLogits = null;
+            if (!_kv.Speculating)
+            {
+                _kv.BeginSpeculation();
+            }
+            int length = _kv.Length;
+            // The verify batch must fit the cache: the token and its drafts.
+            int n = Math.Min(depth, _kv.Capacity - length - 1);
+            int[] drafts = n > 0 ? spec.Draft(token, n, ct) : [];
+            int rows = drafts.Length + 1;
+            int vocab = _engine.Config.VocabSize;
+            _verifyLogits ??= new float[(SpeculativeOptions.MaxDepth + 1) * vocab];
+            Span<int> batch = stackalloc int[rows];
+            batch[0] = token;
+            drafts.CopyTo(batch[1..]);
+            Forward(batch, _verifyLogits.AsSpan(0, rows * vocab), all: true, ct, decode: true);
+
+            var decided = new int[rows];
+            int accepted = 0;
+            while (true)
+            {
+                ReadOnlySpan<float> row = _verifyLogits.AsSpan(accepted * vocab, vocab);
+                if (accepted == drafts.Length)
+                {
+                    decided[accepted] = sampler.Sample(row);
+                    sampler.Accept(decided[accepted]);
+                    break;
+                }
+                int t = sampler.SampleSpeculative(row, drafts[accepted], out bool ok);
+                sampler.Accept(t);
+                decided[accepted] = t;
+                if (!ok)
+                {
+                    break;
+                }
+                accepted++;
+            }
+            stats.SpeculativeSteps++;
+            stats.DraftedTokens += drafts.Length;
+            stats.AcceptedDrafts += accepted;
+            stats.DecodeEvals += accepted + 1;
+            if (accepted < drafts.Length)
+            {
+                int target = length + 1 + accepted;
+                int[] history = _kv.History(target).ToArray();
+                Truncate(target);
+                if (_kv.Length < target)
+                {
+                    // Not restored from a speculation slot (should not happen): replay the missing rows.
+                    Forward(history.AsSpan(_kv.Length), _verifyLogits.AsSpan(0, vocab), all: false, ct, decode: true);
+                }
+            }
+            return decided.AsSpan(0, accepted + 1).ToArray();
+        }
+    }
+
+    /// <summary>Ends the speculation <see cref="Generate"/> started: the cache drops what a speculative step evaluated
+    /// beyond <paramref name="keep"/> (the length plain decoding would have reached) and its recurrent layers stop
+    /// keeping speculation slots.</summary>
+    private void EndSpeculation(int keep)
+    {
+        using (_engine.Gate.Enter())
+        {
+            if (_disposed || _generation != _engine.Generation || !_kv.Speculating)
+            {
+                return;
+            }
+            if (_kv.Length > keep)
+            {
+                Truncate(keep);
+            }
+            _kv.EndSpeculation();
+        }
     }
 
     /// <summary>Generates from a prompt (token ids), streaming text pieces. Synchronous; see <see cref="GenerateAsync"/>.</summary>
@@ -318,66 +441,108 @@ public sealed class Session : IDisposable
         }
 
         sw.Restart();
-        for (int n = 0; ; n++)
+        // Speculative decoding: a step evaluates the sampled token and the MTP head's drafts in one pass and decides
+        // the tokens after it (the accepted drafts, evaluated already, and one more that is not); they are emitted
+        // one at a time below like sampled ones.
+        int depth = Speculates ? Math.Clamp(options.SpeculativeDepth ?? int.MaxValue, 0, _engine.SpeculativeDepth) : 0;
+        int[] decided = [];
+        int next = 0;
+        // The cache length plain decoding would leave behind when the loop stops here (the reply's tokens are all
+        // evaluated, except one that stopped it); a speculative step may have evaluated more.
+        int keep = prompt.Count;
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            if (options.MaxTokens is int max && n >= max)
+            for (int n = 0; ; n++)
             {
-                stats.FinishReason = FinishReason.Length;
-                break;
-            }
-            int token = sampler.Sample(logits);
-            sampler.Accept(token);
-            if (tok.IsEog(token))
-            {
-                stats.FinishReason = FinishReason.Stop;
-                break;
-            }
-            stats.GeneratedTokens++;
-            bool isThinkTag = token == thinkOpen || token == thinkClose;
-            if (token == thinkOpen)
-            {
-                reasoning = true;
-            }
-            string piece = detok.Push(token);
-            bool stop = false;
-            if (options.StopStrings.Count > 0 && piece.Length > 0)
-            {
-                int before = text.Length;
-                text.Append(piece);
-                string all = text.ToString();
-                foreach (string s in options.StopStrings)
+                ct.ThrowIfCancellationRequested();
+                if (options.MaxTokens is int max && n >= max)
                 {
-                    int at = all.IndexOf(s, Math.Max(0, before - s.Length), StringComparison.Ordinal);
-                    if (at >= 0)
+                    stats.FinishReason = FinishReason.Length;
+                    break;
+                }
+                int token;
+                if (next < decided.Length)
+                {
+                    token = decided[next++];
+                }
+                else
+                {
+                    token = sampler.Sample(logits);
+                    sampler.Accept(token);
+                }
+                if (tok.IsEog(token))
+                {
+                    stats.FinishReason = FinishReason.Stop;
+                    break;
+                }
+                stats.GeneratedTokens++;
+                // Plain decoding has evaluated every token before this one.
+                keep = prompt.Count + stats.GeneratedTokens - 1;
+                bool isThinkTag = token == thinkOpen || token == thinkClose;
+                if (token == thinkOpen)
+                {
+                    reasoning = true;
+                }
+                string piece = detok.Push(token);
+                bool stop = false;
+                if (options.StopStrings.Count > 0 && piece.Length > 0)
+                {
+                    int before = text.Length;
+                    text.Append(piece);
+                    string all = text.ToString();
+                    foreach (string s in options.StopStrings)
                     {
-                        piece = at > before ? all[before..at] : "";
-                        stop = true;
-                        break;
+                        int at = all.IndexOf(s, Math.Max(0, before - s.Length), StringComparison.Ordinal);
+                        if (at >= 0)
+                        {
+                            piece = at > before ? all[before..at] : "";
+                            stop = true;
+                            break;
+                        }
                     }
                 }
+                yield return new TokenPiece(token, piece, reasoning || isThinkTag);
+                if (token == thinkClose)
+                {
+                    reasoning = false;
+                }
+                if (stop)
+                {
+                    stats.FinishReason = FinishReason.Stop;
+                    break;
+                }
+                if (keep >= _kv.Capacity)
+                {
+                    stats.FinishReason = FinishReason.Length;
+                    break;
+                }
+                keep++;
+                if (next < decided.Length)
+                {
+                    continue; // a speculative step evaluated this token, and decided the next one
+                }
+                if (depth > 0)
+                {
+                    decided = SpeculativeStep(token, sampler, depth, stats, ct);
+                    next = 0;
+                }
+                else
+                {
+                    logits = EvalDecode(token, ct);
+                    stats.DecodeEvals++;
+                }
+                stats.DecodeSeconds = sw.Elapsed.TotalSeconds;
+                if (experts1 is { } d0 && _engine.ExpertStats is { } d1)
+                {
+                    stats.DecodeExperts = d1 - d0;
+                }
             }
-            yield return new TokenPiece(token, piece, reasoning || isThinkTag);
-            if (token == thinkClose)
+        }
+        finally
+        {
+            if (depth > 0)
             {
-                reasoning = false;
-            }
-            if (stop)
-            {
-                stats.FinishReason = FinishReason.Stop;
-                break;
-            }
-            if (_kv.Length >= _kv.Capacity)
-            {
-                stats.FinishReason = FinishReason.Length;
-                break;
-            }
-            logits = EvalDecode(token, ct);
-            stats.DecodeEvals++;
-            stats.DecodeSeconds = sw.Elapsed.TotalSeconds;
-            if (experts1 is { } d0 && _engine.ExpertStats is { } d1)
-            {
-                stats.DecodeExperts = d1 - d0;
+                EndSpeculation(keep);
             }
         }
         string tail = detok.Flush();
@@ -436,6 +601,7 @@ public sealed class Session : IDisposable
                 return;
             }
             _disposed = true;
+            _spec?.Dispose();
             _kv.Dispose();
         }
     }

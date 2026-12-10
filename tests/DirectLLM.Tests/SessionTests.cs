@@ -33,6 +33,7 @@ public abstract class SessionModelFixture : IDisposable
         MaxKl = maxKl;
         Trained = trained;
         LongPrompts = longPrompts;
+        GpuDecodeMisses = gpuDecodeMisses;
         _engine = new(() => Engine.Load(path,
             new EngineOptions
             {
@@ -43,6 +44,9 @@ public abstract class SessionModelFixture : IDisposable
                 ContextSize = contextSize,
                 BatchSize = batch,
                 Backend = backend,
+                // The MTP draft head where the model has one: generation speculates (exactly, see
+                // SpeculativeGreedyMatchesPlain), and a test can turn it off per generation.
+                Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = SpeculativeOptions.MaxDepth },
                 Log = _ => { },
             }));
     }
@@ -54,6 +58,7 @@ public abstract class SessionModelFixture : IDisposable
     public double? MaxKl { get; }
     public bool Trained { get; }
     public bool LongPrompts { get; }
+    public bool GpuDecodeMisses { get; }
 
     /// <summary>The engine, or a skip: slow without DLLM_SLOW_TESTS=1, no GPU, or no model file.</summary>
     public Engine Require()
@@ -263,9 +268,12 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
     /// <summary>Cancelling a generation while a decode step runs (between its layers) lets the step finish: the
     /// session keeps the prompt and every token the generation yielded, the recurrent state is not rolled back to the
     /// prompt's checkpoint, and the next prompt that extends the reply reuses all of it with the logits of a fresh
-    /// run.</summary>
-    [SkippableFact]
-    public void CancelledDecodeKeepsTheReply()
+    /// run. With speculation (depth 1: verify steps of 2 rows) the step that is cancelled has decided tokens the
+    /// generation never yields, and the session drops them.</summary>
+    [SkippableTheory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void CancelledDecodeKeepsTheReply(int depth)
     {
         Engine engine = Fixture.Require();
         using Session s = engine.CreateSession();
@@ -274,9 +282,10 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         int decodeSteps = 0;
         var yielded = new List<int>();
         string at = $"l_out-{MiddleLayer(engine)}";
+        int rows = engine.Model.Mtp is null ? 1 : depth + 1;
         engine.Model.Trace = (name, h) =>
         {
-            if (name == at && h.NTokens == 1 && ++decodeSteps == 5)
+            if (name == at && h.NTokens == rows && ++decodeSteps == 5)
             {
                 cts.Cancel(); // inside the fifth decode step
             }
@@ -286,7 +295,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
             Assert.ThrowsAny<OperationCanceledException>(() =>
             {
                 foreach (TokenPiece p in s.Generate(prompt, SamplingOptions.Greedy,
-                             new GenerationOptions { MaxTokens = 32, RenderSpecial = false }, cts.Token))
+                             new GenerationOptions { MaxTokens = 32, RenderSpecial = false, SpeculativeDepth = depth }, cts.Token))
                 {
                     yielded.Add(p.Token);
                 }
@@ -296,7 +305,8 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         {
             engine.Model.Trace = null;
         }
-        Assert.Equal(5, yielded.Count);
+        // Before the fifth step: the first token and at least one decided token per step.
+        Assert.InRange(yielded.Count, 5, rows == 1 ? 5 : 1 + 4 * rows);
         Assert.Equal(prompt.Concat(yielded), s.Tokens);
         Assert.Equal(s.Tokens.Count, s.Kv.Length);
 
@@ -534,6 +544,69 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         for (int i = 0; i < trace.Count; i++)
         {
             Assert.True(trace[i].AsSpan().SequenceEqual(sink.Chunks[i].Rows), $"chunk {i}: the sink's rows differ from l_out");
+        }
+    }
+
+    /// <summary>A speculative verify batch (a token and its drafts, a decode batch of up to
+    /// <see cref="SpeculativeOptions.MaxDepth"/> + 1 rows) gives each row the logits of a decode step, bit for bit:
+    /// the GPU runs such batches as multi-row matvecs (not GEMMs) and its expert misses as in decode.</summary>
+    [SkippableFact]
+    public void VerifyBatchMatchesDecodeSteps()
+    {
+        Engine engine = Fixture.Require();
+        Transformer model = engine.Model;
+        int vocab = engine.Config.VocabSize;
+        List<int> prompt = Repeated(engine, 3);
+        int[] next = [.. Repeated(engine, 1).Take(SpeculativeOptions.MaxDepth + 1)];
+        using KvCache a = model.CreateKvCache(256), b = model.CreateKvCache(256);
+        model.Forward(prompt.ToArray(), a);
+        model.Forward(prompt.ToArray(), b);
+        float[] rows = new float[next.Length * vocab];
+        model.ForwardInto(next, a, rows, allLogits: true, decode: true);
+        for (int i = 0; i < next.Length; i++)
+        {
+            float[] one = new float[vocab];
+            model.ForwardInto([next[i]], b, one, decode: true);
+            Assert.True(one.AsSpan().SequenceEqual(rows.AsSpan(i * vocab, vocab)), $"row {i} differs from its decode step");
+        }
+    }
+
+    /// <summary>Greedy generation with the MTP draft head gives the tokens plain greedy decoding gives, at every
+    /// depth, and leaves the same cache behind (a later turn reuses it).</summary>
+    [SkippableFact]
+    public void SpeculativeGreedyMatchesPlain()
+    {
+        Engine engine = Fixture.Require();
+        Skip.If(engine.Model.Mtp is null, "no MTP layer");
+        Skip.If(engine.Backend == ComputeBackend.Gpu && engine.Model.ExpertStats is not null && !Fixture.GpuDecodeMisses,
+            "decode steps depend on the expert cache (CPU misses)");
+        List<int> prompt = Fixture.Trained
+            ? engine.CreateSession().BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off)
+            : Repeated(engine, 2);
+        const int tokens = 48;
+        int[] Run(int depth, out GenerationStats stats, out int[] cache)
+        {
+            using Session s = engine.CreateSession();
+            int[] reply = [.. s.Generate(prompt, SamplingOptions.Greedy,
+                new GenerationOptions { MaxTokens = tokens, SpeculativeDepth = depth }).Select(p => p.Token).Where(t => t >= 0)];
+            stats = s.LastStats;
+            cache = [.. s.Tokens];
+            Assert.False(s.Kv.Speculating);
+            return reply;
+        }
+        int[] plain = Run(0, out _, out int[] plainCache);
+        for (int depth = 1; depth <= SpeculativeOptions.MaxDepth; depth++)
+        {
+            int[] spec = Run(depth, out GenerationStats stats, out int[] cache);
+            Output.WriteLine($"depth {depth}: {stats.AcceptedDrafts}/{stats.DraftedTokens} drafts accepted " +
+                $"({stats.AcceptanceRate:P0}), {stats.SpeculativeSteps} steps");
+            Assert.Equal(plain, spec);
+            Assert.Equal(plainCache, cache);
+            Assert.True(stats.SpeculativeSteps > 0);
+            if (Fixture.Trained)
+            {
+                Assert.True(stats.AcceptedDrafts > 0, "a trained MTP head accepts some drafts");
+            }
         }
     }
 

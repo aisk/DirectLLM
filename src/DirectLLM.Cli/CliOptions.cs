@@ -35,8 +35,11 @@ internal static class CliOptions
     public static readonly Option<PrefetchMode> Prefetch = new("--prefetch") { Description = "Read the next layer's predicted experts ahead into the arena: auto, on or off", DefaultValueFactory = _ => PrefetchMode.Auto };
     public static readonly Option<PrefillStreamMode> PrefillStream = new("--prefill-stream") { Description = "Prefill of a partial offload's CPU layers on the GPU, streaming their weights: auto (reserves VRAM for the largest quarter of a layer when it fits or pays for the GPU layers it costs; each batch streams when the cost model says it is faster), on (always reserve, stream every prefill batch) or off", DefaultValueFactory = _ => PrefillStreamMode.Auto };
 
+    public static readonly Option<SpeculativeMode> Speculative = new("--speculative") { Description = "Draft tokens with the model's multi-token-prediction layer and verify them in one pass: auto (on where it is faster), on or off", DefaultValueFactory = _ => SpeculativeMode.Auto };
+    public static readonly Option<int> SpeculativeDepth = new("--speculative-depth") { Description = $"Drafts per decode step, 1 to {SpeculativeOptions.MaxDepth} (0 = the model's default)" };
+
     /// <summary>The device options of every command that loads a model.</summary>
-    public static readonly Option[] Device = [Backend, GpuLayers, Adapter, Hog, Experts, ExpertSlots, Miss, PrefillMiss, RamBudget, Source, Prefetch, DmlAttention, PrefillStream];
+    public static readonly Option[] Device = [Backend, GpuLayers, Adapter, Hog, Experts, ExpertSlots, Miss, PrefillMiss, RamBudget, Source, Prefetch, DmlAttention, PrefillStream, Speculative, SpeculativeDepth];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model, context and batch: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -49,6 +52,13 @@ internal static class CliOptions
     static CliOptions()
     {
         ReasoningEffort.AcceptOnlyFromAmong([.. ReasoningEfforts.Names]);
+        SpeculativeDepth.Validators.Add(r =>
+        {
+            if (r.GetValueOrDefault<int>() is < 0 or > SpeculativeOptions.MaxDepth)
+            {
+                r.AddError($"--speculative-depth must be 0 to {SpeculativeOptions.MaxDepth}");
+            }
+        });
         MaxTokens.Validators.Add(r =>
         {
             if (r.GetValueOrDefault<int?>() is < 1)
@@ -104,6 +114,7 @@ internal static class CliOptions
         BatchSize = r.GetValue(Batch),
         Backend = r.GetValue(Backend),
         Placement = ToPlacement(r),
+        Speculative = new SpeculativeOptions { Mode = r.GetValue(Speculative), Depth = r.GetValue(SpeculativeDepth) },
     };
 
     /// <summary>The sampling flags given on the command line; the others stay null and keep the preset's values.</summary>

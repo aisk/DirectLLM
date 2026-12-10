@@ -15,6 +15,48 @@ public class SamplerTests
         Assert.Equal(2, s.Sample(Logits(0.1f, 1f, 3f, 2f)));
     }
 
+    /// <summary>Speculative sampling keeps the distribution: accepting a draft with probability p(draft) and
+    /// otherwise drawing from p without it gives the tokens <see cref="Sampler.Sample"/> gives, for a likely, an
+    /// unlikely and a filtered-out draft; greedy accepts exactly the argmax.</summary>
+    [Fact]
+    public void SpeculativeSamplingKeepsTheDistribution()
+    {
+        float[] l = Logits(0.5f, 2f, 1.5f, -1f, 0f);
+        var options = new SamplingOptions { Temperature = 0.8f, TopK = 4, TopP = 1, MinP = 0, Seed = 7 };
+        const int draws = 200_000;
+        double[] expected = new double[l.Length];
+        var plain = new Sampler(options);
+        for (int i = 0; i < draws; i++)
+        {
+            expected[plain.Sample(l)]++;
+        }
+        foreach (int draft in new[] { 1, 0, 3 })
+        {
+            var s = new Sampler(options with { Seed = 11 + draft });
+            double[] actual = new double[l.Length];
+            int accepted = 0;
+            for (int i = 0; i < draws; i++)
+            {
+                int t = s.SampleSpeculative(l, draft, out bool ok);
+                Assert.Equal(t == draft, ok);
+                accepted += ok ? 1 : 0;
+                actual[t]++;
+            }
+            for (int t = 0; t < l.Length; t++)
+            {
+                Assert.True(Math.Abs(actual[t] - expected[t]) / draws < 0.006,
+                    $"draft {draft}: token {t} drawn {actual[t]} times, plain sampling {expected[t]}");
+            }
+            Assert.Equal(expected[draft] / draws, (double)accepted / draws, 2);
+        }
+        Assert.Equal(0d, expected[3]); // top-k 4 drops the lowest logit, so its draft is never accepted
+        var greedy = new Sampler(SamplingOptions.Greedy);
+        Assert.Equal(1, greedy.SampleSpeculative(l, 1, out bool hit));
+        Assert.True(hit);
+        Assert.Equal(1, greedy.SampleSpeculative(l, 2, out hit));
+        Assert.False(hit);
+    }
+
     [Fact]
     public void RepeatPenaltyFollowsLlamaCpp()
     {

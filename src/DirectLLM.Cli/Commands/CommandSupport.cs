@@ -101,6 +101,11 @@ internal static class CommandSupport
         Console.Error.WriteLine(
             $"prompt: {s.PromptTokens} tokens ({s.ReusedTokens} reused) in {s.PrefillSeconds:F2}s = {s.PrefillTokensPerSecond:F1} tok/s | " +
             $"decode: {s.GeneratedTokens} tokens, {s.DecodeTokensPerSecond:F2} tok/s | finish: {s.FinishReason?.ToString().ToLowerInvariant()}");
+        if (s.DraftedTokens > 0)
+        {
+            Console.Error.WriteLine(
+                $"speculative: {s.SpeculativeSteps} steps, {s.AcceptedDrafts}/{s.DraftedTokens} drafts accepted ({s.AcceptanceRate:P0})");
+        }
         if (s.PrefillExperts is { } p)
         {
             Console.Error.WriteLine($"prefill {p}");

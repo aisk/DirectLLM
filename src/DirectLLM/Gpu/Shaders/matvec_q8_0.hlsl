@@ -24,5 +24,7 @@ ByteAddressBuffer W : register(t0);
 ByteAddressBuffer X : register(t1);
 RWByteAddressBuffer Y : register(u0);
 
+#include "matvec_cols.hlsl"
+
 #include "mv_q8_0.hlsl"
 #include "matvec_main.hlsl"

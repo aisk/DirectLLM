@@ -118,11 +118,14 @@ public sealed record ModelInventory
         return w;
     }
 
-    /// <summary>The head's VRAM besides its arena weights: the normalized-rows and logits buffers.</summary>
+    /// <summary>The head's VRAM besides its arena weights: the normalized-rows and logits buffers, and with an MTP
+    /// layer the draft projection's (<see cref="GpuDraftProjection"/>, at most a row and a vocabulary of logits; the
+    /// MTP layer itself runs on the CPU), so a speculative engine never takes VRAM the plan gave the expert cache.</summary>
     public ulong HeadBufferBytes(int maxBatch)
     {
         int rows = Math.Min(GpuOutputHead.RowsPerPass, Math.Max(1, maxBatch));
-        return (ulong)rows * (ulong)Config.EmbeddingLength * 4 + (ulong)rows * (ulong)HeadRows * 4;
+        ulong draft = Config.NextnLayers > 0 ? GpuDraftProjection.VramBytes(Config.EmbeddingLength, HeadRows) : 0;
+        return (ulong)rows * (ulong)Config.EmbeddingLength * 4 + (ulong)rows * (ulong)HeadRows * 4 + draft;
     }
 
     public ulong TotalExpertBytes => (ulong)Config.ExpertCount * ExpertBytes.Aggregate(0UL, (s, b) => s + b);

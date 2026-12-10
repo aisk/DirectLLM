@@ -17,6 +17,7 @@
 //             assumes wave lanes map to contiguous SV_GroupIndex ranges and
 //             TPR is a multiple of the wave size. 0 = groupshared tree (default).
 //   ACC       1 = accumulate: y[row] += result (fused residual add).
+//   MC        1 = aux activation rows, column-interleaved (matvec_cols.hlsl).
 //
 // Constants: n_in, n_out, groups_x (rows are spread over a 2-D grid because a
 // dimension is limited to 65535 groups), aux (kernel specific).
@@ -87,7 +88,15 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     MATVEC_PROLOGUE(gid);
     uint local_group = gi / TPR;
     uint lane = gi % TPR;
-    uint row0 = ((gid.y * groups_x + gid.x) * RPG + local_group) * NR;
+    uint g = gid.y * groups_x + gid.x;
+#if MC
+    // Column-interleaved groups (matvec_cols.hlsl): column g % aux, row group g / aux.
+    uint col = g % aux;
+    g /= aux;
+    g_xb = col * n_in * 4u;
+    g_yb = col * n_out * 4u;
+#endif
+    uint row0 = (g * RPG + local_group) * NR;
     float acc[NR];
     [unroll] for (uint r = 0; r < NR; r++) acc[r] = 0;
     if (row0 < n_out && MATVEC_ACTIVE)

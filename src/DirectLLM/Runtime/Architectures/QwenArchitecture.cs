@@ -65,6 +65,37 @@ public abstract class QwenArchitecture : IModelArchitecture
     public virtual SamplingOptions DefaultSampling(bool thinking) =>
         thinking ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking;
 
+    /// <summary>The MTP layer's attention and FFN from this family's CPU factories at layer n_layer (experts from the
+    /// mmap: the host expert arena covers the trunk only), under the draft head.</summary>
+    public CpuMtpHead? CreateMtp(GgufFile f, ModelConfig c, CpuBackend cpu, IDraftProjection projection, int maxRows)
+    {
+        if (c.NextnLayers < 1)
+        {
+            return null;
+        }
+        var b = new BlockBuild { File = f, Config = c, Cpu = cpu };
+        IAttentionBlock? attn = null;
+        IBlockExecutor? ffn = null;
+        try
+        {
+            attn = CreateAttention(b, c.LayerCount, onGpu: false);
+            ffn = CreateFfn(b, c.LayerCount, onGpu: false);
+            return new CpuMtpHead(cpu, f, attn, ffn, projection, maxRows);
+        }
+        catch
+        {
+            attn?.Dispose();
+            ffn?.Dispose();
+            throw;
+        }
+    }
+
+    public virtual bool SpeculatesByDefault(bool gpu) => false;
+
+    public virtual int DefaultSpeculativeDepth => 1;
+
+    public virtual int DraftVocabulary => 0;
+
     public override string ToString() => Name;
 }
 
@@ -163,6 +194,15 @@ public sealed class Qwen4Architecture : QwenArchitecture
     public override IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c) => GpuQwen4Blocks.Scratch(c);
 
     public override IEmbedding CreateEmbedding(BlockBuild b) => new CpuQwen4Embedding(b.File, b.Config);
+
+    /// <summary>The draft head picks from the first 98304 tokens (ds4's choice: the 248K vocabulary's tail is rare
+    /// scripts and multi-word pieces), which cuts the draft projection's 515 MiB read by 60%.</summary>
+    public override int DraftVocabulary => 98304;
+
+    /// <summary>On the CPU: Qwen4-35B-A3B decodes 6.2 tok/s plainly and 7.0 with one draft (65% accepted), as a
+    /// second row costs the CPU MoE little. On the GPU the CPU draft layer (about 5 ms a step) and the verify's extra
+    /// expert misses cost more than the accepted drafts save (41-46 against 47 tok/s).</summary>
+    public override bool SpeculatesByDefault(bool gpu) => !gpu;
 
     public override IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : CpuOutputHead.HyperConnection(b.Cpu, b.File);

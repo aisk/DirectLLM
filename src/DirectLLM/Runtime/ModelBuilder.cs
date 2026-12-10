@@ -38,6 +38,9 @@ public static class ModelBuilder
         /// <summary>The attention switches both backends share.</summary>
         public AttentionTuning AttentionTuning { get; init; } = AttentionTuning.Default;
 
+        /// <summary>Speculative decoding: whether the MTP draft head is built.</summary>
+        public SpeculativeOptions Speculative { get; init; } = new();
+
         /// <summary><paramref name="placement"/> with DLLM_DML_ATTENTION (mode "auto" / "on" / "off", and a minimum key
         /// count when it was a number) applied when the options leave the mode at auto: an explicit mode wins.</summary>
         public static PlacementOptions WithEnvironment(PlacementOptions placement, (string? Mode, int MinKeys) env) =>
@@ -110,6 +113,7 @@ public static class ModelBuilder
             Log = log,
             CpuTuning = options.CpuTuning,
             AttentionTuning = options.AttentionTuning,
+            Speculative = options.Speculative,
         };
     }
 
@@ -339,6 +343,11 @@ public static class ModelBuilder
             }
             IOutputHead head = arch.CreateHead(b, placement.HeadOnGpu);
             built.Add(head);
+            CpuMtpHead? mtp = CreateMtp(arch, file, config, cpu, gpu, head, options, log);
+            if (mtp is not null)
+            {
+                built.Add(mtp);
+            }
             // Wait for the weight uploads before the first forward (and to surface errors here).
             device.Flush("load");
             (ulong usage, ulong budget, _) = device.VideoMemory();
@@ -394,6 +403,7 @@ public static class ModelBuilder
             {
                 ExpertStats = moe?.Stats ?? store?.Stats,
                 Memory = governor,
+                Mtp = mtp,
             };
         }
         catch (Exception e)
@@ -458,7 +468,8 @@ public static class ModelBuilder
     /// model (null = experts from the mmap). <paramref name="tuning"/>, <paramref name="attention"/>: the backend's
     /// switches (null: the defaults).</summary>
     public static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
-        Func<CpuBackend, ExpertStore?>? createStore = null, CpuTuning? tuning = null, AttentionTuning? attention = null)
+        Func<CpuBackend, ExpertStore?>? createStore = null, CpuTuning? tuning = null, AttentionTuning? attention = null,
+        SpeculativeOptions? speculative = null, Action<string>? log = null)
     {
         IModelArchitecture arch = ModelArchitectures.Of(config);
         var backend = new CpuBackend(config, threads, tuning, attention);
@@ -471,6 +482,12 @@ public static class ModelBuilder
             (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, 0, built);
             IOutputHead head = arch.CreateHead(b, onGpu: false);
             built.Add(head);
+            var mtpOptions = new Options { MaxBatch = maxBatch, Speculative = speculative ?? new() };
+            CpuMtpHead? mtp = CreateMtp(arch, file, config, backend, null, head, mtpOptions, log ?? (_ => { }));
+            if (mtp is not null)
+            {
+                built.Add(mtp);
+            }
             // RAM only: a CPU model has nothing the governor shrinks yet, but its status reports the RAM signals.
             var governor = new MemoryGovernor(new WindowsMemoryProbe(null), new MemoryPolicy(), _ => { });
             IDisposable[] owned = store is not null ? [governor, store, backend] : [governor, backend];
@@ -478,6 +495,7 @@ public static class ModelBuilder
             {
                 ExpertStats = store?.Stats,
                 Memory = governor,
+                Mtp = mtp,
             };
         }
         catch
@@ -526,7 +544,67 @@ public static class ModelBuilder
             return plan.ExpertSource == ExpertSource.Arena
                 ? CreateStore(file, config, plan, options.Placement.Prefetch, cpu, log)
                 : null;
-        }, options.CpuTuning, options.AttentionTuning);
+        }, options.CpuTuning, options.AttentionTuning, options.Speculative, log);
+    }
+
+    /// <summary>Whether a build with <paramref name="options"/> loads the MTP draft head: the model has an MTP layer,
+    /// and the mode is on, or auto for a family that speculates by default.</summary>
+    public static bool WantsMtp(IModelArchitecture arch, ModelConfig config, SpeculativeOptions options, bool gpu) =>
+        config.NextnLayers > 0 && options.Mode switch
+        {
+            SpeculativeMode.On => true,
+            SpeculativeMode.Auto => arch.SpeculatesByDefault(gpu),
+            _ => false,
+        };
+
+    /// <summary>The draft vocabulary of <paramref name="options"/> (0: the family's default, -1: all).</summary>
+    public static int DraftVocabulary(IModelArchitecture arch, SpeculativeOptions options) =>
+        options.DraftVocabulary switch
+        {
+            < 0 => 0,
+            0 => arch.DraftVocabulary,
+            int rows => rows,
+        };
+
+    /// <summary>The MTP draft head when the build wants it (<see cref="WantsMtp"/>): the MTP layer on the CPU, the
+    /// projection over the trunk head's matrix where the head runs. A head that cannot be built (an unsupported
+    /// weight) is a warning, not a failed load: generation decodes plainly.</summary>
+    private static CpuMtpHead? CreateMtp(IModelArchitecture arch, GgufFile file, ModelConfig config, CpuBackend cpu,
+        GpuBackend? gpu, IOutputHead head, Options options, Action<string> log)
+    {
+        if (!WantsMtp(arch, config, options.Speculative, gpu is not null))
+        {
+            return null;
+        }
+        int rows = DraftVocabulary(arch, options.Speculative);
+        IDraftProjection? projection = null;
+        try
+        {
+            if (head is GpuOutputHead g && gpu is not null)
+            {
+                try
+                {
+                    projection = new GpuDraftProjection(gpu, g, rows);
+                }
+                catch (OutOfVideoMemoryException)
+                {
+                    log("warning: no VRAM for the MTP draft projection; it runs on the CPU");
+                }
+            }
+            projection ??= new CpuDraftProjection(cpu, file, rows);
+            CpuMtpHead? mtp = arch.CreateMtp(file, config, cpu, projection, options.MaxBatch);
+            if (mtp is null)
+            {
+                projection.Dispose();
+            }
+            return mtp;
+        }
+        catch (Exception e) when (e is NotSupportedException or InvalidDataException or KeyNotFoundException)
+        {
+            projection?.Dispose();
+            log($"warning: the MTP draft head is not supported ({e.Message}); speculative decoding is off");
+            return null;
+        }
     }
 
     /// <summary>The host expert arena of a plan whose expert source is the arena, its lookahead predicting with the

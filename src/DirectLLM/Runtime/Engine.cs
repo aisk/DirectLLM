@@ -49,6 +49,9 @@ public sealed record EngineOptions
     /// <summary>The attention switches this engine's CPU and GPU layers share (fp16 query rounding, dense QSA).</summary>
     public AttentionTuning AttentionTuning { get; init; } = AttentionTuning.Default;
 
+    /// <summary>Speculative decoding with the model's MTP layer (auto: the family's default).</summary>
+    public SpeculativeOptions Speculative { get; init; } = new();
+
     /// <summary>Where the weights go (GPU layers, experts, host tiers, device). The placement properties below
     /// forward to it. In one initializer, set Placement before them: <c>{ GpuLayers = 0, Placement = p }</c> throws
     /// <see cref="InvalidOperationException"/> (p would replace GpuLayers); <c>{ Placement = p, GpuLayers = 0 }</c>
@@ -175,6 +178,12 @@ public sealed class Engine : IDisposable
 
     /// <summary>GPU placement when any layer runs on the GPU, else null.</summary>
     public PlacementPlan? Placement { get; private set; }
+
+    /// <summary>Drafts per decode step when generation speculates with the model's MTP draft head (the model was
+    /// built with one, <see cref="Transformer.Mtp"/>), else 0.</summary>
+    public int SpeculativeDepth => Model.Mtp is null ? 0
+        : Math.Clamp(Options.Speculative.Depth > 0 ? Options.Speculative.Depth : Architecture.DefaultSpeculativeDepth,
+            1, SpeculativeOptions.MaxDepth);
 
     private readonly Action<string> _log;
     private readonly CancellationTokenSource _disposeCts = new();

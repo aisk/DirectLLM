@@ -70,7 +70,7 @@ public sealed partial class GpuKernels
     {
         // A = file index (MatVecInfo), B = TPR, C = NR, D = RPG, E = flags
         KernelId.MatVec => _gpu.GetKernel(MatVecFiles[k.A], Defines(("TPR", k.B), ("NR", k.C), ("RPG", k.D),
-            ("ACC", k.E))),
+            ("ACC", k.E & 1), ("MC", k.E >> 1))),
         KernelId.Gemm => _gpu.GetKernel("gemm.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
             ("ACC", k.D), ("SPLITK", k.E))),
         KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
@@ -195,26 +195,37 @@ public sealed partial class GpuKernels
         _ => (16, 4, 4),
     };
 
-    /// <summary>y[o] (+)= sum_i W[o, i] x[i] for one token.</summary>
+    /// <summary>Most activation rows <see cref="MatMul"/> runs as matvecs (<see cref="MatVec"/> with
+    /// <c>m</c> &gt; 1) instead of a GEMM: the rows of a speculative verify step (the sampled token and up to 3
+    /// drafts), which then get the bits of one-token decode steps.</summary>
+    public const int MatVecMaxRows = 4;
+
+    /// <summary>Y[r, o] (+)= sum_i W[o, i] X[r, i] for <paramref name="m"/> rows (one token by default). Each row runs
+    /// the one-row arithmetic (several rows interleave their thread groups, so they share the weight reads in the
+    /// caches): a row of a few-token batch is bit-identical to a decode step's.</summary>
     public void MatVec(GgmlType type, GpuBufferRange w, int nIn, int nOut, GpuBufferRange x, GpuBufferRange y,
-        bool accumulate = false)
+        bool accumulate = false, int m = 1)
     {
         CheckWeight(type, w, nIn, nOut, "matvec");
-        x.Require((ulong)nIn * 4, "matvec x");
-        y.Require((ulong)nOut * 4, "matvec y");
+        if (m < 1 || m > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(m));
+        }
+        x.Require((ulong)m * (ulong)nIn * 4, "matvec x");
+        y.Require((ulong)m * (ulong)nOut * 4, "matvec y");
         (int file, int unit, _) = MatVecInfo(type);
         (int tpr, int nr, int rpg) = MatVecShape(type, nIn / unit);
         if (MatVecShapeOverride?.Invoke(type, nIn, nOut) is (int t, int n, int g))
         {
             (tpr, nr, rpg) = (t, n, g);
         }
-        ComputeKernel kernel = Kernel(KernelId.MatVec, file, tpr, nr, rpg, accumulate ? 1 : 0);
+        ComputeKernel kernel = Kernel(KernelId.MatVec, file, tpr, nr, rpg, (accumulate ? 1 : 0) | (m > 1 ? 2 : 0));
         int rowsPerGroup = rpg * nr;
-        uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup);
+        uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup) * (uint)m;
         uint gx = Math.Min(total, 65535u);
         uint gy = (total + gx - 1) / gx;
         using GpuDevice.TimingScope region = Region("matvec", type);
-        _gpu.Dispatch(kernel, gx, gy, 1, [(uint)nIn, (uint)nOut, gx, 0u], [w, x], [y]);
+        _gpu.Dispatch(kernel, gx, gy, 1, [(uint)nIn, (uint)nOut, gx, (uint)m], [w, x], [y]);
     }
 
     /// <summary>Y[m, o] (+)= sum_i X[m, i] W[o, i] for <paramref name="m"/> tokens.</summary>
@@ -311,13 +322,13 @@ public sealed partial class GpuKernels
         return new GemmTile(bm, bn, splits);
     }
 
-    /// <summary>Matvec for one token, GEMM otherwise.</summary>
+    /// <summary>Matvecs for up to <see cref="MatVecMaxRows"/> tokens, GEMM otherwise.</summary>
     public void MatMul(GgmlType type, GpuBufferRange w, int nIn, int nOut, GpuBufferRange x, int m,
         GpuBufferRange y, bool accumulate = false)
     {
-        if (m == 1)
+        if (m <= MatVecMaxRows)
         {
-            MatVec(type, w, nIn, nOut, x, y, accumulate);
+            MatVec(type, w, nIn, nOut, x, y, accumulate, m);
         }
         else
         {
