@@ -32,6 +32,7 @@ public enum GgmlType
     F64 = 28,
     IQ1_M = 29,
     BF16 = 30,
+    MXFP4 = 39,
 }
 
 /// <summary>Block geometry of the ggml types: elements per block and bytes per block.</summary>
@@ -45,7 +46,7 @@ public static class GgmlTypeInfo
         GgmlType.F32 or GgmlType.F16 or GgmlType.BF16 or GgmlType.I8 or GgmlType.I16 or GgmlType.I32
             or GgmlType.I64 or GgmlType.F64 => 1,
         GgmlType.Q4_0 or GgmlType.Q4_1 or GgmlType.Q5_0 or GgmlType.Q5_1 or GgmlType.Q8_0 or GgmlType.Q8_1
-            or GgmlType.IQ4_NL => 32,
+            or GgmlType.IQ4_NL or GgmlType.MXFP4 => 32,
         GgmlType.Q2_K or GgmlType.Q3_K or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K or GgmlType.Q8_K
             or GgmlType.IQ2_XXS or GgmlType.IQ2_XS or GgmlType.IQ3_XXS or GgmlType.IQ1_S or GgmlType.IQ3_S
             or GgmlType.IQ2_S or GgmlType.IQ4_XS or GgmlType.IQ1_M => QK_K,
@@ -84,6 +85,7 @@ public static class GgmlTypeInfo
         GgmlType.IQ2_S => 82,
         GgmlType.IQ4_XS => 136,
         GgmlType.IQ1_M => 56,
+        GgmlType.MXFP4 => 17,
         _ => 0,
     };
 
