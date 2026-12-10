@@ -103,7 +103,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         Assert.Equal(4, c.Qwen4!.HcCount);
         Assert.Equal(c.EmbeddingLength * 4, c.HiddenWidth);
         Assert.Equal(1, c.Qwen4.PleLayer);
-        Assert.Equal(Enumerable.Range(0, 8).Select(i => (i + 1) % 4 == 0 ? 4 : 0), c.Qwen4.CompressRatios);
+        Assert.Equal(Enumerable.Range(0, 8).Select(i => (i + 1) % 4 == 0 ? 4 : 0), c.Qwen4.CompressRatios.Take(c.LayerCount));
         Assert.Equal(2051, c.Qwen4.SparseFrom);
         Assert.Equal(ChatTemplateKind.Qwen4, engine.ChatTemplateKind);
         Assert.Equal("qwen4", engine.Tokenizer.PreTokenizer);

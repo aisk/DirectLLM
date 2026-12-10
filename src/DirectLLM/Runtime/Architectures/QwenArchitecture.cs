@@ -104,7 +104,7 @@ public sealed class Qwen35Architecture : QwenArchitecture
 
     public override ModelConfig Configure(GgufFile f, ModelConfig common) => common with
     {
-        Linear = LinearAttentionConfig.FromGguf(f, common.Architecture, common.LayerCount),
+        Linear = LinearAttentionConfig.FromGguf(f, common.Architecture, common.LayerCount, common.NextnLayers),
         FfnNormName = "post_attention_norm.weight",
         PartialRope = true,
     };
@@ -136,8 +136,8 @@ public sealed class Qwen4Architecture : QwenArchitecture
 
     public override ModelConfig Configure(GgufFile f, ModelConfig common) => common with
     {
-        Linear = LinearAttentionConfig.FromGguf(f, common.Architecture, common.LayerCount),
-        Qwen4 = Qwen4Config.FromGguf(f, common.Architecture, common.LayerCount),
+        Linear = LinearAttentionConfig.FromGguf(f, common.Architecture, common.LayerCount, common.NextnLayers),
+        Qwen4 = Qwen4Config.FromGguf(f, common.Architecture, common.LayerCount, common.NextnLayers),
         PartialRope = true,
     };
 

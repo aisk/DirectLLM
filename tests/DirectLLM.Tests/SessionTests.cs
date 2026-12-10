@@ -469,6 +469,60 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         }
     }
 
+    /// <summary>Records what an <see cref="IHiddenSink"/> receives: the position and a copy of the rows per chunk.</summary>
+    private sealed class RecordingSink : IHiddenSink
+    {
+        public List<(int Pos0, float[] Rows)> Chunks { get; } = new();
+
+        public void Accept(HiddenState hidden, int pos0) => Chunks.Add((pos0, hidden.Span.ToArray()));
+    }
+
+    /// <summary>The hidden sink receives every chunk's final hidden state (the trunk's last l_out, before the head) at
+    /// its position, and does not change the logits.</summary>
+    [SkippableFact]
+    public void HiddenSinkSeesTheFinalHiddenState()
+    {
+        Engine engine = Fixture.Require();
+        Transformer model = engine.Model;
+        int[] tokens = Repeated(engine, 12).Take(model.MaxBatch + 9).ToArray();
+        Assert.Equal(model.MaxBatch + 9, tokens.Length);
+
+        float[] Run(IHiddenSink? sink, List<float[]>? trace)
+        {
+            using KvCache kv = model.CreateKvCache(tokens.Length);
+            string last = $"l_out-{engine.Config.LayerCount - 1}";
+            model.Trace = trace is null ? null : (name, h) =>
+            {
+                if (name == last)
+                {
+                    trace.Add(h.Span.ToArray());
+                }
+            };
+            try
+            {
+                return model.Forward(tokens, kv, allLogits: true, sink: sink);
+            }
+            finally
+            {
+                model.Trace = null;
+            }
+        }
+
+        float[] plain = Run(null, null);
+        var sink = new RecordingSink();
+        float[] withSink = Run(sink, null);
+        var trace = new List<float[]>();
+        Run(null, trace);
+        Assert.True(plain.AsSpan().SequenceEqual(withSink), "the sink changed the logits");
+        Assert.Equal([0, model.MaxBatch], sink.Chunks.Select(c => c.Pos0));
+        Assert.Equal(tokens.Length * engine.Config.HiddenWidth, sink.Chunks.Sum(c => c.Rows.Length));
+        Assert.Equal(trace.Count, sink.Chunks.Count);
+        for (int i = 0; i < trace.Count; i++)
+        {
+            Assert.True(trace[i].AsSpan().SequenceEqual(sink.Chunks[i].Rows), $"chunk {i}: the sink's rows differ from l_out");
+        }
+    }
+
     [SkippableFact]
     public void GreedyAnswer()
     {

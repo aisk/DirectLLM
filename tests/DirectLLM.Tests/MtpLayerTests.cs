@@ -1,0 +1,145 @@
+using DirectLLM.Cpu;
+using DirectLLM.Gguf;
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Runtime;
+using DirectLLM.TestSupport;
+using Xunit.Abstractions;
+
+namespace DirectLLM.Tests;
+
+/// <summary>The multi-token-prediction (nextn) layer after the trunk: the config keeps it
+/// (<see cref="ModelConfig.NextnLayers"/>, per-layer kinds for its index), and its attention and FFN blocks build at
+/// layer n_layer from blk.{n_layer}.* through the architecture's factories, with a KV cache indexed by that layer
+/// (<see cref="KvCache.FirstLayer"/>). The CPU and GPU attention blocks agree on it like on a trunk layer. Running the
+/// MTP head itself (eh_proj, enorm, hnorm) is not part of this.</summary>
+[Collection("gpu")]
+[Trait("Category", "Model")]
+public class MtpLayerTests(GpuFixture fixture, ITestOutputHelper output)
+{
+    private static HiddenState RandomHidden(int n, int width, int seed)
+    {
+        var h = new HiddenState(n, width);
+        h.Resize(n);
+        var rng = new Random(seed);
+        foreach (ref float v in h.Span)
+        {
+            v = (float)(rng.NextDouble() * 2 - 1);
+        }
+        return h;
+    }
+
+    private static HiddenState Copy(HiddenState h)
+    {
+        var c = new HiddenState(h.NTokens, h.NEmbd);
+        c.Resize(h.NTokens);
+        h.Span.CopyTo(c.Span);
+        return c;
+    }
+
+    public static TheoryData<string> Models => new() { "qwen35-0.8b", "qwen4-tiny", "qwen4-wide" };
+
+    private static string PathOf(string model) => model switch
+    {
+        "qwen35-0.8b" => TestModels.Qwen35_08B,
+        "qwen4-tiny" => TestModels.Qwen4Tiny,
+        _ => TestModels.Qwen4Wide,
+    };
+
+    [SkippableTheory]
+    [MemberData(nameof(Models))]
+    public void ConfigKeepsTheNextnLayer(string model)
+    {
+        string path = PathOf(model);
+        TestModels.Require(path);
+        using GgufFile f = GgufFile.Open(path);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
+        Assert.Equal(1, c.NextnLayers);
+        Assert.Equal(f.GetInt32(c.Architecture + ".block_count"), c.BlockCount);
+        Assert.Equal(c.BlockCount, c.Linear!.RecurrentLayers.Length);
+        Assert.False(c.Linear.IsRecurrent(c.LayerCount)); // the MTP layer is full attention
+        if (c.Qwen4 is { } q)
+        {
+            Assert.Equal(c.BlockCount, q.CompressRatios.Length);
+        }
+        Assert.NotNull(f.FindTensor($"blk.{c.LayerCount}.nextn.eh_proj.weight"));
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(Models))]
+    public void MtpBlocksBuildAtTheirLayer(string model)
+    {
+        string path = PathOf(model);
+        TestModels.Require(path);
+        using GgufFile f = GgufFile.Open(path);
+        (IModelArchitecture arch, ModelConfig c) = ModelArchitectures.Resolve(f);
+        int layer = c.LayerCount;
+        using var cpu = new CpuBackend(c, 4);
+        var build = new BlockBuild { File = f, Config = c, Cpu = cpu };
+        IAttentionBlock attn = arch.CreateAttention(build, layer, onGpu: false);
+        IBlockExecutor ffn = arch.CreateFfn(build, layer, onGpu: false);
+        try
+        {
+            Assert.Equal(layer, attn.Layer);
+            Assert.Equal(layer, ffn.Layer);
+            using var kv = new KvCache([attn], 32, firstLayer: layer);
+            int pos0 = 0;
+            foreach (int n in new[] { 5, 1 })
+            {
+                HiddenState h = RandomHidden(n, c.HiddenWidth, pos0);
+                float[] before = h.Span.ToArray();
+                var ctx = new BlockContext(pos0, kv, default) { Tokens = kv.Stage(new int[n]) };
+                attn.Run(h, ctx);
+                ffn.Run(h, ctx);
+                kv.Advance(n);
+                Assert.All(h.Span.ToArray(), v => Assert.True(float.IsFinite(v)));
+                Assert.False(before.AsSpan().SequenceEqual(h.Span), "the MTP layer left the hidden state unchanged");
+                pos0 += n;
+            }
+        }
+        finally
+        {
+            attn.Dispose();
+            ffn.Dispose();
+        }
+    }
+
+    /// <summary>The MTP layer's attention on the GPU against the CPU (a prompt batch, then a decode step over the KV it
+    /// wrote): the wiring of a layer built at n_layer, to the usual CPU-vs-GPU error.</summary>
+    [SkippableTheory]
+    [MemberData(nameof(Models))]
+    [Trait("Category", "Gpu")]
+    public void MtpAttentionMatchesOnTheGpu(string model)
+    {
+        GpuDevice device = fixture.Require();
+        string path = PathOf(model);
+        TestModels.Require(path);
+        using GgufFile f = GgufFile.Open(path);
+        (IModelArchitecture arch, ModelConfig c) = ModelArchitectures.Resolve(f);
+        Skip.If(model == "qwen4-tiny", "the tiny Qwen4 model's shapes have no GPU kernels");
+        int layer = c.LayerCount;
+        using var cpu = new CpuBackend(c, 4);
+        using var gpu = new GpuBackend(device, c, 32, arch.GpuScratch(c), ownsDevice: false);
+        var cpuBuild = new BlockBuild { File = f, Config = c, Cpu = cpu };
+        var gpuBuild = new BlockBuild { File = f, Config = c, Cpu = cpu, Gpu = gpu };
+        using IAttentionBlock cpuAttn = arch.CreateAttention(cpuBuild, layer, onGpu: false);
+        using IAttentionBlock gpuAttn = arch.CreateAttention(gpuBuild, layer, onGpu: true);
+        using var cpuKv = new KvCache([cpuAttn], 32, firstLayer: layer);
+        using var gpuKv = new KvCache([gpuAttn], 32, firstLayer: layer);
+        int pos0 = 0;
+        foreach (int n in new[] { 9, 1 })
+        {
+            HiddenState hc = RandomHidden(n, c.HiddenWidth, 7 + pos0);
+            HiddenState hg = Copy(hc);
+            int[] ids = new int[n];
+            cpuAttn.Run(hc, new BlockContext(pos0, cpuKv, default) { Tokens = cpuKv.Stage(ids) });
+            gpuAttn.Run(hg, new BlockContext(pos0, gpuKv, default) { Tokens = gpuKv.Stage(ids) });
+            double err = QuantRandom.RmsRelError(hg.Span, hc.Span); // downloads (and combines) on the GPU
+            output.WriteLine($"{model} layer {layer}, n {n} at {pos0}: rel err {err:E2}");
+            Assert.True(err < 3e-2, $"rel err {err}");
+            cpuKv.Advance(n);
+            gpuKv.Advance(n);
+            pos0 += n;
+        }
+    }
+}

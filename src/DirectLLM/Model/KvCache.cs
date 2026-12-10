@@ -53,9 +53,13 @@ public sealed class KvCache : IDisposable
     /// before the next forward pass.</summary>
     internal void Forget() => Length = 0;
 
-    public KvCache(IReadOnlyList<IAttentionBlock> attention, int capacity)
+    /// <param name="attention">One attention block per cache layer, for layers <paramref name="firstLayer"/> and on.</param>
+    /// <param name="firstLayer">Layer number of the first block: 0 for the trunk, n_layer for a cache of the MTP
+    /// layers after it, whose blocks index the cache by their own layer numbers.</param>
+    public KvCache(IReadOnlyList<IAttentionBlock> attention, int capacity, int firstLayer = 0)
     {
         Capacity = capacity;
+        FirstLayer = firstLayer;
         _log = new int[capacity];
         Tokens = new TokenView(this);
         _layers = new IKvLayer[attention.Count];
@@ -73,7 +77,11 @@ public sealed class KvCache : IDisposable
         }
     }
 
-    public IKvLayer this[int layer] => _layers[layer];
+    /// <summary>The cache layer of block layer <paramref name="layer"/> (<see cref="FirstLayer"/> and on).</summary>
+    public IKvLayer this[int layer] => _layers[layer - FirstLayer];
+
+    /// <summary>Layer number of the first cache layer: 0 for the trunk, n_layer for a cache of the MTP layers.</summary>
+    public int FirstLayer { get; }
 
     public int LayerCount => _layers.Length;
 

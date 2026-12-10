@@ -184,6 +184,19 @@ public interface IEmbedding
     void Lookup(ReadOnlySpan<int> tokens, HiddenState hidden);
 }
 
+/// <summary>Receives the trunk's final hidden state (after the last layer, before the head's norm) of each forward
+/// chunk (<see cref="Transformer.ForwardInto"/>): what a multi-token-prediction head reads (its input is
+/// eh_proj · [enorm(embedding); hnorm(hidden)]). Without a sink nothing is copied.</summary>
+public interface IHiddenSink
+{
+    /// <summary>Called once per chunk with <paramref name="hidden"/> holding the rows of positions
+    /// [<paramref name="pos0"/>, pos0 + hidden.NTokens), [n x HiddenWidth] (hc x n_embd for Qwen4's streams). The
+    /// state may live on a device (<see cref="HiddenState.DeviceOwner"/>): read it there, or through
+    /// <see cref="HiddenState.Data"/>, which downloads it. The rows are only valid during the call, and the sink must
+    /// not change them (the head reads them next).</summary>
+    void Accept(HiddenState hidden, int pos0);
+}
+
 /// <summary>Final norm and output projection.</summary>
 public interface IOutputHead : IDisposable
 {
