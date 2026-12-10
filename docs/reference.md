@@ -341,6 +341,16 @@ The status bar shows the state of the model in use, where it runs, VRAM used of 
 
 Tray: the app has a notification-area icon (a "D": grey with no model, blue idle, green loading or generating, red on an error) whose menu shows the model and server state and has Open DirectLLM (also a double-click), Load now or Unload, Start or Stop server, Copy endpoint URL, Copy API key, up to 5 models to switch to (no plan dialog; nothing loads until the next use), More models…, Start at sign-in and Quit. Closing the window hides it to the tray while the server listens or a download runs (with "keep running in the tray" on; a notification says so the first time); otherwise it quits. `DirectLLM.App.exe --tray` starts without the window: the server listens if it was on, and the first request loads the model. One process runs per data folder: a second launch shows the running instance's window and exits. Chat and the HTTP server share one engine and one queue, in arrival order.
 
+### MSIX package
+
+`tools\pack-msix.ps1` builds the package from the dotnet CLI (`dotnet publish` with `-p:WindowsPackageType=MSIX -p:GenerateAppxPackageOnBuild=true`; no Visual Studio). The package is `artifacts\msix\DirectLLM.App_<version>_x64_Test\DirectLLM.App_<version>_x64.msix`, about 105 MB: self-contained .NET including ASP.NET Core (the server), the Windows App SDK app-local, and Vortice's `DirectML.dll`. `src/DirectLLM.App/Package.appxmanifest` declares a full-trust desktop app (`runFullTrust`) and a `windows.startupTask` (`DirectLLMStartup`, `Enabled="false"`): Start at sign-in enables it when the user asks, and a startup activation starts the app in the tray. The logos in `src/DirectLLM.App/Assets` are generated placeholders, and the publisher (`CN=DirectLLM Development`) is a development identity until the Store assigns the real one.
+
+- Unsigned by default. `-CertificateThumbprint T` signs with a certificate from the current user's store; to install a test-signed package, its certificate must be trusted in `TrustedPeople` (an administrator step).
+- With developer mode on, `-Register` registers the package layout instead, without a signature: `explorer shell:AppsFolder\DirectLLM.App_vn2qsz492qb5c!App` starts it, and `Get-AppxPackage DirectLLM.App | Remove-AppxPackage` removes it (with its data).
+- Packaged, the app's `%LOCALAPPDATA%\DirectLLM` writes go to `%LOCALAPPDATA%\Packages\DirectLLM.App_vn2qsz492qb5c\LocalCache\Local\DirectLLM` and are removed with the package; models stay in the download folder.
+- Loopback: checked 2026-12-11 with the registered package: an unpackaged `curl http://127.0.0.1:18432/health` and `/v1/models` reached the packaged app's server (a full-trust app runs outside an AppContainer, so no loopback exemption is needed).
+- The MSIX build writes into the development build's `bin` folder: run `dotnet build -c Release` afterwards for the unpackaged build.
+
 Arguments for tests and screenshots (none is for users):
 
 | Argument | Effect |
