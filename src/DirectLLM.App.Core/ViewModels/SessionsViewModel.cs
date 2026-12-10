@@ -41,10 +41,13 @@ public sealed partial class SessionsViewModel : ObservableObject
     private readonly ShellViewModel _shell;
     private readonly IDialogs _dialogs;
     private readonly IClock _clock;
+    private readonly IModelService? _models;
     private readonly Dictionary<string, ChatViewModel> _chats = [];
 
-    public SessionsViewModel(ConversationStore store, IEngineHost host, ShellViewModel shell, IDialogs dialogs, IClock? clock = null)
+    public SessionsViewModel(ConversationStore store, IEngineHost host, ShellViewModel shell, IDialogs dialogs, IClock? clock = null,
+        IModelService? models = null)
     {
+        _models = models;
         _store = store;
         _host = host;
         _shell = shell;
@@ -102,7 +105,7 @@ public sealed partial class SessionsViewModel : ObservableObject
 
     private ChatViewModel Attach(Conversation conversation)
     {
-        var chat = new ChatViewModel(conversation, _host, _shell, _clock, _store, _dialogs);
+        var chat = new ChatViewModel(conversation, _host, _shell, _clock, _store, _dialogs, _models);
         chat.Changed += Save;
         _chats[conversation.Id] = chat;
         return chat;

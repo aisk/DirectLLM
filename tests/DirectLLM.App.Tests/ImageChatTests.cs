@@ -1,3 +1,4 @@
+using DirectLLM.Models;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
 using DirectLLM.App.ViewModels;
@@ -93,6 +94,58 @@ public class ImageChatTests
         Assert.Empty(shell.Settings.Mmproj);
         Assert.Equal([".gguf"], dialogs.FilePicks[^1]);
         Assert.Single(host.Turns);
+    }
+
+    [Fact]
+    public async Task AMissingMmprojIsDownloadedFromTheCatalog()
+    {
+        using var dir = new TempDir();
+        var host = new FakeEngineHost();
+        var dialogs = new FakeDialogs();
+        var shell = new ShellViewModel(host, ImmediateDispatcher.Instance, dialogs, new SettingsStore(Path.Combine(dir.Path, "settings.json")));
+        string model = dir.File("Qwen3.5-0.8B-Q8_0.gguf");
+        await shell.UseAsync(model);
+        var models = new FakeModelService(dir.Path)
+        {
+            Mmproj = new DownloadRequest("ggml-org/Qwen3.5-0.8B-GGUF", new string('a', 40),
+                [new DownloadFile("mmproj-Qwen3.5-0.8B-Q8_0.gguf", 115923616, null)], dir.Path),
+        };
+        models.Release.SetResult();
+        var chat = new ChatViewModel(new Conversation(), host, shell, store: new ConversationStore(Path.Combine(dir.Path, "c")),
+            dialogs: dialogs, models: models);
+        chat.AddImage(Png, ".png");
+        host.Script = [("A dot.", false)];
+        await chat.SendCommand.ExecuteAsync(null);
+        MessageViewModel failed = chat.Messages[^1];
+        Assert.True(failed.CanDownloadMmproj);
+        Assert.Equal("Download it (111 MiB)", failed.MmprojDownloadText);
+        Assert.Contains("Download it from the model's catalog repository", failed.Error);
+
+        await chat.DownloadMmprojCommand.ExecuteAsync(failed);
+        string mmproj = Path.Combine(dir.Path, "mmproj-Qwen3.5-0.8B-Q8_0.gguf");
+        Assert.True(File.Exists(mmproj));
+        Assert.Equal(mmproj, shell.Settings.Mmproj[model]);
+        Assert.Equal(2, host.Turns.Count); // answered again, now with the mmproj
+        Assert.Equal("A dot.", chat.Messages[^1].Text);
+        Assert.Equal(2, chat.Messages.Count);
+    }
+
+    [Fact]
+    public void TheCatalogNamesTheMmprojOfItsModels()
+    {
+        using var dir = new TempDir();
+        var catalog = Models.Catalog.Load();
+        Models.CatalogEntry entry = catalog.Entries.Where(e => e.Mmproj is not null && e.Files.Count == 1).MinBy(e => e.Size)!;
+        string path = Path.Combine(dir.Path, Path.GetFileName(entry.Files[0].Path));
+        using (FileStream f = File.Create(path))
+        {
+            f.SetLength(entry.Files[0].Size);
+        }
+        DownloadRequest request = ModelService.MmprojRequest(catalog, path)!;
+        Assert.Equal(entry.Mmproj!.Path, Assert.Single(request.Files).Path);
+        Assert.Equal(dir.Path, request.Directory);
+        File.WriteAllText(path, "other bytes");
+        Assert.Null(ModelService.MmprojRequest(catalog, path)); // another size: not the catalog's file
     }
 
     [Fact]

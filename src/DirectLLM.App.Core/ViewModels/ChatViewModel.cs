@@ -100,6 +100,15 @@ public sealed partial class MessageViewModel : ObservableObject
     [ObservableProperty]
     public partial bool CanChooseMmproj { get; set; }
 
+    /// <summary>The catalog's download of the missing mmproj, or null.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanDownloadMmproj), nameof(MmprojDownloadText))]
+    public partial Models.DownloadRequest? MmprojDownload { get; set; }
+
+    public bool CanDownloadMmproj => MmprojDownload is not null;
+
+    public string MmprojDownloadText => MmprojDownload is { } d ? $"Download it ({Models.Format.Bytes(d.TotalBytes)})" : "";
+
     [ObservableProperty]
     public partial bool IsStreaming { get; set; }
 
@@ -143,6 +152,7 @@ public sealed partial class ChatViewModel : ObservableObject
     private readonly IClock _clock;
     private readonly ConversationStore? _store;
     private readonly IDialogs? _dialogs;
+    private readonly IModelService? _models;
     private CancellationTokenSource? _turn;
 
     /// <summary>The most images one message takes.</summary>
@@ -152,8 +162,9 @@ public sealed partial class ChatViewModel : ObservableObject
     public static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"];
 
     public ChatViewModel(Conversation conversation, IEngineHost host, ShellViewModel shell, IClock? clock = null,
-        ConversationStore? store = null, IDialogs? dialogs = null)
+        ConversationStore? store = null, IDialogs? dialogs = null, IModelService? models = null)
     {
+        _models = models;
         Conversation = conversation;
         _host = host;
         _shell = shell;
@@ -365,9 +376,54 @@ public sealed partial class ChatViewModel : ObservableObject
             }
             return;
         }
+        await UseMmprojAsync(model, mmproj, failed);
+    }
+
+    /// <summary>Downloads the mmproj the catalog pins for the model in use next to it, then answers again.</summary>
+    [RelayCommand]
+    private async Task DownloadMmprojAsync(MessageViewModel? failed)
+    {
+        if (_models is null || failed?.MmprojDownload is not { } request || _shell.ModelPath is not { } model || IsBusy)
+        {
+            return;
+        }
+        IsBusy = true;
+        failed.CanChooseMmproj = false;
+        failed.MmprojDownload = null;
+        failed.Error = null;
+        failed.Progress = "Downloading the mmproj…";
+        string? path = null;
+        try
+        {
+            var progress = new Progress<Models.DownloadProgress>(p => failed.Progress = p.BytesTotal > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"Downloading the mmproj… {100.0 * p.BytesDone / p.BytesTotal:F0}%")
+                : "Downloading the mmproj…");
+            path = (await _models.DownloadAsync(request, progress, CancellationToken.None))[0];
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            failed.Error = "The mmproj download failed: " + e.Message;
+            failed.MmprojDownload = request;
+            failed.CanChooseMmproj = _dialogs is not null;
+        }
+        finally
+        {
+            failed.Progress = null;
+            IsBusy = false;
+        }
+        if (path is not null)
+        {
+            await UseMmprojAsync(model, path, failed);
+        }
+    }
+
+    /// <summary>Keeps <paramref name="mmproj"/> for <paramref name="model"/>, unloads the model so the next turn loads
+    /// it with the mmproj, and answers again when <paramref name="failed"/> is the last message.</summary>
+    private async Task UseMmprojAsync(string model, string mmproj, MessageViewModel? failed)
+    {
         _shell.Settings.Mmproj[model] = mmproj;
         _shell.Save();
-        await _host.UnloadAsync(); // the next turn loads the model with it
+        await _host.UnloadAsync();
         if (failed is not null && Messages.Count > 0 && Messages[^1] == failed)
         {
             await RegenerateAsync();
@@ -472,9 +528,10 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         catch (ImageInputException ex)
         {
-            answer.Error = ex.NeedsMmproj
-                ? ex.Message + " Choose the mmproj file for it (from the model's Hugging Face repository: mmproj-*.gguf)."
-                : ex.Message;
+            answer.MmprojDownload = ex.NeedsMmproj && ex.ModelPath is { } m ? _models?.MmprojRequest(m) : null;
+            answer.Error = !ex.NeedsMmproj ? ex.Message
+                : answer.MmprojDownload is not null ? ex.Message + " Download it from the model's catalog repository, or choose the file."
+                : ex.Message + " Choose the mmproj file for it (from the model's Hugging Face repository: mmproj-*.gguf).";
             answer.CanChooseMmproj = ex.NeedsMmproj && _dialogs is not null;
         }
         catch (Exception ex)

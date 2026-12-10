@@ -80,6 +80,14 @@ public sealed partial class ChatView : UserControl
         }
     }
 
+    private void DownloadMmproj_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).Tag is MessageViewModel m)
+        {
+            Chat.DownloadMmprojCommand.Execute(m);
+        }
+    }
+
     /// <summary>A pasted bitmap or image file is attached; text pastes as usual.</summary>
     private async void InputBox_Paste(object sender, TextControlPasteEventArgs e)
     {

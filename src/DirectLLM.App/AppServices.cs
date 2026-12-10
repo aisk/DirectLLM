@@ -24,12 +24,12 @@ public sealed class AppServices : IAsyncDisposable
         Secrets = new DpapiSecrets();
         Startup = StartupRegistration.Create();
         Shell = new ShellViewModel(Host, Ui, Dialogs, new SettingsStore(Paths.SettingsFile));
-        Sessions = new SessionsViewModel(new ConversationStore(Paths.ConversationsDir), Host, Shell, Dialogs);
-        Sessions.Load();
-        ServerView = new ServerViewModel(Server, Shell, Secrets, ClipboardService.Instance, Ui);
         Models = new ModelService(() => Library, () => Shell.Settings.HuggingFaceEndpoint,
             () => Shell.Settings.ScanFolders(Library.Root),
             () => Shell.Settings.HuggingFaceToken is { } t ? Secrets.Unprotect(t) : null);
+        Sessions = new SessionsViewModel(new ConversationStore(Paths.ConversationsDir), Host, Shell, Dialogs, models: Models);
+        Sessions.Load();
+        ServerView = new ServerViewModel(Server, Shell, Secrets, ClipboardService.Instance, Ui);
         Landing = new LandingViewModel(Models, Shell, Ui, Dialogs, calibrateFirst: !args.Smoke);
         Settings = new SettingsViewModel(Shell, ServerView, Secrets, Dialogs, Startup);
         Settings.FoldersChanged += () => _ = Landing.RefreshAsync();
