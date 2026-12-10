@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using DirectLLM.Gpu;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Memory;
+using DirectLLM.Tokenizer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -61,19 +62,19 @@ public sealed record DirectLlmServerOptions
     public Action<string>? Log { get; init; } = s => Console.Error.WriteLine(s);
 }
 
-/// <summary>OpenAI-compatible HTTP server over one <see cref="Engine"/>: a single inference worker owns the session
-/// (whose KV cache is reused across requests by common prefix) and serves queued requests one at a time.</summary>
+/// <summary>OpenAI- and Anthropic-compatible HTTP server over one model (<see cref="IEngineSource"/>, loaded already or
+/// on the first request that needs it): a single inference worker serves queued requests one at a time on the
+/// model's one session, whose KV cache is reused across requests by common prefix.</summary>
 public sealed class DirectLlmServer : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions Json = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
 
-    private readonly Engine _engine;
-    private readonly Session _session;
-    private readonly InferenceQueue<Session> _queue;
+    private readonly IEngineSource _source;
+    private readonly IDisposable? _ownedSource;
+    private readonly InferenceQueue<IEngineSource> _queue;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly HashSet<string>? _allowedHosts;
-    private readonly long _maxPromptBytes;
     private readonly long _created;
     private readonly ResponseStore _responses;
 
@@ -83,26 +84,29 @@ public sealed class DirectLlmServer : IAsyncDisposable
     /// <summary>Test hook: called before each generated delta is delivered (to inject failures mid-stream).</summary>
     internal Action<TextDelta>? TestDeltaHook { get; set; }
 
+    /// <summary>A server over an engine that is loaded already (the engine stays the caller's).</summary>
     public DirectLlmServer(Engine engine, DirectLlmServerOptions? options = null)
+        : this(new LoadedEngineSource(engine), options, owned: true)
     {
-        _engine = engine;
+    }
+
+    /// <summary>A server over <paramref name="source"/>, which stays the caller's: with a source that loads on demand
+    /// the server listens before the model is loaded, and the first request that needs the model loads it.</summary>
+    public DirectLlmServer(IEngineSource source, DirectLlmServerOptions? options = null)
+        : this(source, options, owned: false)
+    {
+    }
+
+    private DirectLlmServer(IEngineSource source, DirectLlmServerOptions? options, bool owned)
+    {
+        _source = source;
+        _ownedSource = owned ? source as IDisposable : null;
         Options = options ?? new DirectLlmServerOptions();
-        ModelId = Options.ModelAlias ?? Gguf.GgufFile.ModelName(engine.File.Path);
+        ModelId = Options.ModelAlias ?? source.ModelId ?? "none";
         _created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         _allowedHosts = AllowedHostSet(Options);
-
-        // No token is longer than the longest vocabulary entry, so a text with more UTF-8 bytes than this cannot fit
-        // in the context: such prompts are rejected before tokenizing.
-        int maxTokenBytes = 1;
-        for (int id = 0; id < engine.Tokenizer.VocabSize; id++)
-        {
-            maxTokenBytes = Math.Max(maxTokenBytes, engine.Tokenizer.TokenBytes(id).Length);
-        }
-        _maxPromptBytes = (long)engine.ContextSize * maxTokenBytes;
-
         _responses = new ResponseStore(Math.Max(0, Options.StoredResponses));
-        _session = engine.CreateSession();
-        _queue = new InferenceQueue<Session>(_session, Options.MaxQueue);
+        _queue = new InferenceQueue<IEngineSource>(source, Options.MaxQueue);
     }
 
     /// <summary>True if <paramref name="host"/> (a name or address, brackets optional) is a loopback host.</summary>
@@ -182,7 +186,8 @@ public sealed class DirectLlmServer : IAsyncDisposable
     {
         await using WebApplication app = Build();
         await app.StartAsync(ct).ConfigureAwait(false);
-        Options.Log?.Invoke($"Serving {ModelId} on http://{UrlHost(Options.Host)}:{Options.Port} (OpenAI API at /v1)");
+        Options.Log?.Invoke($"Serving {ModelId} on http://{UrlHost(Options.Host)}:{Options.Port} (OpenAI and Anthropic APIs at /v1)" +
+            (_source.State == EngineState.Unloaded ? "; the model loads on the first request" : ""));
         if (!IsLoopback(Options.Host) && Options.ApiKey == null)
         {
             Options.Log?.Invoke($"warning: listening on {Options.Host} without an API key; anyone who can reach this address can use the server (set --api-key)");
@@ -326,15 +331,34 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
     }
 
-    private Task Health(HttpContext ctx) => WriteJson(ctx, new JsonObject
+    /// <summary>/health never loads: without a loaded model the status says where it stands (unloaded, loading,
+    /// failed, no_model) and the device and memory are null.</summary>
+    private Task Health(HttpContext ctx)
     {
-        ["status"] = _engine.IsDeviceLost ? "recovering" : "ok",
-        ["model"] = ModelId,
-        ["device"] = _engine.DeviceSummary,
-        ["busy"] = _queue.Busy,
-        ["queued"] = _queue.Waiting,
-        ["memory"] = MemoryJson(_engine.MemoryStatus),
-    });
+        LoadedModel? m = _source.Current;
+        EngineState state = _source.State;
+        var health = new JsonObject
+        {
+            ["status"] = state switch
+            {
+                EngineState.Ready => m!.Engine.IsDeviceLost ? "recovering" : "ok",
+                EngineState.Unloaded => "unloaded",
+                EngineState.Loading => "loading",
+                EngineState.Failed => "failed",
+                _ => "no_model",
+            },
+            ["model"] = _source.ModelId is null ? null : ModelId,
+            ["device"] = m?.Engine.DeviceSummary,
+            ["busy"] = _queue.Busy,
+            ["queued"] = _queue.Waiting,
+            ["memory"] = MemoryJson(m?.Engine.MemoryStatus),
+        };
+        if (state == EngineState.Failed)
+        {
+            health["error"] = _source.LoadError;
+        }
+        return WriteJson(ctx, health);
+    }
 
     /// <summary>The memory report of /health (bytes; null = the signal is not available on this machine).</summary>
     internal static JsonObject? MemoryJson(MemoryStatus? m)
@@ -381,26 +405,45 @@ public sealed class DirectLlmServer : IAsyncDisposable
         };
     }
 
-    private Task Models(HttpContext ctx) => WriteJson(ctx, new JsonObject
+    /// <summary>/v1/models never loads: the model in use is listed (its details only once loaded); none, an empty list.</summary>
+    private Task Models(HttpContext ctx)
     {
-        ["object"] = "list",
-        ["data"] = new JsonArray(new JsonObject
+        var data = new JsonArray();
+        if (_source.ModelId is not null)
         {
-            ["id"] = ModelId,
-            ["object"] = "model",
-            ["created"] = _created,
-            ["owned_by"] = "directllm",
-            ["meta"] = new JsonObject
+            Engine? e = _source.Current?.Engine;
+            data.Add(new JsonObject
             {
-                ["architecture"] = _engine.Config.Architecture,
-                ["n_ctx"] = _engine.ContextSize,
-                ["n_ctx_train"] = _engine.Config.ContextLength,
-                ["n_vocab"] = _engine.Config.VocabSize,
-                ["n_layer"] = _engine.Config.LayerCount,
-                ["n_embd"] = _engine.Config.EmbeddingLength,
-            },
-        }),
-    });
+                ["id"] = ModelId,
+                ["object"] = "model",
+                ["created"] = _created,
+                ["owned_by"] = "directllm",
+                ["meta"] = e is null ? null : new JsonObject
+                {
+                    ["architecture"] = e.Config.Architecture,
+                    ["n_ctx"] = e.ContextSize,
+                    ["n_ctx_train"] = e.Config.ContextLength,
+                    ["n_vocab"] = e.Config.VocabSize,
+                    ["n_layer"] = e.Config.LayerCount,
+                    ["n_embd"] = e.Config.EmbeddingLength,
+                },
+            });
+        }
+        return WriteJson(ctx, new JsonObject { ["object"] = "list", ["data"] = data });
+    }
+
+    /// <summary>The loaded model, loading it if needed; no model or a failed load is a 503.</summary>
+    private async Task<LoadedModel> Model(CancellationToken ct)
+    {
+        try
+        {
+            return await _source.GetAsync(ct);
+        }
+        catch (ModelUnavailableException e)
+        {
+            throw new ApiException(503, e.Message, "server_error", e.Code);
+        }
+    }
 
     private async Task Tokenize(HttpContext ctx)
     {
@@ -425,11 +468,12 @@ public sealed class DirectLlmServer : IAsyncDisposable
         bool addSpecial = OpenAiRequest.GetBool(body, "add_special") ?? false;
         bool parseSpecial = OpenAiRequest.GetBool(body, "parse_special") ?? true;
         bool withPieces = OpenAiRequest.GetBool(body, "with_pieces") ?? false;
-        List<int> ids = _engine.Tokenizer.Encode(text, parseSpecial, addSpecial && _engine.Tokenizer.AddBos);
+        BpeTokenizer tok = (await Model(ctx.RequestAborted)).Engine.Tokenizer;
+        List<int> ids = tok.Encode(text, parseSpecial, addSpecial && tok.AddBos);
         var tokens = new JsonArray();
         foreach (int id in ids)
         {
-            tokens.Add(withPieces ? new JsonObject { ["id"] = id, ["piece"] = Piece(_engine.Tokenizer.TokenBytes(id)) } : JsonValue.Create(id));
+            tokens.Add(withPieces ? new JsonObject { ["id"] = id, ["piece"] = Piece(tok.TokenBytes(id)) } : JsonValue.Create(id));
         }
         await WriteJson(ctx, new JsonObject { ["tokens"] = tokens, ["count"] = ids.Count });
     }
@@ -454,8 +498,9 @@ public sealed class DirectLlmServer : IAsyncDisposable
         {
             throw ApiException.BadRequest("'tokens' is required", "tokens");
         }
-        List<int> ids = OpenAiRequest.ParseTokenIds(tokens, _engine.Tokenizer, "tokens");
-        await WriteJson(ctx, new JsonObject { ["content"] = _engine.Tokenizer.Decode(ids) });
+        BpeTokenizer tok = (await Model(ctx.RequestAborted)).Engine.Tokenizer;
+        List<int> ids = OpenAiRequest.ParseTokenIds(tokens, tok, "tokens");
+        await WriteJson(ctx, new JsonObject { ["content"] = tok.Decode(ids) });
     }
 
     private ApiException Busy(HttpContext ctx)
@@ -474,7 +519,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
     /// <summary>Awaits a generation job; on device loss queues the engine's recovery as a job of its own (so this
     /// request gets its 503 at once and later requests find a rebuilt device) and rethrows.</summary>
-    private async Task<T> RecoverOnDeviceLoss<T>(Task<T> job)
+    private async Task<T> RecoverOnDeviceLoss<T>(Engine engine, Task<T> job)
     {
         try
         {
@@ -484,7 +529,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
         {
             Options.Log?.Invoke($"error: GPU device lost ({e.Message}); recovering");
             // If the queue is full, the next request recovers lazily (Engine.EnsureReady) instead.
-            if (_queue.TryEnqueue((_, _) => Task.Run(() => _engine.RecoverDevice()), _shutdown.Token, out Task recovery))
+            if (_queue.TryEnqueue((_, _) => Task.Run(() => engine.RecoverDevice()), _shutdown.Token, out Task recovery))
             {
                 LastRecovery = recovery;
             }
@@ -494,25 +539,25 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
     private static ApiException ShuttingDown() => new(503, "The server is shutting down", "server_error", "shutting_down");
 
-    private Task Generate(HttpContext ctx, bool chat) => Serve(ctx, body =>
+    private Task Generate(HttpContext ctx, bool chat) => Serve(ctx, (body, m) =>
     {
         GenerationRequest req = chat
-            ? OpenAiRequest.ParseChat(body, _engine, Options, _maxPromptBytes)
-            : OpenAiRequest.ParseCompletion(body, _engine, Options, _maxPromptBytes);
+            ? OpenAiRequest.ParseChat(body, m.Engine, Options, m.MaxPromptBytes)
+            : OpenAiRequest.ParseCompletion(body, m.Engine, Options, m.MaxPromptBytes);
         return (req, new OpenAiCompletionWriter(ctx, ModelId, chat, req.IncludeUsage));
     });
 
-    private Task Responses(HttpContext ctx) => Serve(ctx, body =>
+    private Task Responses(HttpContext ctx) => Serve(ctx, (body, m) =>
     {
         ResponsesRequest r = ResponsesRequest.Parse(body, _responses);
-        GenerationRequest req = OpenAiRequest.BuildChat(r.Chat, _engine, Options, _maxPromptBytes);
-        return (req, new ResponsesWriter(ctx, ModelId, r, _responses, _engine.Tokenizer));
+        GenerationRequest req = OpenAiRequest.BuildChat(r.Chat, m.Engine, Options, m.MaxPromptBytes);
+        return (req, new ResponsesWriter(ctx, ModelId, r, _responses, m.Engine.Tokenizer));
     });
 
-    private Task Messages(HttpContext ctx) => Serve(ctx, body =>
+    private Task Messages(HttpContext ctx) => Serve(ctx, (body, m) =>
     {
         ChatInput input = MessagesRequest.Parse(body);
-        GenerationRequest req = OpenAiRequest.BuildChat(input, _engine, Options, _maxPromptBytes);
+        GenerationRequest req = OpenAiRequest.BuildChat(input, m.Engine, Options, m.MaxPromptBytes);
         return (req, new MessagesWriter(ctx, ModelId, req.Prompt.Count));
     });
 
@@ -521,7 +566,8 @@ public sealed class DirectLlmServer : IAsyncDisposable
     {
         JsonElement body = await ReadBody(ctx);
         ChatInput input = MessagesRequest.Parse(body, countOnly: true);
-        List<int> prompt = OpenAiRequest.BuildChat(input, _engine, Options, promptOnly: true).Prompt;
+        LoadedModel m = await Model(ctx.RequestAborted);
+        List<int> prompt = OpenAiRequest.BuildChat(input, m.Engine, Options, promptOnly: true).Prompt;
         await WriteJson(ctx, new JsonObject { ["input_tokens"] = prompt.Count });
     }
 
@@ -547,8 +593,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
     /// <summary>Runs one generation request: <paramref name="parse"/> turns the body into the request and the writer of
     /// its API; the job is queued, streamed or answered whole, and errors are mapped to statuses (or, once a stream
-    /// has started, to an error event).</summary>
-    private async Task Serve(HttpContext ctx, Func<JsonElement, (GenerationRequest Request, ReplyWriter Writer)> parse)
+    /// has started, to an error event). With the model loaded the body is parsed before queueing (so a bad request is
+    /// a 400 at once); otherwise the job loads the model first and parses after, while a streaming client gets its
+    /// headers and keep-alives.</summary>
+    private async Task Serve(HttpContext ctx, Func<JsonElement, LoadedModel, (GenerationRequest Request, ReplyWriter Writer)> parse)
     {
         // Cheap checks first: a full queue is rejected before the body is parsed and tokenized.
         if (_queue.IsFull)
@@ -560,32 +608,53 @@ public sealed class DirectLlmServer : IAsyncDisposable
             throw ShuttingDown();
         }
         JsonElement body = await ReadBody(ctx);
-        (GenerationRequest req, ReplyWriter writer) = parse(body);
+        if (_source.State == EngineState.NoModel)
+        {
+            await Model(ctx.RequestAborted); // throws no_model
+        }
+        LoadedModel? loaded = _source.Current;
+        (GenerationRequest Request, ReplyWriter Writer)? parsed = loaded is null ? null : parse(body, loaded);
+        bool stream = parsed?.Request.Stream ?? (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("stream", out JsonElement st) &&
+                                                  st.ValueKind == JsonValueKind.True);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, _shutdown.Token);
         CancellationToken ct = linked.Token;
 
         GenerationResult? result = null;
+        GenerationRequest? req = parsed?.Request;
+        ReplyWriter? writer = parsed?.Writer;
         var sw = Stopwatch.StartNew();
-        // A streaming job waits until the request thread has finished writing headers and keep-alives.
+        // A streaming job starts generating once the request thread has finished writing headers and keep-alives;
+        // it says when it is about to (after loading the model and parsing, if it had to).
+        var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Func<Session, CancellationToken, Task> work = req.Stream
-            ? async (session, jct) =>
+        Func<IEngineSource, CancellationToken, Task> work = async (_, jct) =>
+        {
+            LoadedModel m = loaded ?? await Model(jct);
+            if (req is null)
             {
-                await ready.Task.WaitAsync(jct);
-                result = await RecoverOnDeviceLoss(Stream(session, req, writer, jct));
+                (req, writer) = parse(body, m);
             }
-            : async (session, jct) => result = await RecoverOnDeviceLoss(
-                GenerationRunner.RunAsync(session, req, OnDelta(_ => ValueTask.CompletedTask), jct));
-        if (!_queue.TryEnqueue(work, ct, out Task done, out Task started))
+            if (stream)
+            {
+                begin.TrySetResult();
+                await ready.Task.WaitAsync(jct);
+                result = await RecoverOnDeviceLoss(m.Engine, Stream(m.Session, req, writer!, jct));
+            }
+            else
+            {
+                result = await RecoverOnDeviceLoss(m.Engine, GenerationRunner.RunAsync(m.Session, req, OnDelta(_ => ValueTask.CompletedTask), jct));
+            }
+        };
+        if (!_queue.TryEnqueue(work, ct, out Task done, out _))
         {
             throw Busy(ctx);
         }
 
         try
         {
-            if (req.Stream)
+            if (stream)
             {
-                await StartSse(ctx, started, ct);
+                await StartSse(ctx, Task.WhenAny(begin.Task, done), ct);
                 ready.TrySetResult();
             }
             await done;
@@ -618,7 +687,19 @@ public sealed class DirectLlmServer : IAsyncDisposable
             // The stream has started: the error becomes an SSE event. The connection may already be unusable.
             try
             {
-                await writer.StreamErrorAsync(error);
+                if (writer is not null)
+                {
+                    await writer.StreamErrorAsync(error);
+                }
+                else
+                {
+                    // The model could not be loaded, or the body not parsed, after the stream started.
+                    string text = IsAnthropic(ctx)
+                        ? "event: error\ndata: " + error.ToAnthropicJson().ToJsonString(Json) + "\n\n"
+                        : "data: " + error.ToJson().ToJsonString(Json) + "\n\n";
+                    await ctx.Response.WriteAsync(text, CancellationToken.None);
+                    await ctx.Response.Body.FlushAsync(CancellationToken.None);
+                }
             }
             catch (Exception)
             {
@@ -629,9 +710,9 @@ public sealed class DirectLlmServer : IAsyncDisposable
         GenerationStats s = result!.Stats;
         Options.Log?.Invoke($"{ctx.Request.Path}: prompt {s.PromptTokens} ({s.ReusedTokens} cached, {s.PrefillTokensPerSecond:F0} tok/s), " +
             $"generated {s.GeneratedTokens} ({s.DecodeTokensPerSecond:F1} tok/s), finish {result.FinishReason}, {sw.Elapsed.TotalSeconds:F1}s");
-        if (!req.Stream)
+        if (!stream)
         {
-            await WriteJson(ctx, writer.Response(result));
+            await WriteJson(ctx, writer!.Response(result));
         }
     }
 
@@ -644,7 +725,8 @@ public sealed class DirectLlmServer : IAsyncDisposable
         : inner;
 
     /// <summary>Sends the SSE headers right away, then a keep-alive comment every <see cref="DirectLlmServerOptions.KeepAliveInterval"/>
-    /// until the worker picks the job up, so clients and proxies see a live connection while it is queued.</summary>
+    /// until <paramref name="started"/> (the job is about to generate, or has ended), so clients and proxies see a
+    /// live connection while it is queued or loading the model.</summary>
     private async Task StartSse(HttpContext ctx, Task started, CancellationToken ct)
     {
         HttpResponse res = ctx.Response;
@@ -680,7 +762,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
     {
         CancelAll();
         await _queue.DisposeAsync().ConfigureAwait(false);
-        _session.Dispose();
+        _ownedSource?.Dispose();
         _shutdown.Dispose();
     }
 }

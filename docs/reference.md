@@ -47,7 +47,7 @@ $env:DLLM_SLOW_TESTS=1; dotnet test -c Release                    # everything, 
 ```
 dllm run       -m model.gguf [--system S] [--reasoning-effort off]   # interactive chat (/help lists its commands)
 dllm run       -m model.gguf -p "prompt" [-n 256] [--raw] [--json-schema s.json]  # one reply, then exit
-dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY]
+dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY] [--load-on-demand]
 dllm plan      -m model.gguf [--vram-limit 6G] [--ram-limit 16G]     # placement and estimated speed, without loading weights
 dllm inspect   -m model.gguf [--all]
 dllm calibrate [-m model.gguf] [--device gpu:N]                    # measure the cost model again; with -m also the SSD holding the model
@@ -162,6 +162,7 @@ The options say what to run and within what limits; the planner and the calibrat
 | `--allowed-host H` | Also accept this Host header (repeatable; `*` disables the check). |
 | `--max-queue N` | Requests that may wait before a 503 (default 16). |
 | `--cors` | Allow cross-origin requests from any origin. |
+| `--load-on-demand` | `serve`: listen at once and load the model on the first request that needs it (`/health` and `/v1/models` never load it). |
 | `--alias NAME` | Model id reported by the API (default: the file name). |
 
 The sampling and `--reasoning-effort` flags given to `serve` are defaults, field by field. Each request starts from the model's preset for its own thinking mode (text completions: not thinking), the flags replace the fields they set, and the request's own fields replace both. `--reasoning-effort` applies to requests that set neither `reasoning_effort` nor `enable_thinking`.
@@ -224,8 +225,8 @@ Tests only (`tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
 
 ## HTTP server
 Endpoints:
-- `GET /health`
-- `GET /v1/models`
+- `GET /health`: `status` (`ok`, `recovering` after device loss; with `--load-on-demand` also `unloaded`, `loading`, `failed` with an `error`, or `no_model`), `model`, `device`, `busy`, `queued`, `memory`. Never loads the model.
+- `GET /v1/models`: the model in use (its details in `meta` once loaded). Never loads the model.
 - `POST /v1/chat/completions`: SSE streaming, `reasoning_content` for thinking, `usage`, `stop`, `reasoning_effort` (`off`, `low`, `high`, `xhigh`; every model, levels as for `--reasoning-effort`) and its older switch `enable_thinking` (`false` with an effort other than `off` is a 400), `preserve_thinking` (Qwen4), all three at the top level or in `chat_template_kwargs`, and tool calling (below).
 - `POST /v1/completions`
 - `POST /v1/responses` (OpenAI Responses API, below); `GET` and `DELETE /v1/responses/{id}` for stored responses.
@@ -237,6 +238,7 @@ Defaults and behaviour:
 - **Sampling and length.** Request fields `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `repeat_last_n` (-1 = whole context), `seed` (negative = random) and `cache_prompt` (default true) apply over the `serve` defaults and the model's preset. `max_tokens` / `max_completion_tokens` default to the rest of the context.
 - **Binding and auth.** The server binds to 127.0.0.1. When a key is set, every endpoint except `/health` requires it as a bearer token (`Authorization: Bearer KEY`) or an `x-api-key: KEY` header (Anthropic clients).
 - **Queueing.** Requests run one at a time from a bounded queue (503 when it is full), and the KV prefix is reused across turns.
+- **Loading on demand** (`--load-on-demand`; in the library a `LazyEngineSource` passed to `DirectLlmServer`). The server listens before the model is loaded; the first request that needs it (a generation, `/v1/tokenize`, `/v1/detokenize`, `count_tokens`) loads it, and requests behind it wait for the same load. A streaming request gets its headers and keep-alives while it waits; a cancelled request does not cancel the load. A failed load is a 503 `model_load_failed` with the reason (an SSE error event once the stream started), and the next request tries again. Without a model in use (`LazyEngineSource(null, null)`, the GUI before a model is chosen) requests get 503 `no_model`.
 - **Device loss.** If the GPU device is lost, that request gets a 503 `device_lost` and the engine recovers before the next request.
 - **Memory.** `/health` has a `memory` object (null without a model governor), read without waiting for a running request. Bytes; `null` marks a signal this machine does not provide:
   - `vram_budget`, `vram_usage`, `non_local_usage`: DXGI, this process (accounting: demoted buffers stay in `vram_usage`).
