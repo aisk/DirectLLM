@@ -128,6 +128,10 @@ public sealed record TuningOptions
     /// <summary>The memory governor acts at step boundaries (reporting stays on either way).</summary>
     public bool MemoryGovernor { get; init; } = true;
 
+    /// <summary>RAM the memory governor leaves to other programs: the RAM expert arena shrinks while less is
+    /// available (<see cref="Memory.MemoryPolicy.RamReserve"/>).</summary>
+    public long RamReserve { get; init; } = 2L << 30;
+
     /// <summary>Read D3DKMTQueryStatistics (undocumented; used only after its layout check passes).</summary>
     public bool Kmt { get; init; } = true;
 

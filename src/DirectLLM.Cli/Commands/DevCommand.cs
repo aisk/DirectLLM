@@ -161,28 +161,73 @@ internal static class DevCommand
         return cmd;
     }
 
+    /// <summary>RAM a RAM hog always leaves available, whatever it is asked for: the machine must not run out.</summary>
+    private const ulong RamHogLeaves = 4UL << 30;
+
     private static Command Hog()
     {
-        var gib = new Option<double>("--gib") { Description = "GiB of VRAM to hold", Required = true };
+        var gib = new Option<double>("--gib") { Description = "GiB of VRAM to hold" };
+        var ramGib = new Option<double>("--ram-gib") { Description = "GiB of RAM to commit and touch (capped so 4 GiB stay available)" };
         var seconds = new Option<int>("--seconds") { Description = "Release after this many seconds (0 = until killed or Enter)" };
-        var cmd = new Command("hog", "Hold VRAM in this process at maximum residency priority (the other-process pressure test)")
+        var cmd = new Command("hog", "Hold VRAM (at maximum residency priority) and/or RAM in this process (the other-process pressure test)")
         {
-            CliOptions.Device, gib, seconds,
+            CliOptions.Device, gib, ramGib, seconds,
         };
         cmd.SetAction(r =>
         {
-            using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = CliOptions.ParseDevice(r.GetValue(CliOptions.Device)).Adapter ?? -1 });
-            using IDisposable held = device.HoldVideoMemory((ulong)(r.GetValue(gib) * (1UL << 30)));
-            VideoMemoryInfo v = device.QueryVideoMemory();
-            Console.WriteLine($"holding {r.GetValue(gib):F1} GiB of VRAM (pid {Environment.ProcessId}; DXGI usage " +
-                              $"{v.LocalUsage >> 20}/{v.LocalBudget >> 20} MiB)");
-            if (r.GetValue(seconds) > 0)
+            GpuDevice? device = null;
+            IDisposable? held = null;
+            var ram = new List<IntPtr>();
+            try
             {
-                Thread.Sleep(TimeSpan.FromSeconds(r.GetValue(seconds)));
+                if (r.GetValue(gib) > 0)
+                {
+                    device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = CliOptions.ParseDevice(r.GetValue(CliOptions.Device)).Adapter ?? -1 });
+                    held = device.HoldVideoMemory((ulong)(r.GetValue(gib) * (1UL << 30)));
+                    VideoMemoryInfo v = device.QueryVideoMemory();
+                    Console.WriteLine($"holding {r.GetValue(gib):F1} GiB of VRAM (pid {Environment.ProcessId}; DXGI usage " +
+                                      $"{v.LocalUsage >> 20}/{v.LocalBudget >> 20} MiB)");
+                }
+                if (r.GetValue(ramGib) > 0)
+                {
+                    SystemMemory.Info before = SystemMemory.Query();
+                    ulong want = (ulong)(r.GetValue(ramGib) * (1UL << 30));
+                    ulong cap = before.Available > RamHogLeaves ? before.Available - RamHogLeaves : 0;
+                    ulong bytes = Math.Min(want, cap);
+                    const ulong chunk = 256UL << 20;
+                    for (ulong done = 0; done < bytes; done += chunk)
+                    {
+                        // Committed private memory, every page touched: it is really taken from the free list.
+                        ulong n = Math.Min(chunk, bytes - done);
+                        IntPtr p = System.Runtime.InteropServices.Marshal.AllocHGlobal((nint)n);
+                        ram.Add(p);
+                        for (ulong o = 0; o < n; o += 4096)
+                        {
+                            System.Runtime.InteropServices.Marshal.WriteByte(p, (int)o, 1);
+                        }
+                    }
+                    SystemMemory.Info after = SystemMemory.Query();
+                    Console.WriteLine($"holding {bytes / (double)(1UL << 30):F1} GiB of RAM (pid {Environment.ProcessId}" +
+                                      (bytes < want ? $"; capped to leave {RamHogLeaves >> 30} GiB available" : "") +
+                                      $"; {after.Available / (double)(1UL << 30):F1} GiB available)");
+                }
+                if (r.GetValue(seconds) > 0)
+                {
+                    Thread.Sleep(TimeSpan.FromSeconds(r.GetValue(seconds)));
+                }
+                else
+                {
+                    Console.ReadLine();
+                }
             }
-            else
+            finally
             {
-                Console.ReadLine();
+                foreach (IntPtr p in ram)
+                {
+                    System.Runtime.InteropServices.Marshal.FreeHGlobal(p);
+                }
+                held?.Dispose();
+                device?.Dispose();
             }
         });
         return cmd;

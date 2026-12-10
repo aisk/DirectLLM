@@ -474,6 +474,103 @@ public class MemoryGovernorTests
         Assert.Equal(TimeSpan.FromSeconds(30), g.GrowQuiet(cache));
     }
 
+    // ------------------------------------------------------------------ RAM arena
+
+    /// <summary>An arena of 1 GiB slots with a floor of 2.</summary>
+    private sealed class FakeArena : IElasticMemory
+    {
+        private readonly int _slots;
+        public int Live;
+
+        public FakeArena(int slots)
+        {
+            _slots = slots;
+            Live = slots;
+        }
+
+        public bool Misses = true;
+
+        public string Name => "fake arena";
+        public MemoryTier Tier => MemoryTier.Ram;
+        public ulong Bytes => (ulong)Live * GiB;
+        public ulong MaxBytes => (ulong)Units * GiB;
+        public int LiveUnits => Live;
+        public int Units => _slots;
+        public ulong GrowBytes => Live < _slots ? GiB : 0;
+        public bool WantsMore => Misses;
+        public ElasticCheck DropDemoted(bool trustProbe) => throw new InvalidOperationException("RAM items are never probed");
+
+        public ulong Shrink(ulong bytes, string reason)
+        {
+            int n = Math.Min(Live - 2, (int)((bytes + GiB - 1) / GiB));
+            Live -= n;
+            return (ulong)n * GiB;
+        }
+
+        public ElasticGrow Grow() => new(Live++, 1, GiB);
+    }
+
+    private static MemorySnapshot Ram(double availableGib, double commitGib = 20) => Idle with
+    {
+        RamTotal = 32 * GiB,
+        RamAvailable = (ulong)(availableGib * GiB),
+        CommitAvailable = (ulong)(commitGib * GiB),
+    };
+
+    [Fact]
+    public void PolicyShrinksTheArenaAfterTwoLowSamplesOrOnLowCommit()
+    {
+        var p = new MemoryPolicy();
+        Assert.Equal(0UL, p.RamShrinkBytes(Ram(1.5), lowBefore: false)); // one low sample is not enough
+        Assert.Equal((ulong)(2.5 * GiB), p.RamShrinkBytes(Ram(1.5), lowBefore: true)); // back to 4 GiB available
+        Assert.Equal(0UL, p.RamShrinkBytes(Ram(3), lowBefore: true));
+        Assert.Equal(3 * GiB, p.RamShrinkBytes(Ram(8, commitGib: 1), lowBefore: false)); // commit headroom
+        Assert.Equal(0UL, p.RamShrinkBytes(new MemorySnapshot(), lowBefore: true)); // RAM unknown
+        // Larger reserve (debug key ram-reserve=6G): shrinks to 8 GiB available, grows above 10 + the step.
+        var r = new MemoryPolicy { RamReserve = 6 * GiB };
+        Assert.Equal(3 * GiB, r.RamShrinkBytes(Ram(5), lowBefore: true));
+        Assert.NotNull(r.GrowRefusal(MemoryTier.Ram, Ram(10.5), GiB));
+        Assert.Null(r.GrowRefusal(MemoryTier.Ram, Ram(11), GiB));
+        Assert.NotNull(r.GrowRefusal(MemoryTier.Ram, Ram(11, commitGib: 8), GiB));
+    }
+
+    [Fact]
+    public void GovernorShrinksTheArenaUnderRamPressureAndGrowsItBack()
+    {
+        var probe = new FakeProbe { Next = Ram(12) };
+        var clock = new Clock();
+        var log = new List<string>();
+        var g = new MemoryGovernor(probe, new MemoryPolicy(), log.Add, () => clock.Now);
+        var arena = new FakeArena(8);
+        g.Register(arena);
+        probe.Next = Ram(1);
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.Equal(8, arena.Live); // one low sample
+        clock.Advance(1);
+        g.OnStepBoundary();
+        Assert.Equal(5, arena.Live); // 3 GiB back: 4 GiB available
+        Assert.Contains("released 3.0 GiB of fake arena (RAM 1.0 GiB available", log[^1]);
+        probe.Next = Ram(0.5);
+        clock.Advance(1);
+        g.OnStepBoundary();
+        clock.Advance(1);
+        g.OnStepBoundary();
+        Assert.Equal(2, arena.Live); // the floor
+        // The other program exits: grows one step per interval after the quiet period, only with 6 GiB + the step free.
+        probe.Next = Ram(6.5);
+        clock.Advance(40);
+        g.OnStepBoundary();
+        Assert.Equal(2, arena.Live);
+        probe.Next = Ram(12);
+        clock.Advance(1);
+        g.OnStepBoundary();
+        Assert.Equal(3, arena.Live);
+        Assert.Contains("grew fake arena by slot 2", log[^1]);
+        Assert.Equal(1, g.Status().UnitsGrown);
+        Assert.Contains("3/8 slots", g.Status().Describe());
+    }
+
     // ------------------------------------------------------------------ residency priorities
 
     [Fact]

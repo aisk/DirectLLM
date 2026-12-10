@@ -14,6 +14,9 @@ namespace DirectLLM.Storage;
 /// free stack. Eviction takes the tail.</item>
 /// <item>Advisory reservations (prefetch) only take a free slot or an LRU tail whose last use is older than the
 /// stamp given, so a prefetch never evicts what the current step uses or just loaded on demand.</item>
+/// <item>Elastic: the address range of every slot is reserved once, and only the live slots [0, <see cref="LiveSlots"/>)
+/// are committed. <see cref="Shrink"/> retires slots from the high end (free or ready and unpinned ones only) and
+/// decommits them; <see cref="Grow"/> commits them again (the memory governor, docs/research/adaptive-memory.md 4.6).</item>
 /// </list>
 /// Thread safe (one lock): reader threads publish while the forward thread pins.</summary>
 public sealed unsafe class HostExpertArena : IDisposable
@@ -67,7 +70,15 @@ public sealed unsafe class HostExpertArena : IDisposable
         }
         _freeCount = slots;
         nuint bytes = (nuint)(SlotBytes * slots);
-        _memory = (byte*)VirtualAlloc(null, bytes, MemCommit | MemReserve, PageReadWrite);
+        _memory = (byte*)VirtualAlloc(null, bytes, MemReserve, PageReadWrite);
+        if (_memory != null && VirtualAlloc(_memory, bytes, MemCommit, PageReadWrite) == null)
+        {
+            int error = Marshal.GetLastWin32Error();
+            VirtualFree(_memory, 0, MemRelease);
+            _memory = null;
+            Marshal.SetLastPInvokeError(error);
+        }
+        _liveSlots = slots;
         if (_memory == null)
         {
             throw new OutOfMemoryException(
@@ -76,18 +87,104 @@ public sealed unsafe class HostExpertArena : IDisposable
         }
     }
 
+    /// <summary>Slots the arena was built with (its address range); <see cref="LiveSlots"/> are committed.</summary>
     public int Slots { get; }
+
+    private volatile int _liveSlots;
+
+    /// <summary>Slots in use: [0, LiveSlots) are committed and handed out, the rest were retired by
+    /// <see cref="Shrink"/>.</summary>
+    public int LiveSlots => _liveSlots;
 
     /// <summary>Slot stride (64-byte aligned).</summary>
     public long SlotBytes { get; }
 
-    public long Bytes => SlotBytes * Slots;
+    /// <summary>Committed bytes (the live slots).</summary>
+    public long Bytes => SlotBytes * _liveSlots;
+
+    /// <summary>Bytes of every slot (the reserved range).</summary>
+    public long MaxBytes => SlotBytes * Slots;
+
+    /// <summary>Retires up to <paramref name="slots"/> slots from the high end, never below <paramref name="floor"/>
+    /// live slots, and decommits their memory. A slot that is free or ready and unpinned is retired (its expert is
+    /// forgotten); the walk stops at the first pinned or loading slot, so less may be retired (the next check tries
+    /// again). Returns the slots retired.</summary>
+    public int Shrink(int slots, int floor)
+    {
+        lock (_sync)
+        {
+            int live = _liveSlots, target = Math.Max(Math.Max(floor, 0), live - Math.Max(slots, 0));
+            int s = live - 1;
+            for (; s >= target; s--)
+            {
+                if (_pins[s] > 0 || _state[s] == State.Loading)
+                {
+                    break;
+                }
+                if (_state[s] == State.Ready)
+                {
+                    Unlink(s);
+                    _slotOfKey[_keyOfSlot[s]] = -1;
+                    _keyOfSlot[s] = -1;
+                    _state[s] = State.Free;
+                    _scan[s] = false;
+                    Evictions++;
+                }
+                else
+                {
+                    // Free: take it off the free stack (order of the others kept).
+                    int at = Array.LastIndexOf(_free, s, _freeCount - 1, _freeCount);
+                    Array.Copy(_free, at + 1, _free, at, _freeCount - at - 1);
+                    _freeCount--;
+                }
+            }
+            int newLive = s + 1;
+            if (newLive == live)
+            {
+                return 0;
+            }
+            // Whole pages past the last live slot (the page the last live slot ends in stays committed).
+            long from = PageUp(newLive * SlotBytes), to = PageUp(live * SlotBytes);
+            if (to > from && !VirtualFree(_memory + from, (nuint)(to - from), MemDecommit))
+            {
+                throw new InvalidOperationException($"cannot decommit expert arena memory (error {Marshal.GetLastWin32Error()})");
+            }
+            _liveSlots = newLive;
+            return live - newLive;
+        }
+    }
+
+    /// <summary>Commits up to <paramref name="slots"/> retired slots again (from the high end of the live range); they
+    /// are free, handed out before the others. Returns the slots added (0 when the commit failed: no commit headroom).</summary>
+    public int Grow(int slots)
+    {
+        lock (_sync)
+        {
+            int live = _liveSlots, newLive = Math.Min(Slots, live + Math.Max(slots, 0));
+            if (newLive == live)
+            {
+                return 0;
+            }
+            if (VirtualAlloc(_memory + live * SlotBytes, (nuint)((newLive - live) * SlotBytes), MemCommit, PageReadWrite) == null)
+            {
+                return 0;
+            }
+            for (int s = newLive - 1; s >= live; s--)
+            {
+                _free[_freeCount++] = s;
+            }
+            _liveSlots = newLive;
+            return newLive - live;
+        }
+    }
+
+    private static long PageUp(long bytes) => (bytes + 4095) & ~4095L;
 
     public int KeyCount => _slotOfKey.Length;
 
     public byte* Slot(int slot)
     {
-        if ((uint)slot >= (uint)Slots)
+        if ((uint)slot >= (uint)_liveSlots)
         {
             throw new ArgumentOutOfRangeException(nameof(slot));
         }
@@ -102,7 +199,7 @@ public sealed unsafe class HostExpertArena : IDisposable
         {
             lock (_sync)
             {
-                return Slots - _freeCount;
+                return _liveSlots - _freeCount;
             }
         }
     }
@@ -414,7 +511,8 @@ public sealed unsafe class HostExpertArena : IDisposable
         }
     }
 
-    private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemRelease = 0x8000, PageReadWrite = 0x04;
+    private const uint MemCommit = 0x1000, MemReserve = 0x2000, MemDecommit = 0x4000, MemRelease = 0x8000,
+        PageReadWrite = 0x04;
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern void* VirtualAlloc(void* address, nuint size, uint type, uint protect);

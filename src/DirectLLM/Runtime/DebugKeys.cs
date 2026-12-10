@@ -81,6 +81,8 @@ public static class DebugKeys
             { Apply = (t, v) => t with { ShowTop = Int(v, 0) } },
         new("memory-governor", "on / off", "on", "the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on")
             { Apply = (t, v) => t with { MemoryGovernor = Bool(v) }, IsFlag = true },
+        new("ram-reserve", "size", "2G", "RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with 4 GiB more free")
+            { Apply = (t, v) => t with { RamReserve = Size(v) } },
         new("kmt", "on / off", "on", "read D3DKMTQueryStatistics (undocumented; used only after its layout check passes)")
             { Apply = (t, v) => t with { Kmt = Bool(v) }, IsFlag = true },
         new("hc-fused", "on / off", "on", "Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches")

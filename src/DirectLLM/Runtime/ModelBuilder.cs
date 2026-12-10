@@ -482,6 +482,7 @@ public static class ModelBuilder
             governor = new MemoryGovernor(new WindowsMemoryProbe(device, kmt: po.Kmt), new MemoryPolicy
             {
                 Enabled = po.MemoryGovernor,
+                RamReserve = (ulong)po.RamReserve,
                 PhysicalFreeFloor = Math.Min(report.Hardware.VramMargin, 512UL << 20),
             }, log);
             MemorySnapshot loaded = governor.Status().Snapshot;
@@ -502,6 +503,10 @@ public static class ModelBuilder
                     log($"warning: {cacheMemory.Units - cacheMemory.LiveUnits} expert-cache pages were placed in " +
                         "system memory and were dropped");
                 }
+            }
+            if (store is not null)
+            {
+                governor.Register(new ExpertArenaMemory(store, ExpertStore.MinSlots(config)));
             }
             foreach (string warning in GpuModel.LoadWarnings(gpu.Weights.Requests, requestList,
                          gpu.Weights.ReservedBytes, plannedArena, usage, budget))
@@ -598,7 +603,7 @@ public static class ModelBuilder
     /// switches (null: the defaults).</summary>
     public static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
         Func<CpuBackend, ExpertStore?>? createStore = null, CpuTuning? tuning = null, AttentionTuning? attention = null,
-        SpeculativeOptions? speculative = null, Action<string>? log = null)
+        SpeculativeOptions? speculative = null, Action<string>? log = null, MemoryPolicy? memory = null)
     {
         IModelArchitecture arch = ModelArchitectures.Of(config);
         var backend = new CpuBackend(config, threads, tuning, attention);
@@ -617,8 +622,12 @@ public static class ModelBuilder
             {
                 built.Add(mtp);
             }
-            // RAM only: a CPU model has nothing the governor shrinks yet, but its status reports the RAM signals.
-            var governor = new MemoryGovernor(new WindowsMemoryProbe(null), new MemoryPolicy(), _ => { });
+            // RAM only: the host expert arena is the one item a CPU model can shrink.
+            var governor = new MemoryGovernor(new WindowsMemoryProbe(null), memory ?? new MemoryPolicy(), log ?? (_ => { }));
+            if (store is not null)
+            {
+                governor.Register(new ExpertArenaMemory(store, ExpertStore.MinSlots(config)));
+            }
             IDisposable[] owned = store is not null ? [governor, store, backend] : [governor, backend];
             return new Transformer(config, arch.CreateEmbedding(b), attn, ffn, head, maxBatch, owned)
             {
@@ -673,7 +682,11 @@ public static class ModelBuilder
             return plan.ExpertSource == ExpertSource.Arena
                 ? CreateStore(file, config, plan, options.Tuning, cpu, log)
                 : null;
-        }, options.Tuning.Cpu, options.Tuning.Attention, options.Speculative, log);
+        }, options.Tuning.Cpu, options.Tuning.Attention, options.Speculative, log, new MemoryPolicy
+        {
+            Enabled = options.Tuning.MemoryGovernor,
+            RamReserve = (ulong)options.Tuning.RamReserve,
+        });
     }
 
     /// <summary>Whether a build with <paramref name="options"/> loads the MTP draft head: the model has an MTP layer,
