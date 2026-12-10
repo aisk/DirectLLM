@@ -41,7 +41,7 @@ public sealed partial class GpuKernels
         KernelId.QsaSelect => _gpu.GetKernel("qsa_select.hlsl"),
         KernelId.PleGate => _gpu.GetKernel("ple_gate.hlsl"),
         KernelId.PleConv => _gpu.GetKernel("ple_conv.hlsl", Defines(("K", k.A), ("DIL", k.B), ("ROUND", k.C))),
-        _ => throw new ArgumentOutOfRangeException(nameof(k)),
+        _ => BuildVision(k),
     };
 
     private static uint Bits(float f) => BitConverter.SingleToUInt32Bits(f);

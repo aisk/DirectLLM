@@ -25,8 +25,12 @@ public static class ModelBuilder
         /// <summary>The vision encoder's host memory (<see cref="ModelInventory.VisionBytes"/>).</summary>
         public ulong VisionBytes { get; init; }
 
+        /// <summary>The vision encoder's VRAM on the GPU (<see cref="ModelInventory.VisionVramBytes"/>).</summary>
+        public ulong VisionVramBytes { get; init; }
+
         /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
-        public ModelInventory Inventory(GgufFile file) => ModelInventory.FromGguf(file) with { VisionBytes = VisionBytes };
+        public ModelInventory Inventory(GgufFile file) =>
+            ModelInventory.FromGguf(file) with { VisionBytes = VisionBytes, VisionVramBytes = VisionVramBytes };
 
         /// <summary>DXGI adapter index; -1 = first hardware adapter.</summary>
         public int AdapterIndex { get; init; } = -1;

@@ -82,8 +82,13 @@ public sealed record ModelInventory
     public ulong PleTableBytes { get; init; }
 
     /// <summary>Host memory of the vision encoder (<see cref="Vision.VisionModel.PlanBytes"/>): the mmproj weights
-    /// and the activations of the largest image; 0 without an mmproj. The encoder runs on the CPU.</summary>
+    /// and the activations of the largest image; 0 without an mmproj. Counted whether the encoder runs on the CPU or
+    /// the GPU (the GPU encoder falls back to the CPU when it cannot be built).</summary>
     public ulong VisionBytes { get; init; }
+
+    /// <summary>VRAM of the vision encoder on the GPU (<see cref="Vision.GpuVisionEncoder.VramBytes"/>): its weights and
+    /// the activations of the largest image; 0 without an mmproj or when the GPU kernels do not cover it.</summary>
+    public ulong VisionVramBytes { get; init; }
 
     /// <summary>VRAM of <paramref name="sessions"/> sessions' state for the first <paramref name="layers"/> layers
     /// (see <see cref="SessionBytes(int, int)"/>).</summary>
