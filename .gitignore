@@ -483,4 +483,5 @@ $RECYCLE.BIN/
 .claude/settings.local.json
 
 # Claude Code local state
-.claude/
+.claude/*
+!.claude/skills/
