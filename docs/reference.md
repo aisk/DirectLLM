@@ -47,22 +47,23 @@ $env:DLLM_SLOW_TESTS=1; dotnet test -c Release                    # everything, 
 dllm run       -m model.gguf [--system S] [--reasoning-effort off]   # interactive chat (/help lists its commands)
 dllm run       -m model.gguf -p "prompt" [-n 256] [--raw]             # one reply, then exit
 dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY]
-dllm plan      -m model.gguf [--hog 8] [--ram-budget 8G]   # placement and estimated speed, without loading weights
+dllm plan      -m model.gguf [--vram-limit 6G] [--ram-limit 16G]     # placement and estimated speed, without loading weights
 dllm inspect   -m model.gguf [--all]
-dllm calibrate [-m model.gguf]                             # measure the cost model; with -m also the SSD holding the model
+dllm calibrate [-m model.gguf] [--device gpu:N]                    # measure the cost model again; with -m also the SSD holding the model
 ```
 
 Developer tools, hidden from `dllm --help` (`dllm dev` lists them):
 ```
+dllm dev keys     [--markdown]                                     # the debug keys of --debug key=value and DLLM_DEBUG
 dllm dev tokenize -m model.gguf -p "text" [--ids] [--no-parse-special]
-dllm dev parity   -m model.gguf --kl-base file [--chunks N]   # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
-dllm dev memory   [--probe-gib N] [--watch S]                 # the memory signals (DXGI, PDH, D3DKMT, RAM); with --probe-gib, N 1 GiB buffers and their read bandwidth
-dllm dev hog      --gib G [--seconds S]                       # hold G GiB of VRAM in a second process until killed (pressure tests)
+dllm dev parity   -m model.gguf --kl-base file [--chunks N]          # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
+dllm dev memory   [--probe-gib N] [--watch S] [--device gpu:N]     # the memory signals (DXGI, PDH, D3DKMT, RAM); with --probe-gib, N 1 GiB buffers and their read bandwidth
+dllm dev hog      --gib G [--seconds S] [--device gpu:N]           # hold G GiB of VRAM in a second process until killed (pressure tests)
 ```
 
 The chat (`dllm run` without `-p`):
 ```
-Qwen3 0.6B Instruct (qwen3) · ctx 4096 · loaded in 1.3s
+Qwen3 0.6B Instruct (qwen3) · ctx 32768 · loaded in 1.3s
 gpu: 28/28 layers on AMD Radeon RX 6800 + output head · VRAM 0.7 GiB, RAM 0.8 GiB
 Type a message, or /help for commands. """ starts a multi-line block; Ctrl+C stops a reply.
 
@@ -83,8 +84,10 @@ Okay, the user is asking what 2 plus 3 is. ... 2 plus 3 equals 5.
 
 With `-p` the reply goes to stdout the same way, and the full statistics line to stderr (with `--verbose` also the expert-cache total and the memory lines). When stdout is redirected, only the answer is written there unless `--show-thinking` says otherwise, so `dllm run -m m.gguf -p "..." > answer.txt` gets just the answer.
 
+Calibration: the planner's cost model (GPU, CPU, PCIe and SSD rates, sync costs) is measured once per adapter, driver, CPU and thread count and cached under `%LOCALAPPDATA%\DirectLLM\calibration`. `run`, `serve` and `plan` measure it on first use (a few seconds, printed as `Calibrating ...`); `dllm calibrate` measures again.
+
 Memory reporting:
-- `dllm plan` prints the VRAM budget, the physically free VRAM (the card minus what all processes use), the usable VRAM and the bound that set it: `bound by the DXGI budget`, `bound by physically free - 816 MiB margin` (another program holds memory) or the VRAM limit. The plan's `GPU:` line repeats the bound.
+- `dllm plan` prints the VRAM budget, the physically free VRAM (the card minus what all processes use), the usable VRAM and the bound that set it: `bound by the DXGI budget`, `bound by physically free - 816 MiB margin` (another program holds memory) or `--vram-limit`, and the free RAM with `--ram-limit` when one is set. The plan's `GPU:` line repeats the bound; the `Context:` line gives the context and why (auto, max, or a count clamped to the model), the `Prefill batch:` line the batch the plan chose.
 - `dllm run --verbose` prints three `memory:` lines after loading and after a `-p` reply (`serve` after loading), and `/stats` in the chat prints them with the KV and expert-cache totals:
   ```
   memory: DXGI 12.9/14.9 GiB budget, non-local 0.1 GiB; adapter 13.4/16.0 GiB used by all processes (2.5 GiB physically free); ours 12.9 GiB dedicated + 0.1 GiB shared; demoted 0.0 GiB; RAM 23.2/31.9 GiB free, commit headroom 14.6 GiB, working set 1.0 GiB
@@ -95,34 +98,26 @@ Memory reporting:
 
 ## Options
 
-**Device and placement.** `run`, `serve`, `plan` and `dev parity` take all of these. The ones marked "plan" change the plan.
+The options say what to run and within what limits; the planner and the calibration choose how (layers, expert placement, batch, DirectML attention, the prefill stream). The mechanisms can still be forced with [debug keys](#debug-keys).
+
+**Load.** `run`, `serve`, `plan` and `dev parity` take all of these.
 
 | Option | Meaning |
 |---|---|
-| `--backend auto\|cpu\|gpu` | Where to run. Auto picks the GPU when there is one, and for MoE models only when the plan says it is faster. With `cpu`, `plan` prints the CPU-only plan (plan). |
-| `-ngl`, `--gpu-layers N` | Layers on the GPU, counted from the first. -1 means as many as fit (plan). |
-| `--adapter N` | DXGI adapter index. -1 means the first hardware GPU (plan). |
-| `--hog GiB` | Occupy this much VRAM first, to simulate a smaller card (plan). |
-| `--experts auto\|resident\|cache\|cpu` | Where the MoE experts of GPU layers live (plan). |
-| `--expert-slots N` | Cap on VRAM expert cache slots. 0 means as many as fit (plan). |
-| `--miss cpu\|upload` | Expert cache misses in decode. Default `cpu` (plan). |
-| `--prefill-miss cpu\|upload` | Expert cache misses in prefill. Default `upload`. |
-| `--expert-source auto\|mmap\|arena` | Host copy of the experts: the mmap (page cache), or a RAM arena over unbuffered SSD reads. Auto uses the arena when the experts don't fit comfortably in free RAM (plan). |
-| `--ram-budget SIZE` | Size of the RAM arena (`4G`, `512M`). Implies the arena (plan). |
-| `--prefetch auto\|on\|off` | Read the next layer's predicted experts ahead into the arena. Auto enables it only on SSDs calibrated at 2 GB/s or more. |
-| `--dml-attention auto\|on\|off` | Prefill attention over long contexts (batches whose keys reach 1536) through DirectML MultiheadAttention, 1.1-1.7x faster prompt processing from 2K to 8K context. Auto reserves its VRAM only when the plan has some to spare (weights first); on reserves it even at the cost of GPU layers. |
-| `--prefill-stream auto\|on\|off` | Prefill batches of a partial offload's CPU layers run on the GPU, with their weights streamed per layer over PCIe, when the calibrated cost model says that is faster for the batch (8B on the dev machine: 12+ tokens); several times faster prompt processing on small cards. Auto reserves VRAM for a quarter of a layer plus a context-size KV buffer (55 MiB for Qwen3-8B at 4K) when it fits, or when the prefill gain of a typical turn outweighs the decode loss of the GPU layer it costs; not on integrated (UMA) GPUs. On forces it. |
-
+| `-m`, `--model PATH` | The GGUF model. |
+| `-c`, `--context auto\|max\|N` | Context per session, in tokens (`8192`, `32K`). Default `auto`: the largest context from 4096 up to the model's trained length, at most 32768, whose plan keeps the GPU layers, the output head, the expert mode and DirectML attention of the plan at 4096 and whose estimated decode speed stays within 10% of it (on the CPU: whose KV cache fits in a quarter of the free RAM). `max`: the model's trained length. `N`: a requirement; above the trained length it is clamped, with a warning. The context is fixed when the model loads; a device rebuild keeps it. |
+| `--device auto\|cpu\|gpu\|gpu:N` | Where to run. `auto` picks the GPU when there is one, and for MoE models only when the plan says it is faster; `gpu:N` is DXGI adapter N (high-performance order), `gpu` the first hardware adapter. With `cpu`, `plan` prints the CPU-only plan. |
+| `--vram-limit SIZE` | VRAM to use at most (`6G`, `512M`). The plan takes the smaller of this and what is free; the memory governor only shrinks below the plan, so the limit holds while running. Unlike `--debug hog-vram`, it occupies nothing. |
+| `--ram-limit SIZE` | RAM to count on for weights read on the host. When the MoE experts the host reads do not fit under it, they go through a RAM arena sized from what the limit leaves (unbuffered SSD reads); the dense weights of CPU layers stay in the OS page cache, so for them the limit is a planning input and a warning in the plan, not an enforced cap. |
+| `-t`, `--threads N` | CPU threads (default: physical cores). |
 | `--speculative auto\|on\|off` | Speculative decoding with the model's multi-token-prediction (MTP) layer: each decode step drafts tokens with it and verifies them in one pass. The output is the same as without it (greedy: token for token). Auto turns it on where it measured faster: Qwen4 decoding on the CPU. On the GPU the draft layer (on the CPU) and the larger verify batch cost more than they save. Models without an MTP layer ignore it. |
 | `--speculative-depth N` | Drafts per step, 1 to 3 (0: the model's default, 1). |
+| `--debug key=value` | Force a mechanism the planner or the calibration chooses (repeatable; see [Debug keys](#debug-keys)). |
 
-**Run and serve.** The context, batch and thread options also apply to `plan` and `dev parity` where they make sense.
+**Run and serve.**
 
 | Option | Meaning |
 |---|---|
-| `-c`, `--ctx N` | Context size in tokens (default 4096). |
-| `-b`, `--batch N` | Prefill batch size (default 256). |
-| `-t`, `--threads N` | CPU threads (default: physical cores). |
 | `--temperature`, `--top-k`, `--top-p`, `--presence-penalty`, `--seed` | Sampling. Each flag left out keeps the model card's value for thinking on or off: Qwen3 temperature 0.6 / top-p 0.95 / top-k 20 thinking, 0.7 / 0.8 / 20 not; Qwen3.5 1.0 / 0.95 / 20 thinking and 0.7 / 0.8 / 20 not, both with presence penalty 1.5; Qwen4 1.0 / 0.95 / 20 thinking, 0.7 / 0.8 / 20 with presence penalty 1.5 not thinking. The seed is random by default. Min-p, repeat and frequency penalties are server request fields only. |
 | `--reasoning-effort off\|low\|high\|xhigh` | Thinking. `off` disables it (an empty think block); the default is the model's (thinking on; Qwen4: high). Qwen4 takes the level (the template's "Reasoning effort is set to ..." line); Qwen3 and Qwen3.5 only think or not, so `low`, `high` and `xhigh` mean thinking on. |
 
@@ -136,7 +131,6 @@ Memory reporting:
 | `-v`, `--verbose` | Print the placement, upload and memory details while loading (instead of the two-line summary), and after a `-p` reply. |
 | `-n`, `--max-tokens N` | Most tokens per reply. Default: no limit; a reply ends at the end of the turn or when the context is full. |
 | `--raw` | Complete the prompt as plain text, without the chat template, with the model's non-thinking sampling (needs `-p`). |
-| `--show-top N` | Print the top N candidates after the prompt (debug; needs `-p`). |
 
 **Serve only.**
 
@@ -151,32 +145,55 @@ Memory reporting:
 
 The sampling and `--reasoning-effort` flags given to `serve` are defaults, field by field. Each request starts from the model's preset for its own thinking mode (text completions: not thinking), the flags replace the fields they set, and the request's own fields replace both. `--reasoning-effort` applies to requests that set neither `reasoning_effort` nor `enable_thinking`.
 
-## Environment variables
-Every variable is read once, by `EnvKnobs` (`src/DirectLLM/Runtime/EnvKnobs.cs`). This table copies `EnvKnobs.All`.
+### Debug keys
+`--debug key=value` (repeatable, or comma-separated: `--debug experts=cpu,expert-slots=64`) forces a mechanism the planner, the calibration or a fixed default would choose; for experiments, benchmarks and bug reports, not for normal use. `DLLM_DEBUG=key=value,...` sets the same keys for every command; a `--debug` flag wins over it. An on/off key given without a value means on (`--debug trace`). Sizes need a unit (`12G`, `512M`). An unknown key or a bad value is a parse error. `dllm dev keys` prints this table from the code (`DebugKeys.All`, `src/DirectLLM/Runtime/DebugKeys.cs`):
 
-| Variable | Type | Default | Effect |
+| Key | Values | Default | Effect |
 |---|---|---|---|
-| `DLLM_PROFILE` | flag (=1) | off | CPU section timing, printed after `dllm run`; also per-kernel GPU regions unless `DLLM_PROFILE_GPU=0` |
-| `DLLM_PROFILE_GPU` | flag (=0 turns off) | on | with `DLLM_PROFILE=1`: per-kernel GPU regions (their barriers serialize the GPU) |
-| `DLLM_GPU_DECODE_LAYERS_PER_SUBMIT` | int > 0 | 4 | layers recorded per GPU submission for batches under 16 tokens |
-| `DLLM_GPU_FRAMES` | int >= 2 | 8 | command allocators in flight |
-| `DLLM_GPU_FRAME_SPIN_US` | long >= 0 | 500 | microseconds to spin on a frame fence before blocking |
-| `DLLM_GPU_COMPUTE_UNITS` | int > 0 | 60 | compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes |
-| `DLLM_DML_ATTENTION` | auto / on / off / int > 0 | unset | the mode when --dml-attention is auto (the flag wins); a number = on, with that minimum key count |
-| `DLLM_PREFILL_STREAM_MIN_TOKENS` | int > 0 | unset | prefill stream: stream batches of at least this many tokens instead of the cost decision |
-| `DLLM_EXPERT_PER_LAYER` | 1 / 0 | auto | force per-layer (1) or global (0) LRU partitions of the VRAM expert cache |
-| `DLLM_EXPERT_IO` | "buffered" | unbuffered | expert arena SSD reads through the OS page cache |
-| `DLLM_MEMORY_GOVERNOR` | flag (=0 turns off) | on | the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on |
-| `DLLM_KMT` | flag (=0 turns off) | on | read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
-| `DLLM_CPU_PREFETCH` | flag (=0 turns off) | on | CPU decode: idle threads prefetch the next step's weights (and the next layer's predicted CPU experts) into the CPU caches |
-| `DLLM_HC_FUSED` | flag (=0 turns off) | on | Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches |
-| `DLLM_TRACE` | flag (=1) | off | `dllm run`: print hidden-state checksums of every block |
-| `DLLM_API_KEY` | string | none | `dllm serve`: bearer token when `--api-key` is not given |
-| `DLLM_SLOW_TESTS` | flag (=1) | off | tests: run the slow model parity tests |
-| `DLLM_NO_GPU` | flag (=1) | off | tests: skip the GPU tests |
-| `DLLM_MODELS_DIR` | path | `d:\downloads` | tests: directory of the GGUF test models |
-| `DLLM_LLAMA_BIN` | path | (dev machine) | tests: llama.cpp binaries for reference logits (else `llama.cpp\build\bin` next to the repository or a parent folder) |
-| `DLLM_REQUIRE_TEST_MODELS` | flag (=1) | off | tests: fail instead of skip when a generated test model (`tools\gen-test-models.ps1`) is missing |
+| `gpu-layers` | auto / N | auto | layers on the GPU, from the first (0: CPU only); auto = as many as fit |
+| `hog-vram` | size | 0 | occupy this much VRAM before planning and loading, to simulate a smaller card (it really holds the memory, so Windows demotes as on that card; --vram-limit only plans) |
+| `experts` | auto / resident / cache / cpu | auto | where the MoE experts of GPU layers live |
+| `expert-slots` | N | 0 | cap on VRAM expert cache slots (0 = as many as fit) |
+| `decode-miss` | cpu / upload | cpu | expert cache misses in decode: compute on the CPU or upload |
+| `prefill-miss` | cpu / upload | upload | expert cache misses in prefill |
+| `expert-source` | auto / mmap / arena | auto | host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads; auto uses the arena when the experts do not fit comfortably in free RAM |
+| `expert-arena` | size | auto | size of the RAM expert arena (selects the arena; simulates a machine with less RAM) |
+| `expert-lru` | auto / layer / global | auto | per-layer or global LRU partitions of the VRAM expert cache |
+| `expert-io` | unbuffered / buffered | unbuffered | expert arena SSD reads bypass the OS page cache, or go through it |
+| `ssd-prefetch` | auto / on / off | auto | read the next layer's predicted experts from the SSD into the arena ahead of decode; auto: on SSDs calibrated at 2 GB/s or more |
+| `cpu-warm` | on / off | on | CPU decode: idle threads warm the CPU caches with the next step's weights and predicted experts |
+| `dml-attention` | auto / on / off | auto | prefill attention over long contexts through DirectML; auto reserves its VRAM only when the plan has some to spare, on even at the cost of GPU layers |
+| `dml-attention-min-keys` | N | 1536 | smallest key count (pos0 + n) of a prefill batch that uses DirectML attention |
+| `prefill-stream` | auto / on / off | auto | prefill of a partial offload's CPU layers on the GPU, streaming their weights; auto when the cost model says it pays |
+| `prefill-stream-min-tokens` | N | 0 | stream exactly the prefill batches of at least N tokens instead of the cost decision (0 = the cost decision) |
+| `prefill-batch` | auto / N | auto | tokens per prefill step; auto: the GPU plan picks the largest of 512, 256 and 128 that costs no GPU layer and at most 2% of the decode estimate, the CPU uses 256 |
+| `gpu-frames` | N | 8 | GPU command allocators in flight (at least 2) |
+| `gpu-frame-spin-us` | N | 500 | microseconds to spin on a frame fence before blocking |
+| `gpu-layers-per-submit` | N | 4 | layers recorded per GPU submission for batches under 16 tokens |
+| `gpu-compute-units` | auto / N | auto | compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes; auto: from a table of known adapters, else 60 |
+| `profile` | off / cpu / all | off | dllm run: section timing after the reply; all adds per-kernel GPU regions (their barriers serialize the GPU) |
+| `trace` | on / off | off | dllm run: print the hidden-state checksums of every block |
+| `show-top` | N | 0 | dllm run -p: print the top N candidates after the prompt |
+| `memory-governor` | on / off | on | the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on |
+| `kmt` | on / off | on | read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
+| `hc-fused` | on / off | on | Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches |
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `DLLM_API_KEY` | `dllm serve`: bearer token when `--api-key` is not given. |
+| `DLLM_DEBUG` | Debug keys for every command, `key=value,...` (see [Debug keys](#debug-keys)). |
+
+Tests only (`tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
+
+| Variable | Default | Effect |
+|---|---|---|
+| `DLLM_SLOW_TESTS` | off | `1`: run the slow model parity tests |
+| `DLLM_NO_GPU` | off | `1`: skip the GPU tests |
+| `DLLM_MODELS_DIR` | `d:\downloads` | directory of the GGUF test models |
+| `DLLM_LLAMA_BIN` | (dev machine) | llama.cpp binaries for reference logits (else `llama.cpp\build\bin` next to the repository or a parent folder) |
+| `DLLM_REQUIRE_TEST_MODELS` | off | `1`: fail instead of skip when a generated test model (`tools\gen-test-models.ps1`) is missing |
 
 ## HTTP server
 Endpoints:
@@ -220,12 +237,12 @@ print(r.choices[0].finish_reason, r.choices[0].message.tool_calls)
 
 ## Library
 ```csharp
-using var engine = Engine.Load(@"d:\downloads\Qwen3-8B-Q4_K_M.gguf", new EngineOptions { ContextSize = 4096 });
+using var engine = Engine.Load(@"d:\downloads\Qwen3-8B-Q4_K_M.gguf", new EngineOptions { Context = 8192, VramLimit = 6L << 30 });
 using var session = engine.CreateSession();
 await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
-`EngineOptions.Placement` (`PlacementOptions`) holds the device and tier options; `EngineOptions.GpuLayers` and the other placement properties forward to it, so set `Placement` first in an initializer (after them it throws). `Engine.Plan(path, options)` returns the plan without loading the weights.
+`EngineOptions` holds the goals and limits, as the CLI options: `Context` (`ContextSize.Auto` by default, `ContextSize.Max`, or a count; an `int` converts), `Device` and `AdapterIndex`, `VramLimit`, `RamLimit`, `Threads`, `Sessions` (KV reserved for that many sessions), `Speculative`. `EngineOptions.Tuning` (`TuningOptions`) holds the mechanism overrides, one property per debug key; its defaults leave every decision to the planner, and `DebugKeys.Apply` fills it from `key=value` strings. `engine.ContextSize` is the context the load resolved. `Engine.Plan(path, options)` returns the plan without loading the weights.
 
 ## Layout
 - `src/DirectLLM`: the engine.

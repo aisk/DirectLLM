@@ -43,8 +43,8 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 - **模型能放进内存时**，磁盘只影响加载速度，以及首次访问冷权重时的速度。
 - **放不下时**，解码过程中要从磁盘读取 MoE 专家，磁盘速度直接决定生成速度。
 
-下表以 Qwen3-30B-A3B 为例，把它 17 GB 的专家权重压进一块更小的内存区（`--ram-budget`）。
-- SATA 一列和“全部在内存”的基准值（`--hog 12`，相当于 4 GB 显存的卡）为实测值；百分比是相对这个基准的降速幅度。
+下表以 Qwen3-30B-A3B 为例，把它 17 GB 的专家权重压进一块更小的内存区（`--debug expert-arena=SIZE`）。
+- SATA 一列和“全部在内存”的基准值（`--debug hog-vram=12G`，相当于 4 GB 显存的卡）为实测值；百分比是相对这个基准的降速幅度。
 - 其他列是估算值：按每个 token 的读取量（8 GB 时 65 MiB，4 GB 时 268 MiB）加上同时测得的计算耗时推算。
 
 | 专家可用内存 | 专家全部在内存（不读盘） | HDD（估算） | SATA SSD, 560 MB/s | NVMe PCIe 3, ~3 GB/s（估算） | NVMe PCIe 4, ~6 GB/s（估算） |
@@ -62,7 +62,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 | Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~210-240 | ~70 |
 | Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~120-150 | ~46 |
 | Qwen4-35B-A3B Q4_K_M (37 GB) | ~220-360 | ~46 |
-| Qwen3-30B-A3B，模拟 4 GB 显存（`--hog 12`） | ~140 | ~20 |
+| Qwen3-30B-A3B，模拟 4 GB 显存（`--debug hog-vram=12G`） | ~140 | ~20 |
 | Qwen3-30B-A3B，纯 CPU | ~40 | ~13 |
 
 更多配置下的数据、具体测试条件以及 llama.cpp 的对比数据，见 [`docs/design.md`](docs/design.md#performance-measured)。
