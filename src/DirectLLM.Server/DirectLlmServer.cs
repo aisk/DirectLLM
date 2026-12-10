@@ -82,7 +82,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
     {
         _engine = engine;
         Options = options ?? new DirectLlmServerOptions();
-        ModelId = Options.ModelAlias ?? Path.GetFileNameWithoutExtension(engine.File.Path);
+        ModelId = Options.ModelAlias ?? Gguf.GgufFile.ModelName(engine.File.Path);
         _created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         _allowedHosts = AllowedHostSet(Options);
 

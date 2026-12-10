@@ -83,7 +83,7 @@ public sealed record ModelConfig
         return new ModelConfig
         {
             Architecture = arch,
-            Name = f.GetStringOrDefault("general.name", System.IO.Path.GetFileNameWithoutExtension(f.Path))!,
+            Name = f.GetStringOrDefault("general.name", GgufFile.ModelName(f.Path))!,
             LayerCount = layers,
             NextnLayers = nextn,
             ContextLength = f.GetInt32OrDefault(p + "context_length", 4096),

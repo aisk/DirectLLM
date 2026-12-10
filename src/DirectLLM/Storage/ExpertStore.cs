@@ -134,7 +134,8 @@ public sealed unsafe class ExpertStore : IDisposable
     private float[] _laNorm = [], _laLogits = [];
 
     private readonly record struct LayerInfo(long GateOffset, long UpOffset, long DownOffset, long GateBytes,
-        long UpBytes, long DownBytes, GgmlType GateType, GgmlType UpType, GgmlType DownType)
+        long UpBytes, long DownBytes, GgmlType GateType, GgmlType UpType, GgmlType DownType, int GateFile,
+        int UpFile, int DownFile)
     {
         public long Bytes => GateBytes + UpBytes + DownBytes;
     }
@@ -167,7 +168,8 @@ public sealed unsafe class ExpertStore : IDisposable
             MmapExpertWeights.CheckExperts(down, nff, nEmbd, nExp);
             _layers[l] = new LayerInfo(gate.FileOffset, up.FileOffset, down.FileOffset,
                 GgmlTypeInfo.RowSize(gate.Type, nEmbd) * nff, GgmlTypeInfo.RowSize(up.Type, nEmbd) * nff,
-                GgmlTypeInfo.RowSize(down.Type, nff) * nEmbd, gate.Type, up.Type, down.Type);
+                GgmlTypeInfo.RowSize(down.Type, nff) * nEmbd, gate.Type, up.Type, down.Type, gate.Shard, up.Shard,
+                down.Shard);
             slotBytes = Math.Max(slotBytes, _layers[l].Bytes);
             if (file.FindTensor(p + "ffn_gate_inp.weight") is { Dims.Length: 2 } router &&
                 routerInput?.Covers(l) == true)
@@ -185,7 +187,7 @@ public sealed unsafe class ExpertStore : IDisposable
         Arena = new HostExpertArena(slots, slotBytes, n * nExp);
         try
         {
-            Reader = new ExpertFileReader(file.Path, options.QueueDepth, options.MaxReadBytes, options.Unbuffered,
+            Reader = new ExpertFileReader(file.Shards.Select(s => s.Path).ToArray(), options.QueueDepth, options.MaxReadBytes, options.Unbuffered,
                 _log);
         }
         catch
@@ -330,10 +332,10 @@ public sealed unsafe class ExpertStore : IDisposable
     {
         LayerInfo l = _layers[layer];
         byte* dst = Arena.Slot(slot);
-        extents.Add(new FileExtent(l.GateOffset + expert * l.GateBytes, l.GateBytes, (nint)dst));
-        extents.Add(new FileExtent(l.UpOffset + expert * l.UpBytes, l.UpBytes, (nint)(dst + l.GateBytes)));
+        extents.Add(new FileExtent(l.GateOffset + expert * l.GateBytes, l.GateBytes, (nint)dst, l.GateFile));
+        extents.Add(new FileExtent(l.UpOffset + expert * l.UpBytes, l.UpBytes, (nint)(dst + l.GateBytes), l.UpFile));
         extents.Add(new FileExtent(l.DownOffset + expert * l.DownBytes, l.DownBytes,
-            (nint)(dst + l.GateBytes + l.UpBytes)));
+            (nint)(dst + l.GateBytes + l.UpBytes), l.DownFile));
     }
 
     /// <summary>Pins <paramref name="experts"/> of <paramref name="layer"/> in the arena, reading the missing ones

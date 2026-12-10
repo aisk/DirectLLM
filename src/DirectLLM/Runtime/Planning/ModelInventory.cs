@@ -219,7 +219,7 @@ public sealed record ModelInventory
             HeadTensorBytes = (ulong)head.ByteSize,
             HeadRows = checked((int)head.Ne(1)),
             EmbeddingBytes = HostBytes(WeightRole.Embedding),
-            FileBytes = (ulong)new FileInfo(f.Path).Length,
+            FileBytes = (ulong)f.FileLength,
             LayerArenaRequests = m.Layers.Select(l => l.ArenaRequests.ToArray()).ToArray(),
             HeadArenaRequests = m.Head.ArenaRequests.ToArray(),
             HeadGpuSupported = m.HeadGpuSupported(f),
