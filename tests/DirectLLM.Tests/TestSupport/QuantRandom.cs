@@ -52,6 +52,46 @@ internal static unsafe class QuantRandom
                     MemoryMarshal.Write(span.Slice(b * ts + 208), H((float)(rng.NextDouble() * 0.01)));
                 }
                 break;
+            case GgmlType.Q4_1:
+            case GgmlType.Q5_1:
+                for (int b = 0; b < blocks; b++)
+                {
+                    MemoryMarshal.Write(span.Slice(b * ts), H((float)(rng.NextDouble() * 0.01)));
+                    MemoryMarshal.Write(span.Slice(b * ts + 2), H((float)(rng.NextDouble() * 0.02 - 0.01)));
+                }
+                break;
+            case GgmlType.Q2_K:
+                for (int b = 0; b < blocks; b++)
+                {
+                    MemoryMarshal.Write(span.Slice(b * ts + 80), H((float)(rng.NextDouble() * 0.01)));
+                    MemoryMarshal.Write(span.Slice(b * ts + 82), H((float)(rng.NextDouble() * 0.01)));
+                }
+                break;
+            case GgmlType.Q3_K:
+                for (int b = 0; b < blocks; b++)
+                {
+                    MemoryMarshal.Write(span.Slice(b * ts + 108), H((float)(rng.NextDouble() * 0.01)));
+                }
+                break;
+            case GgmlType.Q5_0:
+            case GgmlType.IQ4_NL:
+            case GgmlType.IQ4_XS:
+            case GgmlType.IQ3_XXS:
+            case GgmlType.IQ3_S:
+            case GgmlType.IQ2_XXS:
+            case GgmlType.IQ2_XS:
+            case GgmlType.IQ2_S:
+                for (int b = 0; b < blocks; b++)
+                {
+                    MemoryMarshal.Write(span.Slice(b * ts), H((float)(rng.NextDouble() * 0.01)));
+                }
+                break;
+            case GgmlType.MXFP4:
+                for (int b = 0; b < blocks; b++)
+                {
+                    data[b * ts] = (byte)rng.Next(116, 124); // 2^-12 .. 2^-5
+                }
+                break;
             default:
                 throw new NotSupportedException(type.ToString());
         }

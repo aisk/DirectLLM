@@ -6,7 +6,7 @@
 // count <= BM; order[] (pair ids, uint) starts at byte order_off of T. Slot
 // addressing as in matvec_expert.hlsl (pages t0..t15).
 //
-// Defines: WTYPE (2, 8, 12, 13, 14), BM, BN, ACC as in gemm.hlsl.
+// Defines: WTYPE (2 Q4_0 and the types of gemm.hlsl but F32 and F16), BM, BN, ACC as in gemm.hlsl.
 // Bindings: t0..t15 = W pages, t16 = X fp32 [rows][K], t17 = T, u0 = Y fp32 [pairs][N].
 #include "common.hlsl"
 
@@ -26,7 +26,9 @@
 #define TM (BM / 16)
 #define TN (BN / 16)
 
-#if WTYPE != 2 && WTYPE != 8 && WTYPE != 12 && WTYPE != 13 && WTYPE != 14
+#if WTYPE != 2 && WTYPE != 3 && WTYPE != 6 && WTYPE != 7 && WTYPE != 8 && WTYPE != 10 && WTYPE != 11 && WTYPE != 12 \
+    && WTYPE != 13 && WTYPE != 14 && WTYPE != 16 && WTYPE != 17 && WTYPE != 18 && WTYPE != 20 && WTYPE != 21 \
+    && WTYPE != 22 && WTYPE != 23 && WTYPE != 39
 #error unsupported WTYPE
 #endif
 
