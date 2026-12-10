@@ -123,7 +123,7 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
         GgmlType type = StoredType(t.Type);
         if (!GpuKernels.SupportsMatMul(type))
         {
-            return $"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, BF16, Q4_0, Q8_0, Q4_K, Q5_K, Q6_K)";
+            return $"{t.Name}: weight type {t.Type} has no GPU kernel";
         }
         return cols % GpuKernels.RowGranularity(type) != 0
             ? $"{t.Name}: row length {cols} is not a multiple of {GpuKernels.RowGranularity(type)}"

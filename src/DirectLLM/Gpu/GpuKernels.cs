@@ -68,9 +68,12 @@ public sealed partial class GpuKernels
 
     private ComputeKernel Build(KernelKey k) => k.Id switch
     {
-        // A = file index (MatVecInfo), B = TPR, C = NR, D = RPG, E = flags
-        KernelId.MatVec => _gpu.GetKernel(MatVecFiles[k.A], Defines(("TPR", k.B), ("NR", k.C), ("RPG", k.D),
-            ("ACC", k.E & 1), ("MC", k.E >> 1))),
+        // A = file index (MatVecInfo) | WTYPE << 8, B = TPR, C = NR, D = RPG, E = flags
+        KernelId.MatVec => (k.A & 0xFF) == GenericMatVecFile
+            ? _gpu.GetKernel(MatVecFiles[GenericMatVecFile], Defines(("WTYPE", k.A >> 8), ("TPR", k.B), ("NR", k.C),
+                ("RPG", k.D), ("ACC", k.E & 1), ("MC", k.E >> 1)))
+            : _gpu.GetKernel(MatVecFiles[k.A & 0xFF], Defines(("TPR", k.B), ("NR", k.C), ("RPG", k.D),
+                ("ACC", k.E & 1), ("MC", k.E >> 1))),
         KernelId.Gemm => _gpu.GetKernel("gemm.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
             ("ACC", k.D), ("SPLITK", k.E))),
         KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
@@ -107,14 +110,17 @@ public sealed partial class GpuKernels
 
     /// <summary>Weight types with GPU matvec/GEMM kernels.</summary>
     public static bool SupportsMatMul(GgmlType type) =>
-        type is GgmlType.F32 or GgmlType.F16 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K;
+        type is GgmlType.F32 or GgmlType.F16 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K
+            || IsLowBit(type);
 
-    /// <summary>Row length granularity per type (n_in must be a multiple).</summary>
-    public static int RowGranularity(GgmlType type) => type switch
-    {
-        GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K => 256,
-        _ => 32,
-    };
+    /// <summary>The types matvec_wtype.hlsl covers (row code mv_&lt;type&gt;.hlsl): Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, the IQ2,
+    /// IQ3 and IQ4 types and MXFP4.</summary>
+    private static bool IsLowBit(GgmlType type) => type is GgmlType.Q4_1 or GgmlType.Q5_0 or GgmlType.Q5_1
+        or GgmlType.Q2_K or GgmlType.Q3_K or GgmlType.IQ2_XXS or GgmlType.IQ2_XS or GgmlType.IQ2_S or GgmlType.IQ3_XXS
+        or GgmlType.IQ3_S or GgmlType.IQ4_NL or GgmlType.IQ4_XS or GgmlType.MXFP4;
+
+    /// <summary>Row length granularity per type (n_in must be a multiple): the block size.</summary>
+    public static int RowGranularity(GgmlType type) => GgmlTypeInfo.BlockSize(type) == GgmlTypeInfo.QK_K ? 256 : 32;
 
     /// <summary>Tuning hook (GpuBench): overrides the matvec shape (threads per row group, rows per thread, row
     /// groups per thread group) for (type, n_in, n_out); n_in is negated for the expert matvec. Null = the
@@ -138,7 +144,11 @@ public sealed partial class GpuKernels
     public const int MaxGemmSplits = 64;
 
     private static readonly string[] MatVecFiles =
-        ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl", "matvec_q5_k.hlsl"];
+        ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl", "matvec_q5_k.hlsl",
+            "matvec_wtype.hlsl"];
+
+    /// <summary>The matvec file of the types without their own: its WTYPE define picks the row code.</summary>
+    private const int GenericMatVecFile = 6;
 
     /// <summary>Matvec file (index into <see cref="MatVecFiles"/>), work unit in elements and the WTYPE id of the
     /// GEMM / expert kernels.</summary>
@@ -151,6 +161,7 @@ public sealed partial class GpuKernels
         GgmlType.Q6_K => (4, 64, 14),
         GgmlType.Q5_K => (5, 64, 13),
         GgmlType.Q4_0 => (-1, 32, 2), // expert kernels only
+        _ when IsLowBit(type) => (GenericMatVecFile, RowGranularity(type) == 256 ? 64 : 32, (int)type),
         _ => throw new NotSupportedException($"no GPU matmul for {type}"),
     };
 
@@ -214,13 +225,14 @@ public sealed partial class GpuKernels
         }
         x.Require((ulong)m * (ulong)nIn * 4, "matvec x");
         y.Require((ulong)m * (ulong)nOut * 4, "matvec y");
-        (int file, int unit, _) = MatVecInfo(type);
+        (int file, int unit, int wtype) = MatVecInfo(type);
         (int tpr, int nr, int rpg) = MatVecShape(type, nIn / unit);
         if (MatVecShapeOverride?.Invoke(type, nIn, nOut) is (int t, int n, int g))
         {
             (tpr, nr, rpg) = (t, n, g);
         }
-        ComputeKernel kernel = Kernel(KernelId.MatVec, file, tpr, nr, rpg, (accumulate ? 1 : 0) | (m > 1 ? 2 : 0));
+        ComputeKernel kernel = Kernel(KernelId.MatVec, file | (file == GenericMatVecFile ? wtype << 8 : 0), tpr, nr, rpg,
+            (accumulate ? 1 : 0) | (m > 1 ? 2 : 0));
         int rowsPerGroup = rpg * nr;
         uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup) * (uint)m;
         uint gx = Math.Min(total, 65535u);
@@ -598,7 +610,7 @@ public sealed partial class GpuKernels
     /// <summary>Weight types with routed-expert kernels (matvec_expert / gemm_expert). Q4_0 has only these (Qwen4's
     /// MTP layer); its dense matrices are widened to Q8_0 on upload (<see cref="GpuWeight.Upload"/>).</summary>
     public static bool SupportsExperts(GgmlType type) =>
-        type is GgmlType.Q4_0 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K;
+        type is GgmlType.Q4_0 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K || IsLowBit(type);
 
     /// <summary>Router softmax + top-k per token: ids [n x k] (uint) and renormalized weights [n x k]. A NaN or
     /// infinite logit sets the uint at word <paramref name="statusWord"/> of <paramref name="status"/> to 1 (the ids

@@ -16,6 +16,14 @@
 #endif
 
 #include "wload.hlsl"
+// The low-bit and legacy types' helpers, only where used (declaring unused helpers has slowed DXC's GEMM code).
+#if WTYPE == 3 || WTYPE == 6 || WTYPE == 7 || WTYPE == 10 || WTYPE == 11 || WTYPE == 16 || WTYPE == 17 || WTYPE == 18 || WTYPE == 20 || WTYPE == 21 || WTYPE == 22 || WTYPE == 23 || WTYPE == 39
+#include "wload_bytes.hlsl"
+#include "quant_lowbit.hlsl"
+#endif
+#if WTYPE == 16 || WTYPE == 17 || WTYPE == 18 || WTYPE == 21 || WTYPE == 22
+#include "iq_tables.hlsl"
+#endif
 
 // [k][m] and [k][n]: the inner loop reads a row of each.
 groupshared float Xs[BK][BM];
@@ -77,6 +85,144 @@ void dequant8(uint row, uint k0, uint part, out float4 lo, out float4 hi)
     uint q1 = ((high ? (q.y >> 4) : q.y) & 0x0F0F0F0Fu) | (((qh.y >> s) & 0x01010101u) << 4);
     lo = scale * u8x4(q0) - bias;
     hi = scale * u8x4(q1) - bias;
+#elif WTYPE == 3
+    // Q4_1: as Q4_0 with a min: d * nibble + m.
+    uint base = WB + (row * (K / 32u) + k0 / 32u) * 20u;
+    uint dm = wld(base);
+    uint2 q = wld2(base + 4u + (part & 1u) * 8u);
+    bool high = part >= 2u;
+    lo = half_lo(dm) * (high ? hi_nibbles(q.x) : lo_nibbles(q.x)) + half_hi(dm);
+    hi = half_lo(dm) * (high ? hi_nibbles(q.y) : lo_nibbles(q.y)) + half_hi(dm);
+#elif WTYPE == 6 || WTYPE == 7
+    // Q5_0 / Q5_1: element 8 part + i has the fifth bit 8 part + i of qh (parts 2, 3 are the high nibbles).
+#if WTYPE == 6
+    uint base = WB + (row * (K / 32u) + k0 / 32u) * 22u;
+    float d = wload_half_a2(base);
+    float m = -16.0 * d;
+    uint qh = wload8_a2(base + 2u).x;
+    uint2 q = wload8_a2(base + 6u + (part & 1u) * 8u);
+#else
+    uint base = WB + (row * (K / 32u) + k0 / 32u) * 24u;
+    uint dm = wld(base);
+    float d = half_lo(dm);
+    float m = half_hi(dm);
+    uint qh = wld(base + 4u);
+    uint2 q = wld2(base + 8u + (part & 1u) * 8u);
+#endif
+    bool high = part >= 2u;
+    uint hb = qh >> (8u * part);
+    lo = d * ((high ? hi_nibbles(q.x) : lo_nibbles(q.x)) + 16.0 * bits4(hb, 0u)) + m;
+    hi = d * ((high ? hi_nibbles(q.y) : lo_nibbles(q.y)) + 16.0 * bits4(hb, 4u)) + m;
+#elif WTYPE == 20 || WTYPE == 39
+    // IQ4_NL / MXFP4: nibbles into a 16-level table, low nibbles are elements 0-15.
+    bool high = part >= 2u;
+#if WTYPE == 20
+    uint base = WB + (row * (K / 32u) + k0 / 32u) * 18u;
+    float d = wload_half_a2(base);
+    uint2 q = wload8_a2(base + 2u + (part & 1u) * 8u);
+    lo = d * (high ? iq4_hi(q.x) : iq4_lo(q.x));
+    hi = d * (high ? iq4_hi(q.y) : iq4_lo(q.y));
+#else
+    uint base = WB + (row * (K / 32u) + k0 / 32u) * 17u;
+    float d = e8m0_half(wld_byte(base));
+    uint2 q = wload8_a1(base + 1u + (part & 1u) * 8u);
+    lo = d * (high ? fp4_hi(q.x) : fp4_lo(q.x));
+    hi = d * (high ? fp4_hi(q.y) : fp4_lo(q.y));
+#endif
+#elif WTYPE == 10
+    // Q2_K: element 32k + l of half h is (qs[32h + l] >> 2k) & 3, scale byte 8h + 2k + l / 16.
+    uint nb = K / 256u;
+    uint kb = k0 % 256u;
+    uint h = kb / 128u;
+    uint k = (kb % 128u) / 32u;
+    uint base = WB + (row * nb + k0 / 256u) * 84u;
+    uint dm = wld(base + 80u);
+    uint s = wld_byte(base + 8u * h + 2u * k + part / 2u);
+    uint2 q = wld2(base + 16u + 32u * h + 8u * part);
+    float scale = half_lo(dm) * float(s & 0xFu);
+    float bias = half_hi(dm) * float(s >> 4);
+    lo = scale * u8x4((q.x >> (2u * k)) & 0x03030303u) - bias;
+    hi = scale * u8x4((q.y >> (2u * k)) & 0x03030303u) - bias;
+#elif WTYPE == 11
+    // Q3_K: Q2_K's low bits, minus 4 where bit 4h + k of hmask[l] is clear, 6-bit scales minus 32.
+    uint nb = K / 256u;
+    uint kb = k0 % 256u;
+    uint h = kb / 128u;
+    uint k = (kb % 128u) / 32u;
+    uint base = WB + (row * nb + k0 / 256u) * 110u;
+    uint2 q = wload8_a2(base + 32u + 32u * h + 8u * part);
+    uint2 m = wload8_a2(base + 8u * part);
+    uint2 s01 = wload8_a2(base + 96u);
+    uint s2 = wload8_a2(base + 104u).x;
+    float scale = wload_half_a2(base + 108u) * scale_q3k(8u * h + 2u * k + part / 2u, s01.x, s01.y, s2);
+    uint hs = 4u * h + k;
+    lo = scale * (u8x4((q.x >> (2u * k)) & 0x03030303u) - 4.0 * u8x4((~m.x >> hs) & 0x01010101u));
+    hi = scale * (u8x4((q.y >> (2u * k)) & 0x03030303u) - 4.0 * u8x4((~m.y >> hs) & 0x01010101u));
+#elif WTYPE == 23
+    // IQ4_XS: group ib = (k0 % 256) / 32 with a 6-bit scale minus 32, IQ4_NL levels.
+    uint nb = K / 256u;
+    uint ib = (k0 % 256u) / 32u;
+    uint base = WB + (row * nb + k0 / 256u) * 136u;
+    uint2 hd = wld2(base);
+    uint ls = ((hd.y >> (8u * (ib / 2u) + 4u * (ib & 1u))) & 0xFu) | (((hd.x >> (16u + 2u * ib)) & 3u) << 4);
+    float d = half_lo(hd.x) * float(int(ls) - 32);
+    uint2 q = wld2(base + 8u + 16u * ib + (part & 1u) * 8u);
+    bool high = part >= 2u;
+    lo = d * (high ? iq4_hi(q.x) : iq4_lo(q.x));
+    hi = d * (high ? iq4_hi(q.y) : iq4_lo(q.y));
+#elif WTYPE == 16 || WTYPE == 17 || WTYPE == 22
+    // IQ2: part = grid entry l (8 elements) of group ib.
+    uint nb = K / 256u;
+    uint ib = (k0 % 256u) / 32u;
+    uint l = part;
+#if WTYPE == 16
+    uint base = WB + (row * nb + k0 / 256u) * 66u;
+    uint2 v = wload8_a2(base + 2u + 8u * ib);
+    uint2 g = iq2xxs_grid[(v.x >> (8u * l)) & 0xFFu];
+    uint sg = ksigns((v.y >> (7u * l)) & 127u);
+    float db = wload_half_a2(base) * (0.5 + float(v.y >> 28)) * 0.25;
+#elif WTYPE == 17
+    uint base = WB + (row * nb + k0 / 256u) * 74u;
+    uint e = wld_u16(base + 2u + 8u * ib + 2u * l);
+    uint2 g = iq2xs_grid[e & 511u];
+    uint sg = ksigns(e >> 9);
+    uint sc = wld_byte(base + 66u + ib);
+    float db = wload_half_a2(base) * (0.5 + float(l < 2u ? sc & 0xFu : sc >> 4)) * 0.25;
+#else
+    uint base = WB + (row * nb + k0 / 256u) * 82u;
+    uint qh = wld_byte(base + 66u + ib);
+    uint2 g = iq2s_grid[wld_byte(base + 2u + 4u * ib + l) | ((qh << (8u - 2u * l)) & 0x300u)];
+    uint sg = wld_byte(base + 34u + 4u * ib + l);
+    uint sc = wld_byte(base + 74u + ib);
+    float db = wload_half_a2(base) * (0.5 + float(l < 2u ? sc & 0xFu : sc >> 4)) * 0.25;
+#endif
+    lo = db * signed4(g.x, sg);
+    hi = db * signed4(g.y, sg >> 4);
+#elif WTYPE == 18 || WTYPE == 21
+    // IQ3: part = index pair l (8 elements) of group ib.
+    uint nb = K / 256u;
+    uint ib = (k0 % 256u) / 32u;
+    uint l = part;
+#if WTYPE == 18
+    uint base = WB + (row * nb + k0 / 256u) * 98u;
+    uint pair = wld_u16(base + 2u + 8u * ib + 2u * l);
+    uint aux = wload8_a2(base + 66u + 4u * ib).x;
+    uint g1 = iq3xxs_grid[pair & 0xFFu];
+    uint g2 = iq3xxs_grid[pair >> 8];
+    uint sg = ksigns((aux >> (7u * l)) & 127u);
+    float db = wload_half_a2(base) * (0.5 + float(aux >> 28)) * 0.5;
+#else
+    uint base = WB + (row * nb + k0 / 256u) * 110u;
+    uint pair = wld_u16(base + 2u + 8u * ib + 2u * l);
+    uint h = wld_byte(base + 66u + ib);
+    uint g1 = iq3s_grid[(pair & 0xFFu) | ((h << (8u - 2u * l)) & 256u)];
+    uint g2 = iq3s_grid[(pair >> 8) | ((h << (7u - 2u * l)) & 256u)];
+    uint sg = wld_byte(base + 74u + 4u * ib + l);
+    uint sc = wld_byte(base + 106u + ib / 2u);
+    float db = wload_half_a2(base) * float(1u + 2u * ((sc >> (4u * (ib & 1u))) & 0xFu));
+#endif
+    lo = db * signed4(g1, sg);
+    hi = db * signed4(g2, sg >> 4);
 #else // Q6_K
     uint nb = K / 256u;
     uint b = k0 / 256u;

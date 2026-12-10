@@ -7,7 +7,8 @@
 // Q8_0 block, one Q4_K sub-block, one Q6_K scale pair); both tiles are staged
 // in groupshared memory, the W tile dequantized on the way in.
 //
-// Defines: WTYPE (ggml type id: 0 F32, 1 F16, 8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K),
+// Defines: WTYPE (ggml type id: 0 F32, 1 F16, 3 Q4_1, 6 Q5_0, 7 Q5_1, 8 Q8_0, 10 Q2_K, 11 Q3_K, 12 Q4_K, 13 Q5_K,
+// 14 Q6_K, 16 IQ2_XXS, 17 IQ2_XS, 18 IQ3_XXS, 20 IQ4_NL, 21 IQ3_S, 22 IQ2_S, 23 IQ4_XS, 39 MXFP4),
 // BM (16, 32, 64 or 128), BN (64 or 128), ACC (1 = Y += result),
 // SPLITK (1 = split-K: group z sums k in [z * KS, (z + 1) * KS) and writes its
 // partial result to Y + z * M * N floats; gemm_reduce.hlsl adds the parts).
@@ -44,7 +45,9 @@
 #if BN % 64 != 0 || BN > 128
 #error BN must be 64 or 128 (W tiles load 64 rows per pass)
 #endif
-#if WTYPE != 0 && WTYPE != 1 && WTYPE != 8 && WTYPE != 12 && WTYPE != 13 && WTYPE != 14
+#if WTYPE != 0 && WTYPE != 1 && WTYPE != 3 && WTYPE != 6 && WTYPE != 7 && WTYPE != 8 && WTYPE != 10 && WTYPE != 11 \
+    && WTYPE != 12 && WTYPE != 13 && WTYPE != 14 && WTYPE != 16 && WTYPE != 17 && WTYPE != 18 && WTYPE != 20 \
+    && WTYPE != 21 && WTYPE != 22 && WTYPE != 23 && WTYPE != 39
 #error unsupported WTYPE
 #endif
 
