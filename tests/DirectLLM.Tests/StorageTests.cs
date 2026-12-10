@@ -669,21 +669,26 @@ public class StorageTests(ITestOutputHelper output)
     }
 
     /// <summary>Publish, pin and unpin from several threads at once (reader threads publish while the forward thread
-    /// and background uploads pin): no slot is handed out half-written, and the bookkeeping balances at the end.</summary>
+    /// and background uploads pin): no slot is handed out half-written, and the bookkeeping balances at the end.
+    /// The run is bounded by work, not by time: the threads go on until the owners made <c>Reservations</c>
+    /// reservations and the pinners checked <c>Checks</c> ready slots, both while the others run. (It used to stop
+    /// after two seconds of wall time and then require 1000 checks, which a loaded machine or a starved thread pool
+    /// did not always reach: the tasks started late or got few time slices.) Dedicated threads, so the thread
+    /// pool's injection rate does not matter.</summary>
     [Fact]
-    public async Task ArenaStressManyThreads()
+    public void ArenaStressManyThreads()
     {
-        const int keys = 64, slots = 16;
+        const int keys = 64, slots = 16, Reservations = 200_000, Checks = 50_000;
         using var a = new HostExpertArena(slots, 64, keys);
         var toPublish = new System.Collections.Concurrent.BlockingCollection<int>();
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
-        long stamp = 1, pinsChecked = 0;
+        long stamp = 1, pinsChecked = 0, reserved = 0;
+        bool stop = false;
 
         unsafe void Owner(int part)
         {
             var rng = new Random(part);
-            while (!stop.IsCancellationRequested)
+            while (!Volatile.Read(ref stop))
             {
                 int key = rng.Next(keys / 2) * 2 + part; // each owner reserves only its own keys
                 if (a.Find(key) >= 0)
@@ -698,6 +703,7 @@ public class StorageTests(ITestOutputHelper output)
                     Thread.Yield();
                     continue;
                 }
+                Interlocked.Increment(ref reserved);
                 *(int*)a.Slot(s) = key;
                 if (advisory)
                 {
@@ -730,8 +736,10 @@ public class StorageTests(ITestOutputHelper output)
         unsafe void Pinner(int seed)
         {
             var rng = new Random(seed);
-            while (!stop.IsCancellationRequested)
+            while (!Volatile.Read(ref stop))
             {
+                // Pinners never block: on an oversubscribed CPU they would take the owners' and the reader's turns.
+                Thread.Yield();
                 int key = rng.Next(keys);
                 if (!a.TryPin(key, Interlocked.Read(ref stamp), out int s, out bool ready))
                 {
@@ -753,15 +761,32 @@ public class StorageTests(ITestOutputHelper output)
             }
         }
 
-        Task[] owners = [Task.Run(() => Owner(0)), Task.Run(() => Owner(1))];
-        Task reader = Task.Run(Reader);
-        Task[] pinners = Enumerable.Range(0, 3).Select(i => Task.Run(() => Pinner(i))).ToArray();
-        await Task.WhenAll([.. owners, .. pinners]);
+        static Thread Start(Action body)
+        {
+            var t = new Thread(() => body()) { IsBackground = true };
+            t.Start();
+            return t;
+        }
+
+        Thread[] workers = [Start(() => Owner(0)), Start(() => Owner(1)), .. Enumerable.Range(0, 3).Select(i => Start(() => Pinner(i)))];
+        Thread reader = Start(Reader);
+        // A guard against a livelock or a deadlock only: on an idle machine the work takes well under a second.
+        var guard = System.Diagnostics.Stopwatch.StartNew();
+        while ((Interlocked.Read(ref reserved) < Reservations || Interlocked.Read(ref pinsChecked) < Checks) &&
+               guard.Elapsed < TimeSpan.FromMinutes(2) && errors.IsEmpty)
+        {
+            Thread.Sleep(1);
+        }
+        Volatile.Write(ref stop, true);
+        foreach (Thread t in workers)
+        {
+            t.Join();
+        }
         toPublish.CompleteAdding();
-        await reader;
+        reader.Join();
+        output.WriteLine($"{pinsChecked} ready pins checked, {reserved} reservations, {a.Evictions} evictions in {guard.ElapsedMilliseconds} ms");
         Assert.Empty(errors);
-        output.WriteLine($"{pinsChecked} ready pins checked, {a.Evictions} evictions");
-        Assert.True(pinsChecked > 1000);
+        Assert.True(reserved >= Reservations && pinsChecked >= Checks, "no progress for two minutes: a livelock or a deadlock");
         Assert.Equal(0, a.TotalPins);
         Assert.Equal(0, a.Loading);
         Assert.Equal(a.Used, a.LruOrder().Length); // every mapped slot is an eviction candidate again
