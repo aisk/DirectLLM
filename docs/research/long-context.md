@@ -359,6 +359,25 @@ Kernel, cold KV (`GpuBench attndecode`, ms per layer per token; 512 MiB of KV ro
   | Qwen4-35B-A3B | 42.9 / 42.6 / 42.6 | 40.2 / 47.3 / 39.5 |
 
   The dense model is within 2-6% at every point (also 4K: 67.5 against 70.8; 8K: 61.3 against 64.8), the estimate a little low. The MoE models scatter around theirs by the expert hit rate of the text at each point (5.3), which the estimate takes as fixed; Qwen3.5-35B-A3B's estimate is 10-18% high at every length, the context term included, so the gap is in its expert model, not in the attention.
+- **The expert model, refitted (2026-12-11).** ctxbench now prints next to the estimate the estimate at the measured hit rate and the share of MoE layers that ran a CPU expert (`ExpertStats.CpuLayers`), which splits the error into the hit-rate curve and the rest. Slot sweeps (`expert-slots=` 900-4500, points 1K/4K and 2K/8K, 128 decoded tokens, warm) showed two errors:
+  - The hit-rate curve, one for every family (`1 − exp(−5.7 f^0.75)`, fitted on Qwen3-30B-A3B), was 5-20 points high for Qwen3.5-35B-A3B (f 0.15: 74% est., 61% measured; default f 0.58: 98% est., 91-94% measured) and for Qwen3-30B-A3B at small caches (f 0.15: 74% est., 57%). Each family now has its own (`IModelArchitecture.ExpertHitCurve`): Qwen3 (5.9, 1.04), Qwen3.5 (4.0, 0.77), Qwen4 (5.2, 0.81).
+  - At the measured hit rate the cost was too slow: a layer that misses pays a CPU call (67 µs) and a background upload, and the model counted `1 − hit^k` such layers. Misses cluster in layers: measured 34% of the layers at 91% hits on Qwen3.5 (independent: 53%), 54% at 85% on Qwen3-30B (73%), 47% at 88% on Qwen4 (64%), i.e. independent misses over about 0.6 k experts. With `1 − hit^(0.6 k)` the estimate at the measured hit rate is within 1.6% (mean of 20 points, 54-99% hits) on Qwen3-30B and Qwen3.5 (before: 7.5%, too slow everywhere). Qwen4 is then 8-10% fast at its measured hit rate at every cache size, about 75 µs per CPU-path layer the model does not have (its warmer's router input costs 52 µs a layer against Qwen3.5's 35; the n-gram gather another 0.9 ms a token); this is open.
+
+  The default plan (ctx 33312, the same plan from both binaries), measured in the second of two runs (the first point of a fresh load is cold) and estimated with `--speculative off`; est. = the estimate at the point plus half the decoded tokens, then at the measured hit rate:
+
+  | Model | Point | Measured tok/s (hits) | Est. before | Est. after | At measured hits, before / after |
+  |---|---|---|---|---|---|
+  | Qwen3-30B-A3B (3240 slots) | 1K | 55.2 (92.0%) | 62.9 (+14%) | 60.8 (+10%) | 45.3 (−18%) / 51.5 (−7%) |
+  | | 8K | 61.5 (96.9%) | 56.7 (−8%) | 55.0 (−11%) | 55.8 (−9%) / 60.6 (−1%) |
+  | | 32K | 42.3 (96.3%) | 42.3 (0%) | 41.4 (−2%) | 40.5 (−4%) / 43.4 (+3%) |
+  | Qwen3.5-35B-A3B (5646 slots) | 1K | 58.0 (91.4%) | 67.1 (+16%) | 58.2 (0%) | 52.1 (−10%) / 57.1 (−2%) |
+  | | 8K | 58.0 (92.2%) | 65.5 (+13%) | 57.0 (−2%) | 52.4 (−10%) / 57.2 (−1%) |
+  | | 32K | 53.0 (91.6%) | 60.6 (+14%) | 53.2 (0%) | 48.4 (−9%) / 52.6 (−1%) |
+  | Qwen4-35B-A3B (3187 slots) | 1K | 40.0 (81.8%) | 46.6 (+17%) | 46.2 (+16%) | 39.1 (−2%) / 42.2 (+6%) |
+  | | 8K | 43.6 (86.4%) | 46.4 (+6%) | 46.1 (+6%) | 42.1 (−3%) / 45.8 (+5%) |
+  | | 32K | 45.7 (91.0%) | 46.4 (+2%) | 46.0 (+1%) | 46.7 (+2%) / 49.9 (+9%) |
+
+  Qwen3.5-35B-A3B's 13-16% overestimate is gone. Qwen3-30B-A3B and Qwen4 are within ±10% where the text's hit rate is near the curve; the outliers are points whose text routes off the cache (30B at 1K: 92% against 96-97% at 8K and 32K; Qwen4 at 1K: 82% against 86-91%): at these hit rates a point of hits is 2-3% of decode, so the estimate cannot be closer than the text's spread. On the slot sweeps the estimate's mean error is 6.0% (Qwen3-30B and Qwen3.5, 20 points; before 15.3%) and 9.6% for Qwen4 (8 points). `--context auto` picks the same contexts as before (8B and 30B 8192, Qwen3.5 and Qwen4 32768); `dllm plan` now gives Qwen3.5-35B-A3B 55.7 tok/s at 32K half full (before 63.9).
 - `--context auto` keeps its rule (the largest context whose plan keeps the 4096 plan's layers, head, expert mode and DirectML attention and stays within 10% of its decode estimate) on this estimate. With the attention term it stops at 8192 for Qwen3-8B (was 32768) and for Qwen3-30B-A3B (was 16384): at 16K half full the dense model estimates 61.3 against 71.0 at 4096. Qwen3.5-35B-A3B and Qwen4-35B-A3B still get 32768 (their estimates move by 5% and 1%). A user who wants more context than auto picks asks for it (`-c 32K`); the plan prints what it costs.
 - A prefill estimate is not in yet (the stream decision has its own per-batch model; a full-prompt estimate needs the attention term per kernel, and the own grouped kernel now changes the DirectML trade-off, see 5.2).
 
