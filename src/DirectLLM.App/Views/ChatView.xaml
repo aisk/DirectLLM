@@ -3,7 +3,8 @@
     x:Class="DirectLLM.App.Views.ChatView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:vm="using:DirectLLM.App.ViewModels">
+    xmlns:vm="using:DirectLLM.App.ViewModels"
+    xmlns:controls="using:DirectLLM.App.Controls">
 
     <Grid>
         <Grid.RowDefinitions>
@@ -43,10 +44,15 @@
                                     <ProgressRing Width="16" Height="16" IsActive="{x:Bind HasProgress, Mode=OneWay}" />
                                     <TextBlock Text="{x:Bind Progress, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
-                                <TextBlock Text="{x:Bind Text, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                           Visibility="{x:Bind HasText, Mode=OneWay}" LineHeight="22" />
-                                <TextBlock Text="{x:Bind Stats, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind HasStats, Mode=OneWay}" />
+                                <controls:MarkdownView Markdown="{x:Bind Text, Mode=OneWay}" Visibility="{x:Bind HasText, Mode=OneWay}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8" Visibility="{x:Bind HasStats, Mode=OneWay}">
+                                    <Button Click="CopyAnswer_Click" Tag="{x:Bind}" Padding="6,2" Background="Transparent" BorderThickness="0"
+                                            ToolTipService.ToolTip="Copy the answer" AutomationProperties.Name="Copy the answer">
+                                        <FontIcon Glyph="&#xE8C8;" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                    </Button>
+                                    <TextBlock Text="{x:Bind Stats, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                </StackPanel>
                                 <InfoBar Severity="Error" IsOpen="{x:Bind HasError, Mode=OneWay}" IsClosable="False"
                                          Title="The answer failed" Message="{x:Bind Error, Mode=OneWay}" />
                             </StackPanel>

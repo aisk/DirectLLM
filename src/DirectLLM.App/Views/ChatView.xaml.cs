@@ -61,5 +61,13 @@ public sealed partial class ChatView : UserControl
         }
     }
 
+    private void CopyAnswer_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).Tag is MessageViewModel m)
+        {
+            Platform.ClipboardService.SetText(m.Text);
+        }
+    }
+
     private void ScrollToEnd() => Scroller.ChangeView(null, Scroller.ScrollableHeight, null, disableAnimation: true);
 }

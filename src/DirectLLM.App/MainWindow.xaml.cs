@@ -24,6 +24,13 @@ public sealed partial class MainWindow : Window
         Library = new ModelLibrary(args.ModelsDir);
         _host = new EngineHost(new EngineHostOptions { Log = App.Log });
         var dialogs = new Dialogs(this);
+        Controls.MarkdownView.OpenLink = async uri =>
+        {
+            if (await dialogs.ConfirmAsync("Open this link?", uri.ToString(), "Open"))
+            {
+                await Windows.System.Launcher.LaunchUriAsync(uri);
+            }
+        };
         var ui = new UiDispatcher(DispatcherQueue.GetForCurrentThread());
         Shell = new ShellViewModel(_host, ui, dialogs, new SettingsStore(Paths.SettingsFile));
         Sessions = new SessionsViewModel(new ConversationStore(Paths.ConversationsDir), _host, Shell, dialogs);
