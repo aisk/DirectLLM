@@ -41,8 +41,57 @@ public static unsafe class CpuTopology
         }
     }
 
+    /// <summary>Processor packages (sockets) and physical cores, or null when the OS does not report them.</summary>
+    public static (int Sockets, int Cores)? Layout()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+        try
+        {
+            int sockets = CountRecords(RelationProcessorPackage), cores = CountRecords(RelationProcessorCore);
+            return sockets > 0 && cores > 0 ? (sockets, cores) : null;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static int CountRecords(int relation)
+    {
+        uint length = 0;
+        if (GetLogicalProcessorInformationEx(relation, null, ref length) != 0
+            || Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer || length == 0)
+        {
+            return 0;
+        }
+        byte[] buffer = new byte[length];
+        fixed (byte* p = buffer)
+        {
+            if (GetLogicalProcessorInformationEx(relation, p, ref length) == 0)
+            {
+                return 0;
+            }
+            int count = 0;
+            for (uint offset = 0; offset + 8 <= length;)
+            {
+                uint size = *(uint*)(p + offset + 4);
+                if (size == 0)
+                {
+                    break;
+                }
+                count += *(int*)(p + offset) == relation ? 1 : 0;
+                offset += size;
+            }
+            return count;
+        }
+    }
+
     private const int RelationProcessorCore = 0;
     private const int RelationCache = 2;
+    private const int RelationProcessorPackage = 3;
 
     private static long? CacheWindows()
     {
