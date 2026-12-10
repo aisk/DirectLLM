@@ -446,8 +446,29 @@ public class PlannerTests
         Assert.True(p.TotalBytes <= p.AvailableBytes);
     }
 
-    /// <summary>A machine whose device runs DirectML attention (unprobed shapes use the estimate).</summary>
-    private static HardwareInfo DmlMachine(double vramGiB) => Machine(vramGiB, 32, Measured) with { DmlAttentionUnsupported = null };
+    /// <summary>A machine whose device runs DirectML attention (unprobed shapes use the estimate), faster than the own
+    /// grouped kernel, so auto plans it for the synthetic models' GQA groups of 8 too.</summary>
+    private static HardwareInfo DmlMachine(double vramGiB) =>
+        Machine(vramGiB, 32, Measured) with { DmlAttentionUnsupported = null, DmlAttentionBeatsGroupedKernel = true };
+
+    /// <summary>Where the own grouped attention kernel covers the shape (GQA groups of 4 or 8) and is as fast as
+    /// DirectML (the RX 6800), auto plans no DirectML attention and gives its VRAM to the rest; a shape the grouped
+    /// kernel does not cover (Qwen3-0.6B's groups of 2) still gets it, and on forces it.</summary>
+    [Fact]
+    public void DmlAttentionOnlyWhereTheGroupedKernelDoesNotRun()
+    {
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        HardwareInfo rdna2 = DmlMachine(16) with { DmlAttentionBeatsGroupedKernel = false };
+        ModelInventory grouped = Inventory(36, moe: false);
+        PlacementPlan auto = PlacementSolver.Solve(grouped, rdna2, ctx);
+        Assert.False(auto.DmlAttention);
+        Assert.Contains("grouped kernel", auto.DmlAttentionText);
+        Assert.Equal(PlacementSolver.Solve(grouped, rdna2, ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.Off } }).TotalBytes,
+            auto.TotalBytes);
+        Assert.True(PlacementSolver.Solve(grouped, rdna2, ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.On } }).DmlAttention);
+        ModelInventory pairs = grouped with { Config = grouped.Config with { HeadCountKv = 16 } };
+        Assert.True(PlacementSolver.Solve(pairs, rdna2, ctx).DmlAttention);
+    }
 
     [Fact]
     public void DmlAttentionIsReservedWhenVramIsSpare()

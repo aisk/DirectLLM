@@ -28,7 +28,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 
 ## How it works
 
-- **GPU.** Own HLSL compute kernels on D3D12, which read 4-bit and 8-bit weights directly with no fp16 copies. DirectML is used only where benchmarks show it wins (long-context prefill attention).
+- **GPU.** Own HLSL compute kernels on D3D12, which read 4-bit and 8-bit weights directly with no fp16 copies. DirectML is used only where benchmarks show it wins: long-context prefill attention for the head layouts the own grouped attention kernel does not cover.
 - **CPU.** AVX2/FMA kernels for every quant type, covering whatever the GPU doesn't hold.
 - **Three tiers: VRAM, RAM and disk** (the GGUF file itself, memory-mapped). A planner (`dllm plan`) uses the calibrated bandwidths of your machine to decide which layers go to the GPU and how many MoE experts to cache in VRAM.
   - **MoE expert misses.** In decode, the CPU computes them from RAM. In prefill, they are uploaded.

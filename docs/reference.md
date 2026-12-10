@@ -79,7 +79,7 @@ dllm dev catalog  src/DirectLLM.Models/catalog-sources.json --out src/DirectLLM.
 dllm dev catalog  --verify src/DirectLLM.Models/catalog.json       # check every entry's files, sizes and SHA-256 against the Hub
 dllm dev ctxbench -m model.gguf --text docs [--points 1K,4K,8K,16K,32K] [--decode 64]   # prefill and decode tok/s as the context fills
 ```
-`ctxbench` fills one session with real text (`--text`: files, or directories whose `*.md` and `*.txt` files are read in path order) up to each fill point, then decodes `--decode` tokens greedily there and continues from the session's tokens. It prints a Markdown row per point: the segment prefilled, its prefill tok/s and the average from 0, the decode tok/s and the decode expert hit rate. The context defaults to the last point plus room for the decoded tokens; it takes the load options (`--debug dml-attention=off`, `--debug profile=all` for a section profile of each point's prefill and decode).
+`ctxbench` fills one session with real text (`--text`: files, or directories whose `*.md` and `*.txt` files are read in path order) up to each fill point, then decodes `--decode` tokens greedily there and continues from the session's tokens. It prints a Markdown row per point: the segment prefilled, its prefill tok/s and the average from 0, the decode tok/s and the decode expert hit rate. The context defaults to the last point plus room for the decoded tokens; it takes the load options (`--debug dml-attention=auto` to compare DirectML attention, `--debug profile=all` for a section profile of each point's prefill and decode).
 
 The chat (`dllm run` without `-p`):
 ```
@@ -186,7 +186,7 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `expert-io` | unbuffered / buffered | unbuffered | expert arena SSD reads bypass the OS page cache, or go through it |
 | `ssd-prefetch` | auto / on / off | auto | read the next layer's predicted experts from the SSD into the arena ahead of decode; auto: on SSDs calibrated at 2 GB/s or more |
 | `cpu-warm` | on / off | on | CPU decode: idle threads warm the CPU caches with the next step's weights and predicted experts |
-| `dml-attention` | auto / on / off | auto | prefill attention over long contexts through DirectML; auto reserves its VRAM only when the plan has some to spare, on even at the cost of GPU layers |
+| `dml-attention` | auto / on / off | auto | prefill attention over long contexts through DirectML; auto only for attention shapes the own grouped kernel does not cover (GQA groups other than 4 or 8, e.g. Qwen3-0.6B; elsewhere the own kernel is as fast) and only when the plan has VRAM to spare, on for every shape even at the cost of GPU layers |
 | `dml-attention-min-keys` | N | 1536 | smallest key count (pos0 + n) of a prefill batch that uses DirectML attention |
 | `prefill-stream` | auto / on / off | auto | prefill of a partial offload's CPU layers on the GPU, streaming their weights; auto when the cost model says it pays |
 | `prefill-stream-min-tokens` | N | 0 | stream exactly the prefill batches of at least N tokens instead of the cost decision (0 = the cost decision) |

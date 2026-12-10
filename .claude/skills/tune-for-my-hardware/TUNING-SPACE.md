@@ -13,8 +13,8 @@ A tuning PR is **config-level**: it changes which value a piece of hardware gets
 | `gpu-frame-spin-us` | 0, 100, 2000 | chat decode | any GPU; laptops and iGPUs share cores with the driver |
 | `gpu-frames` | 4, 16 | chat decode | any GPU |
 | `prefill-batch` | 128, 256, 512 | chat prefill, ctx | any GPU; the plan picks from these already, so a win means its choice was wrong here |
-| `dml-attention` | off, on | ctx | a GPU with DirectML feature level 6.3 (`dllm plan` prints a DirectML attention line or the reason it is off) |
-| `dml-attention-min-keys` | 1024, 2048, 4096 | ctx | `dml-attention` not `off`; the 1536 default was fitted on an RX 6800 |
+| `dml-attention` | off, on | ctx | a GPU with DirectML feature level 6.3 (`dllm plan` prints a DirectML attention line or the reason it is off); `auto` skips it where the own grouped kernel runs, so `on` is the test that matters on a GPU with matrix units |
+| `dml-attention-min-keys` | 1024, 2048, 4096 | ctx | `dml-attention=on`, or a head layout the grouped kernel does not cover; the 1536 default was fitted on an RX 6800 |
 | `decode-miss` | upload | chat decode | MoE model with a VRAM expert cache; fast PCIe and a slow CPU favour upload |
 | `prefill-miss` | cpu | chat prefill | same |
 | `expert-lru` | layer, global | chat decode | same |

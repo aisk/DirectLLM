@@ -48,6 +48,12 @@ public sealed record HardwareInfo
     /// default) cannot; <see cref="WithDmlAttention"/> probes it.</summary>
     public string? DmlAttentionUnsupported { get; init; } = "not probed";
 
+    /// <summary>Whether DirectML attention prefills faster than the own grouped kernel (attn_group.hlsl) on this
+    /// device, so <see cref="DmlAttentionMode.Auto"/> uses it for the shapes that kernel covers too. False: on the RX 6800
+    /// (no matrix units) the grouped kernel was as fast or faster at 2K-32K keys on every test model; a GPU whose
+    /// matrix units DirectML uses may differ, which a calibration would measure.</summary>
+    public bool DmlAttentionBeatsGroupedKernel { get; init; }
+
     /// <summary>Execution temporary + persistent bytes DirectML reported for the largest attention pass of each row
     /// cap, keyed by (rows, keys); missing shapes use <see cref="DmlAttention.EstimateTemporaryBytes"/>.</summary>
     public IReadOnlyDictionary<(int Rows, int Keys), ulong>? DmlAttentionBytes { get; init; }

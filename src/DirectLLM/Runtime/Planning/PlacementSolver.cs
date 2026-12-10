@@ -219,6 +219,11 @@ public static partial class PlacementSolver
         {
             return $"context {o.ContextSize} below the {o.Tuning.DmlAttentionMinKeys}-key threshold";
         }
+        if (o.Tuning.DmlAttention == DmlAttentionMode.Auto && !hw.DmlAttentionBeatsGroupedKernel &&
+            GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim))
+        {
+            return "the own grouped kernel is as fast here; dml-attention=on forces it";
+        }
         return null;
     }
 

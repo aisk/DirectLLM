@@ -1,11 +1,11 @@
 # Where DirectML could be used: re-evaluation and plan (2026-12-10)
 
-The policy: use DirectML where benchmarks show it wins, and also where a DML-native precision matches the weights; the engine's own HLSL everywhere else. Today one path uses it by default: prefill attention over long contexts. [`reviews/dml-evaluation.md`](../reviews/dml-evaluation.md) found the own kernels ahead or level for linear layers on every supported type.
+The policy: use DirectML where benchmarks show it wins, and also where a DML-native precision matches the weights; the engine's own HLSL everywhere else. One path uses it: prefill attention over long contexts. Since 2026-12-10 (second pass) only for attention shapes the own grouped kernel does not cover: on the RX 6800 that kernel matches or beats it (section 7). [`reviews/dml-evaluation.md`](../reviews/dml-evaluation.md) found the own kernels ahead or level for linear layers on every supported type.
 
 This note goes through every operator the engine runs, names the DirectML operator that could replace it, and says where a win is possible and on which hardware. It is analysis: nothing was run (other agents were using the GPU). All numbers are from the evaluation and the spike (RX 6800, DirectML 1.15.2). The new measurements are work items.
 
 ## Summary
-- **On the dev GPU (RX 6800, RDNA2) the evaluation stands.** DirectML wins long-prefill attention only, and only until the own tiled attention kernel exists.
+- **On the dev GPU (RX 6800, RDNA2) DirectML no longer wins anything by default.** It won long-prefill attention only until the own grouped attention kernel (`attn_group.hlsl`) read each K/V row once per GQA group; now the own kernel ties or wins at 2K-32K keys on all four test models (section 7), so DirectML attention runs only for the shapes that kernel does not cover (GQA groups of 2: Qwen3-0.6B), and `--debug dml-attention=on` forces it elsewhere.
 - **The open question is other hardware.** RDNA2 has no matrix unit. RDNA3 and RDNA4 (WMMA), NVIDIA RTX (tensor cores) and Intel Arc (XMX) do, and HLSL up to Shader Model 6.9 cannot reach it. DirectML can, through driver metacommands, which it uses by default. Its feature level 6.3 notes list an "INT4 Dequantize + GEMM fusion metacommand" and a "Multihead Attention fusion", both tagged LLM. Whether a given driver implements them is only knowable by measuring on that driver.
 - **So the candidates are prefill operators with dense fp16 math:** MultiheadAttention (shipped; its thresholds are fitted to one card), and GEMM for weights DirectML can express without losing precision: F16, Q4_0, and Q4_K through an exact two-GEMM form. Decode has no candidate on any hardware: it is bound by memory bandwidth and per-dispatch latency, and its shapes change every token.
 - **DirectML is in sustained engineering.** 1.15.x and feature level 6.4 are the end of the line; new feature work moved to Windows ML. Nothing new will arrive (no FP8, no RotaryEmbedding, no gather-GEMM).
@@ -167,7 +167,7 @@ The constants of today (`DmlAttention.DefaultMinKeys` 1536, `MinQueries` 64, `Mi
 ## 5. Ranked opportunities
 | Rank | Opportunity | Hardware | Expected gain | Cost | Risk |
 |---|---|---|---|---|---|
-| 1 | **Calibrated thresholds for DirectML attention** (candidate C): the crossover per adapter instead of RX 6800 constants | every GPU that is not the dev card | unknown sign per vendor: avoids DirectML where it loses, uses it earlier where MHA runs on a matrix unit | low-medium | low; the fallback exists |
+| 1 | **Calibrated choice of DirectML attention** (candidate C): own against MHA per adapter at calibration, instead of off everywhere | every GPU that is not the dev card | on RDNA2 none for the grouped shapes (section 7); on a matrix-unit GPU MHA may win (`HardwareInfo.DmlAttentionBeatsGroupedKernel`) | low-medium | low; the own kernel is the default |
 | 2 | **Metacommand inventory and A/B in GpuBench, reports per vendor** | all | no speed by itself; it decides ranks 3-5 | low | none |
 | 3 | **Prefill GEMM for F16 weights** (candidate A) | RTX, Arc, RDNA3+ | possibly several times on F16 models; nothing on RDNA2 | medium: `DmlGemm` exists; M buckets, binding sets per layer, planner VRAM | F16 models are not a target, so the audience is small |
 | 4 | **Prefill GEMM for uint4-expressible weights:** Q4_0 directly, Q4_K by the two-GEMM form (candidates B, B') | drivers with the int4 fusion metacommand | prefill of Q4_K models past 10-12 TFLOPS: the largest possible DirectML win | high: a planar weight layout shared with decode (a new own matvec over planes) or a second copy; Q6_K matrices stay own | high: may not exist on any driver; fp16 scale rounding; VRAM |
@@ -185,7 +185,7 @@ Not candidates, with the reason in section 2: decode matvec of any type, decode 
 | D0.3 | The null run of the small operators (4.1 item 7) | A table that closes section 2.4 |
 | D1.1 | Two-GEMM Q4_K graph in `DmlLinear` (benchmark only), with error against own Q4_K | Exactness confirmed at the fp16 level; RDNA2 timing recorded (expected: slower) |
 | D1.2 | DirectML 1.15.4: update the bundled DLL on the Vortice branch (with its change log), re-run D0.2 and `dmlint4` | Differences against 1.15.2 noted; the signed-int4 bug re-checked |
-| D2.1 | **Calibrated attention thresholds** (4.3): the calibrate pass, `KernelChoices` in the cache, `TryDmlAttention` reading the table, `dllm plan` line | On the RX 6800 the table reproduces today's constants within one bucket; prefill tok/s unchanged at 2K-8K |
+| D2.1 | **Calibrated attention choice** (4.3): the calibrate pass (grouped own kernel against MHA), `KernelChoices` in the cache, `TryDmlAttention` reading the table, `dllm plan` line | On the RX 6800 the calibration chooses the own kernel everywhere (section 7); prefill tok/s unchanged |
 | D2.2 | Calibration-time correctness check and the `DLLM_DML_OPS` override | A deliberately wrong DirectML result in a test is rejected |
 | D3.1 | **Multi-vendor capture:** a one-page instruction to run `dmlreport`, for an RTX card, an Arc card and an RDNA3 or RDNA4 card | Three reports, or a stated lack of hardware |
 | D3.2 | **Decision gate** for candidates A and B from D3.1: go only at ≥ 1.3x on GEMM at M ≥ 256 with a metacommand shown by the A/B | A decision recorded in `reviews/dml-evaluation.md` |
@@ -194,6 +194,9 @@ Not candidates, with the reason in section 2: decode matvec of any type, decode 
 | D6 | Vision tower design on DirectML, with the multimodal work | Out of scope until images are planned |
 
 D0 and D2 are useful on the dev machine alone. D3 and everything after depend on hardware the project does not have: without at least one matrix-unit GPU, candidates A, B and LinAlg stay hypotheses.
+
+## 7. Result: prefill attention, own grouped kernel against DirectML (2026-12-10, second pass)
+Measured on the RX 6800 with `dllm dev ctxbench` at 2K, 8K, 16K and 32K (long-context.md 5.7 has the table): the grouped own kernel prefills as fast as MultiheadAttention or faster on Qwen3-8B (+1-3%), Qwen3-30B-A3B (+4-31%), Qwen3.5-35B-A3B (+3-8%) and Qwen4-35B-A3B (equal; only its dense window ran on DirectML). The reservation took 195 expert slots from Qwen3.5-35B-A3B at 32K (decode 5% slower there) and 1.2 GiB on Qwen3-8B at 32K. So `dml-attention=auto` now plans DirectML attention only for shapes the grouped kernel does not cover: Qwen3-0.6B (groups of 2), whose per-head prefill is still 3.4x slower at 32K. `--debug dml-attention=on` forces it for experiments and for GPUs with matrix units, until D2.1 measures the choice per adapter and sets `HardwareInfo.DmlAttentionBeatsGroupedKernel`.
 
 ## Sources
 - [Introduction to DirectML](https://learn.microsoft.com/en-us/windows/ai/directml/dml) (support status)
