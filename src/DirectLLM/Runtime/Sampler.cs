@@ -1,3 +1,5 @@
+using DirectLLM.Runtime.Constraints;
+
 namespace DirectLLM.Runtime;
 
 /// <summary>Sampling parameters. The record's own defaults are neutral (every filter and penalty off, temperature 1);
@@ -106,7 +108,38 @@ public sealed class Sampler
 
     public void Reset() => _recent.Clear();
 
+    /// <summary>A grammar the sampled tokens must follow while it is active, or null. <see cref="Sample"/> first samples
+    /// as usual and keeps the token if the grammar allows it; otherwise it masks the logits and samples again. Without
+    /// top-k/top-p/min-p cuts that is exactly sampling from the masked distribution (an allowed token is drawn first
+    /// with probability p and by the redraw with (1 - Z) p / Z, where Z is the allowed mass: p / Z in all); with them
+    /// the redraw applies the cuts after the mask, as llama.cpp does. The mask is computed only when the model's own
+    /// choice is refused. <see cref="SampleSpeculative"/> ignores it (constrained generations do not speculate).</summary>
+    public TokenConstraint? Constraint { get; set; }
+
+    private float[] _masked = [];
+
     public int Sample(ReadOnlySpan<float> logits)
+    {
+        if (Constraint is not { Active: true } constraint)
+        {
+            return SampleCore(logits);
+        }
+        int token = SampleCore(logits);
+        if (constraint.Allows(token))
+        {
+            return token;
+        }
+        if (_masked.Length < logits.Length)
+        {
+            _masked = new float[logits.Length];
+        }
+        Span<float> masked = _masked.AsSpan(0, logits.Length);
+        logits.CopyTo(masked);
+        constraint.Mask(masked);
+        return SampleCore(masked);
+    }
+
+    private int SampleCore(ReadOnlySpan<float> logits)
     {
         int count = Filter(logits, out int greedy);
         if (count == 0)

@@ -186,7 +186,7 @@ internal static class GenerationRunner
         int thinkOpen = tok.Find("<think>") ?? -1, thinkClose = tok.Find("</think>") ?? -1, callOpen = tok.Find(ToolCallParser.OpenTag) ?? -1;
         // The think and tool call tags are control tokens in Qwen4's vocabulary: render them, but no other control token.
         var render = new HashSet<int>(ChatTemplate.Tags.Select(tag => tok.Find(tag) ?? -1).Where(id => id >= 0));
-        var options = new GenerationOptions { MaxTokens = req.MaxTokens, RenderSpecial = false, RenderTokens = render };
+        var options = new GenerationOptions { MaxTokens = req.MaxTokens, RenderSpecial = false, RenderTokens = render, Grammar = req.Grammar };
 
         List<int> prompt = req.Prompt;
         string? forced = req.Tools?.Forced;
