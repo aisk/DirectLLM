@@ -68,7 +68,51 @@ public sealed record MemoryPolicy
             }
             return f >= bytes + GrowMargin ? null : "not enough free VRAM";
         }
-        return "the RAM tier does not grow";
+        if (s.RamTotal == 0)
+        {
+            return "free RAM is unknown";
+        }
+        if (s.RamAvailable < bytes + RamReserve + RamGrowMargin)
+        {
+            return "not enough free RAM";
+        }
+        return s.CommitAvailable > 0 && s.CommitAvailable < bytes + RamReserve + RamTargetMargin
+            ? "not enough commit headroom"
+            : null;
+    }
+
+    /// <summary>RAM the governor leaves to other programs (debug key ram-reserve): the RAM expert arena shrinks when
+    /// available physical memory stays under it for two samples, or commit headroom falls under it (an arena commit
+    /// fails on the commit limit, not on physical memory). It shrinks to <see cref="RamTargetMargin"/> above the
+    /// reserve and grows again only with <see cref="RamGrowMargin"/> above it, the dead band between the two.</summary>
+    public ulong RamReserve { get; init; } = 2UL << 30;
+
+    /// <summary>A shrink restores this much on top of <see cref="RamReserve"/> (with the default reserve, the
+    /// planner's 4 GiB host reserve, <c>PlacementSolver.HostReserveBytes</c>).</summary>
+    public ulong RamTargetMargin { get; init; } = 2UL << 30;
+
+    /// <summary>The arena grows only while this much stays available above <see cref="RamReserve"/> after the
+    /// grow.</summary>
+    public ulong RamGrowMargin { get; init; } = 4UL << 30;
+
+    /// <summary>Whether available RAM is under the reserve (one low sample; <see cref="RamShrinkBytes"/> wants two).</summary>
+    public bool RamLow(MemorySnapshot s) => s.RamTotal > 0 && s.RamAvailable < RamReserve;
+
+    /// <summary>The RAM to release from the arena now (0 = none): when available RAM is under the reserve in this
+    /// sample and the one before (<paramref name="lowBefore"/>), or commit headroom is under it, enough to bring the
+    /// smaller of the two back to the reserve plus <see cref="RamTargetMargin"/>.</summary>
+    public ulong RamShrinkBytes(MemorySnapshot now, bool lowBefore)
+    {
+        bool ram = RamLow(now) && lowBefore;
+        bool commit = now.CommitAvailable > 0 && now.CommitAvailable < RamReserve;
+        if (!ram && !commit)
+        {
+            return 0;
+        }
+        ulong target = RamReserve + RamTargetMargin;
+        ulong a = ram ? target - Math.Min(target, now.RamAvailable) : 0;
+        ulong c = commit ? target - Math.Min(target, now.CommitAvailable) : 0;
+        return Math.Max(a, c);
     }
 
     /// <summary>A probe and its reason, or none (null).</summary>

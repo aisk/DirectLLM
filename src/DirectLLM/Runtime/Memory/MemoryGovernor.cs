@@ -100,17 +100,22 @@ public sealed class MemoryGovernor : IDisposable
         {
             MemorySnapshot s = _probe.Sample();
             _last = s;
-            string? reason = _items.Count == 0 ? null
+            string? reason = !_items.Any(i => i.Tier == MemoryTier.Vram) ? null
                 : Policy.Decide(s, _best, TimeSpan.FromSeconds((now - _lastVerify) / (double)Stopwatch.Frequency));
+            ulong released = 0;
             if (reason is null)
             {
                 _best = MemoryPolicy.Best(_best, s);
-                TryGrow(now, s);
-                return;
             }
-            if (Verify(reason, s) == 0)
+            else
             {
-                TryGrow(now, s); // a periodic check that found nothing demoted
+                released = Verify(reason, s);
+            }
+            // VRAM first: dropping demoted pages also returns the RAM they took.
+            released += CheckRam(released > 0 ? _probe.Sample() : s);
+            if (released == 0)
+            {
+                TryGrow(now, s);
             }
         }
         catch (Exception e)
@@ -135,7 +140,7 @@ public sealed class MemoryGovernor : IDisposable
         bool trust = s.KmtDemoted is not 0UL;
         foreach (IElasticMemory item in _items)
         {
-            if (item.LiveUnits == 0)
+            if (item.LiveUnits == 0 || item.Tier != MemoryTier.Vram)
             {
                 continue;
             }
@@ -162,6 +167,42 @@ public sealed class MemoryGovernor : IDisposable
         _best = released > 0 ? _probe.Sample() : s;
         return released;
     }
+
+    private bool _ramLowBefore;
+
+    /// <summary>Shrinks the RAM items when available RAM or commit headroom stays under the reserve
+    /// (<see cref="MemoryPolicy.RamShrinkBytes"/>). Returns the bytes released.</summary>
+    private ulong CheckRam(MemorySnapshot s)
+    {
+        ulong bytes = Policy.RamShrinkBytes(s, _ramLowBefore);
+        _ramLowBefore = Policy.RamLow(s);
+        ulong released = 0;
+        if (bytes == 0)
+        {
+            return 0;
+        }
+        foreach (IElasticMemory item in _items)
+        {
+            if (item.Tier != MemoryTier.Ram || released >= bytes)
+            {
+                continue;
+            }
+            int before = item.LiveUnits;
+            ulong r = item.Shrink(bytes - released, "RAM pressure");
+            if (r > 0)
+            {
+                released += r;
+                UnitsReleased += before - item.LiveUnits;
+                BytesReleased += r;
+                Shrunk(item);
+                Act($"released {Gib(r)} of {item.Name} (RAM {Gib(s.RamAvailable)} available, commit headroom " +
+                    $"{Gib(s.CommitAvailable)}, reserve {Gib(Policy.RamReserve)}); {item.LiveUnits}/{item.Units} {Unit(item)}s");
+            }
+        }
+        return released;
+    }
+
+    private static string Unit(IElasticMemory item) => item.Tier == MemoryTier.Vram ? "page" : "slot";
 
     /// <summary>Records a shrink of <paramref name="item"/>: the quiet period restarts, and doubles when the item grew
     /// within <see cref="MemoryPolicy.GrowSurvival"/> (what it added did not last).</summary>
@@ -199,7 +240,7 @@ public sealed class MemoryGovernor : IDisposable
             }
             g.LastGrow = now;
             ElasticGrow r = item.Grow();
-            string unit = item.Tier == MemoryTier.Vram ? "page" : "slot";
+            string unit = Unit(item);
             if (r.Bytes > 0)
             {
                 UnitsGrown += r.Count;
@@ -270,7 +311,7 @@ public sealed class MemoryGovernor : IDisposable
                 UnitsReleased += before - item.LiveUnits;
                 BytesReleased += r;
                 Shrunk(item);
-                Act($"released {Gib(r)} of {item.Name} ({reason}); {item.LiveUnits}/{item.Units} pages left");
+                Act($"released {Gib(r)} of {item.Name} ({reason}); {item.LiveUnits}/{item.Units} {Unit(item)}s left");
             }
         }
         _best = _probe.Sample();
@@ -296,7 +337,7 @@ public sealed class MemoryGovernor : IDisposable
             Snapshot = snapshot,
             Sources = _probe.Sources,
             Enabled = Policy.Enabled && !_failed,
-            Items = _items.Select(i => new ElasticStatus(i.Name, i.Bytes, i.MaxBytes, i.LiveUnits, i.Units,
+            Items = _items.Select(i => new ElasticStatus(i.Name, i.Tier, i.Bytes, i.MaxBytes, i.LiveUnits, i.Units,
                 _lastBandwidth.GetValueOrDefault(i.Name))).ToArray(),
             Checks = Checks,
             UnitsReleased = UnitsReleased,
@@ -328,7 +369,7 @@ public sealed class MemoryGovernor : IDisposable
 
 /// <summary>One elastic item in <see cref="MemoryStatus"/>: live and built bytes and units, the last probe's
 /// bandwidth per unit (bytes/s; null = never probed).</summary>
-public sealed record ElasticStatus(string Name, ulong Bytes, ulong MaxBytes, int LiveUnits, int Units,
+public sealed record ElasticStatus(string Name, MemoryTier Tier, ulong Bytes, ulong MaxBytes, int LiveUnits, int Units,
     IReadOnlyList<double>? LastBandwidth);
 
 /// <summary>What the memory governor knows: the last snapshot, the elastic items and what it did.</summary>
@@ -344,6 +385,7 @@ public sealed record MemoryStatus
     public int UnitsGrown { get; init; }
     public ulong BytesGrown { get; init; }
     public int FailedGrows { get; init; }
+
     public string? LastAction { get; init; }
     public DateTime? LastActionTime { get; init; }
 
@@ -361,7 +403,7 @@ public sealed record MemoryStatus
             string probe = i.LastBandwidth is { Count: > 0 } bw
                 ? $", last probe {string.Join(" ", bw.Select(b => double.IsNaN(b) ? "-" : $"{b / 1e9:F0}"))} GB/s"
                 : "";
-            lines.Add($"memory: {i.Name} {i.LiveUnits}/{i.Units} pages ({i.Bytes >> 20}/{i.MaxBytes >> 20} MiB){probe}");
+            lines.Add($"memory: {i.Name} {i.LiveUnits}/{i.Units} {(i.Tier == MemoryTier.Vram ? "pages" : "slots")} ({i.Bytes >> 20}/{i.MaxBytes >> 20} MiB){probe}");
         }
         lines.Add($"memory: governor {(Enabled ? "on" : "off")} ({Sources}), {Checks} checks, " +
                   $"{UnitsReleased} units released ({BytesReleased >> 20} MiB), {UnitsGrown} grown ({BytesGrown >> 20} MiB)" +

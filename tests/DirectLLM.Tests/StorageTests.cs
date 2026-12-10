@@ -52,6 +52,51 @@ public class StorageTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public unsafe void ArenaShrinksFromTheHighEndAndGrowsBack()
+    {
+        // 8 slots of 3 KiB: slot ends are not page aligned, so the last live slot's page must stay committed.
+        using var a = new HostExpertArena(8, 3072, 16);
+        for (int k = 0; k < 6; k++)
+        {
+            int s = a.Reserve(k, stamp: 1);
+            Assert.Equal(k, s);
+            a.Slot(s)[a.SlotBytes - 1] = (byte)(k + 1);
+            a.Publish(s);
+            a.Unpin(s);
+        }
+        Assert.True(a.TryPin(4, 2, out int pinned, out _)); // slot 4 pinned
+        int loading = a.Reserve(6, 2, advisory: true); // slot 6 loading
+        Assert.Equal(6, loading);
+        // From the top: 7 (free) goes, 6 (loading) stops the walk.
+        Assert.Equal(1, a.Shrink(4, floor: 2));
+        Assert.Equal(7, a.LiveSlots);
+        a.Publish(loading);
+        // 6 (ready) and 5 (ready) go, 4 (pinned) stops it; their experts are forgotten.
+        Assert.Equal(2, a.Shrink(4, floor: 2));
+        Assert.Equal(5, a.LiveSlots);
+        Assert.Equal(-1, a.Find(5));
+        Assert.Equal(-1, a.Find(6));
+        Assert.Equal(5 * a.SlotBytes, a.Bytes);
+        Assert.Equal(4, a.Slot(3)[a.SlotBytes - 1]); // the live slots keep their data
+        Assert.Equal(5, a.Slot(4)[a.SlotBytes - 1]);
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.Slot(5));
+        a.Unpin(pinned);
+        Assert.Equal(3, a.Shrink(10, floor: 2)); // the floor
+        Assert.Equal(2, a.LiveSlots);
+        Assert.Equal(2, a.Used);
+        Assert.Equal(-1, a.Reserve(9, 3, advisory: true, protectFrom: 1)); // only recent entries left
+        // Grow: the slots come back free and writable, handed out from the lowest.
+        Assert.Equal(4, a.Grow(4));
+        Assert.Equal(6, a.LiveSlots);
+        Assert.Equal(2, a.Reserve(9, 3));
+        a.Slot(5)[0] = 1;
+        Assert.Equal(2, a.Grow(10));
+        Assert.Equal(0, a.Grow(1)); // at the maximum
+        Assert.Equal(8, a.LiveSlots);
+        Assert.Equal(a.MaxBytes, a.Bytes);
+    }
+
+    [Fact]
     public void ArenaPublishesOnlyCompleteSlots()
     {
         using var a = new HostExpertArena(2, 64, 4);
