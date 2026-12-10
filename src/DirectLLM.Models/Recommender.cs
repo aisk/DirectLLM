@@ -107,10 +107,11 @@ public sealed record Estimate
     /// <summary>The plan reads the SSD for every token.</summary>
     public bool ReadsDisk => Fit is FitKind.GpuRamDisk or FitKind.RamDisk;
 
-    /// <summary>The download fits the volume with room to spare, or the model is already downloaded.</summary>
+    /// <summary>The download fits the volume with room to spare, or the model is installed already.</summary>
     public bool FitsDisk { get; init; } = true;
 
-    public bool Downloaded { get; init; }
+    /// <summary>The model is on this PC already (downloaded, or found in a models folder): nothing to download.</summary>
+    public bool Installed { get; init; }
 
     public string? Error { get; init; }
 
@@ -130,14 +131,18 @@ public sealed record Estimate
     };
 
     /// <summary>The short fit label of a table row.</summary>
-    public string FitLabel => Fit switch
-    {
-        FitKind.Vram => "VRAM",
-        FitKind.GpuRam => "GPU + RAM",
-        FitKind.GpuRamDisk => "GPU + RAM + disk",
-        FitKind.RamDisk => "RAM + disk",
-        _ => "CPU",
-    };
+    public string FitLabel => Recommender.FitLabel(Fit);
+}
+
+/// <summary>A model on this PC that is not in the catalog, planned from its own header.</summary>
+public sealed record LocalEstimate
+{
+    public required LocalModel Model { get; init; }
+    public PlacementPlan? Plan { get; init; }
+    public double TokensPerSecond { get; init; }
+    public FitKind Fit { get; init; }
+    public string? Error { get; init; }
+    public string FitLabel => Recommender.FitLabel(Fit);
 }
 
 /// <summary>The two picks of the landing screen and <c>dllm recommend</c>, with every entry's estimate.</summary>
@@ -153,6 +158,9 @@ public sealed record Recommendation
 
     /// <summary>Every entry, catalog order (best rank first).</summary>
     public required IReadOnlyList<Estimate> All { get; init; }
+
+    /// <summary>Models on this PC of a supported architecture that are not catalog entries; listed, never picked.</summary>
+    public IReadOnlyList<LocalEstimate> Untracked { get; init; } = [];
 
     /// <summary>The estimates use the fitted default cost model, not a calibration of this machine.</summary>
     public bool Rough { get; init; }
@@ -201,29 +209,51 @@ public static class Recommender
     /// GPU and the CPU (a MoE model runs on the CPU when that is estimated faster), its decode estimate and fit.</summary>
     public static Estimate Plan(CatalogEntry entry, HardwareInfo hardware)
     {
+        (PlacementPlan? plan, string? error) = PlanModel(entry.OpenHeader, hardware);
+        return plan is null
+            ? new Estimate { Entry = entry, Error = error, Fit = FitKind.Cpu }
+            : new Estimate { Entry = entry, Plan = plan, TokensPerSecond = plan.EstimatedTokensPerSecond, Fit = FitOf(plan) };
+    }
+
+    /// <summary>The plan of a model on this PC that is not in the catalog, from its own header.</summary>
+    public static LocalEstimate Plan(LocalModel model, HardwareInfo hardware)
+    {
+        (PlacementPlan? plan, string? error) = PlanModel(() => GgufFile.Open(model.Path), hardware);
+        return plan is null
+            ? new LocalEstimate { Model = model, Error = error, Fit = FitKind.Cpu }
+            : new LocalEstimate { Model = model, Plan = plan, TokensPerSecond = plan.EstimatedTokensPerSecond, Fit = FitOf(plan) };
+    }
+
+    private static (PlacementPlan? Plan, string? Error) PlanModel(Func<GgufFile> open, HardwareInfo hardware)
+    {
         try
         {
-            using GgufFile header = entry.OpenHeader();
+            using GgufFile header = open();
             var options = new EngineOptions();
             PlacementPlan plan = Engine.Plan(header, hardware, options).Plan;
             if (hardware.GpuAvailable && (plan.GpuLayers == 0 || plan.IsMoe && !plan.GpuBeatsCpu))
             {
                 plan = Engine.Plan(header, hardware, options with { Device = ComputeDevice.Cpu }).Plan;
             }
-            return new Estimate
-            {
-                Entry = entry,
-                Plan = plan,
-                TokensPerSecond = plan.EstimatedTokensPerSecond,
-                Fit = FitOf(plan),
-            };
+            return (plan, null);
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException or KeyNotFoundException
-                                      or OutOfVideoMemoryException or ArgumentException or InvalidOperationException)
+                                      or OutOfVideoMemoryException or ArgumentException or InvalidOperationException
+                                      or IOException or UnauthorizedAccessException)
         {
-            return new Estimate { Entry = entry, Error = e.Message, Fit = FitKind.Cpu };
+            return (null, e.Message);
         }
     }
+
+    /// <summary>The short fit label of a table row.</summary>
+    public static string FitLabel(FitKind fit) => fit switch
+    {
+        FitKind.Vram => "VRAM",
+        FitKind.GpuRam => "GPU + RAM",
+        FitKind.GpuRamDisk => "GPU + RAM + disk",
+        FitKind.RamDisk => "RAM + disk",
+        _ => "CPU",
+    };
 
     public static FitKind FitOf(PlacementPlan p)
     {
@@ -241,28 +271,36 @@ public static class Recommender
         return allOnGpu ? FitKind.Vram : FitKind.GpuRam;
     }
 
-    /// <summary>Plans every entry of <paramref name="catalog"/> and picks two. <paramref name="downloaded"/> says
-    /// which entries are on disk already (their size does not need to fit); <paramref name="plan"/> replaces the
-    /// planner (tests).</summary>
+    /// <summary>Plans every entry of <paramref name="catalog"/> and picks two. <paramref name="installed"/> says which
+    /// entries are on this PC already: their size need not fit the volume, and on a tie (another quantization of the
+    /// same model that qualifies for the same pick) the installed entry is picked over one still to download.
+    /// <paramref name="untracked"/> are models on this PC outside the catalog: planned and listed, never picked.
+    /// <paramref name="plan"/> replaces the planner (tests).</summary>
     public static Recommendation Recommend(IReadOnlyList<CatalogEntry> catalog, MachineSurvey survey,
-        Func<CatalogEntry, bool>? downloaded = null, Func<CatalogEntry, HardwareInfo, Estimate>? plan = null)
+        Func<CatalogEntry, bool>? installed = null, Func<CatalogEntry, HardwareInfo, Estimate>? plan = null,
+        IReadOnlyList<LocalModel>? untracked = null)
     {
         plan ??= Plan;
-        downloaded ??= _ => false;
+        installed ??= _ => false;
         var all = new List<Estimate>();
         foreach (CatalogEntry entry in catalog.OrderByDescending(e => e.Rank))
         {
-            bool have = downloaded(entry);
+            bool have = installed(entry);
             Estimate e = plan(entry, survey.Hardware) with
             {
-                Downloaded = have,
+                Installed = have,
                 FitsDisk = have || entry.Size + DiskHeadroom <= survey.FreeDisk,
             };
             all.Add(e);
         }
         bool Eligible(Estimate e) => e.Error is null && e.FitsDisk && !(e.ReadsDisk && survey.Disk == DiskKind.Hdd);
-        Estimate? capable = all.FirstOrDefault(e => Eligible(e) && e.Counted >= FloorTokensPerSecond);
-        Estimate? comfortable = all.FirstOrDefault(e => Eligible(e) && !e.ReadsDisk && e.Counted >= ComfortTokensPerSecond);
+        bool Capable(Estimate e) => Eligible(e) && e.Counted >= FloorTokensPerSecond;
+        bool Comfortable(Estimate e) => Eligible(e) && !e.ReadsDisk && e.Counted >= ComfortTokensPerSecond;
+        Estimate? PreferInstalled(Estimate? pick, Func<Estimate, bool> qualifies) =>
+            pick is null || pick.Installed ? pick
+                : all.FirstOrDefault(e => e.Installed && e.Entry.Name == pick.Entry.Name && qualifies(e)) ?? pick;
+        Estimate? capable = PreferInstalled(all.FirstOrDefault(Capable), Capable);
+        Estimate? comfortable = PreferInstalled(all.FirstOrDefault(Comfortable), Comfortable);
         var notes = new List<string>();
         if (capable is null)
         {
@@ -278,6 +316,7 @@ public static class Recommender
             MostCapable = capable,
             BestExperience = comfortable,
             All = all,
+            Untracked = (untracked ?? []).Select(m => Plan(m, survey.Hardware)).ToArray(),
             Rough = !survey.Calibrated,
             Notes = notes,
         };

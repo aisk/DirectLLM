@@ -144,15 +144,41 @@ internal static class ModelCommands
     public static Command Recommend()
     {
         var all = new Option<bool>("--all") { Description = "List every catalog entry, including those too slow here" };
-        var cmd = new Command("recommend", "Recommend models for this PC from the catalog, with estimated speeds") { Dir, all, CliOptions.Threads };
+        var modelsDir = new Option<string[]>("--models-dir")
+        {
+            Description = $"Another folder that holds GGUF models, searched for catalog entries and other models " +
+                          $"(repeatable; also {LocalModels.PathVariable}, separated by ';')",
+            Arity = ArgumentArity.OneOrMore,
+            AllowMultipleArgumentsPerToken = false,
+        };
+        var cmd = new Command("recommend", "Recommend models for this PC from the catalog, with estimated speeds")
+            { Dir, modelsDir, all, CliOptions.Threads };
         cmd.SetAction(r =>
         {
             var library = new ModelLibrary(r.GetValue(Dir));
             Catalog catalog = Catalog.Load(log: Console.Error.WriteLine);
             MachineSurvey survey = MachineSurvey.Probe(library.Root, r.GetValue(CliOptions.Threads));
-            Recommendation rec = Recommender.Recommend(catalog.Entries, survey,
-                e => Downloader.IsDownloaded(e.Request(library)));
-            foreach (string line in Describe(survey, rec, r.GetValue(all)))
+            string[] folders = [library.Root, .. r.GetValue(modelsDir) ?? [], .. LocalModels.FoldersFromEnvironment()];
+            IReadOnlyList<LocalModel> local = LocalModels.Scan(folders, catalog.Entries);
+            var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (CatalogEntry e in catalog.Entries)
+            {
+                DownloadRequest request = e.Request(library);
+                if (Downloader.IsDownloaded(request))
+                {
+                    installed[e.Id] = request.LocalPaths[0];
+                }
+            }
+            foreach (LocalModel m in local)
+            {
+                if (m.Entry is { } e)
+                {
+                    installed.TryAdd(e.Id, m.Path);
+                }
+            }
+            Recommendation rec = Recommender.Recommend(catalog.Entries, survey, e => installed.ContainsKey(e.Id),
+                untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray());
+            foreach (string line in Describe(survey, rec, r.GetValue(all), installed))
             {
                 Console.WriteLine(line);
             }
@@ -161,8 +187,10 @@ internal static class ModelCommands
         return cmd;
     }
 
-    /// <summary>The output of <c>dllm recommend</c>: the survey, the two picks with a reason line, the table.</summary>
-    internal static IEnumerable<string> Describe(MachineSurvey survey, Recommendation rec, bool all)
+    /// <summary>The output of <c>dllm recommend</c>: the survey, the two picks with a reason line, the table, and the
+    /// models on this PC outside the catalog. <paramref name="installed"/> maps an installed entry's id to its file.</summary>
+    internal static IEnumerable<string> Describe(MachineSurvey survey, Recommendation rec, bool all,
+        IReadOnlyDictionary<string, string>? installed = null)
     {
         HardwareInfo hw = survey.Hardware;
         static string G(double b) => string.Create(CultureInfo.InvariantCulture, $"{b / (1L << 30):F1} GB");
@@ -183,8 +211,13 @@ internal static class ModelCommands
                 continue;
             }
             CatalogEntry e = pick.Entry;
-            yield return $"{title + ":",-17}{e.Name} {e.Quant}  ({e.Id}){(pick.Downloaded ? "  downloaded" : "")}";
-            yield return $"{"",-17}{G(e.Size)} download, {est} {Recommender.Speed(pick.TokensPerSecond)} tok/s; {pick.FitText}";
+            yield return $"{title + ":",-17}{e.Name} {e.Quant}  ({e.Id}){(pick.Installed ? "  installed" : "")}";
+            string size = pick.Installed ? $"{G(e.Size)} on disk" : $"{G(e.Size)} download";
+            yield return $"{"",-17}{size}, {est} {Recommender.Speed(pick.TokensPerSecond)} tok/s; {pick.FitText}";
+            if (pick.Installed && installed?.GetValueOrDefault(e.Id) is { } path)
+            {
+                yield return $"{"",-17}{path}";
+            }
         }
         foreach (string note in rec.Notes)
         {
@@ -199,7 +232,7 @@ internal static class ModelCommands
         foreach (Estimate e in table)
         {
             string status = e.Error is not null ? $"cannot plan: {e.Error}"
-                : e.Downloaded ? "downloaded"
+                : e.Installed ? "installed"
                 : !e.FitsDisk ? "not enough disk space"
                 : e.Counted < Recommender.FloorTokensPerSecond ? "too slow here"
                 : "";
@@ -211,5 +244,21 @@ internal static class ModelCommands
             yield return $"({hidden} more below {Recommender.FloorTokensPerSecond:F0} tok/s here: dllm recommend --all)";
         }
         yield return "Download one with: dllm pull <id>";
+        if (rec.Untracked.Count > 0)
+        {
+            yield return "";
+            yield return "Other models on this PC (not in the catalog; never recommended):";
+            yield return $"{"Model",-45} {"Size",8} {"Est. tok/s",10}  {"Fit",-17} Path";
+            foreach (LocalEstimate u in rec.Untracked)
+            {
+                string speed = u.Error is null ? Recommender.Speed(u.TokensPerSecond) : "-";
+                string where = u.Error is null ? u.Model.Path : $"{u.Model.Path} (cannot plan: {u.Error})";
+                if (u.Model.NameTwin is { } twin)
+                {
+                    where += $" (not the catalog's {twin.Id}: other bytes under its name)";
+                }
+                yield return $"{u.Model.Name,-45} {G(u.Model.Size),8} {speed,10}  {u.FitLabel,-17} {where}";
+            }
+        }
     }
 }
