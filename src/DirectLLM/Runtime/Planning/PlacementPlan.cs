@@ -103,6 +103,12 @@ public sealed record PlacementPlan
     /// <summary>Prefill batch size the plan was made for.</summary>
     public int MaxBatch { get; init; } = 256;
 
+    /// <summary>KV capacity per session the plan was made for, in tokens.</summary>
+    public int ContextSize { get; init; } = 4096;
+
+    /// <summary>How the context was chosen (null = it was given).</summary>
+    public string? ContextNote { get; init; }
+
     /// <summary>Batch sizes whose stream decision <see cref="Describe"/> lists.</summary>
     public static readonly int[] StreamDecisionBatches = [16, 32, 64, 256];
 
@@ -155,6 +161,8 @@ public sealed record PlacementPlan
             Runtime.VramBound.Budget => " (bound by the DXGI budget)",
             _ => "",
         });
+        s.AppendLine($"Context: {ContextSize} tokens per session" + (GpuLayers > 0 ? $", KV {M(KvBytes)} in VRAM" : "") +
+                     (ContextNote is { } why ? $" ({why})" : ""));
         s.AppendLine($"Layers: {GpuLayers}/{LayerCount} on GPU{(HeadOnGpu ? ", output head on GPU" : ", output head on CPU")}");
         if (IsMoe)
         {

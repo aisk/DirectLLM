@@ -24,7 +24,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
         // Fixed memory figures: with the live probe, another process holding VRAM leaves room for fewer layers.
         using var vram = new FixedVram();
         PlacementPlan plan = Engine.Plan(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 4096, Device = ComputeDevice.Gpu, Log = _ => { } }).Plan;
+            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { } }).Plan;
         using var f = Gguf.GgufFile.Open(TestModels.Qwen35_08B);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         LinearAttentionConfig lc = c.Linear!;
@@ -111,7 +111,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     {
         Engine full = Fixture.Require();
         using Engine partial = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 512, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 10, PrefillBatch = 64 } });
+            new EngineOptions { Context = 512, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 10, PrefillBatch = 64 } });
         Assert.Equal(10, partial.Placement!.GpuLayers);
         string Answer(Engine e)
         {
@@ -133,7 +133,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     {
         Fixture.Require();
         using Engine engine = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 256, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 32 } });
+            new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 32 } });
         using Session s = engine.CreateSession();
         List<int> prompt = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The capital of France is Paris. ", 6)));
         float[] before = s.Sync(prompt, out _);

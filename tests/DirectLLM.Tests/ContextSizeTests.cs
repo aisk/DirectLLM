@@ -1,0 +1,123 @@
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Runtime;
+using DirectLLM.TestSupport;
+using static DirectLLM.TestSupport.PlannerInputs;
+
+namespace DirectLLM.Tests;
+
+/// <summary>--context auto|max|N: parsing, the solver's choice for auto, the QSA cap of the DirectML attention
+/// reservation, and the engine's resolved context.</summary>
+public class ContextSizeTests
+{
+    [Fact]
+    public void ParsesAutoMaxAndCounts()
+    {
+        Assert.True(ContextSize.Parse("auto").IsAuto);
+        Assert.True(ContextSize.Parse("MAX").IsMax);
+        Assert.Equal(8192, ContextSize.Parse("8192").Value);
+        Assert.Equal(32768, ContextSize.Parse("32K").Value);
+        Assert.Equal(4096, ((ContextSize)4096).Value);
+        Assert.True(default(ContextSize).IsAuto);
+        Assert.Equal("auto", ContextSize.Auto.ToString());
+        Assert.Equal("max", ContextSize.Max.ToString());
+        Assert.Equal("512", ((ContextSize)512).ToString());
+        foreach (string bad in new[] { "0", "-1", "big", "4096x", "" })
+        {
+            Assert.Throws<ArgumentException>(() => ContextSize.Parse(bad));
+        }
+        Assert.Throws<ArgumentOutOfRangeException>(() => (ContextSize)0);
+    }
+
+    private static readonly PlanOptions Opts = new() { MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+
+    [Fact]
+    public void AutoTakesTheLargestContextThatCostsNoLayer()
+    {
+        ModelInventory inv = Dense8B();
+        // Plenty of VRAM: the ceiling.
+        (int big, string why) = PlacementSolver.ChooseContext(inv, _ => Machine(24, 32), Opts, 32768);
+        Assert.Equal(32768, big);
+        Assert.Contains("auto", why);
+        // The ceiling is the model's length when that is smaller.
+        Assert.Equal(12000, PlacementSolver.ChooseContext(inv, _ => Machine(24, 32), Opts, 12000).Context);
+        // Below the floor: the model's length.
+        Assert.Equal(2048, PlacementSolver.ChooseContext(inv, _ => Machine(24, 32), Opts, 2048).Context);
+
+        // Just enough VRAM for every layer at 4096: a larger context would cost layers, so 4096.
+        PlacementPlan at4k = PlacementSolver.Solve(inv, Machine(24, 32), Opts with { ContextSize = 4096 });
+        HardwareInfo tight = Machine(24, 32) with { VramLimit = at4k.TotalBytes + (8UL << 20) };
+        Assert.Equal(36, PlacementSolver.Solve(inv, tight, Opts with { ContextSize = 4096 }).GpuLayers);
+        (int small, string note) = PlacementSolver.ChooseContext(inv, _ => tight, Opts, 32768);
+        Assert.Equal(4096, small);
+        Assert.Contains("GPU layers", note);
+
+        // Room for 16K but not 32K: 16K.
+        PlacementPlan at16k = PlacementSolver.Solve(inv, Machine(24, 32), Opts with { ContextSize = 16384 });
+        HardwareInfo mid = tight with { VramLimit = at16k.TotalBytes + (8UL << 20) };
+        Assert.Equal(16384, PlacementSolver.ChooseContext(inv, _ => mid, Opts, 32768).Context);
+    }
+
+    [Fact]
+    public void AutoKeepsTheHostKvInRam()
+    {
+        ModelInventory inv = Dense8B();
+        PlanOptions cpu = Opts with { Tuning = Opts.Tuning with { GpuLayers = 0 } };
+        Assert.Equal(32768, PlacementSolver.ChooseContext(inv, _ => Machine(0, 64), cpu, 32768).Context);
+        // 36 layers x 2 x 1024 x 2 bytes = 144 KiB per token: 32K is 4.5 GiB, 16K 2.25 GiB; a quarter of 10 GiB holds 16K.
+        Assert.Equal(16384, PlacementSolver.ChooseContext(inv, _ => Machine(0, 10), cpu, 32768).Context);
+    }
+
+    [Fact]
+    public void QsaCapsTheDmlKeyCapacity()
+    {
+        ModelInventory inv = Inventory(8, moe: false);
+        ModelConfig dense = inv.Config;
+        Assert.Equal(32768, PlacementSolver.DmlKeyCapacity(dense, 32768));
+        var qsa = new Qwen4Config
+        {
+            HcCount = 4,
+            HcLowRank = 16,
+            IndexerHeads = 4,
+            IndexerDim = 64,
+            IndexerTopK = 2048,
+            CompressRatio = 4,
+            CompressRatios = Enumerable.Repeat(4, 8).ToArray(),
+        };
+        Assert.Equal(2051, qsa.SparseFrom);
+        ModelConfig q4 = dense with { Qwen4 = qsa };
+        int capped = PlacementSolver.DmlKeyCapacity(q4, 32768);
+        Assert.Equal(DmlAttention.KeyBucket(2051, 32768), capped);
+        Assert.InRange(capped, 2051, 4096);
+        Assert.Equal(1024, PlacementSolver.DmlKeyCapacity(q4, 1024));
+        Assert.True(PlacementSolver.DmlAttentionReserve(q4, Machine(16), 128, 32768) <
+                    PlacementSolver.DmlAttentionReserve(dense, Machine(16), 128, 32768));
+        Assert.Equal(PlacementSolver.DmlAttentionReserve(q4, Machine(16), 128, 32768),
+                     PlacementSolver.DmlAttentionReserve(q4, Machine(16), 128, 8192));
+        // One dense (non-QSA) attention layer: the full context.
+        int[] mixed = Enumerable.Repeat(4, 8).ToArray();
+        mixed[3] = 0;
+        Assert.Equal(32768, PlacementSolver.DmlKeyCapacity(dense with { Qwen4 = qsa with { CompressRatios = mixed } }, 32768));
+    }
+
+    [SkippableFact]
+    public void EngineResolvesTheContextOnce()
+    {
+        string path = TestModels.Require(TestModels.Qwen3_06B);
+        var logs = new List<string>();
+        var options = new EngineOptions { Device = ComputeDevice.Cpu, Log = logs.Add, Tuning = new TuningOptions { PrefillBatch = 32 } };
+        using (Engine auto = Engine.Load(path, options))
+        {
+            Assert.InRange(auto.ContextSize, ContextSize.AutoFloor, ContextSize.AutoCeiling);
+            using Session s = auto.CreateSession();
+            Assert.Equal(auto.ContextSize, s.ContextSize);
+        }
+        PlacementPlan max = Engine.Plan(path, options with { Context = ContextSize.Max }).Plan;
+        Assert.True(max.ContextSize > ContextSize.AutoFloor);
+        Assert.Contains("max", max.ContextNote);
+        PlacementPlan over = Engine.Plan(path, options with { Context = max.ContextSize * 2 }).Plan;
+        Assert.Equal(max.ContextSize, over.ContextSize);
+        Assert.Contains(logs, l => l.Contains("longer than the model's trained"));
+        Assert.Contains("Context: 1000 tokens per session", Engine.Plan(path, options with { Context = 1000 }).Plan.Describe());
+    }
+}

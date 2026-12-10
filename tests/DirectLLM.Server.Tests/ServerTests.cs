@@ -29,7 +29,7 @@ public sealed class ServerFixture : IAsyncLifetime
         // Auto picks the GPU when there is one; DLLM_NO_GPU=1 keeps the engine on the CPU like the other GPU tests.
         Engine = Engine.Load(ModelPath, new EngineOptions
         {
-            ContextSize = 2048,
+            Context = 2048,
             Device = GpuGate.Available ? ComputeDevice.Auto : ComputeDevice.Cpu,
             Log = _ => { },
         });

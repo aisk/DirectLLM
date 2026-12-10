@@ -61,7 +61,7 @@ public class ParityTests(ITestOutputHelper output)
         var reference = new LlamaLogitsFile(ReferenceFile(model, ctx, chunks, corpus));
         var options = new EngineOptions
         {
-            ContextSize = ctx,
+            Context = ctx,
             Device = backend,
             Log = output.WriteLine,
             Tuning = new TuningOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers, PrefillBatch = ctx },

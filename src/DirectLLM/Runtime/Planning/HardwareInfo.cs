@@ -68,7 +68,8 @@ public sealed record HardwareInfo
             return this with { DmlAttentionUnsupported = why };
         }
         var bytes = new Dictionary<(int, int), ulong>();
-        int keys = DmlAttention.KeyBucket(contextSize, contextSize);
+        int capacity = PlacementSolver.DmlKeyCapacity(c, contextSize);
+        int keys = DmlAttention.KeyBucket(capacity, capacity);
         foreach (int rows in PlacementSolver.DmlRowLadder)
         {
             if (DmlAttention.MeasureBytes(device, c.HeadCount, c.HeadCountKv, c.HeadDim, rows, keys) is { } b)

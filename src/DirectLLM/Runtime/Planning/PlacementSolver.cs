@@ -162,13 +162,94 @@ public static partial class PlacementSolver
         return null;
     }
 
+    /// <summary>Share of the free RAM the KV cache of the CPU layers may take when the context is chosen.</summary>
+    public const double HostKvFraction = 0.25;
+
+    /// <summary>The context of <see cref="ContextSize.Auto"/>: the largest of <see cref="ContextSize.AutoFloor"/>
+    /// doubled up to <paramref name="ceiling"/> (and <paramref name="ceiling"/> itself) whose plan keeps the GPU
+    /// layers, the output head, the expert mode and DirectML attention of the plan at the floor, whose estimated
+    /// decode speed stays within <see cref="ContextSize.AutoTolerance"/> of it, and whose KV cache of the CPU layers
+    /// fits in <see cref="HostKvFraction"/> of the free RAM. <paramref name="hardware"/> gives the hardware for a
+    /// context (the DirectML attention probe depends on it). Returns the context and why it was chosen.</summary>
+    internal static (int Context, string Note) ChooseContext(ModelInventory inv, Func<int, HardwareInfo> hardware,
+        PlanOptions o, int ceiling)
+    {
+        int floor = Math.Min(ContextSize.AutoFloor, ceiling);
+        PlacementPlan? Try(int ctx)
+        {
+            try
+            {
+                return Solve(inv, hardware(ctx), o with { ContextSize = ctx });
+            }
+            catch (OutOfVideoMemoryException)
+            {
+                return null;
+            }
+        }
+        if (Try(floor) is not { } at)
+        {
+            return (floor, "auto");
+        }
+        var candidates = new List<int>();
+        for (int ctx = floor * 2; ctx < ceiling; ctx *= 2)
+        {
+            candidates.Add(ctx);
+        }
+        if (ceiling > floor)
+        {
+            candidates.Add(ceiling);
+        }
+        HardwareInfo hw = hardware(floor);
+        foreach (int ctx in Enumerable.Reverse(candidates))
+        {
+            ulong hostKv = inv.SessionBytes(inv.Layers, ctx, o.Sessions) - inv.SessionBytes(at.GpuLayers, ctx, o.Sessions);
+            if (hw.RamAvailable > 0 && hostKv > HostKvFraction * hw.RamAvailable)
+            {
+                continue;
+            }
+            if (Try(ctx) is { } p && p.GpuLayers == at.GpuLayers && p.HeadOnGpu == at.HeadOnGpu &&
+                p.ExpertMode == at.ExpertMode && p.DmlAttention == at.DmlAttention &&
+                p.EstimatedTokensPerSecond >= (1 - ContextSize.AutoTolerance) * at.EstimatedTokensPerSecond)
+            {
+                return (ctx, ctx == ceiling && ceiling < ContextSize.AutoCeiling
+                    ? "auto: the model's trained length"
+                    : $"auto: the largest of {floor}..{ceiling} within {ContextSize.AutoTolerance:P0} of the decode estimate at {floor}");
+            }
+        }
+        return (floor, ceiling > floor
+            ? $"auto: a larger context would cost GPU layers, the expert mode or over {ContextSize.AutoTolerance:P0} of decode speed"
+            : "auto: the model's trained length");
+    }
+
+    /// <summary>Most keys a DirectML attention pass sees at a context of <paramref name="contextSize"/>: the context,
+    /// except for a Qwen4 model whose attention layers all select keys with QSA. Those run dense attention, and with
+    /// it DirectML, only while the last query is below <see cref="Qwen4Config.SparseFrom"/> (2051 keys for
+    /// Qwen4-35B-A3B; <see cref="GpuQsaIndexer"/>), so the reservation is sized for that window's key bucket and does
+    /// not grow with the context.</summary>
+    public static int DmlKeyCapacity(ModelConfig c, int contextSize)
+    {
+        if (c.Qwen4 is not { } q)
+        {
+            return contextSize;
+        }
+        for (int i = 0; i < c.LayerCount; i++)
+        {
+            if (c.Linear?.RecurrentLayers[i] != true && !q.IsQsa(i))
+            {
+                return contextSize;
+            }
+        }
+        return Math.Min(contextSize, DmlAttention.KeyBucket(q.SparseFrom, contextSize));
+    }
+
     /// <summary>VRAM of DirectML attention with <paramref name="rows"/> rows per pass at a context of
     /// <paramref name="contextSize"/> keys: the execution temporary of the largest pass (as DirectML reported it
     /// when probed, <see cref="HardwareInfo.DmlAttentionBytes"/>, else <see cref="DmlAttention.EstimateTemporaryBytes"/>)
     /// plus its causal mask.</summary>
     public static ulong DmlAttentionReserve(ModelConfig c, HardwareInfo hw, int rows, int contextSize)
     {
-        int keys = DmlAttention.KeyBucket(contextSize, contextSize);
+        int capacity = DmlKeyCapacity(c, contextSize);
+        int keys = DmlAttention.KeyBucket(capacity, capacity);
         ulong temp = hw.DmlAttentionBytes is { } measured && measured.TryGetValue((rows, keys), out ulong m)
             ? m
             : DmlAttention.EstimateTemporaryBytes(c.HeadCount, c.HeadCountKv, c.HeadDim, rows, keys);
@@ -672,6 +753,8 @@ public static partial class PlacementSolver
             StreamCost = streamCost,
             StreamReason = streamBytes > 0 ? streamReason : null,
             MaxBatch = maxBatch,
+            ContextSize = o.ContextSize,
+            ContextNote = o.ContextNote,
         };
     }
 }

@@ -37,7 +37,7 @@ public abstract class SessionModelFixture : IDisposable
         _engine = new(() => Engine.Load(path,
             new EngineOptions
             {
-                ContextSize = contextSize,
+                Context = contextSize,
                 Device = backend,
                 // The MTP draft head where the model has one: generation speculates (exactly, see
                 // SpeculativeGreedyMatchesPlain), and a test can turn it off per generation.

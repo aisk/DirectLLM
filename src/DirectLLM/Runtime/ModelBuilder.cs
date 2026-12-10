@@ -37,8 +37,20 @@ public static class ModelBuilder
         /// <summary><paramref name="hw"/> with the limits of these options.</summary>
         public HardwareInfo Limit(HardwareInfo hw) => hw with { VramLimit = VramLimit, RamLimit = RamLimit };
 
-        /// <summary>KV capacity per session (clamped to the model).</summary>
+        /// <summary>KV capacity per session (clamped to the model). With <see cref="AutoContext"/>: the largest
+        /// context the plan may choose.</summary>
         public int ContextSize { get; init; } = 4096;
+
+        /// <summary>The plan chooses the context (<see cref="Runtime.ContextSize.Auto"/>), at most
+        /// <see cref="ContextSize"/>.</summary>
+        public bool AutoContext { get; init; }
+
+        /// <summary>How the context was chosen (null = as given).</summary>
+        public string? ContextNote { get; init; }
+
+        /// <summary>These options with the context fixed at <paramref name="tokens"/>.</summary>
+        public Options WithContext(int tokens, string? note) =>
+            this with { ContextSize = tokens, AutoContext = false, ContextNote = note };
 
         public int MaxBatch { get; init; } = 256;
 
@@ -75,14 +87,17 @@ public static class ModelBuilder
                 MinKeys = Tuning.DmlAttentionMinKeys,
                 RowCap = rowCap,
                 MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
-                KeyCapacity = ContextSize,
+                KeyCapacity = PlacementSolver.DmlKeyCapacity(config, ContextSize),
                 BindingSets = Math.Max(8, offsets * Math.Max(1, gpuLayers) * Math.Max(1, Sessions)),
                 Log = Log,
             };
         }
 
         /// <summary>The solver's inputs for a plan with GPU layers.</summary>
-        public PlanOptions PlanOptions => new() { Tuning = Tuning, ContextSize = ContextSize, MaxBatch = MaxBatch, Sessions = Sessions };
+        public PlanOptions PlanOptions => new()
+        {
+            Tuning = Tuning, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
+        };
 
         /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
         public PlanOptions CpuPlanOptions => new()
@@ -94,19 +109,50 @@ public static class ModelBuilder
                 ExpertArena = Tuning.ExpertArena,
             },
             ContextSize = ContextSize,
+            ContextNote = ContextNote,
             MaxBatch = MaxBatch,
+            Sessions = Sessions,
         };
 
-        /// <summary>The engine's mapping: context clamped to [16, the model's training context], threads and the
-        /// prefill batch resolved.</summary>
-        public static Options From(EngineOptions options, ModelConfig config, Action<string>? log) => new()
+        /// <summary>The engine's mapping: the context request (a count clamped to [16, the model's trained length]
+        /// with a warning, max = the trained length, auto = chosen by the plan up to
+        /// <see cref="Runtime.ContextSize.AutoCeiling"/>), threads and the prefill batch resolved.</summary>
+        public static Options From(EngineOptions options, ModelConfig config, Action<string>? log)
         {
+            int trained = Math.Max(16, config.ContextLength);
+            Runtime.ContextSize request = options.Context;
+            int context;
+            string? note = null;
+            if (request.IsAuto)
+            {
+                context = Math.Min(trained, Runtime.ContextSize.AutoCeiling);
+            }
+            else if (request.IsMax)
+            {
+                context = trained;
+                note = "max: the model's trained length";
+            }
+            else
+            {
+                context = Math.Clamp(request.Value!.Value, 16, trained);
+                if (request.Value > trained)
+                {
+                    note = $"{request.Value} asked, more than the model's trained {trained}";
+                    log?.Invoke($"warning: context {request.Value} is longer than the model's trained {trained} tokens; using {trained}");
+                }
+            }
+            return Build(options, context, note, log) with { AutoContext = request.IsAuto };
+        }
+
+        private static Options Build(EngineOptions options, int context, string? note, Action<string>? log) => new()
+        {
+            ContextSize = context,
+            ContextNote = note,
             Tuning = options.Tuning,
             AdapterIndex = options.AdapterIndex ?? -1,
             Sessions = options.Sessions,
             VramLimit = (ulong)Math.Max(0, options.VramLimit ?? 0),
             RamLimit = (ulong)Math.Max(0, options.RamLimit ?? 0),
-            ContextSize = Math.Clamp(options.ContextSize, 16, config.ContextLength),
             MaxBatch = options.Tuning.PrefillBatch ?? TuningOptions.DefaultPrefillBatch,
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
             Log = log,
@@ -152,11 +198,18 @@ public static class ModelBuilder
             hw = fix(hw);
         }
         hw = options.Limit(hw);
-        if (options.Tuning.DmlAttention != DmlAttentionMode.Off)
+        // DirectML attention is probed per context: its reservation grows with the keys.
+        var probed = new Dictionary<int, HardwareInfo>();
+        HardwareInfo At(int context) => options.Tuning.DmlAttention == DmlAttentionMode.Off ? hw
+            : probed.TryGetValue(context, out HardwareInfo? h) ? h
+            : probed[context] = hw.WithDmlAttention(device, inventory.Config, context);
+        PlanOptions o = options.PlanOptions;
+        if (options.AutoContext)
         {
-            hw = hw.WithDmlAttention(device, inventory.Config, options.ContextSize);
+            (int context, string note) = PlacementSolver.ChooseContext(inventory, At, o, options.ContextSize);
+            o = o with { ContextSize = context, ContextNote = note };
         }
-        return new PlanReport(inventory, hw, options.PlanOptions);
+        return new PlanReport(inventory, At(o.ContextSize), o);
     }
 
     /// <summary>Tests: replaces what the GPU probe read (in this async flow), so a plan and a load that probe at
@@ -168,7 +221,24 @@ public static class ModelBuilder
     {
         var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path));
-        return new PlanReport(inventory, hw, options.CpuPlanOptions);
+        PlanOptions o = options.CpuPlanOptions;
+        if (options.AutoContext)
+        {
+            (int context, string note) = PlacementSolver.ChooseContext(inventory, _ => hw, o, options.ContextSize);
+            o = o with { ContextSize = context, ContextNote = note };
+        }
+        return new PlanReport(inventory, hw, o);
+    }
+
+    /// <summary><paramref name="options"/> with the context of the CPU-only plan when the plan chooses it.</summary>
+    internal static Options ResolveCpuContext(GgufFile file, Options options)
+    {
+        if (!options.AutoContext)
+        {
+            return options;
+        }
+        PlanOptions o = PlanCpu(file, options).Options;
+        return options.WithContext(o.ContextSize, o.ContextNote);
     }
 
     /// <summary>Builds attempted after the first one ran out of video memory (<see cref="BackOff"/>).</summary>
@@ -194,6 +264,8 @@ public static class ModelBuilder
             }
             catch (BuildOutOfMemoryException e)
             {
+                // The context the first plan chose stays: a smaller build gives up memory, not context.
+                current = current.WithContext(e.Plan.ContextSize, e.Plan.ContextNote);
                 (Options Options, string What)? next = retry < MaxLoadRetries ? BackOff(e.Plan, current, config) : null;
                 if (next is null)
                 {
@@ -274,6 +346,7 @@ public static class ModelBuilder
             PlanReport report = Plan(file, options with { Threads = threads }, device);
             ModelInventory inventory = report.Inventory;
             placement = report.Plan;
+            options = options.WithContext(placement.ContextSize, placement.ContextNote);
             log($"GPU: {placement}");
             log($"GPU: {report.Hardware.DescribeVram()}");
             if (placement.GpuLayers == 0 || (onlyIfFaster && !placement.GpuBeatsCpu))

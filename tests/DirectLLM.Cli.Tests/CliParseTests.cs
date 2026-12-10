@@ -115,6 +115,17 @@ public class CliParseTests
         Assert.Empty(Parse("dev memory --device gpu:0").Errors);
     }
 
+    [Fact]
+    public void ContextIsAutoMaxOrACount()
+    {
+        Assert.True(CliOptions.ToEngineOptions(Parse("run -m model.gguf -p hi")).Context.IsAuto);
+        Assert.True(CliOptions.ToEngineOptions(Parse("serve -m model.gguf --context max")).Context.IsMax);
+        Assert.Equal(32768, CliOptions.ToEngineOptions(Parse("plan -m model.gguf -c 32K")).Context.Value);
+        Assert.Equal(8192, CliOptions.ToEngineOptions(Parse("run -m model.gguf -p hi --context 8192")).Context.Value);
+        Assert.NotEmpty(Parse("run -m model.gguf -p hi --context lots").Errors);
+        Assert.NotEmpty(Parse("run -m model.gguf -p hi --ctx 4096").Errors);
+    }
+
     [Theory]
     [InlineData("run -m model.gguf -p hi --device npu")]
     [InlineData("run -m model.gguf -p hi --device gpu:-1")]
