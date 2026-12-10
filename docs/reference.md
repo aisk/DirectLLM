@@ -51,7 +51,7 @@ dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY] [-
 dllm plan      -m model.gguf [--vram-limit 6G] [--ram-limit 16G]     # placement and estimated speed, without loading weights
 dllm inspect   -m model.gguf [--all]
 dllm calibrate [-m model.gguf] [--device gpu:N]                    # measure the cost model again; with -m also the SSD holding the model
-dllm recommend [--all] [--dir D]                                    # the catalog's models for this PC: two picks, estimated speed and fit
+dllm recommend [--all] [--dir D] [--models-dir D]...                # the catalog's models for this PC: two picks, estimated speed and fit
 dllm pull      <id|owner/repo[:QUANT]|URL> [--quant Q] [--dir D]    # download a model (resumable, SHA-256 checked)
 ```
 
@@ -59,10 +59,16 @@ dllm pull      <id|owner/repo[:QUANT]|URL> [--quant Q] [--dir D]    # download a
 
 **Models.** The catalog (`src/DirectLLM.Models/catalog.json`, embedded; `%LOCALAPPDATA%\DirectLLM\catalog.json` overrides it when valid) lists GGUFs the engine supports, each pinned to a commit with its files' sizes and SHA-256, and a reduced copy of each file's GGUF header (string arrays such as the vocabulary emptied, about 10-30 KB compressed) so the planner can plan a model that is not on disk.
 - `dllm recommend` plans every catalog model on this PC (dedicated VRAM, RAM minus max(4 GiB, a quarter), the calibrated cost model, the folder's free space and SSD/HDD) and prints two picks: **Most capable**, the highest-ranked model whose estimate times 0.8 is at least 5 tok/s, and **Best experience**, the highest-ranked whose estimate times 0.8 is at least 25 tok/s and that reads no disk per token; one line when both are the same model. Models that do not fit the disk (size + 2 GiB), and plans that read the disk per token on an HDD, are left out; when nothing reaches 5 tok/s the smallest model is shown with its estimate. Without a calibration the estimates are marked rough. The table lists the models at 5 tok/s and above (`--all`: all of them).
+  - **Installed models.** It looks for the catalog's models already on this PC: in the download folder, in each `--models-dir` (repeatable) and in the folders of `DLLM_MODEL_PATH` (separated by `;`), three levels deep. A GGUF is a catalog entry when its file names and sizes are the entry's (every shard), when it has the size of a one-file entry and its SHA-256 (files up to 2 GiB are hashed), or when it is one file with a split entry's model name and exactly its tensors (merged shards). An installed entry skips the disk-space check, shows as `installed` with its path, and wins a tie: a pick goes to an installed quantization of the same model when that one qualifies too. Other GGUFs of a supported architecture are listed below the table with their own plan's estimate and never picked; one named like a catalog file but with other bytes says so.
   ```
-  This PC: AMD Radeon RX 6800, 16.0 GB VRAM | 31.9 GB RAM | C:\Users\me\DirectLLM\models: 22.3 GB free
-  Recommended:     Qwen3-30B-A3B Q4_K_M  (qwen3-30b-a3b-q4_k_m)
-                   17.3 GB download, est. 72 tok/s; GPU, experts partly in RAM; no disk reads while writing
+  This PC: AMD Radeon RX 6800, 16.0 GB VRAM | 31.9 GB RAM | C:\Users\me\DirectLLM\models: 26.6 GB free
+  Recommended:     Qwen3.5-35B-A3B Q4_K_M  (qwen3.5-35b-a3b-q4_k_m)  installed
+                   20.5 GB on disk, est. 63 tok/s; GPU, experts partly in RAM; no disk reads while writing
+                   D:\models\Qwen3.5-35B-A3B-Q4_K_M.gguf
+  ...
+  Other models on this PC (not in the catalog; never recommended):
+  Model                                             Size Est. tok/s  Fit               Path
+  Qwen4-35B-A3B-Q4_K_M                           34.7 GB         46  GPU + RAM         D:\models\Qwen4-35B-A3B-Q4_K_M.gguf (not the catalog's qwen4-35b-a3b-q4_k_m: other bytes under its name)
   ```
 - `dllm pull` takes a catalog id, a repository (`owner/repo`, `owner/repo:QUANT`, or `--quant`; without a quant the repository's only GGUF or its `Q4_K_M`) or a `huggingface.co`/`hf.co` URL (`/tree/REV`, `/blob/REV/FILE`, `/resolve/REV/FILE`). A repository that matches a catalog entry gets the entry's pinned commit; any other is resolved to its current commit, its architecture checked from its header (a few MiB read), and noted as not from the catalog. Shards (`-0000N-of-0000M`) download as one model; projector (`mmproj`) and draft-head (`mtp-`) files are left out.
   - Files go to `--dir` (default `%USERPROFILE%\DirectLLM\models`) under `owner\repo\`, first as `FILE.part` with a `FILE.part.json` naming the repository, commit, size and hash. Ctrl+C pauses: the next `dllm pull` resumes with an HTTP range (a part of another commit starts over). Dropped connections, expired links and 429/5xx are retried with backoff (8 attempts). The free space (size + 1 GiB) is checked first; the SHA-256 is checked against the Hub's LFS hash before the file gets its name. A status line shows the bytes, speed and time left; the model's path goes to stdout.
@@ -210,6 +216,7 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | Variable | Effect |
 |---|---|
 | `DLLM_API_KEY` | `dllm serve`: bearer token when `--api-key` is not given. |
+| `DLLM_MODEL_PATH` | `dllm recommend`: more folders that hold GGUF models, separated by `;` (as `--models-dir`). |
 | `DLLM_DEBUG` | Debug keys for every command, `key=value,...` (see [Debug keys](#debug-keys)). |
 | `HF_ENDPOINT` | `dllm pull`: the Hugging Face endpoint (a mirror) when `--endpoint` is not given; default `https://huggingface.co`. |
 | `HF_TOKEN` | `dllm pull`: access token for gated repositories when `--token` is not given. |

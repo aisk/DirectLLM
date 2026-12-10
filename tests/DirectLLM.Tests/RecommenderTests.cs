@@ -98,10 +98,10 @@ public class RecommenderTests
         Recommendation r = Recommender.Recommend([big, small], Survey(free: 21L << 30), plan: plan);
         Assert.Equal("small", r.MostCapable!.Entry.Id);
         Assert.False(r.All[0].FitsDisk);
-        // ...unless it is downloaded already.
-        r = Recommender.Recommend([big, small], Survey(free: 21L << 30), downloaded: e => e.Id == "big", plan: plan);
+        // ...unless it is installed already.
+        r = Recommender.Recommend([big, small], Survey(free: 21L << 30), installed: e => e.Id == "big", plan: plan);
         Assert.Equal("big", r.MostCapable!.Entry.Id);
-        Assert.True(r.All[0].Downloaded);
+        Assert.True(r.All[0].Installed);
         // A plan that reads the disk per token is never recommended on an HDD.
         r = Recommender.Recommend([big, small], Survey(disk: DiskKind.Hdd), plan: plan);
         Assert.Equal("small", r.MostCapable!.Entry.Id);
