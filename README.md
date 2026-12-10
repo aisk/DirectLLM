@@ -108,6 +108,10 @@ await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoT
 - [`docs/design.md`](docs/design.md): architecture, the planner, the GPU kernels, the MoE cache, measured performance and known limits.
 - [`docs/README.md`](docs/README.md): an index of all the docs, including research notes on Qwen3.5 and Qwen4, plus reviews.
 
+## Contributing performance data
+
+The engine is tuned on one PC (an RX 6800), and numbers from other hardware are the most useful contribution: NVIDIA RTX, Intel Arc, Radeon RX 7000/9000, integrated and Snapdragon GPUs above all. The repository carries a [Claude Code](https://www.anthropic.com/claude-code) skill that does the work: open a checkout in Claude Code and run `/tune-for-my-hardware`. It records your hardware, benchmarks with a fixed protocol, tries the config-level settings (debug keys and per-adapter defaults; no kernel or architecture changes) and opens a pull request from your fork: a per-hardware default when one measurably wins, otherwise a report under `docs/hardware/`. It asks before each download and long run; expect one to three hours. The rules it follows are in [`.claude/skills/tune-for-my-hardware`](.claude/skills/tune-for-my-hardware/SKILL.md).
+
 ## Status and limits
 
 - Only Qwen-family architectures for now.
