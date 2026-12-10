@@ -22,7 +22,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="Data\*.json;Data\*.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Data\*.json;Data\*.txt;Data\*.bin" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

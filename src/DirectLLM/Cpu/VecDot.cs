@@ -9,13 +9,15 @@ namespace DirectLLM.Cpu;
 /// <summary>Dot products of one weight row with one (quantized) activation row.
 /// AVX2 paths port ggml-cpu/arch/x86/quants.c; every type keeps a scalar fallback.
 /// <c>nb</c> counts weight blocks.</summary>
-public static unsafe class VecDot
+public static unsafe partial class VecDot
 {
     public static bool UseAvx2 { get; set; } = Avx2.IsSupported && Fma.IsSupported;
 
     /// <summary>True when the weight type has a direct (non-dequantizing) dot product.</summary>
     public static bool HasDirect(GgmlType t) => t is GgmlType.F32 or GgmlType.F16 or GgmlType.BF16 or GgmlType.Q8_0
-        or GgmlType.Q4_0 or GgmlType.Q4_1 or GgmlType.Q5_0 or GgmlType.Q5_1 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K;
+        or GgmlType.Q4_0 or GgmlType.Q4_1 or GgmlType.Q5_0 or GgmlType.Q5_1 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K
+        or GgmlType.Q2_K or GgmlType.Q3_K or GgmlType.IQ4_NL or GgmlType.IQ4_XS or GgmlType.IQ3_XXS or GgmlType.IQ3_S
+        or GgmlType.IQ2_XXS or GgmlType.IQ2_XS or GgmlType.IQ2_S or GgmlType.MXFP4;
 
     /// <summary>Dot of a weight row (n elements of <paramref name="type"/>) with an activation row in
     /// <see cref="ActivationQuant.VecDotType"/> format.</summary>
@@ -32,12 +34,46 @@ public static unsafe class VecDot
             case GgmlType.Q4_1: return Q4_1(w, a, n / 32);
             case GgmlType.Q5_0: return Q5_0(w, a, n / 32);
             case GgmlType.Q5_1: return Q5_1(w, a, n / 32);
+            case GgmlType.Q2_K: return Q2_K(w, a, n / 256);
+            case GgmlType.Q3_K: return Q3_K(w, a, n / 256);
+            case GgmlType.IQ4_NL: return IQ4_NL(w, a, n / 32);
+            case GgmlType.IQ4_XS: return IQ4_XS(w, a, n / 256);
+            case GgmlType.IQ3_XXS: return IQ3_XXS(w, a, n / 256);
+            case GgmlType.IQ3_S: return IQ3_S(w, a, n / 256);
+            case GgmlType.IQ2_XXS: return IQ2_XXS(w, a, n / 256);
+            case GgmlType.IQ2_XS: return IQ2_XS(w, a, n / 256);
+            case GgmlType.IQ2_S: return IQ2_S(w, a, n / 256);
+            case GgmlType.MXFP4: return MXFP4(w, a, n / 32);
             case GgmlType.F32: return F32((float*)w, (float*)a, n);
             case GgmlType.F16: return F16((ushort*)w, (float*)a, n);
             case GgmlType.BF16: return BF16((ushort*)w, (float*)a, n);
             default: throw new NotSupportedException($"No dot product for {type}");
         }
     }
+
+    /// <summary><see cref="Dot"/> through the scalar kernels (the reference for the SIMD ones).</summary>
+    public static float DotScalar(GgmlType type, byte* w, byte* a, int n) => type switch
+    {
+        GgmlType.Q8_0 => Q8_0Scalar(w, a, n / 32),
+        GgmlType.Q4_0 => Q4_0Scalar(w, a, n / 32),
+        GgmlType.Q4_1 => Q4_1Scalar(w, a, n / 32),
+        GgmlType.Q5_0 => Q5_0Scalar(w, a, n / 32),
+        GgmlType.Q5_1 => Q5_1Scalar(w, a, n / 32),
+        GgmlType.Q2_K => Q2_KScalar(w, a, n / 256),
+        GgmlType.Q3_K => Q3_KScalar(w, a, n / 256),
+        GgmlType.Q4_K => Q4_KScalar(w, a, n / 256),
+        GgmlType.Q5_K => Q5_KScalar(w, a, n / 256),
+        GgmlType.Q6_K => Q6_KScalar(w, a, n / 256),
+        GgmlType.IQ4_NL => IQ4_NLScalar(w, a, n / 32),
+        GgmlType.IQ4_XS => IQ4_XSScalar(w, a, n / 256),
+        GgmlType.IQ3_XXS => IQ3_XXSScalar(w, a, n / 256),
+        GgmlType.IQ3_S => IQ3_SScalar(w, a, n / 256),
+        GgmlType.IQ2_XXS => IQ2_XXSScalar(w, a, n / 256),
+        GgmlType.IQ2_XS => IQ2_XSScalar(w, a, n / 256),
+        GgmlType.IQ2_S => IQ2_SScalar(w, a, n / 256),
+        GgmlType.MXFP4 => MXFP4Scalar(w, a, n / 32),
+        _ => Dot(type, w, a, n),
+    };
 
     // ------------------------------------------------------------------ helpers
 

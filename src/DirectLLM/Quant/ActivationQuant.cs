@@ -16,8 +16,10 @@ public static unsafe class ActivationQuant
     /// <summary>The activation format a weight type's dot product consumes.</summary>
     public static GgmlType VecDotType(GgmlType weightType) => weightType switch
     {
-        GgmlType.Q8_0 or GgmlType.Q4_0 or GgmlType.Q4_1 or GgmlType.Q5_0 or GgmlType.Q5_1 => GgmlType.Q8_0,
-        GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K => GgmlType.Q8_K,
+        GgmlType.Q8_0 or GgmlType.Q4_0 or GgmlType.Q4_1 or GgmlType.Q5_0 or GgmlType.Q5_1 or GgmlType.IQ4_NL
+            or GgmlType.MXFP4 => GgmlType.Q8_0,
+        GgmlType.Q2_K or GgmlType.Q3_K or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K or GgmlType.IQ4_XS
+            or GgmlType.IQ3_XXS or GgmlType.IQ3_S or GgmlType.IQ2_XXS or GgmlType.IQ2_XS or GgmlType.IQ2_S => GgmlType.Q8_K,
         _ => GgmlType.F32,
     };
 
