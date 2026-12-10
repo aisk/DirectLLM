@@ -12,6 +12,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="40" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- Title bar: the window's content extends into it. -->
@@ -25,23 +26,52 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- Session list (later phases). -->
-            <StackPanel Grid.Column="0" Padding="12" Spacing="8">
-                <TextBlock Text="No conversations" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            </StackPanel>
+            <!-- Session list (conversations phase). -->
+            <Grid x:Name="SidePane" Grid.Column="0" />
 
-            <!-- The right pane: the landing screen or a conversation. -->
-            <Border Grid.Column="1"
-                    Background="{ThemeResource LayerFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1,1,0,0"
-                    CornerRadius="8,0,0,0">
-                <StackPanel Padding="32" Spacing="8">
-                    <TextBlock Text="DirectLLM" Style="{StaticResource TitleTextBlockStyle}" />
-                    <TextBlock Text="Runs language models on this PC. Everything stays on this computer."
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+            <!-- The right pane: the header, then the landing screen or a conversation. -->
+            <Grid Grid.Column="1"
+                  Background="{ThemeResource LayerFillColorDefaultBrush}"
+                  BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                  BorderThickness="1,1,0,0"
+                  CornerRadius="8,0,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Header: the model in use and its state. -->
+                <StackPanel Orientation="Horizontal" Spacing="12" Padding="16,10,16,6">
+                    <DropDownButton x:Name="ModelButton" AutomationProperties.Name="Model in use">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE950;" FontSize="14" />
+                            <TextBlock Text="{x:Bind Shell.ModelName, Mode=OneWay}" />
+                        </StackPanel>
+                        <DropDownButton.Flyout>
+                            <MenuFlyout x:Name="ModelMenu" Placement="BottomEdgeAlignedLeft" Opening="ModelMenu_Opening" />
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                    <TextBlock Text="{x:Bind Shell.StateText, Mode=OneWay}" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
-            </Border>
+
+                <ContentControl x:Name="Pane" Grid.Row="1"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+            </Grid>
+        </Grid>
+
+        <!-- Status bar: the state of the model in use. -->
+        <Grid Grid.Row="2" Padding="16,6,16,8" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <ProgressRing Width="14" Height="14" IsActive="{x:Bind Shell.IsBusy, Mode=OneWay}"
+                          Visibility="{x:Bind Shell.IsBusy, Mode=OneWay}" />
+            <TextBlock Grid.Column="1" Text="{x:Bind Shell.StateText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+            <TextBlock Grid.Column="2" Text="{x:Bind Shell.StatusDetail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
         </Grid>
     </Grid>
 </Window>
