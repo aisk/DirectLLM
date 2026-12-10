@@ -1,6 +1,6 @@
 # Adaptive memory budgets
 
-Written 2026-12-10 against master `61120d3`. Phases 1 to 3 are implemented (probe and reporting, planning against physically free VRAM with a load back-off, shrinking the expert cache at step boundaries); `docs/design.md` describes them as built, and the answers they gave are marked **[answered]** under [Open questions](#open-questions-and-risks).
+Written 2026-12-10 against master `61120d3`. Phases 1 to 7 are implemented (probe and reporting, planning against physically free VRAM with a load back-off, shrinking the expert cache at step boundaries, residency priorities, growing back, the elastic RAM arena, events); phase 8 (rebuilding with fewer layers) is written up as a plan in [section 7](#7-status). `docs/design.md` describes what is built, and the answers the phases gave are marked **[answered]** under [Open questions](#open-questions-and-risks).
 
 Provenance tags used below:
 
@@ -356,18 +356,51 @@ Order notes:
 - Phase 3 works without phase 4: without priorities it probes every page instead of starting at the last one.
 - Phases 5 and 6 are independent of each other.
 
+## 7. Status
+
+Where each phase landed, and where it took the simpler option the design left open.
+
+| # | Status | What was built |
+| --- | --- | --- |
+| 1-3 | Done | See `docs/design.md`, "Memory governor" |
+| 4 | Done | Expert-cache page i is created at `NORMAL - i` (`GpuDevice.ElasticPriority`); every other buffer keeps the default `HIGH + size / 10 MB` instead of an explicit `HIGH`, which already ranks it above every page. D3DKMT's `Demoted[]` is split into `KmtDemotedCritical` (high and maximum classes) and the rest; a rise of the critical part logs one warning. `MakeResident`/`Evict` and `SetVideoMemoryReservation` are not used (4.1, 2.2). Measurement: open question 5 |
+| 5 | Done | `GpuExpertCache.AddPage`, `ExpertSlotLru.Restore`, `IElasticMemory.Grow`; quiet period 30 s, back-off to 16 min, reset after 5 min, dead band 1 GiB, a grow at most every 3 s, a probe of each new page. A grow also follows a periodic check that found nothing demoted |
+| 6 | Done | `HostExpertArena` reserves every slot's range and commits the live ones; `Shrink` retires only free or ready unpinned slots from the high end (simpler than retiring pinned slots on their last unpin: the walk stops there and the next check goes on); `Grow` commits 1 GiB of slots. Thresholds from one debug key, `ram-reserve` (default 2 GiB: shrink under it, to 4 GiB available, grow above 6 GiB plus the step). `dllm dev hog --ram-gib` is the RAM hog (capped to leave 4 GiB available) |
+| 7 | Done, in part | `MemoryEvent` (shrink, grow, grow failed, warning) in `MemoryStatus.Events`, `Engine.MemoryEvent` and `/health`'s `memory.events`; DXGI budget-change notifications force an early sample; the governor also runs between prefill chunks. Not built: the idle timer (an idle server keeps its memory until the next request), optional reservations (level 3), the low-memory notification (the once-a-second RAM sample already sees it, and its threshold is too low to be earlier), the `SetVideoMemoryReservation` trial |
+| 8 | Plan | Below |
+
+Measurements (RX 6800 16 GB, 32 GB RAM; `dllm run` turns of 300 tokens at temperature 0, a second process `dllm dev hog` from before turn 3 to after turn 5, then 35 s idle):
+
+- **Qwen3-30B-A3B, 8 GiB of VRAM held**: decode per turn 34 (cold), 73 idle; 39, 32, 25 while held; 37, 40 after the release, then 60, 41, 68, 64 as the cache grew back. The governor dropped 6 of 12 pages in one check (D3DKMT +6.0 GiB). At 30 s it added page 1 while the hog still held its memory (3.9 GiB physically free); Windows moved the hog's buffers in and demoted our page 7 within a second, which the governor dropped (the back-off case). After the release it grew the 7 pages back in 24 s, one every 3 s.
+- **Qwen4-35B-A3B, 8 GiB of VRAM held** (run stopped after turn 8): 15 (cold), 36 idle; the governor dropped 6 of 9 pages in one check; 19, 19, 23 while held (one early grow pushed out page 7 again, as above); after the release 30, 33, then 45 as pages 4 and 5 came back.
+- **RAM arena** (Qwen3-30B-A3B on the GPU, `expert-arena=8G`, `ram-reserve=6G`, a second process committing 12 GiB of RAM): on this machine commit headroom, not available RAM, was the limit (commit limit 39.5 GB). At load (4.1 GiB headroom) the arena gave back 3.9 GiB; with the hog (1.1 GiB headroom, 6.2 GiB available) another 3.7 GiB within 3 s, down to its floor of 160 slots, and nothing failed. After the release it grew 1 GiB every 3 s to 3.5 GiB, where the commit-headroom dead band stopped it. Decode 44 idle, 19-38 at the floor, 36-46 after the grow (turn-to-turn noise is high: the CPU computes the cache misses).
+- **No pressure**: logits bit-identical to master (`--debug trace=on --debug show-top=10`: hidden-state checksums of every block and the top-10 logits of 12 tokens) on Qwen3-30B-A3B and Qwen4-35B-A3B. Decode tok/s on Qwen3-30B-A3B, 512 tokens, master and this build alternating, 5 rounds in a quiet period: master 87.6 / 87.9 / 87.6 / 87.7 / 83.8, this build 87.1 / 86.4 / 87.6 / 87.4 / 78.9 (medians 87.6 and 87.1, within noise). The Qwen4 A/B was too noisy to read (12-53 tok/s on both builds while another agent's tests loaded the CPU) and was not repeated.
+
+### Phase 8 plan: rebuild with fewer GPU layers
+
+What it is for: dense weights, KV or scratch demoted (`KmtDemotedCritical` rising), which no cache page can fix, and dense models, which have no cache.
+
+1. **Trigger** (`MemoryPolicy`, pure): `KmtDemotedCritical` at least 256 MiB in three consecutive samples, or `DemotedElastic` > 0 with no live page left. Opt-in through a debug key `memory-rebuild=on` at first.
+2. **Request, not action**: the governor sets `RebuildRequested` with the reason and emits a `Warning` event. It never rebuilds inside a step: the rebuild discards every session's KV.
+3. **Turn boundary**: `Engine` checks the flag where a request takes the gate and no session is mid-generation (the server's queue, the chat's next turn). It reuses the device-loss path (`Engine.RecoverCore`): dispose the model, plan again with `HardwareInfo` sampled now (the physically free bound already reflects the other process), build. Sessions see the generation change in `Session.EnsureReady` and re-prefill from their token log, as after a device loss.
+4. **Way back**: the same path to a larger plan when the plan for the current free memory has more GPU layers than the live one, physically free VRAM has covered the difference plus 2 GiB for the grow quiet period (it starts at 5 minutes here, a rebuild costs a reload), and the back-off of 4.4 applies.
+5. **Guard**: rebuild only when the new plan's decode estimate beats the measured speed of the last turn, so a slow but working plan is not thrown away for a reload that ends the same.
+6. **Tests**: a fake probe scripting critical demotion against a small model on the GPU with `--vram-limit`, checking a rebuild with fewer layers between two turns, the second turn's output equal to a fresh load at that plan, and no rebuild mid-turn.
+
+Why it is not built here: it needs re-prefill of live sessions to be cheap and visible (a server session loses its KV for a reload of 10-30 s), and with the priorities of phase 4 the demotion lands on the cache first, so the case is rarer than the design assumed.
+
 ## Open questions and risks
 
 1. **Does DXGI's NON_LOCAL usage rise on demotion?** **[answered]** No. With 8 x 1 GiB buffers and a second process taking 10 GiB, one page went to system memory (13 GB/s probe); DXGI non-local usage stayed at 0.0 GiB and local usage at 8.0 GiB, while the DXGI budget fell to 7.4 GiB (below our usage). D3DKMT's demoted bytes showed the 1.0 GiB at the next sample, PDH's shared usage of our process one second later. PDH and D3DKMT are the signals; DXGI non-local is not.
 2. **Does `D3DKMTQueryStatistics` work as read from the header?** **[answered]** Yes, on the RX 6800 (driver of 2026-12): the local group's budget and usage match DXGI's (the runtime check passes), and `Demoted[]` reads exactly 0 until a buffer is demoted, then the demoted bytes. The call uses a zeroed 4 KiB buffer (the struct is 0x328 bytes) and the query union at 0x320, so a different layout can only fail the check.
 3. **Was today's slowdown demotion?** **[answered]** Reproduced with a second process holding 8 GiB after a 30B load: 4.0 GiB of the expert cache demoted (D3DKMT), our PDH shared usage 4.1 GiB, decode 20-23 tok/s, against 66-77 idle. With the governor the same run recovered to 54 tok/s (a 5-page cache). A leftover 7 GB process now plans 7.6 GiB (bound by the physically free VRAM) instead of failing at KV creation.
 4. **Does Windows promote a demoted buffer back when VRAM frees?** **[answered]** Yes: when the other process exited, the demoted page read at 333 GB/s again within a second and D3DKMT's demoted bytes went back to 0 (PDH's shared usage lagged). Not relied on: the governor drops a demoted page at once. Also seen: dropping our demoted pages let Windows move the other process's system-memory buffers into the freed VRAM and demote our next pages, so an 8 GiB hog at maximum priority cost 7 pages in four steps.
-5. **Do residency priorities order demotion on the AMD driver, across processes and at creation time?** Unverified. Without them, critical buffers can be demoted while cache pages stay, and level 1 does not help.
+5. **Do residency priorities order demotion on the AMD driver, across processes and at creation time?** **[answered]** In part. 8 x 1 GiB buffers, a second process taking 10 or 12 GiB: with default priorities buffer 1 was demoted (D3DKMT high class); with buffers 4-7 at `NORMAL - i` buffer 5 was demoted (below high), in both runs. The priority chooses the class Windows demotes from, not the order inside it (5, not 7), so the governor probes every page instead of the last one only.
 6. **Is a committed buffer always demoted whole?** The 4 GiB page measurements say so. The probe samples two regions per buffer at first and records any disagreement.
 7. **Probe noise.** Another process's GPU work can stretch a timed dispatch. The fastest of three runs and the 35x gap should absorb it; a game at full load is the case to test.
 8. **PDH cost and lag.** About a second of lag, and a few ms per collect. If collection is slow on some machines, move it off the forward thread and read the last value.
 9. **Per-layer cache partitions** lose slots unevenly when a page is dropped. Accepted until the next turn boundary.
-10. **Reaction time.** One check interval of slow decode, and a long prefill is not interrupted until phase 7.
+10. **Reaction time.** One check interval of slow decode; since phase 7 the governor also runs between prefill chunks, and a budget-change notification makes the next step sample at once.
 11. **Low-memory notification threshold.** Quoted from memory as tens of MiB; not verified.
 12. **The link between demoted VRAM and the slow-test RAM OOM** is plausible but not measured.
 
