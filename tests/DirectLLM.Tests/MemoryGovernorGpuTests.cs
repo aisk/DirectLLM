@@ -55,7 +55,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
     /// full cache does; KV length and recurrent state are untouched.</summary>
     [Trait("Category", "Model")]
     [SkippableFact]
-    public void ShrinkingTheCacheMidSessionMatchesTheCachelessRun()
+    public void ShrinkingAndGrowingTheCacheMidSessionMatchesTheCachelessRun()
     {
         fixture.Require();
         string path = TestModels.Require(TestModels.Qwen3_30B_A3B);
@@ -101,10 +101,20 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
                     Assert.True(governor.Release(ulong.MaxValue, "test") > 0);
                     Assert.Equal(0, cache.LiveUnits);
                 }
+                else if (step == 48)
+                {
+                    cache.FakeBandwidth = _ => 400e9;
+                    ElasticGrow grown = cache.Grow();
+                    cache.FakeBandwidth = null;
+                    Assert.True(grown.Bytes > 0, grown.Failure);
+                    Assert.Equal(0, grown.First);
+                    Assert.Equal(grown.Count, cache.LiveUnits);
+                }
             }
         });
         int vocab = cached.Config.VocabSize;
-        var segments = new[] { (From: 0, To: 24 - prefill), (From: 24 - prefill, To: 40 - prefill), (From: 40 - prefill, To: steps) };
+        var segments = new[] { (From: 0, To: 24 - prefill), (From: 24 - prefill, To: 40 - prefill), (From: 40 - prefill, To: 48 - prefill),
+            (From: 48 - prefill, To: steps) };
         foreach ((int from, int to) in segments)
         {
             var d = new LogitsDiff(vocab);

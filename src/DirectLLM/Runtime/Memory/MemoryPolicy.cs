@@ -32,6 +32,45 @@ public sealed record MemoryPolicy
     /// <summary>Whether the governor acts at all (debug key memory-governor); reporting works either way.</summary>
     public bool Enabled { get; init; } = true;
 
+    /// <summary>Quiet period after a shrink before an item grows again (docs/research/adaptive-memory.md 4.4); it
+    /// doubles after a failed grow or a unit shrunk within <see cref="GrowSurvival"/> of being added, up to
+    /// <see cref="MaxGrowQuiet"/>, and resets once a unit survives that long.</summary>
+    public TimeSpan GrowQuiet { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan MaxGrowQuiet { get; init; } = TimeSpan.FromMinutes(16);
+    public TimeSpan GrowSurvival { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Least time between two grows of one item: a page per check, and PDH's free figure (a second behind)
+    /// sees the last page before the next one is added.</summary>
+    public TimeSpan GrowInterval { get; init; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>Free VRAM a page needs on top of itself before it is added: shrinking triggers at zero margin, so
+    /// the dead band between the two is this wide.</summary>
+    public ulong GrowMargin { get; init; } = 1UL << 30;
+
+    /// <summary>The quiet period after <paramref name="quiet"/> when a grow did not last.</summary>
+    public TimeSpan Longer(TimeSpan quiet) => quiet * 2 < MaxGrowQuiet ? quiet * 2 : MaxGrowQuiet;
+
+    /// <summary>Why an item of <paramref name="tier"/> may not grow by <paramref name="bytes"/> now (null = it may).
+    /// VRAM: nothing of ours demoted, and physically free VRAM (else the DXGI budget headroom) at least the page
+    /// plus <see cref="GrowMargin"/>.</summary>
+    public string? GrowRefusal(MemoryTier tier, MemorySnapshot s, ulong bytes)
+    {
+        if (tier == MemoryTier.Vram)
+        {
+            if (s.KmtDemoted is > 0)
+            {
+                return "memory is demoted";
+            }
+            ulong? free = s.PhysicalFree ?? (s.VramBudget > 0 ? s.VramBudget - Math.Min(s.VramBudget, s.VramUsage) : null);
+            if (free is not { } f)
+            {
+                return "free VRAM is unknown";
+            }
+            return f >= bytes + GrowMargin ? null : "not enough free VRAM";
+        }
+        return "the RAM tier does not grow";
+    }
+
     /// <summary>A probe and its reason, or none (null).</summary>
     public string? Decide(MemorySnapshot now, MemorySnapshot best, TimeSpan sinceVerify)
     {

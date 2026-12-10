@@ -3,13 +3,15 @@ namespace DirectLLM.Gpu;
 /// <summary>The VRAM expert slot cache: up to <see cref="ExpertPages.MaxPages"/> page buffers of fixed-size slots
 /// shared by all MoE layers, with LRU bookkeeping (<see cref="ExpertSlotLru"/>).
 ///
-/// Pages can be released one at a time (<see cref="DropPage"/>, the memory governor's shrink): their slots are
+/// Pages can be released one at a time (<see cref="DropPage"/>, the memory governor's shrink) and allocated again
+/// (<see cref="AddPage"/>, its grow): their slots are
 /// retired in the LRU, so no (layer, expert) maps to them again, and their kernel binding points at a small
 /// placeholder no slot table refers to. The slot numbers of the other pages do not move.</summary>
 public sealed class GpuExpertCache : IDisposable
 {
     private readonly GpuBuffer?[] _pages;
     private readonly GpuBuffer _placeholder;
+    private readonly GpuDevice _device;
 
     public GpuExpertCache(GpuDevice device, int slots, ulong slotBytes, int layers, int nExp, ulong maxPageBytes,
         int partitions = 0)
@@ -18,6 +20,7 @@ public sealed class GpuExpertCache : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(slots));
         }
+        _device = device;
         SlotBytes = slotBytes;
         SlotsPerPage = (int)Math.Min(slots, (long)(maxPageBytes / slotBytes));
         int pages = (slots + SlotsPerPage - 1) / SlotsPerPage;
@@ -150,6 +153,38 @@ public sealed class GpuExpertCache : IDisposable
         ulong bytes = page.Size;
         page.Dispose();
         return bytes;
+    }
+
+    /// <summary>Allocates dropped page <paramref name="i"/> again (the memory governor's grow): a new buffer at the
+    /// page's residency priority, its slots restored as free in the LRU, the binding pointed back at it. Returns the
+    /// bytes added: 0 when the page is live, or when the allocation failed for lack of video memory (the cache is
+    /// unchanged). Call between batches.</summary>
+    public ulong AddPage(int i)
+    {
+        if (_pages[i] is not null)
+        {
+            return 0;
+        }
+        GpuBuffer page;
+        try
+        {
+            page = _device.CreateBuffer((ulong)PageSlots(i) * SlotBytes, GpuBufferKind.Device, $"expert-cache-{i}");
+        }
+        catch (OutOfVideoMemoryException)
+        {
+            return 0;
+        }
+        _device.SetResidencyPriority(page, GpuDevice.ElasticPriority(i));
+        _pages[i] = page;
+        int first = i * SlotsPerPage;
+        // Restored from the last slot down, so the free stacks hand them out in slot order.
+        for (int g = first + PageSlots(i) - 1; g >= first; g--)
+        {
+            int part = PerLayer ? Array.FindLastIndex(_slotBase, b => b <= g) : 0;
+            _lru[part].Restore(g - _slotBase[part]);
+        }
+        Pages = BindPages();
+        return page.Size;
     }
 
     /// <summary>Forgets every cached expert (e.g. after recorded uploads were discarded): all slots become free.</summary>

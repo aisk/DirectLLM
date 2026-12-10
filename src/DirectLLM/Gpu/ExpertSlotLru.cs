@@ -87,6 +87,19 @@ public sealed class ExpertSlotLru
         return key;
     }
 
+    /// <summary>Puts a retired <paramref name="slot"/> back in use (its page was allocated again): it becomes free and
+    /// is handed out before the other free slots. No effect on a slot in use.</summary>
+    public void Restore(int slot)
+    {
+        if (!_retired[slot])
+        {
+            return;
+        }
+        _retired[slot] = false;
+        Retired--;
+        _free[_freeCount++] = slot;
+    }
+
     public long Hits { get; private set; }
     public long Misses { get; private set; }
     public long Evictions { get; private set; }
