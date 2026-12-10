@@ -361,6 +361,7 @@ Structured output: `new GenerationOptions { Grammar = Grammar.FromJsonSchema(sch
   - `Runtime`: engine, session, sampler, model builder and calibration (`Runtime/Planning`: the placement planner).
 - `src/DirectLLM.Models`: the Hugging Face client, downloader, catalog (`catalog.json`, built from `catalog-sources.json` by `dllm dev catalog`) and recommender.
 - `src/DirectLLM.Server`: the OpenAI-compatible server.
+- `src/DirectLLM.Hosting`: what the app and the CLI share: `EngineHost` (the model in use, loading on demand, the job queue that chat turns and the server share), `PlanSummary` (the facts `dllm plan` prints), `LoadSummary` (the "loaded" lines) and calibration on first use.
 - `src/DirectLLM.Cli`: `dllm`.
 - `src/DirectLLM.App`: the WinUI 3 app; `src/DirectLLM.App.Core`: its view models and stores (plain `net10.0`, tested in `tests/DirectLLM.App.Tests`).
 - `tools/AppShot`: captures a window with Windows Graphics Capture (`tools/app-screenshot.ps1`).

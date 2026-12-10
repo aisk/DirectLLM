@@ -48,9 +48,18 @@ public sealed class InferenceQueue<TState> : IAsyncDisposable
     /// <summary>Queues <paramref name="work"/>. Returns false when the queue is full. <paramref name="completion"/>
     /// completes when the job has run (or faults / is cancelled like the job); <paramref name="started"/> completes when
     /// the worker picks it up. A job whose token is cancelled while it waits is cancelled at once and never runs.</summary>
-    public bool TryEnqueue(Func<TState, CancellationToken, Task> work, CancellationToken ct, out Task completion, out Task started)
+    public bool TryEnqueue(Func<TState, CancellationToken, Task> work, CancellationToken ct, out Task completion, out Task started) =>
+        Admit(work, ct, ignoreCapacity: false, out completion, out started);
+
+    /// <summary>Queues <paramref name="work"/> whatever the capacity (the app's own chat turn, which must never get a
+    /// 503; it counts towards <see cref="IsFull"/> like any job). Otherwise as <see cref="TryEnqueue(Func{TState,
+    /// CancellationToken, Task}, CancellationToken, out Task, out Task)"/>.</summary>
+    public void Enqueue(Func<TState, CancellationToken, Task> work, CancellationToken ct, out Task completion, out Task started) =>
+        Admit(work, ct, ignoreCapacity: true, out completion, out started);
+
+    private bool Admit(Func<TState, CancellationToken, Task> work, CancellationToken ct, bool ignoreCapacity, out Task completion, out Task started)
     {
-        if (Interlocked.Increment(ref _admitted) > _capacity + 1)
+        if (Interlocked.Increment(ref _admitted) > _capacity + 1 && !ignoreCapacity)
         {
             Interlocked.Decrement(ref _admitted);
             completion = started = Task.CompletedTask;

@@ -3,6 +3,7 @@
     <Project Path="src/DirectLLM.App.Core/DirectLLM.App.Core.csproj" />
     <Project Path="src/DirectLLM.App/DirectLLM.App.csproj" />
     <Project Path="src/DirectLLM.Cli/DirectLLM.Cli.csproj" />
+    <Project Path="src/DirectLLM.Hosting/DirectLLM.Hosting.csproj" />
     <Project Path="src/DirectLLM.Models/DirectLLM.Models.csproj" />
     <Project Path="src/DirectLLM.Server/DirectLLM.Server.csproj" />
     <Project Path="src/DirectLLM/DirectLLM.csproj" />

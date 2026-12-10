@@ -4,6 +4,7 @@
     <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
     <ProjectReference Include="..\DirectLLM.Server\DirectLLM.Server.csproj" />
     <ProjectReference Include="..\DirectLLM.Models\DirectLLM.Models.csproj" />
+    <ProjectReference Include="..\DirectLLM.Hosting\DirectLLM.Hosting.csproj" />
   </ItemGroup>
 
   <ItemGroup>
