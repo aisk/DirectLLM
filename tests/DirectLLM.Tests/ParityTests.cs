@@ -54,7 +54,7 @@ public class ParityTests(ITestOutputHelper output)
     }
 
     internal static ParityReport Run(ITestOutputHelper output, string model, int ctx, int chunks,
-        ComputeBackend backend = ComputeBackend.Cpu, int gpuLayers = -1, Func<EngineOptions, EngineOptions>? configure = null,
+        ComputeDevice backend = ComputeDevice.Cpu, int gpuLayers = -1, Func<EngineOptions, EngineOptions>? configure = null,
         string? corpus = null)
     {
         TestModels.Require(model);
@@ -62,14 +62,14 @@ public class ParityTests(ITestOutputHelper output)
         var options = new EngineOptions
         {
             ContextSize = ctx,
-            Backend = backend,
+            Device = backend,
             Log = output.WriteLine,
             Tuning = new TuningOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers, PrefillBatch = ctx },
         };
         using Engine engine = Engine.Load(model, configure?.Invoke(options) ?? options);
-        if (backend == ComputeBackend.Gpu)
+        if (backend == ComputeDevice.Gpu)
         {
-            Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+            Assert.Equal(ComputeDevice.Gpu, engine.Backend);
         }
         ParityReport r = LogitsParity.Compare(engine, reference);
         output.WriteLine($"{Path.GetFileName(model)} [{engine.DeviceSummary}]: {r}");
@@ -128,7 +128,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
     public void Qwen3_06B_TeacherForcedLogits(int gpuLayers)
     {
         gpu.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen3_06B, 256, 2, ComputeBackend.Gpu, gpuLayers);
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen3_06B, 256, 2, ComputeDevice.Gpu, gpuLayers);
         // Top-1 over 254 positions moves by 2 near-ties (97.6-98.4%) with the GEMM's split-K summation order
         // alone, while the KL stays put; the KL bounds are the tight ones.
         Assert.True(r.Top1Agreement >= 0.97, r.ToString());
@@ -145,7 +145,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
     {
         Slow.Require();
         gpu.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen3_8B, 256, 1, ComputeBackend.Gpu, gpuLayers);
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen3_8B, 256, 1, ComputeDevice.Gpu, gpuLayers);
         Assert.True(r.Top1Agreement >= 0.97, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
     }
@@ -158,7 +158,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
     public void Qwen35_08B_TeacherForcedLogits(int gpuLayers)
     {
         gpu.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_08B, 256, 2, ComputeBackend.Gpu, gpuLayers);
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_08B, 256, 2, ComputeDevice.Gpu, gpuLayers);
         Assert.True(r.Top1Agreement >= 0.97, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
         Assert.True(r.MeanKl < 5e-3, r.ToString());
@@ -175,7 +175,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
     {
         Slow.Require();
         gpu.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_9B, 256, 1, ComputeBackend.Gpu, gpuLayers);
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_9B, 256, 1, ComputeDevice.Gpu, gpuLayers);
         Assert.True(r.Top1Agreement >= 0.94, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
     }
@@ -190,7 +190,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
     {
         Slow.Require();
         gpu.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_35B_A3B, 256, 1, ComputeBackend.Gpu, gpuLayers);
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_35B_A3B, 256, 1, ComputeDevice.Gpu, gpuLayers);
         Assert.True(r.Top1Agreement >= 0.95, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
     }

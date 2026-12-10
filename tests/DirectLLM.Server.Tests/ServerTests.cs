@@ -30,7 +30,7 @@ public sealed class ServerFixture : IAsyncLifetime
         Engine = Engine.Load(ModelPath, new EngineOptions
         {
             ContextSize = 2048,
-            Backend = GpuGate.Available ? ComputeBackend.Auto : ComputeBackend.Cpu,
+            Device = GpuGate.Available ? ComputeDevice.Auto : ComputeDevice.Cpu,
             Log = _ => { },
         });
         (Server, App, Client) = await StartAsync(new DirectLlmServerOptions { ModelAlias = "qwen3-test", Log = null });
@@ -578,7 +578,7 @@ public class ServerTests(ServerFixture fx)
     {
         HttpClient client = Client;
         Engine engine = fx.Engine!;
-        Skip.If(engine.Backend != ComputeBackend.Gpu, "the engine runs on the CPU");
+        Skip.If(engine.Backend != ComputeDevice.Gpu, "the engine runs on the CPU");
         DirectLlmServer server = fx.Server!;
         await PostOk("/v1/chat/completions", Chat("Say OK.", think: false, maxTokens: 4));
 
@@ -592,7 +592,7 @@ public class ServerTests(ServerFixture fx)
         }
         await server.LastRecovery.WaitAsync(TimeSpan.FromSeconds(120));
         Assert.False(engine.IsDeviceLost);
-        Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        Assert.Equal(ComputeDevice.Gpu, engine.Backend);
         JsonNode health = JsonNode.Parse(await client.GetStringAsync("/health"))!;
         Assert.Equal("ok", (string?)health["status"]);
         JsonNode ok = await PostOk("/v1/chat/completions", Chat("What is the capital of France? Answer in one word.", think: false, maxTokens: 20));

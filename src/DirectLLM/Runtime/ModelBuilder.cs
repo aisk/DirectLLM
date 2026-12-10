@@ -28,6 +28,15 @@ public static class ModelBuilder
         /// <summary>Sessions the plan reserves KV for.</summary>
         public int Sessions { get; init; } = 1;
 
+        /// <summary>VRAM the plan may use at most (0 = no limit).</summary>
+        public ulong VramLimit { get; init; }
+
+        /// <summary>RAM the plan may count on for host-read weights (0 = no limit).</summary>
+        public ulong RamLimit { get; init; }
+
+        /// <summary><paramref name="hw"/> with the limits of these options.</summary>
+        public HardwareInfo Limit(HardwareInfo hw) => hw with { VramLimit = VramLimit, RamLimit = RamLimit };
+
         /// <summary>KV capacity per session (clamped to the model).</summary>
         public int ContextSize { get; init; } = 4096;
 
@@ -93,8 +102,10 @@ public static class ModelBuilder
         public static Options From(EngineOptions options, ModelConfig config, Action<string>? log) => new()
         {
             Tuning = options.Tuning,
-            AdapterIndex = options.AdapterIndex,
+            AdapterIndex = options.AdapterIndex ?? -1,
             Sessions = options.Sessions,
+            VramLimit = (ulong)Math.Max(0, options.VramLimit ?? 0),
+            RamLimit = (ulong)Math.Max(0, options.RamLimit ?? 0),
             ContextSize = Math.Clamp(options.ContextSize, 16, config.ContextLength),
             MaxBatch = options.Tuning.PrefillBatch ?? TuningOptions.DefaultPrefillBatch,
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
@@ -105,14 +116,14 @@ public static class ModelBuilder
 
     /// <summary>The backend <paramref name="requested"/> resolves to: Auto is the GPU when a hardware adapter is
     /// present and <paramref name="gpuLayers"/> is not 0. True when GPU layers are built (and planned).</summary>
-    public static bool UsesGpu(ComputeBackend requested, int? gpuLayers)
+    public static bool UsesGpu(ComputeDevice requested, int? gpuLayers)
     {
-        ComputeBackend backend = requested;
-        if (backend == ComputeBackend.Auto)
+        ComputeDevice backend = requested;
+        if (backend == ComputeDevice.Auto)
         {
-            backend = gpuLayers == 0 || !GpuDevice.IsHardwareAvailable() ? ComputeBackend.Cpu : ComputeBackend.Gpu;
+            backend = gpuLayers == 0 || !GpuDevice.IsHardwareAvailable() ? ComputeDevice.Cpu : ComputeDevice.Gpu;
         }
-        return backend == ComputeBackend.Gpu && gpuLayers != 0;
+        return backend == ComputeDevice.Gpu && gpuLayers != 0;
     }
 
     /// <summary>Probes and plans without loading weights, the way a build with these options would: on the GPU (a
@@ -135,11 +146,12 @@ public static class ModelBuilder
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         var inventory = ModelInventory.FromGguf(file);
-        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path);
+        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt);
         if (ProbeForTest.Value is { } fix)
         {
             hw = fix(hw);
         }
+        hw = options.Limit(hw);
         if (options.Tuning.DmlAttention != DmlAttentionMode.Off)
         {
             hw = hw.WithDmlAttention(device, inventory.Config, options.ContextSize);
@@ -155,7 +167,7 @@ public static class ModelBuilder
     internal static PlanReport PlanCpu(GgufFile file, Options options)
     {
         var inventory = ModelInventory.FromGguf(file);
-        HardwareInfo hw = HardwareInfo.Probe(null, options.Threads, file.Path);
+        HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path));
         return new PlanReport(inventory, hw, options.CpuPlanOptions);
     }
 

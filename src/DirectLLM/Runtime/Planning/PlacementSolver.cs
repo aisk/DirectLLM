@@ -73,18 +73,30 @@ public static partial class PlacementSolver
                 hostLayers++;
             }
         }
+        // --ram-limit: the host-read weights must fit under it as well as in the comfortable share of the free RAM.
+        ulong limit = hw.RamLimit;
+        ulong hostRead = hostExperts - Math.Min(hostExperts, vramCacheBytes) + otherHost;
         if (!c.IsMoe || hostExperts == 0 || o.Tuning.ExpertSource == ExpertSource.Mmap ||
             (o.Tuning.ExpertSource == ExpertSource.Auto && o.Tuning.ExpertArena <= 0 &&
-             (hw.RamAvailable == 0 ||
-              hostExperts - Math.Min(hostExperts, vramCacheBytes) + otherHost <= MmapComfortFraction * hw.RamAvailable)))
+             (hw.RamAvailable == 0 || hostRead <= MmapComfortFraction * hw.RamAvailable) &&
+             (limit == 0 || hostRead <= limit)))
         {
             double cache = hw.RamAvailable == 0 ? double.PositiveInfinity
                 : Math.Max(0, (double)hw.RamAvailable - otherHost - PageCacheReserveBytes);
+            if (limit > 0)
+            {
+                cache = Math.Min(cache, Math.Max(0, (double)limit - otherHost));
+            }
             return new HostTier(ExpertSource.Mmap, 0, 0, hostExperts, cache, null);
         }
         ulong slotBytes = (inv.MaxExpertBytes + 63) / 64 * 64;
         long budget = o.Tuning.ExpertArena > 0 ? o.Tuning.ExpertArena
             : hw.RamAvailable > otherHost + HostReserveBytes ? (long)(hw.RamAvailable - otherHost - HostReserveBytes) : 0;
+        if (limit > 0 && o.Tuning.ExpertArena <= 0)
+        {
+            // The arena gets what the limit leaves after the other host-read weights.
+            budget = Math.Min(budget, limit > otherHost ? (long)(limit - otherHost) : 0);
+        }
         long maxSlots = (long)hostLayers * c.ExpertCount;
         long slots = Math.Min(budget / (long)slotBytes, maxSlots);
         string? note = null;
@@ -96,6 +108,26 @@ public static partial class PlacementSolver
             slots = min;
         }
         return new HostTier(ExpertSource.Arena, (int)slots, slotBytes, hostExperts, (double)slots * slotBytes, note);
+    }
+
+    /// <summary>A warning when the dense weights read on the host (embeddings, the head on the CPU, the CPU layers
+    /// without their experts) exceed <see cref="HardwareInfo.RamLimit"/>: they are read through the page cache, which
+    /// the OS owns, so the limit cannot be enforced for them.</summary>
+    private static string? RamLimitNote(ModelInventory inv, HardwareInfo hw, int gpuLayers, bool headOnGpu)
+    {
+        if (hw.RamLimit == 0)
+        {
+            return null;
+        }
+        ulong dense = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes);
+        for (int i = gpuLayers; i < inv.Layers; i++)
+        {
+            dense += inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i];
+        }
+        return dense > hw.RamLimit
+            ? $"the dense weights read on the host ({dense >> 20} MiB) exceed --ram-limit ({hw.RamLimit >> 20} MiB); " +
+              "they go through the OS page cache, so the limit is not enforced for them"
+            : null;
     }
 
     /// <summary>Row caps (rows per DirectML attention pass) Auto tries, fastest first: at 8K keys a 256-row pass
@@ -629,7 +661,8 @@ public static partial class PlacementSolver
             HostExpertBytes = count > 0 ? tier.HostExpertBytes : cpuTier.HostExpertBytes,
             EstimatedRamHitRate = count > 0 ? est.RamHitRate : cpuOnly.RamHitRate,
             SsdReadPerToken = count > 0 ? est.SsdRead : cpuOnly.SsdRead,
-            Notes = new[] { count > 0 ? tier.Note : cpuTier.Note, streamNote }.OfType<string>().ToArray(),
+            Notes = new[] { count > 0 ? tier.Note : cpuTier.Note, streamNote, RamLimitNote(inv, hw, count, headOnGpu) }
+                .OfType<string>().ToArray(),
             DmlAttentionRows = dmlRows,
             DmlAttentionBytes = dmlBytes,
             DmlAttentionMinKeys = o.Tuning.DmlAttentionMinKeys,

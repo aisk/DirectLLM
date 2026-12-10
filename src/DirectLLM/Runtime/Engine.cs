@@ -8,7 +8,7 @@ using DirectLLM.Tokenizer;
 namespace DirectLLM.Runtime;
 
 /// <summary>Where the model runs.</summary>
-public enum ComputeBackend
+public enum ComputeDevice
 {
     /// <summary>GPU when a hardware D3D12 adapter is available (for MoE models only when the planner's cost model
     /// says the GPU plan beats the CPU), otherwise CPU; falls back to the CPU if the GPU cannot be initialized.</summary>
@@ -22,31 +22,43 @@ public enum ComputeBackend
     Gpu,
 }
 
+/// <summary>How to load a model: goals and limits. The planner and the calibration choose the mechanisms;
+/// <see cref="Tuning"/> forces them (the debug keys).</summary>
 public sealed record EngineOptions
 {
     /// <summary>KV cache capacity per session, in tokens (clamped to the model's training context).</summary>
     public int ContextSize { get; init; } = 4096;
 
+    /// <summary>Where to run: the CPU, the GPU, or the planner's choice.</summary>
+    public ComputeDevice Device { get; init; } = ComputeDevice.Auto;
+
+    /// <summary>DXGI adapter index (high-performance order) of the GPU; null = the first hardware adapter.</summary>
+    public int? AdapterIndex { get; init; }
+
+    /// <summary>Bytes of VRAM the plan may use at most (null = what is free minus the measured reserves). The plan
+    /// takes the smaller of this and the free figure; at run time the memory governor only shrinks below the plan,
+    /// so the limit holds. Unlike <see cref="TuningOptions.VramHog"/> it occupies nothing.</summary>
+    public long? VramLimit { get; init; }
+
+    /// <summary>Bytes of RAM the plan may count on for weights read on the host (null = the free RAM). When the
+    /// experts do not fit under it, they are read through an arena sized from what remains; for the dense weights of
+    /// CPU layers it is a planning input and a warning, not an enforced cap (the page cache belongs to the OS).</summary>
+    public long? RamLimit { get; init; }
+
     /// <summary>CPU worker threads; 0 = physical cores.</summary>
     public int Threads { get; init; }
-
-    /// <summary>Receives warnings (e.g. a chat template that does not look like ChatML). Defaults to stderr.</summary>
-    public Action<string>? Log { get; init; }
-
-    /// <summary>CPU, GPU, or pick automatically.</summary>
-    public ComputeBackend Backend { get; init; } = ComputeBackend.Auto;
-
-    /// <summary>After the GPU device is lost (driver reset, TDR), rebuild it on the next forward pass (or session
-    /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
-    public bool AutoRecoverDevice { get; init; } = true;
-
-    /// <summary>DXGI adapter index (high-performance order); -1 = first hardware adapter.</summary>
-    public int AdapterIndex { get; init; } = -1;
 
     /// <summary>Sessions the GPU plan reserves KV cache VRAM for (each session has its own). Creating more sessions
     /// than planned works while video memory lasts; past the budget it fails with
     /// <see cref="OutOfVideoMemoryException"/>.</summary>
     public int Sessions { get; init; } = 1;
+
+    /// <summary>After the GPU device is lost (driver reset, TDR), rebuild it on the next forward pass (or session
+    /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
+    public bool AutoRecoverDevice { get; init; } = true;
+
+    /// <summary>Receives warnings (e.g. a chat template that does not look like ChatML). Defaults to stderr.</summary>
+    public Action<string>? Log { get; init; }
 
     /// <summary>Speculative decoding with the model's MTP layer (auto: the family's default).</summary>
     public SpeculativeOptions Speculative { get; init; } = new();
@@ -91,7 +103,7 @@ public sealed class Engine : IDisposable
     public int Threads { get; }
 
     /// <summary>The backend actually used (never Auto). May change to Cpu after device loss.</summary>
-    public ComputeBackend Backend { get; private set; }
+    public ComputeDevice Backend { get; private set; }
 
     /// <summary>GPU placement when any layer runs on the GPU, else null.</summary>
     public PlacementPlan? Placement { get; private set; }
@@ -178,8 +190,8 @@ public sealed class Engine : IDisposable
             ContextSize = _build.ContextSize;
             Threads = _build.Threads;
 
-            (Model, Placement) = BuildModel(options.Backend, fallbackToCpu: false);
-            Backend = Placement is null ? ComputeBackend.Cpu : ComputeBackend.Gpu;
+            (Model, Placement) = BuildModel(options.Device, fallbackToCpu: false);
+            Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
         }
         catch
         {
@@ -192,8 +204,8 @@ public sealed class Engine : IDisposable
     private readonly ModelBuilder.Options _build;
 
     /// <summary>Builds the forward driver for <paramref name="requested"/>. With <paramref name="fallbackToCpu"/>
-    /// (recovery) any GPU failure falls back to the CPU, otherwise only for <see cref="ComputeBackend.Auto"/>.</summary>
-    private (Transformer Model, PlacementPlan? Placement) BuildModel(ComputeBackend requested, bool fallbackToCpu)
+    /// (recovery) any GPU failure falls back to the CPU, otherwise only for <see cref="ComputeDevice.Auto"/>.</summary>
+    private (Transformer Model, PlacementPlan? Placement) BuildModel(ComputeDevice requested, bool fallbackToCpu)
     {
         Transformer? model = null;
         PlacementPlan? placement = null;
@@ -206,14 +218,14 @@ public sealed class Engine : IDisposable
                     throw new InvalidOperationException("GPU build disabled by a test");
                 }
                 // Auto + MoE: only when the cost model says the GPU plan is faster than the CPU.
-                bool onlyIfFaster = requested == ComputeBackend.Auto && Config.IsMoe;
+                bool onlyIfFaster = requested == ComputeDevice.Auto && Config.IsMoe;
                 model = ModelBuilder.CreateGpu(File, Config, _build, out PlacementPlan plan, onlyIfFaster);
                 if (model is not null && plan.GpuLayers > 0)
                 {
                     placement = plan;
                 }
             }
-            catch (Exception e) when ((fallbackToCpu || requested == ComputeBackend.Auto) &&
+            catch (Exception e) when ((fallbackToCpu || requested == ComputeDevice.Auto) &&
                                       e is not OperationCanceledException and not ArgumentException)
             {
                 _log($"warning: GPU initialization failed ({e.Message}); running on the CPU");
@@ -234,7 +246,7 @@ public sealed class Engine : IDisposable
         using GgufFile file = GgufFile.Open(path);
         ModelConfig config = ModelArchitectures.ReadConfig(file);
         ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.Log);
-        return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Backend, options.Tuning.GpuLayers));
+        return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Device, options.Tuning.GpuLayers));
     }
 
     public Session CreateSession()
@@ -308,8 +320,8 @@ public sealed class Engine : IDisposable
         {
             _log($"warning: releasing the lost device failed: {e.Message}");
         }
-        (Model, Placement) = BuildModel(Options.Backend, fallbackToCpu: true);
-        Backend = Placement is null ? ComputeBackend.Cpu : ComputeBackend.Gpu;
+        (Model, Placement) = BuildModel(Options.Device, fallbackToCpu: true);
+        Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
         _deviceLost = false;
         Recoveries++;
         _log($"recovered from device loss: now {DeviceSummary}");

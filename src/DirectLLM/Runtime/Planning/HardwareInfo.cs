@@ -21,8 +21,7 @@ public sealed record HardwareInfo
     /// unknown). The DXGI budget does not subtract what other processes hold (docs/research/adaptive-memory.md 2.1).</summary>
     public ulong? AdapterDedicatedUsed { get; init; }
 
-    /// <summary>VRAM DirectLLM may use at most (0 = no limit): the planned <c>--vram-limit</c>
-    /// (docs/reviews/options-review.md 5.1).</summary>
+    /// <summary>VRAM DirectLLM may use at most (0 = no limit): <c>--vram-limit</c>.</summary>
     public ulong VramLimit { get; init; }
 
     /// <summary>VRAM left to other programs below the physically free figure (null = <see cref="DefaultVramMargin"/>):
@@ -31,6 +30,16 @@ public sealed record HardwareInfo
 
     public ulong RamAvailable { get; init; }
     public ulong RamTotal { get; init; }
+
+    /// <summary>RAM the plan may count on for host-read weights (0 = no limit): <c>--ram-limit</c>.</summary>
+    public ulong RamLimit { get; init; }
+
+    /// <summary>One line: free and total RAM, and the limit when one is set.</summary>
+    public string DescribeRam()
+    {
+        static string G(ulong b) => $"{b / (double)(1UL << 30):F2} GiB";
+        return $"RAM {G(RamAvailable)} free of {G(RamTotal)}" + (RamLimit > 0 ? $"; weights limited to {G(RamLimit)}" : "");
+    }
 
     /// <summary>Inputs of the decode cost model: measured (<see cref="HardwareCalibration"/>) or the defaults.</summary>
     public CostModel Cost { get; init; } = CostModel.Default;
@@ -131,7 +140,7 @@ public sealed record HardwareInfo
         string bound = VramBoundBy switch
         {
             VramBound.PhysicalFree => $"physically free - {VramMargin >> 20} MiB margin",
-            VramBound.Limit => "the VRAM limit",
+            VramBound.Limit => $"--vram-limit {VramLimit / (double)(1UL << 30):F2} GiB",
             _ => "the DXGI budget",
         };
         return $"VRAM budget {G(VramBudget)} (used {G(VramUsage)}){physical}; usable {G(UsableVram)}, bound by {bound}";
@@ -140,7 +149,7 @@ public sealed record HardwareInfo
     /// <summary>Probes RAM, and VRAM through <paramref name="device"/> (after any hog it holds), and loads the cached
     /// calibration for this device and <paramref name="threads"/> CPU threads (0 = default), if any, with the SSD
     /// rates of the volume holding <paramref name="modelPath"/> (when measured there).</summary>
-    public static HardwareInfo Probe(GpuDevice? device, int threads = 0, string? modelPath = null)
+    public static HardwareInfo Probe(GpuDevice? device, int threads = 0, string? modelPath = null, bool kmt = true)
     {
         SystemMemory.Info ram = SystemMemory.Query();
         (ulong avail, ulong total) = (ram.Available, ram.Total);
@@ -152,7 +161,7 @@ public sealed record HardwareInfo
         }
         (ulong usage, ulong budget, _) = device.VideoMemory();
         MemorySnapshot memory;
-        using (var probe = new WindowsMemoryProbe(device, background: false))
+        using (var probe = new WindowsMemoryProbe(device, background: false, kmt))
         {
             memory = probe.Sample();
         }

@@ -22,7 +22,7 @@ public abstract class SessionModelFixture : IDisposable
     /// <param name="gpuDecodeMisses">Expert cache misses in decode run on the GPU (uploaded) instead of the CPU: a
     /// CPU miss quantizes the activations, so with the default the logits of a decode step depend on what the cache
     /// held, and two sessions can only be compared bit for bit when every expert runs on the GPU.</param>
-    protected SessionModelFixture(string path, ComputeBackend backend, int contextSize = 4096, int batch = 64,
+    protected SessionModelFixture(string path, ComputeDevice backend, int contextSize = 4096, int batch = 64,
         bool slow = false, float tolerance = 1e-3f, bool trained = true, bool longPrompts = false, double? maxKl = null,
         bool gpuDecodeMisses = false)
     {
@@ -38,7 +38,7 @@ public abstract class SessionModelFixture : IDisposable
             new EngineOptions
             {
                 ContextSize = contextSize,
-                Backend = backend,
+                Device = backend,
                 // The MTP draft head where the model has one: generation speculates (exactly, see
                 // SpeculativeGreedyMatchesPlain), and a test can turn it off per generation.
                 Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = SpeculativeOptions.MaxDepth },
@@ -48,7 +48,7 @@ public abstract class SessionModelFixture : IDisposable
     }
 
     public string ModelPath { get; }
-    public ComputeBackend Backend { get; }
+    public ComputeDevice Backend { get; }
     public bool IsSlow { get; }
     public float Tolerance { get; }
     public double? MaxKl { get; }
@@ -63,7 +63,7 @@ public abstract class SessionModelFixture : IDisposable
         {
             Slow.Require();
         }
-        if (Backend == ComputeBackend.Gpu)
+        if (Backend == ComputeDevice.Gpu)
         {
             GpuGate.Require();
         }
@@ -574,7 +574,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
     {
         Engine engine = Fixture.Require();
         Skip.If(engine.Model.Mtp is null, "no MTP layer");
-        Skip.If(engine.Backend == ComputeBackend.Gpu && engine.Model.ExpertStats is not null && !Fixture.GpuDecodeMisses,
+        Skip.If(engine.Backend == ComputeDevice.Gpu && engine.Model.ExpertStats is not null && !Fixture.GpuDecodeMisses,
             "decode steps depend on the expert cache (CPU misses)");
         List<int> prompt = Fixture.Trained
             ? engine.CreateSession().BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off)
@@ -621,14 +621,14 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
 }
 
 /// <summary>The tiny Qwen4 (<see cref="TestModels.Qwen4Tiny"/>) on the CPU.</summary>
-public sealed class Qwen4Fixture() : SessionModelFixture(TestModels.Qwen4Tiny, ComputeBackend.Cpu, trained: false,
+public sealed class Qwen4Fixture() : SessionModelFixture(TestModels.Qwen4Tiny, ComputeDevice.Cpu, trained: false,
     longPrompts: true)
 {
 }
 
 /// <summary>The GPU-sized tiny Qwen4 (<see cref="TestModels.Qwen4Wide"/>) with every layer on the GPU, in batches of
 /// 64.</summary>
-public sealed class Qwen4GpuSessionFixture() : SessionModelFixture(TestModels.Qwen4Wide, ComputeBackend.Gpu,
+public sealed class Qwen4GpuSessionFixture() : SessionModelFixture(TestModels.Qwen4Wide, ComputeDevice.Gpu,
     tolerance: 1e-2f, trained: false, longPrompts: true)
 {
 }
@@ -647,22 +647,22 @@ public class Qwen4GpuSessionTests(Qwen4GpuSessionFixture fixture, ITestOutputHel
 {
 }
 
-public sealed class Qwen35BigCpuFixture() : SessionModelFixture(TestModels.Qwen35_35B_A3B, ComputeBackend.Cpu,
+public sealed class Qwen35BigCpuFixture() : SessionModelFixture(TestModels.Qwen35_35B_A3B, ComputeDevice.Cpu,
     contextSize: 1024, slow: true, tolerance: 2e-2f)
 {
 }
 
-public sealed class Qwen35BigGpuFixture() : SessionModelFixture(TestModels.Qwen35_35B_A3B, ComputeBackend.Gpu,
+public sealed class Qwen35BigGpuFixture() : SessionModelFixture(TestModels.Qwen35_35B_A3B, ComputeDevice.Gpu,
     contextSize: 1024, slow: true, maxKl: 0.05, gpuDecodeMisses: true)
 {
 }
 
-public sealed class Qwen4BigCpuFixture() : SessionModelFixture(TestModels.Qwen4_35B_A3B, ComputeBackend.Cpu,
+public sealed class Qwen4BigCpuFixture() : SessionModelFixture(TestModels.Qwen4_35B_A3B, ComputeDevice.Cpu,
     contextSize: 1024, slow: true, tolerance: 2e-2f)
 {
 }
 
-public sealed class Qwen4BigGpuFixture() : SessionModelFixture(TestModels.Qwen4_35B_A3B, ComputeBackend.Gpu,
+public sealed class Qwen4BigGpuFixture() : SessionModelFixture(TestModels.Qwen4_35B_A3B, ComputeDevice.Gpu,
     contextSize: 1024, slow: true, maxKl: 0.05, gpuDecodeMisses: true)
 {
 }

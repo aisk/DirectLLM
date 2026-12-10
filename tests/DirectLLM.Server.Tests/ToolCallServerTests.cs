@@ -196,7 +196,7 @@ public sealed class Qwen4ToolCallServerTests : IAsyncLifetime
         {
             return;
         }
-        _engine = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions { ContextSize = 1024, Backend = ComputeBackend.Cpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64 } });
+        _engine = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions { ContextSize = 1024, Device = ComputeDevice.Cpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64 } });
         _server = new DirectLlmServer(_engine, new DirectLlmServerOptions { Log = null });
         _app = _server.Build(b => b.WebHost.UseTestServer());
         await _app.StartAsync();
