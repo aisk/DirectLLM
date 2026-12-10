@@ -15,6 +15,10 @@ public sealed class WindowsMemoryProbe : IMemoryProbe
     private readonly GpuDevice? _device;
     private readonly PdhGpuCounters? _pdh;
     private readonly KmtStatistics? _kmt;
+    private readonly AutoResetEvent? _budgetEvent;
+    private readonly IDisposable? _budgetRegistration;
+    private readonly RegisteredWaitHandle? _budgetWait;
+    private int _signal;
     private readonly object _sync = new();
     private bool _disposed;
 
@@ -45,8 +49,22 @@ public sealed class WindowsMemoryProbe : IMemoryProbe
                 sources.Add("no D3DKMT (debug key kmt=off)");
             }
         }
+        if (device is not null && !device.IsLost && background)
+        {
+            // DXGI signals budget changes (another process took or gave back VRAM): the next step boundary samples.
+            _budgetEvent = new AutoResetEvent(false);
+            _budgetRegistration = device.NotifyBudgetChanges(_budgetEvent);
+            if (_budgetRegistration is not null)
+            {
+                _budgetWait = ThreadPool.RegisterWaitForSingleObject(_budgetEvent,
+                    (_, _) => Interlocked.Exchange(ref _signal, 1), null, Timeout.Infinite, executeOnlyOnce: false);
+                sources.Add("budget events");
+            }
+        }
         Sources = string.Join(", ", sources);
     }
+
+    public bool TakeSignal() => Interlocked.Exchange(ref _signal, 0) != 0;
 
     public string Sources { get; }
 
@@ -112,6 +130,9 @@ public sealed class WindowsMemoryProbe : IMemoryProbe
         {
             _disposed = true;
         }
+        _budgetWait?.Unregister(null);
+        _budgetRegistration?.Dispose();
+        _budgetEvent?.Dispose();
         _pdh?.Dispose();
     }
 }

@@ -52,6 +52,39 @@ public sealed unsafe partial class GpuDevice
         }
     }
 
+    /// <summary>Has DXGI signal <paramref name="handle"/> whenever this process's video memory budget changes (another
+    /// process took or released memory). Returns the registration, to dispose before the device; null when the
+    /// adapter does not report budgets.</summary>
+    public IDisposable? NotifyBudgetChanges(WaitHandle handle)
+    {
+        if (_adapter3 is null)
+        {
+            return null;
+        }
+        try
+        {
+            int cookie = _adapter3.RegisterVideoMemoryBudgetChangeNotificationEvent(handle.SafeWaitHandle.DangerousGetHandle());
+            return new BudgetRegistration(_adapter3, cookie);
+        }
+        catch (SharpGenException)
+        {
+            return null;
+        }
+    }
+
+    private sealed class BudgetRegistration(IDXGIAdapter3 adapter, int cookie) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                adapter.UnregisterVideoMemoryBudgetChangeNotification(cookie);
+            }
+        }
+    }
+
     private string DescribeBudget()
     {
         try

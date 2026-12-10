@@ -156,6 +156,20 @@ public sealed class Engine : IDisposable
     /// server's /health reads it while a request runs).</summary>
     public Memory.MemoryStatus? MemoryStatus => _disposed ? null : Model.Memory?.Status();
 
+    /// <summary>Raised for each action of the memory governor (<see cref="Memory.MemoryEvent"/>: pages dropped or
+    /// added, arena slots released under RAM pressure, warnings), on the thread that runs the forward pass while it
+    /// holds the gate; a handler must not block or call into the engine. Survives device-loss rebuilds. The last
+    /// events are also in <see cref="MemoryStatus"/>.</summary>
+    public event Action<Memory.MemoryEvent>? MemoryEvent;
+
+    private void WatchMemory()
+    {
+        if (Model.Memory is { } m)
+        {
+            m.Event += e => MemoryEvent?.Invoke(e);
+        }
+    }
+
     /// <summary>One-line description of where the model runs.</summary>
     public string DeviceSummary => (Placement is { } p ? $"gpu ({p})" : $"cpu ({Threads} threads)") +
                                    (ArenaSummary is { } a ? $", {a}" : "");
@@ -193,6 +207,7 @@ public sealed class Engine : IDisposable
             Threads = _build.Threads;
 
             (Model, Placement) = BuildModel(options.Device, fallbackToCpu: false);
+            WatchMemory();
             ContextSize = _build.ContextSize;
             Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
         }
@@ -343,6 +358,7 @@ public sealed class Engine : IDisposable
             _log($"warning: releasing the lost device failed: {e.Message}");
         }
         (Model, Placement) = BuildModel(Options.Device, fallbackToCpu: true);
+        WatchMemory();
         Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
         _deviceLost = false;
         Recoveries++;

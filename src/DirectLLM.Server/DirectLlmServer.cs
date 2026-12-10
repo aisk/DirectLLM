@@ -379,6 +379,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ["process_dedicated"] = s.ProcessDedicated,
             ["process_shared"] = s.ProcessShared,
             ["demoted"] = s.KmtDemoted,
+            ["demoted_critical"] = s.KmtDemotedCritical,
             ["demotion_detected"] = m.Demoted,
             ["ram_available"] = s.RamAvailable,
             ["ram_total"] = s.RamTotal,
@@ -389,11 +390,15 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ["checks"] = m.Checks,
             ["pages_released"] = m.UnitsReleased,
             ["bytes_released"] = m.BytesReleased,
+            ["units_grown"] = m.UnitsGrown,
+            ["bytes_grown"] = m.BytesGrown,
+            ["failed_grows"] = m.FailedGrows,
             ["last_action"] = m.LastAction,
             ["last_action_time"] = m.LastActionTime?.ToString("O"),
             ["elastic"] = new JsonArray(m.Items.Select(i => (JsonNode)new JsonObject
             {
                 ["name"] = i.Name,
+                ["tier"] = i.Tier == MemoryTier.Vram ? "vram" : "ram",
                 ["bytes"] = i.Bytes,
                 ["max_bytes"] = i.MaxBytes,
                 ["pages"] = i.Units,
@@ -401,6 +406,23 @@ public sealed class DirectLlmServer : IAsyncDisposable
                 ["last_probe_gb_per_s"] = i.LastBandwidth is { } bw
                     ? new JsonArray(bw.Select(b => (JsonNode?)(double.IsNaN(b) ? null : Math.Round(b / 1e9, 1))).ToArray())
                     : null,
+            }).ToArray()),
+            ["events"] = new JsonArray(m.Events.Select(e => (JsonNode)new JsonObject
+            {
+                ["seq"] = e.Sequence,
+                ["time"] = e.Time.ToString("O"),
+                ["kind"] = e.Kind switch
+                {
+                    MemoryEventKind.Shrink => "shrink",
+                    MemoryEventKind.Grow => "grow",
+                    MemoryEventKind.GrowFailed => "grow_failed",
+                    _ => "warning",
+                },
+                ["item"] = e.Item,
+                ["bytes"] = e.Bytes,
+                ["live_units"] = e.LiveUnits,
+                ["units"] = e.Units,
+                ["message"] = e.Message,
             }).ToArray()),
         };
     }

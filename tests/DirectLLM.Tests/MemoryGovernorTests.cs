@@ -27,6 +27,15 @@ public class MemoryGovernorTests
 
         public string Sources => "fake";
 
+        public bool Signal;
+
+        public bool TakeSignal()
+        {
+            bool s = Signal;
+            Signal = false;
+            return s;
+        }
+
         public void Dispose()
         {
         }
@@ -569,6 +578,53 @@ public class MemoryGovernorTests
         Assert.Contains("grew fake arena by slot 2", log[^1]);
         Assert.Equal(1, g.Status().UnitsGrown);
         Assert.Contains("3/8 slots", g.Status().Describe());
+    }
+
+    // ------------------------------------------------------------------ events
+
+    [Fact]
+    public void ActionsAreEventsWithASequenceAndTheLastOnesAreKept()
+    {
+        var (g, probe, cache, clock, _) = Create(pages: 4);
+        var seen = new List<MemoryEvent>();
+        g.Event += seen.Add;
+        cache.Slow.Add(3);
+        probe.Next = Idle with { KmtDemoted = GiB, KmtDemotedCritical = GiB / 2 };
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.Equal(2, seen.Count);
+        Assert.Equal(MemoryEventKind.Shrink, seen[0].Kind);
+        Assert.Equal("fake cache", seen[0].Item);
+        Assert.Equal(MemoryTier.Vram, seen[0].Tier);
+        Assert.Equal(GiB, seen[0].Bytes);
+        Assert.Equal((3, 4), (seen[0].LiveUnits, seen[0].Units));
+        Assert.Equal(MemoryEventKind.Warning, seen[1].Kind);
+        Assert.Null(seen[1].Item);
+        Assert.Equal([1L, 2L], seen.Select(e => e.Sequence));
+        // A handler that throws does not stop the governor.
+        g.Event += _ => throw new InvalidOperationException("handler");
+        for (int i = 0; i < MemoryGovernor.MaxEvents + 5; i++)
+        {
+            g.Release(1, "test");
+            cache.Live[^1] = true;
+        }
+        IReadOnlyList<MemoryEvent> kept = g.Status().Events;
+        Assert.Equal(MemoryGovernor.MaxEvents, kept.Count);
+        Assert.Equal(MemoryGovernor.MaxEvents + 7, kept[^1].Sequence);
+        Assert.Contains("earlier:", g.Status().Describe());
+    }
+
+    [Fact]
+    public void ASignalSamplesBeforeTheInterval()
+    {
+        var (g, probe, _, clock, _) = Create();
+        int samples = probe.Samples;
+        clock.Advance(0.2);
+        g.OnStepBoundary();
+        Assert.Equal(samples, probe.Samples);
+        probe.Signal = true; // DXGI's budget changed
+        g.OnStepBoundary();
+        Assert.Equal(samples + 1, probe.Samples);
     }
 
     // ------------------------------------------------------------------ residency priorities
