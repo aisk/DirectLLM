@@ -215,7 +215,7 @@ public static class ModelBuilder
             : probed[context] = hw.WithDmlAttention(device, inventory.Config, context);
         PlanOptions o = options.PlanOptions with
         {
-            Mtp = options.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
+            Mtp = options.GpuMtp && options.Tuning.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
         };
         if (options.AutoContext)
         {
@@ -425,6 +425,7 @@ public static class ModelBuilder
                     PrefillCacheSlots = placement.PrefillExpertSlots,
                     DecodeMissPolicy = po.DecodeMissPolicy,
                     PrefillMissPolicy = po.PrefillMissPolicy,
+                    VerifyMissPolicy = po.VerifyMissPolicy,
                     PerLayerCache = po.ExpertPerLayer,
                 }, n, store, store?.RouterInput ?? arch.CreateRouterInput(file, config));
             }

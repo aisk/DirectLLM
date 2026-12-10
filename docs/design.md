@@ -5,7 +5,7 @@ DirectLLM is a local LLM inference engine in C# for Windows. It reads GGUF model
 This document describes the architecture as it is now. The phase-by-phase log (plans, review decisions, experiments, rejected ideas and the measurements behind each choice) is in [`history.md`](history.md). Research notes are in [`research/`](research), the phase 0 GPU spike in [`spike-results.md`](spike-results.md), and the review notes in [`reviews/`](reviews).
 
 ## Goals and constraints
-- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet layers between gated full-attention layers), see [Qwen3.5](#qwen35-hybrid-models), and Qwen4 MoE (`qwen4exp`: hyper-connections, QSA sparse attention, an n-gram embedding), see [Qwen4](#qwen4). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K, Q5_K and Q6_K on the GPU (BF16 matrices are widened to F32 on upload).
+- **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet layers between gated full-attention layers), see [Qwen3.5](#qwen35-hybrid-models), and Qwen4 MoE (`qwen4exp`: hyper-connections, QSA sparse attention, an n-gram embedding), see [Qwen4](#qwen4). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K on the CPU, and F32, F16, Q8_0, Q4_K, Q5_K and Q6_K on the GPU (BF16 matrices are widened to F32 and Q4_0 matrices converted to Q8_0 on upload; Q4_0 experts have their own kernels).
 - **Low VRAM must work.** Being slower is acceptable. Weights live in three tiers: VRAM, host RAM and SSD (the GGUF file itself). Layers that don't fit run on the CPU, and MoE experts that don't fit are cached.
 - **Correctness reference: llama.cpp.** Teacher-forced per-position logits are compared with `llama-perplexity --kl-divergence-base`. Greedy text equality is only a smoke test, because llama.cpp quantizes activations to Q8 for its dot products.
 - **Dev machine.** AMD Radeon RX 6800 16 GB (RDNA2), Ryzen 7 5700X (8C/16T, AVX2/FMA), 32 GB RAM, a SATA SSD (Samsung 850 PRO), Windows 11, .NET 10. Smaller cards are simulated with `--debug hog-vram=N` (occupy VRAM first) or planned for with `--vram-limit`, and smaller RAM with `--ram-limit` or `--debug expert-arena=N`.
@@ -138,7 +138,7 @@ The rules it applies:
 - **Expert modes for GPU MoE layers:**
   - Resident: every expert in VRAM, no readback.
   - Cache: a slot cache. It leaves min(768 MiB, 1/8 of the budget) free for the dense weights.
-  - Cpu: the experts run on the CPU. Also the only mode when the expert kernels do not cover a layer's expert types (Q8_0, Q4_K, Q5_K, Q6_K); forcing `experts=resident|cache` then is an error.
+  - Cpu: the experts run on the CPU. Also the only mode when the expert kernels do not cover a layer's expert types (Q8_0, Q4_0, Q4_K, Q5_K, Q6_K); forcing `experts=resident|cache` then is an error.
 
   A thrashing small cache is compared against Cpu experts. `expert-slots=` below the minimum working set is an error. When Cpu experts win for decode, the slots stay reserved for prefill (`PrefillExpertSlots`, with `prefill-miss=upload`): grouped-GEMM prefill batches run the layer in Cache mode with uploaded experts, which beats the CPU experts several times over, while decode never touches the slots. `experts=cpu` gets the same prefill-only slots from the VRAM left after everything else (it fixes decode on the CPU, not prefill); `prefill-miss=cpu` keeps prefill on the CPU too, and `expert-slots=` caps them.
 - **Prefill stream** (`--debug prefill-stream=auto|on|off`, default auto). A partial dense offload can reserve VRAM for a `GpuLayerStream`, which runs prefill batches of the CPU layers on the GPU, with their weights streamed over PCIe, the way llama.cpp offloads large batches. Each batch streams only when the cost model says it is faster (see [Prefill of the CPU layers](#prefill-of-the-cpu-layers)).
@@ -228,8 +228,8 @@ A Qwen3.5 or Qwen4 GPU block is a body inside a wrapper. The body is the layer's
 | `silu_mul.hlsl` | `G = silu(G) * U` (dense FFN) | fp32 |
 | `moe_topk.hlsl` | Router softmax + top-k + renormalize, one token per group; sets a status word on non-finite logits | fp32 |
 | `moe_map.hlsl` | Routed ids → cache slots through the GPU-resident slot map (decode records expert kernels before the host sees the routing) | uint |
-| `matvec_expert.hlsl` | One matvec per (token, expert) pair, all pairs in one dispatch, slot table SRV, paged slots | Q8_0, Q4_K, Q5_K, Q6_K |
-| `gemm_expert.hlsl` | Grouped expert GEMM for prefill over a {slot, start, count} tile table | Q8_0, Q4_K, Q5_K, Q6_K |
+| `matvec_expert.hlsl` | One matvec per (token, expert) pair, all pairs in one dispatch, slot table SRV, paged slots | Q8_0, Q4_0, Q4_K, Q5_K, Q6_K |
+| `gemm_expert.hlsl` | Grouped expert GEMM for prefill over a {slot, start, count} tile table | Q8_0, Q4_0, Q4_K, Q5_K, Q6_K |
 | `moe_swiglu.hlsl` | SwiGLU over fused [gate\|up] expert outputs (`SPLIT` when gate and up have different types) | fp32 |
 | `moe_combine.hlsl` | Weighted sum of the expert outputs + residual (+ the CPU-computed experts) | fp32 |
 | `hc_lo.hlsl`, `hc_mix.hlsl`, `hc_combine.hlsl` | Qwen4 hyper-connection mixer: lo = silu(down / hc); mixed = mean_s(xn_s · sigmoid(gate_s)); R_s += y · 2 sigmoid(inject_s / hc) | fp32 |
@@ -383,17 +383,24 @@ Models with a multi-token-prediction layer (Qwen4-35B-A3B, Qwen3.5-0.8B; not Qwe
   - The sampler walks the rows with `Sampler.SampleSpeculative`. Greedy accepts the argmax. Otherwise it accepts the draft with probability p(draft), the min(1, p/q) of a point-mass drafter, and a rejection draws from p without the draft. Either way the output is distributed as plain sampling.
   - The first rejection is replaced by the sampled token; after all drafts the last row samples one more. The cache truncates to the accepted rows through the speculation slots.
   - `Generate` emits the decided tokens one at a time through the usual EOG, stop-string, length and streaming logic. At exit (finally) it truncates the cache to the length plain decoding would have left and ends the speculation. Penalties see the same history, because each decided token is `Accept`ed before the next row is sampled.
-- **Exactness.** Greedy output with MTP equals plain greedy output token for token, at every depth, with the same cache afterwards (`SessionTests.SpeculativeGreedyMatchesPlain`: Qwen3.5-0.8B and the tiny Qwen4s on both devices, and Qwen4-35B on the CPU and on the GPU with `decode-miss=upload`). This needs each verify row to compute a decode step's bits (`VerifyBatchMatchesDecodeSteps`):
+- **Exactness.** Greedy output with MTP equals plain greedy output token for token, at every depth, with the same cache afterwards (`SessionTests.SpeculativeGreedyMatchesPlain`: Qwen3.5-0.8B and the tiny Qwen4s on both devices (the GPU ones with the GPU draft head), and Qwen4-35B on the CPU and on the GPU with `decode-miss=upload`). This needs each verify row to compute a decode step's bits (`VerifyBatchMatchesDecodeSteps`):
   - The GPU runs batches of up to 4 rows (`GpuKernels.MatVecMaxRows`) as column-interleaved multi-row matvecs (`MC`, `matvec_cols.hlsl`) instead of the GEMM.
   - MoE batches of decode-mode rows use the decode miss policy and the mapped decode path.
   - With the default CPU misses a decode step depends on the expert cache's contents, so speculative and plain runs can diverge after a near tie. That is the same nondeterminism two plain runs with different cache histories show.
-- **Cost.** These numbers are for Qwen4-35B, greedy, 256 tokens after a 41-token prompt, warm.
-  - On the GPU (default plan, 47 tok/s plain), k=1 accepts 65% of drafts but runs at 41-46 tok/s, and k=2 and k=3 are slower still.
-  - A step pays about 5 ms for the CPU draft: layer about 3 ms, projection 1 ms, input 0.6 ms. The 2-row verify pays about 14 ms of GPU MoE plus about 9 ms of CPU expert misses, where a plain token costs about 21 ms.
+- **Cost.** These numbers are for Qwen4-35B, greedy, 256 tokens after a short prompt, warm, RX 6800 (another process loaded the machine during the A/B runs, so single runs vary by up to 30%; ratios are within one binary).
+  - The GPU draft head costs a step about 1.4 ms (input 0.3, layer 0.1 of CPU time, the draft's logits wait 1 ms) instead of the CPU head's 5.
+  - The verify's misses decide the rest. Two rows pick about twice a token's distinct experts and the hit rate drops (82% vs 86%), so with CPU misses a verify step paid 15.6 ms of CPU experts against a token's 6.5. Uploading them instead (`GpuMoeOptions.VerifyMissPolicy`, default Upload; `--debug verify-miss=cpu` turns it off) makes k=1 5-6% faster (47 vs 44.5 tok/s on the code prompt), and the uploads stay cached. Sharing a miss between the rows already happens (`MoePlan` reads each expert once per batch). Warming the draft token's experts is not possible before the verify: its routing is known only in the verify itself.
+  - A/B (base: the CPU draft head and CPU verify misses; mean of 2 alternating runs, tok/s):
+
+    | prompt (k=1 acceptance) | off | k=1 | k=2 | k=3 | base k=1 / off |
+    |---|---|---|---|---|---|
+    | code (92%) | 36.5 | 44.8 | 40.2 | 31.0 | 36.7 / 31.6 |
+    | chat (74%) | 37.7 | 46.6 | 44.8 | 34.0 | 38.1 / 32.4 |
+    | Chinese (50%) | 41.8 | 39.9 | 39.8 | 30.5 | 35.3 / 30.4 |
+
+  - So k=1 gains about 23% on code and chat but loses about 5% on Chinese prose, whose drafts are accepted half the time. k=2 and k=3 lose to k=1 everywhere. `Auto` therefore still speculates for Qwen4 only on the CPU backend (`IModelArchitecture.SpeculatesByDefault(gpu)`), at depth 1; `--speculative on` is the choice for code and English chat on the GPU.
   - On the CPU backend (6.2 tok/s plain), k=1 gains (7.0 tok/s), because a second row costs the CPU MoE much less than a second step.
-  - `Auto` therefore speculates for Qwen4 only when it decodes on the CPU (`IModelArchitecture.SpeculatesByDefault(gpu)`), at depth 1.
-  - Making it pay on the GPU needs the MTP layer on the GPU (Q4_0 → Q8_0 on upload is exact; its experts would need cache slots).
-- **Memory.** The draft projection's row and logits buffers are part of the head's VRAM in the plan (`ModelInventory.HeadBufferBytes`). The extra recurrent state copy per DeltaNet layer (the third slot) is in `StateCopies`. The MTP KV cache is CPU RAM (context x 512 x 2 floats for Qwen4, plus the indexer keys).
+- **Memory.** On the GPU the draft head is planned VRAM (`PlacementPlan.MtpBytes`, above): weights (eh_proj halves and the layer's Q4_0 matrices as Q8_0), 453 MiB of resident Q4_0 experts, its KV and the feature store. The draft projection's row and logits buffers are part of the head's VRAM (`ModelInventory.HeadBufferBytes`). The extra recurrent state copy per DeltaNet layer (the third slot) is in `StateCopies`. The CPU draft head's KV cache is CPU RAM (context x 512 x 2 floats for Qwen4, plus the indexer keys).
 
 ## Server
 `DirectLLM.Server` is an ASP.NET Core minimal API (`DirectLlmServer`).
@@ -497,7 +504,7 @@ Kernel-level numbers (RX 6800):
 - Only Qwen3, Qwen3.5 (dense and MoE) and Qwen4 MoE.
 - API: no `/v1/responses` or Anthropic `/v1/messages` (ds4 has both), no images, audio or video (the templates' media placeholders are not rendered), no JSON mode / `response_format` schemas, and no grammar-constrained tool arguments (llama.cpp constrains them; here a forced call only forces its opening). Qwen4's exact reference token ids (its encoder tokenizes data and tags per field) are approximated by the tag/text split. Qwen3.5 and Qwen4 have no chunked prefill kernel and no prefill stream yet.
 - Qwen4: the batched sparse attention runs at about 4.4 TFLOPS: a group shares the selected K/V across the GQA group's heads, but each token still reads its own selection (no union over the tokens of a batch whose selections overlap, as strata groups them), and decode keeps a group per query head. Prefill mixers (more than 4 tokens) stay unfused (5 dispatches over GEMMs); only their FFN combine folds into the expert combine. Long prefill is bound by expert uploads (`moe.resolve`), not by attention. The Qwen4 expert warmer gains little while most experts hit VRAM: its predictor covers two thirds of the next layer's experts (Qwen3: 88%), and Qwen4's Q6_K up/down experts are more compute-bound on the CPU.
-- GPU kernels for F32, F16, Q8_0, Q4_K, Q5_K and Q6_K only. Other types keep their layers on the CPU.
+- GPU kernels for F32, F16, Q8_0, Q4_K, Q5_K and Q6_K only (plus Q4_0: converted to Q8_0, experts natively). Other types keep their layers on the CPU.
 - One session at a time per engine (FIFO), and static placement (no KV migration between devices).
 
 **Performance gaps:**

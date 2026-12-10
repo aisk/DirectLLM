@@ -438,6 +438,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     /// and a tile table whose tiles cover an expert's pairs in two parts.</summary>
     [SkippableTheory]
     [InlineData(GgmlType.Q8_0)]
+    [InlineData(GgmlType.Q4_0)]
     [InlineData(GgmlType.Q4_K)]
     [InlineData(GgmlType.Q5_K)]
     [InlineData(GgmlType.Q6_K)]
