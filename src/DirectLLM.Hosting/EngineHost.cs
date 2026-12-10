@@ -22,7 +22,7 @@ public sealed record EngineHostOptions
 
     /// <summary>Calibrates before the first load on this machine (<see cref="AutoCalibration.Ensure"/>; tests replace
     /// it). Returns whether it measured.</summary>
-    public Func<EngineOptions, string, Action<string>, bool> Calibrate { get; init; } =
+    public Func<EngineOptions, string?, Action<string>, bool> Calibrate { get; init; } =
         (options, path, log) => AutoCalibration.Ensure(options, path, log);
 
     /// <summary>Every line the engine and the host report (null: none).</summary>
@@ -49,6 +49,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
     private Task<LoadedModel>? _loading;
     private string? _loadingPath;
     private bool _calibrating;
+    private bool _calibratingAlone;
     private string? _status;
     private string? _error;
     private string? _errorPath;
@@ -64,6 +65,72 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
     public InferenceQueue<IEngineSource> Queue { get; }
 
     public event Action? Changed;
+
+    public event Action<Runtime.Memory.MemoryEvent>? MemoryEvent;
+
+    public Func<string, EngineOptions>? OptionsFor { get; set; }
+
+    /// <summary>The load options of <paramref name="path"/>: <see cref="OptionsFor"/>, else the host's.</summary>
+    private EngineOptions EngineOptionsOf(string path) => OptionsFor?.Invoke(path) ?? _options.Engine;
+
+    public int Pending => Queue.Waiting + (Queue.Busy ? 1 : 0);
+
+    public MemoryReading ReadMemory() => MemoryReading.From(Current?.Engine.MemoryStatus);
+
+    public Task<bool> CalibrateAsync(CancellationToken ct = default)
+    {
+        var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Queue.Enqueue((_, jct) =>
+        {
+            void Log(string line)
+            {
+                _options.Log?.Invoke(line);
+                lock (_lock)
+                {
+                    _status = line;
+                }
+                Raise();
+            }
+            lock (_lock)
+            {
+                _calibratingAlone = true;
+                _status = null;
+            }
+            Raise();
+            try
+            {
+                jct.ThrowIfCancellationRequested();
+                EngineOptions options = (ModelPath is { } p ? EngineOptionsOf(p) : _options.Engine) with { Log = Log };
+                result.TrySetResult(_options.Calibrate(options, ModelPath, Log));
+            }
+            catch (Exception e)
+            {
+                result.TrySetException(e);
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _calibratingAlone = false;
+                    _status = null;
+                }
+                Raise();
+            }
+            return Task.CompletedTask;
+        }, ct, out Task done, out _);
+        _ = done.ContinueWith(t =>
+        {
+            if (t.IsCanceled)
+            {
+                result.TrySetCanceled(ct);
+            }
+            else if (t.IsFaulted)
+            {
+                result.TrySetException(t.Exception!.InnerExceptions);
+            }
+        }, TaskScheduler.Default);
+        return result.Task;
+    }
 
     /// <summary>Loads completed (tests).</summary>
     public int Loads { get; private set; }
@@ -81,12 +148,19 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
 
     public string? ModelId => ModelPath is { } p ? GgufFile.ModelName(p) : null;
 
-    public HostState State
+    public HostState State => StateOf(calibration: true);
+
+    /// <summary>The state; with <paramref name="calibration"/>, a calibration that runs on its own (before the first
+    /// recommendation) shows as <see cref="HostState.Calibrating"/>.</summary>
+    private HostState StateOf(bool calibration)
     {
-        get
         {
             lock (_lock)
             {
+                if (_calibratingAlone && calibration)
+                {
+                    return HostState.Calibrating;
+                }
                 if (_path is null)
                 {
                     return HostState.NoModel;
@@ -104,7 +178,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
         }
     }
 
-    EngineState IEngineSource.State => State switch
+    EngineState IEngineSource.State => StateOf(calibration: false) switch
     {
         HostState.NoModel => EngineState.NoModel,
         HostState.Unloaded => EngineState.Unloaded,
@@ -313,7 +387,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
         }
         try
         {
-            EngineOptions options = _options.Engine with { Log = Log };
+            EngineOptions options = EngineOptionsOf(path) with { Log = Log };
             lock (_lock)
             {
                 _calibrating = true;
@@ -337,6 +411,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             _disposed.Token.ThrowIfCancellationRequested();
             var sw = Stopwatch.StartNew();
             engine = _options.Load(path, options, _disposed.Token);
+            engine.MemoryEvent += e => MemoryEvent?.Invoke(e);
             var model = new LoadedModel(engine);
             LoadSummary summary = LoadSummary.From(engine, sw.Elapsed);
             foreach (string line in summary.Lines())
@@ -380,7 +455,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
     }
 
     public Task<PlanSummary> PlanAsync(string path, CancellationToken ct = default) =>
-        Task.Run(() => PlanSummary.From(Engine.Plan(path, _options.Engine with { Log = null }), path), ct);
+        Task.Run(() => PlanSummary.From(Engine.Plan(path, EngineOptionsOf(path) with { Log = null }), path), ct);
 
     public async IAsyncEnumerable<ChatEvent> ChatAsync(ChatTurnRequest request, [EnumeratorCancellation] CancellationToken ct = default)
     {

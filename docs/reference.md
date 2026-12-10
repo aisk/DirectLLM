@@ -326,6 +326,17 @@ The development build is unpackaged (`WindowsPackageType=None`) and carries the 
 
 The app keeps its data in `%LOCALAPPDATA%\DirectLLM` (`settings.json`, `conversations\<id>.json`, `app.log` with the load lines and errors) and downloads models to `%USERPROFILE%\DirectLLM\models`, the folder `dllm pull` uses. Nothing loads at start: the model in use loads on the first message or on Load now. The landing screen surveys the PC, plans the catalog on it (`dllm recommend`'s picks), and downloads with pause, resume and cancel (cancel deletes the `.part` file). Answers are shown as Markdown (Markdig, rendered by the app: code blocks with Copy, tables, lists, quotes, inline code; raw HTML stays text, links open after a confirmation); a streaming answer rebuilds only its last block.
 
+The status bar shows the state of the model in use, where it runs, VRAM used of the DXGI budget (click it for the memory governor's report), free RAM and the decode speed; a memory-governor action shows above it for 15 s. Settings (the button under the conversations):
+
+| Group | Settings |
+|---|---|
+| Model | context (`auto`, `max` or a token count), VRAM limit and RAM limit (`8G`; empty for none): the same as `--context`, `--vram-limit` and `--ram-limit`, applied at the next load ("Reload the model now" when one is loaded) |
+| Models | the download folder; model folders, more folders scanned for GGUF files (catalog models found there count as installed); the Hugging Face endpoint (a mirror) and access token; Calibrate this PC |
+| Server | start/stop, port (on 127.0.0.1 only), the endpoint, an API key (Generate, Copy, Clear) |
+| Startup | start at sign-in (the installed app only), keep running in the tray when the window closes |
+
+`settings.json` keeps the API key and the token encrypted for the current user (DPAPI).
+
 Arguments for tests and screenshots (none is for users):
 
 | Argument | Effect |

@@ -9,9 +9,12 @@ namespace DirectLLM.App.Platform;
 
 /// <summary>WinUI dialogs and pickers. Only one ContentDialog may be open at a time, so each waits for the one before
 /// it.</summary>
-public sealed class Dialogs(Window window) : IDialogs
+public sealed class Dialogs(Func<Window> windowOf) : IDialogs
 {
     private readonly SemaphoreSlim _one = new(1, 1);
+
+    /// <summary>The main window (created when the app started in the tray).</summary>
+    private Window window => windowOf();
 
     private XamlRoot Root => window.Content.XamlRoot;
 
@@ -23,6 +26,30 @@ public sealed class Dialogs(Window window) : IDialogs
         Windows.Storage.StorageFile? file = await picker.PickSingleFileAsync();
         return file?.Path;
     }
+
+    public async Task<string?> PickFolderAsync()
+    {
+        var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(window));
+        Windows.Storage.StorageFolder? folder = await picker.PickSingleFolderAsync();
+        return folder?.Path;
+    }
+
+    public async Task<string?> PickFileAsync(params string[] extensions)
+    {
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
+        foreach (string e in extensions)
+        {
+            picker.FileTypeFilter.Add(e);
+        }
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(window));
+        Windows.Storage.StorageFile? file = await picker.PickSingleFileAsync();
+        return file?.Path;
+    }
+
+    public void OpenFolder(string path) =>
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = false })?.Dispose();
 
     private async Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
     {

@@ -13,7 +13,8 @@ public enum HostState
     /// <summary>A model is in use but not in memory: the first thing that needs it loads it.</summary>
     Unloaded,
 
-    /// <summary>Measuring the cost model before the first load on this machine.</summary>
+    /// <summary>Measuring the cost model: before the first load on this machine, or before the first recommendation
+    /// (<see cref="IEngineHost.CalibrateAsync"/>).</summary>
     Calibrating,
 
     Loading,
@@ -91,4 +92,22 @@ public interface IEngineHost
 
     /// <summary>Runs one chat turn through the queue, loading the model first when needed.</summary>
     IAsyncEnumerable<ChatEvent> ChatAsync(ChatTurnRequest request, CancellationToken ct = default);
+
+    /// <summary>The load options of a model file (the app's settings: context, limits, the model's mmproj); null: the
+    /// host's own. Read at each load and plan, so a change applies at the next load.</summary>
+    Func<string, EngineOptions>? OptionsFor { get; set; }
+
+    /// <summary>Jobs waiting or running in the queue (chat turns and HTTP requests).</summary>
+    int Pending { get; }
+
+    /// <summary>Video memory and RAM now (a fresh sample; call it off the UI thread).</summary>
+    MemoryReading ReadMemory();
+
+    /// <summary>Raised for each action of the loaded model's memory governor, on the engine's thread.</summary>
+    event Action<Runtime.Memory.MemoryEvent>? MemoryEvent;
+
+    /// <summary>Measures this PC's cost model through the queue (the GPU to itself) unless it is cached; the state is
+    /// <see cref="HostState.Calibrating"/> meanwhile and <see cref="Status"/> has its progress lines. Returns whether
+    /// it measured.</summary>
+    Task<bool> CalibrateAsync(CancellationToken ct = default);
 }

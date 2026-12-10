@@ -87,7 +87,9 @@ public sealed class DirectLlmServer : IAsyncDisposable
     private readonly ResponseStore _responses;
 
     public DirectLlmServerOptions Options { get; }
-    public string ModelId { get; }
+    /// <summary>The id the API reports: the alias, else the model in use now (it can change while the server
+    /// listens, in the app).</summary>
+    public string ModelId => Options.ModelAlias ?? _source.ModelId ?? "none";
 
     /// <summary>Test hook: called before each generated delta is delivered (to inject failures mid-stream).</summary>
     internal Action<TextDelta>? TestDeltaHook { get; set; }
@@ -118,7 +120,6 @@ public sealed class DirectLlmServer : IAsyncDisposable
         _source = source;
         _ownedSource = owned ? source as IDisposable : null;
         Options = options ?? new DirectLlmServerOptions();
-        ModelId = Options.ModelAlias ?? source.ModelId ?? "none";
         _created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         _allowedHosts = AllowedHostSet(Options);
         _responses = new ResponseStore(Math.Max(0, Options.StoredResponses));

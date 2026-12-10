@@ -29,6 +29,9 @@ public sealed record AppArguments
     /// <summary>A message to send in a new conversation once the window shows (screenshots).</summary>
     public string? Send { get; init; }
 
+    /// <summary>Open the settings page once the window shows (screenshots).</summary>
+    public bool Settings { get; init; }
+
     /// <summary>Window size in device-independent pixels (screenshots).</summary>
     public (int Width, int Height)? Size { get; init; }
 
@@ -63,6 +66,9 @@ public sealed record AppArguments
                     break;
                 case "--plan":
                     a = a with { Plan = Next() };
+                    break;
+                case "--settings":
+                    a = a with { Settings = true };
                     break;
                 case "--send":
                     a = a with { Send = Next() };

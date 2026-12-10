@@ -33,6 +33,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="NewChat_Click"
                         Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="New chat">
@@ -76,6 +77,13 @@
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
+                <Button Grid.Row="3" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="Settings_Click"
+                        Background="Transparent" BorderThickness="0" AutomationProperties.Name="Settings">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Glyph="&#xE713;" FontSize="14" />
+                        <TextBlock Text="Settings" />
+                    </StackPanel>
+                </Button>
             </Grid>
 
             <!-- The right pane: the header, then the landing screen or a conversation. -->
@@ -109,18 +117,40 @@
             </Grid>
         </Grid>
 
-        <!-- Status bar: the state of the model in use. -->
-        <Grid Grid.Row="2" Padding="16,6,16,8" ColumnSpacing="10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <ProgressRing Width="14" Height="14" IsActive="{x:Bind Shell.IsBusy, Mode=OneWay}"
-                          Visibility="{x:Bind Shell.IsBusy, Mode=OneWay}" />
-            <TextBlock Grid.Column="1" Text="{x:Bind Shell.StateText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
-            <TextBlock Grid.Column="2" Text="{x:Bind Shell.StatusDetail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-        </Grid>
+        <!-- Status bar: a memory-governor event (15 s), then the state of the model in use and the memory. -->
+        <StackPanel Grid.Row="2">
+            <InfoBar IsOpen="{x:Bind Status.HasNotice, Mode=OneWay}" Severity="Warning" Margin="12,6,12,0"
+                     Title="{x:Bind Status.Notice.Title, Mode=OneWay, FallbackValue=''}"
+                     Message="{x:Bind Status.Notice.Message, Mode=OneWay, FallbackValue=''}" Closed="Notice_Closed" />
+            <Grid Padding="16,6,16,8" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ProgressRing Width="14" Height="14" IsActive="{x:Bind Shell.IsBusy, Mode=OneWay}"
+                              Visibility="{x:Bind Shell.IsBusy, Mode=OneWay}" />
+                <TextBlock Grid.Column="1" Text="{x:Bind Shell.StateText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+                <TextBlock Grid.Column="2" Text="{x:Bind Shell.StatusDetail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                <Button Grid.Column="3" Padding="6,0" Background="Transparent" BorderThickness="0" Visibility="{x:Bind Status.HasVram, Mode=OneWay}"
+                                 ToolTipService.ToolTip="Memory details" AutomationProperties.Name="Video memory">
+                    <TextBlock Text="{x:Bind Status.VramText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <Button.Flyout>
+                        <Flyout>
+                            <TextBlock Text="{x:Bind Status.Report, Mode=OneWay}" FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                                       TextWrapping="Wrap" MaxWidth="640" IsTextSelectionEnabled="True" />
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+                <TextBlock Grid.Column="4" Text="{x:Bind Status.RamText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                           VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock Grid.Column="5" Text="{x:Bind Status.SpeedText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                           VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="6,0,0,0" />
+            </Grid>
+        </StackPanel>
     </Grid>
 </Window>

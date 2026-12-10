@@ -31,6 +31,8 @@ public sealed partial class ShellViewModel : ObservableObject
         _dialogs = dialogs;
         _settingsStore = settings;
         Settings = settings.Load();
+        Status = new StatusViewModel(host, ui);
+        _host.OptionsFor = Settings.EngineOptionsFor;
         _host.Changed += () => _ui.Post(Refresh);
         Refresh();
     }
@@ -38,6 +40,12 @@ public sealed partial class ShellViewModel : ObservableObject
     public string Title => "DirectLLM";
 
     public AppSettings Settings { get; }
+
+    /// <summary>The status bar's memory figures, speed and governor events.</summary>
+    public StatusViewModel Status { get; }
+
+    /// <summary>The host (the settings page reloads the model through it).</summary>
+    public IEngineHost Host => _host;
 
     /// <summary>The models the picker lists: opened files first, then other downloaded ones (filled by the landing
     /// screen's library).</summary>
@@ -89,7 +97,9 @@ public sealed partial class ShellViewModel : ObservableObject
         RefreshChoices();
     }
 
-    private void Refresh()
+    /// <summary>Reads the host's state again (the window's timer calls it: HTTP requests in the queue raise no
+    /// event).</summary>
+    public void Refresh()
     {
         State = _host.State;
         ModelPath = _host.ModelPath;
@@ -104,6 +114,7 @@ public sealed partial class ShellViewModel : ObservableObject
             HostState.Unloaded => "Not loaded",
             HostState.Calibrating => "Measuring this PC…",
             HostState.Loading => "Loading…",
+            HostState.Ready when _host.Pending > 0 => _host.Pending == 1 ? "Serving a request" : $"Serving, {_host.Pending - 1} waiting",
             HostState.Ready => "Ready",
             HostState.Generating => "Generating",
             HostState.Failed => "Load failed",
