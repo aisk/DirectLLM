@@ -54,6 +54,10 @@ public static class ModelBuilder
 
         public int MaxBatch { get; init; } = 256;
 
+        /// <summary>The GPU plan chooses <see cref="MaxBatch"/> (<see cref="PlacementSolver.ChooseBatch"/>); CPU
+        /// builds keep <see cref="TuningOptions.DefaultPrefillBatch"/>.</summary>
+        public bool AutoBatch { get; init; }
+
         /// <summary>CPU threads; 0 = physical cores.</summary>
         public int Threads { get; init; }
 
@@ -81,7 +85,8 @@ public static class ModelBuilder
         public DmlAttentionOptions AttentionOptions(ModelConfig config, int gpuLayers, PlacementPlan? plan)
         {
             int rowCap = plan is { DmlAttention: true } ? plan.DmlAttentionRows : DmlAttention.MaxRows;
-            int offsets = DmlAttention.QueryOffsetsPerShape(MaxBatch, rowCap, ContextSize);
+            int batch = plan?.MaxBatch ?? (AutoBatch ? PlacementSolver.BatchCandidates[0] : MaxBatch);
+            int offsets = DmlAttention.QueryOffsetsPerShape(batch, rowCap, ContextSize);
             return new DmlAttentionOptions
             {
                 MinKeys = Tuning.DmlAttentionMinKeys,
@@ -154,6 +159,7 @@ public static class ModelBuilder
             VramLimit = (ulong)Math.Max(0, options.VramLimit ?? 0),
             RamLimit = (ulong)Math.Max(0, options.RamLimit ?? 0),
             MaxBatch = options.Tuning.PrefillBatch ?? TuningOptions.DefaultPrefillBatch,
+            AutoBatch = options.Tuning.PrefillBatch is null,
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
             Log = log,
             Speculative = options.Speculative,
@@ -208,6 +214,10 @@ public static class ModelBuilder
         {
             (int context, string note) = PlacementSolver.ChooseContext(inventory, At, o, options.ContextSize);
             o = o with { ContextSize = context, ContextNote = note };
+        }
+        if (options.AutoBatch)
+        {
+            o = o with { MaxBatch = PlacementSolver.ChooseBatch(inventory, At(o.ContextSize), o) };
         }
         return new PlanReport(inventory, At(o.ContextSize), o);
     }
@@ -346,7 +356,7 @@ public static class ModelBuilder
             PlanReport report = Plan(file, options with { Threads = threads }, device);
             ModelInventory inventory = report.Inventory;
             placement = report.Plan;
-            options = options.WithContext(placement.ContextSize, placement.ContextNote);
+            options = options.WithContext(placement.ContextSize, placement.ContextNote) with { MaxBatch = placement.MaxBatch };
             log($"GPU: {placement}");
             log($"GPU: {report.Hardware.DescribeVram()}");
             if (placement.GpuLayers == 0 || (onlyIfFaster && !placement.GpuBeatsCpu))

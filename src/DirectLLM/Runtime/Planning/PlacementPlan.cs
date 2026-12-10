@@ -163,6 +163,7 @@ public sealed record PlacementPlan
         });
         s.AppendLine($"Context: {ContextSize} tokens per session" + (GpuLayers > 0 ? $", KV {M(KvBytes)} in VRAM" : "") +
                      (ContextNote is { } why ? $" ({why})" : ""));
+        s.AppendLine($"Prefill batch: {MaxBatch} tokens per pass");
         s.AppendLine($"Layers: {GpuLayers}/{LayerCount} on GPU{(HeadOnGpu ? ", output head on GPU" : ", output head on CPU")}");
         if (IsMoe)
         {
