@@ -18,6 +18,8 @@ ByteAddressBuffer W : register(t0);
 ByteAddressBuffer X : register(t1);
 RWByteAddressBuffer Y : register(u0);
 
+#include "matvec_cols.hlsl"
+
 void rows_partial_b(ByteAddressBuffer W, uint row0, uint lane, inout float acc[NR])
 {
     uint units = n_in / 32u;
@@ -32,7 +34,7 @@ void rows_partial_b(ByteAddressBuffer W, uint row0, uint lane, inout float acc[N
             [unroll] for (uint k0 = 0; k0 < 4; k0++) w[r0][k0] = W.Load4(base + 16u * k0);
         }
         float4 xv[8];
-        [unroll] for (uint k = 0; k < 8; k++) xv[k] = asfloat(X.Load4((u * 32u + 4u * k) * 4u));
+        [unroll] for (uint k = 0; k < 8; k++) xv[k] = asfloat(X.Load4(XB + (u * 32u + 4u * k) * 4u));
         [unroll]
         for (uint r = 0; r < NR; r++)
         {

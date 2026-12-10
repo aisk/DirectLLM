@@ -98,6 +98,9 @@ public sealed unsafe class GpuOutputHead : IOutputHead
 
     public IGpuHeadNorm HeadNorm => _headNorm;
 
+    /// <summary>The projection matrix in VRAM (the MTP draft projection shares it).</summary>
+    public GpuWeight Weight => _w;
+
     /// <summary>The head matrix: output.weight, or token_embd when tied.</summary>
     public static GgufTensor Matrix(GgufFile f) => f.FindTensor("output.weight") ?? f.GetTensor("token_embd.weight");
 

@@ -173,11 +173,12 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             _passOf = new int[nExp];
             _held = new bool[nExp];
         }
-        if (mode == ExpertMode.Cache && !gemm && n == 1 && _m.Options.DecodeMissPolicy == ExpertMissPolicy.Cpu)
+        if (mode == ExpertMode.Cache && !gemm && (n == 1 || ctx.Decode && n <= GpuKernels.MatVecMaxRows)
+            && _m.Options.DecodeMissPolicy == ExpertMissPolicy.Cpu)
         {
             try
             {
-                RunDecodeMapped(ctx.Decode ? _m.Warmer : null);
+                RunDecodeMapped(n, ctx.Decode ? _m.Warmer : null);
             }
             finally
             {
@@ -187,7 +188,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         }
         try
         {
-            RunReadBack(n, gemm, mode, ctx.Decode ? _m.Warmer : null);
+            RunReadBack(n, gemm, mode, ctx.Decode ? _m.Warmer : null, ctx.Decode);
         }
         finally
         {
@@ -281,8 +282,9 @@ public sealed unsafe class GpuMoeBody : IGpuBody
 
     /// <summary>The routing is read back, the batch planned on the CPU (every mode except mapped decode).
     /// <paramref name="mode"/>: the layer's mode, or Cache for a prefill batch over a prefill-only cache.
-    /// <paramref name="warmer"/>: the CPU expert warmer in a decode step, else null.</summary>
-    private void RunReadBack(int n, bool gemm, ExpertMode mode, ExpertWarmer? warmer)
+    /// <paramref name="warmer"/>: the CPU expert warmer in a decode step, else null. <paramref name="decode"/>: a decode
+    /// step (one token, or the few rows of a speculative verify), whose misses follow the decode policy.</summary>
+    private void RunReadBack(int n, bool gemm, ExpertMode mode, ExpertWarmer? warmer, bool decode)
     {
         ModelConfig c = _b.Config;
         int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
@@ -290,7 +292,8 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         GpuKernels kr = _b.Kernels;
 
         // Read back the routing (and the normalized input when misses may run on the CPU).
-        ExpertMissPolicy policy = n == 1 ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
+        // A decode step, also a speculative verify batch of a few tokens, takes the decode policy.
+        ExpertMissPolicy policy = n == 1 || decode ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
         bool needNorm = mode == ExpertMode.Cpu || (mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
         ulong normBytes = (ulong)n * (ulong)nEmbd * 4;
         // Decode with CPU experts: the idle workers warm the caches with this layer's predicted experts while the
@@ -395,14 +398,13 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         _output!.AddExperts(kr, _m.Down, _m.Weights, _m.Table, extra, n, nEmbd, k);
     }
 
-    /// <summary>Decode with the slot cache and CPU misses: the GPU maps the routed ids to slots itself (moe_map over
+    /// <summary>Decode (one token, or the few rows of a speculative verify) with the slot cache and CPU misses: the GPU maps the routed ids to slots itself (moe_map over
     /// the slot map) and computes the cached experts while the host reads the routing back, so the per-layer host
     /// round trip overlaps the expert kernels instead of stalling the GPU. The host then computes the experts the GPU
     /// skipped (not cached), adds them through the combine, and queues background uploads for some of them.</summary>
-    private void RunDecodeMapped(ExpertWarmer? warmer)
+    private void RunDecodeMapped(int n, ExpertWarmer? warmer)
     {
         ModelConfig c = _b.Config;
-        const int n = 1;
         int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
         int pairs = n * k;
         GpuKernels kr = _b.Kernels;
@@ -625,7 +627,8 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         ExpertUploader uploader = _m.Uploader!;
         int k = _b.Config.ExpertUsedCount;
         int pairs = _plan.Tokens * k;
-        for (int u = 0; u < _m.Options.CpuPolicyUploadsPerLayer; u++)
+        // Per token: a speculative verify step stands for several decode steps.
+        for (int u = 0; u < _m.Options.CpuPolicyUploadsPerLayer * _plan.Tokens; u++)
         {
             int best = -1;
             float bestW = -1;

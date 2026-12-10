@@ -30,6 +30,22 @@ public static unsafe class CpuOps
         }
     }
 
+    /// <summary>Index of the largest of <paramref name="n"/> values (the first one on ties).</summary>
+    public static int Argmax(float* x, int n)
+    {
+        int best = 0;
+        float max = x[0];
+        for (int i = 1; i < n; i++)
+        {
+            if (x[i] > max)
+            {
+                max = x[i];
+                best = i;
+            }
+        }
+        return best;
+    }
+
     /// <summary>RmsNorm over <paramref name="rows"/> rows of <paramref name="n"/>, each normalized independently.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void RmsNormRows(float* x, float* w, float* y, int rows, int n, float eps)

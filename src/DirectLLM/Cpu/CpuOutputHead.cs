@@ -19,10 +19,11 @@ public sealed unsafe class CpuRmsHeadNorm : ICpuHeadNorm
     private readonly ModelConfig _c;
     private readonly float* _norm;
 
-    public CpuRmsHeadNorm(CpuBackend backend, GgufFile f)
+    /// <param name="name">The norm's weight: output_norm, or the MTP head's nextn.shared_head_norm.</param>
+    public CpuRmsHeadNorm(CpuBackend backend, GgufFile f, string name = "output_norm.weight")
     {
         _c = backend.Config;
-        _norm = CpuBlockUtil.F32Vector(f, "output_norm.weight", _c.EmbeddingLength);
+        _norm = CpuBlockUtil.F32Vector(f, name, _c.EmbeddingLength);
     }
 
     public void Rows(float* hidden, int width, ReadOnlySpan<int> rows, float* normed)
@@ -42,10 +43,11 @@ public sealed unsafe class CpuHcHeadNorm : ICpuHeadNorm
     private readonly CpuBackend _b;
     private readonly CpuHcMixer _mix;
 
-    public CpuHcHeadNorm(CpuBackend backend, GgufFile f)
+    /// <param name="prefix">The mixer's tensors: output_hc_, or the MTP head's blk.N.nextn.hc_head_.</param>
+    public CpuHcHeadNorm(CpuBackend backend, GgufFile f, string prefix = "output_hc_")
     {
         _b = backend;
-        _mix = new CpuHcMixer(backend, f, "output_hc_", inject: false);
+        _mix = new CpuHcMixer(backend, f, prefix, inject: false);
     }
 
     public void Rows(float* hidden, int width, ReadOnlySpan<int> rows, float* normed)

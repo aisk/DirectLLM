@@ -62,6 +62,21 @@ public interface IModelArchitecture
 
     /// <summary>The recommended sampling settings with thinking on or off.</summary>
     SamplingOptions DefaultSampling(bool thinking);
+
+    /// <summary>The multi-token-prediction draft head over the MTP layer after the trunk (on the CPU, experts from
+    /// the mmap), projecting through <paramref name="projection"/>; null when the model has no MTP layer.</summary>
+    CpuMtpHead? CreateMtp(GgufFile f, ModelConfig c, CpuBackend cpu, IDraftProjection projection, int maxRows);
+
+    /// <summary>Whether <see cref="SpeculativeMode.Auto"/> turns speculative decoding on for this family, for a trunk
+    /// that decodes on the GPU (<paramref name="gpu"/>: any layer there) or on the CPU: where it measured faster than
+    /// plain decoding.</summary>
+    bool SpeculatesByDefault(bool gpu);
+
+    /// <summary>Drafts per speculative step when the options leave it at 0.</summary>
+    int DefaultSpeculativeDepth { get; }
+
+    /// <summary>Vocabulary rows the draft head picks from when the options leave it at 0 (0: all).</summary>
+    int DraftVocabulary { get; }
 }
 
 /// <summary>What an architecture builds blocks from: the file and config, the CPU backend, and for GPU blocks the GPU

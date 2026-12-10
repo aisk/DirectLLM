@@ -18,9 +18,9 @@ public sealed class CheckpointRing<TBuffer> where TBuffer : class
     public const int MaxCheckpoints = 4;
 
     /// <summary>Speculation slots per layer: a draft of this many tokens is verified in one batch of
-    /// SpeculationSlots + 1 rows and any prefix of it can be accepted without replay (ds4's default and adaptive MTP
-    /// depths are 1 and 2).</summary>
-    public const int SpeculationSlots = 2;
+    /// SpeculationSlots + 1 rows and any prefix of it can be accepted without replay: the MTP depths 1 to 3
+    /// (<see cref="Runtime.SpeculativeOptions.MaxDepth"/>).</summary>
+    public const int SpeculationSlots = 3;
 
     /// <summary>Copies of the state per layer the planner counts: the live state, the checkpoints and the speculation
     /// slots.</summary>

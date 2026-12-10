@@ -14,6 +14,10 @@ public sealed class Transformer : IDisposable
     public IReadOnlyList<IBlockExecutor> Ffn { get; }
     public IOutputHead Head { get; }
 
+    /// <summary>The multi-token-prediction draft head over the MTP layer after the trunk, when the build loaded it
+    /// (speculative decoding, see <see cref="Runtime.SpeculativeOptions"/>); disposed with the model.</summary>
+    public Cpu.CpuMtpHead? Mtp { get; init; }
+
     /// <summary>Largest number of tokens per forward step; longer inputs are split into chunks.</summary>
     public int MaxBatch { get; }
 
@@ -204,6 +208,10 @@ public sealed class Transformer : IDisposable
             Run(f);
         }
         Run(Head);
+        if (Mtp is not null)
+        {
+            Run(Mtp);
+        }
         foreach (IDisposable d in _owned)
         {
             Run(d);

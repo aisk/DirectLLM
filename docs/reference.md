@@ -113,6 +113,9 @@ Memory reporting:
 | `--dml-attention auto\|on\|off` | Prefill attention over long contexts (batches whose keys reach 1536) through DirectML MultiheadAttention, 1.1-1.7x faster prompt processing from 2K to 8K context. Auto reserves its VRAM only when the plan has some to spare (weights first); on reserves it even at the cost of GPU layers. |
 | `--prefill-stream auto\|on\|off` | Prefill batches of a partial offload's CPU layers run on the GPU, with their weights streamed per layer over PCIe, when the calibrated cost model says that is faster for the batch (8B on the dev machine: 12+ tokens); several times faster prompt processing on small cards. Auto reserves VRAM for a quarter of a layer plus a context-size KV buffer (55 MiB for Qwen3-8B at 4K) when it fits, or when the prefill gain of a typical turn outweighs the decode loss of the GPU layer it costs; not on integrated (UMA) GPUs. On forces it. |
 
+| `--speculative auto\|on\|off` | Speculative decoding with the model's multi-token-prediction (MTP) layer: each decode step drafts tokens with it and verifies them in one pass. The output is the same as without it (greedy: token for token). Auto turns it on where it measured faster: Qwen4 decoding on the CPU. On the GPU the draft layer (on the CPU) and the larger verify batch cost more than they save. Models without an MTP layer ignore it. |
+| `--speculative-depth N` | Drafts per step, 1 to 3 (0: the model's default, 1). |
+
 **Run and serve.** The context, batch and thread options also apply to `plan` and `dev parity` where they make sense.
 
 | Option | Meaning |

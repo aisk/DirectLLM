@@ -108,6 +108,88 @@ public sealed class Sampler
 
     public int Sample(ReadOnlySpan<float> logits)
     {
+        int count = Filter(logits, out int greedy);
+        if (count == 0)
+        {
+            return greedy;
+        }
+        Span<(int Id, float Logit)> c = _cand.AsSpan(0, count);
+        Span<float> probs = Softmax(c);
+        double r = _rng.NextDouble();
+        double acc = 0;
+        for (int i = 0; i < c.Length; i++)
+        {
+            acc += probs[i];
+            if (r < acc)
+            {
+                return c[i].Id;
+            }
+        }
+        return c[^1].Id;
+    }
+
+    /// <summary>Speculative sampling (Leviathan et al.) of the token after an accepted prefix, given the drafter's
+    /// proposal <paramref name="draft"/> for it. The drafter proposes greedily, so its distribution q is a point mass
+    /// on the draft: the draft is accepted with probability min(1, p(draft) / q(draft)) = p(draft), where p is this
+    /// sampler's distribution (penalties, filters and temperature applied), and a rejection draws from the residual
+    /// max(0, p - q) normalized, which is p without the draft. The token returned is distributed exactly as
+    /// <see cref="Sample"/>'s. Greedy sampling (temperature &lt;= 0) accepts exactly when the draft is the argmax.
+    /// <paramref name="accepted"/>: the token is the draft.</summary>
+    public int SampleSpeculative(ReadOnlySpan<float> logits, int draft, out bool accepted)
+    {
+        int count = Filter(logits, out int greedy);
+        if (count == 0)
+        {
+            accepted = greedy == draft;
+            return greedy;
+        }
+        Span<(int Id, float Logit)> c = _cand.AsSpan(0, count);
+        Span<float> probs = Softmax(c);
+        int at = -1;
+        for (int i = 0; i < c.Length; i++)
+        {
+            if (c[i].Id == draft)
+            {
+                at = i;
+                break;
+            }
+        }
+        double pDraft = at >= 0 ? probs[at] : 0;
+        if (at >= 0 && _rng.NextDouble() < pDraft)
+        {
+            accepted = true;
+            return draft;
+        }
+        accepted = false;
+        double rest = 1 - pDraft;
+        double r = _rng.NextDouble() * rest;
+        double acc = 0;
+        int last = -1;
+        for (int i = 0; i < c.Length; i++)
+        {
+            if (i == at)
+            {
+                continue;
+            }
+            last = i;
+            acc += probs[i];
+            if (r < acc)
+            {
+                return c[i].Id;
+            }
+        }
+        // Rounding left r past the sum: the last token that is not the draft (the draft alone when nothing else is
+        // left, which only happens when p(draft) rounds to 1 and the draw above missed it).
+        accepted = last < 0;
+        return last >= 0 ? c[last].Id : draft;
+    }
+
+    /// <summary>Penalties, top-k, top-p, min-p and temperature over <paramref name="logits"/>: returns the number of
+    /// candidates left at the start of <c>_cand</c> (their logits divided by the temperature), or 0 with the argmax in
+    /// <paramref name="greedy"/> when the temperature is &lt;= 0.</summary>
+    private int Filter(ReadOnlySpan<float> logits, out int greedy)
+    {
+        greedy = -1;
         int n = logits.Length;
         if (_cand.Length < n)
         {
@@ -129,7 +211,8 @@ public sealed class Sampler
                     best = i;
                 }
             }
-            return _cand[best].Id;
+            greedy = _cand[best].Id;
+            return 0;
         }
 
         // top-k: select and sort only k candidates. With top-k off the candidates stay unsorted, and each later step
@@ -223,23 +306,12 @@ public sealed class Sampler
             }
         }
 
-        // temperature and draw
+        // temperature
         for (int i = 0; i < c.Length; i++)
         {
             c[i].Logit /= _o.Temperature;
         }
-        Span<float> probs = Softmax(c);
-        double r = _rng.NextDouble();
-        double acc = 0;
-        for (int i = 0; i < c.Length; i++)
-        {
-            acc += probs[i];
-            if (r < acc)
-            {
-                return c[i].Id;
-            }
-        }
-        return c[^1].Id;
+        return c.Length;
     }
 
     private static void SortDescending(Span<(int Id, float Logit)> c) => c.Sort(static (a, b) => b.Logit.CompareTo(a.Logit));
