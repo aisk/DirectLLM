@@ -8,7 +8,7 @@
 // (s % slots_per_page) * slot_stride + w_off. Pages are separate buffers
 // (1 GiB each) bound at t0..t15.
 //
-// Defines: WTYPE (8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K), TPR, NR, RPG, ACC as in matvec_main.hlsl.
+// Defines: WTYPE (2 Q4_0, 8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K), TPR, NR, RPG, ACC as in matvec_main.hlsl.
 // Bindings: t0..t15 = W pages, t16 = X fp32 [rows][n_in], t17 = T, u0 = Y fp32 [pairs][n_out].
 #include "common.hlsl"
 
@@ -85,6 +85,8 @@ void expert_setup(uint3 gid)
 #include "mv_q6_k.hlsl"
 #elif WTYPE == 8
 #include "mv_q8_0.hlsl"
+#elif WTYPE == 2
+#include "mv_q4_0.hlsl"
 #else
 #error unsupported WTYPE
 #endif

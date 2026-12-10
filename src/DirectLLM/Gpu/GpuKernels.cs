@@ -198,6 +198,7 @@ public sealed partial class GpuKernels
         GgmlType.Q4_K => (3, 64, 12),
         GgmlType.Q6_K => (4, 64, 14),
         GgmlType.Q5_K => (5, 64, 13),
+        GgmlType.Q4_0 => (-1, 32, 2), // expert kernels only
         _ => throw new NotSupportedException($"no GPU matmul for {type}"),
     };
 
@@ -587,9 +588,10 @@ public sealed partial class GpuKernels
 
     // ------------------------------------------------------------------ MoE
 
-    /// <summary>Weight types with routed-expert kernels (matvec_expert / gemm_expert).</summary>
+    /// <summary>Weight types with routed-expert kernels (matvec_expert / gemm_expert). Q4_0 has only these (Qwen4's
+    /// MTP layer); its dense matrices are widened to Q8_0 on upload (<see cref="GpuWeight.Upload"/>).</summary>
     public static bool SupportsExperts(GgmlType type) =>
-        type is GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K;
+        type is GgmlType.Q4_0 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K;
 
     /// <summary>Router softmax + top-k per token: ids [n x k] (uint) and renormalized weights [n x k]. A NaN or
     /// infinite logit sets the uint at word <paramref name="statusWord"/> of <paramref name="status"/> to 1 (the ids
