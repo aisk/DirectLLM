@@ -80,7 +80,7 @@ Done when every row of the search table that applies to this hardware has a verd
 
 ### 7. Make it a default, and verify
 
-1. Encode the winner as a per-hardware-class default (TUNING-SPACE.md, "From a winning key to a default"). The diff stays inside the allowlist.
+1. Encode the winner as a row of the one defaults table, `AdapterDefaults.Rows` in `src/DirectLLM/Gpu/AdapterDefaults.cs`, plus its test line (TUNING-SPACE.md, "From a winning key to a default"). The diff stays inside the allowlist: those two files and the hardware file.
 2. Build the baseline the same way in a worktree: `git worktree add .claude/worktrees/tune-baseline <up>/master`, then `dotnet build -c Release` there and in the main tree.
 3. Final confirmation with two binaries and no debug keys: `bench.ps1 -A <baseline dllm.exe> -B <candidate dllm.exe>`, chat and ctx, on every chosen model.
 4. Correctness, with `DLLM_MODELS_DIR` set to the model folder:

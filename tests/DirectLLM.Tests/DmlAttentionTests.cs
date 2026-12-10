@@ -50,7 +50,7 @@ public class DmlAttentionShapeTests
         for (int pos0 = 0; pos0 < 8192; pos0 += 256)
         {
             int n = Math.Min(256, 8192 - pos0);
-            if (n < DmlAttention.MinQueries || pos0 + n < DmlAttention.DefaultMinKeys)
+            if (n < DmlAttention.MinQueries || pos0 + n < AdapterDefaults.Fallback.DmlAttentionMinKeys)
             {
                 continue;
             }

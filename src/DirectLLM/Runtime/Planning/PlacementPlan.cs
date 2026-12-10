@@ -88,7 +88,7 @@ public sealed record PlacementPlan
     /// temporary and mask, the batches it applies to (pos0 + n keys at least), and why it is off.</summary>
     public int DmlAttentionRows { get; init; }
     public ulong DmlAttentionBytes { get; init; }
-    public int DmlAttentionMinKeys { get; init; } = Gpu.DmlAttention.DefaultMinKeys;
+    public int DmlAttentionMinKeys { get; init; } = Gpu.AdapterDefaults.Fallback.DmlAttentionMinKeys;
     public string? DmlAttentionNote { get; init; }
 
     public bool DmlAttention => DmlAttentionRows > 0;

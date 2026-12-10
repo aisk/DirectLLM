@@ -195,14 +195,14 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `ssd-prefetch` | auto / on / off | auto | read the next layer's predicted experts from the SSD into the arena ahead of decode; auto: on SSDs calibrated at 2 GB/s or more |
 | `cpu-warm` | on / off | on | CPU decode: idle threads warm the CPU caches with the next step's weights and predicted experts |
 | `dml-attention` | auto / on / off | auto | prefill attention over long contexts through DirectML; auto only for attention shapes the own grouped kernel does not cover (GQA groups other than 4 or 8, e.g. Qwen3-0.6B; elsewhere the own kernel is as fast) and only when the plan has VRAM to spare, on for every shape even at the cost of GPU layers |
-| `dml-attention-min-keys` | N | 1536 | smallest key count (pos0 + n) of a prefill batch that uses DirectML attention |
+| `dml-attention-min-keys` | auto / N | auto | smallest key count (pos0 + n) of a prefill batch that uses DirectML attention; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 1536 |
 | `prefill-stream` | auto / on / off | auto | prefill of a partial offload's CPU layers on the GPU, streaming their weights; auto when the cost model says it pays |
 | `prefill-stream-min-tokens` | N | 0 | stream exactly the prefill batches of at least N tokens instead of the cost decision (0 = the cost decision) |
 | `prefill-batch` | auto / N | auto | tokens per prefill step; auto: the GPU plan picks the largest of 512, 256 and 128 that costs no GPU layer and at most 2% of the decode estimate, the CPU uses 256 |
-| `gpu-frames` | N | 8 | GPU command allocators in flight (at least 2) |
-| `gpu-frame-spin-us` | N | 500 | microseconds to spin on a frame fence before blocking |
-| `gpu-layers-per-submit` | N | 4 | layers recorded per GPU submission for batches under 16 tokens |
-| `gpu-compute-units` | auto / N | auto | compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes; auto: from a table of known adapters, else 60 |
+| `gpu-frames` | auto / N | auto | GPU command allocators in flight (at least 2); auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 8 |
+| `gpu-frame-spin-us` | auto / N | auto | microseconds to spin on a frame fence before blocking; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 500 |
+| `gpu-layers-per-submit` | auto / N | auto | layers recorded per GPU submission for batches under 16 tokens; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 4 |
+| `gpu-compute-units` | auto / N | auto | compute units (AMD CUs, NVIDIA SMs, Intel Xe cores) the GEMM tile choice assumes; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 60 |
 | `profile` | off / cpu / all | off | dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU) |
 | `trace` | on / off | off | dllm run: print the hidden-state checksums of every block |
 | `show-top` | N | 0 | dllm run -p: print the top N candidates after the prompt |

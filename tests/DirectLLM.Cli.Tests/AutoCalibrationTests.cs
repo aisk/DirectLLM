@@ -57,18 +57,4 @@ public class AutoCalibrationTests
             }
         }
     }
-
-    [Theory]
-    [InlineData("AMD Radeon RX 6800", 60)]
-    [InlineData("AMD Radeon RX 6800 XT", 72)]
-    [InlineData("AMD Radeon RX 7900 XTX", 96)]
-    [InlineData("NVIDIA GeForce RTX 4070 Ti SUPER", 66)]
-    [InlineData("NVIDIA GeForce RTX 4070", 46)]
-    [InlineData("NVIDIA GeForce RTX 3060 Ti", 38)]
-    [InlineData("Intel(R) Arc(TM) A770 Graphics", 32)]
-    [InlineData("Intel Arc A770 Graphics", 32)]
-    [InlineData("Some Future GPU", 60)]
-    [InlineData("", 60)]
-    public void ComputeUnitsComeFromTheAdapterName(string adapter, int units) =>
-        Assert.Equal(units, Gpu.GpuKernels.ComputeUnitsOf(adapter));
 }

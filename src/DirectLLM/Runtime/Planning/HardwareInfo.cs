@@ -7,6 +7,12 @@ namespace DirectLLM.Runtime;
 public sealed record HardwareInfo
 {
     public string Adapter { get; init; } = "none";
+
+    /// <summary>PCI id of the adapter (<see cref="GpuDevice.AdapterId"/>), for <see cref="AdapterDefaults"/>.</summary>
+    public string? AdapterId { get; init; }
+
+    /// <summary>The adapter's hardware-dependent defaults.</summary>
+    public AdapterValues Defaults => AdapterDefaults.For(GpuAvailable ? Adapter : null, AdapterId);
     public bool GpuAvailable { get; init; }
 
     /// <summary>The adapter has a unified memory architecture (integrated GPU, <see cref="GpuDevice.IsUma"/>).</summary>
@@ -175,6 +181,7 @@ public sealed record HardwareInfo
         return new HardwareInfo
         {
             Adapter = device.AdapterName,
+            AdapterId = device.AdapterId,
             GpuAvailable = true,
             Uma = device.IsUma,
             VramBudget = budget,

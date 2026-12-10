@@ -75,8 +75,9 @@ public sealed record TuningOptions
     /// <summary>DirectML prefill attention (see <see cref="DmlAttentionMode"/>).</summary>
     public DmlAttentionMode DmlAttention { get; init; } = DmlAttentionMode.Auto;
 
-    /// <summary>Smallest key count (pos0 + n) of a prefill batch that uses DirectML attention.</summary>
-    public int DmlAttentionMinKeys { get; init; } = Gpu.DmlAttention.DefaultMinKeys;
+    /// <summary>Smallest key count (pos0 + n) of a prefill batch that uses DirectML attention (null = the adapter's,
+    /// from <see cref="AdapterDefaults"/>).</summary>
+    public int? DmlAttentionMinKeys { get; init; }
 
     /// <summary>Advisory read-ahead of the next layer's experts from the SSD into the arena (decode).</summary>
     public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
@@ -101,18 +102,19 @@ public sealed record TuningOptions
     /// <summary>Expert arena SSD reads bypass the OS page cache (false: buffered reads).</summary>
     public bool ExpertIoUnbuffered { get; init; } = true;
 
-    /// <summary>Command allocators in flight (<see cref="GpuDeviceOptions.FramesInFlight"/>).</summary>
-    public int GpuFrames { get; init; } = 8;
+    /// <summary>Command allocators in flight (<see cref="GpuDeviceOptions.FramesInFlight"/>; null = the adapter's,
+    /// from <see cref="AdapterDefaults"/>).</summary>
+    public int? GpuFrames { get; init; }
 
-    /// <summary>Microseconds to spin on a frame fence before blocking (<see cref="GpuDeviceOptions.FrameSpinMicroseconds"/>).</summary>
-    public long GpuFrameSpinMicroseconds { get; init; } = 500;
+    /// <summary>Microseconds to spin on a frame fence before blocking (<see cref="GpuDeviceOptions.FrameSpinMicroseconds"/>;
+    /// null = the adapter's, from <see cref="AdapterDefaults"/>).</summary>
+    public long? GpuFrameSpinMicroseconds { get; init; }
 
     /// <summary>Layers recorded per GPU submission for batches under <see cref="GpuBackend.LayerSubmitMinTokens"/>
-    /// tokens.</summary>
-    public int GpuLayersPerSubmit { get; init; } = 4;
+    /// tokens (null = the adapter's, from <see cref="AdapterDefaults"/>).</summary>
+    public int? GpuLayersPerSubmit { get; init; }
 
-    /// <summary>Compute units the GEMM tile choice assumes (null = the adapter's, from
-    /// <see cref="GpuKernels.ComputeUnitsOf"/>).</summary>
+    /// <summary>Compute units the GEMM tile choice assumes (null = the adapter's, from <see cref="AdapterDefaults"/>).</summary>
     public int? GpuComputeUnits { get; init; }
 
     /// <summary>Section timing (<see cref="CpuProfiler"/>); with <see cref="ProfileMode.All"/> also per-kernel GPU

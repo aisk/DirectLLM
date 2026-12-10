@@ -57,21 +57,21 @@ public static class DebugKeys
             { Apply = (t, v) => t with { Cpu = t.Cpu with { IdlePrefetch = Bool(v) } }, IsFlag = true },
         new("dml-attention", "auto / on / off", "auto", "prefill attention over long contexts through DirectML; auto only for attention shapes the own grouped kernel does not cover (GQA groups other than 4 or 8, e.g. Qwen3-0.6B; elsewhere the own kernel is as fast) and only when the plan has VRAM to spare, on for every shape even at the cost of GPU layers")
             { Apply = (t, v) => t with { DmlAttention = Choice(v, ("auto", DmlAttentionMode.Auto), ("on", DmlAttentionMode.On), ("off", DmlAttentionMode.Off)) } },
-        new("dml-attention-min-keys", "N", DmlAttention.DefaultMinKeys.ToString(CultureInfo.InvariantCulture), "smallest key count (pos0 + n) of a prefill batch that uses DirectML attention")
-            { Apply = (t, v) => t with { DmlAttentionMinKeys = Int(v, 1) } },
+        new("dml-attention-min-keys", "auto / N", "auto", $"smallest key count (pos0 + n) of a prefill batch that uses DirectML attention; auto: {PerAdapter(AdapterDefaults.Fallback.DmlAttentionMinKeys)}")
+            { Apply = (t, v) => t with { DmlAttentionMinKeys = Auto(v) ? null : Int(v, 1) } },
         new("prefill-stream", "auto / on / off", "auto", "prefill of a partial offload's CPU layers on the GPU, streaming their weights; auto when the cost model says it pays")
             { Apply = (t, v) => t with { PrefillStream = Choice(v, ("auto", PrefillStreamMode.Auto), ("on", PrefillStreamMode.On), ("off", PrefillStreamMode.Off)) } },
         new("prefill-stream-min-tokens", "N", "0", "stream exactly the prefill batches of at least N tokens instead of the cost decision (0 = the cost decision)")
             { Apply = (t, v) => t with { PrefillStreamMinTokens = Int(v, 0) } },
         new("prefill-batch", "auto / N", "auto", "tokens per prefill step; auto: the GPU plan picks the largest of 512, 256 and 128 that costs no GPU layer and at most 2% of the decode estimate, the CPU uses 256")
             { Apply = (t, v) => t with { PrefillBatch = Auto(v) ? null : Int(v, 1) } },
-        new("gpu-frames", "N", "8", "GPU command allocators in flight (at least 2)")
-            { Apply = (t, v) => t with { GpuFrames = Int(v, 2) } },
-        new("gpu-frame-spin-us", "N", "500", "microseconds to spin on a frame fence before blocking")
-            { Apply = (t, v) => t with { GpuFrameSpinMicroseconds = Int(v, 0) } },
-        new("gpu-layers-per-submit", "N", "4", "layers recorded per GPU submission for batches under 16 tokens")
-            { Apply = (t, v) => t with { GpuLayersPerSubmit = Int(v, 1) } },
-        new("gpu-compute-units", "auto / N", "auto", "compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes; auto: from a table of known adapters, else 60")
+        new("gpu-frames", "auto / N", "auto", $"GPU command allocators in flight (at least 2); auto: {PerAdapter(AdapterDefaults.Fallback.GpuFrames)}")
+            { Apply = (t, v) => t with { GpuFrames = Auto(v) ? null : Int(v, 2) } },
+        new("gpu-frame-spin-us", "auto / N", "auto", $"microseconds to spin on a frame fence before blocking; auto: {PerAdapter(AdapterDefaults.Fallback.FrameSpinMicroseconds)}")
+            { Apply = (t, v) => t with { GpuFrameSpinMicroseconds = Auto(v) ? null : Int(v, 0) } },
+        new("gpu-layers-per-submit", "auto / N", "auto", $"layers recorded per GPU submission for batches under 16 tokens; auto: {PerAdapter(AdapterDefaults.Fallback.LayersPerSubmit)}")
+            { Apply = (t, v) => t with { GpuLayersPerSubmit = Auto(v) ? null : Int(v, 1) } },
+        new("gpu-compute-units", "auto / N", "auto", $"compute units (AMD CUs, NVIDIA SMs, Intel Xe cores) the GEMM tile choice assumes; auto: {PerAdapter(AdapterDefaults.Fallback.ComputeUnits)}")
             { Apply = (t, v) => t with { GpuComputeUnits = Auto(v) ? null : Int(v, 1) } },
         new("profile", "off / cpu / all", "off", "dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU)")
             { Apply = (t, v) => t with { Profile = Flag(v) is { } on ? (on ? ProfileMode.All : ProfileMode.Off) : Choice(v, ("cpu", ProfileMode.Cpu), ("all", ProfileMode.All)) }, IsFlag = true },
@@ -133,6 +133,10 @@ public static class DebugKeys
         (list ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private static bool Auto(string v) => v == "auto";
+
+    /// <summary>The help text of a key whose auto value comes from <see cref="AdapterDefaults"/>.</summary>
+    private static string PerAdapter(long fallback) => string.Create(CultureInfo.InvariantCulture,
+        $"the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else {fallback}");
 
     private static bool? Flag(string v) => v switch
     {

@@ -93,7 +93,7 @@ public static class ModelBuilder
             int offsets = DmlAttention.QueryOffsetsPerShape(batch, rowCap, ContextSize);
             return new DmlAttentionOptions
             {
-                MinKeys = Tuning.DmlAttentionMinKeys,
+                MinKeys = plan?.DmlAttentionMinKeys ?? Tuning.DmlAttentionMinKeys ?? AdapterDefaults.Fallback.DmlAttentionMinKeys,
                 RowCap = rowCap,
                 MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
                 KeyCapacity = PlacementSolver.DmlKeyCapacity(config, ContextSize),
@@ -414,11 +414,11 @@ public static class ModelBuilder
             gpu = new GpuBackend(device, config, options.MaxBatch, arch.GpuScratch(config), hog)
             {
                 Attention = po.Attention,
-                DecodeLayersPerSubmit = po.GpuLayersPerSubmit,
+                DecodeLayersPerSubmit = po.GpuLayersPerSubmit ?? device.Defaults.LayersPerSubmit,
                 FuseHyperConnections = po.HcFused,
             };
             gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
-            gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? GpuKernels.ComputeUnitsOf(device.AdapterName);
+            gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
             hog = null; // owned by the backend now
             if (placement.DmlAttention)
             {

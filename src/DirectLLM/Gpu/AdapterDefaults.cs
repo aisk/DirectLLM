@@ -1,0 +1,125 @@
+namespace DirectLLM.Gpu;
+
+/// <summary>One row of <see cref="AdapterDefaults"/>: a hardware class and the values it sets. <see cref="Match"/>
+/// is a model in the adapter name ("RX 7900 XT", matched as a whole word, the longest match winning, so
+/// "RX 6800 XT" is not read as "RX 6800"), or a PCI id: "pci:vvvv:dddd" (vendor:device, for names that are
+/// ambiguous such as laptop variants) or "pci:vvvv" (every adapter of a vendor), hexadecimal as in
+/// <see cref="GpuDevice.AdapterId"/>. Null values leave the key to a less specific row.</summary>
+public sealed record AdapterRow(string Match)
+{
+    /// <summary>Compute units the GEMM tile choice assumes (AMD CUs, NVIDIA SMs, Intel Xe cores): the public
+    /// specification, never a tuned value. Debug key gpu-compute-units.</summary>
+    public int? ComputeUnits { get; init; }
+
+    /// <summary>Command allocators in flight (debug key gpu-frames).</summary>
+    public int? GpuFrames { get; init; }
+
+    /// <summary>Microseconds to spin on a frame fence before blocking (debug key gpu-frame-spin-us).</summary>
+    public long? FrameSpinMicroseconds { get; init; }
+
+    /// <summary>Layers recorded per GPU submission for small batches (debug key gpu-layers-per-submit).</summary>
+    public int? LayersPerSubmit { get; init; }
+
+    /// <summary>Smallest key count of a prefill batch that uses DirectML attention (debug key
+    /// dml-attention-min-keys).</summary>
+    public int? DmlAttentionMinKeys { get; init; }
+
+    internal const string PciPrefix = "pci:";
+
+    internal bool IsPciId => Match.StartsWith(PciPrefix, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>The values of the hardware-dependent keys for one adapter, every one set.</summary>
+public sealed record AdapterValues(int ComputeUnits, int GpuFrames, long FrameSpinMicroseconds, int LayersPerSubmit,
+    int DmlAttentionMinKeys);
+
+/// <summary>The per-hardware-class defaults: the one table a tuning pull request changes
+/// (.claude/skills/tune-for-my-hardware/TUNING-SPACE.md). Each key is resolved on its own, from the most specific
+/// row that sets it: a vendor:device id, then the longest adapter-name model, then a vendor id, then
+/// <see cref="Fallback"/>. A debug key given by the user wins over the table.</summary>
+public static class AdapterDefaults
+{
+    /// <summary>The values of an adapter no row sets a key for: those fitted on the RX 6800 the kernels are tuned on.
+    /// Every adapter not named in <see cref="Rows"/> gets exactly these.</summary>
+    public static AdapterValues Fallback { get; } = new(
+        ComputeUnits: 60,
+        // MoE decode with the expert cache submits twice per layer (route, experts); with 3 frames the expert submit
+        // of a layer waited for the previous layer's experts (350 ms of allocator waits per 256 tokens on Qwen3-30B).
+        GpuFrames: 8,
+        // A blocking wait wakes up late (tens of microseconds or more), and the oldest frame is usually about to finish.
+        FrameSpinMicroseconds: 500,
+        LayersPerSubmit: 4,
+        // DirectML wins from ~1.3K keys at 256 rows and ~1.5K at 128 (dml-evaluation.md, section 4, 2026-12 sweep).
+        DmlAttentionMinKeys: 1536);
+
+    private static AdapterRow Cu(string model, int units) => new(model) { ComputeUnits = units };
+
+    /// <summary>The rows. Compute units come from public specifications; tuned values come with a hardware report
+    /// under docs/hardware/ that measured them.</summary>
+    public static IReadOnlyList<AdapterRow> Rows { get; } =
+    [
+        // AMD RDNA 2-4: compute units.
+        Cu("RX 9070 XT", 64), Cu("RX 9070", 56), Cu("RX 9060 XT", 32),
+        Cu("RX 7900 XTX", 96), Cu("RX 7900 XT", 84), Cu("RX 7900 GRE", 80), Cu("RX 7800 XT", 60), Cu("RX 7700 XT", 54),
+        Cu("RX 7600 XT", 32), Cu("RX 7600", 32),
+        Cu("RX 6950 XT", 80), Cu("RX 6900 XT", 80), Cu("RX 6800 XT", 72), Cu("RX 6800", 60), Cu("RX 6750 XT", 40),
+        Cu("RX 6700 XT", 40), Cu("RX 6700", 36), Cu("RX 6650 XT", 32), Cu("RX 6600 XT", 32), Cu("RX 6600", 28),
+        // NVIDIA Ampere-Blackwell: streaming multiprocessors.
+        Cu("RTX 5090", 170), Cu("RTX 5080", 84), Cu("RTX 5070 Ti", 70), Cu("RTX 5070", 48), Cu("RTX 5060 Ti", 36), Cu("RTX 5060", 30),
+        Cu("RTX 4090", 128), Cu("RTX 4080 SUPER", 80), Cu("RTX 4080", 76), Cu("RTX 4070 Ti SUPER", 66), Cu("RTX 4070 Ti", 60),
+        Cu("RTX 4070 SUPER", 56), Cu("RTX 4070", 46), Cu("RTX 4060 Ti", 34), Cu("RTX 4060", 24),
+        Cu("RTX 3090 Ti", 84), Cu("RTX 3090", 82), Cu("RTX 3080 Ti", 80), Cu("RTX 3080", 68), Cu("RTX 3070 Ti", 48),
+        Cu("RTX 3070", 46), Cu("RTX 3060 Ti", 38), Cu("RTX 3060", 28),
+        // Intel Arc: Xe cores.
+        Cu("Arc B580", 20), Cu("Arc B570", 18), Cu("Arc A770", 32), Cu("Arc A750", 28), Cu("Arc A580", 24), Cu("Arc A380", 8),
+
+        // Tuned values: one row per hardware class, with the docs/hardware/ report that measured it.
+    ];
+
+    /// <summary>The values for the adapter named <paramref name="adapterName"/> with PCI id
+    /// <paramref name="adapterId"/> (<see cref="GpuDevice.AdapterId"/>; null or "unknown" when not known), from
+    /// <paramref name="rows"/> (default <see cref="Rows"/>).</summary>
+    public static AdapterValues For(string? adapterName, string? adapterId = null, IReadOnlyList<AdapterRow>? rows = null)
+    {
+        rows ??= Rows;
+        string name = Normalize(adapterName);
+        string id = (adapterId ?? "").ToLowerInvariant();
+        // Most specific first: vendor:device, then adapter-name models by length, then vendor.
+        AdapterRow[] matching = rows
+            .Select(r => (Row: r, Rank: Specificity(r, name, id)))
+            .Where(x => x.Rank > 0)
+            .OrderByDescending(x => x.Rank)
+            .Select(x => x.Row)
+            .ToArray();
+        T Pick<T>(Func<AdapterRow, T?> key, T fallback) where T : struct =>
+            matching.Select(key).FirstOrDefault(v => v.HasValue) ?? fallback;
+        return new AdapterValues(
+            Pick(r => r.ComputeUnits, Fallback.ComputeUnits),
+            Pick(r => r.GpuFrames, Fallback.GpuFrames),
+            Pick(r => r.FrameSpinMicroseconds, Fallback.FrameSpinMicroseconds),
+            Pick(r => r.LayersPerSubmit, Fallback.LayersPerSubmit),
+            Pick(r => r.DmlAttentionMinKeys, Fallback.DmlAttentionMinKeys));
+    }
+
+    /// <summary>0: the row does not apply; vendor 1; a name model 2 + its length; vendor:device 10000.</summary>
+    private static int Specificity(AdapterRow row, string name, string id)
+    {
+        if (row.IsPciId)
+        {
+            string match = row.Match[AdapterRow.PciPrefix.Length..].ToLowerInvariant();
+            bool applies = match.Length > 0 && id.StartsWith(match, StringComparison.Ordinal) &&
+                           (id.Length == match.Length || id[match.Length] == ':');
+            return !applies ? 0 : match.Contains(':') ? 10_000 : 1;
+        }
+        int at = name.IndexOf(row.Match, StringComparison.OrdinalIgnoreCase);
+        int end = at + row.Match.Length;
+        bool whole = at >= 0 && (at == 0 || !char.IsLetterOrDigit(name[at - 1])) &&
+                     (end == name.Length || !char.IsLetterOrDigit(name[end]));
+        return whole ? 2 + row.Match.Length : 0;
+    }
+
+    /// <summary>"Intel(R) Arc(TM) A770 Graphics" -> "Intel Arc A770 Graphics".</summary>
+    private static string Normalize(string? adapterName) =>
+        string.Join(' ', (adapterName ?? "").Replace("(R)", " ", StringComparison.OrdinalIgnoreCase)
+            .Replace("(TM)", " ", StringComparison.OrdinalIgnoreCase).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+}
