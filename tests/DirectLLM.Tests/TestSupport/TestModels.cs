@@ -20,6 +20,16 @@ public static class TestModels
     /// <summary>ggml-org/Qwen3.5-0.8B-GGUF, Q8_0 (qwen35: Gated DeltaNet hybrid).</summary>
     public static string Qwen35_08B => Path.Combine(ModelsDir, "Qwen3.5-0.8B-Q8_0.gguf");
 
+    /// <summary>ggml-org/Qwen3.5-0.8B-GGUF's vision encoder, Q8_0 (mmproj, qwen3vl_merger: 12 ViT blocks of 768).</summary>
+    public static string Qwen35_08BMmproj => Path.Combine(ModelsDir, "mmproj", "mmproj-Qwen3.5-0.8B-Q8_0.gguf");
+
+    /// <summary>unsloth/Qwen3.5-0.8B-GGUF's vision encoder, F16 (mmproj-F16.gguf).</summary>
+    public static string Qwen35_08BMmprojF16 => Path.Combine(ModelsDir, "mmproj", "mmproj-Qwen3.5-0.8B-F16.gguf");
+
+    /// <summary>ggml-org/Qwen4-35B-A3B-GGUF's vision encoder, Q8_0 with F16 ffn_down (27 ViT blocks of 1152, the
+    /// Qwen3.5-35B-A3B tower).</summary>
+    public static string Qwen4Mmproj => Path.Combine(ModelsDir, "mmproj", "mmproj-Qwen4-35B-A3B-Q8_0.gguf");
+
     /// <summary>unsloth/Qwen3.5-9B-GGUF, Q4_K_M (Q4_K/Q5_K/Q6_K/Q8_0 matrices, separate attn_qkv + attn_gate).</summary>
     public static string Qwen35_9B => Path.Combine(ModelsDir, "Qwen3.5-9B-Q4_K_M.gguf");
 
