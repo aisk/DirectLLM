@@ -13,11 +13,80 @@ public sealed class GpuExpertCacheMemory(GpuMoeShared moe, int minSlots, double 
     private readonly ulong _maxBytes = moe.Cache.Bytes;
     private ResidencyProbe? _probe;
 
+    private long _missesAtGrow = moe.Stats.Misses;
+
     public string Name => "expert cache";
+    public MemoryTier Tier => MemoryTier.Vram;
     public ulong Bytes => _cache.Bytes;
     public ulong MaxBytes => _maxBytes;
     public int LiveUnits => _cache.LivePages;
     public int Units => _cache.PageCount;
+
+    /// <summary>The page <see cref="Grow"/> adds next: the lowest dropped index (the highest residency priority of
+    /// the dropped pages), or -1.</summary>
+    private int NextPage
+    {
+        get
+        {
+            for (int i = 0; i < _cache.PageCount; i++)
+            {
+                if (_cache.PageBuffer(i) is null)
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+    }
+
+    public ulong GrowBytes => NextPage is var i and >= 0 ? (ulong)_cache.PageSlots(i) * _cache.SlotBytes : 0;
+
+    public bool WantsMore => moe.Stats.Misses != _missesAtGrow;
+
+    /// <summary>Allocates the next dropped page, then probes it: a page Windows placed in system memory is dropped
+    /// again at once (it would be slower than the CPU path). Below the minimum slots, pages are added until the cache
+    /// reaches it (or no dropped page is left), so the floor does not drop them again.</summary>
+    public ElasticGrow Grow()
+    {
+        _missesAtGrow = moe.Stats.Misses;
+        int first = NextPage;
+        if (first < 0)
+        {
+            return ElasticGrow.Failed("no dropped page");
+        }
+        var added = new List<int>();
+        ulong bytes = 0;
+        do
+        {
+            int i = NextPage;
+            ulong b = _cache.AddPage(i);
+            if (b == 0)
+            {
+                Release(added);
+                return ElasticGrow.Failed("out of video memory");
+            }
+            added.Add(i);
+            bytes += b;
+            double bw = FakeBandwidth is { } fake ? fake(i)
+                : (_probe ??= new ResidencyProbe(moe.Gpu.Device)).MeasureReadBandwidth([(GpuBufferRange)_cache.PageBuffer(i)!])[0];
+            if (bw < DemotedBelow)
+            {
+                Release(added);
+                return ElasticGrow.Failed($"page {i} was placed in system memory ({bw / 1e9:F0} GB/s)");
+            }
+        }
+        while (_cache.LiveSlots < minSlots && NextPage >= 0);
+        return new ElasticGrow(first, added.Count, bytes);
+    }
+
+    /// <summary>Drops the pages a failed <see cref="Grow"/> added.</summary>
+    private void Release(List<int> added)
+    {
+        foreach (int i in added)
+        {
+            moe.DropCachePage(i);
+        }
+    }
 
     /// <summary>Bandwidth below which a page counts as demoted (<see cref="ResidencyProbe.DemotedBelow"/>).</summary>
     public double DemotedBelow { get; } = ResidencyProbe.DemotedBelow(vramBandwidth);

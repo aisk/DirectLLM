@@ -227,7 +227,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
 
     /// <summary>Pages dropped between steps (the memory governor's shrink): their experts become uncached in the LRU
     /// and the GPU slot map, their slots are never handed out again, the kernels bind a placeholder for them, and the
-    /// block still matches the CPU, down to a cache with no page left.</summary>
+    /// block still matches the CPU, down to a cache with no page left and with pages added back.</summary>
     [Trait("Category", "Model")]
     [SkippableTheory]
     [InlineData(ExpertMissPolicy.Upload, false)]
@@ -294,6 +294,18 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         long hits = s.Shared.Stats.Hits;
         Steps(); // every expert on the CPU now
         Assert.Equal(hits, s.Shared.Stats.Hits);
+        // Pages allocated again (the governor's grow): their slots are free for any expert, the rest stays dropped.
+        Assert.True(cache.AddPage(5) > 0);
+        Assert.Equal(0UL, cache.AddPage(5)); // live already
+        Assert.True(cache.AddPage(0) > 0);
+        Assert.Equal(2, cache.LivePages);
+        Assert.Equal(16, cache.LiveSlots);
+        Steps();
+        Steps();
+        if (policy == ExpertMissPolicy.Upload)
+        {
+            Assert.True(s.Shared.Stats.Hits > hits, "no hit in the pages added back");
+        }
     }
 
     /// <summary>Resident experts and a warm slot cache run the same kernels on the same bytes: their outputs agree

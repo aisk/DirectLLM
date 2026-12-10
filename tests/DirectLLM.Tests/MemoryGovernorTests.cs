@@ -39,7 +39,26 @@ public class MemoryGovernorTests
         public readonly HashSet<int> Slow = new();
         public int Probes;
 
+        public bool Misses = true;
+        public bool GrowFails;
+        public int GrowCalls;
+
         public string Name => "fake cache";
+        public MemoryTier Tier => MemoryTier.Vram;
+        public ulong GrowBytes => Live.Contains(false) ? GiB : 0;
+        public bool WantsMore => Misses;
+
+        public ElasticGrow Grow()
+        {
+            GrowCalls++;
+            int i = Array.IndexOf(Live, false);
+            if (GrowFails)
+            {
+                return ElasticGrow.Failed($"page {i} was placed in system memory");
+            }
+            Live[i] = true;
+            return new ElasticGrow(i, 1, GiB);
+        }
         public ulong Bytes => (ulong)LiveUnits * GiB;
         public ulong MaxBytes => (ulong)Units * GiB;
         public int LiveUnits => Live.Count(x => x);
@@ -81,7 +100,7 @@ public class MemoryGovernorTests
         VramBudget = 15 * GiB,
         VramUsage = 13 * GiB,
         AdapterDedicatedTotal = 16 * GiB,
-        AdapterDedicatedUsed = 14 * GiB,
+        AdapterDedicatedUsed = 15 * GiB,
         ProcessDedicated = 13 * GiB,
         ProcessShared = GiB / 8,
         KmtDemoted = 0,
@@ -347,6 +366,112 @@ public class MemoryGovernorTests
         Assert.Contains("42 GPU layers", what4);
         Assert.Equal(1, ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 2, 0), options, c)!.Value.Options.Tuning.GpuLayers);
         Assert.Null(ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 1, 0), options, c));
+    }
+
+    // ------------------------------------------------------------------ grow
+
+    /// <summary>Idle with plenty of physically free VRAM (the other process released its memory).</summary>
+    private static MemorySnapshot Released => Idle with { AdapterDedicatedUsed = 6 * GiB };
+
+    [Fact]
+    public void PolicyGrowsOnlyWithTheDeadBandFree()
+    {
+        var p = new MemoryPolicy();
+        Assert.Null(p.GrowRefusal(MemoryTier.Vram, Released, GiB));
+        Assert.NotNull(p.GrowRefusal(MemoryTier.Vram, Idle, GiB)); // 2 GiB free: under a page + 1 GiB
+        Assert.NotNull(p.GrowRefusal(MemoryTier.Vram, Released with { KmtDemoted = GiB }, GiB));
+        // Without PDH: the DXGI budget headroom.
+        Assert.Null(p.GrowRefusal(MemoryTier.Vram, Released with { AdapterDedicatedUsed = null, VramUsage = 5 * GiB }, GiB));
+        Assert.NotNull(p.GrowRefusal(MemoryTier.Vram, Released with { AdapterDedicatedUsed = null, VramBudget = 0 }, GiB));
+        Assert.Equal(TimeSpan.FromMinutes(16), p.Longer(TimeSpan.FromMinutes(10)));
+    }
+
+    [Fact]
+    public void GovernorGrowsBackAfterTheQuietPeriodOnePageAtATime()
+    {
+        var (g, probe, cache, clock, log) = Create(pages: 4);
+        cache.Slow.UnionWith([2, 3]);
+        probe.Next = Idle with { KmtDemoted = 2 * GiB };
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.Equal(2, cache.LiveUnits);
+        cache.Slow.Clear();
+
+        // The other process exits: free VRAM, but the quiet period (30 s) has not passed.
+        probe.Next = Released;
+        for (int i = 0; i < 28; i++)
+        {
+            clock.Advance(1);
+            g.OnStepBoundary();
+        }
+        Assert.Equal(0, cache.GrowCalls);
+        clock.Advance(2.5);
+        g.OnStepBoundary();
+        Assert.Equal(3, cache.LiveUnits);
+        Assert.Contains("grew fake cache by page 2", log[^1]);
+        // Not again within the grow interval; then the last page.
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.Equal(3, cache.LiveUnits);
+        clock.Advance(2.5);
+        g.OnStepBoundary();
+        Assert.Equal(4, cache.LiveUnits);
+        MemoryStatus st = g.Status();
+        Assert.Equal(2, st.UnitsGrown);
+        Assert.Equal(2 * GiB, st.BytesGrown);
+    }
+
+    [Fact]
+    public void GovernorDoesNotGrowWithoutMissesOrFreeMemory()
+    {
+        var (g, probe, cache, clock, _) = Create(pages: 4);
+        g.Release(GiB, "test");
+        cache.Misses = false;
+        probe.Next = Released;
+        clock.Advance(60);
+        g.OnStepBoundary();
+        Assert.Equal(0, cache.GrowCalls);
+        cache.Misses = true;
+        probe.Next = Idle; // 2 GiB free: inside the dead band
+        clock.Advance(5);
+        g.OnStepBoundary();
+        Assert.Equal(0, cache.GrowCalls);
+        probe.Next = Released;
+        clock.Advance(5);
+        g.OnStepBoundary();
+        Assert.Equal(4, cache.LiveUnits);
+    }
+
+    [Fact]
+    public void FailedGrowsBackOffAndASurvivingPageResetsTheQuietPeriod()
+    {
+        var (g, probe, cache, clock, log) = Create(pages: 4);
+        g.Release(2 * GiB, "test");
+        probe.Next = Released;
+        cache.GrowFails = true;
+        clock.Advance(31);
+        g.OnStepBoundary();
+        Assert.Equal(1, g.FailedGrows);
+        Assert.Equal(TimeSpan.FromSeconds(60), g.GrowQuiet(cache));
+        Assert.Contains("next try in 60 s", log[^1]);
+        // Waits the doubled period.
+        clock.Advance(59);
+        g.OnStepBoundary();
+        Assert.Equal(1, cache.GrowCalls);
+        cache.GrowFails = false;
+        clock.Advance(2);
+        g.OnStepBoundary();
+        Assert.Equal(3, cache.LiveUnits);
+        // Shrunk again within 5 minutes of the grow: the quiet period doubles again.
+        g.Release(GiB, "test");
+        Assert.Equal(TimeSpan.FromSeconds(120), g.GrowQuiet(cache));
+        clock.Advance(121);
+        g.OnStepBoundary();
+        Assert.Equal(3, cache.LiveUnits);
+        // That page survives 5 minutes: the quiet period is back at 30 s.
+        clock.Advance(301);
+        g.OnStepBoundary();
+        Assert.Equal(TimeSpan.FromSeconds(30), g.GrowQuiet(cache));
     }
 
     // ------------------------------------------------------------------ residency priorities

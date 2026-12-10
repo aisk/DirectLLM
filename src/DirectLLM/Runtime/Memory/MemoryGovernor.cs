@@ -7,8 +7,14 @@ namespace DirectLLM.Runtime.Memory;
 /// races the device: <see cref="OnStepBoundary"/> is a timestamp compare except about once a second, when it samples
 /// the probe and asks <see cref="MemoryPolicy.Decide"/> whether a read probe is due; a probe releases the
 /// expert-cache pages found in system memory at once (a demoted page is worse than none: its hits read over PCIe at
-/// about 10 GB/s, a miss runs on the CPU at 25). It never touches KV or recurrent state, and it does not grow back
-/// (a later phase). Every action is logged and counted in <see cref="Status"/>.
+/// about 10 GB/s, a miss runs on the CPU at 25). It never touches KV or recurrent state.
+///
+/// Growing back (4.4) is slow on purpose: one unit per <see cref="MemoryPolicy.GrowInterval"/>, only after a quiet
+/// period without a shrink, only while the item misses, and only with a dead band of free memory above the unit
+/// (<see cref="MemoryPolicy.GrowRefusal"/>). A grow that fails, or a unit shrunk again soon after it was added,
+/// doubles the quiet period (up to <see cref="MemoryPolicy.MaxGrowQuiet"/>); a unit that survives
+/// <see cref="MemoryPolicy.GrowSurvival"/> resets it. Instant decrease and slow increase also keep two adaptive
+/// programs from chasing each other. Every action is logged and counted in <see cref="Status"/>.
 ///
 /// Limits the user sets (a VRAM limit or reserve, docs/reviews/options-review.md 5.1) enter through the policy's
 /// <see cref="MemoryPolicy.PhysicalFreeFloor"/> and the planner's <see cref="HardwareInfo"/>; the governor itself
@@ -19,6 +25,7 @@ public sealed class MemoryGovernor : IDisposable
     private readonly Action<string> _log;
     private readonly Func<long> _clock;
     private readonly List<IElasticMemory> _items = new();
+    private readonly Dictionary<IElasticMemory, GrowState> _grow = new();
     private volatile object _last; // the last MemorySnapshot, boxed: Status reads it from any thread
     private MemorySnapshot _best;
     private long _nextSample;
@@ -54,7 +61,27 @@ public sealed class MemoryGovernor : IDisposable
     private volatile IReadOnlyDictionary<string, IReadOnlyList<double>> _lastBandwidth =
         new Dictionary<string, IReadOnlyList<double>>();
 
-    public void Register(IElasticMemory item) => _items.Add(item);
+    /// <summary>Units added back by grows, and grows that failed (no memory, or the unit did not stay in VRAM).</summary>
+    public int UnitsGrown { get; private set; }
+    public ulong BytesGrown { get; private set; }
+    public int FailedGrows { get; private set; }
+
+    /// <summary>Grow bookkeeping of one item (stopwatch ticks; long.MinValue = never).</summary>
+    private sealed class GrowState(TimeSpan quiet, long now)
+    {
+        public TimeSpan Quiet = quiet;
+        public long LastShrink = now;
+        public long LastGrow = long.MinValue;
+    }
+
+    public void Register(IElasticMemory item)
+    {
+        _items.Add(item);
+        _grow[item] = new GrowState(Policy.GrowQuiet, _clock());
+    }
+
+    /// <summary>The quiet period <paramref name="item"/> waits after a shrink before it grows.</summary>
+    public TimeSpan GrowQuiet(IElasticMemory item) => _grow[item].Quiet;
 
     /// <summary>Called before every forward step (<c>Session.BeginForward</c>).</summary>
     public void OnStepBoundary()
@@ -78,9 +105,13 @@ public sealed class MemoryGovernor : IDisposable
             if (reason is null)
             {
                 _best = MemoryPolicy.Best(_best, s);
+                TryGrow(now, s);
                 return;
             }
-            Verify(reason, s);
+            if (Verify(reason, s) == 0)
+            {
+                TryGrow(now, s); // a periodic check that found nothing demoted
+            }
         }
         catch (Exception e)
         {
@@ -115,6 +146,7 @@ public sealed class MemoryGovernor : IDisposable
                 released += c.ReleasedBytes;
                 UnitsReleased += c.Released.Count;
                 BytesReleased += c.ReleasedBytes;
+                Shrunk(item);
                 Act($"dropped {item.Name} pages {string.Join(",", c.Released)} ({Gib(c.ReleasedBytes)} in system " +
                     $"memory; {reason}{Others(s)}); {item.LiveUnits}/{item.Units} pages left");
             }
@@ -130,6 +162,66 @@ public sealed class MemoryGovernor : IDisposable
         _best = released > 0 ? _probe.Sample() : s;
         return released;
     }
+
+    /// <summary>Records a shrink of <paramref name="item"/>: the quiet period restarts, and doubles when the item grew
+    /// within <see cref="MemoryPolicy.GrowSurvival"/> (what it added did not last).</summary>
+    private void Shrunk(IElasticMemory item)
+    {
+        GrowState g = _grow[item];
+        long now = _clock();
+        if (g.LastGrow != long.MinValue && now - g.LastGrow < Ticks(Policy.GrowSurvival))
+        {
+            g.Quiet = Policy.Longer(g.Quiet);
+        }
+        g.LastShrink = now;
+    }
+
+    /// <summary>Grows at most one item by one step when the policy allows it (4.4).</summary>
+    private void TryGrow(long now, MemorySnapshot s)
+    {
+        foreach (IElasticMemory item in _items)
+        {
+            GrowState g = _grow[item];
+            ulong bytes = item.GrowBytes;
+            if (bytes == 0 || item.LiveUnits >= item.Units)
+            {
+                continue;
+            }
+            if (g.LastGrow != long.MinValue && g.LastShrink < g.LastGrow && now - g.LastGrow >= Ticks(Policy.GrowSurvival))
+            {
+                g.Quiet = Policy.GrowQuiet; // the last unit added stayed
+            }
+            if (now - g.LastShrink < Ticks(g.Quiet) ||
+                (g.LastGrow != long.MinValue && now - g.LastGrow < Ticks(Policy.GrowInterval)) ||
+                Policy.GrowRefusal(item.Tier, s, bytes) is not null || !item.WantsMore)
+            {
+                continue;
+            }
+            g.LastGrow = now;
+            ElasticGrow r = item.Grow();
+            string unit = item.Tier == MemoryTier.Vram ? "page" : "slot";
+            if (r.Bytes > 0)
+            {
+                UnitsGrown += r.Count;
+                BytesGrown += r.Bytes;
+                string which = r.Count == 1 ? $"{unit} {r.First}" : $"{r.Count} {unit}s from {r.First}";
+                Act($"grew {item.Name} by {which} ({Gib(r.Bytes)}; {Gib(Free(item.Tier, s))} free); " +
+                    $"{item.LiveUnits}/{item.Units} {unit}s");
+            }
+            else
+            {
+                FailedGrows++;
+                g.LastShrink = now;
+                g.Quiet = Policy.Longer(g.Quiet);
+                Act($"could not grow {item.Name} ({r.Failure}); next try in {g.Quiet.TotalSeconds:F0} s");
+            }
+            _best = _probe.Sample();
+            return;
+        }
+    }
+
+    private static ulong Free(MemoryTier tier, MemorySnapshot s) =>
+        tier == MemoryTier.Ram ? s.RamAvailable : s.PhysicalFree ?? (s.VramBudget > s.VramUsage ? s.VramBudget - s.VramUsage : 0);
 
     /// <summary>The high-priority bytes D3DKMT reported demoted at the last warning (0 = none).</summary>
     private ulong _criticalWarned;
@@ -162,6 +254,10 @@ public sealed class MemoryGovernor : IDisposable
         ulong released = 0;
         foreach (IElasticMemory item in _items)
         {
+            if (item.Tier != MemoryTier.Vram)
+            {
+                continue;
+            }
             if (released >= bytes)
             {
                 break;
@@ -173,6 +269,7 @@ public sealed class MemoryGovernor : IDisposable
                 released += r;
                 UnitsReleased += before - item.LiveUnits;
                 BytesReleased += r;
+                Shrunk(item);
                 Act($"released {Gib(r)} of {item.Name} ({reason}); {item.LiveUnits}/{item.Units} pages left");
             }
         }
@@ -204,6 +301,9 @@ public sealed class MemoryGovernor : IDisposable
             Checks = Checks,
             UnitsReleased = UnitsReleased,
             BytesReleased = BytesReleased,
+            UnitsGrown = UnitsGrown,
+            BytesGrown = BytesGrown,
+            FailedGrows = FailedGrows,
             LastAction = LastAction,
             LastActionTime = LastActionTime,
         };
@@ -241,6 +341,9 @@ public sealed record MemoryStatus
     public int Checks { get; init; }
     public int UnitsReleased { get; init; }
     public ulong BytesReleased { get; init; }
+    public int UnitsGrown { get; init; }
+    public ulong BytesGrown { get; init; }
+    public int FailedGrows { get; init; }
     public string? LastAction { get; init; }
     public DateTime? LastActionTime { get; init; }
 
@@ -261,7 +364,8 @@ public sealed record MemoryStatus
             lines.Add($"memory: {i.Name} {i.LiveUnits}/{i.Units} pages ({i.Bytes >> 20}/{i.MaxBytes >> 20} MiB){probe}");
         }
         lines.Add($"memory: governor {(Enabled ? "on" : "off")} ({Sources}), {Checks} checks, " +
-                  $"{UnitsReleased} pages released ({BytesReleased >> 20} MiB)" +
+                  $"{UnitsReleased} units released ({BytesReleased >> 20} MiB), {UnitsGrown} grown ({BytesGrown >> 20} MiB)" +
+                  (FailedGrows > 0 ? $", {FailedGrows} failed grows" : "") +
                   (LastAction is { } a ? $"; last: {a} at {LastActionTime:HH:mm:ss}" : ""));
         return string.Join(Environment.NewLine, lines);
     }
