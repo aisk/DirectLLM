@@ -167,6 +167,8 @@ public sealed class DirectLlmServer : IAsyncDisposable
         app.MapPost("/v1/responses", Responses);
         app.MapGet("/v1/responses/{id}", GetResponse);
         app.MapDelete("/v1/responses/{id}", DeleteResponse);
+        app.MapPost("/v1/messages", Messages);
+        app.MapPost("/v1/messages/count_tokens", CountTokens);
         app.MapPost("/v1/tokenize", Tokenize);
         app.MapPost("/tokenize", Tokenize);
         app.MapPost("/v1/detokenize", Detokenize);
@@ -216,7 +218,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
         catch (ApiException e) when (!ctx.Response.HasStarted)
         {
-            await WriteError(ctx, e.Status, e.ToJson());
+            await WriteError(ctx, e.Status, IsAnthropic(ctx) ? e.ToAnthropicJson() : e.ToJson());
         }
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
         {
@@ -225,9 +227,12 @@ public sealed class DirectLlmServer : IAsyncDisposable
         catch (Exception e) when (!ctx.Response.HasStarted)
         {
             Options.Log?.Invoke($"error: {ctx.Request.Method} {ctx.Request.Path}: {e}");
-            await WriteError(ctx, 500, ApiException.Body(e.Message, "server_error"));
+            await WriteError(ctx, 500, IsAnthropic(ctx) ? ApiException.AnthropicBody(500, e.Message) : ApiException.Body(e.Message, "server_error"));
         }
     }
+
+    /// <summary>Requests of the Anthropic Messages API get its error shape.</summary>
+    private static bool IsAnthropic(HttpContext ctx) => ctx.Request.Path.StartsWithSegments("/v1/messages", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Host allow-list (DNS rebinding), API key, and Content-Type (CSRF: a JSON body forces a CORS preflight).</summary>
     private void CheckRequest(HttpContext ctx)
@@ -243,9 +248,12 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
         if (Options.ApiKey is string key && !req.Path.Equals("/health", StringComparison.OrdinalIgnoreCase))
         {
+            // A bearer token (OpenAI clients) or an x-api-key header (Anthropic clients).
             string auth = req.Headers.Authorization.ToString();
-            if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
-                !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(auth[7..].Trim()), Encoding.UTF8.GetBytes(key)))
+            string? given = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..].Trim()
+                : req.Headers.TryGetValue("x-api-key", out var xKey) ? xKey.ToString().Trim()
+                : null;
+            if (given is null || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(key)))
             {
                 throw new ApiException(401, "Invalid API key", "invalid_request_error", "invalid_api_key");
             }
@@ -500,6 +508,22 @@ public sealed class DirectLlmServer : IAsyncDisposable
         GenerationRequest req = OpenAiRequest.BuildChat(r.Chat, _engine, Options, _maxPromptBytes);
         return (req, new ResponsesWriter(ctx, ModelId, r, _responses, _engine.Tokenizer));
     });
+
+    private Task Messages(HttpContext ctx) => Serve(ctx, body =>
+    {
+        ChatInput input = MessagesRequest.Parse(body);
+        GenerationRequest req = OpenAiRequest.BuildChat(input, _engine, Options, _maxPromptBytes);
+        return (req, new MessagesWriter(ctx, ModelId, req.Prompt.Count));
+    });
+
+    /// <summary>/v1/messages/count_tokens: the prompt a Messages request renders to, counted without generating.</summary>
+    private async Task CountTokens(HttpContext ctx)
+    {
+        JsonElement body = await ReadBody(ctx);
+        ChatInput input = MessagesRequest.Parse(body, countOnly: true);
+        List<int> prompt = OpenAiRequest.BuildChat(input, _engine, Options, promptOnly: true).Prompt;
+        await WriteJson(ctx, new JsonObject { ["input_tokens"] = prompt.Count });
+    }
 
     private static ApiException ResponseNotFound(string id) =>
         new(404, $"Response with id '{id}' not found.", "invalid_request_error", "not_found", "response_id");
