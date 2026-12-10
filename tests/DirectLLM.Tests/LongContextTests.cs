@@ -78,7 +78,7 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
             string text = tok.Decode(hay.Take(at), special: false) + "\n\n" + Needle + "\n\n" +
                           tok.Decode(hay.Skip(at).Take(budget - at), special: false) + "\n\n" + Question;
             using Session s = engine.CreateSession();
-            List<int> prompt = s.BuildChatPrompt([ChatMessage.User(text)], ReasoningEffort.Off);
+            IReadOnlyList<int> prompt = s.BuildChatPrompt([ChatMessage.User(text)], ReasoningEffort.Off);
             Assert.InRange(prompt.Count, context - 400, context - 16);
             string answer = string.Concat(s.Generate(prompt, SamplingOptions.Greedy,
                 new GenerationOptions { MaxTokens = 12, RenderSpecial = false }).Select(p => p.Text));

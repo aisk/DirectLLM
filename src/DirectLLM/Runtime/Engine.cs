@@ -68,6 +68,16 @@ public sealed record EngineOptions
 
     /// <summary>Mechanism overrides (the debug keys); the defaults leave every decision to the planner.</summary>
     public TuningOptions Tuning { get; init; } = new();
+
+    /// <summary>The vision tower (an mmproj GGUF) for image input: a path, null to use the one
+    /// <c>mmproj*.gguf</c> next to the model that fits it, or <see cref="NoMmproj"/> for none.</summary>
+    public string? Mmproj { get; init; }
+
+    /// <summary><see cref="Mmproj"/> value that loads no vision tower.</summary>
+    public const string NoMmproj = "none";
+
+    /// <summary>How many tokens an image may take; it is resized to fit.</summary>
+    public Vision.ImageTokenLimits ImageTokens { get; init; } = new();
 }
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
@@ -85,7 +95,7 @@ public sealed record EngineOptions
 /// request). <see cref="RecoverDevice"/> (called automatically before the next forward unless
 /// <see cref="EngineOptions.AutoRecoverDevice"/> is off) rebuilds the GPU device and re-uploads the weights, or falls
 /// back to the CPU when that fails.</summary>
-public sealed class Engine : IDisposable
+public sealed partial class Engine : IDisposable
 {
     public GgufFile File { get; }
     public ModelConfig Config { get; }
@@ -210,9 +220,12 @@ public sealed class Engine : IDisposable
             WatchMemory();
             ContextSize = _build.ContextSize;
             Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
+            LoadVision(path);
         }
         catch
         {
+            DisposeVision();
+            Model?.Dispose();
             File.Dispose();
             throw;
         }
@@ -402,6 +415,7 @@ public sealed class Engine : IDisposable
             }
             _disposed = true;
             Model?.Dispose();
+            DisposeVision();
             File.Dispose();
         }
     }

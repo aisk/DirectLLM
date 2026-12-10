@@ -29,6 +29,13 @@ public sealed record ModelConfig
     public required float RmsEps { get; init; }
     public required float RopeFreqBase { get; init; }
     public required int RopeDims { get; init; }
+
+    /// <summary>Interleaved M-RoPE sections (<c>rope.dimension_sections</c>, Qwen3.5 and Qwen4: [11, 11, 10, 0]):
+    /// rotary pair i turns by the temporal, height or width position as i % 3 says, within 3 x its section. Only
+    /// image tokens have distinct positions; for text all three are the token's position, which is plain RoPE.
+    /// Null when the model has no sections.</summary>
+    public int[]? RopeSections { get; init; }
+
     public required int VocabSize { get; init; }
     public int ExpertCount { get; init; }
     public int ExpertUsedCount { get; init; }
@@ -96,6 +103,7 @@ public sealed record ModelConfig
             RmsEps = f.GetFloatOrDefault(p + "attention.layer_norm_rms_epsilon", 1e-6f),
             RopeFreqBase = f.GetFloatOrDefault(p + "rope.freq_base", 10000f),
             RopeDims = f.GetInt32OrDefault(p + "rope.dimension_count", headDim),
+            RopeSections = f.GetArrayOrDefault<int>(p + "rope.dimension_sections") is { Length: >= 3 } sections ? sections : null,
             VocabSize = vocab,
             ExpertCount = expertCount,
             ExpertUsedCount = expertUsed,

@@ -116,7 +116,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
         string Answer(Engine e)
         {
             using Session s = e.CreateSession();
-            List<int> prompt = s.BuildChatPrompt([ChatMessage.User("List the first five prime numbers.")], ReasoningEffort.Off);
+            IReadOnlyList<int> prompt = s.BuildChatPrompt([ChatMessage.User("List the first five prime numbers.")], ReasoningEffort.Off);
             return string.Concat(s.Generate(prompt, SamplingOptions.Greedy,
                 new GenerationOptions { MaxTokens = 16, RenderSpecial = false }).Select(p => p.Text));
         }

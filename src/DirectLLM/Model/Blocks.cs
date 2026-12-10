@@ -100,6 +100,10 @@ public readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationTok
     /// empty when the caller has none.</summary>
     public ReadOnlyMemory<int> Tokens { get; init; }
 
+    /// <summary>The (t, h, w) M-RoPE position of each token of the batch ([3 x n]), or empty when every token's
+    /// rotary position is its slot (Pos0 + i): always without images (<see cref="KvCache.StagePositions"/>).</summary>
+    public ReadOnlyMemory<int> Positions { get; init; }
+
     /// <summary>The token ids before the batch (positions [0, Pos0)), from the cache's token log.</summary>
     public ReadOnlySpan<int> History => Kv.History(Pos0);
 

@@ -64,8 +64,12 @@ internal static class CliOptions
     public static readonly Option<SpeculativeMode> Speculative = new("--speculative") { Description = "Draft tokens with the model's multi-token-prediction layer and verify them in one pass: auto (for the families that have one, speculating while it measures faster than plain decoding), on or off", DefaultValueFactory = _ => SpeculativeMode.Auto };
     public static readonly Option<int> SpeculativeDepth = new("--speculative-depth") { Description = $"Drafts per decode step, 1 to {SpeculativeOptions.MaxDepth} (0 = the model's default)" };
 
+    public static readonly Option<string?> Mmproj = new("--mmproj") { Description = "Vision encoder (mmproj GGUF) for image input; default: the one mmproj*.gguf next to the model that fits it, 'none' for no images" };
+    public static readonly Option<int?> ImageMinTokens = new("--image-min-tokens") { Description = $"Fewest tokens an image takes; smaller images are scaled up (default: {new Vision.ImageTokenLimits().MinTokens})" };
+    public static readonly Option<int?> ImageMaxTokens = new("--image-max-tokens") { Description = $"Most tokens an image takes; larger images are scaled down (default: {new Vision.ImageTokenLimits().MaxTokens})" };
+
     /// <summary>The load options of every command that loads a model (besides the model, context and threads).</summary>
-    public static readonly Option[] Load = [Device, VramLimit, RamLimit, Speculative, SpeculativeDepth, Debug];
+    public static readonly Option[] Load = [Device, VramLimit, RamLimit, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -124,6 +128,16 @@ internal static class CliOptions
                 r.AddError(e.Message);
             }
         });
+        foreach (Option<int?> o in new[] { ImageMinTokens, ImageMaxTokens })
+        {
+            o.Validators.Add(r =>
+            {
+                if (r.GetValueOrDefault<int?>() is < 1)
+                {
+                    r.AddError($"{o.Name} must be at least 1");
+                }
+            });
+        }
         MaxTokens.Validators.Add(r =>
         {
             if (r.GetValueOrDefault<int?>() is < 1)
@@ -187,7 +201,19 @@ internal static class CliOptions
         RamLimit = Size(r, RamLimit),
         Tuning = ToTuning(r),
         Speculative = new SpeculativeOptions { Mode = r.GetValue(Speculative), Depth = r.GetValue(SpeculativeDepth) },
+        Mmproj = r.GetValue(Mmproj),
+        ImageTokens = ImageTokens(r),
     };
+
+    /// <summary>--image-min-tokens and --image-max-tokens over the defaults (a minimum above the default maximum
+    /// raises the maximum with it).</summary>
+    public static Vision.ImageTokenLimits ImageTokens(ParseResult r)
+    {
+        var limits = new Vision.ImageTokenLimits();
+        int min = r.GetValue(ImageMinTokens) ?? limits.MinTokens;
+        int max = r.GetValue(ImageMaxTokens) ?? Math.Max(limits.MaxTokens, min);
+        return new Vision.ImageTokenLimits { MinTokens = Math.Min(min, max), MaxTokens = max };
+    }
 
     /// <summary>The sampling flags given on the command line; the others stay null and keep the preset's values.</summary>
     public static SamplingOverrides ToSampling(ParseResult r) => new()

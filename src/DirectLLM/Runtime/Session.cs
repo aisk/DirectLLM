@@ -175,7 +175,9 @@ public sealed class Session : IDisposable
             int lcp = 0;
             ReadOnlySpan<int> cached = _kv.History(_kv.Length);
             int max = Math.Min(cached.Length, tokens.Count);
-            while (lcp < max && cached[lcp] == tokens[lcp])
+            // Image placeholders share one token id: a cached one matches only with the same image (media key).
+            PromptMedia? media = (tokens as Prompt)?.Media;
+            while (lcp < max && cached[lcp] == tokens[lcp] && _kv.MediaKey(lcp) == (media?.KeyAt(lcp) ?? 0))
             {
                 lcp++;
             }
@@ -204,10 +206,11 @@ public sealed class Session : IDisposable
                 // just before them: the next prompt of a chat re-renders the previous reply without the generation
                 // prompt's think block, so it shares the prefix up to about here (llama.cpp's server checkpoints 4
                 // tokens before the end of a prompt for the same reason).
-                Eval(rest.AsSpan(0, rest.Length - RecurrentCheckpointTail), ct);
-                return Eval(rest.AsSpan(rest.Length - RecurrentCheckpointTail), ct);
+                int head = rest.Length - RecurrentCheckpointTail;
+                Eval(rest.AsSpan(0, head), ct, media, lcp);
+                return Eval(rest.AsSpan(head), ct, media, lcp + head);
             }
-            return Eval(rest, ct);
+            return Eval(rest, ct, media, lcp);
         }
     }
 
@@ -216,14 +219,18 @@ public sealed class Session : IDisposable
 
     /// <summary>Appends tokens to the cache and returns the logits of the last one. After device loss the history
     /// is gone and the tokens start a new sequence (use <see cref="Sync"/> to re-prefill a whole prompt).</summary>
-    public float[] Eval(ReadOnlySpan<int> tokens, CancellationToken ct = default)
+    public float[] Eval(ReadOnlySpan<int> tokens, CancellationToken ct = default) => Eval(tokens, ct, null, 0);
+
+    /// <summary><see cref="Eval(ReadOnlySpan{int}, CancellationToken)"/> for sequence indexes
+    /// [<paramref name="mediaIndex"/>, mediaIndex + n) of a prompt with <paramref name="media"/>.</summary>
+    private float[] Eval(ReadOnlySpan<int> tokens, CancellationToken ct, PromptMedia? media, int mediaIndex)
     {
         float[] logits = new float[_engine.Config.VocabSize];
         using (_engine.Gate.Enter())
         {
             BeginForward();
             _lastLogits = null;
-            Forward(tokens, logits, false, ct);
+            Forward(tokens, logits, false, ct, media: media, mediaIndex: mediaIndex);
             _lastLogits = logits;
             _lastLogitsShared = false;
         }
@@ -292,7 +299,7 @@ public sealed class Session : IDisposable
     /// step takes no recurrent checkpoint and, once started, runs to the end even if cancelled (see
     /// <see cref="Transformer.ForwardInto"/>), so a cancelled generation keeps its reply.</summary>
     private void Forward(ReadOnlySpan<int> tokens, Span<float> logits, bool all, CancellationToken ct,
-        bool decode = false)
+        bool decode = false, PromptMedia? media = null, int mediaIndex = 0)
     {
         int generation = _generation;
         bool completed = false;
@@ -302,7 +309,8 @@ public sealed class Session : IDisposable
             : null;
         try
         {
-            _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken, decode, _spec);
+            _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken, decode, _spec,
+                media, mediaIndex);
             completed = true;
         }
         catch (Exception e) when (_engine.OnForwardFailed(e))
@@ -694,18 +702,19 @@ public sealed class Session : IDisposable
         ChatOptions? options = null, CancellationToken ct = default)
     {
         options ??= new ChatOptions();
-        List<int> prompt = BuildChatPrompt(messages, options.ReasoningEffort);
+        Prompt prompt = BuildChatPrompt(messages, options.ReasoningEffort);
         return GenerateAsync(prompt, sampling, options.Generation, ct);
     }
 
     /// <summary>The prompt of a chat with the engine's template: the template's tags as special tokens, the message
-    /// contents as plain text. <paramref name="reasoningEffort"/>: thinking off, or on at the default or a given effort
-    /// (effort levels are Qwen4's; the other templates only think or not).</summary>
-    public List<int> BuildChatPrompt(IEnumerable<ChatMessage> messages, ReasoningEffort reasoningEffort = ReasoningEffort.Default)
+    /// contents as plain text, each image as its tokens (<see cref="Engine.TokenizePrompt"/>).
+    /// <paramref name="reasoningEffort"/>: thinking off, or on at the default or a given effort (effort levels are
+    /// Qwen4's; the other templates only think or not).</summary>
+    public Prompt BuildChatPrompt(IEnumerable<ChatMessage> messages, ReasoningEffort reasoningEffort = ReasoningEffort.Default)
     {
         (bool thinking, string? effort) = reasoningEffort.ForTemplate(_engine.ChatTemplateKind);
         var options = new ChatTemplateOptions { Kind = _engine.ChatTemplateKind, EnableThinking = thinking, ReasoningEffort = effort };
-        return ChatTemplate.Tokenize(_engine.Tokenizer, ChatTemplate.RenderSegments(messages.ToList(), options));
+        return _engine.TokenizePrompt(ChatTemplate.RenderSegments(messages.ToList(), options));
     }
 
     public void Dispose()

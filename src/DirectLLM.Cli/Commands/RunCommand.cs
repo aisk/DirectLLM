@@ -6,6 +6,7 @@ using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Constraints;
 using DirectLLM.Tokenizer;
+using DirectLLM.Vision;
 
 namespace DirectLLM.Cli.Commands;
 
@@ -15,6 +16,7 @@ internal static class RunCommand
     public static readonly Option<string?> Prompt = new("--prompt", "-p") { Description = "Answer this prompt and exit (default: interactive chat)" };
     public static readonly Option<string?> System = new("--system") { Description = "System prompt" };
     public static readonly Option<bool> Raw = new("--raw") { Description = "Complete the prompt as plain text, without the chat template (needs -p)" };
+    public static readonly Option<string[]> Images = new("--image") { Description = "Image file (PNG, JPEG, BMP, GIF, TIFF, WebP...) sent before the prompt, or with the first chat message; repeatable. Needs a vision encoder (--mmproj)", Arity = ArgumentArity.ZeroOrMore };
     public static readonly Option<string?> ShowThinking = new("--show-thinking") { Description = "Reasoning display: full (grey), summary (one line) or none (default: full on a terminal, none when -p output is redirected)" };
     public static readonly Option<string?> JsonSchema = new("--json-schema") { Description = "Constrain the answer to JSON that follows this schema file (needs -p; the reasoning stays free)" };
     public static readonly Option<bool> Json = new("--json") { Description = "Print the reply's statistics as one JSON object on stderr instead of the text lines (needs -p; the answer still goes to stdout)" };
@@ -31,7 +33,7 @@ internal static class RunCommand
     {
         var cmd = new Command("run", "Generate from a prompt (-p), or chat interactively (/help lists the chat commands)")
         {
-            CliOptions.Model, Prompt, System, Raw, JsonSchema, Json, CliOptions.MaxTokens, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx,
+            CliOptions.Model, Prompt, System, Raw, Images, JsonSchema, Json, CliOptions.MaxTokens, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithLoadOptions(cmd);
@@ -40,6 +42,10 @@ internal static class RunCommand
             if (r.GetValue(Prompt) is null && r.GetValue(Raw))
             {
                 r.AddError("--raw needs a prompt (-p)");
+            }
+            if (r.GetValue(Raw) && r.GetValue(Images) is { Length: > 0 })
+            {
+                r.AddError("--image needs the chat template (not --raw)");
             }
             if (r.GetValue(Prompt) is null && r.GetValue(JsonSchema) is not null)
             {
@@ -71,7 +77,25 @@ internal static class RunCommand
             {
                 CpuProfiler.Enabled = true;
             }
+            var images = new List<ImageData>();
+            foreach (string path in r.GetValue(Images) ?? [])
+            {
+                try
+                {
+                    images.Add(ImageData.Load(path));
+                }
+                catch (InvalidDataException e)
+                {
+                    Console.Error.WriteLine($"--image: {e.Message}");
+                    return Task.FromResult(1);
+                }
+            }
             using Engine engine = verbose ? CommandSupport.LoadEngine(r) : CommandSupport.LoadEngineQuietly(r);
+            if (images.Count > 0 && engine.Vision is null)
+            {
+                Console.Error.WriteLine("--image: the model has no vision encoder; pass its mmproj GGUF with --mmproj");
+                return Task.FromResult(1);
+            }
             using Session session = engine.CreateSession();
             if (tuning.Trace)
             {
@@ -85,7 +109,9 @@ internal static class RunCommand
                     }
                 };
             }
-            int result = r.GetValue(Prompt) is string prompt ? OneShot(r, engine, session, prompt, grammar, ct) : new Chat(r, engine, session).Run(ct);
+            int result = r.GetValue(Prompt) is string prompt
+                ? OneShot(r, engine, session, prompt, images, grammar, ct)
+                : new Chat(r, engine, session, images).Run(ct);
             return Task.FromResult(result);
         });
         return cmd;
@@ -109,7 +135,7 @@ internal static class RunCommand
 
     /// <summary>Generates a reply and renders it through <paramref name="parser"/>; the parser is flushed even when the
     /// generation stops early, so the held-back text is shown.</summary>
-    private static void StreamReply(Session session, List<int> tokens, SamplingOptions sampling, GenerationOptions gen,
+    private static void StreamReply(Session session, IReadOnlyList<int> tokens, SamplingOptions sampling, GenerationOptions gen,
         ReplyParser parser, ChatRenderer renderer, CancellationToken ct, Action? onFirst = null)
     {
         bool first = true;
@@ -137,11 +163,12 @@ internal static class RunCommand
         }
     }
 
-    private static int OneShot(ParseResult r, Engine engine, Session session, string prompt, Grammar? grammar, CancellationToken ct)
+    private static int OneShot(ParseResult r, Engine engine, Session session, string prompt, List<ImageData> images, Grammar? grammar,
+        CancellationToken ct)
     {
         bool raw = r.GetValue(Raw);
         ReasoningEffort effort = CliOptions.Effort(r);
-        List<int> tokens;
+        IReadOnlyList<int> tokens;
         if (raw)
         {
             tokens = engine.Tokenizer.Encode(prompt, parseSpecial: true, addBos: engine.Tokenizer.AddBos);
@@ -153,7 +180,7 @@ internal static class RunCommand
             {
                 messages.Add(ChatMessage.System(sys));
             }
-            messages.Add(ChatMessage.User(prompt));
+            messages.Add(images.Count > 0 ? ChatMessage.User([.. images.Select(i => (ChatPart)i), prompt]) : ChatMessage.User(prompt));
             tokens = session.BuildChatPrompt(messages, effort);
         }
         SamplingOptions sampling = Sampling(r, engine, !raw && effort.Thinks());
@@ -248,13 +275,14 @@ internal static class RunCommand
         private readonly ChatRenderer _renderer;
         private readonly InputReader _input;
         private readonly List<ChatMessage> _history = [];
+        private readonly List<ImageData> _pending = [];
         private readonly Lock _gate = new();
         private ReasoningEffort _effort;
         private ReasoningEffort _lastThinkingEffort = ReasoningEffort.Default;
         private CancellationTokenSource? _turn;
         private bool _ctrlCArmed, _ctrlCDuringRead, _quit, _exiting;
 
-        public Chat(ParseResult r, Engine engine, Session session)
+        public Chat(ParseResult r, Engine engine, Session session, List<ImageData> images)
         {
             _r = r;
             _engine = engine;
@@ -271,6 +299,7 @@ internal static class RunCommand
             {
                 _history.Add(ChatMessage.System(sys));
             }
+            _pending.AddRange(images);
         }
 
         public int Run(CancellationToken ct)
@@ -365,7 +394,8 @@ internal static class RunCommand
 
         private void Reply(string message, CancellationToken ct)
         {
-            _history.Add(ChatMessage.User(message));
+            _history.Add(_pending.Count > 0 ? ChatMessage.User([.. _pending.Select(i => (ChatPart)i), message]) : ChatMessage.User(message));
+            _pending.Clear();
             var parser = ReplyParser.For(_engine);
             using var turn = CancellationTokenSource.CreateLinkedTokenSource(ct);
             lock (_gate)
@@ -376,7 +406,7 @@ internal static class RunCommand
             _renderer.BeginReply();
             try
             {
-                List<int> tokens = _session.BuildChatPrompt(_history, _effort);
+                Prompt tokens = _session.BuildChatPrompt(_history, _effort);
                 SamplingOptions sampling = Sampling(_r, _engine, _effort.Thinks());
                 StreamReply(_session, tokens, sampling, ReplyParser.Options(_engine, _r.GetValue(CliOptions.MaxTokens)), parser, _renderer, turn.Token);
             }
@@ -432,6 +462,9 @@ internal static class RunCommand
                 case "/stats":
                     Stats();
                     break;
+                case "/image":
+                    AttachImage(arg);
+                    break;
                 case "/system":
                     _history.RemoveAll(m => m.Role == "system");
                     if (arg.Length > 0)
@@ -476,6 +509,33 @@ internal static class RunCommand
             return true;
         }
 
+        /// <summary>/image PATH: attaches an image to the next message; without a path, lists the attached ones.</summary>
+        private void AttachImage(string arg)
+        {
+            if (arg.Length == 0)
+            {
+                _renderer.Note(_pending.Count == 0 ? "(no image attached; /image PATH attaches one to the next message)"
+                    : $"({_pending.Count} image(s) attached to the next message: {string.Join(", ", _pending.Select(i => $"{i.Width}x{i.Height}"))})");
+                return;
+            }
+            if (_engine.Vision is null)
+            {
+                _renderer.Error("The model has no vision encoder; load its mmproj GGUF with --mmproj.");
+                return;
+            }
+            string path = arg.Length > 1 && arg[0] == '"' && arg[^1] == '"' ? arg[1..^1] : arg;
+            try
+            {
+                ImageData image = ImageData.Load(path);
+                _pending.Add(image);
+                _renderer.Note($"(image attached: {Path.GetFileName(path)}, {image.Width}x{image.Height}; sent with the next message)");
+            }
+            catch (InvalidDataException e)
+            {
+                _renderer.Error(e.Message);
+            }
+        }
+
         private void SetEffort(string arg)
         {
             string a = arg.Trim().ToLowerInvariant();
@@ -511,6 +571,7 @@ internal static class RunCommand
                   /help                     this list
                   /clear                    forget the conversation (keeps the system prompt)
                   /system [TEXT]            set the system prompt (empty: clear it)
+                  /image [PATH]             attach an image to the next message (no argument: list attached)
                   /think [on|off]           thinking on or off (no argument: toggle)
                   /reasoning [LEVEL]        off, low, high, xhigh or default (no argument: show)
                   /show-thinking [MODE]     reasoning display: full, summary or none (no argument: toggle full/summary)
