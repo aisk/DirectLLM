@@ -68,15 +68,11 @@ public class ChatViewModelTests
     {
         using var dir = new TempDir();
         var (chat, host, _) = await Make(dir);
-        host.PieceDelay = TimeSpan.FromMilliseconds(200);
+        host.HoldAfter = 2;
         host.Script = [("One", false), (" two", false), (" three", false), (" four", false)];
         chat.Input = "Count";
         Task send = chat.SendCommand.ExecuteAsync(null);
-        while (chat.Messages.Count < 2 || chat.Messages[1].Text.Length == 0 && host.Turns.Count == 0)
-        {
-            await Task.Delay(10);
-        }
-        await Task.Delay(300);
+        await host.Holding.Task.WaitAsync(TimeSpan.FromSeconds(30)); // a guard against a hang only
         Assert.True(chat.IsBusy);
         Assert.True(chat.StopCommand.CanExecute(null));
         chat.StopCommand.Execute(null);

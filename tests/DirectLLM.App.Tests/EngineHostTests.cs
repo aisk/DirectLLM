@@ -98,29 +98,40 @@ public class EngineHostTests
             release.Task.Wait();
             throw new IOException("done waiting");
         }));
-        await host.UseAsync(@"C:\models\a.gguf");
-        using var cts = new CancellationTokenSource();
-        var events = new List<ChatEvent>();
-        Task turn = Task.Run(async () =>
+        // The host's disposal waits for the load, so a failed assertion must still release the loader, or the test
+        // would hang in DisposeAsync instead of failing.
+        try
         {
-            await foreach (ChatEvent e in host.ChatAsync(new ChatTurnRequest([new ChatMessage("user", "hi")]), cts.Token))
+            await host.UseAsync(@"C:\models\a.gguf");
+            using var cts = new CancellationTokenSource();
+            var events = new List<ChatEvent>();
+            Task turn = Task.Run(async () =>
             {
-                events.Add(e);
+                await foreach (ChatEvent e in host.ChatAsync(new ChatTurnRequest([new ChatMessage("user", "hi")]), cts.Token))
+                {
+                    events.Add(e);
+                }
+            });
+            while (host.State != HostState.Loading)
+            {
+                await Task.Delay(10);
             }
-        });
-        while (host.State != HostState.Loading)
-        {
-            await Task.Delay(10);
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => turn);
+            Assert.IsType<ChatEvent.Loading>(events.Single());
+            Assert.Equal(HostState.Loading, host.State); // still loading
+            // GetAsync joins the running load before it returns (LoadAsync would do so later, from the queue's job,
+            // and a fixed delay before releasing the loader did not always let that job get there first).
+            Task second = host.GetAsync(CancellationToken.None).AsTask();
+            Assert.False(second.IsCompleted);
+            release.SetResult();
+            await Assert.ThrowsAsync<ModelUnavailableException>(() => second);
+            Assert.Equal(1, loads); // the second caller waited for the first load
         }
-        cts.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => turn);
-        Assert.IsType<ChatEvent.Loading>(events.Single());
-        Assert.Equal(HostState.Loading, host.State); // still loading
-        Task second = host.LoadAsync();
-        await Task.Delay(50);
-        release.SetResult();
-        await Assert.ThrowsAsync<ModelUnavailableException>(() => second);
-        Assert.Equal(1, loads); // the second caller waited for the first load
+        finally
+        {
+            release.TrySetResult();
+        }
     }
 
     /// <summary>Qwen3-0.6B behind the host: nothing loads until the first use, a chat turn and an HTTP request on the

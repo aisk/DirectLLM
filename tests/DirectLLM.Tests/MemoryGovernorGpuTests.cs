@@ -81,6 +81,11 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
             Tuning = options.Tuning with { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
         });
         MemoryGovernor governor = cached.Model.Memory!;
+        // With the card held by another process's model, the plan also keeps experts in a host arena (a second
+        // governor item); this test is about the GPU cache alone. The 30B model is too big to pin the memory figures
+        // (FixedVram) and still allocate.
+        Skip.If(governor.Items.Any(i => i is Storage.ExpertArenaMemory),
+            $"the free VRAM put experts in a host arena as well: {cached.DeviceSummary}");
         var cache = Assert.IsType<GpuExpertCacheMemory>(Assert.Single(governor.Items));
         Assert.Equal(4, cache.Units);
         Assert.Equal(4, cache.LiveUnits);

@@ -153,11 +153,15 @@ public partial class App : Application
         _quitting = true;
         _notifier?.Dispose();
         _tray?.Dispose();
-        _window?.Close();
+        // Hidden, not closed, while the services shut down: continuations of work still running (the landing
+        // screen's survey, a download) may update bound properties on this thread meanwhile, which must not reach a
+        // closed XAML tree. Closed right before Exit, with no await in between.
+        _window?.AppWindow.Hide();
         if (_services is not null)
         {
             await _services.DisposeAsync();
         }
+        _window?.Close();
         Exit();
     }
 
