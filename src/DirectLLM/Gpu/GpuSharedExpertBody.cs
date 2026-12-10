@@ -15,6 +15,10 @@ public sealed class GpuSharedExpertBody : IGpuBody
     private readonly GpuBufferRange _gateInp;
     private readonly GpuWeight _gate, _up, _down;
 
+    /// <summary>Gate and up stacked by rows when they share a type: a one-token step runs one matvec for both
+    /// (each row as before), larger batches the halves (_gate and _up are views of it).</summary>
+    private readonly GpuWeight? _gateUp;
+
     public int Layer { get; }
 
     public GpuMoeBody Routed { get; }
@@ -30,10 +34,24 @@ public sealed class GpuSharedExpertBody : IGpuBody
         string p = $"blk.{layer}.";
         int nEmbd = c.EmbeddingLength, nff = c.SharedExpertFeedForwardLength;
         _gateInp = backend.UploadVectors(f, p + "ffn_gate_inp_shexp", nEmbd, p + "ffn_gate_inp_shexp.weight");
-        _gate = GpuWeight.Upload(backend, f, p + "ffn_gate_shexp.weight", nEmbd, nff);
-        _up = GpuWeight.Upload(backend, f, p + "ffn_up_shexp.weight", nEmbd, nff);
+        if (StacksGateUp(f, nEmbd, p))
+        {
+            GpuWeight stack = GpuWeight.UploadRows(backend, f, p + "ffn_gate+up_shexp", nEmbd,
+                [p + "ffn_gate_shexp.weight", p + "ffn_up_shexp.weight"], [nff, nff]);
+            _gateUp = stack;
+            _gate = stack.RowRange(0, nff);
+            _up = stack.RowRange(nff, nff);
+        }
+        else
+        {
+            _gate = GpuWeight.Upload(backend, f, p + "ffn_gate_shexp.weight", nEmbd, nff);
+            _up = GpuWeight.Upload(backend, f, p + "ffn_up_shexp.weight", nEmbd, nff);
+        }
         _down = GpuWeight.Upload(backend, f, p + "ffn_down_shexp.weight", nff, nEmbd);
     }
+
+    private static bool StacksGateUp(GgufFile f, int nEmbd, string p) =>
+        GpuWeight.CanStackRows(f, nEmbd, p + "ffn_gate_shexp.weight", p + "ffn_up_shexp.weight");
 
     /// <summary>The MoE body of layer <paramref name="layer"/>: the routed experts, with the shared expert when the
     /// model has one.</summary>
@@ -53,24 +71,28 @@ public sealed class GpuSharedExpertBody : IGpuBody
         c.HasSharedExpert ? GpuMoeBody.Scratch(c).Concat(Scratch(c)) : GpuMoeBody.Scratch(c);
 
     /// <summary>The shared expert's manifest (after the routed body's): its gate input and SwiGLU matrices, and its
-    /// decode kernels (gate, up, silu, gate scale, down).</summary>
+    /// decode kernels (gate, up, silu, gate scale, down; stacked: gate|up, the fused SwiGLU and gate scale, down).</summary>
     public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
     {
         string p = $"blk.{layer}.";
-        return BlockManifest.Of(5,
+        bool stack = StacksGateUp(f, c.EmbeddingLength, p);
+        WeightSpec[] gateUp = stack
+            ? [WeightSpec.StackedMatrix(f, p + "ffn_gate_shexp.weight", p + "ffn_up_shexp.weight")]
+            : [WeightSpec.Matrix(f, p + "ffn_gate_shexp.weight"), WeightSpec.Matrix(f, p + "ffn_up_shexp.weight")];
+        return BlockManifest.Of(stack ? 3 : 5,
         [
             WeightSpec.Vectors(c.EmbeddingLength, p + "ffn_gate_inp_shexp.weight"),
-            WeightSpec.Matrix(f, p + "ffn_gate_shexp.weight"),
-            WeightSpec.Matrix(f, p + "ffn_up_shexp.weight"),
+            .. gateUp,
             WeightSpec.Matrix(f, p + "ffn_down_shexp.weight"),
         ]);
     }
 
-    /// <summary>Scratch: the shared expert's gate and up activations.</summary>
+    /// <summary>Scratch: the shared expert's gate and up activations (up holds both of a stacked matvec
+    /// batch).</summary>
     public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
     [
         ScratchBuffer.PerToken(ScratchNames.Gate, c.SharedExpertFeedForwardLength),
-        ScratchBuffer.PerToken(ScratchNames.Up, c.SharedExpertFeedForwardLength),
+        ScratchBuffer.PerToken(ScratchNames.Up, 2 * c.SharedExpertFeedForwardLength),
     ];
 
     public void Record(GpuBufferRange input, int n, in BlockContext ctx, GpuBodyOutput output, bool accumulate)
@@ -78,10 +100,19 @@ public sealed class GpuSharedExpertBody : IGpuBody
         ModelConfig c = _b.Config;
         int nEmbd = c.EmbeddingLength, nff = c.SharedExpertFeedForwardLength;
         GpuKernels k = _b.Kernels;
-        _gate.MatMul(k, input, n, _b.Gate);
-        _up.MatMul(k, input, n, _b.Up);
-        k.SiluMul(_b.Gate, _b.Up, n * nff);
-        k.ShexpScale(input, _gateInp, _b.Gate, n, nEmbd, nff);
+        if (n <= GpuKernels.MatVecMaxRows && _gateUp is { } gateUp)
+        {
+            // [gate | up] per token into Up, then silu(gate) * up * sigmoid(gate_inp . x) into Gate in one kernel.
+            gateUp.MatMul(k, input, n, _b.Up);
+            k.ShexpSwiglu(input, _gateInp, _b.Up, _b.Gate, n, nEmbd, nff);
+        }
+        else
+        {
+            _gate.MatMul(k, input, n, _b.Gate);
+            _up.MatMul(k, input, n, _b.Up);
+            k.SiluMul(_b.Gate, _b.Up, n * nff);
+            k.ShexpScale(input, _gateInp, _b.Gate, n, nEmbd, nff);
+        }
         if (accumulate)
         {
             Routed.Record(input, n, ctx, output, accumulate: true);

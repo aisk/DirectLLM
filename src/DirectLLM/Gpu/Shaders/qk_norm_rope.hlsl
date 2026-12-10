@@ -14,6 +14,7 @@
 // Bindings: t0 = K fp32 [n][kv_dim], t1 = V fp32 [n][kv_dim],
 //           t2 = norm weights fp32 [2][HD] (q_norm, k_norm), t3 = rope table,
 //           u0 = Q fp32 [n][q_dim], u1 = K cache fp16, u2 = V cache fp16.
+// QIN: Q is read from t4 (a stacked [q | k | v] projection) instead of in place; u0 only receives it.
 #include "common.hlsl"
 
 #ifndef HD
@@ -40,6 +41,9 @@ ByteAddressBuffer K : register(t0);
 ByteAddressBuffer V : register(t1);
 ByteAddressBuffer Norms : register(t2);
 ByteAddressBuffer Rope : register(t3);
+#ifdef QIN
+ByteAddressBuffer QI : register(t4);
+#endif
 RWByteAddressBuffer Q : register(u0);
 RWByteAddressBuffer KC : register(u1);
 RWByteAddressBuffer VC : register(u2);
@@ -74,8 +78,13 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     if (is_q)
     {
         uint src = (t * q_dim + h * HD) * 4u;
+#ifdef QIN
+        xa = asfloat(QI.Load2(src + a * 4u));
+        xb = asfloat(QI.Load2(src + b * 4u));
+#else
         xa = asfloat(Q.Load2(src + a * 4u));
         xb = asfloat(Q.Load2(src + b * 4u));
+#endif
     }
     else
     {

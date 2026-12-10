@@ -65,6 +65,11 @@ public sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Tenso
     public static WeightSpec Matrix(GgufFile f, string tensor) =>
         new(WeightRole.Attention, WeightForm.Matrix, [tensor], 0, GpuWeight.UploadBytes(f.GetTensor(tensor)));
 
+    /// <summary>Matrices of one type stacked by rows into one arena range (<see cref="GpuWeight.UploadRows"/>).</summary>
+    public static WeightSpec StackedMatrix(GgufFile f, params string[] tensors) =>
+        new(WeightRole.Attention, WeightForm.Matrix, tensors, 0,
+            tensors.Aggregate(0UL, (sum, t) => sum + GpuWeight.UploadBytes(f.GetTensor(t))));
+
     public static WeightSpec Vectors(int length, params string[] tensors) =>
         new(WeightRole.Attention, WeightForm.Vectors, tensors, length, (ulong)length * (ulong)tensors.Length * 4);
 
@@ -83,10 +88,15 @@ public sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Tenso
         switch (Form)
         {
             case WeightForm.Matrix:
-            {
-                GgufTensor t = f.GetTensor(Name);
-                return GpuWeight.Problem(t, checked((int)t.Ne(0)));
-            }
+                foreach (string n in Tensors)
+                {
+                    GgufTensor t = f.GetTensor(n);
+                    if (GpuWeight.Problem(t, checked((int)t.Ne(0))) is { } problem)
+                    {
+                        return problem;
+                    }
+                }
+                return null;
             case WeightForm.Vectors:
                 foreach (string n in Tensors)
                 {
