@@ -361,4 +361,37 @@ public unsafe class Qwen35GpuKernelTests(GpuFixture fixture, ITestOutputHelper o
         output.WriteLine($"max |err| {err:E2}");
         Assert.True(err < 1e-5, $"{err}");
     }
+
+    /// <summary>The fused shared-expert SwiGLU over a stacked [gate | up] projection gives the bits of silu_mul
+    /// followed by shexp_scale (the decode path it replaces), for one token and a verify batch, with a column count
+    /// past one group's 1024.</summary>
+    [SkippableTheory]
+    [InlineData(1, 2048, 512)]
+    [InlineData(4, 1024, 1536)]
+    public void ShexpSwigluMatchesSiluMulThenScale(int n, int dim, int cols)
+    {
+        GpuDevice gpu = fixture.Require();
+        var kernels = new GpuKernels(gpu);
+        var rng = new Random(n * dim + cols);
+        float[] x = QuantRandom.Floats(n * dim, rng);
+        float[] w = QuantRandom.Floats(dim, rng, 0.05f);
+        float[] gu = QuantRandom.Floats(n * 2 * cols, rng, 4f);
+        float[] gate = new float[n * cols], up = new float[n * cols];
+        for (int t = 0; t < n; t++)
+        {
+            Array.Copy(gu, t * 2 * cols, gate, t * cols, cols);
+            Array.Copy(gu, t * 2 * cols + cols, up, t * cols, cols);
+        }
+        using GpuBuffer xb = Buffer<float>(gpu, x, "x");
+        using GpuBuffer wb = Buffer<float>(gpu, w, "w");
+        using GpuBuffer gub = Buffer<float>(gpu, gu, "gu");
+        using GpuBuffer gb = Buffer<float>(gpu, gate, "g");
+        using GpuBuffer ub = Buffer<float>(gpu, up, "u");
+        using GpuBuffer fused = gpu.CreateBuffer((ulong)(n * cols * 4), GpuBufferKind.Device, "fused");
+        kernels.SiluMul(gb, ub, n * cols);
+        kernels.ShexpScale(xb, wb, gb, n, dim, cols);
+        kernels.ShexpSwiglu(xb, wb, gub, fused, n, dim, cols);
+        float[] want = Read(gpu, gb, n * cols), got = Read(gpu, fused, n * cols);
+        Assert.Equal(want.Select(BitConverter.SingleToInt32Bits), got.Select(BitConverter.SingleToInt32Bits));
+    }
 }

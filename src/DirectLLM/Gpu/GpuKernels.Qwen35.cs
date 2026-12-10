@@ -158,6 +158,24 @@ public sealed partial class GpuKernels
     /// <summary>Shared-expert gate of Qwen3.5 MoE: g[t] *= sigmoid(x[t] . w) for the <paramref name="n"/> rows of
     /// <paramref name="cols"/> floats in <paramref name="g"/> (the SwiGLU output, so the down projection comes out
     /// gated).</summary>
+    /// <summary>G[t][j] = silu(GU[t][j]) * GU[t][cols + j] * sigmoid(dot(X[t], W)): the shared expert's SwiGLU and
+    /// gate over its stacked [gate | up] projection, with the arithmetic of <see cref="SiluMul"/> then
+    /// <see cref="ShexpScale"/> (the same bits).</summary>
+    public void ShexpSwiglu(GpuBufferRange x, GpuBufferRange w, GpuBufferRange gu, GpuBufferRange g, int n, int dim,
+        int cols)
+    {
+        if (n <= 0 || n > 65535 || dim % 4 != 0 || cols % 4 != 0)
+        {
+            throw new ArgumentException($"shexp_swiglu: n {n}, dim {dim}, cols {cols}");
+        }
+        x.Require((ulong)n * (ulong)dim * 4, "shexp_swiglu X");
+        w.Require((ulong)dim * 4, "shexp_swiglu W");
+        gu.Require((ulong)n * (ulong)cols * 8, "shexp_swiglu GU");
+        g.Require((ulong)n * (ulong)cols * 4, "shexp_swiglu G");
+        using GpuDevice.TimingScope region = Region("shexp_swiglu");
+        _gpu.Dispatch(Kernel(KernelId.ShexpScale, 1), (uint)n, 1, 1, [(uint)dim, (uint)cols], [x, w, gu], [g]);
+    }
+
     public void ShexpScale(GpuBufferRange x, GpuBufferRange w, GpuBufferRange g, int n, int dim, int cols)
     {
         if (n <= 0 || n > 65535 || dim % 4 != 0 || cols % 4 != 0)

@@ -78,7 +78,8 @@ public sealed partial class GpuKernels
             ("ACC", k.D), ("SPLITK", k.E))),
         KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
         KernelId.RmsNorm => k.A > 1 ? _gpu.GetKernel("rmsnorm.hlsl", Defines(("GROUPS", k.A))) : _gpu.GetKernel("rmsnorm.hlsl"),
-        KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", Defines(("HD", k.A))),
+        KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl",
+            k.B != 0 ? Defines(("HD", k.A), ("QIN", 1)) : Defines(("HD", k.A))),
         KernelId.Attn => _gpu.GetKernel("attn.hlsl", k.B != 0 ? Defines(("HD", k.A), ("SPARSE", 1)) : Defines(("HD", k.A))),
         KernelId.AttnCombine => _gpu.GetKernel("attn_combine.hlsl", Defines(("HD", k.A))),
         KernelId.SiluMul => _gpu.GetKernel("silu_mul.hlsl"),
@@ -100,7 +101,8 @@ public sealed partial class GpuKernels
         KernelId.GdnConv => _gpu.GetKernel("gdn_conv.hlsl", Defines(("KERNEL", k.A))),
         KernelId.GdnPrep => _gpu.GetKernel("gdn_prep.hlsl", Defines(("D", k.A))),
         KernelId.GdnRecurrent => _gpu.GetKernel("gdn_recurrent.hlsl", Defines(("D", k.A), ("LANES", k.B))),
-        KernelId.ShexpScale => _gpu.GetKernel("shexp_scale.hlsl"),
+        KernelId.ShexpScale => k.A != 0 ? _gpu.GetKernel("shexp_scale.hlsl", Defines(("SWIGLU", 1)))
+            : _gpu.GetKernel("shexp_scale.hlsl"),
         KernelId.GdnNormGate => _gpu.GetKernel("gdn_norm_gate.hlsl",
             k.B != 0 ? Defines(("D", k.A), ("SIGMOID", 1)) : Defines(("D", k.A))),
         KernelId.GatedQkNormRope => _gpu.GetKernel("gated_qk_norm_rope.hlsl", Defines(("HD", k.A), ("ROPE", k.B))),
@@ -381,7 +383,7 @@ public sealed partial class GpuKernels
     /// cos/sin table.</summary>
     public void QkNormRope(GpuBufferRange q, GpuBufferRange k, GpuBufferRange v, GpuBufferRange norms,
         GpuBufferRange rope, GpuBufferRange kCache, GpuBufferRange vCache, int n, int pos0, int nHead, int nKv,
-        int hd, float eps, bool roundQ)
+        int hd, float eps, bool roundQ, GpuBufferRange? qIn = null)
     {
         // HD/4 threads per head and a tree reduction over them: HD/4 must be a power of two.
         if (hd < 8 || hd > 512 || !System.Numerics.BitOperations.IsPow2(hd) || n <= 0 || n > 65535 || pos0 < 0)
@@ -398,12 +400,13 @@ public sealed partial class GpuKernels
         rope.Require(slots * (ulong)hd * 4, "rope table");
         kCache.Require(slots * kvDim * 2, "K cache");
         vCache.Require(slots * kvDim * 2, "V cache");
-        ComputeKernel kernel = Kernel(KernelId.QkNormRope, hd);
+        qIn?.Require((ulong)n * qDim * 4, "Q in");
+        ComputeKernel kernel = Kernel(KernelId.QkNormRope, hd, qIn is null ? 0 : 1);
         using GpuDevice.TimingScope region = Region("qk_norm_rope");
         _gpu.Dispatch(kernel, (uint)(nHead + 2 * nKv), (uint)n, 1,
             [(uint)nHead, (uint)nKv, (uint)pos0, BitConverter.SingleToUInt32Bits(eps), roundQ ? 1u : 0u,
                 (uint)qDim, (uint)kvDim],
-            [k, v, norms, rope], [q, kCache, vCache]);
+            qIn is { } qi ? [k, v, norms, rope, qi] : [k, v, norms, rope], [q, kCache, vCache]);
     }
 
     /// <summary>Chunking of the attention key range for <paramref name="n"/>

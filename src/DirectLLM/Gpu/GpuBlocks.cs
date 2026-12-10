@@ -78,6 +78,53 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
         }
     }
 
+    /// <summary>Whether the matrices <paramref name="names"/> (each <paramref name="cols"/> wide) can be uploaded as
+    /// one by <see cref="UploadRows"/>: all present, 2-D, of one type the GPU keeps as it is.</summary>
+    public static bool CanStackRows(GgufFile f, int cols, params string[] names)
+    {
+        GgmlType? type = null;
+        foreach (string name in names)
+        {
+            if (f.FindTensor(name) is not { } t || t.Dims.Length > 2 || t.Ne(0) != cols ||
+                StoredType(t.Type) != t.Type || Problem(t, cols) is not null || (type is { } ty && ty != t.Type))
+            {
+                return false;
+            }
+            type = t.Type;
+        }
+        return names.Length > 0;
+    }
+
+    /// <summary>The matrices <paramref name="names"/> stacked by rows into one weight (their rows in order): one
+    /// matmul computes all their outputs, each row exactly as its own matrix would (a matvec's rows are
+    /// independent; see <see cref="CanStackRows"/> for what can be stacked). <paramref name="rows"/>: each matrix's
+    /// row count, checked.</summary>
+    public static GpuWeight UploadRows(GpuBackend b, GgufFile f, string label, int cols, string[] names, int[] rows)
+    {
+        if (!CanStackRows(f, cols, names) || names.Length != rows.Length)
+        {
+            throw new InvalidDataException($"{label}: {string.Join(", ", names)} cannot be stacked");
+        }
+        GgufTensor[] ts = names.Select(f.GetTensor).ToArray();
+        ulong total = 0;
+        for (int i = 0; i < ts.Length; i++)
+        {
+            if (ts[i].Ne(1) != rows[i])
+            {
+                throw new InvalidDataException($"{names[i]}: expected {cols}x{rows[i]}, got [{string.Join(", ", ts[i].Dims)}]");
+            }
+            total += (ulong)ts[i].ByteSize;
+        }
+        GpuBufferRange range = b.Weights.Allocate(total, label);
+        ulong offset = 0;
+        foreach (GgufTensor t in ts)
+        {
+            b.Device.Upload(range.Slice(offset, (ulong)t.ByteSize), f.TensorData(t), (ulong)t.ByteSize);
+            offset += (ulong)t.ByteSize;
+        }
+        return new GpuWeight(label, ts[0].Type, cols, rows.Sum(), range);
+    }
+
     /// <summary>Q4_0 blocks {half d; uint8 qs[16]} to Q8_0 blocks {half d; int8 qs[32]}: the same d, element j the
     /// nibble minus 8 (exact).</summary>
     private static void Q4_0ToQ8_0(byte* src, byte* dst, int blocks)
@@ -130,6 +177,21 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
             : null;
     }
 
+    /// <summary>Rows [<paramref name="start"/>, start + <paramref name="count"/>) of this matrix as a weight of its
+    /// own (a part of a <see cref="UploadRows"/> stack). The range runs on to the end of the stack's: the kernels
+    /// may read a few bytes past the last row (the arena's tail padding), which the rows after it provide.</summary>
+    public GpuWeight RowRange(int start, int count)
+    {
+        ulong row = (ulong)GgmlTypeInfo.RowSize(Type, Cols);
+        ulong offset = (ulong)start * row;
+        if (start < 0 || count <= 0 || start + count > Rows)
+        {
+            throw new ArgumentOutOfRangeException(nameof(start), $"rows [{start}, {start + count}) of {Rows}");
+        }
+        return new GpuWeight($"{Name}[{start}:{start + count}]", Type, Cols, count,
+            Range.Slice(offset, Range.Length - offset));
+    }
+
     /// <summary>Y (+)= X W^T for <paramref name="n"/> rows of X.</summary>
     public void MatMul(GpuKernels k, GpuBufferRange x, int n, GpuBufferRange y, bool accumulate = false) =>
         k.MatMul(Type, Range, Cols, Rows, x, n, y, accumulate);
@@ -177,6 +239,12 @@ public sealed class GpuAttnBlock : IAttentionBlock
     private readonly GpuBufferRange _attnNorm, _qkNorm;
     private readonly GpuWeight _wq, _wk, _wv, _wo;
 
+    /// <summary>q|k (and v when it has their type) stacked by rows (<see cref="StackedParts"/>): a one-token step
+    /// projects them in one matvec into <see cref="ScratchNames.Qkvz"/>, each row as before; other batches use the
+    /// parts (_wq, _wk, _wv are views of it).</summary>
+    private readonly GpuWeight? _stack;
+    private readonly bool _stackV;
+
     public int Layer { get; }
     public BlockKind Kind => BlockKind.Attention;
     public string Device => "gpu";
@@ -190,11 +258,35 @@ public sealed class GpuAttnBlock : IAttentionBlock
         string p = $"blk.{layer}.";
         _attnNorm = backend.UploadVectors(f, p + "attn_norm", c.EmbeddingLength, p + "attn_norm.weight");
         _qkNorm = backend.UploadVectors(f, p + "attn_qk_norm", c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight");
-        _wq = GpuWeight.Upload(backend, f, p + "attn_q.weight", c.EmbeddingLength, c.QDim);
-        _wk = GpuWeight.Upload(backend, f, p + "attn_k.weight", c.EmbeddingLength, c.KvDim);
-        _wv = GpuWeight.Upload(backend, f, p + "attn_v.weight", c.EmbeddingLength, c.KvDim);
+        int parts = StackedParts(f, c, p);
+        if (parts > 0)
+        {
+            string[] names = [p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight"];
+            int[] rows = [c.QDim, c.KvDim, c.KvDim];
+            GpuWeight stack = GpuWeight.UploadRows(backend, f, p + (parts == 3 ? "attn_q+k+v" : "attn_q+k"),
+                c.EmbeddingLength, names[..parts], rows[..parts]);
+            _stack = stack;
+            _stackV = parts == 3;
+            _wq = stack.RowRange(0, c.QDim);
+            _wk = stack.RowRange(c.QDim, c.KvDim);
+            _wv = _stackV
+                ? stack.RowRange(c.QDim + c.KvDim, c.KvDim)
+                : GpuWeight.Upload(backend, f, p + "attn_v.weight", c.EmbeddingLength, c.KvDim);
+        }
+        else
+        {
+            _wq = GpuWeight.Upload(backend, f, p + "attn_q.weight", c.EmbeddingLength, c.QDim);
+            _wk = GpuWeight.Upload(backend, f, p + "attn_k.weight", c.EmbeddingLength, c.KvDim);
+            _wv = GpuWeight.Upload(backend, f, p + "attn_v.weight", c.EmbeddingLength, c.KvDim);
+        }
         _wo = GpuWeight.Upload(backend, f, p + "attn_output.weight", c.QDim, c.EmbeddingLength);
     }
+
+    /// <summary>How many of q, k, v are stacked into one matrix: 3 when all share a type, 2 when q and k do (Q4_K_M
+    /// keeps v at Q6_K in half the layers), else 0.</summary>
+    private static int StackedParts(GgufFile f, ModelConfig c, string p) =>
+        GpuWeight.CanStackRows(f, c.EmbeddingLength, p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight") ? 3
+        : GpuWeight.CanStackRows(f, c.EmbeddingLength, p + "attn_q.weight", p + "attn_k.weight") ? 2 : 0;
 
     /// <summary>Throws when the GPU attention kernels do not cover the config: head dims 64, 128 or 256, and
     /// qk_norm_rope rotates whole heads (a [slot][head_dim] table; only the gated attention rotates part of a
@@ -216,13 +308,18 @@ public sealed class GpuAttnBlock : IAttentionBlock
     public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
     {
         string p = $"blk.{layer}.";
-        return BlockManifest.Of(8,
+        int parts = StackedParts(f, c, p);
+        WeightSpec[] qkv = parts switch
+        {
+            3 => [WeightSpec.StackedMatrix(f, p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight")],
+            2 => [WeightSpec.StackedMatrix(f, p + "attn_q.weight", p + "attn_k.weight"), WeightSpec.Matrix(f, p + "attn_v.weight")],
+            _ => [WeightSpec.Matrix(f, p + "attn_q.weight"), WeightSpec.Matrix(f, p + "attn_k.weight"), WeightSpec.Matrix(f, p + "attn_v.weight")],
+        };
+        return BlockManifest.Of(8 - (parts > 0 ? parts - 1 : 0),
         [
             WeightSpec.Vectors(c.EmbeddingLength, p + "attn_norm.weight"),
             WeightSpec.Vectors(c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight"),
-            WeightSpec.Matrix(f, p + "attn_q.weight"),
-            WeightSpec.Matrix(f, p + "attn_k.weight"),
-            WeightSpec.Matrix(f, p + "attn_v.weight"),
+            .. qkv,
             WeightSpec.Matrix(f, p + "attn_output.weight"),
         ], () => CheckShapes(c)).As(WeightRole.Attention);
     }
@@ -236,6 +333,7 @@ public sealed class GpuAttnBlock : IAttentionBlock
         ScratchBuffer.PerToken(ScratchNames.V, c.KvDim),
         ScratchBuffer.PerToken(ScratchNames.Att, c.QDim),
         ScratchBuffer.OfContext(ScratchNames.Rope, (_, context) => (ulong)context * (ulong)c.RopeDims * 4),
+        ScratchBuffer.PerToken(ScratchNames.Qkvz, c.QDim + 2 * c.KvDim),
     ];
 
     /// <summary>VRAM of one session's KV cache at <paramref name="contextSize"/> positions.</summary>
@@ -259,8 +357,38 @@ public sealed class GpuAttnBlock : IAttentionBlock
             throw new InvalidOperationException($"Context overflow: {pos0 + n} > {kv.Capacity}");
         }
         _b.EnsureOnGpu(hidden);
-        Record(_b, _attnNorm, _qkNorm, _wq, _wk, _wv, _wo, kv.K, kv.V, kv.Capacity, n, pos0);
+        if (n == 1 && _stack is { } stack)
+        {
+            RecordStacked(stack, kv, pos0);
+        }
+        else
+        {
+            Record(_b, _attnNorm, _qkNorm, _wq, _wk, _wv, _wo, kv.K, kv.V, kv.Capacity, n, pos0);
+        }
         hidden.MarkOnDevice(_b);
+    }
+
+    /// <summary><see cref="Record"/> for one token with the stacked projection: [q | k (| v)] in one matvec, then
+    /// qk_norm_rope reading q from it (the same values, so the same bits).</summary>
+    private void RecordStacked(in GpuWeight stack, GpuKvLayer kv, int pos0)
+    {
+        GpuBackend b = _b;
+        ModelConfig c = b.Config;
+        GpuKernels k = b.Kernels;
+        GpuBuffer qkv = b.Scratch[ScratchNames.Qkvz];
+        k.RmsNorm(b.Hidden, _attnNorm, b.Norm, 1, c.EmbeddingLength, c.RmsEps);
+        stack.MatMul(k, b.Norm, 1, qkv);
+        GpuBufferRange v = qkv.Slice((ulong)(c.QDim + c.KvDim) * 4);
+        if (!_stackV)
+        {
+            _wv.MatMul(k, b.Norm, 1, b.V);
+            v = b.V;
+        }
+        k.QkNormRope(b.Q, qkv.Slice((ulong)c.QDim * 4), v, _qkNorm, b.RopeTable(kv.Capacity), kv.K, kv.V, 1, pos0,
+            c.HeadCount, c.HeadCountKv, c.HeadDim, c.RmsEps, b.Attention.RoundsQuery(1), qIn: qkv);
+        k.Attention(b.Q, kv.K, kv.V, b.Att, b.Partials, b.AttentionSlots, 1, pos0, c.HeadCount, c.HeadCountKv,
+            c.HeadDim);
+        _wo.MatMul(k, b.Att, 1, b.Hidden, accumulate: true);
     }
 
     /// <summary>Records the block for the <paramref name="n"/> tokens in <see cref="GpuBackend.Hidden"/> at

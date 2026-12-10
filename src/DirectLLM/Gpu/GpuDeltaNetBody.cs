@@ -17,6 +17,11 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
     private readonly GpuBuffer _qkvz, _conv, _ba, _gb, _core;
     private readonly GpuWeight _wQkv, _wZ, _wBeta, _wAlpha, _wOut;
     private readonly bool _fusedQkvz, _fusedBa, _sigmoidGate;
+
+    /// <summary>q|k|v and z, beta and alpha stacked by rows (<see cref="StacksQkvz"/>, <see cref="StacksBa"/>):
+    /// matvec batches run the stack in the fused layout, larger batches the separate parts (_wQkv, _wZ, _wBeta,
+    /// _wAlpha are views of it), so a GEMM keeps its tiles and its bits.</summary>
+    private readonly GpuWeight? _stackQkvz, _stackBa;
     private readonly long _extraStateFloats;
 
     public int Layer { get; }
@@ -42,6 +47,15 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
             _fusedQkvz = true;
             _wQkv = GpuWeight.Upload(backend, f, p + "attn_qkv_gate.weight", nEmbd, channels + lc.ValueDim);
         }
+        else if (StacksQkvz(f, nEmbd, p))
+        {
+            // Separate q|k|v and z of one type (Qwen3.5 GGUFs): stacked into the fused layout, one matmul for both.
+            GpuWeight stack = GpuWeight.UploadRows(backend, f, p + "attn_qkv+gate", nEmbd,
+                [p + "attn_qkv.weight", p + "attn_gate.weight"], [channels, lc.ValueDim]);
+            _stackQkvz = stack;
+            _wQkv = stack.RowRange(0, channels);
+            _wZ = stack.RowRange(channels, lc.ValueDim);
+        }
         else
         {
             _wQkv = GpuWeight.Upload(backend, f, p + "attn_qkv.weight", nEmbd, channels);
@@ -51,6 +65,14 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         {
             _fusedBa = true;
             _wBeta = GpuWeight.Upload(backend, f, p + "ssm_beta_alpha.weight", nEmbd, 2 * hv);
+        }
+        else if (StacksBa(f, nEmbd, p))
+        {
+            GpuWeight stack = GpuWeight.UploadRows(backend, f, p + "ssm_beta+alpha", nEmbd,
+                [p + "ssm_beta.weight", p + "ssm_alpha.weight"], [hv, hv]);
+            _stackBa = stack;
+            _wBeta = stack.RowRange(0, hv);
+            _wAlpha = stack.RowRange(hv, hv);
         }
         else
         {
@@ -67,6 +89,16 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         _gb = backend.Scratch[GbScratch];
         _core = backend.Scratch[CoreScratch];
     }
+
+    /// <summary>Whether a layer's separate attn_qkv and attn_gate are stacked into one matrix (same type), so decode
+    /// runs one matvec for both instead of two. Each output row is computed as before (bit for bit in decode); a
+    /// prefill GEMM may pick another split-K for the taller matrix.</summary>
+    private static bool StacksQkvz(GgufFile f, int nEmbd, string p) =>
+        GpuWeight.CanStackRows(f, nEmbd, p + "attn_qkv.weight", p + "attn_gate.weight");
+
+    /// <summary>Whether ssm_beta and ssm_alpha are stacked into the fused [beta | alpha] layout.</summary>
+    private static bool StacksBa(GgufFile f, int nEmbd, string p) =>
+        GpuWeight.CanStackRows(f, nEmbd, p + "ssm_beta.weight", p + "ssm_alpha.weight");
 
     private const string ConvScratch = "gdn-conv", BaScratch = "gdn-ba", GbScratch = "gdn-gb", CoreScratch = "gdn-core";
 
@@ -105,9 +137,27 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         LinearAttentionConfig lc = c.Linear!;
         string p = $"blk.{layer}.";
         var weights = new List<WeightSpec>();
-        foreach (string n in new[] { "attn_qkv_gate", "attn_qkv", "attn_gate", "ssm_beta_alpha", "ssm_beta", "ssm_alpha" })
+        int nEmbd = c.EmbeddingLength;
+        bool stackQkvz = f.FindTensor(p + "attn_qkv_gate.weight") is null && StacksQkvz(f, nEmbd, p);
+        bool stackBa = f.FindTensor(p + "ssm_beta_alpha.weight") is null && StacksBa(f, nEmbd, p);
+        if (stackQkvz)
         {
-            if (f.FindTensor(p + n + ".weight") is not null)
+            weights.Add(WeightSpec.StackedMatrix(f, p + "attn_qkv.weight", p + "attn_gate.weight"));
+        }
+        foreach (string n in new[] { "attn_qkv_gate", "attn_qkv", "attn_gate" })
+        {
+            if (!stackQkvz && f.FindTensor(p + n + ".weight") is not null)
+            {
+                weights.Add(WeightSpec.Matrix(f, p + n + ".weight"));
+            }
+        }
+        if (stackBa)
+        {
+            weights.Add(WeightSpec.StackedMatrix(f, p + "ssm_beta.weight", p + "ssm_alpha.weight"));
+        }
+        foreach (string n in new[] { "ssm_beta_alpha", "ssm_beta", "ssm_alpha" })
+        {
+            if (!stackBa && f.FindTensor(p + n + ".weight") is not null)
             {
                 weights.Add(WeightSpec.Matrix(f, p + n + ".weight"));
             }
@@ -155,8 +205,11 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         int channels = lc.ConvChannels, valueDim = lc.ValueDim, hv = lc.ValueHeads;
         int xStride, zStride, zOffset;
         GpuBuffer qkvz = _qkvz, ba = _ba;
-        _wQkv.MatMul(k, input, n, qkvz);
-        if (_fusedQkvz)
+        bool matvec = n <= GpuKernels.MatVecMaxRows;
+        bool fusedQkvz = _fusedQkvz || (matvec && _stackQkvz is not null);
+        bool fusedBa = _fusedBa || (matvec && _stackBa is not null);
+        (fusedQkvz && !_fusedQkvz ? _stackQkvz!.Value : _wQkv).MatMul(k, input, n, qkvz);
+        if (fusedQkvz)
         {
             xStride = zStride = channels + valueDim;
             zOffset = channels;
@@ -168,8 +221,8 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
             xStride = channels;
             zStride = valueDim;
         }
-        _wBeta.MatMul(k, input, n, ba);
-        if (!_fusedBa)
+        (fusedBa && !_fusedBa ? _stackBa!.Value : _wBeta).MatMul(k, input, n, ba);
+        if (!fusedBa)
         {
             _wAlpha.MatMul(k, input, n, ba.Slice((ulong)n * (ulong)hv * 4));
         }
@@ -177,12 +230,12 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         if (rows.Length == 0)
         {
             k.GdnConv(qkvz, xStride, _taps, st.Conv, _conv, n, channels, lc.ConvKernel);
-            k.GdnPrep(ba, _fusedBa, _params, _conv, _gb, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
+            k.GdnPrep(ba, fusedBa, _params, _conv, _gb, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
             k.GdnRecurrent(_conv, _gb, st.State, _core, n, lc.KeyHeads, hv, lc.HeadDim, channels);
         }
         else
         {
-            RecordSpeculative(st, rows, qkvz, xStride, n);
+            RecordSpeculative(st, rows, qkvz, xStride, n, fusedBa);
         }
         k.GdnNormGate(qkvz, zStride, zOffset, _ssmNorm, _core, n, hv, lc.HeadDim, c.RmsEps, sigmoid: _sigmoidGate);
         _wOut.MatMul(k, _core, n, output.Range, accumulate);
@@ -192,7 +245,8 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
     /// <paramref name="rows"/>, the conv history and the delta state copied into that row's speculation slot after
     /// each part (the conv and the recurrence are token by token, so the parts compute exactly what one dispatch
     /// would).</summary>
-    private void RecordSpeculative(GpuDeltaNetStateLayer st, int[] rows, GpuBuffer qkvz, int xStride, int n)
+    private void RecordSpeculative(GpuDeltaNetStateLayer st, int[] rows, GpuBuffer qkvz, int xStride, int n,
+        bool fusedBa)
     {
         GpuBackend b = _b;
         ModelConfig c = b.Config;
@@ -212,7 +266,7 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
             }
             start = end;
         }
-        k.GdnPrep(_ba, _fusedBa, _params, _conv, _gb, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
+        k.GdnPrep(_ba, fusedBa, _params, _conv, _gb, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
         start = 0;
         for (int i = 0; i <= rows.Length; i++)
         {

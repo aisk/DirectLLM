@@ -10,13 +10,15 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Model")]
 public class WeightManifestTests(ITestOutputHelper output)
 {
-    /// <summary>Qwen3's blocks keep the cost model's former constants: attention 8 kernels, dense FFN 5, head 2.</summary>
+    /// <summary>Qwen3's blocks keep the cost model's former constants (attention 8 kernels, dense FFN 5, head 2),
+    /// less the two matvecs a q|k|v stack saves (Qwen3-0.6B Q8_0: all three of one type).</summary>
     [SkippableFact]
     public void Qwen3KeepsItsKernelCounts()
     {
         ModelInventory inv = Inventory(TestModels.Qwen3_06B);
-        Assert.All(inv.LayerKernels!, k => Assert.Equal(PlacementSolver.AttentionKernels + PlacementSolver.DenseFfnKernels, k));
+        Assert.All(inv.LayerKernels!, k => Assert.Equal(PlacementSolver.AttentionKernels - 2 + PlacementSolver.DenseFfnKernels, k));
         Assert.Equal(PlacementSolver.HeadKernels, inv.HeadKernels);
+        Assert.All(inv.Manifest!.Layers, l => Assert.Contains(l.Attention.Weights, w => w.Tensors.Length == 3));
     }
 
     /// <summary>A hybrid layer counts its own kernels (the DeltaNet projections, conv, prep, recurrent, norm-gate),
@@ -26,7 +28,10 @@ public class WeightManifestTests(ITestOutputHelper output)
     {
         ModelInventory inv = Inventory(TestModels.Qwen35_08B);
         output.WriteLine(string.Join(" ", inv.LayerKernels!));
-        Assert.Contains(inv.LayerKernels!, k => k > PlacementSolver.AttentionKernels + PlacementSolver.DenseFfnKernels);
+        // DeltaNet layers (stacked q|k|v|z and beta|alpha, conv, prep, recurrent, norm-gate, out) count one more
+        // than the gated attention layers (stacked q|k|v, prologue, attention and combine, gate, o).
+        Assert.Equal(inv.LayerKernels!.Max(), inv.LayerKernels![0]);
+        Assert.Equal(inv.LayerKernels!.Max() - 1, inv.LayerKernels![3]);
     }
 
     /// <summary>Qwen4's head manifest lists the output_hc_ mixer next to the output matrix, so the planner's head
@@ -68,7 +73,7 @@ public class WeightManifestTests(ITestOutputHelper output)
         using GgufFile f = GgufFile.Open(TestModels.Require(TestModels.Qwen35_08B));
         (IModelArchitecture arch, Model.ModelConfig c) = ModelArchitectures.Resolve(f);
         ScratchBuffer[] all = arch.GpuScratch(c).Where(s => s.Name == ScratchNames.Qkvz).ToArray();
-        Assert.Equal(2, all.Length);
+        Assert.Equal(3, all.Length); // the DeltaNet's q|k|v|z, the gated attention's [q | gate], the stacked q|k|v
         ScratchBuffer union = Assert.Single(ScratchBuffer.Union(all));
         Assert.Equal(all.Max(s => s.Bytes(16, 0)), union.Bytes(16, 0));
     }

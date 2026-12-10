@@ -320,12 +320,21 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
         using GpuBuffer ob = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o");
         int maxSlots = 4096;
         using GpuBuffer pb = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(maxSlots, hd), GpuBufferKind.Device, "partials");
+        // The prologue reading Q from another buffer (a stacked projection) writes the same bits as in place.
+        using GpuBuffer qIn = Buffer<float>(gpu, q, "q in");
+        using GpuBuffer qOut = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "q out");
+        using GpuBuffer kc2 = Buffer<ushort>(gpu, kCache, "kc2");
+        using GpuBuffer vc2 = Buffer<ushort>(gpu, vCache, "vc2");
+        kernels.QkNormRope(qOut, kb, vb, nb, rb, kc2, vc2, n, pos0, nHead, nKv, hd, eps, roundQ, qIn: qIn);
         kernels.QkNormRope(qb, kb, vb, nb, rb, kcb, vcb, n, pos0, nHead, nKv, hd, eps, roundQ);
         kernels.Attention(qb, kcb, vcb, ob, pb, maxSlots, n, pos0, nHead, nKv, hd);
         float[] got = Read(gpu, ob, n * qDim);
         ushort[] gotK = gpu.Readback<ushort>(kcb, slots * kvDim);
         ushort[] gotV = gpu.Readback<ushort>(vcb, slots * kvDim);
         float[] gotQ = gpu.Readback<float>(qb, n * qDim);
+        Assert.Equal(gotQ.Select(BitConverter.SingleToInt32Bits), gpu.Readback<float>(qOut, n * qDim).Select(BitConverter.SingleToInt32Bits));
+        Assert.Equal(gotK, gpu.Readback<ushort>(kc2, slots * kvDim));
+        Assert.Equal(gotV, gpu.Readback<ushort>(vc2, slots * kvDim));
 
         // CPU reference.
         fixed (float* pq = q, pk = k, pn = norms, pr = rope)

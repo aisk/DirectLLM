@@ -18,6 +18,10 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _qkNorm;
     private readonly GpuWeight _wq, _wk, _wv, _wo;
+
+    /// <summary>[q | gate], k and v stacked by rows when they share a type: a one-token step projects them in one
+    /// matvec, each row as before, and the prologue reads K and V from the stack; other batches use the parts.</summary>
+    private readonly GpuWeight? _stack;
     private readonly GpuQsaIndexer? _qsa;
     private readonly GpuBuffer _qg;
 
@@ -34,13 +38,28 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
         string p = $"blk.{layer}.";
         int nEmbd = c.EmbeddingLength;
         _qkNorm = backend.UploadVectors(f, p + "attn_qk_norm", c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight");
-        _wq = GpuWeight.Upload(backend, f, p + "attn_q.weight", nEmbd, 2 * c.QDim);
-        _wk = GpuWeight.Upload(backend, f, p + "attn_k.weight", nEmbd, c.KvDim);
-        _wv = GpuWeight.Upload(backend, f, p + "attn_v.weight", nEmbd, c.KvDim);
+        if (Stacks(f, c, p))
+        {
+            GpuWeight stack = GpuWeight.UploadRows(backend, f, p + "attn_q+k+v", nEmbd,
+                [p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight"], [2 * c.QDim, c.KvDim, c.KvDim]);
+            _stack = stack;
+            _wq = stack.RowRange(0, 2 * c.QDim);
+            _wk = stack.RowRange(2 * c.QDim, c.KvDim);
+            _wv = stack.RowRange(2 * c.QDim + c.KvDim, c.KvDim);
+        }
+        else
+        {
+            _wq = GpuWeight.Upload(backend, f, p + "attn_q.weight", nEmbd, 2 * c.QDim);
+            _wk = GpuWeight.Upload(backend, f, p + "attn_k.weight", nEmbd, c.KvDim);
+            _wv = GpuWeight.Upload(backend, f, p + "attn_v.weight", nEmbd, c.KvDim);
+        }
         _wo = GpuWeight.Upload(backend, f, p + "attn_output.weight", c.QDim, nEmbd);
         _qsa = qsa?.Invoke();
         _qg = backend.Scratch[ScratchNames.Qkvz];
     }
+
+    private static bool Stacks(GgufFile f, ModelConfig c, string p) =>
+        GpuWeight.CanStackRows(f, c.EmbeddingLength, p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight");
 
     /// <summary>Throws when the GPU attention kernels do not cover the head dim (64, 128 or 256).</summary>
     public static void CheckShapes(ModelConfig c)
@@ -56,12 +75,14 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
     public static BlockManifest Manifest(GgufFile f, ModelConfig c, int layer)
     {
         string p = $"blk.{layer}.";
-        return BlockManifest.Of(8,
+        bool stack = Stacks(f, c, p);
+        WeightSpec[] qkv = stack
+            ? [WeightSpec.StackedMatrix(f, p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight")]
+            : [WeightSpec.Matrix(f, p + "attn_q.weight"), WeightSpec.Matrix(f, p + "attn_k.weight"), WeightSpec.Matrix(f, p + "attn_v.weight")];
+        return BlockManifest.Of(stack ? 6 : 8,
         [
             WeightSpec.Vectors(c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight"),
-            WeightSpec.Matrix(f, p + "attn_q.weight"),
-            WeightSpec.Matrix(f, p + "attn_k.weight"),
-            WeightSpec.Matrix(f, p + "attn_v.weight"),
+            .. qkv,
             WeightSpec.Matrix(f, p + "attn_output.weight"),
         ], () => CheckShapes(c));
     }
@@ -69,7 +90,7 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
     /// <summary>Scratch: the attention buffers (<see cref="GpuAttnBlock.Scratch"/>) and the [q | gate] projection
     /// (<see cref="ScratchNames.Qkvz"/>, shared with the Gated DeltaNet).</summary>
     public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
-        GpuAttnBlock.Scratch(c).Append(ScratchBuffer.PerToken(ScratchNames.Qkvz, 2 * c.QDim));
+        GpuAttnBlock.Scratch(c).Append(ScratchBuffer.PerToken(ScratchNames.Qkvz, 2 * c.QDim + 2 * c.KvDim));
 
     /// <summary>VRAM of one session's state: the KV cache, with the indexer keys under a QSA key selector.</summary>
     public static ulong SessionBytes(ModelConfig c, int contextSize, bool qsa) =>
@@ -107,10 +128,21 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
         int pos0 = ctx.Pos0;
         GpuBuffer qg = _qg;
         GpuBufferRange rope = b.RopeTable(ctx, n, kv.Capacity);
-        _wq.MatMul(k, input, n, qg);
-        _wk.MatMul(k, input, n, b.K);
-        _wv.MatMul(k, input, n, b.V);
-        k.GatedQkNormRope(qg, b.Q, b.K, b.V, _qkNorm, rope, kv.K, kv.V, n, pos0, c.HeadCount, c.HeadCountKv,
+        GpuBufferRange kIn = b.K, vIn = b.V;
+        if (n == 1 && _stack is { } stack)
+        {
+            // [q | gate | k | v] of the one token: the prologue reads all three from the stack.
+            stack.MatMul(k, input, 1, qg);
+            kIn = qg.Slice((ulong)(2 * c.QDim) * 4);
+            vIn = qg.Slice((ulong)(2 * c.QDim + c.KvDim) * 4);
+        }
+        else
+        {
+            _wq.MatMul(k, input, n, qg);
+            _wk.MatMul(k, input, n, b.K);
+            _wv.MatMul(k, input, n, b.V);
+        }
+        k.GatedQkNormRope(qg, b.Q, kIn, vIn, _qkNorm, rope, kv.K, kv.V, n, pos0, c.HeadCount, c.HeadCountKv,
             c.HeadDim, c.RopeDims, c.RmsEps, b.Attention.RoundsQuery(n));
         if (_qsa is not null && _qsa.Select(input, n, pos0, (GpuQsaKvLayer)ctx.Kv[Layer], rope))
         {
