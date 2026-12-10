@@ -56,4 +56,48 @@ public sealed class ConversationStore(string directory)
             File.Delete(path);
         }
     }
+
+    /// <summary>The folder of the conversations' images.</summary>
+    public string ImagesDirectory => Path.Combine(Directory, "images");
+
+    /// <summary>The full path of an image of <see cref="StoredMessage.Images"/>.</summary>
+    public string ImagePath(string name) => Path.Combine(ImagesDirectory, Path.GetFileName(name));
+
+    /// <summary>Stores an image file's bytes under a name made from their hash (the same image is stored once) and
+    /// returns the name. <paramref name="extension"/>: ".png", ".jpg" and the like.</summary>
+    public string SaveImage(byte[] bytes, string extension)
+    {
+        string ext = extension.StartsWith('.') ? extension.ToLowerInvariant() : "." + extension.ToLowerInvariant();
+        string name = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))[..32] + ext;
+        string path = ImagePath(name);
+        if (!File.Exists(path))
+        {
+            System.IO.Directory.CreateDirectory(ImagesDirectory);
+            AtomicFile.WriteAllBytes(path, bytes);
+        }
+        return name;
+    }
+
+    /// <summary>Deletes the images not named in <paramref name="used"/>.</summary>
+    public void PruneImages(IEnumerable<string> used)
+    {
+        if (!System.IO.Directory.Exists(ImagesDirectory))
+        {
+            return;
+        }
+        var keep = new HashSet<string>(used, StringComparer.OrdinalIgnoreCase);
+        foreach (string file in System.IO.Directory.EnumerateFiles(ImagesDirectory))
+        {
+            if (!keep.Contains(Path.GetFileName(file)))
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+    }
 }

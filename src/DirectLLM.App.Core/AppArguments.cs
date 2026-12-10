@@ -29,6 +29,9 @@ public sealed record AppArguments
     /// <summary>A message to send in a new conversation once the window shows (screenshots).</summary>
     public string? Send { get; init; }
 
+    /// <summary>An image to attach to <see cref="Send"/>'s message (screenshots).</summary>
+    public string? Attach { get; init; }
+
     /// <summary>Open the settings page once the window shows (screenshots).</summary>
     public bool Settings { get; init; }
 
@@ -69,6 +72,9 @@ public sealed record AppArguments
                     break;
                 case "--settings":
                     a = a with { Settings = true };
+                    break;
+                case "--attach":
+                    a = a with { Attach = Next() };
                     break;
                 case "--send":
                     a = a with { Send = Next() };

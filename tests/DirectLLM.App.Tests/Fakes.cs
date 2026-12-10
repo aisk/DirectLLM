@@ -121,6 +121,10 @@ internal sealed class FakeEngineHost : IEngineHost
             yield return new ChatEvent.Loading(ModelPath ?? "");
             await LoadAsync(ct);
         }
+        if (request.Messages.Any(m => m.Images.Count > 0) && OptionsFor?.Invoke(ModelPath ?? "").Mmproj is null)
+        {
+            throw new ImageInputException("Fake can see images with its vision file.", ModelPath, needsMmproj: true);
+        }
         yield return new ChatEvent.Started();
         int n = 0;
         bool stopped = false;

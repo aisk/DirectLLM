@@ -9,16 +9,34 @@ using DirectLLM.App.Storage;
 using DirectLLM.Hosting;
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
+using DirectLLM.Vision;
 
 namespace DirectLLM.App.ViewModels;
+
+/// <summary>An image of a message, or one attached to the input box.</summary>
+public sealed partial class ImageViewModel(string name, string path, Action<ImageViewModel>? remove = null)
+{
+    /// <summary>The file name in the store (<see cref="StoredMessage.Images"/>).</summary>
+    public string Name { get; } = name;
+
+    public string Path { get; } = path;
+
+    public Uri Uri { get; } = new(System.IO.Path.GetFullPath(path));
+
+    public bool CanRemove => remove is not null;
+
+    [RelayCommand]
+    private void Remove() => remove?.Invoke(this);
+}
 
 /// <summary>One message in the transcript. An answer streams into <see cref="Text"/> and <see cref="Reasoning"/>;
 /// the thinking part shows collapsed under "Thought for N s".</summary>
 public sealed partial class MessageViewModel : ObservableObject
 {
-    public MessageViewModel(StoredMessage stored)
+    public MessageViewModel(StoredMessage stored, Func<string, string>? imagePath = null)
     {
         Stored = stored;
+        Images = stored.Images?.Select(n => new ImageViewModel(n, imagePath?.Invoke(n) ?? n)).ToArray() ?? [];
         Text = stored.Content;
         Reasoning = stored.Reasoning ?? "";
         Stats = stored.Stats;
@@ -29,6 +47,10 @@ public sealed partial class MessageViewModel : ObservableObject
     public StoredMessage Stored { get; }
     public bool IsUser => Stored.Role == "user";
     public bool IsAssistant => !IsUser;
+
+    public IReadOnlyList<ImageViewModel> Images { get; }
+    public bool HasImages => Images.Count > 0;
+    public bool HasUserText => IsUser && Text.Length > 0;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasText))]
@@ -74,6 +96,10 @@ public sealed partial class MessageViewModel : ObservableObject
 
     public bool HasError => Error is not null;
 
+    /// <summary>The answer failed for want of the model's mmproj: offer to choose one.</summary>
+    [ObservableProperty]
+    public partial bool CanChooseMmproj { get; set; }
+
     [ObservableProperty]
     public partial bool IsStreaming { get; set; }
 
@@ -115,18 +141,34 @@ public sealed partial class ChatViewModel : ObservableObject
     private readonly IEngineHost _host;
     private readonly ShellViewModel _shell;
     private readonly IClock _clock;
+    private readonly ConversationStore? _store;
+    private readonly IDialogs? _dialogs;
     private CancellationTokenSource? _turn;
 
-    public ChatViewModel(Conversation conversation, IEngineHost host, ShellViewModel shell, IClock? clock = null)
+    /// <summary>The most images one message takes.</summary>
+    public const int MaxImages = 8;
+
+    /// <summary>The image files Attach offers.</summary>
+    public static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"];
+
+    public ChatViewModel(Conversation conversation, IEngineHost host, ShellViewModel shell, IClock? clock = null,
+        ConversationStore? store = null, IDialogs? dialogs = null)
     {
         Conversation = conversation;
         _host = host;
         _shell = shell;
         _clock = clock ?? SystemClock.Instance;
+        _store = store;
+        _dialogs = dialogs;
         foreach (StoredMessage m in conversation.Messages)
         {
-            Messages.Add(new MessageViewModel(m));
+            Messages.Add(new MessageViewModel(m, ImagePath));
         }
+        Attachments.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasAttachments));
+            SendCommand.NotifyCanExecuteChanged();
+        };
         Effort = EffortChoice.From(conversation.Reasoning);
         _shell.PropertyChanged += (_, e) =>
         {
@@ -187,19 +229,99 @@ public sealed partial class ChatViewModel : ObservableObject
 
     public string Title => Conversation.Title;
 
-    private bool CanSend() => !IsBusy && _shell.HasModel && !string.IsNullOrWhiteSpace(Input);
+    private string ImagePath(string name) => _store?.ImagePath(name) ?? name;
+
+    /// <summary>Images attached to the next message.</summary>
+    public ObservableCollection<ImageViewModel> Attachments { get; } = [];
+
+    public bool HasAttachments => Attachments.Count > 0;
+
+    /// <summary>The store names of <see cref="Attachments"/> (kept when other conversations' images are pruned).</summary>
+    public IEnumerable<string> PendingImages => Attachments.Select(a => a.Name);
+
+    /// <summary>Why the last image could not be attached, or null.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAttachError))]
+    public partial string? AttachError { get; set; }
+
+    public bool HasAttachError => AttachError is not null;
+
+    public bool CanAttach => _store is not null;
+
+    /// <summary>Attaches an image file chosen in the file picker.</summary>
+    [RelayCommand]
+    private async Task AttachAsync()
+    {
+        if (_dialogs is null || await _dialogs.PickFileAsync(ImageExtensions) is not { } path)
+        {
+            return;
+        }
+        byte[] bytes;
+        try
+        {
+            bytes = await File.ReadAllBytesAsync(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            AttachError = $"Cannot read {System.IO.Path.GetFileName(path)}: {e.Message}";
+            return;
+        }
+        AddImage(bytes, System.IO.Path.GetExtension(path));
+    }
+
+    /// <summary>Attaches an image from its file bytes (a pasted bitmap comes as PNG). False, with
+    /// <see cref="AttachError"/> set, when it does not decode or the message has <see cref="MaxImages"/> already.</summary>
+    public bool AddImage(byte[] bytes, string extension)
+    {
+        if (_store is null)
+        {
+            return false;
+        }
+        if (Attachments.Count >= MaxImages)
+        {
+            AttachError = $"A message takes at most {MaxImages} images.";
+            return false;
+        }
+        try
+        {
+            _ = ImageData.Decode(bytes);
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException or ArgumentException)
+        {
+            AttachError = $"Not an image DirectLLM can read: {e.Message}";
+            return false;
+        }
+        string name;
+        try
+        {
+            name = _store.SaveImage(bytes, extension.Length > 0 ? extension : ".png");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            AttachError = $"Cannot store the image: {e.Message}";
+            return false;
+        }
+        AttachError = null;
+        Attachments.Add(new ImageViewModel(name, _store.ImagePath(name), a => Attachments.Remove(a)));
+        return true;
+    }
+
+    private bool CanSend() => !IsBusy && _shell.HasModel && (!string.IsNullOrWhiteSpace(Input) || Attachments.Count > 0);
 
     [RelayCommand(CanExecute = nameof(CanSend))]
     private async Task SendAsync()
     {
         string text = Input.Trim();
         Input = "";
-        var user = new StoredMessage { Role = "user", Content = text, Time = _clock.Now };
+        List<string>? images = Attachments.Count > 0 ? [.. Attachments.Select(a => a.Name)] : null;
+        Attachments.Clear();
+        AttachError = null;
+        var user = new StoredMessage { Role = "user", Content = text, Images = images, Time = _clock.Now };
         Conversation.Messages.Add(user);
-        Messages.Add(new MessageViewModel(user));
+        Messages.Add(new MessageViewModel(user, ImagePath));
         if (!Conversation.TitleSet && Conversation.Messages.Count(m => m.Role == "user") == 1)
         {
-            Conversation.Title = Conversation.TitleFrom(text);
+            Conversation.Title = Conversation.TitleFrom(text.Length > 0 ? text : "Image");
             OnPropertyChanged(nameof(Title));
         }
         Touch();
@@ -222,6 +344,36 @@ public sealed partial class ChatViewModel : ObservableObject
         await AnswerAsync();
     }
 
+    /// <summary>Chooses the mmproj file for the model in use after an answer failed for want of one, then answers
+    /// again with it.</summary>
+    [RelayCommand]
+    private async Task ChooseMmprojAsync(MessageViewModel? failed)
+    {
+        if (_dialogs is null || _shell.ModelPath is not { } model || IsBusy)
+        {
+            return;
+        }
+        if (await _dialogs.PickFileAsync(".gguf") is not { } mmproj)
+        {
+            return;
+        }
+        if (MmprojCheck.Problem(model, mmproj) is { } problem)
+        {
+            if (failed is not null)
+            {
+                failed.Error = problem;
+            }
+            return;
+        }
+        _shell.Settings.Mmproj[model] = mmproj;
+        _shell.Save();
+        await _host.UnloadAsync(); // the next turn loads the model with it
+        if (failed is not null && Messages.Count > 0 && Messages[^1] == failed)
+        {
+            await RegenerateAsync();
+        }
+    }
+
     private void Touch()
     {
         Conversation.Updated = _clock.Now;
@@ -231,10 +383,6 @@ public sealed partial class ChatViewModel : ObservableObject
     /// <summary>Streams an answer to the conversation so far.</summary>
     private async Task AnswerAsync()
     {
-        IReadOnlyList<ChatMessage> history = Conversation.Messages
-            .Where(m => m.Role == "user" || m.Content.Length > 0) // not an answer that failed or stopped before any text
-            .Select(m => new ChatMessage(m.Role, m.Content))
-            .ToArray();
         var stored = new StoredMessage
         {
             Role = "assistant", Time = _clock.Now,
@@ -250,12 +398,13 @@ public sealed partial class ChatViewModel : ObservableObject
         long? thinkStart = null;
         long? firstPiece = null;
         int pieces = 0;
+        bool finished = false;
         void Flush()
         {
             answer.Text = text.ToString();
             answer.Reasoning = reasoning.ToString();
             sinceFlush.Restart();
-            if (firstPiece is { } t0 && pieces > 1 && Stopwatch.GetElapsedTime(t0).TotalSeconds is > 0.25 and var s)
+            if (!finished && firstPiece is { } t0 && pieces > 1 && Stopwatch.GetElapsedTime(t0).TotalSeconds is > 0.25 and var s)
             {
                 // A piece is about one token; the finished answer reports the exact figure.
                 _shell.Status.ReportSpeed((pieces - 1) / s, live: true);
@@ -263,6 +412,7 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         try
         {
+            IReadOnlyList<ChatMessage> history = History();
             await foreach (ChatEvent e in _host.ChatAsync(new ChatTurnRequest(history, Effort.Effort), _turn.Token))
             {
                 switch (e)
@@ -305,6 +455,7 @@ public sealed partial class ChatViewModel : ObservableObject
                         }
                         break;
                     case ChatEvent.Finished f:
+                        finished = true;
                         answer.Stats = StatsText(f.Stats, f.Stopped);
                         _shell.Status.ReportSpeed(f.Stats.DecodeTokensPerSecond, live: false);
                         if (!f.Stopped && _shell.ModelPath is { } path)
@@ -318,6 +469,13 @@ public sealed partial class ChatViewModel : ObservableObject
         catch (OperationCanceledException) when (_turn.IsCancellationRequested)
         {
             answer.Stats ??= "stopped";
+        }
+        catch (ImageInputException ex)
+        {
+            answer.Error = ex.NeedsMmproj
+                ? ex.Message + " Choose the mmproj file for it (from the model's Hugging Face repository: mmproj-*.gguf)."
+                : ex.Message;
+            answer.CanChooseMmproj = ex.NeedsMmproj && _dialogs is not null;
         }
         catch (Exception ex)
         {
@@ -342,6 +500,29 @@ public sealed partial class ChatViewModel : ObservableObject
             Touch();
         }
     }
+
+    /// <summary>The conversation for the model: answers that failed or stopped before any text left out, images
+    /// read from the store.</summary>
+    private ChatMessage[] History() => Conversation.Messages
+        .Where(m => m.Role == "user" || m.Content.Length > 0)
+        .Select(m =>
+        {
+            if (m.Role != "user" || m.Images is not { Count: > 0 } images)
+            {
+                return new ChatMessage(m.Role, m.Content);
+            }
+            var parts = new List<ChatPart>();
+            foreach (string name in images)
+            {
+                parts.Add(ImageData.Load(ImagePath(name)));
+            }
+            if (m.Content.Length > 0)
+            {
+                parts.Add(m.Content);
+            }
+            return ChatMessage.User(parts);
+        })
+        .ToArray();
 
     internal static string StatsText(GenerationStats s, bool stopped)
     {
