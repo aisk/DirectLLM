@@ -1,0 +1,147 @@
+using System.CommandLine;
+using System.Globalization;
+using System.Text;
+using DirectLLM.Cpu;
+using DirectLLM.Model;
+using DirectLLM.Runtime;
+
+namespace DirectLLM.Cli.Commands;
+
+/// <summary><c>dllm dev ctxbench</c>: prefill and decode speed as the context fills. One ascending pass over real
+/// text: prefill up to each fill point (timed per segment and in total), decode there, continue from the session's
+/// tokens (the decoded ones included) to the next point.</summary>
+internal static class CtxBenchCommand
+{
+    public static Command Create()
+    {
+        var text = new Option<string[]>("--text")
+        {
+            Description = "Text to fill the context with: files, or directories whose *.md and *.txt files are read in path order (repeatable)",
+            Required = true,
+            AllowMultipleArgumentsPerToken = true,
+        };
+        var points = new Option<string>("--points")
+        {
+            Description = "Fill points in tokens, comma-separated (K = 1024); points past the context are dropped",
+            DefaultValueFactory = _ => "1K,4K,8K,16K,32K",
+        };
+        var decode = new Option<int>("--decode") { Description = "Tokens to decode at each point", DefaultValueFactory = _ => 64 };
+        var cmd = new Command("ctxbench", "Prefill and decode tok/s as the context fills (model x context matrix)")
+        {
+            CliOptions.Model, text, points, decode, CliOptions.Threads, CliOptions.Ctx,
+        };
+        CliOptions.WithLoadOptions(cmd);
+        cmd.SetAction((r, ct) =>
+        {
+            int[] fill = ParsePoints(r.GetValue(points)!);
+            int nDecode = Math.Max(1, r.GetValue(decode));
+            TuningOptions tuning = CliOptions.ToTuning(r);
+            if (tuning.Profile != ProfileMode.Off)
+            {
+                CpuProfiler.Enabled = true;
+            }
+            // Room for the last point, its decode and the decoded tokens of the earlier points.
+            ContextSize ctx = r.GetValue(CliOptions.Ctx);
+            if (ctx.IsAuto)
+            {
+                ctx = ContextSize.Tokens(fill[^1] + (fill.Length + 1) * (nDecode + 8));
+            }
+            using Engine engine = CommandSupport.LoadEngineQuietly(r, ctx);
+            string corpus = ReadText(r.GetValue(text)!);
+            List<int> all = engine.Tokenizer.Encode(corpus, false);
+            Console.Error.WriteLine($"text: {corpus.Length} chars, {all.Count} tokens");
+            using Session session = engine.CreateSession();
+            var sampling = SamplingOptions.Greedy;
+            var prompt = new List<int>();
+            int textPos = 0;
+            double prefillTotal = 0;
+            int prefillTokens = 0;
+            Console.WriteLine("| Context | Segment | Prefill tok/s (segment) | Prefill tok/s (all) | Decode tok/s | Decoded | Expert hits |");
+            Console.WriteLine("|---|---|---|---|---|---|---|");
+            foreach (int point in fill)
+            {
+                if (point + nDecode + 1 > engine.ContextSize)
+                {
+                    Console.Error.WriteLine($"{point}: past the context {engine.ContextSize}, skipped");
+                    continue;
+                }
+                prompt.Clear();
+                prompt.AddRange(session.Tokens);
+                int segment = point - prompt.Count;
+                if (segment <= 0)
+                {
+                    continue;
+                }
+                if (textPos + segment > all.Count)
+                {
+                    Console.Error.WriteLine($"{point}: the text has {all.Count} tokens, not enough; stopping");
+                    break;
+                }
+                prompt.AddRange(all.Skip(textPos).Take(segment));
+                textPos += segment;
+                CpuProfiler.Reset();
+                bool first = true;
+                string? prefillProfile = null;
+                foreach (TokenPiece _ in session.Generate(prompt, sampling,
+                             new GenerationOptions { MaxTokens = nDecode, RenderSpecial = true }, ct))
+                {
+                    if (first && CpuProfiler.Enabled)
+                    {
+                        prefillProfile = CpuProfiler.Report();
+                        CpuProfiler.Reset();
+                    }
+                    first = false;
+                }
+                GenerationStats s = session.LastStats;
+                int decoded = s.DecodeEvals;
+                prefillTotal += s.PrefillSeconds;
+                prefillTokens += s.PromptTokens - s.ReusedTokens;
+                string hits = s.DecodeExperts is { } e && e.Hits + e.Misses > 0
+                    ? string.Create(CultureInfo.InvariantCulture, $"{e.HitRate:P1}")
+                    : "-";
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"| {Fmt(point)} | {s.PromptTokens - s.ReusedTokens} | {s.PrefillTokensPerSecond:F0} | {prefillTokens / prefillTotal:F0} | {s.DecodeTokensPerSecond:F1} | {decoded} | {hits} |"));
+                if (CpuProfiler.Enabled)
+                {
+                    Console.Error.WriteLine($"profile at {Fmt(point)}, prefill:");
+                    Console.Error.WriteLine(prefillProfile);
+                    Console.Error.WriteLine($"profile at {Fmt(point)}, decode:");
+                    Console.Error.WriteLine(CpuProfiler.Report());
+                }
+            }
+            return Task.FromResult(0);
+        });
+        return cmd;
+    }
+
+    private static string Fmt(int tokens) =>
+        tokens % 1024 == 0 ? $"{tokens / 1024}K" : tokens.ToString(CultureInfo.InvariantCulture);
+
+    internal static int[] ParsePoints(string s)
+    {
+        int[] points = s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(p => ContextSize.Parse(p).Value ?? throw new ArgumentException($"--points: '{p}' is not a token count"))
+            .Distinct().Order().ToArray();
+        return points.Length > 0 ? points : throw new ArgumentException("--points: no fill point");
+    }
+
+    /// <summary>The files and the *.md / *.txt files of the directories, in path order, joined by blank lines.</summary>
+    internal static string ReadText(IEnumerable<string> paths)
+    {
+        var sb = new StringBuilder();
+        foreach (string path in paths)
+        {
+            IEnumerable<string> files = Directory.Exists(path)
+                ? Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
+                    .Where(f => f.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+                    .Order(StringComparer.Ordinal)
+                : [path];
+            foreach (string f in files)
+            {
+                sb.Append(File.ReadAllText(f)).Append("\n\n");
+            }
+        }
+        return sb.ToString();
+    }
+}

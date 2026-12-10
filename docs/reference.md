@@ -77,7 +77,9 @@ dllm dev memory   [--probe-gib N] [--watch S] [--device gpu:N]     # the memory 
 dllm dev hog      --gib G [--seconds S] [--device gpu:N]           # hold G GiB of VRAM in a second process until killed (pressure tests)
 dllm dev catalog  src/DirectLLM.Models/catalog-sources.json --out src/DirectLLM.Models/catalog.json   # build the catalog from the Hub API
 dllm dev catalog  --verify src/DirectLLM.Models/catalog.json       # check every entry's files, sizes and SHA-256 against the Hub
+dllm dev ctxbench -m model.gguf --text docs [--points 1K,4K,8K,16K,32K] [--decode 64]   # prefill and decode tok/s as the context fills
 ```
+`ctxbench` fills one session with real text (`--text`: files, or directories whose `*.md` and `*.txt` files are read in path order) up to each fill point, then decodes `--decode` tokens greedily there and continues from the session's tokens. It prints a Markdown row per point: the segment prefilled, its prefill tok/s and the average from 0, the decode tok/s and the decode expert hit rate. The context defaults to the last point plus room for the decoded tokens; it takes the load options (`--debug dml-attention=off`, `--debug profile=all` for a section profile of each point's prefill and decode).
 
 The chat (`dllm run` without `-p`):
 ```
@@ -191,7 +193,7 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `gpu-frame-spin-us` | N | 500 | microseconds to spin on a frame fence before blocking |
 | `gpu-layers-per-submit` | N | 4 | layers recorded per GPU submission for batches under 16 tokens |
 | `gpu-compute-units` | auto / N | auto | compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes; auto: from a table of known adapters, else 60 |
-| `profile` | off / cpu / all | off | dllm run: section timing after the reply; all adds per-kernel GPU regions (their barriers serialize the GPU) |
+| `profile` | off / cpu / all | off | dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU) |
 | `trace` | on / off | off | dllm run: print the hidden-state checksums of every block |
 | `show-top` | N | 0 | dllm run -p: print the top N candidates after the prompt |
 | `memory-governor` | on / off | on | the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on |

@@ -13,10 +13,10 @@ internal static class CommandSupport
 {
     /// <summary>Loads the model with a "Loading …" status line on a terminal and the engine's notes dropped (warnings
     /// and memory governor actions kept), then prints a short summary: the model, where it runs, the memory it takes.</summary>
-    public static Engine LoadEngineQuietly(ParseResult r)
+    public static Engine LoadEngineQuietly(ParseResult r, ContextSize? contextSize = null)
     {
         string path = r.GetValue(CliOptions.Model)!;
-        AutoCalibration.Ensure(CliOptions.ToEngineOptions(r), path, Console.Error.WriteLine);
+        AutoCalibration.Ensure(CliOptions.ToEngineOptions(r, contextSize), path, Console.Error.WriteLine);
         var status = new StatusLine(Console.Error, Terminal.StderrColour);
         status.Show($"Loading {Path.GetFileName(path)}…");
         var sw = Stopwatch.StartNew();
@@ -24,7 +24,7 @@ internal static class CommandSupport
         try
         {
             // Placement and upload details are for --verbose; warnings and the memory governor's actions still matter.
-            engine = Engine.Load(path, CliOptions.ToEngineOptions(r) with
+            engine = Engine.Load(path, CliOptions.ToEngineOptions(r, contextSize) with
             {
                 Log = line =>
                 {

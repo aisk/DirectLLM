@@ -11,6 +11,17 @@ public class CliParseTests
     private static ParseResult Parse(string line) => Program.BuildRoot().Parse(line);
 
     [Fact]
+    public void CtxBenchParsesItsFillPoints()
+    {
+        ParseResult r = Parse("dev ctxbench -m model.gguf --text docs --points 32K,1K,4096 --decode 16 --debug dml-attention=off");
+        Assert.Empty(r.Errors);
+        Assert.Equal([1024, 4096, 32768], CtxBenchCommand.ParsePoints("32K,1K,4096,1K"));
+        Assert.Throws<ArgumentException>(() => CtxBenchCommand.ParsePoints("auto"));
+        Assert.Throws<ArgumentException>(() => CtxBenchCommand.ParsePoints(","));
+        Assert.NotEmpty(Parse("dev ctxbench -m model.gguf").Errors); // --text is required
+    }
+
+    [Fact]
     public void RunWithoutPromptIsInteractive()
     {
         ParseResult r = Parse("run -m model.gguf --system terse");
