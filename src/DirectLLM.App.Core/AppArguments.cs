@@ -1,0 +1,72 @@
+namespace DirectLLM.App;
+
+/// <summary>The app's command line. None of it is for users; it serves the smoke test, the screenshots and
+/// development.</summary>
+public sealed record AppArguments
+{
+    /// <summary>Show the window, run one layout pass, then exit with 0 (or non-zero on an unhandled exception or a
+    /// binding failure).</summary>
+    public bool Smoke { get; init; }
+
+    /// <summary>How long <see cref="Smoke"/> keeps the window open.</summary>
+    public TimeSpan SmokeDuration { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>The app-data folder instead of <c>%LOCALAPPDATA%\DirectLLM</c> (tests and screenshots).</summary>
+    public string? DataDir { get; init; }
+
+    /// <summary>The models folder instead of the settings' one (tests and screenshots).</summary>
+    public string? ModelsDir { get; init; }
+
+    /// <summary>A GGUF to make the model in use at start (nothing is loaded).</summary>
+    public string? Use { get; init; }
+
+    /// <summary>A message to send in a new conversation once the window shows (screenshots).</summary>
+    public string? Send { get; init; }
+
+    /// <summary>Window size in device-independent pixels (screenshots).</summary>
+    public (int Width, int Height)? Size { get; init; }
+
+    public static AppArguments Parse(IReadOnlyList<string> args)
+    {
+        var a = new AppArguments();
+        for (int i = 0; i < args.Count; i++)
+        {
+            string Next() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
+            switch (args[i])
+            {
+                case "--smoke":
+                    a = a with { Smoke = true };
+                    if (i + 1 < args.Count && double.TryParse(args[i + 1], System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out double seconds))
+                    {
+                        a = a with { SmokeDuration = TimeSpan.FromSeconds(seconds) };
+                        i++;
+                    }
+                    break;
+                case "--data-dir":
+                    a = a with { DataDir = Next() };
+                    break;
+                case "--models-dir":
+                    a = a with { ModelsDir = Next() };
+                    break;
+                case "--use":
+                    a = a with { Use = Next() };
+                    break;
+                case "--send":
+                    a = a with { Send = Next() };
+                    break;
+                case "--size":
+                    string[] parts = Next().Split('x');
+                    if (parts.Length != 2 || !int.TryParse(parts[0], out int w) || !int.TryParse(parts[1], out int h) || w <= 0 || h <= 0)
+                    {
+                        throw new ArgumentException("--size takes WIDTHxHEIGHT");
+                    }
+                    a = a with { Size = (w, h) };
+                    break;
+                default:
+                    throw new ArgumentException($"Unknown argument {args[i]}");
+            }
+        }
+        return a;
+    }
+}
