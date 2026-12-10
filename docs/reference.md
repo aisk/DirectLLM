@@ -73,8 +73,8 @@ Developer tools, hidden from `dllm --help` (`dllm dev` lists them):
 dllm dev keys     [--markdown]                                     # the debug keys of --debug key=value and DLLM_DEBUG
 dllm dev tokenize -m model.gguf -p "text" [--ids] [--no-parse-special]
 dllm dev parity   -m model.gguf --kl-base file [--chunks N]          # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
-dllm dev memory   [--probe-gib N] [--watch S] [--device gpu:N]     # the memory signals (DXGI, PDH, D3DKMT, RAM); with --probe-gib, N 1 GiB buffers and their read bandwidth
-dllm dev hog      --gib G [--seconds S] [--device gpu:N]           # hold G GiB of VRAM in a second process until killed (pressure tests)
+dllm dev memory   [--probe-gib N] [--elastic K] [--watch S] [--device gpu:N]   # the memory signals (DXGI, PDH, D3DKMT, RAM); with --probe-gib, N 1 GiB buffers and their read bandwidth, the last K at the expert cache's residency priority
+dllm dev hog      [--gib G] [--ram-gib R] [--seconds S] [--device gpu:N]     # hold G GiB of VRAM and/or R GiB of RAM (capped to leave 4 GiB available) in a second process until Enter, killed or S seconds (pressure tests)
 dllm dev catalog  src/DirectLLM.Models/catalog-sources.json --out src/DirectLLM.Models/catalog.json   # build the catalog from the Hub API
 dllm dev catalog  --verify src/DirectLLM.Models/catalog.json       # check every entry's files, sizes and SHA-256 against the Hub
 dllm dev ctxbench -m model.gguf --text docs [--points 1K,4K,8K,16K,32K] [--decode 64]   # prefill and decode tok/s as the context fills
@@ -112,9 +112,9 @@ Memory reporting:
   ```
   memory: DXGI 12.9/14.9 GiB budget, non-local 0.1 GiB; adapter 13.4/16.0 GiB used by all processes (2.5 GiB physically free); ours 12.9 GiB dedicated + 0.1 GiB shared; demoted 0.0 GiB; RAM 23.2/31.9 GiB free, commit headroom 14.6 GiB, working set 1.0 GiB
   memory: expert cache 12/12 pages (12119/12119 MiB), last probe 459 456 469 490 496 496 503 468 497 496 496 493 GB/s
-  memory: governor on (RAM, DXGI, PDH, D3DKMT), 1 checks, 0 pages released (0 MiB)
+  memory: governor on (RAM, DXGI, PDH, D3DKMT, budget events), 1 checks, 0 units released (0 MiB), 0 grown (0 MiB)
   ```
-  `ours ... shared` and `demoted` rise when Windows moves our buffers to system memory; the probe line gives each expert-cache page's read bandwidth (`-` = dropped). Each governor action is logged as it happens: `memory: dropped expert cache pages 2,3 (2.0 GiB in system memory; D3DKMT reports 2.0 GiB demoted to system memory (+1.2 GiB); 3.5 GiB of VRAM held by other processes); 9/12 pages left`.
+  `ours ... shared` and `demoted` rise when Windows moves our buffers to system memory; the probe line gives each expert-cache page's read bandwidth (`-` = dropped). Each governor action is logged as it happens: `memory: dropped expert cache pages 2,3 (2.0 GiB in system memory; D3DKMT reports 2.0 GiB demoted to system memory (+1.2 GiB); 3.5 GiB of VRAM held by other processes); 9/12 pages left`, `memory: grew expert cache by page 2 (1.0 GiB; 7.9 GiB free); 10/12 pages`, `memory: released 3.8 GiB of expert arena (RAM 4.2 GiB available, commit headroom 8.7 GiB, reserve 6.0 GiB); 1489/2807 slots`. With the RAM arena a fourth line gives its live slots. `/stats` adds the governor's last five actions (`memory: earlier: ...`).
 
 ## Options
 
@@ -200,7 +200,8 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `profile` | off / cpu / all | off | dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU) |
 | `trace` | on / off | off | dllm run: print the hidden-state checksums of every block |
 | `show-top` | N | 0 | dllm run -p: print the top N candidates after the prompt |
-| `memory-governor` | on / off | on | the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on |
+| `memory-governor` | on / off | on | the memory governor's actions at step boundaries (drops expert-cache pages found in system memory and grows them back once VRAM is free; shrinks and grows the RAM expert arena with free RAM); reporting stays on |
+| `ram-reserve` | size | 2G | RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with 4 GiB more free |
 | `kmt` | on / off | on | read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
 | `hc-fused` | on / off | on | Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches |
 
@@ -244,10 +245,11 @@ Defaults and behaviour:
   - `vram_budget`, `vram_usage`, `non_local_usage`: DXGI, this process (accounting: demoted buffers stay in `vram_usage`).
   - `adapter_dedicated_total`, `adapter_dedicated_used`, `physical_free`: the card, all processes (PDH).
   - `process_dedicated`, `process_shared`: this process (PDH; demoted buffers count as shared).
-  - `demoted`: bytes Windows demoted to system memory (D3DKMT); `demotion_detected`: that, or a probed page below the system-memory bandwidth.
+  - `demoted`: bytes Windows demoted to system memory (D3DKMT); `demoted_critical`: the part in the high priority classes (dense weights, KV; the expert-cache pages sit below normal priority); `demotion_detected`: `demoted`, or a probed page below the system-memory bandwidth.
   - `ram_available`, `ram_total`, `commit_available`, `working_set`.
-  - `sources` (the signals in use), `governor` (`on`/`off`), `checks` (read probes run), `pages_released`, `bytes_released`, `last_action`, `last_action_time`.
-  - `elastic`: per shrinkable item (the expert cache) `name`, `bytes`, `max_bytes`, `pages`, `live_pages`, `last_probe_gb_per_s` (per page; null = dropped or not probed).
+  - `sources` (the signals in use), `governor` (`on`/`off`), `checks` (read probes run), `pages_released` (units: pages or arena slots), `bytes_released`, `units_grown`, `bytes_grown`, `failed_grows`, `last_action`, `last_action_time`.
+  - `elastic`: per elastic item (the expert cache, the RAM expert arena) `name`, `tier` (`vram`/`ram`), `bytes`, `max_bytes`, `pages`, `live_pages` (units: pages or slots), `last_probe_gb_per_s` (per page; null = dropped or not probed).
+  - `events`: the governor's last 32 actions, oldest first: `seq` (from 1 per model; a poller keeps the last it saw), `time`, `kind` (`shrink`, `grow`, `grow_failed`, `warning`), `item` (null for a warning), `bytes`, `live_units`, `units`, `message` (the log line).
 
 Structured output (chat and text completions):
 - **Request.** `response_format`: `{"type": "text"}` (default), `{"type": "json_object"}` (any JSON object), `{"type": "json_schema", "json_schema": {"name", "schema", "strict"}}`; llama.cpp's top-level `json_schema` also works. It cannot be combined with `tools` (unless `tool_choice` is `"none"`). An invalid or unsupported schema is a 400 with code `unsupported_schema`.
