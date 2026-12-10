@@ -69,7 +69,7 @@ public static class DebugKeys
             { Apply = (t, v) => t with { GpuLayersPerSubmit = Int(v, 1) } },
         new("gpu-compute-units", "auto / N", "auto", "compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes; auto: from a table of known adapters, else 60")
             { Apply = (t, v) => t with { GpuComputeUnits = Auto(v) ? null : Int(v, 1) } },
-        new("profile", "off / cpu / all", "off", "dllm run: section timing after the reply; all adds per-kernel GPU regions (their barriers serialize the GPU)")
+        new("profile", "off / cpu / all", "off", "dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU)")
             { Apply = (t, v) => t with { Profile = Flag(v) is { } on ? (on ? ProfileMode.All : ProfileMode.Off) : Choice(v, ("cpu", ProfileMode.Cpu), ("all", ProfileMode.All)) }, IsFlag = true },
         new("trace", "on / off", "off", "dllm run: print the hidden-state checksums of every block")
             { Apply = (t, v) => t with { Trace = Bool(v) }, IsFlag = true },

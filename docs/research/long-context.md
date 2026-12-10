@@ -289,3 +289,43 @@ Items are sized for one agent each. "Gate" is what must hold before the item cou
 | LC-4.3 | **Optional, Qwen3 only:** context shift (K re-rotation) and YaRN (3.7, 3.9), both opt-in | Parity against llama.cpp with the same flags |
 
 Order of value on the dev machine: LC-0.1 and LC-0.2 (without them every number in this document is a fit), LC-1.1 (a few lines, frees slots today), LC-1.2 with LC-1.3, LC-2.1, LC-2.2, LC-4.1, LC-3.1, LC-3.2.
+
+## 5. Results (2026-12-10, second pass)
+LC-0.1 (the matrix), LC-0.2 (the needle and DirectML tests), LC-0.3 (b: Qwen4 decode), LC-1.2 with LC-1.3 (the attention term and `--context auto` on it) and LC-2.1 (grouped decode attention) are done. RX 6800, Ryzen 7 5700X, 32 GB; one model loaded at a time.
+
+### 5.1 The benchmark: `dllm dev ctxbench`
+`dllm dev ctxbench -m model --text docs` fills one session with this repository's `docs/*.md` (real prose and tables, 217K tokens with Qwen3's tokenizer), prefills up to each fill point, decodes 64 or 128 tokens greedily there and continues from the session's tokens. It prints per point the prefilled segment's tok/s, the average from 0 and the decode tok/s (with the decode expert hit rate). The context is the last point plus room for the decoded tokens; the planner chooses everything else, as `dllm run` would. One run per model and binary; the A/B pairs were built the same way (Release, copied side by side) and alternated.
+
+Caveats: another agent's tests used the GPU and CPU at times during these runs. One 30B pair was thrown out for that (8K decode at 4.7 tok/s); the 30B numbers below are two alternated pairs with 128 decoded tokens, which agreed within 4%. The first prefill of a MoE model after boot reads the experts from the SSD (Qwen3-30B 1K: 39 tok/s cold, 288 warm), so the first fill point is not comparable across runs.
+
+### 5.2 The matrix
+Prefill: average tok/s from 0 to the point. Decode: tok/s at the point. "Before" is master fbb4628; "after" adds the grouped decode attention (5.4), which changes no other path.
+
+| Model | | 1K | 4K | 8K | 16K | 32K | 64K |
+|---|---|---|---|---|---|---|---|
+| Qwen3-8B (dense, 36 KV layers) | prefill before / after | 490 / 677 | 536 / 586 | 467 / 488 | 341 / 348 | 218 / 219 | - (40K trained) |
+| | decode before / after | 70.2 / 75.2 | 57.6 / 70.8 | 46.9 / 64.8 | 33.8 / 53.0 | 21.5 / 42.0 | - |
+| Qwen3-30B-A3B (MoE, 48 KV layers) | prefill before / after | - | 248 / 400 | 176 / 388 | 107 / 322 | 59 / 224 | - |
+| | decode before / after | - | 46.6 / 58.6 | 39.6 / 57.0 | 29.5 / 58.6 | 18.6 / 44.4 | - |
+| Qwen3.5-35B-A3B (hybrid, 10 KV layers) | prefill before / after | 290 / 296 | 394 / 407 | 403 / 410 | 375 / 378 | 312 / 314 | 233 / 233 |
+| | decode before / after | 50.0 / 50.8 | 49.7 / 53.2 | 45.0 / 50.6 | 43.4 / 53.4 | 34.0 / 46.3 | 25.8 / 41.5 |
+| Qwen4-35B-A3B (hybrid, 10 QSA layers) | prefill before / after | 256 / 268 | 342 / 347 | 368 / 371 | 381 / 382 | 382 / 381 | 373 / 373 |
+| | decode before / after | 39.7 / 40.2 | 42.8 / 45.5 | 40.1 / 43.5 | 44.8 / 47.3 | 37.4 / 39.5 | 39.0 / 38.9 |
+
+- **Qwen3-8B** reproduces the fit of section 2.1 (21.5 tok/s at 32K, the fit said 21). Prefill at 8K-32K runs on DirectML attention in both columns; at 1K (below its 1536-key threshold) the own kernel prefills 38% faster with the grouped kernel. With `--debug dml-attention=off` the grouped own kernel prefills as fast as DirectML or faster (32K: 228 against 219 average), so at these lengths the DirectML reservation no longer buys anything on 8B (a follow-up for LC-1.4/LC-2.2).
+- **Qwen3-30B-A3B** plans no DirectML attention at a 33K context (its reservation would cost expert slots), so its long prefill ran on the own kernel: the grouped kernel lifts the 32K average from 59 to 224 tok/s. Decode with grouped attention stays near 58 tok/s up to 16K (the experts dominate) and drops to 44 at 32K.
+- **Qwen3.5-35B-A3B** keeps KV in 10 of its 40 layers, so its decode falls more slowly than Qwen3's, but it falls: 50 → 26 tok/s from 1K to 64K, the per-head kernel reading each KV row for 8 query heads. With grouped attention it holds 50-53 tok/s to 16K and 41.5 at 64K. Its prefill (DirectML attention from 1536 keys) is unchanged. The first run after loading another model reads the experts its decode misses from the SSD (decode 3-12% slower at every point, prefill 31 tok/s at 1K); "before" is a warm run, taken after an "after" run.
+- **Qwen4-35B-A3B** prefills at 370-380 tok/s from 8K to 64K and decodes at 37-47 tok/s at every length: QSA caps the attention at 2051 selected rows. The grouped kernel changes its decode little (+0-6%; the sparse layers already read a bounded set). Its decode follows the expert hit rate of the point, not the context (5.3).
+
+### 5.3 Qwen4 decode past 2K (LC-0.3 b)
+Decode by fill point, Qwen4-35B-A3B, two warm runs (master / grouped attention), with the decode expert hit rate:
+
+| | 1K | 2K | 4K | 8K | 11K | 16K | 32K | 64K |
+|---|---|---|---|---|---|---|---|---|
+| decode tok/s | 39.7 / 40.2 | 47.4 / 48.9 | 42.8 / 45.5 | 40.1 / 43.5 | 43.5 / 43.5 | 44.8 / 47.3 | 37.4 / 39.5 | 39.0 / 38.9 |
+| expert hits | 84% | 92% | 89% | 83-88% | 86-88% | 90% | 82% | 82% |
+
+The drop is not the attention. With `--debug profile=all` at 2K and 11K (64 decoded tokens each) the attention-side kernels (`attention.sparse`, `qsa_query`, `qsa_score`, `qsa_select`, `qsa_store`) take 0.66 and 0.76 ms per token for all 10 QSA layers, and 1.0 ms at 32K (`qsa_select` grows with the pooled keys): 0.1 ms per token from 2K to 11K. The expert misses grow instead: CPU expert calls 1005 → 1487 per 64 tokens, `moe.cpu-experts` +0.9 ms and the GPU's wait on the route +1.6 ms per token. Decode tracks the hit rate across the whole matrix (16K, at 90%, decodes faster than 4K and 8K), and the hit rate depends on what the text at that point routes to, not on its length. The 52 → 40 tok/s seen before (52 at 2K of chat, 40 after an 11K prompt) is the same effect: the long prompt's experts take the cache slots that the short chat's decode had to itself. So past 2K Qwen4's decode is flat, as QSA promises, up to the expert cache's hit rate; that is a matter for the expert cache, not for the attention.
+
+
+
