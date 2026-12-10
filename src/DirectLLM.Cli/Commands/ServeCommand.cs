@@ -20,15 +20,18 @@ internal static class ServeCommand
         };
         var maxQueue = new Option<int>("--max-queue") { Description = "Requests that may wait before 503", DefaultValueFactory = _ => 16 };
         var cors = new Option<bool>("--cors") { Description = "Allow cross-origin requests from any origin" };
+        var onDemand = new Option<bool>("--load-on-demand")
+        {
+            Description = "Listen at once and load the model on the first request that needs it (/health and /v1/models never load it)",
+        };
         var cmd = new Command("serve", "OpenAI-compatible HTTP server; the sampling and thinking flags are defaults each request can override")
         {
-            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, CliOptions.Threads, CliOptions.Ctx,
+            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, onDemand, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithLoadOptions(cmd);
         cmd.SetAction(async (r, ct) =>
         {
-            using Engine engine = CommandSupport.LoadEngine(r);
             DirectLlmServerOptions options = ToServerOptions(r) with
             {
                 Host = r.GetValue(host)!,
@@ -39,6 +42,17 @@ internal static class ServeCommand
                 MaxQueue = r.GetValue(maxQueue),
                 Cors = r.GetValue(cors),
             };
+            if (r.GetValue(onDemand))
+            {
+                string path = r.GetValue(CliOptions.Model)!;
+                using var source = new LazyEngineSource(Gguf.GgufFile.ModelName(path), _ => CommandSupport.LoadEngine(r));
+                await using (var lazy = new DirectLlmServer(source, options))
+                {
+                    await lazy.RunAsync(ct);
+                }
+                return 0;
+            }
+            using Engine engine = CommandSupport.LoadEngine(r);
             await using var server = new DirectLlmServer(engine, options);
             await server.RunAsync(ct);
             return 0;
