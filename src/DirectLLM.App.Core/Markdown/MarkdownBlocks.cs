@@ -111,6 +111,8 @@ public static class MarkdownBlocks
         {
             return [];
         }
+        // Code blocks keep their lines as written: one line ending, whatever the text came with.
+        text = text.ReplaceLineEndings("\n");
         MarkdownDocument doc = Markdig.Markdown.Parse(text, Pipeline);
         return Blocks(doc, text);
     }

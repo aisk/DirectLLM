@@ -44,6 +44,10 @@ internal sealed class FakeModelService(string folder) : IModelService
     }
 
     public void DeletePartial(DownloadRequest request) => Deleted.Add(request);
+
+    public DownloadRequest? Mmproj { get; set; }
+
+    public DownloadRequest? MmprojRequest(string modelPath) => Mmproj;
 }
 
 public class LandingViewModelTests

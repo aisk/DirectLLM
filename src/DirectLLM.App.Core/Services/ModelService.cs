@@ -55,6 +55,11 @@ public interface IModelService
 
     /// <summary>Deletes the <c>.part</c> files of a cancelled download.</summary>
     void DeletePartial(DownloadRequest request);
+
+    /// <summary>The download of the mmproj the catalog pins for the model at <paramref name="modelPath"/> (a catalog
+    /// file of that name and size), into the model's folder, where the engine finds it; null when the catalog has
+    /// none for it.</summary>
+    DownloadRequest? MmprojRequest(string modelPath);
 }
 
 /// <summary>The real <see cref="IModelService"/>: the catalog (the override file or the embedded one), the download
@@ -117,7 +122,29 @@ public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> end
         };
     }, ct);
 
-    public DownloadRequest Request(CatalogEntry entry) => entry.Request(CurrentLibrary);
+    /// <summary>A catalog download: the model and its mmproj, if it has one.</summary>
+    public DownloadRequest Request(CatalogEntry entry) => entry.Request(CurrentLibrary, withMmproj: true);
+
+    public DownloadRequest? MmprojRequest(string modelPath) => MmprojRequest(Catalog, modelPath);
+
+    internal static DownloadRequest? MmprojRequest(Catalog catalog, string modelPath)
+    {
+        long size;
+        try
+        {
+            size = new FileInfo(modelPath).Length;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+        string name = Path.GetFileName(modelPath);
+        CatalogEntry? entry = catalog.Entries.FirstOrDefault(e => e.Mmproj is not null && e.Files.Count == 1 &&
+            string.Equals(Path.GetFileName(e.Files[0].Path), name, StringComparison.OrdinalIgnoreCase) && e.Files[0].Size == size);
+        return entry is { Mmproj: { } m } && Path.GetDirectoryName(Path.GetFullPath(modelPath)) is { } dir
+            ? new DownloadRequest(entry.Repo, entry.Revision, [m.ToDownload()], dir)
+            : null;
+    }
 
     public long RemainingBytes(DownloadRequest request) => Downloader.RemainingBytes(request);
 

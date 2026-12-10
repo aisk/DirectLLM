@@ -83,10 +83,14 @@
                                 </StackPanel>
                                 <InfoBar Severity="Error" IsOpen="{x:Bind HasError, Mode=OneWay}" IsClosable="False"
                                          Title="The answer failed" Message="{x:Bind Error, Mode=OneWay}">
-                                    <InfoBar.ActionButton>
-                                        <Button Content="Choose the mmproj file…" Click="ChooseMmproj_Click" Tag="{x:Bind}"
-                                                Visibility="{x:Bind CanChooseMmproj, Mode=OneWay}" />
-                                    </InfoBar.ActionButton>
+                                    <InfoBar.Content>
+                                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,12">
+                                            <Button Content="{x:Bind MmprojDownloadText, Mode=OneWay}" Click="DownloadMmproj_Click" Tag="{x:Bind}"
+                                                    Style="{StaticResource AccentButtonStyle}" Visibility="{x:Bind CanDownloadMmproj, Mode=OneWay}" />
+                                            <Button Content="Choose the mmproj file…" Click="ChooseMmproj_Click" Tag="{x:Bind}"
+                                                    Visibility="{x:Bind CanChooseMmproj, Mode=OneWay}" />
+                                        </StackPanel>
+                                    </InfoBar.Content>
                                 </InfoBar>
                             </StackPanel>
                         </Grid>
