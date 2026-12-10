@@ -16,6 +16,8 @@ Every number in a PR comes from `scripts/bench.ps1`. It fixes the workload, the 
 | `chat` | `dllm run` with the script's fixed prompt (about 480 tokens), 128 greedy tokens, thinking off | prefill tok/s, decode tok/s | every comparison |
 | `ctx` | `dllm dev ctxbench --text docs/design.md --points 1K,4K,8K --decode 32` | prefill tok/s per segment and decode tok/s at each fill point | baseline, final confirmation, and any key that acts on long prompts |
 
+The script reads every number from dllm's JSON (`run --json`, `dev ctxbench --json`), never from the text lines.
+
 `ctx` reads `docs/design.md` of the checkout, so the commit in the environment table pins the text. Raise `-Points` to `1K,4K,8K,16K,32K` only when the change targets long context and the model's plan keeps its layers at that context.
 
 ## The sequence per model
