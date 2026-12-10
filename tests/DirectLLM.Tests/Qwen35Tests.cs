@@ -396,7 +396,7 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output)
         Assert.True(c.IsHybrid);
         Assert.Equal(24, c.LayerCount); // block_count 25 minus the MTP layer
         Assert.Equal(64, c.RopeDims);
-        Assert.Equal(Enumerable.Range(0, 24).Select(i => (i + 1) % 4 != 0), c.Linear!.RecurrentLayers);
+        Assert.Equal(Enumerable.Range(0, 24).Select(i => (i + 1) % 4 != 0).Append(false), c.Linear!.RecurrentLayers);
         Assert.Equal(ChatTemplateKind.Qwen35, engine.ChatTemplateKind);
         Assert.Equal("qwen35", engine.Tokenizer.PreTokenizer);
     }

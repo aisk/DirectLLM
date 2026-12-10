@@ -29,7 +29,7 @@ public sealed record Qwen4Config
     /// <summary>attention.indexer.top_k: cells kept per token (a multiple of <see cref="CompressRatio"/>).</summary>
     public int IndexerTopK { get; init; }
 
-    /// <summary>attention.compress_ratios per trunk layer: the pool size on QSA layers, 0 elsewhere.</summary>
+    /// <summary>attention.compress_ratios per layer (trunk and MTP layers): the pool size on QSA layers, 0 elsewhere.</summary>
     public required int[] CompressRatios { get; init; }
 
     /// <summary>The pool size shared by the QSA layers (0: none).</summary>
@@ -71,13 +71,15 @@ public sealed record Qwen4Config
     /// 4), so a batch that ends at position 2050 still runs dense.</summary>
     public int SparseFrom => (TopPools + 1) * CompressRatio - 1;
 
-    public static Qwen4Config FromGguf(GgufFile f, string arch, int layers)
+    /// <summary>Reads the Qwen4 settings for <paramref name="layers"/> trunk layers and <paramref name="nextn"/> MTP
+    /// layers after them (the per-layer compress ratios cover both).</summary>
+    public static Qwen4Config FromGguf(GgufFile f, string arch, int layers, int nextn = 0)
     {
         string p = arch + ".";
-        int[] ratios = new int[layers];
+        int[] ratios = new int[layers + nextn];
         if (IntArray(f, p + "attention.compress_ratios") is { } r)
         {
-            for (int i = 0; i < layers && i < r.Length; i++)
+            for (int i = 0; i < ratios.Length && i < r.Length; i++)
             {
                 ratios[i] = checked((int)r[i]);
             }

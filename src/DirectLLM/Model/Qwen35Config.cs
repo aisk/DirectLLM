@@ -24,7 +24,8 @@ public sealed record LinearAttentionConfig
     public required int ValueHeads { get; init; }
 
     /// <summary>attention.recurrent_layers (or every layer but each full_attention_interval-th one): true for the
-    /// Gated DeltaNet layers.</summary>
+    /// Gated DeltaNet layers. Covers the trunk and the MTP layers after it (<see cref="ModelConfig.NextnLayers"/>),
+    /// which are full attention unless the array says otherwise.</summary>
     public required bool[] RecurrentLayers { get; init; }
 
     public int KeyDim => KeyHeads * HeadDim;
@@ -41,8 +42,9 @@ public sealed record LinearAttentionConfig
 
     public bool IsRecurrent(int layer) => RecurrentLayers[layer];
 
-    /// <summary>Reads the hybrid hyperparameters for <paramref name="layers"/> trunk layers (MTP layers excluded).</summary>
-    public static LinearAttentionConfig FromGguf(GgufFile f, string arch, int layers)
+    /// <summary>Reads the hybrid hyperparameters for <paramref name="layers"/> trunk layers and
+    /// <paramref name="nextn"/> MTP layers after them.</summary>
+    public static LinearAttentionConfig FromGguf(GgufFile f, string arch, int layers, int nextn = 0)
     {
         string p = arch + ".";
         int dInner = f.GetInt32(p + "ssm.inner_size");
@@ -52,7 +54,7 @@ public sealed record LinearAttentionConfig
             HeadDim = f.GetInt32(p + "ssm.state_size"),
             KeyHeads = f.GetInt32(p + "ssm.group_count"),
             ValueHeads = f.GetInt32(p + "ssm.time_step_rank"),
-            RecurrentLayers = ReadRecurrentLayers(f, p, layers),
+            RecurrentLayers = ReadRecurrentLayers(f, p, layers, nextn),
         };
         if (c.ConvKernel < 2 || c.HeadDim <= 0 || c.HeadDim % 8 != 0 || c.KeyHeads <= 0 || c.ValueHeads <= 0 ||
             c.ValueHeads % c.KeyHeads != 0)
@@ -67,16 +69,16 @@ public sealed record LinearAttentionConfig
         return c;
     }
 
-    private static bool[] ReadRecurrentLayers(GgufFile f, string p, int layers)
+    private static bool[] ReadRecurrentLayers(GgufFile f, string p, int layers, int nextn)
     {
-        var r = new bool[layers];
+        var r = new bool[layers + nextn];
         if (f.GetArrayOrDefault<bool>(p + "attention.recurrent_layers") is { } flags)
         {
             if (flags.Length < layers)
             {
                 throw new InvalidDataException($"attention.recurrent_layers has {flags.Length} entries, expected {layers}");
             }
-            Array.Copy(flags, r, layers);
+            Array.Copy(flags, r, Math.Min(flags.Length, r.Length));
             return r;
         }
         int interval = f.GetInt32OrDefault(p + "full_attention_interval", 4);

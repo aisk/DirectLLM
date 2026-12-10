@@ -75,12 +75,14 @@ public sealed class Transformer : IDisposable
     /// <summary>Runs <paramref name="tokens"/> at positions [kv.Length, kv.Length + n) and appends them to the cache.
     /// Returns logits of the last token [vocab], or of every token [n x vocab] when <paramref name="allLogits"/>.
     /// If it throws (or is cancelled) part-way, the chunks completed so far stay in the cache (kv.Length counts
-    /// them) and no recorded device work is left behind.</summary>
-    public float[] Forward(ReadOnlySpan<int> tokens, KvCache kv, bool allLogits = false, CancellationToken ct = default)
+    /// them) and no recorded device work is left behind. <paramref name="sink"/> receives the final hidden state of
+    /// each chunk (<see cref="IHiddenSink"/>).</summary>
+    public float[] Forward(ReadOnlySpan<int> tokens, KvCache kv, bool allLogits = false, CancellationToken ct = default,
+        IHiddenSink? sink = null)
     {
         CheckInput(tokens, kv);
         float[] logits = new float[(allLogits ? tokens.Length : 1) * (long)Config.VocabSize];
-        ForwardInto(tokens, kv, logits, allLogits, ct);
+        ForwardInto(tokens, kv, logits, allLogits, ct, sink: sink);
         return logits;
     }
 
@@ -90,9 +92,12 @@ public sealed class Transformer : IDisposable
     /// <paramref name="decode"/> marks a generation step: recurrent layers take no checkpoint after it (prompt chunks
     /// always do, whatever their size), and cancellation is only checked before it starts, so a cancelled generation
     /// keeps every token it evaluated (a step stopped part-way would roll the recurrent state back to the last
-    /// checkpoint, the end of the prompt). Prompt chunks are also cancelled between layers.</summary>
+    /// checkpoint, the end of the prompt). Prompt chunks are also cancelled between layers.
+    ///
+    /// <paramref name="sink"/>, when given, receives each chunk's hidden state after the last layer and before the
+    /// head (a multi-token-prediction draft head's input); without one nothing is copied.</summary>
     public void ForwardInto(ReadOnlySpan<int> tokens, KvCache kv, Span<float> logits, bool allLogits = false,
-        CancellationToken ct = default, bool decode = false)
+        CancellationToken ct = default, bool decode = false, IHiddenSink? sink = null)
     {
         CheckInput(tokens, kv);
         int vocab = Config.VocabSize;
@@ -123,6 +128,7 @@ public sealed class Transformer : IDisposable
                     Trace?.Invoke($"l_out-{layer}", _hidden);
                 }
 
+                sink?.Accept(_hidden, ctx.Pos0);
                 bool last = done + n == tokens.Length;
                 if (allLogits)
                 {

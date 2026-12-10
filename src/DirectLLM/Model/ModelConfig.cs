@@ -8,7 +8,17 @@ public sealed record ModelConfig
 {
     public required string Architecture { get; init; }
     public required string Name { get; init; }
+    /// <summary>Trunk layers: the ones a forward pass runs (block_count - nextn_predict_layers).</summary>
     public required int LayerCount { get; init; }
+
+    /// <summary>nextn_predict_layers: multi-token-prediction (MTP) layers stored after the trunk, as blocks
+    /// blk.{LayerCount}.. with their own nextn.* tensors (eh_proj, enorm, hnorm, ...). The forward pass does not run
+    /// them; the per-layer kinds (<see cref="LinearAttentionConfig.IsRecurrent"/>, <see cref="Qwen4Config.IsQsa"/>)
+    /// cover them, so their blocks can be built at their own index.</summary>
+    public int NextnLayers { get; init; }
+
+    /// <summary>Every block in the file: the trunk and the MTP layers.</summary>
+    public int BlockCount => LayerCount + NextnLayers;
     public required int ContextLength { get; init; }
     public required int EmbeddingLength { get; init; }
     public required int FeedForwardLength { get; init; }
@@ -67,13 +77,15 @@ public sealed record ModelConfig
         int nFf = f.GetInt32OrDefault(p + "feed_forward_length", 0);
         int vocab = f.GetArrayOrDefault<string>("tokenizer.ggml.tokens")?.Length
             ?? checked((int)f.GetTensor("token_embd.weight").Ne(1));
-        // Multi-token-prediction layers (Qwen3.5's nextn block) follow the trunk; they are not run.
-        int layers = f.GetInt32(p + "block_count") - f.GetInt32OrDefault(p + "nextn_predict_layers", 0);
+        // Multi-token-prediction layers (the nextn blocks) follow the trunk; the forward pass does not run them.
+        int nextn = f.GetInt32OrDefault(p + "nextn_predict_layers", 0);
+        int layers = f.GetInt32(p + "block_count") - nextn;
         return new ModelConfig
         {
             Architecture = arch,
             Name = f.GetStringOrDefault("general.name", System.IO.Path.GetFileNameWithoutExtension(f.Path))!,
             LayerCount = layers,
+            NextnLayers = nextn,
             ContextLength = f.GetInt32OrDefault(p + "context_length", 4096),
             EmbeddingLength = nEmbd,
             FeedForwardLength = nFf,
