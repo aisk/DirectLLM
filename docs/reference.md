@@ -23,6 +23,7 @@ Some tests need more than the build. Those skip, with a reason, when the machine
 | `Gpu` | a hardware D3D12 adapter, and `DLLM_NO_GPU` not set to 1 |
 | `Model` | GGUF test models in `DLLM_MODELS_DIR` (default `d:\downloads`): the files listed in `tests/DirectLLM.Tests/TestSupport/TestModels.cs` (Qwen3 0.6B/8B/30B-A3B, Qwen3.5 0.8B/9B/35B-A3B, Qwen4-35B-A3B, the generated tiny Qwen4 models) |
 | `Slow` | `DLLM_SLOW_TESTS=1` (8B/30B/35B parity, the 8K-context prefill, the 3072-token tiny Qwen4 parity that holds 3 GB of logits, a 30B device-loss recovery; several minutes) |
+| `Network` | the Hugging Face Hub (or `HF_ENDPOINT`): the catalog's files, sizes and SHA-256 against the API, and a 4-byte range read; no model is downloaded |
 
 The tiny Qwen4 models (random weights; 31 MB for the CPU ones, 185-476 MB for the GPU-sized ones, so they are not in the repository) are built by a script; without them every Qwen4 model test skips with a reason that names it:
 ```
@@ -50,7 +51,22 @@ dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY]
 dllm plan      -m model.gguf [--vram-limit 6G] [--ram-limit 16G]     # placement and estimated speed, without loading weights
 dllm inspect   -m model.gguf [--all]
 dllm calibrate [-m model.gguf] [--device gpu:N]                    # measure the cost model again; with -m also the SSD holding the model
+dllm recommend [--all] [--dir D]                                    # the catalog's models for this PC: two picks, estimated speed and fit
+dllm pull      <id|owner/repo[:QUANT]|URL> [--quant Q] [--dir D]    # download a model (resumable, SHA-256 checked)
 ```
+
+`-m` takes a GGUF path (any shard of a split model: `-00001-of-00003.gguf` and its siblings load as one model), a catalog id (`qwen3-8b-q4_k_m`) or a repository pulled into the download folder (`Qwen/Qwen3-8B-GGUF`, `Qwen/Qwen3-8B-GGUF:Q8_0`); a known model that is not downloaded is an error that names the `dllm pull` to run.
+
+**Models.** The catalog (`src/DirectLLM.Models/catalog.json`, embedded; `%LOCALAPPDATA%\DirectLLM\catalog.json` overrides it when valid) lists GGUFs the engine supports, each pinned to a commit with its files' sizes and SHA-256, and a reduced copy of each file's GGUF header (string arrays such as the vocabulary emptied, about 10-30 KB compressed) so the planner can plan a model that is not on disk.
+- `dllm recommend` plans every catalog model on this PC (dedicated VRAM, RAM minus max(4 GiB, a quarter), the calibrated cost model, the folder's free space and SSD/HDD) and prints two picks: **Most capable**, the highest-ranked model whose estimate times 0.8 is at least 5 tok/s, and **Best experience**, the highest-ranked whose estimate times 0.8 is at least 25 tok/s and that reads no disk per token; one line when both are the same model. Models that do not fit the disk (size + 2 GiB), and plans that read the disk per token on an HDD, are left out; when nothing reaches 5 tok/s the smallest model is shown with its estimate. Without a calibration the estimates are marked rough. The table lists the models at 5 tok/s and above (`--all`: all of them).
+  ```
+  This PC: AMD Radeon RX 6800, 16.0 GB VRAM | 31.9 GB RAM | C:\Users\me\DirectLLM\models: 22.3 GB free
+  Recommended:     Qwen3-30B-A3B Q4_K_M  (qwen3-30b-a3b-q4_k_m)
+                   17.3 GB download, est. 72 tok/s; GPU, experts partly in RAM; no disk reads while writing
+  ```
+- `dllm pull` takes a catalog id, a repository (`owner/repo`, `owner/repo:QUANT`, or `--quant`; without a quant the repository's only GGUF or its `Q4_K_M`) or a `huggingface.co`/`hf.co` URL (`/tree/REV`, `/blob/REV/FILE`, `/resolve/REV/FILE`). A repository that matches a catalog entry gets the entry's pinned commit; any other is resolved to its current commit, its architecture checked from its header (a few MiB read), and noted as not from the catalog. Shards (`-0000N-of-0000M`) download as one model; projector (`mmproj`) and draft-head (`mtp-`) files are left out.
+  - Files go to `--dir` (default `%USERPROFILE%\DirectLLM\models`) under `owner\repo\`, first as `FILE.part` with a `FILE.part.json` naming the repository, commit, size and hash. Ctrl+C pauses: the next `dllm pull` resumes with an HTTP range (a part of another commit starts over). Dropped connections, expired links and 429/5xx are retried with backoff (8 attempts). The free space (size + 1 GiB) is checked first; the SHA-256 is checked against the Hub's LFS hash before the file gets its name. A status line shows the bytes, speed and time left; the model's path goes to stdout.
+  - `HF_ENDPOINT` (or `--endpoint`) selects a mirror; `HF_TOKEN` (or `--token`) is sent to the endpoint only, never to the CDN it redirects to, for gated repositories. Requests carry only `User-Agent: DirectLLM/<version>`.
 
 Developer tools, hidden from `dllm --help` (`dllm dev` lists them):
 ```
@@ -59,6 +75,8 @@ dllm dev tokenize -m model.gguf -p "text" [--ids] [--no-parse-special]
 dllm dev parity   -m model.gguf --kl-base file [--chunks N]          # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
 dllm dev memory   [--probe-gib N] [--watch S] [--device gpu:N]     # the memory signals (DXGI, PDH, D3DKMT, RAM); with --probe-gib, N 1 GiB buffers and their read bandwidth
 dllm dev hog      --gib G [--seconds S] [--device gpu:N]           # hold G GiB of VRAM in a second process until killed (pressure tests)
+dllm dev catalog  src/DirectLLM.Models/catalog-sources.json --out src/DirectLLM.Models/catalog.json   # build the catalog from the Hub API
+dllm dev catalog  --verify src/DirectLLM.Models/catalog.json       # check every entry's files, sizes and SHA-256 against the Hub
 ```
 
 The chat (`dllm run` without `-p`):
@@ -104,7 +122,7 @@ The options say what to run and within what limits; the planner and the calibrat
 
 | Option | Meaning |
 |---|---|
-| `-m`, `--model PATH` | The GGUF model. |
+| `-m`, `--model MODEL` | The GGUF model: a file (any shard of a split model), a catalog id or a pulled repository (see [Commands](#commands)). |
 | `-c`, `--context auto\|max\|N` | Context per session, in tokens (`8192`, `32K`). Default `auto`: the largest context from 4096 up to the model's trained length, at most 32768, whose plan keeps the GPU layers, the output head, the expert mode and DirectML attention of the plan at 4096 and whose estimated decode speed stays within 10% of it (on the CPU: whose KV cache fits in a quarter of the free RAM). `max`: the model's trained length. `N`: a requirement; above the trained length it is clamped, with a warning. The context is fixed when the model loads; a device rebuild keeps it. |
 | `--device auto\|cpu\|gpu\|gpu:N` | Where to run. `auto` picks the GPU when there is one, and for MoE models only when the plan says it is faster; `gpu:N` is DXGI adapter N (high-performance order), `gpu` the first hardware adapter. With `cpu`, `plan` prints the CPU-only plan. |
 | `--vram-limit SIZE` | VRAM to use at most (`6G`, `512M`). The plan takes the smaller of this and what is free; the memory governor only shrinks below the plan, so the limit holds while running. Unlike `--debug hog-vram`, it occupies nothing. |
@@ -186,6 +204,8 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 |---|---|
 | `DLLM_API_KEY` | `dllm serve`: bearer token when `--api-key` is not given. |
 | `DLLM_DEBUG` | Debug keys for every command, `key=value,...` (see [Debug keys](#debug-keys)). |
+| `HF_ENDPOINT` | `dllm pull`: the Hugging Face endpoint (a mirror) when `--endpoint` is not given; default `https://huggingface.co`. |
+| `HF_TOKEN` | `dllm pull`: access token for gated repositories when `--token` is not given. |
 
 Tests only (`tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
 
@@ -244,7 +264,7 @@ using var session = engine.CreateSession();
 await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
-`EngineOptions` holds the goals and limits, as the CLI options: `Context` (`ContextSize.Auto` by default, `ContextSize.Max`, or a count; an `int` converts), `Device` and `AdapterIndex`, `VramLimit`, `RamLimit`, `Threads`, `Sessions` (KV reserved for that many sessions), `Speculative`. `EngineOptions.Tuning` (`TuningOptions`) holds the mechanism overrides, one property per debug key; its defaults leave every decision to the planner, and `DebugKeys.Apply` fills it from `key=value` strings. `engine.ContextSize` is the context the load resolved. `Engine.Plan(path, options)` returns the plan without loading the weights.
+`EngineOptions` holds the goals and limits, as the CLI options: `Context` (`ContextSize.Auto` by default, `ContextSize.Max`, or a count; an `int` converts), `Device` and `AdapterIndex`, `VramLimit`, `RamLimit`, `Threads`, `Sessions` (KV reserved for that many sessions), `Speculative`. `EngineOptions.Tuning` (`TuningOptions`) holds the mechanism overrides, one property per debug key; its defaults leave every decision to the planner, and `DebugKeys.Apply` fills it from `key=value` strings. `engine.ContextSize` is the context the load resolved. `Engine.Plan(path, options)` returns the plan without loading the weights; `Engine.Plan(file, hardware, options)` plans a `GgufFile` (also a header-only one, `GgufFile.FromHeaders`) on given hardware without probing it.
 
 ## Layout
 - `src/DirectLLM`: the engine.
@@ -256,6 +276,7 @@ await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoT
   - `Storage`: the host expert arena and unbuffered SSD reads.
   - `Tokenizer`: BPE and ChatML.
   - `Runtime`: engine, session, sampler, model builder and calibration (`Runtime/Planning`: the placement planner).
+- `src/DirectLLM.Models`: the Hugging Face client, downloader, catalog (`catalog.json`, built from `catalog-sources.json` by `dllm dev catalog`) and recommender.
 - `src/DirectLLM.Server`: the OpenAI-compatible server.
 - `src/DirectLLM.Cli`: `dllm`.
 - `tools/GpuSpike`: the phase 0 GPU measurements.

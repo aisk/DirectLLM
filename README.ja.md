@@ -75,11 +75,17 @@ RX 6800 16 GB、Ryzen 7 5700X、RAM 32 GB、SATA SSD の環境で、既定の配
 dotnet build -c Release
 set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 
+%DLLM% recommend                                            # which catalog models suit this PC, with estimated speed
+%DLLM% pull qwen3-30b-a3b-q4_k_m                            # download one (resumable, SHA-256 checked)
+%DLLM% run  -m qwen3-30b-a3b-q4_k_m                         # run it by catalog id, repository or file path
+%DLLM% pull unsloth/Qwen3.5-9B-GGUF:Q8_0                    # any supported GGUF repository on Hugging Face
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
 %DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
 %DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
 %DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI-compatible server
 ```
+
+`dllm recommend` はこの PC に合うモデルを 2 つ挙げます。5 tok/s 以上で動くなかで最も賢いものと、25 tok/s 以上で生成中にディスクを読まない快適なものです。`dllm pull` はモデルを `%USERPROFILE%\DirectLLM\models` に保存します（別の場所は `--dir`）。Ctrl+C で一時停止し、同じコマンドをもう一度実行すれば続きから再開します。保存したモデルは `-m` にカタログ ID やリポジトリ名を書くだけで使えます。分割 GGUF（`-00001-of-00003.gguf`）はどの分割ファイルを指定しても読み込めます。
 
 サーバーは OpenAI の公式クライアントからそのまま使えます。
 ```python

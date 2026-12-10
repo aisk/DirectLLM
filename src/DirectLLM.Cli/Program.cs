@@ -28,6 +28,8 @@ public static class Program
         root.Subcommands.Add(PlanCommand.Create());
         root.Subcommands.Add(InspectCommand.Create());
         root.Subcommands.Add(CalibrateCommand.Create());
+        root.Subcommands.Add(ModelCommands.Pull());
+        root.Subcommands.Add(ModelCommands.Recommend());
         root.Subcommands.Add(DevCommand.Create());
         return root;
     }

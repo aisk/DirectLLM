@@ -167,7 +167,30 @@ public class CliParseTests
         Assert.Empty(Parse("dev parity -m model.gguf --kl-base logits.bin").Errors);
         RootCommand root = Program.BuildRoot();
         Assert.True(root.Subcommands.Single(c => c.Name == "dev").Hidden);
-        Assert.Equal(["run", "serve", "plan", "inspect", "calibrate"], root.Subcommands.Where(c => !c.Hidden).Select(c => c.Name));
+        Assert.Equal(["run", "serve", "plan", "inspect", "calibrate", "pull", "recommend"], root.Subcommands.Where(c => !c.Hidden).Select(c => c.Name));
+        Assert.Empty(Parse("dev catalog sources.json --out catalog.json").Errors);
+    }
+
+    [Fact]
+    public void PullAndRecommendParse()
+    {
+        Assert.Empty(Parse("pull Qwen/Qwen3-8B-GGUF --quant Q8_0 --dir d:\\models").Errors);
+        Assert.Empty(Parse("pull qwen3-8b-q4_k_m").Errors);
+        Assert.NotEmpty(Parse("pull").Errors);
+        Assert.Empty(Parse("recommend --all").Errors);
+    }
+
+    [Fact]
+    public void ModelTakesAPathOrNamesThePullForAKnownModel()
+    {
+        Assert.Equal("model.gguf", Parse("plan -m model.gguf").GetValue(CliOptions.Model));
+        ParseResult r = Parse("plan -m no-such-catalog-entry-q9");
+        Assert.Empty(r.Errors); // unknown: a path, the load reports it
+        string id = DirectLLM.Models.Catalog.Embedded().Entries[0].Id;
+        if (new DirectLLM.Models.ModelLibrary().Find(DirectLLM.Models.Catalog.Embedded().Entries[0].Repo, null) is null)
+        {
+            Assert.Contains(Parse($"plan -m {id}").Errors, e => e.Message.Contains($"dllm pull {id}"));
+        }
     }
 
     [Fact]
