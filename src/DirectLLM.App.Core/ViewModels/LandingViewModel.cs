@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DirectLLM.App.Services;
+using DirectLLM.App.Storage;
 using DirectLLM.Models;
 
 namespace DirectLLM.App.ViewModels;
@@ -189,13 +190,22 @@ public sealed partial class LandingViewModel : ObservableObject
 {
     private readonly ShellViewModel _shell;
     private readonly IUiDispatcher _ui;
+    private readonly IDialogs? _dialogs;
+    private readonly bool _calibrateFirst;
+    private bool _calibrationTried;
     private LandingData? _data;
 
-    public LandingViewModel(IModelService models, ShellViewModel shell, IUiDispatcher ui)
+    /// <param name="calibrateFirst">Measure this PC before the first recommendation when it is not calibrated
+    /// (docs/research/gui-design.md 4.2); off for smoke runs and tests that do not test it.</param>
+    public LandingViewModel(IModelService models, ShellViewModel shell, IUiDispatcher ui, IDialogs? dialogs = null,
+        bool calibrateFirst = false)
     {
         Models = models;
         _shell = shell;
         _ui = ui;
+        _dialogs = dialogs;
+        _calibrateFirst = calibrateFirst;
+        ShowFolderOffer = !shell.Settings.ModelFoldersOffered && shell.Settings.ModelFolders.Count == 0;
         _shell.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(ShellViewModel.ModelPath))
@@ -256,6 +266,86 @@ public sealed partial class LandingViewModel : ObservableObject
     [ObservableProperty]
     public partial bool HasDownloads { get; private set; }
 
+    /// <summary>First run: "Add a folder with models you already have".</summary>
+    [ObservableProperty]
+    public partial bool ShowFolderOffer { get; private set; }
+
+    /// <summary>"Models from the download folder and D:\downloads".</summary>
+    [ObservableProperty]
+    public partial string FoldersText { get; private set; } = "";
+
+    /// <summary>Measuring this PC before recommending: the cards wait.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowPicks), nameof(CanCalibrate))]
+    public partial bool IsCalibrating { get; private set; }
+
+    /// <summary>Not calibrated and not measuring: the speeds are rough and "Calibrate this PC" is offered.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCalibrate))]
+    public partial bool IsRough { get; private set; }
+
+    public bool CanCalibrate => IsRough && !IsCalibrating;
+
+    public bool ShowPicks => !IsCalibrating;
+
+    /// <summary>Raised after a model folder was added here (the settings page shows the list).</summary>
+    public event Action? FoldersChanged;
+
+    /// <summary>Adds a folder with models already on this PC; they show in the library, and catalog models found
+    /// there count as installed (Use instead of Download).</summary>
+    [RelayCommand]
+    private async Task AddFolderAsync()
+    {
+        if (_dialogs is null || await _dialogs.PickFolderAsync() is not { } folder)
+        {
+            return;
+        }
+        AddFolder(folder);
+        await RefreshAsync();
+    }
+
+    internal void AddFolder(string folder)
+    {
+        AppSettings settings = _shell.Settings;
+        if (!settings.ModelFolders.Contains(folder, StringComparer.OrdinalIgnoreCase))
+        {
+            settings.ModelFolders.Add(folder);
+        }
+        settings.ModelFoldersOffered = true;
+        _shell.Save();
+        ShowFolderOffer = false;
+        FoldersChanged?.Invoke();
+    }
+
+    [RelayCommand]
+    private void DismissFolderOffer()
+    {
+        _shell.Settings.ModelFoldersOffered = true;
+        _shell.Save();
+        ShowFolderOffer = false;
+    }
+
+    /// <summary>Measures this PC (through the host's queue), then recommends again with measured speeds.</summary>
+    [RelayCommand]
+    public async Task CalibrateAsync()
+    {
+        _calibrationTried = true;
+        IsCalibrating = true;
+        CalibrationNote = "Measuring this PC before recommending a model (a few seconds)…";
+        try
+        {
+            await _shell.Host.CalibrateAsync();
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Error = $"Could not measure this PC: {e.Message}";
+        }
+        finally
+        {
+            IsCalibrating = false;
+        }
+        await RefreshAsync();
+    }
     /// <summary>Surveys this PC and fills the screen.</summary>
     [RelayCommand]
     public async Task RefreshAsync()
@@ -266,6 +356,12 @@ public sealed partial class LandingViewModel : ObservableObject
         {
             _data = await Models.SurveyAsync();
             Fill(_data);
+            if (!_data.Calibrated && _calibrateFirst && !_calibrationTried)
+            {
+                IsSurveying = false;
+                await CalibrateAsync();
+                return;
+            }
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -280,8 +376,15 @@ public sealed partial class LandingViewModel : ObservableObject
 
     private void Fill(LandingData data)
     {
-        SurveyLine = data.SurveyLine;
-        CalibrationNote = data.Calibrated ? null : "Speeds are rough estimates until this PC is calibrated (a few seconds, on the first load).";
+        SurveyLine = data.SurveyLine + (data.Calibrated ? "  ·  calibrated" : "  ·  not calibrated");
+        IsRough = !data.Calibrated;
+        CalibrationNote = data.Calibrated ? null : "Rough estimates: this PC is not calibrated yet. Calibrating measures it in a few seconds.";
+        FoldersText = data.Folders.Count switch
+        {
+            0 => "",
+            1 => $"Models from {data.Folders[0]}",
+            _ => $"Models from {string.Join(", ", data.Folders.Take(data.Folders.Count - 1))} and {data.Folders[^1]}",
+        };
         Recommendation rec = data.Recommendation;
         Picks.Clear();
         PickViewModel Pick(string title, string reason, Estimate e) =>

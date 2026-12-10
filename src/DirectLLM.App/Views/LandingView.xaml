@@ -32,15 +32,33 @@
                 <ProgressRing Width="14" Height="14" IsActive="{x:Bind Landing.IsSurveying, Mode=OneWay}"
                               Visibility="{x:Bind Landing.IsSurveying, Mode=OneWay}" />
             </StackPanel>
-            <TextBlock Text="{x:Bind Landing.CalibrationNote, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
-                       Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap"
-                       Visibility="{x:Bind Landing.HasCalibrationNote, Mode=OneWay}" />
+            <StackPanel Orientation="Horizontal" Spacing="8" Visibility="{x:Bind Landing.HasCalibrationNote, Mode=OneWay}">
+                <ProgressRing Width="14" Height="14" IsActive="{x:Bind Landing.IsCalibrating, Mode=OneWay}"
+                              Visibility="{x:Bind Landing.IsCalibrating, Mode=OneWay}" />
+                <TextBlock Text="{x:Bind Landing.CalibrationNote, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <HyperlinkButton Content="Calibrate this PC" Command="{x:Bind Landing.CalibrateCommand}" Padding="4,0"
+                                 Visibility="{x:Bind Landing.CanCalibrate, Mode=OneWay}" />
+            </StackPanel>
+            <TextBlock Text="{x:Bind Landing.Shell.StatusDetail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorTertiaryBrush}" Visibility="{x:Bind Landing.IsCalibrating, Mode=OneWay}"
+                       TextTrimming="CharacterEllipsis" Margin="22,0,0,0" />
+
+            <!-- First run: models the user already has. -->
+            <InfoBar IsOpen="{x:Bind Landing.ShowFolderOffer, Mode=OneWay}" Severity="Informational" IsClosable="True"
+                     Title="Already have models?" CloseButtonCommand="{x:Bind Landing.DismissFolderOfferCommand}"
+                     Message="Add a folder with GGUF files you already have: they show under On this PC, and a recommended model found there needs no download."
+                     Margin="0,8,0,0">
+                <InfoBar.ActionButton>
+                    <Button Content="Add a folder…" Command="{x:Bind Landing.AddFolderCommand}" />
+                </InfoBar.ActionButton>
+            </InfoBar>
             <InfoBar Severity="Error" IsOpen="{x:Bind Landing.HasError, Mode=OneWay}" IsClosable="False"
                      Message="{x:Bind Landing.Error, Mode=OneWay}" />
 
             <!-- The recommendations. -->
             <TextBlock Text="Recommended for this PC" Style="{StaticResource SectionHeader}" />
-            <ItemsControl ItemsSource="{x:Bind Landing.Picks}">
+            <ItemsControl ItemsSource="{x:Bind Landing.Picks}" Visibility="{x:Bind Landing.ShowPicks, Mode=OneWay}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <StackPanel Orientation="Horizontal" Spacing="12" />
@@ -140,6 +158,11 @@
 
             <!-- The library. -->
             <TextBlock Text="On this PC" Style="{StaticResource SectionHeader}" />
+            <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="{x:Bind Landing.FoldersText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <HyperlinkButton Content="Add a folder…" Command="{x:Bind Landing.AddFolderCommand}" Padding="6,0" FontSize="12" />
+            </StackPanel>
             <TextBlock Text="No models yet. Download one above, or open a GGUF file you already have."
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
                        Visibility="{x:Bind Landing.HasNoLibrary, Mode=OneWay}" />

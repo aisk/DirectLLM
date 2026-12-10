@@ -30,9 +30,10 @@ public sealed class AppServices : IAsyncDisposable
         Models = new ModelService(() => Library, () => Shell.Settings.HuggingFaceEndpoint,
             () => Shell.Settings.ScanFolders(Library.Root),
             () => Shell.Settings.HuggingFaceToken is { } t ? Secrets.Unprotect(t) : null);
-        Landing = new LandingViewModel(Models, Shell, Ui);
+        Landing = new LandingViewModel(Models, Shell, Ui, Dialogs, calibrateFirst: !args.Smoke);
         Settings = new SettingsViewModel(Shell, ServerView, Secrets, Dialogs, Startup);
         Settings.FoldersChanged += () => _ = Landing.RefreshAsync();
+        Landing.FoldersChanged += Settings.Reset;
     }
 
     public AppArguments Arguments { get; }
