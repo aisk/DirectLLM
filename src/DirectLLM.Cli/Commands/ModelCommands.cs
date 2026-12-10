@@ -235,7 +235,8 @@ internal static class ModelCommands
         IEnumerable<Estimate> rows = all ? rec.All : rec.All.Where(e => e.Error is null && e.Counted >= Recommender.FloorTokensPerSecond);
         var table = rows.ToList();
         int hidden = rec.All.Count - table.Count;
-        yield return $"{"Id",-26} {"Model",-18} {"Quant",-7} {"Size",8} {"Est. tok/s",10}  {"Fit",-17} Status";
+        int idWidth = Math.Max(26, table.Select(e => e.Entry.Id.Length).DefaultIfEmpty(0).Max());
+        yield return $"{"Id".PadRight(idWidth)} {"Model",-18} {"Quant",-7} {"Size",8} {"Est. tok/s",10}  {"Fit",-17} Status";
         foreach (Estimate e in table)
         {
             string status = e.Error is not null ? $"cannot plan: {e.Error}"
@@ -243,7 +244,7 @@ internal static class ModelCommands
                 : !e.FitsDisk ? "not enough disk space"
                 : e.Counted < Recommender.FloorTokensPerSecond ? "too slow here"
                 : "";
-            yield return $"{e.Entry.Id,-26} {e.Entry.Name,-18} {e.Entry.Quant,-7} {G(e.Entry.Size),8} " +
+            yield return $"{e.Entry.Id.PadRight(idWidth)} {e.Entry.Name,-18} {e.Entry.Quant,-7} {G(e.Entry.Size),8} " +
                          $"{(e.Error is null ? Recommender.Speed(e.TokensPerSecond) : "-"),10}  {e.FitLabel,-17} {status}".TrimEnd();
         }
         if (hidden > 0)
