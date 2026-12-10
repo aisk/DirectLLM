@@ -54,7 +54,7 @@ public sealed class ModelReferenceTests : IDisposable
     {
         IReadOnlyList<GgufChoice> choices = RepoFiles.Choices(
         [
-            F("README.md"), F("mmproj-F16.gguf"), F("MTP/mtp-Q8_0.gguf"), F("m-Q8_0.gguf", 50),
+            F("README.md"), F("mmproj-F16.gguf"), F("MTP/mtp-Q8_0.gguf"), F("m-imatrix.gguf"), F("m-Q8_0.gguf", 50),
             F("Q4_K_M/m-Q4_K_M-00002-of-00002.gguf", 30), F("Q4_K_M/m-Q4_K_M-00001-of-00002.gguf", 20),
             F("BF16/m-BF16-00001-of-00002.gguf"), // incomplete set
         ]);

@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="DirectLLM.App.Views.CatalogBrowserView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:DirectLLM.App.ViewModels">
+
+    <UserControl.Resources>
+        <Style x:Key="Head" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid RowSpacing="10" Width="900">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Filters. -->
+        <StackPanel Orientation="Horizontal" Spacing="12">
+            <ComboBox x:Name="FamilyBox" Header="Family" ItemsSource="{x:Bind Catalog.Families}" MinWidth="160"
+                      SelectionChanged="FamilyBox_SelectionChanged" />
+            <ComboBox x:Name="SizeBox" Header="Download size" ItemsSource="{x:Bind Catalog.Sizes}" MinWidth="160"
+                      SelectionChanged="SizeBox_SelectionChanged" />
+            <CheckBox Content="Everything (also models too slow here)" VerticalAlignment="Bottom"
+                      IsChecked="{x:Bind Catalog.ShowEverything, Mode=TwoWay}" />
+        </StackPanel>
+
+        <!-- Column heads. -->
+        <Grid Grid.Row="1" Padding="12,0" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="80" />
+                <ColumnDefinition Width="76" />
+                <ColumnDefinition Width="96" />
+                <ColumnDefinition Width="130" />
+                <ColumnDefinition Width="190" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="Model" Style="{StaticResource Head}" />
+            <TextBlock Grid.Column="1" Text="Quant" Style="{StaticResource Head}" />
+            <TextBlock Grid.Column="2" Text="Size" Style="{StaticResource Head}" />
+            <TextBlock Grid.Column="3" Text="Est. speed" Style="{StaticResource Head}" />
+            <TextBlock Grid.Column="4" Text="Fit" Style="{StaticResource Head}" />
+        </Grid>
+
+        <ListView Grid.Row="2" ItemsSource="{x:Bind Catalog.Rows}" SelectionMode="None" MaxHeight="420">
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="vm:CatalogRowViewModel">
+                    <Grid ColumnSpacing="12" Padding="0,6" Opacity="{x:Bind Opacity}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="80" />
+                            <ColumnDefinition Width="76" />
+                            <ColumnDefinition Width="96" />
+                            <ColumnDefinition Width="130" />
+                            <ColumnDefinition Width="190" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Text="{x:Bind Entry.Repo}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="{x:Bind Quant}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Text="{x:Bind Size}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="3" Text="{x:Bind Speed}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="4" VerticalAlignment="Center" ToolTipService.ToolTip="{x:Bind FitText}">
+                            <TextBlock Text="{x:Bind Fit}" />
+                            <TextBlock Text="{x:Bind Note}" Visibility="{x:Bind HasNote}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                                    HorizontalAlignment="Right">
+                            <TextBlock Text="{x:Bind Status, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                            <Button Content="{x:Bind Action, Mode=OneWay}" Command="{x:Bind GoCommand}" MinWidth="86" />
+                        </StackPanel>
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <StackPanel Grid.Row="3" Spacing="2">
+            <TextBlock Text="{x:Bind Catalog.Summary, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+            <TextBlock Text="{x:Bind Catalog.SpeedNote}" Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+    </Grid>
+</UserControl>

@@ -93,6 +93,50 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
         return await ShowAsync(dialog) == ContentDialogResult.Primary ? box.Text : null;
     }
 
+    public async Task ShowCatalogAsync(CatalogBrowserViewModel catalog)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "All models",
+            Content = new Views.CatalogBrowserView(catalog),
+            CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = 960.0;
+        void Close() => dialog.DispatcherQueue.TryEnqueue(dialog.Hide);
+        catalog.CloseRequested += Close;
+        try
+        {
+            await ShowAsync(dialog);
+        }
+        finally
+        {
+            catalog.CloseRequested -= Close;
+        }
+    }
+
+    public async Task ShowAddModelAsync(AddModelViewModel add)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "Add from Hugging Face",
+            Content = new Views.AddModelView(add),
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.None,
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = 720.0;
+        void Close() => dialog.DispatcherQueue.TryEnqueue(dialog.Hide);
+        add.CloseRequested += Close;
+        try
+        {
+            await ShowAsync(dialog);
+        }
+        finally
+        {
+            add.CloseRequested -= Close;
+        }
+    }
+
     public async Task<PlanChoice> ShowPlanAsync(PlanViewModel plan)
     {
         var rows = new Grid { ColumnSpacing = 16, RowSpacing = 6, MinWidth = 460 };

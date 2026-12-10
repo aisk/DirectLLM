@@ -51,21 +51,30 @@ public sealed partial class DownloadViewModel : ObservableObject
     private CancellationTokenSource? _cts;
     private bool _cancelling;
 
-    public DownloadViewModel(LandingViewModel owner, CatalogEntry entry, DownloadRequest request)
+    /// <param name="id">The catalog id, or for a file added from Hugging Face "hf:" with its repository and
+    /// name.</param>
+    /// <param name="note">Shown under the name: "Not from the DirectLLM catalog" for a pasted repository.</param>
+    public DownloadViewModel(LandingViewModel owner, string id, string name, DownloadRequest request, string? note = null)
     {
         _owner = owner;
-        Entry = entry;
+        Id = id;
+        Name = name;
         Request = request;
+        Note = note;
     }
 
-    public CatalogEntry Entry { get; }
+    public string Id { get; }
     public DownloadRequest Request { get; }
-    public string Name => $"{Entry.Name} {Entry.Quant}";
+    public string Name { get; }
+    public string? Note { get; }
+    public bool HasNote => Note is not null;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsActive), nameof(IsPaused), nameof(IsDone), nameof(CanPause), nameof(IsActiveOrPaused))]
     [NotifyCanExecuteChangedFor(nameof(PauseCommand), nameof(ResumeCommand), nameof(CancelCommand), nameof(UseCommand))]
     public partial DownloadState State { get; private set; }
+
+    partial void OnStateChanged(DownloadState value) => _owner.RaiseDownloadsChanged();
 
     /// <summary>0 to 100.</summary>
     [ObservableProperty]
@@ -434,16 +443,107 @@ public sealed partial class LandingViewModel : ObservableObject
     public Task UseAsync(string path) => _shell.ChooseModelAsync(path);
 
     /// <summary>Starts downloading <paramref name="entry"/> (or shows the download already running).</summary>
-    public Task DownloadAsync(CatalogEntry entry)
+    public Task DownloadAsync(CatalogEntry entry) =>
+        Download(entry.Id, $"{entry.Name} {entry.Quant}", () => Models.Request(entry));
+
+    /// <summary>Starts a download that "Add from Hugging Face" checked: a catalog file gets the catalog's id (and
+    /// pinned download), any other file is marked as not from the catalog.</summary>
+    public Task DownloadAsync(HubCheck check)
     {
-        if (Downloads.FirstOrDefault(d => d.Entry.Id == entry.Id) is { } existing)
+        if (check.CatalogEntry is { } entry)
+        {
+            return DownloadAsync(entry);
+        }
+        string id = $"hf:{check.Request!.Repo}/{check.Choice.Name}";
+        return Download(id, check.Choice.Name, () => check.Request, $"From {check.Request.Repo}; not from the DirectLLM catalog");
+    }
+
+    /// <summary>Whether a download of the catalog entry or file <paramref name="id"/> is in the list (any
+    /// state).</summary>
+    public DownloadViewModel? FindDownload(string id) => Downloads.FirstOrDefault(d => d.Id == id);
+
+    private Task Download(string id, string name, Func<DownloadRequest> request, string? note = null)
+    {
+        if (FindDownload(id) is { } existing)
         {
             return existing.IsPaused || existing.State == DownloadState.Failed ? StartAsync(existing) : Task.CompletedTask;
         }
-        var item = new DownloadViewModel(this, entry, Models.Request(entry));
+        var item = new DownloadViewModel(this, id, name, request(), note);
         Downloads.Insert(0, item);
         HasDownloads = true;
+        DownloadsChanged?.Invoke();
         return StartAsync(item);
+    }
+
+    /// <summary>A download was added, removed or changed state (the catalog browser's rows follow it).</summary>
+    public event Action? DownloadsChanged;
+
+    internal void RaiseDownloadsChanged() => DownloadsChanged?.Invoke();
+
+    /// <summary>A download finished and was verified (a notification says so).</summary>
+    public event Action<DownloadViewModel>? DownloadFinished;
+
+    /// <summary>The catalog browser: every catalog entry with its estimate and fit on this PC, filtered by family and
+    /// size. Use closes it first (the plan dialog is a dialog too).</summary>
+    [RelayCommand]
+    private async Task BrowseCatalogAsync()
+    {
+        if (_dialogs is null)
+        {
+            return;
+        }
+        if (_data is null)
+        {
+            await RefreshAsync();
+        }
+        if (_data is null)
+        {
+            return;
+        }
+        var catalog = new CatalogBrowserViewModel(this, _data);
+        await _dialogs.ShowCatalogAsync(catalog);
+        catalog.Detach();
+        if (catalog.ChosenPath is { } path)
+        {
+            await UseAsync(path);
+        }
+    }
+
+    /// <summary>Add from Hugging Face: a repository or URL, its GGUF files, the header check, then the download in
+    /// the downloads list (or Use when the file is already here).</summary>
+    [RelayCommand]
+    private Task AddFromHubAsync() => OpenAddModelAsync(null);
+
+    /// <summary>The Add dialog, listing <paramref name="input"/> at once when it is given.</summary>
+    public async Task OpenAddModelAsync(string? input)
+    {
+        if (_dialogs is null)
+        {
+            return;
+        }
+        var add = new AddModelViewModel(Models);
+        Task shown = _dialogs.ShowAddModelAsync(add);
+        if (input is not null)
+        {
+            add.Input = input;
+            await add.ListCommand.ExecuteAsync(null);
+        }
+        await shown;
+        add.Cancel();
+        await AfterAddAsync(add);
+    }
+
+    /// <summary>What the Add dialog ended with: a download, or Use of a file already here.</summary>
+    internal async Task AfterAddAsync(AddModelViewModel add)
+    {
+        if (add.ChosenPath is { } path)
+        {
+            await UseAsync(path);
+        }
+        else if (add.Accepted is { } check)
+        {
+            _ = DownloadAsync(check);
+        }
     }
 
     internal Task StartAsync(DownloadViewModel item) => item.RunAsync(Models, new UiProgress<DownloadProgress>(_ui, item.Report));
@@ -452,12 +552,18 @@ public sealed partial class LandingViewModel : ObservableObject
     {
         Downloads.Remove(item);
         HasDownloads = Downloads.Count > 0;
+        DownloadsChanged?.Invoke();
     }
 
     internal async Task DownloadedAsync(DownloadViewModel item)
     {
+        DownloadFinished?.Invoke(item);
         await RefreshAsync();
+        DownloadsChanged?.Invoke();
     }
+
+    /// <summary>The survey the screen shows (null before the first one).</summary>
+    public LandingData? Data => _data;
 
     /// <summary>Reports on the UI thread (a download reports from the thread pool).</summary>
     private sealed class UiProgress<T>(IUiDispatcher ui, Action<T> report) : IProgress<T>

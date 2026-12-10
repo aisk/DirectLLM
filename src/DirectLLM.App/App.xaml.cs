@@ -9,6 +9,7 @@ public partial class App : Application
     private MainWindow? _window;
     private AppServices? _services;
     private Platform.TrayIcon? _tray;
+    private Platform.Notifier? _notifier;
     private bool _quitting;
 
     public App()
@@ -76,8 +77,16 @@ public partial class App : Application
             Exit(); // the running instance shows its window
             return;
         }
-        _services = new AppServices(Arguments, DispatcherQueue.GetForCurrentThread(), EnsureWindow);
+        DispatcherQueue queue = DispatcherQueue.GetForCurrentThread();
+        _services = new AppServices(Arguments, queue, EnsureWindow);
         _tray = new Platform.TrayIcon(_services.Tray, "DirectLLM-" + (Arguments.DataDir ?? Storage.AppPaths.DefaultDataDir));
+        // Smoke runs register nothing with the notification platform.
+        _notifier = new Platform.Notifier(() => _tray, Log, register: !Arguments.Smoke,
+            invoked: () => queue.TryEnqueue(ShowWindow));
+        Log(_notifier.UsesAppNotifications ? "notifications: app notifications" : "notifications: tray balloons");
+        // Kept alive by its subscriptions to the shell, the server and the landing screen.
+        _ = new NotificationsViewModel(_services.Shell, _services.ServerView, _services.Landing, _notifier,
+            () => _window is { } w && w.AppWindow.IsVisible && w.IsForeground);
         _services.Tray.OpenRequested += ShowWindow;
         _services.Tray.MoreModelsRequested += () =>
         {
@@ -111,7 +120,7 @@ public partial class App : Application
                     _window.AppWindow.Hide();
                     if (_services.Tray.TakeHideNotice())
                     {
-                        _tray?.Notify("DirectLLM is still running in the tray",
+                        _notifier?.Show("DirectLLM is still running in the tray",
                             "The server keeps listening. Quit from the tray icon's menu.");
                     }
                 }
@@ -129,6 +138,7 @@ public partial class App : Application
     private void ShowWindow()
     {
         MainWindow window = EnsureWindow();
+        window.IsForeground = true;
         window.AppWindow.Show();
         window.Activate();
     }
@@ -141,6 +151,7 @@ public partial class App : Application
             return;
         }
         _quitting = true;
+        _notifier?.Dispose();
         _tray?.Dispose();
         _window?.Close();
         if (_services is not null)
@@ -177,7 +188,17 @@ public partial class App : Application
         AppArguments a = s.Arguments;
         await window.WhenLoaded;
         await _started.Task;
-        _ = s.Landing.RefreshAsync();
+        Task survey = s.Landing.RefreshAsync();
+        if (a.Catalog)
+        {
+            await survey;
+            _ = s.Landing.BrowseCatalogCommand.ExecuteAsync(null);
+        }
+        if (a.AddModel is not null)
+        {
+            await survey; // the check says Use for a model the survey found on this PC
+            _ = s.Landing.OpenAddModelAsync(a.AddModel);
+        }
         if (a.Load)
         {
             await s.Shell.LoadNowCommand.ExecuteAsync(null);

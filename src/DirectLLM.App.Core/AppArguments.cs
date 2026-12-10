@@ -38,6 +38,12 @@ public sealed record AppArguments
     /// <summary>Open the settings page once the window shows (screenshots).</summary>
     public bool Settings { get; init; }
 
+    /// <summary>Open the catalog browser once the landing screen has its survey (screenshots).</summary>
+    public bool Catalog { get; init; }
+
+    /// <summary>Open "Add from Hugging Face" with this text and list its files (screenshots).</summary>
+    public string? AddModel { get; init; }
+
     /// <summary>Window size in device-independent pixels (screenshots).</summary>
     public (int Width, int Height)? Size { get; init; }
 
@@ -79,6 +85,14 @@ public sealed record AppArguments
                 case "--settings":
                     a = a with { Settings = true };
                     break;
+                case "--catalog":
+                    a = a with { Catalog = true };
+                    break;
+                case "--add-model":
+                    a = a with { AddModel = Next() };
+                    break;
+                case var s when s.StartsWith("----AppNotificationActivated:", StringComparison.Ordinal):
+                    break; // a click on a notification started the app (unpackaged): a normal start
                 case "--attach":
                     a = a with { Attach = Next() };
                     break;

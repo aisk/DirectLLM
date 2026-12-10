@@ -119,7 +119,11 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
-                                <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="{x:Bind Note}" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{x:Bind HasNote}" />
+                                </StackPanel>
                                 <ProgressBar Grid.Row="1" Value="{x:Bind Percent, Mode=OneWay}" Maximum="100"
                                              ShowPaused="{x:Bind IsPaused, Mode=OneWay}" />
                                 <TextBlock Grid.Row="2" Text="{x:Bind Text, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
@@ -147,6 +151,18 @@
             </ItemsControl>
 
             <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,0">
+                <Button Command="{x:Bind Landing.BrowseCatalogCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE8FD;" FontSize="14" />
+                        <TextBlock Text="Browse all models" />
+                    </StackPanel>
+                </Button>
+                <Button Command="{x:Bind Landing.AddFromHubCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE896;" FontSize="14" />
+                        <TextBlock Text="Add from Hugging Face…" />
+                    </StackPanel>
+                </Button>
                 <Button Command="{x:Bind Landing.Shell.OpenModelFileCommand}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE8E5;" FontSize="14" />

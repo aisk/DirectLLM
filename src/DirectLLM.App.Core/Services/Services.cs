@@ -88,4 +88,18 @@ public interface IDialogs
 
     /// <summary>Opens a folder in File Explorer.</summary>
     void OpenFolder(string path);
+
+    /// <summary>The catalog browser (All models) until the user closes it or <see cref="CatalogBrowserViewModel"/>
+    /// asks to close.</summary>
+    Task ShowCatalogAsync(CatalogBrowserViewModel catalog);
+
+    /// <summary>The "Add from Hugging Face" dialog until the user closes it or the view model asks to close.</summary>
+    Task ShowAddModelAsync(AddModelViewModel add);
+}
+
+/// <summary>Windows notifications (docs/research/gui-design.md 6.3): app notifications where the system supports
+/// them, else the tray icon's balloons. Tests record them.</summary>
+public interface INotifier
+{
+    void Show(string title, string message);
 }
