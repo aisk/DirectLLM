@@ -502,7 +502,7 @@ public static partial class PlacementSolver
         {
             throw new NotSupportedException(
                 $"experts={o.Tuning.ExpertMode.ToString()!.ToLowerInvariant()}: the GPU expert kernels do not cover this " +
-                "model's expert weight types (they cover Q8_0, Q4_K, Q5_K and Q6_K); use experts=cpu or auto");
+                "model's expert weight types (they cover Q8_0, Q4_0, Q4_K, Q5_K and Q6_K); use experts=cpu or auto");
         }
         if (c.IsMoe && count > 0 && gpuSupported)
         {

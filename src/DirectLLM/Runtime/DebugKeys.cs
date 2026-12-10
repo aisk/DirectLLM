@@ -35,6 +35,10 @@ public static class DebugKeys
             { Apply = (t, v) => t with { DecodeMissPolicy = Miss(v) } },
         new("prefill-miss", "cpu / upload", "upload", "expert cache misses in prefill")
             { Apply = (t, v) => t with { PrefillMissPolicy = Miss(v) } },
+        new("verify-miss", "cpu / upload", "upload", "expert cache misses of a speculative verify batch when decode-miss is cpu")
+            { Apply = (t, v) => t with { VerifyMissPolicy = Miss(v) } },
+        new("mtp-device", "auto / cpu", "auto", "the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU")
+            { Apply = (t, v) => t with { GpuMtp = Choice(v, ("auto", true), ("cpu", false)) } },
         new("expert-source", "auto / mmap / arena", "auto", "host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads; auto uses the arena when the experts do not fit comfortably in free RAM")
             { Apply = (t, v) => t with { ExpertSource = Choice(v, ("auto", ExpertSource.Auto), ("mmap", ExpertSource.Mmap), ("arena", ExpertSource.Arena)) } },
         new("expert-arena", "size", "auto", "size of the RAM expert arena (selects the arena; simulates a machine with less RAM)")
