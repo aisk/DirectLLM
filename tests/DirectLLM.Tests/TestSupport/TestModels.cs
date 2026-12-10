@@ -47,6 +47,18 @@ public static class TestModels
     /// path multiplies in fp32 like the GPU, so the two compare tightly.</summary>
     public static string Qwen4WideF32 => Path.Combine(ModelsDir, "tiny-qwen4-moe", "tiny-qwen4-wide-f32.gguf");
 
+    /// <summary><see cref="Qwen4WideF32"/> requantized by llama-quantize with MXFP4_MOE: MXFP4 routed experts, Q8_0
+    /// elsewhere.</summary>
+    public static string Qwen4WideMxfp4 => Path.Combine(ModelsDir, "tiny-qwen4-moe", "tiny-qwen4-wide-MXFP4_MOE.gguf");
+
+    /// <summary>The low-bit quant mixes of Qwen3-0.6B (<see cref="Qwen3_06B"/> requantized by llama-quantize with an
+    /// imatrix of Data/parity_corpus.txt), by llama-quantize's name.</summary>
+    public static readonly string[] Qwen3_06BQuants =
+        ["Q2_K", "Q3_K_M", "Q4_1", "Q5_1", "IQ4_NL", "IQ4_XS", "IQ3_XXS", "IQ3_M", "IQ2_XXS", "IQ2_XS", "IQ2_M"];
+
+    /// <summary>Qwen3-0.6B in quant mix <paramref name="quant"/> (one of <see cref="Qwen3_06BQuants"/>, or Q4_K_M).</summary>
+    public static string Qwen3_06BQuant(string quant) => Path.Combine(ModelsDir, "qwen3-0.6b-quants", $"Qwen3-0.6B-{quant}.gguf");
+
     /// <summary>bartowski/Qwen_Qwen4-35B-A3B-GGUF, Q4_K_M (qwen4exp: hyper-connections, QSA, a 14 GB n-gram table).</summary>
     public static string Qwen4_35B_A3B => Path.Combine(ModelsDir, "Qwen4-35B-A3B-Q4_K_M.gguf");
 
