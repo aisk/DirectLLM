@@ -63,9 +63,17 @@ public interface IModelArchitecture
     /// <summary>The recommended sampling settings with thinking on or off.</summary>
     SamplingOptions DefaultSampling(bool thinking);
 
-    /// <summary>The multi-token-prediction draft head over the MTP layer after the trunk (on the CPU, experts from
-    /// the mmap), projecting through <paramref name="projection"/>; null when the model has no MTP layer.</summary>
-    CpuMtpHead? CreateMtp(GgufFile f, ModelConfig c, CpuBackend cpu, IDraftProjection projection, int maxRows);
+    /// <summary>The multi-token-prediction draft head over the MTP layer after the trunk, projecting through
+    /// <paramref name="projection"/>: on the GPU (<see cref="GpuMtpHead"/>, experts resident; the projection a
+    /// <see cref="GpuDraftProjection"/>) or on the CPU (<see cref="CpuMtpHead"/>, experts from the mmap). Null when the
+    /// model has no MTP layer. <paramref name="maxBatch"/>: the forward pass's chunk size.</summary>
+    IMtpHead? CreateMtp(BlockBuild b, IDraftProjection projection, int maxBatch, bool onGpu);
+
+    /// <summary>What the GPU draft head (<see cref="CreateMtp"/> on the GPU) uploads: the MTP layer's blocks with
+    /// their session state (<see cref="DescribeLayer"/> at layer n_layer) and the head's own weights
+    /// (<see cref="GpuMtpHead.Manifest"/>).</summary>
+    MtpManifest DescribeMtp(GgufFile f, ModelConfig c) =>
+        MtpManifest.Of(f, c, DescribeLayer(f, c, c.LayerCount), GpuMtpHead.Manifest(f, c));
 
     /// <summary>Whether <see cref="SpeculativeMode.Auto"/> turns speculative decoding on for this family, for a trunk
     /// that decodes on the GPU (<paramref name="gpu"/>: any layer there) or on the CPU: where it measured faster than
@@ -107,7 +115,48 @@ public sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockMan
 {
     public static ModelManifest Read(GgufFile f, IModelArchitecture arch, ModelConfig c) => new(
         Enumerable.Range(0, c.LayerCount).Select(i => arch.DescribeLayer(f, c, i)).ToArray(),
-        arch.DescribeHead(f, c), arch.DescribeGlobals(f, c));
+        arch.DescribeHead(f, c), arch.DescribeGlobals(f, c))
+    {
+        Mtp = ReadMtp(f, arch, c),
+    };
+
+    /// <summary>The GPU draft head's manifest (<see cref="IModelArchitecture.DescribeMtp"/>), or null without an MTP
+    /// layer or when its tensors are not what the head reads.</summary>
+    public MtpManifest? Mtp { get; init; }
+
+    private static MtpManifest? ReadMtp(GgufFile f, IModelArchitecture arch, ModelConfig c)
+    {
+        if (c.NextnLayers < 1)
+        {
+            return null;
+        }
+        try
+        {
+            return arch.DescribeMtp(f, c);
+        }
+        catch (Exception e) when (e is NotSupportedException or InvalidDataException or KeyNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether the GPU kernels cover the MTP draft head (its layer, its experts and its own weights).</summary>
+    public bool MtpGpuSupported(GgufFile f)
+    {
+        if (Mtp is not { } m)
+        {
+            return false;
+        }
+        try
+        {
+            m.CheckGpu(f);
+            return true;
+        }
+        catch (Exception e) when (e is NotSupportedException or InvalidDataException or KeyNotFoundException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>The weight-arena requests of the first <paramref name="gpuLayers"/> layers, then the head's when
     /// <paramref name="withHead"/>: the order the GPU build allocates in.</summary>

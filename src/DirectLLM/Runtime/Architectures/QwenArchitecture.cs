@@ -65,22 +65,26 @@ public abstract class QwenArchitecture : IModelArchitecture
     public virtual SamplingOptions DefaultSampling(bool thinking) =>
         thinking ? SamplingOptions.Qwen3Thinking : SamplingOptions.Qwen3NoThinking;
 
-    /// <summary>The MTP layer's attention and FFN from this family's CPU factories at layer n_layer (experts from the
-    /// mmap: the host expert arena covers the trunk only), under the draft head.</summary>
-    public CpuMtpHead? CreateMtp(GgufFile f, ModelConfig c, CpuBackend cpu, IDraftProjection projection, int maxRows)
+    /// <summary>The MTP layer's attention and FFN from this family's factories at layer n_layer, under the draft head
+    /// of their device. Experts: resident on the GPU (<see cref="GpuMoeBody"/>), from the mmap on the CPU (the host
+    /// expert arena covers the trunk only).</summary>
+    public IMtpHead? CreateMtp(BlockBuild build, IDraftProjection projection, int maxBatch, bool onGpu)
     {
+        ModelConfig c = build.Config;
         if (c.NextnLayers < 1)
         {
             return null;
         }
-        var b = new BlockBuild { File = f, Config = c, Cpu = cpu };
+        var b = new BlockBuild { File = build.File, Config = c, Cpu = build.Cpu, Gpu = build.Gpu, Moe = build.Moe };
         IAttentionBlock? attn = null;
         IBlockExecutor? ffn = null;
         try
         {
-            attn = CreateAttention(b, c.LayerCount, onGpu: false);
-            ffn = CreateFfn(b, c.LayerCount, onGpu: false);
-            return new CpuMtpHead(cpu, f, attn, ffn, projection, maxRows);
+            attn = CreateAttention(b, c.LayerCount, onGpu);
+            ffn = CreateFfn(b, c.LayerCount, onGpu);
+            return onGpu
+                ? new GpuMtpHead(b.RequireGpu(), b.File, attn, ffn, (GpuDraftProjection)projection, maxBatch)
+                : new CpuMtpHead(b.Cpu, b.File, attn, ffn, projection, maxBatch);
         }
         catch
         {

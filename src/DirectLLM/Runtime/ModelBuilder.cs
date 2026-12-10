@@ -66,6 +66,10 @@ public static class ModelBuilder
         /// <summary>Speculative decoding: whether the MTP draft head is built.</summary>
         public SpeculativeOptions Speculative { get; init; } = new();
 
+        /// <summary>Whether the plan may put the MTP draft head on the GPU (<see cref="PlanOptions.Mtp"/>); a build
+        /// that ran out of video memory gives it up first (<see cref="BackOff"/>).</summary>
+        public bool GpuMtp { get; init; } = true;
+
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
         /// runs) unless DirectML attention is off, with descriptors for its binding sets.</summary>
         public GpuDeviceOptions DeviceOptions(ModelConfig config) => new()
@@ -209,7 +213,10 @@ public static class ModelBuilder
         HardwareInfo At(int context) => options.Tuning.DmlAttention == DmlAttentionMode.Off ? hw
             : probed.TryGetValue(context, out HardwareInfo? h) ? h
             : probed[context] = hw.WithDmlAttention(device, inventory.Config, context);
-        PlanOptions o = options.PlanOptions;
+        PlanOptions o = options.PlanOptions with
+        {
+            Mtp = options.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
+        };
         if (options.AutoContext)
         {
             (int context, string note) = PlacementSolver.ChooseContext(inventory, At, o, options.ContextSize);
@@ -290,8 +297,8 @@ public static class ModelBuilder
 
     /// <summary>The next smaller build after <paramref name="plan"/> ran out of video memory, and what it gives up;
     /// null when nothing is left to give up. Order (cheapest loss first): one expert-cache page (experts on the CPU
-    /// below <see cref="PlacementSolver.MinSlots"/>; resident experts become a cache a page smaller), then DirectML
-    /// attention, then an eighth of the GPU layers (at least one).</summary>
+    /// below <see cref="PlacementSolver.MinSlots"/>; resident experts become a cache a page smaller), then the GPU MTP
+    /// draft head, then DirectML attention, then an eighth of the GPU layers (at least one).</summary>
     internal static (Options Options, string What)? BackOff(PlacementPlan plan, Options options, ModelConfig config)
     {
         TuningOptions po = options.Tuning;
@@ -305,6 +312,10 @@ public static class ModelBuilder
                     $"{fewer} expert slots")
                 : (options with { Tuning = po with { ExpertMode = ExpertMode.Cpu, MaxExpertSlots = 0 } },
                     "the experts on the CPU");
+        }
+        if (plan.MtpOnGpu)
+        {
+            return (options with { GpuMtp = false }, "the MTP draft head off the GPU");
         }
         if (plan.DmlAttention)
         {
@@ -392,7 +403,8 @@ public static class ModelBuilder
             if (placement.DmlAttention)
             {
                 gpu.Kernels.DmlAttention = new DmlAttention(device, config.HeadCount, config.HeadCountKv,
-                    config.HeadDim, options.AttentionOptions(config, placement.GpuLayers, placement));
+                    config.HeadDim, options.AttentionOptions(config, placement.GpuLayers + (placement.MtpOnGpu ? 1 : 0),
+                        placement));
             }
             if (po.DmlAttention != DmlAttentionMode.Off)
             {
@@ -417,7 +429,8 @@ public static class ModelBuilder
                 }, n, store, store?.RouterInput ?? arch.CreateRouterInput(file, config));
             }
             // Same request list as the planner's arena simulation, so chunks are sized the way it assumed.
-            ulong[] requestList = manifest.ArenaRequests(n, placement.HeadOnGpu).ToArray();
+            ulong[] requestList = manifest.ArenaRequests(n, placement.HeadOnGpu)
+                .Concat(placement.MtpOnGpu ? manifest.Mtp!.ArenaRequests : []).ToArray();
             gpu.Weights.ExpectedBytes = requestList.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
             ulong plannedArena = GpuArena.Simulate(requestList);
 
@@ -437,7 +450,7 @@ public static class ModelBuilder
             }
             IOutputHead head = arch.CreateHead(b, placement.HeadOnGpu);
             built.Add(head);
-            CpuMtpHead? mtp = CreateMtp(arch, file, config, cpu, gpu, head, options, log);
+            IMtpHead? mtp = CreateMtp(arch, b, head, options, placement, log);
             if (mtp is not null)
             {
                 built.Add(mtp);
@@ -578,7 +591,7 @@ public static class ModelBuilder
             IOutputHead head = arch.CreateHead(b, onGpu: false);
             built.Add(head);
             var mtpOptions = new Options { MaxBatch = maxBatch, Speculative = speculative ?? new() };
-            CpuMtpHead? mtp = CreateMtp(arch, file, config, backend, null, head, mtpOptions, log ?? (_ => { }));
+            IMtpHead? mtp = CreateMtp(arch, b, head, mtpOptions, null, log ?? (_ => { }));
             if (mtp is not null)
             {
                 built.Add(mtp);
@@ -661,15 +674,23 @@ public static class ModelBuilder
             int rows => rows,
         };
 
-    /// <summary>The MTP draft head when the build wants it (<see cref="WantsMtp"/>): the MTP layer on the CPU, the
-    /// projection over the trunk head's matrix where the head runs. A head that cannot be built (an unsupported
-    /// weight) is a warning, not a failed load: generation decodes plainly.</summary>
-    private static CpuMtpHead? CreateMtp(IModelArchitecture arch, GgufFile file, ModelConfig config, CpuBackend cpu,
-        GpuBackend? gpu, IOutputHead head, Options options, Action<string> log)
+    /// <summary>The MTP draft head when the build wants it (<see cref="WantsMtp"/>): the MTP layer on the GPU when the
+    /// plan put it there (<see cref="PlacementPlan.MtpOnGpu"/>), else on the CPU; the projection over the trunk head's
+    /// matrix where the head runs. A head that cannot be built (an unsupported weight) is a warning, not a failed load:
+    /// generation decodes plainly. Running out of video memory is the caller's (a GPU build backs off).</summary>
+    private static IMtpHead? CreateMtp(IModelArchitecture arch, BlockBuild b, IOutputHead head, Options options,
+        PlacementPlan? placement, Action<string> log)
     {
+        ModelConfig config = b.Config;
+        GpuBackend? gpu = b.Gpu;
         if (!WantsMtp(arch, config, options.Speculative, gpu is not null))
         {
             return null;
+        }
+        bool onGpu = gpu is not null && placement is { MtpOnGpu: true } && head is GpuOutputHead;
+        if (gpu is not null && !onGpu && placement?.MtpNote is { } note)
+        {
+            log($"GPU: the MTP draft head runs on the CPU: {note}");
         }
         int rows = DraftVocabulary(arch, options.Speculative);
         IDraftProjection? projection = null;
@@ -681,13 +702,13 @@ public static class ModelBuilder
                 {
                     projection = new GpuDraftProjection(gpu, g, rows);
                 }
-                catch (OutOfVideoMemoryException)
+                catch (OutOfVideoMemoryException) when (!onGpu)
                 {
                     log("warning: no VRAM for the MTP draft projection; it runs on the CPU");
                 }
             }
-            projection ??= new CpuDraftProjection(cpu, file, rows);
-            CpuMtpHead? mtp = arch.CreateMtp(file, config, cpu, projection, options.MaxBatch);
+            projection ??= new CpuDraftProjection(b.Cpu, b.File, rows);
+            IMtpHead? mtp = arch.CreateMtp(b, projection, options.MaxBatch, onGpu);
             if (mtp is null)
             {
                 projection.Dispose();
@@ -699,6 +720,11 @@ public static class ModelBuilder
             projection?.Dispose();
             log($"warning: the MTP draft head is not supported ({e.Message}); speculative decoding is off");
             return null;
+        }
+        catch
+        {
+            projection?.Dispose();
+            throw;
         }
     }
 

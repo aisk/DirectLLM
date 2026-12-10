@@ -19,4 +19,8 @@ internal sealed record PlanOptions
 
     /// <summary>Sessions the GPU plan reserves KV cache VRAM for (<see cref="EngineOptions.Sessions"/>).</summary>
     public int Sessions { get; init; } = 1;
+
+    /// <summary>The build loads the MTP draft head (speculative decoding): the solver puts it on the GPU when every
+    /// layer is there and its VRAM costs the expert cache little (<see cref="PlacementPlan.MtpBytes"/>).</summary>
+    public bool Mtp { get; init; }
 }

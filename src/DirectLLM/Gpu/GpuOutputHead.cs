@@ -23,10 +23,11 @@ public sealed class GpuRmsHeadNorm : IGpuHeadNorm
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _norm;
 
-    public GpuRmsHeadNorm(GpuBackend backend, GgufFile f)
+    /// <param name="tensor">The norm's weight: output_norm, or the MTP head's nextn.shared_head_norm.</param>
+    public GpuRmsHeadNorm(GpuBackend backend, GgufFile f, string tensor = "output_norm.weight")
     {
         _b = backend;
-        _norm = backend.UploadVectors(f, "output_norm", backend.Config.EmbeddingLength, "output_norm.weight");
+        _norm = backend.UploadVectors(f, tensor[..tensor.LastIndexOf('.')], backend.Config.EmbeddingLength, tensor);
     }
 
     public void Rows(GpuBufferRange hidden, int row, int count, int dst, GpuBuffer normed)
@@ -42,10 +43,10 @@ public sealed class GpuRmsHeadNorm : IGpuHeadNorm
 }
 
 /// <summary>Qwen4's output_hc_ mixer (no inject): the rows' streams are normalized into the backend's HcXn, then
-/// mixed into the head's input.</summary>
-public sealed class GpuHcHeadNorm(GpuBackend backend, GgufFile f) : IGpuHeadNorm
+/// mixed into the head's input. <paramref name="prefix"/>: output_hc_, or the MTP head's blk.N.nextn.hc_head_.</summary>
+public sealed class GpuHcHeadNorm(GpuBackend backend, GgufFile f, string prefix = "output_hc_") : IGpuHeadNorm
 {
-    private readonly GpuHcMixer _mix = new(backend, f, "output_hc_", inject: false);
+    private readonly GpuHcMixer _mix = new(backend, f, prefix, inject: false);
 
     public void Rows(GpuBufferRange hidden, int row, int count, int dst, GpuBuffer normed) =>
         _mix.Normalize(hidden, row, count, dst);

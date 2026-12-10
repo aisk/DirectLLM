@@ -64,14 +64,14 @@ public sealed unsafe class GpuMoeShared : IDisposable
             Down = gpu.Scratch[GpuMoeBody.DownScratch];
             Table = Track(d.CreateBuffer(OrderOffset + (ulong)pairs * 4, GpuBufferKind.HostVisible, "moe-table"));
             Extra = Track(d.CreateBuffer((ulong)b * (ulong)c.EmbeddingLength * 4, GpuBufferKind.HostVisible, "moe-extra"));
-            ReadbackLayout = MoeReadbackLayout.For(pairs, b, c.EmbeddingLength, c.LayerCount,
+            ReadbackLayout = MoeReadbackLayout.For(pairs, b, c.EmbeddingLength, c.BlockCount,
                 routerInput?.Width ?? c.EmbeddingLength);
             Readback = Track(d.CreateBuffer(ReadbackLayout.Size, GpuBufferKind.Readback, "moe-readback"));
             // Top-k status words (one per layer, nonzero = non-finite router logits) and their zero source.
-            Status = Track(d.CreateBuffer((ulong)c.LayerCount * 4, GpuBufferKind.Device, "moe-status"));
-            d.Upload(Status, new uint[c.LayerCount].AsSpan());
-            StatusZero = Track(d.CreateBuffer((ulong)c.LayerCount * 4, GpuBufferKind.HostVisible, "moe-status-zero"));
-            new Span<uint>(StatusZero.MappedPointer, c.LayerCount).Clear();
+            Status = Track(d.CreateBuffer((ulong)c.BlockCount * 4, GpuBufferKind.Device, "moe-status"));
+            d.Upload(Status, new uint[c.BlockCount].AsSpan());
+            StatusZero = Track(d.CreateBuffer((ulong)c.BlockCount * 4, GpuBufferKind.HostVisible, "moe-status-zero"));
+            new Span<uint>(StatusZero.MappedPointer, c.BlockCount).Clear();
             int cacheSlots = options.Mode switch
             {
                 ExpertMode.Cache => options.CacheSlots,
@@ -162,9 +162,9 @@ public sealed unsafe class GpuMoeShared : IDisposable
         {
             if (words[l] != 0)
             {
-                ulong bytes = (ulong)Gpu.Config.LayerCount * 4;
+                ulong bytes = (ulong)Gpu.Config.BlockCount * 4;
                 Gpu.Device.Copy(Status.Slice(0, bytes), StatusZero.Slice(0, bytes));
-                new Span<uint>(words, Gpu.Config.LayerCount).Clear();
+                new Span<uint>(words, Gpu.Config.BlockCount).Clear();
                 _statusCopyPending = false;
                 throw new NonFiniteRouterLogitsException(l, -1, float.NaN);
             }

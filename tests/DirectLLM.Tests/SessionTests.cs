@@ -574,8 +574,8 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
     {
         Engine engine = Fixture.Require();
         Skip.If(engine.Model.Mtp is null, "no MTP layer");
-        Skip.If(engine.Backend == ComputeDevice.Gpu && engine.Model.ExpertStats is not null && !Fixture.GpuDecodeMisses,
-            "decode steps depend on the expert cache (CPU misses)");
+        Skip.If(engine.Backend == ComputeDevice.Gpu && engine.Model.ExpertStats is not null && !Fixture.GpuDecodeMisses &&
+            engine.Placement?.ExpertMode != Gpu.ExpertMode.Resident, "decode steps depend on the expert cache (CPU misses)");
         List<int> prompt = Fixture.Trained
             ? engine.CreateSession().BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off)
             : Repeated(engine, 2);
@@ -590,6 +590,8 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
             Assert.False(s.Kv.Speculating);
             return reply;
         }
+        Output.WriteLine($"MTP draft head on the {engine.Model.Mtp!.Device}" +
+            (engine.Placement?.MtpNote is { } note ? $" ({note})" : ""));
         int[] plain = Run(0, out _, out int[] plainCache);
         for (int depth = 1; depth <= SpeculativeOptions.MaxDepth; depth++)
         {
@@ -603,6 +605,22 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
             {
                 Assert.True(stats.AcceptedDrafts > 0, "a trained MTP head accepts some drafts");
             }
+        }
+    }
+
+    /// <summary>The MTP draft head runs where the plan put it: on the GPU next to a trunk that is all there (the GPU
+    /// kernels cover its layer), else on the CPU.</summary>
+    [SkippableFact]
+    public void MtpHeadRunsWhereThePlanSays()
+    {
+        Engine engine = Fixture.Require();
+        Skip.If(engine.Model.Mtp is null, "no MTP layer");
+        IMtpHead mtp = engine.Model.Mtp;
+        Output.WriteLine($"MTP draft head on the {mtp.Device}; plan: {engine.Placement?.MtpNote ?? "-"}");
+        Assert.Equal(engine.Placement is { MtpOnGpu: true } ? "gpu" : "cpu", mtp.Device);
+        if (engine.Placement is { } p && p.GpuLayers == engine.Config.LayerCount && p.HeadOnGpu && p.MtpNote is null)
+        {
+            Assert.Equal("gpu", mtp.Device);
         }
     }
 

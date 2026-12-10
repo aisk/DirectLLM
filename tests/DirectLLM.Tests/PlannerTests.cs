@@ -239,6 +239,47 @@ public class PlannerTests
         Assert.Equal(ExpertMode.Cpu, PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Cpu } }).ExpertMode);
     }
 
+    /// <summary>The MTP draft head goes on the GPU next to a trunk that is all there and pays its VRAM (weights,
+    /// resident experts, KV, buffers) out of the expert cache; when VRAM is tight it stays on the CPU, with a note.
+    /// Without speculation nothing is reserved.</summary>
+    [SkippableTheory]
+    [InlineData("qwen4-35b")]
+    [InlineData("qwen35-0.8b")]
+    [Trait("Category", "Model")]
+    public void MtpDraftHeadIsPlannedInVram(string model)
+    {
+        string path = model == "qwen4-35b" ? TestModels.Qwen4_35B_A3B : TestModels.Qwen35_08B;
+        TestModels.Require(path);
+        using var f = Gguf.GgufFile.Open(path);
+        ModelInventory inv = ModelInventory.FromGguf(f);
+        Assert.True(inv.MtpGpuSupported);
+        PlacementPlan off = PlacementSolver.Solve(inv, Machine(14, 20, Measured), Ctx4K);
+        PlacementPlan on = PlacementSolver.Solve(inv, Machine(14, 20, Measured), Ctx4K with { Mtp = true });
+        Assert.False(off.MtpOnGpu);
+        Assert.Null(off.MtpNote);
+        Assert.True(on.MtpOnGpu, on.Describe());
+        Assert.Equal(inv.MtpBytes(on.GpuLayers, 4096, 1, Ctx4K.MaxBatch), on.MtpBytes);
+        Assert.True(on.TotalBytes <= on.AvailableBytes, on.Describe());
+        if (inv.Config.IsMoe)
+        {
+            // 256 resident Q4_0 experts of the MTP layer (1.7 MiB each) at least.
+            Assert.True(on.MtpBytes > inv.MtpExpertBytes && inv.MtpExpertBytes > 400UL << 20, on.Describe());
+            Assert.True(on.ExpertSlots < off.ExpertSlots, on.Describe());
+            Assert.Equal(off.ExpertMode, on.ExpertMode);
+        }
+        // A trunk that is not all on the GPU keeps the draft head on the CPU.
+        PlacementPlan partial = PlacementSolver.Solve(inv, Machine(14, 20, Measured), Ctx4K with { Mtp = true, Tuning = Ctx4K.Tuning with { GpuLayers = inv.Config.LayerCount - 1 } });
+        Assert.False(partial.MtpOnGpu);
+        Assert.NotNull(partial.MtpNote);
+        // A card whose expert cache would shrink too much keeps the draft head on the CPU too.
+        if (inv.Config.IsMoe)
+        {
+            PlacementPlan tight = PlacementSolver.Solve(inv, Machine(5, 20, Measured), Ctx4K with { Mtp = true });
+            Assert.False(tight.MtpOnGpu, tight.Describe());
+            Assert.NotNull(tight.MtpNote);
+        }
+    }
+
     /// <summary>Qwen3.5-35B-A3B Q4_K_M has Q5_K down experts: the GPU expert kernels cover them, so a 16 GB card gets
     /// a VRAM expert cache (it got none, the experts ran on the CPU). Experts without GPU kernels stay on the CPU,
     /// and forcing them into VRAM is an error rather than a silent CPU plan.</summary>
