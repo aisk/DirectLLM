@@ -339,6 +339,8 @@ The status bar shows the state of the model in use, where it runs, VRAM used of 
 
 `settings.json` keeps the API key and the token encrypted for the current user (DPAPI).
 
+Tray: the app has a notification-area icon (a "D": grey with no model, blue idle, green loading or generating, red on an error) whose menu shows the model and server state and has Open DirectLLM (also a double-click), Load now or Unload, Start or Stop server, Copy endpoint URL, Copy API key, up to 5 models to switch to (no plan dialog; nothing loads until the next use), More models…, Start at sign-in and Quit. Closing the window hides it to the tray while the server listens or a download runs (with "keep running in the tray" on; a notification says so the first time); otherwise it quits. `DirectLLM.App.exe --tray` starts without the window: the server listens if it was on, and the first request loads the model. One process runs per data folder: a second launch shows the running instance's window and exits. Chat and the HTTP server share one engine and one queue, in arrival order.
+
 Arguments for tests and screenshots (none is for users):
 
 | Argument | Effect |
@@ -350,6 +352,9 @@ Arguments for tests and screenshots (none is for users):
 | `--plan FILE` | open the plan dialog for `FILE` at start, as Open a GGUF does |
 | `--use FILE` | make `FILE` the model in use at start (nothing is loaded) |
 | `--send TEXT` | send `TEXT` in a new conversation once the window shows |
+| `--attach IMAGE` | attach `IMAGE` to `--send`'s message |
+| `--settings` | open the settings page once the window shows |
+| `--tray` | start in the tray without the window (for users too: the startup task passes it) |
 | `--size WxH` | window size in device-independent pixels |
 
 `tests/DirectLLM.App.Tests` runs `--smoke` against the built exe (skipped when it is not built). `tools\app-screenshot.ps1 -Out file.png [-AppArgs ...] [-Wait s]` starts the app with a throwaway data folder, captures the window with the Windows Graphics Capture API (`tools/AppShot`) and closes it. AppShot turns the display on first: with the display off, the compositor does not compose WinUI content and every window captures as an empty white rectangle, while `PrintWindow` and screen copies show the same blank.

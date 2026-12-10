@@ -30,6 +30,9 @@
     engine's DirectML.dll goes (docs/research/gui-design.md 7.1). The app uses none of ML, AI, Widgets or Search.
   -->
   <ItemGroup>
+    <!-- The tray icon: H.NotifyIcon's core package (a native popup menu). H.NotifyIcon.WinUI depends on the Windows
+         App SDK metapackage, which this project avoids (above). -->
+    <PackageReference Include="H.NotifyIcon" Version="2.4.1" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.7.2" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.2" />

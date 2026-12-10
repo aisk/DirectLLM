@@ -34,6 +34,7 @@ public sealed class AppServices : IAsyncDisposable
         Settings = new SettingsViewModel(Shell, ServerView, Secrets, Dialogs, Startup);
         Settings.FoldersChanged += () => _ = Landing.RefreshAsync();
         Landing.FoldersChanged += Settings.Reset;
+        Tray = new TrayViewModel(Shell, ServerView, Startup);
     }
 
     public AppArguments Arguments { get; }
@@ -50,6 +51,10 @@ public sealed class AppServices : IAsyncDisposable
     public ModelService Models { get; }
     public LandingViewModel Landing { get; }
     public SettingsViewModel Settings { get; }
+    public TrayViewModel Tray { get; }
+
+    /// <summary>A download is running (closing the window then hides it to the tray).</summary>
+    public bool Downloading => Landing.Downloads.Any(d => d.State == DownloadState.Downloading);
 
     /// <summary>The download folder: <c>--models-dir</c>, else the settings', else the default.</summary>
     public ModelLibrary Library => _library is { } l && l.Root == LibraryRoot ? l : _library = new ModelLibrary(LibraryRoot);
