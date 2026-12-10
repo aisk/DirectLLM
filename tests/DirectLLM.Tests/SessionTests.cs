@@ -19,8 +19,12 @@ public abstract class SessionModelFixture : IDisposable
     /// <param name="trained">A trained model: its greedy replies are text (the random test models give arbitrary
     /// tokens), so the chat tests run.</param>
     /// <param name="longPrompts">Run the prompts past Qwen4's sparse attention start (fast models only).</param>
+    /// <param name="gpuDecodeMisses">Expert cache misses in decode run on the GPU (uploaded) instead of the CPU: a
+    /// CPU miss quantizes the activations, so with the default the logits of a decode step depend on what the cache
+    /// held, and two sessions can only be compared bit for bit when every expert runs on the GPU.</param>
     protected SessionModelFixture(string path, ComputeBackend backend, int contextSize = 4096, int batch = 64,
-        bool slow = false, float tolerance = 1e-3f, bool trained = true, bool longPrompts = false, double? maxKl = null)
+        bool slow = false, float tolerance = 1e-3f, bool trained = true, bool longPrompts = false, double? maxKl = null,
+        bool gpuDecodeMisses = false)
     {
         ModelPath = path;
         Backend = backend;
@@ -30,7 +34,17 @@ public abstract class SessionModelFixture : IDisposable
         Trained = trained;
         LongPrompts = longPrompts;
         _engine = new(() => Engine.Load(path,
-            new EngineOptions { ContextSize = contextSize, BatchSize = batch, Backend = backend, Log = _ => { } }));
+            new EngineOptions
+            {
+                Placement = new PlacementOptions
+                {
+                    DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu,
+                },
+                ContextSize = contextSize,
+                BatchSize = batch,
+                Backend = backend,
+                Log = _ => { },
+            }));
     }
 
     public string ModelPath { get; }
@@ -570,7 +584,7 @@ public sealed class Qwen35BigCpuFixture() : SessionModelFixture(TestModels.Qwen3
 }
 
 public sealed class Qwen35BigGpuFixture() : SessionModelFixture(TestModels.Qwen35_35B_A3B, ComputeBackend.Gpu,
-    contextSize: 1024, slow: true, maxKl: 0.05)
+    contextSize: 1024, slow: true, maxKl: 0.05, gpuDecodeMisses: true)
 {
 }
 
@@ -580,7 +594,7 @@ public sealed class Qwen4BigCpuFixture() : SessionModelFixture(TestModels.Qwen4_
 }
 
 public sealed class Qwen4BigGpuFixture() : SessionModelFixture(TestModels.Qwen4_35B_A3B, ComputeBackend.Gpu,
-    contextSize: 1024, slow: true, maxKl: 0.05)
+    contextSize: 1024, slow: true, maxKl: 0.05, gpuDecodeMisses: true)
 {
 }
 
