@@ -11,8 +11,8 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Model")]
 public class DeviceLossTests(GpuFixture gpu, ITestOutputHelper output)
 {
-    private static Engine Load(ComputeBackend backend = ComputeBackend.Gpu) =>
-        Engine.Load(TestModels.Qwen3_06B, new EngineOptions { ContextSize = 512, Backend = backend, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 128 } });
+    private static Engine Load(ComputeDevice backend = ComputeDevice.Gpu) =>
+        Engine.Load(TestModels.Qwen3_06B, new EngineOptions { ContextSize = 512, Device = backend, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 128 } });
 
     private void RequireGpuModel()
     {
@@ -25,7 +25,7 @@ public class DeviceLossTests(GpuFixture gpu, ITestOutputHelper output)
     {
         RequireGpuModel();
         using Engine engine = Load();
-        Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        Assert.Equal(ComputeDevice.Gpu, engine.Backend);
         using Session s = engine.CreateSession();
         List<int> prompt = engine.Tokenizer.Encode("The capital of France is");
         float[] before = s.Sync(prompt, out _);
@@ -40,7 +40,7 @@ public class DeviceLossTests(GpuFixture gpu, ITestOutputHelper output)
         Assert.Equal(0, reused);
         Assert.False(engine.IsDeviceLost);
         Assert.Equal(1, engine.Recoveries);
-        Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        Assert.Equal(ComputeDevice.Gpu, engine.Backend);
         Assert.Equal(prompt, s.Tokens);
         Assert.Equal(prompt.Count, s.Kv.Length);
         float diff = before.Zip(after).Max(p => MathF.Abs(p.First - p.Second));
@@ -62,7 +62,7 @@ public class DeviceLossTests(GpuFixture gpu, ITestOutputHelper output)
         using Engine engine = Engine.Load(TestModels.Qwen3_06B, new EngineOptions
         {
             ContextSize = 2048,
-            Backend = ComputeBackend.Gpu,
+            Device = ComputeDevice.Gpu,
             Log = _ => { },
             Tuning = new TuningOptions { DmlAttention = DmlAttentionMode.On, DmlAttentionMinKeys = 64, PrefillBatch = 128 },
         });
@@ -103,7 +103,7 @@ public class DeviceLossTests(GpuFixture gpu, ITestOutputHelper output)
         Assert.True(engine.SimulateDeviceLoss());
         Assert.Throws<DeviceRemovedException>(() => s.Eval([12095]));
         Assert.False(engine.RecoverDevice());
-        Assert.Equal(ComputeBackend.Cpu, engine.Backend);
+        Assert.Equal(ComputeDevice.Cpu, engine.Backend);
         Assert.Null(engine.Placement);
         float[] cpuLogits = s.Sync(prompt, out int reused);
         Assert.Equal(0, reused);

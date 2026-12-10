@@ -1067,7 +1067,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         using Engine engine = Engine.Load(TestModels.Qwen3_30B_A3B, new EngineOptions
         {
             ContextSize = 256,
-            Backend = ComputeBackend.Gpu,
+            Device = ComputeDevice.Gpu,
             Log = s =>
             {
                 lock (logs)

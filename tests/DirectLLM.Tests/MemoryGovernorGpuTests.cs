@@ -61,7 +61,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         string path = TestModels.Require(TestModels.Qwen3_30B_A3B);
         const int prefill = 16, steps = 56;
         var log = new List<string>();
-        var options = new EngineOptions { ContextSize = 256, Backend = ComputeBackend.Gpu, Log = log.Add };
+        var options = new EngineOptions { ContextSize = 256, Device = ComputeDevice.Gpu, Log = log.Add };
         float[][] reference;
         int[] tokens;
         using (Engine cpu = Engine.Load(path, options with { Tuning = options.Tuning with { ExpertMode = ExpertMode.Cpu } }))
@@ -151,7 +151,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         using Engine e = Engine.Load(path, new EngineOptions
         {
             ContextSize = 256,
-            Backend = ComputeBackend.Gpu,
+            Device = ComputeDevice.Gpu,
             Log = log.Add,
             Tuning = new TuningOptions { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
         });
@@ -160,7 +160,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
             output.WriteLine(l);
         }
         Assert.Equal(2, log.Count(l => l.Contains("out of video memory while loading")));
-        Assert.Equal(ComputeBackend.Gpu, e.Backend);
+        Assert.Equal(ComputeDevice.Gpu, e.Backend);
         Assert.True(e.Placement!.ExpertSlots < 1100 - 600, $"{e.Placement.ExpertSlots} slots");
         using Session s = e.CreateSession();
         Assert.Equal(e.Config.VocabSize, s.Eval([1, 2, 3]).Length);

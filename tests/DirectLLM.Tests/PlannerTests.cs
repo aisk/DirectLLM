@@ -534,6 +534,41 @@ public class PlannerTests
     }
 
     [Fact]
+    public void VramLimitBoundsThePlan()
+    {
+        ModelInventory inv = Dense8B();
+        PlacementPlan free = PlacementSolver.Solve(inv, Machine(16, 32), Ctx4K);
+        HardwareInfo limited = Machine(16, 32) with { VramLimit = 3UL << 30 };
+        PlacementPlan plan = PlacementSolver.Solve(inv, limited, Ctx4K);
+        Assert.Equal(VramBound.Limit, plan.VramBound);
+        Assert.True(plan.AvailableBytes <= 3UL << 30);
+        Assert.True(plan.TotalBytes <= 3UL << 30);
+        Assert.True(plan.GpuLayers < free.GpuLayers);
+        Assert.Contains("--vram-limit", limited.DescribeVram());
+        // A limit above what is free changes nothing.
+        Assert.Equal(free, PlacementSolver.Solve(inv, Machine(16, 32) with { VramLimit = 64UL << 30 }, Ctx4K));
+    }
+
+    [Fact]
+    public void RamLimitPicksAndSizesTheArena()
+    {
+        ModelInventory inv = Moe30B();
+        // 64 GiB free: the experts fit comfortably and the mmap is used, unless the limit says otherwise.
+        PlacementPlan free = PlacementSolver.Solve(inv, Machine(4, 64, SataSsd), Ctx4K);
+        Assert.Equal(ExpertSource.Mmap, free.ExpertSource);
+        HardwareInfo limited = Machine(4, 64, SataSsd) with { RamLimit = 8UL << 30 };
+        PlacementPlan plan = PlacementSolver.Solve(inv, limited, Ctx4K);
+        Assert.Equal(ExpertSource.Arena, plan.ExpertSource);
+        Assert.True(plan.ArenaBytes <= 8UL << 30, $"{plan.ArenaBytes >> 20} MiB");
+        Assert.True(plan.ArenaBytes > 6UL << 30, $"{plan.ArenaBytes >> 20} MiB"); // the limit minus the other host weights
+        Assert.Contains("weights limited to 8.00 GiB", limited.DescribeRam());
+        // A dense model whose CPU layers exceed the limit: planned as before, with a warning.
+        PlacementPlan dense = PlacementSolver.Solve(Dense8B(), Machine(0, 32) with { RamLimit = 1UL << 30 }, Ctx4K);
+        Assert.Contains(dense.Notes, n => n.Contains("--ram-limit"));
+        Assert.DoesNotContain(PlacementSolver.Solve(Dense8B(), Machine(0, 32), Ctx4K).Notes, n => n.Contains("--ram-limit"));
+    }
+
+    [Fact]
     public void PlannerUsesAnArenaForSmallRam()
     {
         ModelInventory inv = Moe30B();
@@ -628,7 +663,7 @@ public class EnginePlanTests
         var options = new EngineOptions { ContextSize = 512, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 0, PrefillBatch = 128 } };
         PlanReport report = Engine.Plan(TestModels.Qwen3_06B, options);
         using Engine engine = Engine.Load(TestModels.Qwen3_06B, options);
-        Assert.Equal(ComputeBackend.Cpu, engine.Backend);
+        Assert.Equal(ComputeDevice.Cpu, engine.Backend);
         Assert.Null(engine.Placement);
         Assert.False(report.Hardware.GpuAvailable);
         Assert.Equal(0, report.Plan.GpuLayers);
@@ -654,7 +689,7 @@ public class GpuEnginePlanTests(GpuFixture gpu)
         using var vram = new FixedVram();
         PlacementPlan planned = Engine.Plan(TestModels.Qwen3_06B, options).Plan;
         using Engine engine = Engine.Load(TestModels.Qwen3_06B, options);
-        Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        Assert.Equal(ComputeDevice.Gpu, engine.Backend);
         PlacementPlan built = Assert.IsType<PlacementPlan>(engine.Placement);
         Assert.Equal(planned.Notes, built.Notes);
         Assert.Equal(planned with { Notes = built.Notes }, built);

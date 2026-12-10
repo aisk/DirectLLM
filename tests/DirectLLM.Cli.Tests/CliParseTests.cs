@@ -96,6 +96,35 @@ public class CliParseTests
         Assert.Empty(Parse("dev keys").Errors);
     }
 
+    [Fact]
+    public void DeviceAndLimitsAreGoals()
+    {
+        EngineOptions gpu1 = CliOptions.ToEngineOptions(Parse("run -m model.gguf -p hi --device gpu:1 --vram-limit 6G --ram-limit 12G"));
+        Assert.Equal(ComputeDevice.Gpu, gpu1.Device);
+        Assert.Equal(1, gpu1.AdapterIndex);
+        Assert.Equal(6L << 30, gpu1.VramLimit);
+        Assert.Equal(12L << 30, gpu1.RamLimit);
+        EngineOptions auto = CliOptions.ToEngineOptions(Parse("serve -m model.gguf"));
+        Assert.Equal(ComputeDevice.Auto, auto.Device);
+        Assert.Null(auto.AdapterIndex);
+        Assert.Null(auto.VramLimit);
+        Assert.Null(auto.RamLimit);
+        Assert.Equal(ComputeDevice.Cpu, CliOptions.ToEngineOptions(Parse("plan -m model.gguf --device cpu")).Device);
+        Assert.Equal((ComputeDevice.Gpu, (int?)null), CliOptions.ParseDevice("GPU"));
+        Assert.Empty(Parse("calibrate --device gpu:0").Errors);
+        Assert.Empty(Parse("dev memory --device gpu:0").Errors);
+    }
+
+    [Theory]
+    [InlineData("run -m model.gguf -p hi --device npu")]
+    [InlineData("run -m model.gguf -p hi --device gpu:-1")]
+    [InlineData("run -m model.gguf -p hi --vram-limit 6")]
+    [InlineData("run -m model.gguf -p hi --ram-limit lots")]
+    [InlineData("run -m model.gguf -p hi --vram-limit 0")]
+    [InlineData("run -m model.gguf -p hi --backend gpu")]
+    [InlineData("run -m model.gguf -p hi --adapter 0")]
+    public void BadDevicesAndLimitsAreParseErrors(string line) => Assert.NotEmpty(Parse(line).Errors);
+
     [Theory]
     [InlineData("run -m model.gguf -p hi --debug no-such-key=1")]
     [InlineData("run -m model.gguf -p hi --debug gpu-layers=lots")]

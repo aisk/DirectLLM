@@ -18,10 +18,10 @@ internal static class PlanCommand
         {
             string path = r.GetValue(CliOptions.Model)!;
             EngineOptions options = CliOptions.ToEngineOptions(r);
-            bool gpuRequested = options.Backend == ComputeBackend.Gpu && options.Tuning.GpuLayers != 0;
+            bool gpuRequested = options.Device == ComputeDevice.Gpu && options.Tuning.GpuLayers != 0;
             if (gpuRequested && !GpuDevice.IsHardwareAvailable())
             {
-                Console.Error.WriteLine("error: --backend gpu: no hardware D3D12 adapter found (use --backend auto or cpu)");
+                Console.Error.WriteLine("error: --device gpu: no hardware D3D12 adapter found (use --device auto or cpu)");
                 return 1;
             }
             PlanReport report;
@@ -33,7 +33,7 @@ internal static class PlanCommand
             }
             catch (Exception e) when (gpuRequested && e is not ArgumentException and not FileNotFoundException)
             {
-                Console.Error.WriteLine($"error: --backend gpu: the GPU could not be probed ({e.Message})");
+                Console.Error.WriteLine($"error: --device gpu: the GPU could not be probed ({e.Message})");
                 return 1;
             }
             ModelInventory inventory = report.Inventory;
@@ -49,12 +49,12 @@ internal static class PlanCommand
                 (c.IsMoe ? $" ({inventory.ExpertBytes.Max() / 1024} KiB each)" : "") +
                 $", embeddings {G(inventory.EmbeddingBytes)}, head {G(inventory.HeadTensorBytes)}");
             Console.WriteLine(hw.GpuAvailable
-                ? $"Hardware: {hw.Adapter}, {hw.DescribeVram()}; RAM {G(hw.RamAvailable)} free of {G(hw.RamTotal)}"
-                : $"Hardware: no GPU, RAM {G(hw.RamAvailable)} free of {G(hw.RamTotal)}");
+                ? $"Hardware: {hw.Adapter}, {hw.DescribeVram()}; {hw.DescribeRam()}"
+                : $"Hardware: no GPU, {hw.DescribeRam()}");
             // The calibration is keyed by CPU and thread count (and adapter and driver for GPU plans; a CPU-only plan
             // uses any calibration of this CPU), the SSD rates by volume: the command below finds both.
             string calibrate = "dllm calibrate" + (r.GetValue(CliOptions.Threads) is int t and > 0 ? $" -t {t}" : "") +
-                               (r.GetValue(CliOptions.Adapter) is int a and >= 0 ? $" --adapter {a}" : "") +
+                               (options.AdapterIndex is int a ? $" --device gpu:{a}" : "") +
                                $" -m \"{path}\"";
             if (!hw.Cost.Calibrated)
             {

@@ -45,7 +45,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
         Engine e = Engine.Load(TestModels.Qwen3_06B, new EngineOptions
         {
             ContextSize = context,
-            Backend = ComputeBackend.Gpu,
+            Device = ComputeDevice.Gpu,
             Log = s =>
             {
                 lock (_log)
@@ -246,7 +246,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
         }
         using (on)
         {
-            Assert.Equal(ComputeBackend.Gpu, on.Backend);
+            Assert.Equal(ComputeDevice.Gpu, on.Backend);
             Assert.Null(Stream(on));
             Assert.Single(_log, l => l.Contains("warning: prefill stream disabled"));
             using Engine off = Load(PrefillStreamMode.Off);
@@ -296,7 +296,7 @@ public class PrefillExpertSlotTests(GpuFixture gpu, ITestOutputHelper output)
     private static Engine Load(ExpertMissPolicy prefillMiss) => Engine.Load(TestModels.Qwen3_30B_A3B, new EngineOptions
     {
         ContextSize = 1024,
-        Backend = ComputeBackend.Gpu,
+        Device = ComputeDevice.Gpu,
         Log = _ => { },
         Tuning = new TuningOptions { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = prefillMiss, PrefillBatch = 256 },
     });

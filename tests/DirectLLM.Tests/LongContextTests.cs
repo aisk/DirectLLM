@@ -19,8 +19,8 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
         gpu.Require();
         TestModels.Require(TestModels.Qwen3_06B);
         var options = new EngineOptions { ContextSize = 8192, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 512 } };
-        using Engine gpuEngine = Engine.Load(TestModels.Qwen3_06B, options with { Backend = ComputeBackend.Gpu });
-        Assert.Equal(ComputeBackend.Gpu, gpuEngine.Backend);
+        using Engine gpuEngine = Engine.Load(TestModels.Qwen3_06B, options with { Device = ComputeDevice.Gpu });
+        Assert.Equal(ComputeDevice.Gpu, gpuEngine.Backend);
         string text = string.Concat(Enumerable.Range(0, 400).Select(i =>
             $"Item {i}: the {(i % 7 == 0 ? "red" : "blue")} box number {i * 37 % 1000} sits on shelf {i % 13}. "));
         List<int> prompt = gpuEngine.Tokenizer.Encode(text);
@@ -29,7 +29,7 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
         using Session gs = gpuEngine.CreateSession();
         float[] g = gs.Sync(prompt, out _);
 
-        using Engine cpuEngine = Engine.Load(TestModels.Qwen3_06B, options with { Backend = ComputeBackend.Cpu });
+        using Engine cpuEngine = Engine.Load(TestModels.Qwen3_06B, options with { Device = ComputeDevice.Cpu });
         using Session cs = cpuEngine.CreateSession();
         float[] c = cs.Sync(prompt, out _);
         float diff = g.Zip(c).Max(p => MathF.Abs(p.First - p.Second));

@@ -346,10 +346,10 @@ public class ThreadPoolTests
 public abstract class EngineFixtureBase : IDisposable
 {
     public Engine? Engine { get; }
-    public ComputeBackend Backend { get; }
+    public ComputeDevice Backend { get; }
     private readonly string? _error;
 
-    protected EngineFixtureBase(ComputeBackend backend)
+    protected EngineFixtureBase(ComputeDevice backend)
     {
         Backend = backend;
         if (!File.Exists(TestModels.Qwen3_06B))
@@ -357,7 +357,7 @@ public abstract class EngineFixtureBase : IDisposable
             _error = $"{TestModels.Qwen3_06B} not found";
             return;
         }
-        if (backend == ComputeBackend.Gpu && !GpuGate.Available)
+        if (backend == ComputeDevice.Gpu && !GpuGate.Available)
         {
             _error = GpuGate.UnavailableReason;
             return;
@@ -365,7 +365,7 @@ public abstract class EngineFixtureBase : IDisposable
         Engine = Engine.Load(TestModels.Qwen3_06B, Options(512) with { Tuning = new TuningOptions { PrefillBatch = 128 } });
     }
 
-    public EngineOptions Options(int ctx) => new() { ContextSize = ctx, Backend = Backend };
+    public EngineOptions Options(int ctx) => new() { ContextSize = ctx, Device = Backend };
 
     public Engine Require()
     {
@@ -376,9 +376,9 @@ public abstract class EngineFixtureBase : IDisposable
     public void Dispose() => Engine?.Dispose();
 }
 
-public sealed class EngineFixture() : EngineFixtureBase(ComputeBackend.Cpu);
+public sealed class EngineFixture() : EngineFixtureBase(ComputeDevice.Cpu);
 
-public sealed class GpuEngineFixture() : EngineFixtureBase(ComputeBackend.Gpu);
+public sealed class GpuEngineFixture() : EngineFixtureBase(ComputeDevice.Gpu);
 
 [Trait("Category", "Model")]
 public class EndToEndTests(EngineFixture fixture, Xunit.Abstractions.ITestOutputHelper output)
@@ -395,7 +395,7 @@ public class GpuEndToEndTests(GpuEngineFixture fixture, Xunit.Abstractions.ITest
     public void RunsOnTheGpu()
     {
         Engine engine = fixture.Require();
-        Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        Assert.Equal(ComputeDevice.Gpu, engine.Backend);
         Assert.NotNull(engine.Placement);
         Assert.True(engine.Placement!.HeadOnGpu);
         Assert.Equal(engine.Config.LayerCount, engine.Placement.GpuLayers);

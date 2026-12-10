@@ -98,7 +98,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         Engine engine = fixture.Require();
         ModelConfig c = engine.Config;
         Assert.True(c.IsQwen4);
-        Assert.Equal(ComputeBackend.Cpu, engine.Backend);
+        Assert.Equal(ComputeDevice.Cpu, engine.Backend);
         Assert.Equal(8, c.LayerCount); // block_count 9 minus the MTP layer
         Assert.Equal(4, c.Qwen4!.HcCount);
         Assert.Equal(c.EmbeddingLength * 4, c.HiddenWidth);
@@ -253,7 +253,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         using Engine arena = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions
         {
             ContextSize = 4096,
-            Backend = ComputeBackend.Cpu,
+            Device = ComputeDevice.Cpu,
             Tuning = new TuningOptions { ExpertSource = ExpertSource.Arena, PrefillBatch = 64 },
         });
         Assert.NotNull(arena.ArenaSummary);

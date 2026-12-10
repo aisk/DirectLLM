@@ -24,7 +24,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
         // Fixed memory figures: with the live probe, another process holding VRAM leaves room for fewer layers.
         using var vram = new FixedVram();
         PlacementPlan plan = Engine.Plan(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 4096, Backend = ComputeBackend.Gpu, Log = _ => { } }).Plan;
+            new EngineOptions { ContextSize = 4096, Device = ComputeDevice.Gpu, Log = _ => { } }).Plan;
         using var f = Gguf.GgufFile.Open(TestModels.Qwen35_08B);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         LinearAttentionConfig lc = c.Linear!;
@@ -111,7 +111,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     {
         Engine full = Fixture.Require();
         using Engine partial = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 512, Backend = ComputeBackend.Gpu, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 10, PrefillBatch = 64 } });
+            new EngineOptions { ContextSize = 512, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 10, PrefillBatch = 64 } });
         Assert.Equal(10, partial.Placement!.GpuLayers);
         string Answer(Engine e)
         {
@@ -133,7 +133,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     {
         Fixture.Require();
         using Engine engine = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 256, Backend = ComputeBackend.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 32 } });
+            new EngineOptions { ContextSize = 256, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 32 } });
         using Session s = engine.CreateSession();
         List<int> prompt = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The capital of France is Paris. ", 6)));
         float[] before = s.Sync(prompt, out _);
@@ -142,7 +142,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
         Assert.Empty(s.Tokens);
         float[] after = s.Sync(prompt, out int reused);
         Assert.Equal(0, reused);
-        Assert.Equal(ComputeBackend.Gpu, engine.Backend);
+        Assert.Equal(ComputeDevice.Gpu, engine.Backend);
         float diff = before.Zip(after).Max(p => MathF.Abs(p.First - p.Second));
         Output.WriteLine($"max |logit diff| before/after recovery: {diff}");
         Assert.True(diff < 1e-3f, $"{diff}");

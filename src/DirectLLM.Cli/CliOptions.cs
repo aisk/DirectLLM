@@ -20,8 +20,9 @@ internal static class CliOptions
     public static readonly Option<float?> PresencePenalty = new("--presence-penalty") { Description = "Presence penalty (0 = off; default: the model's)" };
     public static readonly Option<int?> Seed = new("--seed") { Description = "RNG seed (default: random)" };
     public static readonly Option<string?> ReasoningEffort = new("--reasoning-effort") { Description = "Thinking: off, low, high or xhigh (default: the model's; levels are Qwen4's, other models only think or not)" };
-    public static readonly Option<ComputeBackend> Backend = new("--backend") { Description = "auto, cpu or gpu", DefaultValueFactory = _ => ComputeBackend.Auto };
-    public static readonly Option<int> Adapter = new("--adapter") { Description = "DXGI adapter index (-1 = first hardware GPU)", DefaultValueFactory = _ => -1 };
+    public static readonly Option<string> Device = new("--device") { Description = "Where to run: auto, cpu, gpu, or gpu:N for DXGI adapter N", DefaultValueFactory = _ => "auto" };
+    public static readonly Option<string?> VramLimit = new("--vram-limit") { Description = "VRAM to use at most, e.g. 6G (default: what is free)" };
+    public static readonly Option<string?> RamLimit = new("--ram-limit") { Description = "RAM to count on for weights read on the host, e.g. 16G (default: what is free)" };
 
     public static readonly Option<string[]> Debug = new("--debug")
     {
@@ -32,13 +33,13 @@ internal static class CliOptions
     public static readonly Option<SpeculativeMode> Speculative = new("--speculative") { Description = "Draft tokens with the model's multi-token-prediction layer and verify them in one pass: auto (on where it is faster), on or off", DefaultValueFactory = _ => SpeculativeMode.Auto };
     public static readonly Option<int> SpeculativeDepth = new("--speculative-depth") { Description = $"Drafts per decode step, 1 to {SpeculativeOptions.MaxDepth} (0 = the model's default)" };
 
-    /// <summary>The device options of every command that loads a model.</summary>
-    public static readonly Option[] Device = [Backend, Adapter, Speculative, SpeculativeDepth, Debug];
+    /// <summary>The load options of every command that loads a model (besides the model, context and threads).</summary>
+    public static readonly Option[] Load = [Device, VramLimit, RamLimit, Speculative, SpeculativeDepth, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
     /// the GPU and the CPU-only plan).</summary>
-    public static readonly Option[] Plan = [.. Device, Threads];
+    public static readonly Option[] Plan = [.. Load, Threads];
 
     /// <summary>The sampling and thinking options of run and serve (serve: per-request defaults).</summary>
     public static readonly Option[] Sampling = [Temperature, TopK, TopP, PresencePenalty, Seed, ReasoningEffort];
@@ -53,6 +54,34 @@ internal static class CliOptions
                 r.AddError($"--speculative-depth must be 0 to {SpeculativeOptions.MaxDepth}");
             }
         });
+        Device.Validators.Add(r =>
+        {
+            try
+            {
+                ParseDevice(r.GetValueOrDefault<string>());
+            }
+            catch (ArgumentException e)
+            {
+                r.AddError(e.Message);
+            }
+        });
+        foreach (Option<string?> limit in new[] { VramLimit, RamLimit })
+        {
+            limit.Validators.Add(r =>
+            {
+                try
+                {
+                    if (ByteSize.Parse(r.GetValueOrDefault<string?>()) <= 0 && r.GetValueOrDefault<string?>() is not null)
+                    {
+                        r.AddError($"{limit.Name} must be more than 0");
+                    }
+                }
+                catch (ArgumentException e)
+                {
+                    r.AddError($"{limit.Name}: {e.Message}");
+                }
+            });
+        }
         Debug.Validators.Add(r =>
         {
             try
@@ -73,7 +102,7 @@ internal static class CliOptions
         });
     }
 
-    public static Command WithDeviceOptions(Command cmd) => With(cmd, Device);
+    public static Command WithLoadOptions(Command cmd) => With(cmd, Load);
 
     public static Command With(Command cmd, IEnumerable<Option> options)
     {
@@ -83,6 +112,30 @@ internal static class CliOptions
         }
         return cmd;
     }
+
+    /// <summary>--device: auto, cpu, gpu (the first hardware adapter) or gpu:N (DXGI adapter N).</summary>
+    public static (ComputeDevice Device, int? Adapter) ParseDevice(string? s)
+    {
+        string v = (s ?? "auto").Trim().ToLowerInvariant();
+        switch (v)
+        {
+            case "auto":
+                return (ComputeDevice.Auto, null);
+            case "cpu":
+                return (ComputeDevice.Cpu, null);
+            case "gpu":
+                return (ComputeDevice.Gpu, null);
+        }
+        if (v.StartsWith("gpu:", StringComparison.Ordinal) && int.TryParse(v[4..], out int n) && n >= 0)
+        {
+            return (ComputeDevice.Gpu, n);
+        }
+        throw new ArgumentException($"--device: expected auto, cpu, gpu or gpu:N, got '{s}'");
+    }
+
+    /// <summary>A size option: null when not given.</summary>
+    private static long? Size(ParseResult r, Option<string?> option) =>
+        r.GetValue(option) is string s ? ByteSize.Parse(s) : null;
 
     /// <summary>The debug keys of <c>DLLM_DEBUG</c>, then <paramref name="flags"/> (the flags win).</summary>
     public static TuningOptions Tuning(IEnumerable<string> flags) =>
@@ -97,8 +150,10 @@ internal static class CliOptions
     {
         ContextSize = contextSize ?? r.GetValue(Ctx),
         Threads = r.GetValue(Threads),
-        Backend = r.GetValue(Backend),
-        AdapterIndex = r.GetValue(Adapter),
+        Device = ParseDevice(r.GetValue(Device)).Device,
+        AdapterIndex = ParseDevice(r.GetValue(Device)).Adapter,
+        VramLimit = Size(r, VramLimit),
+        RamLimit = Size(r, RamLimit),
         Tuning = ToTuning(r),
         Speculative = new SpeculativeOptions { Mode = r.GetValue(Speculative), Depth = r.GetValue(SpeculativeDepth) },
     };

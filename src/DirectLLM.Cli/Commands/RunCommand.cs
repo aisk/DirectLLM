@@ -31,7 +31,7 @@ internal static class RunCommand
             CliOptions.Model, Prompt, System, Raw, CliOptions.MaxTokens, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
-        CliOptions.WithDeviceOptions(cmd);
+        CliOptions.WithLoadOptions(cmd);
         cmd.Validators.Add(r =>
         {
             if (r.GetValue(Prompt) is null && r.GetValue(Raw))

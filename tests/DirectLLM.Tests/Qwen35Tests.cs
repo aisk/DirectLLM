@@ -373,12 +373,12 @@ public class Qwen35TemplateTests
 }
 
 /// <summary>Qwen3.5-0.8B on the CPU (context 512, batch 64).</summary>
-public class Qwen35Fixture() : SessionModelFixture(TestModels.Qwen35_08B, ComputeBackend.Cpu, contextSize: 512)
+public class Qwen35Fixture() : SessionModelFixture(TestModels.Qwen35_08B, ComputeDevice.Cpu, contextSize: 512)
 {
 }
 
 /// <summary>Qwen3.5-0.8B with every layer on the GPU.</summary>
-public sealed class Qwen35GpuFixture() : SessionModelFixture(TestModels.Qwen35_08B, ComputeBackend.Gpu, contextSize: 512)
+public sealed class Qwen35GpuFixture() : SessionModelFixture(TestModels.Qwen35_08B, ComputeDevice.Gpu, contextSize: 512)
 {
 }
 

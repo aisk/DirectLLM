@@ -13,12 +13,13 @@ internal static class CalibrateCommand
     {
         var model = new Option<string?>("--model", "-m") { Description = "Also measure unbuffered SSD reads from this file (read-only)" };
         var cmd = new Command("calibrate", "Measure GPU/CPU/PCIe/SSD bandwidths and sync cost for the planner's cost model (cached per adapter, driver, CPU and thread count)")
-            { CliOptions.Adapter, CliOptions.Threads, model };
+            { CliOptions.Device, CliOptions.Threads, model };
         cmd.SetAction(r =>
         {
             int threads = r.GetValue(CliOptions.Threads) is int t and > 0 ? t : CpuThreadPool.DefaultThreads;
-            using GpuDevice? device = GpuDevice.IsHardwareAvailable()
-                ? new GpuDevice(new GpuDeviceOptions { AdapterIndex = r.GetValue(CliOptions.Adapter) })
+            (ComputeDevice where, int? adapter) = CliOptions.ParseDevice(r.GetValue(CliOptions.Device));
+            using GpuDevice? device = where != ComputeDevice.Cpu && GpuDevice.IsHardwareAvailable()
+                ? new GpuDevice(new GpuDeviceOptions { AdapterIndex = adapter ?? -1 })
                 : null;
             Console.WriteLine($"Calibrating {HardwareCalibration.KeyFor(device, threads)}");
             var sw = Stopwatch.StartNew();

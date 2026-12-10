@@ -25,7 +25,7 @@ internal static class ServeCommand
             CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
-        CliOptions.WithDeviceOptions(cmd);
+        CliOptions.WithLoadOptions(cmd);
         cmd.SetAction(async (r, ct) =>
         {
             using Engine engine = CommandSupport.LoadEngine(r);

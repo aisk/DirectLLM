@@ -88,7 +88,7 @@ internal static class DevCommand
         var file = new Option<string>("--kl-base") { Description = "Logits file from llama-perplexity --kl-divergence-base", Required = true };
         var chunks = new Option<int>("--chunks") { DefaultValueFactory = _ => int.MaxValue };
         var save = new Option<string>("--save") { Description = "Also write our log-probs in the same layout, as a reference for another build" };
-        var cmd = CliOptions.WithDeviceOptions(new Command("parity", "Teacher-forced logits comparison against llama.cpp")
+        var cmd = CliOptions.WithLoadOptions(new Command("parity", "Teacher-forced logits comparison against llama.cpp")
             { CliOptions.Model, file, chunks, save, CliOptions.Threads });
         cmd.SetAction(r =>
         {
@@ -109,11 +109,11 @@ internal static class DevCommand
         var watch = new Option<int>("--watch") { Description = "Sample every second for this many seconds" };
         var cmd = new Command("memory", "Print the memory signals (DXGI, PDH, D3DKMT, RAM) and optionally probe buffers")
         {
-            CliOptions.Adapter, probe, watch,
+            CliOptions.Device, probe, watch,
         };
         cmd.SetAction(r =>
         {
-            using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = r.GetValue(CliOptions.Adapter) });
+            using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = CliOptions.ParseDevice(r.GetValue(CliOptions.Device)).Adapter ?? -1 });
             using var p = new WindowsMemoryProbe(device);
             Console.WriteLine($"{device.AdapterName}: sources {p.Sources}");
             var buffers = new List<GpuBuffer>();
@@ -160,11 +160,11 @@ internal static class DevCommand
         var seconds = new Option<int>("--seconds") { Description = "Release after this many seconds (0 = until killed or Enter)" };
         var cmd = new Command("hog", "Hold VRAM in this process at maximum residency priority (the other-process pressure test)")
         {
-            CliOptions.Adapter, gib, seconds,
+            CliOptions.Device, gib, seconds,
         };
         cmd.SetAction(r =>
         {
-            using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = r.GetValue(CliOptions.Adapter) });
+            using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = CliOptions.ParseDevice(r.GetValue(CliOptions.Device)).Adapter ?? -1 });
             using IDisposable held = device.HoldVideoMemory((ulong)(r.GetValue(gib) * (1UL << 30)));
             VideoMemoryInfo v = device.QueryVideoMemory();
             Console.WriteLine($"holding {r.GetValue(gib):F1} GiB of VRAM (pid {Environment.ProcessId}; DXGI usage " +
