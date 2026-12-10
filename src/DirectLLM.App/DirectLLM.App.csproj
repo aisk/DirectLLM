@@ -41,6 +41,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The package's logos (Package.appxmanifest); generated, a blue rounded square with a white D. -->
+    <Content Include="Assets\*.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\DirectLLM.App.Core\DirectLLM.App.Core.csproj" />
     <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
   </ItemGroup>

@@ -61,6 +61,12 @@ public partial class App : Application
         {
             Console.Error.WriteLine("warning: " + e.Message);
         }
+        // The packaged app's startup task (Start at sign-in) starts it in the tray; it can pass no arguments.
+        if (Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().GetActivatedEventArgs().Kind ==
+            Microsoft.Windows.AppLifecycle.ExtendedActivationKind.StartupTask)
+        {
+            Arguments = Arguments with { Tray = true };
+        }
         if (Arguments.Smoke)
         {
             DebugSettings.BindingFailed += (_, e) => Fail("binding failed: " + e.Message);
