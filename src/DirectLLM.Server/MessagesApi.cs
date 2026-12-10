@@ -13,7 +13,7 @@ namespace DirectLLM.Server;
 internal static class MessagesRequest
 {
     /// <param name="countOnly">For count_tokens: max_tokens is not needed.</param>
-    public static ChatInput Parse(JsonElement body, bool countOnly = false)
+    public static ChatInput Parse(JsonElement body, bool countOnly = false, ImageInput? images = null)
     {
         RequireObject(body);
         var messages = new List<ChatMessage>();
@@ -28,7 +28,7 @@ internal static class MessagesRequest
         int i = 0;
         foreach (JsonElement m in msgs.EnumerateArray())
         {
-            Message(m, $"messages[{i++}]", messages);
+            Message(m, $"messages[{i++}]", messages, images ?? ImageInput.DataOnly);
         }
 
         List<JsonNode> tools = Tools(body);
@@ -94,7 +94,7 @@ internal static class MessagesRequest
 
     /// <summary>One message: user turns give text and tool results (each a tool message), assistant turns text,
     /// thinking (the reasoning) and tool_use blocks (the calls).</summary>
-    private static void Message(JsonElement m, string param, List<ChatMessage> messages)
+    private static void Message(JsonElement m, string param, List<ChatMessage> messages, ImageInput images)
     {
         if (m.ValueKind != JsonValueKind.Object)
         {
@@ -120,6 +120,7 @@ internal static class MessagesRequest
             throw ApiException.BadRequest($"{param}.content must be a string or an array of content blocks", param);
         }
         var text = new StringBuilder();
+        var parts = new List<ChatPart>();
         var reasoning = new StringBuilder();
         var calls = new List<ToolCall>();
         foreach (JsonElement block in content.EnumerateArray())
@@ -129,12 +130,17 @@ internal static class MessagesRequest
             {
                 case (_, "text"):
                     text.Append(GetString(block, "text"));
+                    parts.Add(ChatPart.FromText(GetString(block, "text") ?? ""));
+                    break;
+                case ("user", "image"):
+                    parts.Add(ChatPart.FromImage(Image(block, param, images)));
                     break;
                 case ("user", "tool_result"):
-                    if (text.Length > 0)
+                    if (text.Length > 0 || parts.Any(p => p.Image is not null))
                     {
-                        messages.Add(ChatMessage.User(text.ToString()));
+                        messages.Add(WithParts("user", text.ToString(), parts, param));
                         text.Clear();
+                        parts.Clear();
                     }
                     string result = block.TryGetProperty("content", out JsonElement rc) ? Text(rc, $"{param}.content.tool_result") : "";
                     if (GetBool(block, "is_error") == true)
@@ -161,10 +167,26 @@ internal static class MessagesRequest
         {
             messages.Add(new ChatMessage("assistant", text.ToString(), reasoning.Length > 0 ? reasoning.ToString() : null) { ToolCalls = calls });
         }
-        else if (text.Length > 0 || messages.Count == 0 || messages[^1].Role != "tool")
+        else if (text.Length > 0 || parts.Any(p => p.Image is not null) || messages.Count == 0 || messages[^1].Role != "tool")
         {
-            messages.Add(ChatMessage.User(text.ToString()));
+            messages.Add(WithParts("user", text.ToString(), parts, param));
         }
+    }
+
+    /// <summary>An image block: <c>{"type": "image", "source": {"type": "base64", "media_type", "data"}}</c>, or a
+    /// <c>url</c> source.</summary>
+    private static Vision.ImageData Image(JsonElement block, string param, ImageInput images)
+    {
+        if (!block.TryGetProperty("source", out JsonElement source) || source.ValueKind != JsonValueKind.Object)
+        {
+            throw ApiException.BadRequest($"{param}: an image block needs a source", param);
+        }
+        return GetString(source, "type") switch
+        {
+            "base64" => ImageInput.Base64(GetString(source, "data") ?? "", $"{param}.source"),
+            "url" => images.Load(GetString(source, "url") ?? "", $"{param}.source"),
+            var other => throw ApiException.BadRequest($"{param}: image sources of type '{other}' are not supported (base64, url)", param),
+        };
     }
 
     /// <summary>Client tools <c>{"name", "description", "input_schema"}</c> in the chat shape; server tools are refused.</summary>

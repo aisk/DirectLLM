@@ -211,7 +211,7 @@ internal static class GenerationRunner
             // Step 1: until the think block closes (or the model starts a call by itself, or ends).
             var generated = new List<int>();
             bool inject = false, afterThink = false, calling = false;
-            await foreach (TokenPiece piece in session.GenerateAsync(prompt, req.Sampling, options, ct).ConfigureAwait(false))
+            await foreach (TokenPiece piece in session.GenerateAsync(WithMedia(prompt, req), req.Sampling, options, ct).ConfigureAwait(false))
             {
                 if (calling)
                 {
@@ -257,7 +257,7 @@ internal static class GenerationRunner
             options = options with { MaxTokens = Math.Max(1, req.MaxTokens - generated.Count) };
         }
 
-        await foreach (TokenPiece piece in session.GenerateAsync(prompt, req.Sampling, options, ct).ConfigureAwait(false))
+        await foreach (TokenPiece piece in session.GenerateAsync(WithMedia(prompt, req), req.Sampling, options, ct).ConfigureAwait(false))
         {
             await Deliver(filter.Push(piece.Text)).ConfigureAwait(false);
             if (filter.Stopped)
@@ -279,6 +279,10 @@ internal static class GenerationRunner
             : filter.Stopped || stats.FinishReason == FinishReason.Stop ? "stop" : "length";
         return new GenerationResult(content.ToString(), reasoning.ToString(), finish, stats) { ToolCalls = calls, StopSequence = filter.MatchedStop };
     }
+
+    /// <summary>The prompt with the request's images (tokens appended after them keep their places).</summary>
+    private static IReadOnlyList<int> WithMedia(List<int> prompt, GenerationRequest req) =>
+        req.Media is null ? prompt : new Model.Prompt(prompt, req.Media);
 
     /// <summary>The statistics of a two-step reply: the prompt of the first step, the tokens of both.</summary>
     private static GenerationStats Merge(GenerationStats a, GenerationStats b) => new()

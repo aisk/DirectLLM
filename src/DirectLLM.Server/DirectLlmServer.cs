@@ -58,6 +58,13 @@ public sealed record DirectLlmServerOptions
     /// (the most recent ones; 0 stores none).</summary>
     public int StoredResponses { get; init; } = 100;
 
+    /// <summary>Whether image parts may name local files (absolute paths or file:// URLs) on the server's machine. Null:
+    /// only when bound to a loopback address. data: URLs are always accepted.</summary>
+    public bool? ImageFiles { get; init; }
+
+    /// <summary>Whether the server fetches http(s) image URLs of image parts (off by default).</summary>
+    public bool ImageUrls { get; init; }
+
     /// <summary>One line per finished request; null disables.</summary>
     public Action<string>? Log { get; init; } = s => Console.Error.WriteLine(s);
 }
@@ -571,14 +578,14 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
     private Task Responses(HttpContext ctx) => Serve(ctx, (body, m) =>
     {
-        ResponsesRequest r = ResponsesRequest.Parse(body, _responses);
+        ResponsesRequest r = ResponsesRequest.Parse(body, _responses, ImageInput.For(Options));
         GenerationRequest req = OpenAiRequest.BuildChat(r.Chat, m.Engine, Options, m.MaxPromptBytes);
         return (req, new ResponsesWriter(ctx, ModelId, r, _responses, m.Engine.Tokenizer));
     });
 
     private Task Messages(HttpContext ctx) => Serve(ctx, (body, m) =>
     {
-        ChatInput input = MessagesRequest.Parse(body);
+        ChatInput input = MessagesRequest.Parse(body, images: ImageInput.For(Options));
         GenerationRequest req = OpenAiRequest.BuildChat(input, m.Engine, Options, m.MaxPromptBytes);
         return (req, new MessagesWriter(ctx, ModelId, req.Prompt.Count));
     });
@@ -587,7 +594,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
     private async Task CountTokens(HttpContext ctx)
     {
         JsonElement body = await ReadBody(ctx);
-        ChatInput input = MessagesRequest.Parse(body, countOnly: true);
+        ChatInput input = MessagesRequest.Parse(body, countOnly: true, ImageInput.For(Options));
         LoadedModel m = await Model(ctx.RequestAborted);
         List<int> prompt = OpenAiRequest.BuildChat(input, m.Engine, Options, promptOnly: true).Prompt;
         await WriteJson(ctx, new JsonObject { ["input_tokens"] = prompt.Count });

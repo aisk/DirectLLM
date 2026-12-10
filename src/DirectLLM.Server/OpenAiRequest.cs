@@ -11,6 +11,9 @@ namespace DirectLLM.Server;
 internal sealed record GenerationRequest
 {
     public required List<int> Prompt { get; init; }
+
+    /// <summary>The images of <see cref="Prompt"/>, or null.</summary>
+    public Model.PromptMedia? Media { get; init; }
     public required SamplingOptions Sampling { get; init; }
     public required int MaxTokens { get; init; }
     public IReadOnlyList<string> Stop { get; init; } = [];
@@ -87,11 +90,11 @@ internal static class OpenAiRequest
     {
         RequireObject(body);
         RejectUnsupported(body);
-        return BuildChat(ReadChat(body), engine, options, maxPromptBytes);
+        return BuildChat(ReadChat(body, ImageInput.For(options)), engine, options, maxPromptBytes);
     }
 
     /// <summary>The chat fields of an OpenAI chat completion request.</summary>
-    private static ChatInput ReadChat(JsonElement body)
+    private static ChatInput ReadChat(JsonElement body, ImageInput images)
     {
         if (!body.TryGetProperty("messages", out JsonElement msgs) || msgs.ValueKind != JsonValueKind.Array)
         {
@@ -101,7 +104,7 @@ internal static class OpenAiRequest
         int i = 0;
         foreach (JsonElement m in msgs.EnumerateArray())
         {
-            messages.Add(ParseMessage(m, i++));
+            messages.Add(ParseMessage(m, i++, images));
         }
         List<JsonNode> tools = ParseTools(body);
         ToolChoice choice = ParseToolChoice(body, tools);
@@ -199,14 +202,15 @@ internal static class OpenAiRequest
             Kind = kind, EnableThinking = thinking, ReasoningEffort = kind == ChatTemplateKind.Qwen4 ? settled : null, Tools = tools,
             PreserveThinking = preserveThinking,
         };
-        List<int> prompt = EncodeChat(messages, templateOptions, engine.Tokenizer, out string generationPrompt);
+        List<int> prompt = EncodeChat(messages, templateOptions, engine.Tokenizer, engine, out string generationPrompt,
+            out Model.PromptMedia? media);
         // Only the generation prompt (template text after the last message) can open a think block for the output.
         int open = generationPrompt.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
         bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
 
         if (promptOnly)
         {
-            return new GenerationRequest { Prompt = prompt, Sampling = new SamplingOptions(), MaxTokens = 0 };
+            return new GenerationRequest { Prompt = prompt, Media = media, Sampling = new SamplingOptions(), MaxTokens = 0 };
         }
         ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(input.ParallelToolCalls, kind, tools, choice, engine.Tokenizer);
         // The family's preset for this request's thinking mode, under the server's defaults, under the request's fields.
@@ -218,7 +222,7 @@ internal static class OpenAiRequest
         }
         return req with
         {
-            ParseThinking = true, StartInReasoning = startInReasoning, Thinking = thinking, Tools = toolOutput,
+            ParseThinking = true, StartInReasoning = startInReasoning, Thinking = thinking, Tools = toolOutput, Media = media,
         };
     }
 
@@ -361,7 +365,14 @@ internal static class OpenAiRequest
     /// written inside message contents are not parsed (so content cannot inject &lt;|im_end|&gt; / &lt;|im_start|&gt;);
     /// the template's own tags are. Without such text in the data the ids are those of the whole rendered text.
     /// Template errors become 400s.</summary>
-    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options, BpeTokenizer tok, out string generationPrompt)
+    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options, BpeTokenizer tok, out string generationPrompt) =>
+        EncodeChat(messages, options, tok, null, out generationPrompt, out _);
+
+    /// <summary><see cref="EncodeChat(IReadOnlyList{ChatMessage}, ChatTemplateOptions, BpeTokenizer, out string)"/>
+    /// with images: each becomes its tokens (<see cref="Engine.TokenizePrompt"/>), placed by
+    /// <paramref name="media"/>. A model without a vision encoder answers 400.</summary>
+    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options, BpeTokenizer tok,
+        Engine? engine, out string generationPrompt, out Model.PromptMedia? media)
     {
         List<ChatSegment> segments;
         try
@@ -372,8 +383,23 @@ internal static class OpenAiRequest
         {
             throw ApiException.BadRequest(e.Message, e.ParamName is "tools" or "tool_calls" ? e.ParamName : "messages");
         }
+        catch (NotSupportedException e)
+        {
+            throw ApiException.BadRequest(e.Message, "messages");
+        }
         generationPrompt = ChatTemplate.GenerationPrompt(options.EnableThinking, options.Kind, options.ReasoningEffort);
-        return ChatTemplate.Tokenize(tok, segments);
+        media = null;
+        if (!segments.Any(s => s.Image is not null))
+        {
+            return ChatTemplate.Tokenize(tok, segments);
+        }
+        if (engine?.Vision is null)
+        {
+            throw ApiException.BadRequest("The model takes no images: the server has no vision encoder (dllm serve --mmproj)", "messages");
+        }
+        Model.Prompt prompt = engine.TokenizePrompt(segments);
+        media = prompt.Media;
+        return [.. prompt];
     }
 
     /// <inheritdoc cref="EncodeChat(IReadOnlyList{ChatMessage}, ChatTemplateOptions, BpeTokenizer, out string)"/>
@@ -602,7 +628,7 @@ internal static class OpenAiRequest
         throw ApiException.BadRequest($"'{param}' must be a string or an array of strings", param);
     }
 
-    internal static ChatMessage ParseMessage(JsonElement m, int index)
+    internal static ChatMessage ParseMessage(JsonElement m, int index, ImageInput? images = null)
     {
         string param = $"messages[{index}]";
         if (m.ValueKind != JsonValueKind.Object)
@@ -620,15 +646,23 @@ internal static class OpenAiRequest
             _ => throw ApiException.BadRequest($"{param}.role '{role}' is not supported (system, developer, user, assistant, tool)", param),
         };
         string content = "";
+        List<ChatPart>? parts = null;
         if (m.TryGetProperty("content", out JsonElement c))
         {
-            content = c.ValueKind switch
+            switch (c.ValueKind)
             {
-                JsonValueKind.String => c.GetString()!,
-                JsonValueKind.Null => "",
-                JsonValueKind.Array => ContentParts(c, param),
-                _ => throw ApiException.BadRequest($"{param}.content must be a string or an array of text parts", param),
-            };
+                case JsonValueKind.String:
+                    content = c.GetString()!;
+                    break;
+                case JsonValueKind.Null:
+                    break;
+                case JsonValueKind.Array:
+                    parts = ContentParts(c, $"{param}.content", images ?? ImageInput.DataOnly);
+                    content = string.Concat(parts.Select(p => p.Text));
+                    break;
+                default:
+                    throw ApiException.BadRequest($"{param}.content must be a string or an array of content parts", param);
+            }
         }
         else if (role != "assistant")
         {
@@ -643,7 +677,66 @@ internal static class OpenAiRequest
         }
         List<ToolCall> calls = role == "assistant" ? ParseToolCalls(m, param) : [];
         string? toolCallId = role == "tool" ? GetString(m, "tool_call_id") : null;
-        return new ChatMessage(role, content, reasoning) { ToolCalls = calls, ToolCallId = toolCallId };
+        ChatMessage message = WithParts(role, content, parts, param);
+        return message with { ReasoningContent = reasoning, ToolCalls = calls, ToolCallId = toolCallId };
+    }
+
+    /// <summary>A message of <paramref name="text"/>, or of <paramref name="parts"/> when they hold an image (not in a
+    /// system message: the templates refuse one there).</summary>
+    internal static ChatMessage WithParts(string role, string text, List<ChatPart>? parts, string param)
+    {
+        if (parts is null || !parts.Any(p => p.Image is not null))
+        {
+            return new ChatMessage(role, text);
+        }
+        if (role == "system")
+        {
+            throw ApiException.BadRequest($"{param}: a system message cannot contain images", param);
+        }
+        return ChatMessage.FromParts(role, parts);
+    }
+
+    /// <summary>Content parts: text (<c>text</c>, <c>input_text</c>, <c>output_text</c>, <c>refusal</c>) and images
+    /// (<c>image_url</c> with <c>{"url"}</c> or a string, Responses' <c>input_image</c> with <c>image_url</c>).</summary>
+    internal static List<ChatPart> ContentParts(JsonElement parts, string param, ImageInput images)
+    {
+        var result = new List<ChatPart>();
+        int i = 0;
+        foreach (JsonElement part in parts.EnumerateArray())
+        {
+            string p = $"{param}[{i++}]";
+            string? type = part.ValueKind == JsonValueKind.Object ? GetString(part, "type") : null;
+            switch (type)
+            {
+                case "text" or "input_text" or "output_text":
+                    if (!part.TryGetProperty("text", out JsonElement text) || text.ValueKind != JsonValueKind.String)
+                    {
+                        throw ApiException.BadRequest($"{p}.text must be a string", p);
+                    }
+                    result.Add(ChatPart.FromText(text.GetString()!));
+                    break;
+                case "refusal":
+                    result.Add(ChatPart.FromText(GetString(part, "refusal") ?? ""));
+                    break;
+                case "image_url" or "input_image":
+                    string? url = part.TryGetProperty("image_url", out JsonElement iu)
+                        ? iu.ValueKind == JsonValueKind.String ? iu.GetString()
+                        : iu.ValueKind == JsonValueKind.Object ? GetString(iu, "url") : null
+                        : null;
+                    if (url is null)
+                    {
+                        throw ApiException.BadRequest(
+                            type == "input_image" && part.TryGetProperty("file_id", out _)
+                                ? $"{p}: file_id images are not supported; send image_url"
+                                : $"{p}.image_url must be a URL string or {{\"url\": ...}}", p);
+                    }
+                    result.Add(ChatPart.FromImage(images.Load(url, p)));
+                    break;
+                default:
+                    throw ApiException.BadRequest($"{p}: content parts of type '{type}' are not supported (text, image_url)", p);
+            }
+        }
+        return result;
     }
 
     /// <summary>An assistant message's tool_calls: <c>{"id", "type": "function", "function": {"name", "arguments"}}</c>,
@@ -676,21 +769,6 @@ internal static class OpenAiRequest
             calls.Add(new ToolCall(name.GetString()!, arguments, id));
         }
         return calls;
-    }
-
-    private static string ContentParts(JsonElement parts, string param)
-    {
-        var sb = new StringBuilder();
-        foreach (JsonElement part in parts.EnumerateArray())
-        {
-            if (part.ValueKind != JsonValueKind.Object || !part.TryGetProperty("type", out JsonElement type) || type.GetString() != "text" ||
-                !part.TryGetProperty("text", out JsonElement text) || text.ValueKind != JsonValueKind.String)
-            {
-                throw ApiException.BadRequest($"{param}.content: only text parts are supported", param);
-            }
-            sb.Append(text.GetString());
-        }
-        return sb.ToString();
     }
 
     internal static void RequireObject(JsonElement body)
