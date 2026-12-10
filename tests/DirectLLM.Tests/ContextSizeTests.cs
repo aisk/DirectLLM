@@ -34,7 +34,8 @@ public class ContextSizeTests
     [Fact]
     public void AutoTakesTheLargestContextThatCostsNoLayer()
     {
-        ModelInventory inv = Dense8B();
+        // Little KV per token (8 layers of 2 KiB against 3.2 GiB of weights): only the VRAM limits the context.
+        ModelInventory inv = Inventory(8, moe: false);
         // Plenty of VRAM: the ceiling.
         (int big, string why) = PlacementSolver.ChooseContext(inv, _ => Machine(24, 32), Opts, 32768);
         Assert.Equal(32768, big);
@@ -47,7 +48,7 @@ public class ContextSizeTests
         // Just enough VRAM for every layer at 4096: a larger context would cost layers, so 4096.
         PlacementPlan at4k = PlacementSolver.Solve(inv, Machine(24, 32), Opts with { ContextSize = 4096 });
         HardwareInfo tight = Machine(24, 32) with { VramLimit = at4k.TotalBytes + (8UL << 20) };
-        Assert.Equal(36, PlacementSolver.Solve(inv, tight, Opts with { ContextSize = 4096 }).GpuLayers);
+        Assert.Equal(8, PlacementSolver.Solve(inv, tight, Opts with { ContextSize = 4096 }).GpuLayers);
         (int small, string note) = PlacementSolver.ChooseContext(inv, _ => tight, Opts, 32768);
         Assert.Equal(4096, small);
         Assert.Contains("GPU layers", note);
@@ -58,14 +59,35 @@ public class ContextSizeTests
         Assert.Equal(16384, PlacementSolver.ChooseContext(inv, _ => mid, Opts, 32768).Context);
     }
 
+    /// <summary>Qwen3-8B reads 144 KiB of K and V per token from its 36 layers, so decode slows down as the cache
+    /// fills: the estimates (at half the context) fall with the context, and auto stops where the next doubling
+    /// would cost more than 10% against 4096, although 32K fits in VRAM.</summary>
+    [Fact]
+    public void AutoKeepsDecodeWithinTheToleranceAtHalfTheContext()
+    {
+        ModelInventory inv = Dense8B();
+        HardwareInfo hw = Machine(24, 32);
+        double Est(int ctx) => PlacementSolver.Solve(inv, hw, Opts with { ContextSize = ctx }).EstimatedTokensPerSecond;
+        Assert.True(Est(8192) < Est(4096) && Est(16384) < Est(8192) && Est(32768) < Est(16384));
+        PlacementPlan at4k = PlacementSolver.Solve(inv, hw, Opts with { ContextSize = 4096 });
+        Assert.True(at4k.EstimatedEmptyTokensPerSecond > at4k.EstimatedTokensPerSecond);
+        Assert.True(at4k.EstimatedTokensPerSecond > at4k.EstimatedFullTokensPerSecond);
+        Assert.Equal(36, PlacementSolver.Solve(inv, hw, Opts with { ContextSize = 32768 }).GpuLayers);
+        (int ctx, string why) = PlacementSolver.ChooseContext(inv, _ => hw, Opts, 32768);
+        Assert.True(Est(ctx) >= (1 - ContextSize.AutoTolerance) * Est(4096));
+        Assert.True(Est(ctx * 2) < (1 - ContextSize.AutoTolerance) * Est(4096));
+        Assert.InRange(ctx, 8192, 16384);
+        Assert.Contains("within", why);
+    }
+
     [Fact]
     public void AutoKeepsTheHostKvInRam()
     {
-        ModelInventory inv = Dense8B();
+        ModelInventory inv = Inventory(8, moe: false);
         PlanOptions cpu = Opts with { Tuning = Opts.Tuning with { GpuLayers = 0 } };
         Assert.Equal(32768, PlacementSolver.ChooseContext(inv, _ => Machine(0, 64), cpu, 32768).Context);
-        // 36 layers x 2 x 1024 x 2 bytes = 144 KiB per token: 32K is 4.5 GiB, 16K 2.25 GiB; a quarter of 10 GiB holds 16K.
-        Assert.Equal(16384, PlacementSolver.ChooseContext(inv, _ => Machine(0, 10), cpu, 32768).Context);
+        // 8 layers x 2 x 512 x 2 bytes = 16 KiB per token: 32K is 512 MiB, 16K 256 MiB; a quarter of 1.5 GiB holds 16K.
+        Assert.Equal(16384, PlacementSolver.ChooseContext(inv, _ => Machine(0, 1.5), cpu, 32768).Context);
     }
 
     [Fact]

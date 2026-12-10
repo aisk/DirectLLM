@@ -354,9 +354,11 @@ public class PlannerTests
             for (int i = 0; i < c.LayerCount; i++)
             {
                 experts += (ulong)c.ExpertUsedCount * inv.ExpertBytes[i];
-                dense += inv.AttentionBytes[i] + inv.MoeSharedBytes[i];
+                dense += inv.AttentionBytes[i] + inv.MoeSharedBytes[i] +
+                         (ulong)PlacementSolver.DecodeAttentionBytes(c, i, Ctx4K.DecodeKeys, i < p.GpuLayers);
             }
-            // Every routed expert byte is read once: from VRAM (hit) or by the CPU (miss).
+            // Every routed expert byte is read once: from VRAM (hit) or by the CPU (miss); K and V with the context
+            // half full.
             double total = p.VramReadPerToken + (double)p.RamReadPerToken;
             Assert.InRange(total, dense + experts - 1024.0 * c.LayerCount, dense + experts + 1024.0 * c.LayerCount);
             // Cpu miss policy: one background upload per layer that missed.
