@@ -27,6 +27,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="..\DirectLLM.Tests\Data\vision_*.png" Link="Data\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\DirectLLM.Server\DirectLLM.Server.csproj" />
   </ItemGroup>
 

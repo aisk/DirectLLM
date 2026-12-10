@@ -88,7 +88,7 @@ internal sealed record ResponsesRequest
         _ => throw ApiException.BadRequest("'reasoning.effort' must be none, minimal, low, medium, high or xhigh", "reasoning.effort"),
     };
 
-    public static ResponsesRequest Parse(JsonElement body, ResponseStore store)
+    public static ResponsesRequest Parse(JsonElement body, ResponseStore store, ImageInput? images = null)
     {
         RequireObject(body);
         if (GetBool(body, "background") == true)
@@ -115,7 +115,7 @@ internal sealed record ResponsesRequest
         {
             throw ApiException.BadRequest("'input' is required", "input");
         }
-        history.AddRange(Input(input));
+        history.AddRange(Input(input, images ?? ImageInput.DataOnly));
         string? instructions = GetString(body, "instructions");
         List<ChatMessage> messages = instructions is null ? history : [ChatMessage.System(instructions), .. history];
 
@@ -194,7 +194,7 @@ internal sealed record ResponsesRequest
 
     /// <summary>The input items as chat messages: messages, function calls (joined to the assistant turn before them),
     /// function call outputs, and reasoning (given to the next assistant turn).</summary>
-    private static List<ChatMessage> Input(JsonElement input)
+    private static List<ChatMessage> Input(JsonElement input, ImageInput images)
     {
         if (input.ValueKind == JsonValueKind.String)
         {
@@ -226,7 +226,21 @@ internal sealed record ResponsesRequest
                         "system" or "developer" => "system",
                         var other => throw ApiException.BadRequest($"{param}.role '{other}' is not supported (user, assistant, system, developer)", param),
                     };
-                    string content = item.TryGetProperty("content", out JsonElement c) ? Text(c, param) : "";
+                    string content = "";
+                    List<ChatPart>? parts = null;
+                    if (item.TryGetProperty("content", out JsonElement c))
+                    {
+                        if (c.ValueKind == JsonValueKind.Array && role != "assistant")
+                        {
+                            // input_text and input_image parts.
+                            parts = ContentParts(c, $"{param}.content", images);
+                            content = string.Concat(parts.Select(p => p.Text));
+                        }
+                        else
+                        {
+                            content = Text(c, param);
+                        }
+                    }
                     if (role == "assistant")
                     {
                         messages.Add(new ChatMessage("assistant", content, reasoning));
@@ -234,7 +248,7 @@ internal sealed record ResponsesRequest
                     }
                     else
                     {
-                        messages.Add(new ChatMessage(role, content));
+                        messages.Add(WithParts(role, content, parts, param));
                     }
                     break;
                 }

@@ -20,13 +20,18 @@ internal static class ServeCommand
         };
         var maxQueue = new Option<int>("--max-queue") { Description = "Requests that may wait before 503", DefaultValueFactory = _ => 16 };
         var cors = new Option<bool>("--cors") { Description = "Allow cross-origin requests from any origin" };
+        var imageFiles = new Option<bool?>("--image-files")
+        {
+            Description = "Let image parts name files on this machine (absolute paths, file:// URLs; default: only on a loopback bind)",
+        };
+        var imageUrls = new Option<bool>("--image-urls") { Description = "Fetch http(s) image URLs of image parts" };
         var onDemand = new Option<bool>("--load-on-demand")
         {
             Description = "Listen at once and load the model on the first request that needs it (/health and /v1/models never load it)",
         };
         var cmd = new Command("serve", "OpenAI-compatible HTTP server; the sampling and thinking flags are defaults each request can override")
         {
-            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, onDemand, CliOptions.Threads, CliOptions.Ctx,
+            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, imageFiles, imageUrls, onDemand, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithLoadOptions(cmd);
@@ -41,6 +46,8 @@ internal static class ServeCommand
                 AllowedHosts = r.GetValue(allowedHost) ?? [],
                 MaxQueue = r.GetValue(maxQueue),
                 Cors = r.GetValue(cors),
+                ImageFiles = r.GetValue(imageFiles),
+                ImageUrls = r.GetValue(imageUrls),
             };
             if (r.GetValue(onDemand))
             {
