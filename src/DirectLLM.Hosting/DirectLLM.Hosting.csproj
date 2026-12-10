@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The engine host shared by the app and the CLI: the model in use, loading on demand, the one job queue, and the
+       plan and load summaries (docs/research/gui-design.md 6.4, 7.7). -->
+  <ItemGroup>
+    <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
+    <ProjectReference Include="..\DirectLLM.Server\DirectLLM.Server.csproj" />
+    <ProjectReference Include="..\DirectLLM.Models\DirectLLM.Models.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DirectLLM.App.Tests" />
+  </ItemGroup>
+
+</Project>

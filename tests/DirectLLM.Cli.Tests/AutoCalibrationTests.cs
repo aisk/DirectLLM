@@ -1,4 +1,5 @@
 using DirectLLM.Cli.Commands;
+using DirectLLM.Hosting;
 using DirectLLM.Runtime;
 
 namespace DirectLLM.Cli.Tests;

@@ -1,11 +1,12 @@
 using System.CommandLine;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json.Nodes;
 using DirectLLM.Cli.Chat;
+using DirectLLM.Hosting;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Memory;
-using System.Text.Json.Nodes;
 
 namespace DirectLLM.Cli.Commands;
 
@@ -40,40 +41,11 @@ internal static class CommandSupport
         {
             status.Clear();
         }
-        foreach (string line in Summary(engine, sw.Elapsed))
+        foreach (string line in LoadSummary.From(engine, sw.Elapsed).Lines())
         {
             Console.Error.WriteLine(line);
         }
         return engine;
-    }
-
-    /// <summary>Two lines: the model and context, then where it runs and the memory it takes.</summary>
-    public static IEnumerable<string> Summary(Engine engine, TimeSpan loadTime)
-    {
-        ModelConfig c = engine.Config;
-        yield return string.Create(CultureInfo.InvariantCulture,
-            $"{c.Name} ({c.Architecture}{(c.IsMoe ? $", {c.ExpertCount} experts top-{c.ExpertUsedCount}" : "")}) · ctx {engine.ContextSize} · loaded in {loadTime.TotalSeconds:F1}s");
-        string where = engine.Placement is { } p
-            ? $"gpu: {p.GpuLayers}/{p.LayerCount} layers on {p.Adapter}{(p.HeadOnGpu ? " + output head" : "")}" +
-              (p.IsMoe && p.GpuLayers > 0 ? $", experts {p.ExpertModeText}" : "")
-            : $"cpu: {engine.Threads} threads";
-        if (engine.ArenaSummary is { } arena)
-        {
-            where += $", {arena}";
-        }
-        yield return where + " · " + MemoryLine(engine);
-    }
-
-    private static string MemoryLine(Engine engine)
-    {
-        static string G(ulong bytes) => string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 30):F1} GiB");
-        if (engine.MemoryStatus is { } m)
-        {
-            MemorySnapshot s = m.Snapshot;
-            return engine.Placement is null ? $"RAM {G(s.WorkingSet)}" : $"VRAM {G(s.ProcessDedicated ?? s.VramUsage)}, RAM {G(s.WorkingSet)}";
-        }
-        using var self = Process.GetCurrentProcess();
-        return $"RAM {G((ulong)self.WorkingSet64)}";
     }
 
     public static Engine LoadEngine(ParseResult r)

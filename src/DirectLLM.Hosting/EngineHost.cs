@@ -1,0 +1,473 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
+using DirectLLM.Gguf;
+using DirectLLM.Runtime;
+using DirectLLM.Server;
+
+namespace DirectLLM.Hosting;
+
+public sealed record EngineHostOptions
+{
+    /// <summary>The load options (context, device, limits). <see cref="EngineOptions.Log"/> is the host's.</summary>
+    public EngineOptions Engine { get; init; } = new();
+
+    /// <summary>Jobs that may wait while one runs before the server answers 503 (the app's own turns are never
+    /// refused).</summary>
+    public int MaxQueue { get; init; } = 16;
+
+    /// <summary>Loads a model (tests replace it): the path, the options with the host's log, a token cancelled when
+    /// the host is disposed.</summary>
+    public Func<string, EngineOptions, CancellationToken, Engine> Load { get; init; } = (path, options, _) => Runtime.Engine.Load(path, options);
+
+    /// <summary>Calibrates before the first load on this machine (<see cref="AutoCalibration.Ensure"/>; tests replace
+    /// it). Returns whether it measured.</summary>
+    public Func<EngineOptions, string, Action<string>, bool> Calibrate { get; init; } =
+        (options, path, log) => AutoCalibration.Ensure(options, path, log);
+
+    /// <summary>Every line the engine and the host report (null: none).</summary>
+    public Action<string>? Log { get; init; }
+}
+
+/// <summary>The app's engine (docs/research/gui-design.md 6.4): the model in use, loaded on demand and at most one at
+/// a time, and the one job queue that chat turns and the HTTP server share, so a load, a calibration and a generation
+/// never overlap and requests run in arrival order. It is the server's <see cref="IEngineSource"/>: give
+/// <see cref="Queue"/> to the server as well.
+///
+/// Changing the model in use takes effect at once for new jobs; the old model is released by a job of its own, so a
+/// generation that is running keeps it until it ends.</summary>
+public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
+{
+    private readonly EngineHostOptions _options;
+    private readonly Lock _lock = new();
+    private readonly CancellationTokenSource _disposed = new();
+    private readonly List<LoadedModel> _retired = [];
+    private string? _path;
+    private LoadedModel? _model;
+    private string? _modelPath;
+    private LoadSummary? _summary;
+    private Task<LoadedModel>? _loading;
+    private string? _loadingPath;
+    private bool _calibrating;
+    private string? _status;
+    private string? _error;
+    private string? _errorPath;
+    private int _turns;
+
+    public EngineHost(EngineHostOptions? options = null)
+    {
+        _options = options ?? new EngineHostOptions();
+        Queue = new InferenceQueue<IEngineSource>(this, _options.MaxQueue);
+    }
+
+    /// <summary>The job queue (give it to the server so its requests and the chat turns share it).</summary>
+    public InferenceQueue<IEngineSource> Queue { get; }
+
+    public event Action? Changed;
+
+    /// <summary>Loads completed (tests).</summary>
+    public int Loads { get; private set; }
+
+    public string? ModelPath
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _path;
+            }
+        }
+    }
+
+    public string? ModelId => ModelPath is { } p ? GgufFile.ModelName(p) : null;
+
+    public HostState State
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_path is null)
+                {
+                    return HostState.NoModel;
+                }
+                if (_model is not null && _modelPath == _path)
+                {
+                    return _turns > 0 || Queue.Busy && _loading is null ? HostState.Generating : HostState.Ready;
+                }
+                if (_loading is not null && _loadingPath == _path)
+                {
+                    return _calibrating ? HostState.Calibrating : HostState.Loading;
+                }
+                return _error is not null && _errorPath == _path ? HostState.Failed : HostState.Unloaded;
+            }
+        }
+    }
+
+    EngineState IEngineSource.State => State switch
+    {
+        HostState.NoModel => EngineState.NoModel,
+        HostState.Unloaded => EngineState.Unloaded,
+        HostState.Calibrating or HostState.Loading => EngineState.Loading,
+        HostState.Failed => EngineState.Failed,
+        _ => EngineState.Ready,
+    };
+
+    public string? Status
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _status;
+            }
+        }
+    }
+
+    public string? LoadError
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _errorPath == _path ? _error : null;
+            }
+        }
+    }
+
+    public LoadSummary? Loaded
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _model is not null && _modelPath == _path ? _summary : null;
+            }
+        }
+    }
+
+    /// <summary>The loaded model in use, or null; never loads.</summary>
+    public LoadedModel? Current
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _model is not null && _modelPath == _path ? _model : null;
+            }
+        }
+    }
+
+    private void Raise() => Changed?.Invoke();
+
+    public Task UseAsync(string? path)
+    {
+        lock (_lock)
+        {
+            if (_path == path)
+            {
+                return Task.CompletedTask;
+            }
+            _path = path;
+            if (_model is not null && _modelPath != path)
+            {
+                _retired.Add(_model);
+                _model = null;
+                _summary = null;
+            }
+        }
+        Raise();
+        return Release(all: false);
+    }
+
+    public Task UnloadAsync() => Release(all: true);
+
+    /// <summary>Disposes the retired models (and with <paramref name="all"/> the current one) in a job of its own, so
+    /// the job that is running keeps the model it uses.</summary>
+    private Task Release(bool all)
+    {
+        Queue.Enqueue(async (_, _) =>
+        {
+            Task? loading;
+            lock (_lock)
+            {
+                loading = _loading;
+            }
+            if (loading is not null)
+            {
+                await loading.ContinueWith(_ => { }, TaskScheduler.Default).ConfigureAwait(false);
+            }
+            List<LoadedModel> release;
+            lock (_lock)
+            {
+                release = [.. _retired];
+                _retired.Clear();
+                if (all && _model is not null)
+                {
+                    release.Add(_model);
+                    _model = null;
+                    _summary = null;
+                }
+            }
+            foreach (LoadedModel m in release)
+            {
+                Dispose(m);
+            }
+            if (release.Count > 0)
+            {
+                Raise();
+            }
+        }, CancellationToken.None, out Task done, out _);
+        return done;
+    }
+
+    private static void Dispose(LoadedModel m)
+    {
+        m.Dispose();
+        m.Engine.Dispose();
+    }
+
+    public Task LoadAsync(CancellationToken ct = default)
+    {
+        Queue.Enqueue(async (_, jct) => await GetAsync(jct).ConfigureAwait(false), ct, out Task done, out _);
+        return done;
+    }
+
+    public async ValueTask<LoadedModel> GetAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            Task<LoadedModel> loading;
+            bool mine;
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed.IsCancellationRequested, this);
+                if (_path is null)
+                {
+                    throw new ModelUnavailableException("no_model", "No model is in use; choose one in DirectLLM");
+                }
+                if (_model is not null && _modelPath == _path)
+                {
+                    return _model;
+                }
+                if (_model is not null)
+                {
+                    _retired.Add(_model);
+                    _model = null;
+                    _summary = null;
+                }
+                mine = _loading is null;
+                if (mine)
+                {
+                    string path = _path;
+                    _loadingPath = path;
+                    _error = null;
+                    _errorPath = null;
+                    _status = null;
+                    _loading = Task.Run(() => Load(path));
+                }
+                loading = _loading!;
+            }
+            if (mine)
+            {
+                Raise();
+            }
+            try
+            {
+                LoadedModel m = await loading.WaitAsync(ct).ConfigureAwait(false);
+                lock (_lock)
+                {
+                    if (ReferenceEquals(m, _model) && _modelPath == _path)
+                    {
+                        return m;
+                    }
+                }
+                // A load of a model that is no longer in use: load the one that is.
+            }
+            catch (ModelUnavailableException) when (ModelPathOf(loading) != ModelPath)
+            {
+                // The failed load was of a model no longer in use.
+            }
+        }
+    }
+
+    private string? ModelPathOf(Task<LoadedModel> loading)
+    {
+        lock (_lock)
+        {
+            return ReferenceEquals(loading, _loading) ? _loadingPath : _errorPath;
+        }
+    }
+
+    private LoadedModel Load(string path)
+    {
+        Engine? engine = null;
+        void Log(string line)
+        {
+            _options.Log?.Invoke(line);
+            lock (_lock)
+            {
+                _status = line;
+            }
+            Raise();
+        }
+        try
+        {
+            EngineOptions options = _options.Engine with { Log = Log };
+            lock (_lock)
+            {
+                _calibrating = true;
+            }
+            try
+            {
+                _options.Calibrate(options, path, Log);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Log($"warning: calibration failed ({e.Message})");
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _calibrating = false;
+                }
+                Raise();
+            }
+            _disposed.Token.ThrowIfCancellationRequested();
+            var sw = Stopwatch.StartNew();
+            engine = _options.Load(path, options, _disposed.Token);
+            var model = new LoadedModel(engine);
+            LoadSummary summary = LoadSummary.From(engine, sw.Elapsed);
+            foreach (string line in summary.Lines())
+            {
+                _options.Log?.Invoke(line);
+            }
+            lock (_lock)
+            {
+                if (_path == path)
+                {
+                    _model = model;
+                    _modelPath = path;
+                    _summary = summary;
+                }
+                else
+                {
+                    _retired.Add(model);
+                }
+                _loading = null;
+                _loadingPath = null;
+                _status = null;
+                Loads++;
+            }
+            Raise();
+            return model;
+        }
+        catch (Exception e)
+        {
+            engine?.Dispose();
+            lock (_lock)
+            {
+                _loading = null;
+                _loadingPath = null;
+                _status = null;
+                _error = e.Message;
+                _errorPath = path;
+            }
+            Raise();
+            throw new ModelUnavailableException("model_load_failed", $"Loading {GgufFile.ModelName(path)} failed: {e.Message}", e);
+        }
+    }
+
+    public Task<PlanSummary> PlanAsync(string path, CancellationToken ct = default) =>
+        Task.Run(() => PlanSummary.From(Engine.Plan(path, _options.Engine with { Log = null }), path), ct);
+
+    public async IAsyncEnumerable<ChatEvent> ChatAsync(ChatTurnRequest request, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        Channel<ChatEvent> events = Channel.CreateUnbounded<ChatEvent>(new UnboundedChannelOptions { SingleReader = true });
+        int ahead = Queue.Waiting + (Queue.Busy ? 1 : 0);
+        Queue.Enqueue(async (_, jct) =>
+        {
+            if (Current is null)
+            {
+                events.Writer.TryWrite(new ChatEvent.Loading(ModelId ?? "the model"));
+            }
+            LoadedModel m = await GetAsync(jct).ConfigureAwait(false);
+            Interlocked.Increment(ref _turns);
+            Raise();
+            try
+            {
+                events.Writer.TryWrite(new ChatEvent.Started());
+                bool thinking = request.ReasoningEffort != ReasoningEffort.Off;
+                SamplingOptions sampling = request.Sampling ?? m.Engine.Architecture.DefaultSampling(thinking);
+                bool stopped = false;
+                try
+                {
+                    await foreach (TokenPiece piece in m.Session.ChatAsync(request.Messages, sampling,
+                                       new ChatOptions { ReasoningEffort = request.ReasoningEffort }, jct).ConfigureAwait(false))
+                    {
+                        if (piece.Text.Length > 0)
+                        {
+                            events.Writer.TryWrite(new ChatEvent.Piece(piece.Text, piece.IsReasoning));
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (jct.IsCancellationRequested)
+                {
+                    stopped = true;
+                }
+                events.Writer.TryWrite(new ChatEvent.Finished(m.Session.LastStats, stopped));
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _turns);
+                Raise();
+            }
+        }, ct, out Task done, out _);
+        _ = done.ContinueWith(t => events.Writer.TryComplete(
+            t.IsFaulted ? t.Exception!.InnerException : t.IsCanceled ? new OperationCanceledException(ct) : null), TaskScheduler.Default);
+        if (ahead > 0)
+        {
+            yield return new ChatEvent.Waiting(ahead);
+        }
+        await foreach (ChatEvent e in events.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
+        {
+            yield return e;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Task? loading;
+        lock (_lock)
+        {
+            if (_disposed.IsCancellationRequested)
+            {
+                return;
+            }
+            _disposed.Cancel();
+            loading = _loading;
+        }
+        await Queue.DisposeAsync().ConfigureAwait(false);
+        if (loading is not null)
+        {
+            await loading.ContinueWith(_ => { }, TaskScheduler.Default).ConfigureAwait(false);
+        }
+        List<LoadedModel> release;
+        lock (_lock)
+        {
+            release = [.. _retired];
+            if (_model is not null)
+            {
+                release.Add(_model);
+            }
+            _retired.Clear();
+            _model = null;
+        }
+        foreach (LoadedModel m in release)
+        {
+            Dispose(m);
+        }
+        _disposed.Dispose();
+    }
+}

@@ -80,6 +80,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
     private readonly IEngineSource _source;
     private readonly IDisposable? _ownedSource;
     private readonly InferenceQueue<IEngineSource> _queue;
+    private readonly bool _ownsQueue;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly HashSet<string>? _allowedHosts;
     private readonly long _created;
@@ -104,7 +105,15 @@ public sealed class DirectLlmServer : IAsyncDisposable
     {
     }
 
-    private DirectLlmServer(IEngineSource source, DirectLlmServerOptions? options, bool owned)
+    /// <summary>A server over <paramref name="source"/> that runs its requests on <paramref name="queue"/>, which
+    /// other clients share (the app's chat window): their jobs and the server's run one at a time in arrival order.
+    /// The source and the queue stay the caller's; <see cref="DirectLlmServerOptions.MaxQueue"/> is the queue's.</summary>
+    public DirectLlmServer(IEngineSource source, InferenceQueue<IEngineSource> queue, DirectLlmServerOptions? options = null)
+        : this(source, options, owned: false, queue)
+    {
+    }
+
+    private DirectLlmServer(IEngineSource source, DirectLlmServerOptions? options, bool owned, InferenceQueue<IEngineSource>? queue = null)
     {
         _source = source;
         _ownedSource = owned ? source as IDisposable : null;
@@ -113,7 +122,8 @@ public sealed class DirectLlmServer : IAsyncDisposable
         _created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         _allowedHosts = AllowedHostSet(Options);
         _responses = new ResponseStore(Math.Max(0, Options.StoredResponses));
-        _queue = new InferenceQueue<IEngineSource>(source, Options.MaxQueue);
+        _ownsQueue = queue is null;
+        _queue = queue ?? new InferenceQueue<IEngineSource>(source, Options.MaxQueue);
     }
 
     /// <summary>True if <paramref name="host"/> (a name or address, brackets optional) is a loopback host.</summary>
@@ -658,8 +668,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<IEngineSource, CancellationToken, Task> work = async (_, jct) =>
         {
-            LoadedModel m = loaded ?? await Model(jct);
-            if (req is null)
+            // The model parsed against may have been replaced by a job ahead of this one (the app changed the model in
+            // use): then the request is parsed again against the one loaded now.
+            LoadedModel m = loaded is not null && ReferenceEquals(_source.Current, loaded) ? loaded : await Model(jct);
+            if (req is null || !ReferenceEquals(m, loaded))
             {
                 (req, writer) = parse(body, m);
             }
@@ -790,7 +802,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         CancelAll();
-        await _queue.DisposeAsync().ConfigureAwait(false);
+        if (_ownsQueue)
+        {
+            await _queue.DisposeAsync().ConfigureAwait(false);
+        }
         _ownedSource?.Dispose();
         _shutdown.Dispose();
     }

@@ -2,12 +2,12 @@ using DirectLLM.Cpu;
 using DirectLLM.Gpu;
 using DirectLLM.Runtime;
 
-namespace DirectLLM.Cli.Commands;
+namespace DirectLLM.Hosting;
 
 /// <summary>Calibration on first use: <c>run</c>, <c>serve</c> and <c>plan</c> measure the cost model once when the
 /// cache has no entry for this adapter, driver, CPU and thread count, so the planner never runs on the fitted
 /// defaults without saying so. <c>dllm calibrate</c> measures again.</summary>
-internal static class AutoCalibration
+public static class AutoCalibration
 {
     /// <summary>Measures and caches the cost model the load with <paramref name="options"/> will look up, unless the
     /// cache has it. <paramref name="measure"/> replaces the measurement (tests). Returns whether it measured. A
