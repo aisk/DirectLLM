@@ -53,7 +53,7 @@ dllm plan      -m model.gguf [--vram-limit 6G] [--ram-limit 16G]     # placement
 dllm inspect   -m model.gguf [--all]
 dllm calibrate [-m model.gguf] [--device gpu:N]                    # measure the cost model again; with -m also the SSD holding the model
 dllm recommend [--all] [--dir D] [--models-dir D]...                # the catalog's models for this PC: two picks, estimated speed and fit
-dllm pull      <id|owner/repo[:QUANT]|URL> [--quant Q] [--dir D]    # download a model (resumable, SHA-256 checked)
+dllm pull      <id|owner/repo[:QUANT]|URL> [--quant Q] [--dir D] [--no-mmproj]   # download a model (resumable, SHA-256 checked)
 ```
 
 `-m` takes a GGUF path (any shard of a split model: `-00001-of-00003.gguf` and its siblings load as one model), a catalog id (`qwen3-8b-q4_k_m`) or a repository pulled into the download folder (`Qwen/Qwen3-8B-GGUF`, `Qwen/Qwen3-8B-GGUF:Q8_0`); a known model that is not downloaded is an error that names the `dllm pull` to run.
@@ -71,7 +71,7 @@ dllm pull      <id|owner/repo[:QUANT]|URL> [--quant Q] [--dir D]    # download a
   Model                                             Size Est. tok/s  Fit               Path
   Qwen4-35B-A3B-Q4_K_M                           34.7 GB         46  GPU + RAM         D:\models\Qwen4-35B-A3B-Q4_K_M.gguf (not the catalog's qwen4-35b-a3b-q4_k_m: other bytes under its name)
   ```
-- `dllm pull` takes a catalog id, a repository (`owner/repo`, `owner/repo:QUANT`, or `--quant`; without a quant the repository's only GGUF or its `Q4_K_M`) or a `huggingface.co`/`hf.co` URL (`/tree/REV`, `/blob/REV/FILE`, `/resolve/REV/FILE`). A repository that matches a catalog entry gets the entry's pinned commit; any other is resolved to its current commit, its architecture checked from its header (a few MiB read), and noted as not from the catalog. Shards (`-0000N-of-0000M`) download as one model; projector (`mmproj`) and draft-head (`mtp-`) files are left out.
+- `dllm pull` takes a catalog id, a repository (`owner/repo`, `owner/repo:QUANT`, or `--quant`; without a quant the repository's only GGUF or its `Q4_K_M`) or a `huggingface.co`/`hf.co` URL (`/tree/REV`, `/blob/REV/FILE`, `/resolve/REV/FILE`). A repository that matches a catalog entry gets the entry's pinned commit; any other is resolved to its current commit, its architecture checked from its header (a few MiB read), and noted as not from the catalog. Shards (`-0000N-of-0000M`) download as one model; projector (`mmproj`) and draft-head (`mtp-`) files are left out, except that a catalog model that takes images (Qwen3.5, Qwen4) comes with its vision encoder: the catalog pins one mmproj per entry (size and SHA-256 like the model's files), downloaded into the model's folder where `--mmproj` finds it. `--no-mmproj` leaves it out.
   - Files go to `--dir` (default `%USERPROFILE%\DirectLLM\models`) under `owner\repo\`, first as `FILE.part` with a `FILE.part.json` naming the repository, commit, size and hash. Ctrl+C pauses: the next `dllm pull` resumes with an HTTP range (a part of another commit starts over). Dropped connections, expired links and 429/5xx are retried with backoff (8 attempts). The free space (size + 1 GiB) is checked first; the SHA-256 is checked against the Hub's LFS hash before the file gets its name. A status line shows the bytes, speed and time left; the model's path goes to stdout.
   - `HF_ENDPOINT` (or `--endpoint`) selects a mirror; `HF_TOKEN` (or `--token`) is sent to the endpoint only, never to the CDN it redirects to, for gated repositories. Requests carry only `User-Agent: DirectLLM/<version>`.
 
@@ -83,7 +83,7 @@ dllm dev parity   -m model.gguf --kl-base file [--chunks N]          # logits vs
 dllm dev memory   [--probe-gib N] [--elastic K] [--watch S] [--device gpu:N]   # the memory signals (DXGI, PDH, D3DKMT, RAM); with --probe-gib, N 1 GiB buffers and their read bandwidth, the last K at the expert cache's residency priority
 dllm dev hog      [--gib G] [--ram-gib R] [--seconds S] [--device gpu:N]     # hold G GiB of VRAM and/or R GiB of RAM (capped to leave 4 GiB available) in a second process until Enter, killed or S seconds (pressure tests)
 dllm dev catalog  src/DirectLLM.Models/catalog-sources.json --out src/DirectLLM.Models/catalog.json   # build the catalog from the Hub API
-dllm dev catalog  --verify src/DirectLLM.Models/catalog.json       # check every entry's files, sizes and SHA-256 against the Hub
+dllm dev catalog  --verify src/DirectLLM.Models/catalog.json       # check every entry's files (and mmproj), sizes and SHA-256 against the Hub
 dllm dev ctxbench -m model.gguf --text docs [--points 1K,4K,8K,16K,32K] [--decode 64] [--json]   # prefill and decode tok/s as the context fills
 dllm dev env      [--json] [--model-dir D]                         # this PC's hardware and software, for a hardware report
 ```
@@ -142,7 +142,7 @@ The options say what to run and within what limits; the planner and the calibrat
 | `--speculative auto\|on\|off` | Speculative decoding with the model's multi-token-prediction (MTP) layer: each decode step drafts tokens with it and verifies them in one pass. The output is the same as without it (greedy: token for token). `auto` loads the draft head for Qwen4 (on the GPU when the plan has room, `dllm plan` prints its VRAM) and chooses per step: it measures the tok/s of speculative and of plain steps in the session and keeps the faster, probing the other now and then, so it speculates on code and chat and stops where drafts are mostly rejected. `on` speculates on every step. Models without an MTP layer ignore it. |
 | `--speculative-depth N` | Drafts per step, 1 to 3 (0: the model's default, 1). |
 | `--debug key=value` | Force a mechanism the planner or the calibration chooses (repeatable; see [Debug keys](#debug-keys)). |
-| `--mmproj FILE\|none` | The vision projector (an mmproj GGUF of the model, e.g. `mmproj-Qwen3.5-0.8B-Q8_0.gguf`) for image input. Default: the one `mmproj*.gguf` beside the model whose projection fits it; `none` loads none. Qwen3.5 and Qwen4 only. Its weights and the activations of the largest image count as host memory in the plan (`vision encoder:` line). |
+| `--mmproj FILE\|none` | The vision projector (an mmproj GGUF of the model, e.g. `mmproj-Qwen3.5-0.8B-Q8_0.gguf`) for image input. Default: the one `mmproj*.gguf` beside the model whose projection fits it; `none` loads none. Qwen3.5 and Qwen4 only. The encoder runs on the GPU when the model's first layer does and its weights and the activations of the largest image fit in VRAM, else on the CPU (host memory); the plan's `vision encoder:` line says which and why. |
 | `--image-min-tokens N`, `--image-max-tokens N` | Tokens per image (default 256 and 2116): an image is resized, keeping its aspect, to a multiple of 32 pixels whose 32 x 32 tiles number between the two. More tokens read small text better and cost prefill time. |
 
 **Run and serve.**
@@ -236,6 +236,7 @@ Tests only (`tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
 | `DLLM_SLOW_TESTS` | off | `1`: run the slow model parity tests |
 | `DLLM_NO_GPU` | off | `1`: skip the GPU tests |
 | `DLLM_MODELS_DIR` | `d:\downloads` | directory of the GGUF test models |
+| `DLLM_MMPROJ_DIR` | `DLLM_MODELS_DIR\mmproj` | directory of the vision encoders (mmproj GGUFs) of the vision tests |
 | `DLLM_LLAMA_BIN` | (dev machine) | llama.cpp binaries for reference logits (else `llama.cpp\build\bin` next to the repository or a parent folder) |
 | `DLLM_REQUIRE_TEST_MODELS` | off | `1`: fail instead of skip when a generated test model (`tools\gen-test-models.ps1`) is missing |
 
@@ -270,7 +271,7 @@ Images (Qwen3.5 and Qwen4 with an mmproj loaded; a model without one answers 400
 - **Chat completions:** content parts `{"type": "image_url", "image_url": {"url": ...}}` (or `"image_url": "..."`) between `text` parts of user messages (not system messages).
 - **Responses:** `{"type": "input_image", "image_url": ...}` parts in message content.
 - **Messages:** `{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ...}}` or `{"type": "url", "url": ...}` blocks in user turns.
-- **Sources.** `data:image/...;base64,` URLs always; an absolute file path or `file://` URL when the server allows files (`--image-files`, by default on a loopback bind); an http(s) URL only with `--image-urls`. PNG, JPEG, BMP, GIF, TIFF and WebP; each image costs 256-2116 prompt tokens (`--image-min-tokens`, `--image-max-tokens`) and is encoded on the CPU when the prompt is prefilled. The KV prefix cache keys on the image, so resending the same image in a follow-up costs nothing.
+- **Sources.** `data:image/...;base64,` URLs always; an absolute file path or `file://` URL when the server allows files (`--image-files`, by default on a loopback bind); an http(s) URL only with `--image-urls`. PNG, JPEG, BMP, GIF, TIFF and WebP; each image costs 256-2116 prompt tokens (`--image-min-tokens`, `--image-max-tokens`) and is encoded (on the GPU next to a GPU model) when the prompt is prefilled. The KV prefix cache keys on the image, so resending the same image in a follow-up costs nothing.
 
 Structured output (chat and text completions):
 - **Request.** `response_format`: `{"type": "text"}` (default), `{"type": "json_object"}` (any JSON object), `{"type": "json_schema", "json_schema": {"name", "schema", "strict"}}`; llama.cpp's top-level `json_schema` also works. It cannot be combined with `tools` (unless `tool_choice` is `"none"`). An invalid or unsupported schema is a 400 with code `unsupported_schema`.
