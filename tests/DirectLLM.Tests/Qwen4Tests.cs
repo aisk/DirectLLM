@@ -126,7 +126,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         Assert.Equal(c.EmbeddingLength * 4, c.HiddenWidth);
         Assert.Equal(1, c.Qwen4.PleLayer);
         Assert.Equal(Enumerable.Range(0, 8).Select(i => (i + 1) % 4 == 0 ? 4 : 0), c.Qwen4.CompressRatios);
-        Assert.Equal(2051, CpuQsaAttention.SparseFrom(c.Qwen4));
+        Assert.Equal(2051, c.Qwen4.SparseFrom);
         Assert.Equal(ChatTemplateKind.Qwen4, engine.ChatTemplateKind);
         Assert.Equal("qwen4", engine.Tokenizer.PreTokenizer);
     }
@@ -325,9 +325,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     }
 }
 
-/// <summary><see cref="CpuQsaAttention.ForceDense"/> is a process-wide switch that the GPU blocks read as well: this
-/// class runs in the non-parallel <see cref="ProcessStaticsCollection"/>.</summary>
-[Collection(ProcessStaticsCollection.Name)]
+/// <summary><see cref="AttentionTuning.ForceDenseQsa"/> is an engine option: the dense engine is a second one.</summary>
 [Trait("Category", "Model")]
 public class Qwen4ForceDenseTests(Qwen4Fixture fixture) : IClassFixture<Qwen4Fixture>
 {
@@ -336,22 +334,14 @@ public class Qwen4ForceDenseTests(Qwen4Fixture fixture) : IClassFixture<Qwen4Fix
     public void ForcedDenseMatchesBelowTheBudget()
     {
         Engine engine = fixture.Require();
+        using Engine denseEngine = Engine.Load(TestModels.Qwen4Tiny,
+            engine.Options with { AttentionTuning = new AttentionTuning { ForceDenseQsa = true } });
         int[] tokens = LongTokens(engine, Qwen4ModelTests.LongPrompt);
-        using Session sparse = engine.CreateSession(), dense = engine.CreateSession();
-        int vocab = engine.Config.VocabSize, from = CpuQsaAttention.SparseFrom(engine.Config.Qwen4!);
+        using Session sparse = engine.CreateSession(), dense = denseEngine.CreateSession();
+        int vocab = engine.Config.VocabSize, from = engine.Config.Qwen4!.SparseFrom;
         LogitsDiff below = new(vocab, kl: false), past = new(vocab, kl: false);
-        PairedEval.Run(t => sparse.EvalAll(t), t =>
-        {
-            try
-            {
-                CpuQsaAttention.ForceDense = true;
-                return dense.EvalAll(t);
-            }
-            finally
-            {
-                CpuQsaAttention.ForceDense = false;
-            }
-        }, tokens, Qwen4ModelTests.Chunk, vocab, (pos, x, y) => (pos < from ? below : past).Add(x, y));
+        PairedEval.Run(t => sparse.EvalAll(t), t => dense.EvalAll(t), tokens, Qwen4ModelTests.Chunk, vocab,
+            (pos, x, y) => (pos < from ? below : past).Add(x, y));
         Assert.Equal(0f, below.MaxAbs);
         // Past it the selection drops pools: the logits move.
         Assert.True(past.MaxAbs > 1e-4f, past.ToString());

@@ -24,12 +24,9 @@ public abstract class QwenArchitecture : IModelArchitecture
         {
             return onGpu ? new GpuFfnBlock(b.RequireGpu(), b.File, layer) : new CpuFfnBlock(b.Cpu, b.File, layer);
         }
-        if (onGpu)
-        {
-            return GpuPreNormBlock.Moe(b.RequireGpu(), b.RequireMoe(), b.File, layer);
-        }
-        var moe = new CpuMoeBlock(b.Cpu, b.File, layer, b.Store);
-        return c.HasSharedExpert ? new CpuSharedExpertBlock(b.Cpu, b.File, layer, moe) : moe;
+        return onGpu
+            ? GpuPreNormBlock.Moe(b.RequireGpu(), b.RequireMoe(), b.File, layer)
+            : CpuPreNormBlock.Moe(b.Cpu, b.File, layer, b.Store);
     }
 
     public virtual IEmbedding CreateEmbedding(BlockBuild b) => new CpuEmbedding(b.File);
@@ -168,7 +165,7 @@ public sealed class Qwen4Architecture : QwenArchitecture
     public override IEmbedding CreateEmbedding(BlockBuild b) => new CpuQwen4Embedding(b.File, b.Config);
 
     public override IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
-        onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : new CpuQwen4Head(b.Cpu, b.File);
+        onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : CpuOutputHead.HyperConnection(b.Cpu, b.File);
 
     /// <summary>The FFN mixer's per-stream norms, summed over the streams (<see cref="HcStreamMeanRouterInput"/>).</summary>
     public override IRouterInput? CreateRouterInput(GgufFile f, ModelConfig c) => new HcStreamMeanRouterInput(f, c);

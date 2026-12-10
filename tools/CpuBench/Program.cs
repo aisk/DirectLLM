@@ -17,6 +17,7 @@ int[] threadCounts = [CpuThreadPool.DefaultThreads];
 int iters = 5;
 double gapUs = 0;
 bool prefetch = false;
+bool decodePath = true;
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -25,7 +26,7 @@ for (int i = 0; i < args.Length; i++)
         case "--iters": iters = int.Parse(args[++i]); break;
         case "--gap": gapUs = double.Parse(args[++i]); break;
         case "--prefetch": prefetch = true; break;
-        case "--old": CpuExpertCompute.UseDecodePath = false; break;
+        case "--old": decodePath = false; break;
         case "membw": sections.Add(("membw", null)); break;
         case "moe": sections.Add(("moe", args[++i])); break;
         case "dense": sections.Add(("dense", args[++i])); break;
@@ -44,7 +45,7 @@ foreach ((string name, string? path) in sections)
         switch (name)
         {
             case "membw": Bench.MemBw(threads, iters); break;
-            case "moe": Bench.Moe(path!, threads, iters, gapUs, prefetch); break;
+            case "moe": Bench.Moe(path!, threads, iters, gapUs, prefetch, decodePath); break;
             case "dense": Bench.Dense(path!, threads, iters); break;
             case "types": Bench.Types(path!); break;
         }
@@ -107,12 +108,12 @@ internal static unsafe class Bench
         }
     }
 
-    public static void Moe(string path, int threads, int iters, double gapUs, bool prefetch)
+    public static void Moe(string path, int threads, int iters, double gapUs, bool prefetch, bool decodePath)
     {
         using GgufFile f = GgufFile.Open(path);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var backend = new CpuBackend(c, threads);
-        var compute = new CpuExpertCompute(backend);
+        var compute = new CpuExpertCompute(backend) { UseDecodePath = decodePath };
         int nEmbd = c.EmbeddingLength, k = c.ExpertUsedCount, nExp = c.ExpertCount;
         var layers = new MmapExpertWeights[c.LayerCount];
         long bytesPerToken = 0;
@@ -161,12 +162,12 @@ internal static unsafe class Bench
                     weights[j] = 0.05f + 0.01f * j;
                 }
                 plan.Build(ids, 1, k, nExp);
-                bool keep = CpuExpertCompute.UseDecodePath;
-                CpuExpertCompute.UseDecodePath = true;
+                bool keep = compute.UseDecodePath;
+                compute.UseDecodePath = true;
                 compute.Run(x, plan, weights, layers[l], y);
-                CpuExpertCompute.UseDecodePath = false;
+                compute.UseDecodePath = false;
                 compute.Run(x, plan, weights, layers[l], y2);
-                CpuExpertCompute.UseDecodePath = keep;
+                compute.UseDecodePath = keep;
                 for (int i = 0; i < nEmbd; i++)
                 {
                     if (BitConverter.SingleToInt32Bits(y[i]) != BitConverter.SingleToInt32Bits(y2[i]))

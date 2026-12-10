@@ -122,17 +122,18 @@ public sealed unsafe class CpuMatMul : IDisposable
     }
 
     /// <summary>One-token steps merge into single parallel regions: q, k and v (<see cref="ComputeOne"/>), and gate,
-    /// up, SiLU and the down activations (<see cref="GateUpSilu"/>). False: one region per weight (for comparison).</summary>
-    public static bool FusedDecode { get; set; } = true;
+    /// up, SiLU and the down activations (<see cref="GateUpSilu"/>). False: one region per weight (for comparison;
+    /// <see cref="CpuTuning.FusedDecode"/>).</summary>
+    public bool FusedDecode { get; init; } = true;
 
     // State of the running ComputeOne call, read by the cached job.
-    private readonly WeightRef[] _mW = new WeightRef[4];
-    private readonly nint[] _mY = new nint[4];
+    private readonly WeightRef[] _mW = new WeightRef[8];
+    private readonly nint[] _mY = new nint[8];
     private int _mCount, _mRows;
     private byte* _mAct;
     private CpuThreadPool.Job? _manyJob;
 
-    /// <summary>One token through up to four weights with the same activation format (e.g. q, k and v), in one
+    /// <summary>One token through up to eight weights with the same activation format (e.g. q, k and v), in one
     /// parallel region: their rows are concatenated and each worker computes one contiguous range, so there is
     /// one barrier instead of one per weight. <paramref name="act"/> is the quantized activation row.</summary>
     public void ComputeOne(ReadOnlySpan<(WeightRef W, IntPtr Y)> items, byte* act)

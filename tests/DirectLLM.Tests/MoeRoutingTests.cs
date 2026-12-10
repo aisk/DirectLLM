@@ -4,9 +4,7 @@ using DirectLLM.Model;
 namespace DirectLLM.Tests;
 
 /// <summary>Device-independent MoE pieces: routing (softmax top-k, ties, non-finite logits), the per-expert plan,
-/// and the CPU expert compute with gate/up of different quant types. It flips <c>CpuExpertCompute.UseDecodePath</c>, so
-/// it runs in the non-parallel <see cref="ProcessStaticsCollection"/>.</summary>
-[Collection(ProcessStaticsCollection.Name)]
+/// and the CPU expert compute with gate/up of different quant types.</summary>
 public class MoeRoutingTests
 {
     /// <summary>Straightforward double-precision reference of Qwen3 MoE routing.</summary>
@@ -231,31 +229,24 @@ public class MoeRoutingTests
         float[] pw = [0.4f, 0.3f, 0.2f, 0.1f];
         var plan = new MoePlan();
         Func<int, bool>[] filters = [_ => true, e => e != 1, e => e == 5, _ => false];
-        try
+        foreach (Func<int, bool> include in filters)
         {
-            foreach (Func<int, bool> include in filters)
+            plan.Build(ids, 1, k, nExp, include);
+            foreach (bool accumulate in new[] { false, true })
             {
-                plan.Build(ids, 1, k, nExp, include);
-                foreach (bool accumulate in new[] { false, true })
+                float[] start = Enumerable.Range(0, nEmbd).Select(i => i * 0.01f).ToArray();
+                float[] fast = (float[])start.Clone(), slow = (float[])start.Clone();
+                fixed (float* xp = x)
+                fixed (float* fp = fast)
+                fixed (float* sp = slow)
                 {
-                    float[] start = Enumerable.Range(0, nEmbd).Select(i => i * 0.01f).ToArray();
-                    float[] fast = (float[])start.Clone(), slow = (float[])start.Clone();
-                    fixed (float* xp = x)
-                    fixed (float* fp = fast)
-                    fixed (float* sp = slow)
-                    {
-                        CpuExpertCompute.UseDecodePath = true;
-                        compute.Run(xp, plan, pw, provider, fp, accumulate);
-                        CpuExpertCompute.UseDecodePath = false;
-                        compute.Run(xp, plan, pw, provider, sp, accumulate);
-                    }
-                    Assert.Equal(slow.Select(BitConverter.SingleToInt32Bits), fast.Select(BitConverter.SingleToInt32Bits));
+                    compute.UseDecodePath = true;
+                    compute.Run(xp, plan, pw, provider, fp, accumulate);
+                    compute.UseDecodePath = false;
+                    compute.Run(xp, plan, pw, provider, sp, accumulate);
                 }
+                Assert.Equal(slow.Select(BitConverter.SingleToInt32Bits), fast.Select(BitConverter.SingleToInt32Bits));
             }
-        }
-        finally
-        {
-            CpuExpertCompute.UseDecodePath = true;
         }
     }
 }

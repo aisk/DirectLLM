@@ -43,7 +43,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         foreach (int layer in new[] { 1, 3 })
         {
             using var gpuMoe = GpuPreNormBlock.Moe(gpu, shared, f, layer);
-            using var cpuMoe = new CpuMoeBlock(cpu, f, layer);
+            using var cpuMoe = CpuPreNormBlock.Moe(cpu, f, layer);
             using var kv = new KvCache([], 0);
             var ctx = new BlockContext(0, kv, default);
             // Decode steps (the second and third reuse cached experts), then a prefill batch.
@@ -107,7 +107,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         var gpuBlocks = Enumerable.Range(0, layers)
             .Select(l => GpuPreNormBlock.Moe(gpu, shared, f, l)).ToArray();
         var cpuBlocks = Enumerable.Range(0, layers)
-            .Select(l => new CpuSharedExpertBlock(cpu, f, l, new CpuMoeBlock(cpu, f, l))).ToArray();
+            .Select(l => CpuPreNormBlock.Moe(cpu, f, l)).ToArray();
         try
         {
             using var kv = new KvCache([], 0);

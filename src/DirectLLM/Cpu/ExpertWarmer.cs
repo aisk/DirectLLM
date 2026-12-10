@@ -92,7 +92,7 @@ public sealed unsafe class ExpertWarmer : IDisposable
         bool ready = layer > 0 && _hiddenLayer == layer - 1;
         _hiddenLayer = -1;
         _predictedLayer = -1;
-        if (!CpuBackend.IdlePrefetch || !ready || layer >= _routers.Length || !_input.Covers(layer) ||
+        if (!_b.Tuning.IdlePrefetch || !ready || layer >= _routers.Length || !_input.Covers(layer) ||
             experts.NeedsAcquire)
         {
             return;

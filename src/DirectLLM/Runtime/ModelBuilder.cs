@@ -32,6 +32,12 @@ public static class ModelBuilder
 
         public Action<string>? Log { get; init; }
 
+        /// <summary>The CPU backend's kernel switches.</summary>
+        public CpuTuning CpuTuning { get; init; } = CpuTuning.Default;
+
+        /// <summary>The attention switches both backends share.</summary>
+        public AttentionTuning AttentionTuning { get; init; } = AttentionTuning.Default;
+
         /// <summary><paramref name="placement"/> with DLLM_DML_ATTENTION (mode "auto" / "on" / "off", and a minimum key
         /// count when it was a number) applied when the options leave the mode at auto: an explicit mode wins.</summary>
         public static PlacementOptions WithEnvironment(PlacementOptions placement, (string? Mode, int MinKeys) env) =>
@@ -102,6 +108,8 @@ public static class ModelBuilder
             MaxBatch = options.BatchSize,
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
             Log = log,
+            CpuTuning = options.CpuTuning,
+            AttentionTuning = options.AttentionTuning,
         };
     }
 
@@ -279,7 +287,10 @@ public static class ModelBuilder
                 throw new OutOfVideoMemoryException("allocation failure injected by a test");
             }
 
-            gpu = new GpuBackend(device, config, options.MaxBatch, arch.GpuScratch(config), hog);
+            gpu = new GpuBackend(device, config, options.MaxBatch, arch.GpuScratch(config), hog)
+            {
+                Attention = options.AttentionTuning,
+            };
             hog = null; // owned by the backend now
             if (placement.DmlAttention)
             {
@@ -290,7 +301,7 @@ public static class ModelBuilder
             {
                 log($"GPU: prefill attention: {placement.DmlAttentionText}");
             }
-            cpu = new CpuBackend(config, threads);
+            cpu = new CpuBackend(config, threads, options.CpuTuning, options.AttentionTuning);
             int n = placement.GpuLayers;
             if (config.IsMoe && placement.ExpertSource == ExpertSource.Arena)
             {
@@ -444,12 +455,13 @@ public static class ModelBuilder
     }
 
     /// <summary>Builds every block on the CPU. <paramref name="createStore"/>: builds the host expert arena of a MoE
-    /// model (null = experts from the mmap).</summary>
+    /// model (null = experts from the mmap). <paramref name="tuning"/>, <paramref name="attention"/>: the backend's
+    /// switches (null: the defaults).</summary>
     public static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
-        Func<CpuBackend, ExpertStore?>? createStore = null)
+        Func<CpuBackend, ExpertStore?>? createStore = null, CpuTuning? tuning = null, AttentionTuning? attention = null)
     {
         IModelArchitecture arch = ModelArchitectures.Of(config);
-        var backend = new CpuBackend(config, threads);
+        var backend = new CpuBackend(config, threads, tuning, attention);
         ExpertStore? store = null;
         var built = new List<IDisposable>();
         try
@@ -514,7 +526,7 @@ public static class ModelBuilder
             return plan.ExpertSource == ExpertSource.Arena
                 ? CreateStore(file, config, plan, options.Placement.Prefetch, cpu, log)
                 : null;
-        });
+        }, options.CpuTuning, options.AttentionTuning);
     }
 
     /// <summary>The host expert arena of a plan whose expert source is the arena, its lookahead predicting with the

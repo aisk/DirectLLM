@@ -6,9 +6,7 @@ using DirectLLM.Quant;
 namespace DirectLLM.Tests;
 
 /// <summary>The one-token (decode) matmul paths that merge several steps into one parallel region give exactly what
-/// the separate steps give. It flips <c>CpuAttention.GroupedDecode</c>, so it runs in the non-parallel
-/// <see cref="ProcessStaticsCollection"/>.</summary>
-[Collection(ProcessStaticsCollection.Name)]
+/// the separate steps give.</summary>
 public unsafe class CpuDecodeTests
 {
     private sealed class Pinned : IDisposable
@@ -84,7 +82,8 @@ public unsafe class CpuDecodeTests
         fixed (float* kp = k, vp = v, sp = scores, qp = q, op = output)
         {
             CpuAttention.Store(kv, kp, vp, capacity, 0);
-            CpuAttention.Run(pool, kv, qp, op, 1, capacity - 1, nHead, nKv, hd, sp);
+            CpuAttention.Run(pool, kv, qp, op, 1, capacity - 1, nHead, nKv, hd, sp, roundQueryToF16: true,
+                groupedDecode: true);
         }
         Assert.All(scores.AsSpan((int)size).ToArray(), g => Assert.Equal(12345f, g));
     }
@@ -106,24 +105,17 @@ public unsafe class CpuDecodeTests
         float[] q = QuantRandom.Floats(nHead * hd, rng, 3f);
         float[] grouped = new float[nHead * hd], perHead = new float[nHead * hd];
         float[] scores = new float[threads * CpuAttention.ScratchPerWorker(capacity, nHead, nKv)];
-        try
+        fixed (float* kp = k, vp = v, sp = scores, gp = grouped, hp = perHead)
         {
-            fixed (float* kp = k, vp = v, sp = scores, gp = grouped, hp = perHead)
+            CpuAttention.Store(kv, kp, vp, pos0 + 1, 0);
+            float[] q1 = (float[])q.Clone(), q2 = (float[])q.Clone();
+            fixed (float* q1p = q1, q2p = q2)
             {
-                CpuAttention.Store(kv, kp, vp, pos0 + 1, 0);
-                float[] q1 = (float[])q.Clone(), q2 = (float[])q.Clone();
-                fixed (float* q1p = q1, q2p = q2)
-                {
-                    CpuAttention.GroupedDecode = true;
-                    CpuAttention.Run(pool, kv, q1p, gp, 1, pos0, nHead, nKv, hd, sp);
-                    CpuAttention.GroupedDecode = false;
-                    CpuAttention.Run(pool, kv, q2p, hp, 1, pos0, nHead, nKv, hd, sp);
-                }
+                CpuAttention.Run(pool, kv, q1p, gp, 1, pos0, nHead, nKv, hd, sp, roundQueryToF16: true,
+                    groupedDecode: true);
+                CpuAttention.Run(pool, kv, q2p, hp, 1, pos0, nHead, nKv, hd, sp, roundQueryToF16: true,
+                    groupedDecode: false);
             }
-        }
-        finally
-        {
-            CpuAttention.GroupedDecode = true;
         }
         Assert.Equal(Bits(perHead), Bits(grouped));
     }

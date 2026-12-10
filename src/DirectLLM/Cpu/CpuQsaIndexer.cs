@@ -6,87 +6,34 @@ using DirectLLM.Quant;
 
 namespace DirectLLM.Cpu;
 
-/// <summary>KV storage of a Qwen4 QSA layer: the fp16 K/V cache plus the indexer's raw keys (one per position) and
-/// pooled keys (one per complete pool of <see cref="Qwen4Config.CompressRatio"/> positions), both rounded to fp16 like
-/// llama.cpp's f16 indexer cache. Pools are fixed relative to position 0, so a truncation only leaves stale pools past
-/// the new end, which are rebuilt when a later batch completes them again.</summary>
-public sealed unsafe class CpuQsaKvLayer : IKvLayer
-{
-    private readonly NativeBuffer _raw, _pooled;
-
-    public CpuKvLayer Kv { get; }
-    public int Capacity => Kv.Capacity;
-    public string Device => "cpu";
-    public long Bytes => Kv.Bytes + _raw.Bytes + _pooled.Bytes;
-
-    public CpuQsaKvLayer(int capacity, int kvDim, Qwen4Config q)
-    {
-        Kv = new CpuKvLayer(capacity, kvDim);
-        int dim = Math.Max(1, q.IndexerDim);
-        _raw = new NativeBuffer((long)capacity * dim * sizeof(float));
-        _pooled = new NativeBuffer((long)(capacity / Math.Max(1, q.CompressRatio) + 1) * dim * sizeof(float));
-    }
-
-    /// <summary>Raw indexer keys [capacity x dim].</summary>
-    public float* Raw => _raw.Floats;
-
-    /// <summary>Pooled indexer keys [pools x dim] (normed and rotated).</summary>
-    public float* Pooled => _pooled.Floats;
-
-    public void Dispose()
-    {
-        Kv.Dispose();
-        _raw.Dispose();
-        _pooled.Dispose();
-    }
-}
-
-/// <summary>Qwen4's full-attention body on the CPU (llama.cpp build_layer_attn + build_qsa_sel): Qwen3.5's gated
-/// attention ([q | gate] per head, q/k RMS norms, partial NEOX RoPE, sigmoid gate) where a token attends only to the
-/// cells its indexer keeps: the top <see cref="Qwen4Config.TopPools"/> complete pools by score
-/// sum_h relu(q_h . pooled) / sqrt(dim) among the pools that end at or before it, plus the up to ratio - 1 cells of
-/// its incomplete pool (itself included). While a token sees at most TopPools complete pools (positions below
-/// (TopPools + 1) x ratio - 1, 2051 for Qwen4-35B-A3B) every pool is kept and this is dense causal attention, which
-/// runs through <see cref="CpuAttention.Run"/>. Equal scores keep the lower pool (as ds4 does; llama.cpp's
-/// ggml_top_k leaves ties to std::partial_sort).</summary>
-public sealed unsafe class CpuQsaAttention
+/// <summary>Qwen4's QSA on the CPU (llama.cpp build_qsa_sel): the key selector of a <see cref="CpuGatedAttention"/>
+/// body. Every Qwen4 attention layer keeps its K/V in a <see cref="CpuQsaKvLayer"/>; a layer with indexer weights also
+/// stores the indexer's raw keys of each batch and the pools they complete. A token attends only to the cells its
+/// indexer keeps: the top <see cref="Qwen4Config.TopPools"/> complete pools by score sum_h relu(q_h . pooled) /
+/// sqrt(dim) among the pools that end at or before it, plus the up to ratio - 1 cells of its incomplete pool (itself
+/// included). While a token sees at most TopPools complete pools (positions below
+/// <see cref="Qwen4Config.SparseFrom"/>, 2051 for Qwen4-35B-A3B) every pool is kept and this is dense causal attention,
+/// which the body runs through <see cref="CpuAttention.Run"/>. Equal scores keep the lower pool (as ds4 does;
+/// llama.cpp's ggml_top_k leaves ties to std::partial_sort).</summary>
+public sealed unsafe class CpuQsaIndexer
 {
     private readonly CpuBackend _b;
     private readonly Qwen4Config _q;
-    private readonly WeightRef _wq, _wk, _wv, _wo, _iq, _ik;
-    private readonly float* _qNorm, _kNorm, _iqNorm, _ikNorm;
-    private readonly bool _qsa;
-    private readonly int _layer;
+    private readonly WeightRef _iq, _ik;
+    private readonly float* _iqNorm, _ikNorm;
+    private readonly bool _indexer;
+    private float* _kRaw, _iqOut;
 
-    /// <summary>Dense attention everywhere (tests: compare against the indexer below its budget).</summary>
-    public static bool ForceDense { get; set; }
-
-    public CpuQsaAttention(CpuBackend backend, GgufFile f, int layer)
+    public CpuQsaIndexer(CpuBackend backend, GgufFile f, int layer)
     {
         _b = backend;
-        _layer = layer;
         ModelConfig c = backend.Config;
         _q = c.Qwen4!;
         string p = $"blk.{layer}.";
-        int nEmbd = c.EmbeddingLength;
-        _qNorm = CpuBlockUtil.F32Vector(f, p + "attn_q_norm.weight", c.HeadDim);
-        _kNorm = CpuBlockUtil.F32Vector(f, p + "attn_k_norm.weight", c.HeadDim);
-        _wq = CpuBlockUtil.Weight(f, p + "attn_q.weight");
-        _wk = CpuBlockUtil.Weight(f, p + "attn_k.weight");
-        _wv = CpuBlockUtil.Weight(f, p + "attn_v.weight");
-        _wo = CpuBlockUtil.Weight(f, p + "attn_output.weight");
-        CpuBlockUtil.Check(_wq, nEmbd, 2 * c.QDim);
-        CpuBlockUtil.Check(_wk, nEmbd, c.KvDim);
-        CpuBlockUtil.Check(_wv, nEmbd, c.KvDim);
-        CpuBlockUtil.Check(_wo, c.QDim, nEmbd);
-        if (c.HeadDim % 16 != 0)
+        _indexer = _q.IsQsa(layer) && f.FindTensor(p + "indexer.k_proj.weight") is not null;
+        if (_indexer)
         {
-            throw new NotSupportedException($"head_dim {c.HeadDim} must be a multiple of 16");
-        }
-        _qsa = _q.IsQsa(layer) && f.FindTensor(p + "indexer.k_proj.weight") is not null;
-        if (_qsa)
-        {
-            int dim = _q.IndexerDim;
+            int dim = _q.IndexerDim, nEmbd = c.EmbeddingLength;
             if (dim < c.RopeDims || dim % 8 != 0)
             {
                 throw new NotSupportedException($"indexer head dim {dim} (rope dims {c.RopeDims})");
@@ -102,108 +49,47 @@ public sealed unsafe class CpuQsaAttention
 
     public IKvLayer CreateKvLayer(int capacity) => new CpuQsaKvLayer(capacity, _b.Config.KvDim, _q);
 
-    /// <summary>First position whose token can drop a pool: it sees TopPools + 1 complete pools.</summary>
-    public static int SparseFrom(Qwen4Config q) => q.SparseFrom;
+    /// <summary>Whether a batch of <paramref name="n"/> tokens from <paramref name="pos0"/> has a token that can drop
+    /// a pool (and the layer has an indexer, and the engine does not force dense attention,
+    /// <see cref="AttentionTuning.ForceDenseQsa"/>).</summary>
+    public bool IsSparse(int n, int pos0) =>
+        _indexer && !_b.Attention.ForceDenseQsa && pos0 + n - 1 >= _q.SparseFrom;
 
-    /// <summary><paramref name="o"/> [n x n_embd] = attention output for the mixed input <paramref name="x"/>.</summary>
-    public void Forward(float* x, int n, float* o, in BlockContext ctx)
+    /// <summary>Adds the indexer's projections of the batch's input to <paramref name="items"/>: the raw keys, and
+    /// with <paramref name="sparse"/> the queries, into scratch that <see cref="Store"/> and <see cref="Attend"/>
+    /// read. Returns how many it added.</summary>
+    public int AddProjections(Span<(WeightRef W, IntPtr Y)> items, int n, bool sparse)
     {
-        ModelConfig c = _b.Config;
-        var layer = (CpuQsaKvLayer)ctx.Kv[_layer];
-        CpuKvLayer kv = layer.Kv;
-        int pos0 = ctx.Pos0;
-        int hd = c.HeadDim, nHead = c.HeadCount, nKv = c.HeadCountKv;
-        int qDim = c.QDim, kvDim = c.KvDim, ropeDims = c.RopeDims;
-        float eps = c.RmsEps;
-        if (pos0 + n > kv.Capacity)
+        if (!_indexer)
         {
-            throw new InvalidOperationException($"Context overflow: {pos0 + n} > {kv.Capacity}");
+            return 0;
         }
-        CpuThreadPool pool = _b.Pool;
-        bool sparse = _qsa && !ForceDense && pos0 + n - 1 >= SparseFrom(_q);
-        float* qg = _b.Scratch("q4.qg", (long)n * 2 * qDim);
-        float* q = _b.Scratch("q4.q", (long)n * qDim);
-        float* gate = _b.Scratch("q4.gate", (long)n * qDim);
-        float* k = _b.Scratch("q4.k", (long)n * kvDim);
-        float* v = _b.Scratch("q4.v", (long)n * kvDim);
-        float* att = _b.Scratch("q4.att", (long)n * qDim);
-        float* rope = _b.RopeTable(pos0, n);
-        int idim = _q.IndexerDim, ih = _q.IndexerHeads;
-        float* kRaw = _qsa ? _b.Scratch("q4.kraw", (long)n * idim) : null;
-        float* iq = sparse ? _b.Scratch("q4.iq", (long)n * ih * idim) : null;
-
-        long t0 = CpuProfiler.Start();
-        if (sparse)
-        {
-            CpuBlockUtil.MatMulShared(_b.MatMul, x, n, (_wq, (IntPtr)qg), (_wk, (IntPtr)k), (_wv, (IntPtr)v),
-                (_ik, (IntPtr)kRaw), (_iq, (IntPtr)iq));
-        }
-        else if (_qsa)
-        {
-            CpuBlockUtil.MatMulShared(_b.MatMul, x, n, (_wq, (IntPtr)qg), (_wk, (IntPtr)k), (_wv, (IntPtr)v),
-                (_ik, (IntPtr)kRaw));
-        }
-        else
-        {
-            CpuBlockUtil.MatMulShared(_b.MatMul, x, n, (_wq, (IntPtr)qg), (_wk, (IntPtr)k), (_wv, (IntPtr)v));
-        }
-        CpuProfiler.Stop("attn.qkv", t0);
-        t0 = CpuProfiler.Start();
-
-        float* qNorm = _qNorm, kNorm = _kNorm;
-        long headBytes = (long)hd * sizeof(float);
-        pool.For(n * (nHead + nKv), (s, e) =>
-        {
-            for (int i = s; i < e; i++)
-            {
-                int t = i / (nHead + nKv);
-                int h = i % (nHead + nKv);
-                float* r = rope + (long)t * ropeDims;
-                float* head;
-                if (h < nHead)
-                {
-                    float* src = qg + (long)t * 2 * qDim + (long)h * 2 * hd;
-                    head = q + (long)t * qDim + h * hd;
-                    Buffer.MemoryCopy(src, head, headBytes, headBytes);
-                    Buffer.MemoryCopy(src + hd, gate + (long)t * qDim + h * hd, headBytes, headBytes);
-                    CpuOps.RmsNorm(head, qNorm, head, hd, eps);
-                }
-                else
-                {
-                    head = k + (long)t * kvDim + (h - nHead) * hd;
-                    CpuOps.RmsNorm(head, kNorm, head, hd, eps);
-                }
-                CpuOps.RopeNeox(head, r, ropeDims);
-            }
-        });
-        CpuAttention.Store(kv, k, v, n, pos0);
-        if (_qsa)
-        {
-            UpdateIndexer(layer, kRaw, n, pos0);
-        }
-        CpuProfiler.Stop("attn.rope", t0);
-        t0 = CpuProfiler.Start();
-        float* scores = _b.Scratch("scores", CpuAttention.ScratchFloats(pool.Threads, kv.Capacity, nHead, nKv));
+        int dim = _q.IndexerDim;
+        _kRaw = _b.Scratch("qsa.kraw", (long)n * dim);
+        items[0] = (_ik, (IntPtr)_kRaw);
         if (!sparse)
         {
-            CpuAttention.Run(pool, kv, q, att, n, pos0, nHead, nKv, hd, scores);
+            return 1;
         }
-        else
-        {
-            RunSparse(layer, q, att, iq, n, pos0, rope);
-        }
-        CpuProfiler.Stop("attn.core", t0);
-        t0 = CpuProfiler.Start();
-        pool.For(n, (s, e) =>
-        {
-            for (long i = (long)s * qDim; i < (long)e * qDim; i++)
-            {
-                att[i] *= DeltaNet.Sigmoid(gate[i]);
-            }
-        });
-        _b.MatMul.Run(_wo, att, n, o);
-        CpuProfiler.Stop("attn.out", t0);
+        _iqOut = _b.Scratch("qsa.iq", (long)n * _q.IndexerHeads * dim);
+        items[1] = (_iq, (IntPtr)_iqOut);
+        return 2;
     }
+
+    /// <summary>After the batch's K/V were stored: stores its raw indexer keys and pools the pools they
+    /// complete.</summary>
+    public void Store(CpuQsaKvLayer layer, int n, int pos0)
+    {
+        if (_indexer)
+        {
+            UpdateIndexer(layer, _kRaw, n, pos0);
+        }
+    }
+
+    /// <summary>Attention of a batch with tokens that may drop pools (<see cref="IsSparse"/>): the rotated queries
+    /// <paramref name="q"/> [n x heads x head_dim] into <paramref name="att"/>.</summary>
+    public void Attend(CpuQsaKvLayer layer, float* q, float* att, int n, int pos0, float* rope) =>
+        RunSparse(layer, q, att, _iqOut, n, pos0, rope);
 
     /// <summary>Stores the raw indexer keys of positions [pos0, pos0 + n) and pools the pools they complete:
     /// rope(rms_norm(mean of the members) * k_norm, the pool's first position).</summary>
@@ -260,7 +146,7 @@ public sealed unsafe class CpuQsaAttention
         float eps = c.RmsEps;
         float scale = 1.0f / MathF.Sqrt(dim);
         float attScale = 1.0f / MathF.Sqrt(hd);
-        bool roundQ = CpuAttention.RoundQueryToF16 && n < AttentionNumerics.RoundQueryBelow;
+        bool roundQ = _b.Attention.RoundsQuery(n);
         int group = nHead / nKv;
         CpuThreadPool pool = _b.Pool;
         CpuKvLayer kv = layer.Kv;
@@ -270,7 +156,7 @@ public sealed unsafe class CpuQsaAttention
         int cap = kv.Capacity;
         int maxPools = cap / ratio + 1;
         int threads = pool.Threads;
-        float* work = _b.Scratch("q4.sel", (long)threads * (maxPools + maxSel + cap + 8));
+        float* work = _b.Scratch("qsa.sel", (long)threads * (maxPools + maxSel + cap + 8));
 
         pool.ForDynamic(n, 1, (t, worker) =>
         {
