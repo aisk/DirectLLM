@@ -397,6 +397,22 @@ public class PlannerTests
         Assert.Equal(0, ExpertHitCurve.Default.LayerMissRate(1, 8));
     }
 
+    /// <summary>Qwen4's n-gram rows (once per token) and its extra cost per CPU-path layer (once per layer that
+    /// missed) add to the decode estimate; a family without them estimates as before.</summary>
+    [Fact]
+    public void FamilyHostCostsAddToTheDecodeEstimate()
+    {
+        ModelInventory inv = Moe30B();
+        CostModel m = Machine(15.2, 32, Measured).Cost;
+        PlacementSolver.DecodeEstimate Run(ModelInventory i, ExpertMode mode) =>
+            PlacementSolver.Estimate(i, m, 48, true, mode, 2000, ExpertMissPolicy.Cpu, cacheHitRate: 0.9);
+        double baseCache = Run(inv, ExpertMode.Cache).Seconds, baseCpu = Run(inv, ExpertMode.Cpu).Seconds;
+        ModelInventory family = inv with { PleRowsPerToken = 16, CpuExpertLayerSeconds = 75e-6 };
+        double layers = inv.HitCurve.LayerMissRate(0.9, inv.Config.ExpertUsedCount) * 48;
+        Assert.Equal(baseCache + 16 * m.MappedRowSeconds + layers * 75e-6, Run(family, ExpertMode.Cache).Seconds, 9);
+        Assert.Equal(baseCpu + 16 * m.MappedRowSeconds + 48 * 75e-6, Run(family, ExpertMode.Cpu).Seconds, 9);
+    }
+
     [Fact]
     public void PlannerComparesSmallCacheWithCpuExperts()
     {

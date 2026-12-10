@@ -84,6 +84,14 @@ public sealed record ModelInventory
     /// one.</summary>
     public ulong PleTableBytes { get; init; }
 
+    /// <summary>Rows of the n-gram table (<see cref="PleTableBytes"/>) a decoded token reads from the mmap: one per
+    /// PLE head (<see cref="Model.Qwen4Config.PleHeads"/>); 0 without a table.</summary>
+    public int PleRowsPerToken { get; init; }
+
+    /// <summary>The family's decode time per CPU-path MoE layer beyond the calibrated call
+    /// (<see cref="Architectures.IModelArchitecture.CpuExpertLayerSeconds"/>).</summary>
+    public double CpuExpertLayerSeconds { get; init; }
+
     /// <summary>Host memory of the vision encoder (<see cref="Vision.VisionModel.PlanBytes"/>): the mmproj weights
     /// and the activations of the largest image; 0 without an mmproj. Counted whether the encoder runs on the CPU or
     /// the GPU (the GPU encoder falls back to the CPU when it cannot be built).</summary>
@@ -243,6 +251,8 @@ public sealed record ModelInventory
             MtpArenaRequests = m.MtpGpuSupported(f) ? m.Mtp!.ArenaRequests.ToArray() : null,
             MtpExpertBytes = m.Mtp?.ExpertBytes ?? 0,
             HitCurve = arch.ExpertHitCurve,
+            CpuExpertLayerSeconds = arch.CpuExpertLayerSeconds,
+            PleRowsPerToken = c.Qwen4 is { HasPle: true } q4 ? q4.PleHeads : 0,
         };
     }
 

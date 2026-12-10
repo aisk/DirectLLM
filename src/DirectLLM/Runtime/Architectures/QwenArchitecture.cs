@@ -98,6 +98,8 @@ public abstract class QwenArchitecture : IModelArchitecture
 
     public virtual ExpertHitCurve ExpertHitCurve => ExpertHitCurve.Default;
 
+    public virtual double CpuExpertLayerSeconds => 0;
+
     public virtual int DefaultSpeculativeDepth => 1;
 
     public virtual int DraftVocabulary => 0;
@@ -220,6 +222,12 @@ public sealed class Qwen4Architecture : QwenArchitecture
     public override bool SpeculatesByDefault(bool gpu) => true;
 
     public override ExpertHitCurve ExpertHitCurve => ExpertHitCurve.Qwen4;
+
+    /// <summary>Qwen4-35B-A3B decode (ctxbench at 1K to 31K, the CPU miss policy) ran 8-10% under the estimate at the
+    /// measured hit rate after the n-gram gather was counted, the same at every cache size: about 75 us per layer
+    /// on the CPU expert path that Qwen3 and Qwen3.5 do not pay (the warmer's router input over the four
+    /// hyper-connection streams, read back whole, takes 52 us a layer against Qwen3.5's 35).</summary>
+    public override double CpuExpertLayerSeconds => 75e-6;
 
     public override IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : CpuOutputHead.HyperConnection(b.Cpu, b.File);

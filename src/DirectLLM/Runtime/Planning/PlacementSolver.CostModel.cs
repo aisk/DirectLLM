@@ -174,7 +174,8 @@ public static partial class PlacementSolver
             {
                 ulong cpuKv = (ulong)DecodeAttentionBytes(c, i, keys, onGpu: false);
                 ramRead += dense + experts + cpuKv;
-                cpu += (dense + experts + cpuKv) / m.CpuBandwidth + (c.IsMoe ? m.CpuCallSeconds : 0);
+                cpu += (dense + experts + cpuKv) / m.CpuBandwidth +
+                       (c.IsMoe ? m.CpuCallSeconds + inv.CpuExpertLayerSeconds : 0);
                 continue;
             }
             ulong kv = (ulong)DecodeAttentionBytes(c, i, keys, onGpu: true);
@@ -205,7 +206,7 @@ public static partial class PlacementSolver
                 else
                 {
                     ramRead += missBytes;
-                    cpu += missBytes / m.CpuBandwidth + pLayerMiss * m.CpuCallSeconds;
+                    cpu += missBytes / m.CpuBandwidth + pLayerMiss * (m.CpuCallSeconds + inv.CpuExpertLayerSeconds);
                     // One background upload per layer that missed (GpuMoeOptions.CpuPolicyUploadsPerLayer).
                     background += (ulong)(pLayerMiss * inv.ExpertBytes[i]);
                 }
@@ -213,7 +214,7 @@ public static partial class PlacementSolver
             else
             {
                 ramRead += experts;
-                cpu += experts / m.CpuBandwidth + m.CpuCallSeconds;
+                cpu += experts / m.CpuBandwidth + m.CpuCallSeconds + inv.CpuExpertLayerSeconds;
                 host += m.SyncSeconds + m.SubmitSeconds;
             }
             gpu += kernels * m.DispatchSeconds;
@@ -233,6 +234,8 @@ public static partial class PlacementSolver
             // Logits (or the hidden state at the GPU->CPU boundary) are waited for once per token.
             host += m.SyncSeconds + m.SubmitSeconds;
         }
+        // Qwen4's n-gram embedding gathers its rows from the mmap on the forward thread before the first layer.
+        host += inv.PleRowsPerToken * m.MappedRowSeconds;
         pcie += background;
         cpu += background / m.CpuBandwidth; // the background memcpy reads RAM too
         gpu += background / m.CopyBandwidth;
