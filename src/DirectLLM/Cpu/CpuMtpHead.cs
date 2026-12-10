@@ -4,13 +4,9 @@ using DirectLLM.Quant;
 
 namespace DirectLLM.Cpu;
 
-/// <summary>The multi-token-prediction (nextn) draft head, on the CPU: the MTP layer stored after the trunk
-/// (blk.{n_layer}) with its input projection and its own head norm, over the trunk's shared output matrix.
-///
-/// A row at position p reads the token at p and the trunk's feature of position p - 1 (the hidden state that
-/// predicted that token): x = eh_proj · [enorm(embd(token)); hnorm(h)], then the layer's attention (over its own KV
-/// cache, <see cref="CreateCache"/>) and FFN, then the head norm and the projection give a guess for position p + 1.
-/// The layer's output feature can stand in for the trunk's to chain another step (ds4, llama.cpp).
+/// <summary>The multi-token-prediction (nextn) draft head on the CPU (<see cref="IMtpHead"/>): the MTP layer stored
+/// after the trunk (blk.{n_layer}) with its input projection and its own head norm, over the trunk's shared output
+/// matrix.
 /// <list type="bullet">
 /// <item>Qwen4: h is the hc-stream residual before the head mixer, hnorm one RMSNorm over all hc x n_embd values, and
 /// eh_proj maps [e; h_s] per stream s into the layer's hc streams; the head norm is the nextn.hc_head_ mixer, the
@@ -19,8 +15,8 @@ namespace DirectLLM.Cpu;
 /// output_norm), whose output is both the chained feature and the projection's input.</item>
 /// </list>
 /// Every part reads the mmap (the MTP layer's experts too), so the head costs no VRAM; only the projection runs where
-/// the trunk's head does (<see cref="IDraftProjection"/>).</summary>
-public sealed unsafe class CpuMtpHead : IDisposable
+/// the trunk's head does (<see cref="IDraftProjection"/>). The feature store is host memory.</summary>
+public sealed unsafe class CpuMtpHead : IMtpHead
 {
     private readonly CpuBackend _b;
     private readonly ModelConfig _c;
@@ -32,10 +28,13 @@ public sealed unsafe class CpuMtpHead : IDisposable
     private readonly ICpuHeadNorm _headNorm;
     private readonly bool _normedFeature;
     private readonly HiddenState _hidden;
+    private readonly float[] _store;
+    private readonly float[] _batch;
 
     /// <param name="attention">The MTP layer's attention block (on the CPU, at layer n_layer).</param>
     /// <param name="ffn">Its FFN block (on the CPU, experts from the mmap).</param>
-    /// <param name="maxRows">Most rows per <see cref="Run"/> (the forward pass's chunk size).</param>
+    /// <param name="maxRows">Most rows per <see cref="Run"/> and per trunk chunk (the forward pass's chunk
+    /// size).</param>
     public CpuMtpHead(CpuBackend backend, GgufFile f, IAttentionBlock attention, IBlockExecutor ffn,
         IDraftProjection projection, int maxRows)
     {
@@ -76,44 +75,63 @@ public sealed unsafe class CpuMtpHead : IDisposable
         _ffn = ffn;
         Projection = projection;
         _hidden = new HiddenState(maxRows, _c.HiddenWidth);
+        FeatureSlots = MtpHeads.FeatureSlotsFor(maxRows);
+        _store = GC.AllocateArray<float>(FeatureSlots * FeatureWidth, pinned: true);
+        _batch = GC.AllocateArray<float>(Math.Max(1, maxRows) * FeatureWidth, pinned: true);
     }
 
     public IDraftProjection Projection { get; }
 
-    /// <summary>The MTP layer's number (n_layer).</summary>
     public int Layer => _c.LayerCount;
 
-    /// <summary>Floats per feature row (the trunk's hidden width).</summary>
+    public string Device => "cpu";
+
     public int FeatureWidth => _c.HiddenWidth;
 
-    /// <summary>Most rows per <see cref="Run"/>.</summary>
     public int MaxRows => _hidden.Capacity;
 
-    /// <summary>A KV cache of the MTP layer, positions as in the trunk's cache.</summary>
+    public int FeatureSlots { get; }
+
     public KvCache CreateCache(int capacity) => new([_attn], capacity, firstLayer: Layer);
 
-    /// <summary>The draft head's input from the trunk's final hidden state: <paramref name="n"/> rows of
-    /// <paramref name="hidden"/> into <paramref name="feature"/> (Qwen3.5: output_norm; Qwen4: as is).</summary>
-    public void TrunkFeature(float* hidden, int n, float* feature)
+    public void StoreFeatures(HiddenState hidden, int slot)
     {
-        int w = FeatureWidth;
-        if (_trunkNorm == null)
+        int n = hidden.NTokens, w = FeatureWidth;
+        CheckSlots(slot, n);
+        fixed (float* store = _store)
         {
-            Buffer.MemoryCopy(hidden, feature, (long)n * w * sizeof(float), (long)n * w * sizeof(float));
-            return;
+            float* feature = store + (long)slot * w;
+            if (_trunkNorm == null)
+            {
+                Buffer.MemoryCopy(hidden.Pointer, feature, (long)n * w * sizeof(float), (long)n * w * sizeof(float));
+                return;
+            }
+            CpuBlockUtil.NormRows(_b.Pool, hidden.Pointer, _trunkNorm, feature, n, w, _c.RmsEps);
         }
-        CpuBlockUtil.NormRows(_b.Pool, hidden, _trunkNorm, feature, n, w, _c.RmsEps);
     }
 
-    /// <summary>Runs the MTP layer over <paramref name="tokens"/> at positions [kv.Length, kv.Length + n), row i with
-    /// the feature of the position before it in <paramref name="features"/> [n x <see cref="FeatureWidth"/>], and
-    /// appends them to <paramref name="kv"/>. <paramref name="decode"/>: a draft step (a few rows).</summary>
-    public void Run(ReadOnlySpan<int> tokens, float* features, KvCache kv, bool decode, CancellationToken ct = default)
+    public void MoveFeature(int from, int to)
+    {
+        CheckSlots(from, 1);
+        CheckSlots(to, 1);
+        Array.Copy(_store, (long)from * FeatureWidth, _store, (long)to * FeatureWidth, FeatureWidth);
+    }
+
+    private void CheckSlots(int slot, int count)
+    {
+        if (slot < 0 || count < 0 || slot + count > FeatureSlots)
+        {
+            throw new ArgumentOutOfRangeException(nameof(slot), $"slots [{slot}, {slot + count}) of {FeatureSlots}");
+        }
+    }
+
+    public void Run(ReadOnlySpan<int> tokens, ReadOnlySpan<int> slots, KvCache kv, bool decode,
+        CancellationToken ct = default)
     {
         int n = tokens.Length;
-        if (n == 0 || n > MaxRows)
+        if (n == 0 || n > MaxRows || slots.Length != n)
         {
-            throw new ArgumentOutOfRangeException(nameof(tokens), $"{n} rows (1 to {MaxRows})");
+            throw new ArgumentOutOfRangeException(nameof(tokens), $"{n} rows (1 to {MaxRows}), {slots.Length} slots");
         }
         int nEmbd = _c.EmbeddingLength, w = FeatureWidth, hc = w / nEmbd;
         float eps = _c.RmsEps;
@@ -121,17 +139,34 @@ public sealed unsafe class CpuMtpHead : IDisposable
         float* e = _b.Scratch("mtp.e", (long)n * nEmbd);
         float* h = _b.Scratch("mtp.h", (long)n * w);
         float* cat = _b.Scratch("mtp.cat", (long)n * hc * 2 * nEmbd);
-        for (int t = 0; t < n; t++)
+        fixed (float* store = _store)
+        fixed (float* features = _batch)
         {
-            int id = tokens[t];
-            if ((uint)id >= (uint)_embd.Rows)
+            for (int t = 0; t < n; t++)
             {
-                throw new ArgumentOutOfRangeException(nameof(tokens), $"Token id {id} out of range [0, {_embd.Rows})");
+                var row = new Span<float>(features + (long)t * w, w);
+                if (slots[t] < 0)
+                {
+                    row.Clear();
+                }
+                else
+                {
+                    CheckSlots(slots[t], 1);
+                    new ReadOnlySpan<float>(store + (long)slots[t] * w, w).CopyTo(row);
+                }
             }
-            Dequant.Row(_embd.Type, _embd.Row(id), e + (long)t * nEmbd, nEmbd);
+            for (int t = 0; t < n; t++)
+            {
+                int id = tokens[t];
+                if ((uint)id >= (uint)_embd.Rows)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(tokens), $"Token id {id} out of range [0, {_embd.Rows})");
+                }
+                Dequant.Row(_embd.Type, _embd.Row(id), e + (long)t * nEmbd, nEmbd);
+            }
+            CpuBlockUtil.NormRows(_b.Pool, e, _enorm, e, n, nEmbd, eps);
+            CpuBlockUtil.NormRows(_b.Pool, features, _hnorm, h, n, w, eps);
         }
-        CpuBlockUtil.NormRows(_b.Pool, e, _enorm, e, n, nEmbd, eps);
-        CpuBlockUtil.NormRows(_b.Pool, features, _hnorm, h, n, w, eps);
         // [e_t; h_t,s] per stream s: eh_proj maps each into stream s of the layer's residual.
         long rowBytes = (long)nEmbd * sizeof(float);
         for (int t = 0; t < n; t++)
@@ -156,21 +191,22 @@ public sealed unsafe class CpuMtpHead : IDisposable
         kv.Advance(n);
     }
 
-    /// <summary>The output feature of row <paramref name="row"/> of the last <see cref="Run"/> into
-    /// <paramref name="feature"/> [<see cref="FeatureWidth"/>]: the input of a chained step at the next position.</summary>
-    public void Feature(int row, float* feature)
+    public void Feature(int row, int slot)
     {
-        if (_normedFeature)
+        CheckSlots(slot, 1);
+        fixed (float* store = _store)
         {
-            _headNorm.Rows(_hidden.Pointer, _hidden.NEmbd, [row], feature);
-            return;
+            float* feature = store + (long)slot * FeatureWidth;
+            if (_normedFeature)
+            {
+                _headNorm.Rows(_hidden.Pointer, _hidden.NEmbd, [row], feature);
+                return;
+            }
+            long bytes = (long)FeatureWidth * sizeof(float);
+            Buffer.MemoryCopy(_hidden.Pointer + (long)row * _hidden.NEmbd, feature, bytes, bytes);
         }
-        long bytes = (long)FeatureWidth * sizeof(float);
-        Buffer.MemoryCopy(_hidden.Pointer + (long)row * _hidden.NEmbd, feature, bytes, bytes);
     }
 
-    /// <summary>The draft for the position after row <paramref name="row"/> of the last <see cref="Run"/>: the head
-    /// norm, then the projection's argmax.</summary>
     public int Draft(int row)
     {
         long t0 = CpuProfiler.Start();

@@ -163,3 +163,36 @@ public sealed record LayerManifest(int Layer, BlockManifest Attention, BlockMani
     /// <summary>Dependent kernels per decoded token besides the routed experts.</summary>
     public int DecodeKernels => Attention.DecodeKernels + Ffn.DecodeKernels;
 }
+
+/// <summary>What the GPU draft head (<see cref="GpuMtpHead"/>) takes: the MTP layer's blocks and session state
+/// (<see cref="Layer"/>), the head's own weights (<see cref="Head"/>, uploaded after the layer's), and its routed
+/// experts, resident in a buffer of their own (<see cref="ExpertBytes"/>; 0 for a dense layer).</summary>
+public sealed record MtpManifest(LayerManifest Layer, BlockManifest Head, ulong ExpertBytes, string? ExpertProblem)
+{
+    public static MtpManifest Of(GgufFile f, ModelConfig c, LayerManifest layer, BlockManifest head)
+    {
+        if (!layer.Ffn.HasExperts)
+        {
+            return new MtpManifest(layer, head, 0, null);
+        }
+        ExpertSlotLayout experts = ExpertSlotLayout.Of(f, layer.Layer, c);
+        return new MtpManifest(layer, head, experts.SlotBytes * (ulong)c.ExpertCount, experts.GpuSupported(c)
+            ? null
+            : $"blk.{layer.Layer}: no GPU expert kernels for {experts.GateType}/{experts.UpType}/{experts.DownType}");
+    }
+
+    /// <summary>The weight-arena requests in upload order.</summary>
+    public IEnumerable<ulong> ArenaRequests => Layer.ArenaRequests.Concat(Head.ArenaRequests);
+
+    /// <summary>Throws <see cref="NotSupportedException"/> when the GPU kernels do not cover the head.</summary>
+    public void CheckGpu(GgufFile f)
+    {
+        Layer.Attention.CheckGpu(f);
+        Layer.Ffn.CheckGpu(f);
+        Head.CheckGpu(f);
+        if (ExpertProblem is { } problem)
+        {
+            throw new NotSupportedException(problem);
+        }
+    }
+}

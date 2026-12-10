@@ -10,7 +10,7 @@ public class GpuPreNormBlock : IBlockExecutor
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _norm;
-    private readonly GpuBodyOutput _output;
+    private GpuBodyOutput _output;
 
     /// <summary>Uploads the norm <paramref name="normTensor"/>, then creates the body (the weight arena is filled in
     /// <see cref="Manifest"/> order: norm first).</summary>
@@ -60,6 +60,10 @@ public class GpuPreNormBlock : IBlockExecutor
         b.EnsureOnGpu(hidden);
         Body.Begin(n, ctx);
         b.Kernels.RmsNorm(b.Hidden, _norm, b.Norm, n, c.EmbeddingLength, c.RmsEps);
+        if (!ReferenceEquals(_output.Range.Buffer, b.Hidden))
+        {
+            _output = new GpuBodyOutput(b.Hidden); // the MTP layer runs on its own hidden state (UseHidden)
+        }
         Body.Record(b.Norm, n, ctx, _output, accumulate: true);
         hidden.MarkOnDevice(b);
         Body.End(n, ctx);

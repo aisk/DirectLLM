@@ -87,6 +87,17 @@ public sealed record PlacementPlan
 
     public bool DmlAttention => DmlAttentionRows > 0;
 
+    /// <summary>VRAM of the MTP draft head on the GPU (<see cref="Gpu.GpuMtpHead"/>: the MTP layer's weights, its
+    /// resident experts, its KV for every planned session and its buffers); 0 = the draft head runs on the CPU, or
+    /// speculative decoding is off (<see cref="MtpNote"/> says which).</summary>
+    public ulong MtpBytes { get; init; }
+
+    /// <summary>Whether the MTP draft head runs on the GPU.</summary>
+    public bool MtpOnGpu => MtpBytes > 0;
+
+    /// <summary>Why a wanted MTP draft head stays on the CPU (null: on the GPU, or not wanted).</summary>
+    public string? MtpNote { get; init; }
+
     /// <summary>VRAM of the prefill stream (<see cref="GpuLayerStream"/>): prefill batches of the CPU layers run on
     /// the GPU with their weights streamed in. 0 = the CPU layers prefill on the CPU.</summary>
     public ulong StreamBytes { get; init; }
@@ -131,7 +142,8 @@ public sealed record PlacementPlan
 
     public bool GpuBeatsCpu => GpuLayers > 0 && EstimatedTokensPerSecond > EstimatedCpuTokensPerSecond;
 
-    public ulong TotalBytes => WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes + DmlAttentionBytes + StreamBytes;
+    public ulong TotalBytes =>
+        WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes + DmlAttentionBytes + StreamBytes + MtpBytes;
 
     /// <summary>The old one-line summary.</summary>
     public override string ToString() =>
@@ -140,7 +152,8 @@ public sealed record PlacementPlan
         $": weights {WeightBytes >> 20} MiB, {(ExpertVramBytes > 0 ? $"experts {ExpertVramBytes >> 20} MiB, " : "")}" +
         $"KV {KvBytes >> 20} MiB, scratch {ScratchBytes >> 20} MiB" +
         (DmlAttention ? $", DML attention {DmlAttentionBytes >> 20} MiB" : "") +
-        (StreamBytes > 0 ? $", prefill stream {StreamBytes >> 20} MiB" : "") + $" of {AvailableBytes >> 20} MiB available";
+        (StreamBytes > 0 ? $", prefill stream {StreamBytes >> 20} MiB" : "") +
+        (MtpBytes > 0 ? $", MTP draft head {MtpBytes >> 20} MiB" : "") + $" of {AvailableBytes >> 20} MiB available";
 
     public string ExpertModeText => ExpertMode switch
     {
@@ -172,10 +185,14 @@ public sealed record PlacementPlan
         }
         s.AppendLine($"VRAM: weights {M(WeightBytes)}, experts {M(ExpertVramBytes)}, KV {M(KvBytes)}, scratch {M(ScratchBytes)}, " +
                      $"DML attention {M(DmlAttentionBytes)}" + (StreamBytes > 0 ? $", prefill stream {M(StreamBytes)}" : "") +
-                     $" = {M(TotalBytes)}");
+                     (MtpBytes > 0 ? $", MTP draft head {M(MtpBytes)}" : "") + $" = {M(TotalBytes)}");
         if (GpuLayers > 0)
         {
             s.AppendLine($"Prefill attention: {DmlAttentionText}");
+        }
+        if (MtpOnGpu || MtpNote is not null)
+        {
+            s.AppendLine($"MTP draft head: {(MtpOnGpu ? $"on GPU ({M(MtpBytes)}, experts resident)" : $"on CPU ({MtpNote})")}");
         }
         if (StreamBytes > 0 && StreamCost is { } sc)
         {

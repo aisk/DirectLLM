@@ -93,9 +93,34 @@ public sealed record ModelInventory
         return sum * (ulong)Math.Max(1, sessions);
     }
 
-    /// <summary>VRAM of the weight arena holding the first <paramref name="gpuLayers"/> layers (and the head):
-    /// simulated chunking when the request lists are known, else the sum of footprints.</summary>
-    public ulong ArenaBytes(int gpuLayers, bool withHead)
+    /// <summary>Arena requests of the GPU MTP draft head (<see cref="MtpManifest.ArenaRequests"/>), uploaded after the
+    /// head; null when the model has none or the GPU kernels do not cover it.</summary>
+    public ulong[]? MtpArenaRequests { get; init; }
+
+    /// <summary>VRAM of the GPU MTP draft head's resident experts (0 for a dense MTP layer).</summary>
+    public ulong MtpExpertBytes { get; init; }
+
+    /// <summary>Whether the MTP draft head can run on the GPU.</summary>
+    public bool MtpGpuSupported => MtpArenaRequests is not null && Manifest?.Mtp is not null;
+
+    /// <summary>VRAM of the GPU MTP draft head next to <paramref name="gpuLayers"/> layers and the head: its weights
+    /// (the arena growth, chunking simulated), resident experts, KV for <paramref name="sessions"/> sessions of
+    /// <paramref name="contextSize"/> tokens and its buffers.</summary>
+    public ulong MtpBytes(int gpuLayers, int contextSize, int sessions, int maxBatch)
+    {
+        if (!MtpGpuSupported)
+        {
+            return 0;
+        }
+        ulong arena = ArenaBytes(gpuLayers, withHead: true, withMtp: true) - ArenaBytes(gpuLayers, withHead: true);
+        ulong kv = Manifest!.Mtp!.Layer.SessionBytes(contextSize) * (ulong)Math.Max(1, sessions);
+        return arena + MtpExpertBytes + kv + GpuMtpHead.BufferBytes(Config, maxBatch);
+    }
+
+    /// <summary>VRAM of the weight arena holding the first <paramref name="gpuLayers"/> layers (and the head, and the
+    /// MTP draft head after it): simulated chunking when the request lists are known, else the sum of
+    /// footprints.</summary>
+    public ulong ArenaBytes(int gpuLayers, bool withHead, bool withMtp = false)
     {
         if (LayerArenaRequests is { } layers && HeadArenaRequests is { } head)
         {
@@ -104,7 +129,15 @@ public sealed record ModelInventory
                 return 0;
             }
             IEnumerable<ulong> requests = layers.Take(gpuLayers).SelectMany(r => r);
-            return GpuArena.Simulate(withHead ? requests.Concat(head) : requests);
+            if (withHead)
+            {
+                requests = requests.Concat(head);
+            }
+            if (withMtp && MtpArenaRequests is { } mtp)
+            {
+                requests = requests.Concat(mtp);
+            }
+            return GpuArena.Simulate(requests);
         }
         ulong w = 0;
         for (int i = 0; i < gpuLayers; i++)
@@ -119,8 +152,9 @@ public sealed record ModelInventory
     }
 
     /// <summary>The head's VRAM besides its arena weights: the normalized-rows and logits buffers, and with an MTP
-    /// layer the draft projection's (<see cref="GpuDraftProjection"/>, at most a row and a vocabulary of logits; the
-    /// MTP layer itself runs on the CPU), so a speculative engine never takes VRAM the plan gave the expert cache.</summary>
+    /// layer the draft projection's (<see cref="GpuDraftProjection"/>, at most a row and a vocabulary of logits; a GPU
+    /// MTP layer is <see cref="MtpBytes"/>), so a speculative engine never takes VRAM the plan gave the expert
+    /// cache.</summary>
     public ulong HeadBufferBytes(int maxBatch)
     {
         int rows = Math.Min(GpuOutputHead.RowsPerPass, Math.Max(1, maxBatch));
@@ -194,6 +228,8 @@ public sealed record ModelInventory
             Manifest = m,
             LayerKernels = m.Layers.Select(l => l.DecodeKernels).ToArray(),
             HeadKernels = m.Head.DecodeKernels,
+            MtpArenaRequests = m.MtpGpuSupported(f) ? m.Mtp!.ArenaRequests.ToArray() : null,
+            MtpExpertBytes = m.Mtp?.ExpertBytes ?? 0,
         };
     }
 

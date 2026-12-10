@@ -139,6 +139,66 @@ public static partial class PlacementSolver
     /// (Auto): below it the cache keeps the VRAM.</summary>
     public const double DmlCacheTolerance = 0.02;
 
+    /// <summary>Share of the estimated decode speed an expert cache may lose to the GPU MTP draft head: a CPU draft
+    /// layer costs a speculative step about 5 ms (Qwen4-35B-A3B, about 10% of a step), the GPU one well under 1 ms.
+    /// Above it the draft head runs on the CPU.</summary>
+    public const double MtpCacheTolerance = 0.05;
+
+    /// <summary>Where the MTP draft head of a plan with <paramref name="count"/> GPU layers goes: on the GPU (its
+    /// VRAM) when every layer and the head are there, the kernels cover it and it fits, costing a slot cache at most
+    /// <see cref="MtpCacheTolerance"/> of its estimated speed and resident experts nothing; else on the CPU, with a
+    /// note. Returns the expert choice next to it.</summary>
+    private static (ulong Bytes, string? Note, ExpertChoice Experts) PlanMtp(ModelInventory inv, HardwareInfo hw,
+        PlanOptions o, int count, bool headOnGpu, ulong available, ulong used, ExpertChoice experts)
+    {
+        ModelConfig c = inv.Config;
+        if (!o.Mtp || c.NextnLayers < 1 || count == 0)
+        {
+            return (0, null, experts);
+        }
+        if (!inv.MtpGpuSupported)
+        {
+            return (0, "the GPU kernels do not cover the MTP layer", experts);
+        }
+        if (count < c.LayerCount || !headOnGpu)
+        {
+            return (0, "the trunk is not all on the GPU", experts);
+        }
+        ulong bytes = inv.MtpBytes(count, o.ContextSize, o.Sessions, Math.Max(1, o.MaxBatch));
+        string noRoom = $"no VRAM for its {bytes >> 20} MiB next to the trunk";
+        if (used + bytes > available)
+        {
+            return (0, noRoom, experts);
+        }
+        ExpertChoice with;
+        try
+        {
+            with = Experts(inv, o, count, available, used + bytes);
+        }
+        catch (OutOfVideoMemoryException)
+        {
+            return (0, noRoom, experts);
+        }
+        if (with.Mode != experts.Mode)
+        {
+            return (0, $"its {bytes >> 20} MiB would turn the experts from {experts.Mode} to {with.Mode}", experts);
+        }
+        if (experts.Mode == ExpertMode.Cache)
+        {
+            double ram = PlanHostTier(inv, hw, o, count, headOnGpu, experts.Mode, experts.VramBytes).RamExpertBytes;
+            DecodeEstimate full = Estimate(inv, hw.Cost, count, headOnGpu, experts.Mode, experts.Slots,
+                o.Tuning.DecodeMissPolicy, null, ram);
+            DecodeEstimate smaller = Estimate(inv, hw.Cost, count, headOnGpu, with.Mode, with.Slots,
+                o.Tuning.DecodeMissPolicy, null, ram);
+            if (with.Slots < MinSlots(c) || smaller.TokensPerSecond < (1 - MtpCacheTolerance) * full.TokensPerSecond)
+            {
+                return (0, $"its {bytes >> 20} MiB would cost the expert cache {experts.Slots - with.Slots} slots, " +
+                           $"est. {full.TokensPerSecond:F1} -> {smaller.TokensPerSecond:F1} tok/s", experts);
+            }
+        }
+        return (bytes, null, with);
+    }
+
     /// <summary>Why the plan cannot use DirectML attention at all (mode off, device or model unsupported, context
     /// below the threshold), else null.</summary>
     internal static string? DmlAttentionUnavailable(ModelConfig c, HardwareInfo hw, PlanOptions o)
@@ -641,6 +701,10 @@ public static partial class PlacementSolver
         // Experts of the GPU layers: resident if they all fit, else a slot cache, else the CPU.
         ExpertChoice experts = Experts(inv, o, count, available, used);
 
+        // The MTP draft head next to them, before the DirectML reservation (decode speed first).
+        (ulong mtpBytes, string? mtpNote, experts) = PlanMtp(inv, hw, o, count, headOnGpu, available, used, experts);
+        used += mtpBytes;
+
         if (count == 0)
         {
             dmlRows = 0;
@@ -796,6 +860,8 @@ public static partial class PlacementSolver
             MaxBatch = maxBatch,
             ContextSize = o.ContextSize,
             ContextNote = o.ContextNote,
+            MtpBytes = mtpBytes,
+            MtpNote = mtpNote,
         };
     }
 }

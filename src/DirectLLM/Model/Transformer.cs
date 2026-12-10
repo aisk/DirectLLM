@@ -16,7 +16,7 @@ public sealed class Transformer : IDisposable
 
     /// <summary>The multi-token-prediction draft head over the MTP layer after the trunk, when the build loaded it
     /// (speculative decoding, see <see cref="Runtime.SpeculativeOptions"/>); disposed with the model.</summary>
-    public Cpu.CpuMtpHead? Mtp { get; init; }
+    public IMtpHead? Mtp { get; init; }
 
     /// <summary>Largest number of tokens per forward step; longer inputs are split into chunks.</summary>
     public int MaxBatch { get; }

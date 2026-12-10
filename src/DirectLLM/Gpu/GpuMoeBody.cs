@@ -49,7 +49,14 @@ public sealed unsafe class GpuMoeBody : IGpuBody
 
     public int Layer { get; }
 
-    public ExpertMode Mode => _m.Options.Mode;
+    /// <summary>The layer's expert mode: the shared one, except on the MTP layer, whose experts are always resident
+    /// (a draft step then never reads the routing back).</summary>
+    public ExpertMode Mode { get; }
+
+    /// <summary>Whether this is the MTP layer after the trunk (<see cref="ModelConfig.NextnLayers"/>): its experts are
+    /// resident and read from the mmap (the host expert arena covers the trunk), and it stays out of the
+    /// statistics.</summary>
+    private readonly bool _mtp;
 
     public GpuMoeBody(GpuBackend backend, GpuMoeShared shared, GgufFile f, int layer)
     {
@@ -59,27 +66,68 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         _isOnCpu = e => _onCpu[e];
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
+        _mtp = layer >= c.LayerCount;
+        Mode = _mtp ? ExpertMode.Resident : shared.Options.Mode;
         _router = GpuWeight.Upload(backend, f, p + "ffn_gate_inp.weight", c.EmbeddingLength, c.ExpertCount);
         _mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
-        _experts = shared.Store is { } store ? store.ForLayer(layer) : _mmap;
+        _experts = !_mtp && shared.Store is { } store ? store.ForLayer(layer) : _mmap;
         _layout = ExpertSlotLayout.Of(f, layer, c);
-        if (shared.Options.Mode != ExpertMode.Cpu && !_layout.GpuSupported(c))
+        if (Mode != ExpertMode.Cpu && !_layout.GpuSupported(c))
         {
             throw new NotSupportedException(
                 $"{p}: no GPU expert kernels for {_layout.GateType}/{_layout.UpType}/{_layout.DownType}");
         }
-        _prefillCache = shared.Options.Mode == ExpertMode.Cpu && shared.Cache is not null &&
+        _prefillCache = !_mtp && Mode == ExpertMode.Cpu && shared.Cache is not null &&
                         shared.Options.PrefillMissPolicy == ExpertMissPolicy.Upload && _layout.GpuSupported(c);
-        if (shared.Options.Mode == ExpertMode.Resident)
+        if (Mode == ExpertMode.Resident)
         {
             ulong stride = _layout.SlotBytes;
             _resident = backend.Device.CreateBuffer(stride * (ulong)c.ExpertCount, GpuBufferKind.Device, $"experts.{layer}");
-            for (int e = 0; e < c.ExpertCount; e++)
+            try
             {
-                shared.Uploader!.Upload(_resident.Slice((ulong)e * stride, stride), _mmap.Get(e));
+                if (shared.Uploader is { } uploader)
+                {
+                    for (int e = 0; e < c.ExpertCount; e++)
+                    {
+                        uploader.Upload(_resident.Slice((ulong)e * stride, stride), _mmap.Get(e));
+                    }
+                }
+                else
+                {
+                    UploadResident(backend.Device, _resident, stride, c.ExpertCount);
+                }
+                _residentPages = ExpertPages.Single(_resident, stride);
+                backend.Submit("expert load");
             }
-            _residentPages = ExpertPages.Single(_resident, stride);
-            backend.Submit("expert load");
+            catch
+            {
+                _resident.Dispose();
+                throw;
+            }
+        }
+    }
+
+    /// <summary>Uploads every expert into its slot of <paramref name="buffer"/> without the expert uploader (a plan
+    /// whose trunk experts run on the CPU has none): slots are assembled on the host in groups of about 32 MiB.</summary>
+    private void UploadResident(GpuDevice device, GpuBuffer buffer, ulong stride, int experts)
+    {
+        int group = Math.Max(1, (int)((32UL << 20) / stride));
+        var host = new byte[(long)stride * group];
+        fixed (byte* h = host)
+        {
+            for (int e0 = 0; e0 < experts; e0 += group)
+            {
+                int count = Math.Min(group, experts - e0);
+                for (int i = 0; i < count; i++)
+                {
+                    ExpertWeights w = _mmap.Get(e0 + i);
+                    byte* slot = h + (long)stride * i;
+                    Buffer.MemoryCopy(w.Gate.Data, slot, w.Gate.ByteSize, w.Gate.ByteSize);
+                    Buffer.MemoryCopy(w.Up.Data, slot + (long)_layout.UpOffset, w.Up.ByteSize, w.Up.ByteSize);
+                    Buffer.MemoryCopy(w.Down.Data, slot + (long)_layout.DownOffset, w.Down.ByteSize, w.Down.ByteSize);
+                }
+                device.Upload(buffer.Slice((ulong)e0 * stride, (ulong)count * stride), h, (ulong)count * stride);
+            }
         }
     }
 
@@ -174,7 +222,8 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             _held = new bool[nExp];
         }
         if (mode == ExpertMode.Cache && !gemm && (n == 1 || ctx.Decode && n <= GpuKernels.MatVecMaxRows)
-            && _m.Options.DecodeMissPolicy == ExpertMissPolicy.Cpu)
+            && _m.Options.DecodeMissPolicy == ExpertMissPolicy.Cpu
+            && (n == 1 || _m.Options.VerifyMissPolicy == ExpertMissPolicy.Cpu))
         {
             try
             {
@@ -293,7 +342,12 @@ public sealed unsafe class GpuMoeBody : IGpuBody
 
         // Read back the routing (and the normalized input when misses may run on the CPU).
         // A decode step, also a speculative verify batch of a few tokens, takes the decode policy.
+        // A speculative verify (a decode batch of a few rows) takes the verify policy over the CPU one.
         ExpertMissPolicy policy = n == 1 || decode ? _m.Options.DecodeMissPolicy : _m.Options.PrefillMissPolicy;
+        if (n > 1 && decode && _m.Options.VerifyMissPolicy == ExpertMissPolicy.Upload)
+        {
+            policy = ExpertMissPolicy.Upload;
+        }
         bool needNorm = mode == ExpertMode.Cpu || (mode == ExpertMode.Cache && policy == ExpertMissPolicy.Cpu);
         ulong normBytes = (ulong)n * (ulong)nEmbd * 4;
         // Decode with CPU experts: the idle workers warm the caches with this layer's predicted experts while the
@@ -326,7 +380,10 @@ public sealed unsafe class GpuMoeBody : IGpuBody
                 _slotOf[e] = e;
                 _onCpu[e] = false;
             }
-            _m.Stats.Hits += distinct.Length;
+            if (!_mtp)
+            {
+                _m.Stats.Hits += distinct.Length;
+            }
         }
         ExpertPages pagesUsed = mode == ExpertMode.Resident
             ? _residentPages

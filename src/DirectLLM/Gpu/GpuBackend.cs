@@ -48,8 +48,39 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     public GpuScratchPool Scratch { get; }
 
     // Activations [MaxBatch x dim], fp32.
-    public GpuBuffer Hidden { get; }
+    /// <summary>The hidden state the blocks read and update: the trunk's, or another one while a
+    /// <see cref="UseHidden"/> scope is open (the MTP layer's).</summary>
+    public GpuBuffer Hidden => _hidden;
     public GpuBuffer Norm { get; }
+
+    private readonly GpuBuffer _trunkHidden;
+    private GpuBuffer _hidden;
+
+    /// <summary>Makes <paramref name="hidden"/> the hidden state the blocks run on until the returned scope is
+    /// disposed, leaving the trunk's untouched (the MTP draft layer runs between the trunk's last layer and its head).
+    /// A pending hyper-connection combine of the trunk is applied first; the caller applies its own
+    /// (<see cref="FlushPendingCombine"/>) before the scope ends, which drops one left behind by a failure. The other
+    /// scratch is shared, so nothing else may be live across the switch.</summary>
+    public HiddenScope UseHidden(GpuBuffer hidden)
+    {
+        if (!ReferenceEquals(_hidden, _trunkHidden))
+        {
+            throw new InvalidOperationException("a hidden-state switch is open already");
+        }
+        FlushPendingCombine();
+        _hidden = hidden;
+        return new HiddenScope(this);
+    }
+
+    /// <summary>Restores the trunk's hidden state (<see cref="UseHidden"/>).</summary>
+    public readonly struct HiddenScope(GpuBackend backend) : IDisposable
+    {
+        public void Dispose()
+        {
+            backend.PendingCombine = null;
+            backend._hidden = backend._trunkHidden;
+        }
+    }
 
     /// <summary>Attention partial results; also the grouped GEMM's split-K scratch.</summary>
     public GpuBuffer Partials { get; }
@@ -109,7 +140,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         try
         {
             Scratch = new GpuScratchPool(device, CoreScratch(config).Concat(scratch), MaxBatch);
-            Hidden = Scratch[ScratchNames.Hidden];
+            _trunkHidden = _hidden = Scratch[ScratchNames.Hidden];
             Norm = Scratch[ScratchNames.Norm];
             GpuBuffer? Find(string name) => Scratch.Contains(name) ? Scratch[name] : null;
             _q = Find(ScratchNames.Q);

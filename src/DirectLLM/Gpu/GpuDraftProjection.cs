@@ -43,10 +43,17 @@ public sealed unsafe class GpuDraftProjection : IDraftProjection
     {
         ulong rowBytes = (ulong)_w.Cols * 4;
         Buffer.MemoryCopy(x, _xUpload.MappedPointer, (long)rowBytes, (long)rowBytes);
-        GpuDevice d = _b.Device;
-        d.Copy(_x.Slice(0, rowBytes), _xUpload.Slice(0, rowBytes));
-        _b.Kernels.MatVec(_w.Type, _w.Range, _w.Cols, Rows, _x.Slice(0, rowBytes), _y.Slice(0, (ulong)Rows * 4));
-        d.Copy(_readback.Slice(0, (ulong)Rows * 4), _y.Slice(0, (ulong)Rows * 4));
+        _b.Device.Copy(_x.Slice(0, rowBytes), _xUpload.Slice(0, rowBytes));
+        return Argmax(_x.Slice(0, rowBytes));
+    }
+
+    /// <summary>The draft for the normalized row <paramref name="x"/> [n_embd] in VRAM (<see cref="GpuMtpHead"/>):
+    /// records the projection after the work that wrote the row, submits and waits for the logits.</summary>
+    public int Argmax(GpuBufferRange x)
+    {
+        ulong bytes = (ulong)Rows * 4;
+        _b.Kernels.MatVec(_w.Type, _w.Range, _w.Cols, Rows, x, _y.Slice(0, bytes));
+        _b.Device.Copy(_readback.Slice(0, bytes), _y.Slice(0, bytes));
         long t0 = Cpu.CpuProfiler.Start();
         _b.WaitSpin(_b.Submit("draft"));
         Cpu.CpuProfiler.Stop("gpu.wait-draft", t0);
