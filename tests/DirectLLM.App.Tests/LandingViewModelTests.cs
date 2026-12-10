@@ -48,6 +48,46 @@ internal sealed class FakeModelService(string folder) : IModelService
     public DownloadRequest? Mmproj { get; set; }
 
     public DownloadRequest? MmprojRequest(string modelPath) => Mmproj;
+
+    /// <summary>The repositories <see cref="ListRepositoryAsync"/> knows: repo to its files.</summary>
+    public Dictionary<string, HfFile[]> Repos { get; } = [];
+
+    public List<(string Repo, string? Revision)> Listed { get; } = [];
+
+    public Task<HubListing> ListRepositoryAsync(string repo, string? revision, CancellationToken ct = default)
+    {
+        Listed.Add((repo, revision));
+        return Repos.TryGetValue(repo, out HfFile[]? files)
+            ? Task.FromResult(new HubListing(repo, new string('c', 40), "apache-2.0", RepoFiles.Choices(files)))
+            : Task.FromException<HubListing>(new HuggingFaceException(System.Net.HttpStatusCode.NotFound, $"{repo} was not found"));
+    }
+
+    /// <summary>The architecture of every checked file ("llama" is refused).</summary>
+    public string Architecture { get; set; } = "qwen3";
+
+    public List<GgufChoice> Checked { get; } = [];
+
+    public Task<HubCheck> CheckAsync(HubListing listing, GgufChoice choice, CancellationToken ct = default)
+    {
+        Checked.Add(choice);
+        if (Architecture == "llama")
+        {
+            return Task.FromResult(new HubCheck { Choice = choice, Architecture = "llama", Unsupported = "architecture 'llama' is not supported" });
+        }
+        var request = new DownloadRequest(listing.Repo, listing.Commit,
+            choice.Files.Select(f => new DownloadFile(f.Path, f.Size, f.Sha256)).ToArray(), Path.Combine(folder, listing.Repo));
+        var entry = new CatalogEntry
+        {
+            Id = "hf", Name = choice.Name, Arch = Architecture, Quant = choice.Quant ?? "?", Rank = 0, Repo = listing.Repo,
+            Revision = listing.Commit, Files = [],
+        };
+        return Task.FromResult(new HubCheck
+        {
+            Choice = choice, Architecture = Architecture, Request = request,
+            Estimate = new Estimate { Entry = entry, TokensPerSecond = 61, Fit = FitKind.Vram },
+            InstalledPath = File.Exists(request.LocalPaths[0]) ? request.LocalPaths[0] : null,
+        });
+    }
 }
 
 public class LandingViewModelTests

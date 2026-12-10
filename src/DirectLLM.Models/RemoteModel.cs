@@ -62,6 +62,15 @@ public sealed class RemoteModel : IDisposable
         (string commit, string? license) = await client.GetRevisionAsync(repo, revision ?? "main", ct).ConfigureAwait(false);
         IReadOnlyList<HfFile> files = await client.ListFilesAsync(repo, commit, ct).ConfigureAwait(false);
         GgufChoice choice = RepoFiles.Select(RepoFiles.Choices(files), repo, quant, file);
+        return await FromChoiceAsync(client, repo, commit, license, choice, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads the headers of <paramref name="choice"/>, a model of <paramref name="repo"/> at
+    /// <paramref name="commit"/> from a listing the caller already made (the app lists a repository first and reads
+    /// the header of the file the user picks).</summary>
+    public static async Task<RemoteModel> FromChoiceAsync(HuggingFaceClient client, string repo, string commit,
+        string? license, GgufChoice choice, CancellationToken ct = default)
+    {
         var headers = new List<(string, byte[], long)>();
         foreach (HfFile f in choice.Files)
         {

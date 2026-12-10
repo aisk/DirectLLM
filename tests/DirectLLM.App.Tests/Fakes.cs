@@ -189,6 +189,24 @@ internal sealed class FakeDialogs : IDialogs
     public List<string> OpenedFolders { get; } = [];
 
     public void OpenFolder(string path) => OpenedFolders.Add(path);
+
+    /// <summary>Runs while the catalog browser is "open" (the test drives it), then it closes.</summary>
+    public Func<CatalogBrowserViewModel, Task>? OnCatalog { get; set; }
+
+    public Task ShowCatalogAsync(CatalogBrowserViewModel catalog) => OnCatalog?.Invoke(catalog) ?? Task.CompletedTask;
+
+    /// <summary>Runs while the Add dialog is "open" (the test drives it), then it closes.</summary>
+    public Func<AddModelViewModel, Task>? OnAddModel { get; set; }
+
+    public Task ShowAddModelAsync(AddModelViewModel add) => OnAddModel?.Invoke(add) ?? Task.CompletedTask;
+}
+
+/// <summary>Records notifications.</summary>
+internal sealed class FakeNotifier : INotifier
+{
+    public List<(string Title, string Message)> Shown { get; } = [];
+
+    public void Show(string title, string message) => Shown.Add((title, message));
 }
 
 /// <summary>Reversible "encryption" for tests.</summary>

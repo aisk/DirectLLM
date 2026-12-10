@@ -136,14 +136,16 @@ public static class RepoFiles
         return choices.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    /// <summary>Whether a GGUF file is an add-on of a model rather than a model: a vision projector (<c>mmproj</c>) or
-    /// a separate draft head (<c>mtp-</c>, <c>dflash-</c>).</summary>
+    /// <summary>Whether a GGUF file is an add-on of a model rather than a model: a vision projector (<c>mmproj</c>),
+    /// a separate draft head (<c>mtp-</c>, <c>dflash-</c>), or the importance matrix a quantizer used (<c>imatrix</c>,
+    /// which llama.cpp now writes as GGUF).</summary>
     public static bool IsAddOn(string fileName)
     {
         string name = Path.GetFileName(fileName);
         return name.Contains("mmproj", StringComparison.OrdinalIgnoreCase) ||
                name.StartsWith("mtp-", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("dflash-", StringComparison.OrdinalIgnoreCase);
+               name.StartsWith("dflash-", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("imatrix", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The quantization in a file name, upper case, or null.</summary>

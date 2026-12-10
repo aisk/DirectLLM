@@ -115,15 +115,16 @@ public sealed partial class ShellViewModel : ObservableObject
     /// event).</summary>
     public void Refresh()
     {
-        State = _host.State;
+        // State is set last, so a listener to it sees the other properties of the same state.
+        HostState state = _host.State;
         ModelPath = _host.ModelPath;
         HasModel = ModelPath is not null;
         ModelName = _host.ModelPath is { } p ? Gguf.GgufFile.ModelName(p) : "No model";
-        IsBusy = State is HostState.Calibrating or HostState.Loading;
-        LoadPercent = State == HostState.Loading && _host.LoadFraction is { } f ? Math.Round(f * 100, 1) : null;
-        IsLoaded = State is HostState.Ready or HostState.Generating;
-        Error = State == HostState.Failed ? _host.LoadError : null;
-        StateText = State switch
+        IsBusy = state is HostState.Calibrating or HostState.Loading;
+        LoadPercent = state == HostState.Loading && _host.LoadFraction is { } f ? Math.Round(f * 100, 1) : null;
+        IsLoaded = state is HostState.Ready or HostState.Generating;
+        Error = state == HostState.Failed ? _host.LoadError : null;
+        StateText = state switch
         {
             HostState.NoModel => "No model",
             HostState.Unloaded => "Not loaded",
@@ -133,9 +134,9 @@ public sealed partial class ShellViewModel : ObservableObject
             HostState.Ready => "Ready",
             HostState.Generating => "Generating",
             HostState.Failed => "Load failed",
-            _ => State.ToString(),
+            _ => state.ToString(),
         };
-        StatusDetail = State switch
+        StatusDetail = state switch
         {
             HostState.Calibrating or HostState.Loading => _host.Status ?? "",
             HostState.Ready or HostState.Generating when _host.Loaded is { } l =>
@@ -144,6 +145,7 @@ public sealed partial class ShellViewModel : ObservableObject
             HostState.NoModel => "Choose a model to start",
             _ => "Loads when you send a message",
         };
+        State = state;
         LoadNowCommand.NotifyCanExecuteChanged();
         UnloadCommand.NotifyCanExecuteChanged();
     }

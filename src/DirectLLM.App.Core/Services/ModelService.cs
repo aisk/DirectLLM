@@ -60,6 +60,45 @@ public interface IModelService
     /// file of that name and size), into the model's folder, where the engine finds it; null when the catalog has
     /// none for it.</summary>
     DownloadRequest? MmprojRequest(string modelPath);
+
+    /// <summary>Add from Hugging Face, step 1: resolves <paramref name="revision"/> (null: <c>main</c>) of
+    /// <paramref name="repo"/> to a commit and lists its GGUF models (single files and complete shard sets).</summary>
+    Task<HubListing> ListRepositoryAsync(string repo, string? revision, CancellationToken ct = default);
+
+    /// <summary>Add from Hugging Face, step 2: reads the header of <paramref name="choice"/> (a few MiB), checks
+    /// that this build runs its architecture and plans it on this PC. A file the catalog lists gets the catalog's
+    /// pinned download (with its mmproj).</summary>
+    Task<HubCheck> CheckAsync(HubListing listing, GgufChoice choice, CancellationToken ct = default);
+}
+
+/// <summary>A repository's GGUF models at one commit.</summary>
+public sealed record HubListing(string Repo, string Commit, string? License, IReadOnlyList<GgufChoice> Choices);
+
+/// <summary>What the header of a repository's file says about it on this PC.</summary>
+public sealed record HubCheck
+{
+    public required GgufChoice Choice { get; init; }
+
+    /// <summary><c>general.architecture</c>.</summary>
+    public required string Architecture { get; init; }
+
+    /// <summary>Why this build cannot run it, or null.</summary>
+    public string? Unsupported { get; init; }
+
+    /// <summary>The plan's estimate and fit on this PC (null when unsupported).</summary>
+    public Estimate? Estimate { get; init; }
+
+    /// <summary>The calibration is missing: the estimate is rough.</summary>
+    public bool Rough { get; init; }
+
+    /// <summary>The catalog entry of this file, when the catalog lists it (then the download is pinned).</summary>
+    public CatalogEntry? CatalogEntry { get; init; }
+
+    /// <summary>The download (null when unsupported).</summary>
+    public DownloadRequest? Request { get; init; }
+
+    /// <summary>The first file's local path when it is already downloaded.</summary>
+    public string? InstalledPath { get; init; }
 }
 
 /// <summary>The real <see cref="IModelService"/>: the catalog (the override file or the embedded one), the download
@@ -69,6 +108,10 @@ public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> end
     Func<string?>? token = null) : IModelService
 {
     private Catalog? _catalog;
+    private volatile MachineSurvey? _survey;
+
+    /// <summary>The catalog entries found on this PC by the last survey: id to the first file's path.</summary>
+    private volatile IReadOnlyDictionary<string, string>? _installed;
 
     public ModelService(ModelLibrary library, Func<string?> endpoint) : this(() => library, endpoint)
     {
@@ -85,6 +128,7 @@ public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> end
         Catalog catalog = Catalog;
         ModelLibrary lib = CurrentLibrary;
         MachineSurvey survey = MachineSurvey.Probe(lib.Root);
+        _survey = survey;
         ct.ThrowIfCancellationRequested();
         string[] scanned = [lib.Root, .. folders?.Invoke() ?? []];
         IReadOnlyList<LocalModel> local = LocalModels.Scan(scanned, catalog.Entries);
@@ -104,6 +148,7 @@ public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> end
                 installed.TryAdd(e.Id, m.Path);
             }
         }
+        _installed = installed;
         Recommendation rec = Recommender.Recommend(catalog.Entries, survey, e => installed.ContainsKey(e.Id),
             untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray());
         HardwareInfo hw = survey.Hardware;
@@ -157,4 +202,46 @@ public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> end
     }
 
     public void DeletePartial(DownloadRequest request) => Downloader.DeletePartial(request);
+
+    private HuggingFaceClient Client() => new(endpoint() ?? HuggingFaceClient.ResolveEndpoint(),
+        token?.Invoke() ?? Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable));
+
+    public async Task<HubListing> ListRepositoryAsync(string repo, string? revision, CancellationToken ct = default)
+    {
+        using HuggingFaceClient client = Client();
+        (string commit, string? license) = await client.GetRevisionAsync(repo, revision ?? "main", ct).ConfigureAwait(false);
+        IReadOnlyList<HfFile> files = await client.ListFilesAsync(repo, commit, ct).ConfigureAwait(false);
+        return new HubListing(repo, commit, license, RepoFiles.Choices(files));
+    }
+
+    public async Task<HubCheck> CheckAsync(HubListing listing, GgufChoice choice, CancellationToken ct = default)
+    {
+        using HuggingFaceClient client = Client();
+        using RemoteModel remote = await RemoteModel.FromChoiceAsync(client, listing.Repo, listing.Commit, listing.License,
+            choice, ct).ConfigureAwait(false);
+        if (remote.Unsupported is { } why)
+        {
+            return new HubCheck { Choice = choice, Architecture = remote.Architecture, Unsupported = why };
+        }
+        ModelLibrary lib = CurrentLibrary;
+        CatalogEntry? listed = Catalog.Entries.FirstOrDefault(e =>
+            string.Equals(e.Repo, listing.Repo, StringComparison.OrdinalIgnoreCase) &&
+            e.Files.Select(f => f.Path).SequenceEqual(choice.Files.Select(f => f.Path), StringComparer.OrdinalIgnoreCase));
+        CatalogEntry entry = listed ?? remote.ToEntry($"hf:{listing.Repo}/{choice.Name}", choice.Name, 0);
+        MachineSurvey survey = await Task.Run(() => _survey ??= MachineSurvey.Probe(lib.Root), ct).ConfigureAwait(false);
+        Estimate estimate = await Task.Run(() => Recommender.Plan(entry, survey.Hardware), ct).ConfigureAwait(false);
+        DownloadRequest request = listed is not null ? listed.Request(lib, withMmproj: true) : remote.Request(lib);
+        return new HubCheck
+        {
+            Choice = choice,
+            Architecture = remote.Architecture,
+            Estimate = estimate,
+            Rough = !survey.Calibrated,
+            CatalogEntry = listed,
+            Request = request,
+            // Downloaded here, or (a catalog file) found by the survey in the download folder or a model folder.
+            InstalledPath = Downloader.IsDownloaded(request) ? request.LocalPaths[0]
+                : listed is not null && _installed?.TryGetValue(listed.Id, out string? found) == true ? found : null,
+        };
+    }
 }

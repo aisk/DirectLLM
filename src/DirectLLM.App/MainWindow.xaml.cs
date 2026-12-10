@@ -64,7 +64,11 @@ public sealed partial class MainWindow : Window
                 UpdateTimer();
             }
         };
-        Activated += (_, _) => UpdateTimer();
+        Activated += (_, e) =>
+        {
+            IsForeground = e.WindowActivationState != WindowActivationState.Deactivated;
+            UpdateTimer();
+        };
         Root.Loaded += (_, _) => _loaded.TrySetResult();
     }
 
@@ -75,6 +79,10 @@ public sealed partial class MainWindow : Window
 
     public ShellViewModel Shell { get; }
     public LandingViewModel Landing { get; }
+
+    /// <summary>The window is the active one (or was just shown and not yet deactivated): notifications are not
+    /// needed then.</summary>
+    public bool IsForeground { get; set; }
     public SessionsViewModel Sessions { get; }
     public StatusViewModel Status { get; }
 
