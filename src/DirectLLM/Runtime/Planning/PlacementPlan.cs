@@ -50,9 +50,15 @@ public sealed record PlacementPlan
     public required ulong PcieBytesPerToken { get; init; }
     public required ulong RamReadPerToken { get; init; }
 
-    /// <summary>Cost-model decode estimates (tokens/s) for this plan and for running everything on the CPU.</summary>
+    /// <summary>Cost-model decode estimates (tokens/s) for this plan and for running everything on the CPU, with
+    /// half the context in the cache (<see cref="PlanOptions.DecodeKeys"/>).</summary>
     public required double EstimatedTokensPerSecond { get; init; }
     public required double EstimatedCpuTokensPerSecond { get; init; }
+
+    /// <summary>The decode estimate of the plan's side (GPU, or the CPU when the plan has no GPU layer) with an empty
+    /// cache and with a full one: attention reads every cached key, so decode slows down as the context fills.</summary>
+    public double EstimatedEmptyTokensPerSecond { get; init; }
+    public double EstimatedFullTokensPerSecond { get; init; }
 
     /// <summary>The cost model inputs the estimates used (calibrated or defaults).</summary>
     public CostModel CostModel { get; init; } = CostModel.Default;
@@ -227,7 +233,8 @@ public sealed record PlacementPlan
         }
         s.AppendLine($"Per decoded token: VRAM read {M(VramReadPerToken)}, PCIe upload {M(PcieBytesPerToken)}, RAM read {M(RamReadPerToken)}");
         s.AppendLine($"Cost model: {CostModel}");
-        s.Append($"Estimated decode: {EstimatedTokensPerSecond:F1} tok/s (CPU only: {EstimatedCpuTokensPerSecond:F1} tok/s) -> " +
+        s.Append($"Estimated decode: {EstimatedTokensPerSecond:F1} tok/s with the context half full ({EstimatedEmptyTokensPerSecond:F1} empty, " +
+                 $"{EstimatedFullTokensPerSecond:F1} full; CPU only: {EstimatedCpuTokensPerSecond:F1} tok/s) -> " +
                  (GpuBeatsCpu ? "GPU" : "CPU") + (CostModel.Calibrated ? "" : " (uncalibrated estimate)"));
         return s.ToString();
     }

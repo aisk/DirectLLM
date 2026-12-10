@@ -51,6 +51,31 @@ public static partial class PlacementSolver
         return EstimateHitRate((double)slots / ((long)gpuLayers * nExp));
     }
 
+    /// <summary>K and V bytes a decoded token reads in layer <paramref name="layer"/> with <paramref name="keys"/>
+    /// positions in the cache: every row of a full-attention layer (fp16 K and V, <see cref="ModelConfig.KvDim"/>
+    /// each); none in a recurrent layer, whose state is read whatever the context; in a Qwen4 QSA layer the selected
+    /// rows (at most <see cref="Qwen4Config.SparseFrom"/>) plus, past them, the pooled indexer keys it scores (one
+    /// fp16 key of <see cref="Qwen4Config.IndexerDim"/> per pool). <paramref name="onGpu"/>: the own decode kernels
+    /// read each row once per query head where attn_group.hlsl does not cover the shape
+    /// (<see cref="GpuKernels.GroupedShape"/>).</summary>
+    public static double DecodeAttentionBytes(ModelConfig c, int layer, int keys, bool onGpu)
+    {
+        if (keys <= 0 || c.Linear?.RecurrentLayers[layer] == true)
+        {
+            return 0;
+        }
+        double row = c.KvDim * 4.0;
+        if (onGpu && !GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim))
+        {
+            row *= c.HeadCount / Math.Max(1, c.HeadCountKv);
+        }
+        if (c.Qwen4 is { } q && q.IsQsa(layer) && keys > q.SparseFrom)
+        {
+            return q.SparseFrom * row + (double)keys / q.CompressRatios[layer] * q.IndexerDim * 2;
+        }
+        return keys * row;
+    }
+
     /// <summary>Per-token decode estimate of a placement (see <see cref="Estimate"/>).</summary>
     public readonly record struct DecodeEstimate(double Seconds, double HitRate, ulong VramRead, ulong RamRead,
         ulong Pcie)
@@ -96,10 +121,13 @@ public static partial class PlacementSolver
     /// <see cref="CostModel.CpuBandwidth"/> plus a fixed cost per CPU expert call). Misses with the Upload policy
     /// are copied synchronously; with the Cpu policy one per layer that missed is copied in the background: the
     /// memcpy runs on a worker (taking memory bandwidth from the CPU experts), the GPU copy sits in the queue in
-    /// line with the decode work (<see cref="CostModel.CopyBandwidth"/>).</summary>
+    /// line with the decode work (<see cref="CostModel.CopyBandwidth"/>). Attention reads the K and V of
+    /// <paramref name="keys"/> cached positions per layer (<see cref="DecodeAttentionBytes"/>) at the bandwidth of the
+    /// layer's device: the grouped decode kernel streams them at about the matvec rate (Qwen3-8B, RX 6800: 445 GB/s
+    /// against 405 calibrated; ctxbench in docs/research/long-context.md).</summary>
     public static DecodeEstimate Estimate(ModelInventory inv, CostModel m, int count, bool headOnGpu, ExpertMode mode,
         int slots, ExpertMissPolicy missPolicy, bool? perLayerOption = null,
-        double ramExpertBytes = double.PositiveInfinity)
+        double ramExpertBytes = double.PositiveInfinity, int keys = 0)
     {
         ModelConfig c = inv.Config;
         int layers = c.LayerCount, k = c.ExpertUsedCount;
@@ -144,12 +172,14 @@ public static partial class PlacementSolver
             ulong experts = (ulong)k * inv.ExpertBytes[i];
             if (i >= count)
             {
-                ramRead += dense + experts;
-                cpu += (dense + experts) / m.CpuBandwidth + (c.IsMoe ? m.CpuCallSeconds : 0);
+                ulong cpuKv = (ulong)DecodeAttentionBytes(c, i, keys, onGpu: false);
+                ramRead += dense + experts + cpuKv;
+                cpu += (dense + experts + cpuKv) / m.CpuBandwidth + (c.IsMoe ? m.CpuCallSeconds : 0);
                 continue;
             }
-            vramRead += dense;
-            gpu += dense / m.VramBandwidth;
+            ulong kv = (ulong)DecodeAttentionBytes(c, i, keys, onGpu: true);
+            vramRead += dense + kv;
+            gpu += (dense + kv) / m.VramBandwidth;
             int kernels = LayerKernels(inv, i) + (c.IsMoe ? GpuMoeBody.DecodeKernels(mode) : 0);
             if (!c.IsMoe)
             {

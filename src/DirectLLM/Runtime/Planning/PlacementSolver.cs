@@ -187,9 +187,9 @@ public static partial class PlacementSolver
         {
             double ram = PlanHostTier(inv, hw, o, count, headOnGpu, experts.Mode, experts.VramBytes).RamExpertBytes;
             DecodeEstimate full = Estimate(inv, hw.Cost, count, headOnGpu, experts.Mode, experts.Slots,
-                o.Tuning.DecodeMissPolicy, null, ram);
+                o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
             DecodeEstimate smaller = Estimate(inv, hw.Cost, count, headOnGpu, with.Mode, with.Slots,
-                o.Tuning.DecodeMissPolicy, null, ram);
+                o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
             if (with.Slots < MinSlots(c) || smaller.TokensPerSecond < (1 - MtpCacheTolerance) * full.TokensPerSecond)
             {
                 return (0, $"its {bytes >> 20} MiB would cost the expert cache {experts.Slots - with.Slots} slots, " +
@@ -468,9 +468,9 @@ public static partial class PlacementSolver
         double gain = PrefillSeconds(m, without, c.LayerCount, false, TypicalPromptTokens, maxBatch) -
                       PrefillSeconds(m, withStream, c.LayerCount, true, TypicalPromptTokens, maxBatch);
         double decodeWith = Estimate(inv, hw.Cost, withStream, headWith(withStream), ExpertMode.Cpu, 0,
-            o.Tuning.DecodeMissPolicy).Seconds;
+            o.Tuning.DecodeMissPolicy, keys: o.DecodeKeys).Seconds;
         double decodeWithout = Estimate(inv, hw.Cost, without, headWith(without), ExpertMode.Cpu, 0,
-            o.Tuning.DecodeMissPolicy).Seconds;
+            o.Tuning.DecodeMissPolicy, keys: o.DecodeKeys).Seconds;
         double loss = TypicalGenerationTokens * (decodeWith - decodeWithout);
         return (gain > loss, gain, loss);
     }
@@ -742,9 +742,9 @@ public static partial class PlacementSolver
                     double ram = PlanHostTier(inv, hw, o, count, headOnGpu, experts.Mode,
                         experts.VramBytes).RamExpertBytes;
                     cacheBase ??= Estimate(inv, hw.Cost, count, headOnGpu, experts.Mode, experts.Slots,
-                        o.Tuning.DecodeMissPolicy, null, ram);
+                        o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
                     DecodeEstimate smaller = Estimate(inv, hw.Cost, count, headOnGpu, with.Mode, with.Slots,
-                        o.Tuning.DecodeMissPolicy, null, ram);
+                        o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
                     if (with.Slots < MinSlots(c) ||
                         smaller.TokensPerSecond < (1 - DmlCacheTolerance) * cacheBase.Value.TokensPerSecond)
                     {
@@ -774,13 +774,14 @@ public static partial class PlacementSolver
 
         // Cost model per decoded token; a small cache is only used when it beats computing the experts on the CPU.
         CostModel cost = hw.Cost;
-        DecodeEstimate est = Estimate(inv, cost, count, headOnGpu, mode, slots, o.Tuning.DecodeMissPolicy, null, ramExperts);
+        DecodeEstimate est = Estimate(inv, cost, count, headOnGpu, mode, slots, o.Tuning.DecodeMissPolicy, null, ramExperts,
+            o.DecodeKeys);
         int prefillSlots = 0;
         if (mode == ExpertMode.Cache && o.Tuning.ExpertMode is null)
         {
             HostTier cpuHost = PlanHostTier(inv, hw, o, count, headOnGpu, ExpertMode.Cpu);
             DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy,
-                null, cpuHost.RamExpertBytes);
+                null, cpuHost.RamExpertBytes, o.DecodeKeys);
             if (cpuExperts.Seconds < est.Seconds)
             {
                 tier = cpuHost;
@@ -804,7 +805,13 @@ public static partial class PlacementSolver
         // CPU only: every expert on the host, with the RAM the same source would have.
         HostTier cpuTier = PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
         DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null,
-            cpuTier.RamExpertBytes);
+            cpuTier.RamExpertBytes, o.DecodeKeys);
+        // The chosen side's estimate with an empty and a full cache, for the plan's report.
+        double At(int keys) => count > 0
+            ? Estimate(inv, cost, count, headOnGpu, mode, slots, o.Tuning.DecodeMissPolicy, null, tier.RamExpertBytes,
+                keys).TokensPerSecond
+            : Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null, cpuTier.RamExpertBytes,
+                keys).TokensPerSecond;
 
         ulong ramBytes = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes);
         for (int i = 0; i < layers; i++)
@@ -840,6 +847,8 @@ public static partial class PlacementSolver
             RamReadPerToken = est.RamRead,
             EstimatedTokensPerSecond = count > 0 ? est.TokensPerSecond : cpuOnly.TokensPerSecond,
             EstimatedCpuTokensPerSecond = cpuOnly.TokensPerSecond,
+            EstimatedEmptyTokensPerSecond = At(0),
+            EstimatedFullTokensPerSecond = At(o.ContextSize),
             CostModel = cost,
             ExpertSource = count > 0 ? tier.Source : cpuTier.Source,
             ArenaSlots = count > 0 ? tier.ArenaSlots : cpuTier.ArenaSlots,

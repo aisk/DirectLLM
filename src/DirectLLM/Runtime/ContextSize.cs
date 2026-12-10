@@ -12,8 +12,9 @@ public readonly record struct ContextSize
 
     /// <summary>The largest context, from <see cref="AutoFloor"/> up to the model's trained length and at most
     /// <see cref="AutoCeiling"/>, whose plan keeps the GPU layers, the output head, the expert mode and DirectML
-    /// attention of the plan at <see cref="AutoFloor"/> and whose estimated decode speed stays within
-    /// <see cref="AutoTolerance"/> of it (docs/reviews/options-review.md section 7).</summary>
+    /// attention of the plan at <see cref="AutoFloor"/> and whose estimated decode speed with the context half full
+    /// (attention reads every cached key) stays within <see cref="AutoTolerance"/> of it
+    /// (docs/reviews/options-review.md section 7, docs/research/long-context.md).</summary>
     public static ContextSize Auto => default;
 
     /// <summary>The model's trained context length.</summary>

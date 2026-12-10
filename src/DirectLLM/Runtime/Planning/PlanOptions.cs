@@ -11,6 +11,11 @@ internal sealed record PlanOptions
     /// <summary>KV cache capacity per session, in tokens.</summary>
     public int ContextSize { get; init; } = 4096;
 
+    /// <summary>Keys in the cache the decode estimate assumes: half the context (a conversation halfway through
+    /// it), so the estimate of a larger context is slower by the attention it reads (see
+    /// <see cref="PlacementSolver.DecodeAttentionBytes"/>).</summary>
+    public int DecodeKeys => ContextSize / 2;
+
     /// <summary>How <see cref="ContextSize"/> was chosen (null = it was given); copied into the plan.</summary>
     public string? ContextNote { get; init; }
 
