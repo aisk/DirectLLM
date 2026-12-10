@@ -981,6 +981,7 @@ Order notes:
 | 4a | `gui-load-plan` (first part of 4) | Done (2026-12-11). The header's model menu (the model in use, opened files, the library, Open a GGUF, Load now, Unload), the plan dialog (`PlanViewModel` over `EngineHost.PlanAsync`: Use, Load now, Cancel; a file that cannot be planned shows why), the status bar (state, load line, placement and memory), the model in use kept in `settings.json`. `--use`, `--load` and `--plan` for screenshots |
 | 4b | `gui-landing` (rest of 4) | Done (2026-12-11). `LandingViewModel` over `IModelService` (`ModelService`: `MachineSurvey`, `Recommender`, `LocalModels`, `Downloader`): the survey line, one or two recommendation cards (Download, or Use when on this PC), the starter line, the downloads list (progress, pause, resume, cancel deletes the `.part`, Use when done), the library of the models folder. Left for later: calibration before recommending (the first load calibrates; the screen says the speeds are rough until then), the catalog browser, "Add from Hugging Face", and the folder, endpoint and token settings (the endpoint is read from `settings.json`) |
 | 5 | `gui-chat` | Done (2026-12-11). `ChatViewModel`: Send (Enter; Shift+Enter is a new line), the first message loads the model in use (the answer shows "Loading …", then "Reading the prompt…"), streaming in 30 ms batches, the thinking part in a collapsed expander ("Thought for N s"), Stop keeps what was written, Regenerate, per-answer stats, the measured speed kept per model, errors in an `InfoBar` under the answer, the reasoning effort (Think, Don't think, Think hard). Checked with Qwen3-0.6B on the GPU: the process loads `DirectML.dll` from the app folder (Vortice's), not a Windows App SDK copy. Plain text only (Markdown is phase 7) |
+| 6 | `gui-conversations` | Done (2026-12-11). `ConversationStore` (one JSON file per conversation in `conversations\`, atomic writes, a file that does not parse is skipped and kept), `SessionsViewModel`: the list newest first under Today, Yesterday and Earlier, New chat (saved with its first message), switch (a conversation keeps streaming while another is shown), rename and delete from the context menu, titles from the first message, the reasoning effort kept per conversation. Not done: the unclean-exit marker |
 
 Spike finding of phase 0: with the display off (power saving), the compositor does not compose a WinUI window's content, so the window captures as an empty white area with `PrintWindow`, a screen copy and Windows Graphics Capture alike. `AppShot` turns the display on before capturing.
 
@@ -995,6 +996,10 @@ Spike finding of phase 0: with the display off (power saving), the compositor do
 ![Phase 4b: a paused download of the starter model](gui-screens/download-paused.png)
 
 ![Phase 5: a chat with Qwen3-0.6B, thinking collapsed](gui-screens/chat.png)
+
+![Phase 6: three conversations kept across restarts](gui-screens/conversations.png)
+
+Still to do, in the order of the phases above: Markdown answers (7), the status bar's memory figures and the settings page (8; the models folder, the Hugging Face endpoint and token, context, port), the tray and server mode (9), MSIX packaging with the `SelfContained` + ASP.NET check (10), and load progress (11). Left from 4 to 6: calibration before recommending, the catalog browser, "Add from Hugging Face", and the unclean-exit marker.
 
 ### Test strategy
 

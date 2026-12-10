@@ -3,6 +3,7 @@
     x:Class="DirectLLM.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:DirectLLM.App.ViewModels"
     Title="DirectLLM">
     <Window.SystemBackdrop>
         <MicaBackdrop />
@@ -47,7 +48,34 @@
                         <TextBlock Text="Models" />
                     </StackPanel>
                 </Button>
-                <ContentControl x:Name="SessionsHost" Grid.Row="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+                <ListView x:Name="SessionList" Grid.Row="2" Margin="-12,8,-12,0" ItemsSource="{x:Bind Sessions.Items}"
+                          SelectionMode="Single" IsItemClickEnabled="True" ItemClick="SessionList_ItemClick"
+                          AutomationProperties.Name="Conversations">
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SessionItemViewModel">
+                            <StackPanel Padding="0,2">
+                                <TextBlock Text="{x:Bind Group, Mode=OneWay}" Visibility="{x:Bind HasGroup, Mode=OneWay}"
+                                           Style="{StaticResource CaptionTextBlockStyle}" Margin="0,8,0,4"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock Text="{x:Bind Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" Padding="0,4" />
+                                <StackPanel.ContextFlyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem Text="Rename" Command="{x:Bind RenameCommand}">
+                                            <MenuFlyoutItem.Icon>
+                                                <FontIcon Glyph="&#xE8AC;" />
+                                            </MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                        <MenuFlyoutItem Text="Delete" Command="{x:Bind DeleteCommand}">
+                                            <MenuFlyoutItem.Icon>
+                                                <FontIcon Glyph="&#xE74D;" />
+                                            </MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                    </MenuFlyout>
+                                </StackPanel.ContextFlyout>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
             </Grid>
 
             <!-- The right pane: the header, then the landing screen or a conversation. -->

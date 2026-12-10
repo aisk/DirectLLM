@@ -25,8 +25,20 @@ public sealed partial class MainWindow : Window
         _host = new EngineHost(new EngineHostOptions { Log = App.Log });
         var dialogs = new Dialogs(this);
         var ui = new UiDispatcher(DispatcherQueue.GetForCurrentThread());
-        Shell = new ShellViewModel(_host, ui, dialogs,
-            new SettingsStore(Paths.SettingsFile));
+        Shell = new ShellViewModel(_host, ui, dialogs, new SettingsStore(Paths.SettingsFile));
+        Sessions = new SessionsViewModel(new ConversationStore(Paths.ConversationsDir), _host, Shell, dialogs);
+        Sessions.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(SessionsViewModel.Current))
+            {
+                ShowCurrent();
+            }
+            else if (e.PropertyName == nameof(SessionsViewModel.CurrentItem))
+            {
+                SessionList.SelectedItem = Sessions.CurrentItem;
+            }
+        };
+        Sessions.Load();
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -51,7 +63,7 @@ public sealed partial class MainWindow : Window
             }
             if (args.Send is not null)
             {
-                ChatViewModel chat = NewChat();
+                ChatViewModel chat = Sessions.NewChat();
                 chat.Input = args.Send;
                 await chat.SendCommand.ExecuteAsync(null);
             }
@@ -71,34 +83,22 @@ public sealed partial class MainWindow : Window
     public AppPaths Paths { get; }
     public ModelLibrary Library { get; }
 
+    public SessionsViewModel Sessions { get; }
+
     private readonly LandingView _landingView;
 
-    /// <summary>The conversation shown, or null on the models screen.</summary>
-    private ChatViewModel? _chat;
-
-    private ChatViewModel NewChat()
+    /// <summary>Shows the current conversation, or the models screen.</summary>
+    private void ShowCurrent()
     {
-        DateTimeOffset now = DateTimeOffset.Now;
-        var chat = new ChatViewModel(new Conversation { Created = now, Updated = now }, _host, Shell);
-        ShowChat(chat);
-        return chat;
+        Pane.Content = Sessions.Current is { } chat ? new ChatView(chat) : _landingView;
+        SessionList.SelectedItem = Sessions.CurrentItem;
     }
 
-    private void ShowChat(ChatViewModel chat)
-    {
-        _chat = chat;
-        Pane.Content = new ChatView(chat);
-    }
+    private void NewChat_Click(object sender, RoutedEventArgs e) => Sessions.NewChat();
 
-    private void ShowModels()
-    {
-        _chat = null;
-        Pane.Content = _landingView;
-    }
+    private void Models_Click(object sender, RoutedEventArgs e) => Sessions.ShowModels();
 
-    private void NewChat_Click(object sender, RoutedEventArgs e) => NewChat();
-
-    private void Models_Click(object sender, RoutedEventArgs e) => ShowModels();
+    private void SessionList_ItemClick(object sender, ItemClickEventArgs e) => Sessions.Open((SessionItemViewModel)e.ClickedItem);
 
     /// <summary>The model menu: the models the app knows (the one in use checked), Open a GGUF, Load now, Unload.</summary>
     private void ModelMenu_Opening(object sender, object e)
