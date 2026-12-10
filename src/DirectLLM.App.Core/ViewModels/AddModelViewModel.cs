@@ -85,7 +85,7 @@ public sealed partial class AddModelViewModel(IModelService models) : Observable
     /// <summary>"est. 41 tok/s · GPU, experts partly in RAM" from the plan on this PC.</summary>
     public string PlanText => Check?.Estimate is not { } e ? ""
         : e.Error is { } err ? $"Cannot be planned on this PC: {err}"
-        : $"{(Check.Rough ? "rough est." : "est.")} {Recommender.Speed(e.TokensPerSecond)} tok/s  ·  {e.FitText}";
+        : $"{(Check.Rough ? "rough est." : "est.")} {e.SpeedText}  ·  {e.FitText}";
 
     /// <summary>Whether the file comes from the catalog (pinned) or from a pasted repository (verified against the
     /// endpoint's hash only).</summary>

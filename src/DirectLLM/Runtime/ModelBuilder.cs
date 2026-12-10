@@ -236,6 +236,7 @@ public static class ModelBuilder
         PlanOptions o = options.PlanOptions with
         {
             Mtp = options.GpuMtp && options.Tuning.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
+            Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: true),
         };
         if (options.AutoContext)
         {
@@ -271,7 +272,10 @@ public static class ModelBuilder
 
     private static PlanReport PlanCpu(ModelInventory inventory, Options options, HardwareInfo hw)
     {
-        PlanOptions o = options.CpuPlanOptions;
+        PlanOptions o = options.CpuPlanOptions with
+        {
+            Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: false),
+        };
         if (options.AutoContext)
         {
             (int context, string note) = PlacementSolver.ChooseContext(inventory, _ => hw, o, options.ContextSize);
@@ -724,6 +728,20 @@ public static class ModelBuilder
             SpeculativeMode.Auto => arch.SpeculatesByDefault(gpu),
             _ => false,
         };
+
+    /// <summary>How a build with <paramref name="options"/> speculates, for the plan's speculative estimate: its mode
+    /// when it loads the draft head (<see cref="WantsMtp"/>) with one draft per step, the depth the estimate is fitted
+    /// for (deeper drafts measured slower everywhere); else null.</summary>
+    internal static SpeculativeMode? PlannedSpeculation(ModelConfig config, SpeculativeOptions options, bool gpu)
+    {
+        IModelArchitecture arch = ModelArchitectures.Of(config);
+        if (!WantsMtp(arch, config, options, gpu))
+        {
+            return null;
+        }
+        int depth = options.Depth > 0 ? options.Depth : arch.DefaultSpeculativeDepth;
+        return depth == 1 ? options.Mode : null;
+    }
 
     /// <summary>The draft vocabulary of <paramref name="options"/> (0: the family's default, -1: all).</summary>
     public static int DraftVocabulary(IModelArchitecture arch, SpeculativeOptions options) =>

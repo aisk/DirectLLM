@@ -102,6 +102,13 @@ public sealed record Estimate
     /// <summary>The cost model's decode estimate (tok/s), short context.</summary>
     public double TokensPerSecond { get; init; }
 
+    /// <summary>The estimate with speculative decoding (<see cref="PlacementPlan.Speculation"/>); 0 when the model
+    /// does not speculate here. Shown beside <see cref="TokensPerSecond"/>, never counted.</summary>
+    public double SpeculativeTokensPerSecond => Plan?.Speculation?.TokensPerSecond ?? 0;
+
+    /// <summary>"44 tok/s (50 with speculation)" (<see cref="Recommender.SpeedText"/>).</summary>
+    public string SpeedText => Recommender.SpeedText(TokensPerSecond, SpeculativeTokensPerSecond);
+
     public FitKind Fit { get; init; }
 
     /// <summary>The plan reads the SSD for every token.</summary>
@@ -140,6 +147,7 @@ public sealed record LocalEstimate
     public required LocalModel Model { get; init; }
     public PlacementPlan? Plan { get; init; }
     public double TokensPerSecond { get; init; }
+    public double SpeculativeTokensPerSecond => Plan?.Speculation?.TokensPerSecond ?? 0;
     public FitKind Fit { get; init; }
     public string? Error { get; init; }
     public string FitLabel => Recommender.FitLabel(Fit);
@@ -333,4 +341,24 @@ public static class Recommender
         double rounded = Math.Round(tokensPerSecond / magnitude) * magnitude;
         return rounded >= 10 ? rounded.ToString("F0") : rounded.ToString("0.#");
     }
+
+    /// <summary>The speculative estimate when it shows differently from the plain one, rounded as
+    /// <see cref="Speed"/>; null otherwise (no speculation, or no gain at this rounding).</summary>
+    public static string? SpeculativeSpeed(double plain, double speculative) =>
+        speculative > 0 && Speed(speculative) != Speed(plain) ? Speed(speculative) : null;
+
+    /// <summary>"44 tok/s", or "44 tok/s (50 with speculation)" when the model speculates by default here and the
+    /// estimate with it (at the assumed draft acceptance, <see cref="PlacementSolver.SpeculativeAcceptance"/>) shows
+    /// higher. The plain estimate comes first: it is the one the picks use.</summary>
+    public static string SpeedText(double plain, double speculative) =>
+        $"{Speed(plain)} tok/s" + (SpeculativeSpeed(plain, speculative) is { } s ? $" ({s} with speculation)" : "");
+
+    /// <summary>"44" or "44 (50)" for a table column, with <see cref="SpeculationNote"/> under the table.</summary>
+    public static string ShortSpeed(double plain, double speculative) =>
+        Speed(plain) + (SpeculativeSpeed(plain, speculative) is { } s ? $" ({s})" : "");
+
+    /// <summary>The note under a list whose speeds show a speculative figure in parentheses.</summary>
+    public const string SpeculationNote =
+        "In parentheses: with speculative decoding, which the model's draft head does by default here; how much it " +
+        "gains depends on the text (most on code, least on prose in other languages).";
 }

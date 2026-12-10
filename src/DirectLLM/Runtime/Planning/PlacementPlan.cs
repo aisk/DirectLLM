@@ -17,6 +17,22 @@ public sealed class DecodeEstimator(Func<int, double?, double> estimate)
     public override int GetHashCode() => 0;
 }
 
+/// <summary>The decode estimate with speculative decoding (one MTP draft per step,
+/// <see cref="PlacementSolver.SpeculativeTokensPerSecond"/>), at the assumed draft acceptance
+/// (<see cref="PlacementSolver.SpeculativeAcceptance"/>) and at the ends of its range. It depends on the text, so it
+/// stands beside the plain estimate and decides nothing (the context, the picks and the placement use the plain
+/// one). <see cref="Adaptive"/>: <c>--speculative auto</c>, which decodes plainly where drafts lose, so it is never
+/// below the plain estimate.</summary>
+public sealed record SpeculationEstimate(double TokensPerSecond, double LowTokensPerSecond, double HighTokensPerSecond,
+    double DraftSeconds, bool Adaptive)
+{
+    public override string ToString() =>
+        $"{TokensPerSecond:F1} tok/s at {PlacementSolver.SpeculativeAcceptance:P0} draft acceptance " +
+        $"({LowTokensPerSecond:F1}-{HighTokensPerSecond:F1} at {PlacementSolver.SpeculativeAcceptanceLow:P0}-" +
+        $"{PlacementSolver.SpeculativeAcceptanceHigh:P0}; draft {DraftSeconds * 1e3:F1} ms" +
+        (Adaptive ? ", auto: plain steps where drafts lose" : "") + ")";
+}
+
 /// <summary>The solver's decision. Dense: the first <see cref="GpuLayers"/> layers on the GPU (like -ngl), the head
 /// too when all are. MoE: GPU layers keep attention, norms and router resident; their routed experts are resident,
 /// cached in <see cref="ExpertSlots"/> VRAM slots, or computed on the CPU (<see cref="ExpertMode"/>).</summary>
@@ -85,6 +101,11 @@ public sealed record PlacementPlan
     /// cache and with a full one: attention reads every cached key, so decode slows down as the context fills.</summary>
     public double EstimatedEmptyTokensPerSecond { get; init; }
     public double EstimatedFullTokensPerSecond { get; init; }
+
+    /// <summary>The decode estimate of the plan's side with speculative decoding, with the context half full; null
+    /// when the build decodes plainly (<c>--speculative off</c>, no MTP layer, a family that does not speculate
+    /// there).</summary>
+    public SpeculationEstimate? Speculation { get; init; }
 
     /// <summary>The decode estimate of the plan's side at any fill of the cache, for comparing the cost model with a
     /// measurement (<c>dllm dev ctxbench</c>).</summary>
@@ -276,6 +297,12 @@ public sealed record PlacementPlan
         s.Append($"Estimated decode: {EstimatedTokensPerSecond:F1} tok/s with the context half full ({EstimatedEmptyTokensPerSecond:F1} empty, " +
                  $"{EstimatedFullTokensPerSecond:F1} full; CPU only: {EstimatedCpuTokensPerSecond:F1} tok/s) -> " +
                  (GpuBeatsCpu ? "GPU" : "CPU") + (CostModel.Calibrated ? "" : " (uncalibrated estimate)"));
+        if (Speculation is { } spec)
+        {
+            s.AppendLine();
+            s.Append($"With speculative decoding (one MTP draft per step): {spec}; the acceptance depends on the text " +
+                     "(code high, prose in other languages low), so this is a range, not a promise");
+        }
         return s.ToString();
     }
 }

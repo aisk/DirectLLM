@@ -86,6 +86,8 @@
             <TextBlock Text="{x:Bind Catalog.Summary, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
             <TextBlock Text="{x:Bind Catalog.SpeedNote}" Style="{StaticResource CaptionTextBlockStyle}"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+            <TextBlock Text="{x:Bind Catalog.SpeculationNote}" Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
         </StackPanel>
     </Grid>
 </UserControl>
