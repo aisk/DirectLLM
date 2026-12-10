@@ -82,16 +82,31 @@ public sealed unsafe class VisionModel : IDisposable
         GgufTensor p1 = file.GetTensor("v.patch_embd.weight.1");
         foreach (GgufTensor t in new[] { p0, p1 })
         {
-            if (t.Type != GgmlType.F32 || t.ElementCount != (long)pe * d || t.Ne(0) != c.PatchSize || t.Ne(2) != 3)
+            if (t.Type is not (GgmlType.F32 or GgmlType.F16) || t.ElementCount != (long)pe * d || t.Ne(0) != c.PatchSize ||
+                t.Ne(2) != 3)
             {
-                throw new InvalidDataException($"{t.Name}: expected F32[{c.PatchSize}, {c.PatchSize}, 3, {d}], got {t}");
+                throw new InvalidDataException($"{t.Name}: expected F32 or F16 [{c.PatchSize}, {c.PatchSize}, 3, {d}], got {t}");
             }
         }
         _patch = (float*)NativeMemory.AlignedAlloc((nuint)((long)pe * d * sizeof(float)), 64);
-        float* a = (float*)file.TensorData(p0), b = (float*)file.TensorData(p1);
-        for (long i = 0; i < (long)pe * d; i++)
+        float[] row = new float[pe];
+        foreach (GgufTensor t in new[] { p0, p1 })
         {
-            _patch[i] = a[i] + b[i];
+            // An F16 kernel (unsloth's mmproj-F16) is widened: the sum of the two halves is kept in F32 either way.
+            byte* src = file.TensorData(t);
+            long rowBytes = t.ByteSize / d;
+            for (int r = 0; r < d; r++)
+            {
+                fixed (float* dst = row)
+                {
+                    Quant.Dequant.Row(t.Type, src + r * rowBytes, dst, pe);
+                }
+                float* acc = _patch + (long)r * pe;
+                for (int i = 0; i < pe; i++)
+                {
+                    acc[i] = t == p0 ? row[i] : acc[i] + row[i];
+                }
+            }
         }
         Patch = new WeightRef("v.patch_embd.weight", GgmlType.F32, pe, d, (byte*)_patch);
         bytes += p0.ByteSize;

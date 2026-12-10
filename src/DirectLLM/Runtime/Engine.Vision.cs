@@ -1,5 +1,6 @@
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
+using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Tokenizer;
 using DirectLLM.Vision;
@@ -12,6 +13,8 @@ public sealed partial class Engine
     private VisionModel? _vision;
     private CpuVisionEncoder? _visionEncoder;
     private CpuThreadPool? _visionPool;
+    private GpuVisionEncoder? _gpuVision;
+    private GpuBackend? _gpuVisionBackend;
     private readonly object _visionLock = new();
     private readonly LinkedList<(ulong Key, float[] Rows)> _imageCache = new();
 
@@ -23,6 +26,10 @@ public sealed partial class Engine
 
     /// <summary>The mmproj file in use, or null.</summary>
     public string? MmprojPath => _vision?.File.Path;
+
+    /// <summary>Where images are encoded: <see cref="ComputeDevice.Gpu"/> when the plan put the encoder there
+    /// (<see cref="PlacementPlan.VisionOnGpu"/>) and it was built, else <see cref="ComputeDevice.Cpu"/>.</summary>
+    public ComputeDevice VisionDevice => _gpuVision is not null ? ComputeDevice.Gpu : ComputeDevice.Cpu;
 
     /// <summary>The tokens of an image are at most this many (see <see cref="EngineOptions.ImageTokens"/>).</summary>
     public ImageTokenLimits ImageTokens => Options.ImageTokens;
@@ -44,22 +51,28 @@ public sealed partial class Engine
         return path ?? FindMmproj(modelPath, config, log);
     }
 
-    /// <summary>The vision encoder's host memory for the planner (<see cref="ModelInventory.VisionBytes"/>), 0 when
-    /// <paramref name="mmproj"/> is null or unreadable (the load reports that).</summary>
-    internal static ulong VisionPlanBytes(string? mmproj, EngineOptions options, int threads)
+    /// <summary><paramref name="build"/> with the vision encoder's memory for the planner: its host memory
+    /// (<see cref="ModelInventory.VisionBytes"/>) and its VRAM on the GPU (<see cref="ModelInventory.VisionVramBytes"/>);
+    /// both 0 when <paramref name="mmproj"/> is null or unreadable (the load reports that).</summary>
+    internal static ModelBuilder.Options WithVision(ModelBuilder.Options build, string? mmproj, EngineOptions options)
     {
         if (mmproj is null)
         {
-            return 0;
+            return build with { VisionBytes = 0, VisionVramBytes = 0 };
         }
         try
         {
             using GgufFile f = GgufFile.Open(mmproj);
-            return VisionModel.PlanBytes(f, options.ImageTokens, threads);
+            return build with
+            {
+                VisionBytes = VisionModel.PlanBytes(f, options.ImageTokens, build.Threads),
+                VisionVramBytes = GpuVisionEncoder.VramBytes(f, options.ImageTokens),
+            };
         }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException
+                                      or NotSupportedException or KeyNotFoundException)
         {
-            return 0;
+            return build with { VisionBytes = 0, VisionVramBytes = 0 };
         }
     }
 
@@ -78,7 +91,43 @@ public sealed partial class Engine
                 $"{Path.GetFileName(path)} projects to {vision.Config.ProjectionDim}, the model's n_embd is {Config.EmbeddingLength}");
         }
         _vision = vision;
-        _log($"vision: {Path.GetFileName(path)} ({vision.Config.Layers} blocks of {vision.Config.Width})");
+        BuildGpuVision();
+        _log($"vision: {Path.GetFileName(path)} ({vision.Config.Layers} blocks of {vision.Config.Width}, " +
+             $"on the {(_gpuVision is null ? "CPU" : "GPU")})");
+    }
+
+    /// <summary>Builds the GPU encoder on the model's GPU backend when the plan put it there
+    /// (<see cref="PlacementPlan.VisionOnGpu"/>); if that fails, images are encoded on the CPU (logged).</summary>
+    private void BuildGpuVision()
+    {
+        lock (_visionLock)
+        {
+            DisposeGpuVision();
+            if (_vision is not { } vision || Placement?.VisionOnGpu != true || FindGpu() is not { } gpu)
+            {
+                return;
+            }
+            try
+            {
+                _gpuVision = new GpuVisionEncoder(vision, gpu.Device, ImageTokens, gpu.Kernels.ComputeUnits);
+                _gpuVisionBackend = gpu;
+            }
+            catch (Exception e) when (e is OutOfVideoMemoryException or NotSupportedException)
+            {
+                _log($"warning: the vision encoder runs on the CPU ({e.Message})");
+            }
+        }
+    }
+
+    /// <summary>Releases the GPU encoder (before the model's device goes away: device loss, dispose).</summary>
+    private void DisposeGpuVision()
+    {
+        lock (_visionLock)
+        {
+            _gpuVision?.Dispose();
+            _gpuVision = null;
+            _gpuVisionBackend = null;
+        }
     }
 
     /// <summary>The one <c>mmproj*.gguf</c> in the model's directory whose projection fits the model, or null.</summary>
@@ -152,7 +201,9 @@ public sealed partial class Engine
         return key == 0 ? 1 : key;
     }
 
-    /// <summary>The image's embeddings [tokens x n_embd]: from the cache, or preprocessed and encoded (on the CPU).</summary>
+    /// <summary>The image's embeddings [tokens x n_embd]: from the cache, or preprocessed and encoded (on the GPU when
+    /// <see cref="VisionDevice"/> is, else on the CPU). Runs on the forward pass's thread, under the gate, so the GPU
+    /// encoder records into the backend's device like any layer.</summary>
     private float[] EncodeImage(ImageData image, ulong key)
     {
         lock (_visionLock)
@@ -169,9 +220,17 @@ public sealed partial class Engine
             }
             VisionModel vision = _vision!;
             PreprocessedImage pre = ImagePreprocessor.Preprocess(image, vision.Config, ImageTokens);
-            _visionPool ??= new CpuThreadPool(Threads);
-            _visionEncoder ??= new CpuVisionEncoder(vision);
-            float[] rows = _visionEncoder.Encode(pre, _visionPool);
+            float[] rows;
+            if (_gpuVision is { } gpu && _gpuVisionBackend is { } backend)
+            {
+                rows = gpu.Encode(pre, backend.Submit);
+            }
+            else
+            {
+                _visionPool ??= new CpuThreadPool(Threads);
+                _visionEncoder ??= new CpuVisionEncoder(vision);
+                rows = _visionEncoder.Encode(pre, _visionPool);
+            }
             _imageCache.AddFirst((key, rows));
             while (_imageCache.Count > ImageCacheEntries)
             {
@@ -185,6 +244,7 @@ public sealed partial class Engine
     {
         lock (_visionLock)
         {
+            DisposeGpuVision();
             _imageCache.Clear();
             _visionEncoder?.Dispose();
             _visionEncoder = null;

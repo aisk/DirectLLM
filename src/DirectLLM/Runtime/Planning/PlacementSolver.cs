@@ -199,6 +199,53 @@ public static partial class PlacementSolver
         return (bytes, null, with);
     }
 
+    /// <summary>Where the vision encoder of a plan with <paramref name="count"/> GPU layers runs: on the GPU (its
+    /// weights and the activations of the largest image, <see cref="ModelInventory.VisionVramBytes"/>) when the first
+    /// layer is there (the image embeddings enter the trunk) and they fit without turning the experts to another mode
+    /// or an expert cache below <see cref="MinSlots"/>; else on the CPU, with a note. An image encodes in tens of
+    /// milliseconds on the GPU and in seconds on the CPU, so a few cache slots are worth it. Returns the expert
+    /// choice next to it.</summary>
+    private static (ulong Bytes, string? Note, ExpertChoice Experts) PlanVision(ModelInventory inv, PlanOptions o,
+        int count, ulong available, ulong used, ExpertChoice experts)
+    {
+        ulong bytes = inv.VisionVramBytes;
+        if (inv.VisionBytes == 0)
+        {
+            return (0, null, experts);
+        }
+        if (bytes == 0)
+        {
+            return (0, "the GPU kernels do not cover the encoder", experts);
+        }
+        if (count == 0)
+        {
+            return (0, "no GPU layers", experts);
+        }
+        string noRoom = $"no VRAM for its {bytes >> 20} MiB next to the trunk";
+        if (used + bytes > available)
+        {
+            return (0, noRoom, experts);
+        }
+        ExpertChoice with;
+        try
+        {
+            with = Experts(inv, o, count, available, used + bytes);
+        }
+        catch (OutOfVideoMemoryException)
+        {
+            return (0, noRoom, experts);
+        }
+        if (with.Mode != experts.Mode)
+        {
+            return (0, $"its {bytes >> 20} MiB would turn the experts from {experts.Mode} to {with.Mode}", experts);
+        }
+        if (with.Mode == ExpertMode.Cache && with.Slots < MinSlots(inv.Config))
+        {
+            return (0, $"its {bytes >> 20} MiB would leave the expert cache {with.Slots} slots", experts);
+        }
+        return (bytes, null, with);
+    }
+
     /// <summary>The smallest key count of a prefill batch that uses DirectML attention: the debug key, else the
     /// adapter's default (<see cref="AdapterDefaults"/>).</summary>
     internal static int DmlAttentionMinKeys(HardwareInfo hw, PlanOptions o) =>
@@ -716,6 +763,10 @@ public static partial class PlacementSolver
         (ulong mtpBytes, string? mtpNote, experts) = PlanMtp(inv, hw, o, count, headOnGpu, available, used, experts);
         used += mtpBytes;
 
+        // The vision encoder next to them: on the GPU when the trunk starts there and it fits.
+        (ulong visionBytes, string? visionNote, experts) = PlanVision(inv, o, count, available, used, experts);
+        used += visionBytes;
+
         if (count == 0)
         {
             dmlRows = 0;
@@ -883,6 +934,8 @@ public static partial class PlacementSolver
             ContextNote = o.ContextNote,
             MtpBytes = mtpBytes,
             MtpNote = mtpNote,
+            VisionVramBytes = visionBytes,
+            VisionNote = visionNote,
         };
     }
 }

@@ -215,7 +215,7 @@ public sealed partial class Engine : IDisposable
             _log = log;
             _build = ModelBuilder.Options.From(options, Config, log);
             string? mmproj = ResolveMmproj(path, options, ChatTemplateKind, Config, log);
-            _build = _build with { VisionBytes = VisionPlanBytes(mmproj, options, _build.Threads) };
+            _build = WithVision(_build, mmproj, options);
             Threads = _build.Threads;
 
             (Model, Placement) = BuildModel(options.Device, fallbackToCpu: false);
@@ -287,7 +287,7 @@ public sealed partial class Engine : IDisposable
         ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.Log);
         ChatTemplateKind kind = arch.ChatTemplate(file.GetStringOrDefault("tokenizer.chat_template"));
         string? mmproj = ResolveMmproj(path, options, kind, config, options.Log ?? (_ => { }));
-        build = build with { VisionBytes = VisionPlanBytes(mmproj, options, build.Threads) };
+        build = WithVision(build, mmproj, options);
         return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Device, options.Tuning.GpuLayers));
     }
 
@@ -367,6 +367,7 @@ public sealed partial class Engine : IDisposable
     private void RecoverCore()
     {
         Interlocked.Increment(ref _generation);
+        DisposeGpuVision();
         try
         {
             Model.Dispose();
@@ -379,6 +380,7 @@ public sealed partial class Engine : IDisposable
         WatchMemory();
         Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
         _deviceLost = false;
+        BuildGpuVision();
         Recoveries++;
         _log($"recovered from device loss: now {DeviceSummary}");
     }
@@ -419,6 +421,7 @@ public sealed partial class Engine : IDisposable
                 return;
             }
             _disposed = true;
+            DisposeGpuVision();
             Model?.Dispose();
             DisposeVision();
             File.Dispose();

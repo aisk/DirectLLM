@@ -191,6 +191,26 @@ public class VisionGpuChatTests(GpuFixture gpu, ITestOutputHelper output)
         gpu.Require();
         using Engine engine = VisionChatTests.Load(ComputeDevice.Gpu);
         Assert.Equal(ComputeDevice.Gpu, engine.Backend);
+        Assert.True(engine.Placement!.VisionOnGpu, engine.Placement.Describe());
+        Assert.Equal(ComputeDevice.Gpu, engine.VisionDevice);
         VisionChatTests.AnswersImageQuestions(engine, output);
+    }
+
+    /// <summary>The plan puts the encoder on the GPU next to a GPU trunk (its VRAM counted), and on the CPU when the
+    /// trunk is there.</summary>
+    [SkippableFact]
+    public void PlanPutsTheEncoderWithTheTrunk()
+    {
+        gpu.Require();
+        string model = TestModels.Require(TestModels.Qwen35_08B), mmproj = TestModels.Require(TestModels.Qwen35_08BMmproj);
+        var options = new EngineOptions { Device = ComputeDevice.Gpu, Context = 2048, Mmproj = mmproj, Log = _ => { } };
+        PlacementPlan plan = Engine.Plan(model, options).Plan;
+        Assert.True(plan.VisionOnGpu, plan.Describe());
+        Assert.InRange(plan.VisionVramBytes, (ulong)new FileInfo(mmproj).Length, (ulong)new FileInfo(mmproj).Length + (1UL << 30));
+        PlacementPlan without = Engine.Plan(model, options with { Mmproj = EngineOptions.NoMmproj }).Plan;
+        Assert.Equal(without.TotalBytes + plan.VisionVramBytes, plan.TotalBytes);
+        Assert.Contains("vision encoder: on GPU", plan.Describe());
+        PlacementPlan cpu = Engine.Plan(model, options with { Device = ComputeDevice.Cpu }).Plan;
+        Assert.False(cpu.VisionOnGpu);
     }
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using DirectLLM.Cpu;
+using DirectLLM.Gpu;
 using DirectLLM.Vision;
 using Xunit.Abstractions;
 
@@ -178,5 +179,110 @@ public class VisionEncoderParityTests(ITestOutputHelper output)
         output.WriteLine($"{name}: {pre.Width}x{pre.Height}, {tokens} tokens, {ms} ms; cosine mean {mean:F5}, median {median:F5}, min {min:F4}");
         Assert.True(mean > 0.993, $"mean cosine {mean}");
         Assert.True(median > 0.999, $"median cosine {median}");
+    }
+}
+
+/// <summary>The GPU encoder against the CPU one (the same graph over the GEMM and the vision kernels) and against
+/// mtmd, on the Qwen3.5-0.8B mmprojs; and the encode time of a 1024 x 1024 image on both.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+public class GpuVisionEncoderTests(GpuFixture gpu, ITestOutputHelper output)
+{
+    /// <summary>Both paths round the activations of Q8_0 matrices to Q8_0 (as ggml does) but sum in a different
+    /// order, so a few tokens drift; the F16 mmproj has no such step and its two paths agree to fp32 noise.</summary>
+    [SkippableTheory]
+    [InlineData("vision_hello.png", false)]
+    [InlineData("vision_shapes.png", false)]
+    [InlineData("vision_stripes.png", false)]
+    [InlineData("vision_shapes.png", true)]
+    public void GpuEncoderMatchesTheCpuAndMtmd(string name, bool f16)
+    {
+        GpuDevice device = gpu.Require();
+        string model = TestModels.Require(TestModels.Qwen35_08B);
+        string mmproj = TestModels.Require(f16 ? TestModels.Qwen35_08BMmprojF16 : TestModels.Qwen35_08BMmproj);
+        string image = TestModels.DataFile(name);
+        ImageTokenLimits limits = VisionEncoderParityTests.TestLimits;
+
+        using VisionModel vision = VisionModel.Load(mmproj);
+        PreprocessedImage pre = ImagePreprocessor.Preprocess(ImageData.Load(image), vision.Config, limits);
+        float[] cpu;
+        using (var pool = new CpuThreadPool(CpuThreadPool.DefaultThreads))
+        using (var encoder = new CpuVisionEncoder(vision))
+        {
+            cpu = encoder.Encode(pre, pool);
+        }
+        using var gpuEncoder = new GpuVisionEncoder(vision, device, limits, device.Defaults.ComputeUnits);
+        float[] ours = gpuEncoder.Encode(pre);
+        var sw = Stopwatch.StartNew();
+        float[] again = gpuEncoder.Encode(pre);
+        long ms = sw.ElapsedMilliseconds;
+        Assert.Equal(ours, again);
+        int tokens = pre.TokenCount, embd = vision.Config.ProjectionDim;
+        Assert.All(ours, v => Assert.True(float.IsFinite(v)));
+        (double mean, double median, double min) = VisionEncoderParityTests.Compare(ours, cpu, tokens, embd);
+        output.WriteLine($"{name} ({(f16 ? "F16" : "Q8_0")}): {tokens} tokens, {ms} ms; vs CPU cosine mean {mean:F5}, median {median:F5}, min {min:F4}");
+        (double Mean, double Median, double Min)? mtmd = null;
+        if (TestModels.LlamaBin is { } bin && File.Exists(Path.Combine(bin, "llama-mtmd-cli.exe")))
+        {
+            (int refTokens, _, float[] reference) = VisionEncoderParityTests.Reference(model, mmproj, image, limits);
+            Assert.Equal(tokens, refTokens);
+            mtmd = VisionEncoderParityTests.Compare(ours, reference, tokens, embd);
+            output.WriteLine($"  vs mtmd cosine mean {mtmd.Value.Mean:F5}, median {mtmd.Value.Median:F5}, min {mtmd.Value.Min:F4}");
+            (double cm, double cmed, double cmin) = VisionEncoderParityTests.Compare(cpu, reference, tokens, embd);
+            output.WriteLine($"  (CPU vs mtmd cosine mean {cm:F5}, median {cmed:F5}, min {cmin:F4})");
+        }
+        Assert.True(mean > (f16 ? 0.9999 : 0.997), $"mean cosine vs CPU {mean}");
+        Assert.True(median > (f16 ? 0.99995 : 0.9995), $"median cosine vs CPU {median}");
+        if (mtmd is { } m)
+        {
+            Assert.True(m.Mean > 0.993, $"mean cosine vs mtmd {m.Mean}");
+            Assert.True(m.Median > 0.999, $"median cosine vs mtmd {m.Median}");
+        }
+    }
+
+    /// <summary>Encode time of a 1024 x 1024 image (1024 tokens, 4096 patches) on the CPU and the GPU, for the
+    /// Qwen3.5-0.8B and Qwen4-35B-A3B mmprojs present.</summary>
+    [SkippableFact]
+    public void EncodeTimes()
+    {
+        GpuDevice device = gpu.Require();
+        string[] mmprojs = new[] { TestModels.Qwen35_08BMmproj, TestModels.Qwen35_08BMmprojF16, TestModels.Qwen4Mmproj }
+            .Where(File.Exists).ToArray();
+        Skip.If(mmprojs.Length == 0, "no mmproj found");
+        var rng = new Random(1);
+        byte[] rgb = new byte[1024 * 1024 * 3];
+        for (int y = 0; y < 1024; y++)
+        {
+            for (int x = 0; x < 1024; x++)
+            {
+                int i = (y * 1024 + x) * 3;
+                rgb[i] = (byte)(x / 4);
+                rgb[i + 1] = (byte)(y / 4);
+                rgb[i + 2] = (byte)rng.Next(256);
+            }
+        }
+        ImageData image = ImageData.FromRgb(1024, 1024, rgb);
+        var limits = new ImageTokenLimits();
+        using var pool = new CpuThreadPool(CpuThreadPool.DefaultThreads);
+        foreach (string mmproj in mmprojs)
+        {
+            using VisionModel vision = VisionModel.Load(mmproj);
+            PreprocessedImage pre = ImagePreprocessor.Preprocess(image, vision.Config, limits);
+            Assert.Equal(1024, pre.TokenCount);
+            using var cpuEncoder = new CpuVisionEncoder(vision);
+            var sw = Stopwatch.StartNew();
+            float[] cpu = cpuEncoder.Encode(pre, pool);
+            long cpuMs = sw.ElapsedMilliseconds;
+            using var gpuEncoder = new GpuVisionEncoder(vision, device, limits, device.Defaults.ComputeUnits);
+            gpuEncoder.Encode(pre); // compiles the kernels
+            sw.Restart();
+            float[] ours = gpuEncoder.Encode(pre);
+            long gpuMs = sw.ElapsedMilliseconds;
+            (double mean, _, double min) = VisionEncoderParityTests.Compare(ours, cpu, pre.TokenCount, vision.Config.ProjectionDim);
+            output.WriteLine($"{Path.GetFileName(mmproj)}: 1024x1024, {pre.TokenCount} tokens: CPU {cpuMs} ms, GPU {gpuMs} ms " +
+                             $"({gpuEncoder.AllocatedBytes >> 20} MiB VRAM); cosine mean {mean:F5}, min {min:F4}");
+            Assert.True(mean > 0.995, $"mean cosine vs CPU {mean}");
+        }
     }
 }
