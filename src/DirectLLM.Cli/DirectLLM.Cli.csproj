@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
     <ProjectReference Include="..\DirectLLM.Server\DirectLLM.Server.csproj" />
+    <ProjectReference Include="..\DirectLLM.Models\DirectLLM.Models.csproj" />
   </ItemGroup>
 
   <ItemGroup>

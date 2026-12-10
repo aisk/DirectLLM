@@ -1,0 +1,297 @@
+using DirectLLM.Cpu;
+using DirectLLM.Gguf;
+using DirectLLM.Gpu;
+using DirectLLM.Runtime;
+
+namespace DirectLLM.Models;
+
+/// <summary>How a plan places the model (docs/research/gui-design.md 4.1).</summary>
+public enum FitKind
+{
+    /// <summary>Every layer and expert on the GPU.</summary>
+    Vram,
+
+    /// <summary>GPU layers, with some layers or experts read from RAM.</summary>
+    GpuRam,
+
+    /// <summary>GPU layers, and the SSD read per token (experts that do not fit in RAM).</summary>
+    GpuRamDisk,
+
+    /// <summary>No GPU layers, and the SSD read per token.</summary>
+    RamDisk,
+
+    /// <summary>No GPU layers; everything from RAM.</summary>
+    Cpu,
+}
+
+/// <summary>The kind of disk holding the download folder (unknown counts as an SSD, with a rough estimate).</summary>
+public enum DiskKind
+{
+    Unknown,
+    Ssd,
+    Hdd,
+}
+
+/// <summary>What the recommendation is computed from: the steady hardware figures (<see cref="Recommender.Steady"/>),
+/// whether the cost model was calibrated on this machine, and the download volume.</summary>
+public sealed record MachineSurvey
+{
+    public required HardwareInfo Hardware { get; init; }
+    public required bool Calibrated { get; init; }
+    public required string Folder { get; init; }
+    public required long FreeDisk { get; init; }
+    public DiskKind Disk { get; init; } = DiskKind.Unknown;
+
+    /// <summary>Probes this machine: the first hardware adapter (opened briefly, nothing allocated), RAM, the cached
+    /// calibration and the SSD rates of <paramref name="folder"/>'s volume, its free space. The memory figures are
+    /// made steady (<see cref="Recommender.Steady"/>).</summary>
+    public static MachineSurvey Probe(string folder, int threads = 0)
+    {
+        threads = threads > 0 ? threads : CpuThreadPool.DefaultThreads;
+        GpuDevice? device = null;
+        try
+        {
+            if (GpuDevice.IsHardwareAvailable())
+            {
+                try
+                {
+                    device = new GpuDevice(new GpuDeviceOptions());
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    device = null; // plan for the CPU
+                }
+            }
+            HardwareInfo hw = HardwareInfo.Probe(device, threads, folder, kmt: false);
+            return new MachineSurvey
+            {
+                Hardware = Recommender.Steady(hw),
+                Calibrated = HardwareCalibration.TryLoad(device, threads) is not null,
+                Folder = folder,
+                FreeDisk = FreeSpace(folder),
+            };
+        }
+        finally
+        {
+            device?.Dispose();
+        }
+    }
+
+    /// <summary>Free bytes on the volume of <paramref name="folder"/> (which need not exist yet).</summary>
+    public static long FreeSpace(string folder)
+    {
+        try
+        {
+            return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(folder))!).AvailableFreeSpace;
+        }
+        catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+}
+
+/// <summary>One catalog entry planned on this machine.</summary>
+public sealed record Estimate
+{
+    public required CatalogEntry Entry { get; init; }
+
+    /// <summary>The plan the estimate comes from (null when planning failed: <see cref="Error"/>).</summary>
+    public PlacementPlan? Plan { get; init; }
+
+    /// <summary>The cost model's decode estimate (tok/s), short context.</summary>
+    public double TokensPerSecond { get; init; }
+
+    public FitKind Fit { get; init; }
+
+    /// <summary>The plan reads the SSD for every token.</summary>
+    public bool ReadsDisk => Fit is FitKind.GpuRamDisk or FitKind.RamDisk;
+
+    /// <summary>The download fits the volume with room to spare, or the model is already downloaded.</summary>
+    public bool FitsDisk { get; init; } = true;
+
+    public bool Downloaded { get; init; }
+
+    public string? Error { get; init; }
+
+    /// <summary>The estimate the thresholds apply to: <see cref="TokensPerSecond"/> times the safety factor.</summary>
+    public double Counted => TokensPerSecond * Recommender.SafetyFactor;
+
+    /// <summary>The fit in words, for a card's reason line.</summary>
+    public string FitText => Error is not null ? "cannot be planned" : Fit switch
+    {
+        FitKind.Vram => "Fits entirely in VRAM",
+        FitKind.GpuRam => Plan is { IsMoe: true } && Plan.GpuLayers == Plan.LayerCount
+            ? "GPU, experts partly in RAM; no disk reads while writing"
+            : "GPU and RAM; no disk reads while writing",
+        FitKind.GpuRamDisk => "Larger than RAM: reads the SSD while writing",
+        FitKind.RamDisk => "Runs on the CPU and reads the SSD while writing",
+        _ => "Runs on the CPU",
+    };
+
+    /// <summary>The short fit label of a table row.</summary>
+    public string FitLabel => Fit switch
+    {
+        FitKind.Vram => "VRAM",
+        FitKind.GpuRam => "GPU + RAM",
+        FitKind.GpuRamDisk => "GPU + RAM + disk",
+        FitKind.RamDisk => "RAM + disk",
+        _ => "CPU",
+    };
+}
+
+/// <summary>The two picks of the landing screen and <c>dllm recommend</c>, with every entry's estimate.</summary>
+public sealed record Recommendation
+{
+    /// <summary>The highest-ranked entry whose counted speed reaches <see cref="Recommender.FloorTokensPerSecond"/>;
+    /// the starter model when none does.</summary>
+    public Estimate? MostCapable { get; init; }
+
+    /// <summary>The highest-ranked entry whose counted speed reaches <see cref="Recommender.ComfortTokensPerSecond"/>
+    /// without disk reads per token; null when none does.</summary>
+    public Estimate? BestExperience { get; init; }
+
+    /// <summary>Every entry, catalog order (best rank first).</summary>
+    public required IReadOnlyList<Estimate> All { get; init; }
+
+    /// <summary>The estimates use the fitted default cost model, not a calibration of this machine.</summary>
+    public bool Rough { get; init; }
+
+    /// <summary>Lines to show under the picks (nothing comfortable, nothing above the floor).</summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
+
+    public bool Same => MostCapable is not null && ReferenceEquals(MostCapable, BestExperience);
+}
+
+/// <summary>Plans every catalog entry on this machine with the real solver (from the header each entry carries, no
+/// file and no network) and picks two (docs/research/gui-design.md 4.3).
+///
+/// The planner's decode estimate is known to be off (no attention term), so thresholds apply to the estimate times
+/// <see cref="SafetyFactor"/>; the numbers shown are the plain estimates, marked as estimates, and as rough when the
+/// cost model was not calibrated here. The thresholds are starting points, not measured preferences.</summary>
+public static class Recommender
+{
+    /// <summary>Below this counted speed a model does not count as runnable.</summary>
+    public const double FloorTokensPerSecond = 5;
+
+    /// <summary>A counted speed at or above this is comfortable.</summary>
+    public const double ComfortTokensPerSecond = 25;
+
+    /// <summary>Applied to the estimate before the thresholds.</summary>
+    public const double SafetyFactor = 0.8;
+
+    /// <summary>Free space a download must leave on the volume to be recommended.</summary>
+    public const long DiskHeadroom = 2L << 30;
+
+    /// <summary>RAM left to the rest of the system in a recommendation: the larger of 4 GiB and a quarter.</summary>
+    public static ulong RamReserve(ulong total) => Math.Max(4UL << 30, total / 4);
+
+    /// <summary>Figures that do not move with what else runs: the adapter's dedicated VRAM as the budget, nothing in
+    /// use (the planner's margin still applies), and total RAM minus <see cref="RamReserve"/> as available. A
+    /// recommendation should not change because a browser happens to be open.</summary>
+    public static HardwareInfo Steady(HardwareInfo live) => live with
+    {
+        VramBudget = live.GpuAvailable ? live.DedicatedVram : 0,
+        VramUsage = 0,
+        AdapterDedicatedUsed = live.GpuAvailable && !live.Uma ? 0 : null,
+        RamAvailable = live.RamTotal > RamReserve(live.RamTotal) ? live.RamTotal - RamReserve(live.RamTotal) : 0,
+    };
+
+    /// <summary>The plan of <paramref name="entry"/> on <paramref name="hardware"/>: the engine's choice between the
+    /// GPU and the CPU (a MoE model runs on the CPU when that is estimated faster), its decode estimate and fit.</summary>
+    public static Estimate Plan(CatalogEntry entry, HardwareInfo hardware)
+    {
+        try
+        {
+            using GgufFile header = entry.OpenHeader();
+            var options = new EngineOptions();
+            PlacementPlan plan = Engine.Plan(header, hardware, options).Plan;
+            if (hardware.GpuAvailable && (plan.GpuLayers == 0 || plan.IsMoe && !plan.GpuBeatsCpu))
+            {
+                plan = Engine.Plan(header, hardware, options with { Device = ComputeDevice.Cpu }).Plan;
+            }
+            return new Estimate
+            {
+                Entry = entry,
+                Plan = plan,
+                TokensPerSecond = plan.EstimatedTokensPerSecond,
+                Fit = FitOf(plan),
+            };
+        }
+        catch (Exception e) when (e is InvalidDataException or NotSupportedException or KeyNotFoundException
+                                      or OutOfVideoMemoryException or ArgumentException or InvalidOperationException)
+        {
+            return new Estimate { Entry = entry, Error = e.Message, Fit = FitKind.Cpu };
+        }
+    }
+
+    public static FitKind FitOf(PlacementPlan p)
+    {
+        if (p.GpuLayers == 0)
+        {
+            return p.SsdReadPerToken > 0 ? FitKind.RamDisk : FitKind.Cpu;
+        }
+        if (p.SsdReadPerToken > 0)
+        {
+            return FitKind.GpuRamDisk;
+        }
+        bool allOnGpu = p.GpuLayers == p.LayerCount && p.HeadOnGpu &&
+                        (!p.IsMoe || p.ExpertMode == ExpertMode.Resident) && p.RamReadPerToken == 0 &&
+                        p.PcieBytesPerToken == 0;
+        return allOnGpu ? FitKind.Vram : FitKind.GpuRam;
+    }
+
+    /// <summary>Plans every entry of <paramref name="catalog"/> and picks two. <paramref name="downloaded"/> says
+    /// which entries are on disk already (their size does not need to fit); <paramref name="plan"/> replaces the
+    /// planner (tests).</summary>
+    public static Recommendation Recommend(IReadOnlyList<CatalogEntry> catalog, MachineSurvey survey,
+        Func<CatalogEntry, bool>? downloaded = null, Func<CatalogEntry, HardwareInfo, Estimate>? plan = null)
+    {
+        plan ??= Plan;
+        downloaded ??= _ => false;
+        var all = new List<Estimate>();
+        foreach (CatalogEntry entry in catalog.OrderByDescending(e => e.Rank))
+        {
+            bool have = downloaded(entry);
+            Estimate e = plan(entry, survey.Hardware) with
+            {
+                Downloaded = have,
+                FitsDisk = have || entry.Size + DiskHeadroom <= survey.FreeDisk,
+            };
+            all.Add(e);
+        }
+        bool Eligible(Estimate e) => e.Error is null && e.FitsDisk && !(e.ReadsDisk && survey.Disk == DiskKind.Hdd);
+        Estimate? capable = all.FirstOrDefault(e => Eligible(e) && e.Counted >= FloorTokensPerSecond);
+        Estimate? comfortable = all.FirstOrDefault(e => Eligible(e) && !e.ReadsDisk && e.Counted >= ComfortTokensPerSecond);
+        var notes = new List<string>();
+        if (capable is null)
+        {
+            capable = all.Where(e => e.Entry.Starter && e.Error is null).MinBy(e => e.Entry.Size);
+            notes.Add($"No model reaches {FloorTokensPerSecond:F0} tok/s on this PC; the starter model is the one to try.");
+        }
+        if (comfortable is null)
+        {
+            notes.Add("No model reaches a comfortable speed on this PC.");
+        }
+        return new Recommendation
+        {
+            MostCapable = capable,
+            BestExperience = comfortable,
+            All = all,
+            Rough = !survey.Calibrated,
+            Notes = notes,
+        };
+    }
+
+    /// <summary>An estimate rounded to two significant digits, as shown ("est. 41 tok/s").</summary>
+    public static string Speed(double tokensPerSecond)
+    {
+        if (tokensPerSecond <= 0 || double.IsNaN(tokensPerSecond))
+        {
+            return "?";
+        }
+        double magnitude = Math.Pow(10, Math.Floor(Math.Log10(tokensPerSecond)) - 1);
+        double rounded = Math.Round(tokensPerSecond / magnitude) * magnitude;
+        return rounded >= 10 ? rounded.ToString("F0") : rounded.ToString("0.#");
+    }
+}

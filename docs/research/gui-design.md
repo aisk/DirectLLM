@@ -330,7 +330,7 @@ The SSD rates are unknown until the first model is on the download volume. Until
 
 ### 4.3 Recommendation
 
-Every catalog entry gets a plan from the real solver, with no file and no network: the catalog stores each entry's `ModelInventory` (section 4.4), and `PlacementSolver.Solve(inventory, hardware, options)` is what `Engine.Plan` runs after reading the header **[code]**. The plan gives the estimated decode speed (`EstimatedTokensPerSecond`), the fit, and VRAM and RAM use.
+Every catalog entry gets a plan from the real solver, with no file and no network: the catalog stores each entry's reduced GGUF headers (section 4.4), and `Engine.Plan(file, hardware, options)` builds the inventory from them and runs `PlacementSolver.Solve` on the given hardware **[code]**. The plan gives the estimated decode speed (`EstimatedTokensPerSecond`), the fit, and VRAM and RAM use.
 
 The hardware figures used for a recommendation are steadier than the ones used at load time. A recommendation should not change because a browser happens to be open, so it plans against the adapter's dedicated VRAM minus the planner's margin, and total RAM minus a reserve (the larger of 4 GiB and a quarter of RAM). The plan shown before loading uses the live figures as today.
 
@@ -387,7 +387,7 @@ A JSON file shipped with the app, `catalog.json`, lists the models the app offer
           "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031" }
       ],
       "minAppVersion": "1.0.0",
-      "inventory": { }
+      "header": "H4sIAAAAAAAC..."
     }
   ]
 }
@@ -395,7 +395,7 @@ A JSON file shipped with the app, `catalog.json`, lists the models the app offer
 
 - The repository, commit, size and hash of the example entry were read from the Hugging Face API while writing this; its licence field is to be confirmed from the model card. The other entries (the Qwen3, Qwen3.5 and Qwen4 files the tests use) are filled in by the catalog tool from the repositories those files came from.
 - **`revision`** pins a commit, and **`sha256`** is the file's LFS object id at that commit. A catalog download is therefore verified against a hash that shipped with the app, whichever endpoint or mirror served the bytes.
-- **`inventory`** is the entry's `ModelInventory` (per-layer attention, FFN and expert bytes, the model config) **[code]**, serialized. It is what lets the solver plan a model that is not on disk. A developer command, `dllm dev catalog <file.gguf>...`, reads each GGUF header and writes the entry. Whether `ModelInventory` serializes cleanly, including its manifest, is **[inferred]** and checked in the phase that adds it.
+- **`header`** (one per file, in `files`) is the file's GGUF header, reduced and gzipped, base64: the metadata with string arrays (the vocabulary, merges) emptied and long strings (the chat template) cut, and the tensor table with the original offsets, 10-30 KB per file. It is what lets the solver plan a model that is not on disk: `GgufFile.FromHeaders` opens the headers as a header-only model and `ModelInventory.FromGguf` runs on it as on a file **[code]**. This settles open question 7 the other way round: the catalog does not serialize `ModelInventory` (its manifest holds per-layer kernel and arena records that would freeze the planner's logic of the build that wrote the catalog); it stores the input, and each build derives the inventory with its own code. A test checks that the inventory and plans from the stored headers equal those from the files. `dllm dev catalog <sources.json>` resolves each source's commit, sizes and hashes with the Hub API and fetches the headers with range requests (a few MiB each); `--verify` checks a catalog against the Hub.
 - **`files`** is a list so that a multi-shard model is one entry (section 4.5).
 - Entries whose `arch` this build does not know, or whose `minAppVersion` is newer than the app, are ignored. That makes the file safe to update ahead of the app.
 
@@ -1003,7 +1003,7 @@ Unverified, with the phase that settles each:
 4. **Loopback from the packaged app** (8.4). Documentation supports it for full-trust apps but one Microsoft page is worded broadly. Phase 10, or the early throwaway test.
 5. **`SelfContained` .NET with the ASP.NET Core framework reference inside the MSIX**, and the package size with the engine and Vortice. Phase 0.
 6. **Component packages instead of the Windows App SDK metapackage**, to remove the second `DirectML.dll`. Phase 0.
-7. **`ModelInventory` in the catalog**: that it serializes completely and that the solver's result from it equals the result from the file. Phase 2. If it does not, the fallback is to fetch each candidate's header at recommendation time, which needs the network.
+7. ~~**`ModelInventory` in the catalog**~~ Settled in phase 2: the catalog stores reduced GGUF headers instead, and the inventory and plan from them equal those from the file (section 4.4).
 8. **Estimate quality.** The planner has no attention term and is known to be off (40.9 estimated against about 50 measured for Qwen4). The safety factor, the labels and the measured figures of 4.3 contain the damage; they do not fix the estimate. A recommendation can still be wrong on hardware unlike the dev machine.
 9. **Disk class without elevation**, and what it reports for RAID, Storage Spaces, USB and network drives. Phase 2; unknown classes are treated as "SSD, rough".
 10. **Hugging Face behaviour**: rate limits for anonymous downloads, the response headers on mirrors, and gated-repository errors. Phase 1 codes against what was observed on one public repository.

@@ -1,0 +1,20 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DirectLLM.Tests" />
+    <InternalsVisibleTo Include="DirectLLM.Cli.Tests" />
+    <EmbeddedResource Include="catalog.json" LogicalName="DirectLLM.Models.catalog.json" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>DirectLLM.Models</RootNamespace>
+  </PropertyGroup>
+
+</Project>
