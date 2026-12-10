@@ -9,6 +9,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 | 类别 | 支持情况 |
 |---|---|
 | **模型** | Qwen3 稠密与 MoE（`qwen3`、`qwen3moe`）；Qwen3.5 稠密与 MoE（`qwen35`、`qwen35moe`：Gated DeltaNet 混合架构）；Qwen4 MoE（`qwen4exp`：hyper-connections、QSA 稀疏注意力、n-gram embedding） |
+| **图像输入** | Qwen3.5 与 Qwen4，需配合模型的 mmproj GGUF（Qwen3-VL 视觉编码器，在 CPU 上运行）：`dllm run --image`、对话中的 `/image`，以及 OpenAI、Responses 和 Anthropic 接口中的图像内容 |
 | **量化类型** | CPU 与 GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、Q2_K、Q3_K、Q4_K、Q5_K、Q6_K、IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS、MXFP4（BF16 和 Q4_0 上传时转换） |
 | **硬件** | 任意 D3D12 显卡（开发机为 AMD RX 6800）、支持 AVX2/FMA 的 x64 CPU、Windows 10/11 |
 | **接口** | .NET 库、`dllm` CLI（run、serve、plan、inspect…）、兼容 OpenAI 的服务，支持 SSE 流式输出和思考内容输出 |

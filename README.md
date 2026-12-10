@@ -9,6 +9,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 | Area | Supported |
 |---|---|
 | **Models** | Qwen3 dense and MoE (`qwen3`, `qwen3moe`); Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet hybrid); Qwen4 MoE (`qwen4exp`: hyper-connections, QSA sparse attention, n-gram embedding) |
+| **Image input** | Qwen3.5 and Qwen4 with the model's mmproj GGUF (Qwen3-VL vision encoder, on the CPU): `dllm run --image`, `/image` in the chat, image parts in the OpenAI, Responses and Anthropic APIs |
 | **Quant types** | CPU and GPU: F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, MXFP4 (BF16 and Q4_0 are converted on upload) |
 | **Hardware** | Any D3D12 GPU (developed on an AMD RX 6800), x64 CPU with AVX2/FMA, Windows 10/11 |
 | **Interfaces** | .NET library, `dllm` CLI (run, serve, plan, inspect…), OpenAI-compatible server with SSE streaming and reasoning output |

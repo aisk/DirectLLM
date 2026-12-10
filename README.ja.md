@@ -9,6 +9,7 @@ DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エ�
 | 項目 | 対応内容 |
 |---|---|
 | **モデル** | Qwen3 の密モデルと MoE（`qwen3`、`qwen3moe`）、Qwen3.5 の密モデルと MoE（`qwen35`、`qwen35moe`：Gated DeltaNet ハイブリッド）、Qwen4 MoE（`qwen4exp`：hyper-connections、QSA スパースアテンション、n-gram 埋め込み） |
+| **画像入力** | Qwen3.5 と Qwen4（モデル用の mmproj GGUF が必要。Qwen3-VL 視覚エンコーダーを CPU で実行）：`dllm run --image`、対話中の `/image`、OpenAI・Responses・Anthropic 各 API の画像パーツ |
 | **量子化形式** | CPU と GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、Q2_K、Q3_K、Q4_K、Q5_K、Q6_K、IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS、MXFP4（BF16 と Q4_0 は転送時に変換） |
 | **ハードウェア** | D3D12 対応の任意の GPU（開発環境は AMD RX 6800）、AVX2/FMA 対応の x64 CPU、Windows 10/11 |
 | **インターフェース** | .NET ライブラリ、`dllm` CLI（run、serve、plan、inspect など）、SSE ストリーミングと思考過程（reasoning）の出力に対応した OpenAI 互換サーバー |
