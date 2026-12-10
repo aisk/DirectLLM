@@ -96,6 +96,8 @@ public abstract class QwenArchitecture : IModelArchitecture
 
     public virtual bool SpeculatesByDefault(bool gpu) => false;
 
+    public virtual ExpertHitCurve ExpertHitCurve => ExpertHitCurve.Default;
+
     public virtual int DefaultSpeculativeDepth => 1;
 
     public virtual int DraftVocabulary => 0;
@@ -156,6 +158,8 @@ public sealed class Qwen35Architecture : QwenArchitecture
 
     public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Qwen35;
 
+    public override ExpertHitCurve ExpertHitCurve => ExpertHitCurve.Qwen35;
+
     /// <summary>The Qwen3.5 model card's general-task presets (<see cref="SamplingOptions.Qwen35Thinking"/>,
     /// <see cref="SamplingOptions.Qwen35NoThinking"/>).</summary>
     public override SamplingOptions DefaultSampling(bool thinking) =>
@@ -208,6 +212,8 @@ public sealed class Qwen4Architecture : QwenArchitecture
     /// draft gains about 23% on code and English chat but loses about 5% on Chinese prose (half the drafts accepted),
     /// so auto measures both kinds of step per session and keeps the faster.</summary>
     public override bool SpeculatesByDefault(bool gpu) => true;
+
+    public override ExpertHitCurve ExpertHitCurve => ExpertHitCurve.Qwen4;
 
     public override IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : CpuOutputHead.HyperConnection(b.Cpu, b.File);

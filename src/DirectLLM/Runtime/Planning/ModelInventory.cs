@@ -59,6 +59,9 @@ public sealed record ModelInventory
 
     public int Layers => Config.LayerCount;
 
+    /// <summary>The family's expert-cache hit-rate curve (<see cref="IModelArchitecture.ExpertHitCurve"/>).</summary>
+    public ExpertHitCurve HitCurve { get; init; } = ExpertHitCurve.Default;
+
     /// <summary>VRAM of one session's state for layer <paramref name="layer"/> at a context of
     /// <paramref name="contextSize"/> (<see cref="LayerManifest.SessionBytes"/>: a KV cache, or a recurrent state
     /// with checkpoints, independent of the context). Without a manifest (synthetic inventories): a KV cache.</summary>
@@ -239,6 +242,7 @@ public sealed record ModelInventory
             HeadKernels = m.Head.DecodeKernels,
             MtpArenaRequests = m.MtpGpuSupported(f) ? m.Mtp!.ArenaRequests.ToArray() : null,
             MtpExpertBytes = m.Mtp?.ExpertBytes ?? 0,
+            HitCurve = arch.ExpertHitCurve,
         };
     }
 

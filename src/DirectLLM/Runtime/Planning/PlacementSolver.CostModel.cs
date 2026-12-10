@@ -21,18 +21,17 @@ public static partial class PlacementSolver
     public static int LayerKernels(ModelInventory inv, int i) =>
         inv.LayerKernels?[i] ?? AttentionKernels + (inv.Config.IsMoe ? MoeNormKernels : DenseFfnKernels);
 
-    /// <summary>Decode hit rate of an LRU that can hold fraction <paramref name="f"/> of the experts it serves.
-    /// Routing is skewed and consecutive tokens share experts, so hits beat the uniform estimate f: miss rate
-    /// exp(-5.7 f^0.75), fitted to Qwen3-30B-A3B decode with the CPU miss policy (global LRU: f 0.68 -> 98.6%,
-    /// 0.26 -> 89.6%; per-layer partitions: f 0.041 -> 36.8%).</summary>
-    public static double EstimateHitRate(double f) =>
-        f <= 0 ? 0 : 1 - Math.Exp(-5.7 * Math.Pow(Math.Min(1, f), 0.75));
+    /// <summary>Decode hit rate of an LRU that can hold fraction <paramref name="f"/> of the experts it serves, on
+    /// the family's curve (<see cref="ExpertHitCurve"/>; null: <see cref="ExpertHitCurve.Default"/>).</summary>
+    public static double EstimateHitRate(double f, ExpertHitCurve? curve = null) =>
+        (curve ?? ExpertHitCurve.Default).HitRate(f);
 
     /// <summary>Decode hit rate of a cache of <paramref name="slots"/> slots over <paramref name="gpuLayers"/> MoE
     /// layers, by partition mode (<see cref="GpuMoeShared.UsesPerLayerPartitions"/>): per-layer partitions hold
     /// slots / layers experts of each layer (and can hit at most that many of a token's k); a global LRU smaller
     /// than one token's working set (layers x k) evicts every layer's experts before the next token needs them.</summary>
-    public static double EstimateHitRate(int slots, int gpuLayers, ModelConfig c, bool? perLayerOption = null)
+    public static double EstimateHitRate(int slots, int gpuLayers, ModelConfig c, bool? perLayerOption = null,
+        ExpertHitCurve? curve = null)
     {
         if (slots <= 0 || gpuLayers <= 0)
         {
@@ -42,13 +41,13 @@ public static partial class PlacementSolver
         if (GpuMoeShared.UsesPerLayerPartitions(slots, gpuLayers, k, perLayerOption))
         {
             double s = (double)slots / gpuLayers;
-            return Math.Min(EstimateHitRate(s / nExp), s / k);
+            return Math.Min(ExpertHitCurve.PerLayer.HitRate(s / nExp), s / k);
         }
         if (slots < (long)gpuLayers * k)
         {
             return 0;
         }
-        return EstimateHitRate((double)slots / ((long)gpuLayers * nExp));
+        return EstimateHitRate((double)slots / ((long)gpuLayers * nExp), curve);
     }
 
     /// <summary>K and V bytes a decoded token reads in layer <paramref name="layer"/> with <paramref name="keys"/>
@@ -124,20 +123,21 @@ public static partial class PlacementSolver
     /// line with the decode work (<see cref="CostModel.CopyBandwidth"/>). Attention reads the K and V of
     /// <paramref name="keys"/> cached positions per layer (<see cref="DecodeAttentionBytes"/>) at the bandwidth of the
     /// layer's device: the grouped decode kernel streams them at about the matvec rate (Qwen3-8B, RX 6800: 445 GB/s
-    /// against 405 calibrated; ctxbench in docs/research/long-context.md).</summary>
+    /// against 405 calibrated; ctxbench in docs/research/long-context.md). <paramref name="cacheHitRate"/> replaces the
+    /// estimated hit rate of a slot cache (a measured one, to check the rest of the model).</summary>
     public static DecodeEstimate Estimate(ModelInventory inv, CostModel m, int count, bool headOnGpu, ExpertMode mode,
         int slots, ExpertMissPolicy missPolicy, bool? perLayerOption = null,
-        double ramExpertBytes = double.PositiveInfinity, int keys = 0)
+        double ramExpertBytes = double.PositiveInfinity, int keys = 0, double? cacheHitRate = null)
     {
         ModelConfig c = inv.Config;
         int layers = c.LayerCount, k = c.ExpertUsedCount;
         double hit = !c.IsMoe || count == 0 ? 0 : mode switch
         {
             ExpertMode.Resident => 1,
-            ExpertMode.Cache => EstimateHitRate(slots, count, c, perLayerOption),
+            ExpertMode.Cache => cacheHitRate ?? EstimateHitRate(slots, count, c, perLayerOption, inv.HitCurve),
             _ => 0,
         };
-        double pLayerMiss = 1 - Math.Pow(hit, k); // a layer with any miss runs the CPU expert path
+        double pLayerMiss = inv.HitCurve.LayerMissRate(hit, k); // a layer with any miss runs the CPU expert path
         ulong vramRead = 0, ramRead = 0, pcie = 0, background = 0;
         double gpu = 0, host = 0, cpu = 0;
         // Host tiers: the experts not resident in VRAM are backed by RAM (arena or page cache) of ramExpertBytes.

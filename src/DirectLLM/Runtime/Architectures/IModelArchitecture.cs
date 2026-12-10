@@ -37,6 +37,10 @@ public interface IModelArchitecture
     /// <summary>The output head, on the GPU or the CPU.</summary>
     IOutputHead CreateHead(BlockBuild b, bool onGpu);
 
+    /// <summary>The decode hit rate of the VRAM expert cache against the fraction of the experts it holds, fitted to
+    /// the family's routing (<see cref="ExpertHitCurve"/>).</summary>
+    ExpertHitCurve ExpertHitCurve { get; }
+
     /// <summary>What the decode-time expert lookahead (the CPU expert warmer, the arena prefetch) predicts a MoE
     /// layer's router input with, from the residual a layer earlier; null for a dense model.</summary>
     IRouterInput? CreateRouterInput(GgufFile f, ModelConfig c);

@@ -4,6 +4,19 @@ using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
 
+/// <summary>The decode estimate (tokens/s) of a plan's side with <c>keys</c> positions in the cache, and optionally
+/// a given expert-cache hit rate instead of the estimated one (to tell the hit-rate model from the rest of the cost
+/// model). Not part of the plan's identity: two plans with the same decisions estimate the same, so any two
+/// estimators compare equal.</summary>
+public sealed class DecodeEstimator(Func<int, double?, double> estimate)
+{
+    public double At(int keys, double? cacheHitRate = null) => estimate(keys, cacheHitRate);
+
+    public override bool Equals(object? obj) => obj is DecodeEstimator;
+
+    public override int GetHashCode() => 0;
+}
+
 /// <summary>The solver's decision. Dense: the first <see cref="GpuLayers"/> layers on the GPU (like -ngl), the head
 /// too when all are. MoE: GPU layers keep attention, norms and router resident; their routed experts are resident,
 /// cached in <see cref="ExpertSlots"/> VRAM slots, or computed on the CPU (<see cref="ExpertMode"/>).</summary>
@@ -72,6 +85,10 @@ public sealed record PlacementPlan
     /// cache and with a full one: attention reads every cached key, so decode slows down as the context fills.</summary>
     public double EstimatedEmptyTokensPerSecond { get; init; }
     public double EstimatedFullTokensPerSecond { get; init; }
+
+    /// <summary>The decode estimate of the plan's side at any fill of the cache, for comparing the cost model with a
+    /// measurement (<c>dllm dev ctxbench</c>).</summary>
+    public DecodeEstimator? Estimator { get; init; }
 
     /// <summary>The cost model inputs the estimates used (calibrated or defaults).</summary>
     public CostModel CostModel { get; init; } = CostModel.Default;

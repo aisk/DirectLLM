@@ -869,9 +869,10 @@ public static partial class PlacementSolver
         DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null,
             cpuTier.RamExpertBytes, o.DecodeKeys);
         // The chosen side's estimate with an empty and a full cache, for the plan's report.
-        double At(int keys) => count > 0
+        double At(int keys) => AtHit(keys, null);
+        double AtHit(int keys, double? hit) => count > 0
             ? Estimate(inv, cost, count, headOnGpu, mode, slots, o.Tuning.DecodeMissPolicy, null, tier.RamExpertBytes,
-                keys).TokensPerSecond
+                keys, hit).TokensPerSecond
             : Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null, cpuTier.RamExpertBytes,
                 keys).TokensPerSecond;
 
@@ -912,6 +913,7 @@ public static partial class PlacementSolver
             EstimatedCpuTokensPerSecond = cpuOnly.TokensPerSecond,
             EstimatedEmptyTokensPerSecond = At(0),
             EstimatedFullTokensPerSecond = At(o.ContextSize),
+            Estimator = new DecodeEstimator(AtHit),
             CostModel = cost,
             ExpertSource = count > 0 ? tier.Source : cpuTier.Source,
             ArenaSlots = count > 0 ? tier.ArenaSlots : cpuTier.ArenaSlots,
