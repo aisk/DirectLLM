@@ -4,8 +4,9 @@ namespace DirectLLM.Runtime;
 /// forward pass (<see cref="SpeculativeOptions"/>).</summary>
 public enum SpeculativeMode
 {
-    /// <summary>On for the families where it is faster (<see cref="IModelArchitecture.SpeculatesByDefault"/>), when
-    /// the model has an MTP layer and the plan leaves room for it.</summary>
+    /// <summary>The draft head is loaded for the families where speculation can pay
+    /// (<see cref="IModelArchitecture.SpeculatesByDefault"/>), when the model has an MTP layer; generation then
+    /// measures speculative and plain steps and keeps the faster (<see cref="SpeculationController"/>).</summary>
     Auto,
 
     /// <summary>On whenever the model has an MTP layer.</summary>

@@ -130,7 +130,7 @@ The options say what to run and within what limits; the planner and the calibrat
 | `--vram-limit SIZE` | VRAM to use at most (`6G`, `512M`). The plan takes the smaller of this and what is free; the memory governor only shrinks below the plan, so the limit holds while running. Unlike `--debug hog-vram`, it occupies nothing. |
 | `--ram-limit SIZE` | RAM to count on for weights read on the host. When the MoE experts the host reads do not fit under it, they go through a RAM arena sized from what the limit leaves (unbuffered SSD reads); the dense weights of CPU layers stay in the OS page cache, so for them the limit is a planning input and a warning in the plan, not an enforced cap. |
 | `-t`, `--threads N` | CPU threads (default: physical cores). |
-| `--speculative auto\|on\|off` | Speculative decoding with the model's multi-token-prediction (MTP) layer: each decode step drafts tokens with it and verifies them in one pass. The output is the same as without it (greedy: token for token). Auto turns it on where it measured faster: Qwen4 decoding on the CPU. On the GPU the draft layer runs there when the plan has room (`dllm plan` prints its VRAM), and depth 1 is about 23% faster on code and English chat but about 5% slower on Chinese prose (half the drafts rejected), so auto leaves it off there. Models without an MTP layer ignore it. |
+| `--speculative auto\|on\|off` | Speculative decoding with the model's multi-token-prediction (MTP) layer: each decode step drafts tokens with it and verifies them in one pass. The output is the same as without it (greedy: token for token). `auto` loads the draft head for Qwen4 (on the GPU when the plan has room, `dllm plan` prints its VRAM) and chooses per step: it measures the tok/s of speculative and of plain steps in the session and keeps the faster, probing the other now and then, so it speculates on code and chat and stops where drafts are mostly rejected. `on` speculates on every step. Models without an MTP layer ignore it. |
 | `--speculative-depth N` | Drafts per step, 1 to 3 (0: the model's default, 1). |
 | `--debug key=value` | Force a mechanism the planner or the calibration chooses (repeatable; see [Debug keys](#debug-keys)). |
 
@@ -178,6 +178,8 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `prefill-miss` | cpu / upload | upload | expert cache misses in prefill |
 | `verify-miss` | cpu / upload | upload | expert cache misses of a speculative verify batch when decode-miss is cpu |
 | `mtp-device` | auto / cpu | auto | the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU |
+| `spec-probe` | N | 8 | --speculative auto: plain decode steps between two speculative probes while plain decoding measures faster (while speculation does, a plain probe every 8 times as many steps); 0 = speculate on every step |
+| `draft-vocab-fallback` | on / off | on | the MTP draft picks from the whole vocabulary while 2 of the last 32 text tokens are past its draft rows (Qwen4: 98304; Chinese text needs it), else from those rows only |
 | `expert-source` | auto / mmap / arena | auto | host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads; auto uses the arena when the experts do not fit comfortably in free RAM |
 | `expert-arena` | size | auto | size of the RAM expert arena (selects the arena; simulates a machine with less RAM) |
 | `expert-lru` | auto / layer / global | auto | per-layer or global LRU partitions of the VRAM expert cache |

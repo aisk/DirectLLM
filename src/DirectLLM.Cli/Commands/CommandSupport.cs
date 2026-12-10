@@ -106,7 +106,7 @@ internal static class CommandSupport
         if (s.DraftedTokens > 0)
         {
             Console.Error.WriteLine(
-                $"speculative: {s.SpeculativeSteps} steps, {s.AcceptedDrafts}/{s.DraftedTokens} drafts accepted ({s.AcceptanceRate:P0})");
+                $"speculative: {s.SpeculativeSteps} steps ({s.PlainSteps} plain), {s.AcceptedDrafts}/{s.DraftedTokens} drafts accepted ({s.AcceptanceRate:P0})");
         }
         if (s.PrefillExperts is { } p)
         {

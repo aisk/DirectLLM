@@ -580,9 +580,10 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
             ? engine.CreateSession().BuildChatPrompt([ChatMessage.User("Count from one to twenty in words.")], ReasoningEffort.Off)
             : Repeated(engine, 2);
         const int tokens = 48;
-        int[] Run(int depth, out GenerationStats stats, out int[] cache)
+        int[] Run(int depth, out GenerationStats stats, out int[] cache, SpeculationController? adaptive = null)
         {
             using Session s = engine.CreateSession();
+            s.Adaptive = adaptive;
             int[] reply = [.. s.Generate(prompt, SamplingOptions.Greedy,
                 new GenerationOptions { MaxTokens = tokens, SpeculativeDepth = depth }).Select(p => p.Token).Where(t => t >= 0)];
             stats = s.LastStats;
@@ -606,6 +607,13 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
                 Assert.True(stats.AcceptedDrafts > 0, "a trained MTP head accepts some drafts");
             }
         }
+        // Auto's adaptive choice mixes plain and speculative steps (a probe every second step mixes them whatever the
+        // timing says); the tokens and the cache stay those of plain decoding.
+        int[] mixed = Run(1, out GenerationStats m, out int[] mixedCache, new SpeculationController(probeInterval: 2));
+        Output.WriteLine($"adaptive: {m.SpeculativeSteps} speculative steps, {m.PlainSteps} plain");
+        Assert.Equal(plain, mixed);
+        Assert.Equal(plainCache, mixedCache);
+        Assert.True(m.SpeculativeSteps > 0 && m.PlainSteps > 0);
     }
 
     /// <summary>The MTP draft head runs where the plan put it: on the GPU next to a trunk that is all there (the GPU

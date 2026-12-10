@@ -39,6 +39,10 @@ public static class DebugKeys
             { Apply = (t, v) => t with { VerifyMissPolicy = Miss(v) } },
         new("mtp-device", "auto / cpu", "auto", "the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU")
             { Apply = (t, v) => t with { GpuMtp = Choice(v, ("auto", true), ("cpu", false)) } },
+        new("spec-probe", "N", SpeculationController.DefaultProbeInterval.ToString(CultureInfo.InvariantCulture), "--speculative auto: plain decode steps between two speculative probes while plain decoding measures faster (while speculation does, a plain probe every 8 times as many steps); 0 = speculate on every step")
+            { Apply = (t, v) => t with { SpeculativeProbe = Int(v, 0) } },
+        new("draft-vocab-fallback", "on / off", "on", "the MTP draft picks from the whole vocabulary while 2 of the last 32 text tokens are past its draft rows (Qwen4: 98304; Chinese text needs it), else from those rows only")
+            { Apply = (t, v) => t with { DraftVocabularyFallback = Bool(v) }, IsFlag = true },
         new("expert-source", "auto / mmap / arena", "auto", "host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads; auto uses the arena when the experts do not fit comfortably in free RAM")
             { Apply = (t, v) => t with { ExpertSource = Choice(v, ("auto", ExpertSource.Auto), ("mmap", ExpertSource.Mmap), ("arena", ExpertSource.Arena)) } },
         new("expert-arena", "size", "auto", "size of the RAM expert arena (selects the arena; simulates a machine with less RAM)")

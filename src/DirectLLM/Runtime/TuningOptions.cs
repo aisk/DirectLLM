@@ -50,6 +50,15 @@ public sealed record TuningOptions
     /// <summary>The plan may put the MTP draft head on the GPU (false: always on the CPU).</summary>
     public bool GpuMtp { get; init; } = true;
 
+    /// <summary><see cref="SpeculativeMode.Auto"/>: decode steps between probes of the mode not in use (a
+    /// speculative step while plain decoding is faster, a plain one while speculation is); 0 speculates on every step
+    /// (<see cref="SpeculationController"/>).</summary>
+    public int SpeculativeProbe { get; init; } = SpeculationController.DefaultProbeInterval;
+
+    /// <summary>The MTP draft picks from the whole vocabulary while the recent text uses tokens past the draft rows
+    /// (<see cref="MtpSpeculator.VocabularyFallback"/>); false: always the draft rows.</summary>
+    public bool DraftVocabularyFallback { get; init; } = true;
+
     /// <summary>Host copy of the routed experts: the mmap (page cache), the host arena (fixed RAM budget, unbuffered
     /// SSD reads), or Auto (the planner: arena when the experts do not fit comfortably in free RAM, or when
     /// <see cref="ExpertArena"/> is set).</summary>

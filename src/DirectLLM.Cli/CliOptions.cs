@@ -61,7 +61,7 @@ internal static class CliOptions
         Arity = ArgumentArity.OneOrMore,
     };
 
-    public static readonly Option<SpeculativeMode> Speculative = new("--speculative") { Description = "Draft tokens with the model's multi-token-prediction layer and verify them in one pass: auto (on where it is faster), on or off", DefaultValueFactory = _ => SpeculativeMode.Auto };
+    public static readonly Option<SpeculativeMode> Speculative = new("--speculative") { Description = "Draft tokens with the model's multi-token-prediction layer and verify them in one pass: auto (for the families that have one, speculating while it measures faster than plain decoding), on or off", DefaultValueFactory = _ => SpeculativeMode.Auto };
     public static readonly Option<int> SpeculativeDepth = new("--speculative-depth") { Description = $"Drafts per decode step, 1 to {SpeculativeOptions.MaxDepth} (0 = the model's default)" };
 
     /// <summary>The load options of every command that loads a model (besides the model, context and threads).</summary>
@@ -170,7 +170,7 @@ internal static class CliOptions
 
     /// <summary>The debug keys of <c>DLLM_DEBUG</c>, then <paramref name="flags"/> (the flags win).</summary>
     public static TuningOptions Tuning(IEnumerable<string> flags) =>
-        DebugKeys.Apply(flags, DebugKeys.Apply(DebugKeys.Split(Environment.GetEnvironmentVariable("DLLM_DEBUG"))));
+        DebugKeys.Apply(flags.SelectMany(DebugKeys.Split), DebugKeys.Apply(DebugKeys.Split(Environment.GetEnvironmentVariable("DLLM_DEBUG"))));
 
     /// <summary>The mechanism overrides: <c>DLLM_DEBUG</c> and <c>--debug</c>.</summary>
     public static TuningOptions ToTuning(ParseResult r) => Tuning(r.GetValue(Debug) ?? []);

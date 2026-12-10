@@ -57,6 +57,10 @@ public sealed record GenerationStats
     /// <summary>Speculative decode steps (a draft and its verify pass).</summary>
     public int SpeculativeSteps { get; set; }
 
+    /// <summary>Plain decode steps of a generation that could speculate (<see cref="SpeculativeMode.Auto"/> chose
+    /// plain decoding for them).</summary>
+    public int PlainSteps => DecodeEvals - AcceptedDrafts - SpeculativeSteps;
+
     /// <summary>Tokens the MTP draft head proposed, and how many of them the model accepted.</summary>
     public int DraftedTokens { get; set; }
 
@@ -87,6 +91,7 @@ public sealed class Session : IDisposable
     private float[]? _decodeLogits;
     private float[]? _verifyLogits;
     private MtpSpeculator? _spec;
+    private SpeculationController? _adaptive;
     private bool _disposed;
 
     /// <summary>The KV cache (replaced after device loss).</summary>
@@ -110,11 +115,26 @@ public sealed class Session : IDisposable
     /// <summary>The MTP draft head's side of this session when the model has one (it follows every forward pass of
     /// the session, so it can draft at any point), else null.</summary>
     private MtpSpeculator? CreateSpeculator() =>
-        _engine.Model.Mtp is { } head ? new MtpSpeculator(head, _kv.Capacity) { Main = _kv } : null;
+        _engine.Model.Mtp is { } head
+            ? new MtpSpeculator(head, _kv.Capacity)
+            {
+                Main = _kv,
+                VocabularyFallback = _engine.Options.Tuning.DraftVocabularyFallback,
+                IsText = t => _engine.Tokenizer.TypeOf(t) == TokenType.Normal,
+            }
+            : null;
 
     /// <summary>Whether <see cref="Generate"/> speculates with the model's MTP draft head
     /// (<see cref="Runtime.Engine.SpeculativeDepth"/>).</summary>
     public bool Speculates => _spec is not null && _engine.SpeculativeDepth > 0;
+
+    /// <summary>The choice between speculative and plain steps of <see cref="SpeculativeMode.Auto"/>, created by the
+    /// first generation that speculates (tests set one to speculate adaptively in any mode).</summary>
+    internal SpeculationController? Adaptive
+    {
+        get => _adaptive;
+        set => _adaptive = value;
+    }
 
     public void Clear()
     {
@@ -374,6 +394,33 @@ public sealed class Session : IDisposable
         }
     }
 
+    /// <summary>Runs the MTP rows plain decode steps left for the draft head (<see cref="MtpSpeculator.CatchUpPending"/>).</summary>
+    private void CatchUpDrafts()
+    {
+        using (_engine.Gate.Enter())
+        {
+            if (!_disposed && _generation == _engine.Generation && _spec is { } spec)
+            {
+                spec.CatchUpPending();
+            }
+        }
+    }
+
+    /// <summary>Stops keeping speculation slots for a plain decode step between speculative ones
+    /// (<see cref="SpeculativeMode.Auto"/>): every evaluated row is decided, so nothing is left to roll back, and a
+    /// recurrent layer would otherwise copy its state into a slot on every plain step. The next speculative step
+    /// starts speculating again.</summary>
+    private void PauseSpeculation()
+    {
+        using (_engine.Gate.Enter())
+        {
+            if (!_disposed && _generation == _engine.Generation)
+            {
+                _kv.EndSpeculation();
+            }
+        }
+    }
+
     /// <summary>Ends the speculation <see cref="Generate"/> started: the cache drops what a speculative step evaluated
     /// beyond <paramref name="keep"/> (the length plain decoding would have reached) and its recurrent layers stop
     /// keeping speculation slots.</summary>
@@ -445,6 +492,15 @@ public sealed class Session : IDisposable
         // the tokens after it (the accepted drafts, evaluated already, and one more that is not); they are emitted
         // one at a time below like sampled ones.
         int depth = Speculates ? Math.Clamp(options.SpeculativeDepth ?? int.MaxValue, 0, _engine.SpeculativeDepth) : 0;
+        // Auto measures both kinds of step and keeps the faster one; its averages carry over to the next generation.
+        SpeculationController? adaptive = depth == 0 ? null
+            : _adaptive ?? (_engine.Options.Speculative.Mode == SpeculativeMode.Auto
+                ? _adaptive = new SpeculationController(_engine.Options.Tuning.SpeculativeProbe)
+                : null);
+        long stepStart = 0;
+        int steps = 0;
+        bool lastSpeculative = false;
+        int lastTokens = 0; // tokens the last step decided (0: no step yet, or the first, which is not measured)
         int[] decided = [];
         int next = 0;
         // The cache length plain decoding would leave behind when the loop stops here (the reply's tokens are all
@@ -521,16 +577,37 @@ public sealed class Session : IDisposable
                 {
                     continue; // a speculative step evaluated this token, and decided the next one
                 }
-                if (depth > 0)
+                bool speculate = depth > 0 && (adaptive?.Next() ?? true);
+                if (speculate && adaptive is not null)
+                {
+                    // The MTP rows that plain steps left are their upkeep: run them before the speculative step's
+                    // clock starts.
+                    CatchUpDrafts();
+                }
+                long now = Stopwatch.GetTimestamp();
+                if (adaptive is not null && lastTokens > 0)
+                {
+                    adaptive.Record(lastSpeculative, Stopwatch.GetElapsedTime(stepStart, now).TotalSeconds, lastTokens);
+                }
+                stepStart = now;
+                lastSpeculative = speculate;
+                if (lastSpeculative)
                 {
                     decided = SpeculativeStep(token, sampler, depth, stats, ct);
                     next = 0;
+                    lastTokens = steps == 0 ? 0 : decided.Length;
                 }
                 else
                 {
+                    if (depth > 0 && _kv.Speculating)
+                    {
+                        PauseSpeculation();
+                    }
                     logits = EvalDecode(token, ct);
                     stats.DecodeEvals++;
+                    lastTokens = steps == 0 ? 0 : 1;
                 }
+                steps++;
                 stats.DecodeSeconds = sw.Elapsed.TotalSeconds;
                 if (experts1 is { } d0 && _engine.ExpertStats is { } d1)
                 {
