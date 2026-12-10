@@ -19,7 +19,7 @@ public enum HostState
     Loading,
     Ready,
 
-    /// <summary>Loaded, and a job (a chat turn or an HTTP request) is running.</summary>
+    /// <summary>Loaded, and a chat turn is running (HTTP requests do not show here yet).</summary>
     Generating,
 
     /// <summary>The last load of the model in use failed (<see cref="IEngineHost.LoadError"/>); the next use tries again.</summary>

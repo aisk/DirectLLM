@@ -93,7 +93,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
                 }
                 if (_model is not null && _modelPath == _path)
                 {
-                    return _turns > 0 || Queue.Busy && _loading is null ? HostState.Generating : HostState.Ready;
+                    return _turns > 0 ? HostState.Generating : HostState.Ready;
                 }
                 if (_loading is not null && _loadingPath == _path)
                 {

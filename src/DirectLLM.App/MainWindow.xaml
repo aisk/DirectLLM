@@ -26,8 +26,29 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- Session list (conversations phase). -->
-            <Grid x:Name="SidePane" Grid.Column="0" />
+            <!-- New chat, the models screen, and the conversations. -->
+            <Grid x:Name="SidePane" Grid.Column="0" Padding="12,4,12,12" RowSpacing="4">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="NewChat_Click"
+                        Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="New chat">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Glyph="&#xE710;" FontSize="14" />
+                        <TextBlock Text="New chat" />
+                    </StackPanel>
+                </Button>
+                <Button Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="Models_Click"
+                        Background="Transparent" BorderThickness="0" AutomationProperties.Name="Models">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Glyph="&#xE950;" FontSize="14" />
+                        <TextBlock Text="Models" />
+                    </StackPanel>
+                </Button>
+                <ContentControl x:Name="SessionsHost" Grid.Row="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+            </Grid>
 
             <!-- The right pane: the header, then the landing screen or a conversation. -->
             <Grid Grid.Column="1"
