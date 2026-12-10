@@ -18,14 +18,13 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
 {
     private readonly GpuBackend _b;
     private readonly GpuBuffer _live;
-    private readonly List<(int Position, GpuBuffer Data, ulong Epoch, int[] Host)> _checkpoints = new();
+    private readonly List<(int Position, GpuBuffer Data, ulong Epoch)> _checkpoints = new();
     private readonly Stack<GpuBuffer> _spare = new();
     private readonly List<GpuBuffer> _owned = new();
     private readonly ulong _bytes;
     private readonly ulong _convBytes;
     private readonly ulong _stateBytes;
     private readonly int _layer;
-    private readonly int[] _host;
     private ulong _liveEpoch;
     private bool _liveLost;
 
@@ -55,16 +54,14 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
 
     /// <param name="extraFloats">More recurrent state of the same layer in VRAM after the delta state (Qwen4's
     /// n-gram conv history, <see cref="Extra"/>), zeroed on reset and checkpointed with it.</param>
-    /// <param name="hostInts">Host-side state checkpointed with it (Qwen4's last token ids, <see cref="Host"/>).</param>
     public GpuDeltaNetStateLayer(GpuBackend backend, int layer, int capacity, LinearAttentionConfig config,
-        long extraFloats = 0, int hostInts = 0)
+        long extraFloats = 0)
     {
         _b = backend;
         _layer = layer;
         Capacity = capacity;
         _convBytes = (ulong)config.ConvStateFloats * 4;
         _stateBytes = (ulong)config.StateFloats * 4;
-        _host = new int[hostInts];
         _bytes = BytesFor(config, extraFloats);
         try
         {
@@ -122,10 +119,6 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     /// <summary>The extra state after the delta state (see the constructor).</summary>
     public GpuBufferRange Extra => _live.Slice(_convBytes + _stateBytes, _bytes - _convBytes - _stateBytes);
 
-    /// <summary>The host-side state of the live state (see the constructor), zeroed on reset; restored with the
-    /// checkpoints.</summary>
-    public Span<int> Host => _host;
-
     /// <summary>Called by the block before it records work on the live state. A live state lost with discarded work
     /// is restored first when that is possible at <see cref="Position"/> (0 or a checkpoint there, e.g. a discarded
     /// restore); otherwise the cache had to be truncated (<see cref="KvCache.HoldsLength"/> is false).</summary>
@@ -174,7 +167,7 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
             _checkpoints.RemoveAt(0);
         }
         _b.Device.Copy(buffer.Slice(0, _bytes), _live.Slice(0, _bytes));
-        _checkpoints.Add((Position, buffer, _b.Device.OpenEpoch, (int[])_host.Clone()));
+        _checkpoints.Add((Position, buffer, _b.Device.OpenEpoch));
         _checkpoints.Sort((a, b) => a.Position.CompareTo(b.Position));
     }
 
@@ -201,7 +194,6 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
             if (length == 0)
             {
                 _b.Kernels.Zero(_live.Slice(0, _live.Size));
-                Array.Clear(_host);
             }
             else
             {
@@ -212,7 +204,6 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
                         $"Recurrent state at {Position} has no checkpoint at {length} (use KvCache.Truncate)");
                 }
                 _b.Device.Copy(_live.Slice(0, _bytes), _checkpoints[at].Data.Slice(0, _bytes));
-                _checkpoints[at].Host.CopyTo(_host, 0);
             }
             Position = length;
             _liveLost = false;
@@ -237,8 +228,7 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
         }
         Position = 0;
         _liveLost = false;
-        Array.Clear(_host);
-        foreach ((_, GpuBuffer data, _, _) in _checkpoints)
+        foreach ((_, GpuBuffer data, _) in _checkpoints)
         {
             _spare.Push(data);
         }

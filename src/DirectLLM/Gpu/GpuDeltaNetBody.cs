@@ -18,16 +18,14 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
     private readonly GpuWeight _wQkv, _wZ, _wBeta, _wAlpha, _wOut;
     private readonly bool _fusedQkvz, _fusedBa, _sigmoidGate;
     private readonly long _extraStateFloats;
-    private readonly int _extraHostInts;
 
     public int Layer { get; }
 
     /// <param name="sigmoidGate">The output gate: sigmoid(z) (Qwen4) instead of silu(z) (Qwen3.5).</param>
     /// <param name="extraStateFloats">VRAM floats the layer's state keeps after the DeltaNet state for a wrapper part
     /// (Qwen4's n-gram conv history, <see cref="GpuDeltaNetStateLayer.Extra"/>).</param>
-    /// <param name="extraHostInts">Host ints the state keeps for it (<see cref="GpuDeltaNetStateLayer.Host"/>).</param>
     public GpuDeltaNetBody(GpuBackend backend, GgufFile f, int layer, bool sigmoidGate = false,
-        long extraStateFloats = 0, int extraHostInts = 0)
+        long extraStateFloats = 0)
     {
         _b = backend;
         Layer = layer;
@@ -39,7 +37,6 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         int nEmbd = c.EmbeddingLength, channels = lc.ConvChannels, hv = lc.ValueHeads;
         _sigmoidGate = sigmoidGate;
         _extraStateFloats = extraStateFloats;
-        _extraHostInts = extraHostInts;
         if (f.FindTensor(p + "attn_qkv_gate.weight") is not null)
         {
             _fusedQkvz = true;
@@ -131,7 +128,7 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
     public IKvLayer CreateKvLayer(int capacity)
     {
         _b.CheckKvBudget(GpuDeltaNetStateLayer.TotalBytesFor(_lc, _extraStateFloats));
-        return new GpuDeltaNetStateLayer(_b, Layer, capacity, _lc, _extraStateFloats, _extraHostInts);
+        return new GpuDeltaNetStateLayer(_b, Layer, capacity, _lc, _extraStateFloats);
     }
 
     /// <summary>Checks that the state holds exactly the tokens before the batch and opens it for the update.</summary>

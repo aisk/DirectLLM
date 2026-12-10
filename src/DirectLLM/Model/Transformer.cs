@@ -6,7 +6,6 @@ namespace DirectLLM.Model;
 public sealed class Transformer : IDisposable
 {
     private readonly HiddenState _hidden;
-    private readonly int[] _tokens;
     private readonly IDisposable[] _owned;
 
     public ModelConfig Config { get; }
@@ -39,7 +38,6 @@ public sealed class Transformer : IDisposable
         Head = head;
         MaxBatch = Math.Max(1, maxBatch);
         _hidden = new HiddenState(MaxBatch, config.HiddenWidth);
-        _tokens = new int[MaxBatch];
         _owned = owned;
     }
 
@@ -112,8 +110,7 @@ public sealed class Transformer : IDisposable
                 ReadOnlySpan<int> chunk = tokens.Slice(done, n);
                 Embedding.Lookup(chunk, _hidden);
                 Trace?.Invoke("embd", _hidden);
-                chunk.CopyTo(_tokens);
-                var ctx = new BlockContext(kv.Length, kv, ct, decode) { Tokens = _tokens.AsMemory(0, n) };
+                var ctx = new BlockContext(kv.Length, kv, ct, decode) { Tokens = kv.Stage(chunk) };
                 for (int layer = 0; layer < Config.LayerCount; layer++)
                 {
                     if (!decode)

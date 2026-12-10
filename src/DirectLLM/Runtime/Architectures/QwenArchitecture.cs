@@ -142,7 +142,7 @@ public sealed class Qwen4Architecture : QwenArchitecture
     };
 
     public override IAttentionBlock CreateAttention(BlockBuild b, int layer, bool onGpu) =>
-        onGpu ? GpuQwen4Blocks.CreateAttention(b.RequireGpu(), b.File, layer)
+        onGpu ? GpuQwen4Blocks.CreateAttention(b.RequireGpu(), b.File, layer, b.Cpu.Pool)
             : Qwen4Blocks.CreateAttention(b.Cpu, b.File, layer);
 
     public override IBlockExecutor CreateFfn(BlockBuild b, int layer, bool onGpu) =>

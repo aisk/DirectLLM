@@ -11,7 +11,8 @@ namespace DirectLLM.Gpu;
 /// expert.</summary>
 public static class GpuQwen4Blocks
 {
-    public static IAttentionBlock CreateAttention(GpuBackend backend, GgufFile f, int layer)
+    /// <param name="pool">The CPU pool the n-gram embedding gathers its table rows on.</param>
+    public static IAttentionBlock CreateAttention(GpuBackend backend, GgufFile f, int layer, CpuThreadPool pool)
     {
         ModelConfig c = backend.Config;
         bool recurrent = c.Linear!.IsRecurrent(layer), ple = c.Qwen4!.PleLayer == layer;
@@ -19,13 +20,13 @@ public static class GpuQwen4Blocks
         {
             throw new NotSupportedException($"The n-gram embedding layer {layer} must be a recurrent layer");
         }
-        // The n-gram embedding keeps its conv history and last tokens in the DeltaNet layer's state.
+        // The n-gram embedding keeps its conv history in the DeltaNet layer's state (its token history is the KV
+        // cache's token log).
         return new GpuHyperConnectionAttention(backend, f, layer,
             recurrent
-                ? () => new GpuDeltaNetBody(backend, f, layer, sigmoidGate: true, PleStateFloats(c, layer),
-                    PleHostInts(c, layer))
+                ? () => new GpuDeltaNetBody(backend, f, layer, sigmoidGate: true, PleStateFloats(c, layer))
                 : () => new GpuGatedAttention(backend, f, layer, () => new GpuQsaIndexer(backend, f, layer)),
-            ple ? () => new GpuPle(backend, f, layer) : null);
+            ple ? () => new GpuPle(backend, f, layer, pool) : null);
     }
 
     public static IBlockExecutor CreateFfn(GpuBackend backend, GpuMoeShared moe, GgufFile f, int layer)
@@ -73,10 +74,5 @@ public static class GpuQwen4Blocks
 
     /// <summary>VRAM floats of the n-gram conv history on layer <paramref name="layer"/> (0 elsewhere).</summary>
     public static long PleStateFloats(ModelConfig c, int layer) =>
-        c.Qwen4!.PleLayer == layer ? (long)c.Qwen4.PleConvHistory * c.HiddenWidth : 0;
-
-    /// <summary>Host ints of the n-gram embedding's state on layer <paramref name="layer"/> (0 elsewhere): the last
-    /// ngram_size - 1 token ids (+ 1, 0 = none).</summary>
-    public static int PleHostInts(ModelConfig c, int layer) =>
-        c.Qwen4!.PleLayer == layer ? c.Qwen4.PleNgramSize - 1 : 0;
+        c.Qwen4!.PleLayer == layer ? CpuPle.StateFloatsFor(c) : 0;
 }
