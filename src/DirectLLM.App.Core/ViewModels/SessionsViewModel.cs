@@ -102,7 +102,7 @@ public sealed partial class SessionsViewModel : ObservableObject
 
     private ChatViewModel Attach(Conversation conversation)
     {
-        var chat = new ChatViewModel(conversation, _host, _shell, _clock);
+        var chat = new ChatViewModel(conversation, _host, _shell, _clock, _store, _dialogs);
         chat.Changed += Save;
         _chats[conversation.Id] = chat;
         return chat;
@@ -192,6 +192,9 @@ public sealed partial class SessionsViewModel : ObservableObject
         {
             Current = null;
         }
+        // Images still attached to an open, unsent chat are kept too.
+        _store.PruneImages(Items.Select(i => i.Conversation).Concat(_chats.Values.Select(c => c.Conversation))
+            .SelectMany(c => c.Messages).SelectMany(m => m.Images ?? []).Concat(_chats.Values.SelectMany(c => c.PendingImages)));
         Regroup();
         OnPropertyChanged(nameof(IsEmpty));
     }

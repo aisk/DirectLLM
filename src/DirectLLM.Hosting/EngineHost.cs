@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using DirectLLM.Gguf;
 using DirectLLM.Runtime;
 using DirectLLM.Server;
+using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Hosting;
 
@@ -468,6 +469,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
                 events.Writer.TryWrite(new ChatEvent.Loading(ModelId ?? "the model"));
             }
             LoadedModel m = await GetAsync(jct).ConfigureAwait(false);
+            CheckImages(m.Engine, request.Messages);
             Interlocked.Increment(ref _turns);
             Raise();
             try
@@ -509,6 +511,21 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
         {
             yield return e;
         }
+    }
+
+    /// <summary>Throws <see cref="ImageInputException"/> when <paramref name="messages"/> hold images the engine
+    /// cannot read.</summary>
+    private void CheckImages(Engine engine, IReadOnlyList<ChatMessage> messages)
+    {
+        if (engine.Vision is not null || !messages.Any(x => x.Images.Count > 0))
+        {
+            return;
+        }
+        string name = ModelId ?? "The model";
+        throw ChatTemplate.SupportsImages(engine.ChatTemplateKind)
+            ? new ImageInputException(
+                $"{name} can see images with its vision file (an mmproj GGUF), which is not in the model's folder.", ModelPath, needsMmproj: true)
+            : new ImageInputException($"{name} cannot see images: it is a text-only model.", ModelPath, needsMmproj: false);
     }
 
     public async ValueTask DisposeAsync()

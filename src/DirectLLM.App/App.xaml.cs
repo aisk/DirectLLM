@@ -111,6 +111,10 @@ public partial class App : Application
         {
             ChatViewModel chat = s.Sessions.NewChat();
             chat.Input = a.Send;
+            if (a.Attach is not null)
+            {
+                chat.AddImage(await File.ReadAllBytesAsync(a.Attach), Path.GetExtension(a.Attach));
+            }
             await chat.SendCommand.ExecuteAsync(null);
         }
         if (a.Smoke)

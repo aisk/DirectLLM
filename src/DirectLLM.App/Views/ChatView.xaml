@@ -6,6 +6,30 @@
     xmlns:vm="using:DirectLLM.App.ViewModels"
     xmlns:controls="using:DirectLLM.App.Controls">
 
+    <UserControl.Resources>
+        <!-- An image thumbnail: in the transcript and attached to the input box. -->
+        <DataTemplate x:Key="Thumbnail" x:DataType="vm:ImageViewModel">
+            <Grid>
+                <Border CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        ToolTipService.ToolTip="{x:Bind Path}">
+                    <Image Height="120" MaxWidth="240" Stretch="Uniform">
+                        <Image.Source>
+                            <BitmapImage UriSource="{x:Bind Uri}" DecodePixelHeight="240" />
+                        </Image.Source>
+                    </Image>
+                </Border>
+                <Button Visibility="{x:Bind CanRemove}" Command="{x:Bind RemoveCommand}" HorizontalAlignment="Right"
+                        VerticalAlignment="Top" Margin="2" Padding="3" CornerRadius="10" ToolTipService.ToolTip="Remove"
+                        AutomationProperties.Name="Remove the image">
+                    <FontIcon Glyph="&#xE711;" FontSize="10" />
+                </Button>
+            </Grid>
+        </DataTemplate>
+        <ItemsPanelTemplate x:Key="ThumbnailPanel">
+            <StackPanel Orientation="Horizontal" Spacing="6" />
+        </ItemsPanelTemplate>
+    </UserControl.Resources>
+
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
@@ -20,11 +44,15 @@
                     <DataTemplate x:DataType="vm:MessageViewModel">
                         <Grid Margin="0,8">
                             <!-- The user's message: a bubble on the right. -->
-                            <Border Visibility="{x:Bind IsUser}" HorizontalAlignment="Right" MaxWidth="620"
-                                    Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="12,12,4,12" Padding="14,9">
-                                <TextBlock Text="{x:Bind Text, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                           Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
-                            </Border>
+                            <StackPanel Visibility="{x:Bind IsUser}" HorizontalAlignment="Right" Spacing="6">
+                                <ItemsControl ItemsSource="{x:Bind Images}" Visibility="{x:Bind HasImages}" HorizontalAlignment="Right"
+                                              ItemTemplate="{StaticResource Thumbnail}" ItemsPanel="{StaticResource ThumbnailPanel}" />
+                                <Border Visibility="{x:Bind HasUserText}" HorizontalAlignment="Right" MaxWidth="620"
+                                        Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="12,12,4,12" Padding="14,9">
+                                    <TextBlock Text="{x:Bind Text, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                               Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                </Border>
+                            </StackPanel>
 
                             <!-- The answer: thinking (collapsed), progress, text, stats, error. -->
                             <StackPanel Visibility="{x:Bind IsAssistant}" Spacing="6">
@@ -54,7 +82,12 @@
                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                 </StackPanel>
                                 <InfoBar Severity="Error" IsOpen="{x:Bind HasError, Mode=OneWay}" IsClosable="False"
-                                         Title="The answer failed" Message="{x:Bind Error, Mode=OneWay}" />
+                                         Title="The answer failed" Message="{x:Bind Error, Mode=OneWay}">
+                                    <InfoBar.ActionButton>
+                                        <Button Content="Choose the mmproj file…" Click="ChooseMmproj_Click" Tag="{x:Bind}"
+                                                Visibility="{x:Bind CanChooseMmproj, Mode=OneWay}" />
+                                    </InfoBar.ActionButton>
+                                </InfoBar>
                             </StackPanel>
                         </Grid>
                     </DataTemplate>
@@ -67,16 +100,28 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox x:Name="InputBox" Text="{x:Bind Chat.Input, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+            <StackPanel Grid.ColumnSpan="3" Spacing="6">
+                <ItemsControl ItemsSource="{x:Bind Chat.Attachments}" Visibility="{x:Bind Chat.HasAttachments, Mode=OneWay}"
+                              ItemTemplate="{StaticResource Thumbnail}" ItemsPanel="{StaticResource ThumbnailPanel}" />
+                <InfoBar Severity="Warning" IsOpen="{x:Bind Chat.HasAttachError, Mode=OneWay}" IsClosable="False"
+                         Message="{x:Bind Chat.AttachError, Mode=OneWay}" />
+            </StackPanel>
+            <Button Grid.Row="1" Command="{x:Bind Chat.AttachCommand}" Visibility="{x:Bind Chat.CanAttach}" Height="44" Width="44"
+                    VerticalAlignment="Bottom" ToolTipService.ToolTip="Attach an image (or paste one)" AutomationProperties.Name="Attach an image">
+                <FontIcon Glyph="&#xE723;" FontSize="16" />
+            </Button>
+            <TextBox Grid.Row="1" Grid.Column="1" x:Name="InputBox" Text="{x:Bind Chat.Input, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                      PlaceholderText="{x:Bind Chat.Placeholder, Mode=OneWay}" AcceptsReturn="True" TextWrapping="Wrap"
-                     MaxHeight="200" MinHeight="44" PreviewKeyDown="InputBox_PreviewKeyDown" VerticalContentAlignment="Center"
+                     MaxHeight="200" MinHeight="44" PreviewKeyDown="InputBox_PreviewKeyDown" Paste="InputBox_Paste" VerticalContentAlignment="Center"
                      AutomationProperties.Name="Message" />
-            <Grid Grid.Column="1" VerticalAlignment="Bottom">
+            <Grid Grid.Row="1" Grid.Column="2" VerticalAlignment="Bottom">
                 <Button Command="{x:Bind Chat.SendCommand}" Visibility="{x:Bind Chat.IsIdle, Mode=OneWay}" Height="44" Width="44"
                         Style="{StaticResource AccentButtonStyle}" ToolTipService.ToolTip="Send (Enter)" AutomationProperties.Name="Send">
                     <FontIcon Glyph="&#xE724;" FontSize="16" />
@@ -86,7 +131,7 @@
                     <FontIcon Glyph="&#xE71A;" FontSize="16" />
                 </Button>
             </Grid>
-            <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+            <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="8">
                 <ComboBox ItemsSource="{x:Bind Chat.Efforts}" SelectedIndex="{x:Bind Chat.EffortIndex, Mode=TwoWay}"
                           AutomationProperties.Name="Reasoning effort" MinWidth="130" />
                 <Button Command="{x:Bind Chat.RegenerateCommand}" AutomationProperties.Name="Regenerate">

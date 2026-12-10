@@ -10,6 +10,12 @@ public sealed class StoredMessage
 
     [JsonPropertyName("content")] public string Content { get; set; } = "";
 
+    /// <summary>The user's images, file names in the store's <c>images\</c> folder (<see cref="ConversationStore.SaveImage"/>),
+    /// shown before the text and sent before it.</summary>
+    [JsonPropertyName("images")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Images { get; set; }
+
     [JsonPropertyName("reasoning")] public string? Reasoning { get; set; }
 
     /// <summary>Seconds spent thinking, for "Thought for N s".</summary>

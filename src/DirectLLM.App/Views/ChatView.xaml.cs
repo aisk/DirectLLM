@@ -2,6 +2,9 @@ using DirectLLM.App.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using DirectLLM.App.Platform;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Streams;
 using Windows.System;
 
 namespace DirectLLM.App.Views;
@@ -66,6 +69,57 @@ public sealed partial class ChatView : UserControl
         if (((FrameworkElement)sender).Tag is MessageViewModel m)
         {
             Platform.ClipboardService.SetText(m.Text);
+        }
+    }
+
+    private void ChooseMmproj_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).Tag is MessageViewModel m)
+        {
+            Chat.ChooseMmprojCommand.Execute(m);
+        }
+    }
+
+    /// <summary>A pasted bitmap or image file is attached; text pastes as usual.</summary>
+    private async void InputBox_Paste(object sender, TextControlPasteEventArgs e)
+    {
+        DataPackageView content = Clipboard.GetContent();
+        if (!Chat.CanAttach)
+        {
+            return;
+        }
+        if (content.Contains(StandardDataFormats.Bitmap))
+        {
+            e.Handled = true;
+            try
+            {
+                RandomAccessStreamReference reference = await content.GetBitmapAsync();
+                using IRandomAccessStreamWithContentType stream = await reference.OpenReadAsync();
+                Chat.AddImage(await ImageClipboard.ToPngAsync(stream), ".png");
+            }
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or IOException)
+            {
+                Chat.AttachError = "Cannot read the pasted image: " + ex.Message;
+            }
+        }
+        else if (content.Contains(StandardDataFormats.StorageItems))
+        {
+            e.Handled = true;
+            foreach (Windows.Storage.IStorageItem item in await content.GetStorageItemsAsync())
+            {
+                if (item is Windows.Storage.StorageFile file &&
+                    ChatViewModel.ImageExtensions.Contains(file.FileType.ToLowerInvariant()))
+                {
+                    try
+                    {
+                        Chat.AddImage(await File.ReadAllBytesAsync(file.Path), file.FileType);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Chat.AttachError = $"Cannot read {file.Name}: {ex.Message}";
+                    }
+                }
+            }
         }
     }
 
