@@ -256,4 +256,39 @@ public class VisionGpuChatTests(GpuFixture gpu, ITestOutputHelper output)
         PlacementPlan cpu = Engine.Plan(model, options with { Device = ComputeDevice.Cpu }).Plan;
         Assert.False(cpu.VisionOnGpu);
     }
+
+    /// <summary>Re-asking about the same image reuses its KV and does not run the encoder again; a different image
+    /// of the same size (the same placeholder tokens) is encoded and prefilled from its first token.</summary>
+    [SkippableFact]
+    public void PrefixCacheReusesTheSameImageOnly()
+    {
+        gpu.Require();
+        using Engine engine = VisionChatTests.Load(ComputeDevice.Gpu);
+        using Session s = engine.CreateSession();
+        ImageData shapes = ImageData.Load(TestModels.DataFile("vision_shapes.png"));
+        ImageData other = ImageData.FromRgb(shapes.Width, shapes.Height, shapes.Rgb.Select(b => (byte)(255 - b)).ToArray());
+        const string question = "What colour is the circle? Answer with one word.";
+        string Answer(Prompt prompt)
+        {
+            string answer = string.Concat(s.Generate(prompt, SamplingOptions.Greedy,
+                new GenerationOptions { MaxTokens = 8, RenderSpecial = false }).Select(p => p.Text)).Trim();
+            output.WriteLine($"{answer} ({s.LastStats.PromptTokens} prompt tokens, {s.LastStats.ReusedTokens} reused)");
+            return answer;
+        }
+        Prompt first = s.BuildChatPrompt([ChatMessage.User(shapes, question)], ReasoningEffort.Off);
+        string a1 = Answer(first);
+        Assert.True(first.Media!.Spans[0].IsEncoded);
+
+        Prompt again = s.BuildChatPrompt([ChatMessage.User(shapes, question)], ReasoningEffort.Off);
+        MediaSpan span = again.Media!.Spans[0];
+        Assert.Equal(a1, Answer(again));
+        Assert.True(s.LastStats.ReusedTokens >= span.End, $"reused {s.LastStats.ReusedTokens}, the image ends at {span.End}");
+        Assert.False(span.IsEncoded, "the cached image ran through the encoder again");
+
+        Prompt changed = s.BuildChatPrompt([ChatMessage.User(other, question)], ReasoningEffort.Off);
+        Assert.Equal(again.ToArray(), changed.ToArray());
+        Answer(changed);
+        Assert.True(s.LastStats.ReusedTokens <= span.Start, $"reused {s.LastStats.ReusedTokens}, the image starts at {span.Start}");
+        Assert.True(changed.Media!.Spans[0].IsEncoded);
+    }
 }
