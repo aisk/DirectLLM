@@ -1,0 +1,291 @@
+# Long context: status and plan (2026-12-10)
+
+The question: how well does long context work today, per model family, and what should be done to make it good?
+
+This is static analysis. Other agents were using the GPU, so nothing was run except `dllm inspect` (GGUF headers) and `dllm plan` (no model load). Every speed figure is either a measurement already in the docs (cited) or an extrapolation from one, and is marked as such. The benchmarks that would replace the extrapolations are work items in the plan.
+
+Sources: `docs/design.md`, `docs/history.md`, `docs/reviews/dml-evaluation.md`, `docs/reviews/options-review.md`, `docs/research/qwen35.md`, `docs/research/qwen4-llamacpp.md`, `docs/research/qwen4-models.md`; the code under `src/DirectLLM` (`Model/KvCache.cs`, `Gpu/GpuBlocks.cs`, `Gpu/GpuQsaKvLayer.cs`, `Gpu/GpuKernels.cs`, `Gpu/Shaders/attn.hlsl`, `Runtime/Planning/PlacementSolver.cs`, `Runtime/ModelBuilder.cs`); llama.cpp and ds4 checkouts next to the repository.
+
+## Summary
+- **It works, up to the GGUF's context, and it is untested past 8K.** `--ctx` (default 4096) is clamped to `context_length` without a message. The longest tested contexts are 8K (Qwen3, GPU vs CPU prefill), 4K (llama.cpp parity) and 3K (Qwen4, QSA engaged). The longest measured runs are 8K (Qwen3-8B) and 11K (Qwen4).
+- **KV is fp16, allocated in full when the session is created, on the device of its layer.** Qwen3 costs 96-144 KiB per token. Qwen3.5 and Qwen4 cost 12-32 KiB per token, 5-7x less, because only one layer in four keeps KV.
+- **On Qwen3, decode slows down linearly with the context and the planner does not know it.** Qwen3-8B measured 67 → 45 tok/s from 1K to 8K. The fit gives about 21 tok/s at 32K. `dllm plan` prints 75.0 tok/s at every context.
+- **Long prefill is quadratic.** Qwen3-8B at 32K is estimated at about 7.5 minutes on the own kernel and 3-4 minutes with DirectML attention. Qwen4 stays near-linear thanks to QSA (328-364 tok/s measured at 11K).
+- **Three defects found by reading:**
+  1. The DirectML attention reservation of a Qwen4 plan is sized for the whole context, although DirectML only runs in the dense range (up to 2050 keys). At 32K that is 344 MiB, about 117 expert slots, for nothing (LC-1.1).
+  2. The decode estimate has no attention term, so `--context auto` as decided (10% decode rule) is vacuous on dense models (LC-1.2).
+  3. Dense decode attention uses one thread group per query head, so every K/V row is read once per head of its GQA group: 4x on Qwen3-8B, 8x on Qwen3-30B, Qwen3.5 and Qwen4. The batched sparse kernel already shares the rows (`attn_sparse_group.hlsl`, 0.8 → 4.3 TFLOPS). The dense paths do not (LC-2.1).
+- **Top work items:** a long-context benchmark matrix and correctness tests first; then the three fixes above; then an own tiled prefill attention kernel, q8 KV, on-demand KV and a disk prefix cache.
+
+## 1. Current support per model family
+
+### 1.1 What the GGUF allows and what DirectLLM allows
+`dllm inspect` on the test models (`d:\downloads`):
+
+| Model | Arch | `context_length` | Layers (with KV) | Heads q / kv x dim | RoPE |
+|---|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | `qwen3` | 40,960 | 28 (28) | 16 / 8 x 128 | full, base 1e6 |
+| Qwen3-8B Q4_K_M | `qwen3` | 40,960 | 36 (36) | 32 / 8 x 128 | full, base 1e6 |
+| Qwen3-30B-A3B Q4_K_M | `qwen3moe` | 40,960 | 48 (48) | 32 / 4 x 128 | full, base 1e6 |
+| Qwen3.5-0.8B Q8_0 | `qwen35` | 262,144 | 24 (6) | 8 / 2 x 256 | 64 of 256 dims, base 1e7 |
+| Qwen3.5-9B Q4_K_M | `qwen35` | 262,144 | 32 (8) | 16 / 4 x 256 | same |
+| Qwen3.5-35B-A3B Q4_K_M | `qwen35moe` | 262,144 | 40 (10) | 16 / 2 x 256 | same |
+| Qwen4-35B-A3B Q4_K_M | `qwen4exp` | 1,048,576 | 40 (10, QSA) | 16 / 2 x 256 | same |
+
+What the engine does with it:
+- `--ctx N`, default 4096 (`EngineOptions.ContextSize`). `ModelBuilder` clamps it to `[16, context_length]` silently (`ModelBuilder.cs:101`). `--context auto|max|N` is decided (`options-review.md` section 7) and not implemented.
+- Qwen3's 40,960 is 32,768 trained positions plus 8,192 of output. Nothing beyond the GGUF value is reachable: there is no RoPE scaling (no `rope.scaling.*` key is read, no YaRN).
+- A prompt longer than the context throws `ContextOverflowException`. Generation that fills the context stops with finish reason `length`. There is no context shift.
+- `Session.Sync` reuses the longest common prefix of the cached tokens. The server has one session, so a second conversation evicts the first.
+- A session allocates every layer's KV at full capacity when it is created (`KvCache` → `IAttentionBlock.CreateKvLayer(capacity)`). A 40K context costs its VRAM even for a 200-token chat.
+
+### 1.2 KV layout and bytes per token
+All families store K and V as fp16, one K buffer and one V buffer per layer, `[capacity x n_kv_head x head_dim]` each (`GpuKvLayer`, `CpuKvLayer`). Slot i holds position i. Rotated K is stored (RoPE is applied before the store), with round-to-nearest-even.
+
+Per layer and token: `KvDim x 4` bytes, where `KvDim = n_kv_head x head_dim`.
+
+| Model | KV per layer-token | KV per token | Constant state | KV + state at 4K | 32K | 131K | max |
+|---|---|---|---|---|---|---|---|
+| Qwen3-0.6B | 4 KiB | 112 KiB | - | 448 MiB | 3584 MiB | - | 4480 MiB (40,960) |
+| Qwen3-8B | 4 KiB | 144 KiB | - | 576 MiB | 4608 MiB | - | 5760 MiB |
+| Qwen3-30B-A3B | 2 KiB | 96 KiB | - | 384 MiB | 3072 MiB | - | 3840 MiB |
+| Qwen3.5-0.8B | 2 KiB | 12 KiB | 96 MiB | 144 MiB | 480 MiB | 1632 MiB | 3168 MiB (262,144) |
+| Qwen3.5-9B | 4 KiB | 32 KiB | 252 MiB | 380 MiB | 1276 MiB | 4348 MiB | 8444 MiB |
+| Qwen3.5-35B-A3B | 2 KiB | 20 KiB | 315 MiB | 395 MiB | 955 MiB | 2875 MiB | 5435 MiB |
+| Qwen4-35B-A3B | 2368 B | 23.1 KiB | 315 MiB | 408 MiB | 1055 MiB | 3275 MiB | 6235 MiB at 262K; 23.4 GiB at 1M |
+
+- The Qwen3 rows and the Qwen3.5-0.8B row are `dllm plan` output from today. The Qwen4 32K figure is too. The others are computed with the same formulas and checked against partial plans (the per-layer figures match).
+- **Constant state** is the Gated DeltaNet state: conv history plus delta state, fp32, about 1.07 MiB (0.8B) or 2.1 MiB (9B, 35B) per layer, times 5 (the live state and 4 checkpoints, `GpuDeltaNetStateLayer`). It does not grow with the context. `dllm plan` prints it inside the "KV" figure.
+- **Qwen4** adds the QSA indexer keys next to K/V (`GpuQsaKvLayer`): raw keys 128 dims fp16 (256 B per token) and pooled keys (one per 4 tokens, 64 B per token). That is 16% on top of K/V.
+- **Per 1K tokens of context:** Qwen3-8B 141 MiB, Qwen3-30B 94 MiB, Qwen3.5-35B 19.5 MiB, Qwen4-35B 22.6 MiB. The hybrid 35B models hold a token for a fifth of what Qwen3-30B pays.
+
+Context-sized scratch is small: the RoPE table and the QSA score buffers take the plan's scratch from 84 to 102 MiB (8B, 4K → 40K) and from 178 to 240 MiB (Qwen4, 4K → 131K).
+
+### 1.3 Where KV lives
+- **Each layer's KV is on the device that runs the layer** (`IKvLayer`). GPU layers keep it in VRAM, CPU layers in host RAM (`NativeBuffer`, fp16 too). So "KV in RAM for CPU layers" already exists. Placement is static: no KV moves between devices during a session.
+- **Prefill stream** (Qwen3 dense, partial offload): the KV of a streamed CPU layer stays in host RAM. Each streamed batch copies the prefix `[0, pos0)` into one VRAM KV buffer of the context size (55 MiB reserved at 4K and 167 MiB at 32K for 8B). At 32K positions that copy is about 128 MiB per layer and batch.
+- **One buffer per K and per V.** The largest single buffer is 1 GiB (Qwen4 at 1M) or 512 MiB (Qwen3.5-9B at 262K). Both are under the 4 GiB limit of a raw buffer view. Windows places buffers whole, and buffers of 1.5 GiB and more were demoted to system memory when other programs held VRAM (`design.md`, expert pages). KV buffers stay below that size today.
+- **VRAM budget check.** A KV cache that cannot be allocated when a session is created releases expert-cache pages one at a time and retries (`Transformer.CreateKvCache`).
+- Not verified here: whether the plan's RAM figure counts the KV of CPU layers (LC-0.4).
+
+### 1.4 How the planner trades KV against the expert cache
+KV is reserved first, for `Sessions` sessions at the full context. The expert cache gets what is left. So context is paid in expert slots:
+
+| Qwen3-30B-A3B (slot 2988 KiB) | 4096 | 16384 | 32768 | 40960 |
+|---|---|---|---|---|
+| KV | 384 MiB | 1536 MiB | 3072 MiB | 3840 MiB |
+| Expert slots | 4138 | 3685 | 3259 | 2995 |
+| Est. decode hit rate | 99% | 98% | 97% | 96% |
+| Est. decode | 72.8 tok/s | 68.3 | 63.1 | 59.5 |
+| DirectML attention | 256 rows, 150 MiB | 128 rows, 304 MiB | off (334 MiB short) | off (417 MiB short) |
+
+`dllm plan` today, 13.9 GiB usable (another process held about 2 GiB). `options-review.md` has the idle-machine pair: 4047 slots / 72.0 tok/s at 4096 against 3172 slots / 61.9 tok/s at 32768.
+
+- On Qwen3-30B, 1K tokens of context cost 32 expert slots.
+- On Qwen4 (slot 3016 KiB), 1K tokens cost 7.7 slots. The one clean Qwen4 plan of today (32K, 13.1 GiB usable): 2878 slots, hit rate 89%, KV 1055 MiB, DirectML attention 344 MiB, est. 43.9 tok/s. The default at 4096 on an idle machine is 3490 slots (`design.md`).
+- Dense models pay nothing while the KV fits: Qwen3-8B at 40,960 plans 36/36 layers with 12.0 GiB of 13.9 in use (weights 4602, KV 5760, DirectML 1508 MiB).
+- **The estimate ignores attention.** The cost model is weights / bandwidth + kernels + syncs. It has no term for the KV read by decode attention, so the estimate of a dense model is the same at every context (75.0 tok/s for 8B from 4K to 40K), and a MoE model's only moves through its slots. Section 2.1 shows the real curve.
+- **Defect: Qwen4's DirectML reservation.** `PlacementSolver.DmlAttentionReserve` and `HardwareInfo.WithDmlAttention` size the temporary for `KeyBucket(contextSize)`. A QSA layer only runs dense attention below position 2051 (`GpuQsaIndexer`: `pos0 + n - 1 < SparseFrom`), so its largest DirectML pass has about 2.5K keys. At 32K the plan reserves 344 MiB (128 rows) where about 40 MiB would do. At 131K the plan says "needs 810 MiB at the smallest row cap" and turns DirectML attention off, although the dense range would fit in a few dozen MiB.
+
+### 1.5 What is tested
+| Test | Length |
+|---|---|
+| llama.cpp parity, Qwen3-8B, own and DirectML attention | `-c 4096` |
+| Qwen3 prefill, GPU vs CPU (slow) | 8K |
+| Qwen4 tiny-wide, GPU vs CPU, QSA engaged | 2560 |
+| Qwen4-35B against llama.cpp, QSA engaged | 3072 |
+| Measured runs | 8B to 8K; Qwen4 to 11K |
+
+Nothing checks correctness or speed at 16K or beyond, on any family. DirectML's coarser key buckets (1024 past 8K, 2048 past 16K) and its fp16 arithmetic have never run at those lengths under a test.
+
+## 2. Behaviour as the context grows
+
+### 2.1 Decode
+**Kernel.** `attn.hlsl` with `attn_combine.hlsl`: flash-decoding split-K. In decode the key range is cut into chunks of 128 slots, one thread group per (query head, chunk), online softmax per group, then a merge. So split-K for long KV is already there. Work is O(context) per token and layer.
+
+**Measured, Qwen3-8B, all on the GPU** (`dml-evaluation.md`, decode after prompts of 1016 / 1980 / 3966 / 7888 tokens): 67 / 63 / 55 / 45 tok/s, against 73-74 tok/s on a short prompt.
+
+**Fit.** `t = 13.5 ms + 1.06 ms x (context / 1K)` reproduces all five points within 2 tok/s. That is 29 µs per layer per 1K keys.
+
+**Why it is that slow.** At 8K the kernel reads 1.15 GiB of KV per token in 8.7 ms: 130 GB/s, against 450-500 GB/s for the matvec kernels. One group per query head means each K/V row is read by all 4 heads of its GQA group. Counting those repeats, the kernel is already at the card's bandwidth. This is a hypothesis from the numbers (the Infinity Cache may absorb part of the repeats); LC-0.3 checks it.
+
+**Extrapolation** (same coefficient per layer; the q dimension is 4096 for every model here):
+
+| Model | Base | 8K | 16K | 32K | 131K | 262K | Basis |
+|---|---|---|---|---|---|---|---|
+| Qwen3-8B | 74 | 45 (measured) | 32 | 21 | - | - | fit above |
+| Qwen3-30B-A3B | 70 | 39 | 27 | 17 | - | - | 48 layers x 29 µs; measured anchor: 39-41 at 4K on a shared machine, so this may be optimistic |
+| Qwen3.5-35B-A3B | 46 | 42 | 38 | 32 | 17 | 10 | 10 layers x 29 µs |
+| Qwen4-35B-A3B | 50-52 | 40 at 11K (measured) | flat | flat | flat | flat, +0.4 ms per token | below |
+
+- **Qwen3.5:** 10 attention layers instead of 40-48, so the slope is a quarter of Qwen3's. Still linear: 262K would decode at about 10 tok/s.
+- **Qwen4:** past position 2050 each token reads at most 2051 K/V rows per QSA layer, whatever the context. By the coefficient above that is about 0.6 ms per token in total. The part that grows is pool scoring: one 256-byte pooled key per 4 tokens, so 16 MiB per layer at 262K and 64 MiB at 1M. That is about 0.4 ms and 1.6 ms per token at VRAM bandwidth, plus a radix select over 65K or 262K pools.
+- **Qwen4's measured drop is not explained by that.** 50-52 → 40 tok/s at 11K is 5-6 ms per token, ten times the K/V bytes. Candidates: the extra dispatches of the sparse path per QSA layer (query, score, select, sparse attention, combine), and the expert cache's state after a long prefill (the measurement decoded 64 tokens). LC-0.3 profiles it. If the cost is constant, Qwen4 decodes at about 40 tok/s from 2K to 1M.
+
+**CPU layers.** A CPU layer reads its KV at host bandwidth (34 GB/s calibrated). For Qwen3-8B at 32K that is 128 MiB, about 3.8 ms, per CPU layer and token. A partial offload therefore degrades faster with context than the GPU figures above. Unmeasured.
+
+### 2.2 Prefill
+**Own kernel.** The same split-K kernel, with a batch sliced so a pass stays under 2^25 query-key pairs (TDR and desktop smoothness). It runs at about 0.8 TFLOPS in long prefill. At 8K it costs 42 ms per layer per 256-token chunk, more than the layer's GEMMs.
+
+**DirectML MultiheadAttention** (`--dml-attention auto`, the default): about 2 TFLOPS, computing the whole masked rectangle. Thresholds: at least 64 query rows and 1536 keys; key buckets of 512 from 2048 (1024 past 8K, 2048 past 16K); row cap 256, stepping down to 128 and 64 when VRAM is short; off when the reservation would cost a layer, the head, resident experts, or more than 2% of a cache's decode estimate.
+
+**The reservation grows with the context:** rows x context. 8B: 158 MiB at 4K, 608 MiB at 16K, 1208 MiB at 32K, 1508 MiB at 40K. Qwen3.5-0.8B at 262K: 2853 MiB, more than three times the model's weights. Qwen3-30B loses DirectML attention from 32K, and every polluted plan of today (partial offloads) ran without it.
+
+**Measured, Qwen3-8B, prompt tok/s** (`dml-evaluation.md`): own 505 / 440 / 335 / 227 at 1K / 2K / 4K / 8K; DirectML 505 / 488 / 478 / 382 (later run: 401 / 335 at 8K).
+
+**Fit.** `time(N) = N / 520 + a x N²` with `a = 3.6e-7 s` (own) and `1.0-1.5e-7 s` (DirectML). It gives 208 tok/s (own) and 320-400 (DirectML) at 8K, matching the measurements.
+
+**Extrapolation** (whole-prompt time and average tok/s):
+
+| Model, prompt | Own kernel | DirectML | An own kernel at 8 TFLOPS |
+|---|---|---|---|
+| Qwen3-8B, 16K | 128 s, 128 tok/s | 58-72 s, 230-280 | 42 s, 390 |
+| Qwen3-8B, 32K | 450 s, 73 tok/s | 170-225 s, 145-195 | 106 s, 310 |
+| Qwen3-30B-A3B, 32K (base 220 tok/s, 48 layers) | 660 s, 49 tok/s | 290-360 s (not planned today: the reservation does not fit) | 200 s |
+| Qwen3.5-35B-A3B, 32K (base 135 tok/s, 10 layers) | 350 s, 94 tok/s | 280 s, 117 | 255 s |
+| Qwen3.5-35B-A3B, 131K | 45 min, 49 tok/s | 26 min (needs a 0.8-2.9 GiB temporary) | 19 min |
+| Qwen3.5-35B-A3B, 262K | 2.4 h | 72 min | 45 min |
+| Qwen4-35B-A3B, 131K | about 6-7 min, near-linear | not used past 2050 keys | - |
+
+- **Qwen4** measured 328-364 tok/s on 4.4K-11K prompts, with sparse attention at 0.68 s of a 10.8K prompt (4.3 TFLOPS). Long prefill is bound by expert uploads (`moe.resolve`), not by attention. Pool scoring is the only quadratic term: about 1280 x N² flops, 5 s at 131K, 22 s at 262K, 6 minutes at 1M (on a 50-minute prompt).
+- **Qwen3.5** has the long trained context but dense attention, so it is the family where the prefill kernel matters most.
+
+**Other prefill limits:**
+- **Qwen3.5 and Qwen4 have no chunked prefill kernel.** The DeltaNet recurrence runs sequentially within a batch (about 10% of prefill GPU time on 0.8B).
+- **Qwen3.5 and Qwen4 have no prefill stream.** In a partial offload their CPU layers prefill on the CPU (a Qwen3-8B layer is about 1 ms per token there). A long prompt on a small card is CPU-bound.
+- **Recurrent state cannot drop tokens.** A hybrid session returns only to 0, its position, or one of 4 checkpoints. An edit early in a long conversation re-evaluates from the checkpoint before it, possibly from 0.
+- **Qwen4 at 11K:** the n-gram rows cost 2.2 s on a cold page cache, 28 ms warm (`history.md`).
+
+## 3. Candidate optimizations
+Gains marked "est." come from the fits above. Every one of them is to be re-measured with the matrix of LC-0.1.
+
+### 3.1 GQA-grouped decode attention
+- **What:** one group per (KV head, chunk) instead of per (query head, chunk): stage each K/V row once in groupshared memory as fp16 and score it for the 4 or 8 query heads of its group. `attn_sparse_group.hlsl` does this for sparse batches. Port it to the contiguous range and to decode.
+- **Gain (est.):** up to 4x (Qwen3-8B) or 8x (30B, Qwen3.5) fewer KV bytes per token. If the bandwidth hypothesis holds, 8B at 32K goes from about 21 to 40 tok/s and Qwen3.5-35B at 131K from 17 to 35.
+- **Cost:** one kernel and its variants (HD 128 / 256), about the size of the sparse grouped kernel. Decode has few groups, so chunking must keep the GPU busy (the present kernel uses 128-key chunks for that reason).
+- **Risk:** low. The summation order changes, so parity tolerances apply, not bitwise equality. Short contexts are latency-bound (24-39 µs per layer) and must not regress.
+
+### 3.2 Own tiled prefill attention
+- **What:** the dense causal version of the grouped kernel for batches: K/V tiles staged once per KV head, Q tiles in registers, causal tiles skipped. Already listed under "Next" in `design.md`.
+- **Gain (est.):** the sparse grouped kernel reaches 4.3 TFLOPS against DirectML's 2 and the own dense kernel's 0.8. At 4-8 TFLOPS: 2-4x over DirectML on the attention part, 8B at 32K from 73 (own) or 145-195 (DirectML) to about 300 tok/s.
+- **It also removes:** the VRAM reservation (1.2 GiB for 8B at 32K, 2.9 GiB for Qwen3.5 at 262K), the shape buckets and their first-use cost, the zeroing of padded keys, the fp16 rounding of Q and the output, and the cases where the plan drops DirectML (30B from 32K, every partial offload). It is the precondition for quantized KV (3.3).
+- **Cost:** the largest kernel item here. DirectML attention stays as a fallback and as the baseline to beat.
+- **Risk:** medium. Shader codegen is fragile on this card (`history.md`), and the kernel must win at every (rows, keys) point of the `dmlsweep` table before it replaces DirectML.
+
+### 3.3 KV quantization (llama.cpp `-ctk` / `-ctv`)
+- **What:** store K and V as int8 with one scale per (token, KV head) row, written by the store kernels, read by the attention kernels. This is simpler than GGUF's Q8_0 blocks of 32 and costs 8.1 bits per value instead of 16. llama.cpp offers `f16`, `q8_0`, `q4_0` and others for each of K and V (`common/arg.cpp`, `--cache-type-k`, `--cache-type-v`).
+- **Gain:** KV VRAM halves. Qwen3-8B at 40K: 5760 → about 2900 MiB. Qwen3-30B at 32K: 3072 → 1550 MiB, which is 510 expert slots and room for prefill attention scratch. Qwen4 at 262K: 5920 → 3000 MiB, about 930 slots. If decode attention is bandwidth-bound, its time halves as well, on top of 3.1.
+- **q4:** a quarter of the bytes, with a visible quality cost in llama.cpp user reports, K being more sensitive than V. Only worth a look as "V q4, K q8" after q8 is in and measured.
+- **Cost:** variants of `qk_norm_rope`, the gated and QSA stores, the attention kernels, the CPU attention, the prefill stream's KV copy, and the planner's KV formula. One flag: `--kv-type f16|q8`.
+- **Conflict with DirectML attention:** MHA reads fp16 tensors. An int8 KV would need a Dequantize into a temporary, which DirectML does at about 24 GB/s. So q8 KV needs 3.2 first, or DirectML attention is off when it is on.
+- **Risk:** medium. Parity against llama.cpp is defined with an fp16 cache, so the gate is a KL increase against the engine's own fp16 KV (and a needle test), plus one comparison against llama.cpp with `-ctk q8_0 -ctv q8_0`.
+
+### 3.4 On-demand (paged) KV
+- **What:** allocate KV as the conversation grows instead of at session creation. Two mechanisms to evaluate:
+  - reserved (tiled) buffers: one virtual buffer per K and V, physical tiles mapped from a heap pool as positions are written. The kernels bind the same buffer, so no shader changes.
+  - pages bound as separate buffers, like the expert cache's page table. This needs kernel changes.
+- **Gain:** `--context` stops costing VRAM up front. The context can default to the model's maximum, and the expert cache keeps the VRAM until the conversation needs it: at 4K of use, a 262K Qwen3.5-35B session holds 395 MiB instead of 5.4 GiB. The governor already drops expert pages (`GpuExpertCache.DropPage`) and can trade them for KV tiles at step boundaries.
+- **Cost:** medium to high: the allocator, the governor rule, the planner (plan for a typical fill, state the worst case), and device-loss and truncate paths.
+- **Risk:** reserved buffers under DirectML bindings and under Windows' demotion are unknown; a spike decides between the two mechanisms. Growth during decode must not stall a token.
+
+### 3.5 Tiered KV for Qwen4 (VRAM hot, RAM cold)
+- **What:** QSA reads at most 2051 K/V rows per token and layer. So K/V past a hot window can live in host RAM, with only the pooled indexer keys (64 B per token and layer) kept in VRAM for scoring, and selected cold rows uploaded on demand into a row cache. The raw indexer keys (256 B per token, read only to rebuild pools after a truncate) can go to host RAM at once.
+- **Gain:** this is what makes the 1M context reachable on a 16 GB card: K/V at 1M is 20 GiB, the pooled keys 640 MiB. Moving the raw keys alone saves 10% of Qwen4's KV VRAM.
+- **Cost:** high. A selected-row cache with a GPU-side map (the expert cache's design applied to KV rows), uploads of up to 4 MiB per layer and token when nothing hits, and prefill handling.
+- **Risk:** high; selection locality is unknown. Measure the reuse of selected pools between consecutive tokens first (LC-0.3 can log it).
+
+### 3.6 Prefill for partial offloads of hybrid models
+- **What:** the two known limits: a chunked DeltaNet prefill kernel (the chunk-parallel form of the delta rule), and the prefill stream for Qwen3.5 and Qwen4 (or prefill-only VRAM use for their CPU layers).
+- **Gain:** the DeltaNet part is about 10% of prefill GPU time on 0.8B. The stream is the large one for small cards: Qwen3-8B at `--hog 12` went from 51 to 411 prefill tok/s with it.
+- **Cost:** medium (kernel) and high (stream for bodies and wrappers, recurrent state readback).
+- **Risk:** medium; the recurrence order changes results slightly, so parity gates apply.
+
+### 3.7 RoPE scaling (YaRN) for Qwen3 beyond 32K
+- **What:** the Qwen3 model cards give 32,768 native and 131,072 with YaRN for the larger models, with the llama.cpp flags `--rope-scaling yarn --rope-scale 4 --yarn-orig-ctx 32768` (to be re-checked against the card when this is picked up). llama.cpp's `rope_yarn` (`ggml-cpu/ops.cpp`) interpolates each frequency between the extrapolated and the scaled angle with a ramp over the dimensions, and multiplies cos/sin by `1 + 0.1 ln(scale)`.
+- **Cost:** low. RoPE cos/sin already come from a CPU-built table, so it is a table change plus the flags and reading `rope.scaling.*`.
+- **Gain:** small on this hardware. Qwen3-8B at 131K needs 18.4 GiB of fp16 KV and would decode at about 6 tok/s with today's kernel. Static YaRN also changes short-context behaviour, so it must be opt-in.
+- **Verdict:** last. Qwen3.5 and Qwen4 are the long-context models (262K and 1M native, a fifth of the KV per token).
+
+### 3.8 Prefix caching: session snapshots and a disk cache (ds4)
+- **ds4** (`ds4_kvstore.h`, `docs/SERVER.md`): `--kv-disk-dir` with a space budget (default 4096 MB). A file is named by the SHA-1 of the rendered byte prefix and holds the tokens and the model state. The server tries the live token prefix first, then compatible prefixes on disk, then prefills the suffix. Files are written when a slot goes cold, at intervals while a conversation continues, on eviction and on shutdown. Eviction weighs hits with a 6-hour half-life. Token-boundary trim and align options avoid saving fragile boundaries.
+- **Why it fits DirectLLM:** the server has one session, so an agent that alternates between two conversations prefills each one again on every switch. And a hybrid model cannot rewind (4 checkpoints), so an edit in a long conversation can cost a full prefill.
+- **Payload** is KV per token (section 1.2) plus one copy of the recurrent state:
+
+  | Model | 32K-token snapshot | Read at 562 MB/s (SATA) | Prefill it replaces (est.) |
+  |---|---|---|---|
+  | Qwen3-8B | 4.6 GiB | 8 s | 3-7.5 min |
+  | Qwen3.5-35B-A3B | 700 MiB | 1.3 s | 5-6 min |
+  | Qwen4-35B-A3B | 800 MiB | 1.5 s | 1.5 min |
+
+- **Steps:** (1) `Session.Save` / `Restore` (KV rows `[0, length)`, recurrent state, QSA keys, tokens; VRAM readback at about 14 GB/s); (2) parking sessions in host RAM so the server keeps N conversations; (3) the disk store with ds4's naming and budget.
+- **Cost:** medium for each step. **Risk:** low for correctness (a restored state is bitwise the saved one). Files hold prompt text, so the directory is private data. With q8 KV (3.3) the files halve.
+
+### 3.9 Sliding window and sparse options
+- **Context shift for Qwen3** (keep the system prompt, drop the oldest turns, continue): RoPE is relative, so the kept K rows can be re-rotated by the shift with one small kernel, as llama.cpp's K-shift does. The kept V and K contents were computed with the dropped tokens in view, so the result is an approximation, the same one llama.cpp makes. Useful for the server's `length` case. Low cost, opt-in.
+- **Hybrid models cannot shift:** the DeltaNet state cannot forget tokens, and QSA pools are fixed groups of 4 positions. Their answer is the larger native context.
+- **Sparse attention for dense models** (a QSA-style top-k over Qwen3 or Qwen3.5 keys, or a window with attention sinks): it changes the model's output with no reference to judge it against. Not recommended.
+
+### 3.10 `--context auto`
+- **Decided rule:** the largest context whose estimated decode stays within 10% of the estimate at 4096, never below 4096, capped at the trained length.
+- **Problems found:**
+  - The estimate has no attention term (1.4), so on dense models the rule always returns the maximum, and on MoE models it only sees the slots.
+  - The DirectML reservation grows with the context (2.2) and is taken "from what is left", so a larger context silently costs prefill speed.
+  - KV is allocated up front, so the choice is a real VRAM cost at load.
+- **Proposal:**
+  - v1 (with LC-1.2): keep the rule, with the estimate taken at a stated fill (decode at 50% of the context) and printed for 0%, 50% and 100%. Print the effective context and what it cost ("context 32768: KV 3072 MiB = 990 expert slots").
+  - v2 (with 3.4): `auto` is the model's maximum, allocated on demand; the rule moves to run time (the governor trades expert pages for KV tiles).
+
+### 3.11 Planner modelling of decode and prefill cost against context
+- **What:** add `attention layers x (c0 + c1 x keys)` to the decode estimate, with `c1` measured by `dllm calibrate` (one decode pass at 4K keys) and the CPU's coefficient for CPU layers. Add a prefill estimate for a full-context prompt (GEMM rate + the quadratic attention term of the chosen kernel).
+- **Gain:** honest numbers in `dllm plan`; a working `--context auto`; a DirectML reservation rule that can weigh minutes of prefill against a percent of decode (today's 2% rule turns DirectML attention off on Qwen3-30B at 32K, where it would save an estimated 5 minutes per full prompt for about 110 slots).
+- **Cost:** low. **Risk:** low; the estimate tolerance tests need new expectations.
+
+### 3.12 Long-context correctness tests
+- **Self-consistency at length:** own kernel vs DirectML vs CPU, chunk by chunk (`PairedEval`, which avoids holding the logits), at 16K and 32K on Qwen3-0.6B and 8B, and at 32K and 131K on Qwen3.5-0.8B.
+- **DirectML's fp16 arithmetic is the specific concern.** With 32K keys a uniform attention weight is 3e-5, below fp16's smallest normal number (6.1e-5), and a sum accumulated in fp16 stops absorbing terms below 2^-11 of its value. Parity at 4K is unchanged (95.19% against 95.24% top-1), but nothing shows what MHA does at 16K-262K keys. This test decides whether DirectML attention needs a key cap.
+- **llama.cpp parity at 32K:** `llama-perplexity -c 32768 --kl-divergence-base` on Qwen3-0.6B (cheap on the CPU) and once on 8B. A 32K chunk scores 16K positions, about 5 GB of base file at Qwen3's vocabulary, so compare a slice or keep the file out of the repository.
+- **Needle in a haystack:** a fact ("the code for X is 73914") planted at 5 / 25 / 50 / 75 / 95% depth of the long corpus, greedy decode, contexts 4K / 16K / 32K (all), 131K (hybrids). Report the pass rate per (model, context, depth, mode). It is the only test that exercises what QSA's top-512 selection and the DeltaNet layers are for, and it is the acceptance test for q8 KV and for any new attention kernel.
+- **Rewind at length:** truncate and edit at 16K on a hybrid model (checkpoint behaviour), and a session restore once 3.8 exists.
+
+## 4. Phased plan
+Items are sized for one agent each. "Gate" is what must hold before the item counts as done.
+
+### Phase 0: measure (no behaviour change)
+| Id | Item | Output / gate |
+|---|---|---|
+| LC-0.1 | **Benchmark matrix.** Hidden `dllm dev ctxbench`: one ascending pass per model that prefills to each fill point, records per-chunk prefill time (so the quadratic term shows), decodes 64 tokens there, and continues. Fill points 1K, 2K, 4K, 8K, 16K, 32K, and 64K, 131K, 262K for the hybrids. Modes: DirectML attention auto and off. Columns: prefill tok/s per chunk and average, decode tok/s, `DLLM_PROFILE` shares (attention, GEMM, `moe.resolve`, QSA), VRAM, expert hits. Models: Qwen3-8B, Qwen3-30B-A3B, Qwen3.5-9B, Qwen3.5-35B-A3B, Qwen4-35B-A3B | `docs/reviews/long-context-bench.md` with the model x context x prefill/decode table, replacing the extrapolations of section 2. Needs an idle GPU; a full run is about an hour |
+| LC-0.2 | **Correctness at length** (3.12): `PairedEval` own vs DirectML vs CPU at 16K and 32K; llama.cpp parity on 0.6B at 32K; the needle harness as slow tests | The tests exist and pass, or the failing mode is documented with numbers |
+| LC-0.3 | **Two profiles.** (a) 8B decode attention at 8K: bytes read against time, to confirm the GQA duplication. (b) Qwen4 decode at 11K and 32K: where the 5-6 ms go, and how many selected pools repeat between consecutive tokens | A paragraph each in the bench document; go / no-go input for LC-2.1 and LC-3.3 |
+| LC-0.4 | **Plan audit at long context:** `dllm plan` for the seven models at 4K / 32K / max on an idle machine, checked against section 1.2; confirm the RAM figure counts CPU-layer KV | The table of 1.4 completed for every model |
+
+### Phase 1: cheap fixes
+| Id | Item | Gate |
+|---|---|---|
+| LC-1.1 | **Cap the DirectML reservation at the dense range for QSA models** (`DmlAttentionReserve`, `WithDmlAttention`, the `KeyCapacity` passed in `ModelBuilder`): keys = min(context, `SparseFrom` rounded to its bucket) | Qwen4 plans at 32K and 131K keep DirectML attention with a reservation under 64 MiB; the freed VRAM shows as expert slots |
+| LC-1.2 | **Attention in the cost model** (3.11): calibrated coefficient, decode estimate at 0 / 50 / 100% fill, a prefill estimate for a full prompt, both printed by `dllm plan` | Estimates within 15% of LC-0.1 at 8K and 32K |
+| LC-1.3 | **`--context auto|max|N`** (options-review item 6) on the new estimate; print the effective context and its cost; no silent clamp | Plan diffs on the seven test models reviewed |
+| LC-1.4 | **DirectML reservation rule at long context:** weigh estimated prefill time saved against decode lost (like the prefill-stream rule), and cap the keys DirectML is used for when LC-0.2 finds an fp16 limit | Qwen3-30B at 32K plans DirectML attention, or the plan states why not with both numbers |
+
+### Phase 2: kernels
+| Id | Item | Gate |
+|---|---|---|
+| LC-2.1 | **GQA-grouped decode attention** (3.1) | At least 2x less attention time per token at 8K and 32K on 8B and 30B; no regression at short context; parity unchanged |
+| LC-2.2 | **Own tiled prefill attention** (3.2) | Faster than DirectML at every point of the `dmlsweep` table from 1K keys; then DirectML attention becomes the fallback and its reservation is no longer planned by default |
+| LC-2.3 | **Chunked DeltaNet prefill kernel** (3.6) | Prefill parity; the recurrence share of prefill GPU time halves |
+
+### Phase 3: memory
+| Id | Item | Gate |
+|---|---|---|
+| LC-3.1 | **q8 KV** (3.3), `--kv-type f16|q8`, own kernels only (after LC-2.2) | KL against the fp16-KV run below the own-vs-DirectML level; needle pass rate unchanged; KV bytes halve in `dllm plan` |
+| LC-3.2 | **On-demand KV** (3.4): a spike on reserved buffers first, then the allocator and the governor rule; `--context auto` v2 | A 262K session of Qwen3.5-35B starts with under 500 MiB of KV and reaches 32K without a stall over one token time |
+| LC-3.3 | **Qwen4 tiered KV** (3.5): raw indexer keys to host RAM first; the cold K/V tier only if LC-0.3 shows selection locality | Qwen4 at 262K keeps at least 3000 expert slots; a design note for 1M |
+| LC-3.4 | **Prefill stream for hybrid models** (3.6) | Partial-offload prefill of Qwen3.5-9B at 8K several times faster than the CPU layers |
+
+### Phase 4: sessions
+| Id | Item | Gate |
+|---|---|---|
+| LC-4.1 | **Session save / restore** and RAM parking of N server conversations (3.8) | A restored session continues bitwise like the original; switching conversations costs a copy, not a prefill |
+| LC-4.2 | **Disk prefix cache** with ds4's naming, budget and eviction | A restarted server resumes a 32K conversation of Qwen3.5-35B in seconds |
+| LC-4.3 | **Optional, Qwen3 only:** context shift (K re-rotation) and YaRN (3.7, 3.9), both opt-in | Parity against llama.cpp with the same flags |
+
+Order of value on the dev machine: LC-0.1 and LC-0.2 (without them every number in this document is a fit), LC-1.1 (a few lines, frees slots today), LC-1.2 with LC-1.3, LC-2.1, LC-2.2, LC-4.1, LC-3.1, LC-3.2.
