@@ -248,11 +248,18 @@ public sealed partial class ChatViewModel : ObservableObject
         var reasoning = new StringBuilder();
         var sinceFlush = Stopwatch.StartNew();
         long? thinkStart = null;
+        long? firstPiece = null;
+        int pieces = 0;
         void Flush()
         {
             answer.Text = text.ToString();
             answer.Reasoning = reasoning.ToString();
             sinceFlush.Restart();
+            if (firstPiece is { } t0 && pieces > 1 && Stopwatch.GetElapsedTime(t0).TotalSeconds is > 0.25 and var s)
+            {
+                // A piece is about one token; the finished answer reports the exact figure.
+                _shell.Status.ReportSpeed((pieces - 1) / s, live: true);
+            }
         }
         try
         {
@@ -271,6 +278,8 @@ public sealed partial class ChatViewModel : ObservableObject
                         break;
                     case ChatEvent.Piece piece:
                         answer.Progress = null;
+                        firstPiece ??= Stopwatch.GetTimestamp();
+                        pieces++;
                         if (piece.IsReasoning)
                         {
                             if (thinkStart is null)
@@ -297,6 +306,7 @@ public sealed partial class ChatViewModel : ObservableObject
                         break;
                     case ChatEvent.Finished f:
                         answer.Stats = StatsText(f.Stats, f.Stopped);
+                        _shell.Status.ReportSpeed(f.Stats.DecodeTokensPerSecond, live: false);
                         if (!f.Stopped && _shell.ModelPath is { } path)
                         {
                             _shell.RecordSpeed(path, f.Stats.DecodeTokensPerSecond);

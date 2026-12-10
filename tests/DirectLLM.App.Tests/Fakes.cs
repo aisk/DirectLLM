@@ -35,6 +35,39 @@ internal sealed class FakeEngineHost : IEngineHost
 
     public void Raise() => Changed?.Invoke();
 
+    public Func<string, EngineOptions>? OptionsFor { get; set; }
+
+    public int Pending { get; set; }
+
+    public MemoryReading Memory { get; set; } = new() { RamAvailable = 8UL << 30, RamTotal = 32UL << 30 };
+
+    public MemoryReading ReadMemory() => Memory;
+
+    public event Action<Runtime.Memory.MemoryEvent>? MemoryEvent;
+
+    public void RaiseMemoryEvent(Runtime.Memory.MemoryEvent e) => MemoryEvent?.Invoke(e);
+
+    public int Calibrations { get; private set; }
+
+    /// <summary>What <see cref="CalibrateAsync"/> waits for before it completes (null: completes at once).</summary>
+    public TaskCompletionSource<bool>? Calibration { get; set; }
+
+    public async Task<bool> CalibrateAsync(CancellationToken ct = default)
+    {
+        Calibrations++;
+        State = HostState.Calibrating;
+        Raise();
+        try
+        {
+            return Calibration is { } c ? await c.Task : true;
+        }
+        finally
+        {
+            State = ModelPath is null ? HostState.NoModel : HostState.Unloaded;
+            Raise();
+        }
+    }
+
     public Task UseAsync(string? path)
     {
         ModelPath = path;
@@ -135,6 +168,77 @@ internal sealed class FakeDialogs : IDialogs
     public Task<bool> ConfirmAsync(string title, string message, string primary) => Task.FromResult(Confirm);
 
     public Task<string?> PromptAsync(string title, string initial) => Task.FromResult(Prompt);
+
+    public string? PickedFolder { get; set; }
+
+    public Task<string?> PickFolderAsync() => Task.FromResult(PickedFolder);
+
+    public List<string[]> FilePicks { get; } = [];
+
+    public Task<string?> PickFileAsync(params string[] extensions)
+    {
+        FilePicks.Add(extensions);
+        return Task.FromResult(PickedFile);
+    }
+
+    public List<string> OpenedFolders { get; } = [];
+
+    public void OpenFolder(string path) => OpenedFolders.Add(path);
+}
+
+/// <summary>Reversible "encryption" for tests.</summary>
+internal sealed class FakeSecrets : ISecrets
+{
+    public string Protect(string secret) => "p:" + secret;
+
+    public string? Unprotect(string protectedText) => protectedText.StartsWith("p:", StringComparison.Ordinal) ? protectedText[2..] : null;
+}
+
+internal sealed class FakeClipboard : IClipboard
+{
+    public string? Text { get; private set; }
+
+    public void SetText(string text) => Text = text;
+}
+
+internal sealed class FakeServer : IServerControl
+{
+    public bool IsRunning { get; private set; }
+    public int Port { get; private set; }
+    public string? Endpoint => IsRunning ? HostedServer.EndpointFor(Port) : null;
+    public string? Error { get; set; }
+    public string? ApiKey { get; private set; }
+    public event Action? Changed;
+
+    /// <summary>A start on this port fails as if it were in use.</summary>
+    public int? BusyPort { get; set; }
+
+    public int Starts { get; private set; }
+
+    public Task<bool> StartAsync(int port, string? apiKey, Action<string>? log = null)
+    {
+        Starts++;
+        if (port == BusyPort)
+        {
+            IsRunning = false;
+            Error = $"Port {port} is in use. Choose another in Settings.";
+            Changed?.Invoke();
+            return Task.FromResult(false);
+        }
+        IsRunning = true;
+        Port = port;
+        ApiKey = apiKey;
+        Error = null;
+        Changed?.Invoke();
+        return Task.FromResult(true);
+    }
+
+    public Task StopAsync()
+    {
+        IsRunning = false;
+        Changed?.Invoke();
+        return Task.CompletedTask;
+    }
 }
 
 /// <summary>A temporary data folder, deleted at the end of the test.</summary>

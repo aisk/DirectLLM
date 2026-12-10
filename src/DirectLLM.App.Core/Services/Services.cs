@@ -15,6 +15,42 @@ public sealed class SystemClock : IClock
     public DateTimeOffset Now => DateTimeOffset.Now;
 }
 
+/// <summary>Encrypts secrets (the API key, the Hugging Face token) for the current user before they are written to
+/// the settings file: DPAPI in the app, a reversible stand-in in tests.</summary>
+public interface ISecrets
+{
+    /// <summary>The protected form of <paramref name="secret"/>, as text for a JSON file.</summary>
+    string Protect(string secret);
+
+    /// <summary>The secret, or null when <paramref name="protectedText"/> cannot be read (another user's or another
+    /// machine's file).</summary>
+    string? Unprotect(string protectedText);
+}
+
+/// <summary>Turning "start at sign-in" on and off: the packaged app's startup task; not available unpackaged.</summary>
+public interface IStartupRegistration
+{
+    /// <summary>The toggle can be used (the packaged app).</summary>
+    bool IsAvailable { get; }
+
+    /// <summary>Why it cannot be used or changed ("available in the installed app", "turned off in Task Manager").</summary>
+    string? Note { get; }
+
+    Task<bool> IsEnabledAsync();
+
+    /// <summary>Turns it on or off; returns the state afterwards (the user may have disabled it in Windows).</summary>
+    Task<bool> SetEnabledAsync(bool enabled);
+}
+
+/// <summary>Start at sign-in where there is no startup task (development, tests).</summary>
+public sealed class NoStartupRegistration : IStartupRegistration
+{
+    public bool IsAvailable => false;
+    public string? Note => "Available in the installed app";
+    public Task<bool> IsEnabledAsync() => Task.FromResult(false);
+    public Task<bool> SetEnabledAsync(bool enabled) => Task.FromResult(false);
+}
+
 /// <summary>The clipboard (text). Tests record what was copied.</summary>
 public interface IClipboard
 {
@@ -43,4 +79,13 @@ public interface IDialogs
 
     /// <summary>A new name for something, or null when cancelled.</summary>
     Task<string?> PromptAsync(string title, string initial);
+
+    /// <summary>A folder chosen by the user, or null.</summary>
+    Task<string?> PickFolderAsync();
+
+    /// <summary>A file of one of <paramref name="extensions"/> (".gguf", ".png") chosen by the user, or null.</summary>
+    Task<string?> PickFileAsync(params string[] extensions);
+
+    /// <summary>Opens a folder in File Explorer.</summary>
+    void OpenFolder(string path);
 }

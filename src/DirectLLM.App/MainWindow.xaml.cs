@@ -1,10 +1,5 @@
-using DirectLLM.App.Platform;
-using DirectLLM.App.Services;
-using DirectLLM.App.Storage;
 using DirectLLM.App.ViewModels;
 using DirectLLM.App.Views;
-using DirectLLM.Hosting;
-using DirectLLM.Models;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -14,26 +9,18 @@ namespace DirectLLM.App;
 
 public sealed partial class MainWindow : Window
 {
-    private readonly AppArguments _args;
-    private readonly EngineHost _host;
+    private readonly AppServices _app;
+    private readonly LandingView _landingView;
+    private SettingsView? _settingsView;
+    private readonly DispatcherQueueTimer _statusTimer;
 
-    public MainWindow(AppArguments args)
+    public MainWindow(AppServices app)
     {
-        _args = args;
-        Paths = new AppPaths(args.DataDir ?? AppPaths.DefaultDataDir);
-        Library = new ModelLibrary(args.ModelsDir);
-        _host = new EngineHost(new EngineHostOptions { Log = App.Log });
-        var dialogs = new Dialogs(this);
-        Controls.MarkdownView.OpenLink = async uri =>
-        {
-            if (await dialogs.ConfirmAsync("Open this link?", uri.ToString(), "Open"))
-            {
-                await Windows.System.Launcher.LaunchUriAsync(uri);
-            }
-        };
-        var ui = new UiDispatcher(DispatcherQueue.GetForCurrentThread());
-        Shell = new ShellViewModel(_host, ui, dialogs, new SettingsStore(Paths.SettingsFile));
-        Sessions = new SessionsViewModel(new ConversationStore(Paths.ConversationsDir), _host, Shell, dialogs);
+        _app = app;
+        Shell = app.Shell;
+        Sessions = app.Sessions;
+        Landing = app.Landing;
+        Status = app.Shell.Status;
         Sessions.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(SessionsViewModel.Current))
@@ -45,67 +32,103 @@ public sealed partial class MainWindow : Window
                 SessionList.SelectedItem = Sessions.CurrentItem;
             }
         };
-        Sessions.Load();
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
-        (int w, int h) = args.Size ?? (1100, 760);
+        (int w, int h) = app.Arguments.Size ?? (1100, 760);
         double scale = GetDpiScale();
         AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(w * scale), (int)(h * scale)));
-        Landing = new LandingViewModel(new ModelService(Library, () => Shell.Settings.HuggingFaceEndpoint), Shell, ui);
+        Controls.MarkdownView.OpenLink = async uri =>
+        {
+            if (await app.Dialogs.ConfirmAsync("Open this link?", uri.ToString(), "Open"))
+            {
+                await Windows.System.Launcher.LaunchUriAsync(uri);
+            }
+        };
         _landingView = new LandingView(Landing);
         Pane.Content = _landingView;
-        Root.Loaded += async (_, _) =>
+
+        // The status bar's memory figures: once a second while the window is visible (none in the tray).
+        _statusTimer = DispatcherQueue.CreateTimer();
+        _statusTimer.Interval = TimeSpan.FromSeconds(1);
+        _statusTimer.Tick += (_, _) =>
         {
-            await Shell.StartAsync(args.Use);
-            _ = Landing.RefreshAsync();
-            if (args.Load)
+            Shell.Refresh();
+            _ = Status.TickAsync();
+        };
+        AppWindow.Changed += (_, e) =>
+        {
+            if (e.DidVisibilityChange)
             {
-                await Shell.LoadNowCommand.ExecuteAsync(null);
-            }
-            if (args.Plan is not null)
-            {
-                await Shell.ChooseModelAsync(args.Plan);
-            }
-            if (args.Send is not null)
-            {
-                ChatViewModel chat = Sessions.NewChat();
-                chat.Input = args.Send;
-                await chat.SendCommand.ExecuteAsync(null);
-            }
-            if (args.Smoke)
-            {
-                ExitAfter(args.SmokeDuration);
+                UpdateTimer();
             }
         };
-        Closed += async (_, _) =>
-        {
-            await _host.DisposeAsync();
-        };
+        Activated += (_, _) => UpdateTimer();
+        Root.Loaded += (_, _) => _loaded.TrySetResult();
     }
+
+    private readonly TaskCompletionSource _loaded = new();
+
+    /// <summary>Completes when the window's content is loaded (dialogs need its XamlRoot).</summary>
+    public Task WhenLoaded => _loaded.Task;
 
     public ShellViewModel Shell { get; }
     public LandingViewModel Landing { get; }
-    public AppPaths Paths { get; }
-    public ModelLibrary Library { get; }
-
     public SessionsViewModel Sessions { get; }
+    public StatusViewModel Status { get; }
 
-    private readonly LandingView _landingView;
+    private void UpdateTimer()
+    {
+        if (AppWindow.IsVisible)
+        {
+            if (!_statusTimer.IsRunning)
+            {
+                _statusTimer.Start();
+                _ = Status.TickAsync();
+            }
+        }
+        else
+        {
+            _statusTimer.Stop();
+        }
+    }
 
     /// <summary>Shows the current conversation, or the models screen.</summary>
-    private void ShowCurrent()
+    public void ShowCurrent()
     {
         Pane.Content = Sessions.Current is { } chat ? new ChatView(chat) : _landingView;
         SessionList.SelectedItem = Sessions.CurrentItem;
     }
 
+    /// <summary>Shows the settings page.</summary>
+    public void ShowSettings()
+    {
+        _app.Settings.Reset();
+        Pane.Content = _settingsView ??= new SettingsView(_app.Settings);
+        SessionList.SelectedItem = null;
+    }
+
+    /// <summary>Shows the models screen (the landing screen).</summary>
+    public void ShowModels()
+    {
+        Sessions.ShowModels();
+        ShowCurrent();
+    }
+
     private void NewChat_Click(object sender, RoutedEventArgs e) => Sessions.NewChat();
 
-    private void Models_Click(object sender, RoutedEventArgs e) => Sessions.ShowModels();
+    private void Models_Click(object sender, RoutedEventArgs e) => ShowModels();
 
-    private void SessionList_ItemClick(object sender, ItemClickEventArgs e) => Sessions.Open((SessionItemViewModel)e.ClickedItem);
+    private void Settings_Click(object sender, RoutedEventArgs e) => ShowSettings();
+
+    private void SessionList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        Sessions.Open((SessionItemViewModel)e.ClickedItem);
+        ShowCurrent();
+    }
+
+    private void Notice_Closed(InfoBar sender, InfoBarClosedEventArgs args) => Status.DismissNotice();
 
     /// <summary>The model menu: the models the app knows (the one in use checked), Open a GGUF, Load now, Unload.</summary>
     private void ModelMenu_Opening(object sender, object e)
@@ -129,9 +152,9 @@ public sealed partial class MainWindow : Window
         {
             ModelMenu.Items.Add(new MenuFlyoutSeparator());
         }
-        ModelMenu.Items.Add(new MenuFlyoutItem { Text = "Open a GGUF…", Command = Shell.OpenModelFileCommand, Icon = new FontIcon { Glyph = "" } });
-        ModelMenu.Items.Add(new MenuFlyoutItem { Text = "Load now", Command = Shell.LoadNowCommand, Icon = new FontIcon { Glyph = "" } });
-        ModelMenu.Items.Add(new MenuFlyoutItem { Text = "Unload", Command = Shell.UnloadCommand, Icon = new FontIcon { Glyph = "" } });
+        ModelMenu.Items.Add(new MenuFlyoutItem { Text = "Open a GGUF…", Command = Shell.OpenModelFileCommand, Icon = new FontIcon { Glyph = "" } });
+        ModelMenu.Items.Add(new MenuFlyoutItem { Text = "Load now", Command = Shell.LoadNowCommand, Icon = new FontIcon { Glyph = "" } });
+        ModelMenu.Items.Add(new MenuFlyoutItem { Text = "Unload", Command = Shell.UnloadCommand, Icon = new FontIcon { Glyph = "" } });
     }
 
     private double GetDpiScale()
@@ -142,20 +165,4 @@ public sealed partial class MainWindow : Window
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint hwnd);
-
-    // Held in a field: a DispatcherQueueTimer that only a local refers to can be collected before it ticks.
-    private DispatcherQueueTimer? _exitTimer;
-
-    private void ExitAfter(TimeSpan delay)
-    {
-        _exitTimer = DispatcherQueue.CreateTimer();
-        _exitTimer.Interval = delay;
-        _exitTimer.IsRepeating = false;
-        _exitTimer.Tick += (_, _) =>
-        {
-            Close();
-            Application.Current.Exit();
-        };
-        _exitTimer.Start();
-    }
 }

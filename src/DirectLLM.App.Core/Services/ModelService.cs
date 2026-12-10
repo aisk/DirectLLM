@@ -27,8 +27,11 @@ public sealed record LandingData
 
     public CatalogEntry? Starter { get; init; }
 
-    /// <summary>The models on this PC: downloaded into the library folder, or found there.</summary>
+    /// <summary>The models on this PC: in the download folder and the model folders.</summary>
     public IReadOnlyList<LibraryModel> Library { get; init; } = [];
+
+    /// <summary>The folders scanned: the download folder, then the model folders.</summary>
+    public IReadOnlyList<string> Folders { get; init; } = [];
 }
 
 /// <summary>The model catalog, the survey and the downloader, as the landing screen uses them (tests fake it).</summary>
@@ -54,27 +57,36 @@ public interface IModelService
     void DeletePartial(DownloadRequest request);
 }
 
-/// <summary>The real <see cref="IModelService"/>: the catalog (the override file or the embedded one), the library
-/// folder and Hugging Face (the endpoint from the settings, else <c>HF_ENDPOINT</c>; the token from
-/// <c>HF_TOKEN</c>).</summary>
-public sealed class ModelService(ModelLibrary library, Func<string?> endpoint) : IModelService
+/// <summary>The real <see cref="IModelService"/>: the catalog (the override file or the embedded one), the download
+/// folder and the model folders from the settings, and Hugging Face (the endpoint from the settings, else
+/// <c>HF_ENDPOINT</c>; the token from the settings, else <c>HF_TOKEN</c>).</summary>
+public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> endpoint, Func<IReadOnlyList<string>>? folders = null,
+    Func<string?>? token = null) : IModelService
 {
     private Catalog? _catalog;
 
-    public string Folder => library.Root;
+    public ModelService(ModelLibrary library, Func<string?> endpoint) : this(() => library, endpoint)
+    {
+    }
 
-    private Catalog Catalog => _catalog ??= Catalog.Load();
+    private ModelLibrary CurrentLibrary => libraryOf();
+
+    public string Folder => CurrentLibrary.Root;
+
+    public Catalog Catalog => _catalog ??= Catalog.Load();
 
     public Task<LandingData> SurveyAsync(CancellationToken ct = default) => Task.Run(() =>
     {
         Catalog catalog = Catalog;
-        MachineSurvey survey = MachineSurvey.Probe(library.Root);
+        ModelLibrary lib = CurrentLibrary;
+        MachineSurvey survey = MachineSurvey.Probe(lib.Root);
         ct.ThrowIfCancellationRequested();
-        IReadOnlyList<LocalModel> local = Directory.Exists(library.Root) ? LocalModels.Scan([library.Root], catalog.Entries) : [];
+        string[] scanned = [lib.Root, .. folders?.Invoke() ?? []];
+        IReadOnlyList<LocalModel> local = LocalModels.Scan(scanned, catalog.Entries);
         var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (CatalogEntry e in catalog.Entries)
         {
-            DownloadRequest request = e.Request(library);
+            DownloadRequest request = e.Request(lib);
             if (Downloader.IsDownloaded(request))
             {
                 installed[e.Id] = request.LocalPaths[0];
@@ -101,17 +113,18 @@ public sealed class ModelService(ModelLibrary library, Func<string?> endpoint) :
             Starter = catalog.Starter,
             Library = local.Where(LocalModels.Supported).Select(m => new LibraryModel(m.Path, m.Size,
                 m.Entry is { } e ? $"{e.Name} {e.Quant}" : m.Arch)).ToArray(),
+            Folders = scanned,
         };
     }, ct);
 
-    public DownloadRequest Request(CatalogEntry entry) => entry.Request(library);
+    public DownloadRequest Request(CatalogEntry entry) => entry.Request(CurrentLibrary);
 
     public long RemainingBytes(DownloadRequest request) => Downloader.RemainingBytes(request);
 
     public async Task<IReadOnlyList<string>> DownloadAsync(DownloadRequest request, IProgress<DownloadProgress> progress, CancellationToken ct)
     {
         using var client = new HuggingFaceClient(endpoint() ?? HuggingFaceClient.ResolveEndpoint(),
-            Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable));
+            token?.Invoke() ?? Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable));
         var downloader = new Downloader(client);
         return await downloader.DownloadAsync(request, progress, ct).ConfigureAwait(false);
     }
