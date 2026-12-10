@@ -57,13 +57,12 @@ public sealed record GenerationStats
 /// <summary>A conversation state: the tokens in the KV cache and the cache itself.
 /// <see cref="Sync"/> keeps the longest common prefix of the cached tokens and a new prompt (ds4 session_sync).
 ///
-/// <see cref="Tokens"/> always matches the cache: a forward pass that fails or is cancelled part-way keeps the
-/// chunks it completed (and their tokens). After device loss (see <see cref="Engine"/>) the cache is recreated and
+/// <see cref="Tokens"/> is the cache's token log (<see cref="KvCache.Tokens"/>), so it always matches the cache: a
+/// forward pass that fails or is cancelled part-way keeps the chunks it completed (and their tokens). After device loss (see <see cref="Engine"/>) the cache is recreated and
 /// the token history cleared before the next forward pass, so <see cref="Sync"/> re-prefills the whole prompt.</summary>
 public sealed class Session : IDisposable
 {
     private readonly Engine _engine;
-    private readonly List<int> _tokens = new();
     private KvCache _kv;
     private int _generation;
     private float[]? _lastLogits;
@@ -73,7 +72,8 @@ public sealed class Session : IDisposable
 
     /// <summary>The KV cache (replaced after device loss).</summary>
     public KvCache Kv => _kv;
-    public IReadOnlyList<int> Tokens => _tokens;
+    /// <summary>The tokens in the cache (a live view of its token log).</summary>
+    public IReadOnlyList<int> Tokens => _kv.Tokens;
     public GenerationStats LastStats { get; private set; } = new();
     public int ContextSize => _kv.Capacity;
 
@@ -91,7 +91,6 @@ public sealed class Session : IDisposable
     {
         using (_engine.Gate.Enter())
         {
-            _tokens.Clear();
             _kv.Clear();
             _lastLogits = null;
         }
@@ -114,12 +113,13 @@ public sealed class Session : IDisposable
             // Before comparing with the history: a recovered device means an empty cache.
             BeginForward();
             int lcp = 0;
-            int max = Math.Min(_tokens.Count, tokens.Count);
-            while (lcp < max && _tokens[lcp] == tokens[lcp])
+            ReadOnlySpan<int> cached = _kv.History(_kv.Length);
+            int max = Math.Min(cached.Length, tokens.Count);
+            while (lcp < max && cached[lcp] == tokens[lcp])
             {
                 lcp++;
             }
-            if (lcp == tokens.Count && lcp == _tokens.Count && _lastLogits != null)
+            if (lcp == tokens.Count && lcp == cached.Length && _lastLogits != null)
             {
                 reused = lcp;
                 return _lastLogitsShared ? (float[])_lastLogits.Clone() : _lastLogits;
@@ -209,7 +209,6 @@ public sealed class Session : IDisposable
         _engine.EnsureReady();
         if (_generation != _engine.Generation)
         {
-            _tokens.Clear();
             _lastLogits = null;
             _kv.Dispose();
             _kv = _engine.Model.CreateKvCache(_engine.ContextSize);
@@ -225,14 +224,13 @@ public sealed class Session : IDisposable
         _engine.Model.Memory?.OnStepBoundary();
     }
 
-    /// <summary>Runs the model (under the gate) and keeps <see cref="Tokens"/> consistent with the cache: tokens of
-    /// chunks that completed are recorded even if a later chunk fails or is cancelled. A <paramref name="decode"/>
+    /// <summary>Runs the model (under the gate); the cache's token log keeps the tokens of chunks that completed even
+    /// if a later chunk fails or is cancelled. A <paramref name="decode"/>
     /// step takes no recurrent checkpoint and, once started, runs to the end even if cancelled (see
     /// <see cref="Transformer.ForwardInto"/>), so a cancelled generation keeps its reply.</summary>
     private void Forward(ReadOnlySpan<int> tokens, Span<float> logits, bool all, CancellationToken ct,
         bool decode = false)
     {
-        int before = _kv.Length;
         int generation = _generation;
         bool completed = false;
         // Engine.Dispose cancels running work through its token.
@@ -247,7 +245,7 @@ public sealed class Session : IDisposable
         catch (Exception e) when (_engine.OnForwardFailed(e))
         {
             // Device lost: the cache is gone; BeginForward makes a new one next time.
-            _tokens.Clear();
+            _kv.Forget();
             _lastLogits = null;
             throw;
         }
@@ -255,11 +253,6 @@ public sealed class Session : IDisposable
         {
             if (generation == _engine.Generation)
             {
-                int done = _kv.Length - before;
-                if (done > 0)
-                {
-                    _tokens.AddRange(tokens[..done]);
-                }
                 if (!completed && _kv.IsRecurrent)
                 {
                     // The failed chunk may have advanced some recurrent layers: back to a state all layers share.
@@ -271,12 +264,9 @@ public sealed class Session : IDisposable
 
     private void Truncate(int length)
     {
+        // The cache may keep fewer tokens than asked (a recurrent layer returns to a checkpoint); its token log
+        // follows.
         _kv.Truncate(length);
-        // The cache may keep fewer tokens than asked (a recurrent layer returns to a checkpoint).
-        if (_kv.Length < _tokens.Count)
-        {
-            _tokens.RemoveRange(_kv.Length, _tokens.Count - _kv.Length);
-        }
         _lastLogits = null;
     }
 

@@ -570,7 +570,7 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
         PleHeadOffsets = [0, 1009, 2006, 3019],
     };
 
-    /// <summary>The table rows the PLE gathers (<see cref="CpuPle.HashRows"/>, used by both devices) against the
+    /// <summary>The table rows the PLE gathers (<see cref="PleTable.HashRows"/>, used by both devices) against the
     /// n-gram windows of the whole token stream: EOS and missing predecessors cut the window, and a stream hashed in
     /// batches with the last ngram_size - 1 tokens carried over gives the rows of the whole stream.</summary>
     [Fact]
@@ -589,7 +589,7 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
                 int m = Math.Min(split, stream.Length - t0);
                 int[] prev = Enumerable.Range(t0 - nPrev, nPrev).Select(p => p >= 0 ? stream[p] : -1).ToArray();
                 var rows = new int[m * heads];
-                CpuPle.HashRows(q, stream.AsSpan(t0, m), prev, rows);
+                PleTable.HashRows(q, stream.AsSpan(t0, m), prev, rows);
                 for (int t = 0; t < m; t++)
                 {
                     Assert.Equal(want[t0 + t], rows.AsSpan(t * heads, heads).ToArray());

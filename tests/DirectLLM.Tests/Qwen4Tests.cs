@@ -189,11 +189,11 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
             [154, 980, 1395, 1859, 2259, 2762, 3487, 4099, 4439, 5189, 5629, 6660, 7004, 7509, 8151, 8845],
         ];
         var rows = new int[tokens.Length * q.PleHeads];
-        CpuPle.HashRows(q, tokens, [-1, -1], rows);
+        PleTable.HashRows(q, tokens, [-1, -1], rows);
         Assert.Equal(expected.SelectMany(r => r), rows);
         // The same rows when the sequence arrives in two parts, the second part given the first's last tokens.
         var tail = new int[4 * q.PleHeads];
-        CpuPle.HashRows(q, tokens.AsSpan(3), tokens.AsSpan(1, 2), tail);
+        PleTable.HashRows(q, tokens.AsSpan(3), tokens.AsSpan(1, 2), tail);
         Assert.Equal(expected.Skip(3).SelectMany(r => r), tail);
     }
 

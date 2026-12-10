@@ -1,10 +1,17 @@
 namespace DirectLLM.Model;
 
 /// <summary>The KV cache of one session: one <see cref="IKvLayer"/> per layer, each created by (and living on the device of)
-/// that layer's attention block. Slot i holds position i; <see cref="Length"/> counts valid positions.</summary>
+/// that layer's attention block, and the token log. Slot i holds position i; <see cref="Length"/> counts valid
+/// positions.
+///
+/// The token log is the one record of which token sits at each position: <see cref="Tokens"/> is the session's
+/// history, and blocks that look back at earlier tokens (Qwen4's n-gram embedding) read <see cref="History"/>
+/// instead of keeping ids of their own. It is truncated, cleared and advanced with <see cref="Length"/>, so it
+/// follows every rewind without a copy per checkpoint.</summary>
 public sealed class KvCache : IDisposable
 {
     private readonly IKvLayer[] _layers;
+    private readonly int[] _log;
 
     public int Capacity { get; }
 
@@ -12,7 +19,27 @@ public sealed class KvCache : IDisposable
     /// <see cref="Clear"/> to drop positions.</summary>
     public int Length { get; private set; }
 
-    /// <summary>Marks <paramref name="n"/> more positions valid (after a forward chunk wrote them).</summary>
+    /// <summary>The token ids at positions [0, <see cref="Length"/>), a live view.</summary>
+    public IReadOnlyList<int> Tokens { get; }
+
+    /// <summary>The token ids before position <paramref name="pos"/>: valid positions, or staged ones of the running
+    /// forward pass (<see cref="Stage"/>).</summary>
+    public ReadOnlySpan<int> History(int pos) => _log.AsSpan(0, pos);
+
+    /// <summary>Writes the ids of the next forward chunk at [Length, Length + n): staged, not yet valid; they join the
+    /// log when <see cref="Advance"/> marks their positions valid. Returns the staged ids.</summary>
+    internal ReadOnlyMemory<int> Stage(ReadOnlySpan<int> tokens)
+    {
+        if (Length + tokens.Length > Capacity)
+        {
+            throw new ArgumentOutOfRangeException(nameof(tokens), $"{Length} + {tokens.Length} exceeds the capacity {Capacity}");
+        }
+        tokens.CopyTo(_log.AsSpan(Length));
+        return _log.AsMemory(Length, tokens.Length);
+    }
+
+    /// <summary>Marks <paramref name="n"/> more positions valid (after a forward chunk wrote them), with the ids
+    /// <see cref="Stage"/> wrote for them.</summary>
     internal void Advance(int n)
     {
         if (n < 0 || Length + n > Capacity)
@@ -22,9 +49,15 @@ public sealed class KvCache : IDisposable
         Length += n;
     }
 
+    /// <summary>Forgets every position without touching the layers: their device was lost, and the cache is replaced
+    /// before the next forward pass.</summary>
+    internal void Forget() => Length = 0;
+
     public KvCache(IReadOnlyList<IAttentionBlock> attention, int capacity)
     {
         Capacity = capacity;
+        _log = new int[capacity];
+        Tokens = new TokenView(this);
         _layers = new IKvLayer[attention.Count];
         try
         {
@@ -96,5 +129,24 @@ public sealed class KvCache : IDisposable
         {
             l?.Dispose();
         }
+    }
+
+    private sealed class TokenView(KvCache kv) : IReadOnlyList<int>
+    {
+        public int Count => kv.Length;
+
+        public int this[int index] => (uint)index < (uint)kv.Length
+            ? kv._log[index]
+            : throw new ArgumentOutOfRangeException(nameof(index));
+
+        public IEnumerator<int> GetEnumerator()
+        {
+            for (int i = 0; i < kv.Length; i++)
+            {
+                yield return kv._log[i];
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

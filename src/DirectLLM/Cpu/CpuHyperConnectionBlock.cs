@@ -38,7 +38,7 @@ public unsafe class CpuHyperConnectionBlock : IBlockExecutor
         float* r = hidden.Pointer;
         if (_ple is not null)
         {
-            _ple.Apply(r, n, ctx.Tokens.Span, CpuDeltaNetBody.StateOf(ctx, Layer).Extra);
+            _ple.Apply(r, n, ctx.Tokens.Span, ctx.History, CpuDeltaNetBody.StateOf(ctx, Layer).Extra);
         }
         float* mixed = _b.Scratch("hc.mixed", (long)n * nEmbd);
         float* inject = _b.Scratch("hc.inject", (long)n * hc);
