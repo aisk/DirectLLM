@@ -7,9 +7,10 @@
 // token; double-buffered, so a fast thread cannot overwrite a partial a slow one still reads).
 // q and k are L2-normalized (gdn_prep.hlsl); g is the log-decay, beta after the sigmoid.
 // Defines: D (head dim, a multiple of 4 * LANES), LANES (threads per column: 1, 2, 4, 8 or 16).
-// Constants: n, hk, hv, channels (floats between conv rows), key_dim (hk * D), value_dim (hv * D), scale bits.
+// Constants: n, hk, hv, channels (floats between conv rows), key_dim (hk * D), value_dim (hv * D), scale bits,
+// beta_offset (floats from GB to the first token's beta: n * hv for a whole batch, more for a part of one).
 // Grid: (hv, D / COLS).
-// Bindings: t0 = conv output fp32 [n][channels] (q | k | v), t1 = GB fp32 [n][hv] g, then [n][hv] beta,
+// Bindings: t0 = conv output fp32 [n][channels] (q | k | v), t1 = GB fp32 [n][hv] g, beta at beta_offset [n][hv],
 //           u0 = state fp32 [hv][D][D], u1 = O fp32 [n][value_dim].
 #include "common.hlsl"
 
@@ -36,6 +37,7 @@ cbuffer Constants : register(b0)
     uint key_dim;
     uint value_dim;
     uint scale_bits;
+    uint beta_offset;
 };
 
 ByteAddressBuffer Conv : register(t0);
@@ -69,7 +71,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     {
         uint row = t * channels;
         float g = asfloat(GB.Load((t * hv + h) * 4u));
-        float beta = asfloat(GB.Load((n * hv + t * hv + h) * 4u));
+        float beta = asfloat(GB.Load((beta_offset + t * hv + h) * 4u));
         float decay = exp(g);
         uint kaddr = (row + key_dim + kh * D + i0) * 4u;
         float4 k[R4];

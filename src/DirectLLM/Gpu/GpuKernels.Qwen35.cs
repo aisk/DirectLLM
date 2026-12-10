@@ -62,10 +62,16 @@ public sealed partial class GpuKernels
 
     /// <summary>The gated delta rule over <paramref name="n"/> tokens, token by token, for every value head:
     /// reads q | k | v from the conv output rows and g / beta from GB (<see cref="GdnPrep"/>), updates the state
-    /// [hv x d x d] (row j = S[:, j]) in place and writes O = [n x hv * d] (scaled by 1/sqrt(d)).</summary>
+    /// [hv x d x d] (row j = S[:, j]) in place and writes O = [n x hv * d] (scaled by 1/sqrt(d)).
+    /// <paramref name="betaOffset"/>: floats from <paramref name="gb"/> to the first token's beta, when the tokens are
+    /// a part of the batch GB was computed for (default n * hv).</summary>
     public void GdnRecurrent(GpuBufferRange conv, GpuBufferRange gb, GpuBufferRange state, GpuBufferRange o, int n,
-        int hk, int hv, int d, int channels)
+        int hk, int hv, int d, int channels, int betaOffset = -1)
     {
+        if (betaOffset < 0)
+        {
+            betaOffset = n * hv;
+        }
         int lanes = GdnLanes;
         int cols = 128 / lanes;
         if (n <= 0 || hk <= 0 || hv <= 0 || hv % hk != 0 || lanes is not (1 or 2 or 4 or 8 or 16) ||
@@ -75,13 +81,13 @@ public sealed partial class GpuKernels
         }
         int keyDim = hk * d, valueDim = hv * d;
         conv.Require((ulong)n * (ulong)channels * 4, "gdn_recurrent conv");
-        gb.Require((ulong)n * (ulong)hv * 8, "gdn_recurrent GB");
+        gb.Require(((ulong)betaOffset + (ulong)n * (ulong)hv) * 4, "gdn_recurrent GB");
         state.Require((ulong)hv * (ulong)d * (ulong)d * 4, "gdn_recurrent state");
         o.Require((ulong)n * (ulong)valueDim * 4, "gdn_recurrent O");
         using GpuDevice.TimingScope region = Region("gdn_recurrent");
         _gpu.Dispatch(Kernel(KernelId.GdnRecurrent, d, lanes), (uint)hv, (uint)(d / cols), 1,
             [(uint)n, (uint)hk, (uint)hv, (uint)channels, (uint)keyDim, (uint)valueDim,
-                BitConverter.SingleToUInt32Bits(1.0f / MathF.Sqrt(d))],
+                BitConverter.SingleToUInt32Bits(1.0f / MathF.Sqrt(d)), (uint)betaOffset],
             [conv, gb], [state, o]);
     }
 

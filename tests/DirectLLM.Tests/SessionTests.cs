@@ -1,4 +1,5 @@
 using DirectLLM.Cpu;
+using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
 using Xunit.Abstractions;
@@ -333,6 +334,138 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         foreach (int t in a.Skip(lcp + 30).Take(4))
         {
             AssertClose(fresh.Eval([t]), s.Eval([t]), "decode");
+        }
+    }
+
+    private static int ArgMax(float[] v) => Array.IndexOf(v, v.Max());
+
+    /// <summary>Positions of the speculation slots of every recurrent layer.</summary>
+    private static IEnumerable<IReadOnlyList<int>> SpeculationSlots(KvCache kv) =>
+        Enumerable.Range(0, kv.LayerCount).Select(i => kv[i] switch
+        {
+            DeltaNetStateLayer l => l.SpeculationPositions,
+            Gpu.GpuDeltaNetStateLayer g => g.SpeculationPositions,
+            _ => null,
+        }).OfType<IReadOnlyList<int>>();
+
+    /// <summary>Speculative decoding with a trivial drafter (the last token, repeated): each step evaluates the next
+    /// token and <see cref="CheckpointRing{TBuffer}.SpeculationSlots"/> drafts one decode step at a time, then rolls
+    /// the rejected drafts back through the speculation slots (no replay: the cache lands on the exact length). The
+    /// logits of every step and the recurrent state at the end are bit-identical to plain greedy decoding.</summary>
+    [SkippableFact]
+    public void SpeculativeDecodeRollsBackExactly()
+    {
+        Engine engine = Fixture.Require();
+        const int slots = CheckpointRing<NativeBuffer>.SpeculationSlots;
+        List<int> prompt = Repeated(engine, 3);
+        using Session plain = engine.CreateSession(), spec = engine.CreateSession();
+
+        float[] logits = plain.Sync(prompt, out _);
+        var expected = new List<float[]> { logits };
+        const int steps = 12;
+        for (int i = 0; i < steps + slots + 1; i++)
+        {
+            logits = plain.Eval([ArgMax(logits)]);
+            expected.Add(logits);
+        }
+
+        logits = spec.Sync(prompt, out _);
+        var actual = new List<float[]> { logits };
+        spec.Kv.BeginSpeculation();
+        int rollbacks = 0, rounds = 0;
+        while (actual.Count <= steps)
+        {
+            int x0 = ArgMax(logits);
+            int length = spec.Kv.Length;
+            // Verify: evaluate the token and its drafts, then keep the drafts the model agrees with.
+            // The drafter repeats the last token; every other round it drafts the next vocabulary id instead, so a
+            // random model stuck on one token still rejects some drafts.
+            int draft = rounds++ % 2 == 0 ? x0 : (x0 + 1) % engine.Config.VocabSize;
+            var rows = new List<float[]> { spec.Eval([x0]) };
+            for (int d = 0; d < slots; d++)
+            {
+                rows.Add(spec.Eval([draft]));
+            }
+            int accepted = 0;
+            while (accepted < slots && ArgMax(rows[accepted]) == draft)
+            {
+                accepted++;
+            }
+            if (accepted < slots)
+            {
+                spec.Kv.Truncate(length + 1 + accepted);
+                Assert.Equal(length + 1 + accepted, spec.Kv.Length); // restored from a slot, not an older checkpoint
+                rollbacks++;
+            }
+            actual.AddRange(rows.Take(accepted + 1));
+            logits = rows[accepted];
+        }
+        spec.Kv.EndSpeculation();
+        Assert.All(SpeculationSlots(spec.Kv), Assert.Empty);
+        Output.WriteLine($"{actual.Count - 1} tokens, {rollbacks} rollbacks");
+        Assert.True(rollbacks > 0);
+
+        // Plain decoding to the end of the reference: the same logits and state.
+        Assert.Equal(plain.Tokens.Take(spec.Kv.Length), spec.Tokens);
+        while (spec.Kv.Length < plain.Kv.Length)
+        {
+            actual.Add(spec.Eval([plain.Tokens[spec.Kv.Length]]));
+        }
+        Assert.Equal(expected.Count, actual.Count);
+        for (int i = 0; i < expected.Count; i++)
+        {
+            Assert.True(expected[i].AsSpan().SequenceEqual(actual[i]), $"step {i}: logits differ");
+        }
+        AssertSameRecurrentState(plain.Kv, spec.Kv);
+    }
+
+    /// <summary>The CPU recurrent states of two caches hold the same bits (GPU layers: compared through the logits).</summary>
+    private static unsafe void AssertSameRecurrentState(KvCache a, KvCache b)
+    {
+        for (int i = 0; i < a.LayerCount; i++)
+        {
+            if (a[i] is DeltaNetStateLayer x && b[i] is DeltaNetStateLayer y)
+            {
+                long floats = x.ConvFloats + x.StateFloats + x.ExtraFloats;
+                Assert.True(new ReadOnlySpan<float>(x.Conv, (int)floats).SequenceEqual(new ReadOnlySpan<float>(y.Conv, (int)floats)),
+                    $"layer {i}: recurrent state differs");
+            }
+        }
+    }
+
+    /// <summary>Speculative verification in one batch (the token and its drafts as rows of one forward pass): the
+    /// logits are bit-identical to the same batch without speculation (the state is kept after each row without
+    /// changing the computation), and rolling back to any row continues like a fresh evaluation of the accepted
+    /// tokens.</summary>
+    [SkippableFact]
+    public void BatchedVerifyRollsBackToEveryRow()
+    {
+        Engine engine = Fixture.Require();
+        const int slots = CheckpointRing<NativeBuffer>.SpeculationSlots;
+        List<int> prompt = Repeated(engine, 3);
+        using Session plain = engine.CreateSession(), spec = engine.CreateSession();
+        float[] logits = plain.Sync(prompt, out _);
+        spec.Sync(prompt, out _);
+        int x0 = ArgMax(logits);
+        int[] batch = [x0, .. Enumerable.Repeat(x0, slots)];
+        int length = prompt.Count;
+        float[] expected = plain.EvalAll(batch);
+        for (int keep = slots; keep >= 0; keep--)
+        {
+            spec.Kv.Truncate(length);
+            Assert.Equal(length, spec.Kv.Length);
+            spec.Kv.BeginSpeculation();
+            float[] rows = spec.EvalAll(batch);
+            Assert.True(expected.AsSpan().SequenceEqual(rows), "the speculative batch changed the logits");
+            // Accept keep drafts: back to the state after row keep (the last row is the live state).
+            spec.Kv.Truncate(length + 1 + keep);
+            Assert.Equal(length + 1 + keep, spec.Kv.Length);
+            spec.Kv.EndSpeculation();
+            int next = x0;
+            float[] resumed = spec.Eval([next]);
+            using Session fresh = engine.CreateSession();
+            fresh.Sync([.. prompt, .. batch.Take(1 + keep)], out _);
+            AssertClose(fresh.Eval([next]), resumed, $"accepted {keep}");
         }
     }
 

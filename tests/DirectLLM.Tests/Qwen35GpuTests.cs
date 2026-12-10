@@ -29,7 +29,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
         int recurrent = lc.RecurrentLayers.Count(r => r);
         ulong kv = (ulong)(c.LayerCount - recurrent) * 2UL * 4096 * (ulong)c.KvDim * 2;
         ulong state = (ulong)recurrent * (ulong)(lc.ConvStateFloats + lc.StateFloats) * 4 *
-                      (1 + (ulong)Cpu.DeltaNetStateLayer.MaxCheckpoints);
+                      (ulong)Model.CheckpointRing<Gpu.GpuBuffer>.StateCopies; // live + checkpoints + speculation slots
         Output.WriteLine(plan.ToString());
         Assert.Equal(c.LayerCount, plan.GpuLayers);
         Assert.Equal(kv + state, plan.KvBytes);

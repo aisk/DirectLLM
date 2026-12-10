@@ -73,9 +73,9 @@ public sealed unsafe class CpuPle
     public long StateFloats { get; }
 
     /// <summary>Adds the n-gram embedding of <paramref name="tokens"/> [n] (after <paramref name="history"/>, the
-    /// tokens before them) to the residual <paramref name="r"/> [n x hc x n_embd] and moves the session's conv history
-    /// <paramref name="state"/> on by n tokens.</summary>
-    public void Apply(float* r, int n, ReadOnlySpan<int> tokens, ReadOnlySpan<int> history, float* state)
+    /// tokens before them) to the residual <paramref name="r"/> [n x hc x n_embd] and moves the conv history in the
+    /// layer's state <paramref name="st"/> (<see cref="DeltaNetStateLayer.Extra"/>) on by n tokens.</summary>
+    public void Apply(float* r, int n, ReadOnlySpan<int> tokens, ReadOnlySpan<int> history, DeltaNetStateLayer st)
     {
         if (tokens.Length != n)
         {
@@ -88,7 +88,7 @@ public sealed unsafe class CpuPle
         int kern = q.PleConvKernel, dil = q.PleNgramSize, hist = q.PleConvHistory;
         float eps = c.RmsEps;
         CpuThreadPool pool = _b.Pool;
-        float* histBuf = state;
+        float* histBuf = st.Extra;
 
         long t0 = CpuProfiler.Start();
         float* emb = _b.Scratch("ple.emb", (long)n * embDim);
@@ -161,8 +161,17 @@ public sealed unsafe class CpuPle
             }
         });
 
-        // The history moves on: the last hist inputs.
-        Buffer.MemoryCopy(xin + (long)n * hcDim, histBuf, (long)hist * hcDim * sizeof(float), (long)hist * hcDim * sizeof(float));
+        // The history moves on: the last hist inputs (while speculating, also after each kept row, into its slot).
+        long histBytes = (long)hist * hcDim * sizeof(float);
+        for (int row = 0; row < n - 1; row++)
+        {
+            float* slot = st.StepSlot(row, n);
+            if (slot != null)
+            {
+                Buffer.MemoryCopy(xin + (long)(row + 1) * hcDim, slot + st.ExtraOffset, histBytes, histBytes);
+            }
+        }
+        Buffer.MemoryCopy(xin + (long)n * hcDim, histBuf, histBytes, histBytes);
         CpuProfiler.Stop("ple.mix", t0);
     }
 }

@@ -99,6 +99,7 @@ public sealed unsafe class CpuDeltaNetBody : ICpuAttentionBody
         ModelConfig c = _b.Config;
         LinearAttentionConfig lc = _lc;
         DeltaNetStateLayer st = StateOf(ctx, Layer);
+        st.OpenBatch(n);
         int d = lc.HeadDim, hk = lc.KeyHeads, hv = lc.ValueHeads;
         int channels = lc.ConvChannels, keyDim = lc.KeyDim, valueDim = lc.ValueDim, kernel = lc.ConvKernel;
         float eps = c.RmsEps;
@@ -163,6 +164,17 @@ public sealed unsafe class CpuDeltaNetBody : ICpuAttentionBody
                 DeltaNet.ConvSilu(qkvz, qkvzCols, n, channels, convState, convT, kernel, conv, c0, c1);
             }
         });
+        // While speculating, the conv history after each kept row goes to its slot.
+        for (int row = 0; row < n - 1; row++)
+        {
+            float* slot = st.StepSlot(row, n);
+            if (slot != null)
+            {
+                long bytes = st.ConvFloats * sizeof(float);
+                Buffer.MemoryCopy(convState, slot, bytes, bytes);
+                DeltaNet.ConvShift(qkvz, qkvzCols, row + 1, channels, slot, kernel);
+            }
+        }
         DeltaNet.ConvShift(qkvz, qkvzCols, n, channels, convState, kernel);
 
         // L2-normalize the q and k heads.
@@ -177,14 +189,42 @@ public sealed unsafe class CpuDeltaNetBody : ICpuAttentionBody
         CpuProfiler.Stop("dn.conv", t0);
         t0 = CpuProfiler.Start();
 
-        // The delta rule, one value head per work item; value head h reads key head h % hk.
+        // The delta rule, one value head per work item; value head h reads key head h % hk. While speculating, in
+        // parts that end after each kept row, whose state goes to its slot (token by token either way, so the parts
+        // compute exactly what one call would).
         float* state = st.State;
+        long slotState = st.StateOffset;
+        int parts = 0;
+        int* ends = stackalloc int[CheckpointRing<NativeBuffer>.SpeculationSlots + 1];
+        float** slots = stackalloc float*[CheckpointRing<NativeBuffer>.SpeculationSlots + 1];
+        for (int row = 0; row < n - 1; row++)
+        {
+            float* slot = st.StepSlot(row, n);
+            if (slot != null)
+            {
+                ends[parts] = row + 1;
+                slots[parts++] = slot + slotState;
+            }
+        }
+        ends[parts] = n;
+        slots[parts] = null;
         pool.ForDynamic(hv, 1, (h, _) =>
         {
             int kh = h % hk;
-            DeltaNet.Recurrence(state + (long)h * d * d, d,
-                conv + (long)kh * d, conv + keyDim + (long)kh * d, conv + 2L * keyDim + (long)h * d, channels, channels,
-                gb + h, gb + (long)n * hv + h, hv, core + (long)h * d, valueDim, n);
+            float* sh = state + (long)h * d * d;
+            for (int part = 0, from = 0; part <= parts; from = ends[part++])
+            {
+                long r0 = (long)from * channels;
+                DeltaNet.Recurrence(sh, d,
+                    conv + r0 + (long)kh * d, conv + r0 + keyDim + (long)kh * d, conv + r0 + 2L * keyDim + (long)h * d,
+                    channels, channels, gb + (long)from * hv + h, gb + (long)n * hv + (long)from * hv + h, hv,
+                    core + (long)from * valueDim + (long)h * d, valueDim, ends[part] - from);
+                if (slots[part] != null)
+                {
+                    long bytes = (long)d * d * sizeof(float);
+                    Buffer.MemoryCopy(sh, slots[part] + (long)h * d * d, bytes, bytes);
+                }
+            }
         });
         CpuProfiler.Stop("dn.core", t0);
         t0 = CpuProfiler.Start();
