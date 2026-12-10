@@ -7,7 +7,7 @@ namespace DirectLLM.TestSupport;
 public static class GpuGate
 {
     private static readonly Lazy<string?> s_reason = new(() =>
-        EnvKnobs.NoGpu ? "DLLM_NO_GPU=1" : GpuDevice.IsHardwareAvailable() ? null : "no hardware D3D12 adapter");
+        TestEnvironment.NoGpu ? "DLLM_NO_GPU=1" : GpuDevice.IsHardwareAvailable() ? null : "no hardware D3D12 adapter");
 
     /// <summary>Why GPU tests skip, or null when they may run.</summary>
     public static string? UnavailableReason => s_reason.Value;

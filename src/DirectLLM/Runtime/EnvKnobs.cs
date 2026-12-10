@@ -24,11 +24,6 @@ namespace DirectLLM;
 /// | DLLM_HC_FUSED | flag (=0 turns off) | on | Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches (initial value of <c>GpuBackend.FuseHyperConnections</c>) |
 /// | DLLM_TRACE | flag (=1) | off | <c>dllm run</c>: print the hidden-state checksums of every block to stderr |
 /// | DLLM_API_KEY | string | none | <c>dllm serve</c>: bearer token when --api-key is not given |
-/// | DLLM_SLOW_TESTS | flag (=1) | off | Tests: run the slow model parity tests |
-/// | DLLM_NO_GPU | flag (=1) | off | Tests: skip the GPU tests |
-/// | DLLM_MODELS_DIR | path | d:\downloads | Tests: directory of the GGUF test models |
-/// | DLLM_LLAMA_BIN | path | llama.cpp build/bin next to the repo | Tests: llama.cpp binaries for reference logits |
-/// | DLLM_REQUIRE_TEST_MODELS | flag (=1) | off | Tests: fail instead of skip when a generated test model (tools\gen-test-models.ps1) is missing |
 /// </summary>
 public static class EnvKnobs
 {
@@ -54,11 +49,6 @@ public static class EnvKnobs
         new("DLLM_HC_FUSED", "flag (=0 turns off)", "on", "Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches"),
         new("DLLM_TRACE", "flag (=1)", "off", "dllm run: print hidden-state checksums of every block"),
         new("DLLM_API_KEY", "string", "none", "dllm serve: bearer token when --api-key is not given"),
-        new("DLLM_SLOW_TESTS", "flag (=1)", "off", "tests: run the slow model parity tests"),
-        new("DLLM_NO_GPU", "flag (=1)", "off", "tests: skip the GPU tests"),
-        new("DLLM_MODELS_DIR", "path", @"d:\downloads", "tests: directory of the GGUF test models"),
-        new("DLLM_LLAMA_BIN", "path", @"llama.cpp build/bin next to the repo", "tests: llama.cpp binaries for reference logits"),
-        new("DLLM_REQUIRE_TEST_MODELS", "flag (=1)", "off", @"tests: fail instead of skip when a generated test model (tools\gen-test-models.ps1) is missing"),
     ];
 
     private static string? Get(string name) => Environment.GetEnvironmentVariable(name);
@@ -90,7 +80,7 @@ public static class EnvKnobs
         int.TryParse(Get("DLLM_GPU_COMPUTE_UNITS"), out int n) && n > 0 ? n : 60;
 
     /// <summary>DLLM_DML_ATTENTION: "auto", "on" or "off" (also "0"): the DirectML prefill attention mode when the options leave it at auto
-    /// (<c>PlacementOptions.DmlAttention</c>); a number &gt; 0 means "on" with that minimum key count (else 0). Mode
+    /// (<c>TuningOptions.DmlAttention</c>); a number &gt; 0 means "on" with that minimum key count (else 0). Mode
     /// null = not set (or not understood).</summary>
     public static (string? Mode, int MinKeys) DmlAttention { get; } = ParseDmlAttention(Get("DLLM_DML_ATTENTION"));
 
@@ -131,19 +121,4 @@ public static class EnvKnobs
 
     /// <summary>DLLM_API_KEY: the server's bearer token when none is given on the command line.</summary>
     public static string? ApiKey { get; } = Get("DLLM_API_KEY");
-
-    /// <summary>DLLM_SLOW_TESTS=1 (tests only).</summary>
-    public static bool SlowTests { get; } = Get("DLLM_SLOW_TESTS") == "1";
-
-    /// <summary>DLLM_NO_GPU=1 (tests only).</summary>
-    public static bool NoGpu { get; } = Get("DLLM_NO_GPU") == "1";
-
-    /// <summary>DLLM_MODELS_DIR (tests only; null = the default directory).</summary>
-    public static string? ModelsDir { get; } = Get("DLLM_MODELS_DIR");
-
-    /// <summary>DLLM_LLAMA_BIN (tests only; null = the default directory).</summary>
-    public static string? LlamaBin { get; } = Get("DLLM_LLAMA_BIN");
-
-    /// <summary>DLLM_REQUIRE_TEST_MODELS=1 (tests only).</summary>
-    public static bool RequireTestModels { get; } = Get("DLLM_REQUIRE_TEST_MODELS") == "1";
 }

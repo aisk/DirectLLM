@@ -18,7 +18,7 @@ internal static class PlanCommand
         {
             string path = r.GetValue(CliOptions.Model)!;
             EngineOptions options = CliOptions.ToEngineOptions(r);
-            bool gpuRequested = options.Backend == ComputeBackend.Gpu && options.GpuLayers != 0;
+            bool gpuRequested = options.Backend == ComputeBackend.Gpu && options.Tuning.GpuLayers != 0;
             if (gpuRequested && !GpuDevice.IsHardwareAvailable())
             {
                 Console.Error.WriteLine("error: --backend gpu: no hardware D3D12 adapter found (use --backend auto or cpu)");

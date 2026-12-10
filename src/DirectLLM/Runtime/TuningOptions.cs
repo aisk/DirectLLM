@@ -1,4 +1,6 @@
+using DirectLLM.Cpu;
 using DirectLLM.Gpu;
+using DirectLLM.Model;
 using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
@@ -16,19 +18,17 @@ public enum DmlAttentionMode
     Off,
 }
 
-/// <summary>Where the weights go: GPU layers, the expert placement of GPU MoE layers, the host expert tiers and the
-/// GPU device. The one definition of these options and their defaults; <see cref="EngineOptions"/> and
-/// <see cref="PlanOptions"/> embed it (their same-named properties forward here).</summary>
-public sealed record PlacementOptions
+/// <summary>Mechanism overrides: what the planner and the defaults decide unless a value here forces it. Users reach
+/// them through the debug keys (<c>--debug key=value</c>, <c>DLLM_DEBUG</c>); the goal options (context, device,
+/// limits) live on <see cref="EngineOptions"/>. Null and zero members leave the decision to the planner.</summary>
+public sealed record TuningOptions
 {
-    /// <summary>Layers placed on the GPU, counted from the first (like llama.cpp -ngl); -1 = all that fit. The output
-    /// head runs on the GPU only when every layer does.</summary>
-    public int GpuLayers { get; init; } = -1;
+    /// <summary>Layers placed on the GPU, counted from the first (null = all that fit). The output head runs on the
+    /// GPU only when every layer does. 0 runs everything on the CPU.</summary>
+    public int? GpuLayers { get; init; }
 
-    /// <summary>DXGI adapter index (high-performance order); -1 = first hardware adapter.</summary>
-    public int AdapterIndex { get; init; } = -1;
-
-    /// <summary>Bytes of VRAM to occupy before planning and loading, to simulate a smaller card (0 = none).</summary>
+    /// <summary>Bytes of VRAM to occupy before planning and loading, to simulate a smaller card (0 = none). It
+    /// occupies the memory physically, which a planning limit (<see cref="EngineOptions.VramLimit"/>) does not.</summary>
     public long VramHog { get; init; }
 
     /// <summary>Force the expert placement of GPU MoE layers (null = planner).</summary>
@@ -43,28 +43,23 @@ public sealed record PlacementOptions
     /// <summary>Expert cache misses in prefill.</summary>
     public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;
 
-    /// <summary>Sessions the GPU plan reserves KV cache VRAM for (each session has its own). Creating more sessions
-    /// than planned works while video memory lasts; past the budget it fails with
-    /// <see cref="OutOfVideoMemoryException"/>.</summary>
-    public int Sessions { get; init; } = 1;
-
     /// <summary>Host copy of the routed experts: the mmap (page cache), the host arena (fixed RAM budget, unbuffered
-    /// SSD reads), or Auto (the planner: arena when the experts do not fit comfortably in free RAM or
-    /// <see cref="RamBudget"/> is set).</summary>
+    /// SSD reads), or Auto (the planner: arena when the experts do not fit comfortably in free RAM, or when
+    /// <see cref="ExpertArena"/> is set).</summary>
     public ExpertSource ExpertSource { get; init; } = ExpertSource.Auto;
 
     /// <summary>Bytes of host RAM for the expert arena (0 = automatic). Setting it selects the arena unless the mmap
     /// is forced; it simulates a machine with less RAM: the arena reads bypass the page cache, so misses really go to
     /// the SSD.</summary>
-    public long RamBudget { get; init; }
+    public long ExpertArena { get; init; }
 
-    /// <summary>DirectML prefill attention (see <see cref="DmlAttentionMode"/>; DLLM_DML_ATTENTION applies when this is auto).</summary>
+    /// <summary>DirectML prefill attention (see <see cref="DmlAttentionMode"/>).</summary>
     public DmlAttentionMode DmlAttention { get; init; } = DmlAttentionMode.Auto;
 
     /// <summary>Smallest key count (pos0 + n) of a prefill batch that uses DirectML attention.</summary>
     public int DmlAttentionMinKeys { get; init; } = Gpu.DmlAttention.DefaultMinKeys;
 
-    /// <summary>Advisory read-ahead of the next layer's experts into the arena (decode).</summary>
+    /// <summary>Advisory read-ahead of the next layer's experts from the SSD into the arena (decode).</summary>
     public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
 
     /// <summary>Prefill of the CPU layers of a dense model's partial offload on the GPU by streaming their weights
@@ -72,8 +67,14 @@ public sealed record PlacementOptions
     public PrefillStreamMode PrefillStream { get; init; } = PrefillStreamMode.Auto;
 
     /// <summary>When &gt; 0: stream exactly the prefill batches of at least this many tokens instead of deciding per
-    /// batch from the cost model (DLLM_PREFILL_STREAM_MIN_TOKENS).</summary>
+    /// batch from the cost model.</summary>
     public int PrefillStreamMinTokens { get; init; }
+
+    /// <summary>The CPU kernels' fast-path switches.</summary>
+    public CpuTuning Cpu { get; init; } = CpuTuning.Default;
+
+    /// <summary>The attention switches the CPU and GPU layers share (fp16 query rounding, dense QSA).</summary>
+    public AttentionTuning Attention { get; init; } = AttentionTuning.Default;
 }
 
 /// <summary>Whether prefill batches of a partial offload's CPU layers stream those layers' weights to the GPU.</summary>

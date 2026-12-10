@@ -18,9 +18,15 @@ namespace DirectLLM.Runtime;
 public static class ModelBuilder
 {
     /// <summary>Options of one build, resolved from <see cref="EngineOptions"/> (<see cref="From"/>).</summary>
-    public sealed record Options
+    internal sealed record Options
     {
-        public PlacementOptions Placement { get; init; } = new();
+        public TuningOptions Tuning { get; init; } = new();
+
+        /// <summary>DXGI adapter index; -1 = first hardware adapter.</summary>
+        public int AdapterIndex { get; init; } = -1;
+
+        /// <summary>Sessions the plan reserves KV for.</summary>
+        public int Sessions { get; init; } = 1;
 
         /// <summary>KV capacity per session (clamped to the model).</summary>
         public int ContextSize { get; init; } = 4096;
@@ -32,18 +38,12 @@ public static class ModelBuilder
 
         public Action<string>? Log { get; init; }
 
-        /// <summary>The CPU backend's kernel switches.</summary>
-        public CpuTuning CpuTuning { get; init; } = CpuTuning.Default;
-
-        /// <summary>The attention switches both backends share.</summary>
-        public AttentionTuning AttentionTuning { get; init; } = AttentionTuning.Default;
-
         /// <summary>Speculative decoding: whether the MTP draft head is built.</summary>
         public SpeculativeOptions Speculative { get; init; } = new();
 
         /// <summary><paramref name="placement"/> with DLLM_DML_ATTENTION (mode "auto" / "on" / "off", and a minimum key
         /// count when it was a number) applied when the options leave the mode at auto: an explicit mode wins.</summary>
-        public static PlacementOptions WithEnvironment(PlacementOptions placement, (string? Mode, int MinKeys) env) =>
+        public static TuningOptions WithEnvironment(TuningOptions placement, (string? Mode, int MinKeys) env) =>
             env.Mode is null || placement.DmlAttention != DmlAttentionMode.Auto
                 ? placement
                 : placement with
@@ -53,17 +53,17 @@ public static class ModelBuilder
                 };
 
         /// <summary><paramref name="placement"/> with the DLLM_PREFILL_STREAM_MIN_TOKENS override (when &gt; 0).</summary>
-        public static PlacementOptions WithStreamEnvironment(PlacementOptions placement, int minTokens) =>
+        public static TuningOptions WithStreamEnvironment(TuningOptions placement, int minTokens) =>
             minTokens > 0 ? placement with { PrefillStreamMinTokens = minTokens } : placement;
 
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
         /// runs) unless DirectML attention is off, with descriptors for its binding sets.</summary>
         public GpuDeviceOptions DeviceOptions(ModelConfig config) => new()
         {
-            AdapterIndex = Placement.AdapterIndex,
-            EnableDirectML = Placement.DmlAttention != DmlAttentionMode.Off,
+            AdapterIndex = AdapterIndex,
+            EnableDirectML = Tuning.DmlAttention != DmlAttentionMode.Off,
             DirectMLOptional = true,
-            DmlDescriptorCapacity = Placement.DmlAttention != DmlAttentionMode.Off
+            DmlDescriptorCapacity = Tuning.DmlAttention != DmlAttentionMode.Off
                 ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity
                 : 4096,
         };
@@ -76,26 +76,26 @@ public static class ModelBuilder
             int offsets = DmlAttention.QueryOffsetsPerShape(MaxBatch, rowCap, ContextSize);
             return new DmlAttentionOptions
             {
-                MinKeys = Placement.DmlAttentionMinKeys,
+                MinKeys = Tuning.DmlAttentionMinKeys,
                 RowCap = rowCap,
                 MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
                 KeyCapacity = ContextSize,
-                BindingSets = Math.Max(8, offsets * Math.Max(1, gpuLayers) * Math.Max(1, Placement.Sessions)),
+                BindingSets = Math.Max(8, offsets * Math.Max(1, gpuLayers) * Math.Max(1, Sessions)),
                 Log = Log,
             };
         }
 
         /// <summary>The solver's inputs for a plan with GPU layers.</summary>
-        public PlanOptions PlanOptions => new() { Placement = Placement, ContextSize = ContextSize, MaxBatch = MaxBatch };
+        public PlanOptions PlanOptions => new() { Tuning = Tuning, ContextSize = ContextSize, MaxBatch = MaxBatch, Sessions = Sessions };
 
         /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
         public PlanOptions CpuPlanOptions => new()
         {
-            Placement = new PlacementOptions
+            Tuning = new TuningOptions
             {
                 GpuLayers = 0,
-                ExpertSource = Placement.ExpertSource,
-                RamBudget = Placement.RamBudget,
+                ExpertSource = Tuning.ExpertSource,
+                ExpertArena = Tuning.ExpertArena,
             },
             ContextSize = ContextSize,
             MaxBatch = MaxBatch,
@@ -105,21 +105,21 @@ public static class ModelBuilder
         /// DLLM_DML_ATTENTION applied over the DirectML attention options.</summary>
         public static Options From(EngineOptions options, ModelConfig config, Action<string>? log) => new()
         {
-            Placement = WithStreamEnvironment(WithEnvironment(options.Placement, EnvKnobs.DmlAttention),
+            Tuning = WithStreamEnvironment(WithEnvironment(options.Tuning, EnvKnobs.DmlAttention),
                 EnvKnobs.PrefillStreamMinTokens),
+            AdapterIndex = options.AdapterIndex,
+            Sessions = options.Sessions,
             ContextSize = Math.Clamp(options.ContextSize, 16, config.ContextLength),
             MaxBatch = options.BatchSize,
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
             Log = log,
-            CpuTuning = options.CpuTuning,
-            AttentionTuning = options.AttentionTuning,
             Speculative = options.Speculative,
         };
     }
 
     /// <summary>The backend <paramref name="requested"/> resolves to: Auto is the GPU when a hardware adapter is
     /// present and <paramref name="gpuLayers"/> is not 0. True when GPU layers are built (and planned).</summary>
-    public static bool UsesGpu(ComputeBackend requested, int gpuLayers)
+    public static bool UsesGpu(ComputeBackend requested, int? gpuLayers)
     {
         ComputeBackend backend = requested;
         if (backend == ComputeBackend.Auto)
@@ -132,25 +132,25 @@ public static class ModelBuilder
     /// <summary>Probes and plans without loading weights, the way a build with these options would: on the GPU (a
     /// device of the configured adapter, after the VRAM hog) when <paramref name="gpu"/>, else the CPU-only plan. The
     /// plan is solved when <see cref="PlanReport.Plan"/> is read.</summary>
-    public static PlanReport Plan(GgufFile file, Options options, bool gpu)
+    internal static PlanReport Plan(GgufFile file, Options options, bool gpu)
     {
         if (!gpu)
         {
             return PlanCpu(file, options);
         }
-        PlacementOptions po = options.Placement;
+        TuningOptions po = options.Tuning;
         using var device = new GpuDevice(options.DeviceOptions(ModelArchitectures.ReadConfig(file)));
         using IDisposable? hog = po.VramHog > 0 ? device.HoldVideoMemory((ulong)po.VramHog) : null;
         return Plan(file, options, device);
     }
 
     /// <summary>Probes <paramref name="device"/> (after any hog it holds) for the GPU placement.</summary>
-    public static PlanReport Plan(GgufFile file, Options options, GpuDevice device)
+    internal static PlanReport Plan(GgufFile file, Options options, GpuDevice device)
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path);
-        if (options.Placement.DmlAttention != DmlAttentionMode.Off)
+        if (options.Tuning.DmlAttention != DmlAttentionMode.Off)
         {
             hw = hw.WithDmlAttention(device, inventory.Config, options.ContextSize);
         }
@@ -158,7 +158,7 @@ public static class ModelBuilder
     }
 
     /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
-    public static PlanReport PlanCpu(GgufFile file, Options options)
+    internal static PlanReport PlanCpu(GgufFile file, Options options)
     {
         var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = HardwareInfo.Probe(null, options.Threads, file.Path);
@@ -175,7 +175,7 @@ public static class ModelBuilder
     /// probe, or the free figure was stale) is a size hint, not a fatal error: everything is released, and the build
     /// is planned again with one step less (<see cref="BackOff"/>: an expert-cache page, then DirectML attention, then
     /// GPU layers), up to <see cref="MaxLoadRetries"/> times.</summary>
-    public static Transformer? CreateGpu(GgufFile file, ModelConfig config, Options options, out PlacementPlan placement,
+    internal static Transformer? CreateGpu(GgufFile file, ModelConfig config, Options options, out PlacementPlan placement,
         bool onlyIfFaster = false)
     {
         Action<string> log = options.Log ?? (_ => { });
@@ -204,28 +204,28 @@ public static class ModelBuilder
     /// null when nothing is left to give up. Order (cheapest loss first): one expert-cache page (experts on the CPU
     /// below <see cref="PlacementSolver.MinSlots"/>; resident experts become a cache a page smaller), then DirectML
     /// attention, then an eighth of the GPU layers (at least one).</summary>
-    public static (Options Options, string What)? BackOff(PlacementPlan plan, Options options, ModelConfig config)
+    internal static (Options Options, string What)? BackOff(PlacementPlan plan, Options options, ModelConfig config)
     {
-        PlacementOptions po = options.Placement;
+        TuningOptions po = options.Tuning;
         if (plan.GpuLayers > 0 && plan.ExpertMode is ExpertMode.Cache or ExpertMode.Resident && plan.ExpertSlotBytes > 0)
         {
             int perPage = (int)Math.Max(1, new GpuMoeOptions().MaxPageBytes / plan.ExpertSlotBytes);
             int slots = plan.ExpertMode == ExpertMode.Cache ? plan.ExpertSlots : plan.GpuLayers * config.ExpertCount;
             int fewer = slots - perPage;
             return fewer >= PlacementSolver.MinSlots(config)
-                ? (options with { Placement = po with { ExpertMode = null, MaxExpertSlots = fewer } },
+                ? (options with { Tuning = po with { ExpertMode = null, MaxExpertSlots = fewer } },
                     $"{fewer} expert slots")
-                : (options with { Placement = po with { ExpertMode = ExpertMode.Cpu, MaxExpertSlots = 0 } },
+                : (options with { Tuning = po with { ExpertMode = ExpertMode.Cpu, MaxExpertSlots = 0 } },
                     "the experts on the CPU");
         }
         if (plan.DmlAttention)
         {
-            return (options with { Placement = po with { DmlAttention = DmlAttentionMode.Off } }, "DirectML attention off");
+            return (options with { Tuning = po with { DmlAttention = DmlAttentionMode.Off } }, "DirectML attention off");
         }
         if (plan.GpuLayers > 1)
         {
             int layers = Math.Min(plan.GpuLayers - 1, plan.GpuLayers * 7 / 8);
-            return (options with { Placement = po with { GpuLayers = layers } }, $"{layers} GPU layers");
+            return (options with { Tuning = po with { GpuLayers = layers } }, $"{layers} GPU layers");
         }
         return null;
     }
@@ -246,7 +246,7 @@ public static class ModelBuilder
     {
         Action<string> log = options.Log ?? (_ => { });
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-        PlacementOptions po = options.Placement;
+        TuningOptions po = options.Tuning;
         IModelArchitecture arch = ModelArchitectures.Of(config);
         var device = new GpuDevice(options.DeviceOptions(config));
         IDisposable? hog = null;
@@ -293,7 +293,7 @@ public static class ModelBuilder
 
             gpu = new GpuBackend(device, config, options.MaxBatch, arch.GpuScratch(config), hog)
             {
-                Attention = options.AttentionTuning,
+                Attention = options.Tuning.Attention,
             };
             hog = null; // owned by the backend now
             if (placement.DmlAttention)
@@ -305,7 +305,7 @@ public static class ModelBuilder
             {
                 log($"GPU: prefill attention: {placement.DmlAttentionText}");
             }
-            cpu = new CpuBackend(config, threads, options.CpuTuning, options.AttentionTuning);
+            cpu = new CpuBackend(config, threads, options.Tuning.Cpu, options.Tuning.Attention);
             int n = placement.GpuLayers;
             if (config.IsMoe && placement.ExpertSource == ExpertSource.Arena)
             {
@@ -531,20 +531,20 @@ public static class ModelBuilder
     }
 
     /// <summary>Builds every block on the CPU, with the host expert arena when the CPU-only plan picks it.</summary>
-    public static Transformer CreateCpu(GgufFile file, ModelConfig config, Options options)
+    internal static Transformer CreateCpu(GgufFile file, ModelConfig config, Options options)
     {
         Action<string> log = options.Log ?? (_ => { });
         return CreateCpu(file, config, options.Threads, options.MaxBatch, cpu =>
         {
-            if (options.Placement.ExpertSource == ExpertSource.Mmap)
+            if (options.Tuning.ExpertSource == ExpertSource.Mmap)
             {
                 return null;
             }
             PlacementPlan plan = PlanCpu(file, options).Plan;
             return plan.ExpertSource == ExpertSource.Arena
-                ? CreateStore(file, config, plan, options.Placement.Prefetch, cpu, log)
+                ? CreateStore(file, config, plan, options.Tuning.Prefetch, cpu, log)
                 : null;
-        }, options.CpuTuning, options.AttentionTuning, options.Speculative, log);
+        }, options.Tuning.Cpu, options.Tuning.Attention, options.Speculative, log);
     }
 
     /// <summary>Whether a build with <paramref name="options"/> loads the MTP draft head: the model has an MTP layer,

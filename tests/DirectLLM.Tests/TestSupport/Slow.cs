@@ -4,5 +4,5 @@ namespace DirectLLM.TestSupport;
 /// <c>[Trait("Category", "Slow")]</c> as well, so <c>dotnet test --filter</c> can select them.</summary>
 public static class Slow
 {
-    public static void Require() => Skip.IfNot(EnvKnobs.SlowTests, "set DLLM_SLOW_TESTS=1");
+    public static void Require() => Skip.IfNot(TestEnvironment.SlowTests, "set DLLM_SLOW_TESTS=1");
 }

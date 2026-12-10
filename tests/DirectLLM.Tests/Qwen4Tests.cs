@@ -252,7 +252,10 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         Assert.Null(engine.ArenaSummary);
         using Engine arena = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions
         {
-            ContextSize = 4096, BatchSize = 64, Backend = ComputeBackend.Cpu, ExpertSource = ExpertSource.Arena,
+            ContextSize = 4096,
+            BatchSize = 64,
+            Backend = ComputeBackend.Cpu,
+            Tuning = new TuningOptions { ExpertSource = ExpertSource.Arena },
         });
         Assert.NotNull(arena.ArenaSummary);
         string text = File.ReadAllText(TestModels.DataFile("parity_corpus.txt"));
@@ -289,7 +292,7 @@ public class Qwen4ForceDenseTests(Qwen4Fixture fixture) : IClassFixture<Qwen4Fix
     {
         Engine engine = fixture.Require();
         using Engine denseEngine = Engine.Load(TestModels.Qwen4Tiny,
-            engine.Options with { AttentionTuning = new AttentionTuning { ForceDenseQsa = true } });
+            engine.Options with { Tuning = engine.Options.Tuning with { Attention = new AttentionTuning { ForceDenseQsa = true } } });
         int[] tokens = LongTokens(engine, Qwen4ModelTests.LongPrompt);
         using Session sparse = engine.CreateSession(), dense = denseEngine.CreateSession();
         int vocab = engine.Config.VocabSize, from = engine.Config.Qwen4!.SparseFrom;

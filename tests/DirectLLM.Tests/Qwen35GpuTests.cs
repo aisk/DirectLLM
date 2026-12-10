@@ -109,7 +109,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     {
         Engine full = Fixture.Require();
         using Engine partial = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 512, BatchSize = 64, Backend = ComputeBackend.Gpu, GpuLayers = 10, Log = _ => { } });
+            new EngineOptions { ContextSize = 512, BatchSize = 64, Backend = ComputeBackend.Gpu, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 10 } });
         Assert.Equal(10, partial.Placement!.GpuLayers);
         string Answer(Engine e)
         {
