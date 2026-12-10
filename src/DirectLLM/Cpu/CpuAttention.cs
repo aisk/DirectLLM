@@ -28,6 +28,29 @@ public sealed unsafe class CpuKvLayer : IKvLayer
     public ushort* K => (ushort*)_k.Pointer;
     public ushort* V => (ushort*)_v.Pointer;
 
+    public KvLayerState Save(int length)
+    {
+        int bytes = checked(length * KvDim * 2);
+        return new KvLayerState
+        {
+            Length = length,
+            K = new ReadOnlySpan<byte>(_k.Pointer, bytes).ToArray(),
+            V = new ReadOnlySpan<byte>(_v.Pointer, bytes).ToArray(),
+        };
+    }
+
+    public void Load(KvLayerState state)
+    {
+        if (state.K is not { } k || state.V is not { } v || state.Length > Capacity)
+        {
+            throw new InvalidOperationException("Not the state of a KV layer of this capacity");
+        }
+        KvLayerState.Check("K", k.Length, (long)state.Length * KvDim * 2);
+        KvLayerState.Check("V", v.Length, (long)state.Length * KvDim * 2);
+        k.CopyTo(new Span<byte>(_k.Pointer, k.Length));
+        v.CopyTo(new Span<byte>(_v.Pointer, v.Length));
+    }
+
     public void Dispose()
     {
         _k.Dispose();

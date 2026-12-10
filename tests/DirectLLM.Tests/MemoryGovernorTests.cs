@@ -695,4 +695,101 @@ public class MemoryGovernorTests
         Assert.Equal(-1, lru2.Allocate(4, out _)); // nothing left
         Assert.Equal(0, lru2.Used);
     }
+
+    private static PlacementPlan Plan(int gpuLayers, double tokensPerSecond) => new()
+    {
+        GpuLayers = gpuLayers, LayerCount = 48, HeadOnGpu = gpuLayers == 48, IsMoe = false, ExpertMode = ExpertMode.Resident,
+        ExpertSlots = 0, ExpertSlotBytes = 0, WeightBytes = 0, ExpertVramBytes = 0, KvBytes = 0, ScratchBytes = 0,
+        AvailableBytes = 0, RamBytes = 0, Adapter = "test", EstimatedHitRate = 1, VramReadPerToken = 0,
+        PcieBytesPerToken = 0, RamReadPerToken = 0, EstimatedTokensPerSecond = tokensPerSecond,
+        EstimatedCpuTokensPerSecond = 1,
+    };
+
+    [Fact]
+    public void RebuildSignalNeedsCriticalDemotionOrNoPageLeft()
+    {
+        var p = new MemoryPolicy { Rebuild = true };
+        Assert.Null(p.RebuildSignal(Idle, 4));
+        Assert.Null(p.RebuildSignal(Idle with { KmtDemoted = GiB, KmtDemotedCritical = 128UL << 20 }, 4));
+        Assert.Contains("dense weights", p.RebuildSignal(Idle with { KmtDemoted = GiB, KmtDemotedCritical = 300UL << 20 }, 4));
+        // Cache-class memory demoted: the cache's own business while it has pages, a rebuild's when none is left.
+        Assert.Null(p.RebuildSignal(Idle with { KmtDemoted = GiB, KmtDemotedCritical = 0 }, 2));
+        Assert.Contains("no expert-cache page", p.RebuildSignal(Idle with { KmtDemoted = GiB, KmtDemotedCritical = 0 }, 0));
+    }
+
+    [Fact]
+    public void RebuildRefusalKeepsWorkingModelsAndHoldsTheDeadBand()
+    {
+        var p = new MemoryPolicy { Rebuild = true };
+        MemorySnapshot pressure = Idle with { KmtDemoted = 2 * GiB, KmtDemotedCritical = GiB };
+        // Fewer layers: a plan with fewer (but some) layers whose estimate beats the measured speed.
+        Assert.Null(p.RebuildRefusal(false, 48, Plan(30, 40), null, 12, pressure));
+        Assert.Null(p.RebuildRefusal(false, 48, Plan(30, 40), null, null, pressure));
+        Assert.Contains("keeps 48", p.RebuildRefusal(false, 48, Plan(48, 70), null, 12, pressure));
+        Assert.Contains("no layer", p.RebuildRefusal(false, 48, Plan(0, 10), null, 5, pressure));
+        Assert.Contains("does not beat", p.RebuildRefusal(false, 48, Plan(30, 11), null, 12, pressure));
+        Assert.Contains("no GPU plan", p.RebuildRefusal(false, 48, null, null, 12, pressure));
+        // More layers: the plan that leaves the dead band free must add layers too, and nothing may be demoted.
+        Assert.Null(p.RebuildRefusal(true, 30, Plan(48, 70), Plan(40, 60), 40, Idle));
+        Assert.Contains("no more than 30", p.RebuildRefusal(true, 30, Plan(36, 45), Plan(30, 40), 40, Idle));
+        Assert.Contains("demoted", p.RebuildRefusal(true, 30, Plan(48, 70), Plan(40, 60), 40, pressure));
+        Assert.Contains("does not beat", p.RebuildRefusal(true, 30, Plan(48, 39), Plan(40, 38), 40, Idle));
+    }
+
+    [Fact]
+    public void RebuildMonitorWaitsForThreeSamplesAndAQuietPeriod()
+    {
+        var clock = new Clock();
+        var policy = new MemoryPolicy { Rebuild = true };
+        var m = new LayerRebuildMonitor(policy, () => clock.Now);
+        MemorySnapshot pressure = Idle with { KmtDemoted = 2 * GiB, KmtDemotedCritical = GiB };
+        m.OnSample(pressure, 0, 48, 48);
+        m.OnSample(pressure, 0, 48, 48);
+        Assert.Null(m.Pending);
+        m.OnSample(Idle, 0, 48, 48); // the streak breaks
+        m.OnSample(pressure, 0, 48, 48);
+        m.OnSample(pressure, 0, 48, 48);
+        Assert.Null(m.Pending);
+        m.OnSample(pressure, 0, 48, 48);
+        RebuildRequest fewer = Assert.IsType<RebuildRequest>(m.Pending);
+        Assert.False(fewer.More);
+        m.Rebuilt(false);
+        Assert.Equal(1, m.Fewer);
+
+        // Memory is back, but more layers wait for the quiet period, and for the dead band of free VRAM.
+        MemorySnapshot free = Idle with { AdapterDedicatedUsed = 8 * GiB };
+        m.OnSample(free, 0, 30, 48);
+        Assert.Null(m.Pending);
+        clock.Advance(policy.RebuildQuiet.TotalSeconds + 1);
+        m.OnSample(Idle with { AdapterDedicatedUsed = 15 * GiB }, 0, 30, 48); // 1 GiB free: under the band
+        Assert.Null(m.Pending);
+        m.OnSample(free, 0, 30, 48);
+        RebuildRequest more = Assert.IsType<RebuildRequest>(m.Pending);
+        Assert.True(more.More);
+        // A refused request is not asked again before the retry interval.
+        m.Refused(more);
+        m.OnSample(free, 0, 30, 48);
+        Assert.Null(m.Pending);
+        clock.Advance(policy.RebuildRetry.TotalSeconds + 1);
+        m.OnSample(free, 0, 30, 48);
+        Assert.True(m.Pending?.More);
+        m.Rebuilt(true);
+
+        // Fewer layers again within GrowSurvival of the rebuild to more: the quiet period doubles.
+        clock.Advance(60);
+        for (int i = 0; i < 3; i++)
+        {
+            m.OnSample(pressure, 0, 48, 48);
+        }
+        Assert.False(m.Pending?.More);
+        m.Rebuilt(false);
+        Assert.Equal(policy.RebuildQuiet * 2, m.Quiet);
+        // Off: nothing is asked.
+        var off = new LayerRebuildMonitor(new MemoryPolicy(), () => clock.Now);
+        for (int i = 0; i < 5; i++)
+        {
+            off.OnSample(pressure, 0, 48, 48);
+        }
+        Assert.Null(off.Pending);
+    }
 }

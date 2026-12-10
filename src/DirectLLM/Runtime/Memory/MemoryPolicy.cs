@@ -115,6 +115,86 @@ public sealed record MemoryPolicy
         return Math.Max(a, c);
     }
 
+    /// <summary>Whether the engine may rebuild the model with fewer or more GPU layers when the expert cache cannot
+    /// absorb VRAM pressure (debug key memory-rebuild; docs/research/adaptive-memory.md phase 8).</summary>
+    public bool Rebuild { get; init; }
+
+    /// <summary>High-priority bytes (dense weights, KV, scratch) in system memory that count a sample as one the cache
+    /// cannot fix (<see cref="RebuildSignal"/>).</summary>
+    public ulong RebuildCritical { get; init; } = 256UL << 20;
+
+    /// <summary>Consecutive such samples (about a second apart) before a rebuild with fewer layers is requested.</summary>
+    public int RebuildSamples { get; init; } = 3;
+
+    /// <summary>Quiet period after a rebuild before one with more layers (a rebuild costs a reload, so it is ten
+    /// times the cache's <see cref="GrowQuiet"/>). It doubles when a rebuild to fewer layers follows one to more
+    /// within <see cref="GrowSurvival"/>, up to <see cref="MaxGrowQuiet"/>, and resets once more layers last that
+    /// long.</summary>
+    public TimeSpan RebuildQuiet { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>The dead band of a rebuild to more layers: a plan that leaves this much more VRAM free than the
+    /// planner's margin must still have more GPU layers than the live model.</summary>
+    public ulong RebuildMargin { get; init; } = 2UL << 30;
+
+    /// <summary>Least time between two checks for more layers, and before a refused rebuild is asked again (each
+    /// plans the model, a few milliseconds).</summary>
+    public TimeSpan RebuildRetry { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Why a sample counts toward a rebuild with fewer GPU layers (null = it does not): at least
+    /// <see cref="RebuildCritical"/> of high-priority buffers demoted, or cache-class memory demoted with no cache
+    /// page left to drop (<paramref name="liveVramUnits"/>).</summary>
+    public string? RebuildSignal(MemorySnapshot s, int liveVramUnits)
+    {
+        static string G(ulong b) => $"{b / (double)(1UL << 30):F1} GiB";
+        if (s.KmtDemotedCritical is { } c && c >= RebuildCritical)
+        {
+            return $"{G(c)} of dense weights and KV in system memory";
+        }
+        return s.KmtDemotedElastic is > 0 && liveVramUnits == 0
+            ? $"{G(s.KmtDemotedElastic.Value)} demoted with no expert-cache page left"
+            : null;
+    }
+
+    /// <summary>Why a rebuild from <paramref name="liveLayers"/> GPU layers to <paramref name="candidate"/> (the plan
+    /// for the memory free now) should not happen (null = it should). Fewer layers: the candidate must have fewer but
+    /// at least one, and its decode estimate must beat <paramref name="measured"/> (the last reply's tok/s, null =
+    /// unknown), so a slow but working model is not reloaded for one that ends the same. More layers:
+    /// <paramref name="band"/>, the plan with <see cref="RebuildMargin"/> more left free, must have more layers
+    /// (the dead band), nothing of ours may be demoted, and the estimate must beat the measured speed too.</summary>
+    public string? RebuildRefusal(bool more, int liveLayers, PlacementPlan? candidate, PlacementPlan? band,
+        double? measured, MemorySnapshot s)
+    {
+        if (candidate is null)
+        {
+            return "no GPU plan";
+        }
+        if (more)
+        {
+            if (s.KmtDemoted is > 0)
+            {
+                return "memory is demoted";
+            }
+            if (band is null || band.GpuLayers <= liveLayers)
+            {
+                return $"a plan leaving {RebuildMargin >> 30} GiB free has no more than {liveLayers} GPU layers";
+            }
+        }
+        else
+        {
+            if (candidate.GpuLayers >= liveLayers)
+            {
+                return $"the plan for the free memory keeps {candidate.GpuLayers} GPU layers";
+            }
+            if (candidate.GpuLayers == 0)
+            {
+                return "the free memory holds no layer";
+            }
+        }
+        return measured is { } m && candidate.EstimatedTokensPerSecond <= m
+            ? $"its estimate {candidate.EstimatedTokensPerSecond:F1} tok/s does not beat the measured {m:F1}"
+            : null;
+    }
+
     /// <summary>A probe and its reason, or none (null).</summary>
     public string? Decide(MemorySnapshot now, MemorySnapshot best, TimeSpan sinceVerify)
     {

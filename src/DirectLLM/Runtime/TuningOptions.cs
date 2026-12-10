@@ -130,6 +130,10 @@ public sealed record TuningOptions
     /// <summary>The memory governor acts at step boundaries (reporting stays on either way).</summary>
     public bool MemoryGovernor { get; init; } = true;
 
+    /// <summary>The engine rebuilds the model with fewer GPU layers when the expert cache cannot absorb VRAM pressure,
+    /// and with more when memory returns (<see cref="Memory.LayerRebuildMonitor"/>).</summary>
+    public bool MemoryRebuild { get; init; }
+
     /// <summary>RAM the memory governor leaves to other programs: the RAM expert arena shrinks while less is
     /// available (<see cref="Memory.MemoryPolicy.RamReserve"/>).</summary>
     public long RamReserve { get; init; } = 2L << 30;

@@ -200,8 +200,13 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
 /// <summary>KV storage of one layer in VRAM: K and V as fp16, [capacity x n_kv_head x head_dim] each.</summary>
 public sealed class GpuKvLayer : IKvLayer
 {
+    private readonly GpuDevice _device;
+    private readonly int _kvDim;
+
     public GpuKvLayer(GpuDevice device, int layer, int capacity, int kvDim)
     {
+        _device = device;
+        _kvDim = kvDim;
         Capacity = capacity;
         ulong bytes = (ulong)capacity * (ulong)kvDim * 2;
         K = device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{layer}.k");
@@ -223,6 +228,28 @@ public sealed class GpuKvLayer : IKvLayer
     public long Bytes => (long)(K.Size + V.Size);
 
     public static ulong BytesFor(int capacity, int kvDim) => 2UL * (ulong)capacity * (ulong)kvDim * 2;
+
+    public KvLayerState Save(int length)
+    {
+        int bytes = checked(length * _kvDim * 2);
+        var k = new byte[bytes];
+        var v = new byte[bytes];
+        _device.Readback(K, k);
+        _device.Readback(V, v);
+        return new KvLayerState { Length = length, K = k, V = v };
+    }
+
+    public void Load(KvLayerState state)
+    {
+        if (state.K is not { } k || state.V is not { } v || state.Length > Capacity)
+        {
+            throw new InvalidOperationException("Not the state of a KV layer of this capacity");
+        }
+        KvLayerState.Check("K", k.Length, (long)state.Length * _kvDim * 2);
+        KvLayerState.Check("V", v.Length, (long)state.Length * _kvDim * 2);
+        _device.Upload(K, k);
+        _device.Upload(V, v);
+    }
 
     public void Dispose()
     {

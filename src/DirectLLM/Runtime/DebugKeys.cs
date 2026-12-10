@@ -81,6 +81,8 @@ public static class DebugKeys
             { Apply = (t, v) => t with { ShowTop = Int(v, 0) } },
         new("memory-governor", "on / off", "on", "the memory governor's actions at step boundaries (drops expert-cache pages found in system memory and grows them back once VRAM is free; shrinks and grows the RAM expert arena with free RAM); reporting stays on")
             { Apply = (t, v) => t with { MemoryGovernor = Bool(v) }, IsFlag = true },
+        new("memory-rebuild", "on / off", "off", "when the expert cache cannot absorb VRAM pressure (dense weights or KV in system memory for 3 samples), rebuild the model with fewer GPU layers at the next turn, moving every session's KV and recurrent state; rebuild with more once VRAM has been free for 5 minutes (2 GiB dead band)")
+            { Apply = (t, v) => t with { MemoryRebuild = Bool(v) }, IsFlag = true },
         new("ram-reserve", "size", "2G", "RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with 4 GiB more free")
             { Apply = (t, v) => t with { RamReserve = Size(v) } },
         new("kmt", "on / off", "on", "read D3DKMTQueryStatistics (undocumented; used only after its layout check passes)")

@@ -221,6 +221,53 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
         _ring.DropAfter(length);
     }
 
+    public KvLayerState Save(int length)
+    {
+        if (length != Position || _liveLost)
+        {
+            throw new InvalidOperationException($"Recurrent state at {Position} saved as {length} (truncate first)");
+        }
+        int floats = (int)(_bytes / 4);
+        float[] Copy(GpuBuffer b) => _b.Device.Readback<float>(b, floats);
+        return new KvLayerState
+        {
+            Length = Position,
+            State = Copy(_live),
+            Checkpoints = _ring.CheckpointPositions.Select(p => (p, Copy(_ring.Find(p)!))).ToArray(),
+            SpeculationSlots = _ring.SpeculationPositions.Select(p => (p, Copy(_ring.Find(p)!))).ToArray(),
+            Speculating = Speculating,
+            SpeculationBase = _speculationBase,
+        };
+    }
+
+    public void Load(KvLayerState state)
+    {
+        long floats = (long)(_bytes / 4);
+        if (state.State is not { } live)
+        {
+            throw new InvalidOperationException("Not the state of a recurrent layer");
+        }
+        KvLayerState.Check("recurrent state", live.Length, floats);
+        _ring.Clear();
+        // Tag 0: the uploads run now, so no discarded list can take them back.
+        _b.Device.Upload<float>(_live, live);
+        foreach ((int p, float[] s) in state.Checkpoints)
+        {
+            KvLayerState.Check("checkpoint", s.Length, floats);
+            _b.Device.Upload<float>(_ring.TakeCheckpoint(p, 0), s);
+        }
+        Speculating = state.Speculating;
+        _speculationBase = state.SpeculationBase;
+        foreach ((int p, float[] s) in state.SpeculationSlots)
+        {
+            KvLayerState.Check("speculation slot", s.Length, floats);
+            _b.Device.Upload<float>(_ring.TakeSpeculation(p, 0), s);
+        }
+        Position = state.Length;
+        _liveLost = false;
+        _liveEpoch = 0;
+    }
+
     public void Clear()
     {
         if (!_b.Device.IsLost)

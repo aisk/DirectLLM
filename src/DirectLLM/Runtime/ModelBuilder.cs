@@ -493,9 +493,10 @@ public static class ModelBuilder
             options.Progress?.Report(LoadStage.Uploading, LoadReporter.LayersEnd, "Uploading the weights");
             device.Flush("load");
             (ulong usage, ulong budget, _) = device.VideoMemory();
-            governor = new MemoryGovernor(new WindowsMemoryProbe(device, kmt: po.Kmt), new MemoryPolicy
+            governor = new MemoryGovernor(MemoryProbeForTest.Value?.Invoke(device) ?? new WindowsMemoryProbe(device, kmt: po.Kmt), new MemoryPolicy
             {
                 Enabled = po.MemoryGovernor,
+                Rebuild = po.MemoryRebuild,
                 RamReserve = (ulong)po.RamReserve,
                 PhysicalFreeFloor = Math.Min(report.Hardware.VramMargin, 512UL << 20),
             }, log);
@@ -552,6 +553,7 @@ public static class ModelBuilder
                 ExpertStats = moe?.Stats ?? store?.Stats,
                 Memory = governor,
                 Mtp = mtp,
+                Hardware = report.Hardware,
             };
         }
         catch (Exception e)
@@ -582,6 +584,10 @@ public static class ModelBuilder
             throw;
         }
     }
+
+    /// <summary>Tests: the memory governor of a GPU build reads this probe instead of the machine (in this async
+    /// flow), so a test can script demotion.</summary>
+    internal static readonly AsyncLocal<Func<GpuDevice, IMemoryProbe>?> MemoryProbeForTest = new();
 
     /// <summary>Tests: the prefill stream's construction fails (in this async flow).</summary>
     internal static readonly AsyncLocal<bool> FailStreamForTest = new();

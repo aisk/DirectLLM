@@ -169,6 +169,50 @@ public sealed unsafe class DeltaNetStateLayer : IKvLayer
         _ring.DropAfter(length);
     }
 
+    public KvLayerState Save(int length)
+    {
+        if (length != Position)
+        {
+            throw new InvalidOperationException($"Recurrent state at {Position} saved as {length} (truncate first)");
+        }
+        long floats = _bytes / sizeof(float);
+        float[] Copy(NativeBuffer b) => new ReadOnlySpan<float>(b.Floats, (int)floats).ToArray();
+        return new KvLayerState
+        {
+            Length = Position,
+            State = Copy(_live),
+            Checkpoints = _ring.CheckpointPositions.Select(p => (p, Copy(_ring.Find(p)!))).ToArray(),
+            SpeculationSlots = _ring.SpeculationPositions.Select(p => (p, Copy(_ring.Find(p)!))).ToArray(),
+            Speculating = Speculating,
+            SpeculationBase = _speculationBase,
+        };
+    }
+
+    public void Load(KvLayerState state)
+    {
+        long floats = _bytes / sizeof(float);
+        if (state.State is not { } live)
+        {
+            throw new InvalidOperationException("Not the state of a recurrent layer");
+        }
+        KvLayerState.Check("recurrent state", live.Length, floats);
+        Clear();
+        live.CopyTo(new Span<float>(_live.Floats, (int)floats));
+        foreach ((int p, float[] s) in state.Checkpoints)
+        {
+            KvLayerState.Check("checkpoint", s.Length, floats);
+            s.CopyTo(new Span<float>(_ring.TakeCheckpoint(p).Floats, (int)floats));
+        }
+        Speculating = state.Speculating;
+        _speculationBase = state.SpeculationBase;
+        foreach ((int p, float[] s) in state.SpeculationSlots)
+        {
+            KvLayerState.Check("speculation slot", s.Length, floats);
+            s.CopyTo(new Span<float>(_ring.TakeSpeculation(p).Floats, (int)floats));
+        }
+        Position = state.Length;
+    }
+
     public void Clear()
     {
         _live.Clear();
