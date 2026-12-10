@@ -32,6 +32,9 @@ public sealed record AppArguments
     /// <summary>An image to attach to <see cref="Send"/>'s message (screenshots).</summary>
     public string? Attach { get; init; }
 
+    /// <summary>Start in the tray, without the window (the startup task passes it).</summary>
+    public bool Tray { get; init; }
+
     /// <summary>Open the settings page once the window shows (screenshots).</summary>
     public bool Settings { get; init; }
 
@@ -54,6 +57,9 @@ public sealed record AppArguments
                         a = a with { SmokeDuration = TimeSpan.FromSeconds(seconds) };
                         i++;
                     }
+                    break;
+                case "--tray":
+                    a = a with { Tray = true };
                     break;
                 case "--data-dir":
                     a = a with { DataDir = Next() };

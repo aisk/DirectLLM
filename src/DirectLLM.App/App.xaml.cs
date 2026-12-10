@@ -8,6 +8,8 @@ public partial class App : Application
 {
     private MainWindow? _window;
     private AppServices? _services;
+    private Platform.TrayIcon? _tray;
+    private bool _quitting;
 
     public App()
     {
@@ -63,10 +65,26 @@ public partial class App : Application
         {
             DebugSettings.BindingFailed += (_, e) => Fail("binding failed: " + e.Message);
         }
+        if (!SingleInstance.Claim(Arguments.DataDir ?? Storage.AppPaths.DefaultDataDir, ShowWindow))
+        {
+            Exit(); // the running instance shows its window
+            return;
+        }
         _services = new AppServices(Arguments, DispatcherQueue.GetForCurrentThread(), EnsureWindow);
-        MainWindow window = EnsureWindow();
-        window.Activate();
-        _ = StartAsync(window);
+        _tray = new Platform.TrayIcon(_services.Tray, "DirectLLM-" + (Arguments.DataDir ?? Storage.AppPaths.DefaultDataDir));
+        _services.Tray.OpenRequested += ShowWindow;
+        _services.Tray.MoreModelsRequested += () =>
+        {
+            ShowWindow();
+            _window!.ShowModels();
+        };
+        _services.Tray.QuitRequested += () => _ = QuitAsync();
+        _ = _services.Tray.RefreshStartupAsync();
+        _ = StartAsync();
+        if (!Arguments.Tray)
+        {
+            ShowWindow();
+        }
     }
 
     /// <summary>The main window, created on first use.</summary>
@@ -75,26 +93,85 @@ public partial class App : Application
         if (_window is null)
         {
             _window = new MainWindow(_services!);
-            _window.Closed += async (_, _) =>
+            _window.AppWindow.Closing += (sender, e) =>
             {
-                await _services!.DisposeAsync();
+                if (_quitting)
+                {
+                    return;
+                }
+                e.Cancel = true;
+                if (_services!.Tray.HidesOnClose(_services.Downloading))
+                {
+                    _window.AppWindow.Hide();
+                    if (_services.Tray.TakeHideNotice())
+                    {
+                        _tray?.Notify("DirectLLM is still running in the tray",
+                            "The server keeps listening. Quit from the tray icon's menu.");
+                    }
+                }
+                else
+                {
+                    _ = QuitAsync();
+                }
             };
+            _ = StartWindowAsync(_window);
         }
         return _window;
     }
 
-    /// <summary>Restores the model in use and the server, surveys the PC, then runs the screenshot arguments.</summary>
-    private async Task StartAsync(MainWindow window)
+    /// <summary>Shows the window (creating it the first time) and brings it to the front.</summary>
+    private void ShowWindow()
+    {
+        MainWindow window = EnsureWindow();
+        window.AppWindow.Show();
+        window.Activate();
+    }
+
+    /// <summary>Stops the server, disposes the engine, removes the tray icon and exits.</summary>
+    private async Task QuitAsync()
+    {
+        if (_quitting)
+        {
+            return;
+        }
+        _quitting = true;
+        _tray?.Dispose();
+        _window?.Close();
+        if (_services is not null)
+        {
+            await _services.DisposeAsync();
+        }
+        Exit();
+    }
+
+    private readonly TaskCompletionSource _started = new();
+
+    /// <summary>Restores the model in use and the server (window or not).</summary>
+    private async Task StartAsync()
+    {
+        AppServices s = _services!;
+        try
+        {
+            await s.Shell.StartAsync(s.Arguments.Use);
+            if (!s.Arguments.Smoke)
+            {
+                await s.ServerView.RestoreAsync();
+            }
+        }
+        finally
+        {
+            _started.TrySetResult();
+        }
+    }
+
+    /// <summary>Surveys the PC for the landing screen once the window shows, then runs the screenshot arguments.</summary>
+    private async Task StartWindowAsync(MainWindow window)
     {
         AppServices s = _services!;
         AppArguments a = s.Arguments;
         await window.WhenLoaded;
-        await s.Shell.StartAsync(a.Use);
+        await _started.Task;
         _ = s.Landing.RefreshAsync();
-        if (!a.Smoke)
-        {
-            await s.ServerView.RestoreAsync();
-        }
         if (a.Load)
         {
             await s.Shell.LoadNowCommand.ExecuteAsync(null);
@@ -131,11 +208,7 @@ public partial class App : Application
         _exitTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _exitTimer.Interval = delay;
         _exitTimer.IsRepeating = false;
-        _exitTimer.Tick += (_, _) =>
-        {
-            _window?.Close();
-            Exit();
-        };
+        _exitTimer.Tick += (_, _) => _ = QuitAsync();
         _exitTimer.Start();
     }
 }
