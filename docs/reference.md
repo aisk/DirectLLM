@@ -43,6 +43,8 @@ dotnet test -c Release --filter "Category=Gpu"                    # only the GPU
 $env:DLLM_SLOW_TESTS=1; dotnet test -c Release                    # everything, slow tests included (PowerShell)
 ```
 
+Tests with a time limit run their own threads at the CPU workers' priority and wait with kernel waits (`TestSupport/WorkerThreads.cs`): the engine's workers run above normal priority and spin, so during a parallel test run (or next to another process's model) a normal-priority thread-pool task or `Task.Delay` continuation can wait seconds for a core. A limit then guards against a hang, not against a loaded machine. Such tests should pass with `DOTNET_PROCESSOR_COUNT=1` and the process pinned to one core.
+
 ## Commands
 ```
 dllm run       -m model.gguf [--system S] [--reasoning-effort off]   # interactive chat (/help lists its commands)
@@ -326,6 +328,10 @@ The development build is unpackaged (`WindowsPackageType=None`) and carries the 
 
 The app keeps its data in `%LOCALAPPDATA%\DirectLLM` (`settings.json`, `conversations\<id>.json`, `app.log` with the load lines and errors) and downloads models to `%USERPROFILE%\DirectLLM\models`, the folder `dllm pull` uses. Nothing loads at start: the model in use loads on the first message or on Load now. The landing screen surveys the PC, measures it first when it is not calibrated (a few seconds; until then the speeds are "rough est."), plans the catalog on it (`dllm recommend`'s picks), lists the models in the download folder and the model folders (on the first run it offers to add a folder with models you already have; a recommended model found there shows Use instead of Download), and downloads with pause, resume and cancel (cancel deletes the `.part` file). Answers are shown as Markdown (Markdig, rendered by the app: code blocks with Copy, tables, lists, quotes, inline code; raw HTML stays text, links open after a confirmation); a streaming answer rebuilds only its last block.
 
+Two more ways to a model sit under the cards. **Browse all models** lists every catalog entry planned on this PC: the estimated speed, the fit (VRAM, GPU + RAM, GPU + RAM + disk, RAM + disk or CPU; the tooltip has the plan's line and says the speed is for a short context), the size, and Use (installed), Download, the download's progress or Resume; it filters by family and by size, and entries below 5 tok/s or without the disk space show only with "Everything" ticked, greyed with the reason. **Add from Hugging Face…** takes what `dllm pull` takes (`owner/repo`, `owner/repo:QUANT`, a `huggingface.co` or `hf.co` link), lists the repository's GGUF models at its current commit (shards grouped; mmproj and draft files left out) with their sizes, and for the chosen one reads its header (a few MiB, as `dllm pull` does): the architecture is checked against this build, unsupported files are refused with the reason before anything large is downloaded, and the plan's estimate and fit are shown. A repository file the catalog lists downloads as the catalog entry (pinned commit, with its mmproj); any other is verified against the Hub's hash and marked "not from the DirectLLM catalog". A file already in the download folder offers Use instead.
+
+Notifications (Windows App SDK `AppNotificationManager` toasts) say when a download finished, a model loaded (or failed to), and the server started; none while the window is in the foreground, and the same kind at most once every 10 s. Clicking one opens the window. The unpackaged build needs no package identity for them: it registers the exe for the current user at start (`AppNotificationManager.Register()`: an AppUserModelID and a COM activator under HKCU, named after the exe's path; it stays, so a notification clicked after quitting starts the app). Where that is not possible (an elevated process, a Windows without the support, a failed registration, or a toast Windows did not show) the same texts go to the tray icon's balloon instead. `app.log` has a `notification:` line for each.
+
 Images: the paperclip button next to the input box, or paste an image (or image files) into it; Qwen3.5 and Qwen4 models see them with their mmproj GGUF. The app finds an `mmproj*.gguf` next to the model; when there is none, the answer offers to download the one the catalog pins for that model (into the model's folder) or "Choose the mmproj file…", and the choice is kept for that model. Downloads from the landing screen fetch a catalog model's mmproj with it. Images are stored with the conversations (`conversations\images\`).
 
 The status bar shows the state of the model in use (a progress bar while it loads, from `EngineOptions.LoadProgress`), where it runs, VRAM used of the DXGI budget (click it for the memory governor's report), free RAM and the decode speed; a memory-governor action shows above it for 15 s. Settings (the button under the conversations):
@@ -345,7 +351,13 @@ Tray: the app has a notification-area icon (a "D": grey with no model, blue idle
 
 `tools\pack-msix.ps1` builds the package from the dotnet CLI (`dotnet publish` with `-p:WindowsPackageType=MSIX -p:GenerateAppxPackageOnBuild=true`; no Visual Studio). The package is `artifacts\msix\DirectLLM.App_<version>_x64_Test\DirectLLM.App_<version>_x64.msix`, about 105 MB: self-contained .NET including ASP.NET Core (the server), the Windows App SDK app-local, and Vortice's `DirectML.dll`. `src/DirectLLM.App/Package.appxmanifest` declares a full-trust desktop app (`runFullTrust`) and a `windows.startupTask` (`DirectLLMStartup`, `Enabled="false"`): Start at sign-in enables it when the user asks, and a startup activation starts the app in the tray. The logos in `src/DirectLLM.App/Assets` are generated placeholders, and the publisher (`CN=DirectLLM Development`) is a development identity until the Store assigns the real one.
 
-- Unsigned by default. `-CertificateThumbprint T` signs with a certificate from the current user's store; to install a test-signed package, its certificate must be trusted in `TrustedPeople` (an administrator step).
+- Unsigned by default. `-CertificateThumbprint T` signs with a certificate from the current user's store.
+- `-TestSign` signs with a self-signed test certificate whose subject is the manifest's publisher. The first run creates it (code signing, 2 years) and keeps it in `artifacts\msix\DirectLLM-TestSign.pfx` (password `-CertificatePassword`, default `DirectLLM-test`) with the public part in `DirectLLM-TestSign.cer`; it is removed from the certificate store again, so nothing on the machine trusts it. Later runs reuse the `.pfx`. To install the signed package, an administrator trusts the certificate once, then the user installs:
+  ```
+  Import-Certificate -FilePath artifacts\msix\DirectLLM-TestSign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople   # elevated PowerShell
+  Add-AppxPackage artifacts\msix\DirectLLM.App_<version>_x64_Test\DirectLLM.App_<version>_x64.msix
+  ```
+  `Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq 'CN=DirectLLM Development' | Remove-Item` (elevated) withdraws the trust.
 - With developer mode on, `-Register` registers the package layout instead, without a signature: `explorer shell:AppsFolder\DirectLLM.App_vn2qsz492qb5c!App` starts it, and `Get-AppxPackage DirectLLM.App | Remove-AppxPackage` removes it (with its data).
 - Packaged, the app's `%LOCALAPPDATA%\DirectLLM` writes go to `%LOCALAPPDATA%\Packages\DirectLLM.App_vn2qsz492qb5c\LocalCache\Local\DirectLLM` and are removed with the package; models stay in the download folder.
 - Loopback: checked 2026-12-11 with the registered package: an unpackaged `curl http://127.0.0.1:18432/health` and `/v1/models` reached the packaged app's server (a full-trust app runs outside an AppContainer, so no loopback exemption is needed).
@@ -364,6 +376,8 @@ Arguments for tests and screenshots (none is for users):
 | `--send TEXT` | send `TEXT` in a new conversation once the window shows |
 | `--attach IMAGE` | attach `IMAGE` to `--send`'s message |
 | `--settings` | open the settings page once the window shows |
+| `--catalog` | open Browse all models once the landing screen has planned the catalog |
+| `--add-model TEXT` | open Add from Hugging Face with `TEXT` and list its files |
 | `--tray` | start in the tray without the window (for users too: the startup task passes it) |
 | `--size WxH` | window size in device-independent pixels |
 
