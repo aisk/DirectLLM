@@ -103,7 +103,7 @@ So after an image, a token's rope position is its cache index minus a delta (`WÂ
 
 ## 6. Results
 
-- **Done:** Qwen3.5 end to end on the CPU and the GPU. WIC decoding uses DirectLLM's own COM interop (`Vision/Wic.cs`), not Vortice. The encoder runs on the CPU for both backends. The GPU attention reads M-RoPE positions from a per-slot cos/sin table, so no shader changed.
+- **Done:** Qwen3.5 and Qwen4 end to end on the CPU and the GPU. WIC decoding uses DirectLLM's own COM interop (`Vision/Wic.cs`), not Vortice. The encoder runs on the GPU next to a GPU trunk (`GpuVisionEncoder`), else on the CPU. The GPU attention of the LLM reads M-RoPE positions from a per-slot cos/sin table, so no LLM shader changed.
 - **Size limits.** DirectLLM defaults to 256..2116 tokens per image, not llama.cpp's 8..2116, so that small images keep enough tokens to read. The parity tests pass `--image-min-tokens 256 --image-max-tokens 2116` to llama-mtmd-cli. The resize is computed in double and rounds half to even, as llama.cpp's current `smart_resize` does (480 x 128 becomes 992 x 288, 279 tokens, in both).
 - **Encoder parity** (Q8_0 mmproj, `VisionEncoderParityTests`, cosine per output token against `MTMD_DEBUG_EMBEDDINGS`):
 
@@ -118,7 +118,26 @@ So after an image, a token's rope position is its cache index minus a delta (`WÂ
   - It reads "HELLO 123".
   - It names a red circle and a blue square.
   - It describes the stripes image as llama-mtmd-cli does, with the same answer on the CPU and the GPU.
+- **GPU encoder** (`GpuVisionEncoderTests`): the GEMMs of the GPU backend plus four shaders (LayerNorm, bias + GELU, full attention with the 2D RoPE, Q8_0 activation rounding). Rounding the activations to Q8_0 before each Q8_0 GEMM, as ggml does, is what brings it to the CPU's numbers: fp32 activations gave a mean of 0.991-0.998 against the CPU.
+
+  | Image | GPU vs CPU mean / median | GPU vs mtmd mean | CPU vs mtmd mean |
+  |---|---|---|---|
+  | stripes | 0.9976 / 0.9995 | 0.9961 | 0.9954 |
+  | hello | 0.9986 / 0.9998 | 0.9957 | 0.9966 |
+  | shapes | 0.9985 / 0.9997 | 0.9982 | 0.9981 |
+  | shapes, F16 mmproj | 1.0000 / 1.0000 | 1.0000 | 1.0000 |
+
+  Encode time of a 1024 x 1024 image (1024 tokens), RX 6800 against 16 CPU threads, the test host also running other work:
+
+  | mmproj | CPU | GPU | VRAM | Mean cosine |
+  |---|---|---|---|---|
+  | Qwen3.5-0.8B Q8_0 (12 x 768) | 37.1 s | 0.64 s | 359 MiB | 0.9967 |
+  | Qwen3.5-0.8B F16 | 121.7 s | 1.38 s | 447 MiB | 1.0000 |
+  | Qwen4-35B-A3B Q8_0 (27 x 1152) | 124.2 s | 0.84 s | 955 MiB | 0.9997 |
+
+  On a quiet machine the 0.8B CPU encode is about 8 s and the GPU one 0.26 s.
+- **Qwen4-35B-A3B** (Q4_K_M, Q8_0 mmproj, `VisionGpuChatTests.Qwen4AnswersImageQuestions`): with the trunk, the expert cache, the MTP head and the encoder (955 MiB) on an RX 6800, greedy, thinking off, it reads "HELLO 123", answers "There is a red circle and a blue square.", names the top stripe red and, in a follow-up turn that reuses the 317 prompt tokens with the image, the diagonal line green. llama-mtmd-cli (CPU build, thinking on) supports the Qwen4 tower (`qwen4exp` uses IMROPE) and gives the same answers: "HELLO 123", a red circle and a blue square, a red top stripe. Nothing in the splice is Qwen4 specific beyond what section 4 lists: no deepstack layers in this mmproj, the same IMROPE sections, the image rows written into every hyper-connection stream, the QSA pooled keys at their first slot's M-RoPE position, and the n-gram table hashing the pad id.
+- **Prefix cache** (`VisionGpuChatTests.PrefixCacheReusesTheSameImageOnly`, Qwen3.5-0.8B on the GPU): asking about the same image again reuses the prompt up to its last 4 tokens (301 of 305) and skips the encoder; the same-size image with inverted colours (identical token ids) reuses nothing past the image start and is encoded. The hybrid models' recurrent layers return to the end of the previous prompt, so a different question in a fresh conversation re-runs the image; a follow-up turn keeps it.
 - **Remaining:**
-  - A GPU encoder, over the existing GEMM and attention kernels.
-  - Qwen4-35B-A3B end to end: the mmproj is downloaded, but the model is too big to run in the default suite.
   - Video input.
+  - Windowed attention or tiling for images beyond `MaxTokens`.
