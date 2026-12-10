@@ -4,6 +4,7 @@ using DirectLLM.Cli.Chat;
 using DirectLLM.Cpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Constraints;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Cli.Commands;
@@ -15,6 +16,7 @@ internal static class RunCommand
     public static readonly Option<string?> System = new("--system") { Description = "System prompt" };
     public static readonly Option<bool> Raw = new("--raw") { Description = "Complete the prompt as plain text, without the chat template (needs -p)" };
     public static readonly Option<string?> ShowThinking = new("--show-thinking") { Description = "Reasoning display: full (grey), summary (one line) or none (default: full on a terminal, none when -p output is redirected)" };
+    public static readonly Option<string?> JsonSchema = new("--json-schema") { Description = "Constrain the answer to JSON that follows this schema file (needs -p; the reasoning stays free)" };
     public static readonly Option<bool> Verbose = new("--verbose", "-v") { Description = "Print the placement, upload and memory details while loading and after a -p reply" };
 
     public static readonly IReadOnlyList<string> ThinkingDisplays = ["full", "summary", "none"];
@@ -28,7 +30,7 @@ internal static class RunCommand
     {
         var cmd = new Command("run", "Generate from a prompt (-p), or chat interactively (/help lists the chat commands)")
         {
-            CliOptions.Model, Prompt, System, Raw, CliOptions.MaxTokens, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx,
+            CliOptions.Model, Prompt, System, Raw, JsonSchema, CliOptions.MaxTokens, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithLoadOptions(cmd);
@@ -38,9 +40,26 @@ internal static class RunCommand
             {
                 r.AddError("--raw needs a prompt (-p)");
             }
+            if (r.GetValue(Prompt) is null && r.GetValue(JsonSchema) is not null)
+            {
+                r.AddError("--json-schema needs a prompt (-p)");
+            }
         });
         cmd.SetAction((r, ct) =>
         {
+            Grammar? grammar = null;
+            if (r.GetValue(JsonSchema) is string schemaPath)
+            {
+                try
+                {
+                    grammar = Grammar.FromJsonSchema(File.ReadAllText(schemaPath));
+                }
+                catch (Exception e) when (e is JsonSchemaException or IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine($"--json-schema {schemaPath}: {e.Message}");
+                    return Task.FromResult(1);
+                }
+            }
             bool verbose = r.GetValue(Verbose);
             TuningOptions tuning = CliOptions.ToTuning(r);
             if (tuning.Profile != ProfileMode.Off)
@@ -61,7 +80,7 @@ internal static class RunCommand
                     }
                 };
             }
-            int result = r.GetValue(Prompt) is string prompt ? OneShot(r, engine, session, prompt, ct) : new Chat(r, engine, session).Run(ct);
+            int result = r.GetValue(Prompt) is string prompt ? OneShot(r, engine, session, prompt, grammar, ct) : new Chat(r, engine, session).Run(ct);
             return Task.FromResult(result);
         });
         return cmd;
@@ -113,7 +132,7 @@ internal static class RunCommand
         }
     }
 
-    private static int OneShot(ParseResult r, Engine engine, Session session, string prompt, CancellationToken ct)
+    private static int OneShot(ParseResult r, Engine engine, Session session, string prompt, Grammar? grammar, CancellationToken ct)
     {
         bool raw = r.GetValue(Raw);
         ReasoningEffort effort = CliOptions.Effort(r);
@@ -157,7 +176,7 @@ internal static class RunCommand
         {
             // Plain text completion: everything the model writes, control tokens included.
             Console.Write(prompt);
-            var gen = new GenerationOptions { MaxTokens = r.GetValue(CliOptions.MaxTokens), RenderSpecial = true };
+            var gen = new GenerationOptions { MaxTokens = r.GetValue(CliOptions.MaxTokens), RenderSpecial = true, Grammar = grammar };
             bool first = true;
             try
             {
@@ -183,7 +202,7 @@ internal static class RunCommand
             renderer.BeginReply();
             try
             {
-                StreamReply(session, tokens, sampling, ReplyParser.Options(engine, r.GetValue(CliOptions.MaxTokens)), ReplyParser.For(engine),
+                StreamReply(session, tokens, sampling, ReplyParser.Options(engine, r.GetValue(CliOptions.MaxTokens)) with { Grammar = grammar }, ReplyParser.For(engine),
                     renderer, ct, OnFirst);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)

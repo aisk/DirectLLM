@@ -46,7 +46,7 @@ $env:DLLM_SLOW_TESTS=1; dotnet test -c Release                    # everything, 
 ## Commands
 ```
 dllm run       -m model.gguf [--system S] [--reasoning-effort off]   # interactive chat (/help lists its commands)
-dllm run       -m model.gguf -p "prompt" [-n 256] [--raw]             # one reply, then exit
+dllm run       -m model.gguf -p "prompt" [-n 256] [--raw] [--json-schema s.json]  # one reply, then exit
 dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY]
 dllm plan      -m model.gguf [--vram-limit 6G] [--ram-limit 16G]     # placement and estimated speed, without loading weights
 dllm inspect   -m model.gguf [--all]
@@ -151,6 +151,7 @@ The options say what to run and within what limits; the planner and the calibrat
 | `-v`, `--verbose` | Print the placement, upload and memory details while loading (instead of the two-line summary), and after a `-p` reply. |
 | `-n`, `--max-tokens N` | Most tokens per reply. Default: no limit; a reply ends at the end of the turn or when the context is full. |
 | `--raw` | Complete the prompt as plain text, without the chat template, with the model's non-thinking sampling (needs `-p`). |
+| `--json-schema FILE` | Constrain the answer to JSON that follows the schema in FILE (needs `-p`; the schema subset is under HTTP server, structured output). The reasoning stays free; the grammar starts after `</think>`. |
 
 **Serve only.**
 
@@ -244,6 +245,13 @@ Defaults and behaviour:
   - `sources` (the signals in use), `governor` (`on`/`off`), `checks` (read probes run), `pages_released`, `bytes_released`, `last_action`, `last_action_time`.
   - `elastic`: per shrinkable item (the expert cache) `name`, `bytes`, `max_bytes`, `pages`, `live_pages`, `last_probe_gb_per_s` (per page; null = dropped or not probed).
 
+Structured output (chat and text completions):
+- **Request.** `response_format`: `{"type": "text"}` (default), `{"type": "json_object"}` (any JSON object), `{"type": "json_schema", "json_schema": {"name", "schema", "strict"}}`; llama.cpp's top-level `json_schema` also works. It cannot be combined with `tools` (unless `tool_choice` is `"none"`). An invalid or unsupported schema is a 400 with code `unsupported_schema`.
+- **Constrained decoding.** The answer is generated under a grammar compiled from the schema (`Grammar.FromJsonSchema`), streamed or not; with thinking on, the reasoning is free and the grammar starts after `</think>`. The reply can only end where the JSON is complete, so `finish_reason` `stop` means valid JSON; `length` means the token limit cut it.
+- **Schema subset.** Supported: `type` (object, array, string, number, integer, boolean, null, or a list of them), `properties` with `required` (keys come in the declared order; optional ones may be left out), `additionalProperties` (absent or false: no other keys once `properties` are declared; true or a schema: more keys after the declared ones; an object without `properties` takes any keys), `items`, `minItems` / `maxItems` (counted up to 64), `enum`, `const`, `anyOf` / `oneOf` (any branch matches), `allOf` with one schema, `nullable`, local `$ref` (`#`, `#/$defs/...`, `#/definitions/...`, recursion allowed), and `true` / `{}` (any value).
+- **Accepted but not enforced:** `format`, `pattern`, `minLength` / `maxLength`, `minimum` / `maximum` and the exclusive bounds, `multipleOf`, `uniqueItems`, `minProperties` / `maxProperties`, and annotations (`title`, `description`, `default`, `examples`). **Rejected (400):** `allOf` with several schemas, `not`, `if` / `then` / `else`, `prefixItems`, `patternProperties`, `dependentSchemas`, remote `$ref`s and the `false` schema.
+- **Bounds.** Whitespace between tokens is at most 32 characters, integers at most 16 digits, fractions 16 digits and exponents 3, so a model cannot pad forever. Strings must be valid JSON strings (escapes checked, raw control characters refused); enum and const values match their compact JSON spelling.
+
 Tool calling (chat, OpenAI format; Qwen3 writes JSON calls, Qwen3.5 and Qwen4 Qwen3-Coder XML calls, rendered and parsed as their GGUF templates define them):
 - **Request.** `tools` (`[{"type": "function", "function": {"name", "description", "parameters"}}]`), `tool_choice` (`"auto"` default, `"none"`, `"required"`, `{"type": "function", "function": {"name": "f"}}`) and `parallel_tool_calls` (default true; false ends the reply after the first call). History: assistant messages with `tool_calls` (`id`, `function.name`, `function.arguments` as a JSON string) and `tool` messages with `tool_call_id`. `reasoning_content` (or `reasoning`) on assistant messages is passed to the template.
 - **Response.** `message.tool_calls` (`id` `call_...`, `type` `function`, `function.arguments` a JSON object as a string), `content` null when there is no text, `finish_reason` `"tool_calls"`. Streaming sends `delta.tool_calls` chunks: the first of a call has `index`, `id`, `type` and `function.name` with empty arguments, later ones `index` and `function.arguments` fragments (Qwen3.5/Qwen4: one parameter at a time; Qwen3: the whole call at its end). Reasoning still streams as `reasoning_content`; stop strings apply only to the answer text.
@@ -268,6 +276,8 @@ using var session = engine.CreateSession();
 await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
+Structured output: `new GenerationOptions { Grammar = Grammar.FromJsonSchema(schemaJson) }` (or `Grammar.JsonObject`) constrains the answer of `Session.Generate` (namespace `DirectLLM.Runtime.Constraints`); `session.LastConstraint` has the mask statistics.
+
 `EngineOptions` holds the goals and limits, as the CLI options: `Context` (`ContextSize.Auto` by default, `ContextSize.Max`, or a count; an `int` converts), `Device` and `AdapterIndex`, `VramLimit`, `RamLimit`, `Threads`, `Sessions` (KV reserved for that many sessions), `Speculative`. `EngineOptions.Tuning` (`TuningOptions`) holds the mechanism overrides, one property per debug key; its defaults leave every decision to the planner, and `DebugKeys.Apply` fills it from `key=value` strings. `engine.ContextSize` is the context the load resolved. `Engine.Plan(path, options)` returns the plan without loading the weights; `Engine.Plan(file, hardware, options)` plans a `GgufFile` (also a header-only one, `GgufFile.FromHeaders`) on given hardware without probing it.
 
 ## Layout

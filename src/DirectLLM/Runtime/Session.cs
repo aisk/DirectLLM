@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using DirectLLM.Model;
+using DirectLLM.Runtime.Constraints;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Runtime;
@@ -34,6 +35,12 @@ public sealed record GenerationOptions
     /// <summary>Drafts per speculative decode step, when the engine loaded the model's MTP draft head: null = the
     /// engine's (<see cref="Engine.SpeculativeDepth"/>), 0 = decode plainly, at most the engine's.</summary>
     public int? SpeculativeDepth { get; init; }
+
+    /// <summary>A grammar the answer must follow (e.g. <see cref="Grammar.FromJsonSchema(string)"/>), or null. Only
+    /// the answer is constrained: a think block (opened by the prompt, or by the reply's first token when the prompt
+    /// leaves that open) is free, and the grammar starts after &lt;/think&gt;. The reply can end only where the grammar's
+    /// sentence is complete. A constrained generation does not speculate.</summary>
+    public Grammar? Grammar { get; init; }
 }
 
 public sealed record GenerationStats
@@ -99,6 +106,9 @@ public sealed class Session : IDisposable
     /// <summary>The tokens in the cache (a live view of its token log).</summary>
     public IReadOnlyList<int> Tokens => _kv.Tokens;
     public GenerationStats LastStats { get; private set; } = new();
+
+    /// <summary>The grammar constraint of the last generation (its statistics), or null if it had none.</summary>
+    public TokenConstraint? LastConstraint { get; private set; }
     public int ContextSize => _kv.Capacity;
 
     /// <summary>The engine this session runs on.</summary>
@@ -470,10 +480,12 @@ public sealed class Session : IDisposable
         }
 
         // Thinking already open in the prompt (e.g. a template that opens <think>)?
+        bool closedInPrompt = false;
         for (int i = prompt.Count - 1; i >= 0; i--)
         {
             if (prompt[i] == thinkClose)
             {
+                closedInPrompt = true;
                 break;
             }
             if (prompt[i] == thinkOpen)
@@ -487,11 +499,22 @@ public sealed class Session : IDisposable
             }
         }
 
+        // A grammar constrains the answer, not the reasoning. A reply that may still open its think block (the prompt
+        // neither opened nor closed one) may start with <think>.
+        TokenConstraint? constraint = options.Grammar is { } grammar ? new TokenConstraint(grammar, tok) : null;
+        LastConstraint = constraint;
+        if (constraint != null)
+        {
+            constraint.Active = !reasoning;
+            constraint.ExtraToken = !reasoning && !closedInPrompt ? thinkOpen : -1;
+            sampler.Constraint = constraint;
+        }
+
         sw.Restart();
         // Speculative decoding: a step evaluates the sampled token and the MTP head's drafts in one pass and decides
         // the tokens after it (the accepted drafts, evaluated already, and one more that is not); they are emitted
         // one at a time below like sampled ones.
-        int depth = Speculates ? Math.Clamp(options.SpeculativeDepth ?? int.MaxValue, 0, _engine.SpeculativeDepth) : 0;
+        int depth = Speculates && constraint == null ? Math.Clamp(options.SpeculativeDepth ?? int.MaxValue, 0, _engine.SpeculativeDepth) : 0;
         // Auto measures both kinds of step and keeps the faster one; its averages carry over to the next generation.
         SpeculationController? adaptive = depth == 0 ? null
             : _adaptive ?? (_engine.Options.Speculative.Mode == SpeculativeMode.Auto
@@ -532,6 +555,22 @@ public sealed class Session : IDisposable
                     break;
                 }
                 stats.GeneratedTokens++;
+                if (constraint != null)
+                {
+                    if (constraint.Active && token == constraint.ExtraToken)
+                    {
+                        constraint.Active = false; // the reply opened its think block
+                    }
+                    else if (token == thinkClose && !constraint.Active)
+                    {
+                        constraint.Active = true;
+                    }
+                    else
+                    {
+                        constraint.Accept(token);
+                    }
+                    constraint.ExtraToken = -1;
+                }
                 // Plain decoding has evaluated every token before this one.
                 keep = prompt.Count + stats.GeneratedTokens - 1;
                 bool isThinkTag = token == thinkOpen || token == thinkClose;

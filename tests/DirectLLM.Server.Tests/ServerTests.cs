@@ -441,7 +441,8 @@ public class ServerTests(ServerFixture fx)
         object[] msgs = [new { role = "user", content = "hi" }];
         var cases = new (string Param, object Value)[]
         {
-            ("response_format", new { type = "json_object" }),
+            ("response_format", new { type = "yaml" }),
+            ("response_format", new { type = "json_schema", json_schema = new { schema = new { not = new { type = "string" } } } }),
             ("logprobs", true),
             ("logit_bias", new Dictionary<string, int> { ["15"] = 5 }),
             ("n", 2),

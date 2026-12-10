@@ -1,0 +1,58 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace DirectLLM.Server.Tests;
+
+/// <summary>Request and SSE helpers for the endpoint tests.</summary>
+internal static class ApiTestSupport
+{
+    public static StringContent Json(object body) => new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+
+    public static async Task<JsonNode> PostOk(HttpClient client, string path, object body)
+    {
+        using HttpResponseMessage res = await client.PostAsync(path, Json(body));
+        string text = await res.Content.ReadAsStringAsync();
+        Assert.True(res.IsSuccessStatusCode, text);
+        return JsonNode.Parse(text)!;
+    }
+
+    public static async Task<(HttpStatusCode Status, JsonNode Body)> Post(HttpClient client, string path, object body)
+    {
+        using HttpResponseMessage res = await client.PostAsync(path, Json(body));
+        return (res.StatusCode, JsonNode.Parse(await res.Content.ReadAsStringAsync())!);
+    }
+
+    /// <summary>One SSE event: its <c>event:</c> name (null if none) and its JSON data (null for [DONE]).</summary>
+    public sealed record SseEvent(string? Name, JsonNode? Data);
+
+    /// <summary>Posts a streaming request and reads every event until the stream ends.</summary>
+    public static async Task<List<SseEvent>> PostSse(HttpClient client, string path, object body)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = Json(body) };
+        using HttpResponseMessage res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("text/event-stream", res.Content.Headers.ContentType?.MediaType);
+        var events = new List<SseEvent>();
+        using var reader = new StreamReader(await res.Content.ReadAsStreamAsync());
+        string? name = null;
+        while (await reader.ReadLineAsync() is string line)
+        {
+            if (line.StartsWith(':') || line.Length == 0)
+            {
+                continue;
+            }
+            if (line.StartsWith("event: "))
+            {
+                name = line["event: ".Length..];
+                continue;
+            }
+            Assert.StartsWith("data: ", line);
+            string data = line["data: ".Length..];
+            events.Add(new SseEvent(name, data == "[DONE]" ? null : JsonNode.Parse(data)));
+            name = null;
+        }
+        return events;
+    }
+}

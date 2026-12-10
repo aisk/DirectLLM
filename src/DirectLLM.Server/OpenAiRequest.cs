@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Constraints;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Server;
@@ -30,6 +31,9 @@ internal sealed record GenerationRequest
 
     /// <summary>Tool call parsing and forcing (chat with tools and tool_choice other than none), or null.</summary>
     public ToolOutput? Tools { get; init; }
+
+    /// <summary>The grammar of response_format json_object / json_schema (the answer only, not the reasoning), or null.</summary>
+    public Grammar? Grammar { get; init; }
 }
 
 /// <summary>Reads OpenAI-style request bodies with validation; problems become 400 errors.</summary>
@@ -123,7 +127,12 @@ internal static class OpenAiRequest
         ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(body, kind, tools, choice, engine.Tokenizer);
         // The family's preset for this request's thinking mode, under the server's defaults, under the request's fields.
         SamplingOptions baseSampling = options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking));
-        return Common(body, engine, prompt, baseSampling) with
+        GenerationRequest req = Common(body, engine, prompt, baseSampling);
+        if (req.Grammar != null && toolOutput != null)
+        {
+            throw ApiException.BadRequest("'response_format' with a JSON schema cannot be combined with 'tools' (use tool_choice \"none\")", "response_format");
+        }
+        return req with
         {
             ParseThinking = true, StartInReasoning = startInReasoning, Thinking = thinking, Tools = toolOutput,
         };
@@ -415,7 +424,66 @@ internal static class OpenAiRequest
             Stream = stream,
             IncludeUsage = includeUsage,
             CachePrompt = GetBool(body, "cache_prompt") ?? true,
+            Grammar = ParseResponseFormat(body),
         };
+    }
+
+    /// <summary>The grammar of <c>response_format</c>: <c>{"type": "text"}</c> (none), <c>{"type": "json_object"}</c>
+    /// (any object, or llama.cpp's <c>"schema"</c> beside it), <c>{"type": "json_schema", "json_schema": {"name",
+    /// "schema", "strict"}}</c>; or llama.cpp's top-level <c>json_schema</c>.</summary>
+    private static Grammar? ParseResponseFormat(JsonElement body)
+    {
+        const string param = "response_format";
+        if (body.TryGetProperty("json_schema", out JsonElement top) && top.ValueKind != JsonValueKind.Null)
+        {
+            return SchemaGrammar(top, "json_schema");
+        }
+        if (!body.TryGetProperty(param, out JsonElement rf) || rf.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+        if (rf.ValueKind != JsonValueKind.Object || GetString(rf, "type") is not string type)
+        {
+            throw ApiException.BadRequest("'response_format' must be an object with a 'type'", param);
+        }
+        switch (type)
+        {
+            case "text":
+                return null;
+            case "json_object":
+                return rf.TryGetProperty("schema", out JsonElement s) && s.ValueKind != JsonValueKind.Null ? SchemaGrammar(s, param) : Grammar.JsonObject;
+            case "json_schema":
+                if (!rf.TryGetProperty("json_schema", out JsonElement js) || js.ValueKind != JsonValueKind.Object)
+                {
+                    throw ApiException.BadRequest("'response_format.json_schema' must be an object with a 'schema'", param);
+                }
+                return FormatGrammar("json_schema", js.TryGetProperty("schema", out JsonElement schema) ? schema : null, param);
+            default:
+                throw ApiException.BadRequest("'response_format.type' must be \"text\", \"json_object\" or \"json_schema\"", param);
+        }
+    }
+
+    /// <summary>The grammar of an output format: "text" (none), "json_object" or "json_schema" with its schema (none:
+    /// any JSON value).</summary>
+    internal static Grammar? FormatGrammar(string type, JsonElement? schema, string param) => type switch
+    {
+        "text" => null,
+        "json_object" => Grammar.JsonObject,
+        "json_schema" => schema is { ValueKind: not JsonValueKind.Null } s ? SchemaGrammar(s, param) : SchemaGrammar(JsonDocument.Parse("{}").RootElement, param),
+        _ => throw ApiException.BadRequest($"'{param}.type' must be \"text\", \"json_object\" or \"json_schema\"", param),
+    };
+
+    /// <summary>Compiles a JSON schema; an invalid or unsupported one is a 400.</summary>
+    internal static Grammar SchemaGrammar(JsonElement schema, string param)
+    {
+        try
+        {
+            return Grammar.FromJsonSchema(schema);
+        }
+        catch (JsonSchemaException e)
+        {
+            throw ApiException.BadRequest($"Unsupported JSON schema: {e.Message}", param, "unsupported_schema");
+        }
     }
 
     private static List<string> ParseStop(JsonElement body)
@@ -550,12 +618,6 @@ internal static class OpenAiRequest
         if (!IsEmpty(body, "functions"))
         {
             throw ApiException.BadRequest("The legacy 'functions' field is not supported: use 'tools'", "functions");
-        }
-        if (body.TryGetProperty("response_format", out JsonElement rf) && rf.ValueKind != JsonValueKind.Null &&
-            !(rf.ValueKind == JsonValueKind.Object && rf.TryGetProperty("type", out JsonElement rft) &&
-              rft.ValueKind == JsonValueKind.String && rft.GetString() == "text"))
-        {
-            throw ApiException.BadRequest("Only response_format {\"type\": \"text\"} is supported (no JSON mode or schemas)", "response_format");
         }
         // Chat: a boolean; text completions: a count (0 = off).
         if (body.TryGetProperty("logprobs", out JsonElement lp) &&
