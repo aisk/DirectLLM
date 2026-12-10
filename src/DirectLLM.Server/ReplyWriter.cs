@@ -44,7 +44,7 @@ internal abstract class ReplyWriter
         await Context.Response.Body.FlushAsync(ct);
     }
 
-    protected static JsonObject Usage(GenerationStats s) => new()
+    protected static JsonObject OpenAiUsage(GenerationStats s) => new()
     {
         ["prompt_tokens"] = s.PromptTokens,
         ["completion_tokens"] = s.GeneratedTokens,
@@ -112,7 +112,7 @@ internal sealed class OpenAiCompletionWriter(HttpContext ctx, string model, bool
                 ["created"] = _created,
                 ["model"] = Model,
                 ["choices"] = new JsonArray(),
-                ["usage"] = Usage(result.Stats),
+                ["usage"] = OpenAiUsage(result.Stats),
             };
             await WriteData(usage, ct);
         }
@@ -144,7 +144,7 @@ internal sealed class OpenAiCompletionWriter(HttpContext ctx, string model, bool
             ["created"] = _created,
             ["model"] = Model,
             ["choices"] = new JsonArray(choice),
-            ["usage"] = Usage(result.Stats),
+            ["usage"] = OpenAiUsage(result.Stats),
             ["timings"] = Timings(result.Stats),
         };
     }

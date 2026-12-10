@@ -139,7 +139,9 @@ internal static class OpenAiRequest
 
     /// <summary>A generation request from a chat in any of the APIs: the template, thinking and tools settled for the
     /// engine's model family, the prompt tokenized, the sampling knobs applied over the presets.</summary>
-    internal static GenerationRequest BuildChat(ChatInput input, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue)
+    /// <param name="promptOnly">Only render and tokenize the prompt (for counting): no context or knob checks.</param>
+    internal static GenerationRequest BuildChat(ChatInput input, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue,
+        bool promptOnly = false)
     {
         IReadOnlyList<ChatMessage> messages = input.Messages;
         if (messages.Count == 0)
@@ -202,6 +204,10 @@ internal static class OpenAiRequest
         int open = generationPrompt.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
         bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
 
+        if (promptOnly)
+        {
+            return new GenerationRequest { Prompt = prompt, Sampling = new SamplingOptions(), MaxTokens = 0 };
+        }
         ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(input.ParallelToolCalls, kind, tools, choice, engine.Tokenizer);
         // The family's preset for this request's thinking mode, under the server's defaults, under the request's fields.
         SamplingOptions baseSampling = options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking));

@@ -7,6 +7,9 @@ namespace DirectLLM.Server;
 internal sealed record GenerationResult(string Content, string Reasoning, string FinishReason, GenerationStats Stats)
 {
     public IReadOnlyList<ParsedToolCall> ToolCalls { get; init; } = [];
+
+    /// <summary>The stop string that ended the reply, if one did.</summary>
+    public string? StopSequence { get; init; }
 }
 
 /// <summary>What a request's tools need from the output side: the call syntax, the schemas for typing XML values,
@@ -46,6 +49,9 @@ public sealed class OutputFilter
 
     /// <summary>True once a stop string ended the content or a single tool call finished; further input is ignored.</summary>
     public bool Stopped => _stop.Stopped || _tools?.Done == true;
+
+    /// <summary>The stop string that ended the content, if one did.</summary>
+    public string? MatchedStop => _stop.MatchedStop;
 
     /// <summary>The tool call parser, if the request has tools.</summary>
     public ToolCallParser? Tools => _tools;
@@ -271,7 +277,7 @@ internal static class GenerationRunner
         bool cut = filter.Tools?.Truncated == true;
         string finish = calls.Count > 0 && !cut ? "tool_calls"
             : filter.Stopped || stats.FinishReason == FinishReason.Stop ? "stop" : "length";
-        return new GenerationResult(content.ToString(), reasoning.ToString(), finish, stats) { ToolCalls = calls };
+        return new GenerationResult(content.ToString(), reasoning.ToString(), finish, stats) { ToolCalls = calls, StopSequence = filter.MatchedStop };
     }
 
     /// <summary>The statistics of a two-step reply: the prompt of the first step, the tokens of both.</summary>
