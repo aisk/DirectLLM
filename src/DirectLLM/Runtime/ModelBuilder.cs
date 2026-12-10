@@ -136,12 +136,20 @@ public static class ModelBuilder
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path);
+        if (ProbeForTest.Value is { } fix)
+        {
+            hw = fix(hw);
+        }
         if (options.Tuning.DmlAttention != DmlAttentionMode.Off)
         {
             hw = hw.WithDmlAttention(device, inventory.Config, options.ContextSize);
         }
         return new PlanReport(inventory, hw, options.PlanOptions);
     }
+
+    /// <summary>Tests: replaces what the GPU probe read (in this async flow), so a plan and a load that probe at
+    /// different moments see the same memory figures whatever other processes allocate in between.</summary>
+    internal static readonly AsyncLocal<Func<HardwareInfo, HardwareInfo>?> ProbeForTest = new();
 
     /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
     internal static PlanReport PlanCpu(GgufFile file, Options options)

@@ -649,13 +649,15 @@ public class GpuEnginePlanTests(GpuFixture gpu)
         gpu.Require();
         TestModels.Require(TestModels.Qwen3_06B);
         var options = new EngineOptions { ContextSize = 512, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 128 } };
+        // The plan and the load probe at different moments: both see the same fixed memory figures, so what other
+        // processes allocate in between cannot change the plan.
+        using var vram = new FixedVram();
         PlacementPlan planned = Engine.Plan(TestModels.Qwen3_06B, options).Plan;
         using Engine engine = Engine.Load(TestModels.Qwen3_06B, options);
         Assert.Equal(ComputeBackend.Gpu, engine.Backend);
         PlacementPlan built = Assert.IsType<PlacementPlan>(engine.Placement);
-        // The free VRAM is probed twice (it moves with other processes); everything else must be the same.
         Assert.Equal(planned.Notes, built.Notes);
-        Assert.Equal(planned with { AvailableBytes = 0, Notes = built.Notes }, built with { AvailableBytes = 0 });
+        Assert.Equal(planned with { Notes = built.Notes }, built);
         Assert.Equal(planned.LayerCount, built.GpuLayers);
     }
 }
