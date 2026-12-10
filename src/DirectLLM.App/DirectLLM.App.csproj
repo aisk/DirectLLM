@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The WinUI 3 app (docs/research/gui-design.md 7.1). Unpackaged by default, so `dotnet build` and `dotnet run`
+    need no package registration; the release build passes -p:WindowsPackageType=MSIX.
+    The Windows App SDK is app-local (self-contained), so no runtime installer is needed.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType Condition="'$(WindowsPackageType)' == ''">None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained Condition="'$(WindowsPackageType)' == 'MSIX'">true</SelfContained>
+    <RootNamespace>DirectLLM.App</RootNamespace>
+    <AssemblyName>DirectLLM.App</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The one language of v1; stops the XAML toolchain from copying satellite folders for every locale. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DefaultLanguage>en-US</DefaultLanguage>
+  </PropertyGroup>
+
+  <!--
+    The component packages instead of the Microsoft.WindowsAppSDK metapackage: the metapackage also pulls
+    Microsoft.WindowsAppSDK.ML and .AI, which put their own DirectML.dll (and ONNX Runtime) in the output, where the
+    engine's DirectML.dll goes (docs/research/gui-design.md 7.1). The app uses none of ML, AI, Widgets or Search.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.7.2" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.2" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.DWrite" Version="2.7.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DirectLLM.App.Core\DirectLLM.App.Core.csproj" />
+    <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
+  </ItemGroup>
+
+</Project>

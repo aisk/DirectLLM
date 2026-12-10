@@ -311,6 +311,31 @@ r = client.chat.completions.create(model="x", tools=tools, messages=[{"role": "u
 print(r.choices[0].finish_reason, r.choices[0].message.tool_calls)
 ```
 
+## Desktop app
+`DirectLLM.App` is the WinUI 3 app (design: [`research/gui-design.md`](research/gui-design.md)). It builds with the solution, from the dotnet CLI alone: no Visual Studio, no workload, no `-p:Platform`. The project fixes `x64` and `win-x64` itself, so `dotnet build -c Release` at the root builds it, XAML compiler included.
+
+```
+dotnet build -c Release
+dotnet run --project src/DirectLLM.App -c Release
+src\DirectLLM.App\bin\Release\net10.0-windows10.0.19041.0\win-x64\DirectLLM.App.exe
+```
+Start the exe itself or use `dotnet run`, never `dotnet exec`: WinUI finds its resources next to the process.
+
+The development build is unpackaged (`WindowsPackageType=None`) and carries the Windows App SDK next to the exe (`WindowsAppSDKSelfContained`), so nothing has to be installed or registered. It references the SDK's component packages (`Microsoft.WindowsAppSDK.WinUI`, `.Foundation`, `.Runtime`, `.DWrite`) instead of the `Microsoft.WindowsAppSDK` metapackage: the metapackage brings `Microsoft.WindowsAppSDK.ML`, whose own `DirectML.dll` would land where the engine's goes. With the components, the output's `DirectML.dll` is Vortice's, the one the engine is tested with.
+
+Arguments for tests and screenshots (none is for users):
+
+| Argument | Effect |
+|---|---|
+| `--smoke [seconds]` | show the window, run a layout pass, exit 0 after 2 s (non-zero on an unhandled exception or a binding failure) |
+| `--data-dir D` | app data in `D` instead of `%LOCALAPPDATA%\DirectLLM` |
+| `--models-dir D` | the download folder instead of the settings' one |
+| `--use FILE` | make `FILE` the model in use at start (nothing is loaded) |
+| `--send TEXT` | send `TEXT` in a new conversation once the window shows |
+| `--size WxH` | window size in device-independent pixels |
+
+`tests/DirectLLM.App.Tests` runs `--smoke` against the built exe (skipped when it is not built). `tools\app-screenshot.ps1 -Out file.png [-AppArgs ...] [-Wait s]` starts the app with a throwaway data folder, captures the window with the Windows Graphics Capture API (`tools/AppShot`) and closes it. AppShot turns the display on first: with the display off, the compositor does not compose WinUI content and every window captures as an empty white rectangle, while `PrintWindow` and screen copies show the same blank.
+
 ## Library
 ```csharp
 using var engine = Engine.Load(@"d:\downloads\Qwen3-8B-Q4_K_M.gguf", new EngineOptions { Context = 8192, VramLimit = 6L << 30 });
@@ -337,6 +362,8 @@ Structured output: `new GenerationOptions { Grammar = Grammar.FromJsonSchema(sch
 - `src/DirectLLM.Models`: the Hugging Face client, downloader, catalog (`catalog.json`, built from `catalog-sources.json` by `dllm dev catalog`) and recommender.
 - `src/DirectLLM.Server`: the OpenAI-compatible server.
 - `src/DirectLLM.Cli`: `dllm`.
+- `src/DirectLLM.App`: the WinUI 3 app; `src/DirectLLM.App.Core`: its view models and stores (plain `net10.0`, tested in `tests/DirectLLM.App.Tests`).
+- `tools/AppShot`: captures a window with Windows Graphics Capture (`tools/app-screenshot.ps1`).
 - `tools/GpuSpike`: the phase 0 GPU measurements.
 - `tools/GpuBench`: the kernel benchmark.
 - `tests/`: engine and server tests (`tests/DirectLLM.Tests/TestSupport`: shared helpers).

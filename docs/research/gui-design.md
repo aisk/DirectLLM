@@ -1,6 +1,6 @@
 # DirectLLM GUI design
 
-Written 2026-12-10 against master `83e6e51`, revised the same day after the user's answers (see [Decisions](#decisions-2026-12-10)). Design only; nothing here is built.
+Written 2026-12-10 against master `83e6e51`, revised the same day after the user's answers (see [Decisions](#decisions-2026-12-10)). The build status of each phase is in [Phase status](#phase-status).
 
 The product is one Windows app, `DirectLLM.App`, with two faces: a chat window, which opens on a landing screen that recommends and downloads a model, and a tray icon that keeps the OpenAI-compatible server listening. The release target is the Microsoft Store (MSIX). Development stays on the dotnet CLI with an unpackaged build.
 
@@ -969,6 +969,18 @@ Order notes:
 - 8's limits depend on options-review item 5.
 - 10 carries the riskiest checks (loopback from a packaged app, the packaged file locations, writing to the profile folder from the package). Pulling a throwaway version of its smoke test forward, right after phase 0, costs an hour and removes the risk early.
 - The recommender's thresholds and safety factor should be checked once against measured speeds of the seven test models on the dev machine. That needs the GPU to itself and belongs at the end of phase 2.
+
+### Phase status
+
+| # | Phase | Status |
+|---|---|---|
+| 0 | `gui-skeleton` | Done (2026-12-11). Component packages instead of the metapackage: the output's `DirectML.dll` is Vortice's. `--smoke` and the smoke test; screenshots through `tools/AppShot` (Windows Graphics Capture). The `SelfContained` + ASP.NET check moves to phase 10, where the package is built |
+| 1 | `models-pull` | Done (`DirectLLM.Models`, `dllm pull`) |
+| 2 | `models-recommend` | Done (`dllm recommend`, the catalog) |
+
+Spike finding of phase 0: with the display off (power saving), the compositor does not compose a WinUI window's content, so the window captures as an empty white area with `PrintWindow`, a screen copy and Windows Graphics Capture alike. `AppShot` turns the display on before capturing.
+
+![Phase 0](gui-screens/skeleton.png)
 
 ### Test strategy
 
