@@ -245,3 +245,26 @@ public class SettingsViewModelTests
         Assert.True(s.EngineOptionsFor("m.gguf").Context.IsAuto);
     }
 }
+
+public class LoadPercentTests
+{
+    [Fact]
+    public void TheStatusBarShowsTheLoadPercentage()
+    {
+        using var dir = new TempDir();
+        var host = new FakeEngineHost();
+        var shell = new ShellViewModel(host, ImmediateDispatcher.Instance, new FakeDialogs(), new SettingsStore(Path.Combine(dir.Path, "settings.json")));
+        host.State = HostState.Loading;
+        shell.Refresh();
+        Assert.True(shell.ShowsSpinner); // nothing reported yet
+        Assert.False(shell.HasLoadPercent);
+        host.LoadFraction = 0.423;
+        shell.Refresh();
+        Assert.Equal(42.3, shell.LoadPercent);
+        Assert.False(shell.ShowsSpinner);
+        host.State = HostState.Ready;
+        shell.Refresh();
+        Assert.Null(shell.LoadPercent);
+        Assert.False(shell.ShowsSpinner);
+    }
+}

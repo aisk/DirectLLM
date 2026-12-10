@@ -12,6 +12,7 @@ internal sealed class FakeEngineHost : IEngineHost
     public string? ModelPath { get; private set; }
     public HostState State { get; set; } = HostState.NoModel;
     public string? Status { get; set; }
+    public double? LoadFraction { get; set; }
     public string? LoadError { get; set; }
     public LoadSummary? Loaded { get; set; }
     public event Action? Changed;

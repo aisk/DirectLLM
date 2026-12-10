@@ -52,6 +52,24 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
     private bool _calibrating;
     private bool _calibratingAlone;
     private string? _status;
+    private double? _loadFraction;
+
+    public double? LoadFraction
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _loadFraction;
+            }
+        }
+    }
+
+    /// <summary>Reports on the reporting thread (Progress&lt;T&gt; would post to a context).</summary>
+    private sealed class Reporter(Action<LoadProgress> report) : IProgress<LoadProgress>
+    {
+        public void Report(LoadProgress value) => report(value);
+    }
     private string? _error;
     private string? _errorPath;
     private int _turns;
@@ -388,7 +406,18 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
         }
         try
         {
-            EngineOptions options = EngineOptionsOf(path) with { Log = Log };
+            EngineOptions options = EngineOptionsOf(path) with
+            {
+                Log = Log,
+                LoadProgress = new Reporter(p =>
+                {
+                    lock (_lock)
+                    {
+                        _loadFraction = p.Fraction;
+                    }
+                    Raise();
+                }),
+            };
             lock (_lock)
             {
                 _calibrating = true;
@@ -434,6 +463,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
                 _loading = null;
                 _loadingPath = null;
                 _status = null;
+                _loadFraction = null;
                 Loads++;
             }
             Raise();
@@ -447,6 +477,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
                 _loading = null;
                 _loadingPath = null;
                 _status = null;
+                _loadFraction = null;
                 _error = e.Message;
                 _errorPath = path;
             }

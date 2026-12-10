@@ -63,6 +63,10 @@ public sealed record EngineOptions
     /// <summary>Receives warnings (e.g. a chat template that does not look like ChatML). Defaults to stderr.</summary>
     public Action<string>? Log { get; init; }
 
+    /// <summary>The load's progress, from planning to the last upload (<see cref="Runtime.LoadProgress"/>), reported
+    /// on the loading thread.</summary>
+    public IProgress<LoadProgress>? LoadProgress { get; init; }
+
     /// <summary>Speculative decoding with the model's MTP layer (auto: the family's default).</summary>
     public SpeculativeOptions Speculative { get; init; } = new();
 
@@ -213,7 +217,9 @@ public sealed partial class Engine : IDisposable
             }
             CpuCapabilities.EnsureSupported();
             _log = log;
-            _build = ModelBuilder.Options.From(options, Config, log);
+            var progress = new LoadReporter(options.LoadProgress);
+            progress.Report(LoadStage.Planning, 0.02, "Planning");
+            _build = ModelBuilder.Options.From(options, Config, log) with { Progress = progress };
             string? mmproj = ResolveMmproj(path, options, ChatTemplateKind, Config, log);
             _build = WithVision(_build, mmproj, options);
             Threads = _build.Threads;
@@ -222,7 +228,12 @@ public sealed partial class Engine : IDisposable
             WatchMemory();
             ContextSize = _build.ContextSize;
             Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
+            if (mmproj is not null)
+            {
+                progress.Report(LoadStage.Vision, 0.95, "Loading the vision encoder");
+            }
             LoadVision(mmproj);
+            progress.Report(LoadStage.Done, 1, "Loaded");
         }
         catch
         {

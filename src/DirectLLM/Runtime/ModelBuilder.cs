@@ -73,6 +73,9 @@ public static class ModelBuilder
 
         public Action<string>? Log { get; init; }
 
+        /// <summary>The load's progress (layers built, the upload wait).</summary>
+        public LoadReporter? Progress { get; init; }
+
         /// <summary>Speculative decoding: whether the MTP draft head is built.</summary>
         public SpeculativeOptions Speculative { get; init; } = new();
 
@@ -470,7 +473,7 @@ public static class ModelBuilder
                 stream = TryCreateStream(gpu, cpu, file, placement, options.ContextSize, log);
             }
             var b = new BlockBuild { File = file, Config = config, Cpu = cpu, Gpu = gpu, Moe = moe, Store = store };
-            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, n, built);
+            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, n, built, options.Progress);
             if (stream is not null)
             {
                 for (int i = n; i < config.LayerCount; i++)
@@ -487,6 +490,7 @@ public static class ModelBuilder
                 built.Add(mtp);
             }
             // Wait for the weight uploads before the first forward (and to surface errors here).
+            options.Progress?.Report(LoadStage.Uploading, LoadReporter.LayersEnd, "Uploading the weights");
             device.Flush("load");
             (ulong usage, ulong budget, _) = device.VideoMemory();
             governor = new MemoryGovernor(new WindowsMemoryProbe(device, kmt: po.Kmt), new MemoryPolicy
@@ -614,6 +618,11 @@ public static class ModelBuilder
     public static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
         Func<CpuBackend, ExpertStore?>? createStore = null, CpuTuning? tuning = null, AttentionTuning? attention = null,
         SpeculativeOptions? speculative = null, Action<string>? log = null, MemoryPolicy? memory = null)
+        => CreateCpu(file, config, threads, maxBatch, createStore, tuning, attention, speculative, log, memory, progress: null);
+
+    private static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
+        Func<CpuBackend, ExpertStore?>? createStore, CpuTuning? tuning, AttentionTuning? attention,
+        SpeculativeOptions? speculative, Action<string>? log, MemoryPolicy? memory, LoadReporter? progress)
     {
         IModelArchitecture arch = ModelArchitectures.Of(config);
         var backend = new CpuBackend(config, threads, tuning, attention);
@@ -623,7 +632,7 @@ public static class ModelBuilder
         {
             store = config.IsMoe ? createStore?.Invoke(backend) : null;
             var b = new BlockBuild { File = file, Config = config, Cpu = backend, Store = store };
-            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, 0, built);
+            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, 0, built, progress);
             IOutputHead head = arch.CreateHead(b, onGpu: false);
             built.Add(head);
             var mtpOptions = new Options { MaxBatch = maxBatch, Speculative = speculative ?? new() };
@@ -662,7 +671,7 @@ public static class ModelBuilder
     /// <paramref name="gpuLayers"/> on the GPU, the rest on the CPU. Each block is added to <paramref name="built"/>
     /// as it is created, so the caller can dispose them when a later one fails.</summary>
     private static (IAttentionBlock[] Attention, IBlockExecutor[] Ffn) CreateLayers(IModelArchitecture arch,
-        BlockBuild b, int gpuLayers, List<IDisposable> built)
+        BlockBuild b, int gpuLayers, List<IDisposable> built, LoadReporter? progress)
     {
         int layers = b.Config.LayerCount;
         var attn = new IAttentionBlock[layers];
@@ -674,6 +683,7 @@ public static class ModelBuilder
             built.Add(attn[i]);
             ffn[i] = arch.CreateFfn(b, i, onGpu);
             built.Add(ffn[i]);
+            progress?.Layer(i + 1, layers);
         }
         return (attn, ffn);
     }
@@ -696,7 +706,7 @@ public static class ModelBuilder
         {
             Enabled = options.Tuning.MemoryGovernor,
             RamReserve = (ulong)options.Tuning.RamReserve,
-        });
+        }, options.Progress);
     }
 
     /// <summary>Whether a build with <paramref name="options"/> loads the MTP draft head: the model has an MTP layer,

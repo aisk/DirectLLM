@@ -79,6 +79,20 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty]
     public partial bool IsBusy { get; private set; }
 
+    /// <summary>The load's progress in percent, or null (not loading, or not reported yet).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasLoadPercent), nameof(LoadPercentValue), nameof(ShowsSpinner))]
+    public partial double? LoadPercent { get; private set; }
+
+    public bool HasLoadPercent => LoadPercent is not null;
+
+    public double LoadPercentValue => LoadPercent ?? 0;
+
+    /// <summary>Busy without a percentage (calibrating, or a load that has not reported yet).</summary>
+    public bool ShowsSpinner => IsBusy && LoadPercent is null;
+
+    partial void OnIsBusyChanged(bool value) => OnPropertyChanged(nameof(ShowsSpinner));
+
     [ObservableProperty]
     public partial bool IsLoaded { get; private set; }
 
@@ -106,6 +120,7 @@ public sealed partial class ShellViewModel : ObservableObject
         HasModel = ModelPath is not null;
         ModelName = _host.ModelPath is { } p ? Gguf.GgufFile.ModelName(p) : "No model";
         IsBusy = State is HostState.Calibrating or HostState.Loading;
+        LoadPercent = State == HostState.Loading && _host.LoadFraction is { } f ? Math.Round(f * 100, 1) : null;
         IsLoaded = State is HostState.Ready or HostState.Generating;
         Error = State == HostState.Failed ? _host.LoadError : null;
         StateText = State switch
