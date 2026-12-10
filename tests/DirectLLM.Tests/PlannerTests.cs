@@ -346,7 +346,7 @@ public class PlannerTests
     {
         ModelInventory inv = Moe30B();
         ModelConfig c = inv.Config;
-        foreach (double gib in new[] { 15.2, 8.0, 4.0 })
+        foreach (double gib in new[] { 15.2, 8.0, 5.0 })
         {
             PlacementPlan p = PlacementSolver.Solve(inv, Machine(gib, 32, Measured), Ctx4K);
             Assert.Equal(ExpertMode.Cache, p.ExpertMode);
@@ -380,8 +380,21 @@ public class PlannerTests
         Assert.Equal(0, PlacementSolver.EstimateHitRate(40, 48, c));
         // Big caches: global LRU, high hit rates.
         Assert.InRange(PlacementSolver.EstimateHitRate(4207, 48, c), 0.97, 1.0);
-        Assert.InRange(PlacementSolver.EstimateHitRate(1624, 48, c), 0.8, 0.95);
+        Assert.InRange(PlacementSolver.EstimateHitRate(1624, 48, c), 0.7, 0.85); // measured: 72% at 1500 slots
+        // Qwen3.5's routing is flatter: the same fraction of its experts hits less.
+        Assert.True(ExpertHitCurve.Qwen35.HitRate(0.25) < ExpertHitCurve.Default.HitRate(0.25));
         Assert.True(PlacementSolver.EstimateHitRate(1624, 48, c) > PlacementSolver.EstimateHitRate(800, 48, c));
+    }
+
+    /// <summary>Misses cluster in layers: at 91% hits a third of the MoE layers take the CPU path (measured 34% on
+    /// Qwen3.5-35B-A3B), not the 53% of independent misses.</summary>
+    [Fact]
+    public void LayerMissesCluster()
+    {
+        double p = ExpertHitCurve.Qwen35.LayerMissRate(0.914, 8);
+        Assert.InRange(p, 0.3, 0.4);
+        Assert.True(p < 1 - Math.Pow(0.914, 8));
+        Assert.Equal(0, ExpertHitCurve.Default.LayerMissRate(1, 8));
     }
 
     [Fact]

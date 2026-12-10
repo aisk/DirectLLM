@@ -78,6 +78,14 @@ public class WeightManifestTests(ITestOutputHelper output)
         Assert.Equal(all.Max(s => s.Bytes(16, 0)), union.Bytes(16, 0));
     }
 
+    /// <summary>The inventory carries the family's expert hit-rate curve.</summary>
+    [SkippableFact]
+    public void InventoryTakesTheFamilysHitCurve()
+    {
+        Assert.Same(ExpertHitCurve.Qwen35, Inventory(TestModels.Qwen35_08B).HitCurve);
+        Assert.Same(ExpertHitCurve.Default, Inventory(TestModels.Qwen3_06B).HitCurve);
+    }
+
     private static ModelInventory Inventory(string path)
     {
         using GgufFile f = GgufFile.Open(TestModels.Require(path));

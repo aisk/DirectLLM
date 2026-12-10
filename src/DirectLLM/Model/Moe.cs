@@ -302,6 +302,10 @@ public sealed class ExpertStats
     /// <summary>Host waits for routed expert ids (one per MoE layer and batch in cache mode).</summary>
     public long Syncs;
 
+    /// <summary>MoE layer batches that computed at least one expert on the CPU (each pays a CPU expert call and may
+    /// start a background upload).</summary>
+    public long CpuLayers;
+
     /// <summary>Tokens that went through the MoE layers (per forward step, counted once, not per layer).</summary>
     public long Tokens;
 
@@ -337,6 +341,7 @@ public sealed class ExpertStats
         ArenaEnabled = ArenaEnabled,
         Warmed = Warmed,
         WarmUsed = WarmUsed,
+        CpuLayers = CpuLayers,
     };
 }
 
@@ -352,6 +357,10 @@ public readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long U
     public bool ArenaEnabled { get; init; }
     public long Warmed { get; init; }
     public long WarmUsed { get; init; }
+    public long CpuLayers { get; init; }
+
+    /// <summary>Share of the host route waits (MoE layer batches) that computed experts on the CPU.</summary>
+    public double CpuLayerRate => Syncs > 0 ? (double)CpuLayers / Syncs : 0;
 
     public double HitRate => Hits + Misses > 0 ? (double)Hits / (Hits + Misses) : 0;
 
@@ -375,6 +384,7 @@ public readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long U
             ArenaEnabled = a.ArenaEnabled,
             Warmed = a.Warmed - b.Warmed,
             WarmUsed = a.WarmUsed - b.WarmUsed,
+            CpuLayers = a.CpuLayers - b.CpuLayers,
         };
 
     /// <summary>The RAM arena / SSD part of the summary ("" without an arena).</summary>

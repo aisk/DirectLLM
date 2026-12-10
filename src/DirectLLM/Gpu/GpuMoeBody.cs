@@ -445,6 +445,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
             extra = _m.Extra.Slice(0, normBytes);
             _m.Stats.CpuExperts += cpuExperts;
+            _m.Stats.CpuLayers++;
             if (remember)
             {
                 // Every routed expert ran on the CPU: in a pre-norm residual, residual + o is the next layer's input
@@ -548,6 +549,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
             extra = _m.Extra.Slice(0, normBytes);
             _m.Stats.CpuExperts += misses;
+            _m.Stats.CpuLayers++;
         }
         store?.IssuePrefetch();
         _output!.AddExperts(kr, _m.Down, _m.Weights, table, extra, n, nEmbd, k);
