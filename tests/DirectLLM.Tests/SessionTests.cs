@@ -37,7 +37,7 @@ public abstract class SessionModelFixture : IDisposable
         _engine = new(() => Engine.Load(path,
             new EngineOptions
             {
-                Placement = new PlacementOptions
+                Tuning = new TuningOptions
                 {
                     DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu,
                 },

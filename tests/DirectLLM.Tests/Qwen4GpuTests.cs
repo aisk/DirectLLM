@@ -200,7 +200,11 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Engine full = fixture.Require();
         using Engine half = Engine.Load(TestModels.Qwen4Wide, new EngineOptions
         {
-            ContextSize = 4096, BatchSize = 512, Backend = ComputeBackend.Gpu, GpuLayers = 4, Log = _ => { },
+            ContextSize = 4096,
+            BatchSize = 512,
+            Backend = ComputeBackend.Gpu,
+            Log = _ => { },
+            Tuning = new TuningOptions { GpuLayers = 4 },
         });
         Assert.Equal(4, half.Placement!.GpuLayers);
         int[] tokens = LongTokens(full, 300);

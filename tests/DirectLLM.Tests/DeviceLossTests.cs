@@ -61,8 +61,11 @@ public class DeviceLossTests(GpuFixture gpu, ITestOutputHelper output)
         RequireGpuModel();
         using Engine engine = Engine.Load(TestModels.Qwen3_06B, new EngineOptions
         {
-            ContextSize = 2048, BatchSize = 128, Backend = ComputeBackend.Gpu, Log = _ => { },
-            DmlAttention = DmlAttentionMode.On, DmlAttentionMinKeys = 64,
+            ContextSize = 2048,
+            BatchSize = 128,
+            Backend = ComputeBackend.Gpu,
+            Log = _ => { },
+            Tuning = new TuningOptions { DmlAttention = DmlAttentionMode.On, DmlAttentionMinKeys = 64 },
         });
         DmlAttention Dml() => engine.Model.Owned.OfType<GpuBackend>().Single().Kernels.DmlAttention
                               ?? throw new Xunit.Sdk.XunitException($"no DML attention: {engine.Placement?.DmlAttentionText}");

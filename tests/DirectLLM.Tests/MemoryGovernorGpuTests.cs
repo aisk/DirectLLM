@@ -64,7 +64,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         var options = new EngineOptions { ContextSize = 256, Backend = ComputeBackend.Gpu, Log = log.Add };
         float[][] reference;
         int[] tokens;
-        using (Engine cpu = Engine.Load(path, options with { Placement = options.Placement with { ExpertMode = ExpertMode.Cpu } }))
+        using (Engine cpu = Engine.Load(path, options with { Tuning = options.Tuning with { ExpertMode = ExpertMode.Cpu } }))
         {
             tokens = cpu.Tokenizer.Encode(
                 "The history of memory management in operating systems begins with fixed partitions, moves through " +
@@ -78,7 +78,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         }
         using Engine cached = Engine.Load(path, options with
         {
-            Placement = options.Placement with { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
+            Tuning = options.Tuning with { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
         });
         MemoryGovernor governor = cached.Model.Memory!;
         var cache = Assert.IsType<GpuExpertCacheMemory>(Assert.Single(governor.Items));
@@ -153,7 +153,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
             ContextSize = 256,
             Backend = ComputeBackend.Gpu,
             Log = log.Add,
-            Placement = new PlacementOptions { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
+            Tuning = new TuningOptions { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
         });
         foreach (string l in log.Where(l => l.Contains("retrying")))
         {

@@ -1069,8 +1069,6 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
             ContextSize = 256,
             BatchSize = 64,
             Backend = ComputeBackend.Gpu,
-            GpuLayers = 8,
-            RamBudget = 4L << 30,
             Log = s =>
             {
                 lock (logs)
@@ -1078,6 +1076,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
                     logs.Add(s);
                 }
             },
+            Tuning = new TuningOptions { GpuLayers = 8, ExpertArena = 4L << 30 },
         });
         ExpertStore before = engine.Model.Owned.OfType<ExpertStore>().Single();
         output.WriteLine(engine.DeviceSummary);

@@ -61,7 +61,11 @@ public class ParityTests(ITestOutputHelper output)
         var reference = new LlamaLogitsFile(ReferenceFile(model, ctx, chunks, corpus));
         var options = new EngineOptions
         {
-            ContextSize = ctx, BatchSize = ctx, Backend = backend, GpuLayers = gpuLayers, Log = output.WriteLine,
+            ContextSize = ctx,
+            BatchSize = ctx,
+            Backend = backend,
+            Log = output.WriteLine,
+            Tuning = new TuningOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers },
         };
         using Engine engine = Engine.Load(model, configure?.Invoke(options) ?? options);
         if (backend == ComputeBackend.Gpu)

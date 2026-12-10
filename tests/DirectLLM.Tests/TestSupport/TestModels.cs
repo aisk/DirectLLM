@@ -6,10 +6,10 @@ namespace DirectLLM.TestSupport;
 /// folders (which also finds it from a git worktree).</summary>
 public static class TestModels
 {
-    public static string ModelsDir => EnvKnobs.ModelsDir ?? @"d:\downloads";
+    public static string ModelsDir => TestEnvironment.ModelsDir ?? @"d:\downloads";
 
     /// <summary>The llama.cpp binaries, or null when neither DLLM_LLAMA_BIN nor a sibling checkout exists.</summary>
-    public static string? LlamaBin => EnvKnobs.LlamaBin ?? s_siblingLlamaBin.Value;
+    public static string? LlamaBin => TestEnvironment.LlamaBin ?? s_siblingLlamaBin.Value;
 
     private static readonly Lazy<string?> s_siblingLlamaBin = new(FindSiblingLlamaBin);
 
@@ -67,7 +67,7 @@ public static class TestModels
     {
         if (MissingReason(path) is string reason)
         {
-            Assert.False(EnvKnobs.RequireTestModels && Generated.Contains(path, StringComparer.OrdinalIgnoreCase),
+            Assert.False(TestEnvironment.RequireTestModels && Generated.Contains(path, StringComparer.OrdinalIgnoreCase),
                 $"{reason} (DLLM_REQUIRE_TEST_MODELS=1)");
             Skip.If(true, reason);
         }

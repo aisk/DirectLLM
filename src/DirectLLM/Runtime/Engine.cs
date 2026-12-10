@@ -17,7 +17,7 @@ public enum ComputeBackend
     /// <summary>Everything on the CPU.</summary>
     Cpu,
 
-    /// <summary>The first <see cref="EngineOptions.GpuLayers"/> layers on the GPU (all by default), the rest on the
+    /// <summary>The first <see cref="TuningOptions.GpuLayers"/> layers on the GPU (all by default), the rest on the
     /// CPU. Routed experts of GPU MoE layers are resident, cached or on the CPU as planned.</summary>
     Gpu,
 }
@@ -43,99 +43,19 @@ public sealed record EngineOptions
     /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
     public bool AutoRecoverDevice { get; init; } = true;
 
-    /// <summary>The CPU kernels' fast-path switches of this engine (defaults from the environment).</summary>
-    public CpuTuning CpuTuning { get; init; } = CpuTuning.Default;
+    /// <summary>DXGI adapter index (high-performance order); -1 = first hardware adapter.</summary>
+    public int AdapterIndex { get; init; } = -1;
 
-    /// <summary>The attention switches this engine's CPU and GPU layers share (fp16 query rounding, dense QSA).</summary>
-    public AttentionTuning AttentionTuning { get; init; } = AttentionTuning.Default;
+    /// <summary>Sessions the GPU plan reserves KV cache VRAM for (each session has its own). Creating more sessions
+    /// than planned works while video memory lasts; past the budget it fails with
+    /// <see cref="OutOfVideoMemoryException"/>.</summary>
+    public int Sessions { get; init; } = 1;
 
     /// <summary>Speculative decoding with the model's MTP layer (auto: the family's default).</summary>
     public SpeculativeOptions Speculative { get; init; } = new();
 
-    /// <summary>Where the weights go (GPU layers, experts, host tiers, device). The placement properties below
-    /// forward to it. In one initializer, set Placement before them: <c>{ GpuLayers = 0, Placement = p }</c> throws
-    /// <see cref="InvalidOperationException"/> (p would replace GpuLayers); <c>{ Placement = p, GpuLayers = 0 }</c>
-    /// applies GpuLayers to p.</summary>
-    public PlacementOptions Placement
-    {
-        get => _placement;
-        init
-        {
-            _forwarded.ThrowIfSet(this, nameof(EngineOptions));
-            _placement = value;
-        }
-    }
-
-    private PlacementOptions _placement = new();
-    private ForwardingMark _forwarded;
-
-    private void Forward(PlacementOptions placement)
-    {
-        _placement = placement;
-        _forwarded.Set(this);
-    }
-
-    /// <inheritdoc cref="PlacementOptions.GpuLayers"/>
-    public int GpuLayers { get => Placement.GpuLayers; init => Forward(_placement with { GpuLayers = value }); }
-
-    /// <inheritdoc cref="PlacementOptions.AdapterIndex"/>
-    public int AdapterIndex { get => Placement.AdapterIndex; init => Forward(_placement with { AdapterIndex = value }); }
-
-    /// <inheritdoc cref="PlacementOptions.VramHog"/>
-    public long VramHog { get => Placement.VramHog; init => Forward(_placement with { VramHog = value }); }
-
-    /// <inheritdoc cref="PlacementOptions.ExpertMode"/>
-    public ExpertMode? ExpertMode { get => Placement.ExpertMode; init => Forward(_placement with { ExpertMode = value }); }
-
-    /// <inheritdoc cref="PlacementOptions.MaxExpertSlots"/>
-    public int MaxExpertSlots { get => Placement.MaxExpertSlots; init => Forward(_placement with { MaxExpertSlots = value }); }
-
-    /// <inheritdoc cref="PlacementOptions.DecodeMissPolicy"/>
-    public ExpertMissPolicy DecodeMissPolicy
-    {
-        get => Placement.DecodeMissPolicy;
-        init => Forward(_placement with { DecodeMissPolicy = value });
-    }
-
-    /// <inheritdoc cref="PlacementOptions.PrefillMissPolicy"/>
-    public ExpertMissPolicy PrefillMissPolicy
-    {
-        get => Placement.PrefillMissPolicy;
-        init => Forward(_placement with { PrefillMissPolicy = value });
-    }
-
-    /// <inheritdoc cref="PlacementOptions.Sessions"/>
-    public int Sessions { get => Placement.Sessions; init => Forward(_placement with { Sessions = value }); }
-
-    /// <inheritdoc cref="PlacementOptions.ExpertSource"/>
-    public ExpertSource ExpertSource { get => Placement.ExpertSource; init => Forward(_placement with { ExpertSource = value }); }
-
-    /// <inheritdoc cref="PlacementOptions.RamBudget"/>
-    public long RamBudget { get => Placement.RamBudget; init => Forward(_placement with { RamBudget = value }); }
-
-    /// <inheritdoc cref="PlacementOptions.Prefetch"/>
-    public PrefetchMode Prefetch { get => Placement.Prefetch; init => Forward(_placement with { Prefetch = value }); }
-
-    /// <inheritdoc cref="PlacementOptions.PrefillStream"/>
-    public PrefillStreamMode PrefillStream
-    {
-        get => Placement.PrefillStream;
-        init => Forward(_placement with { PrefillStream = value });
-    }
-
-    /// <inheritdoc cref="PlacementOptions.DmlAttention"/>
-    public DmlAttentionMode DmlAttention
-    {
-        get => Placement.DmlAttention;
-        init => Forward(_placement with { DmlAttention = value });
-    }
-
-    /// <inheritdoc cref="PlacementOptions.DmlAttentionMinKeys"/>
-    public int DmlAttentionMinKeys
-    {
-        get => Placement.DmlAttentionMinKeys;
-        init => Forward(_placement with { DmlAttentionMinKeys = value });
-    }
+    /// <summary>Mechanism overrides (the debug keys); the defaults leave every decision to the planner.</summary>
+    public TuningOptions Tuning { get; init; } = new();
 }
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
@@ -280,7 +200,7 @@ public sealed class Engine : IDisposable
     {
         Transformer? model = null;
         PlacementPlan? placement = null;
-        if (ModelBuilder.UsesGpu(requested, Options.GpuLayers))
+        if (ModelBuilder.UsesGpu(requested, Options.Tuning.GpuLayers))
         {
             try
             {
@@ -317,7 +237,7 @@ public sealed class Engine : IDisposable
         using GgufFile file = GgufFile.Open(path);
         ModelConfig config = ModelArchitectures.ReadConfig(file);
         ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.Log);
-        return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Backend, options.GpuLayers));
+        return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Backend, options.Tuning.GpuLayers));
     }
 
     public Session CreateSession()

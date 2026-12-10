@@ -335,17 +335,17 @@ public class MemoryGovernorTests
         };
         int perPage = (int)((1UL << 30) / (3UL << 20)); // 341
         var (o1, what1) = ModelBuilder.BackOff(Plan(ExpertMode.Cache, 4000, 48, 256), options, c)!.Value;
-        Assert.Equal(4000 - perPage, o1.Placement.MaxExpertSlots);
+        Assert.Equal(4000 - perPage, o1.Tuning.MaxExpertSlots);
         Assert.Contains("expert slots", what1);
         var (o2, what2) = ModelBuilder.BackOff(Plan(ExpertMode.Cache, 100, 48, 256), options, c)!.Value;
-        Assert.Equal(ExpertMode.Cpu, o2.Placement.ExpertMode);
+        Assert.Equal(ExpertMode.Cpu, o2.Tuning.ExpertMode);
         Assert.Contains("CPU", what2);
         var (o3, _) = ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 48, 256), options, c)!.Value;
-        Assert.Equal(DmlAttentionMode.Off, o3.Placement.DmlAttention);
+        Assert.Equal(DmlAttentionMode.Off, o3.Tuning.DmlAttention);
         var (o4, what4) = ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 48, 0), options, c)!.Value;
-        Assert.Equal(42, o4.Placement.GpuLayers);
+        Assert.Equal(42, o4.Tuning.GpuLayers);
         Assert.Contains("42 GPU layers", what4);
-        Assert.Equal(1, ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 2, 0), options, c)!.Value.Options.Placement.GpuLayers);
+        Assert.Equal(1, ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 2, 0), options, c)!.Value.Options.Tuning.GpuLayers);
         Assert.Null(ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 1, 0), options, c));
     }
 

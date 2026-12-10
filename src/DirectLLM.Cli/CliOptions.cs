@@ -88,17 +88,16 @@ internal static class CliOptions
         _ => throw new ArgumentException($"--experts: expected auto, resident, cache or cpu, got '{s}'"),
     };
 
-    /// <summary>The placement options (GPU layers, experts, host tiers, device).</summary>
-    public static PlacementOptions ToPlacement(ParseResult r) => new()
+    /// <summary>The mechanism overrides (GPU layers, experts, host tiers).</summary>
+    public static TuningOptions ToTuning(ParseResult r) => new()
     {
-        GpuLayers = r.GetValue(GpuLayers),
-        AdapterIndex = r.GetValue(Adapter),
+        GpuLayers = r.GetValue(GpuLayers) is int n and >= 0 ? n : null,
         VramHog = (long)(r.GetValue(Hog) * (1L << 30)),
         ExpertMode = ParseExperts(r.GetValue(Experts)),
         MaxExpertSlots = r.GetValue(ExpertSlots),
         DecodeMissPolicy = r.GetValue(Miss),
         PrefillMissPolicy = r.GetValue(PrefillMiss),
-        RamBudget = ByteSize.Parse(r.GetValue(RamBudget)),
+        ExpertArena = ByteSize.Parse(r.GetValue(RamBudget)),
         ExpertSource = r.GetValue(Source),
         Prefetch = r.GetValue(Prefetch),
         DmlAttention = r.GetValue(DmlAttention),
@@ -113,7 +112,8 @@ internal static class CliOptions
         Threads = r.GetValue(Threads),
         BatchSize = r.GetValue(Batch),
         Backend = r.GetValue(Backend),
-        Placement = ToPlacement(r),
+        AdapterIndex = r.GetValue(Adapter),
+        Tuning = ToTuning(r),
         Speculative = new SpeculativeOptions { Mode = r.GetValue(Speculative), Depth = r.GetValue(SpeculativeDepth) },
     };
 
