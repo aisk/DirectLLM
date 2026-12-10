@@ -408,6 +408,74 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.True(err < 1e-5, $"rel err {err}");
     }
 
+    /// <summary>The per-GQA-group kernel (attn_group.hlsl) against the per-head one (attn.hlsl) on the same fp16
+    /// cache: decode at key counts around its 32-key tiles and chunks up to a long context, and causal batches, for
+    /// the group sizes and head dims of the Qwen3 and Qwen3.5 models. The summation order differs, so the outputs
+    /// agree to fp32 rounding, not bit for bit.</summary>
+    [SkippableTheory]
+    [InlineData(32, 8, 128, 1, 0)]       // Qwen3-8B
+    [InlineData(32, 8, 128, 1, 31)]
+    [InlineData(32, 8, 128, 1, 32)]
+    [InlineData(32, 8, 128, 1, 8191)]
+    [InlineData(32, 8, 128, 1, 32767)]
+    [InlineData(32, 4, 128, 1, 4100)]    // Qwen3-30B-A3B
+    [InlineData(32, 4, 128, 1, 32767)]
+    [InlineData(16, 2, 256, 1, 2049)]    // Qwen3.5-35B-A3B, Qwen4
+    [InlineData(16, 2, 256, 1, 40000)]
+    [InlineData(16, 4, 256, 1, 9000)]    // Qwen3.5-9B
+    [InlineData(32, 8, 128, 3, 600)]     // speculative verify batch
+    [InlineData(32, 8, 128, 70, 300)]    // causal batch
+    [InlineData(16, 2, 256, 40, 1000)]
+    public void GroupedAttentionMatchesPerHead(int nHead, int nKv, int hd, int n, int pos0)
+    {
+        GpuDevice gpu = fixture.Require();
+        var kernels = new GpuKernels(gpu);
+        Assert.True(kernels.UsesGroupedAttention(nHead, nKv, hd));
+        var rng = new Random(nHead * 7 + nKv * 131 + hd + n * 1000 + pos0);
+        int qDim = nHead * hd, kvDim = nKv * hd, slots = pos0 + n;
+        // Peaked scores (q x 3) so the softmax has both dominant and negligible keys.
+        float[] q = QuantRandom.Floats(n * qDim, rng, 3f);
+        var kCache = new ushort[slots * kvDim];
+        var vCache = new ushort[slots * kvDim];
+        for (int i = 0; i < kCache.Length; i++)
+        {
+            kCache[i] = Fp16.FromFloat((float)(rng.NextDouble() * 2 - 1));
+            vCache[i] = Fp16.FromFloat((float)(rng.NextDouble() * 2 - 1));
+        }
+        using GpuBuffer qb = Buffer<float>(gpu, q, "q");
+        using GpuBuffer kcb = Buffer<ushort>(gpu, kCache, "kc");
+        using GpuBuffer vcb = Buffer<ushort>(gpu, vCache, "vc");
+        using GpuBuffer oGroup = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o-group");
+        using GpuBuffer oHead = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o-head");
+        int maxSlots = 65536;
+        using GpuBuffer pb = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(maxSlots, hd), GpuBufferKind.Device, "partials");
+        kernels.Attention(qb, kcb, vcb, oGroup, pb, maxSlots, n, pos0, nHead, nKv, hd);
+        kernels.GroupedAttention = false;
+        kernels.Attention(qb, kcb, vcb, oHead, pb, maxSlots, n, pos0, nHead, nKv, hd);
+        float[] grouped = Read(gpu, oGroup, n * qDim);
+        float[] perHead = Read(gpu, oHead, n * qDim);
+        double err = QuantRandom.RelError(grouped, perHead);
+        double maxDiff = grouped.Zip(perHead, (a, b) => Math.Abs(a - b)).Max();
+        output.WriteLine($"heads {nHead}/{nKv} hd {hd} n {n} pos0 {pos0}: rel err {err:E2}, max |diff| {maxDiff:E2}");
+        Assert.True(err < 1e-5, $"rel err {err}");
+    }
+
+    [Fact]
+    public void GroupedDecodeChunksCoverTheKeys()
+    {
+        foreach (int len in new[] { 1, 31, 32, 33, 1000, 2048, 8192, 32768, 65536, 262144 })
+        {
+            foreach (int nKv in new[] { 2, 4, 8 })
+            {
+                (int chunkLen, int chunks) = GpuKernels.GroupedAttentionChunks(len, 1, 32, nKv, 65536);
+                Assert.Equal(0, chunkLen % 32);
+                Assert.True((long)chunkLen * chunks >= len, $"len {len}: {chunks} x {chunkLen}");
+                Assert.True((long)chunkLen * (chunks - 1) < len, $"len {len}: empty chunk ({chunks} x {chunkLen})");
+                Assert.True(32 * chunks <= 65536);
+            }
+        }
+    }
+
     [SkippableFact]
     public void BindingsAreChecked()
     {

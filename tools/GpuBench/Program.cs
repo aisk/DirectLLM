@@ -10,6 +10,8 @@ using DirectLLM.Gpu;
 //   [dmlmha --attn 512,0] [dmlrecord] [dmlsweep --rows 64,128,256 --keys 1024,1536,2048 --models 8B]
 // GEMM tile / split-K sweep on Qwen3 0.6B/8B/30B-A3B shapes: [gemmtune --ms 16,64,128,512,2048 --models 8B --types Q4_K]
 //   (--quick: only the built-in choice and the old fixed tiles; BENCH_GEMM_PARAMS=groupsPerCu,minSplit)
+// Decode attention, per query head (attn.hlsl) vs per GQA group (attn_group.hlsl), over cold KV:
+//   [attndecode --keys 1024,8192,32768 --models 8B,30B-A3B]
 // [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
 var sections = args.Where(a => !a.StartsWith("--")).ToHashSet();
@@ -169,6 +171,73 @@ if (sections.Contains("dmlsweep"))
 if (sections.Contains("dmlrecord"))
 {
     dmlBench.RecordCost();
+}
+
+if (sections.Contains("attndecode"))
+{
+    AttentionDecode(args.Contains("--keys") ? sweepKeys : [1024, 2048, 4096, 8192, 16384, 32768, 65536],
+        args.Contains("--models") ? dmlModels : ["0.6B", "8B", "30B-A3B", "35B-A3B"]);
+}
+
+// Per-layer decode attention time at each key count: several layers' KV (over 512 MiB together, so the Infinity Cache
+// does not hold them) timed in one region, per query head and per GQA group; plus the largest output difference.
+void AttentionDecode(int[] keyCounts, string[] models)
+{
+    var shapes = new Dictionary<string, (int Heads, int Kv, int Hd)>
+    {
+        ["0.6B"] = (16, 8, 128), ["8B"] = (32, 8, 128), ["30B-A3B"] = (32, 4, 128), ["35B-A3B"] = (16, 2, 256),
+    };
+    Console.WriteLine("model    keys   per-head ms  grouped ms  speedup  KV GB/s (grouped)  max |diff|");
+    foreach (string model in models)
+    {
+        (int nHead, int nKv, int hd) = shapes[model];
+        int qDim = nHead * hd, kvDim = nKv * hd;
+        foreach (int keys in keyCounts)
+        {
+            ulong kvBytes = (ulong)keys * (ulong)kvDim * 2;
+            int layers = (int)Math.Clamp((512UL << 20) / (2 * kvBytes), 1, 32);
+            var kc = new List<GpuBuffer>();
+            var vc = new List<GpuBuffer>();
+            for (int l = 0; l < layers; l++)
+            {
+                kc.Add(RandomBuffer(kvBytes, "kc"));
+                vc.Add(RandomBuffer(kvBytes, "vc"));
+            }
+            using GpuBuffer q = gpu.CreateBuffer((ulong)qDim * 4, GpuBufferKind.Device, "q");
+            using GpuBuffer outA = gpu.CreateBuffer((ulong)qDim * 4, GpuBufferKind.Device, "a");
+            using GpuBuffer outB = gpu.CreateBuffer((ulong)qDim * 4, GpuBufferKind.Device, "b");
+            using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(65536, hd), GpuBufferKind.Device,
+                "part");
+            gpu.Upload(q, RandomFloats(qDim).Select(x => x * 0.1f).ToArray().AsSpan());
+            double Time(bool grouped, GpuBuffer o)
+            {
+                kernels.GroupedAttention = grouped;
+                void Run()
+                {
+                    for (int l = 0; l < layers; l++)
+                    {
+                        kernels.Attention(q, kc[l], vc[l], o, part, 65536, 1, keys - 1, nHead, nKv, hd);
+                    }
+                }
+                TimeRegion(Run, 1);
+                return TimeRegion(Run, 7) / layers;
+            }
+            double a = Time(false, outA), b = Time(true, outB);
+            kernels.GroupedAttention = true;
+            var ra = new byte[qDim * 4];
+            var rb = new byte[qDim * 4];
+            gpu.Readback(outA, ra);
+            gpu.Readback(outB, rb);
+            float[] fa = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(ra).ToArray();
+            float[] fb = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(rb).ToArray();
+            double diff = fa.Zip(fb, (x, y) => Math.Abs((double)x - y)).Max();
+            Console.WriteLine($"{model,-8} {keys,6} {a,11:F3} {b,11:F3} {a / b,7:F2}x {2 * kvBytes / (b * 1e-3) / 1e9,10:F0} {diff,18:E1}");
+            foreach (GpuBuffer x in kc.Concat(vc))
+            {
+                x.Dispose();
+            }
+        }
+    }
 }
 
 if (sections.Contains("sync"))
