@@ -20,6 +20,16 @@ public sealed unsafe class CpuVisionEncoder : IDisposable
         _m = model;
     }
 
+    /// <summary>The activations of an image of <paramref name="patches"/> patches: the residual, normed, QKV, attention,
+    /// K, V and MLP rows, the RoPE and position tables, the scores of each thread, the Q8 copy of the widest
+    /// activation and the output.</summary>
+    public static long ScratchBytes(VisionConfig c, int patches, int threads)
+    {
+        long n = patches, d = c.Width, ff = Math.Max(c.FeedForward, 4 * d);
+        long floats = n * d * 9 + n * ff + n * c.HeadDim + (long)Math.Max(1, threads) * n + n / 4 * c.ProjectionDim;
+        return floats * 4 + n * ff * 9 / 8;
+    }
+
     /// <summary>Encodes one image; returns [TokenCount][ProjectionDim] in token order (row-major over the merged
     /// grid). Runs on <paramref name="pool"/>; the caller serializes calls.</summary>
     public float[] Encode(PreprocessedImage image, CpuThreadPool pool)

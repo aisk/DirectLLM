@@ -122,6 +122,22 @@ public sealed unsafe class VisionModel : IDisposable
         WeightBytes = bytes;
     }
 
+    /// <summary>Host memory of encoding with the mmproj <paramref name="file"/> (header only): its tensors, the summed
+    /// F32 patch kernel, and the CPU encoder's activations for the largest image <paramref name="limits"/> allow on
+    /// <paramref name="threads"/> threads (<see cref="CpuVisionEncoder.ScratchBytes"/>).</summary>
+    public static ulong PlanBytes(GgufFile file, ImageTokenLimits limits, int threads)
+    {
+        VisionConfig c = VisionConfig.FromGguf(file);
+        ulong weights = 0;
+        foreach (GgufTensor t in file.Tensors)
+        {
+            weights += (ulong)t.ByteSize;
+        }
+        weights += (ulong)c.PatchElements * (ulong)c.Width * 4;
+        int patches = limits.MaxTokens * c.MergeSize * c.MergeSize;
+        return weights + (ulong)CpuVisionEncoder.ScratchBytes(c, patches, threads);
+    }
+
     /// <summary>Opens and checks an mmproj GGUF.</summary>
     public static VisionModel Load(string path)
     {
