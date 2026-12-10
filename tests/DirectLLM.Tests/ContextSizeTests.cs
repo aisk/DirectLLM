@@ -100,6 +100,20 @@ public class ContextSizeTests
         Assert.Equal(32768, PlacementSolver.DmlKeyCapacity(dense with { Qwen4 = qsa with { CompressRatios = mixed } }, 32768));
     }
 
+    [Fact]
+    public void BatchIsTheLargestThatCostsNothing()
+    {
+        ModelInventory inv = Dense8B();
+        PlanOptions o = Opts with { ContextSize = 4096 };
+        Assert.Equal(512, PlacementSolver.ChooseBatch(inv, Machine(24, 32), o));
+        // Just enough VRAM for every layer at 128: a larger batch's scratch would cost a layer.
+        PlacementPlan at128 = PlacementSolver.Solve(inv, Machine(24, 32), o with { MaxBatch = 128 });
+        HardwareInfo tight = Machine(24, 32) with { VramLimit = at128.TotalBytes + (1UL << 20) };
+        Assert.Equal(36, PlacementSolver.Solve(inv, tight, o with { MaxBatch = 128 }).GpuLayers);
+        Assert.True(PlacementSolver.Solve(inv, tight, o with { MaxBatch = 512 }).GpuLayers < 36);
+        Assert.Equal(128, PlacementSolver.ChooseBatch(inv, tight, o));
+    }
+
     [SkippableFact]
     public void EngineResolvesTheContextOnce()
     {
@@ -119,5 +133,7 @@ public class ContextSizeTests
         Assert.Equal(max.ContextSize, over.ContextSize);
         Assert.Contains(logs, l => l.Contains("longer than the model's trained"));
         Assert.Contains("Context: 1000 tokens per session", Engine.Plan(path, options with { Context = 1000 }).Plan.Describe());
+        // The CPU keeps the default prefill batch when none is forced.
+        Assert.Equal(TuningOptions.DefaultPrefillBatch, Engine.Plan(path, options with { Tuning = new TuningOptions() }).Plan.MaxBatch);
     }
 }

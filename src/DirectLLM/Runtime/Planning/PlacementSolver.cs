@@ -162,6 +162,47 @@ public static partial class PlacementSolver
         return null;
     }
 
+    /// <summary>Prefill batches the planner chooses from, largest first (<see cref="ChooseBatch"/>).</summary>
+    public static readonly int[] BatchCandidates = [512, 256, 128];
+
+    /// <summary>Share of the decode estimate a larger prefill batch may cost (its scratch takes VRAM).</summary>
+    public const double BatchTolerance = 0.02;
+
+    /// <summary>The prefill batch of a GPU plan when none is forced: the largest of <see cref="BatchCandidates"/>
+    /// whose plan keeps the GPU layers, the output head and the expert mode of the plan at the smallest one and
+    /// whose decode estimate is within <see cref="BatchTolerance"/> of it. Larger batches prefill faster on the GPU
+    /// (fewer passes over the weights) but take scratch VRAM.</summary>
+    internal static int ChooseBatch(ModelInventory inv, HardwareInfo hw, PlanOptions o)
+    {
+        int smallest = BatchCandidates[^1];
+        PlacementPlan at;
+        try
+        {
+            at = Solve(inv, hw, o with { MaxBatch = smallest });
+        }
+        catch (OutOfVideoMemoryException)
+        {
+            return smallest;
+        }
+        foreach (int batch in BatchCandidates[..^1])
+        {
+            try
+            {
+                PlacementPlan p = Solve(inv, hw, o with { MaxBatch = batch });
+                if (p.GpuLayers == at.GpuLayers && p.HeadOnGpu == at.HeadOnGpu && p.ExpertMode == at.ExpertMode &&
+                    p.EstimatedTokensPerSecond >= (1 - BatchTolerance) * at.EstimatedTokensPerSecond)
+                {
+                    return batch;
+                }
+            }
+            catch (OutOfVideoMemoryException)
+            {
+                // Try a smaller batch.
+            }
+        }
+        return smallest;
+    }
+
     /// <summary>Share of the free RAM the KV cache of the CPU layers may take when the context is chosen.</summary>
     public const double HostKvFraction = 0.25;
 
