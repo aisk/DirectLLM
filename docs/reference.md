@@ -47,6 +47,7 @@ $env:DLLM_SLOW_TESTS=1; dotnet test -c Release                    # everything, 
 ```
 dllm run       -m model.gguf [--system S] [--reasoning-effort off]   # interactive chat (/help lists its commands)
 dllm run       -m model.gguf -p "prompt" [-n 256] [--raw] [--json-schema s.json] [--json]  # one reply, then exit
+dllm run       -m Qwen3.5-0.8B-Q8_0.gguf --image photo.png -p "What is in the picture?"   # image input (Qwen3.5, Qwen4)
 dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY] [--load-on-demand]
 dllm plan      -m model.gguf [--vram-limit 6G] [--ram-limit 16G]     # placement and estimated speed, without loading weights
 dllm inspect   -m model.gguf [--all]
@@ -105,7 +106,7 @@ Okay, the user is asking what 2 plus 3 is. ... 2 plus 3 equals 5.
 - Loading shows one `Loading <file>…` status line on a terminal, then a two-line summary: the model and context, where it runs and the memory it takes. `-v`/`--verbose` prints the placement, upload and memory details instead (as `serve` does). Warnings and memory-governor actions are always printed.
 - The reasoning streams grey under `Thinking…`, the answer in the normal colour; `--show-thinking summary` replaces the reasoning with `thought for N tokens / Xs`, `none` leaves it out. Tool calls the model writes show as `tool call: name {arguments}` lines. Think and tool call tags never show (the reasoning comes from the session's token pieces, the calls from the server's tool call parser).
 - Input: `> ` prompts a message. A line ending in `\` continues on the next; a line starting with `"""` opens a block (for pasting) that the next `"""` closes. A message that starts with `//` is sent with one leading `/`.
-- Commands: `/help`, `/clear` (forget the conversation, keep the system prompt), `/system [TEXT]` (set the system prompt; no text clears it), `/think [on|off]` (no argument: toggle), `/reasoning [off|low|high|xhigh|default]` (no argument: show), `/show-thinking [full|summary|none]`, `/stats` (the last reply's full statistics, KV cache, expert cache and memory), `/quit`.
+- Commands: `/help`, `/image [PATH]` (attach an image to the next message; no path lists the pending images, needs an mmproj), `/clear` (forget the conversation, keep the system prompt), `/system [TEXT]` (set the system prompt; no text clears it), `/think [on|off]` (no argument: toggle), `/reasoning [off|low|high|xhigh|default]` (no argument: show), `/show-thinking [full|summary|none]`, `/stats` (the last reply's full statistics, KV cache, expert cache and memory), `/quit`.
 - Ctrl+C stops a reply and keeps what it wrote (a reply stopped before any answer is dropped with its message). At the prompt, Ctrl+C asks for a second one; the second, `/quit` or the end of the input exits.
 - After each reply a grey line gives the prompt tokens (and how many came from the cache), the generated tokens and the decode speed.
 - Colours use ANSI escapes (virtual terminal processing on Windows); they are off when the output is redirected or `NO_COLOR` is set. Input and output are UTF-8.
@@ -141,6 +142,8 @@ The options say what to run and within what limits; the planner and the calibrat
 | `--speculative auto\|on\|off` | Speculative decoding with the model's multi-token-prediction (MTP) layer: each decode step drafts tokens with it and verifies them in one pass. The output is the same as without it (greedy: token for token). `auto` loads the draft head for Qwen4 (on the GPU when the plan has room, `dllm plan` prints its VRAM) and chooses per step: it measures the tok/s of speculative and of plain steps in the session and keeps the faster, probing the other now and then, so it speculates on code and chat and stops where drafts are mostly rejected. `on` speculates on every step. Models without an MTP layer ignore it. |
 | `--speculative-depth N` | Drafts per step, 1 to 3 (0: the model's default, 1). |
 | `--debug key=value` | Force a mechanism the planner or the calibration chooses (repeatable; see [Debug keys](#debug-keys)). |
+| `--mmproj FILE\|none` | The vision projector (an mmproj GGUF of the model, e.g. `mmproj-Qwen3.5-0.8B-Q8_0.gguf`) for image input. Default: the one `mmproj*.gguf` beside the model whose projection fits it; `none` loads none. Qwen3.5 and Qwen4 only. Its weights and the activations of the largest image count as host memory in the plan (`vision encoder:` line). |
+| `--image-min-tokens N`, `--image-max-tokens N` | Tokens per image (default 256 and 2116): an image is resized, keeping its aspect, to a multiple of 32 pixels whose 32 x 32 tiles number between the two. More tokens read small text better and cost prefill time. |
 
 **Run and serve.**
 
@@ -155,6 +158,7 @@ The options say what to run and within what limits; the planner and the calibrat
 |---|---|
 | `-p`, `--prompt TEXT` | Answer this prompt and exit. Without it, `run` is an interactive chat (see [Commands](#commands); `/help` lists its commands, Ctrl+C stops a reply). |
 | `--system TEXT` | System prompt. |
+| `--image FILE` | Attach an image (PNG, JPEG, BMP, GIF, TIFF, WebP) to the prompt, or to the first message of the chat (repeatable; not with `--raw`). Needs an mmproj (`--mmproj`). |
 | `--show-thinking full\|summary\|none` | How the reasoning shows: streamed grey (`full`), one `thought for N tokens / Xs` line (`summary`) or not at all. Default: `full`, except `none` when `-p`'s stdout is redirected. `/show-thinking` changes it in the chat. |
 | `-v`, `--verbose` | Print the placement, upload and memory details while loading (instead of the two-line summary), and after a `-p` reply. |
 | `-n`, `--max-tokens N` | Most tokens per reply. Default: no limit; a reply ends at the end of the turn or when the context is full. |
@@ -170,6 +174,8 @@ The options say what to run and within what limits; the planner and the calibrat
 | `--allowed-host H` | Also accept this Host header (repeatable; `*` disables the check). |
 | `--max-queue N` | Requests that may wait before a 503 (default 16). |
 | `--cors` | Allow cross-origin requests from any origin. |
+| `--image-files true\|false` | Let image parts name files on the server's machine (absolute paths, `file://` URLs). Default: on for a loopback bind, off otherwise. `data:` URLs always work. |
+| `--image-urls` | Fetch http(s) image URLs of image parts (off by default). |
 | `--load-on-demand` | `serve`: listen at once and load the model on the first request that needs it (`/health` and `/v1/models` never load it). |
 | `--alias NAME` | Model id reported by the API (default: the file name). |
 
@@ -260,6 +266,12 @@ Defaults and behaviour:
   - `elastic`: per elastic item (the expert cache, the RAM expert arena) `name`, `tier` (`vram`/`ram`), `bytes`, `max_bytes`, `pages`, `live_pages` (units: pages or slots), `last_probe_gb_per_s` (per page; null = dropped or not probed).
   - `events`: the governor's last 32 actions, oldest first: `seq` (from 1 per model; a poller keeps the last it saw), `time`, `kind` (`shrink`, `grow`, `grow_failed`, `warning`), `item` (null for a warning), `bytes`, `live_units`, `units`, `message` (the log line).
 
+Images (Qwen3.5 and Qwen4 with an mmproj loaded; a model without one answers 400):
+- **Chat completions:** content parts `{"type": "image_url", "image_url": {"url": ...}}` (or `"image_url": "..."`) between `text` parts of user messages (not system messages).
+- **Responses:** `{"type": "input_image", "image_url": ...}` parts in message content.
+- **Messages:** `{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ...}}` or `{"type": "url", "url": ...}` blocks in user turns.
+- **Sources.** `data:image/...;base64,` URLs always; an absolute file path or `file://` URL when the server allows files (`--image-files`, by default on a loopback bind); an http(s) URL only with `--image-urls`. PNG, JPEG, BMP, GIF, TIFF and WebP; each image costs 256-2116 prompt tokens (`--image-min-tokens`, `--image-max-tokens`) and is encoded on the CPU when the prompt is prefilled. The KV prefix cache keys on the image, so resending the same image in a follow-up costs nothing.
+
 Structured output (chat and text completions):
 - **Request.** `response_format`: `{"type": "text"}` (default), `{"type": "json_object"}` (any JSON object), `{"type": "json_schema", "json_schema": {"name", "schema", "strict"}}`; llama.cpp's top-level `json_schema` also works. It cannot be combined with `tools` (unless `tool_choice` is `"none"`). An invalid or unsupported schema is a 400 with code `unsupported_schema`.
 - **Constrained decoding.** The answer is generated under a grammar compiled from the schema (`Grammar.FromJsonSchema`), streamed or not; with thinking on, the reasoning is free and the grammar starts after `</think>`. The reply can only end where the JSON is complete, so `finish_reason` `stop` means valid JSON; `length` means the token limit cut it.
@@ -272,7 +284,7 @@ Responses API (`/v1/responses`):
 - **Response.** `{"id": "resp_...", "object": "response", "status", "output", "usage", ...}` with output items `reasoning` (`rs_`; the reasoning as `content` `reasoning_text`, and as `summary` `summary_text` when a summary was asked for: the summary is the whole reasoning, not a condensed one), `message` (`msg_`, one `output_text` part) and `function_call` (`fc_`, `call_id`, `name`, `arguments`). `status` is `incomplete` with `incomplete_details.reason` `max_output_tokens` when the limit cut the reply. `usage` has `input_tokens` (with `input_tokens_details.cached_tokens`), `output_tokens` (with `output_tokens_details.reasoning_tokens`) and `total_tokens`.
 - **Streaming.** Typed SSE events (`event:` line and a `type` field, `sequence_number` from 0): `response.created`, `response.in_progress`; per item `response.output_item.added`, its deltas (`response.reasoning_text.delta` or, with a summary, `response.reasoning_summary_part.added` / `response.reasoning_summary_text.delta`; `response.content_part.added` / `response.output_text.delta`; `response.function_call_arguments.delta`), their `.done` events and `response.output_item.done`; then `response.completed` (or `response.incomplete`) with the whole response. An error after the start is an `error` event. There is no `[DONE]`.
 - **`previous_response_id`.** The server keeps the last 100 responses in memory (`DirectLlmServerOptions.StoredResponses`; a restart forgets them). A follow-up renders the stored conversation (without its instructions) plus the new input, and the session's KV prefix cache reuses what is still cached. An unknown id is a 400 `previous_response_not_found`. `store: false` keeps nothing.
-- **Not supported (400):** non-function tools (web search, file search, ...), image and file inputs, `item_reference` items, `background`, `conversation`, `prompt`.
+- **Not supported (400):** non-function tools (web search, file search, ...), file inputs and `file_id` images, `item_reference` items, `background`, `conversation`, `prompt`.
 
 Anthropic Messages API (`/v1/messages`, for tools that speak it):
 - **Request.** `max_tokens` (required), `system` (a string or text blocks), `messages` (`user` / `assistant`, content a string or blocks: `text`; in user turns `tool_result` with `tool_use_id`, `content` (text) and `is_error`, each becoming a tool message; in assistant turns `thinking` (the turn's reasoning), `redacted_thinking` (dropped) and `tool_use` with `id`, `name`, `input`), `tools` (client tools `{"name", "description", "input_schema"}`), `tool_choice` (`auto`, `any`, `tool` with `name`, `none`; `disable_parallel_tool_use`), `thinking` (`{"type": "enabled", "budget_tokens"}` thinks: for Qwen4 a budget under 4096 is effort low, under 16384 high, else xhigh; `disabled` is off; `adaptive` or absent is the server's default), `stop_sequences`, `temperature`, `top_p`, `top_k`, `stream`, `output_format` (`{"type": "json_schema", "schema"}`: structured output as above). `anthropic-version` and `metadata` are ignored.
@@ -280,7 +292,7 @@ Anthropic Messages API (`/v1/messages`, for tools that speak it):
 - **Streaming.** `message_start`, `ping`, then per block `content_block_start`, `content_block_delta` (`thinking_delta`, `text_delta` or `input_json_delta`; a thinking block ends with an empty `signature_delta`), `content_block_stop`; then `message_delta` (`stop_reason`, `usage`) and `message_stop`. An error after the start is an `error` event.
 - **`/v1/messages/count_tokens`** takes the same body (no `max_tokens` needed) and returns `{"input_tokens": n}`, the rendered prompt's length.
 - **Errors** on `/v1/messages` use Anthropic's shape, `{"type": "error", "error": {"type", "message"}}` (`invalid_request_error`, `authentication_error`, `not_found_error`, `overloaded_error`, ...).
-- **Not supported (400):** image and document blocks, server tools (web search, code execution, computer use, ...).
+- **Not supported (400):** document blocks, server tools (web search, code execution, computer use, ...).
 
 Tool calling (chat, OpenAI format; Qwen3 writes JSON calls, Qwen3.5 and Qwen4 Qwen3-Coder XML calls, rendered and parsed as their GGUF templates define them):
 - **Request.** `tools` (`[{"type": "function", "function": {"name", "description", "parameters"}}]`), `tool_choice` (`"auto"` default, `"none"`, `"required"`, `{"type": "function", "function": {"name": "f"}}`) and `parallel_tool_calls` (default true; false ends the reply after the first call). History: assistant messages with `tool_calls` (`id`, `function.name`, `function.arguments` as a JSON string) and `tool` messages with `tool_call_id`. `reasoning_content` (or `reasoning`) on assistant messages is passed to the template.
@@ -306,6 +318,8 @@ using var session = engine.CreateSession();
 await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
+Images: with an mmproj (`EngineOptions.Mmproj`, or found beside the model; `engine.Vision` is null without one), a message takes image parts: `ChatMessage.User(ImageData.Load("photo.png"), "What is in it?")` or `ChatMessage.FromParts(role, parts)` with `ChatPart.FromText` / `ChatPart.FromImage` (namespace `DirectLLM.Vision` for `ImageData`: `Load`, `Decode(bytes)`, `FromRgb`). `Session.ChatAsync` and `Session.BuildChatPrompt` handle them; `engine.TokenizePrompt(segments)` gives the `Prompt` (ids plus image spans) that `Session.Generate` takes. `EngineOptions.ImageTokens` (`ImageTokenLimits`) sets the tokens per image.
+
 Structured output: `new GenerationOptions { Grammar = Grammar.FromJsonSchema(schemaJson) }` (or `Grammar.JsonObject`) constrains the answer of `Session.Generate` (namespace `DirectLLM.Runtime.Constraints`); `session.LastConstraint` has the mask statistics.
 
 `EngineOptions` holds the goals and limits, as the CLI options: `Context` (`ContextSize.Auto` by default, `ContextSize.Max`, or a count; an `int` converts), `Device` and `AdapterIndex`, `VramLimit`, `RamLimit`, `Threads`, `Sessions` (KV reserved for that many sessions), `Speculative`. `EngineOptions.Tuning` (`TuningOptions`) holds the mechanism overrides, one property per debug key; its defaults leave every decision to the planner, and `DebugKeys.Apply` fills it from `key=value` strings. `engine.ContextSize` is the context the load resolved. `Engine.Plan(path, options)` returns the plan without loading the weights; `Engine.Plan(file, hardware, options)` plans a `GgufFile` (also a header-only one, `GgufFile.FromHeaders`) on given hardware without probing it.

@@ -100,3 +100,25 @@ So after an image, a token's rope position is its cache index minus a delta (`WÂ
 - Keep per-cell rope positions in the KV cache once a session holds an image; the full-attention layers rotate by them (CPU table per chunk, GPU table per chunk or offset into the shared table).
 - Key the cache on image content: every `<|image_pad|>` cell carries the image's hash, and the common-prefix search compares it.
 - Parity: `llama-mtmd-cli` with `MTMD_DEBUG_EMBEDDINGS=<file>` dumps the encoder output `[n_tokens][n_embd]` (int32 header), to compare against DirectLLM on the same images with the same min/max tokens.
+
+## 6. Results
+
+- **Done:** Qwen3.5 end to end on the CPU and the GPU. WIC decoding uses DirectLLM's own COM interop (`Vision/Wic.cs`), not Vortice. The encoder runs on the CPU for both backends. The GPU attention reads M-RoPE positions from a per-slot cos/sin table, so no shader changed.
+- **Size limits.** DirectLLM defaults to 256..2116 tokens per image, not llama.cpp's 8..2116, so that small images keep enough tokens to read. The parity tests pass `--image-min-tokens 256 --image-max-tokens 2116` to llama-mtmd-cli. The resize is computed in double and rounds half to even, as llama.cpp's current `smart_resize` does (480 x 128 becomes 992 x 288, 279 tokens, in both).
+- **Encoder parity** (Q8_0 mmproj, `VisionEncoderParityTests`, cosine per output token against `MTMD_DEBUG_EMBEDDINGS`):
+
+  | Image | Size | Mean | Median | Min |
+  |---|---|---|---|---|
+  | stripes | 448 x 640 | 0.9954 | 0.9994 | 0.82 |
+  | hello | 992 x 288 | 0.9966 | 0.9992 | 0.93 |
+  | shapes | 640 x 448 | 0.9981 | 0.9997 | 0.87 |
+
+  Layer-by-layer traces against `llama-mtmd-debug`, on 64, 256 and 768 pixel inputs, match block by block. The low tokens are numerically sensitive: llama-mtmd-cli with flash attention and without it differs by as much (min 0.71, mean 0.9958).
+- **End to end** (Qwen3.5-0.8B Q8_0, greedy):
+  - It reads "HELLO 123".
+  - It names a red circle and a blue square.
+  - It describes the stripes image as llama-mtmd-cli does, with the same answer on the CPU and the GPU.
+- **Remaining:**
+  - A GPU encoder, over the existing GEMM and attention kernels.
+  - Qwen4-35B-A3B end to end: the mmproj is downloaded, but the model is too big to run in the default suite.
+  - Video input.
