@@ -15,6 +15,12 @@ public sealed class SystemClock : IClock
     public DateTimeOffset Now => DateTimeOffset.Now;
 }
 
+/// <summary>The clipboard (text). Tests record what was copied.</summary>
+public interface IClipboard
+{
+    void SetText(string text);
+}
+
 /// <summary>What the user chose in the plan dialog.</summary>
 public enum PlanChoice
 {
