@@ -24,6 +24,10 @@ internal static class PlanCommand
                 Console.Error.WriteLine("error: --device gpu: no hardware D3D12 adapter found (use --device auto or cpu)");
                 return 1;
             }
+            if (File.Exists(path))
+            {
+                AutoCalibration.Ensure(options, path, Console.Error.WriteLine);
+            }
             PlanReport report;
             PlacementPlan plan;
             try

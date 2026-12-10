@@ -16,6 +16,7 @@ internal static class CommandSupport
     public static Engine LoadEngineQuietly(ParseResult r)
     {
         string path = r.GetValue(CliOptions.Model)!;
+        AutoCalibration.Ensure(CliOptions.ToEngineOptions(r), path, Console.Error.WriteLine);
         var status = new StatusLine(Console.Error, Terminal.StderrColour);
         status.Show($"Loading {Path.GetFileName(path)}…");
         var sw = Stopwatch.StartNew();
@@ -76,6 +77,7 @@ internal static class CommandSupport
 
     public static Engine LoadEngine(ParseResult r)
     {
+        AutoCalibration.Ensure(CliOptions.ToEngineOptions(r), r.GetValue(CliOptions.Model), Console.Error.WriteLine);
         var sw = Stopwatch.StartNew();
         var engine = Engine.Load(r.GetValue(CliOptions.Model)!, CliOptions.ToEngineOptions(r));
         ModelConfig c = engine.Config;

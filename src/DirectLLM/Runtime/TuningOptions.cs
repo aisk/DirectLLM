@@ -92,8 +92,8 @@ public sealed record TuningOptions
     /// tokens.</summary>
     public int GpuLayersPerSubmit { get; init; } = 4;
 
-    /// <summary>Compute units the GEMM tile choice assumes (null = known for the adapter, else
-    /// <see cref="GpuKernels.DefaultComputeUnits"/>).</summary>
+    /// <summary>Compute units the GEMM tile choice assumes (null = the adapter's, from
+    /// <see cref="GpuKernels.ComputeUnitsOf"/>).</summary>
     public int? GpuComputeUnits { get; init; }
 
     /// <summary>Section timing (<see cref="CpuProfiler"/>); with <see cref="ProfileMode.All"/> also per-kernel GPU

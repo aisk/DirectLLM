@@ -377,7 +377,7 @@ public static class ModelBuilder
                 FuseHyperConnections = po.HcFused,
             };
             gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
-            gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? GpuKernels.DefaultComputeUnits;
+            gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? GpuKernels.ComputeUnitsOf(device.AdapterName);
             hog = null; // owned by the backend now
             if (placement.DmlAttention)
             {
