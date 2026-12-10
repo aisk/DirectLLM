@@ -75,11 +75,17 @@ You need the .NET 10 SDK and a checkout of [Vortice.Windows](https://github.com/
 dotnet build -c Release
 set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 
+%DLLM% recommend                                            # which catalog models suit this PC, with estimated speed
+%DLLM% pull qwen3-30b-a3b-q4_k_m                            # download one (resumable, SHA-256 checked)
+%DLLM% run  -m qwen3-30b-a3b-q4_k_m                         # run it by catalog id, repository or file path
+%DLLM% pull unsloth/Qwen3.5-9B-GGUF:Q8_0                    # any supported GGUF repository on Hugging Face
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
 %DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
 %DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
 %DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI-compatible server
 ```
+
+`dllm recommend` picks two models for this PC: the most capable one that still runs at 5 tok/s or more, and the best experience, at 25 tok/s or more without reading the disk while it writes. `dllm pull` saves models under `%USERPROFILE%\DirectLLM\models` (`--dir` for another folder; Ctrl+C pauses and the same command resumes), where `-m` finds them. Split GGUFs (`-00001-of-00003.gguf`) load from any shard.
 
 The server works with the official OpenAI clients:
 ```python

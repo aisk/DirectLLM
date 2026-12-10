@@ -1,5 +1,6 @@
 using System.CommandLine;
 using DirectLLM.Gpu;
+using DirectLLM.Models;
 using DirectLLM.Runtime;
 using DirectLLM.Storage;
 
@@ -10,7 +11,21 @@ namespace DirectLLM.Cli;
 /// An option a command does not declare reads as default(T) (not its declared default).</summary>
 internal static class CliOptions
 {
-    public static readonly Option<string> Model = new("--model", "-m") { Description = "Path to a GGUF model", Required = true };
+    public static readonly Option<string> Model = new("--model", "-m")
+    {
+        Description = "A GGUF file (any shard of a split model), a catalog id or a downloaded repository (owner/repo[:QUANT]; dllm pull fetches them)",
+        Required = true,
+        CustomParser = r =>
+        {
+            string text = r.Tokens.Count > 0 ? r.Tokens[0].Value : "";
+            (string path, string? error) = ModelResolver.Resolve(text, Catalog.Load(), new ModelLibrary());
+            if (error is not null)
+            {
+                r.AddError(error);
+            }
+            return path;
+        },
+    };
     public static readonly Option<int> Threads = new("--threads", "-t") { Description = "CPU threads (default: physical cores)" };
     public static readonly Option<ContextSize> Ctx = new("--context", "-c")
     {
