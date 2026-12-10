@@ -1,11 +1,14 @@
 using DirectLLM.Runtime;
+using DirectLLM.Tokenizer;
 using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
 
-/// <summary>Long-context prefill end to end: Qwen3-0.6B with an 8K context, a ~7K-token prompt in 512-token
-/// batches (several attention slices per layer at the end) on the GPU against the CPU engine.
-/// Slow (CPU prefill of 7K tokens): set DLLM_SLOW_TESTS=1.</summary>
+/// <summary>Long context end to end on Qwen3-0.6B. Prefill at 8K: a ~7K-token prompt in 512-token batches (several
+/// attention slices per layer at the end) on the GPU against the CPU engine. Retrieval at 16K and 32K: a fact planted
+/// at several depths of a haystack of real text (the repository's docs), asked for after it, answered greedily without
+/// thinking, which exercises the KV cache, RoPE and the decode and prefill attention (own kernel and DirectML) past the
+/// lengths the parity tests cover. Slow: set DLLM_SLOW_TESTS=1.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]
@@ -36,5 +39,57 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
         output.WriteLine($"{prompt.Count} tokens: max |logit diff| gpu vs cpu {diff}, top-1 {Array.IndexOf(g, g.Max())} vs {Array.IndexOf(c, c.Max())}");
         Assert.Equal(Array.IndexOf(c, c.Max()), Array.IndexOf(g, g.Max()));
         Assert.True(diff < 1.0f, $"{diff}");
+    }
+
+    private const string Code = "73914";
+    private const string Needle = "Note for the reader: the access code for the blue door is " + Code + ".";
+    private const string Question = "What is the access code for the blue door? Answer with the number only.";
+
+    /// <summary>The repository's docs in path order: real prose and tables, several times longer than 32K tokens.</summary>
+    private static string Haystack()
+    {
+        string docs = Path.Combine(TestModels.RepoRoot(), "docs");
+        return string.Concat(Directory.EnumerateFiles(docs, "*.md", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal).Select(f => File.ReadAllText(f) + "\n\n"));
+    }
+
+    [Trait("Category", "Slow")]
+    [SkippableTheory]
+    [InlineData(16384)]
+    [InlineData(32768)]
+    public void Qwen3FindsTheNeedle(int context) => FindsTheNeedle(TestModels.Qwen3_06B, context);
+
+    private void FindsTheNeedle(string model, int context)
+    {
+        Slow.Require();
+        gpu.Require();
+        TestModels.Require(model);
+        using Engine engine = Engine.Load(model,
+            new EngineOptions { Context = context, Device = ComputeDevice.Gpu, Log = _ => { } });
+        Assert.Equal(context, engine.ContextSize);
+        BpeTokenizer tok = engine.Tokenizer;
+        List<int> hay = tok.Encode(Haystack(), parseSpecial: false);
+        // Room for the template, the needle, the question and the answer.
+        int budget = context - 160;
+        var failures = new List<string>();
+        foreach (double depth in new[] { 0.1, 0.5, 0.9 })
+        {
+            int at = (int)(budget * depth);
+            string text = tok.Decode(hay.Take(at), special: false) + "\n\n" + Needle + "\n\n" +
+                          tok.Decode(hay.Skip(at).Take(budget - at), special: false) + "\n\n" + Question;
+            using Session s = engine.CreateSession();
+            List<int> prompt = s.BuildChatPrompt([ChatMessage.User(text)], ReasoningEffort.Off);
+            Assert.InRange(prompt.Count, context - 400, context - 16);
+            string answer = string.Concat(s.Generate(prompt, SamplingOptions.Greedy,
+                new GenerationOptions { MaxTokens = 12, RenderSpecial = false }).Select(p => p.Text));
+            GenerationStats st = s.LastStats;
+            output.WriteLine($"{Path.GetFileName(model)} ctx {context}, depth {depth:P0}, {prompt.Count} tokens: " +
+                             $"'{answer.Trim()}' (prefill {st.PrefillTokensPerSecond:F0} tok/s, decode {st.DecodeTokensPerSecond:F1})");
+            if (!answer.Contains(Code, StringComparison.Ordinal))
+            {
+                failures.Add($"depth {depth:P0}: '{answer.Trim()}'");
+            }
+        }
+        Assert.True(failures.Count == 0, string.Join("; ", failures));
     }
 }

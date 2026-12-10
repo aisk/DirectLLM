@@ -137,11 +137,12 @@ public sealed class DmlAttentionTests : IDisposable
 
     /// <summary>Random Q for <paramref name="rows"/> rows (n used, the rest is the spare a padded pass reads) and a
     /// random fp16 cache of <paramref name="capacity"/> slots (finite everywhere, like the zero-initialized cache).</summary>
-    private static Problem Create(GpuDevice gpu, int rows, int capacity, int nHead, int nKv, int hd, int seed)
+    private static Problem Create(GpuDevice gpu, int rows, int capacity, int nHead, int nKv, int hd, int seed,
+        float qScale = 2f)
     {
         var rng = new Random(seed);
         int qd = nHead * hd, kvd = nKv * hd;
-        float[] q = QuantRandom.Floats(rows * qd, rng, 2f);
+        float[] q = QuantRandom.Floats(rows * qd, rng, qScale);
         var k = new Half[capacity * kvd];
         var v = new Half[capacity * kvd];
         for (int i = 0; i < k.Length; i++)
@@ -206,6 +207,45 @@ public sealed class DmlAttentionTests : IDisposable
                           $"shapes {dml.CompiledShapes}, build {dml.BuildMilliseconds:F0} ms, rel err {err:E2}, max {maxErr / maxRef:E2}");
         // Q and the output are fp16 inside DirectML; the own kernel keeps them fp32.
         Assert.True(err < 2e-3, $"rel err {err}");
+        Assert.True(maxErr / maxRef < 1e-2, $"max err {maxErr / maxRef}");
+    }
+
+    /// <summary>DirectML's MHA computes in fp16 (Q, the softmax and its sums, the output); with tens of thousands of
+    /// keys a single attention weight drops below fp16's smallest normal (6.1e-5 at 16K keys of a flat softmax) and a
+    /// fp16 sum stops absorbing small terms. Checked against the own kernel (fp32 throughout) at long key counts, with
+    /// peaked scores (<paramref name="qScale"/> 2) and near-flat ones (0.05: every key weighs about the same, the worst
+    /// case for the sums).</summary>
+    [SkippableTheory]
+    [InlineData(64, 16320, 32, 8, 2.0)]   // Qwen3-8B, 16K keys
+    [InlineData(64, 16320, 32, 8, 0.05)]
+    [InlineData(64, 32704, 32, 8, 2.0)]   // 32K keys
+    [InlineData(64, 32704, 32, 8, 0.05)]
+    [InlineData(64, 32704, 32, 4, 0.05)]  // Qwen3-30B-A3B
+    [InlineData(64, 40896, 32, 8, 0.05)]  // Qwen3's trained length
+    public void MatchesOwnKernelAtLongContext(int n, int pos0, int nHead, int nKv, float qScale)
+    {
+        GpuDevice gpu = Require();
+        const int hd = 128;
+        int capacity = pos0 + n;
+        using Problem p = Create(gpu, n, capacity, nHead, nKv, hd, pos0 + nKv, qScale);
+        var kernels = new GpuKernels(gpu);
+        float[] own = Run(gpu, kernels, p, n, pos0, nHead, nKv, hd);
+        using var dml = new DmlAttention(gpu, nHead, nKv, hd);
+        kernels.DmlAttention = dml;
+        float[] got = Run(gpu, kernels, p, n, pos0, nHead, nKv, hd);
+        Assert.True(kernels.LastAttentionUsedDml, $"DirectML path not taken ({dml.DisabledReason})");
+        double err = QuantRandom.RelError(got, own);
+        double maxErr = 0, maxRef = 0;
+        for (int i = 0; i < own.Length; i++)
+        {
+            maxErr = Math.Max(maxErr, Math.Abs(got[i] - own[i]));
+            maxRef = Math.Max(maxRef, Math.Abs(own[i]));
+        }
+        // The floor: the own output rounded to fp16 once, as DirectML's output is.
+        double floor = QuantRandom.RelError(Array.ConvertAll(own, x => (float)(Half)x), own);
+        _output.WriteLine($"n {n} @ {pos0}, heads {nHead}/{nKv}, q x {qScale}: rel err {err:E2} (fp16 output " +
+                          $"rounding {floor:E2}), max {maxErr / maxRef:E2} (max |out| {maxRef:E2})");
+        Assert.True(err < 3e-3, $"rel err {err}");
         Assert.True(maxErr / maxRef < 1e-2, $"max err {maxErr / maxRef}");
     }
 
