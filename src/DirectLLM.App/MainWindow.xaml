@@ -131,8 +131,13 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <ProgressRing Width="14" Height="14" IsActive="{x:Bind Shell.IsBusy, Mode=OneWay}"
-                              Visibility="{x:Bind Shell.IsBusy, Mode=OneWay}" />
+                <Grid>
+                    <ProgressRing Width="14" Height="14" IsActive="{x:Bind Shell.ShowsSpinner, Mode=OneWay}"
+                                  Visibility="{x:Bind Shell.ShowsSpinner, Mode=OneWay}" />
+                    <ProgressBar Width="90" VerticalAlignment="Center" Minimum="0" Maximum="100"
+                                 Value="{x:Bind Shell.LoadPercentValue, Mode=OneWay}" Visibility="{x:Bind Shell.HasLoadPercent, Mode=OneWay}"
+                                 AutomationProperties.Name="Loading progress" />
+                </Grid>
                 <TextBlock Grid.Column="1" Text="{x:Bind Shell.StateText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
                 <TextBlock Grid.Column="2" Text="{x:Bind Shell.StatusDetail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />

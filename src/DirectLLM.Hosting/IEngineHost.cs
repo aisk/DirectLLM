@@ -67,6 +67,9 @@ public interface IEngineHost
     /// <summary>The last line the load reported ("GPU: uploaded 600 MiB of weights"), while calibrating or loading.</summary>
     string? Status { get; }
 
+    /// <summary>How far the load is, 0 to 1 (<see cref="LoadProgress"/>), or null when not loading.</summary>
+    double? LoadFraction { get; }
+
     /// <summary>Why the last load of the model in use failed.</summary>
     string? LoadError { get; }
 

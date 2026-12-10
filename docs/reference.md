@@ -328,7 +328,7 @@ The app keeps its data in `%LOCALAPPDATA%\DirectLLM` (`settings.json`, `conversa
 
 Images: the paperclip button next to the input box, or paste an image (or image files) into it; Qwen3.5 and Qwen4 models see them with their mmproj GGUF. The app finds an `mmproj*.gguf` next to the model; when there is none, the answer offers to download the one the catalog pins for that model (into the model's folder) or "Choose the mmproj file…", and the choice is kept for that model. Downloads from the landing screen fetch a catalog model's mmproj with it. Images are stored with the conversations (`conversations\images\`).
 
-The status bar shows the state of the model in use, where it runs, VRAM used of the DXGI budget (click it for the memory governor's report), free RAM and the decode speed; a memory-governor action shows above it for 15 s. Settings (the button under the conversations):
+The status bar shows the state of the model in use (a progress bar while it loads, from `EngineOptions.LoadProgress`), where it runs, VRAM used of the DXGI budget (click it for the memory governor's report), free RAM and the decode speed; a memory-governor action shows above it for 15 s. Settings (the button under the conversations):
 
 | Group | Settings |
 |---|---|
