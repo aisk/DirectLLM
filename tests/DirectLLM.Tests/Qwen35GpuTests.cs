@@ -21,6 +21,8 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     public void PlanReservesKvOnlyForAttentionLayers()
     {
         Fixture.Require();
+        // Fixed memory figures: with the live probe, another process holding VRAM leaves room for fewer layers.
+        using var vram = new FixedVram();
         PlacementPlan plan = Engine.Plan(TestModels.Qwen35_08B,
             new EngineOptions { ContextSize = 4096, Backend = ComputeBackend.Gpu, Log = _ => { } }).Plan;
         using var f = Gguf.GgufFile.Open(TestModels.Qwen35_08B);
