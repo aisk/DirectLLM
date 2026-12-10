@@ -3,9 +3,10 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Gpu;
 
-/// <summary>A weight matrix resident in the GPU weight arena (GGUF layout). BF16 matrices (Qwen4's indexer
-/// projections and output mixer) are widened to F32 on upload: exact, and they are small.</summary>
-public readonly record struct GpuWeight(string Name, GgmlType Type, int Cols, int Rows, GpuBufferRange Range)
+/// <summary>A weight matrix resident in the GPU weight arena (GGUF layout). Two types are widened on upload, both
+/// exactly: BF16 (Qwen4's indexer projections and output mixer) to F32, and Q4_0 (Qwen4's MTP layer) to Q8_0, which
+/// has the matvec, GEMM and fused mixer kernels. They are small.</summary>
+public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int Cols, int Rows, GpuBufferRange Range)
 {
     public static GpuWeight Upload(GpuBackend b, GgufFile f, string name, int cols, int rows)
     {
@@ -15,16 +16,97 @@ public readonly record struct GpuWeight(string Name, GgmlType Type, int Cols, in
             throw new InvalidDataException($"{name}: expected {cols}x{rows}, got [{string.Join(", ", t.Dims)}]");
         }
         CheckSupported(t, cols);
-        if (t.Type == GgmlType.BF16)
+        return t.Type switch
         {
-            return new GpuWeight(name, GgmlType.F32, cols, rows, b.UploadAsF32(f, t));
-        }
-        return new GpuWeight(name, t.Type, cols, rows, b.UploadTensor(f, t));
+            GgmlType.BF16 => new GpuWeight(name, GgmlType.F32, cols, rows, b.UploadAsF32(f, t)),
+            GgmlType.Q4_0 => UploadColumns(b, f, name, 0, cols, rows),
+            _ => new GpuWeight(name, t.Type, cols, rows, b.UploadTensor(f, t)),
+        };
     }
 
-    /// <summary>Arena bytes of <paramref name="t"/> as <see cref="Upload"/> stores it (BF16 widened to F32).</summary>
+    /// <summary>Columns [<paramref name="colStart"/>, colStart + <paramref name="cols"/>) of every row of the
+    /// <paramref name="rows"/>-row matrix <paramref name="name"/>, stored as <see cref="StoredType"/>: a matrix that
+    /// multiplies one part of a concatenated input (the MTP layer's eh_proj over [embedding; hidden]). The range
+    /// must start and end on block boundaries.</summary>
+    public static GpuWeight UploadColumns(GpuBackend b, GgufFile f, string name, int colStart, int cols, int rows)
+    {
+        GgufTensor t = f.GetTensor(name);
+        int n = checked((int)t.Ne(0));
+        if (t.Dims.Length > 2 || t.Ne(1) != rows || colStart < 0 || cols <= 0 || colStart + cols > n)
+        {
+            throw new InvalidDataException(
+                $"{name}: columns [{colStart}, {colStart + cols}) of {rows} rows, got [{string.Join(", ", t.Dims)}]");
+        }
+        CheckSupported(t, cols);
+        int block = GgmlTypeInfo.BlockSize(t.Type);
+        if (colStart % block != 0 || cols % block != 0)
+        {
+            throw new NotSupportedException($"{name}: columns [{colStart}, {colStart + cols}) split {t.Type} blocks");
+        }
+        GgmlType stored = StoredType(t.Type);
+        long srcRow = GgmlTypeInfo.RowSize(t.Type, n);
+        long srcStart = GgmlTypeInfo.RowSize(t.Type, colStart);
+        long dstRow = GgmlTypeInfo.RowSize(stored, cols);
+        var data = new byte[dstRow * rows];
+        float[] widened = t.Type == GgmlType.BF16 ? new float[n] : [];
+        byte* src = f.TensorData(t);
+        fixed (byte* dst = data)
+        fixed (float* w = widened)
+        {
+            for (long r = 0; r < rows; r++)
+            {
+                byte* s = src + r * srcRow;
+                byte* d = dst + r * dstRow;
+                if (t.Type == GgmlType.Q4_0)
+                {
+                    Q4_0ToQ8_0(s + srcStart, d, cols / 32);
+                }
+                else if (t.Type == GgmlType.BF16)
+                {
+                    Quant.Dequant.Row(t.Type, s, w, n);
+                    Buffer.MemoryCopy(w + colStart, d, dstRow, dstRow);
+                }
+                else
+                {
+                    Buffer.MemoryCopy(s + srcStart, d, dstRow, dstRow);
+                }
+            }
+            string label = colStart == 0 && cols == n ? name : $"{name}[{colStart}:{colStart + cols}]";
+            GpuBufferRange range = b.Weights.Allocate((ulong)data.Length, label);
+            b.Device.Upload(range, dst, (ulong)data.Length);
+            return new GpuWeight(label, stored, cols, rows, range);
+        }
+    }
+
+    /// <summary>Q4_0 blocks {half d; uint8 qs[16]} to Q8_0 blocks {half d; int8 qs[32]}: the same d, element j the
+    /// nibble minus 8 (exact).</summary>
+    private static void Q4_0ToQ8_0(byte* src, byte* dst, int blocks)
+    {
+        for (int i = 0; i < blocks; i++, src += 18, dst += 34)
+        {
+            dst[0] = src[0];
+            dst[1] = src[1];
+            for (int j = 0; j < 16; j++)
+            {
+                int q = src[2 + j];
+                dst[2 + j] = (byte)(sbyte)((q & 0xF) - 8);
+                dst[18 + j] = (byte)(sbyte)((q >> 4) - 8);
+            }
+        }
+    }
+
+    /// <summary>The type a GGUF type is stored as in VRAM (<see cref="Upload"/>).</summary>
+    public static GgmlType StoredType(GgmlType type) => type switch
+    {
+        GgmlType.BF16 => GgmlType.F32,
+        GgmlType.Q4_0 => GgmlType.Q8_0,
+        _ => type,
+    };
+
+    /// <summary>Arena bytes of <paramref name="t"/> as <see cref="Upload"/> stores it (BF16 widened to F32, Q4_0 to
+    /// Q8_0).</summary>
     public static ulong UploadBytes(GgufTensor t) =>
-        t.Type == GgmlType.BF16 ? (ulong)t.ElementCount * 4 : (ulong)t.ByteSize;
+        (ulong)GgmlTypeInfo.RowSize(StoredType(t.Type), t.Ne(0)) * (ulong)(t.ElementCount / t.Ne(0));
 
     public static void CheckSupported(GgufTensor t, int cols)
     {
@@ -38,10 +120,10 @@ public readonly record struct GpuWeight(string Name, GgmlType Type, int Cols, in
     /// null when they can.</summary>
     public static string? Problem(GgufTensor t, int cols)
     {
-        GgmlType type = t.Type == GgmlType.BF16 ? GgmlType.F32 : t.Type;
+        GgmlType type = StoredType(t.Type);
         if (!GpuKernels.SupportsMatMul(type))
         {
-            return $"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K)";
+            return $"{t.Name}: weight type {t.Type} has no GPU kernel (F32, F16, BF16, Q4_0, Q8_0, Q4_K, Q5_K, Q6_K)";
         }
         return cols % GpuKernels.RowGranularity(type) != 0
             ? $"{t.Name}: row length {cols} is not a multiple of {GpuKernels.RowGranularity(type)}"

@@ -70,9 +70,8 @@ public sealed class GpuHcMixer
         {
             return false;
         }
-        static GgmlType Uploaded(GgmlType t) => t == GgmlType.BF16 ? GgmlType.F32 : t;
-        return GpuKernels.HcFusedSupports(Uploaded(down.Type), Uploaded(up.Type), c.EmbeddingLength, c.Qwen4!.HcCount,
-            c.Qwen4.HcLowRank);
+        return GpuKernels.HcFusedSupports(GpuWeight.StoredType(down.Type), GpuWeight.StoredType(up.Type),
+            c.EmbeddingLength, c.Qwen4!.HcCount, c.Qwen4.HcLowRank);
     }
 
     /// <summary>A mixer's manifest: its weights in upload order (norm, down + inject merged or split, up) and its
