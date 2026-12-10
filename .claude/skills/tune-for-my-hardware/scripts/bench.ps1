@@ -130,22 +130,29 @@ function Get-Idle([string]$Exe) {
     [pscustomobject]$o
 }
 
+# The metrics of one run, from dllm's JSON: `run --json` writes the reply's statistics as one JSON line on stderr
+# (stdout keeps the answer, which is hashed), `dev ctxbench --json` writes its points to stdout. Empty when unreadable.
 function Get-Metrics([string]$ModeName, $Result) {
     $m = [ordered]@{}
-    if ($ModeName -eq 'chat') {
-        if ($Result.StdErr -match 'prompt: (\d+) tokens \((\d+) reused\) in [\d.,]+s = ([\d.,]+) tok/s \| decode: (\d+) tokens, ([\d.,]+) tok/s') {
-            $m['prefill tok/s'] = Num $Matches[3]
-            $m['decode tok/s'] = Num $Matches[5]
-            $m['_prompt'] = [int]$Matches[1]
-            $m['_decoded'] = [int]$Matches[4]
-        }
-    } else {
-        foreach ($line in ($Result.StdOut -split "`r?`n")) {
-            if ($line -match '^\| (\S+) \| (\d+) \| ([\d.,]+) \| ([\d.,]+) \| ([\d.,]+) \| (\d+) \| (\S+) \|') {
-                $m["prefill tok/s to $($Matches[1])"] = Num $Matches[3]
-                $m["decode tok/s at $($Matches[1])"] = Num $Matches[5]
+    try {
+        if ($ModeName -eq 'chat') {
+            $line = @($Result.StdErr -split "`r?`n" | Where-Object { $_ -like '{*}' }) | Select-Object -Last 1
+            if ($line) {
+                $s = $line | ConvertFrom-Json
+                $m['prefill tok/s'] = [double]$s.prefillTokensPerSecond
+                $m['decode tok/s'] = [double]$s.decodeTokensPerSecond
+                $m['_prompt'] = [int]$s.promptTokens
+                $m['_decoded'] = [int]$s.generatedTokens
+            }
+        } else {
+            $doc = $Result.StdOut | ConvertFrom-Json
+            foreach ($p in @($doc.points)) {
+                $m["prefill tok/s to $($p.point)"] = [double]$p.prefillTokensPerSecond
+                $m["decode tok/s at $($p.point)"] = [double]$p.decodeTokensPerSecond
             }
         }
+    } catch {
+        $m.Clear()
     }
     $m
 }
@@ -172,9 +179,9 @@ if ($NullRun) {
 if (-not $Name) { $Name = "$Mode-" + (Get-Date -Format 'yyyyMMdd-HHmmss') }
 
 if ($Mode -eq 'chat') {
-    $modeArgs = "run -m $(Quote $Model) -p $(Quote $ChatPrompt) -n $Tokens --temperature 0 --reasoning-effort off"
+    $modeArgs = "run -m $(Quote $Model) -p $(Quote $ChatPrompt) -n $Tokens --temperature 0 --reasoning-effort off --json"
 } else {
-    $modeArgs = "dev ctxbench -m $(Quote $Model) --text $(Quote $Text) --points $Points --decode $Decode"
+    $modeArgs = "dev ctxbench -m $(Quote $Model) --text $(Quote $Text) --points $Points --decode $Decode --json"
 }
 foreach ($arm in $arms) {
     $arm | Add-Member Arguments ((@($modeArgs, $CommonArgs, $arm.Args) | Where-Object { $_ }) -join ' ')

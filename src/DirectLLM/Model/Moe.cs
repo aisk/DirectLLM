@@ -378,19 +378,19 @@ public readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long U
         };
 
     /// <summary>The RAM arena / SSD part of the summary ("" without an arena).</summary>
-    public string ArenaSummary => !ArenaEnabled ? "" :
-        $"RAM arena: hit {ArenaHitRate:P1} ({ArenaHits} hits, {ArenaMisses} misses), " +
-        $"SSD {SsdBytesPerToken / (1 << 20):F1} MiB/token ({SsdBytes >> 20} MiB in {SsdReads} reads)" +
-        (Prefetched > 0 ? $", prefetched {Prefetched} ({PrefetchUsed} used)" : "");
+    public string ArenaSummary => !ArenaEnabled ? "" : FormattableString.Invariant(
+        $"RAM arena: hit {ArenaHitRate:P1} ({ArenaHits} hits, {ArenaMisses} misses), ") +
+        FormattableString.Invariant($"SSD {SsdBytesPerToken / (1 << 20):F1} MiB/token ({SsdBytes >> 20} MiB in {SsdReads} reads)") +
+        (Prefetched > 0 ? FormattableString.Invariant($", prefetched {Prefetched} ({PrefetchUsed} used)") : "");
 
     public override string ToString()
     {
         var parts = new List<string>();
         if (Hits + Misses > 0)
         {
-            parts.Add($"experts: hit {HitRate:P1} ({Hits} hits, {Misses} misses), " +
-                      $"{UploadedBytesPerToken / (1 << 20):F1} MiB uploaded/token" +
-                      (CpuExperts > 0 ? $", {CpuExperts} on CPU" : ""));
+            parts.Add(FormattableString.Invariant($"experts: hit {HitRate:P1} ({Hits} hits, {Misses} misses), ") +
+                      FormattableString.Invariant($"{UploadedBytesPerToken / (1 << 20):F1} MiB uploaded/token") +
+                      (CpuExperts > 0 ? FormattableString.Invariant($", {CpuExperts} on CPU") : ""));
         }
         if (ArenaEnabled)
         {
@@ -398,7 +398,7 @@ public readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long U
         }
         if (Warmed > 0)
         {
-            parts.Add($"CPU cache warmed with {Warmed} predicted experts ({WarmUsed} used)");
+            parts.Add(FormattableString.Invariant($"CPU cache warmed with {Warmed} predicted experts ({WarmUsed} used)"));
         }
         return parts.Count > 0 ? string.Join("; ", parts) : "experts: no cache lookups";
     }

@@ -5,6 +5,7 @@ using DirectLLM.Cli.Chat;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Memory;
+using System.Text.Json.Nodes;
 
 namespace DirectLLM.Cli.Commands;
 
@@ -98,23 +99,81 @@ internal static class CommandSupport
         }
     }
 
-    public static void PrintStats(GenerationStats s)
+    /// <summary>The statistics of a reply on stderr, culture-invariant: the text lines, or with
+    /// <paramref name="json"/> one JSON object (<see cref="StatsJson"/>).</summary>
+    public static void PrintStats(GenerationStats s, bool json = false)
     {
-        Console.Error.WriteLine(
+        foreach (string line in json ? [StatsJson(s).ToJsonString()] : StatsLines(s))
+        {
+            Console.Error.WriteLine(line);
+        }
+    }
+
+    /// <summary>The text lines of <see cref="PrintStats"/>, in the invariant culture whatever the user's.</summary>
+    public static IEnumerable<string> StatsLines(GenerationStats s)
+    {
+        yield return string.Create(CultureInfo.InvariantCulture,
             $"prompt: {s.PromptTokens} tokens ({s.ReusedTokens} reused) in {s.PrefillSeconds:F2}s = {s.PrefillTokensPerSecond:F1} tok/s | " +
             $"decode: {s.GeneratedTokens} tokens, {s.DecodeTokensPerSecond:F2} tok/s | finish: {s.FinishReason?.ToString().ToLowerInvariant()}");
         if (s.DraftedTokens > 0)
         {
-            Console.Error.WriteLine(
+            yield return string.Create(CultureInfo.InvariantCulture,
                 $"speculative: {s.SpeculativeSteps} steps ({s.PlainSteps} plain), {s.AcceptedDrafts}/{s.DraftedTokens} drafts accepted ({s.AcceptanceRate:P0})");
         }
         if (s.PrefillExperts is { } p)
         {
-            Console.Error.WriteLine($"prefill {p}");
+            yield return $"prefill {p}";
         }
         if (s.DecodeExperts is { } d)
         {
-            Console.Error.WriteLine($"decode {d}");
+            yield return $"decode {d}";
         }
     }
+
+    /// <summary>The statistics of a reply as one JSON object (dllm run --json): token counts, seconds and rates of the
+    /// prefill and the decode, the finish reason, and the speculation and expert-cache counters when they apply.</summary>
+    public static JsonObject StatsJson(GenerationStats s)
+    {
+        var o = new JsonObject
+        {
+            ["promptTokens"] = s.PromptTokens,
+            ["reusedTokens"] = s.ReusedTokens,
+            ["prefillSeconds"] = s.PrefillSeconds,
+            ["prefillTokensPerSecond"] = s.PrefillTokensPerSecond,
+            ["generatedTokens"] = s.GeneratedTokens,
+            ["decodeTokens"] = s.DecodeEvals,
+            ["decodeSeconds"] = s.DecodeSeconds,
+            ["decodeTokensPerSecond"] = s.DecodeTokensPerSecond,
+            ["finish"] = s.FinishReason?.ToString().ToLowerInvariant(),
+        };
+        if (s.DraftedTokens > 0)
+        {
+            o["speculative"] = new JsonObject
+            {
+                ["steps"] = s.SpeculativeSteps,
+                ["plainSteps"] = s.PlainSteps,
+                ["drafted"] = s.DraftedTokens,
+                ["accepted"] = s.AcceptedDrafts,
+            };
+        }
+        if (s.PrefillExperts is { } p)
+        {
+            o["prefillExperts"] = Experts(p);
+        }
+        if (s.DecodeExperts is { } d)
+        {
+            o["decodeExperts"] = Experts(d);
+        }
+        return o;
+    }
+
+    private static JsonObject Experts(ExpertStatsSnapshot e) => new()
+    {
+        ["hits"] = e.Hits,
+        ["misses"] = e.Misses,
+        ["hitRate"] = e.HitRate,
+        ["uploadedBytes"] = e.UploadedBytes,
+        ["cpuExperts"] = e.CpuExperts,
+        ["tokens"] = e.Tokens,
+    };
 }

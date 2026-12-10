@@ -46,7 +46,7 @@ $env:DLLM_SLOW_TESTS=1; dotnet test -c Release                    # everything, 
 ## Commands
 ```
 dllm run       -m model.gguf [--system S] [--reasoning-effort off]   # interactive chat (/help lists its commands)
-dllm run       -m model.gguf -p "prompt" [-n 256] [--raw] [--json-schema s.json]  # one reply, then exit
+dllm run       -m model.gguf -p "prompt" [-n 256] [--raw] [--json-schema s.json] [--json]  # one reply, then exit
 dllm serve     -m model.gguf [--host 127.0.0.1] [--port 8080] [--api-key KEY] [--load-on-demand]
 dllm plan      -m model.gguf [--vram-limit 6G] [--ram-limit 16G]     # placement and estimated speed, without loading weights
 dllm inspect   -m model.gguf [--all]
@@ -83,11 +83,11 @@ dllm dev memory   [--probe-gib N] [--elastic K] [--watch S] [--device gpu:N]   #
 dllm dev hog      [--gib G] [--ram-gib R] [--seconds S] [--device gpu:N]     # hold G GiB of VRAM and/or R GiB of RAM (capped to leave 4 GiB available) in a second process until Enter, killed or S seconds (pressure tests)
 dllm dev catalog  src/DirectLLM.Models/catalog-sources.json --out src/DirectLLM.Models/catalog.json   # build the catalog from the Hub API
 dllm dev catalog  --verify src/DirectLLM.Models/catalog.json       # check every entry's files, sizes and SHA-256 against the Hub
-dllm dev ctxbench -m model.gguf --text docs [--points 1K,4K,8K,16K,32K] [--decode 64]   # prefill and decode tok/s as the context fills
+dllm dev ctxbench -m model.gguf --text docs [--points 1K,4K,8K,16K,32K] [--decode 64] [--json]   # prefill and decode tok/s as the context fills
 dllm dev env      [--json] [--model-dir D]                         # this PC's hardware and software, for a hardware report
 ```
 `env` prints the table of a hardware report (`.claude/skills/tune-for-my-hardware`): each GPU (name, vendor:device id, driver version and date, VRAM, from the display class registry keys), the CPU (name, sockets, cores, threads, AVX/AVX2/AVX-512F/FMA as .NET sees them), RAM (total, free, modules and their lowest configured speed from SMBIOS), the disk holding `--model-dir` (drive letter, model, bus, SSD or HDD, size, free), Windows edition, version and build, battery and power plan, the .NET runtime and SDK, DirectML, the DirectLLM and Vortice commits the binary was built from (and whether the tree was dirty), and the cached calibration of the adapter the engine opens with the folder's SSD rates; then the hardware file's slug. `--json` prints every value. It reads no user name, host name or serial number and prints no path. `scripts/collect-env.ps1` of the skill writes both outputs to `env.json` and `env.md`.
-`ctxbench` fills one session with real text (`--text`: files, or directories whose `*.md` and `*.txt` files are read in path order) up to each fill point, then decodes `--decode` tokens greedily there and continues from the session's tokens. It prints a Markdown row per point: the segment prefilled, its prefill tok/s and the average from 0, the decode tok/s and the decode expert hit rate. The context defaults to the last point plus room for the decoded tokens; it takes the load options (`--debug dml-attention=auto` to compare DirectML attention, `--debug profile=all` for a section profile of each point's prefill and decode).
+`ctxbench` fills one session with real text (`--text`: files, or directories whose `*.md` and `*.txt` files are read in path order) up to each fill point, then decodes `--decode` tokens greedily there and continues from the session's tokens. It prints a Markdown row per point: the segment prefilled, its prefill tok/s and the average from 0, the decode tok/s and the decode expert hit rate; `--json` prints the points as one JSON document instead (`point`, `context`, `segmentTokens`, `prefillSeconds`, `prefillTokensPerSecond`, `prefillAllTokensPerSecond`, `decodeTokens`, `decodeSeconds`, `decodeTokensPerSecond`, `expertHitRate`). The context defaults to the last point plus room for the decoded tokens; it takes the load options (`--debug dml-attention=auto` to compare DirectML attention, `--debug profile=all` for a section profile of each point's prefill and decode).
 
 The chat (`dllm run` without `-p`):
 ```
@@ -110,7 +110,7 @@ Okay, the user is asking what 2 plus 3 is. ... 2 plus 3 equals 5.
 - After each reply a grey line gives the prompt tokens (and how many came from the cache), the generated tokens and the decode speed.
 - Colours use ANSI escapes (virtual terminal processing on Windows); they are off when the output is redirected or `NO_COLOR` is set. Input and output are UTF-8.
 
-With `-p` the reply goes to stdout the same way, and the full statistics line to stderr (with `--verbose` also the expert-cache total and the memory lines). When stdout is redirected, only the answer is written there unless `--show-thinking` says otherwise, so `dllm run -m m.gguf -p "..." > answer.txt` gets just the answer.
+With `-p` the reply goes to stdout the same way, and the full statistics line to stderr (with `--verbose` also the expert-cache total and the memory lines); `--json` replaces the statistics lines with one JSON object on one line (`promptTokens`, `reusedTokens`, `prefillSeconds`, `prefillTokensPerSecond`, `generatedTokens`, `decodeTokens`, `decodeSeconds`, `decodeTokensPerSecond`, `finish`, and `speculative`, `prefillExperts`, `decodeExperts` when they apply). Statistics lines are printed in the invariant culture (`1234.5 tok/s` whatever the Windows locale). When stdout is redirected, only the answer is written there unless `--show-thinking` says otherwise, so `dllm run -m m.gguf -p "..." > answer.txt` gets just the answer.
 
 Calibration: the planner's cost model (GPU, CPU, PCIe and SSD rates, sync costs) is measured once per adapter, driver, CPU and thread count and cached under `%LOCALAPPDATA%\DirectLLM\calibration`. `run`, `serve` and `plan` measure it on first use (a few seconds, printed as `Calibrating ...`); `dllm calibrate` measures again.
 

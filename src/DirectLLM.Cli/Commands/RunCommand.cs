@@ -17,6 +17,7 @@ internal static class RunCommand
     public static readonly Option<bool> Raw = new("--raw") { Description = "Complete the prompt as plain text, without the chat template (needs -p)" };
     public static readonly Option<string?> ShowThinking = new("--show-thinking") { Description = "Reasoning display: full (grey), summary (one line) or none (default: full on a terminal, none when -p output is redirected)" };
     public static readonly Option<string?> JsonSchema = new("--json-schema") { Description = "Constrain the answer to JSON that follows this schema file (needs -p; the reasoning stays free)" };
+    public static readonly Option<bool> Json = new("--json") { Description = "Print the reply's statistics as one JSON object on stderr instead of the text lines (needs -p; the answer still goes to stdout)" };
     public static readonly Option<bool> Verbose = new("--verbose", "-v") { Description = "Print the placement, upload and memory details while loading and after a -p reply" };
 
     public static readonly IReadOnlyList<string> ThinkingDisplays = ["full", "summary", "none"];
@@ -30,7 +31,7 @@ internal static class RunCommand
     {
         var cmd = new Command("run", "Generate from a prompt (-p), or chat interactively (/help lists the chat commands)")
         {
-            CliOptions.Model, Prompt, System, Raw, JsonSchema, CliOptions.MaxTokens, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx,
+            CliOptions.Model, Prompt, System, Raw, JsonSchema, Json, CliOptions.MaxTokens, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithLoadOptions(cmd);
@@ -43,6 +44,10 @@ internal static class RunCommand
             if (r.GetValue(Prompt) is null && r.GetValue(JsonSchema) is not null)
             {
                 r.AddError("--json-schema needs a prompt (-p)");
+            }
+            if (r.GetValue(Prompt) is null && r.GetValue(Json))
+            {
+                r.AddError("--json needs a prompt (-p)");
             }
         });
         cmd.SetAction((r, ct) =>
@@ -211,7 +216,7 @@ internal static class RunCommand
             }
             renderer.EndReply(interrupted);
         }
-        CommandSupport.PrintStats(session.LastStats);
+        CommandSupport.PrintStats(session.LastStats, r.GetValue(Json));
         if (r.GetValue(Verbose))
         {
             if (engine.ExpertStats is { } total)

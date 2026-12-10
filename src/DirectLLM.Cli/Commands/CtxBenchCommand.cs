@@ -1,6 +1,8 @@
 using System.CommandLine;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using DirectLLM.Cpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
@@ -26,9 +28,10 @@ internal static class CtxBenchCommand
             DefaultValueFactory = _ => "1K,4K,8K,16K,32K",
         };
         var decode = new Option<int>("--decode") { Description = "Tokens to decode at each point", DefaultValueFactory = _ => 64 };
+        var json = new Option<bool>("--json") { Description = "Print the points as JSON instead of the Markdown table" };
         var cmd = new Command("ctxbench", "Prefill and decode tok/s as the context fills (model x context matrix)")
         {
-            CliOptions.Model, text, points, decode, CliOptions.Threads, CliOptions.Ctx,
+            CliOptions.Model, text, points, decode, json, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.WithLoadOptions(cmd);
         cmd.SetAction((r, ct) =>
@@ -56,8 +59,13 @@ internal static class CtxBenchCommand
             int textPos = 0;
             double prefillTotal = 0;
             int prefillTokens = 0;
-            Console.WriteLine("| Context | Segment | Prefill tok/s (segment) | Prefill tok/s (all) | Decode tok/s | Decoded | Expert hits |");
-            Console.WriteLine("|---|---|---|---|---|---|---|");
+            bool asJson = r.GetValue(json);
+            var rows = new JsonArray();
+            if (!asJson)
+            {
+                Console.WriteLine("| Context | Segment | Prefill tok/s (segment) | Prefill tok/s (all) | Decode tok/s | Decoded | Expert hits |");
+                Console.WriteLine("|---|---|---|---|---|---|---|");
+            }
             foreach (int point in fill)
             {
                 if (point + nDecode + 1 > engine.ContextSize)
@@ -99,8 +107,27 @@ internal static class CtxBenchCommand
                 string hits = s.DecodeExperts is { } e && e.Hits + e.Misses > 0
                     ? string.Create(CultureInfo.InvariantCulture, $"{e.HitRate:P1}")
                     : "-";
-                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"| {Fmt(point)} | {s.PromptTokens - s.ReusedTokens} | {s.PrefillTokensPerSecond:F0} | {prefillTokens / prefillTotal:F0} | {s.DecodeTokensPerSecond:F1} | {decoded} | {hits} |"));
+                if (asJson)
+                {
+                    rows.Add(new JsonObject
+                    {
+                        ["point"] = Fmt(point),
+                        ["context"] = point,
+                        ["segmentTokens"] = s.PromptTokens - s.ReusedTokens,
+                        ["prefillSeconds"] = s.PrefillSeconds,
+                        ["prefillTokensPerSecond"] = s.PrefillTokensPerSecond,
+                        ["prefillAllTokensPerSecond"] = prefillTokens / prefillTotal,
+                        ["decodeTokens"] = decoded,
+                        ["decodeSeconds"] = s.DecodeSeconds,
+                        ["decodeTokensPerSecond"] = s.DecodeTokensPerSecond,
+                        ["expertHitRate"] = s.DecodeExperts is { } x && x.Hits + x.Misses > 0 ? x.HitRate : null,
+                    });
+                }
+                else
+                {
+                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"| {Fmt(point)} | {s.PromptTokens - s.ReusedTokens} | {s.PrefillTokensPerSecond:F0} | {prefillTokens / prefillTotal:F0} | {s.DecodeTokensPerSecond:F1} | {decoded} | {hits} |"));
+                }
                 if (CpuProfiler.Enabled)
                 {
                     Console.Error.WriteLine($"profile at {Fmt(point)}, prefill:");
@@ -108,6 +135,18 @@ internal static class CtxBenchCommand
                     Console.Error.WriteLine($"profile at {Fmt(point)}, decode:");
                     Console.Error.WriteLine(CpuProfiler.Report());
                 }
+            }
+            if (asJson)
+            {
+                var doc = new JsonObject
+                {
+                    ["model"] = engine.Config.Name,
+                    ["contextSize"] = engine.ContextSize,
+                    ["textTokens"] = all.Count,
+                    ["decodePerPoint"] = nDecode,
+                    ["points"] = rows,
+                };
+                Console.WriteLine(doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             }
             return Task.FromResult(0);
         });
