@@ -53,6 +53,10 @@ public sealed record DirectLlmServerOptions
     /// fields replace both.</summary>
     public SamplingOverrides Sampling { get; init; } = new();
 
+    /// <summary>Responses of /v1/responses kept in memory for previous_response_id and GET /v1/responses/{id}
+    /// (the most recent ones; 0 stores none).</summary>
+    public int StoredResponses { get; init; } = 100;
+
     /// <summary>One line per finished request; null disables.</summary>
     public Action<string>? Log { get; init; } = s => Console.Error.WriteLine(s);
 }
@@ -71,6 +75,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
     private readonly HashSet<string>? _allowedHosts;
     private readonly long _maxPromptBytes;
     private readonly long _created;
+    private readonly ResponseStore _responses;
 
     public DirectLlmServerOptions Options { get; }
     public string ModelId { get; }
@@ -95,6 +100,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
         _maxPromptBytes = (long)engine.ContextSize * maxTokenBytes;
 
+        _responses = new ResponseStore(Math.Max(0, Options.StoredResponses));
         _session = engine.CreateSession();
         _queue = new InferenceQueue<Session>(_session, Options.MaxQueue);
     }
@@ -158,6 +164,9 @@ public sealed class DirectLlmServer : IAsyncDisposable
         app.MapGet("/v1/models", Models);
         app.MapPost("/v1/chat/completions", ctx => Generate(ctx, chat: true));
         app.MapPost("/v1/completions", ctx => Generate(ctx, chat: false));
+        app.MapPost("/v1/responses", Responses);
+        app.MapGet("/v1/responses/{id}", GetResponse);
+        app.MapDelete("/v1/responses/{id}", DeleteResponse);
         app.MapPost("/v1/tokenize", Tokenize);
         app.MapPost("/tokenize", Tokenize);
         app.MapPost("/v1/detokenize", Detokenize);
@@ -477,7 +486,45 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
     private static ApiException ShuttingDown() => new(503, "The server is shutting down", "server_error", "shutting_down");
 
-    private async Task Generate(HttpContext ctx, bool chat)
+    private Task Generate(HttpContext ctx, bool chat) => Serve(ctx, body =>
+    {
+        GenerationRequest req = chat
+            ? OpenAiRequest.ParseChat(body, _engine, Options, _maxPromptBytes)
+            : OpenAiRequest.ParseCompletion(body, _engine, Options, _maxPromptBytes);
+        return (req, new OpenAiCompletionWriter(ctx, ModelId, chat, req.IncludeUsage));
+    });
+
+    private Task Responses(HttpContext ctx) => Serve(ctx, body =>
+    {
+        ResponsesRequest r = ResponsesRequest.Parse(body, _responses);
+        GenerationRequest req = OpenAiRequest.BuildChat(r.Chat, _engine, Options, _maxPromptBytes);
+        return (req, new ResponsesWriter(ctx, ModelId, r, _responses, _engine.Tokenizer));
+    });
+
+    private static ApiException ResponseNotFound(string id) =>
+        new(404, $"Response with id '{id}' not found.", "invalid_request_error", "not_found", "response_id");
+
+    private Task GetResponse(HttpContext ctx)
+    {
+        string id = (string)ctx.Request.RouteValues["id"]!;
+        StoredResponse stored = _responses.Get(id) ?? throw ResponseNotFound(id);
+        return WriteJson(ctx, stored.Response);
+    }
+
+    private Task DeleteResponse(HttpContext ctx)
+    {
+        string id = (string)ctx.Request.RouteValues["id"]!;
+        if (!_responses.Remove(id))
+        {
+            throw ResponseNotFound(id);
+        }
+        return WriteJson(ctx, new JsonObject { ["id"] = id, ["object"] = "response.deleted", ["deleted"] = true });
+    }
+
+    /// <summary>Runs one generation request: <paramref name="parse"/> turns the body into the request and the writer of
+    /// its API; the job is queued, streamed or answered whole, and errors are mapped to statuses (or, once a stream
+    /// has started, to an error event).</summary>
+    private async Task Serve(HttpContext ctx, Func<JsonElement, (GenerationRequest Request, ReplyWriter Writer)> parse)
     {
         // Cheap checks first: a full queue is rejected before the body is parsed and tokenized.
         if (_queue.IsFull)
@@ -489,11 +536,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             throw ShuttingDown();
         }
         JsonElement body = await ReadBody(ctx);
-        GenerationRequest req = chat
-            ? OpenAiRequest.ParseChat(body, _engine, Options, _maxPromptBytes)
-            : OpenAiRequest.ParseCompletion(body, _engine, Options, _maxPromptBytes);
-        string id = (chat ? "chatcmpl-" : "cmpl-") + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
-        long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        (GenerationRequest req, ReplyWriter writer) = parse(body);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, _shutdown.Token);
         CancellationToken ct = linked.Token;
 
@@ -505,7 +548,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ? async (session, jct) =>
             {
                 await ready.Task.WaitAsync(jct);
-                result = await RecoverOnDeviceLoss(Stream(ctx, session, req, chat, id, created, jct));
+                result = await RecoverOnDeviceLoss(Stream(session, req, writer, jct));
             }
             : async (session, jct) => result = await RecoverOnDeviceLoss(
                 GenerationRunner.RunAsync(session, req, OnDelta(_ => ValueTask.CompletedTask), jct));
@@ -551,7 +594,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             // The stream has started: the error becomes an SSE event. The connection may already be unusable.
             try
             {
-                await WriteSse(ctx, error.ToJson(), CancellationToken.None);
+                await writer.StreamErrorAsync(error);
             }
             catch (Exception)
             {
@@ -562,37 +605,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
         GenerationStats s = result!.Stats;
         Options.Log?.Invoke($"{ctx.Request.Path}: prompt {s.PromptTokens} ({s.ReusedTokens} cached, {s.PrefillTokensPerSecond:F0} tok/s), " +
             $"generated {s.GeneratedTokens} ({s.DecodeTokensPerSecond:F1} tok/s), finish {result.FinishReason}, {sw.Elapsed.TotalSeconds:F1}s");
-        if (req.Stream)
+        if (!req.Stream)
         {
-            return;
+            await WriteJson(ctx, writer.Response(result));
         }
-
-        JsonObject choice = chat
-            ? new JsonObject
-            {
-                ["index"] = 0,
-                ["message"] = Message(result),
-                ["logprobs"] = null,
-                ["finish_reason"] = result.FinishReason,
-            }
-            : new JsonObject
-            {
-                ["index"] = 0,
-                ["text"] = result.Content,
-                ["logprobs"] = null,
-                ["finish_reason"] = result.FinishReason,
-            };
-        var response = new JsonObject
-        {
-            ["id"] = id,
-            ["object"] = chat ? "chat.completion" : "text_completion",
-            ["created"] = created,
-            ["model"] = ModelId,
-            ["choices"] = new JsonArray(choice),
-            ["usage"] = Usage(s),
-            ["timings"] = Timings(s),
-        };
-        await WriteJson(ctx, response);
     }
 
     private Func<TextDelta, ValueTask> OnDelta(Func<TextDelta, ValueTask> inner) => TestDeltaHook is { } hook
@@ -627,126 +643,13 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
     }
 
-    private static JsonObject Message(GenerationResult r)
+    private async Task<GenerationResult> Stream(Session session, GenerationRequest req, ReplyWriter writer, CancellationToken ct)
     {
-        // With tool calls and no text the content is null, as OpenAI returns it.
-        var m = new JsonObject { ["role"] = "assistant", ["content"] = r.Content.Length == 0 && r.ToolCalls.Count > 0 ? null : r.Content };
-        if (r.Reasoning.Length > 0)
-        {
-            m["reasoning_content"] = r.Reasoning;
-        }
-        if (r.ToolCalls.Count > 0)
-        {
-            m["tool_calls"] = new JsonArray(r.ToolCalls.Select(c => (JsonNode)new JsonObject
-            {
-                ["id"] = c.Id,
-                ["type"] = "function",
-                ["function"] = new JsonObject { ["name"] = c.Name, ["arguments"] = c.Arguments },
-            }).ToArray());
-        }
-        return m;
-    }
-
-    /// <summary>The <c>delta</c> of a streamed chat chunk: text, reasoning, or one tool call event (the first of a call
-    /// carries its id, type and name with empty arguments, later ones only argument text).</summary>
-    private static JsonObject ChatDelta(TextDelta d)
-    {
-        if (d.ToolCall is not { } t)
-        {
-            return new JsonObject { [d.IsReasoning ? "reasoning_content" : "content"] = d.Text };
-        }
-        var call = new JsonObject { ["index"] = t.Index };
-        if (t.Id is not null)
-        {
-            call["id"] = t.Id;
-            call["type"] = "function";
-            call["function"] = new JsonObject { ["name"] = t.Name, ["arguments"] = t.Arguments };
-        }
-        else
-        {
-            call["function"] = new JsonObject { ["arguments"] = t.Arguments };
-        }
-        return new JsonObject { ["tool_calls"] = new JsonArray(call) };
-    }
-
-    private async Task<GenerationResult> Stream(HttpContext ctx, Session session, GenerationRequest req, bool chat, string id, long created,
-        CancellationToken ct)
-    {
-        JsonObject Chunk(JsonObject? delta, string? text, string? finish)
-        {
-            JsonObject choice = chat
-                ? new JsonObject { ["index"] = 0, ["delta"] = delta ?? new JsonObject(), ["logprobs"] = null, ["finish_reason"] = finish }
-                : new JsonObject { ["index"] = 0, ["text"] = text ?? "", ["logprobs"] = null, ["finish_reason"] = finish };
-            var chunk = new JsonObject
-            {
-                ["id"] = id,
-                ["object"] = chat ? "chat.completion.chunk" : "text_completion",
-                ["created"] = created,
-                ["model"] = ModelId,
-                ["choices"] = new JsonArray(choice),
-            };
-            if (req.IncludeUsage)
-            {
-                chunk["usage"] = null;
-            }
-            return chunk;
-        }
-
-        if (chat)
-        {
-            await WriteSse(ctx, Chunk(new JsonObject { ["role"] = "assistant", ["content"] = "" }, null, null), ct);
-        }
-        GenerationResult result = await GenerationRunner.RunAsync(session, req, OnDelta(async d =>
-        {
-            JsonObject chunk = chat ? Chunk(ChatDelta(d), null, null) : Chunk(null, d.Text, null);
-            await WriteSse(ctx, chunk, ct);
-        }), ct);
-
-        JsonObject final = Chunk(null, null, result.FinishReason);
-        final["timings"] = Timings(result.Stats);
-        await WriteSse(ctx, final, ct);
-        if (req.IncludeUsage)
-        {
-            var usage = new JsonObject
-            {
-                ["id"] = id,
-                ["object"] = chat ? "chat.completion.chunk" : "text_completion",
-                ["created"] = created,
-                ["model"] = ModelId,
-                ["choices"] = new JsonArray(),
-                ["usage"] = Usage(result.Stats),
-            };
-            await WriteSse(ctx, usage, ct);
-        }
-        await ctx.Response.WriteAsync("data: [DONE]\n\n", ct);
-        await ctx.Response.Body.FlushAsync(ct);
+        await writer.BeginAsync(ct);
+        GenerationResult result = await GenerationRunner.RunAsync(session, req, OnDelta(d => writer.DeltaAsync(d, ct)), ct);
+        await writer.EndAsync(result, ct);
         return result;
     }
-
-    private static async Task WriteSse(HttpContext ctx, JsonNode payload, CancellationToken ct)
-    {
-        await ctx.Response.WriteAsync("data: " + payload.ToJsonString(Json) + "\n\n", ct);
-        await ctx.Response.Body.FlushAsync(ct);
-    }
-
-    private static JsonObject Usage(GenerationStats s) => new()
-    {
-        ["prompt_tokens"] = s.PromptTokens,
-        ["completion_tokens"] = s.GeneratedTokens,
-        ["total_tokens"] = s.PromptTokens + s.GeneratedTokens,
-        ["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = s.ReusedTokens },
-    };
-
-    private static JsonObject Timings(GenerationStats s) => new()
-    {
-        ["cache_n"] = s.ReusedTokens,
-        ["prompt_n"] = s.PromptTokens - s.ReusedTokens,
-        ["prompt_ms"] = Math.Round(s.PrefillSeconds * 1000, 3),
-        ["prompt_per_second"] = Math.Round(s.PrefillTokensPerSecond, 3),
-        ["predicted_n"] = s.GeneratedTokens,
-        ["predicted_ms"] = Math.Round(s.DecodeSeconds * 1000, 3),
-        ["predicted_per_second"] = Math.Round(s.DecodeTokensPerSecond, 3),
-    };
 
     /// <summary>Cancels running and queued generations, then releases the session.</summary>
     public async ValueTask DisposeAsync()

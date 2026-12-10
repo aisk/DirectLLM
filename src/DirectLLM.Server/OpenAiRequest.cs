@@ -36,6 +36,50 @@ internal sealed record GenerationRequest
     public Grammar? Grammar { get; init; }
 }
 
+/// <summary>A chat request in API-neutral form (OpenAI chat completions, Responses and Anthropic Messages all map to
+/// it): the messages, tools and thinking settings, and the sampling knobs.</summary>
+internal sealed record ChatInput
+{
+    public required IReadOnlyList<ChatMessage> Messages { get; init; }
+
+    /// <summary>Tool definitions in the chat completions shape: <c>{"type": "function", "function": {...}}</c>.</summary>
+    public IReadOnlyList<JsonNode> Tools { get; init; } = [];
+    public OpenAiRequest.ToolChoice Choice { get; init; } = new(OpenAiRequest.ToolChoiceMode.Auto);
+    public bool ParallelToolCalls { get; init; } = true;
+
+    /// <summary>enable_thinking and reasoning_effort as the request gave them (null: not set).</summary>
+    public bool? EnableThinking { get; init; }
+    public string? ReasoningEffort { get; init; }
+    public bool? PreserveThinking { get; init; }
+    public required Knobs Knobs { get; init; }
+
+    /// <summary>The request field names used in errors.</summary>
+    public string MessagesParam { get; init; } = "messages";
+    public string EffortParam { get; init; } = "reasoning_effort";
+    public string FormatParam { get; init; } = "response_format";
+}
+
+/// <summary>Sampling, length, stop and streaming fields of a request (null: the preset's).</summary>
+internal sealed record Knobs
+{
+    public float? Temperature { get; init; }
+    public float? TopP { get; init; }
+    public float? MinP { get; init; }
+    public int? TopK { get; init; }
+    public float? PresencePenalty { get; init; }
+    public float? FrequencyPenalty { get; init; }
+    public float? RepeatPenalty { get; init; }
+    public int? RepeatLastN { get; init; }
+    public int? Seed { get; init; }
+    public int? MaxTokens { get; init; }
+    public string MaxTokensParam { get; init; } = "max_tokens";
+    public IReadOnlyList<string> Stop { get; init; } = [];
+    public bool Stream { get; init; }
+    public bool IncludeUsage { get; init; }
+    public bool CachePrompt { get; init; } = true;
+    public Grammar? Grammar { get; init; }
+}
+
 /// <summary>Reads OpenAI-style request bodies with validation; problems become 400 errors.</summary>
 internal static class OpenAiRequest
 {
@@ -43,6 +87,12 @@ internal static class OpenAiRequest
     {
         RequireObject(body);
         RejectUnsupported(body);
+        return BuildChat(ReadChat(body), engine, options, maxPromptBytes);
+    }
+
+    /// <summary>The chat fields of an OpenAI chat completion request.</summary>
+    private static ChatInput ReadChat(JsonElement body)
+    {
         if (!body.TryGetProperty("messages", out JsonElement msgs) || msgs.ValueKind != JsonValueKind.Array)
         {
             throw ApiException.BadRequest("'messages' must be an array", "messages");
@@ -53,31 +103,14 @@ internal static class OpenAiRequest
         {
             messages.Add(ParseMessage(m, i++));
         }
-        if (messages.Count == 0)
-        {
-            throw ApiException.BadRequest("'messages' must not be empty", "messages");
-        }
         List<JsonNode> tools = ParseTools(body);
         ToolChoice choice = ParseToolChoice(body, tools);
-        // tool_choice none: the model is not told about the tools at all (as ds4 does), so it cannot call them.
-        if (choice.Mode == ToolChoiceMode.None)
-        {
-            tools = [];
-        }
 
         JsonElement? kwargs = body.TryGetProperty("chat_template_kwargs", out JsonElement kw) && kw.ValueKind == JsonValueKind.Object ? kw : null;
         bool? thinkingSet = GetBool(body, "enable_thinking");
         if (kwargs is { } k1 && GetBool(k1, "enable_thinking") is bool t2)
         {
             thinkingSet = t2;
-        }
-
-        long bytes = messages.Sum(m => (long)Encoding.UTF8.GetByteCount(m.Content) + m.Role.Length + 16 +
-                                       m.ToolCalls.Sum(c => (long)Encoding.UTF8.GetByteCount(c.Arguments) + c.Name.Length)) +
-                     tools.Sum(t => (long)Encoding.UTF8.GetByteCount(t.ToJsonString()));
-        if (bytes > maxPromptBytes)
-        {
-            throw TooLong(engine.ContextSize);
         }
         // The reasoning effort (off, low, high or xhigh), top level or in chat_template_kwargs, for every family:
         // Qwen4's template takes the level, Qwen3 and Qwen3.5 only think or not. enable_thinking is the older switch.
@@ -86,6 +119,59 @@ internal static class OpenAiRequest
         {
             effort = e2;
         }
+        bool? preserveThinking = GetBool(body, "preserve_thinking");
+        if (kwargs is { } k3 && GetBool(k3, "preserve_thinking") is bool p3)
+        {
+            preserveThinking = p3;
+        }
+        return new ChatInput
+        {
+            Messages = messages,
+            Tools = tools,
+            Choice = choice,
+            ParallelToolCalls = GetBool(body, "parallel_tool_calls") ?? true,
+            EnableThinking = thinkingSet,
+            ReasoningEffort = effort,
+            PreserveThinking = preserveThinking,
+            Knobs = ReadKnobs(body),
+        };
+    }
+
+    /// <summary>A generation request from a chat in any of the APIs: the template, thinking and tools settled for the
+    /// engine's model family, the prompt tokenized, the sampling knobs applied over the presets.</summary>
+    internal static GenerationRequest BuildChat(ChatInput input, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue)
+    {
+        IReadOnlyList<ChatMessage> messages = input.Messages;
+        if (messages.Count == 0)
+        {
+            throw ApiException.BadRequest("'messages' must not be empty", input.MessagesParam);
+        }
+        List<JsonNode> tools = [.. input.Tools];
+        ToolChoice choice = input.Choice;
+        if (choice.Mode == ToolChoiceMode.Required && tools.Count == 0)
+        {
+            throw ApiException.BadRequest("'tool_choice' requires a tool but there are no 'tools'", "tool_choice");
+        }
+        if (choice.Mode == ToolChoiceMode.Named && !tools.Any(t => ToolName(t) == choice.Name))
+        {
+            throw ApiException.BadRequest($"'tool_choice' names the function '{choice.Name}', which is not in 'tools'", "tool_choice");
+        }
+        // tool_choice none: the model is not told about the tools at all (as ds4 does), so it cannot call them.
+        if (choice.Mode == ToolChoiceMode.None)
+        {
+            tools = [];
+        }
+
+        long bytes = messages.Sum(m => (long)Encoding.UTF8.GetByteCount(m.Content) + m.Role.Length + 16 +
+                                       Encoding.UTF8.GetByteCount(m.ReasoningContent ?? "") +
+                                       m.ToolCalls.Sum(c => (long)Encoding.UTF8.GetByteCount(c.Arguments) + c.Name.Length)) +
+                     tools.Sum(t => (long)Encoding.UTF8.GetByteCount(t.ToJsonString()));
+        if (bytes > maxPromptBytes)
+        {
+            throw TooLong(engine.ContextSize);
+        }
+        string? effort = input.ReasoningEffort;
+        bool? thinkingSet = input.EnableThinking;
         // The server's default effort (dllm serve --reasoning-effort) applies unless the request sets either.
         if (effort is null && thinkingSet is null)
         {
@@ -100,20 +186,12 @@ internal static class OpenAiRequest
         }
         catch (ArgumentException e)
         {
-            throw ApiException.BadRequest(e.Message, "reasoning_effort");
+            throw ApiException.BadRequest(e.Message, input.EffortParam);
         }
         bool thinking = settled != "off";
         ChatTemplateKind kind = engine.ChatTemplateKind;
-        bool preserveThinking = true;
-        if (kind == ChatTemplateKind.Qwen4)
-        {
-            // Qwen4's template also takes preserve_thinking (default true).
-            preserveThinking = GetBool(body, "preserve_thinking") ?? true;
-            if (kwargs is { } k3 && GetBool(k3, "preserve_thinking") is bool p3)
-            {
-                preserveThinking = p3;
-            }
-        }
+        // Qwen4's template also takes preserve_thinking (default true).
+        bool preserveThinking = kind != ChatTemplateKind.Qwen4 || (input.PreserveThinking ?? true);
         var templateOptions = new ChatTemplateOptions
         {
             Kind = kind, EnableThinking = thinking, ReasoningEffort = kind == ChatTemplateKind.Qwen4 ? settled : null, Tools = tools,
@@ -124,13 +202,13 @@ internal static class OpenAiRequest
         int open = generationPrompt.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
         bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
 
-        ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(body, kind, tools, choice, engine.Tokenizer);
+        ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(input.ParallelToolCalls, kind, tools, choice, engine.Tokenizer);
         // The family's preset for this request's thinking mode, under the server's defaults, under the request's fields.
         SamplingOptions baseSampling = options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking));
-        GenerationRequest req = Common(body, engine, prompt, baseSampling);
+        GenerationRequest req = ApplyKnobs(input.Knobs, engine, prompt, baseSampling);
         if (req.Grammar != null && toolOutput != null)
         {
-            throw ApiException.BadRequest("'response_format' with a JSON schema cannot be combined with 'tools' (use tool_choice \"none\")", "response_format");
+            throw ApiException.BadRequest($"'{input.FormatParam}' with a JSON schema cannot be combined with 'tools' (use tool_choice \"none\")", input.FormatParam);
         }
         return req with
         {
@@ -138,7 +216,7 @@ internal static class OpenAiRequest
         };
     }
 
-    private enum ToolChoiceMode
+    internal enum ToolChoiceMode
     {
         Auto,
         None,
@@ -146,10 +224,10 @@ internal static class OpenAiRequest
         Named,
     }
 
-    private readonly record struct ToolChoice(ToolChoiceMode Mode, string? Name = null);
+    internal readonly record struct ToolChoice(ToolChoiceMode Mode, string? Name = null);
 
     /// <summary>The tool definitions: OpenAI's <c>{"type": "function", "function": {"name": ..., ...}}</c>.</summary>
-    private static List<JsonNode> ParseTools(JsonElement body)
+    internal static List<JsonNode> ParseTools(JsonElement body)
     {
         if (!body.TryGetProperty("tools", out JsonElement tools) || tools.ValueKind == JsonValueKind.Null)
         {
@@ -180,7 +258,7 @@ internal static class OpenAiRequest
         return list;
     }
 
-    private static string ToolName(JsonNode tool) => (string)tool["function"]!["name"]!;
+    internal static string ToolName(JsonNode tool) => (string)tool["function"]!["name"]!;
 
     /// <summary>tool_choice: "auto" (default), "none", "required", or {"type": "function", "function": {"name": f}}.</summary>
     private static ToolChoice ParseToolChoice(JsonElement body, List<JsonNode> tools)
@@ -223,7 +301,7 @@ internal static class OpenAiRequest
 
     /// <summary>The output side of a request with tools: the family's call syntax and, for a required or named
     /// tool_choice, the forced opening of a call.</summary>
-    private static ToolOutput MakeToolOutput(JsonElement body, ChatTemplateKind kind, List<JsonNode> tools, ToolChoice choice, BpeTokenizer tok)
+    private static ToolOutput MakeToolOutput(bool parallel, ChatTemplateKind kind, List<JsonNode> tools, ToolChoice choice, BpeTokenizer tok)
     {
         ToolCallSyntax syntax = kind == ChatTemplateKind.Qwen3 ? ToolCallSyntax.Json : ToolCallSyntax.Xml;
         string? forced = choice.Mode switch
@@ -238,7 +316,7 @@ internal static class OpenAiRequest
         {
             Syntax = syntax,
             Schemas = new ToolSchemas(tools),
-            Parallel = GetBool(body, "parallel_tool_calls") ?? true,
+            Parallel = parallel,
             Forced = forced is null ? null : ToolCallParser.OpenTag + forced,
             ForcedTokens = forced is null ? [] : [.. tok.Encode(ToolCallParser.OpenTag, parseSpecial: true), .. tok.Encode(forced, parseSpecial: false)],
             AfterThink = afterThink,
@@ -267,7 +345,7 @@ internal static class OpenAiRequest
             throw ApiException.BadRequest("Tools are only supported by /v1/chat/completions", "tools");
         }
         List<int> prompt = ParsePrompt(p, engine.Tokenizer);
-        return Common(body, engine, prompt, options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking: false)));
+        return ApplyKnobs(ReadKnobs(body), engine, prompt, options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking: false)));
     }
 
     private static ApiException TooLong(int ctx) =>
@@ -338,7 +416,36 @@ internal static class OpenAiRequest
         return ids;
     }
 
-    private static GenerationRequest Common(JsonElement body, Engine engine, List<int> prompt, SamplingOptions s)
+    /// <summary>The sampling, length and streaming fields of an OpenAI request (chat or text completion).</summary>
+    internal static Knobs ReadKnobs(JsonElement body)
+    {
+        bool includeUsage = false;
+        if (body.TryGetProperty("stream_options", out JsonElement so) && so.ValueKind == JsonValueKind.Object)
+        {
+            includeUsage = GetBool(so, "include_usage") ?? false;
+        }
+        return new Knobs
+        {
+            Temperature = GetFloat(body, "temperature"),
+            TopP = GetFloat(body, "top_p"),
+            MinP = GetFloat(body, "min_p"),
+            TopK = GetInt(body, "top_k"),
+            PresencePenalty = GetFloat(body, "presence_penalty"),
+            FrequencyPenalty = GetFloat(body, "frequency_penalty"),
+            RepeatPenalty = GetFloat(body, "repeat_penalty"),
+            RepeatLastN = GetInt(body, "repeat_last_n"),
+            Seed = GetInt(body, "seed"),
+            MaxTokens = GetInt(body, "max_completion_tokens") ?? GetInt(body, "max_tokens"),
+            Stop = ParseStop(body, "stop"),
+            Stream = GetBool(body, "stream") ?? false,
+            IncludeUsage = includeUsage,
+            CachePrompt = GetBool(body, "cache_prompt") ?? true,
+            Grammar = ParseResponseFormat(body),
+        };
+    }
+
+    /// <summary>Checks the knobs and applies them over the preset <paramref name="s"/>.</summary>
+    internal static GenerationRequest ApplyKnobs(Knobs k, Engine engine, List<int> prompt, SamplingOptions s)
     {
         if (prompt.Count == 0)
         {
@@ -350,81 +457,62 @@ internal static class OpenAiRequest
             throw ApiException.BadRequest(
                 $"The prompt has {prompt.Count} tokens but the context size is {ctx}", "messages", "context_length_exceeded");
         }
-
-        float? temperature = GetFloat(body, "temperature");
-        if (temperature is < 0 or > 2)
+        if (k.Temperature is < 0 or > 2)
         {
             throw ApiException.BadRequest("'temperature' must be between 0 and 2", "temperature");
         }
-        float? topP = GetFloat(body, "top_p");
-        if (topP is < 0 or > 1)
+        if (k.TopP is < 0 or > 1)
         {
             throw ApiException.BadRequest("'top_p' must be between 0 and 1", "top_p");
         }
-        float? minP = GetFloat(body, "min_p");
-        if (minP is < 0 or > 1)
+        if (k.MinP is < 0 or > 1)
         {
             throw ApiException.BadRequest("'min_p' must be between 0 and 1", "min_p");
         }
-        int? topK = GetInt(body, "top_k");
-        float? presence = GetFloat(body, "presence_penalty");
-        float? frequency = GetFloat(body, "frequency_penalty");
-        if (presence is < -2 or > 2 || frequency is < -2 or > 2)
+        if (k.PresencePenalty is < -2 or > 2 || k.FrequencyPenalty is < -2 or > 2)
         {
-            throw ApiException.BadRequest("Penalties must be between -2 and 2", presence is < -2 or > 2 ? "presence_penalty" : "frequency_penalty");
+            throw ApiException.BadRequest("Penalties must be between -2 and 2", k.PresencePenalty is < -2 or > 2 ? "presence_penalty" : "frequency_penalty");
         }
-        float? repeat = GetFloat(body, "repeat_penalty");
-        if (repeat is <= 0)
+        if (k.RepeatPenalty is <= 0)
         {
             throw ApiException.BadRequest("'repeat_penalty' must be positive", "repeat_penalty");
         }
-        int? repeatLastN = GetInt(body, "repeat_last_n");
-        if (repeatLastN is < -1)
+        if (k.RepeatLastN is < -1)
         {
             throw ApiException.BadRequest("'repeat_last_n' must be -1 (whole context), 0 (off) or positive", "repeat_last_n");
         }
+        if (k.MaxTokens is < 1)
+        {
+            throw ApiException.BadRequest($"'{k.MaxTokensParam}' must be at least 1", k.MaxTokensParam);
+        }
         // llama.cpp convention: a negative seed (-1) asks for a random one.
-        int? seed = GetInt(body, "seed");
-        bool randomSeed = seed is < 0;
+        bool randomSeed = k.Seed is < 0;
 
         SamplingOptions sampling = s with
         {
-            Temperature = temperature ?? s.Temperature,
-            TopP = topP ?? s.TopP,
-            TopK = topK ?? s.TopK,
-            MinP = minP ?? s.MinP,
-            PresencePenalty = presence ?? s.PresencePenalty,
-            FrequencyPenalty = frequency ?? s.FrequencyPenalty,
-            RepeatPenalty = repeat ?? s.RepeatPenalty,
+            Temperature = k.Temperature ?? s.Temperature,
+            TopP = k.TopP ?? s.TopP,
+            TopK = k.TopK ?? s.TopK,
+            MinP = k.MinP ?? s.MinP,
+            PresencePenalty = k.PresencePenalty ?? s.PresencePenalty,
+            FrequencyPenalty = k.FrequencyPenalty ?? s.FrequencyPenalty,
+            RepeatPenalty = k.RepeatPenalty ?? s.RepeatPenalty,
             // -1 means the whole context (llama.cpp); spelled out because the sampler's window arithmetic expects a size.
-            PenaltyLastN = repeatLastN is -1 ? ctx : repeatLastN ?? s.PenaltyLastN,
-            Seed = randomSeed ? null : seed ?? s.Seed,
+            PenaltyLastN = k.RepeatLastN is -1 ? ctx : k.RepeatLastN ?? s.PenaltyLastN,
+            Seed = randomSeed ? null : k.Seed ?? s.Seed,
         };
 
         int room = ctx - prompt.Count;
-        int? max = GetInt(body, "max_completion_tokens") ?? GetInt(body, "max_tokens");
-        if (max is < 1)
-        {
-            throw ApiException.BadRequest("'max_tokens' must be at least 1", "max_tokens");
-        }
-
-        bool stream = GetBool(body, "stream") ?? false;
-        bool includeUsage = false;
-        if (body.TryGetProperty("stream_options", out JsonElement so) && so.ValueKind == JsonValueKind.Object)
-        {
-            includeUsage = GetBool(so, "include_usage") ?? false;
-        }
-
         return new GenerationRequest
         {
             Prompt = prompt,
             Sampling = sampling,
-            MaxTokens = Math.Min(max ?? room, room),
-            Stop = ParseStop(body),
-            Stream = stream,
-            IncludeUsage = includeUsage,
-            CachePrompt = GetBool(body, "cache_prompt") ?? true,
-            Grammar = ParseResponseFormat(body),
+            MaxTokens = Math.Min(k.MaxTokens ?? room, room),
+            Stop = k.Stop,
+            Stream = k.Stream,
+            IncludeUsage = k.IncludeUsage,
+            CachePrompt = k.CachePrompt,
+            Grammar = k.Grammar,
         };
     }
 
@@ -486,9 +574,9 @@ internal static class OpenAiRequest
         }
     }
 
-    private static List<string> ParseStop(JsonElement body)
+    internal static List<string> ParseStop(JsonElement body, string param)
     {
-        if (!body.TryGetProperty("stop", out JsonElement stop) || stop.ValueKind == JsonValueKind.Null)
+        if (!body.TryGetProperty(param, out JsonElement stop) || stop.ValueKind == JsonValueKind.Null)
         {
             return [];
         }
@@ -501,14 +589,14 @@ internal static class OpenAiRequest
             var list = stop.EnumerateArray().Select(x => x.GetString()!).ToList();
             if (list.Count > 16)
             {
-                throw ApiException.BadRequest("At most 16 stop strings are supported", "stop");
+                throw ApiException.BadRequest("At most 16 stop strings are supported", param);
             }
             return list;
         }
-        throw ApiException.BadRequest("'stop' must be a string or an array of strings", "stop");
+        throw ApiException.BadRequest($"'{param}' must be a string or an array of strings", param);
     }
 
-    private static ChatMessage ParseMessage(JsonElement m, int index)
+    internal static ChatMessage ParseMessage(JsonElement m, int index)
     {
         string param = $"messages[{index}]";
         if (m.ValueKind != JsonValueKind.Object)
@@ -599,7 +687,7 @@ internal static class OpenAiRequest
         return sb.ToString();
     }
 
-    private static void RequireObject(JsonElement body)
+    internal static void RequireObject(JsonElement body)
     {
         if (body.ValueKind != JsonValueKind.Object)
         {
@@ -637,7 +725,7 @@ internal static class OpenAiRequest
     }
 
     /// <summary>True if the field is absent, null, an empty array or an empty object.</summary>
-    private static bool IsEmpty(JsonElement body, string name) =>
+    internal static bool IsEmpty(JsonElement body, string name) =>
         !body.TryGetProperty(name, out JsonElement v) || v.ValueKind switch
         {
             JsonValueKind.Null => true,
