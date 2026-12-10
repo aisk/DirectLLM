@@ -33,6 +33,7 @@ public sealed class GpuExpertCache : IDisposable
             {
                 int n = Math.Min(SlotsPerPage, slots - i * SlotsPerPage);
                 _pages[i] = device.CreateBuffer((ulong)n * slotBytes, GpuBufferKind.Device, $"expert-cache-{i}");
+                device.SetResidencyPriority(_pages[i]!, GpuDevice.ElasticPriority(i));
             }
         }
         catch

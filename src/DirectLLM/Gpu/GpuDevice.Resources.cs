@@ -128,6 +128,13 @@ public sealed unsafe partial class GpuDevice
         }
     }
 
+    /// <summary>The residency priority of elastic buffer <paramref name="index"/> (expert-cache page i):
+    /// <c>NORMAL - index</c>, below every other buffer of the engine. Committed UAV buffers default to
+    /// <c>HIGH + size / 10 MB</c> (the D3D12 default algorithm), so dense weights, KV and scratch stay above every cache
+    /// page and Windows demotes the highest cache page first (docs/research/adaptive-memory.md 4.5).</summary>
+    public static ResidencyPriority ElasticPriority(int index) =>
+        (ResidencyPriority)((uint)ResidencyPriority.Normal - (uint)Math.Clamp(index, 0, 0xFFFF));
+
     /// <summary>Set a residency priority (e.g. high on weights).</summary>
     public void SetResidencyPriority(GpuBuffer buffer, ResidencyPriority priority)
     {

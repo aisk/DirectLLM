@@ -28,6 +28,14 @@ public readonly record struct MemorySnapshot
     public ulong? KmtUsage { get; init; }
     public ulong? KmtDemoted { get; init; }
 
+    /// <summary>The part of <see cref="KmtDemoted"/> in the high and maximum priority classes: buffers the engine
+    /// cannot shrink (dense weights, KV, scratch; the expert-cache pages sit below normal priority,
+    /// <see cref="Gpu.GpuDevice.ElasticPriority"/>). Null when D3DKMT is unavailable.</summary>
+    public ulong? KmtDemotedCritical { get; init; }
+
+    /// <summary>The demoted bytes in the classes below high: the expert-cache pages.</summary>
+    public ulong? KmtDemotedElastic => KmtDemoted is { } all && KmtDemotedCritical is { } c ? all - Math.Min(all, c) : null;
+
     /// <summary>RAM: available physical memory, total, commit headroom, this process's working set.</summary>
     public ulong RamAvailable { get; init; }
     public ulong RamTotal { get; init; }
@@ -67,7 +75,9 @@ public readonly record struct MemorySnapshot
         }
         if (KmtDemoted is { } demoted)
         {
-            parts.Add($"demoted {G(demoted)} GiB");
+            parts.Add(KmtDemotedCritical is > 0
+                ? $"demoted {G(demoted)} GiB ({G(KmtDemotedCritical.Value)} GiB of it high priority)"
+                : $"demoted {G(demoted)} GiB");
         }
         if (RamTotal > 0)
         {

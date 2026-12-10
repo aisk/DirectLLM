@@ -109,9 +109,10 @@ internal static class DevCommand
     {
         var probe = new Option<int>("--probe-gib") { Description = "Also allocate this many 1 GiB buffers and time a GPU read of each (VRAM or system memory)" };
         var watch = new Option<int>("--watch") { Description = "Sample every second for this many seconds" };
+        var elastic = new Option<int>("--elastic") { Description = "Give the last N probe buffers the expert-cache pages' residency priority (below normal) instead of the default (high)" };
         var cmd = new Command("memory", "Print the memory signals (DXGI, PDH, D3DKMT, RAM) and optionally probe buffers")
         {
-            CliOptions.Device, probe, watch,
+            CliOptions.Device, probe, watch, elastic,
         };
         cmd.SetAction(r =>
         {
@@ -124,6 +125,10 @@ internal static class DevCommand
                 for (int i = 0; i < r.GetValue(probe); i++)
                 {
                     buffers.Add(device.CreateBuffer(1UL << 30, GpuBufferKind.Device, $"probe-{i}"));
+                    if (i >= r.GetValue(probe) - r.GetValue(elastic))
+                    {
+                        device.SetResidencyPriority(buffers[i], GpuDevice.ElasticPriority(i));
+                    }
                 }
                 using var rp = new ResidencyProbe(device);
                 for (int t = 0; t <= r.GetValue(watch); t++)
