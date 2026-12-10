@@ -43,8 +43,8 @@ Any disk works, but an NVMe SSD is recommended.
 - **If the model fits in RAM**, the disk only matters for loading and the first pass through cold weights.
 - **If it doesn't**, MoE experts are read from disk during decode, and disk speed sets the pace.
 
-The table below covers Qwen3-30B-A3B with its 17 GB of experts squeezed into a smaller RAM arena (`--ram-budget`).
-- The SATA column and the all-in-RAM baseline (`--hog 12`, about a 4 GB card) are measured; the percentages are the slowdown against that baseline.
+The table below covers Qwen3-30B-A3B with its 17 GB of experts squeezed into a smaller RAM arena (`--debug expert-arena=SIZE`).
+- The SATA column and the all-in-RAM baseline (`--debug hog-vram=12G`, about a 4 GB card) are measured; the percentages are the slowdown against that baseline.
 - The other columns are estimates from the bytes read per token (65 MiB at 8 GB, 268 MiB at 4 GB) plus the compute time measured alongside.
 
 | RAM for experts | All experts in RAM (no disk reads) | HDD (est.) | SATA SSD, 560 MB/s | NVMe PCIe 3, ~3 GB/s (est.) | NVMe PCIe 4, ~6 GB/s (est.) |
@@ -62,7 +62,7 @@ These figures come from an RX 6800 16 GB, a Ryzen 7 5700X, 32 GB of RAM and a SA
 | Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~210-240 | ~70 |
 | Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~120-150 | ~46 |
 | Qwen4-35B-A3B Q4_K_M (37 GB) | ~220-360 | ~46 |
-| Qwen3-30B-A3B on a simulated 4 GB card (`--hog 12`) | ~140 | ~20 |
+| Qwen3-30B-A3B on a simulated 4 GB card (`--debug hog-vram=12G`) | ~140 | ~20 |
 | Qwen3-30B-A3B, CPU only | ~40 | ~13 |
 
 More setups, the exact conditions and llama.cpp numbers for comparison are in [`docs/design.md`](docs/design.md#performance-measured).

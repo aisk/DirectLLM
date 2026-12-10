@@ -55,7 +55,7 @@ public static class DebugKeys
             { Apply = (t, v) => t with { PrefillStream = Choice(v, ("auto", PrefillStreamMode.Auto), ("on", PrefillStreamMode.On), ("off", PrefillStreamMode.Off)) } },
         new("prefill-stream-min-tokens", "N", "0", "stream exactly the prefill batches of at least N tokens instead of the cost decision (0 = the cost decision)")
             { Apply = (t, v) => t with { PrefillStreamMinTokens = Int(v, 0) } },
-        new("prefill-batch", "auto / N", "auto", "tokens per prefill step")
+        new("prefill-batch", "auto / N", "auto", "tokens per prefill step; auto: the GPU plan picks the largest of 512, 256 and 128 that costs no GPU layer and at most 2% of the decode estimate, the CPU uses 256")
             { Apply = (t, v) => t with { PrefillBatch = Auto(v) ? null : Int(v, 1) } },
         new("gpu-frames", "N", "8", "GPU command allocators in flight (at least 2)")
             { Apply = (t, v) => t with { GpuFrames = Int(v, 2) } },
