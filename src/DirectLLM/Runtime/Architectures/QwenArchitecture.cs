@@ -160,6 +160,12 @@ public sealed class Qwen35Architecture : QwenArchitecture
 
     public override ExpertHitCurve ExpertHitCurve => ExpertHitCurve.Qwen35;
 
+    /// <summary>On the GPU, adaptively (<see cref="SpeculationController"/>), where the GGUF has the MTP layer (Qwen3.5-9B
+    /// from bartowski, 0.8B from ggml-org; not unsloth's conversions or the 35B-A3B ones). One draft on 9B Q4_K_M: code
+    /// 68.8 -> 84.6 tok/s (91% accepted), English chat 68.7 -> 75.6 (71%), Chinese prose 68.7 -> 73.5 (66%); on 0.8B,
+    /// which is dispatch-bound, it gains on code and loses 5% on Chinese prose (49%), which auto falls back from.</summary>
+    public override bool SpeculatesByDefault(bool gpu) => gpu;
+
     /// <summary>The Qwen3.5 model card's general-task presets (<see cref="SamplingOptions.Qwen35Thinking"/>,
     /// <see cref="SamplingOptions.Qwen35NoThinking"/>).</summary>
     public override SamplingOptions DefaultSampling(bool thinking) =>
