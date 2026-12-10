@@ -94,7 +94,12 @@ public sealed class WindowsMemoryProbe : IMemoryProbe
         }
         if (_kmt?.Query(local: true) is { } g)
         {
-            s = s with { KmtUsage = g.Usage, KmtDemoted = g.Demoted };
+            s = s with
+            {
+                KmtUsage = g.Usage,
+                KmtDemoted = g.Demoted,
+                KmtDemotedCritical = g.DemotedByClass[KmtStatistics.HighClass] + g.DemotedByClass[KmtStatistics.MaximumClass],
+            };
         }
         return s;
     }

@@ -124,10 +124,35 @@ public sealed class MemoryGovernor : IDisposable
                      $"({string.Join(" ", c.Bandwidth.Select(b => $"{b / 1e9:F0}"))} GB/s)");
             }
         }
+        WarnCritical(s);
         _lastVerify = _clock();
         // The state after this check is the new reference.
         _best = released > 0 ? _probe.Sample() : s;
         return released;
+    }
+
+    /// <summary>The high-priority bytes D3DKMT reported demoted at the last warning (0 = none).</summary>
+    private ulong _criticalWarned;
+
+    /// <summary>Warns once per rise when buffers of the high priority classes (dense weights, KV, scratch) sit in
+    /// system memory: the expert cache, below normal priority, should have gone first, and dropping its pages cannot
+    /// bring them back. A layer rebuild is the remedy (docs/research/adaptive-memory.md 4.3 level 4).</summary>
+    private void WarnCritical(MemorySnapshot s)
+    {
+        if (s.KmtDemotedCritical is not { } c)
+        {
+            return;
+        }
+        if (c < _criticalWarned)
+        {
+            _criticalWarned = c;
+        }
+        if (c >= _criticalWarned + Policy.DemotedStep)
+        {
+            _criticalWarned = c;
+            Act($"{Gib(c)} of high-priority buffers (dense weights, KV) are in system memory{Others(s)}; " +
+                "the expert cache cannot absorb it");
+        }
     }
 
     /// <summary>Releases elastic VRAM for an allocation that failed (a new session's KV): up to

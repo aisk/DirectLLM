@@ -349,6 +349,36 @@ public class MemoryGovernorTests
         Assert.Null(ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 1, 0), options, c));
     }
 
+    // ------------------------------------------------------------------ residency priorities
+
+    [Fact]
+    public void CachePagesRankBelowEveryOtherBuffer()
+    {
+        // Committed UAV buffers default to HIGH + size / 10 MB; the pages sit below NORMAL, the higher index lower.
+        Assert.True((uint)GpuDevice.ElasticPriority(0) <= (uint)Vortice.Direct3D12.ResidencyPriority.Normal);
+        Assert.True((uint)GpuDevice.ElasticPriority(0) > (uint)GpuDevice.ElasticPriority(15));
+        Assert.True((uint)GpuDevice.ElasticPriority(15) > (uint)Vortice.Direct3D12.ResidencyPriority.Low);
+        Assert.Equal(3 * GiB, (Idle with { KmtDemoted = 4 * GiB, KmtDemotedCritical = GiB }).KmtDemotedElastic);
+        Assert.Null(Idle.KmtDemotedElastic);
+    }
+
+    [Fact]
+    public void GovernorWarnsOncePerRiseOfCriticalDemotion()
+    {
+        var (g, probe, _, clock, log) = Create();
+        probe.Next = Idle with { KmtDemoted = GiB, KmtDemotedCritical = GiB };
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.Single(log, l => l.Contains("high-priority"));
+        clock.Advance(31);
+        g.OnStepBoundary(); // same amount: no second warning
+        Assert.Single(log, l => l.Contains("high-priority"));
+        probe.Next = Idle with { KmtDemoted = 2 * GiB, KmtDemotedCritical = 2 * GiB };
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.Equal(2, log.Count(l => l.Contains("high-priority")));
+    }
+
     // ------------------------------------------------------------------ slot LRU
 
     [Fact]

@@ -23,6 +23,10 @@ internal sealed class KmtStatistics
     private const int ResultOffset = 24;
     private const uint ProcessSegmentGroup = 9;
 
+    /// <summary>Indices of <see cref="Group.DemotedByClass"/> (D3DKMT_QUERYSTATISTICS_ALLOCATION_PRIORITY_CLASS:
+    /// minimum, low, normal, high, maximum).</summary>
+    public const int HighClass = 3, MaximumClass = 4;
+
     /// <summary>One segment group of this process. <see cref="Demoted"/> is the sum over the priority classes.</summary>
     public readonly record struct Group(ulong Budget, ulong Requested, ulong Usage, ulong Demoted, ulong[] DemotedByClass);
 
