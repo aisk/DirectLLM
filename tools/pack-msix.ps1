@@ -8,6 +8,14 @@ server), the Windows App SDK app-local, Package.appxmanifest (runFullTrust, a st
 user turns on Start at sign-in). Unsigned by default; -CertificateThumbprint signs it with a certificate from the
 current user's store (a test certificate must be trusted in TrustedPeople to install the package).
 
+-TestSign signs it with a self-signed test certificate whose subject is the manifest's publisher
+(CN=DirectLLM Development). The first run creates the certificate and keeps it next to the package as
+DirectLLM-TestSign.pfx (the key, with the password in -CertificatePassword) and DirectLLM-TestSign.cer (the public
+certificate); later runs reuse it. The certificate is created in the current user's personal store only long enough
+to export it, then removed from there: the script trusts nothing and installs nothing. To install the package, an
+administrator trusts the .cer once (docs/reference.md, "MSIX package"):
+    Import-Certificate -FilePath artifacts\msix\DirectLLM-TestSign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+
 -Register registers the package layout instead (developer mode, no signature needed) for a local test; remove it
 afterwards with: Get-AppxPackage DirectLLM.App | Remove-AppxPackage
 
@@ -16,27 +24,72 @@ to get the unpackaged build back.
 
 .EXAMPLE
 & tools\pack-msix.ps1 -Out artifacts\msix
+& tools\pack-msix.ps1 -TestSign
 & tools\pack-msix.ps1 -Register
 #>
 param(
     [string] $Out = (Join-Path $PSScriptRoot '..\artifacts\msix'),
     [string] $CertificateThumbprint,
+    [switch] $TestSign,
+    [string] $CertificatePassword = 'DirectLLM-test',
     [switch] $Register
 )
 $ErrorActionPreference = 'Stop'
 $project = Join-Path $PSScriptRoot '..\src\DirectLLM.App\DirectLLM.App.csproj'
 $out = [IO.Path]::GetFullPath($Out).TrimEnd('\') + '\'
-$args = @('publish', $project, '-c', 'Release', '-p:WindowsPackageType=MSIX', '-p:GenerateAppxPackageOnBuild=true',
+New-Item -ItemType Directory -Force $out | Out-Null
+if ($TestSign -and $CertificateThumbprint) { throw '-TestSign and -CertificateThumbprint exclude each other' }
+
+# The publisher of the package; a signing certificate's subject must equal it.
+$manifest = [xml](Get-Content (Join-Path $PSScriptRoot '..\src\DirectLLM.App\Package.appxmanifest'))
+$publisher = $manifest.Package.Identity.Publisher
+
+$publishArgs = @('publish', $project, '-c', 'Release', '-p:WindowsPackageType=MSIX', '-p:GenerateAppxPackageOnBuild=true',
     '-p:AppxBundle=Never', '-p:AppxSymbolPackageEnabled=false', "-p:AppxPackageDir=$out")
-if ($CertificateThumbprint) {
-    $args += @('-p:AppxPackageSigningEnabled=true', "-p:PackageCertificateThumbprint=$CertificateThumbprint")
+if ($TestSign) {
+    $pfx = Join-Path $out 'DirectLLM-TestSign.pfx'
+    $cer = Join-Path $out 'DirectLLM-TestSign.cer'
+    $password = ConvertTo-SecureString $CertificatePassword -AsPlainText -Force
+    if (-not (Test-Path $pfx)) {
+        # Code signing (1.3.6.1.5.5.7.3.3), not a CA (basic constraints empty), as MSIX signing requires.
+        $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
+            -FriendlyName 'DirectLLM test signing' -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddYears(2) `
+            -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+        try {
+            Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $password | Out-Null
+            Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+        } finally {
+            Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+        }
+        "created the test certificate $($cert.Thumbprint) ($publisher): $pfx, $cer"
+    }
+    # Built unsigned and signed with signtool afterwards: the packaging targets' own signing first imports the
+    # .pfx into the user's store, which fails for a password-protected key (warnings APPX0105 and APPX0107).
+    $publishArgs += '-p:AppxPackageSigningEnabled=false'
+} elseif ($CertificateThumbprint) {
+    $publishArgs += @('-p:AppxPackageSigningEnabled=true', "-p:PackageCertificateThumbprint=$CertificateThumbprint")
 } else {
-    $args += '-p:AppxPackageSigningEnabled=false'
+    $publishArgs += '-p:AppxPackageSigningEnabled=false'
 }
-dotnet @args
+dotnet @publishArgs
 if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
 $msix = Get-ChildItem $out -Recurse -Filter *.msix | Sort-Object LastWriteTime | Select-Object -Last 1
 "package: $($msix.FullName) ($([math]::Round($msix.Length / 1MB)) MB)"
+if ($TestSign) {
+    # signtool from the Windows SDK build tools package the packaging targets restored (the newest version).
+    $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
+    $signtool = Get-ChildItem (Join-Path $packages 'microsoft.windows.sdk.buildtools\*\bin\*\x64\signtool.exe') |
+        Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+    if (-not $signtool) { throw 'signtool.exe not found in the NuGet package microsoft.windows.sdk.buildtools' }
+    & $signtool.FullName sign /q /fd SHA256 /f $pfx /p $CertificatePassword $msix.FullName
+    if ($LASTEXITCODE -ne 0) { throw 'signtool failed' }
+    $signature = Get-AuthenticodeSignature $msix.FullName
+    # The status is UnknownError until the certificate is trusted: its root (itself) is in no trusted store.
+    "signed by $($signature.SignerCertificate.Subject) ($($signature.SignerCertificate.Thumbprint)); status: $($signature.Status)"
+    "to install it, trust the certificate once as an administrator, then add the package:"
+    "    Import-Certificate -FilePath `"$cer`" -CertStoreLocation Cert:\LocalMachine\TrustedPeople"
+    "    Add-AppxPackage `"$($msix.FullName)`""
+}
 
 if ($Register) {
     $layout = Join-Path $PSScriptRoot '..\src\DirectLLM.App\bin\Release\net10.0-windows10.0.19041.0\win-x64\AppxManifest.xml'
