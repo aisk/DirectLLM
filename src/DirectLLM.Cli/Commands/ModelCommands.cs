@@ -23,14 +23,16 @@ internal static class ModelCommands
         var quant = new Option<string?>("--quant") { Description = $"Quantization to pick from a repository (default: its only GGUF, else {RepoFiles.DefaultQuant})" };
         var endpoint = new Option<string?>("--endpoint") { Description = $"Hugging Face endpoint or mirror (default: {HuggingFaceClient.EndpointVariable}, else {HuggingFaceClient.DefaultEndpoint})" };
         var token = new Option<string?>("--token") { Description = $"Access token for gated repositories (default: {HuggingFaceClient.TokenVariable})" };
+        var noMmproj = new Option<bool>("--no-mmproj") { Description = "Leave out the vision encoder (mmproj) a catalog model comes with" };
         var cmd = new Command("pull", "Download a model from Hugging Face: resumable, verified against its SHA-256")
-            { model, quant, Dir, endpoint, token };
+            { model, quant, Dir, endpoint, token, noMmproj };
         cmd.SetAction(async (r, ct) =>
         {
             try
             {
                 return await PullAsync(r.GetValue(model)!, r.GetValue(quant), r.GetValue(Dir), r.GetValue(endpoint),
-                    r.GetValue(token) ?? Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable), ct);
+                    r.GetValue(token) ?? Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable),
+                    !r.GetValue(noMmproj), ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -48,7 +50,7 @@ internal static class ModelCommands
     }
 
     private static async Task<int> PullAsync(string text, string? quant, string? dir, string? endpoint, string? token,
-        CancellationToken ct)
+        bool withMmproj, CancellationToken ct)
     {
         var library = new ModelLibrary(dir);
         Catalog catalog = Catalog.Load(log: Console.Error.WriteLine);
@@ -61,14 +63,14 @@ internal static class ModelCommands
         {
             CatalogEntry entry = catalog.Find(id)
                 ?? throw new ArgumentException($"'{id}' is not in the catalog (dllm recommend lists it); a repository is owner/repo");
-            request = entry.Request(library);
-            what = $"{entry.Name} {entry.Quant}";
+            request = entry.Request(library, withMmproj);
+            what = $"{entry.Name} {entry.Quant}{VisionNote(entry, withMmproj)}";
         }
         else if (reference is { Repo: { } repo, File: null, Revision: null } &&
                  catalog.Find(repo, quant ?? reference.Quant) is { } listed)
         {
-            request = listed.Request(library);
-            what = $"{listed.Name} {listed.Quant} (catalog: {listed.Id})";
+            request = listed.Request(library, withMmproj);
+            what = $"{listed.Name} {listed.Quant} (catalog: {listed.Id}){VisionNote(listed, withMmproj)}";
         }
         else
         {
@@ -110,6 +112,11 @@ internal static class ModelCommands
             status.Clear();
         }
     }
+
+    /// <summary>What a catalog download says about the entry's vision encoder.</summary>
+    private static string VisionNote(CatalogEntry e, bool withMmproj) => e.Mmproj is null ? ""
+        : withMmproj ? $" with its vision encoder ({e.Mmproj.Path})"
+        : " without its vision encoder (--no-mmproj)";
 
     /// <summary>The progress of <c>dllm pull</c>: one status line on a terminal, a line per 10% otherwise.</summary>
     private sealed class ProgressLine(StatusLine status, bool redirected) : IProgress<DownloadProgress>

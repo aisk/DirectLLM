@@ -114,6 +114,33 @@ public sealed class CatalogTests : IDisposable
         Assert.Single(log);
     }
 
+    /// <summary>The Qwen3.5 and Qwen4 entries come with their vision encoder, the text-only Qwen3 ones without; pull
+    /// appends it after the model's files, into the same folder (where the engine looks for it), only when asked.</summary>
+    [Fact]
+    public void ImageModelsComeWithTheirMmproj()
+    {
+        Catalog c = Catalog.Embedded();
+        foreach (CatalogEntry e in c.Entries)
+        {
+            bool vision = e.Arch is "qwen35" or "qwen35moe" or "qwen4exp";
+            Assert.True(vision == e.Mmproj is not null, e.Id);
+        }
+        CatalogEntry q4 = c.Find("qwen4-35b-a3b-q4_k_m")!;
+        Assert.Equal("mmproj-Qwen4-35B-A3B-Q8_0.gguf", q4.Mmproj!.Path);
+        var library = new ModelLibrary(_dir);
+        DownloadRequest without = q4.Request(library), with = q4.Request(library, withMmproj: true);
+        Assert.Equal(q4.Files.Count, without.Files.Count);
+        Assert.Equal(q4.Files.Count + 1, with.Files.Count);
+        Assert.Equal(without.LocalPaths[0], with.LocalPaths[0]);
+        Assert.Equal(Path.Combine(with.Directory, q4.Mmproj.Path), with.LocalPaths[^1]);
+        Assert.Equal(without.TotalBytes + q4.Mmproj.Size, with.TotalBytes);
+
+        JsonObject doc = Doc();
+        JsonObject entry = doc["entries"]!.AsArray().Select(n => n!.AsObject()).First(n => n["mmproj"] is not null);
+        entry["mmproj"]!["path"] = "vision.gguf";
+        Assert.Throws<InvalidDataException>(() => Catalog.Parse(doc.ToJsonString()));
+    }
+
     [Fact]
     public void FindsEntriesByIdAndRepository()
     {

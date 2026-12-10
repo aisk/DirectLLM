@@ -19,7 +19,8 @@ internal static class CatalogCommand
         [property: JsonPropertyName("file")] string? File,
         [property: JsonPropertyName("rank")] int Rank,
         [property: JsonPropertyName("starter")] bool Starter = false,
-        [property: JsonPropertyName("revision")] string? Revision = null);
+        [property: JsonPropertyName("revision")] string? Revision = null,
+        [property: JsonPropertyName("mmproj")] string? Mmproj = null);
 
     public static Command Create()
     {
@@ -57,7 +58,24 @@ internal static class CatalogCommand
                     Console.Error.WriteLine($"  skipped: {why}");
                     continue;
                 }
-                entries.Add(remote.ToEntry(s.Id, s.Name, s.Rank, s.Starter));
+                CatalogEntry entry = remote.ToEntry(s.Id, s.Name, s.Rank, s.Starter);
+                if (s.Mmproj is { } mmproj)
+                {
+                    HfFile f = (await client.ListFilesAsync(s.Repo, remote.Commit, ct))
+                        .FirstOrDefault(f => f.Path.Equals(mmproj, StringComparison.Ordinal))
+                        ?? throw new InvalidDataException($"{s.Repo}@{remote.Commit} has no {mmproj}");
+                    entry = entry with
+                    {
+                        Mmproj = new CatalogCompanion
+                        {
+                            Path = f.Path,
+                            Size = f.Size,
+                            Sha256 = f.Sha256 ?? throw new InvalidDataException($"{s.Repo}/{f.Path} is not an LFS file: no SHA-256"),
+                        },
+                    };
+                    Console.Error.WriteLine($"  vision encoder {f.Path}, {Format.Bytes(f.Size)}");
+                }
+                entries.Add(entry);
                 Console.Error.WriteLine($"  {remote.Architecture}, {remote.Choice.Files.Count} file(s), {Format.Bytes(remote.Choice.Size)}, commit {remote.Commit}, {remote.License ?? "no licence tag"}");
             }
             string json = Catalog.Serialize(new CatalogDocument
