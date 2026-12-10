@@ -280,6 +280,64 @@ public class PlannerTests
         }
     }
 
+    /// <summary>The speculative estimate stands beside the plain one and changes nothing else: a step costs the plain
+    /// step times 1.5 plus the draft and decides 1 + acceptance tokens; auto never goes below plain decoding, on
+    /// speculates every step.</summary>
+    [Fact]
+    public void SpeculativeEstimateStandsBesideThePlainOne()
+    {
+        Assert.Equal(1.65 / (1.5 / 40 + 1.4e-3), PlacementSolver.SpeculativeTokensPerSecond(40, 0.65, 1.4e-3, adaptive: false), 9);
+        // At 20% acceptance speculation loses: on reports it, auto decodes plainly.
+        Assert.True(PlacementSolver.SpeculativeTokensPerSecond(40, 0.2, 1.4e-3, adaptive: false) < 40);
+        Assert.Equal(40, PlacementSolver.SpeculativeTokensPerSecond(40, 0.2, 1.4e-3, adaptive: true));
+
+        ModelInventory inv = Inventory(36, moe: false);
+        PlacementPlan plain = PlacementSolver.Solve(inv, Machine(16, 16, Measured), Ctx4K);
+        PlacementPlan auto = PlacementSolver.Solve(inv, Machine(16, 16, Measured), Ctx4K with { Speculation = SpeculativeMode.Auto });
+        PlacementPlan on = PlacementSolver.Solve(inv, Machine(16, 16, Measured), Ctx4K with { Speculation = SpeculativeMode.On });
+        Assert.Null(plain.Speculation);
+        Assert.Null(PlacementSolver.Solve(inv, Machine(16, 16, Measured), Ctx4K with { Speculation = SpeculativeMode.Off }).Speculation);
+        Assert.Equal(plain.EstimatedTokensPerSecond, auto.EstimatedTokensPerSecond);
+        Assert.Equal(plain.GpuLayers, auto.GpuLayers);
+        SpeculationEstimate a = auto.Speculation!, o = on.Speculation!;
+        Assert.True(a.Adaptive);
+        Assert.False(o.Adaptive);
+        // No MTP bytes in this plan: the draft head is costed on the CPU.
+        Assert.Equal(PlacementSolver.CpuDraftSeconds, a.DraftSeconds);
+        Assert.Equal(PlacementSolver.SpeculativeTokensPerSecond(plain.EstimatedTokensPerSecond, PlacementSolver.SpeculativeAcceptance,
+            PlacementSolver.CpuDraftSeconds, adaptive: true), a.TokensPerSecond, 9);
+        Assert.True(a.LowTokensPerSecond <= a.TokensPerSecond && a.TokensPerSecond <= a.HighTokensPerSecond);
+        Assert.True(a.LowTokensPerSecond >= plain.EstimatedTokensPerSecond);
+        Assert.True(o.LowTokensPerSecond <= a.LowTokensPerSecond);
+        Assert.Contains("With speculative decoding", auto.Describe());
+        Assert.DoesNotContain("With speculative decoding", plain.Describe());
+    }
+
+    /// <summary>The engine's plan carries the speculative estimate where the build speculates by default (Qwen3.5 with
+    /// its MTP layer, on the GPU) and not with <c>--speculative off</c>, and the context it picks is the plain
+    /// estimate's.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void EnginePlanEstimatesSpeculationWhereTheBuildSpeculates()
+    {
+        TestModels.Require(TestModels.Qwen35_08B);
+        using var f = Gguf.GgufFile.Open(TestModels.Qwen35_08B);
+        Skip.If(ModelArchitectures.ReadConfig(f).NextnLayers == 0, "this Qwen3.5-0.8B conversion has no MTP layer");
+        HardwareInfo hw = Machine(14, 20, Measured);
+        PlacementPlan auto = Engine.Plan(f, hw).Plan;
+        PlacementPlan off = Engine.Plan(f, hw, new EngineOptions { Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off } }).Plan;
+        Assert.NotNull(auto.Speculation);
+        Assert.True(auto.Speculation!.Adaptive);
+        Assert.True(auto.MtpOnGpu, auto.Describe());
+        Assert.Equal(PlacementSolver.GpuDraftSeconds, auto.Speculation.DraftSeconds);
+        Assert.Null(off.Speculation);
+        Assert.Equal(off.ContextSize, auto.ContextSize);
+        // Deeper drafts are not modelled.
+        Assert.Null(Engine.Plan(f, hw, new EngineOptions { Speculative = new SpeculativeOptions { Depth = 2 } }).Plan.Speculation);
+        // Qwen3.5 does not speculate on the CPU by default.
+        Assert.Null(Engine.Plan(f, hw, new EngineOptions { Device = ComputeDevice.Cpu }).Plan.Speculation);
+    }
+
     /// <summary>Qwen3.5-35B-A3B Q4_K_M has Q5_K down experts: the GPU expert kernels cover them, so a 16 GB card gets
     /// a VRAM expert cache (it got none, the experts ran on the CPU). Experts without GPU kernels stay on the CPU,
     /// and forcing them into VRAM is an error rather than a silent CPU plan.</summary>

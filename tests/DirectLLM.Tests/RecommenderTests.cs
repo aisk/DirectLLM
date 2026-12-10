@@ -123,6 +123,17 @@ public class RecommenderTests
     public void SpeedsShowTwoSignificantDigits(double tps, string text) => Assert.Equal(text, Recommender.Speed(tps));
 
     [Fact]
+    public void SpeculativeSpeedShowsBesideThePlainOne()
+    {
+        Assert.Equal("44 tok/s (50 with speculation)", Recommender.SpeedText(43.8, 49.6));
+        Assert.Equal("44 (50)", Recommender.ShortSpeed(43.8, 49.6));
+        // No speculation, or none that shows at this rounding.
+        Assert.Equal("44 tok/s", Recommender.SpeedText(43.8, 0));
+        Assert.Equal("44 tok/s", Recommender.SpeedText(43.8, 44.2));
+        Assert.Equal("44", Recommender.ShortSpeed(43.8, 0));
+    }
+
+    [Fact]
     public void SteadyFiguresIgnoreWhatElseRuns()
     {
         var live = new HardwareInfo

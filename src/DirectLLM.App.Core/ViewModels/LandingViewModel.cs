@@ -25,7 +25,7 @@ public sealed partial class PickViewModel(LandingViewModel owner, string title, 
 
     /// <summary>"est. 240 tok/s · fits in VRAM".</summary>
     public string Speed => estimate is null ? "" :
-        $"{(rough ? "rough est." : "est.")} {Recommender.Speed(estimate.TokensPerSecond)} tok/s  ·  {estimate.FitText}";
+        $"{(rough ? "rough est." : "est.")} {estimate.SpeedText}  ·  {estimate.FitText}";
 
     public string? InstalledPath { get; } = installedPath;
     public bool IsInstalled => InstalledPath is not null;

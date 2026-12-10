@@ -48,7 +48,7 @@ public sealed partial class CatalogRowViewModel : ObservableObject
 
     /// <summary>"41 tok/s" ("rough 41 tok/s" uncalibrated), or "?" when it cannot be planned.</summary>
     public string Speed => Estimate.Error is not null ? "?"
-        : $"{(Rough ? "rough " : "")}{Recommender.Speed(Estimate.TokensPerSecond)} tok/s";
+        : $"{(Rough ? "rough " : "")}{Recommender.ShortSpeed(Estimate.TokensPerSecond, Estimate.SpeculativeTokensPerSecond)} tok/s";
 
     /// <summary>"VRAM", "GPU + RAM", "GPU + RAM + disk", "RAM + disk" or "CPU".</summary>
     public string Fit => Estimate.Error is not null ? "cannot be planned" : Estimate.FitLabel;
@@ -174,6 +174,9 @@ public sealed partial class CatalogBrowserViewModel : ObservableObject
     public string SpeedNote => Rough
         ? "Speeds are rough estimates: this PC is not calibrated yet. Long conversations are slower."
         : "Speeds are estimates for this PC and a short context, not measurements. Long conversations are slower.";
+
+    /// <summary>The note on the speeds in parentheses (<see cref="Recommender.SpeculationNote"/>).</summary>
+    public string SpeculationNote => Recommender.SpeculationNote;
 
     /// <summary>A model on this PC the user chose with Use: the landing screen offers it once the dialog has
     /// closed.</summary>

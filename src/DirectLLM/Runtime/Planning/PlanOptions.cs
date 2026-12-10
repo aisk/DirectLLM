@@ -28,4 +28,10 @@ internal sealed record PlanOptions
     /// <summary>The build loads the MTP draft head (speculative decoding): the solver puts it on the GPU when every
     /// layer is there and its VRAM costs the expert cache little (<see cref="PlacementPlan.MtpBytes"/>).</summary>
     public bool Mtp { get; init; }
+
+    /// <summary>The build speculates with one draft per step (<see cref="SpeculativeMode.Auto"/> or
+    /// <see cref="SpeculativeMode.On"/>; null: plain decoding, or a depth the estimate does not model). The decode
+    /// estimate stays the plain one; the plan adds the speculative one beside it
+    /// (<see cref="PlacementPlan.Speculation"/>).</summary>
+    public SpeculativeMode? Speculation { get; init; }
 }

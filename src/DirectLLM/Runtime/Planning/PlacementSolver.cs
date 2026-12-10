@@ -913,6 +913,8 @@ public static partial class PlacementSolver
             EstimatedCpuTokensPerSecond = cpuOnly.TokensPerSecond,
             EstimatedEmptyTokensPerSecond = At(0),
             EstimatedFullTokensPerSecond = At(o.ContextSize),
+            Speculation = Speculate(o.Speculation, count > 0 ? est.TokensPerSecond : cpuOnly.TokensPerSecond,
+                draftOnGpu: mtpBytes > 0),
             Estimator = new DecodeEstimator(AtHit),
             CostModel = cost,
             ExpertSource = count > 0 ? tier.Source : cpuTier.Source,

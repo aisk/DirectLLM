@@ -41,6 +41,10 @@ public sealed record PlanSummary
     public required double EstimatedTokensPerSecond { get; init; }
     public required double EstimatedCpuTokensPerSecond { get; init; }
 
+    /// <summary>The estimate of the chosen side with speculative decoding (<see cref="PlacementPlan.Speculation"/>);
+    /// 0 when it decodes plainly.</summary>
+    public double EstimatedSpeculativeTokensPerSecond { get; init; }
+
     /// <summary>The cost model was measured on this machine (else the estimate is rough).</summary>
     public required bool Calibrated { get; init; }
 
@@ -58,9 +62,10 @@ public sealed record PlanSummary
     /// <summary>The full plan text (<see cref="PlacementPlan.Describe"/>).</summary>
     public required string PlanText { get; init; }
 
-    /// <summary>"est. 210 tok/s" with "(CPU only: est. 25)" when the GPU plan differs, "rough" when uncalibrated.</summary>
+    /// <summary>"est. 210 tok/s" with "(50 with speculation)" when the model speculates, "(CPU only: est. 25)" when
+    /// the GPU plan differs, "rough" when uncalibrated.</summary>
     public string Speed =>
-        $"est. {Recommender.Speed(EstimatedTokensPerSecond)} tok/s" +
+        $"est. {Recommender.SpeedText(EstimatedTokensPerSecond, EstimatedSpeculativeTokensPerSecond)}" +
         (Device != CpuOnly ? $" (CPU only: est. {Recommender.Speed(EstimatedCpuTokensPerSecond)})" : "") +
         (Calibrated ? "" : ", rough estimate");
 
@@ -96,6 +101,8 @@ public sealed record PlanSummary
             ContextSize = plan.ContextSize,
             EstimatedTokensPerSecond = gpu ? plan.EstimatedTokensPerSecond : plan.EstimatedCpuTokensPerSecond,
             EstimatedCpuTokensPerSecond = plan.EstimatedCpuTokensPerSecond,
+            // The speculative estimate is of the plan's side: none when a GPU plan loses to the CPU.
+            EstimatedSpeculativeTokensPerSecond = gpu || plan.GpuLayers == 0 ? plan.Speculation?.TokensPerSecond ?? 0 : 0,
             Calibrated = hw.Cost.Calibrated,
             SsdUncalibrated = hw.Cost.Calibrated && !hw.Cost.SsdCalibrated,
             Fit = Recommender.FitOf(plan),

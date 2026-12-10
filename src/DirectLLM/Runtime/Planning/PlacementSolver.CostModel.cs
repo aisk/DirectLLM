@@ -75,6 +75,53 @@ public static partial class PlacementSolver
         return keys * row;
     }
 
+    /// <summary>Draft acceptance the speculative estimate assumes for one draft per step, and the range it reports:
+    /// measured 50-91% on Qwen4-35B-A3B and 64-90% on Qwen3.5-9B (code highest, Chinese prose and sampled replies
+    /// lowest; docs/design.md, Speculative decoding). The text decides it, so the estimate is a range.</summary>
+    public const double SpeculativeAcceptance = 0.65, SpeculativeAcceptanceLow = 0.5, SpeculativeAcceptanceHigh = 0.9;
+
+    /// <summary>What a draft costs a speculative step: the MTP layer, its input and the wait for its logits, on the GPU
+    /// (<see cref="Gpu.GpuMtpHead"/>) or the CPU (<see cref="Cpu.CpuMtpHead"/>); measured on Qwen4-35B-A3B.</summary>
+    public const double GpuDraftSeconds = 1.4e-3, CpuDraftSeconds = 5e-3;
+
+    /// <summary>What the verify pass of [token, draft] costs beyond a plain step, as a share of the plain step: the
+    /// second row's expert misses (uploaded), the multi-row matvecs, the speculation slots of the recurrent layers and
+    /// the MTP rows of the accepted tokens. Fitted to the A/B runs (step time minus the draft, over the plain step):
+    /// Qwen4-35B-A3B on the GPU 0.34-0.76 (higher on code, whose two rows miss more experts), on the CPU 0.43,
+    /// Qwen3.5-9B 0.44-0.50.</summary>
+    public const double VerifyStepShare = 0.5;
+
+    /// <summary>Decode tok/s with one draft per step when plain decoding runs <paramref name="plain"/> tok/s: a
+    /// speculative step costs the plain step times (1 + <see cref="VerifyStepShare"/>) plus the draft and decides
+    /// 1 + <paramref name="acceptance"/> tokens. <paramref name="adaptive"/> (<see cref="SpeculativeMode.Auto"/>):
+    /// the session falls back to plain steps where speculation loses (<see cref="SpeculationController"/>), so it
+    /// is never below <paramref name="plain"/>.</summary>
+    public static double SpeculativeTokensPerSecond(double plain, double acceptance, double draftSeconds, bool adaptive)
+    {
+        if (plain <= 0)
+        {
+            return 0;
+        }
+        double speculative = (1 + acceptance) / ((1 + VerifyStepShare) / plain + draftSeconds);
+        return adaptive ? Math.Max(plain, speculative) : speculative;
+    }
+
+    /// <summary>The speculative estimate beside a plan's plain one (null: the build does not speculate).</summary>
+    internal static SpeculationEstimate? Speculate(SpeculativeMode? mode, double plain, bool draftOnGpu)
+    {
+        if (mode is not { } m || m == SpeculativeMode.Off || plain <= 0)
+        {
+            return null;
+        }
+        bool adaptive = m == SpeculativeMode.Auto;
+        double draft = draftOnGpu ? GpuDraftSeconds : CpuDraftSeconds;
+        return new SpeculationEstimate(
+            SpeculativeTokensPerSecond(plain, SpeculativeAcceptance, draft, adaptive),
+            SpeculativeTokensPerSecond(plain, SpeculativeAcceptanceLow, draft, adaptive),
+            SpeculativeTokensPerSecond(plain, SpeculativeAcceptanceHigh, draft, adaptive),
+            draft, adaptive);
+    }
+
     /// <summary>Per-token decode estimate of a placement (see <see cref="Estimate"/>).</summary>
     public readonly record struct DecodeEstimate(double Seconds, double HitRate, ulong VramRead, ulong RamRead,
         ulong Pcie)

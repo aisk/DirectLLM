@@ -220,7 +220,7 @@ internal static class ModelCommands
             CatalogEntry e = pick.Entry;
             yield return $"{title + ":",-17}{e.Name} {e.Quant}  ({e.Id}){(pick.Installed ? "  installed" : "")}";
             string size = pick.Installed ? $"{G(e.Size)} on disk" : $"{G(e.Size)} download";
-            yield return $"{"",-17}{size}, {est} {Recommender.Speed(pick.TokensPerSecond)} tok/s; {pick.FitText}";
+            yield return $"{"",-17}{size}, {est} {pick.SpeedText}; {pick.FitText}";
             if (pick.Installed && installed?.GetValueOrDefault(e.Id) is { } path)
             {
                 yield return $"{"",-17}{path}";
@@ -231,6 +231,11 @@ internal static class ModelCommands
             yield return note;
         }
         yield return $"Speeds are {(rec.Rough ? "rough " : "")}estimates of decode at a short context on this PC, not measurements.";
+        if (rec.All.Any(e => e.Error is null && Recommender.SpeculativeSpeed(e.TokensPerSecond, e.SpeculativeTokensPerSecond) is not null) ||
+            rec.Untracked.Any(u => u.Error is null && Recommender.SpeculativeSpeed(u.TokensPerSecond, u.SpeculativeTokensPerSecond) is not null))
+        {
+            yield return Recommender.SpeculationNote;
+        }
         yield return "";
         IEnumerable<Estimate> rows = all ? rec.All : rec.All.Where(e => e.Error is null && e.Counted >= Recommender.FloorTokensPerSecond);
         var table = rows.ToList();
@@ -245,7 +250,7 @@ internal static class ModelCommands
                 : e.Counted < Recommender.FloorTokensPerSecond ? "too slow here"
                 : "";
             yield return $"{e.Entry.Id.PadRight(idWidth)} {e.Entry.Name,-18} {e.Entry.Quant,-7} {G(e.Entry.Size),8} " +
-                         $"{(e.Error is null ? Recommender.Speed(e.TokensPerSecond) : "-"),10}  {e.FitLabel,-17} {status}".TrimEnd();
+                         $"{(e.Error is null ? Recommender.ShortSpeed(e.TokensPerSecond, e.SpeculativeTokensPerSecond) : "-"),10}  {e.FitLabel,-17} {status}".TrimEnd();
         }
         if (hidden > 0)
         {
@@ -259,7 +264,7 @@ internal static class ModelCommands
             yield return $"{"Model",-45} {"Size",8} {"Est. tok/s",10}  {"Fit",-17} Path";
             foreach (LocalEstimate u in rec.Untracked)
             {
-                string speed = u.Error is null ? Recommender.Speed(u.TokensPerSecond) : "-";
+                string speed = u.Error is null ? Recommender.ShortSpeed(u.TokensPerSecond, u.SpeculativeTokensPerSecond) : "-";
                 string where = u.Error is null ? u.Model.Path : $"{u.Model.Path} (cannot plan: {u.Error})";
                 if (u.Model.NameTwin is { } twin)
                 {
