@@ -41,26 +41,13 @@ public static class ModelBuilder
         /// <summary>Speculative decoding: whether the MTP draft head is built.</summary>
         public SpeculativeOptions Speculative { get; init; } = new();
 
-        /// <summary><paramref name="placement"/> with DLLM_DML_ATTENTION (mode "auto" / "on" / "off", and a minimum key
-        /// count when it was a number) applied when the options leave the mode at auto: an explicit mode wins.</summary>
-        public static TuningOptions WithEnvironment(TuningOptions placement, (string? Mode, int MinKeys) env) =>
-            env.Mode is null || placement.DmlAttention != DmlAttentionMode.Auto
-                ? placement
-                : placement with
-                {
-                    DmlAttention = Enum.Parse<DmlAttentionMode>(env.Mode, ignoreCase: true),
-                    DmlAttentionMinKeys = env.MinKeys > 0 ? env.MinKeys : placement.DmlAttentionMinKeys,
-                };
-
-        /// <summary><paramref name="placement"/> with the DLLM_PREFILL_STREAM_MIN_TOKENS override (when &gt; 0).</summary>
-        public static TuningOptions WithStreamEnvironment(TuningOptions placement, int minTokens) =>
-            minTokens > 0 ? placement with { PrefillStreamMinTokens = minTokens } : placement;
-
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
         /// runs) unless DirectML attention is off, with descriptors for its binding sets.</summary>
         public GpuDeviceOptions DeviceOptions(ModelConfig config) => new()
         {
             AdapterIndex = AdapterIndex,
+            FramesInFlight = Tuning.GpuFrames,
+            FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
             EnableDirectML = Tuning.DmlAttention != DmlAttentionMode.Off,
             DirectMLOptional = true,
             DmlDescriptorCapacity = Tuning.DmlAttention != DmlAttentionMode.Off
@@ -101,16 +88,15 @@ public static class ModelBuilder
             MaxBatch = MaxBatch,
         };
 
-        /// <summary>The engine's mapping: context clamped to [16, the model's training context], threads resolved,
-        /// DLLM_DML_ATTENTION applied over the DirectML attention options.</summary>
+        /// <summary>The engine's mapping: context clamped to [16, the model's training context], threads and the
+        /// prefill batch resolved.</summary>
         public static Options From(EngineOptions options, ModelConfig config, Action<string>? log) => new()
         {
-            Tuning = WithStreamEnvironment(WithEnvironment(options.Tuning, EnvKnobs.DmlAttention),
-                EnvKnobs.PrefillStreamMinTokens),
+            Tuning = options.Tuning,
             AdapterIndex = options.AdapterIndex,
             Sessions = options.Sessions,
             ContextSize = Math.Clamp(options.ContextSize, 16, config.ContextLength),
-            MaxBatch = options.BatchSize,
+            MaxBatch = options.Tuning.PrefillBatch ?? TuningOptions.DefaultPrefillBatch,
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
             Log = log,
             Speculative = options.Speculative,
@@ -293,8 +279,12 @@ public static class ModelBuilder
 
             gpu = new GpuBackend(device, config, options.MaxBatch, arch.GpuScratch(config), hog)
             {
-                Attention = options.Tuning.Attention,
+                Attention = po.Attention,
+                DecodeLayersPerSubmit = po.GpuLayersPerSubmit,
+                FuseHyperConnections = po.HcFused,
             };
+            gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
+            gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? GpuKernels.DefaultComputeUnits;
             hog = null; // owned by the backend now
             if (placement.DmlAttention)
             {
@@ -309,7 +299,7 @@ public static class ModelBuilder
             int n = placement.GpuLayers;
             if (config.IsMoe && placement.ExpertSource == ExpertSource.Arena)
             {
-                store = CreateStore(file, config, placement, po.Prefetch, cpu, log);
+                store = CreateStore(file, config, placement, po, cpu, log);
             }
             if (config.IsMoe)
             {
@@ -320,6 +310,7 @@ public static class ModelBuilder
                     PrefillCacheSlots = placement.PrefillExpertSlots,
                     DecodeMissPolicy = po.DecodeMissPolicy,
                     PrefillMissPolicy = po.PrefillMissPolicy,
+                    PerLayerCache = po.ExpertPerLayer,
                 }, n, store, store?.RouterInput ?? arch.CreateRouterInput(file, config));
             }
             // Same request list as the planner's arena simulation, so chunks are sized the way it assumed.
@@ -351,8 +342,9 @@ public static class ModelBuilder
             // Wait for the weight uploads before the first forward (and to surface errors here).
             device.Flush("load");
             (ulong usage, ulong budget, _) = device.VideoMemory();
-            governor = new MemoryGovernor(new WindowsMemoryProbe(device), new MemoryPolicy
+            governor = new MemoryGovernor(new WindowsMemoryProbe(device, kmt: po.Kmt), new MemoryPolicy
             {
+                Enabled = po.MemoryGovernor,
                 PhysicalFreeFloor = Math.Min(report.Hardware.VramMargin, 512UL << 20),
             }, log);
             MemorySnapshot loaded = governor.Status().Snapshot;
@@ -542,7 +534,7 @@ public static class ModelBuilder
             }
             PlacementPlan plan = PlanCpu(file, options).Plan;
             return plan.ExpertSource == ExpertSource.Arena
-                ? CreateStore(file, config, plan, options.Tuning.Prefetch, cpu, log)
+                ? CreateStore(file, config, plan, options.Tuning, cpu, log)
                 : null;
         }, options.Tuning.Cpu, options.Tuning.Attention, options.Speculative, log);
     }
@@ -609,13 +601,15 @@ public static class ModelBuilder
 
     /// <summary>The host expert arena of a plan whose expert source is the arena, its lookahead predicting with the
     /// architecture's router input.</summary>
-    public static ExpertStore CreateStore(GgufFile file, ModelConfig config, PlacementPlan plan, PrefetchMode prefetch,
+    internal static ExpertStore CreateStore(GgufFile file, ModelConfig config, PlacementPlan plan, TuningOptions tuning,
         CpuBackend cpu, Action<string> log)
     {
+        PrefetchMode prefetch = tuning.Prefetch;
         var store = new ExpertStore(file, config, new ExpertStoreOptions
         {
             Slots = plan.ArenaSlots,
             Prefetch = prefetch,
+            Unbuffered = tuning.ExpertIoUnbuffered,
             // Uncalibrated: unknown (0), so auto prefetch stays off with a note instead of judging a default rate.
             SsdBandwidth = plan.CostModel.SsdCalibrated ? plan.CostModel.SsdRandomBandwidth : 0,
             Log = log,

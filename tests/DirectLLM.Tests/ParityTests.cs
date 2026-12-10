@@ -62,10 +62,9 @@ public class ParityTests(ITestOutputHelper output)
         var options = new EngineOptions
         {
             ContextSize = ctx,
-            BatchSize = ctx,
             Backend = backend,
             Log = output.WriteLine,
-            Tuning = new TuningOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers },
+            Tuning = new TuningOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers, PrefillBatch = ctx },
         };
         using Engine engine = Engine.Load(model, configure?.Invoke(options) ?? options);
         if (backend == ComputeBackend.Gpu)

@@ -37,17 +37,13 @@ public abstract class SessionModelFixture : IDisposable
         _engine = new(() => Engine.Load(path,
             new EngineOptions
             {
-                Tuning = new TuningOptions
-                {
-                    DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu,
-                },
                 ContextSize = contextSize,
-                BatchSize = batch,
                 Backend = backend,
                 // The MTP draft head where the model has one: generation speculates (exactly, see
                 // SpeculativeGreedyMatchesPlain), and a test can turn it off per generation.
                 Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = SpeculativeOptions.MaxDepth },
                 Log = _ => { },
+                Tuning = new TuningOptions { DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu, PrefillBatch = batch },
             }));
     }
 

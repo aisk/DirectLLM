@@ -1,8 +1,8 @@
 namespace DirectLLM.Cpu;
 
-/// <summary>Per-backend switches of the CPU kernels (one instance per <see cref="CpuBackend"/>, defaulted from
-/// <see cref="EnvKnobs"/>). Each fast path has a reference path that tests compare it with bit for bit. ISA gates
-/// (<see cref="VecDot.UseAvx2"/>) stay process-wide.</summary>
+/// <summary>Per-backend switches of the CPU kernels (one instance per <see cref="CpuBackend"/>). Each fast path has
+/// a reference path that tests compare it with bit for bit. ISA gates (<see cref="VecDot.UseAvx2"/>) stay
+/// process-wide.</summary>
 public sealed record CpuTuning
 {
     public static CpuTuning Default { get; } = new();
@@ -22,6 +22,6 @@ public sealed record CpuTuning
     public bool ExpertDecodePath { get; init; } = true;
 
     /// <summary>Idle threads prefetch the weights of the next decode step (<see cref="CpuBackend.PrefetchNext"/>,
-    /// <see cref="ExpertWarmer"/>; DLLM_CPU_PREFETCH=0 turns it off).</summary>
-    public bool IdlePrefetch { get; init; } = EnvKnobs.CpuPrefetch;
+    /// <see cref="ExpertWarmer"/>; debug key cpu-warm).</summary>
+    public bool IdlePrefetch { get; init; } = true;
 }

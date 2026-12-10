@@ -70,11 +70,68 @@ public sealed record TuningOptions
     /// batch from the cost model.</summary>
     public int PrefillStreamMinTokens { get; init; }
 
+    /// <summary>Tokens per forward step during prefill (null = <see cref="DefaultPrefillBatch"/>).</summary>
+    public int? PrefillBatch { get; init; }
+
+    /// <summary>The prefill batch when none is forced.</summary>
+    public const int DefaultPrefillBatch = 256;
+
+    /// <summary>Per-layer (true) or global (false) LRU partitions of the VRAM expert cache (null = automatic).</summary>
+    public bool? ExpertPerLayer { get; init; }
+
+    /// <summary>Expert arena SSD reads bypass the OS page cache (false: buffered reads).</summary>
+    public bool ExpertIoUnbuffered { get; init; } = true;
+
+    /// <summary>Command allocators in flight (<see cref="GpuDeviceOptions.FramesInFlight"/>).</summary>
+    public int GpuFrames { get; init; } = 8;
+
+    /// <summary>Microseconds to spin on a frame fence before blocking (<see cref="GpuDeviceOptions.FrameSpinMicroseconds"/>).</summary>
+    public long GpuFrameSpinMicroseconds { get; init; } = 500;
+
+    /// <summary>Layers recorded per GPU submission for batches under <see cref="GpuBackend.LayerSubmitMinTokens"/>
+    /// tokens.</summary>
+    public int GpuLayersPerSubmit { get; init; } = 4;
+
+    /// <summary>Compute units the GEMM tile choice assumes (null = known for the adapter, else
+    /// <see cref="GpuKernels.DefaultComputeUnits"/>).</summary>
+    public int? GpuComputeUnits { get; init; }
+
+    /// <summary>Section timing (<see cref="CpuProfiler"/>); with <see cref="ProfileMode.All"/> also per-kernel GPU
+    /// regions, whose barriers serialize the GPU.</summary>
+    public ProfileMode Profile { get; init; } = ProfileMode.Off;
+
+    /// <summary><c>dllm run</c>: print the hidden-state checksums of every block.</summary>
+    public bool Trace { get; init; }
+
+    /// <summary><c>dllm run -p</c>: print the top N candidates after the prompt (0 = off).</summary>
+    public int ShowTop { get; init; }
+
+    /// <summary>The memory governor acts at step boundaries (reporting stays on either way).</summary>
+    public bool MemoryGovernor { get; init; } = true;
+
+    /// <summary>Read D3DKMTQueryStatistics (undocumented; used only after its layout check passes).</summary>
+    public bool Kmt { get; init; } = true;
+
+    /// <summary>Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches.</summary>
+    public bool HcFused { get; init; } = true;
+
     /// <summary>The CPU kernels' fast-path switches.</summary>
     public CpuTuning Cpu { get; init; } = CpuTuning.Default;
 
     /// <summary>The attention switches the CPU and GPU layers share (fp16 query rounding, dense QSA).</summary>
     public AttentionTuning Attention { get; init; } = AttentionTuning.Default;
+}
+
+/// <summary>What <see cref="TuningOptions.Profile"/> times.</summary>
+public enum ProfileMode
+{
+    Off,
+
+    /// <summary>CPU sections only.</summary>
+    Cpu,
+
+    /// <summary>CPU sections and per-kernel GPU regions.</summary>
+    All,
 }
 
 /// <summary>Whether prefill batches of a partial offload's CPU layers stream those layers' weights to the GPU.</summary>

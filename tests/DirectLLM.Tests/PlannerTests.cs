@@ -171,7 +171,6 @@ public class PlannerTests
         StreamCostModel forced = PlacementSolver.StreamCost(inv, Measured, new TuningOptions { PrefillStream = PrefillStreamMode.On }, 20);
         Assert.True(forced.Streams(2, 0));
         Assert.False(forced.Streams(1, 0));
-        Assert.Equal(7, ModelBuilder.Options.WithStreamEnvironment(new TuningOptions(), 7).PrefillStreamMinTokens);
     }
 
     /// <summary>--experts cpu keeps the decode experts on the CPU and gives prefill the VRAM that is left as slots,
@@ -367,7 +366,7 @@ public class PlannerTests
         {
             var e = Assert.Throws<ArgumentOutOfRangeException>(() =>
                 PlacementSolver.Solve(inv, Machine(15.2), Ctx4K with { Tuning = Ctx4K.Tuning with { MaxExpertSlots = slots } }));
-            Assert.Contains("--expert-slots", e.Message);
+            Assert.Contains("expert-slots=", e.Message);
         }
         // With the experts on the CPU anyway the cap does not matter.
         Assert.Equal(ExpertMode.Cpu, PlacementSolver.Solve(inv, Machine(15.2),
@@ -501,22 +500,6 @@ public class PlannerTests
     }
 
     [Fact]
-    public void EnvironmentSetsTheDmlAttentionModeOnlyWhenTheOptionsLeaveItAuto()
-    {
-        var p = new TuningOptions();
-        Assert.Same(p, ModelBuilder.Options.WithEnvironment(p, (null, 0)));
-        TuningOptions on = ModelBuilder.Options.WithEnvironment(p, ("on", 2048));
-        Assert.Equal(DmlAttentionMode.On, on.DmlAttention);
-        Assert.Equal(2048, on.DmlAttentionMinKeys);
-        TuningOptions off = ModelBuilder.Options.WithEnvironment(p, ("off", 0));
-        Assert.Equal(DmlAttentionMode.Off, off.DmlAttention);
-        Assert.Equal(DmlAttention.DefaultMinKeys, off.DmlAttentionMinKeys);
-        // An explicit mode (the command line) wins over the variable.
-        var explicitOff = new TuningOptions { DmlAttention = DmlAttentionMode.Off };
-        Assert.Same(explicitOff, ModelBuilder.Options.WithEnvironment(explicitOff, ("on", 2048)));
-    }
-
-    [Fact]
     public void LoadWarningsFlagOverBudgetUsage()
     {
         (string, ulong)[] made = [("a", 10), ("b", 20)];
@@ -627,7 +610,8 @@ public class PlannerTests
         Assert.Equal(4L << 30, ByteSize.Parse("4G"));
         Assert.Equal(512L << 20, ByteSize.Parse("512M"));
         Assert.Equal(3L << 29, ByteSize.Parse("1.5GiB"));
-        Assert.Equal(2L << 30, ByteSize.Parse("2"));
+        Assert.Equal(0, ByteSize.Parse("0"));
+        Assert.Throws<ArgumentException>(() => ByteSize.Parse("2")); // the unit is required
         Assert.Equal(0, ByteSize.Parse(null));
         Assert.Throws<ArgumentException>(() => ByteSize.Parse("lots"));
     }
@@ -641,7 +625,7 @@ public class EnginePlanTests
     public void CpuPlanMatchesTheCpuLoad()
     {
         TestModels.Require(TestModels.Qwen3_06B);
-        var options = new EngineOptions { ContextSize = 512, BatchSize = 128, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 0 } };
+        var options = new EngineOptions { ContextSize = 512, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 0, PrefillBatch = 128 } };
         PlanReport report = Engine.Plan(TestModels.Qwen3_06B, options);
         using Engine engine = Engine.Load(TestModels.Qwen3_06B, options);
         Assert.Equal(ComputeBackend.Cpu, engine.Backend);
@@ -664,7 +648,7 @@ public class GpuEnginePlanTests(GpuFixture gpu)
     {
         gpu.Require();
         TestModels.Require(TestModels.Qwen3_06B);
-        var options = new EngineOptions { ContextSize = 512, BatchSize = 128, Log = _ => { } };
+        var options = new EngineOptions { ContextSize = 512, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 128 } };
         PlacementPlan planned = Engine.Plan(TestModels.Qwen3_06B, options).Plan;
         using Engine engine = Engine.Load(TestModels.Qwen3_06B, options);
         Assert.Equal(ComputeBackend.Gpu, engine.Backend);

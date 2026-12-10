@@ -88,17 +88,6 @@ public class DmlAttentionShapeTests
             }
         }
     }
-
-    [Fact]
-    public void EnvironmentOverrideParses()
-    {
-        Assert.Equal(("on", 2048), EnvKnobs.ParseDmlAttention("2048"));
-        Assert.Equal(("off", 0), EnvKnobs.ParseDmlAttention("0"));
-        Assert.Equal(("off", 0), EnvKnobs.ParseDmlAttention("OFF"));
-        Assert.Equal(("auto", 0), EnvKnobs.ParseDmlAttention("auto"));
-        Assert.Equal(((string?)null, 0), EnvKnobs.ParseDmlAttention(null));
-        Assert.Equal(((string?)null, 0), EnvKnobs.ParseDmlAttention("maybe"));
-    }
 }
 
 /// <summary>DirectML prefill attention against the own kernel on random data: key counts straddling the threshold

@@ -176,7 +176,7 @@ public sealed record PlacementPlan
                          $"faster ({StreamReason}); batches at position 0: {From(at0)}, at 2048: {From(at2k)}");
             s.AppendLine($"  ms per CPU layer, streamed vs CPU, at position 0: {StreamDecisions(0)}; at 2048: {StreamDecisions(2048)}");
             s.AppendLine($"  stream cost model: {sc}" + (sc.MinTokensOverride > 0
-                ? $" (DLLM_PREFILL_STREAM_MIN_TOKENS={sc.MinTokensOverride} overrides it)" : sc.Force ? " (forced on)" : ""));
+                ? $" (prefill-stream-min-tokens={sc.MinTokensOverride} overrides it)" : sc.Force ? " (forced on)" : ""));
             s.AppendLine($"  host memory: {M(StreamHostBytes)} (staging ring + K/V readback)");
         }
         s.AppendLine($"RAM (mmap page cache): {M(RamBytes - (ExpertSource == ExpertSource.Arena ? HostExpertBytes : 0))} " +

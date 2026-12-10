@@ -29,8 +29,8 @@ public sealed record MemoryPolicy
     /// probe: the next allocation of any process will push something out.</summary>
     public ulong PhysicalFreeFloor { get; init; } = 512UL << 20;
 
-    /// <summary>Whether the governor acts at all (DLLM_MEMORY_GOVERNOR); reporting works either way.</summary>
-    public bool Enabled { get; init; } = EnvKnobs.MemoryGovernor;
+    /// <summary>Whether the governor acts at all (debug key memory-governor); reporting works either way.</summary>
+    public bool Enabled { get; init; } = true;
 
     /// <summary>A probe and its reason, or none (null).</summary>
     public string? Decide(MemorySnapshot now, MemorySnapshot best, TimeSpan sinceVerify)

@@ -46,7 +46,7 @@ public sealed record ExpertStoreOptions
     public int MaxReadBytes { get; init; } = 8 << 20;
 
     /// <summary>Bypass the OS page cache (falls back to buffered reads with a warning if refused).</summary>
-    public bool Unbuffered { get; init; } = EnvKnobs.ExpertIoUnbuffered;
+    public bool Unbuffered { get; init; } = true;
 
     public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
 
@@ -200,7 +200,7 @@ public sealed unsafe class ExpertStore : IDisposable
         if (options.Prefetch == PrefetchMode.Auto && options.SsdBandwidth <= 0)
         {
             _log("note: prefetch auto stays off: the SSD holding the model is not calibrated " +
-                 "(dllm calibrate -m <model> measures it; --prefetch on forces it)");
+                 "(dllm calibrate -m <model> measures it; --debug ssd-prefetch=on forces it)");
         }
     }
 

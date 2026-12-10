@@ -48,7 +48,6 @@ public class CliParseTests
 
     [Theory]
     [InlineData("run -m model.gguf --raw")]
-    [InlineData("run -m model.gguf --show-top 5")]
     [InlineData("run -m model.gguf -p hi -n 0")]
     [InlineData("run -m model.gguf -p hi --reasoning-effort medium")]
     public void RunRejectsInvalidCombinations(string line) => Assert.NotEmpty(Parse(line).Errors);
@@ -65,7 +64,61 @@ public class CliParseTests
     [InlineData("run -m model.gguf -p hi --frequency-penalty 0.5")]
     [InlineData("run -m model.gguf -p hi -s 1")]
     [InlineData("serve -m model.gguf -a name")]
+    [InlineData("run -m model.gguf -p hi --show-top 5")]
+    [InlineData("run -m model.gguf -p hi --gpu-layers 3")]
+    [InlineData("run -m model.gguf -p hi --hog 4")]
+    [InlineData("run -m model.gguf -p hi --experts cpu")]
+    [InlineData("run -m model.gguf -p hi --expert-slots 900")]
+    [InlineData("run -m model.gguf -p hi --miss upload")]
+    [InlineData("run -m model.gguf -p hi --prefill-miss cpu")]
+    [InlineData("run -m model.gguf -p hi --ram-budget 4G")]
+    [InlineData("run -m model.gguf -p hi --expert-source arena")]
+    [InlineData("run -m model.gguf -p hi --prefetch on")]
+    [InlineData("run -m model.gguf -p hi --dml-attention off")]
+    [InlineData("run -m model.gguf -p hi --prefill-stream on")]
+    [InlineData("run -m model.gguf -p hi -b 512")]
+    [InlineData("plan -m model.gguf --batch 512")]
     public void RemovedCommandsAndFlagsAreErrors(string line) => Assert.NotEmpty(Parse(line).Errors);
+
+    [Fact]
+    public void DebugKeysFillTheTuningOptions()
+    {
+        ParseResult r = Parse("run -m model.gguf -p hi --debug gpu-layers=3 --debug trace --debug hog-vram=2G --debug prefill-batch=128");
+        Assert.Empty(r.Errors);
+        TuningOptions t = CliOptions.ToEngineOptions(r).Tuning;
+        Assert.Equal(3, t.GpuLayers);
+        Assert.True(t.Trace);
+        Assert.Equal(2L << 30, t.VramHog);
+        Assert.Equal(128, t.PrefillBatch);
+        Assert.Empty(Parse("serve -m model.gguf --debug experts=cpu").Errors);
+        Assert.Empty(Parse("plan -m model.gguf --debug dml-attention=off").Errors);
+        Assert.Empty(Parse("dev parity -m model.gguf --kl-base f --debug expert-arena=8G").Errors);
+        Assert.Empty(Parse("dev keys").Errors);
+    }
+
+    [Theory]
+    [InlineData("run -m model.gguf -p hi --debug no-such-key=1")]
+    [InlineData("run -m model.gguf -p hi --debug gpu-layers=lots")]
+    [InlineData("run -m model.gguf -p hi --debug hog-vram=8")]
+    [InlineData("run -m model.gguf -p hi --debug")]
+    public void BadDebugKeysAreParseErrors(string line) => Assert.NotEmpty(Parse(line).Errors);
+
+    [Fact]
+    public void TheDebugFlagWinsOverTheEnvironment()
+    {
+        string? old = Environment.GetEnvironmentVariable("DLLM_DEBUG");
+        Environment.SetEnvironmentVariable("DLLM_DEBUG", "gpu-layers=7,trace");
+        try
+        {
+            TuningOptions t = CliOptions.Tuning(["gpu-layers=2"]);
+            Assert.Equal(2, t.GpuLayers);
+            Assert.True(t.Trace);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DLLM_DEBUG", old);
+        }
+    }
 
     [Fact]
     public void DevToolsLiveInTheHiddenDevGroup()

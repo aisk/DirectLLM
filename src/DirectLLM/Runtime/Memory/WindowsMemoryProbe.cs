@@ -21,7 +21,8 @@ public sealed class WindowsMemoryProbe : IMemoryProbe
     /// <param name="device">The device whose adapter and process statistics are read (null = RAM only).</param>
     /// <param name="background">Collect PDH on a timer (a long-lived probe); false reads it once, at creation
     /// (planning).</param>
-    public WindowsMemoryProbe(GpuDevice? device, bool background = true)
+    /// <param name="kmt">Read D3DKMTQueryStatistics (undocumented; used only after its layout check passes).</param>
+    public WindowsMemoryProbe(GpuDevice? device, bool background = true, bool kmt = true)
     {
         _device = device;
         var sources = new List<string> { "RAM" };
@@ -30,7 +31,7 @@ public sealed class WindowsMemoryProbe : IMemoryProbe
             sources.Add("DXGI");
             _pdh = PdhGpuCounters.TryCreate(device.AdapterLuid, background, out string? pdhWhy);
             sources.Add(_pdh is not null ? "PDH" : $"no PDH ({pdhWhy})");
-            if (EnvKnobs.Kmt)
+            if (kmt)
             {
                 _kmt = KmtStatistics.TryCreate(device.AdapterLuid, () =>
                 {
@@ -41,7 +42,7 @@ public sealed class WindowsMemoryProbe : IMemoryProbe
             }
             else
             {
-                sources.Add("no D3DKMT (DLLM_KMT=0)");
+                sources.Add("no D3DKMT (debug key kmt=off)");
             }
         }
         Sources = string.Join(", ", sources);

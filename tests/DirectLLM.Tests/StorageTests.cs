@@ -1067,7 +1067,6 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         using Engine engine = Engine.Load(TestModels.Qwen3_30B_A3B, new EngineOptions
         {
             ContextSize = 256,
-            BatchSize = 64,
             Backend = ComputeBackend.Gpu,
             Log = s =>
             {
@@ -1076,7 +1075,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
                     logs.Add(s);
                 }
             },
-            Tuning = new TuningOptions { GpuLayers = 8, ExpertArena = 4L << 30 },
+            Tuning = new TuningOptions { GpuLayers = 8, ExpertArena = 4L << 30, PrefillBatch = 64 },
         });
         ExpertStore before = engine.Model.Owned.OfType<ExpertStore>().Single();
         output.WriteLine(engine.DeviceSummary);

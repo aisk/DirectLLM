@@ -14,7 +14,6 @@ internal static class RunCommand
     public static readonly Option<string?> Prompt = new("--prompt", "-p") { Description = "Answer this prompt and exit (default: interactive chat)" };
     public static readonly Option<string?> System = new("--system") { Description = "System prompt" };
     public static readonly Option<bool> Raw = new("--raw") { Description = "Complete the prompt as plain text, without the chat template (needs -p)" };
-    public static readonly Option<int> ShowTop = new("--show-top") { Description = "Print the top N candidates after the prompt (debug; needs -p)" };
     public static readonly Option<string?> ShowThinking = new("--show-thinking") { Description = "Reasoning display: full (grey), summary (one line) or none (default: full on a terminal, none when -p output is redirected)" };
     public static readonly Option<bool> Verbose = new("--verbose", "-v") { Description = "Print the placement, upload and memory details while loading and after a -p reply" };
 
@@ -29,23 +28,28 @@ internal static class RunCommand
     {
         var cmd = new Command("run", "Generate from a prompt (-p), or chat interactively (/help lists the chat commands)")
         {
-            CliOptions.Model, Prompt, System, Raw, CliOptions.MaxTokens, ShowTop, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx, CliOptions.Batch,
+            CliOptions.Model, Prompt, System, Raw, CliOptions.MaxTokens, ShowThinking, Verbose, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithDeviceOptions(cmd);
         cmd.Validators.Add(r =>
         {
-            if (r.GetValue(Prompt) is null && (r.GetValue(Raw) || r.GetValue(ShowTop) > 0))
+            if (r.GetValue(Prompt) is null && r.GetValue(Raw))
             {
-                r.AddError("--raw and --show-top need a prompt (-p)");
+                r.AddError("--raw needs a prompt (-p)");
             }
         });
         cmd.SetAction((r, ct) =>
         {
             bool verbose = r.GetValue(Verbose);
+            TuningOptions tuning = CliOptions.ToTuning(r);
+            if (tuning.Profile != ProfileMode.Off)
+            {
+                CpuProfiler.Enabled = true;
+            }
             using Engine engine = verbose ? CommandSupport.LoadEngine(r) : CommandSupport.LoadEngineQuietly(r);
             using Session session = engine.CreateSession();
-            if (EnvKnobs.Trace)
+            if (tuning.Trace)
             {
                 engine.Model.Trace = (name, h) =>
                 {
@@ -129,7 +133,7 @@ internal static class RunCommand
             tokens = session.BuildChatPrompt(messages, effort);
         }
         SamplingOptions sampling = Sampling(r, engine, !raw && effort.Thinks());
-        if (r.GetValue(ShowTop) is int top and > 0)
+        if (CliOptions.ToTuning(r).ShowTop is int top and > 0)
         {
             float[] logits = session.Sync(tokens, out _, ct);
             double[] lp = LogitsParity.LogSoftmax(logits);

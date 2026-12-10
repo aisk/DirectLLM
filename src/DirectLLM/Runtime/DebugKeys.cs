@@ -1,0 +1,166 @@
+using System.Globalization;
+using DirectLLM.Gpu;
+using DirectLLM.Storage;
+
+namespace DirectLLM.Runtime;
+
+/// <summary>The debug keys: one table (name, values, default, effect) that fills <see cref="TuningOptions"/> from
+/// <c>key=value</c> assignments. <c>dllm --debug key=value</c> (repeatable) and <c>DLLM_DEBUG=key=value,key=value</c>
+/// go through it (the flag wins), <c>dllm dev keys</c> prints it, and docs/reference.md copies it. A key forces a
+/// mechanism the planner or a measured default otherwise chooses; users state goals with the load options instead.
+/// A boolean key given without a value means on.</summary>
+public static class DebugKeys
+{
+    /// <summary>One key: its values as text, its default, what it does, and how it sets <see cref="TuningOptions"/>.</summary>
+    public sealed record Key(string Name, string Values, string Default, string Effect)
+    {
+        internal Func<TuningOptions, string, TuningOptions> Apply { get; init; } = (t, _) => t;
+
+        /// <summary>Whether the key may be given without a value (it then means on).</summary>
+        internal bool IsFlag { get; init; }
+    }
+
+    /// <summary>Every key, in the order the documentation lists them.</summary>
+    public static IReadOnlyList<Key> All { get; } =
+    [
+        new("gpu-layers", "auto / N", "auto", "layers on the GPU, from the first (0: CPU only); auto = as many as fit")
+            { Apply = (t, v) => t with { GpuLayers = Auto(v) ? null : Int(v, 0) } },
+        new("hog-vram", "size", "0", "occupy this much VRAM before planning and loading, to simulate a smaller card (it really holds the memory, so Windows demotes as on that card; --vram-limit only plans)")
+            { Apply = (t, v) => t with { VramHog = Size(v) } },
+        new("experts", "auto / resident / cache / cpu", "auto", "where the MoE experts of GPU layers live")
+            { Apply = (t, v) => t with { ExpertMode = Choice<ExpertMode?>(v, ("auto", null), ("resident", ExpertMode.Resident), ("cache", ExpertMode.Cache), ("cpu", ExpertMode.Cpu)) } },
+        new("expert-slots", "N", "0", "cap on VRAM expert cache slots (0 = as many as fit)")
+            { Apply = (t, v) => t with { MaxExpertSlots = Int(v, 0) } },
+        new("decode-miss", "cpu / upload", "cpu", "expert cache misses in decode: compute on the CPU or upload")
+            { Apply = (t, v) => t with { DecodeMissPolicy = Miss(v) } },
+        new("prefill-miss", "cpu / upload", "upload", "expert cache misses in prefill")
+            { Apply = (t, v) => t with { PrefillMissPolicy = Miss(v) } },
+        new("expert-source", "auto / mmap / arena", "auto", "host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads; auto uses the arena when the experts do not fit comfortably in free RAM")
+            { Apply = (t, v) => t with { ExpertSource = Choice(v, ("auto", ExpertSource.Auto), ("mmap", ExpertSource.Mmap), ("arena", ExpertSource.Arena)) } },
+        new("expert-arena", "size", "auto", "size of the RAM expert arena (selects the arena; simulates a machine with less RAM)")
+            { Apply = (t, v) => t with { ExpertArena = Auto(v) ? 0 : Size(v) } },
+        new("expert-lru", "auto / layer / global", "auto", "per-layer or global LRU partitions of the VRAM expert cache")
+            { Apply = (t, v) => t with { ExpertPerLayer = Choice<bool?>(v, ("auto", null), ("layer", true), ("global", false)) } },
+        new("expert-io", "unbuffered / buffered", "unbuffered", "expert arena SSD reads bypass the OS page cache, or go through it")
+            { Apply = (t, v) => t with { ExpertIoUnbuffered = Choice(v, ("unbuffered", true), ("buffered", false)) } },
+        new("ssd-prefetch", "auto / on / off", "auto", "read the next layer's predicted experts from the SSD into the arena ahead of decode; auto: on SSDs calibrated at 2 GB/s or more")
+            { Apply = (t, v) => t with { Prefetch = Choice(v, ("auto", PrefetchMode.Auto), ("on", PrefetchMode.On), ("off", PrefetchMode.Off)) } },
+        new("cpu-warm", "on / off", "on", "CPU decode: idle threads warm the CPU caches with the next step's weights and predicted experts")
+            { Apply = (t, v) => t with { Cpu = t.Cpu with { IdlePrefetch = Bool(v) } }, IsFlag = true },
+        new("dml-attention", "auto / on / off", "auto", "prefill attention over long contexts through DirectML; auto reserves its VRAM only when the plan has some to spare, on even at the cost of GPU layers")
+            { Apply = (t, v) => t with { DmlAttention = Choice(v, ("auto", DmlAttentionMode.Auto), ("on", DmlAttentionMode.On), ("off", DmlAttentionMode.Off)) } },
+        new("dml-attention-min-keys", "N", DmlAttention.DefaultMinKeys.ToString(CultureInfo.InvariantCulture), "smallest key count (pos0 + n) of a prefill batch that uses DirectML attention")
+            { Apply = (t, v) => t with { DmlAttentionMinKeys = Int(v, 1) } },
+        new("prefill-stream", "auto / on / off", "auto", "prefill of a partial offload's CPU layers on the GPU, streaming their weights; auto when the cost model says it pays")
+            { Apply = (t, v) => t with { PrefillStream = Choice(v, ("auto", PrefillStreamMode.Auto), ("on", PrefillStreamMode.On), ("off", PrefillStreamMode.Off)) } },
+        new("prefill-stream-min-tokens", "N", "0", "stream exactly the prefill batches of at least N tokens instead of the cost decision (0 = the cost decision)")
+            { Apply = (t, v) => t with { PrefillStreamMinTokens = Int(v, 0) } },
+        new("prefill-batch", "auto / N", "auto", "tokens per prefill step")
+            { Apply = (t, v) => t with { PrefillBatch = Auto(v) ? null : Int(v, 1) } },
+        new("gpu-frames", "N", "8", "GPU command allocators in flight (at least 2)")
+            { Apply = (t, v) => t with { GpuFrames = Int(v, 2) } },
+        new("gpu-frame-spin-us", "N", "500", "microseconds to spin on a frame fence before blocking")
+            { Apply = (t, v) => t with { GpuFrameSpinMicroseconds = Int(v, 0) } },
+        new("gpu-layers-per-submit", "N", "4", "layers recorded per GPU submission for batches under 16 tokens")
+            { Apply = (t, v) => t with { GpuLayersPerSubmit = Int(v, 1) } },
+        new("gpu-compute-units", "auto / N", "auto", "compute units (AMD CUs, NVIDIA SMs) the GEMM tile choice assumes; auto: known for the adapter, else 60")
+            { Apply = (t, v) => t with { GpuComputeUnits = Auto(v) ? null : Int(v, 1) } },
+        new("profile", "off / cpu / all", "off", "dllm run: section timing after the reply; all adds per-kernel GPU regions (their barriers serialize the GPU)")
+            { Apply = (t, v) => t with { Profile = Flag(v) is { } on ? (on ? ProfileMode.All : ProfileMode.Off) : Choice(v, ("cpu", ProfileMode.Cpu), ("all", ProfileMode.All)) }, IsFlag = true },
+        new("trace", "on / off", "off", "dllm run: print the hidden-state checksums of every block")
+            { Apply = (t, v) => t with { Trace = Bool(v) }, IsFlag = true },
+        new("show-top", "N", "0", "dllm run -p: print the top N candidates after the prompt")
+            { Apply = (t, v) => t with { ShowTop = Int(v, 0) } },
+        new("memory-governor", "on / off", "on", "the memory governor's checks at step boundaries (drops expert-cache pages found in system memory); reporting stays on")
+            { Apply = (t, v) => t with { MemoryGovernor = Bool(v) }, IsFlag = true },
+        new("kmt", "on / off", "on", "read D3DKMTQueryStatistics (undocumented; used only after its layout check passes)")
+            { Apply = (t, v) => t with { Kmt = Bool(v) }, IsFlag = true },
+        new("hc-fused", "on / off", "on", "Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches")
+            { Apply = (t, v) => t with { HcFused = Bool(v) }, IsFlag = true },
+    ];
+
+    /// <summary><paramref name="tuning"/> with one <c>key=value</c> assignment applied. Throws
+    /// <see cref="ArgumentException"/> for an unknown key or a value the key does not take.</summary>
+    public static TuningOptions Apply(TuningOptions tuning, string assignment)
+    {
+        int eq = assignment.IndexOf('=');
+        string name = (eq < 0 ? assignment : assignment[..eq]).Trim().ToLowerInvariant();
+        string? value = eq < 0 ? null : assignment[(eq + 1)..].Trim();
+        Key key = All.FirstOrDefault(k => k.Name == name)
+                  ?? throw new ArgumentException($"unknown debug key '{name}' (dllm dev keys lists them)");
+        if (value is null or "")
+        {
+            if (!key.IsFlag)
+            {
+                throw new ArgumentException($"debug key {key.Name} needs a value: {key.Name}={key.Values.Replace(" / ", "|")}");
+            }
+            value = "on";
+        }
+        try
+        {
+            return key.Apply(tuning, value.ToLowerInvariant());
+        }
+        catch (FormatException e)
+        {
+            throw new ArgumentException($"debug key {key.Name}: {e.Message}; expected {key.Values}");
+        }
+    }
+
+    /// <summary><paramref name="tuning"/> (default: a new one) with every assignment applied in order (a later one
+    /// wins).</summary>
+    public static TuningOptions Apply(IEnumerable<string> assignments, TuningOptions? tuning = null)
+    {
+        TuningOptions t = tuning ?? new TuningOptions();
+        foreach (string a in assignments)
+        {
+            t = Apply(t, a);
+        }
+        return t;
+    }
+
+    /// <summary>The assignments of a <c>DLLM_DEBUG</c> value: comma-separated <c>key=value</c> pairs.</summary>
+    public static IEnumerable<string> Split(string? list) =>
+        (list ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static bool Auto(string v) => v == "auto";
+
+    private static bool? Flag(string v) => v switch
+    {
+        "on" or "true" or "1" or "yes" => true,
+        "off" or "false" or "0" or "no" => false,
+        _ => null,
+    };
+
+    private static bool Bool(string v) => Flag(v) ?? throw new FormatException($"'{v}' is not on or off");
+
+    private static int Int(string v, int min) =>
+        int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n >= min
+            ? n
+            : throw new FormatException($"'{v}' is not a whole number of at least {min}");
+
+    private static long Size(string v)
+    {
+        try
+        {
+            return ByteSize.Parse(v);
+        }
+        catch (ArgumentException e)
+        {
+            throw new FormatException(e.Message);
+        }
+    }
+
+    private static ExpertMissPolicy Miss(string v) => Choice(v, ("cpu", ExpertMissPolicy.Cpu), ("upload", ExpertMissPolicy.Upload));
+
+    private static T Choice<T>(string v, params (string Name, T Value)[] choices)
+    {
+        foreach ((string name, T value) in choices)
+        {
+            if (name == v)
+            {
+                return value;
+            }
+        }
+        throw new FormatException($"'{v}' is not one of {string.Join(", ", choices.Select(c => c.Name))}");
+    }
+}
