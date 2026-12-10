@@ -166,6 +166,15 @@ public interface IKvLayer : IDisposable
     void EndSpeculation()
     {
     }
+
+    /// <summary>Copies the state of positions [0, <paramref name="length"/>) to the host
+    /// (<see cref="KvLayerState"/>): K and V rows, a recurrent state with its checkpoints and speculation slots. A GPU
+    /// layer reads back what submitted work wrote: the caller submits the open list first.</summary>
+    KvLayerState Save(int length);
+
+    /// <summary>Replaces this (new) layer's state with <paramref name="state"/>, which a layer of the same kind and
+    /// shape saved on either device. A GPU layer uploads it: the caller submits the open list first.</summary>
+    void Load(KvLayerState state);
 }
 
 /// <summary>Shared state of a model (e.g. a device backend) that must be told when a forward pass ends with an

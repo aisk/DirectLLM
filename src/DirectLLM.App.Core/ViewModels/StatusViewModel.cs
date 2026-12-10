@@ -31,6 +31,8 @@ public static class MemoryEventText
                 $"DirectLLM took back {Size(e.Bytes)} of {unit}" + (e.Units > 0 ? $": {e.LiveUnits} of {e.Units} in use." : "."), false),
             MemoryEventKind.GrowFailed => new MemoryNotice("Memory is still short",
                 "DirectLLM could not take the memory back and will try again later.", false),
+            MemoryEventKind.Rebuild => new MemoryNotice("The model was reloaded",
+                $"DirectLLM now runs {e.LiveUnits} of {e.Units} layers on the GPU; the conversation was kept.", false),
             _ => new MemoryNotice("Memory warning", e.Message, true),
         };
     }

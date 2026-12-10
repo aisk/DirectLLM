@@ -170,14 +170,14 @@ internal static class DevCommand
         var gib = new Option<double>("--gib") { Description = "GiB of VRAM to hold" };
         var ramGib = new Option<double>("--ram-gib") { Description = "GiB of RAM to commit and touch (capped so 4 GiB stay available)" };
         var seconds = new Option<int>("--seconds") { Description = "Release after this many seconds (0 = until killed or Enter)" };
-        var cmd = new Command("hog", "Hold VRAM (at maximum residency priority) and/or RAM in this process (the other-process pressure test)")
+        var cmd = new Command("hog", "Hold VRAM (at maximum residency priority, used every 0.5 s so it stays resident) and/or RAM in this process (the other-process pressure test)")
         {
             CliOptions.Device, gib, ramGib, seconds,
         };
         cmd.SetAction(r =>
         {
             GpuDevice? device = null;
-            IDisposable? held = null;
+            GpuDevice.HeldVideoMemory? held = null;
             var ram = new List<IntPtr>();
             try
             {
@@ -212,13 +212,21 @@ internal static class DevCommand
                                       (bytes < want ? $"; capped to leave {RamHogLeaves >> 30} GiB available" : "") +
                                       $"; {after.Available / (double)(1UL << 30):F1} GiB available)");
                 }
-                if (r.GetValue(seconds) > 0)
+                // Until the time is up or a line (or the end) arrives on stdin. The VRAM is used every half second,
+                // as a running game uses its memory, so Windows keeps it resident instead of paging it out.
+                using var stop = new ManualResetEventSlim();
+                if (r.GetValue(seconds) <= 0)
                 {
-                    Thread.Sleep(TimeSpan.FromSeconds(r.GetValue(seconds)));
+                    new Thread(() =>
+                    {
+                        Console.ReadLine();
+                        stop.Set();
+                    }) { IsBackground = true }.Start();
                 }
-                else
+                DateTime end = r.GetValue(seconds) > 0 ? DateTime.UtcNow.AddSeconds(r.GetValue(seconds)) : DateTime.MaxValue;
+                while (!stop.Wait(500) && DateTime.UtcNow < end)
                 {
-                    Console.ReadLine();
+                    held?.Touch();
                 }
             }
             finally

@@ -120,6 +120,92 @@ public sealed class Session : IDisposable
         _generation = engine.Generation;
         _kv = engine.Model.CreateKvCache(engine.ContextSize);
         _spec = CreateSpeculator();
+        engine.Register(this);
+    }
+
+    /// <summary>A session's state on the host while the engine rebuilds its model (<see cref="SaveForRebuild"/>).</summary>
+    internal sealed record RebuildState(KvCacheState Main, KvCacheState? Draft)
+    {
+        public long Bytes => Main.Bytes + (Draft?.Bytes ?? 0);
+    }
+
+    /// <summary>Under the gate, before the engine rebuilds its model with layers on other devices: copies the KV cache
+    /// (and the MTP layer's) to the host and releases it. Null when the session has nothing to keep (disposed, or
+    /// its cache was lost with the device). The draft head's pending feature rows are run first (all but the last
+    /// few, whose features the new head does not have: their MTP rows run on zero features, which only costs draft
+    /// acceptance). The device must have no recorded work left (<see cref="Transformer.FlushDevices"/>), which the
+    /// engine does after <see cref="PrepareForRebuild"/>.</summary>
+    internal RebuildState? SaveForRebuild()
+    {
+        if (_disposed || _generation != _engine.Generation)
+        {
+            return null;
+        }
+        KvCacheState main = _kv.Save();
+        KvCacheState? draft = _spec?.Kv.Save();
+        _spec?.Dispose();
+        _spec = null;
+        _kv.Dispose();
+        return new RebuildState(main, draft);
+    }
+
+    /// <summary>Records what must run before <see cref="SaveForRebuild"/> on the old model: the recurrent layers back to
+    /// a length they hold, and the draft head's pending rows.</summary>
+    internal void PrepareForRebuild()
+    {
+        if (_disposed || _generation != _engine.Generation)
+        {
+            return;
+        }
+        if (_kv.IsRecurrent && !_kv.HoldsLength)
+        {
+            Truncate(_kv.Length);
+        }
+        _spec?.CatchUpPending();
+    }
+
+    /// <summary>After the engine rebuilt its model: a new KV cache on the new model's devices holding
+    /// <paramref name="state"/> (null: an empty one). If the state cannot be restored (no memory for the cache), the
+    /// session starts over as after a device loss.</summary>
+    internal void RestoreAfterRebuild(RebuildState? state)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        // If this throws (no memory for the cache), the generation stays behind and the next forward pass makes a
+        // new cache as after a device loss.
+        _spec?.Dispose();
+        _spec = null;
+        _kv.Dispose();
+        _kv = _engine.Model.CreateKvCache(_engine.ContextSize);
+        _generation = _engine.Generation;
+        _spec = CreateSpeculator();
+        if (state is null)
+        {
+            _lastLogits = null;
+            return;
+        }
+        try
+        {
+            _engine.Model.FlushDevices();
+            _kv.Restore(state.Main);
+            if (_spec is not null)
+            {
+                if (state.Draft is { } draft && draft.Layers.Length == _spec.Kv.LayerCount)
+                {
+                    _spec.Kv.Restore(draft);
+                }
+                _spec.Truncate(_kv.Length);
+            }
+        }
+        catch (Exception e) when (e is not Gpu.DeviceRemovedException)
+        {
+            _engine.LogWarning($"a session lost its {state.Main.Length} cached tokens in the rebuild ({e.Message})");
+            _lastLogits = null;
+            _kv.Clear();
+            _spec?.Clear();
+        }
     }
 
     /// <summary>The MTP draft head's side of this session when the model has one (it follows every forward pass of
@@ -171,7 +257,7 @@ public sealed class Session : IDisposable
         using (_engine.Gate.Enter())
         {
             // Before comparing with the history: a recovered device means an empty cache.
-            BeginForward();
+            BeginForward(turnStart: true);
             int lcp = 0;
             ReadOnlySpan<int> cached = _kv.History(_kv.Length);
             int max = Math.Min(cached.Length, tokens.Count);
@@ -270,10 +356,10 @@ public sealed class Session : IDisposable
 
     /// <summary>Under the gate, before a forward pass: engine checks (disposed, device recovery), then a new KV
     /// cache if the model was rebuilt since this session's cache was made.</summary>
-    private void BeginForward()
+    private void BeginForward(bool turnStart = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _engine.EnsureReady();
+        _engine.EnsureReady(turnStart);
         if (_generation != _engine.Generation)
         {
             _lastLogits = null;
@@ -668,6 +754,7 @@ public sealed class Session : IDisposable
             {
                 EndSpeculation(keep);
             }
+            _engine.RecordDecode(stats);
         }
         string tail = detok.Flush();
         if (tail.Length > 0)
@@ -726,6 +813,7 @@ public sealed class Session : IDisposable
                 return;
             }
             _disposed = true;
+            _engine.Unregister(this);
             _spec?.Dispose();
             _kv.Dispose();
         }

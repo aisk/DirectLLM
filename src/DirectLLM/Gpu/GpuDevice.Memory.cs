@@ -107,7 +107,7 @@ public sealed unsafe partial class GpuDevice
 
     /// <summary>Occupy <paramref name="bytes"/> of VRAM at maximum residency
     /// priority until disposed, to simulate a smaller card.</summary>
-    public IDisposable HoldVideoMemory(ulong bytes)
+    public HeldVideoMemory HoldVideoMemory(ulong bytes)
     {
         ThrowIfLost();
         const ulong chunk = 1UL << 30;
@@ -137,18 +137,52 @@ public sealed unsafe partial class GpuDevice
             throw new OutOfVideoMemoryException($"cannot hold {bytes >> 20} MiB of video memory{DescribeBudget()}",
                 exception);
         }
-        return new HeldMemory(buffers);
+        return new HeldVideoMemory(this, buffers);
     }
 
-    private sealed class HeldMemory(List<ID3D12Resource> buffers) : IDisposable
+    /// <summary>VRAM held by <see cref="HoldVideoMemory"/>.</summary>
+    public sealed class HeldVideoMemory : IDisposable
     {
+        private readonly GpuDevice _device;
+        private readonly List<ID3D12Resource> _buffers;
+        private GpuBuffer? _sink;
+
+        internal HeldVideoMemory(GpuDevice device, List<ID3D12Resource> buffers)
+        {
+            _device = device;
+            _buffers = buffers;
+        }
+
+        /// <summary>Copies a few bytes out of every held buffer on the GPU and waits, as a running game uses its
+        /// memory: Windows makes a buffer resident when work that references it runs, so a buffer it had placed in
+        /// system memory comes back into VRAM, pushing out memory of lower priority.</summary>
+        public void Touch()
+        {
+            if (_buffers.Count == 0)
+            {
+                return;
+            }
+            _sink ??= _device.CreateBuffer(256UL * (ulong)_buffers.Count, GpuBufferKind.Device, "vram-hog-touch");
+            GpuBuffer sink = _sink;
+            ulong fence = _device.ExecuteIsolated(list =>
+            {
+                for (int i = 0; i < _buffers.Count; i++)
+                {
+                    list.CopyBufferRegion(sink.Resource, 256UL * (ulong)i, _buffers[i], 0, 256);
+                }
+            }, "vram hog touch");
+            _device.Wait(fence);
+        }
+
         public void Dispose()
         {
-            foreach (ID3D12Resource buffer in buffers)
+            _sink?.Dispose();
+            _sink = null;
+            foreach (ID3D12Resource buffer in _buffers)
             {
                 buffer.Dispose();
             }
-            buffers.Clear();
+            _buffers.Clear();
         }
     }
 }

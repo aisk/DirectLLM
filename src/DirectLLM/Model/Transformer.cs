@@ -56,6 +56,10 @@ public sealed class Transformer : IDisposable
     /// owned by the model (in <see cref="Owned"/>).</summary>
     public Runtime.Memory.MemoryGovernor? Memory { get; init; }
 
+    /// <summary>What the GPU build's plan probed (null on the CPU): the layer rebuild plans against it with the memory
+    /// figures of a later sample.</summary>
+    internal Runtime.HardwareInfo? Hardware { get; init; }
+
     /// <summary>A KV cache of <paramref name="capacity"/> positions. When its VRAM cannot be allocated, expert-cache
     /// pages are released (<see cref="Runtime.Memory.MemoryGovernor.Release"/>) one at a time and the allocation is
     /// retried: a cached copy of file data gives way to session state.</summary>
@@ -75,6 +79,16 @@ public sealed class Transformer : IDisposable
 
     /// <summary>Owned shared state (backends), e.g. for device-loss handling.</summary>
     internal IReadOnlyList<IDisposable> Owned => _owned;
+
+    /// <summary>Submits the recorded work of every device and waits for it, so session state can be read back or
+    /// uploaded (<see cref="KvCache.Save"/>, <see cref="KvCache.Restore"/>).</summary>
+    internal void FlushDevices()
+    {
+        foreach (Gpu.GpuBackend gpu in _owned.OfType<Gpu.GpuBackend>())
+        {
+            gpu.Device.Flush("session state");
+        }
+    }
 
     /// <summary>Runs <paramref name="tokens"/> at positions [kv.Length, kv.Length + n) and appends them to the cache.
     /// Returns logits of the last token [vocab], or of every token [n x vocab] when <paramref name="allLogits"/>.

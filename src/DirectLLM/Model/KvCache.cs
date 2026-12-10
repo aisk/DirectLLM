@@ -227,6 +227,53 @@ public sealed class KvCache : IDisposable
         }
     }
 
+    /// <summary>Copies the cache to the host (<see cref="KvCacheState"/>), for <see cref="Restore"/> into a cache of the
+    /// same model built on other devices. Recurrent layers are first rolled back to <see cref="Length"/> (as after a
+    /// failed pass), so every layer holds exactly the valid positions. GPU layers read back submitted work only: the
+    /// caller submits the open list first.</summary>
+    public KvCacheState Save()
+    {
+        Truncate(Length);
+        return new KvCacheState
+        {
+            Length = Length,
+            Capacity = Capacity,
+            FirstLayer = FirstLayer,
+            Log = _log.AsSpan(0, Length).ToArray(),
+            Rope = (int[]?)_rope?.Clone(),
+            Next = (int[]?)_next?.Clone(),
+            Keys = (ulong[]?)_keys?.Clone(),
+            Speculating = Speculating,
+            Layers = _layers.Select(l => l.Save(Length)).ToArray(),
+        };
+    }
+
+    /// <summary>Makes this (new, empty) cache hold <paramref name="state"/>: the token log, the M-RoPE positions and
+    /// every layer's state, whatever device each layer was on when it was saved and is on now. GPU layers upload: the
+    /// caller submits the open list first (a new recurrent layer records the zeroing of its state there).</summary>
+    public void Restore(KvCacheState state)
+    {
+        if (state.Capacity != Capacity || state.FirstLayer != FirstLayer || state.Layers.Length != _layers.Length)
+        {
+            throw new InvalidOperationException(
+                $"A cache of {state.Layers.Length} layers from {state.FirstLayer}, {state.Capacity} positions does not " +
+                $"fit one of {_layers.Length} layers from {FirstLayer}, {Capacity} positions");
+        }
+        // Not Clear(): a GPU layer would record the zeroing of its state in the open list, before which no upload may
+        // run. Each layer's Load replaces its whole state.
+        Length = 0;
+        for (int i = 0; i < _layers.Length; i++)
+        {
+            _layers[i].Load(state.Layers[i]);
+        }
+        state.Log.CopyTo(_log, 0);
+        _rope = (int[]?)state.Rope?.Clone();
+        _next = (int[]?)state.Next?.Clone();
+        _keys = (ulong[]?)state.Keys?.Clone();
+        Speculating = state.Speculating;
+        Length = state.Length;
+    }
+
     public void Clear()
     {
         Length = 0;
@@ -239,8 +286,17 @@ public sealed class KvCache : IDisposable
         }
     }
 
+    private bool _disposed;
+
+    /// <summary>Releases every layer; a second call does nothing (a rebuild releases a session's cache before the
+    /// session replaces it).</summary>
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
         foreach (IKvLayer l in _layers)
         {
             l?.Dispose();

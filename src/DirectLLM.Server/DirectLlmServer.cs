@@ -434,6 +434,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
                     MemoryEventKind.Shrink => "shrink",
                     MemoryEventKind.Grow => "grow",
                     MemoryEventKind.GrowFailed => "grow_failed",
+                    MemoryEventKind.Rebuild => "rebuild",
                     _ => "warning",
                 },
                 ["item"] = e.Item,

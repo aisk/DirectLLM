@@ -83,7 +83,7 @@ dllm dev keys     [--markdown]                                     # the debug k
 dllm dev tokenize -m model.gguf -p "text" [--ids] [--no-parse-special]
 dllm dev parity   -m model.gguf --kl-base file [--chunks N]          # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
 dllm dev memory   [--probe-gib N] [--elastic K] [--watch S] [--device gpu:N]   # the memory signals (DXGI, PDH, D3DKMT, RAM); with --probe-gib, N 1 GiB buffers and their read bandwidth, the last K at the expert cache's residency priority
-dllm dev hog      [--gib G] [--ram-gib R] [--seconds S] [--device gpu:N]     # hold G GiB of VRAM and/or R GiB of RAM (capped to leave 4 GiB available) in a second process until Enter, killed or S seconds (pressure tests)
+dllm dev hog      [--gib G] [--ram-gib R] [--seconds S] [--device gpu:N]     # hold G GiB of VRAM (read every 0.5 s so Windows keeps it resident, as a running game would) and/or R GiB of RAM (capped to leave 4 GiB available) in a second process until Enter, killed or S seconds (pressure tests)
 dllm dev catalog  src/DirectLLM.Models/catalog-sources.json --out src/DirectLLM.Models/catalog.json   # build the catalog from the Hub API
 dllm dev catalog  --verify src/DirectLLM.Models/catalog.json       # check every entry's files (and mmproj), sizes and SHA-256 against the Hub
 dllm dev ctxbench -m model.gguf --text docs [--points 1K,4K,8K,16K,32K] [--decode 64] [--json]   # prefill and decode tok/s as the context fills
@@ -217,6 +217,7 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `trace` | on / off | off | dllm run: print the hidden-state checksums of every block |
 | `show-top` | N | 0 | dllm run -p: print the top N candidates after the prompt |
 | `memory-governor` | on / off | on | the memory governor's actions at step boundaries (drops expert-cache pages found in system memory and grows them back once VRAM is free; shrinks and grows the RAM expert arena with free RAM); reporting stays on |
+| `memory-rebuild` | on / off | off | when the expert cache cannot absorb VRAM pressure (dense weights or KV in system memory for 3 samples), rebuild the model with fewer GPU layers at the next turn, moving every session's KV and recurrent state; rebuild with more once VRAM has been free for 5 minutes (2 GiB dead band) |
 | `ram-reserve` | size | 2G | RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with 4 GiB more free |
 | `kmt` | on / off | on | read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
 | `hc-fused` | on / off | on | Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches |
@@ -267,7 +268,7 @@ Defaults and behaviour:
   - `ram_available`, `ram_total`, `commit_available`, `working_set`.
   - `sources` (the signals in use), `governor` (`on`/`off`), `checks` (read probes run), `pages_released` (units: pages or arena slots), `bytes_released`, `units_grown`, `bytes_grown`, `failed_grows`, `last_action`, `last_action_time`.
   - `elastic`: per elastic item (the expert cache, the RAM expert arena) `name`, `tier` (`vram`/`ram`), `bytes`, `max_bytes`, `pages`, `live_pages` (units: pages or slots), `last_probe_gb_per_s` (per page; null = dropped or not probed).
-  - `events`: the governor's last 32 actions, oldest first: `seq` (from 1 per model; a poller keeps the last it saw), `time`, `kind` (`shrink`, `grow`, `grow_failed`, `warning`), `item` (null for a warning), `bytes`, `live_units`, `units`, `message` (the log line).
+  - `events`: the governor's last 32 actions, oldest first: `seq` (from 1 per model; a poller keeps the last it saw), `time`, `kind` (`shrink`, `grow`, `grow_failed`, `warning`, `rebuild`), `item` (null for a warning or a rebuild), `bytes` (a rebuild: the session state it moved), `live_units`, `units` (a rebuild: GPU layers after it and the model's layers; the sequence continues across a rebuild), `message` (the log line).
 
 Images (Qwen3.5 and Qwen4 with an mmproj loaded; a model without one answers 400):
 - **Chat completions:** content parts `{"type": "image_url", "image_url": {"url": ...}}` (or `"image_url": "..."`) between `text` parts of user messages (not system messages).

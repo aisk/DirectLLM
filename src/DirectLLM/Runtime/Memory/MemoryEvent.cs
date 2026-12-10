@@ -14,6 +14,11 @@ public enum MemoryEventKind
 
     /// <summary>Something the governor cannot fix by itself (high-priority buffers demoted).</summary>
     Warning,
+
+    /// <summary>The engine rebuilt the model with another number of GPU layers, moving every session's state
+    /// (<see cref="MemoryEvent.LiveUnits"/>: GPU layers after it, <see cref="MemoryEvent.Units"/>: the model's layers,
+    /// <see cref="MemoryEvent.Bytes"/>: session state moved).</summary>
+    Rebuild,
 }
 
 /// <summary>One action of the memory governor, as the CLI logs it and the server's <c>/health</c> lists it (a

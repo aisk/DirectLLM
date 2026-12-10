@@ -47,6 +47,17 @@ public sealed class MemoryGovernor : IDisposable
 
     public MemoryPolicy Policy { get; }
 
+    /// <summary>Called with each sample after the governor acted on it (the engine's layer rebuild monitor).</summary>
+    public Action<MemorySnapshot>? Sampled { get; set; }
+
+    /// <summary>A fresh sample of the signals.</summary>
+    public MemorySnapshot Sample()
+    {
+        MemorySnapshot s = _probe.Sample();
+        _last = s;
+        return s;
+    }
+
     public IReadOnlyList<IElasticMemory> Items => _items;
 
     /// <summary>Probes run, and pages (units) released by them or by <see cref="Release"/>.</summary>
@@ -117,6 +128,7 @@ public sealed class MemoryGovernor : IDisposable
             {
                 TryGrow(now, s);
             }
+            Sampled?.Invoke(s);
         }
         catch (Exception e)
         {
@@ -361,14 +373,47 @@ public sealed class MemoryGovernor : IDisposable
     /// <c>Engine.MemoryEvent</c>). A handler must not block or call into the engine.</summary>
     public event Action<MemoryEvent>? Event;
 
-    private void Act(MemoryEventKind kind, IElasticMemory? item, ulong bytes, string message)
+    /// <summary>Records an action of the engine itself (a layer rebuild) as an event of this governor: logged, kept and
+    /// raised like the governor's own.</summary>
+    public void Record(MemoryEventKind kind, ulong bytes, int liveUnits, int units, string message) =>
+        Act(kind, null, bytes, message, liveUnits, units);
+
+    /// <summary>Takes over the events of the governor of the model this one replaces (a rebuild), so the list and
+    /// the sequence numbers continue.</summary>
+    public void Inherit(MemoryGovernor previous)
+    {
+        lock (_events)
+        {
+            // This governor's own events (a check after its load) follow the previous ones, numbered after them.
+            MemoryEvent[] mine = _events.ToArray();
+            _events.Clear();
+            foreach (MemoryEvent e in previous.Events())
+            {
+                _events.Enqueue(e);
+            }
+            _sequence = previous._sequence;
+            foreach (MemoryEvent e in mine)
+            {
+                _events.Enqueue(e with { Sequence = ++_sequence });
+            }
+            while (_events.Count > MaxEvents)
+            {
+                _events.Dequeue();
+            }
+        }
+        LastAction ??= previous.LastAction;
+        LastActionTime ??= previous.LastActionTime;
+    }
+
+    private void Act(MemoryEventKind kind, IElasticMemory? item, ulong bytes, string message, int liveUnits = 0,
+        int units = 0)
     {
         DateTime now = DateTime.Now;
         LastAction = message;
         LastActionTime = now;
         _log(kind == MemoryEventKind.Warning ? "warning: memory: " + message : "memory: " + message);
-        var e = new MemoryEvent(++_sequence, now, kind, item?.Name, item?.Tier, bytes, item?.LiveUnits ?? 0,
-            item?.Units ?? 0, message);
+        var e = new MemoryEvent(++_sequence, now, kind, item?.Name, item?.Tier ?? (kind == MemoryEventKind.Rebuild ? MemoryTier.Vram : null),
+            bytes, item?.LiveUnits ?? liveUnits, item?.Units ?? units, message);
         lock (_events)
         {
             _events.Enqueue(e);
