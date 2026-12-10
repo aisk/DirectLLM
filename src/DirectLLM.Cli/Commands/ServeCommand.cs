@@ -22,7 +22,7 @@ internal static class ServeCommand
         var cors = new Option<bool>("--cors") { Description = "Allow cross-origin requests from any origin" };
         var cmd = new Command("serve", "OpenAI-compatible HTTP server; the sampling and thinking flags are defaults each request can override")
         {
-            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, CliOptions.Threads, CliOptions.Ctx, CliOptions.Batch,
+            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, CliOptions.Threads, CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithDeviceOptions(cmd);
@@ -34,7 +34,7 @@ internal static class ServeCommand
                 Host = r.GetValue(host)!,
                 Port = r.GetValue(port),
                 ModelAlias = r.GetValue(alias),
-                ApiKey = r.GetValue(apiKey) ?? EnvKnobs.ApiKey,
+                ApiKey = r.GetValue(apiKey) ?? Environment.GetEnvironmentVariable("DLLM_API_KEY"),
                 AllowedHosts = r.GetValue(allowedHost) ?? [],
                 MaxQueue = r.GetValue(maxQueue),
                 Cors = r.GetValue(cors),

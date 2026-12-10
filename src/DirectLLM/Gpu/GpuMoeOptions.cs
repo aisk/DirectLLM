@@ -52,7 +52,7 @@ public sealed record GpuMoeOptions
     /// <summary>Per-layer LRU partitions instead of one global LRU (null = per layer when the cache holds fewer than
     /// two tokens' worth of experts: a global LRU smaller than one token's working set evicts each layer's experts
     /// just before the next token needs them).</summary>
-    public bool? PerLayerCache { get; init; } = EnvKnobs.ExpertPerLayer;
+    public bool? PerLayerCache { get; init; }
 
     /// <summary>Expert uploads between submissions, so the GPU copies while the CPU fills the next staging buffer.</summary>
     public int UploadsPerSubmit { get; init; } = 2;

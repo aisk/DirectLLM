@@ -68,7 +68,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
 
     /// <summary>Layers recorded per submission when a batch has fewer than <see cref="LayerSubmitMinTokens"/>
     /// tokens.</summary>
-    public static int DecodeLayersPerSubmit { get; set; } = EnvKnobs.GpuDecodeLayersPerSubmit;
+    public int DecodeLayersPerSubmit { get; init; } = 4;
 
     /// <summary>Batches of at least this many tokens submit after every layer (prefill: one layer is a few to ~30 ms
     /// on an 8B model); smaller ones every <see cref="DecodeLayersPerSubmit"/> layers.</summary>
@@ -92,12 +92,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         MaxBatch = Math.Max(1, maxBatch);
         _hog = hog;
         _ownsDevice = ownsDevice;
-        // DLLM_PROFILE_GPU=0 keeps the CPU sections of DLLM_PROFILE=1 but drops the per-kernel GPU regions (their
-        // global barriers serialize the GPU and distort end-to-end timing).
-        Kernels = new GpuKernels(device)
-        {
-            Profile = CpuProfiler.Enabled && EnvKnobs.ProfileGpu,
-        };
+        Kernels = new GpuKernels(device);
         Kernels.Submitter = Submit;
         if (CpuProfiler.Enabled)
         {
@@ -264,9 +259,8 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     }
 
     /// <summary>Whether Qwen4's mixers run their fused kernels in decode-sized batches
-    /// (<see cref="GpuHcMixer.CanFuse"/>); off runs the unfused dispatches (tests, A/B). Initially
-    /// <see cref="EnvKnobs.HcFused"/> (DLLM_HC_FUSED).</summary>
-    public bool FuseHyperConnections { get; set; } = EnvKnobs.HcFused;
+    /// (<see cref="GpuHcMixer.CanFuse"/>); off runs the unfused dispatches (tests, A/B; debug key hc-fused).</summary>
+    public bool FuseHyperConnections { get; set; } = true;
 
     /// <summary>A hyper-connection combine a block left for the next fused mixer (Qwen4: the attention block's, which
     /// the FFN mixer of the same layer applies on its way). Until then <see cref="Hidden"/> lacks it: anything else

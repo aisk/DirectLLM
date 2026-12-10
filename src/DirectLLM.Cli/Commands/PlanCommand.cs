@@ -13,7 +13,7 @@ internal static class PlanCommand
     {
         // The same option mapping and Engine.Plan as loading, so the printed plan is the one `run` would use.
         var cmd = CliOptions.With(new Command("plan", "Print the placement plan (VRAM / RAM / SSD tiers) without loading weights")
-            { CliOptions.Model, CliOptions.Ctx, CliOptions.Batch }, CliOptions.Plan);
+            { CliOptions.Model, CliOptions.Ctx }, CliOptions.Plan);
         cmd.SetAction(r =>
         {
             string path = r.GetValue(CliOptions.Model)!;

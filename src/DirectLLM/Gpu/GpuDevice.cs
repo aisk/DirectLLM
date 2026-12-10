@@ -49,6 +49,7 @@ public sealed unsafe partial class GpuDevice : IDisposable
     private readonly ID3D12InfoQueue? _infoQueue;
     private readonly Action<string> _debugSink;
     private readonly TimeSpan _waitTimeout;
+    private readonly long _frameSpinMicroseconds;
     private bool _lost;
     private string? _lostReason;
     private bool _disposed;
@@ -129,6 +130,7 @@ public sealed unsafe partial class GpuDevice : IDisposable
         options ??= new GpuDeviceOptions();
         _debugSink = options.DebugMessages ?? (m => Console.Error.WriteLine(m));
         _waitTimeout = options.WaitTimeout;
+        _frameSpinMicroseconds = Math.Max(0, options.FrameSpinMicroseconds);
         _shaderCacheDirectory = options.ShaderCacheDirectory;
         _shaderSourceDirectory = options.ShaderSourceDirectory;
         // The debug layers need the "Graphics Tools" optional feature (and

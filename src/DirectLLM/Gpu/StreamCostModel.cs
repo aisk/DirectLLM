@@ -47,11 +47,11 @@ public sealed record StreamCostModel
     /// <summary>Bytes of one KV position of a layer (K and V, fp16).</summary>
     public required double KvBytesPerPosition { get; init; }
 
-    /// <summary>When &gt; 0: stream exactly the batches of at least this many tokens (DLLM_PREFILL_STREAM_MIN_TOKENS
+    /// <summary>When &gt; 0: stream exactly the batches of at least this many tokens (debug key prefill-stream-min-tokens
     /// or tests), ignoring the costs.</summary>
     public int MinTokensOverride { get; init; }
 
-    /// <summary>--prefill-stream on: every multi-token batch the stream can take is streamed.</summary>
+    /// <summary>Debug key prefill-stream=on: every multi-token batch the stream can take is streamed.</summary>
     public bool Force { get; init; }
 
     /// <summary>Whether the rates were measured (for the plan's text).</summary>

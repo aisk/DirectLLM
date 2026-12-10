@@ -14,7 +14,8 @@ internal static class DevCommand
 {
     public static Command Create()
     {
-        var cmd = new Command("dev", "Developer tools (tokenize, parity, memory, hog)") { Hidden = true };
+        var cmd = new Command("dev", "Developer tools (keys, tokenize, parity, memory, hog)") { Hidden = true };
+        cmd.Subcommands.Add(Keys());
         cmd.Subcommands.Add(Tokenize());
         cmd.Subcommands.Add(Parity());
         cmd.Subcommands.Add(Memory());
@@ -26,6 +27,32 @@ internal static class DevCommand
             foreach (Command c in cmd.Subcommands)
             {
                 Console.WriteLine($"  {c.Name,-10} {c.Description}");
+            }
+        });
+        return cmd;
+    }
+
+    private static Command Keys()
+    {
+        var markdown = new Option<bool>("--markdown") { Description = "Print the table as Markdown (docs/reference.md)" };
+        var cmd = new Command("keys", "List the debug keys of --debug key=value and DLLM_DEBUG") { markdown };
+        cmd.SetAction(r =>
+        {
+            if (r.GetValue(markdown))
+            {
+                Console.WriteLine("| Key | Values | Default | Effect |");
+                Console.WriteLine("|---|---|---|---|");
+                foreach (DebugKeys.Key k in DebugKeys.All)
+                {
+                    Console.WriteLine($"| `{k.Name}` | {k.Values} | {k.Default} | {k.Effect} |");
+                }
+                return;
+            }
+            Console.WriteLine("Debug keys: --debug key=value (repeatable) or DLLM_DEBUG=key=value,key=value (the flag wins)");
+            foreach (DebugKeys.Key k in DebugKeys.All)
+            {
+                Console.WriteLine($"  {k.Name,-26} {k.Values,-30} default {k.Default}");
+                Console.WriteLine($"  {"",-26} {k.Effect}");
             }
         });
         return cmd;
@@ -62,7 +89,7 @@ internal static class DevCommand
         var chunks = new Option<int>("--chunks") { DefaultValueFactory = _ => int.MaxValue };
         var save = new Option<string>("--save") { Description = "Also write our log-probs in the same layout, as a reference for another build" };
         var cmd = CliOptions.WithDeviceOptions(new Command("parity", "Teacher-forced logits comparison against llama.cpp")
-            { CliOptions.Model, file, chunks, save, CliOptions.Threads, CliOptions.Batch });
+            { CliOptions.Model, file, chunks, save, CliOptions.Threads });
         cmd.SetAction(r =>
         {
             var reference = new LlamaLogitsFile(r.GetValue(file)!);

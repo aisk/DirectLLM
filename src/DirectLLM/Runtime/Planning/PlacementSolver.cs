@@ -287,8 +287,8 @@ public static partial class PlacementSolver
         if (c.IsMoe && count > 0 && !gpuSupported && o.Tuning.ExpertMode is ExpertMode.Resident or ExpertMode.Cache)
         {
             throw new NotSupportedException(
-                $"--experts {o.Tuning.ExpertMode.ToString()!.ToLowerInvariant()}: the GPU expert kernels do not cover this " +
-                "model's expert weight types (they cover Q8_0, Q4_K, Q5_K and Q6_K); use --experts cpu or auto");
+                $"experts={o.Tuning.ExpertMode.ToString()!.ToLowerInvariant()}: the GPU expert kernels do not cover this " +
+                "model's expert weight types (they cover Q8_0, Q4_K, Q5_K and Q6_K); use experts=cpu or auto");
         }
         if (c.IsMoe && count > 0 && gpuSupported)
         {
@@ -405,16 +405,16 @@ public static partial class PlacementSolver
                     int fit = Fit();
                     throw new OutOfVideoMemoryException(
                         $"{count} GPU layers need {Need(count, HeadWith(count)) >> 20} MiB of video memory, " +
-                        $"{available >> 20} MiB are available; at most {fit} layers fit (--gpu-layers {fit})" +
-                        (dmlBytes > 0 ? $" (with {dmlBytes >> 20} MiB for DirectML attention; --dml-attention auto keeps layers instead)" : ""));
+                        $"{available >> 20} MiB are available; at most {fit} layers fit (gpu-layers={fit})" +
+                        (dmlBytes > 0 ? $" (with {dmlBytes >> 20} MiB for DirectML attention; dml-attention=auto keeps layers instead)" : ""));
                 }
                 if (streamMode == PrefillStreamMode.On)
                 {
                     throw new OutOfVideoMemoryException(
-                        $"--prefill-stream on needs {stream >> 20} MiB more than --gpu-layers {count} leaves " +
-                        "(--prefill-stream auto keeps the layers)");
+                        $"prefill-stream=on needs {stream >> 20} MiB more than gpu-layers={count} leaves " +
+                        "(prefill-stream=auto keeps the layers)");
                 }
-                streamNote = $"prefill streaming needs {stream >> 20} MiB more than --gpu-layers {count} leaves; " +
+                streamNote = $"prefill streaming needs {stream >> 20} MiB more than gpu-layers={count} leaves; " +
                              "the CPU layers prefill on the CPU";
             }
             else
@@ -437,7 +437,7 @@ public static partial class PlacementSolver
                         int lost = without - count;
                         if (streamMode == PrefillStreamMode.On)
                         {
-                            streamReason = $"forced (--prefill-stream on), costs {lost} GPU layer(s)";
+                            streamReason = $"forced (prefill-stream=on), costs {lost} GPU layer(s)";
                         }
                         else
                         {
@@ -468,7 +468,7 @@ public static partial class PlacementSolver
         if (umaSkip && !c.IsMoe && count > 0 && count < layers)
         {
             streamNote = "UMA adapter: the CPU layers prefill on the CPU (the stream would copy weights from system " +
-                         "memory to system memory; --prefill-stream on forces it)";
+                         "memory to system memory; prefill-stream=on forces it)";
         }
         StreamCostModel? streamCost = streamBytes > 0 ? StreamCost(inv, hw.Cost, o.Tuning, count) : null;
         ulong streamHost = streamBytes > 0 ? StreamHostBytes(inv, count, maxBatch) : 0;
@@ -479,9 +479,9 @@ public static partial class PlacementSolver
         if (c.IsMoe && o.Tuning.MaxExpertSlots > 0 && o.Tuning.MaxExpertSlots < MinSlots(c) && o.Tuning.ExpertMode != ExpertMode.Cpu)
         {
             throw new ArgumentOutOfRangeException(nameof(o), o.Tuning.MaxExpertSlots,
-                $"--expert-slots {o.Tuning.MaxExpertSlots} is below the smallest useful expert cache ({MinSlots(c)} slots, two " +
+                $"expert-slots={o.Tuning.MaxExpertSlots} is below the smallest useful expert cache ({MinSlots(c)} slots, two " +
                 $"tokens' worth of top-{c.ExpertUsedCount} experts); use 0 (as many as fit), at least {MinSlots(c)}, " +
-                "or --experts cpu to compute the experts on the CPU");
+                "or experts=cpu to compute the experts on the CPU");
         }
 
         // Experts of the GPU layers: resident if they all fit, else a slot cache, else the CPU.
@@ -578,8 +578,8 @@ public static partial class PlacementSolver
         else if (mode == ExpertMode.Cpu && o.Tuning.ExpertMode is ExpertMode.Cpu && count > 0 &&
                  o.Tuning.PrefillMissPolicy == ExpertMissPolicy.Upload && experts.FitSlots >= MinSlots(c))
         {
-            // --experts cpu: decode computes the experts on the CPU as asked, and prefill gets the VRAM that is
-            // left as slots like the automatic Cpu choice above (--prefill-miss cpu keeps prefill on the CPU too).
+            // experts=cpu: decode computes the experts on the CPU as asked, and prefill gets the VRAM that is
+            // left as slots like the automatic Cpu choice above (prefill-miss=cpu keeps prefill on the CPU too).
             prefillSlots = experts.FitSlots;
             expertVram = (ulong)prefillSlots * slotBytes;
         }

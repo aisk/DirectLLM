@@ -101,7 +101,7 @@ public sealed unsafe partial class GpuDevice
                     long tw = CpuProfiler.Start();
                     // A blocking wait wakes up late (tens of microseconds or more); the oldest frame is usually
                     // about to finish, so poll briefly first.
-                    long spinEnd = Stopwatch.GetTimestamp() + Stopwatch.Frequency * FrameSpinMicroseconds / 1_000_000;
+                    long spinEnd = Stopwatch.GetTimestamp() + Stopwatch.Frequency * _frameSpinMicroseconds / 1_000_000;
                     while (CompletedFenceValue() < next.Fence && Stopwatch.GetTimestamp() < spinEnd)
                     {
                         Thread.SpinWait(20);
@@ -126,8 +126,6 @@ public sealed unsafe partial class GpuDevice
         ReleaseCompleted();
         return value;
     }
-
-    private static readonly long FrameSpinMicroseconds = EnvKnobs.GpuFrameSpinMicroseconds;
 
     private void StartNewList()
     {

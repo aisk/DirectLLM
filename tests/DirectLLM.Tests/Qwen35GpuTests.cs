@@ -109,7 +109,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     {
         Engine full = Fixture.Require();
         using Engine partial = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 512, BatchSize = 64, Backend = ComputeBackend.Gpu, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 10 } });
+            new EngineOptions { ContextSize = 512, Backend = ComputeBackend.Gpu, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 10, PrefillBatch = 64 } });
         Assert.Equal(10, partial.Placement!.GpuLayers);
         string Answer(Engine e)
         {
@@ -131,7 +131,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
     {
         Fixture.Require();
         using Engine engine = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { ContextSize = 256, BatchSize = 32, Backend = ComputeBackend.Gpu, Log = _ => { } });
+            new EngineOptions { ContextSize = 256, Backend = ComputeBackend.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 32 } });
         using Session s = engine.CreateSession();
         List<int> prompt = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The capital of France is Paris. ", 6)));
         float[] before = s.Sync(prompt, out _);

@@ -217,7 +217,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     {
         Slow.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4TinyNoPle, 3072, 1,
-            configure: o => o with { BatchSize = 512 }, corpus: LongCorpusFile());
+            configure: o => o with { Tuning = o.Tuning with { PrefillBatch = 512 } }, corpus: LongCorpusFile());
         new ParityBounds(MinTop1: 0.99, MaxMeanKl: 1e-4).Check(r);
     }
 
@@ -226,7 +226,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     public void BatchSplitDoesNotChangeTheLogits()
     {
         Engine small = fixture.Require();
-        using Engine large = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions { ContextSize = 4096, BatchSize = 512 });
+        using Engine large = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions { ContextSize = 4096, Tuning = new TuningOptions { PrefillBatch = 512 } });
         int[] tokens = LongTokens(small, LongPrompt);
         using Session a = small.CreateSession(), b = large.CreateSession();
         int vocab = small.Config.VocabSize;
@@ -253,9 +253,8 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         using Engine arena = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions
         {
             ContextSize = 4096,
-            BatchSize = 64,
             Backend = ComputeBackend.Cpu,
-            Tuning = new TuningOptions { ExpertSource = ExpertSource.Arena },
+            Tuning = new TuningOptions { ExpertSource = ExpertSource.Arena, PrefillBatch = 64 },
         });
         Assert.NotNull(arena.ArenaSummary);
         string text = File.ReadAllText(TestModels.DataFile("parity_corpus.txt"));

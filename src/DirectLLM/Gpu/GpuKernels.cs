@@ -131,8 +131,11 @@ public sealed partial class GpuKernels
 
     /// <summary>Compute units of the adapter, for the GEMM tile choice. Neither D3D12 nor DXGI reports it (only
     /// vendor libraries do), so the default is the RX 6800 the kernels are tuned on (60), overridable with
-    /// DLLM_GPU_COMPUTE_UNITS (CUs on AMD, SMs on NVIDIA, Xe cores on Intel).</summary>
-    public int ComputeUnits { get; set; } = EnvKnobs.GpuComputeUnits;
+    /// the debug key gpu-compute-units (CUs on AMD, SMs on NVIDIA, Xe cores on Intel).</summary>
+    public int ComputeUnits { get; set; } = DefaultComputeUnits;
+
+    /// <summary>The compute units assumed when nothing better is known: the RX 6800's 60.</summary>
+    public const int DefaultComputeUnits = 60;
 
     /// <summary>Most split-K parts of one GEMM (the split kernel's dispatch limit).</summary>
     public const int MaxGemmSplits = 64;

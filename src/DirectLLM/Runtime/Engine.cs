@@ -30,9 +30,6 @@ public sealed record EngineOptions
     /// <summary>CPU worker threads; 0 = physical cores.</summary>
     public int Threads { get; init; }
 
-    /// <summary>Tokens per forward step during prefill.</summary>
-    public int BatchSize { get; init; } = 256;
-
     /// <summary>Receives warnings (e.g. a chat template that does not look like ChatML). Defaults to stderr.</summary>
     public Action<string>? Log { get; init; }
 

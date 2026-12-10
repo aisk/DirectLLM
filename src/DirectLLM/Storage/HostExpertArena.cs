@@ -72,7 +72,7 @@ public sealed unsafe class HostExpertArena : IDisposable
         {
             throw new OutOfMemoryException(
                 $"cannot commit {bytes >> 20} MiB for the expert arena (error {Marshal.GetLastWin32Error()}); " +
-                "use a smaller --ram-budget");
+                "use a smaller --ram-limit or expert-arena");
         }
     }
 

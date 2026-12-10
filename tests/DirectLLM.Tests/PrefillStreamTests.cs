@@ -45,9 +45,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
         Engine e = Engine.Load(TestModels.Qwen3_06B, new EngineOptions
         {
             ContextSize = context,
-            BatchSize = batch,
             Backend = ComputeBackend.Gpu,
-            Tuning = placement,
             Log = s =>
             {
                 lock (_log)
@@ -55,6 +53,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
                     _log.Add(s);
                 }
             },
+            Tuning = placement with { PrefillBatch = batch },
         });
         Assert.Equal(gpuLayers, e.Placement!.GpuLayers);
         return e;
@@ -297,10 +296,9 @@ public class PrefillExpertSlotTests(GpuFixture gpu, ITestOutputHelper output)
     private static Engine Load(ExpertMissPolicy prefillMiss) => Engine.Load(TestModels.Qwen3_30B_A3B, new EngineOptions
     {
         ContextSize = 1024,
-        BatchSize = 256,
         Backend = ComputeBackend.Gpu,
-        Tuning = new TuningOptions { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = prefillMiss },
         Log = _ => { },
+        Tuning = new TuningOptions { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = prefillMiss, PrefillBatch = 256 },
     });
 
     [SkippableFact]

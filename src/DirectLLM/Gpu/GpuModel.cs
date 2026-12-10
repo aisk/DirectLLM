@@ -32,7 +32,7 @@ public static class GpuModel
         if (budget > 0 && usage > budget)
         {
             yield return $"video memory usage {usage >> 20} MiB exceeds the budget of {budget >> 20} MiB; Windows " +
-                         "may move resources to system memory (slow). Use fewer --gpu-layers or a smaller context";
+                         "may move resources to system memory (slow). Use a smaller --vram-limit or --context";
         }
     }
 }
