@@ -214,13 +214,15 @@ public sealed partial class Engine : IDisposable
             CpuCapabilities.EnsureSupported();
             _log = log;
             _build = ModelBuilder.Options.From(options, Config, log);
+            string? mmproj = ResolveMmproj(path, options, ChatTemplateKind, Config, log);
+            _build = _build with { VisionBytes = VisionPlanBytes(mmproj, options, _build.Threads) };
             Threads = _build.Threads;
 
             (Model, Placement) = BuildModel(options.Device, fallbackToCpu: false);
             WatchMemory();
             ContextSize = _build.ContextSize;
             Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
-            LoadVision(path);
+            LoadVision(mmproj);
         }
         catch
         {
@@ -281,8 +283,11 @@ public sealed partial class Engine : IDisposable
     {
         options ??= new EngineOptions();
         using GgufFile file = GgufFile.Open(path);
-        ModelConfig config = ModelArchitectures.ReadConfig(file);
+        (IModelArchitecture arch, ModelConfig config) = ModelArchitectures.Resolve(file);
         ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.Log);
+        ChatTemplateKind kind = arch.ChatTemplate(file.GetStringOrDefault("tokenizer.chat_template"));
+        string? mmproj = ResolveMmproj(path, options, kind, config, options.Log ?? (_ => { }));
+        build = build with { VisionBytes = VisionPlanBytes(mmproj, options, build.Threads) };
         return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Device, options.Tuning.GpuLayers));
     }
 

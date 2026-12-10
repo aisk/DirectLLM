@@ -81,6 +81,10 @@ public sealed record ModelInventory
     /// one.</summary>
     public ulong PleTableBytes { get; init; }
 
+    /// <summary>Host memory of the vision encoder (<see cref="Vision.VisionModel.PlanBytes"/>): the mmproj weights
+    /// and the activations of the largest image; 0 without an mmproj. The encoder runs on the CPU.</summary>
+    public ulong VisionBytes { get; init; }
+
     /// <summary>VRAM of <paramref name="sessions"/> sessions' state for the first <paramref name="layers"/> layers
     /// (see <see cref="SessionBytes(int, int)"/>).</summary>
     public ulong SessionBytes(int layers, int contextSize, int sessions)

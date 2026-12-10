@@ -22,6 +22,12 @@ public static class ModelBuilder
     {
         public TuningOptions Tuning { get; init; } = new();
 
+        /// <summary>The vision encoder's host memory (<see cref="ModelInventory.VisionBytes"/>).</summary>
+        public ulong VisionBytes { get; init; }
+
+        /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
+        public ModelInventory Inventory(GgufFile file) => ModelInventory.FromGguf(file) with { VisionBytes = VisionBytes };
+
         /// <summary>DXGI adapter index; -1 = first hardware adapter.</summary>
         public int AdapterIndex { get; init; } = -1;
 
@@ -201,7 +207,7 @@ public static class ModelBuilder
     internal static PlanReport Plan(GgufFile file, Options options, GpuDevice device)
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-        var inventory = ModelInventory.FromGguf(file);
+        var inventory = options.Inventory(file);
         HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt);
         if (ProbeForTest.Value is { } fix)
         {
@@ -240,7 +246,7 @@ public static class ModelBuilder
     /// plan when <paramref name="gpu"/> and the hardware has a GPU, else the CPU-only plan.</summary>
     internal static PlanReport PlanOn(GgufFile file, Options options, HardwareInfo hw, bool gpu)
     {
-        var inventory = ModelInventory.FromGguf(file);
+        var inventory = options.Inventory(file);
         hw = options.Limit(hw);
         return gpu && hw.GpuAvailable ? PlanGpu(inventory, options, _ => hw) : PlanCpu(inventory, options, hw);
     }
@@ -253,7 +259,7 @@ public static class ModelBuilder
     internal static PlanReport PlanCpu(GgufFile file, Options options)
     {
         HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path));
-        return PlanCpu(ModelInventory.FromGguf(file), options, hw);
+        return PlanCpu(options.Inventory(file), options, hw);
     }
 
     private static PlanReport PlanCpu(ModelInventory inventory, Options options, HardwareInfo hw)

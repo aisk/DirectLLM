@@ -40,6 +40,9 @@ public sealed record PlacementPlan
     /// per token, so in neither the VRAM nor the RAM figures.</summary>
     public ulong PleTableBytes { get; init; }
 
+    /// <summary>Host memory of the vision encoder (<see cref="ModelInventory.VisionBytes"/>); 0 without one.</summary>
+    public ulong VisionBytes { get; init; }
+
     public required string Adapter { get; init; }
 
     /// <summary>Estimated decode hit rate of the expert cache (<see cref="PlacementSolver.EstimateHitRate"/>).</summary>
@@ -216,6 +219,10 @@ public sealed record PlacementPlan
         if (PleTableBytes > 0)
         {
             s.AppendLine($"n-gram table: {M(PleTableBytes)} left in the mmap (only the rows each token hashes to are read)");
+        }
+        if (VisionBytes > 0)
+        {
+            s.AppendLine($"vision encoder: {M(VisionBytes)} host memory (mmproj weights + activations of the largest image, on the CPU)");
         }
         if (IsMoe && HostExpertBytes > 0)
         {

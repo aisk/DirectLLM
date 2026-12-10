@@ -59,7 +59,7 @@ public static partial class PlacementSolver
         ExpertMode mode, ulong vramCacheBytes = 0)
     {
         ModelConfig c = inv.Config;
-        ulong hostExperts = 0, otherHost = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes);
+        ulong hostExperts = 0, otherHost = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes) + inv.VisionBytes;
         int hostLayers = 0;
         for (int i = 0; i < c.LayerCount; i++)
         {
@@ -851,6 +851,7 @@ public static partial class PlacementSolver
             VramBound = hw.GpuAvailable ? hw.VramBoundBy : null,
             RamBytes = ramBytes,
             PleTableBytes = inv.PleTableBytes,
+            VisionBytes = inv.VisionBytes,
             Adapter = hw.Adapter,
             EstimatedHitRate = est.HitRate,
             VramReadPerToken = est.VramRead,

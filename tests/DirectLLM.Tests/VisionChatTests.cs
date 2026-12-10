@@ -126,6 +126,22 @@ public class VisionChatTests(ITestOutputHelper output)
         AnswersImageQuestions(engine, output);
     }
 
+    /// <summary>The plan counts the encoder's host memory: the mmproj and the activations of the largest image.</summary>
+    [SkippableFact]
+    public void PlanCountsTheEncoder()
+    {
+        string model = TestModels.Require(TestModels.Qwen35_08B), mmproj = TestModels.Require(TestModels.Qwen35_08BMmproj);
+        var options = new EngineOptions { Device = ComputeDevice.Cpu, Context = 2048, Mmproj = mmproj, Log = _ => { } };
+        PlacementPlan with = Engine.Plan(model, options).Plan;
+        PlacementPlan without = Engine.Plan(model, options with { Mmproj = EngineOptions.NoMmproj }).Plan;
+        Assert.Equal(0UL, without.VisionBytes);
+        Assert.InRange(with.VisionBytes, (ulong)new FileInfo(mmproj).Length, (ulong)new FileInfo(mmproj).Length + (2UL << 30));
+        Assert.Contains("vision encoder:", with.Describe());
+        // Fewer image tokens, less scratch.
+        PlacementPlan small = Engine.Plan(model, options with { ImageTokens = new ImageTokenLimits { MinTokens = 64, MaxTokens = 256 } }).Plan;
+        Assert.True(small.VisionBytes < with.VisionBytes);
+    }
+
     /// <summary>The prefix cache keeps an image only when the next prompt has the same image there: the placeholder
     /// ids are the same for every image of a size.</summary>
     [SkippableFact]

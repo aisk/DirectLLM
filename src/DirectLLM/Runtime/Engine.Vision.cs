@@ -27,26 +27,47 @@ public sealed partial class Engine
     /// <summary>The tokens of an image are at most this many (see <see cref="EngineOptions.ImageTokens"/>).</summary>
     public ImageTokenLimits ImageTokens => Options.ImageTokens;
 
-    /// <summary>Loads the vision tower given by <see cref="EngineOptions.Mmproj"/> or found next to the model.</summary>
-    private void LoadVision(string modelPath)
+    /// <summary>The mmproj an engine with <paramref name="options"/> loads for the model at <paramref name="modelPath"/>:
+    /// <see cref="EngineOptions.Mmproj"/>, or the one found next to the model; null for none.</summary>
+    internal static string? ResolveMmproj(string modelPath, EngineOptions options, ChatTemplateKind kind, ModelConfig config, Action<string> log)
     {
-        string? path = Options.Mmproj;
+        string? path = options.Mmproj;
         if (path == EngineOptions.NoMmproj)
         {
-            return;
+            return null;
         }
-        bool explicitPath = path is not null;
-        path ??= FindMmproj(modelPath);
+        if (!ChatTemplate.SupportsImages(kind))
+        {
+            return path is null ? null
+                : throw new NotSupportedException($"{config.Architecture} takes no image input (only Qwen3.5 and Qwen4 do)");
+        }
+        return path ?? FindMmproj(modelPath, config, log);
+    }
+
+    /// <summary>The vision encoder's host memory for the planner (<see cref="ModelInventory.VisionBytes"/>), 0 when
+    /// <paramref name="mmproj"/> is null or unreadable (the load reports that).</summary>
+    internal static ulong VisionPlanBytes(string? mmproj, EngineOptions options, int threads)
+    {
+        if (mmproj is null)
+        {
+            return 0;
+        }
+        try
+        {
+            using GgufFile f = GgufFile.Open(mmproj);
+            return VisionModel.PlanBytes(f, options.ImageTokens, threads);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>Loads the vision tower <paramref name="path"/> (<see cref="ResolveMmproj"/>), if any.</summary>
+    private void LoadVision(string? path)
+    {
         if (path is null)
         {
-            return;
-        }
-        if (!ChatTemplate.SupportsImages(ChatTemplateKind))
-        {
-            if (explicitPath)
-            {
-                throw new NotSupportedException($"{Config.Architecture} takes no image input (only Qwen3.5 and Qwen4 do)");
-            }
             return;
         }
         VisionModel vision = VisionModel.Load(path);
@@ -61,9 +82,9 @@ public sealed partial class Engine
     }
 
     /// <summary>The one <c>mmproj*.gguf</c> in the model's directory whose projection fits the model, or null.</summary>
-    private string? FindMmproj(string modelPath)
+    private static string? FindMmproj(string modelPath, ModelConfig config, Action<string> log)
     {
-        if (!ChatTemplate.SupportsImages(ChatTemplateKind) || Path.GetDirectoryName(Path.GetFullPath(modelPath)) is not { } dir)
+        if (Path.GetDirectoryName(Path.GetFullPath(modelPath)) is not { } dir)
         {
             return null;
         }
@@ -74,7 +95,7 @@ public sealed partial class Engine
             {
                 using GgufFile f = GgufFile.Open(candidate);
                 if (f.GetStringOrDefault("general.architecture") == "clip"
-                    && f.GetInt32OrDefault("clip.vision.projection_dim", 0) == Config.EmbeddingLength)
+                    && f.GetInt32OrDefault("clip.vision.projection_dim", 0) == config.EmbeddingLength)
                 {
                     fits.Add(candidate);
                 }
@@ -85,7 +106,7 @@ public sealed partial class Engine
         }
         if (fits.Count > 1)
         {
-            _log($"vision: {fits.Count} mmproj files fit the model in {dir}; pass one with --mmproj");
+            log($"vision: {fits.Count} mmproj files fit the model in {dir}; pass one with --mmproj");
             return null;
         }
         return fits.Count == 1 ? fits[0] : null;
