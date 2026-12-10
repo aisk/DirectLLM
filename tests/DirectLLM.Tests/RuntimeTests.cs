@@ -57,6 +57,56 @@ public class SamplerTests
         Assert.False(hit);
     }
 
+    /// <summary>Auto speculation keeps the faster kind of step: with Qwen4-35B's measured costs (a speculative step
+    /// 1.57 times a plain one) it speculates at 92% acceptance and decodes plainly at 50%, probes the other kind every
+    /// interval, and follows a change of text both ways.</summary>
+    [Fact]
+    public void SpeculationControllerKeepsTheFasterStep()
+    {
+        const double plain = 0.025, spec = plain * 1.57;
+        // Runs n steps of a text whose drafts are accepted at rate a (as a fraction of steps that gain a token).
+        (int Spec, int Plain) Steps(SpeculationController c, double a, int n)
+        {
+            int s = 0, p = 0;
+            double credit = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (c.Next())
+                {
+                    s++;
+                    credit += a;
+                    int tokens = 1;
+                    if (credit >= 1)
+                    {
+                        credit -= 1;
+                        tokens = 2;
+                    }
+                    c.Record(true, spec, tokens);
+                }
+                else
+                {
+                    p++;
+                    c.Record(false, plain, 1);
+                }
+            }
+            return (s, p);
+        }
+        var code = new SpeculationController(16);
+        (_, int p1) = Steps(code, 0.92, 200);
+        Assert.True(code.On);
+        Assert.True(code.Gain > 1.15, $"gain {code.Gain:F2}");
+        Assert.InRange(p1, SpeculationController.PlainWarmup,
+            SpeculationController.PlainWarmup + 200 / (16 * SpeculationController.PlainProbeFactor) + 1);
+        (int s2, _) = Steps(code, 0.50, 400);
+        Assert.False(code.On);
+        Assert.True(s2 < 400 / 4, $"{s2} speculative steps of 400 on a 50% text");
+        Steps(code, 0.92, 400);
+        Assert.True(code.On);
+        var never = new SpeculationController(0);
+        Steps(never, 0.0, 50);
+        Assert.True(never.On);
+    }
+
     [Fact]
     public void RepeatPenaltyFollowsLlamaCpp()
     {

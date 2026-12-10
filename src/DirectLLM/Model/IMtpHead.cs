@@ -63,6 +63,7 @@ public static class MtpHeads
     public const int DeferredRows = Runtime.SpeculativeOptions.MaxDepth + 1;
 
     /// <summary>Feature slots a speculator needs with trunk chunks of up to <paramref name="maxBatch"/> rows: the kept
-    /// rows of earlier steps (at most 2 x <see cref="DeferredRows"/>), a chunk, and the chained feature.</summary>
+    /// rows of earlier steps (a speculator catches up before they and a chunk would overflow, and keeps at least
+    /// 2 x <see cref="DeferredRows"/>), a chunk, and the chained feature.</summary>
     public static int FeatureSlotsFor(int maxBatch) => Math.Max(1, maxBatch) + 2 * DeferredRows + 1;
 }

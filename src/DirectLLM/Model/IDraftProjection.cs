@@ -5,9 +5,13 @@ namespace DirectLLM.Model;
 /// token, so it returns the argmax instead of the logits.</summary>
 public unsafe interface IDraftProjection : IDisposable
 {
-    /// <summary>Vocabulary rows the drafts are picked from: the first ones of the head matrix (byte-level BPE gives the
-    /// frequent tokens the low ids), or the whole vocabulary.</summary>
+    /// <summary>Vocabulary rows the drafts are picked from by default: the first ones of the head matrix (byte-level
+    /// BPE gives the frequent tokens the low ids), or the whole vocabulary.</summary>
     int Rows { get; }
+
+    /// <summary>The next drafts pick from the whole vocabulary instead of the first <see cref="Rows"/> (set per draft
+    /// step by <see cref="Runtime.MtpSpeculator"/> when the recent text uses tokens past them).</summary>
+    bool WholeVocabulary { get; set; }
 
     /// <summary>The token with the largest logit among the first <see cref="Rows"/> for the normalized row
     /// <paramref name="x"/> [n_embd] (host memory).</summary>

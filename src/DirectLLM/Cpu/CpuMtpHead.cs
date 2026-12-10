@@ -243,11 +243,14 @@ public sealed unsafe class CpuDraftProjection : IDraftProjection
 
     public int Rows { get; }
 
+    public bool WholeVocabulary { get; set; }
+
     public int Argmax(float* x)
     {
+        int rows = WholeVocabulary ? _w.Rows : Rows;
         float* y = _b.Scratch("mtp.logits", _w.Rows);
-        _b.MatMul.Run(_w, x, 1, y, 0, Rows);
-        return CpuOps.Argmax(y, Rows);
+        _b.MatMul.Run(_w, x, 1, y, 0, rows);
+        return CpuOps.Argmax(y, rows);
     }
 
     public void Dispose()

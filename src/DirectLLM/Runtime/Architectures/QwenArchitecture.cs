@@ -203,10 +203,11 @@ public sealed class Qwen4Architecture : QwenArchitecture
     /// scripts and multi-word pieces), which cuts the draft projection's 515 MiB read by 60%.</summary>
     public override int DraftVocabulary => 98304;
 
-    /// <summary>On the CPU: Qwen4-35B-A3B decodes 6.2 tok/s plainly and 7.0 with one draft (65% accepted), as a
-    /// second row costs the CPU MoE little. On the GPU the CPU draft layer (about 5 ms a step) and the verify's extra
-    /// expert misses cost more than the accepted drafts save (41-46 against 47 tok/s).</summary>
-    public override bool SpeculatesByDefault(bool gpu) => !gpu;
+    /// <summary>On both devices, adaptively (<see cref="SpeculationController"/>). On the CPU Qwen4-35B-A3B decodes
+    /// 6.2 tok/s plainly and 7.0 with one draft (65% accepted), as a second row costs the CPU MoE little. On the GPU one
+    /// draft gains about 23% on code and English chat but loses about 5% on Chinese prose (half the drafts accepted),
+    /// so auto measures both kinds of step per session and keeps the faster.</summary>
+    public override bool SpeculatesByDefault(bool gpu) => true;
 
     public override IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : CpuOutputHead.HyperConnection(b.Cpu, b.File);

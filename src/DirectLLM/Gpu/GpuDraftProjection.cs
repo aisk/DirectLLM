@@ -10,6 +10,7 @@ public sealed unsafe class GpuDraftProjection : IDraftProjection
     private readonly GpuBackend _b;
     private readonly GpuWeight _w;
     private readonly GpuBuffer _xUpload, _x, _y, _readback;
+    private readonly int _vocab;
 
     /// <param name="rows">Vocabulary rows to pick from; 0 or more than the vocabulary: all of it.</param>
     public GpuDraftProjection(GpuBackend backend, GpuOutputHead head, int rows)
@@ -18,14 +19,15 @@ public sealed unsafe class GpuDraftProjection : IDraftProjection
         _w = head.Weight;
         int vocab = backend.Config.VocabSize;
         Rows = rows > 0 ? Math.Min(rows, vocab) : vocab;
+        _vocab = vocab;
         ulong rowBytes = (ulong)_w.Cols * 4;
         GpuDevice d = backend.Device;
         try
         {
             _xUpload = d.CreateBuffer(rowBytes, GpuBufferKind.Upload, "draft-x-upload");
             _x = d.CreateBuffer(rowBytes, GpuBufferKind.Device, "draft-x");
-            _y = d.CreateBuffer((ulong)Rows * 4, GpuBufferKind.Device, "draft-logits");
-            _readback = d.CreateBuffer((ulong)Rows * 4, GpuBufferKind.Readback, "draft-logits-readback");
+            _y = d.CreateBuffer((ulong)vocab * 4, GpuBufferKind.Device, "draft-logits");
+            _readback = d.CreateBuffer((ulong)vocab * 4, GpuBufferKind.Readback, "draft-logits-readback");
         }
         catch
         {
@@ -36,7 +38,10 @@ public sealed unsafe class GpuDraftProjection : IDraftProjection
 
     public int Rows { get; }
 
-    /// <summary>VRAM of the projection's own buffers for <paramref name="rows"/> draft rows of n_embd inputs.</summary>
+    public bool WholeVocabulary { get; set; }
+
+    /// <summary>VRAM of the projection's own buffers for n_embd inputs and a vocabulary of <paramref name="rows"/>
+    /// (the logits buffer holds the whole vocabulary, <see cref="WholeVocabulary"/>).</summary>
     public static ulong VramBytes(int nEmbd, int rows) => (ulong)nEmbd * 4 + (ulong)rows * 4;
 
     public int Argmax(float* x)
@@ -51,13 +56,14 @@ public sealed unsafe class GpuDraftProjection : IDraftProjection
     /// records the projection after the work that wrote the row, submits and waits for the logits.</summary>
     public int Argmax(GpuBufferRange x)
     {
-        ulong bytes = (ulong)Rows * 4;
-        _b.Kernels.MatVec(_w.Type, _w.Range, _w.Cols, Rows, x, _y.Slice(0, bytes));
+        int rows = WholeVocabulary ? _vocab : Rows;
+        ulong bytes = (ulong)rows * 4;
+        _b.Kernels.MatVec(_w.Type, _w.Range, _w.Cols, rows, x, _y.Slice(0, bytes));
         _b.Device.Copy(_readback.Slice(0, bytes), _y.Slice(0, bytes));
         long t0 = Cpu.CpuProfiler.Start();
         _b.WaitSpin(_b.Submit("draft"));
         Cpu.CpuProfiler.Stop("gpu.wait-draft", t0);
-        return Cpu.CpuOps.Argmax((float*)_readback.MappedPointer, Rows);
+        return Cpu.CpuOps.Argmax((float*)_readback.MappedPointer, rows);
     }
 
     public void Dispose()

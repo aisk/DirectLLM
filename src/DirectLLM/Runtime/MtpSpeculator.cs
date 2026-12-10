@@ -17,6 +17,13 @@ namespace DirectLLM.Runtime;
 /// Feature slots: kept row i (position _first + i) is slot i; the last slot holds the chained feature.</summary>
 internal sealed class MtpSpeculator : IHiddenSink, IDisposable
 {
+    /// <summary>Kept rows of decode steps that make the sink catch up: plain decode steps (speculation off, or a
+    /// generation that does not speculate) leave one row each, and the MTP layer runs them in batches of this many
+    /// (at most the head's <see cref="IMtpHead.MaxRows"/>), so keeping its cache complete costs a plain step little
+    /// (Qwen4-35B-A3B on the GPU: batches of 8 cost a plain step about 6%, batches of 64 about 1%). A speculative step leaves at most
+    /// <see cref="DeferredRows"/>, which its next draft runs with the new token's row.</summary>
+    public const int LazyRows = 64;
+
     /// <summary>A chunk of more rows than this is a prompt chunk: its MTP rows run in the sink.</summary>
     private const int DeferredRows = MtpHeads.DeferredRows;
 
@@ -25,6 +32,7 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
     private readonly int _chainSlot;
     private int _first; // position of feature row 0
     private int _count; // feature rows kept: positions [_first, _first + _count)
+    private readonly int _lazyRows;
     private int[] _slots = [];
 
     public MtpSpeculator(IMtpHead head, int capacity)
@@ -32,10 +40,28 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         _head = head;
         _kv = head.CreateCache(capacity);
         _chainSlot = head.FeatureSlots - 1;
+        _lazyRows = Math.Clamp(Math.Min(LazyRows, head.MaxRows), 2 * DeferredRows, Math.Max(2 * DeferredRows, _chainSlot - DeferredRows - 1));
     }
 
     /// <summary>The session's KV cache (its token log gives the tokens of the rows to catch up).</summary>
     public required KvCache Main { get; set; }
+
+    /// <summary>Recent tokens looked at by the draft vocabulary fallback (<see cref="WholeVocabulary"/>).</summary>
+    public const int VocabularyWindow = 32;
+
+    /// <summary>Text tokens past the draft rows within <see cref="VocabularyWindow"/> that switch the drafts to the
+    /// whole vocabulary.</summary>
+    public const int VocabularyThreshold = 2;
+
+    /// <summary>Whether the draft picks from the whole vocabulary instead of the projection's first rows when the
+    /// recent text needs it (ds4's rule: <see cref="VocabularyThreshold"/> of the last
+    /// <see cref="VocabularyWindow"/> tokens are past those rows; control tokens such as the chat delimiters do not
+    /// count). Text in scripts whose tokens sit past the first rows (Chinese: about half of its tokens are past
+    /// Qwen4's 98304) could otherwise never be drafted.</summary>
+    public bool VocabularyFallback { get; init; } = true;
+
+    /// <summary>Whether a token counts for the fallback (text, not a control token); null: every token.</summary>
+    public Func<int, bool>? IsText { get; init; }
 
     /// <summary>The MTP layer's KV cache.</summary>
     public KvCache Kv => _kv;
@@ -65,12 +91,18 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         }
         if (_count + n > _chainSlot)
         {
+            // Room for the chunk: run the kept rows first (they keep the feature of pos0 - 1).
+            CatchUp(pos0, Main.History(pos0));
+            _count = pos0 - _first;
+        }
+        if (_count + n > _chainSlot)
+        {
             throw new InvalidOperationException(
                 $"MTP feature store: {_count} kept rows and a chunk of {n} exceed {_chainSlot} slots");
         }
         _head.StoreFeatures(hidden, _count);
         _count += n;
-        if (n > DeferredRows || _count > 2 * DeferredRows)
+        if (n > DeferredRows || _count > _lazyRows)
         {
             CatchUp(pos0 + n, Main.History(pos0 + n));
         }
@@ -88,11 +120,8 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
             _kv.Truncate(length);
         }
         ReadOnlySpan<int> history = Main.History(length);
-        // Leave at most a few rows for the batch with the new token.
-        if (length - _kv.Length > DeferredRows)
-        {
-            CatchUp(length - DeferredRows, history);
-        }
+        CatchUpPending();
+        _head.Projection.WholeVocabulary = WholeVocabulary(history, token);
         int m = _kv.Length;
         int rows = length - m + 1;
         int[] tokens = new int[rows];
@@ -116,6 +145,43 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         return drafts;
     }
 
+    /// <summary>Runs the kept rows of plain decode steps but the last few, which the next <see cref="Draft"/> runs
+    /// with the new token's row (a no-op after a speculative step).</summary>
+    public void CatchUpPending()
+    {
+        int length = Main.Length;
+        if (_kv.Length > length)
+        {
+            _kv.Truncate(length);
+        }
+        if (length - _kv.Length > DeferredRows)
+        {
+            CatchUp(length - DeferredRows, Main.History(length));
+        }
+    }
+
+    /// <summary>Whether the next draft picks from the whole vocabulary: <see cref="VocabularyFallback"/> is on and at
+    /// least <see cref="VocabularyThreshold"/> text tokens among the last <see cref="VocabularyWindow"/> (the
+    /// history and <paramref name="token"/>) are past the projection's rows.</summary>
+    private bool WholeVocabulary(ReadOnlySpan<int> history, int token)
+    {
+        int rows = _head.Projection.Rows;
+        if (!VocabularyFallback)
+        {
+            return false;
+        }
+        int rare = token >= rows && (IsText?.Invoke(token) ?? true) ? 1 : 0;
+        for (int i = history.Length - 1; i >= Math.Max(0, history.Length - (VocabularyWindow - 1)) && rare < VocabularyThreshold; i--)
+        {
+            int t = history[i];
+            if (t >= rows && (IsText?.Invoke(t) ?? true))
+            {
+                rare++;
+            }
+        }
+        return rare >= VocabularyThreshold;
+    }
+
     /// <summary>The session's cache was truncated to <paramref name="length"/>: the MTP cache and the features
     /// follow.</summary>
     public void Truncate(int length)
@@ -135,7 +201,9 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
     }
 
     /// <summary>Runs the MTP rows of positions [_kv.Length, <paramref name="upTo"/>) (tokens from
-    /// <paramref name="history"/>), in chunks the head takes, and keeps only the feature of upTo - 1.</summary>
+    /// <paramref name="history"/>), in chunks the head takes, and keeps the features from upTo - 1 on: the next row
+    /// reads the one of upTo - 1, and a draft that catches up only part of the rows (<see cref="Draft"/>) still runs
+    /// the rows after upTo on theirs.</summary>
     private void CatchUp(int upTo, ReadOnlySpan<int> history)
     {
         int max = _head.MaxRows;
@@ -145,16 +213,20 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
             int rows = Math.Min(max, upTo - m);
             _head.Run(history.Slice(m, rows), SlotsOf(m, rows), _kv, decode: false);
         }
-        // Keep the feature of upTo - 1 (the next row's), if known.
+        // Keep the features from upTo - 1 (the next row's) on, if known.
         int keep = upTo - 1 - _first;
         if (keep >= 0 && keep < _count)
         {
+            int kept = _count - keep;
             if (keep > 0)
             {
-                _head.MoveFeature(keep, 0);
+                for (int i = 0; i < kept; i++)
+                {
+                    _head.MoveFeature(keep + i, i);
+                }
             }
             _first = upTo - 1;
-            _count = 1;
+            _count = kept;
         }
         else
         {
