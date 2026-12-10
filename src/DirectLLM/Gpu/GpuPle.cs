@@ -162,8 +162,28 @@ public sealed unsafe class GpuPle : IDisposable
         _wKey.MatMul(k, _emb, n, _key);
         _wValue.MatMul(k, _emb, n, _value);
         k.PleGate(b.Hidden, _key, _value, _gammas, _gated, _normed, n, c.EmbeddingLength, q.HcCount, c.RmsEps);
+        // While speculating, the conv history after each kept row goes to its slot: the last hist inputs up to the
+        // row, from the old history (copied before the conv moves it on) and the batch's normalized inputs.
+        int[] spec = st.SpeculationRows(n);
+        int hist = q.PleConvHistory;
+        ulong rowBytes = (ulong)c.HiddenWidth * 4;
+        foreach (int r in spec)
+        {
+            int old = hist - (r + 1);
+            if (old > 0)
+            {
+                b.Device.Copy(st.SlotExtra(st.StepSlot(r)).Slice(0, (ulong)old * rowBytes),
+                    st.Extra.Slice((ulong)(r + 1) * rowBytes, (ulong)old * rowBytes));
+            }
+        }
         k.PleConv(_normed, _gated, _taps, b.Hidden, st.Extra, n, c.HiddenWidth, q.PleConvKernel, q.PleNgramSize,
             _roundInputs);
+        foreach (int r in spec)
+        {
+            int count = Math.Min(r + 1, hist);
+            b.Device.Copy(st.SlotExtra(st.StepSlot(r)).Slice((ulong)(hist - count) * rowBytes, (ulong)count * rowBytes),
+                _normed.Slice((ulong)(r + 1 - count) * rowBytes, (ulong)count * rowBytes));
+        }
     }
 
     public void Dispose()

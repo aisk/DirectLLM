@@ -150,6 +150,18 @@ public interface IKvLayer : IDisposable
 
     /// <summary>Called when the cache is emptied. Default: <see cref="Truncate"/>(0).</summary>
     void Clear() => Truncate(0);
+
+    /// <summary>Speculation starts at cache length <paramref name="position"/> (<see cref="KvCache.BeginSpeculation"/>):
+    /// a recurrent layer keeps its state after each newest token from here on, so any of them can be restored.
+    /// Default: nothing to do (KV can be truncated anywhere).</summary>
+    void BeginSpeculation(int position)
+    {
+    }
+
+    /// <summary>Speculation ended: a recurrent layer drops the states it kept for it.</summary>
+    void EndSpeculation()
+    {
+    }
 }
 
 /// <summary>Shared state of a model (e.g. a device backend) that must be told when a forward pass ends with an

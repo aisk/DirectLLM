@@ -4,29 +4,28 @@ using DirectLLM.Model;
 namespace DirectLLM.Gpu;
 
 /// <summary>The recurrent state of one Gated DeltaNet layer of one session in VRAM: conv history then delta state
-/// (layouts as <see cref="DeltaNetStateLayer"/>), fp32, plus up to <see cref="DeltaNetStateLayer.MaxCheckpoints"/>
-/// snapshots. Same semantics as the CPU layer: it holds exactly the first <see cref="Position"/> tokens and can return
-/// to 0, to its position and to its checkpoints. Snapshots and restores are GPU copies recorded in order with the
-/// forward passes (a restore between two passes runs before the next one).
+/// (layouts as <see cref="DeltaNetStateLayer"/>), fp32, plus its snapshots (<see cref="CheckpointRing{TBuffer}"/>:
+/// the prompt checkpoints and the speculation slots). Same semantics as the CPU layer: it holds exactly the first
+/// <see cref="Position"/> tokens and can return to 0, to its position and to its snapshots. Snapshots and restores
+/// are GPU copies recorded in order with the forward passes (a restore between two passes runs before the next one).
 ///
-/// The checkpoint buffers are allocated with the layer (the planner reserves them, and the KV budget check covers
-/// them), so taking a checkpoint never allocates VRAM. Recorded work that is discarded instead of submitted
+/// The snapshot buffers are allocated with the layer (the planner reserves them, and the KV budget check covers
+/// them), so taking a snapshot never allocates VRAM. Recorded work that is discarded instead of submitted
 /// (<see cref="GpuDevice.WorkDiscarded"/>) never ran: snapshots recorded in that list are dropped, and if the live
-/// state was written in it, the layer can only return to an older checkpoint or 0 (<see cref="RestorableLength"/>);
+/// state was written in it, the layer can only return to an older snapshot or 0 (<see cref="RestorableLength"/>);
 /// the session truncates to such a length before its next forward pass.</summary>
 public sealed class GpuDeltaNetStateLayer : IKvLayer
 {
     private readonly GpuBackend _b;
     private readonly GpuBuffer _live;
-    private readonly List<(int Position, GpuBuffer Data, ulong Epoch)> _checkpoints = new();
-    private readonly Stack<GpuBuffer> _spare = new();
-    private readonly List<GpuBuffer> _owned = new();
+    private readonly CheckpointRing<GpuBuffer> _ring;
     private readonly ulong _bytes;
     private readonly ulong _convBytes;
     private readonly ulong _stateBytes;
     private readonly int _layer;
     private ulong _liveEpoch;
     private bool _liveLost;
+    private int _speculationBase;
 
     public int Capacity { get; }
     public string Device => "gpu";
@@ -35,11 +34,17 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     /// <summary>Tokens the state has consumed.</summary>
     public int Position { get; private set; }
 
-    /// <summary>The live state and every checkpoint buffer (allocated up front).</summary>
-    public long Bytes => (long)_bytes * (1 + DeltaNetStateLayer.MaxCheckpoints);
+    /// <summary>The live state and every snapshot buffer (allocated up front).</summary>
+    public long Bytes => (long)_bytes * CheckpointRing<GpuBuffer>.StateCopies;
 
     /// <summary>Positions of the checkpoints, ascending.</summary>
-    public IReadOnlyList<int> CheckpointPositions => _checkpoints.Select(c => c.Position).ToArray();
+    public IReadOnlyList<int> CheckpointPositions => _ring.CheckpointPositions;
+
+    /// <summary>Positions of the speculation slots, ascending.</summary>
+    public IReadOnlyList<int> SpeculationPositions => _ring.SpeculationPositions;
+
+    /// <summary>Between <see cref="BeginSpeculation"/> and <see cref="EndSpeculation"/>.</summary>
+    public bool Speculating { get; private set; }
 
     /// <summary>True after discarded work wrote the live state: it no longer holds <see cref="Position"/> tokens.</summary>
     public bool LiveStateLost => _liveLost;
@@ -48,9 +53,10 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     public static ulong BytesFor(LinearAttentionConfig c, long extraFloats = 0) =>
         (ulong)(c.ConvStateFloats + c.StateFloats + extraFloats) * 4;
 
-    /// <summary>VRAM of one layer: the live state and <see cref="DeltaNetStateLayer.MaxCheckpoints"/> snapshots.</summary>
+    /// <summary>VRAM of one layer: the live state, the checkpoints and the speculation slots
+    /// (<see cref="CheckpointRing{TBuffer}.StateCopies"/>).</summary>
     public static ulong TotalBytesFor(LinearAttentionConfig c, long extraFloats = 0) =>
-        BytesFor(c, extraFloats) * (1 + DeltaNetStateLayer.MaxCheckpoints);
+        BytesFor(c, extraFloats) * CheckpointRing<GpuBuffer>.StateCopies;
 
     /// <param name="extraFloats">More recurrent state of the same layer in VRAM after the delta state (Qwen4's
     /// n-gram conv history, <see cref="Extra"/>), zeroed on reset and checkpointed with it.</param>
@@ -63,18 +69,23 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
         _convBytes = (ulong)config.ConvStateFloats * 4;
         _stateBytes = (ulong)config.StateFloats * 4;
         _bytes = BytesFor(config, extraFloats);
+        var owned = new List<GpuBuffer>();
         try
         {
-            _live = Own(backend.Device.CreateBuffer(_bytes, GpuBufferKind.Device, $"gdn.{layer}.state"));
-            for (int i = 0; i < DeltaNetStateLayer.MaxCheckpoints; i++)
+            _live = backend.Device.CreateBuffer(_bytes, GpuBufferKind.Device, $"gdn.{layer}.state");
+            owned.Add(_live);
+            ulong bytes = _bytes;
+            _ring = new CheckpointRing<GpuBuffer>(() =>
             {
-                _spare.Push(Own(backend.Device.CreateBuffer(_bytes, GpuBufferKind.Device, $"gdn.{layer}.checkpoint")));
-            }
+                GpuBuffer b = backend.Device.CreateBuffer(bytes, GpuBufferKind.Device, $"gdn.{layer}.checkpoint");
+                owned.Add(b);
+                return b;
+            }, CheckpointRing<GpuBuffer>.StateCopies - 1);
             backend.Kernels.Zero(_live.Slice(0, _live.Size));
         }
         catch
         {
-            foreach (GpuBuffer b in _owned)
+            foreach (GpuBuffer b in owned)
             {
                 b.Dispose();
             }
@@ -84,26 +95,13 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
         backend.PendingWorkDiscarded += OnWorkDiscarded;
     }
 
-    private GpuBuffer Own(GpuBuffer b)
-    {
-        _owned.Add(b);
-        return b;
-    }
-
     /// <summary>The live state is written by work recorded in the open list.</summary>
     private void TouchLive() => _liveEpoch = _b.Device.OpenEpoch;
 
     private void OnWorkDiscarded()
     {
         ulong epoch = _b.Device.DiscardedEpoch;
-        for (int i = _checkpoints.Count - 1; i >= 0; i--)
-        {
-            if (_checkpoints[i].Epoch == epoch)
-            {
-                _spare.Push(_checkpoints[i].Data);
-                _checkpoints.RemoveAt(i);
-            }
-        }
+        _ring.DropTagged(epoch);
         if (_liveEpoch == epoch)
         {
             _liveLost = true;
@@ -120,21 +118,54 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     public GpuBufferRange Extra => _live.Slice(_convBytes + _stateBytes, _bytes - _convBytes - _stateBytes);
 
     /// <summary>Called by the block before it records work on the live state. A live state lost with discarded work
-    /// is restored first when that is possible at <see cref="Position"/> (0 or a checkpoint there, e.g. a discarded
-    /// restore); otherwise the cache had to be truncated (<see cref="KvCache.HoldsLength"/> is false).</summary>
-    public void BeginUpdate()
+    /// is restored first when that is possible at <see cref="Position"/> (0 or a snapshot there, e.g. a discarded
+    /// restore); otherwise the cache had to be truncated (<see cref="KvCache.HoldsLength"/> is false). While
+    /// speculating, the live state a previous speculative step left behind becomes a speculation slot first when the
+    /// <paramref name="n"/> rows of the batch do not fill the slots themselves (single-token verify steps).</summary>
+    public void BeginUpdate(int n = 1)
     {
         if (_liveLost)
         {
-            if (Position != 0 && !_checkpoints.Exists(c => c.Position == Position))
+            if (Position != 0 && _ring.Find(Position) is null)
             {
                 throw new InvalidOperationException(
                     $"Layer {_layer}: the recurrent state was lost with discarded GPU work (truncate the cache first)");
             }
             Truncate(Position); // restores a lost state
         }
+        if (Speculating && n - 1 < CheckpointRing<GpuBuffer>.SpeculationSlots && Position > _speculationBase &&
+            !_ring.HasSpeculation(Position))
+        {
+            GpuBuffer slot = _ring.TakeSpeculation(Position, _b.Device.OpenEpoch);
+            _b.Device.Copy(slot.Slice(0, _bytes), _live.Slice(0, _bytes));
+        }
         TouchLive();
     }
+
+    /// <summary>The rows of a batch of <paramref name="n"/> tokens after which the state is kept in a speculation
+    /// slot (ascending; empty unless speculating): every row but the last (that is the live state), at most as many
+    /// as there are slots.</summary>
+    public int[] SpeculationRows(int n)
+    {
+        if (!Speculating || n < 2)
+        {
+            return [];
+        }
+        int first = Math.Max(0, n - 1 - CheckpointRing<GpuBuffer>.SpeculationSlots);
+        return Enumerable.Range(first, n - 1 - first).ToArray();
+    }
+
+    /// <summary>The speculation slot for the state after row <paramref name="row"/> of the running batch (one of
+    /// <see cref="SpeculationRows"/>; position Position + row + 1). Each part of the layer copies its part of the
+    /// state into it as it passes the row: <see cref="SlotConv"/>, <see cref="SlotState"/>, <see cref="SlotExtra"/>.</summary>
+    public GpuBuffer StepSlot(int row) => _ring.TakeSpeculation(Position + row + 1, _b.Device.OpenEpoch);
+
+    public GpuBufferRange SlotConv(GpuBuffer slot) => slot.Slice(0, _convBytes);
+
+    public GpuBufferRange SlotState(GpuBuffer slot) => slot.Slice(_convBytes, _stateBytes);
+
+    public GpuBufferRange SlotExtra(GpuBuffer slot) =>
+        slot.Slice(_convBytes + _stateBytes, _bytes - _convBytes - _stateBytes);
 
     /// <summary>Called by the block after it recorded <paramref name="n"/> tokens.</summary>
     public void Advance(int n, bool checkpoint)
@@ -150,42 +181,24 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
     /// <summary>Records a snapshot of the live state at <see cref="Position"/> (replacing one at the same position).</summary>
     public void Checkpoint()
     {
-        GpuBuffer buffer;
-        int at = _checkpoints.FindIndex(c => c.Position == Position);
-        if (at >= 0)
-        {
-            buffer = _checkpoints[at].Data;
-            _checkpoints.RemoveAt(at);
-        }
-        else if (_spare.Count > 0)
-        {
-            buffer = _spare.Pop();
-        }
-        else
-        {
-            buffer = _checkpoints[0].Data; // the oldest position
-            _checkpoints.RemoveAt(0);
-        }
+        GpuBuffer buffer = _ring.TakeCheckpoint(Position, _b.Device.OpenEpoch);
         _b.Device.Copy(buffer.Slice(0, _bytes), _live.Slice(0, _bytes));
-        _checkpoints.Add((Position, buffer, _b.Device.OpenEpoch));
-        _checkpoints.Sort((a, b) => a.Position.CompareTo(b.Position));
     }
 
-    public int RestorableLength(int length)
+    public void BeginSpeculation(int position)
     {
-        if (Position <= length && !_liveLost)
-        {
-            return Position;
-        }
-        for (int i = _checkpoints.Count - 1; i >= 0; i--)
-        {
-            if (_checkpoints[i].Position <= length)
-            {
-                return _checkpoints[i].Position;
-            }
-        }
-        return 0;
+        Speculating = true;
+        _speculationBase = position;
     }
+
+    public void EndSpeculation()
+    {
+        Speculating = false;
+        _ring.DropSpeculation();
+    }
+
+    public int RestorableLength(int length) =>
+        Position <= length && !_liveLost ? Position : _ring.Restorable(Math.Min(length, Position));
 
     public void Truncate(int length)
     {
@@ -197,26 +210,15 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
             }
             else
             {
-                int at = _checkpoints.FindIndex(c => c.Position == length);
-                if (at < 0)
-                {
-                    throw new InvalidOperationException(
-                        $"Recurrent state at {Position} has no checkpoint at {length} (use KvCache.Truncate)");
-                }
-                _b.Device.Copy(_live.Slice(0, _bytes), _checkpoints[at].Data.Slice(0, _bytes));
+                GpuBuffer snapshot = _ring.Find(length) ?? throw new InvalidOperationException(
+                    $"Recurrent state at {Position} has no checkpoint at {length} (use KvCache.Truncate)");
+                _b.Device.Copy(_live.Slice(0, _bytes), snapshot.Slice(0, _bytes));
             }
             Position = length;
             _liveLost = false;
             TouchLive();
         }
-        for (int i = _checkpoints.Count - 1; i >= 0; i--)
-        {
-            if (_checkpoints[i].Position > length)
-            {
-                _spare.Push(_checkpoints[i].Data);
-                _checkpoints.RemoveAt(i);
-            }
-        }
+        _ring.DropAfter(length);
     }
 
     public void Clear()
@@ -228,22 +230,17 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
         }
         Position = 0;
         _liveLost = false;
-        foreach ((_, GpuBuffer data, _) in _checkpoints)
-        {
-            _spare.Push(data);
-        }
-        _checkpoints.Clear();
+        _ring.Clear();
     }
 
     public void Dispose()
     {
         _b.PendingWorkDiscarded -= OnWorkDiscarded;
-        foreach (GpuBuffer b in _owned)
+        _live.Dispose();
+        foreach (GpuBuffer b in _ring.Buffers)
         {
             b.Dispose();
         }
-        _owned.Clear();
-        _checkpoints.Clear();
-        _spare.Clear();
+        _ring.Reset();
     }
 }

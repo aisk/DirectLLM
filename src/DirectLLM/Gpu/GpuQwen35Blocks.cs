@@ -17,7 +17,7 @@ public static class GpuQwen35Blocks
 
     /// <summary>Layer <paramref name="layer"/>'s manifest: the attn_norm pre-norm around the Gated DeltaNet or the
     /// gated attention, the FFN of <paramref name="ffn"/>, and the session state (the recurrent state with its
-    /// checkpoints, <see cref="DeltaNetStateLayer.MaxCheckpoints"/>, or the KV cache).</summary>
+    /// checkpoints and speculation slots, <see cref="GpuDeltaNetStateLayer.TotalBytesFor"/>, or the KV cache).</summary>
     public static LayerManifest Describe(GgufFile f, ModelConfig c, int layer, BlockManifest ffn)
     {
         bool recurrent = c.Linear!.IsRecurrent(layer);

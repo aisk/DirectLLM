@@ -114,6 +114,40 @@ public sealed class KvCache : IDisposable
         }
     }
 
+    /// <summary>True between <see cref="BeginSpeculation"/> and <see cref="EndSpeculation"/>.</summary>
+    public bool Speculating { get; private set; }
+
+    /// <summary>Starts speculative decoding at the current length: until <see cref="EndSpeculation"/>, every recurrent
+    /// layer keeps its state after each of the newest <see cref="CheckpointRing{TBuffer}.SpeculationSlots"/> tokens
+    /// (also after each row of a batch), so <see cref="Truncate"/> can drop up to that many rejected draft tokens
+    /// without re-evaluating the accepted ones. KV layers need nothing: they truncate anywhere.</summary>
+    public void BeginSpeculation()
+    {
+        if (Speculating)
+        {
+            throw new InvalidOperationException("The cache is already speculating");
+        }
+        Speculating = true;
+        foreach (IKvLayer l in _layers)
+        {
+            l.BeginSpeculation(Length);
+        }
+    }
+
+    /// <summary>Ends speculative decoding; the recurrent layers drop the states they kept for it.</summary>
+    public void EndSpeculation()
+    {
+        if (!Speculating)
+        {
+            return;
+        }
+        Speculating = false;
+        foreach (IKvLayer l in _layers)
+        {
+            l.EndSpeculation();
+        }
+    }
+
     public void Clear()
     {
         Length = 0;

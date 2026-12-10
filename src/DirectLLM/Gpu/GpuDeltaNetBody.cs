@@ -140,7 +140,7 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
             throw new InvalidOperationException(
                 $"Layer {Layer}: recurrent state holds {st.Position} tokens, the batch starts at {ctx.Pos0}");
         }
-        st.BeginUpdate();
+        st.BeginUpdate(n);
     }
 
     /// <summary>Records the layer for <paramref name="n"/> tokens of <paramref name="input"/> over the session's state
@@ -173,11 +173,59 @@ public sealed class GpuDeltaNetBody : IGpuAttentionBody
         {
             _wAlpha.MatMul(k, input, n, ba.Slice((ulong)n * (ulong)hv * 4));
         }
-        k.GdnConv(qkvz, xStride, _taps, st.Conv, _conv, n, channels, lc.ConvKernel);
-        k.GdnPrep(ba, _fusedBa, _params, _conv, _gb, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
-        k.GdnRecurrent(_conv, _gb, st.State, _core, n, lc.KeyHeads, hv, lc.HeadDim, channels);
+        int[] rows = st.SpeculationRows(n);
+        if (rows.Length == 0)
+        {
+            k.GdnConv(qkvz, xStride, _taps, st.Conv, _conv, n, channels, lc.ConvKernel);
+            k.GdnPrep(ba, _fusedBa, _params, _conv, _gb, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
+            k.GdnRecurrent(_conv, _gb, st.State, _core, n, lc.KeyHeads, hv, lc.HeadDim, channels);
+        }
+        else
+        {
+            RecordSpeculative(st, rows, qkvz, xStride, n);
+        }
         k.GdnNormGate(qkvz, zStride, zOffset, _ssmNorm, _core, n, hv, lc.HeadDim, c.RmsEps, sigmoid: _sigmoidGate);
         _wOut.MatMul(k, _core, n, output.Range, accumulate);
+    }
+
+    /// <summary>The conv and the delta rule of a speculative batch: in parts that end after each of
+    /// <paramref name="rows"/>, the conv history and the delta state copied into that row's speculation slot after
+    /// each part (the conv and the recurrence are token by token, so the parts compute exactly what one dispatch
+    /// would).</summary>
+    private void RecordSpeculative(GpuDeltaNetStateLayer st, int[] rows, GpuBuffer qkvz, int xStride, int n)
+    {
+        GpuBackend b = _b;
+        ModelConfig c = b.Config;
+        LinearAttentionConfig lc = _lc;
+        GpuKernels k = b.Kernels;
+        int channels = lc.ConvChannels, valueDim = lc.ValueDim, hv = lc.ValueHeads;
+        var slots = rows.Select(st.StepSlot).ToArray();
+        int start = 0;
+        for (int i = 0; i <= rows.Length; i++)
+        {
+            int end = i < rows.Length ? rows[i] + 1 : n;
+            k.GdnConv(qkvz.Slice((ulong)start * (ulong)xStride * 4), xStride, _taps, st.Conv,
+                _conv.Slice((ulong)start * (ulong)channels * 4), end - start, channels, lc.ConvKernel);
+            if (i < rows.Length)
+            {
+                b.Device.Copy(st.SlotConv(slots[i]), st.Conv);
+            }
+            start = end;
+        }
+        k.GdnPrep(_ba, _fusedBa, _params, _conv, _gb, n, lc.KeyHeads, hv, lc.HeadDim, channels, c.RmsEps);
+        start = 0;
+        for (int i = 0; i <= rows.Length; i++)
+        {
+            int end = i < rows.Length ? rows[i] + 1 : n;
+            k.GdnRecurrent(_conv.Slice((ulong)start * (ulong)channels * 4), _gb.Slice((ulong)start * (ulong)hv * 4),
+                st.State, _core.Slice((ulong)start * (ulong)valueDim * 4), end - start, lc.KeyHeads, hv, lc.HeadDim,
+                channels, betaOffset: n * hv);
+            if (i < rows.Length)
+            {
+                b.Device.Copy(st.SlotState(slots[i]), st.State);
+            }
+            start = end;
+        }
     }
 
     /// <summary>Advances the state past the batch. Prompt batches leave a checkpoint behind (KvCache.Truncate can
