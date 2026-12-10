@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\DirectLLM\DirectLLM.csproj" />
+    <ProjectReference Include="..\..\src\DirectLLM.Models\DirectLLM.Models.csproj" />
   </ItemGroup>
 
 </Project>

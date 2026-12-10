@@ -470,7 +470,8 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
                 ulong start = at, bytes = 0;
                 foreach (GgufTensor t in group)
                 {
-                    segments.Add(((nint)f.TensorData(t), t.ByteSize, start + bytes));
+                    // A header-only file (planning a model not on disk) sizes the layout; it is never uploaded.
+                    segments.Add((f.HasData ? (nint)f.TensorData(t) : 0, t.ByteSize, start + bytes));
                     bytes += (ulong)t.ByteSize;
                 }
                 ulong padded = (bytes + GpuArena.TailPadding + 15) & ~15UL;

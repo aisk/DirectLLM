@@ -213,20 +213,36 @@ public static class ModelBuilder
         HardwareInfo At(int context) => options.Tuning.DmlAttention == DmlAttentionMode.Off ? hw
             : probed.TryGetValue(context, out HardwareInfo? h) ? h
             : probed[context] = hw.WithDmlAttention(device, inventory.Config, context);
+        return PlanGpu(inventory, options, At);
+    }
+
+    /// <summary>The GPU plan of <paramref name="inventory"/> on the hardware <paramref name="at"/> gives for a context
+    /// size: the MTP choice, then the context and batch when the options leave them to the plan.</summary>
+    private static PlanReport PlanGpu(ModelInventory inventory, Options options, Func<int, HardwareInfo> at)
+    {
         PlanOptions o = options.PlanOptions with
         {
             Mtp = options.GpuMtp && options.Tuning.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
         };
         if (options.AutoContext)
         {
-            (int context, string note) = PlacementSolver.ChooseContext(inventory, At, o, options.ContextSize);
+            (int context, string note) = PlacementSolver.ChooseContext(inventory, at, o, options.ContextSize);
             o = o with { ContextSize = context, ContextNote = note };
         }
         if (options.AutoBatch)
         {
-            o = o with { MaxBatch = PlacementSolver.ChooseBatch(inventory, At(o.ContextSize), o) };
+            o = o with { MaxBatch = PlacementSolver.ChooseBatch(inventory, at(o.ContextSize), o) };
         }
-        return new PlanReport(inventory, At(o.ContextSize), o);
+        return new PlanReport(inventory, at(o.ContextSize), o);
+    }
+
+    /// <summary>The plan on <paramref name="hw"/> as given (no probe, no device; DirectML attention unprobed): the GPU
+    /// plan when <paramref name="gpu"/> and the hardware has a GPU, else the CPU-only plan.</summary>
+    internal static PlanReport PlanOn(GgufFile file, Options options, HardwareInfo hw, bool gpu)
+    {
+        var inventory = ModelInventory.FromGguf(file);
+        hw = options.Limit(hw);
+        return gpu && hw.GpuAvailable ? PlanGpu(inventory, options, _ => hw) : PlanCpu(inventory, options, hw);
     }
 
     /// <summary>Tests: replaces what the GPU probe read (in this async flow), so a plan and a load that probe at
@@ -236,8 +252,12 @@ public static class ModelBuilder
     /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
     internal static PlanReport PlanCpu(GgufFile file, Options options)
     {
-        var inventory = ModelInventory.FromGguf(file);
         HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path));
+        return PlanCpu(ModelInventory.FromGguf(file), options, hw);
+    }
+
+    private static PlanReport PlanCpu(ModelInventory inventory, Options options, HardwareInfo hw)
+    {
         PlanOptions o = options.CpuPlanOptions;
         if (options.AutoContext)
         {

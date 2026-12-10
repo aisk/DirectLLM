@@ -258,6 +258,19 @@ public sealed class Engine : IDisposable
         return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Device, options.Tuning.GpuLayers));
     }
 
+    /// <summary>The plan for <paramref name="file"/> on the given <paramref name="hardware"/> instead of a probe: no
+    /// device is opened and no file is read beyond the header, so <paramref name="file"/> may be header-only
+    /// (<see cref="GgufFile.FromHeaders"/>). The option mapping, context and batch choice are those of
+    /// <see cref="Plan(string, EngineOptions?)"/>; DirectML attention is not probed (the plan leaves it off). A
+    /// hardware without a GPU (<see cref="HardwareInfo.GpuAvailable"/> false) gets the CPU-only plan.</summary>
+    public static PlanReport Plan(GgufFile file, HardwareInfo hardware, EngineOptions? options = null)
+    {
+        options ??= new EngineOptions();
+        ModelConfig config = ModelArchitectures.ReadConfig(file);
+        ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.Log);
+        return ModelBuilder.PlanOn(file, build, hardware, options.Device != ComputeDevice.Cpu && options.Tuning.GpuLayers != 0);
+    }
+
     public Session CreateSession()
     {
         using (Gate.Enter())
