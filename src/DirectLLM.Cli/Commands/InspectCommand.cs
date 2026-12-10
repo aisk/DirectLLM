@@ -16,6 +16,10 @@ internal static class InspectCommand
         {
             using GgufFile f = GgufFile.Open(r.GetValue(CliOptions.Model)!);
             Console.WriteLine($"GGUF v{f.Version}, {f.Tensors.Count} tensors, {f.Metadata.Count} metadata keys, alignment {f.Alignment}, data at {f.DataOffset}");
+            if (f.Shards.Count > 1)
+            {
+                Console.WriteLine($"split into {f.Shards.Count} files: {string.Join(", ", f.Shards.Select(s => System.IO.Path.GetFileName(s.Path)))}");
+            }
             foreach (string k in f.MetadataKeys)
             {
                 GgufValue v = f.Metadata[k];

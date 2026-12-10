@@ -32,7 +32,8 @@ DirectML is used where it measurably wins, isolated behind the GPU kernels:
 ## Module map
 ```
 src/DirectLLM/                 the engine (classlib)
-  Gguf/       DirectLLM.Gguf       GgufFile (memory-mapped reader, validated tensor table), GgmlType, block geometry
+  Gguf/       DirectLLM.Gguf       GgufFile (memory-mapped reader, validated tensor table, split models, header-only
+                                   models for planning), GgmlType, block geometry
   Quant/      DirectLLM.Quant      scalar reference dequant, activation quantization (Q8_0 / Q8_K), fp16 / bf16
   Cpu/        DirectLLM.Cpu        AVX2 VecDot / VecDotX4, CpuMatMul, CpuAttention, CpuOps, thread pool, topology,
                                    CpuBackend (+ CpuTuning), CPU blocks: Qwen3's dense CpuAttnBlock / CpuFfnBlock, and
@@ -105,6 +106,8 @@ No layer reads the environment: the kernel switches are per engine, in `TuningOp
 | VRAM | GPU-layer weights; the KV of GPU layers; routed experts (all resident, or a slot cache) | `GpuArena` chunks (each tensor below 4 GiB, tail padding for 2-byte-aligned blocks); expert pages of fixed slots (1 GiB each) |
 | Host RAM | CPU-layer weights; non-expert weights; CPU KV; the host copy of routed experts | the GGUF mmap (OS page cache), or the **host expert arena**: one committed allocation of fixed slots |
 | SSD | the GGUF file | page faults on the mmap, or explicit unbuffered reads into the arena |
+
+**Split models.** A model split with llama.cpp's gguf-split (`name-00001-of-00003.gguf`, `split.no` / `split.count` / `split.tensors.count`) opens from any of its shards. `GgufFile` maps every shard, takes the metadata from the first and the union of the tensor tables, and records each tensor's shard (`GgufTensor.Shard`). Everything that reads through `TensorData` pointers (the CPU blocks, GPU uploads, the layer stream) needs nothing else. The unbuffered reader takes one handle per shard: each `FileExtent` names its file, and the read plan merges adjacent extents only within one file. `FileLength` and the inventory's `FileBytes` are the sum of the shards; the SSD calibration and the volume probe use the first shard. `GgufFile.FromHeaders` builds a header-only model from the first bytes of each shard, so the planner can run on a model that is not on disk (the catalog, below).
 
 **The routed experts have three explicit tiers:** VRAM slot cache → host source → SSD. The host source is either the mmap or the arena (`--expert-source auto|mmap|arena`).
 - **Mmap.** This is the default while the host experts plus the other host-read weights fit in 75% of free RAM. It costs nothing when the file is already cached.
