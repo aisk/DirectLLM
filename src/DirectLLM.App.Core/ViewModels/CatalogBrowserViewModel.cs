@@ -78,7 +78,10 @@ public sealed partial class CatalogRowViewModel : ObservableObject
 
     /// <summary>"On this PC", or a download's progress.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStatus))]
     public partial string Status { get; private set; } = "";
+
+    public bool HasStatus => Status.Length > 0;
 
     internal void Update(DownloadViewModel? download)
     {

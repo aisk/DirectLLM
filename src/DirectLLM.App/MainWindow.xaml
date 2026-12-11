@@ -98,19 +98,24 @@
                 </Grid.RowDefinitions>
 
                 <!-- Header: the model in use and its state. -->
-                <StackPanel Orientation="Horizontal" Spacing="12" Padding="16,10,16,6">
-                    <DropDownButton x:Name="ModelButton" AutomationProperties.Name="Model in use">
+                <Grid ColumnSpacing="12" Padding="16,10,16,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" MaxWidth="420" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <DropDownButton x:Name="ModelButton" AutomationProperties.Name="Model in use"
+                                    ToolTipService.ToolTip="{x:Bind Shell.ModelName, Mode=OneWay}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE950;" FontSize="14" />
-                            <TextBlock Text="{x:Bind Shell.ModelName, Mode=OneWay}" />
+                            <TextBlock Text="{x:Bind Shell.ModelName, Mode=OneWay}" TextTrimming="CharacterEllipsis" MaxWidth="340" />
                         </StackPanel>
                         <DropDownButton.Flyout>
                             <MenuFlyout x:Name="ModelMenu" Placement="BottomEdgeAlignedLeft" Opening="ModelMenu_Opening" />
                         </DropDownButton.Flyout>
                     </DropDownButton>
-                    <TextBlock Text="{x:Bind Shell.StateText, Mode=OneWay}" VerticalAlignment="Center"
+                    <TextBlock Grid.Column="1" Text="{x:Bind Shell.StateText, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
+                </Grid>
 
                 <ContentControl x:Name="Pane" Grid.Row="1"
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
@@ -138,9 +143,12 @@
                                  Value="{x:Bind Shell.LoadPercentValue, Mode=OneWay}" Visibility="{x:Bind Shell.HasLoadPercent, Mode=OneWay}"
                                  AutomationProperties.Name="Loading progress" />
                 </Grid>
-                <TextBlock Grid.Column="1" Text="{x:Bind Shell.StateText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
+                <TextBlock Grid.Column="1" Text="{x:Bind Shell.StateText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                           TextWrapping="NoWrap" VerticalAlignment="Center" />
+                <!-- One line: the rest of the detail is in the tooltip. -->
                 <TextBlock Grid.Column="2" Text="{x:Bind Shell.StatusDetail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center" ToolTipService.ToolTip="{x:Bind Shell.StatusDetail, Mode=OneWay}" />
                 <Button Grid.Column="3" Padding="6,0" Background="Transparent" BorderThickness="0" Visibility="{x:Bind Status.HasVram, Mode=OneWay}"
                                  ToolTipService.ToolTip="Memory details" AutomationProperties.Name="Video memory">
                     <TextBlock Text="{x:Bind Status.VramText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />

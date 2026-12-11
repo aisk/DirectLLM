@@ -16,6 +16,10 @@ public sealed partial class CatalogBrowserView : UserControl
 
     public CatalogBrowserViewModel Catalog { get; }
 
+    // The table fills the dialog's width, but no less than its MinWidth: below that the scroller scrolls sideways.
+    private void TableScroller_SizeChanged(object sender, Microsoft.UI.Xaml.SizeChangedEventArgs e) =>
+        Table.Width = Math.Max(Table.MinWidth, e.NewSize.Width);
+
     // The filters are set from the selection events, so no binding has to convert the selected object.
     private void FamilyBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

@@ -2,7 +2,8 @@
 <UserControl
     x:Class="DirectLLM.App.Views.SettingsView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:DirectLLM.App.Controls">
 
     <UserControl.Resources>
         <Style x:Key="Group" TargetType="TextBlock" BasedOn="{StaticResource SubtitleTextBlockStyle}">
@@ -34,42 +35,42 @@
             <TextBlock Text="Model" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="10">
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Context size" Style="{StaticResource Label}" />
                         <TextBox Text="{x:Bind Settings.Context, Mode=TwoWay}" Width="160" AutomationProperties.Name="Context size" />
                         <TextBlock Text="auto, max, or a number of tokens (8192, 32K)" Style="{StaticResource Hint}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="VRAM limit" Style="{StaticResource Label}" />
                         <TextBox Text="{x:Bind Settings.VramLimit, Mode=TwoWay}" Width="160" PlaceholderText="None" AutomationProperties.Name="VRAM limit" />
                         <TextBlock Text="the most video memory a model may use (8G)" Style="{StaticResource Hint}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="RAM limit" Style="{StaticResource Label}" />
                         <TextBox Text="{x:Bind Settings.RamLimit, Mode=TwoWay}" Width="160" PlaceholderText="None" AutomationProperties.Name="RAM limit" />
                         <TextBlock Text="the most RAM a model may count on (16G)" Style="{StaticResource Hint}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Device" Style="{StaticResource Label}" />
                         <TextBox Text="{x:Bind Settings.Device, Mode=TwoWay}" Width="160" AutomationProperties.Name="Device" />
                         <TextBlock Text="auto, cpu, gpu, or gpu:N for adapter N" Style="{StaticResource Hint}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="CPU threads" Style="{StaticResource Label}" />
                         <TextBox Text="{x:Bind Settings.Threads, Mode=TwoWay}" Width="160" PlaceholderText="Physical cores" AutomationProperties.Name="CPU threads" />
                         <TextBlock Text="threads for the layers on the CPU" Style="{StaticResource Hint}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Speculative decoding" Style="{StaticResource Label}" />
                         <ComboBox ItemsSource="{x:Bind Settings.SpeculativeModes}" SelectedItem="{x:Bind Settings.Speculative, Mode=TwoWay}" Width="160"
                                   AutomationProperties.Name="Speculative decoding" />
                         <TextBlock Text="draft with the model's multi-token-prediction layer (auto: while it is faster)" Style="{StaticResource Hint}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Debug keys" Style="{StaticResource Label}" />
                         <TextBox Text="{x:Bind Settings.DebugKeys, Mode=TwoWay}" Width="160" PlaceholderText="None" AutomationProperties.Name="Debug keys" />
                         <TextBlock Text="key=value, separated by commas (dllm dev keys lists them)" Style="{StaticResource Hint}" />
-                    </StackPanel>
+                    </controls:WrapPanel>
                     <TextBlock Text="These apply when the model loads, as dllm's flags of the same names do." Style="{StaticResource Hint}" />
                 </StackPanel>
             </Border>
@@ -78,13 +79,13 @@
             <TextBlock Text="Models" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="10">
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Download folder" Style="{StaticResource Label}" />
                         <TextBlock Text="{x:Bind Settings.DownloadFolder, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="340"
                                    ToolTipService.ToolTip="{x:Bind Settings.DownloadFolder, Mode=OneWay}" />
                         <Button Content="Change…" Command="{x:Bind Settings.ChangeDownloadFolderCommand}" />
                         <Button Content="Open" Command="{x:Bind Settings.OpenDownloadFolderCommand}" />
-                    </StackPanel>
+                    </controls:WrapPanel>
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="170" />
@@ -122,25 +123,25 @@
                             </Button>
                         </StackPanel>
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Hugging Face endpoint" Style="{StaticResource Label}" />
                         <TextBox Text="{x:Bind Settings.HuggingFaceEndpoint, Mode=TwoWay}" Width="300" PlaceholderText="https://huggingface.co"
                                  AutomationProperties.Name="Hugging Face endpoint" />
                         <TextBlock Text="a mirror URL, if you need one" Style="{StaticResource Hint}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Access token" Style="{StaticResource Label}" />
                         <TextBlock Text="{x:Bind Settings.TokenText, Mode=OneWay}" VerticalAlignment="Center" />
                         <Button Content="Set…" Command="{x:Bind Settings.SetTokenCommand}" />
                         <Button Content="Clear" Command="{x:Bind Settings.ClearTokenCommand}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Calibration" Style="{StaticResource Label}" />
                         <Button Content="Calibrate this PC" Command="{x:Bind Settings.CalibrateCommand}" />
                         <ProgressRing Width="16" Height="16" IsActive="{x:Bind Settings.IsCalibrating, Mode=OneWay}"
                                       Visibility="{x:Bind Settings.IsCalibrating, Mode=OneWay}" />
                         <TextBlock Text="measures the GPU and CPU for the speed estimates" Style="{StaticResource Hint}" />
-                    </StackPanel>
+                    </controls:WrapPanel>
                 </StackPanel>
             </Border>
 
@@ -148,28 +149,28 @@
             <TextBlock Text="Server" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="10">
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="OpenAI-compatible server" Style="{StaticResource Label}" />
                         <Button Content="{x:Bind Settings.Server.ToggleText, Mode=OneWay}" Command="{x:Bind Settings.Server.ToggleCommand}" MinWidth="110" />
                         <TextBlock Text="{x:Bind Settings.Server.StatusText, Mode=OneWay}" VerticalAlignment="Center" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Port" Style="{StaticResource Label}" />
                         <TextBox Text="{x:Bind Settings.Port, Mode=TwoWay}" Width="100" AutomationProperties.Name="Port" />
                         <TextBlock Text="on 127.0.0.1 only: other PCs cannot reach it" Style="{StaticResource Hint}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Endpoint" Style="{StaticResource Label}" />
                         <TextBlock Text="{x:Bind Settings.Server.Endpoint, Mode=OneWay}" VerticalAlignment="Center" IsTextSelectionEnabled="True" />
                         <Button Content="Copy" Command="{x:Bind Settings.Server.CopyEndpointCommand}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="API key" Style="{StaticResource Label}" />
                         <TextBlock Text="{x:Bind ApiKeyText, Mode=OneWay}" VerticalAlignment="Center" />
                         <Button Content="Generate" Command="{x:Bind Settings.GenerateApiKeyCommand}" />
                         <Button Content="Copy" Command="{x:Bind Settings.Server.CopyApiKeyCommand}" IsEnabled="{x:Bind Settings.Server.HasApiKey, Mode=OneWay}" />
                         <Button Content="Clear" Command="{x:Bind Settings.ClearApiKeyCommand}" IsEnabled="{x:Bind Settings.Server.HasApiKey, Mode=OneWay}" />
-                    </StackPanel>
+                    </controls:WrapPanel>
                     <TextBlock Text="Without a key, any program on this PC can use the server. With one, requests need it as a bearer token."
                                Style="{StaticResource Hint}" />
                 </StackPanel>
@@ -216,19 +217,19 @@
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="8">
                     <TextBlock Text="{x:Bind Settings.VersionText}" Style="{StaticResource BodyStrongTextBlockStyle}" IsTextSelectionEnabled="True" />
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="License" Style="{StaticResource Label}" />
-                        <TextBlock Text="{x:Bind Settings.LicenseText}" VerticalAlignment="Center" IsTextSelectionEnabled="True" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="{x:Bind Settings.LicenseText}" VerticalAlignment="Center" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Third-party software" Style="{StaticResource Label}" />
                         <HyperlinkButton Content="Third-party notices" Command="{x:Bind Settings.OpenNoticesCommand}" Padding="0" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Logs" Style="{StaticResource Label}" />
                         <Button Content="Open logs folder" Command="{x:Bind Settings.OpenLogFolderCommand}" IsEnabled="{x:Bind Settings.HasLogFolder}" />
                         <TextBlock Text="Errors, model loads and crash records, kept on this PC." Style="{StaticResource Hint}" />
-                    </StackPanel>
+                    </controls:WrapPanel>
                     <TextBlock Text="DirectLLM runs models on this PC. Conversations, settings and logs stay on this computer; there is no telemetry, and the only outbound requests are model downloads and, while the web fetch tool is on, the pages the model reads."
                                Style="{StaticResource Hint}" />
                 </StackPanel>

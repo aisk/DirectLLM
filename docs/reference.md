@@ -445,7 +445,7 @@ Arguments for tests and screenshots (none is for users):
 | `--catalog` | open Browse all models once the landing screen has planned the catalog |
 | `--add-model TEXT` | open Add from Hugging Face with `TEXT` and list its files |
 | `--tray` | start in the tray without the window (for users too: the startup task passes it) |
-| `--size WxH` | window size in device-independent pixels |
+| `--size WxH` | window size in device-independent pixels; the window is never smaller than 800x560 |
 
 `tests/DirectLLM.App.Tests` runs `--smoke` against the built exe (skipped when it is not built). A smoke run that ended in a stowed exception (0xC000027B, about one run in 130) did not come back in 500 launches; for the next one `logs\app.log` records the quit's steps (`quit: started`, `quit: services stopped; closing the window`), first-chance exceptions while quitting (type, HRESULT, stack, at most 20), unhandled exceptions on any thread and unobserved task exceptions. The window's activation and visibility handlers do nothing once it is closed, since hiding it for Quit queues both and they may be dispatched after Close. `tools\app-screenshot.ps1 -Out file.png [-AppArgs ...] [-Wait s]` starts the app with a throwaway data folder, captures the window with the Windows Graphics Capture API (`tools/AppShot`) and closes it. AppShot turns the display on first: with the display off, the compositor does not compose WinUI content and every window captures as an empty white rectangle, while `PrintWindow` and screen copies show the same blank.
 
