@@ -52,13 +52,8 @@ public sealed record ModelConfig
     /// <summary>Qwen3.5: Gated DeltaNet layers (see <see cref="Linear"/>) between gated full-attention layers.</summary>
     public LinearAttentionConfig? Linear { get; init; }
 
-    /// <summary>A hybrid model: some layers keep a recurrent state instead of (only) a KV cache.</summary>
-    public bool IsHybrid => Linear is not null;
-
     /// <summary>Qwen4 (qwen4exp): hyper-connections, QSA and the PLE n-gram embedding on top of the Qwen3.5 hybrid.</summary>
     public Qwen4Config? Qwen4 { get; init; }
-
-    public bool IsQwen4 => Qwen4 is not null;
 
     /// <summary>Floats per token of the hidden state: n_embd, or hc x n_embd for Qwen4's multi-stream residual.</summary>
     public int HiddenWidth => EmbeddingLength * (Qwen4?.HcCount ?? 1);

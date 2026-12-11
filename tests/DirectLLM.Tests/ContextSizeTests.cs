@@ -107,7 +107,7 @@ public class ContextSizeTests
             CompressRatios = Enumerable.Repeat(4, 8).ToArray(),
         };
         Assert.Equal(2051, qsa.SparseFrom);
-        ModelConfig q4 = dense with { Qwen4 = qsa };
+        ModelConfig q4 = dense with { Architecture = "qwen4exp", Qwen4 = qsa };
         int capped = PlacementSolver.DmlKeyCapacity(q4, 32768);
         Assert.Equal(DmlAttention.KeyBucket(2051, 32768), capped);
         Assert.InRange(capped, 2051, 4096);
@@ -119,7 +119,7 @@ public class ContextSizeTests
         // One dense (non-QSA) attention layer: the full context.
         int[] mixed = Enumerable.Repeat(4, 8).ToArray();
         mixed[3] = 0;
-        Assert.Equal(32768, PlacementSolver.DmlKeyCapacity(dense with { Qwen4 = qsa with { CompressRatios = mixed } }, 32768));
+        Assert.Equal(32768, PlacementSolver.DmlKeyCapacity(q4 with { Qwen4 = qsa with { CompressRatios = mixed } }, 32768));
     }
 
     [Fact]

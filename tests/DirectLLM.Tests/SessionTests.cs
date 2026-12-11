@@ -222,7 +222,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         // Qwen3.5's template re-renders the reply without the think block, so the second prompt resumes from the
         // checkpoint 4 tokens before the first one's end; Qwen4 keeps the block and may reuse the reply too.
         Assert.InRange(s.LastStats.ReusedTokens, prompt1 - Session.RecurrentCheckpointTail,
-            engine.Config.IsQwen4 ? int.MaxValue : prompt1 - Session.RecurrentCheckpointTail);
+            engine.Config.Qwen4 is not null ? int.MaxValue : prompt1 - Session.RecurrentCheckpointTail);
     }
 
     /// <summary>A prefill cancelled in its second chunk keeps the first chunk: the layers that ran part of the second

@@ -44,7 +44,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     public void EveryLayerAndTheHeadRunOnTheGpu()
     {
         Engine e = fixture.Require();
-        Assert.True(e.Config.IsQwen4);
+        Assert.NotNull(e.Config.Qwen4);
         Assert.Equal(e.Config.LayerCount, e.Placement!.GpuLayers);
         Assert.True(e.Placement.HeadOnGpu);
         Assert.IsType<GpuHcHeadNorm>(Assert.IsType<GpuOutputHead>(e.Model.Head).HeadNorm);

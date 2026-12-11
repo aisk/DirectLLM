@@ -85,7 +85,7 @@ public sealed record ModelInventory
     public ulong PleTableBytes { get; init; }
 
     /// <summary>Rows of the n-gram table (<see cref="PleTableBytes"/>) a decoded token reads from the mmap: one per
-    /// PLE head (<see cref="Model.Qwen4Config.PleHeads"/>); 0 without a table.</summary>
+    /// PLE head (<see cref="IModelArchitecture.PleRowsPerToken"/>); 0 without a table.</summary>
     public int PleRowsPerToken { get; init; }
 
     /// <summary>The family's decode time per CPU-path MoE layer beyond the calibrated call
@@ -252,7 +252,7 @@ public sealed record ModelInventory
             MtpExpertBytes = m.Mtp?.ExpertBytes ?? 0,
             HitCurve = arch.ExpertHitCurve,
             CpuExpertLayerSeconds = arch.CpuExpertLayerSeconds,
-            PleRowsPerToken = c.Qwen4 is { HasPle: true } q4 ? q4.PleHeads : 0,
+            PleRowsPerToken = arch.PleRowsPerToken(c),
         };
     }
 

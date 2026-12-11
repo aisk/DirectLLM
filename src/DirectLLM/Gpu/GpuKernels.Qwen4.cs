@@ -6,8 +6,13 @@ namespace DirectLLM.Gpu;
 /// block of layer <see cref="Layer"/> left for the next fused mixer (<see cref="GpuKernels.HcPre"/>,
 /// <see cref="GpuKernels.HcMixFused"/>) instead of running <see cref="GpuKernels.HcCombine"/> on its own.</summary>
 public sealed record HcPendingCombine(GpuBufferRange Y, GpuBufferRange Inject, int InjStride, int InjOffset, int Layer,
-    int Tokens)
+    int Tokens) : IPendingResidual
 {
+    /// <summary>Runs the combine on its own (<see cref="GpuKernels.HcCombine"/>) into the backend's residual.</summary>
+    public void Apply(GpuBackend b) =>
+        b.Kernels.HcCombine(Y, Inject, InjStride, InjOffset, b.Hidden, Tokens, b.Config.EmbeddingLength,
+            b.Config.Qwen4!.HcCount);
+
     internal void Check(int n, int nEmbd, int hc)
     {
         if (n != Tokens || InjOffset < 0 || InjStride < InjOffset + hc)

@@ -182,7 +182,7 @@ public sealed class GpuHcMixer
     }
 
     /// <summary>The combine of block output <paramref name="y"/> with the inject rows of the last mix, left for the
-    /// next fused mixer (<see cref="GpuBackend.PendingCombine"/>).</summary>
+    /// next fused mixer (<see cref="GpuBackend.PendingResidual"/>).</summary>
     public HcPendingCombine Pending(GpuBufferRange y, int n, int layer)
     {
         (GpuBufferRange inj, int stride, int offset) = InjectRows(n);
