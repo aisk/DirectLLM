@@ -69,13 +69,19 @@ public sealed class Transformer : IDisposable
         {
             try
             {
-                return new KvCache(Attention, capacity);
+                return new KvCache(Attention, capacity) { Reclaim = KvReclaim };
             }
-            catch (Gpu.OutOfVideoMemoryException e) when (Memory?.Release(1, $"a new KV cache: {e.Message}") > 0)
+            catch (Gpu.OutOfVideoMemoryException e) when (
+                (KvReclaim?.Reclaim(1, $"a new KV cache: {e.Message}") ?? Memory?.Release(1, $"a new KV cache: {e.Message}")) > 0)
             {
             }
         }
     }
+
+    /// <summary>Where the sessions' KV caches borrow VRAM from as they grow (the expert cache, through
+    /// <see cref="Memory"/>), and give it back to; null: a growth that does not fit fails
+    /// (<see cref="KvCache.Reserve"/>).</summary>
+    public IKvReclaim? KvReclaim { get; init; }
 
     /// <summary>Owned shared state (backends), e.g. for device-loss handling.</summary>
     internal IReadOnlyList<IDisposable> Owned => _owned;
@@ -241,6 +247,8 @@ public sealed class Transformer : IDisposable
         {
             throw new Runtime.ContextOverflowException($"Context overflow: {kv.Length} + {tokens.Length} > {kv.Capacity}");
         }
+        // The whole call at once, before anything of it is recorded: a growth that finds no VRAM fails here.
+        kv.Reserve(kv.Length + tokens.Length);
     }
 
     /// <summary>Disposes every block, the head and the owned resources, each even if an earlier one throws (an

@@ -34,6 +34,7 @@ public sealed class KvCache : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(tokens), $"{Length} + {tokens.Length} exceeds the capacity {Capacity}");
         }
+        Reserve(Length + tokens.Length);
         tokens.CopyTo(_log.AsSpan(Length));
         return _log.AsMemory(Length, tokens.Length);
     }
@@ -156,6 +157,107 @@ public sealed class KvCache : IDisposable
 
     public int LayerCount => _layers.Length;
 
+    /// <summary>Positions a growable layer (the GPU's KV) is created with: a short chat fits without growing, and the
+    /// planner sizes the expert cache for it (docs/design.md, Context).</summary>
+    public const int InitialPositions = 4096;
+
+    /// <summary>Positions a growable layer starts with and grows by: <see cref="InitialPositions"/>, or
+    /// <see cref="StepForTest"/> when set (a test that grows a small context several times).</summary>
+    internal static int Step => StepForTest > 0 ? StepForTest : InitialPositions;
+
+    /// <summary>Per thread, so tests running in parallel on other threads keep the real step (the DirectML attention
+    /// pads keys up to the allocated positions, so a smaller step changes its rounding).</summary>
+    [ThreadStatic]
+    private static int _stepForTest;
+
+    internal static int StepForTest { get => _stepForTest; set => _stepForTest = value; }
+
+    /// <summary>Where a growing cache gets VRAM from and gives it back to (the memory governor's elastic items, through
+    /// the engine); null: a growth that does not fit fails.</summary>
+    public IKvReclaim? Reclaim { get; set; }
+
+    /// <summary>Positions every layer holds now (<see cref="IKvLayer.Allocated"/>); <see cref="Capacity"/> once grown.</summary>
+    public int Allocated => _layers.Length == 0 ? Capacity : _layers.Min(l => l.Allocated);
+
+    /// <summary>Bytes the layers hold now.</summary>
+    public long AllocatedBytes => _layers.Sum(l => l?.Bytes ?? 0);
+
+    /// <summary>Grows every layer that holds fewer than <paramref name="positions"/> positions (at most
+    /// <see cref="Capacity"/>), by at least an eighth and in steps of <see cref="InitialPositions"/>, so a decode
+    /// grows it every few thousand tokens. A growth that does not fit asks <see cref="Reclaim"/> for VRAM (expert-cache
+    /// pages) and tries again, then tries the exact size; when nothing is left it throws
+    /// <see cref="Runtime.ContextOverflowException"/> and the cache keeps its positions and what it holds.</summary>
+    public void Reserve(int positions)
+    {
+        positions = Math.Min(positions, Capacity);
+        foreach (IKvLayer l in _layers)
+        {
+            if (l.Allocated >= positions)
+            {
+                continue;
+            }
+            int step = Math.Max(positions, l.Allocated + l.Allocated / 8);
+            int target = Math.Min(Capacity, (step + Step - 1) / Step * Step);
+            while (true)
+            {
+                try
+                {
+                    l.Resize(target, Length);
+                    break;
+                }
+                catch (Gpu.OutOfVideoMemoryException e)
+                {
+                    ulong need = (ulong)l.BytesAt(target);
+                    if (Reclaim?.Reclaim(need, $"KV cache growing to {target} positions") > 0)
+                    {
+                        continue;
+                    }
+                    if (target > positions)
+                    {
+                        target = positions;
+                        continue;
+                    }
+                    throw new Runtime.ContextOverflowException(
+                        $"The KV cache cannot grow past {Allocated} tokens ({positions} needed): no video memory is " +
+                        $"left for it ({e.Message}). Start a new conversation, or load the model with a smaller " +
+                        "--context.");
+                }
+            }
+        }
+    }
+
+    /// <summary>After a truncation to a much shorter length (a new conversation in the same session): layers that
+    /// hold more than twice what the length needs give the rest back, and <see cref="Reclaim"/> returns it to the
+    /// expert cache, so short chats after a long one decode at the short-chat speed again.</summary>
+    private void ShrinkToFit()
+    {
+        int target = Math.Min(Capacity,
+            (Math.Max(Length, Step) + Step - 1) / Step * Step);
+        long before = AllocatedBytes;
+        bool resized = false;
+        foreach (IKvLayer l in _layers)
+        {
+            if (l.Allocated >= 2 * target)
+            {
+                try
+                {
+                    l.Resize(target, Length);
+                    resized = true;
+                }
+                catch (Exception e) when (e is Gpu.OutOfVideoMemoryException or Gpu.DeviceRemovedException)
+                {
+                    // Keep the larger storage: shrinking only gives memory back (a lost device is seen by the next
+                    // forward pass).
+                    break;
+                }
+            }
+        }
+        if (resized && before > AllocatedBytes)
+        {
+            Reclaim?.Returned((ulong)(before - AllocatedBytes));
+        }
+    }
+
     public long Bytes => _layers.Sum(l => l?.Bytes ?? 0);
 
     /// <summary>True when some layer keeps a recurrent state (see <see cref="Truncate"/>).</summary>
@@ -191,6 +293,7 @@ public sealed class KvCache : IDisposable
         {
             l.Truncate(Length);
         }
+        ShrinkToFit();
     }
 
     /// <summary>True between <see cref="BeginSpeculation"/> and <see cref="EndSpeculation"/>.</summary>
@@ -262,6 +365,7 @@ public sealed class KvCache : IDisposable
         // Not Clear(): a GPU layer would record the zeroing of its state in the open list, before which no upload may
         // run. Each layer's Load replaces its whole state.
         Length = 0;
+        Reserve(state.Length);
         for (int i = 0; i < _layers.Length; i++)
         {
             _layers[i].Load(state.Layers[i]);
@@ -284,6 +388,7 @@ public sealed class KvCache : IDisposable
         {
             l.Clear();
         }
+        ShrinkToFit();
     }
 
     private bool _disposed;
@@ -321,4 +426,15 @@ public sealed class KvCache : IDisposable
 
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
+}
+
+/// <summary>The VRAM a growing <see cref="KvCache"/> borrows from the elastic memory (the expert cache) and returns.</summary>
+public interface IKvReclaim
+{
+    /// <summary>Frees at least <paramref name="bytes"/> of elastic VRAM (or all there is); returns the bytes freed, 0
+    /// when nothing is left.</summary>
+    ulong Reclaim(ulong bytes, string reason);
+
+    /// <summary>The cache gave back <paramref name="bytes"/>: the elastic memory may grow into them again.</summary>
+    void Returned(ulong bytes);
 }

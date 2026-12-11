@@ -54,6 +54,32 @@ public sealed record PlacementPlan
     public required ulong WeightBytes { get; init; }
     public required ulong ExpertVramBytes { get; init; }
     public required ulong KvBytes { get; init; }
+
+    /// <summary>KV (and recurrent state) of the GPU layers for every session: when a session is created
+    /// (<see cref="KvStartContext"/> positions) and with its context full. KV grows on demand; <see cref="KvBytes"/>
+    /// is what the plan reserves: the start's when the expert cache lends the rest (<see cref="ExpertSlotsFull"/>),
+    /// else the full context's.</summary>
+    public ulong KvStartBytes { get; init; }
+    public ulong KvFullBytes { get; init; }
+    public int KvStartContext { get; init; }
+
+    /// <summary>Live expert slots with every session's context full: the cache gives pages back to the KV as it grows
+    /// (<see cref="ExpertSlots"/> at the start; equal when nothing is lent).</summary>
+    public int ExpertSlotsFull { get; init; }
+
+    /// <summary>Slots per expert-cache page when the cache lends VRAM to the KV (the governor gives back whole
+    /// pages); 0: pages of <see cref="GpuMoeOptions.MaxPageBytes"/>.</summary>
+    public int ExpertPageSlots { get; init; }
+
+    /// <summary>When the cache lends VRAM to the KV: what the sessions' KV may grow into beyond
+    /// <see cref="KvBytes"/> before it takes cache pages (the plan's free VRAM less the cache's reserve).</summary>
+    public ulong KvSpareBytes { get; init; }
+
+    /// <summary>Estimated decode hit rate with the context full (<see cref="ExpertSlotsFull"/> slots).</summary>
+    public double EstimatedFullHitRate { get; init; }
+
+    /// <summary>Whether the expert cache gives pages back as the KV grows.</summary>
+    public bool KvLendsToCache => ExpertMode == ExpertMode.Cache && ExpertSlotsFull < ExpertSlots;
     public required ulong ScratchBytes { get; init; }
     public required ulong AvailableBytes { get; init; }
 
@@ -233,12 +259,19 @@ public sealed record PlacementPlan
             Runtime.VramBound.Budget => " (bound by the DXGI budget)",
             _ => "",
         });
-        s.AppendLine($"Context: {ContextSize} tokens per session" + (GpuLayers > 0 ? $", KV {M(KvBytes)} in VRAM" : "") +
+        bool grows = GpuLayers > 0 && KvFullBytes > KvStartBytes;
+        s.AppendLine($"Context: {ContextSize} tokens per session" +
+                     (grows ? $", KV {M(KvStartBytes)} in VRAM at the start ({KvStartContext} tokens), {M(KvFullBytes)} full"
+                         : GpuLayers > 0 ? $", KV {M(KvBytes)} in VRAM" : "") +
                      (ContextNote is { } why ? $" ({why})" : ""));
-        s.AppendLine("  KV is allocated for the whole context when a session is created" +
-                     (IsMoe && ExpertMode == ExpertMode.Cache
-                         ? "; the plan reserves it before the expert cache, so the estimates count the slots it takes"
-                         : ""));
+        if (grows)
+        {
+            s.AppendLine("  KV grows as the context fills" + (KvLendsToCache
+                ? $"; until then the expert cache holds that VRAM and gives it back a page at a time: {ExpertSlots} " +
+                  $"slots at the start, {ExpertSlotsFull} with the context full (est. decode hit rate " +
+                  $"{EstimatedFullHitRate:P0} full)"
+                : "; the plan keeps the VRAM of the full context free for it"));
+        }
         s.AppendLine($"Prefill batch: {MaxBatch} tokens per pass");
         s.AppendLine($"Layers: {GpuLayers}/{LayerCount} on GPU{(HeadOnGpu ? ", output head on GPU" : ", output head on CPU")}");
         if (IsMoe)

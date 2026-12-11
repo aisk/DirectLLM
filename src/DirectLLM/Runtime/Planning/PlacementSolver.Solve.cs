@@ -72,6 +72,18 @@ public static partial class PlacementSolver
         public HostTier Tier;
         public DecodeEstimate Est;
 
+        // KV grows on demand (KvCache.Reserve). With an expert cache the plan is made with the KV full, and the VRAM
+        // between that KV and the KV of the start lends the cache more slots, which it gives back page by page as
+        // the KV grows: Slots are the start's, SlotsFull those with every session's context full.
+        public int SlotsFull;
+        public ulong KvLent;
+
+        /// <summary>Positions a session's KV holds when it is created (<see cref="Model.KvCache.InitialPositions"/>).</summary>
+        public int StartContext => Math.Min(O.ContextSize, Model.KvCache.InitialPositions);
+
+        /// <summary>KV of the first <paramref name="n"/> layers at the start size, for every session.</summary>
+        public ulong KvStart(int n) => Inv.SessionBytes(n, StartContext, O.Sessions);
+
         /// <summary>KV (and a hybrid model's recurrent state) of the first <paramref name="n"/> layers: it is per
         /// session, so it is reserved for every session the caller plans to keep at once.</summary>
         public ulong Kv(int n) => Inv.SessionBytes(n, O.ContextSize, O.Sessions);
@@ -380,9 +392,67 @@ public static partial class PlacementSolver
             d.PrefillSlots = experts.FitSlots;
             d.ExpertVram = (ulong)d.PrefillSlots * d.SlotBytes;
         }
+        LendKvToCache(d);
+    }
+
+    /// <summary>Every decision above is made with the KV of the full context. A slot cache then also takes the VRAM
+    /// that KV needs only once the sessions fill it: the runtime grows the KV on demand and takes that VRAM back from
+    /// the cache's pages (<see cref="Model.KvCache.Reserve"/>), so a short chat decodes with the larger cache. Other
+    /// modes keep the full KV in the plan (it is still allocated as it fills, the VRAM stays free until then).</summary>
+    private static void LendKvToCache(PlanDraft d)
+    {
+        d.SlotsFull = d.Slots;
+        ulong full = d.Kv(d.Count), start = d.KvStart(d.Count);
+        if (d.Mode != ExpertMode.Cache || d.Count == 0 || full <= start || d.SlotBytes == 0)
+        {
+            return;
+        }
+        long max = (long)d.Count * d.C.ExpertCount;
+        if (d.O.Tuning.MaxExpertSlots > 0)
+        {
+            max = Math.Min(max, d.O.Tuning.MaxExpertSlots);
+        }
+        ulong maxCache = (ulong)ExpertPages.MaxPages * ((new GpuMoeOptions().MaxPageBytes / d.SlotBytes) * d.SlotBytes);
+        max = Math.Min(max, (long)(maxCache / d.SlotBytes));
+        int slots = (int)Math.Min(max, d.Slots + (long)((full - start) / d.SlotBytes));
+        if (slots <= d.Slots)
+        {
+            return;
+        }
+        d.KvLent = full - start;
+        d.Slots = slots;
+        d.ExpertVram = (ulong)slots * d.SlotBytes;
     }
 
     /// <summary>The plan of the draft, with the CPU-only estimate next to it and the host RAM it reads.</summary>
+    /// <summary>Slots the cache keeps when every session's KV holds <paramref name="positions"/>, if it could give back
+    /// single slots: what the KV's growth past <paramref name="spare"/> leaves.</summary>
+    private static int SlotsKept(PlanDraft d, int count, int positions, ulong spare)
+    {
+        ulong grown = d.Inv.SessionBytes(count, positions, d.O.Sessions) - d.KvStart(count);
+        ulong need = grown > spare ? grown - spare : 0;
+        return (int)Math.Max(0, d.Slots - (long)((need + d.SlotBytes - 1) / d.SlotBytes));
+    }
+
+    /// <summary>Slots per page of a cache of <paramref name="slots"/> that lends VRAM to the KV: the governor gives
+    /// back whole pages, so the pages are sized for <paramref name="kept"/> slots, what the cache keeps with the
+    /// context full, to be whole pages (to within a few slots), and a full context costs the cache the slots the
+    /// planner counts, not up to a page (1 GiB) more. The largest such pages up to <paramref name="maxPerPage"/>:
+    /// a Qwen4-35B-A3B cache in 16 pages of 640 MiB prefilled 3x and decoded 15% slower than in 1 GiB pages.</summary>
+    internal static int LendingPageSlots(int slots, int maxPerPage, int kept)
+    {
+        int smallest = Math.Max(1, (slots + ExpertPages.MaxPages - 1) / ExpertPages.MaxPages);
+        for (int pages = 1; pages <= ExpertPages.MaxPages && kept > 0; pages++)
+        {
+            int size = kept / pages;
+            if (size >= smallest && size <= maxPerPage)
+            {
+                return size;
+            }
+        }
+        return Math.Max(smallest, maxPerPage);
+    }
+
     private static PlacementPlan BuildPlan(PlanDraft d)
     {
         ModelInventory inv = d.Inv;
@@ -400,11 +470,63 @@ public static partial class PlacementSolver
         HostTier cpuTier = PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
         DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null,
             cpuTier.RamExpertBytes, o.DecodeKeys);
+        // The KV the plan reserves: of the start when it lends the rest to the expert cache, else of the full context.
+        bool lends = d.KvLent > 0;
+        ulong kvReserved = lends ? d.KvStart(count) : d.Kv(count);
+        ulong total = d.Weights + d.ExpertVram + kvReserved + (count > 0 ? d.Scratch : 0) + d.DmlBytes + d.StreamBytes +
+                      d.MtpBytes + d.VisionBytes;
+        // What the KV grows into before it takes cache pages: the VRAM the plan leaves, less the reserve the cache
+        // keeps free (ExpertReserveBytes).
+        ulong reserve = Math.Min(ExpertReserveBytes, d.Available / 8);
+        ulong spare = d.Available > total + reserve ? d.Available - total - reserve : 0;
+        int perPage = d.SlotBytes == 0 ? 1 : (int)Math.Max(1, new GpuMoeOptions().MaxPageBytes / d.SlotBytes);
+        if (lends)
+        {
+            perPage = LendingPageSlots(slots, perPage, SlotsKept(d, count, o.ContextSize, spare));
+        }
+        // The live slots with every session's KV grown to hold `keys` positions: the growth beyond the start takes the
+        // plan's spare VRAM, then whole cache pages from the end (the last, partial one first), as the runtime does;
+        // below the minimum the cache is off.
+        int SlotsAt(int keys)
+        {
+            if (!lends)
+            {
+                return slots;
+            }
+            int step = Model.KvCache.InitialPositions;
+            int pos = Math.Min(o.ContextSize, (Math.Max(keys, d.StartContext) + step - 1) / step * step);
+            ulong grown = inv.SessionBytes(count, pos, o.Sessions) - d.KvStart(count);
+            if (grown <= spare)
+            {
+                return slots;
+            }
+            ulong need = grown - spare, freed = 0;
+            int live = slots;
+            int drop = slots % perPage == 0 ? perPage : slots % perPage;
+            while (freed < need && live > 0)
+            {
+                int n = Math.Min(drop, live);
+                live -= n;
+                freed += (ulong)n * d.SlotBytes;
+                drop = perPage;
+            }
+            return live < MinSlots(c) ? 0 : live;
+        }
+        DecodeEstimate EstimateAt(int keys, double? hit)
+        {
+            int s = SlotsAt(keys);
+            return Estimate(inv, cost, count, headOnGpu, mode == ExpertMode.Cache && s == 0 ? ExpertMode.Cpu : mode, s,
+                o.Tuning.DecodeMissPolicy, null, tier.RamExpertBytes, keys, hit);
+        }
+        if (lends)
+        {
+            est = EstimateAt(o.DecodeKeys, null);
+        }
+        int slotsFull = SlotsAt(o.ContextSize);
         // The chosen side's estimate with an empty and a full cache, for the plan's report.
         double At(int keys) => AtHit(keys, null);
         double AtHit(int keys, double? hit) => count > 0
-            ? Estimate(inv, cost, count, headOnGpu, mode, slots, o.Tuning.DecodeMissPolicy, null, tier.RamExpertBytes,
-                keys, hit).TokensPerSecond
+            ? EstimateAt(keys, hit).TokensPerSecond
             : Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null, cpuTier.RamExpertBytes,
                 keys).TokensPerSecond;
 
@@ -429,7 +551,14 @@ public static partial class PlacementSolver
             ExpertSlotBytes = d.SlotBytes,
             WeightBytes = d.Weights,
             ExpertVramBytes = d.ExpertVram,
-            KvBytes = d.Kv(count),
+            KvBytes = kvReserved,
+            KvStartBytes = count > 0 ? d.KvStart(count) : 0,
+            KvFullBytes = d.Kv(count),
+            KvStartContext = d.StartContext,
+            ExpertSlotsFull = slotsFull,
+            ExpertPageSlots = lends ? perPage : 0,
+            KvSpareBytes = lends ? spare : 0,
+            EstimatedFullHitRate = count > 0 && mode == ExpertMode.Cache ? EstimateAt(o.ContextSize, null).HitRate : est.HitRate,
             ScratchBytes = count > 0 ? d.Scratch : 0,
             AvailableBytes = d.Available,
             VramBound = hw.GpuAvailable ? hw.VramBoundBy : null,

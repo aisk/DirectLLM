@@ -206,35 +206,75 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
         k.MatMul(Type, Range, Cols, Rows, x, n, y, accumulate);
 }
 
-/// <summary>KV storage of one layer in VRAM: K and V as fp16, [capacity x n_kv_head x head_dim] each.</summary>
+/// <summary>KV storage of one layer in VRAM: K and V as fp16, [allocated x n_kv_head x head_dim] each. It starts with
+/// <see cref="KvCache.InitialPositions"/> (or the capacity when that is smaller) and grows as the context fills
+/// (<see cref="Resize"/>: new buffers, the valid rows copied on the GPU, the old ones released after the GPU is done
+/// with them), so a long context costs its VRAM only once a conversation uses it.</summary>
 public sealed class GpuKvLayer : IKvLayer
 {
     private readonly GpuDevice _device;
-    private readonly int _kvDim;
+    private readonly int _kvDim, _layer;
+    private readonly GpuBackend? _owner;
 
-    public GpuKvLayer(GpuDevice device, int layer, int capacity, int kvDim)
+    /// <param name="owner">Counts the layer's VRAM and refuses (<see cref="OutOfVideoMemoryException"/>) what does
+    /// not fit (<see cref="GpuBackend.TakeKv"/>); null: no check.</param>
+    public GpuKvLayer(GpuDevice device, int layer, int capacity, int kvDim, GpuBackend? owner = null)
     {
         _device = device;
         _kvDim = kvDim;
+        _layer = layer;
+        _owner = owner;
         Capacity = capacity;
-        ulong bytes = (ulong)capacity * (ulong)kvDim * 2;
-        K = device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{layer}.k");
+        int positions = Math.Min(capacity, KvCache.Step);
+        (K, V) = Create(positions);
+        Allocated = positions;
+    }
+
+    private (GpuBuffer K, GpuBuffer V) Create(int positions)
+    {
+        ulong bytes = (ulong)positions * (ulong)_kvDim * 2;
+        _owner?.TakeKv(2 * bytes);
+        GpuBuffer? k = null;
         try
         {
-            V = device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{layer}.v");
+            k = _device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{_layer}.k");
+            return (k, _device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{_layer}.v"));
         }
         catch
         {
-            K.Dispose();
+            k?.Dispose();
+            _owner?.GiveKv(2 * bytes);
             throw;
         }
     }
 
-    public GpuBuffer K { get; }
-    public GpuBuffer V { get; }
+    public GpuBuffer K { get; private set; }
+    public GpuBuffer V { get; private set; }
     public int Capacity { get; }
+    public int Allocated { get; private set; }
     public string Device => "gpu";
     public long Bytes => (long)(K.Size + V.Size);
+
+    public long BytesAt(int positions) => (long)BytesFor(positions, _kvDim);
+
+    public void Resize(int positions, int length)
+    {
+        positions = Math.Clamp(positions, Math.Max(1, length), Capacity);
+        if (positions == Allocated)
+        {
+            return;
+        }
+        (GpuBuffer k, GpuBuffer v) = Create(positions);
+        ulong rows = (ulong)length * (ulong)_kvDim * 2;
+        _device.Copy(k, 0, K, 0, rows);
+        _device.Copy(v, 0, V, 0, rows);
+        Release();
+        (K, V, Allocated) = (k, v, positions);
+        // The copies go out and the old buffers go before the next layer grows: a failed forward discards the open
+        // list (the old rows would be lost with it), and old and new storage of every layer at once would overcommit
+        // the VRAM the plan holds (Windows then places buffers in system memory: decode fell 25-50% at 32K-128K).
+        _device.Flush("kv resize");
+    }
 
     public static ulong BytesFor(int capacity, int kvDim) => 2UL * (ulong)capacity * (ulong)kvDim * 2;
 
@@ -256,15 +296,22 @@ public sealed class GpuKvLayer : IKvLayer
         }
         KvLayerState.Check("K", k.Length, (long)state.Length * _kvDim * 2);
         KvLayerState.Check("V", v.Length, (long)state.Length * _kvDim * 2);
+        if (state.Length > Allocated)
+        {
+            Resize(state.Length, 0);
+        }
         _device.Upload(K, k);
         _device.Upload(V, v);
     }
 
-    public void Dispose()
+    private void Release()
     {
+        _owner?.GiveKv(K.Size + V.Size);
         K.Dispose();
         V.Dispose();
     }
+
+    public void Dispose() => Release();
 }
 
 /// <summary>x += Wo · attention(rope(qk_norm(Wq,Wk,Wv · rms(x)))) on the GPU, with the layer's KV cache in VRAM.
@@ -397,8 +444,7 @@ public sealed class GpuAttnBlock : IAttentionBlock
     public IKvLayer CreateKvLayer(int capacity)
     {
         _b.RopeTable(capacity);
-        _b.CheckKvBudget(GpuKvLayer.BytesFor(capacity, _b.Config.KvDim));
-        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KvDim);
+        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KvDim, _b);
     }
 
     public void Run(HiddenState hidden, in BlockContext ctx)
@@ -407,9 +453,9 @@ public sealed class GpuAttnBlock : IAttentionBlock
         var kv = (GpuKvLayer)ctx.Kv[Layer];
         int n = hidden.NTokens;
         int pos0 = ctx.Pos0;
-        if (pos0 + n > kv.Capacity)
+        if (pos0 + n > kv.Allocated)
         {
-            throw new InvalidOperationException($"Context overflow: {pos0 + n} > {kv.Capacity}");
+            throw new InvalidOperationException($"KV cache of {kv.Allocated} positions: {pos0 + n} needed (KvCache.Reserve grows it)");
         }
         _b.EnsureOnGpu(hidden);
         if (n == 1 && _stack is { } stack)

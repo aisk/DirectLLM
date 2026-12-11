@@ -16,7 +16,7 @@ DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エ�
 | **量子化形式** | CPU と GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、K 系（Q2_K～Q6_K）、IQ 系（IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS）、MXFP4 |
 | **画像入力** | Qwen3.5 と Qwen4（モデル用の mmproj GGUF が必要。Qwen3-VL 視覚エンコーダーを GPU または CPU で実行）：`dllm run --image`、対話中の `/image`、デスクトップアプリ、サーバーの全 API の画像パーツ |
 | **投機的デコード** | モデル自身の MTP 層が続くトークンを下書きし、1 回の計算でまとめて検証します（Qwen4 と、MTP 層を残した Qwen3.5 の GGUF）。既定では Qwen4 は GPU でも CPU でも、Qwen3.5 は GPU 上で有効になり、通常のデコードより速いと実測できる間だけ働きます |
-| **長いコンテキスト** | `--context auto` は、GPU に載る層を減らさず、コンテキストが満杯でも 4K 時の 75% 以上のデコード速度を保てる範囲で、モデルの学習時の長さ（上限 128K）までコンテキストを広げます。16 GB のカードでは密な Qwen3 で 8K-16K、Qwen3.5-35B-A3B で 64K、Qwen4-35B-A3B で 128K です。`max` ならモデルの学習時の長さまで使えます |
+| **長いコンテキスト** | `--context auto` は、GPU に載る層を減らさず、コンテキストが満杯でも 4K 時の 75% 以上のデコード速度を保てる範囲で、モデルの学習時の長さ（上限 128K）までコンテキストを広げます。16 GB のカードでは密な Qwen3 で 8K-16K、Qwen3.5-35B-A3B で 64K、Qwen4-35B-A3B で 128K です。KV キャッシュは会話が伸びるにつれてエキスパートキャッシュから VRAM を取り戻しながら増えるので、短い会話は 4K のときの速度のままです。`max` ならモデルの学習時の長さまで使えます |
 | **メモリ** | Windows が割り当てる VRAM 予算に合わせて配置を計画します。実行中に他のプログラムが VRAM や RAM を必要とすれば、VRAM と RAM 上の MoE エキスパートキャッシュを縮め、解放されれば元に戻します |
 | **モデルの入手** | `dllm recommend` は内蔵カタログの Qwen・Llama・Granite の GGUF をこの PC 向けに計画し、2 つを推薦します。`dllm pull` はそれらや、Hugging Face 上の対応する任意の GGUF リポジトリを取得します |
 | **サーバー** | `/v1/chat/completions`、`/v1/completions`、`/v1/responses`、Anthropic 形式の `/v1/messages`：SSE ストリーミング、思考過程（reasoning）、ツール呼び出し、JSON スキーマに従う構造化出力、要求時のモデル読み込み |

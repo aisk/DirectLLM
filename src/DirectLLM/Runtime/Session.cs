@@ -210,14 +210,20 @@ public sealed partial class Session : IDisposable
 
     /// <summary>The MTP draft head's side of this session when the model has one (it follows every forward pass of
     /// the session, so it can draft at any point), else null.</summary>
-    private MtpSpeculator? CreateSpeculator() =>
-        _engine.Model.Mtp is { } head
-            ? new MtpSpeculator(head, _kv.Capacity)
-            {
-                Main = _kv,
-                IsText = t => _engine.Tokenizer.TypeOf(t) == TokenType.Normal,
-            }
-            : null;
+    private MtpSpeculator? CreateSpeculator()
+    {
+        if (_engine.Model.Mtp is not { } head)
+        {
+            return null;
+        }
+        var spec = new MtpSpeculator(head, _kv.Capacity)
+        {
+            Main = _kv,
+            IsText = t => _engine.Tokenizer.TypeOf(t) == TokenType.Normal,
+        };
+        spec.Kv.Reclaim = _engine.Model.KvReclaim;
+        return spec;
+    }
 
     /// <summary>Whether <see cref="Generate"/> speculates with the model's MTP draft head
     /// (<see cref="Runtime.Engine.SpeculativeDepth"/>).</summary>
@@ -509,7 +515,18 @@ public sealed partial class Session : IDisposable
                 {
                     continue; // a speculative step evaluated this token, and decided the next one
                 }
-                logits = decoder.Step(token, sampler, stats, ct) ?? logits;
+                try
+                {
+                    logits = decoder.Step(token, sampler, stats, ct) ?? logits;
+                }
+                catch (ContextOverflowException e)
+                {
+                    // The KV cache could not grow (no VRAM left to take back): the reply ends at the length reached,
+                    // and the cache holds everything before this token (a growth fails before anything is recorded).
+                    _engine.LogWarning(e.Message);
+                    stats.FinishReason = FinishReason.Length;
+                    break;
+                }
                 RecordDecodeStep(stats, sw, experts);
             }
         }

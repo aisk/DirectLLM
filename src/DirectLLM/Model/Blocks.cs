@@ -138,6 +138,22 @@ public interface IKvLayer : IDisposable
     string Device { get; }
     long Bytes { get; }
 
+    /// <summary>Positions the storage holds now: a growable layer (the GPU's) starts with fewer than
+    /// <see cref="Capacity"/> and grows as the context fills (<see cref="Resize"/>); the others hold all of them (host
+    /// memory is committed by the OS page by page as it is written).</summary>
+    int Allocated => Capacity;
+
+    /// <summary>Bytes the storage would take holding <paramref name="positions"/> positions (<see cref="Bytes"/> for a
+    /// layer that does not grow).</summary>
+    long BytesAt(int positions) => Bytes;
+
+    /// <summary>Reallocates the storage for <paramref name="positions"/> positions (at most <see cref="Capacity"/>),
+    /// keeping positions [0, <paramref name="length"/>). Throws <c>OutOfVideoMemoryException</c> (and keeps the old
+    /// storage) when there is no room. Default: nothing to do.</summary>
+    void Resize(int positions, int length)
+    {
+    }
+
     /// <summary>The longest length not above <paramref name="length"/> this layer can be truncated to. A KV layer can
     /// return to any length (the default); a recurrent layer only to the positions it holds a state for (its current
     /// one, its checkpoints and 0). <see cref="KvCache.Truncate"/> settles on a length every layer can restore.</summary>
