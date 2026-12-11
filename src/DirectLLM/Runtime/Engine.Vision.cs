@@ -172,7 +172,7 @@ public sealed partial class Engine
         {
             if (s.Image is not { } image)
             {
-                ids.AddRange(Tokenizer.Encode(s.Text, parseSpecial: s.IsTag));
+                ids.AddRange(ChatTemplate.Tokenize(Tokenizer, s));
                 continue;
             }
             VisionModel vision = _vision ?? throw (Template.SupportsImages

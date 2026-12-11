@@ -115,7 +115,8 @@ public sealed record ChatTemplateOptions
 
 /// <summary>A piece of a rendered prompt: text, or one of the template's own tags (<see cref="ChatTemplate.Tags"/>),
 /// which the tokenizer must read as its special token. Text holds message data and template text alike: the
-/// tokenizer does not parse control tokens in it, so message contents cannot inject them.</summary>
+/// tokenizer matches no special token in it, control or tag-shaped user-defined (<see cref="BpeTokenizer.EncodeText"/>),
+/// so message contents and tool results cannot inject a tag.</summary>
 public readonly record struct ChatSegment(string Text, bool IsTag)
 {
     /// <summary>The image this segment stands for (its text is the <c>&lt;|image_pad|&gt;</c> tag, which the prompt
@@ -247,18 +248,23 @@ public static class ChatTemplate
         return result;
     }
 
-    /// <summary>Tokenizes a rendered conversation: tags as special tokens, text without parsing control tokens (user-defined
-    /// ones such as Qwen3's &lt;think&gt; still match, as in the whole-text encoding). Text runs end only at tags, so for
-    /// a conversation whose data holds no control-token text the ids are those of encoding the whole rendered text.</summary>
+    /// <summary>Tokenizes a rendered conversation: tags as special tokens, text as plain text with no special token,
+    /// not even a user-defined tag such as Qwen3's &lt;tool_call&gt; (<see cref="BpeTokenizer.EncodeText"/>). Text runs
+    /// end only at tags, so for a conversation whose data holds no tag text the ids are those of encoding the whole
+    /// rendered text.</summary>
     public static List<int> Tokenize(BpeTokenizer tok, IEnumerable<ChatSegment> segments)
     {
         var ids = new List<int>();
         foreach (ChatSegment s in segments)
         {
-            ids.AddRange(tok.Encode(s.Text, parseSpecial: s.IsTag));
+            ids.AddRange(Tokenize(tok, s));
         }
         return ids;
     }
+
+    /// <summary>The ids of one segment: a tag as its special token, text with <see cref="BpeTokenizer.EncodeText"/>.</summary>
+    public static List<int> Tokenize(BpeTokenizer tok, ChatSegment segment) =>
+        segment.IsTag ? tok.Encode(segment.Text, parseSpecial: true) : tok.EncodeText(segment.Text);
 
     /// <summary>Removes a leading reasoning block: the text after the last &lt;/think&gt;, leading newlines trimmed.</summary>
     public static string StripThinking(string content)
