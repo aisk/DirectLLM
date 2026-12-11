@@ -259,15 +259,6 @@ public sealed unsafe partial class GpuDevice
         _recorded = true;
     }
 
-    /// <summary>Record a state transition of a whole buffer (rarely needed: the
-    /// recording helpers transition automatically).</summary>
-    public void Transition(GpuBuffer buffer, ResourceStates state)
-    {
-        ThrowIfLost();
-        Require(buffer, state);
-        FlushBarriers();
-    }
-
     /// <summary>UAV barrier on one buffer, or on all UAV accesses when null.
     /// Rarely needed: dispatches insert barriers for overlapping writes.</summary>
     public void UavBarrier(GpuBuffer? buffer = null)

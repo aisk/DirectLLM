@@ -46,16 +46,6 @@ public static unsafe class CpuOps
         return best;
     }
 
-    /// <summary>RmsNorm over <paramref name="rows"/> rows of <paramref name="n"/>, each normalized independently.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void RmsNormRows(float* x, float* w, float* y, int rows, int n, float eps)
-    {
-        for (int r = 0; r < rows; r++)
-        {
-            RmsNorm(x + (long)r * n, w, y + (long)r * n, n, eps);
-        }
-    }
-
     /// <summary>Rotation table for RoPE at one position: cos/sin pairs for i in [0, dims/2), computed like
     /// ggml_rope_cache_init (theta *= theta_scale iteratively, float; pair i turns by theta / factors[i] when the
     /// model has frequency factors).</summary>

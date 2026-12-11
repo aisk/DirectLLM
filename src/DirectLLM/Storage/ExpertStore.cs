@@ -772,9 +772,6 @@ public sealed unsafe class ArenaExpertWeights : IExpertWeightProvider
 
     public bool NeedsAcquire => true;
 
-    /// <summary>Whether the expert is acquired (readable through <see cref="Get"/>).</summary>
-    public bool IsAcquired(int expert) => _slotOf[expert] >= 0;
-
     public ExpertWeights Get(int expert)
     {
         if ((uint)expert >= (uint)ExpertCount)

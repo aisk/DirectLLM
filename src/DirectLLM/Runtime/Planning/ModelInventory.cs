@@ -258,9 +258,4 @@ public sealed record ModelInventory
 
     /// <summary>Largest expert (gate + up + down) of any layer: the host arena's slot size.</summary>
     public ulong MaxExpertBytes => ExpertBytes.Length > 0 ? ExpertBytes.Max() : 0;
-
-    /// <summary>Weight bytes read per decoded token by layer <paramref name="i"/> (attention + dense FFN or router +
-    /// k experts).</summary>
-    public ulong ActiveBytes(int i) => AttentionBytes[i] + FfnBytes[i] + MoeSharedBytes[i] +
-                                       (ulong)Config.ExpertUsedCount * ExpertBytes[i];
 }

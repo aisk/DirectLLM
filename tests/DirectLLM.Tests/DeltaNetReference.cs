@@ -1,4 +1,6 @@
-namespace DirectLLM.Cpu;
+using DirectLLM.Cpu;
+
+namespace DirectLLM.Tests;
 
 /// <summary>Double-precision references of the gated delta rule for one head (see <see cref="DeltaNet"/>): the
 /// token-by-token recurrence and the chunked form a GPU prefill kernel would use. Both take the state as
@@ -14,7 +16,7 @@ namespace DirectLLM.Cpu;
 /// L is strictly lower triangular, L[t, s] = beta_t (A_t / A_s) (k_t . k_s), so Delta comes from one forward
 /// substitution; the products with S0 and the intra-chunk terms are matrix products (WY form: (I + L)^-1 does not
 /// depend on S0).</summary>
-public static class DeltaNetReference
+internal static class DeltaNetReference
 {
     /// <summary>The recurrence, token by token (ggml_gated_delta_net).</summary>
     public static void Sequential(double[] state, int d, float[] q, float[] k, float[] v, float[] g, float[] beta, int n,
