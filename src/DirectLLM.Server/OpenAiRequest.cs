@@ -32,6 +32,10 @@ internal sealed record GenerationRequest
     /// <summary>Thinking is on (the reply may open or continue a think block before its answer).</summary>
     public bool Thinking { get; init; }
 
+    /// <summary>The template's think tags (<see cref="IChatTemplate.ThinkOpen"/>).</summary>
+    public string ThinkOpen { get; init; } = "<think>";
+    public string ThinkClose { get; init; } = "</think>";
+
     /// <summary>Tool call parsing and forcing (chat with tools and tool_choice other than none), or null.</summary>
     public ToolOutput? Tools { get; init; }
 
@@ -194,25 +198,24 @@ internal static class OpenAiRequest
             throw ApiException.BadRequest(e.Message, input.EffortParam);
         }
         bool thinking = settled != "off";
-        ChatTemplateKind kind = engine.ChatTemplateKind;
-        // Qwen4's template also takes preserve_thinking (default true).
-        bool preserveThinking = kind != ChatTemplateKind.Qwen4 || (input.PreserveThinking ?? true);
+        IChatTemplate template = engine.Template;
         var templateOptions = new ChatTemplateOptions
         {
-            Kind = kind, EnableThinking = thinking, ReasoningEffort = kind == ChatTemplateKind.Qwen4 ? settled : null, Tools = tools,
-            PreserveThinking = preserveThinking,
+            EnableThinking = thinking, ReasoningEffort = template.SupportsReasoningEffort ? settled : null, Tools = tools,
+            // Only templates that take preserve_thinking read it (default true).
+            PreserveThinking = !template.PreservesThinking || (input.PreserveThinking ?? true),
         };
-        List<int> prompt = EncodeChat(messages, templateOptions, engine.Tokenizer, engine, out string generationPrompt,
+        List<int> prompt = EncodeChat(template, messages, templateOptions, engine.Tokenizer, engine, out string generationPrompt,
             out Model.PromptMedia? media);
         // Only the generation prompt (template text after the last message) can open a think block for the output.
-        int open = generationPrompt.LastIndexOf(ThinkParser.OpenTag, StringComparison.Ordinal);
-        bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(ThinkParser.CloseTag, StringComparison.Ordinal);
+        int open = generationPrompt.LastIndexOf(template.ThinkOpen, StringComparison.Ordinal);
+        bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(template.ThinkClose, StringComparison.Ordinal);
 
         if (promptOnly)
         {
             return new GenerationRequest { Prompt = prompt, Media = media, Sampling = new SamplingOptions(), MaxTokens = 0 };
         }
-        ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(input.ParallelToolCalls, kind, tools, choice, engine.Tokenizer);
+        ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(input.ParallelToolCalls, template, tools, choice, engine.Tokenizer);
         // The family's preset for this request's thinking mode, under the server's defaults, under the request's fields.
         SamplingOptions baseSampling = options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking));
         GenerationRequest req = ApplyKnobs(input.Knobs, engine, prompt, baseSampling);
@@ -223,6 +226,7 @@ internal static class OpenAiRequest
         return req with
         {
             ParseThinking = true, StartInReasoning = startInReasoning, Thinking = thinking, Tools = toolOutput, Media = media,
+            ThinkOpen = template.ThinkOpen, ThinkClose = template.ThinkClose,
         };
     }
 
@@ -309,33 +313,26 @@ internal static class OpenAiRequest
         return choice;
     }
 
-    /// <summary>The output side of a request with tools: the family's call syntax and, for a required or named
+    /// <summary>The output side of a request with tools: the template's call syntax and, for a required or named
     /// tool_choice, the forced opening of a call.</summary>
-    private static ToolOutput MakeToolOutput(bool parallel, ChatTemplateKind kind, List<JsonNode> tools, ToolChoice choice, BpeTokenizer tok)
+    private static ToolOutput MakeToolOutput(bool parallel, IChatTemplate template, List<JsonNode> tools, ToolChoice choice, BpeTokenizer tok)
     {
-        ToolCallSyntax syntax = ToolCallParser.SyntaxFor(kind)
-            ?? throw ApiException.BadRequest($"Tool calls are not supported for the {kind} chat template", "tools");
-        string? forced = choice.Mode switch
+        List<ChatSegment>? forced = choice.Mode switch
         {
-            ToolChoiceMode.Required => "\n",
-            ToolChoiceMode.Named when syntax == ToolCallSyntax.Xml => $"\n<function={choice.Name}>\n",
-            ToolChoiceMode.Named => $"\n{{\"name\": \"{choice.Name}\", \"arguments\": ",
+            ToolChoiceMode.Required => template.ForcedToolCall(null),
+            ToolChoiceMode.Named => template.ForcedToolCall(choice.Name),
             _ => null,
         };
         // What the template puts between a closed think block and the calls.
-        string afterThink = kind switch
-        {
-            ChatTemplateKind.Qwen4 => "",
-            ChatTemplateKind.Granite => "\n",
-            _ => "\n\n",
-        };
+        string afterThink = template.AfterThink;
         return new ToolOutput
         {
-            Syntax = syntax,
+            Syntax = template.ToolCallSyntax,
+            Tags = template.ToolCallTags,
             Schemas = new ToolSchemas(tools),
             Parallel = parallel,
-            Forced = forced is null ? null : ToolCallParser.OpenTag + forced,
-            ForcedTokens = forced is null ? [] : [.. tok.Encode(ToolCallParser.OpenTag, parseSpecial: true), .. tok.Encode(forced, parseSpecial: false)],
+            Forced = forced is null ? null : string.Concat(forced.Select(s => s.Text)),
+            ForcedTokens = forced is null ? [] : ChatTemplate.Tokenize(tok, forced),
             AfterThink = afterThink,
             AfterThinkTokens = tok.Encode(afterThink, parseSpecial: false),
         };
@@ -373,18 +370,18 @@ internal static class OpenAiRequest
     /// the template's own tags are. Without such text in the data the ids are those of the whole rendered text.
     /// Template errors become 400s.</summary>
     internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options, BpeTokenizer tok, out string generationPrompt) =>
-        EncodeChat(messages, options, tok, null, out generationPrompt, out _);
+        EncodeChat(ChatTemplate.For(options.Kind), messages, options, tok, null, out generationPrompt, out _);
 
     /// <summary><see cref="EncodeChat(IReadOnlyList{ChatMessage}, ChatTemplateOptions, BpeTokenizer, out string)"/>
-    /// with images: each becomes its tokens (<see cref="Engine.TokenizePrompt"/>), placed by
-    /// <paramref name="media"/>. A model without a vision encoder answers 400.</summary>
-    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options, BpeTokenizer tok,
-        Engine? engine, out string generationPrompt, out Model.PromptMedia? media)
+    /// with <paramref name="template"/> and images: each becomes its tokens (<see cref="Engine.TokenizePrompt"/>),
+    /// placed by <paramref name="media"/>. A model without a vision encoder answers 400.</summary>
+    internal static List<int> EncodeChat(IChatTemplate template, IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options,
+        BpeTokenizer tok, Engine? engine, out string generationPrompt, out Model.PromptMedia? media)
     {
         List<ChatSegment> segments;
         try
         {
-            segments = ChatTemplate.RenderSegments(messages, options with { AddGenerationPrompt = true });
+            segments = template.RenderSegments(messages, options with { AddGenerationPrompt = true });
         }
         catch (ArgumentException e)
         {
@@ -394,7 +391,7 @@ internal static class OpenAiRequest
         {
             throw ApiException.BadRequest(e.Message, "messages");
         }
-        generationPrompt = ChatTemplate.GenerationPrompt(options.EnableThinking, options.Kind, options.ReasoningEffort);
+        generationPrompt = template.GenerationPrompt(options.EnableThinking, options.ReasoningEffort);
         media = null;
         if (!segments.Any(s => s.Image is not null))
         {
@@ -648,7 +645,8 @@ internal static class OpenAiRequest
             "system" or "developer" => "system",
             "user" => "user",
             "assistant" => "assistant",
-            "tool" => "tool",
+            // Llama 3 names the tool results ipython.
+            "tool" or "ipython" => "tool",
             null => throw ApiException.BadRequest($"{param}.role is required", param),
             _ => throw ApiException.BadRequest($"{param}.role '{role}' is not supported (system, developer, user, assistant, tool)", param),
         };

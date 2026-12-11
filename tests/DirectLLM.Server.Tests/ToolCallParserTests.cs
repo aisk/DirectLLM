@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DirectLLM.Server;
+using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Server.Tests;
 
@@ -193,16 +194,4 @@ public class ToolCallParserTests
             }
         }
     }
-
-    /// <summary>The syntax each chat template's calls use: Qwen2.5 writes Qwen3's Hermes JSON, Granite 4.2 the
-    /// Qwen3-Coder XML; Llama 3's bare JSON objects are not parsed.</summary>
-    [Theory]
-    [InlineData(DirectLLM.Tokenizer.ChatTemplateKind.Qwen3, ToolCallSyntax.Json)]
-    [InlineData(DirectLLM.Tokenizer.ChatTemplateKind.Qwen25, ToolCallSyntax.Json)]
-    [InlineData(DirectLLM.Tokenizer.ChatTemplateKind.Qwen35, ToolCallSyntax.Xml)]
-    [InlineData(DirectLLM.Tokenizer.ChatTemplateKind.Qwen4, ToolCallSyntax.Xml)]
-    [InlineData(DirectLLM.Tokenizer.ChatTemplateKind.Granite, ToolCallSyntax.Xml)]
-    [InlineData(DirectLLM.Tokenizer.ChatTemplateKind.Llama3, null)]
-    public void SyntaxPerTemplate(DirectLLM.Tokenizer.ChatTemplateKind kind, ToolCallSyntax? syntax) =>
-        Assert.Equal(syntax, ToolCallParser.SyntaxFor(kind));
 }

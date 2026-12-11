@@ -3481,6 +3481,118 @@
   "expected": "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nWhat is the weather in Paris and Tokyo?<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\nSunny.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nAnd Tokyo?<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
  },
  {
+  "family": "llama3",
+  "name": "ipython_result",
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a helpful assistant."
+   },
+   {
+    "role": "user",
+    "content": "What is the weather in Paris and Tokyo?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "call_2",
+      "type": "function",
+      "function": {
+       "name": "search",
+       "arguments": {
+        "query": "Tokyo weather",
+        "filters": {
+         "site": "jma.go.jp",
+         "n": [
+          1,
+          2
+         ]
+        },
+        "exact": true
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "ipython",
+    "content": "Sunny, 25C"
+   },
+   {
+    "role": "assistant",
+    "content": "Sunny in Tokyo."
+   },
+   {
+    "role": "user",
+    "content": "Thanks!"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather in a city. Uses \"quotes\", a\nnewline and 中文.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "The city"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ]
+       },
+       "days": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "city"
+      ]
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "search",
+     "description": "Search the web.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "query": {
+        "type": "string"
+       },
+       "filters": {
+        "type": "object"
+       },
+       "exact": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "query"
+      ]
+     }
+    }
+   }
+  ],
+  "options": {
+   "add_generation_prompt": true,
+   "enable_thinking": true,
+   "date_string": "26 Jul 2024",
+   "bos_token": "<|begin_of_text|>"
+  },
+  "expected": "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nEnvironment: ipython\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\nYou are a helpful assistant.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nGiven the following functions, please respond with a JSON for a function call with its proper arguments that best answers the given prompt.\n\nRespond in the format {\"name\": function name, \"parameters\": dictionary of argument name and its value}.Do not use variables.\n\n{\n    \"type\": \"function\",\n    \"function\": {\n        \"name\": \"get_weather\",\n        \"description\": \"Get the current weather in a city. Uses \\\"quotes\\\", a\\nnewline and 中文.\",\n        \"parameters\": {\n            \"type\": \"object\",\n            \"properties\": {\n                \"city\": {\n                    \"type\": \"string\",\n                    \"description\": \"The city\"\n                },\n                \"unit\": {\n                    \"type\": \"string\",\n                    \"enum\": [\n                        \"celsius\",\n                        \"fahrenheit\"\n                    ]\n                },\n                \"days\": {\n                    \"type\": \"integer\"\n                }\n            },\n            \"required\": [\n                \"city\"\n            ]\n        }\n    }\n}\n\n{\n    \"type\": \"function\",\n    \"function\": {\n        \"name\": \"search\",\n        \"description\": \"Search the web.\",\n        \"parameters\": {\n            \"type\": \"object\",\n            \"properties\": {\n                \"query\": {\n                    \"type\": \"string\"\n                },\n                \"filters\": {\n                    \"type\": \"object\"\n                },\n                \"exact\": {\n                    \"type\": \"boolean\"\n                }\n            },\n            \"required\": [\n                \"query\"\n            ]\n        }\n    }\n}\n\nWhat is the weather in Paris and Tokyo?<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n{\"name\": \"search\", \"parameters\": {\"query\": \"Tokyo weather\", \"filters\": {\"site\": \"jma.go.jp\", \"n\": [1, 2]}, \"exact\": true}}<|eot_id|><|start_header_id|>ipython<|end_header_id|>\n\n\"Sunny, 25C\"<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\nSunny in Tokyo.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nThanks!<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
+ },
+ {
   "family": "granite",
   "name": "plain",
   "messages": [

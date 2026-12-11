@@ -566,7 +566,7 @@ public sealed class Session : IDisposable
             sampler.Accept(t);
         }
         var detok = new StreamingDetokenizer(tok, options.RenderSpecial, options.RenderTokens);
-        int thinkOpen = tok.Find("<think>") ?? -1, thinkClose = tok.Find("</think>") ?? -1;
+        int thinkOpen = tok.Find(_engine.Template.ThinkOpen) ?? -1, thinkClose = tok.Find(_engine.Template.ThinkClose) ?? -1;
         bool reasoning = false;
         var text = new System.Text.StringBuilder();
 
@@ -807,9 +807,10 @@ public sealed class Session : IDisposable
     /// Qwen4's; the other templates only think or not).</summary>
     public Prompt BuildChatPrompt(IEnumerable<ChatMessage> messages, ReasoningEffort reasoningEffort = ReasoningEffort.Default)
     {
-        (bool thinking, string? effort) = reasoningEffort.ForTemplate(_engine.ChatTemplateKind);
-        var options = new ChatTemplateOptions { Kind = _engine.ChatTemplateKind, EnableThinking = thinking, ReasoningEffort = effort };
-        return _engine.TokenizePrompt(ChatTemplate.RenderSegments(messages.ToList(), options));
+        IChatTemplate template = _engine.Template;
+        (bool thinking, string? effort) = template.Reasoning(reasoningEffort);
+        var options = new ChatTemplateOptions { EnableThinking = thinking, ReasoningEffort = effort };
+        return _engine.TokenizePrompt(template.RenderSegments(messages.ToList(), options));
     }
 
     public void Dispose()

@@ -557,8 +557,9 @@ internal static class RunCommand
             {
                 _lastThinkingEffort = _effort;
             }
-            string levels = _engine.ChatTemplateKind == ChatTemplateKind.Qwen4 || _effort is ReasoningEffort.Off or ReasoningEffort.Default
-                ? "" : "; this model only thinks or not";
+            string levels = !_engine.Template.Thinks ? "; this model does not think"
+                : _engine.Template.SupportsReasoningEffort || _effort is ReasoningEffort.Off or ReasoningEffort.Default ? ""
+                : "; this model only thinks or not";
             _renderer.Note($"(reasoning: {EffortName(_effort)}{levels})");
         }
 

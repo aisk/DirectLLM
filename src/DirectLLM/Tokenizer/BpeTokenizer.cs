@@ -45,7 +45,8 @@ public sealed class BpeTokenizer
     public int EosId { get; }
     public int EotId { get; }
     public bool AddBos { get; }
-    public IReadOnlySet<int> EogIds { get; }
+    public IReadOnlySet<int> EogIds => _eog;
+    private readonly HashSet<int> _eog;
     public string PreTokenizer { get; }
 
     public BpeTokenizer(string[] tokens, int[] types, string[] merges, int bos, int eos, int eot, bool addBos, string pre)
@@ -122,7 +123,7 @@ public sealed class BpeTokenizer
                 eog.Add(id);
             }
         }
-        EogIds = eog;
+        _eog = eog;
         _pieces = new byte[tokens.Length][];
     }
 
@@ -214,7 +215,17 @@ public sealed class BpeTokenizer
 
     public int? Find(string tokenText) => _tokenToId.TryGetValue(tokenText, out int id) ? id : null;
 
-    public bool IsEog(int id) => EogIds.Contains(id);
+    public bool IsEog(int id) => _eog.Contains(id);
+
+    /// <summary>Makes <paramref name="tokenText"/> end generation too, if it is a control or user-defined token of the
+    /// vocabulary (a chat template's end-of-turn tags: <see cref="IChatTemplate.StopTags"/>).</summary>
+    public void AddEog(string tokenText)
+    {
+        if (Find(tokenText) is int id && _types[id] is TokenType.Control or TokenType.UserDefined)
+        {
+            _eog.Add(id);
+        }
+    }
 
     /// <summary>Tokenizes <paramref name="text"/>. With <paramref name="parseSpecial"/>, control tokens written in the text
     /// (e.g. &lt;|im_start|&gt;) become their ids; user-defined tokens are always matched (llama.cpp semantics).</summary>

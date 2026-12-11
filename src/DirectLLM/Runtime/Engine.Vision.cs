@@ -35,14 +35,14 @@ public sealed partial class Engine
 
     /// <summary>The mmproj an engine with <paramref name="options"/> loads for the model at <paramref name="modelPath"/>:
     /// <see cref="EngineOptions.Mmproj"/>, or the one found next to the model; null for none.</summary>
-    internal static string? ResolveMmproj(string modelPath, EngineOptions options, ChatTemplateKind kind, ModelConfig config, Action<string> log)
+    internal static string? ResolveMmproj(string modelPath, EngineOptions options, IChatTemplate template, ModelConfig config, Action<string> log)
     {
         string? path = options.Mmproj;
         if (path == EngineOptions.NoMmproj)
         {
             return null;
         }
-        if (!ChatTemplate.SupportsImages(kind))
+        if (!template.SupportsImages)
         {
             return path is null ? null
                 : throw new NotSupportedException($"{config.Architecture} takes no image input (only Qwen3.5 and Qwen4 do)");
@@ -175,7 +175,7 @@ public sealed partial class Engine
                 continue;
             }
             VisionModel vision = _vision ?? throw new NotSupportedException(
-                ChatTemplate.SupportsImages(ChatTemplateKind)
+                Template.SupportsImages
                     ? "The model has no vision encoder: load its mmproj GGUF (--mmproj)"
                     : $"{Config.Architecture} takes no image input");
             List<int> pad = Tokenizer.Encode(ChatTemplate.ImagePad, parseSpecial: true);

@@ -552,7 +552,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             return;
         }
         string name = ModelId ?? "The model";
-        throw ChatTemplate.SupportsImages(engine.ChatTemplateKind)
+        throw engine.Template.SupportsImages
             ? new ImageInputException(
                 $"{name} can see images with its vision file (an mmproj GGUF), which is not in the model's folder.", ModelPath, needsMmproj: true)
             : new ImageInputException($"{name} cannot see images: it is a text-only model.", ModelPath, needsMmproj: false);

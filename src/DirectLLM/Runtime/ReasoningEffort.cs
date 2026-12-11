@@ -1,9 +1,8 @@
-using DirectLLM.Tokenizer;
-
 namespace DirectLLM.Runtime;
 
 /// <summary>How much the model thinks before it answers. Qwen4 has effort levels; Qwen3 and Qwen3.5 only think or
-/// not, so every level but <see cref="Off"/> means thinking on for them.</summary>
+/// not, so every level but <see cref="Off"/> means thinking on for them. The chat template maps it to its options
+/// (<see cref="Tokenizer.IChatTemplate.Reasoning"/>).</summary>
 public enum ReasoningEffort
 {
     /// <summary>The model's default: thinking on (Qwen4: high).</summary>
@@ -41,9 +40,4 @@ public static class ReasoningEfforts
 
     /// <summary>Whether the model thinks at this effort.</summary>
     public static bool Thinks(this ReasoningEffort effort) => effort != ReasoningEffort.Off;
-
-    /// <summary>The template options for <paramref name="effort"/>: thinking on or off, and the effort name for the
-    /// templates that take one (Qwen4).</summary>
-    public static (bool EnableThinking, string? TemplateEffort) ForTemplate(this ReasoningEffort effort, ChatTemplateKind kind) =>
-        (effort.Thinks(), kind == ChatTemplateKind.Qwen4 ? effort.Name() : null);
 }

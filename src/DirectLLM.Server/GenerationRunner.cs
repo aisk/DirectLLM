@@ -18,6 +18,10 @@ internal sealed record GenerationResult(string Content, string Reasoning, string
 internal sealed record ToolOutput
 {
     public required ToolCallSyntax Syntax { get; init; }
+
+    /// <summary>The control tokens of a call the parser reads, which the output must render
+    /// (<see cref="IChatTemplate.ToolCallTags"/>).</summary>
+    public IReadOnlyList<string> Tags { get; init; } = [];
     public ToolSchemas Schemas { get; init; } = ToolSchemas.Empty;
     public bool Parallel { get; init; } = true;
 
@@ -189,9 +193,11 @@ internal static class GenerationRunner
         }
 
         BpeTokenizer tok = generator.Tokenizer;
-        int thinkOpen = tok.Find("<think>") ?? -1, thinkClose = tok.Find("</think>") ?? -1, callOpen = tok.Find(ToolCallParser.OpenTag) ?? -1;
-        // The think and tool call tags are control tokens in Qwen4's vocabulary: render them, but no other control token.
-        var render = new HashSet<int>(ChatTemplate.Tags.Select(tag => tok.Find(tag) ?? -1).Where(id => id >= 0));
+        int thinkOpen = tok.Find(req.ThinkOpen) ?? -1, thinkClose = tok.Find(req.ThinkClose) ?? -1, callOpen = tok.Find(ToolCallParser.OpenTag) ?? -1;
+        // The think and tool call tags are control tokens in Qwen4's vocabulary: render them, but no other control token;
+        // with tools also the tags the call parser reads (Llama 3's python tag).
+        IEnumerable<string> tags = req.Tools is { } toolOutput ? ChatTemplate.Tags.Concat(toolOutput.Tags) : ChatTemplate.Tags;
+        var render = new HashSet<int>(tags.Select(tag => tok.Find(tag) ?? -1).Where(id => id >= 0));
         var options = new GenerationOptions { MaxTokens = req.MaxTokens, RenderSpecial = false, RenderTokens = render, Grammar = req.Grammar };
 
         List<int> prompt = req.Prompt;

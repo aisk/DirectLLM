@@ -66,8 +66,8 @@ public interface IModelArchitecture
     /// union, the planner counts it).</summary>
     IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c);
 
-    /// <summary>The chat template flavour, given the GGUF's template source (null when it has none).</summary>
-    ChatTemplateKind ChatTemplate(string? ggufTemplate);
+    /// <summary>The chat template, given the GGUF's template source (null when it has none).</summary>
+    IChatTemplate ChatTemplate(string? ggufTemplate);
 
     /// <summary>The recommended sampling settings with thinking on or off.</summary>
     SamplingOptions DefaultSampling(bool thinking);

@@ -24,9 +24,9 @@ public class ArchitectureTests
     [Fact]
     public void TemplatesAndSamplingDefaults()
     {
-        Assert.Equal(ChatTemplateKind.Qwen3, ModelArchitectures.For("qwen3").ChatTemplate(null));
-        Assert.Equal(ChatTemplateKind.Qwen35, ModelArchitectures.For("qwen35").ChatTemplate("<|im_start|>"));
-        Assert.Equal(ChatTemplateKind.Qwen4, ModelArchitectures.For("qwen4exp").ChatTemplate(null));
+        Assert.Equal(ChatTemplateKind.Qwen3, ModelArchitectures.For("qwen3").ChatTemplate(null).Kind);
+        Assert.Equal(ChatTemplateKind.Qwen35, ModelArchitectures.For("qwen35").ChatTemplate("<|im_start|>").Kind);
+        Assert.Equal(ChatTemplateKind.Qwen4, ModelArchitectures.For("qwen4exp").ChatTemplate(null).Kind);
         Assert.Equal(SamplingOptions.Qwen3Thinking, ModelArchitectures.For("qwen3").DefaultSampling(thinking: true));
         Assert.Equal(SamplingOptions.Qwen3NoThinking, ModelArchitectures.For("qwen3moe").DefaultSampling(thinking: false));
         Assert.Equal(SamplingOptions.Qwen35Thinking, ModelArchitectures.For("qwen35").DefaultSampling(thinking: true));

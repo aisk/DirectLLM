@@ -114,7 +114,7 @@ public class DenseFamilyTests(ITestOutputHelper output)
         using var f = Gguf.GgufFile.Open(path);
         (IModelArchitecture arch, Model.ModelConfig c) = ModelArchitectures.Resolve(f);
         Assert.Equal(name, arch.Name);
-        Assert.Equal(kind, arch.ChatTemplate(f.GetStringOrDefault("tokenizer.chat_template")));
+        Assert.Equal(kind, arch.ChatTemplate(f.GetStringOrDefault("tokenizer.chat_template")).Kind);
         Assert.True(ChatTemplate.LooksLike(kind, f.GetStringOrDefault("tokenizer.chat_template")));
         Assert.False(c.Attention.QkNorm);
         Assert.Equal(model == "qwen25", c.Attention.Bias);
