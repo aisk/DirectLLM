@@ -24,6 +24,53 @@ internal static class ApiTestSupport
         return (res.StatusCode, JsonNode.Parse(await res.Content.ReadAsStringAsync())!);
     }
 
+    /// <summary>Asserts an OpenAI-shaped error: <c>{"error": {"message", "type", "code", "param"}}</c>.</summary>
+    public static async Task<JsonNode> AssertError(HttpResponseMessage res, HttpStatusCode status, string? param = null, string? code = null)
+    {
+        string text = await res.Content.ReadAsStringAsync();
+        Assert.Equal(status, res.StatusCode);
+        Assert.Equal("application/json", res.Content.Headers.ContentType?.MediaType);
+        JsonNode error = JsonNode.Parse(text)!["error"]!;
+        Assert.False(string.IsNullOrEmpty((string?)error["message"]));
+        Assert.False(string.IsNullOrEmpty((string?)error["type"]));
+        Assert.True(error.AsObject().ContainsKey("code"));
+        if (param != null)
+        {
+            Assert.Equal(param, (string?)error["param"]);
+        }
+        if (code != null)
+        {
+            Assert.Equal(code, (string?)error["code"]);
+        }
+        return error;
+    }
+
+    public static async Task<JsonNode> Health(HttpClient client) => JsonNode.Parse(await client.GetStringAsync("/health"))!;
+
+    /// <summary>Starts a streaming request and returns once its headers arrived.</summary>
+    public static async Task<(HttpResponseMessage Res, StreamReader Reader)> StartStream(HttpClient client, string path, object body,
+        CancellationToken ct)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = Json(body) };
+        HttpResponseMessage res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("text/event-stream", res.Content.Headers.ContentType?.MediaType);
+        return (res, new StreamReader(await res.Content.ReadAsStreamAsync(ct)));
+    }
+
+    /// <summary>The next line of an SSE stream that matches.</summary>
+    public static async Task<string> NextLine(StreamReader reader, Func<string, bool> match, CancellationToken ct)
+    {
+        while (await reader.ReadLineAsync(ct) is string line)
+        {
+            if (match(line))
+            {
+                return line;
+            }
+        }
+        throw new EndOfStreamException();
+    }
+
     /// <summary>One SSE event: its <c>event:</c> name (null if none) and its JSON data (null for [DONE]).</summary>
     public sealed record SseEvent(string? Name, JsonNode? Data);
 

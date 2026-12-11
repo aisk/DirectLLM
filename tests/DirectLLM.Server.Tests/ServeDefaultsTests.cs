@@ -5,12 +5,10 @@ namespace DirectLLM.Server.Tests;
 
 /// <summary>dllm serve's sampling and thinking flags are per-field defaults: each request starts from the model's preset
 /// for its own thinking mode, the server's fields replace the preset's, and the request's fields replace both.
-/// Parsing only (Qwen3 0.6B's tokenizer and presets); nothing is generated.</summary>
-[Collection("server")]
-[Trait("Category", "Model")]
-public class ServeDefaultsTests(ServerFixture fx)
+/// Parsing only (the tiny Qwen3 model's tokenizer and presets); nothing is generated.</summary>
+public class ServeDefaultsTests
 {
-    private Engine Engine => fx.RequireEngine();
+    private static Engine Engine => Fakes.TinyModel.Qwen3;
 
     private static JsonElement Body(string json) => JsonDocument.Parse(json).RootElement;
 
@@ -19,7 +17,7 @@ public class ServeDefaultsTests(ServerFixture fx)
     private GenerationRequest Chat(DirectLlmServerOptions options, string fields = "") =>
         OpenAiRequest.ParseChat(Body($$"""{ {{Messages}} {{(fields.Length > 0 ? "," + fields : "")}} }"""), Engine, options);
 
-    [SkippableFact]
+    [Fact]
     public void ServeDefaultsReplaceOnlyTheirFieldsOfEachRequestsPreset()
     {
         var options = new DirectLlmServerOptions { Sampling = new SamplingOverrides { Seed = 1, TopK = 5 }, Log = null };
@@ -35,7 +33,7 @@ public class ServeDefaultsTests(ServerFixture fx)
         Assert.Equal(SamplingOptions.Qwen3NoThinking with { Seed = 1, TopK = 5 }, effortOff.Sampling);
     }
 
-    [SkippableFact]
+    [Fact]
     public void RequestFieldsOverrideTheServeDefaults()
     {
         var options = new DirectLlmServerOptions { Sampling = new SamplingOverrides { Temperature = 0.3f, TopK = 5, Seed = 1 }, Log = null };
@@ -45,7 +43,7 @@ public class ServeDefaultsTests(ServerFixture fx)
         Assert.Equal(SamplingOptions.Qwen3NoThinking with { Temperature = 0.3f, TopK = 5, Seed = 1 }, plain.Sampling);
     }
 
-    [SkippableFact]
+    [Fact]
     public void TheServeReasoningEffortIsADefaultEachRequestCanOverride()
     {
         var options = new DirectLlmServerOptions { ReasoningEffort = ReasoningEffort.Off, Log = null };
@@ -63,7 +61,7 @@ public class ServeDefaultsTests(ServerFixture fx)
         Assert.True(Chat(new DirectLlmServerOptions { Log = null }).Thinking);
     }
 
-    [SkippableFact]
+    [Fact]
     public void ConflictingOrUnknownEffortsAreBadRequests()
     {
         var options = new DirectLlmServerOptions { Log = null };
@@ -73,7 +71,7 @@ public class ServeDefaultsTests(ServerFixture fx)
         Assert.Equal(400, Assert.Throws<ApiException>(() => Chat(options, """ "reasoning_effort": "medium" """)).Status);
     }
 
-    [SkippableFact]
+    [Fact]
     public void TextCompletionsStartFromTheNonThinkingPresetUnderTheServeDefaults()
     {
         var options = new DirectLlmServerOptions { Sampling = new SamplingOverrides { Temperature = 0.3f }, Log = null };

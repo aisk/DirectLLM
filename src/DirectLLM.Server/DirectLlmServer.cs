@@ -95,6 +95,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
     /// <summary>Test hook: called before each generated delta is delivered (to inject failures mid-stream).</summary>
     internal Action<TextDelta>? TestDeltaHook { get; set; }
 
+    /// <summary>Test seam: what generates a request's tokens on the loaded model (its session by default; tests
+    /// script the tokens).</summary>
+    internal Func<LoadedModel, ITokenGenerator> Generator { get; set; } = m => new SessionGenerator(m.Session);
+
     /// <summary>A server over an engine that is loaded already (the engine stays the caller's).</summary>
     public DirectLlmServer(Engine engine, DirectLlmServerOptions? options = null)
         : this(new LoadedEngineSource(engine), options, owned: true)
@@ -683,11 +687,11 @@ public sealed class DirectLlmServer : IAsyncDisposable
             {
                 begin.TrySetResult();
                 await ready.Task.WaitAsync(jct);
-                result = await RecoverOnDeviceLoss(m.Engine, Stream(m.Session, req, writer!, jct));
+                result = await RecoverOnDeviceLoss(m.Engine, Stream(Generator(m), req, writer!, jct));
             }
             else
             {
-                result = await RecoverOnDeviceLoss(m.Engine, GenerationRunner.RunAsync(m.Session, req, OnDelta(_ => ValueTask.CompletedTask), jct));
+                result = await RecoverOnDeviceLoss(m.Engine, GenerationRunner.RunAsync(Generator(m), req, OnDelta(_ => ValueTask.CompletedTask), jct));
             }
         };
         if (!_queue.TryEnqueue(work, ct, out Task done, out _))
@@ -794,10 +798,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
     }
 
-    private async Task<GenerationResult> Stream(Session session, GenerationRequest req, ReplyWriter writer, CancellationToken ct)
+    private async Task<GenerationResult> Stream(ITokenGenerator generator, GenerationRequest req, ReplyWriter writer, CancellationToken ct)
     {
         await writer.BeginAsync(ct);
-        GenerationResult result = await GenerationRunner.RunAsync(session, req, OnDelta(d => writer.DeltaAsync(d, ct)), ct);
+        GenerationResult result = await GenerationRunner.RunAsync(generator, req, OnDelta(d => writer.DeltaAsync(d, ct)), ct);
         await writer.EndAsync(result, ct);
         return result;
     }
