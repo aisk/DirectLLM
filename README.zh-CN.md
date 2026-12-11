@@ -1,5 +1,7 @@
 # DirectLLM
 
+[![CI](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml)
+
 [English](README.md) | 简体中文 | [日本語](README.ja.md)
 
 DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 GGUF 模型，可以跑在任意 D3D12 显卡上，也可以跑在 CPU 上，或者两者分摊。即使模型比显存还大，小显存的卡也能跑。提供四种形态：.NET 库、命令行工具（`dllm`）、兼容 OpenAI 和 Anthropic 接口的 HTTP 服务，以及可以常驻托盘继续提供服务的 Windows 应用。
