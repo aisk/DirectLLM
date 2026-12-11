@@ -1,0 +1,378 @@
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+
+namespace DirectLLM.Runtime;
+
+/// <summary>Replacing the model at run time: layer rebuilds under memory pressure, device-loss recovery, and the
+/// rollback when a replacement fails to build.</summary>
+public sealed partial class Engine
+{
+    /// <summary>The memory signals and what the memory governor did (<see cref="Memory.MemoryGovernor"/>), with a
+    /// fresh sample; null when the model has no governor, the engine is disposed or faulted. Does not wait for the
+    /// gate (the server's /health reads it while a request runs).</summary>
+    public Memory.MemoryStatus? MemoryStatus => _disposed || _fault is not null ? null : Model.Memory?.Status();
+
+    /// <summary>Raised for each action of the memory governor (<see cref="Memory.MemoryEvent"/>: pages dropped or
+    /// added, arena slots released under RAM pressure, warnings), on the thread that runs the forward pass while it
+    /// holds the gate; a handler must not block or call into the engine. Survives device-loss rebuilds. The last
+    /// events are also in <see cref="MemoryStatus"/>.</summary>
+    public event Action<Memory.MemoryEvent>? MemoryEvent;
+
+    private void WatchMemory()
+    {
+        if (Model.Memory is { } m)
+        {
+            m.Event += e => MemoryEvent?.Invoke(e);
+            m.Sampled = OnMemorySample;
+        }
+    }
+
+    // ------------------------------------------------------------------ sessions
+
+    private readonly List<WeakReference<Session>> _sessions = new();
+
+    internal void Register(Session session)
+    {
+        lock (_sessions)
+        {
+            _sessions.Add(new WeakReference<Session>(session));
+        }
+    }
+
+    internal void Unregister(Session session)
+    {
+        lock (_sessions)
+        {
+            _sessions.RemoveAll(w => !w.TryGetTarget(out Session? s) || ReferenceEquals(s, session));
+        }
+    }
+
+    private List<Session> LiveSessions()
+    {
+        lock (_sessions)
+        {
+            _sessions.RemoveAll(w => !w.TryGetTarget(out _));
+            var live = new List<Session>();
+            foreach (WeakReference<Session> w in _sessions)
+            {
+                if (w.TryGetTarget(out Session? s))
+                {
+                    live.Add(s);
+                }
+            }
+            return live;
+        }
+    }
+
+    // ------------------------------------------------------------------ replacing the model
+
+    /// <summary>Set when every build of a replacement model failed (<see cref="SwapModel"/>): the engine has no
+    /// model until <see cref="RecoverDevice"/> builds one.</summary>
+    private EngineFaultedException? _fault;
+
+    /// <summary>True when a model replacement failed on every fallback and the engine has no model: calls that need
+    /// one throw <see cref="EngineFaultedException"/>; <see cref="RecoverDevice"/> tries again.</summary>
+    public bool IsFaulted => _fault is not null;
+
+    /// <summary>Test hook: the next this many model builds (any device) throw, as an out-of-memory or a driver
+    /// failure would.</summary>
+    internal int FailBuildsForTest { get; set; }
+
+    /// <summary>Test hook: makes the next GPU model build fail (to exercise the CPU fallback of recovery).</summary>
+    internal bool FailGpuBuildForTest { get; set; }
+
+    /// <summary>Replaces the model, under the gate. The old model goes first (its VRAM is what the new plan counts
+    /// on), then the new one is built, rolling back on failure: the build for the memory free now (with VRAM capped
+    /// at <paramref name="vramCap"/>, 0 = as free), else <paramref name="previous"/>'s number of GPU layers (a layer
+    /// rebuild keeps the placement it had), else the CPU. When all of them fail the engine is faulted
+    /// (<see cref="IsFaulted"/>) and this throws <see cref="EngineFaultedException"/>. Every KV cache is
+    /// invalidated; <paramref name="inheritMemory"/> carries the memory governor's history over.</summary>
+    private void SwapModel(string what, ulong vramCap, PlacementPlan? previous, bool inheritMemory)
+    {
+        Interlocked.Increment(ref _generation);
+        Memory.MemoryGovernor? governor = inheritMemory && _fault is null ? Model.Memory : null;
+        DisposeGpuVision();
+        if (_fault is null)
+        {
+            try
+            {
+                Model.Dispose();
+            }
+            catch (Exception e)
+            {
+                _log($"warning: releasing the model for {what} failed: {e.Message}");
+            }
+        }
+        (Transformer model, PlacementPlan? placement) = BuildReplacement(what, vramCap, previous);
+        _fault = null;
+        (Model, Placement) = (model, placement);
+        if (governor is not null)
+        {
+            Model.Memory?.Inherit(governor);
+        }
+        WatchMemory();
+        Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
+        BuildGpuVision();
+    }
+
+    /// <summary>The builds of <see cref="SwapModel"/>, in order, until one succeeds.</summary>
+    private (Transformer, PlacementPlan?) BuildReplacement(string what, ulong vramCap, PlacementPlan? previous)
+    {
+        bool rollback = previous is { GpuLayers: > 0 };
+        Exception first;
+        ulong limit = _build.VramLimit;
+        try
+        {
+            _build = _build with { VramLimit = vramCap == 0 ? limit : limit > 0 ? Math.Min(limit, vramCap) : vramCap };
+            // With a placement to return to, a GPU failure rolls back to it instead of going to the CPU.
+            return BuildModel(Options.Device, rollback ? GpuFallback.Throw : GpuFallback.Cpu);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            first = e;
+            _log($"warning: {what}: building the model failed ({e.Message})");
+        }
+        finally
+        {
+            _build = _build with { VramLimit = limit };
+        }
+        if (rollback)
+        {
+            TuningOptions tuning = _build.Tuning;
+            try
+            {
+                _build = _build with { Tuning = tuning with { GpuLayers = previous!.GpuLayers } };
+                (Transformer, PlacementPlan?) kept = BuildModel(Options.Device, GpuFallback.Throw);
+                _log($"warning: {what}: kept {previous.GpuLayers} GPU layers");
+                return kept;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                _log($"warning: {what}: building the previous {previous!.GpuLayers} GPU layers failed ({e.Message})");
+            }
+            finally
+            {
+                _build = _build with { Tuning = tuning };
+            }
+        }
+        try
+        {
+            (Transformer, PlacementPlan?) cpu = BuildModel(ComputeDevice.Cpu, GpuFallback.Throw);
+            _log($"warning: {what}: running on the CPU");
+            return cpu;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _log($"warning: {what}: building the model on the CPU failed ({e.Message})");
+        }
+        _fault = new EngineFaultedException(
+            $"{what} failed and no fallback could be built: the engine has no model ({first.Message}); " +
+            "call Engine.RecoverDevice() to try again", first);
+        _log("error: " + _fault.Message);
+        throw _fault;
+    }
+
+    // ------------------------------------------------------------------ layer rebuilds
+
+    private Memory.LayerRebuildMonitor? _rebuild;
+
+    /// <summary>The layer rebuild monitor (debug key memory-rebuild; null when off or the model loaded on the CPU).</summary>
+    internal Memory.LayerRebuildMonitor? LayerRebuild => _rebuild;
+
+    /// <summary>Rebuilds of the model with another number of GPU layers under memory pressure or after it.</summary>
+    public int LayerRebuilds => (_rebuild?.Fewer ?? 0) + (_rebuild?.More ?? 0);
+
+    /// <summary>The decode speed of a finished reply: the layer rebuild's guard.</summary>
+    internal void RecordDecode(GenerationStats stats)
+    {
+        if (_rebuild is { } r && stats.DecodeEvals >= 16 && stats.DecodeTokensPerSecond > 0)
+        {
+            r.Measured = stats.DecodeTokensPerSecond;
+        }
+    }
+
+    private void OnMemorySample(Memory.MemorySnapshot s)
+    {
+        if (_rebuild is not { } r || Model.Memory is not { } governor)
+        {
+            return;
+        }
+        bool before = r.Pending is not null;
+        int live = governor.Items.Where(i => i.Tier == Memory.MemoryTier.Vram).Sum(i => i.LiveUnits);
+        r.OnSample(s, live, Placement?.GpuLayers ?? 0, Config.LayerCount);
+        if (!before && r.Pending is { } request)
+        {
+            if (request.More)
+            {
+                _log($"memory: {request.Reason}; checking for more GPU layers at the next turn");
+            }
+            else
+            {
+                governor.Record(Memory.MemoryEventKind.Warning, s.KmtDemotedCritical ?? 0, Placement?.GpuLayers ?? 0,
+                    Config.LayerCount, $"{request.Reason}; the model is rebuilt with fewer GPU layers at the next turn");
+            }
+        }
+    }
+
+    /// <summary>The plan for the memory <paramref name="s"/> reports free to this process if it released its model
+    /// (what other processes hold, from PDH, plus an in-process VRAM hog), with <paramref name="extraReserve"/> more
+    /// left free; and the usable VRAM it planned with. Null without a GPU build to plan from.</summary>
+    private (PlacementPlan? Plan, ulong Usable) PlanFor(Memory.MemorySnapshot s, ulong extraReserve)
+    {
+        if (Model.Hardware is not { } loaded)
+        {
+            return (null, 0);
+        }
+        ulong hog = (ulong)Math.Max(0, Options.Tuning.VramHog);
+        HardwareInfo hw = _build.Limit(loaded with
+        {
+            VramBudget = s.VramBudget > 0 ? s.VramBudget : loaded.VramBudget,
+            VramUsage = hog,
+            AdapterDedicatedUsed = s.OthersDedicated is { } others ? others + hog : loaded.AdapterDedicatedUsed,
+            VramReserve = extraReserve > 0 ? loaded.VramMargin + extraReserve : loaded.VramReserve,
+        });
+        try
+        {
+            PlanReport report = ModelBuilder.PlanOn(File, _build, hw, gpu: true);
+            return (report.Plan, hw.UsableVram);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _log($"warning: memory: planning a layer rebuild failed ({e.Message})");
+            return (null, 0);
+        }
+    }
+
+    /// <summary>At the start of a turn, under the gate: plans for the memory free now and rebuilds when
+    /// <see cref="Memory.MemoryPolicy.RebuildRefusal"/> has no objection.</summary>
+    private void ConsiderRebuild(Memory.RebuildRequest request)
+    {
+        Memory.LayerRebuildMonitor monitor = _rebuild!;
+        if (Placement is not { } live || Model.Memory is not { } governor)
+        {
+            monitor.Refused(request);
+            return;
+        }
+        Memory.MemorySnapshot s = governor.Sample();
+        (PlacementPlan? candidate, ulong usable) = PlanFor(s, 0);
+        PlacementPlan? band = request.More ? PlanFor(s, monitor.Policy.RebuildMargin).Plan : null;
+        string? refusal = monitor.Policy.RebuildRefusal(request.More, live.GpuLayers, candidate, band, monitor.Measured, s);
+        if (refusal is not null)
+        {
+            monitor.Refused(request);
+            _log($"memory: no layer rebuild ({request.Reason}): {refusal}");
+            return;
+        }
+        RebuildLayers(request.More, usable, $"{request.Reason}; planned {candidate!.GpuLayers} GPU layers at " +
+            $"{candidate.EstimatedTokensPerSecond:F1} tok/s" + (monitor.Measured is { } m ? $", measured {m:F1}" : ""));
+    }
+
+    /// <summary>Rebuilds the model with VRAM capped at <paramref name="vramCap"/> (0 = as free), keeping every session:
+    /// each one's KV cache, recurrent states with their checkpoints, token log and draft-head cache are copied to the
+    /// host, the model is replaced (<see cref="SwapModel"/>: planned against the memory free now, rolling back to the
+    /// current number of GPU layers, then the CPU, if that build fails), and the states are copied into the new
+    /// model's caches on whatever devices their layers moved to. Under the gate, between forward passes. Raises a
+    /// <see cref="Memory.MemoryEventKind.Rebuild"/> event.</summary>
+    internal void RebuildLayers(bool more, ulong vramCap, string reason)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        PlacementPlan? previous = Placement;
+        int before = previous?.GpuLayers ?? 0;
+        List<Session> sessions = LiveSessions();
+        foreach (Session session in sessions)
+        {
+            session.PrepareForRebuild();
+        }
+        Model.FlushDevices();
+        var states = sessions.Select(x => (Session: x, State: x.SaveForRebuild())).ToList();
+        long moved = states.Sum(p => p.State?.Bytes ?? 0);
+        SwapModel("a layer rebuild", vramCap, previous, inheritMemory: true);
+        foreach ((Session session, Session.RebuildState? state) in states)
+        {
+            try
+            {
+                session.RestoreAfterRebuild(state);
+            }
+            catch (Exception e) when (e is not DeviceRemovedException)
+            {
+                _log($"warning: a session could not get a KV cache after the rebuild ({e.Message}); it starts over");
+            }
+        }
+        _rebuild?.Rebuilt(more);
+        int after = Placement?.GpuLayers ?? 0;
+        string message = $"rebuilt the model with {after} of {Config.LayerCount} layers on the GPU (was {before}; " +
+                         $"{reason}); moved {moved >> 20} MiB of state of {states.Count(p => p.State is not null)} " +
+                         $"sessions in {sw.Elapsed.TotalSeconds:F1} s";
+        if (Model.Memory is { } governor)
+        {
+            governor.Record(Memory.MemoryEventKind.Rebuild, (ulong)moved, after, Config.LayerCount, message);
+        }
+        else
+        {
+            _log("memory: " + message);
+        }
+    }
+
+    // ------------------------------------------------------------------ device loss
+
+    /// <summary>Called (inside an exception filter, under <see cref="Gate"/>) when a forward pass failed. Returns
+    /// true when the failure means the device is lost; the engine then invalidates every session's KV.</summary>
+    internal bool OnForwardFailed(Exception e)
+    {
+        if (e is DeviceRemovedException || FindGpu()?.Device.IsLost == true)
+        {
+            if (!_deviceLost)
+            {
+                _deviceLost = true;
+                Interlocked.Increment(ref _generation);
+                _log($"warning: GPU device lost ({e.Message}); sessions are reset");
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Rebuilds the model after device loss: disposes the old one, creates a new GPU device and uploads
+    /// the weights again (re-planning against the current budget), or falls back to the CPU if that fails. Every
+    /// session's KV cache is invalidated; sessions re-prefill on their next request. Returns true if the model runs
+    /// on the GPU afterwards. Does nothing (returns the current state) if the device is not lost, unless
+    /// <paramref name="force"/> or the engine is faulted (<see cref="IsFaulted"/>: this tries to build a model
+    /// again). Throws <see cref="EngineFaultedException"/> when no build succeeds.</summary>
+    public bool RecoverDevice(bool force = false)
+    {
+        using (Gate.Enter())
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_deviceLost || force || _fault is not null)
+            {
+                RecoverCore();
+            }
+            return Placement is not null;
+        }
+    }
+
+    private void RecoverCore()
+    {
+        SwapModel("recovering from device loss", 0, previous: null, inheritMemory: false);
+        _deviceLost = false;
+        Recoveries++;
+        _log($"recovered from device loss: now {DeviceSummary}");
+    }
+
+    private GpuBackend? FindGpu() => Model.Owned.OfType<GpuBackend>().FirstOrDefault();
+
+    /// <summary>Test hook: makes the GPU device behave as removed (the next forward pass fails with
+    /// <see cref="DeviceRemovedException"/>). Returns false on a CPU-only engine.</summary>
+    internal bool SimulateDeviceLoss()
+    {
+        using (Gate.Enter())
+        {
+            if (FindGpu() is not { } gpu)
+            {
+                return false;
+            }
+            gpu.Device.SimulateDeviceLoss();
+            return true;
+        }
+    }
+}
