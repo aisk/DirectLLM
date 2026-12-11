@@ -1,9 +1,8 @@
+using DirectLLM.Gpu;
 using Vortice.DirectML;
 
-namespace DirectLLM.Gpu;
-
 /// <summary>Weight formats a DirectML linear layer consumes natively.</summary>
-public enum DmlWeightFormat
+internal enum DmlWeightFormat
 {
     /// <summary>fp16 [N, K].</summary>
     F16,
@@ -31,7 +30,7 @@ public enum DmlWeightFormat
 /// <summary><c>Y[M, N] = X[M, K] * dequant(W)[N, K]^T</c> as one DirectML graph: optional Cast of X to fp16,
 /// block-wise Dequantize of W to fp16 (DML_OPERATOR_DEQUANTIZE, feature level 6.3), fp16 GEMM, optional Cast of Y
 /// back to fp32. Graph inputs: X, W, the scales for the quantized formats and the zero points for uint4; one output Y.</summary>
-public static class DmlLinear
+internal static class DmlLinear
 {
     public const int Block = 32;
 

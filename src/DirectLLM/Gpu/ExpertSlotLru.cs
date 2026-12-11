@@ -124,8 +124,6 @@ public sealed class ExpertSlotLru
     /// <summary>The slot holding <paramref name="key"/>, or -1 (no side effects).</summary>
     public int Find(int key) => _slotOfKey[key];
 
-    public int KeyOf(int slot) => _keyOfSlot[slot];
-
     public bool IsPinned(int slot) => _pinnedIn[slot] == _batch;
 
     /// <summary>If <paramref name="key"/> is cached: pins its slot, marks it most recently used, counts a hit.</summary>

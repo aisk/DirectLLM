@@ -87,7 +87,7 @@ For a chunk of C tokens from state S0, with `A_t = exp(g_1 + ... + g_t)` inside 
 o_t  = scale (A_t S0^T q_t + sum_{s<=t} (A_t/A_s) (k_s . q_t) delta_s)
 S_C  = A_C S0 + sum_s (A_C/A_s) k_s delta_s^T
 ```
-`(I + L)^-1 diag(beta)` does not depend on S0 (the WY / UT form of the FLA kernels), so a chunk is: the C x C Gram matrices `K K^T` and `Q K^T` with the decay mask, one triangular solve (forward substitution or a blocked inverse), and C x d by d x d matrix products for the S0 terms and the state update. `Cpu/DeltaNetReference.Chunked` implements it in double precision, and `DeltaNetKernelTests.ChunkedMatchesSequential` checks it against the recurrence across chunk boundaries (1e-9).
+`(I + L)^-1 diag(beta)` does not depend on S0 (the WY / UT form of the FLA kernels), so a chunk is: the C x C Gram matrices `K K^T` and `Q K^T` with the decay mask, one triangular solve (forward substitution or a blocked inverse), and C x d by d x d matrix products for the S0 terms and the state update. `DeltaNetReference.Chunked` (in the tests) implements it in double precision, and `DeltaNetKernelTests.ChunkedMatchesSequential` checks it against the recurrence across chunk boundaries (1e-9).
 
 ### Gated full-attention layer (`build_layer_attn`)
 Qwen3 attention with: Q projection twice as wide ([q | gate] per head); q_norm / k_norm per head; RoPE on the first 64 of 256 dims; `attn * sigmoid(gate)` before `attn_output`. RoPE type is IMROPE (interleaved M-RoPE, sections [11, 11, 10, 0]); for text llama.cpp sets the positions to `[p, p, p, 0]`, and with n_dims = 64 every one of the 32 rotated pairs falls in a t/h/w sector (sector 30 → t, 31 → h), so text RoPE is plain NEOX over the first 64 dims with theta_scale = base^(-2/64). Scale 1/sqrt(256).

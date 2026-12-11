@@ -20,6 +20,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="DirectLLM.Tests" />
     <InternalsVisibleTo Include="DirectLLM.Server.Tests" />
+    <!-- DmlGemm (tools/GpuSpike) records through the device's internal DirectML helpers. -->
+    <InternalsVisibleTo Include="GpuSpike" />
     <EmbeddedResource Include="Gpu\Shaders\**\*.hlsl" LogicalName="DirectLLM.Shaders.%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 

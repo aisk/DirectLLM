@@ -54,12 +54,6 @@ public sealed unsafe partial class GpuDevice : IDisposable
     private string? _lostReason;
     private bool _disposed;
 
-    public ID3D12Device Native => _device;
-
-    /// <summary>The command list currently open for recording. Prefer the
-    /// helpers on this class so state tracking stays right.</summary>
-    public ID3D12GraphicsCommandList CommandList => _list;
-
     public string AdapterName { get; }
 
     public ulong DedicatedVideoMemory { get; }

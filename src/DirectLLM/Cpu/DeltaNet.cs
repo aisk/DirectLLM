@@ -16,7 +16,7 @@ namespace DirectLLM.Cpu;
 /// o_t[j]  = (S[:, j] . q_t) / sqrt(d)
 /// </code>
 /// Prefill runs the same recurrence token by token, as llama.cpp's CPU op does; the chunked form (for GPUs, see
-/// docs/research/qwen35.md) is in <see cref="DeltaNetReference"/>.</summary>
+/// docs/research/qwen35.md) is in the tests' DeltaNetReference.</summary>
 public static unsafe class DeltaNet
 {
     /// <summary>Causal depthwise conv1d over the inputs and a rolling history, then SiLU (ggml_ssm_conv +

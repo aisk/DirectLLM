@@ -1,13 +1,15 @@
 using Vortice.DirectML;
 
-namespace DirectLLM.Gpu;
+using DirectLLM.Gpu;
+
+namespace GpuSpike;
 
 /// <summary>A DirectML GEMM recorded into the device's command list next to
 /// custom dispatches: <c>Y[M,N] = X[M,K] * W[N,K]^T</c> (W row-major as GGUF
 /// stores it, so TransformB = Transpose). Inputs are bound at execution
 /// (not owned by DML), so the weight buffer stays ours. Initialized once in
 /// the constructor (one submission).</summary>
-public sealed class DmlGemm : IDisposable
+internal sealed class DmlGemm : IDisposable
 {
     private readonly GpuDevice _device;
     private readonly IDMLCompiledOperator _compiled;

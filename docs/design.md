@@ -23,7 +23,7 @@ DirectML is used where it measurably wins, isolated behind the GPU kernels:
 - `GpuDeviceOptions.EnableDirectML` creates the DML device, recorder and descriptor heap (`GpuDevice.Dml.cs`). `DirectMLOptional` (what the engine uses) leaves the device without DML instead of failing when DirectML.dll or the driver can't provide it.
 - `Gpu/Dml/DmlOperator.cs` records a compiled graph into the same command list as the custom kernels, with one binding set per distinct binding.
 - `Gpu/Dml/DmlAttention.cs` is the one production path: prefill attention over long contexts (below), by default only for attention shapes the own grouped kernel does not cover.
-- `DmlGemm` and `DmlLinear` exist for the benchmarks only.
+- `DmlGemm` (`tools/GpuSpike`) and `DmlLinear` (`tools/GpuBench`) live with the benchmarks that use them.
 
 **DirectML policy.** The user's policy is to use DirectML on the paths where it measurably wins, and the engine's own HLSL elsewhere. Each candidate is benchmarked against the own kernel on the same shapes before it is enabled. The evaluation ([`reviews/dml-evaluation.md`](reviews/dml-evaluation.md)) found:
 - For linear layers, own kernels win or tie for every supported type. DML's int8 dequant is not fused (24 GB/s), and K-quants can't be expressed in DML.
@@ -51,7 +51,7 @@ src/DirectLLM/                 the engine (classlib)
                                    GpuExpertCache, ExpertSlotLru, ExpertUploader, ExpertSlotLayout, MoeReadbackLayout),
                                    GpuLayerStream (prefill of CPU layers on the GPU), GpuModel checks
   Gpu/Shaders/                     HLSL, embedded as DirectLLM.Shaders.<file>
-  Gpu/Dml/                         DirectML: DmlOperator, DmlAttention (prefill attention); DmlGemm, DmlLinear (bench)
+  Gpu/Dml/                         DirectML: DmlOperator, DmlAttention (prefill attention)
   Model/      DirectLLM.Model      ModelConfig, WeightRef, the block seam (Blocks.cs), HiddenState, KvCache,
                                    Transformer (forward driver), MoE routing / plan / expert providers / stats
   Storage/    DirectLLM.Storage    HostExpertArena, ExpertFileReader (unbuffered SSD reads), ExpertStore

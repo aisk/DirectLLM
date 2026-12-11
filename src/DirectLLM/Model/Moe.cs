@@ -100,9 +100,6 @@ public sealed class MoePlan
     /// <summary>Number of pairs in <see cref="Order"/>.</summary>
     public int PlannedPairs { get; private set; }
 
-    /// <summary>Expert id per pair [Pairs] as routed.</summary>
-    public ReadOnlySpan<int> PairExpert => _pairExpert.AsSpan(0, Pairs);
-
     /// <summary>Whether pair <paramref name="pair"/> is in the plan (its expert passed the filter).</summary>
     public bool IsPlanned(int pair) => _planned[pair];
 
