@@ -96,14 +96,14 @@ public static unsafe class GgufSplitter
         }
     }
 
-    private static void WriteString(BinaryWriter w, string s)
+    internal static void WriteString(BinaryWriter w, string s)
     {
         byte[] b = Encoding.UTF8.GetBytes(s);
         w.Write((ulong)b.Length);
         w.Write(b);
     }
 
-    private static void WriteValue(BinaryWriter w, GgufValue v)
+    internal static void WriteValue(BinaryWriter w, GgufValue v)
     {
         if (v.IsArray)
         {
