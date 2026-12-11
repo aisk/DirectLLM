@@ -243,8 +243,17 @@ public sealed class Session : IDisposable
     }
 
     /// <summary>Makes the cache hold <paramref name="tokens"/>: keeps the common prefix, evaluates the rest and
-    /// returns the logits of the last token. Returns the number of reused tokens via <paramref name="reused"/>.</summary>
-    public float[] Sync(IReadOnlyList<int> tokens, out int reused, CancellationToken ct = default)
+    /// returns the logits of the last token. Returns the number of reused tokens via <paramref name="reused"/>.
+    /// A <see cref="Prompt"/> passed as a plain list keeps its images (<see cref="Sync(Prompt, out int, CancellationToken)"/>).</summary>
+    public float[] Sync(IReadOnlyList<int> tokens, out int reused, CancellationToken ct = default) =>
+        tokens is Prompt prompt ? Sync(prompt, out reused, ct) : Sync(tokens, null, out reused, ct);
+
+    /// <summary><see cref="Sync(IReadOnlyList{int}, out int, CancellationToken)"/> for a prompt with images: a cached
+    /// image placeholder counts as common prefix only when it holds the same image.</summary>
+    public float[] Sync(Prompt prompt, out int reused, CancellationToken ct = default) =>
+        Sync(prompt, prompt.Media, out reused, ct);
+
+    private float[] Sync(IReadOnlyList<int> tokens, PromptMedia? media, out int reused, CancellationToken ct)
     {
         if (tokens.Count == 0)
         {
@@ -262,7 +271,6 @@ public sealed class Session : IDisposable
             ReadOnlySpan<int> cached = _kv.History(_kv.Length);
             int max = Math.Min(cached.Length, tokens.Count);
             // Image placeholders share one token id: a cached one matches only with the same image (media key).
-            PromptMedia? media = (tokens as Prompt)?.Media;
             while (lcp < max && cached[lcp] == tokens[lcp] && _kv.MediaKey(lcp) == (media?.KeyAt(lcp) ?? 0))
             {
                 lcp++;

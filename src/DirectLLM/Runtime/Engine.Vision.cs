@@ -12,7 +12,6 @@ public sealed partial class Engine
 {
     private VisionModel? _vision;
     private CpuVisionEncoder? _visionEncoder;
-    private CpuThreadPool? _visionPool;
     private GpuVisionEncoder? _gpuVision;
     private GpuBackend? _gpuVisionBackend;
     private readonly object _visionLock = new();
@@ -219,17 +218,18 @@ public sealed partial class Engine
                 }
             }
             VisionModel vision = _vision!;
-            PreprocessedImage pre = ImagePreprocessor.Preprocess(image, vision.Config, ImageTokens);
+            // The model's CPU workers: idle here, since this runs inside the forward pass before the layers do.
+            CpuThreadPool pool = CpuPool;
+            PreprocessedImage pre = ImagePreprocessor.Preprocess(image, vision.Config, ImageTokens, pool);
             float[] rows;
             if (_gpuVision is { } gpu && _gpuVisionBackend is { } backend)
             {
-                rows = gpu.Encode(pre, backend.Submit);
+                rows = gpu.Encode(pre, backend.Submit, pool);
             }
             else
             {
-                _visionPool ??= new CpuThreadPool(Threads);
                 _visionEncoder ??= new CpuVisionEncoder(vision);
-                rows = _visionEncoder.Encode(pre, _visionPool);
+                rows = _visionEncoder.Encode(pre, pool);
             }
             _imageCache.AddFirst((key, rows));
             while (_imageCache.Count > ImageCacheEntries)
@@ -240,6 +240,10 @@ public sealed partial class Engine
         }
     }
 
+    /// <summary>The CPU worker pool of the model (every build has a <see cref="CpuBackend"/>, GPU builds for their
+    /// CPU layers and experts); the vision encoder shares it instead of starting threads of its own.</summary>
+    private CpuThreadPool CpuPool => Model.Owned.OfType<CpuBackend>().First().Pool;
+
     private void DisposeVision()
     {
         lock (_visionLock)
@@ -248,8 +252,6 @@ public sealed partial class Engine
             _imageCache.Clear();
             _visionEncoder?.Dispose();
             _visionEncoder = null;
-            _visionPool?.Dispose();
-            _visionPool = null;
             _vision?.Dispose();
             _vision = null;
         }

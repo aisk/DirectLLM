@@ -53,7 +53,7 @@ public sealed unsafe class CpuVisionEncoder : IDisposable
         {
             matmul.Run(_m.Patch, patches, n, x);
         }
-        float[] pos = _m.PositionEmbeddings(image.PatchesX, image.PatchesY);
+        float[] pos = _m.PositionEmbeddings(image.PatchesX, image.PatchesY, pool);
         float* bias = _m.PatchBias;
         fixed (float* pp = pos)
         {
