@@ -166,6 +166,16 @@
                 </StackPanel>
             </Border>
 
+            <!-- Logs: local only. -->
+            <TextBlock Text="Logs" Style="{StaticResource Group}" />
+            <Border Style="{StaticResource Card}">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Button Content="Open logs folder" Command="{x:Bind Settings.OpenLogFolderCommand}" IsEnabled="{x:Bind Settings.HasLogFolder}" />
+                    <TextBlock Text="Errors, model loads and crash records are kept in a log on this PC. Nothing is sent anywhere."
+                               Style="{StaticResource Hint}" />
+                </StackPanel>
+            </Border>
+
             <InfoBar Severity="Error" IsOpen="{x:Bind Settings.HasError, Mode=OneWay}" IsClosable="False" Message="{x:Bind Settings.Error, Mode=OneWay}" Margin="0,12,0,0" />
             <InfoBar Severity="Success" IsOpen="{x:Bind Settings.HasMessage, Mode=OneWay}" IsClosable="False" Message="{x:Bind Settings.Message, Mode=OneWay}">
                 <InfoBar.ActionButton>

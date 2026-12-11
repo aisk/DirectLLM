@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
+using DirectLLM.App.Services;
 using DirectLLM.App.ViewModels;
 using H.NotifyIcon.Core;
 using Microsoft.UI.Dispatching;
@@ -37,7 +38,7 @@ internal sealed partial class TrayIcon : IDisposable
         _model.Changed += () => _ui.TryEnqueue(Update);
     }
 
-    private void Run(TrayItem item) => _ui.TryEnqueue(() => _ = _model.RunAsync(item));
+    private void Run(TrayItem item) => _ui.TryEnqueue(() => _model.RunAsync(item).Forget("the tray menu"));
 
     private void Update()
     {

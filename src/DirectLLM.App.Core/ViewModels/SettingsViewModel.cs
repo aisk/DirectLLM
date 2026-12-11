@@ -143,7 +143,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         Message = null;
         CanReload = false;
         StartupNote = _startup.Note;
-        _ = LoadStartupAsync();
+        LoadStartupAsync().Forget("reading the startup task");
     }
 
     private async Task LoadStartupAsync()
@@ -269,6 +269,22 @@ public sealed partial class SettingsViewModel : ObservableObject
         _shell.Save();
         DownloadFolder = folder;
         FoldersChanged?.Invoke();
+    }
+
+    /// <summary>The folder of the app's log and crash records (<see cref="AppLog.Folder"/>), or null when the app
+    /// does not log.</summary>
+    public string? LogFolder { get; init; } = AppLog.Folder;
+
+    public bool HasLogFolder => LogFolder is not null;
+
+    [RelayCommand]
+    private void OpenLogFolder()
+    {
+        if (LogFolder is { } folder)
+        {
+            Directory.CreateDirectory(folder);
+            _dialogs.OpenFolder(folder);
+        }
     }
 
     [RelayCommand]

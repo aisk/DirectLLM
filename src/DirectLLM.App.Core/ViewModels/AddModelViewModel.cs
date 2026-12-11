@@ -59,7 +59,7 @@ public sealed partial class AddModelViewModel(IModelService models) : Observable
         Check = null;
         if (value is not null)
         {
-            _ = CheckAsync(value);
+            CheckAsync(value).Forget("checking the model");
         }
     }
 

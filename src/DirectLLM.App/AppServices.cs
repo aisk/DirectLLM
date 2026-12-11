@@ -33,7 +33,7 @@ public sealed class AppServices : IAsyncDisposable
         ServerView = new ServerViewModel(Server, Shell, Secrets, ClipboardService.Instance, Ui);
         Landing = new LandingViewModel(Models, Shell, Ui, Dialogs, calibrateFirst: !args.Smoke);
         Settings = new SettingsViewModel(Shell, ServerView, Secrets, Dialogs, Startup);
-        Settings.FoldersChanged += () => _ = Landing.RefreshAsync();
+        Settings.FoldersChanged += () => Landing.RefreshAsync().Forget("surveying the models");
         Landing.FoldersChanged += Settings.Reset;
         Tray = new TrayViewModel(Shell, ServerView, Startup);
     }
