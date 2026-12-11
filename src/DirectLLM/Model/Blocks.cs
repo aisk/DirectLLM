@@ -104,6 +104,10 @@ public readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationTok
     /// rotary position is its slot (Pos0 + i): always without images (<see cref="KvCache.StagePositions"/>).</summary>
     public ReadOnlyMemory<int> Positions { get; init; }
 
+    /// <summary>The token ids of the next batch of the same forward pass (a long prompt's next chunk), so a layer can
+    /// start reading what that batch will need; empty for the last batch.</summary>
+    public ReadOnlyMemory<int> NextTokens { get; init; }
+
     /// <summary>The token ids before the batch (positions [0, Pos0)), from the cache's token log.</summary>
     public ReadOnlySpan<int> History => Kv.History(Pos0);
 
@@ -224,6 +228,13 @@ public interface IHiddenSink
     /// <see cref="HiddenState.Data"/>, which downloads it. The rows are only valid during the call, and the sink must
     /// not change them (the head reads them next).</summary>
     void Accept(HiddenState hidden, int pos0);
+
+    /// <summary>Called before a forward pass that will reach <paramref name="positions"/> tokens: a sink with a KV cache
+    /// of its own (the MTP head) grows it now, all at once, as the pass's cache does, instead of chunk by chunk
+    /// through the prompt (each growth past the plan's share takes an expert-cache page back).</summary>
+    void Reserve(int positions)
+    {
+    }
 }
 
 /// <summary>Final norm and output projection.</summary>

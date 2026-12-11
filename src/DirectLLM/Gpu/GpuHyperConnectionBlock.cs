@@ -75,7 +75,7 @@ public class GpuHyperConnectionBlock : IBlockExecutor
             pending = null;
         }
         b.PendingResidual = null;
-        _ple?.Record(ctx.Tokens.Span, ctx.History, (GpuDeltaNetStateLayer)ctx.Kv[Layer]);
+        _ple?.Record(ctx.Tokens.Span, ctx.History, (GpuDeltaNetStateLayer)ctx.Kv[Layer], ctx.NextTokens.Span);
         if (fused)
         {
             _mix.MixFused(b.Hidden, n, b.Norm, pending);

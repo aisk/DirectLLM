@@ -128,7 +128,8 @@ public sealed unsafe class GpuPle : IDisposable
 
     /// <summary>Records the n-gram embedding of <paramref name="tokens"/> (after <paramref name="history"/>, the
     /// tokens before them) into the residual (Hidden) and moves the conv history on by n tokens.</summary>
-    public void Record(ReadOnlySpan<int> tokens, ReadOnlySpan<int> history, GpuDeltaNetStateLayer st)
+    public void Record(ReadOnlySpan<int> tokens, ReadOnlySpan<int> history, GpuDeltaNetStateLayer st,
+        ReadOnlySpan<int> next = default)
     {
         int n = tokens.Length;
         if (n == 0)
@@ -152,9 +153,13 @@ public sealed unsafe class GpuPle : IDisposable
         }
         if (!b.Device.IsComplete(staging.LastUseFence))
         {
+            long tw = CpuProfiler.Start();
             b.Device.Wait(staging.LastUseFence);
+            CpuProfiler.Stop("ple.wait", tw);
         }
         _table.Gather(rows, (float*)staging.MappedPointer, _pool);
+        // The next chunk's rows are read from the disk while this one runs.
+        _table.Prefetch(next, tokens);
         ulong bytes = (ulong)n * (ulong)embDim * 4;
         b.Device.Copy(_emb.Slice(0, bytes), staging.Slice(0, bytes));
         CpuProfiler.Stop("ple.gather", t0);
