@@ -30,7 +30,7 @@ The script reads every number from dllm's JSON (`run --json`, `dev ctxbench --js
 5. **Search** (TUNING-SPACE.md): `bench.ps1 -Model <m> -BDebug key=value -Runs 3 -Name <key>-<value>-<m>` to screen; a `faster` screen is repeated at the default 5 runs before it is believed.
 6. **Final confirmation** of a tuning PR: `bench.ps1 -Model <m> -A <baseline exe> -B <candidate exe>` in both modes, no debug keys on either arm; for a model with an MTP layer also once in chat mode with `-Speculative auto`, the default users get.
 
-Results land in `.claude/tune/results/<Name>.json` (every run) and `<Name>.md` (the table and the command lines, ready to paste).
+Results land in `.tune/results/<Name>.json` (every run) and `<Name>.md` (the table and the command lines, ready to paste).
 
 ## Conditions
 
@@ -48,7 +48,7 @@ The script checks the first two and records the third; the rest are yours to est
 Binaries differ in speed for reasons that have nothing to do with the change, so both arms of a two-binary comparison are built the same way:
 
 - `dotnet build -c Release` at the root of each tree, nothing added: no `dotnet run`, no `publish`, no extra `-p:` property, no Debug.
-- The baseline is upstream `master` at the commit the branch started from, built in `.claude/worktrees/tune-baseline` in the same session, with the same SDK and the same `..\Vortice.Windows` checkout.
+- The baseline is upstream `master` at the commit the branch started from, built in `.tune/baseline` in the same session, with the same SDK and the same `..\Vortice.Windows` checkout.
 - During the search there is one binary and the arms differ by debug keys only, which removes the question.
 
 ## When a result does not count

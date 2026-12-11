@@ -8,14 +8,14 @@
   or path: only the drive letter of -ModelDir. Runs on Windows PowerShell 5.1 and PowerShell 7.
 
 .EXAMPLE
-  pwsh .claude/skills/tune-for-my-hardware/scripts/collect-env.ps1 -ModelDir $env:USERPROFILE\DirectLLM\models
+  pwsh .agents/skills/tune-for-my-hardware/scripts/collect-env.ps1 -ModelDir $env:USERPROFILE\DirectLLM\models
 #>
 [CmdletBinding()]
 param(
     # Folder that holds the models; its drive is the disk reported.
     [string]$ModelDir = (Join-Path $env:USERPROFILE 'DirectLLM\models'),
     # Output folder (git-ignored by default).
-    [string]$Out = '.claude/tune',
+    [string]$Out = '.tune',
     # The dllm.exe to ask (default: this checkout's Release build).
     [string]$Dllm
 )

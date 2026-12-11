@@ -37,7 +37,7 @@ dotnet run -c Release --project tools/GpuBench -- dmlinfo dmlsweep --rows 64,128
 dotnet run -c Release --project tools/GpuBench -- dmllinear --ms 1,128,512 --models 8B
 ```
 
-Save the output verbatim to `.claude/tune/gpubench.txt`. A section that fails (out of memory, unsupported operator) is data too: keep its error line. `docs/research/dml-opportunities.md` section 4 says what these numbers decide.
+Save the output verbatim to `.tune/gpubench.txt`. A section that fails (out of memory, unsupported operator) is data too: keep its error line. `docs/research/dml-opportunities.md` section 4 says what these numbers decide.
 
 ## From a winning key to a default
 

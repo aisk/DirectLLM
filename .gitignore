@@ -485,3 +485,6 @@ $RECYCLE.BIN/
 # Claude Code local state
 .claude/*
 !.claude/skills/
+
+# Working files of the tune-for-my-hardware skill
+.tune/

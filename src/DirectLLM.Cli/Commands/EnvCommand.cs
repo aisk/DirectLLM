@@ -19,7 +19,7 @@ using Microsoft.Win32.SafeHandles;
 namespace DirectLLM.Cli.Commands;
 
 /// <summary><c>dllm dev env</c>: the hardware and software of this PC for a tuning pull request or hardware report
-/// (.claude/skills/tune-for-my-hardware). Read-only. It prints no user name, host name, serial number or path: only
+/// (.agents/skills/tune-for-my-hardware). Read-only. It prints no user name, host name, serial number or path: only
 /// the drive letter of the model folder.</summary>
 internal static partial class EnvCommand
 {

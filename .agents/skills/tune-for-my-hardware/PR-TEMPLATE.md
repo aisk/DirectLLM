@@ -1,6 +1,6 @@
 # The hardware file and the PR body
 
-Two documents, one source: the tables are pasted from `.claude/tune/env.md` and `.claude/tune/results/*.md`, never retyped. The PR body is the short version a reviewer reads in a minute; the hardware file keeps everything.
+Two documents, one source: the tables are pasted from `.tune/env.md` and `.tune/results/*.md`, never retyped. The PR body is the short version a reviewer reads in a minute; the hardware file keeps everything.
 
 ## `docs/hardware/<slug>.md`
 
