@@ -761,8 +761,8 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
 
         GenerationStats s = result!.Stats;
-        Options.Log?.Invoke($"{ctx.Request.Path}: prompt {s.PromptTokens} ({s.ReusedTokens} cached, {s.PrefillTokensPerSecond:F0} tok/s), " +
-            $"generated {s.GeneratedTokens} ({s.DecodeTokensPerSecond:F1} tok/s), finish {result.FinishReason}, {sw.Elapsed.TotalSeconds:F1}s");
+        Options.Log?.Invoke($"{ctx.Request.Path}: {StatsText.Line(s, separator: ", ")}, finish {result.FinishReason}, " +
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"prefill {s.PrefillTokensPerSecond:F0} tok/s, {sw.Elapsed.TotalSeconds:F1}s"));
         if (!stream)
         {
             await WriteJson(ctx, writer!.Response(result));

@@ -28,7 +28,7 @@ public sealed class AppServices : IAsyncDisposable
         string foldersFile = args.DataDir is null ? ModelLocations.DefaultConfigFile : Path.Combine(Paths.DataDir, "models.json");
         Shell = new ShellViewModel(Host, Ui, Dialogs, new SettingsStore(Paths.SettingsFile, foldersFile));
         Models = new ModelService(() => Locations, () => Shell.Settings.HuggingFaceEndpoint,
-            () => Shell.Settings.HuggingFaceToken is { } t ? Secrets.Unprotect(t) : null);
+            () => Shell.Settings.HuggingFaceToken is { } t ? Secrets.Unprotect(t) : null, Paths.CatalogOverride);
         Sessions = new SessionsViewModel(new ConversationStore(Paths.ConversationsDir), Host, Shell, Dialogs, models: Models);
         Sessions.Load();
         ServerView = new ServerViewModel(Server, Shell, Secrets, ClipboardService.Instance, Ui);

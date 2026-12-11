@@ -31,8 +31,7 @@ internal static class CatalogCommand
         var cmd = new Command("catalog", "Build catalog.json from the Hugging Face API, or verify one") { sources, output, verify, endpoint };
         cmd.SetAction(async (r, ct) =>
         {
-            using var client = new HuggingFaceClient(r.GetValue(endpoint),
-                Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable));
+            using HuggingFaceClient client = HuggingFaceClient.FromEnvironment(r.GetValue(endpoint));
             string path = r.GetValue(sources)!;
             if (r.GetValue(verify))
             {

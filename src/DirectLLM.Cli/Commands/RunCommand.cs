@@ -4,6 +4,7 @@ using DirectLLM.Cli.Chat;
 using DirectLLM.Cpu;
 using DirectLLM.Hosting.Chat;
 using DirectLLM.Model;
+using DirectLLM.Models;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Constraints;
 using DirectLLM.Tokenizer;
@@ -181,15 +182,8 @@ internal static class RunCommand
                 messages.Add(ChatMessage.System(sys));
             }
             messages.Add(images.Count > 0 ? ChatMessage.User([.. images.Select(i => (ChatPart)i), prompt]) : ChatMessage.User(prompt));
-            try
-            {
-                req = ChatTurnBuilder.Build(Turn(r, messages, grammar), engine, Defaults(r, effort));
-            }
-            catch (ChatTurnException e)
-            {
-                Console.Error.WriteLine($"error: {e.Message}");
-                return 1;
-            }
+            // A prompt the turn rejects (too long for the context) ends the command with an "error:" line.
+            req = ChatTurnBuilder.Build(Turn(r, messages, grammar), engine, Defaults(r, effort));
             tokens = req.PromptWithMedia;
         }
         if (CliOptions.ToTuning(r).ShowTop is int top and > 0)
@@ -585,7 +579,7 @@ internal static class RunCommand
         private void Stats()
         {
             CommandSupport.PrintStats(_session.LastStats);
-            Console.Error.WriteLine($"KV: {_session.Kv.Length}/{_session.Kv.Capacity} tokens, {_session.Kv.Bytes / (1024.0 * 1024):F0} MiB");
+            Console.Error.WriteLine($"KV: {_session.Kv.Length}/{_session.Kv.Capacity} tokens, {Format.Bytes(_session.Kv.Bytes)}");
             if (_engine.ExpertStats is { } cache)
             {
                 Console.Error.WriteLine($"expert cache total: {cache}, {cache.Syncs} route syncs");

@@ -112,6 +112,8 @@ dllm folders   [add D | remove D | download D|default]             # show or edi
 ```
 Every command takes `--models-dir D`, the download folder (see [Where models live](#where-models-live)).
 
+An expected failure (a missing or unreadable file, a model the engine cannot run or that does not fit, a full context, a failed download) prints one `error: ...` line, with the flag to change where one helps (`--mmproj`, `--device cpu`, `--context`, `--vram-limit`, `--ram-limit`), and exits with 1; Ctrl+C exits with 130. Only a bug prints a stack trace (`Unhandled exception: ...`, exit 1). Sizes print in binary units (GiB, MiB).
+
 `-m` takes a GGUF path (any shard of a split model: `-00001-of-00003.gguf` and its siblings load as one model), a file name or model name found in the model folders (`Qwen3-0.6B-Q8_0.gguf`, `Qwen3-0.6B-Q8_0`), a catalog id (`qwen3-8b-q4_k_m`) or a pulled repository (`Qwen/Qwen3-8B-GGUF`, `Qwen/Qwen3-8B-GGUF:Q8_0`); a known model that is not on this PC is an error that names the `dllm pull` to run.
 
 ### Where models live
@@ -128,14 +130,14 @@ One idea of the model folders (`ModelLocations` in `DirectLLM.Models`) serves `d
 - `dllm recommend` plans every catalog model on this PC (dedicated VRAM, RAM minus max(4 GiB, a quarter), the calibrated cost model, the folder's free space and SSD/HDD) and prints two picks: **Most capable**, the highest-ranked model whose estimate times 0.8 is at least 5 tok/s, and **Best experience**, the highest-ranked whose estimate times 0.8 is at least 25 tok/s and that reads no disk per token; one line when both are the same model. A model that speculates by default here shows its estimate with speculation in parentheses (`est. 42 tok/s (44 with speculation)`, `42 (44)` in the table), with a note that the gain depends on the text; the thresholds count the plain estimate. Models that do not fit the disk (size + 2 GiB), and plans that read the disk per token on an HDD, are left out; when nothing reaches 5 tok/s the smallest model is shown with its estimate. Without a calibration the estimates are marked rough. The table lists the models at 5 tok/s and above (`--all`: all of them).
   - **Installed models.** It looks for the catalog's models already on this PC in the [model folders](#where-models-live), three levels deep. A GGUF is a catalog entry when its file names and sizes are the entry's (every shard), when it has the size of a one-file entry and its SHA-256 (files up to 2 GiB are hashed), or when it is one file with a split entry's model name and exactly its tensors (merged shards). An installed entry skips the disk-space check, shows as `installed` with its path, and wins a tie: a pick goes to an installed quantization of the same model when that one qualifies too. Other GGUFs of a supported architecture are listed below the table with their own plan's estimate and never picked; one named like a catalog file but with other bytes says so.
   ```
-  This PC: AMD Radeon RX 6800, 16.0 GB VRAM | 31.9 GB RAM | C:\Users\me\DirectLLM\models: 26.6 GB free
+  This PC: AMD Radeon RX 6800, 16.0 GiB VRAM | 31.9 GiB RAM | C:\Users\me\DirectLLM\models: 26.6 GiB free
   Recommended:     Qwen3.5-35B-A3B Q4_K_M  (qwen3.5-35b-a3b-q4_k_m)  installed
-                   20.5 GB on disk, est. 63 tok/s; GPU, experts partly in RAM; no disk reads while writing
+                   20.5 GiB on disk, est. 63 tok/s; GPU, experts partly in RAM; no disk reads while writing
                    D:\models\Qwen3.5-35B-A3B-Q4_K_M.gguf
   ...
   Other models on this PC (not in the catalog; never recommended):
   Model                                             Size Est. tok/s  Fit               Path
-  Qwen4-35B-A3B-Q4_K_M                           34.7 GB         46  GPU + RAM         D:\models\Qwen4-35B-A3B-Q4_K_M.gguf (not the catalog's qwen4-35b-a3b-q4_k_m: other bytes under its name)
+  Qwen4-35B-A3B-Q4_K_M                          34.7 GiB         46  GPU + RAM         D:\models\Qwen4-35B-A3B-Q4_K_M.gguf (not the catalog's qwen4-35b-a3b-q4_k_m: other bytes under its name)
   ```
 - `dllm pull` takes a catalog id, a repository (`owner/repo`, `owner/repo:QUANT`, or `--quant`; without a quant the repository's only GGUF or its `Q4_K_M`) or a `huggingface.co`/`hf.co` URL (`/tree/REV`, `/blob/REV/FILE`, `/resolve/REV/FILE`). A repository that matches a catalog entry gets the entry's pinned commit; any other is resolved to its current commit, its architecture checked from its header (a few MiB read), and noted as not from the catalog. Shards (`-0000N-of-0000M`) download as one model; projector (`mmproj`) and draft-head (`mtp-`) files are left out, except that a catalog model that takes images (Qwen3.5, Qwen4) comes with its vision encoder: the catalog pins one mmproj per entry (size and SHA-256 like the model's files), downloaded into the model's folder where `--mmproj` finds it. `--no-mmproj` leaves it out.
   - Files go to the download folder (`--models-dir`, see [Where models live](#where-models-live)) under `owner\repo\`, first as `FILE.part` with a `FILE.part.json` naming the repository, commit, size and hash. Ctrl+C pauses: the next `dllm pull` resumes with an HTTP range (a part of another commit starts over). Dropped connections, expired links and 429/5xx are retried with backoff (8 attempts). The free space (size + 1 GiB) is checked first; the SHA-256 is checked against the Hub's LFS hash before the file gets its name. A status line shows the bytes, speed and time left; the model's path goes to stdout.
@@ -435,7 +437,7 @@ Arguments for tests and screenshots (none is for users):
 | Argument | Effect |
 |---|---|
 | `--smoke [seconds]` | show the window, run a layout pass, exit 0 after 2 s (non-zero on an unhandled exception or a binding failure) |
-| `--data-dir D` | app data in `D` instead of `%LOCALAPPDATA%\DirectLLM`, and the model folders in `D\models.json` instead of the shared file |
+| `--data-dir D` | app data (settings, conversations, the catalog override `catalog.json`) in `D` instead of `%LOCALAPPDATA%\DirectLLM`, and the model folders in `D\models.json` instead of the shared file |
 | `--models-dir D` | the download folder instead of the shared file's |
 | `--load` | load the model in use at start (Load now) |
 | `--plan FILE` | open the plan dialog for `FILE` at start, as Open a GGUF does |

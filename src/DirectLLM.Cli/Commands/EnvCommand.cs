@@ -570,7 +570,7 @@ internal static partial class EnvCommand
         JsonArray gpus = env["Gpus"]!.AsArray();
         foreach (JsonNode? g in gpus)
         {
-            yield return $"| GPU | {g!["Name"]}, {Num(g["VramGiB"])} GB, `{g["VendorId"]}:{g["DeviceId"]}`, driver {g["DriverVersion"]} ({g["DriverDate"]}) |";
+            yield return $"| GPU | {g!["Name"]}, {Num(g["VramGiB"])} GiB, `{g["VendorId"]}:{g["DeviceId"]}`, driver {g["DriverVersion"]} ({g["DriverDate"]}) |";
         }
         if (gpus.Count == 0)
         {
@@ -601,7 +601,7 @@ internal static partial class EnvCommand
         yield return $"| CPU | {cpu["Name"]}, {Num(cpu["Cores"])} cores / {Num(cpu["Threads"])} threads, {string.Join(' ', isa)} |";
         JsonNode ram = env["Ram"]!;
         string speed = ram["SpeedMHz"] is { } mhz ? $", {Num(mhz)} MHz" : "";
-        yield return $"| RAM | {Num(ram["TotalGiB"])} GB{speed} |";
+        yield return $"| RAM | {Num(ram["TotalGiB"])} GiB{speed} |";
         JsonNode disk = env["Disk"]!;
         JsonNode? cal = env["Calibration"];
         string rate = cal is not null && (bool?)cal["SsdCalibrated"] == true

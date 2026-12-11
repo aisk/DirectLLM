@@ -27,7 +27,7 @@ internal static class ModelCommands
             try
             {
                 return await PullAsync(r.GetValue(model)!, r.GetValue(quant), CliOptions.Locations(r).Library, r.GetValue(endpoint),
-                    r.GetValue(token) ?? Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable),
+                    r.GetValue(token),
                     !r.GetValue(noMmproj), ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -51,7 +51,7 @@ internal static class ModelCommands
         Catalog catalog = Catalog.Load(log: Console.Error.WriteLine);
         ModelReference reference = ModelReference.Parse(text)
             ?? throw new ArgumentException($"'{text}' is not a catalog id, owner/repo[:QUANT] or a Hugging Face URL");
-        using var client = new HuggingFaceClient(endpoint, token);
+        using HuggingFaceClient client = HuggingFaceClient.FromEnvironment(endpoint, token);
         DownloadRequest request;
         string what;
         if (reference.CatalogId is { } id)
@@ -257,9 +257,8 @@ internal static class ModelCommands
         IReadOnlyDictionary<string, string>? installed = null)
     {
         HardwareInfo hw = survey.Hardware;
-        static string G(double b) => string.Create(CultureInfo.InvariantCulture, $"{b / (1L << 30):F1} GB");
-        string gpu = hw.GpuAvailable ? $"{hw.Adapter}, {G(hw.DedicatedVram)} VRAM" : "no GPU";
-        yield return $"This PC: {gpu} | {G(hw.RamTotal)} RAM | {survey.Folder}: {G(survey.FreeDisk)} free";
+        string gpu = hw.GpuAvailable ? $"{hw.Adapter}, {Format.GiB(hw.DedicatedVram)} VRAM" : "no GPU";
+        yield return $"This PC: {gpu} | {Format.GiB(hw.RamTotal)} RAM | {survey.Folder}: {Format.GiB(survey.FreeDisk)} free";
         yield return survey.Calibrated
             ? "Cost model: calibrated on this PC."
             : "Cost model: not calibrated, so every speed below is a rough estimate. Run `dllm calibrate` (a few seconds) for better ones.";
@@ -276,7 +275,7 @@ internal static class ModelCommands
             }
             CatalogEntry e = pick.Entry;
             yield return $"{title + ":",-17}{e.Name} {e.Quant}  ({e.Id}){(pick.Installed ? "  installed" : "")}";
-            string size = pick.Installed ? $"{G(e.Size)} on disk" : $"{G(e.Size)} download";
+            string size = pick.Installed ? $"{Format.GiB(e.Size)} on disk" : $"{Format.GiB(e.Size)} download";
             yield return $"{"",-17}{size}, {est} {pick.SpeedText}; {pick.FitText}";
             if (pick.Installed && installed?.GetValueOrDefault(e.Id) is { } path)
             {
@@ -306,7 +305,7 @@ internal static class ModelCommands
                 : !e.FitsDisk ? "not enough disk space"
                 : e.Counted < Recommender.FloorTokensPerSecond ? "too slow here"
                 : "";
-            yield return $"{e.Entry.Id.PadRight(idWidth)} {e.Entry.Name,-18} {e.Entry.Quant,-7} {G(e.Entry.Size),8} " +
+            yield return $"{e.Entry.Id.PadRight(idWidth)} {e.Entry.Name,-18} {e.Entry.Quant,-7} {Format.GiB(e.Entry.Size),8} " +
                          $"{(e.Error is null ? Recommender.ShortSpeed(e.TokensPerSecond, e.SpeculativeTokensPerSecond) : "-"),10}  {e.FitLabel,-17} {status}".TrimEnd();
         }
         if (hidden > 0)
@@ -327,7 +326,7 @@ internal static class ModelCommands
                 {
                     where += $" (not the catalog's {twin.Id}: other bytes under its name)";
                 }
-                yield return $"{u.Model.Name,-45} {G(u.Model.Size),8} {speed,10}  {u.FitLabel,-17} {where}";
+                yield return $"{u.Model.Name,-45} {Format.GiB(u.Model.Size),8} {speed,10}  {u.FitLabel,-17} {where}";
             }
         }
     }

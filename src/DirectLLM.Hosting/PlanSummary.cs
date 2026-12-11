@@ -1,4 +1,3 @@
-using System.Globalization;
 using DirectLLM.Model;
 using DirectLLM.Models;
 using DirectLLM.Runtime;
@@ -77,8 +76,7 @@ public sealed record PlanSummary
         ModelInventory inventory = report.Inventory;
         ModelConfig c = inventory.Config;
         HardwareInfo hw = report.Hardware;
-        static string G(ulong b) => string.Create(CultureInfo.InvariantCulture, $"{b / (1024.0 * 1024 * 1024):F2} GiB");
-        static string G1(ulong b) => string.Create(CultureInfo.InvariantCulture, $"{b / (1024.0 * 1024 * 1024):F1} GiB");
+        static string G(ulong b) => Format.GiB(b, 2);
         ulong attn = inventory.AttentionBytes.Aggregate(0UL, (a, b) => a + b);
         ulong ffn = inventory.FfnBytes.Aggregate(0UL, (a, b) => a + b);
         ulong moe = inventory.MoeSharedBytes.Aggregate(0UL, (a, b) => a + b);
@@ -96,8 +94,8 @@ public sealed record PlanSummary
             HardwareLine = hw.GpuAvailable ? $"{hw.Adapter}, {hw.DescribeVram()}; {hw.DescribeRam()}" : $"no GPU, {hw.DescribeRam()}",
             Device = gpu ? hw.Adapter : CpuOnly,
             Placement = placement,
-            Vram = gpu ? $"{G1(plan.TotalBytes)} of {G1(plan.AvailableBytes)} usable" : "none",
-            Ram = $"{G1(plan.RamBytes)}; {G1(hw.RamAvailable)} free",
+            Vram = gpu ? $"{Format.GiB(plan.TotalBytes)} of {Format.GiB(plan.AvailableBytes)} usable" : "none",
+            Ram = $"{Format.GiB(plan.RamBytes)}; {Format.GiB(hw.RamAvailable)} free",
             ContextSize = plan.ContextSize,
             EstimatedTokensPerSecond = gpu ? plan.EstimatedTokensPerSecond : plan.EstimatedCpuTokensPerSecond,
             EstimatedCpuTokensPerSecond = plan.EstimatedCpuTokensPerSecond,

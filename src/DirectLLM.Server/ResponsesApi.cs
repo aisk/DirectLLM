@@ -343,16 +343,8 @@ internal sealed record ResponsesRequest
     /// <summary>Function tools <c>{"type": "function", "name", "description", "parameters"}</c> in the chat shape.</summary>
     private static (List<JsonNode> Tools, JsonNode? Echo) Tools(JsonElement body)
     {
-        if (!body.TryGetProperty("tools", out JsonElement tools) || tools.ValueKind == JsonValueKind.Null)
-        {
-            return ([], null);
-        }
-        if (tools.ValueKind != JsonValueKind.Array)
-        {
-            throw ApiException.BadRequest("'tools' must be an array", "tools");
-        }
         var list = new List<JsonNode>();
-        foreach (JsonElement t in tools.EnumerateArray())
+        foreach (JsonElement t in ToolArray(body))
         {
             if (t.ValueKind != JsonValueKind.Object || GetString(t, "type") != "function")
             {
@@ -362,18 +354,13 @@ internal sealed record ResponsesRequest
             {
                 throw ApiException.BadRequest("tools.name must be a non-empty string", "tools");
             }
-            var function = new JsonObject { ["name"] = name };
-            if (GetString(t, "description") is string d)
-            {
-                function["description"] = d;
-            }
-            if (t.TryGetProperty("parameters", out JsonElement p) && p.ValueKind == JsonValueKind.Object)
-            {
-                function["parameters"] = JsonNode.Parse(p.GetRawText());
-            }
-            list.Add(new JsonObject { ["type"] = "function", ["function"] = function });
+            list.Add(ChatTool(t, name, "parameters"));
         }
-        return (list, JsonNode.Parse(tools.GetRawText()));
+        // ToolArray let only an absent, null or array 'tools' through.
+        JsonNode? echo = body.TryGetProperty("tools", out JsonElement tools) && tools.ValueKind == JsonValueKind.Array
+            ? JsonNode.Parse(tools.GetRawText())
+            : null;
+        return (list, echo);
     }
 
     private static ToolChoice Choice(JsonElement body)
@@ -384,13 +371,8 @@ internal sealed record ResponsesRequest
         }
         if (tc.ValueKind == JsonValueKind.String)
         {
-            return tc.GetString() switch
-            {
-                "auto" => new ToolChoice(ToolChoiceMode.Auto),
-                "none" => new ToolChoice(ToolChoiceMode.None),
-                "required" => new ToolChoice(ToolChoiceMode.Required),
-                _ => throw ApiException.BadRequest("'tool_choice' must be \"auto\", \"none\", \"required\" or {\"type\": \"function\", \"name\": ...}", "tool_choice"),
-            };
+            return ToolChoiceKeyword(tc.GetString())
+                ?? throw ApiException.BadRequest("'tool_choice' must be \"auto\", \"none\", \"required\" or {\"type\": \"function\", \"name\": ...}", "tool_choice");
         }
         if (tc.ValueKind == JsonValueKind.Object && GetString(tc, "type") == "function" && GetString(tc, "name") is string name)
         {

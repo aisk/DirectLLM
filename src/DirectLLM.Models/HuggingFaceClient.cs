@@ -57,6 +57,11 @@ public sealed class HuggingFaceClient : IDisposable
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DirectLLM", Version));
     }
 
+    /// <summary>A client of <paramref name="endpoint"/> (null: <c>HF_ENDPOINT</c>, else <see cref="DefaultEndpoint"/>)
+    /// with <paramref name="token"/>, else the <c>HF_TOKEN</c> environment variable: what the CLI and the app use.</summary>
+    public static HuggingFaceClient FromEnvironment(string? endpoint = null, string? token = null) =>
+        new(endpoint, string.IsNullOrEmpty(token) ? Environment.GetEnvironmentVariable(TokenVariable) : token);
+
     /// <summary><c>HF_ENDPOINT</c> when set, else <see cref="DefaultEndpoint"/>.</summary>
     public static string ResolveEndpoint() => ResolveEndpoint(Environment.GetEnvironmentVariable(EndpointVariable));
 
@@ -90,10 +95,6 @@ public sealed class HuggingFaceClient : IDisposable
         }
         return files;
     }
-
-    /// <summary>The commit <paramref name="revision"/> names now.</summary>
-    public async Task<string> ResolveCommitAsync(string repo, string revision = "main", CancellationToken ct = default) =>
-        (await GetRevisionAsync(repo, revision, ct).ConfigureAwait(false)).Commit;
 
     /// <summary>The commit <paramref name="revision"/> names now and the repository's licence tag (null when it has
     /// none).</summary>

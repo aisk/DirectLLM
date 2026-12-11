@@ -1,0 +1,31 @@
+using System.Globalization;
+using DirectLLM.Runtime;
+
+namespace DirectLLM.Hosting;
+
+/// <summary>The one-line statistics of a reply that the CLI chat, the app and the server log show, in the invariant
+/// culture whatever the user's.</summary>
+public static class StatsText
+{
+    /// <summary>"18 prompt tokens (4 cached) · 97 generated · 255.1 tok/s", then "stopped" for a reply the user
+    /// stopped or "stopped at the token limit". Without <paramref name="prompt"/>: "97 tokens · 255.1 tok/s".</summary>
+    public static string Line(GenerationStats s, bool stopped = false, bool prompt = true, string separator = " · ")
+    {
+        var parts = new List<string>();
+        if (prompt)
+        {
+            parts.Add(s.ReusedTokens > 0 ? $"{s.PromptTokens} prompt tokens ({s.ReusedTokens} cached)" : $"{s.PromptTokens} prompt tokens");
+        }
+        parts.Add(prompt ? $"{s.GeneratedTokens} generated" : $"{s.GeneratedTokens} tokens");
+        parts.Add(string.Create(CultureInfo.InvariantCulture, $"{s.DecodeTokensPerSecond:F1} tok/s"));
+        if (stopped)
+        {
+            parts.Add("stopped");
+        }
+        else if (s.FinishReason == FinishReason.Length)
+        {
+            parts.Add("stopped at the token limit");
+        }
+        return string.Join(separator, parts);
+    }
+}

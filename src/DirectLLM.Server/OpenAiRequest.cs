@@ -113,16 +113,8 @@ internal static class OpenAiRequest
     /// <summary>The tool definitions: OpenAI's <c>{"type": "function", "function": {"name": ..., ...}}</c>.</summary>
     internal static List<JsonNode> ParseTools(JsonElement body)
     {
-        if (!body.TryGetProperty("tools", out JsonElement tools) || tools.ValueKind == JsonValueKind.Null)
-        {
-            return [];
-        }
-        if (tools.ValueKind != JsonValueKind.Array)
-        {
-            throw ApiException.BadRequest("'tools' must be an array", "tools");
-        }
         var list = new List<JsonNode>();
-        foreach (JsonElement t in tools.EnumerateArray())
+        foreach (JsonElement t in ToolArray(body))
         {
             const string param = "tools";
             if (t.ValueKind != JsonValueKind.Object || !t.TryGetProperty("function", out JsonElement f) || f.ValueKind != JsonValueKind.Object)
@@ -144,6 +136,46 @@ internal static class OpenAiRequest
 
     internal static string ToolName(JsonNode tool) => ChatTurnBuilder.ToolName(tool);
 
+    /// <summary>The elements of the request's <c>tools</c> array: none when it is absent or null, a 400 when it is
+    /// not an array. Each API checks the elements' own shape.</summary>
+    internal static IReadOnlyList<JsonElement> ToolArray(JsonElement body)
+    {
+        if (!body.TryGetProperty("tools", out JsonElement tools) || tools.ValueKind == JsonValueKind.Null)
+        {
+            return [];
+        }
+        return tools.ValueKind == JsonValueKind.Array
+            ? [.. tools.EnumerateArray()]
+            : throw ApiException.BadRequest("'tools' must be an array", "tools");
+    }
+
+    /// <summary>A tool in the chat shape the templates take (<c>{"type": "function", "function": {"name",
+    /// "description", "parameters"}}</c>) from the flat shape of the Responses and Messages APIs, whose
+    /// <paramref name="parametersField"/> holds the JSON schema.</summary>
+    internal static JsonObject ChatTool(JsonElement tool, string name, string parametersField)
+    {
+        var function = new JsonObject { ["name"] = name };
+        if (GetString(tool, "description") is string d)
+        {
+            function["description"] = d;
+        }
+        if (tool.TryGetProperty(parametersField, out JsonElement p) && p.ValueKind == JsonValueKind.Object)
+        {
+            function["parameters"] = JsonNode.Parse(p.GetRawText());
+        }
+        return new JsonObject { ["type"] = "function", ["function"] = function };
+    }
+
+    /// <summary>The tool choice a string <c>tool_choice</c> of the OpenAI APIs names ("auto", "none", "required"),
+    /// or null for any other string.</summary>
+    internal static ToolChoice? ToolChoiceKeyword(string? keyword) => keyword switch
+    {
+        "auto" => new ToolChoice(ToolChoiceMode.Auto),
+        "none" => new ToolChoice(ToolChoiceMode.None),
+        "required" => new ToolChoice(ToolChoiceMode.Required),
+        _ => null,
+    };
+
     /// <summary>tool_choice: "auto" (default), "none", "required", or {"type": "function", "function": {"name": f}}.</summary>
     private static ToolChoice ParseToolChoice(JsonElement body, List<JsonNode> tools)
     {
@@ -154,13 +186,8 @@ internal static class OpenAiRequest
         ToolChoice choice;
         if (tc.ValueKind == JsonValueKind.String)
         {
-            choice = tc.GetString() switch
-            {
-                "auto" => new ToolChoice(ToolChoiceMode.Auto),
-                "none" => new ToolChoice(ToolChoiceMode.None),
-                "required" => new ToolChoice(ToolChoiceMode.Required),
-                _ => throw ApiException.BadRequest("'tool_choice' must be \"auto\", \"none\", \"required\" or a named function", "tool_choice"),
-            };
+            choice = ToolChoiceKeyword(tc.GetString())
+                ?? throw ApiException.BadRequest("'tool_choice' must be \"auto\", \"none\", \"required\" or a named function", "tool_choice");
         }
         else if (tc.ValueKind == JsonValueKind.Object && tc.TryGetProperty("function", out JsonElement f) && f.ValueKind == JsonValueKind.Object &&
                  f.TryGetProperty("name", out JsonElement n) && n.ValueKind == JsonValueKind.String)
