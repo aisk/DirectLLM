@@ -123,7 +123,7 @@ Windows アプリは他のプロジェクトと一緒にビルドされ、`dotne
 
 ## 性能データの提供
 
-本エンジンの調整はまだ 1 台の PC（RX 6800）でしか行っていないため、他の機種での計測値が何よりも役に立ちます。特に NVIDIA RTX、Intel Arc、Radeon RX 7000/9000、内蔵 GPU、Snapdragon の GPU での値を求めています。リポジトリには、この作業を引き受ける [Claude Code](https://www.anthropic.com/claude-code) のスキルが含まれています。チェックアウトしたリポジトリを Claude Code で開き、`/tune-for-my-hardware` を実行してください。お使いの機器の構成を記録し、決まった手順で性能を計測し、設定の範囲での調整（デバッグキーと GPU の機種ごとの既定値。カーネルや設計には手を加えません）を試したうえで、あなたのフォークからプルリクエストを作成します。計測ではっきり速くなる設定があればその機種向けの既定値を、なければ `docs/hardware/` 以下に置く報告書を提出します。ダウンロードや長時間の処理の前には必ず確認を求めます。所要時間は 1～3 時間ほどです。従う規則は [`.claude/skills/tune-for-my-hardware`](.claude/skills/tune-for-my-hardware/SKILL.md) にまとめてあります。
+本エンジンの調整はまだ 1 台の PC（RX 6800）でしか行っていないため、他の機種での計測値が何よりも役に立ちます。特に NVIDIA RTX、Intel Arc、Radeon RX 7000/9000、内蔵 GPU、Snapdragon の GPU での値を求めています。リポジトリには、この作業を引き受ける [Agent Skill](https://agentskills.io) が含まれています。チェックアウトしたリポジトリをお使いのコーディングエージェントで開き、`tune-for-my-hardware` スキルの実行を依頼してください（Claude Code、Cursor、GitHub Copilot では `/tune-for-my-hardware`、Codex では `$tune-for-my-hardware` と入力します）。Gemini CLI、Antigravity、OpenCode も同じフォルダーを読み込みますが、現時点で全工程の動作を確認済みなのは Claude Code だけです。お使いの機器の構成を記録し、決まった手順で性能を計測し、設定の範囲での調整（デバッグキーと GPU の機種ごとの既定値。カーネルや設計には手を加えません）を試したうえで、あなたのフォークからプルリクエストを作成します。計測ではっきり速くなる設定があればその機種向けの既定値を、なければ `docs/hardware/` 以下に置く報告書を提出します。ダウンロードや長時間の処理の前には必ず確認を求めます。所要時間は 1～3 時間ほどです。従う規則は [`.agents/skills/tune-for-my-hardware`](.agents/skills/tune-for-my-hardware/SKILL.md) にまとめてあります。
 
 ## 現状と制限
 

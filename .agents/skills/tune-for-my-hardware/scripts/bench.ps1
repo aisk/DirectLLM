@@ -27,7 +27,7 @@
   pwsh bench.ps1 -Model qwen4-35b-a3b-q4_k_m -BArgs "--speculative auto" -BLabel "speculative auto" -Name spec-35b
 .EXAMPLE
   # Final confirmation, two binaries built the same way:
-  pwsh bench.ps1 -Model qwen3-8b-q4_k_m -A .claude\worktrees\tune-baseline\src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe `
+  pwsh bench.ps1 -Model qwen3-8b-q4_k_m -A .tune\baseline\src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe `
       -B src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe -Name final-8b
 #>
 [CmdletBinding()]
@@ -52,7 +52,7 @@ param(
     [string]$Points = '1K,4K,8K',
     [int]$Decode = 32,
     [string]$Text = 'docs/design.md',
-    [string]$Out = '.claude/tune/results',
+    [string]$Out = '.tune/results',
     [string]$Name,
     [int]$TimeoutMinutes = 20,
     # A difference counts only above this (percent) and with separated ranges.

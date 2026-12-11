@@ -123,7 +123,7 @@ Windows 应用会随其他项目一起构建，用 `dotnet run --project src/Dir
 
 ## 贡献性能数据
 
-引擎目前只在一台电脑（RX 6800）上调优过，所以其他硬件上测出的数据是最有价值的贡献，尤其欢迎 NVIDIA RTX、Intel Arc、Radeon RX 7000/9000、核显和骁龙 GPU。仓库自带一个 [Claude Code](https://www.anthropic.com/claude-code) skill，可以替你完成这些工作：在 Claude Code 里打开克隆下来的仓库，运行 `/tune-for-my-hardware` 即可。它会记录你的硬件信息，按固定的流程跑基准测试，尝试配置层面的设置（调试键和按显卡区分的默认值，不改 kernel，也不改架构），然后从你的 fork 发起 pull request：某项设置有可测量的提升时，提交一个只对这类硬件生效的默认值；没有的话，就在 `docs/hardware/` 下提交一份测试报告。每次下载和长时间运行之前它都会先征得你的同意，整个过程大约需要一到三个小时。它遵循的规则见 [`.claude/skills/tune-for-my-hardware`](.claude/skills/tune-for-my-hardware/SKILL.md)。
+引擎目前只在一台电脑（RX 6800）上调优过，所以其他硬件上测出的数据是最有价值的贡献，尤其欢迎 NVIDIA RTX、Intel Arc、Radeon RX 7000/9000、核显和骁龙 GPU。仓库自带一个 [Agent Skill](https://agentskills.io)，可以替你完成这些工作：用你的编程 agent 打开克隆下来的仓库，让它运行 `tune-for-my-hardware` 这个 skill 即可（在 Claude Code、Cursor 和 GitHub Copilot 里输入 `/tune-for-my-hardware`，在 Codex 里输入 `$tune-for-my-hardware`）。Gemini CLI、Antigravity 和 OpenCode 也读取同一个目录；不过到目前为止，完整流程只在 Claude Code 里跑通过。它会记录你的硬件信息，按固定的流程跑基准测试，尝试配置层面的设置（调试键和按显卡区分的默认值，不改 kernel，也不改架构），然后从你的 fork 发起 pull request：某项设置有可测量的提升时，提交一个只对这类硬件生效的默认值；没有的话，就在 `docs/hardware/` 下提交一份测试报告。每次下载和长时间运行之前它都会先征得你的同意，整个过程大约需要一到三个小时。它遵循的规则见 [`.agents/skills/tune-for-my-hardware`](.agents/skills/tune-for-my-hardware/SKILL.md)。
 
 ## 现状与限制
 

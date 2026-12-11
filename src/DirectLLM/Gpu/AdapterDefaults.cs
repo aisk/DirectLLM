@@ -34,7 +34,7 @@ public sealed record AdapterValues(int ComputeUnits, int GpuFrames, long FrameSp
     int DmlAttentionMinKeys);
 
 /// <summary>The per-hardware-class defaults: the one table a tuning pull request changes
-/// (.claude/skills/tune-for-my-hardware/TUNING-SPACE.md). Each key is resolved on its own, from the most specific
+/// (.agents/skills/tune-for-my-hardware/TUNING-SPACE.md). Each key is resolved on its own, from the most specific
 /// row that sets it: a vendor:device id, then the longest adapter-name model, then a vendor id, then
 /// <see cref="Fallback"/>. A debug key given by the user wins over the table.</summary>
 public static class AdapterDefaults
