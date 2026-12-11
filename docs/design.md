@@ -515,7 +515,7 @@ Mechanism overrides live in one table, `DebugKeys.All` (`src/DirectLLM/Runtime/D
 
 ## Testing
 Tests are xUnit with `Xunit.SkippableFact`. Tests that need something the machine lacks skip with a reason:
-- a test model in `DLLM_MODELS_DIR` (default `d:\downloads`: Qwen3-0.6B-Q8_0, Qwen3-8B-Q4_K_M, Qwen3-30B-A3B-Q4_K_M, Qwen3.5-0.8B-Q8_0, and the tiny Qwen4 models that `tools\gen-test-models.ps1` generates, whose skip reason names the script; `DLLM_REQUIRE_TEST_MODELS=1` turns their skips into failures);
+- a test model in `DLLM_MODELS_DIR` (default `d:\downloads`: Qwen3-0.6B-Q8_0, Qwen3-8B-Q4_K_M, Qwen3-30B-A3B-Q4_K_M, Qwen3.5-0.8B-Q8_0, and the tiny Qwen4 models that `tools\gen-test-models.ps1` generates, whose skip reason names the script; `DLLM_REQUIRE=generated|small|all` turns the skips of that tier into failures, see docs/reference.md);
 - a GPU;
 - the llama.cpp tools in `DLLM_LLAMA_BIN`, or a `llama.cpp\build\bin` next to the repository or one of its parent folders;
 - `DLLM_SLOW_TESTS=1`.
