@@ -434,18 +434,8 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             {
                 _b.Submit("moe experts");
             }
-            _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
-            AcquireExperts(_cpuPlan.Experts, scan: n >= _m.Options.ScanMinTokens);
-            float* x = (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Norm);
-            float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
-            long t1 = CpuProfiler.Start();
-            _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
-            CpuProfiler.Stop("moe.cpu-experts", t1);
-            warmer?.Stop();
-            Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
-            extra = _m.Extra.Slice(0, normBytes);
-            _m.Stats.CpuExperts += cpuExperts;
-            _m.Stats.CpuLayers++;
+            extra = RunCpuExperts(n, k, nExp, nEmbd, normBytes, cpuExperts, scan: n >= _m.Options.ScanMinTokens,
+                requestUploads: false, warmer, out float* o);
             if (remember)
             {
                 // Every routed expert ran on the CPU: in a pre-norm residual, residual + o is the next layer's input
@@ -536,23 +526,36 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         GpuBufferRange? extra = null;
         if (misses > 0)
         {
-            _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
-            AcquireExperts(_cpuPlan.Experts, scan: false);
-            RequestBackgroundUploads();
-            float* x = (float*)(_m.Readback.MappedPointer + rb.Norm);
-            float* o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
-            long t1 = CpuProfiler.Start();
-            _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
-            CpuProfiler.Stop("moe.cpu-experts", t1);
-            warmer?.Stop();
             // The previous layer's combine, the last reader of Extra, ran before the route fence.
-            Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
-            extra = _m.Extra.Slice(0, normBytes);
-            _m.Stats.CpuExperts += misses;
-            _m.Stats.CpuLayers++;
+            extra = RunCpuExperts(n, k, nExp, nEmbd, normBytes, misses, scan: false, requestUploads: true, warmer, out _);
         }
         store?.IssuePrefetch();
         _output!.AddExperts(kr, _m.Down, _m.Weights, table, extra, n, nEmbd, k);
+    }
+
+    /// <summary>Computes the routed experts that run on the CPU (<paramref name="count"/> distinct ones, marked in
+    /// <c>_isOnCpu</c>) from the read-back norm: builds their plan, acquires them (then, with
+    /// <paramref name="requestUploads"/>, queues the background uploads), runs them, stops the
+    /// <paramref name="warmer"/> and copies the result <paramref name="o"/> into Extra, whose slice it returns.</summary>
+    private GpuBufferRange RunCpuExperts(int n, int k, int nExp, int nEmbd, ulong normBytes, int count, bool scan,
+        bool requestUploads, ExpertWarmer? warmer, out float* o)
+    {
+        _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
+        AcquireExperts(_cpuPlan.Experts, scan);
+        if (requestUploads)
+        {
+            RequestBackgroundUploads();
+        }
+        float* x = (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Norm);
+        o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
+        long t1 = CpuProfiler.Start();
+        _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
+        CpuProfiler.Stop("moe.cpu-experts", t1);
+        warmer?.Stop();
+        Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
+        _m.Stats.CpuExperts += count;
+        _m.Stats.CpuLayers++;
+        return _m.Extra.Slice(0, normBytes);
     }
 
     /// <summary>Hits, then misses: upload (policy and free slots permitting) or CPU. Returns the CPU expert count.
