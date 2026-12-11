@@ -27,10 +27,12 @@ public enum HostState
     Failed,
 }
 
-/// <summary>One chat turn: the conversation so far (ending with the user's message), how much to think, and the
-/// sampling (null: the model card's preset for the thinking mode).</summary>
+/// <summary>One chat turn of the app: the conversation so far (ending with the user's message; earlier answers with
+/// their reasoning, which the template keeps or drops), how much to think, and sampling fields over the model card's
+/// preset for the thinking mode (null: the preset). <see cref="EngineHost"/> runs it through the chat pipeline
+/// (<see cref="Chat.ChatTurnBuilder"/>, <see cref="Chat.ChatRunner"/>) as the server and the CLI do.</summary>
 public sealed record ChatTurnRequest(IReadOnlyList<ChatMessage> Messages, ReasoningEffort ReasoningEffort = ReasoningEffort.Default,
-    SamplingOptions? Sampling = null);
+    SamplingOverrides? Sampling = null);
 
 /// <summary>What a chat turn reports while it runs, in order: <see cref="Waiting"/> (when jobs are ahead),
 /// <see cref="Loading"/> (when the turn loads the model), <see cref="Started"/>, the <see cref="Piece"/>s, then
@@ -51,7 +53,11 @@ public abstract record ChatEvent
 
     /// <summary>The turn ended: at the end of the answer, at the token limit, or <paramref name="Stopped"/> by its
     /// token.</summary>
-    public sealed record Finished(GenerationStats Stats, bool Stopped) : ChatEvent;
+    public sealed record Finished(GenerationStats Stats, bool Stopped) : ChatEvent
+    {
+        /// <summary>The reply: answer, reasoning and tool calls (null from fakes).</summary>
+        public Chat.ChatReply? Reply { get; init; }
+    }
 }
 
 /// <summary>What the app's view models see of the engine: the model in use, loading on demand, and chat turns run

@@ -119,6 +119,23 @@ public class ChatViewModelTests
         Assert.Equal(["Hi"], host.Turns[^1].Messages.Select(m => m.Content));
     }
 
+    /// <summary>Earlier answers go back to the model with their reasoning, as the server's and the CLI's history do; the
+    /// template keeps or drops it.</summary>
+    [Fact]
+    public async Task TheHistoryKeepsTheReasoningOfEarlierAnswers()
+    {
+        using var dir = new TempDir();
+        var (chat, host, _) = await Make(dir);
+        host.Script = [("Add them.", true), ("4", false)];
+        chat.Input = "2 + 2?";
+        await chat.SendCommand.ExecuteAsync(null);
+        chat.Input = "And 3 + 3?";
+        await chat.SendCommand.ExecuteAsync(null);
+        Tokenizer.ChatMessage previous = host.Turns[^1].Messages[1];
+        Assert.Equal(("assistant", "4", "Add them."), (previous.Role, previous.Content, previous.ReasoningContent));
+        Assert.Null(host.Turns[^1].Messages[0].ReasoningContent);
+    }
+
     [Fact]
     public async Task TheEffortIsPassedAndStored()
     {

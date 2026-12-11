@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="DirectLLM.Hosting.Chat" />
   </ItemGroup>
 
   <ItemGroup>

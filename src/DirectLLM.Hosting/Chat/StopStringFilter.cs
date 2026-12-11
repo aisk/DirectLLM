@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace DirectLLM.Server;
+namespace DirectLLM.Hosting.Chat;
 
 /// <summary>Streams text while watching for stop strings. Text that could still become the start of a stop string is
 /// held back until it is resolved; the stop string itself and anything after it are never emitted.</summary>

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DirectLLM.Hosting.Chat;
 using DirectLLM.Runtime;
 using Microsoft.AspNetCore.Http;
 
@@ -28,10 +29,10 @@ internal abstract class ReplyWriter
     public virtual ValueTask DeltaAsync(TextDelta d, CancellationToken ct) => ValueTask.CompletedTask;
 
     /// <summary>The end of a streamed reply.</summary>
-    public virtual Task EndAsync(GenerationResult result, CancellationToken ct) => Task.CompletedTask;
+    public virtual Task EndAsync(ChatReply result, CancellationToken ct) => Task.CompletedTask;
 
     /// <summary>The body of a reply that was not streamed.</summary>
-    public abstract JsonNode Response(GenerationResult result);
+    public abstract JsonNode Response(ChatReply result);
 
     /// <summary>The SSE event for an error after the stream started.</summary>
     public virtual Task StreamErrorAsync(ApiException error) => WriteData(error.ToJson(), CancellationToken.None);
@@ -98,7 +99,7 @@ internal sealed class OpenAiCompletionWriter(HttpContext ctx, string model, bool
     public override async ValueTask DeltaAsync(TextDelta d, CancellationToken ct) =>
         await WriteData(chat ? Chunk(ChatDelta(d), null, null) : Chunk(null, d.Text, null), ct);
 
-    public override async Task EndAsync(GenerationResult result, CancellationToken ct)
+    public override async Task EndAsync(ChatReply result, CancellationToken ct)
     {
         JsonObject final = Chunk(null, null, result.FinishReason);
         final["timings"] = Timings(result.Stats);
@@ -120,7 +121,7 @@ internal sealed class OpenAiCompletionWriter(HttpContext ctx, string model, bool
         await Context.Response.Body.FlushAsync(ct);
     }
 
-    public override JsonNode Response(GenerationResult result)
+    public override JsonNode Response(ChatReply result)
     {
         JsonObject choice = chat
             ? new JsonObject
@@ -149,7 +150,7 @@ internal sealed class OpenAiCompletionWriter(HttpContext ctx, string model, bool
         };
     }
 
-    private static JsonObject Message(GenerationResult r)
+    private static JsonObject Message(ChatReply r)
     {
         // With tool calls and no text the content is null, as OpenAI returns it.
         var m = new JsonObject { ["role"] = "assistant", ["content"] = r.Content.Length == 0 && r.ToolCalls.Count > 0 ? null : r.Content };

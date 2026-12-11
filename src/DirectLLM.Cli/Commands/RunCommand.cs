@@ -2,6 +2,7 @@ using System.CommandLine;
 using System.Text;
 using DirectLLM.Cli.Chat;
 using DirectLLM.Cpu;
+using DirectLLM.Hosting.Chat;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Constraints;
@@ -56,7 +57,7 @@ internal static class RunCommand
                 r.AddError("--json needs a prompt (-p)");
             }
         });
-        cmd.SetAction((r, ct) =>
+        cmd.SetAction(async (r, ct) =>
         {
             Grammar? grammar = null;
             if (r.GetValue(JsonSchema) is string schemaPath)
@@ -68,7 +69,7 @@ internal static class RunCommand
                 catch (Exception e) when (e is JsonSchemaException or IOException or UnauthorizedAccessException)
                 {
                     Console.Error.WriteLine($"--json-schema {schemaPath}: {e.Message}");
-                    return Task.FromResult(1);
+                    return 1;
                 }
             }
             bool verbose = r.GetValue(Verbose);
@@ -87,14 +88,14 @@ internal static class RunCommand
                 catch (InvalidDataException e)
                 {
                     Console.Error.WriteLine($"--image: {e.Message}");
-                    return Task.FromResult(1);
+                    return 1;
                 }
             }
             using Engine engine = verbose ? CommandSupport.LoadEngine(r) : CommandSupport.LoadEngineQuietly(r);
             if (images.Count > 0 && engine.Vision is null)
             {
                 Console.Error.WriteLine("--image: the model has no vision encoder; pass its mmproj GGUF with --mmproj");
-                return Task.FromResult(1);
+                return 1;
             }
             using Session session = engine.CreateSession();
             if (tuning.Trace)
@@ -109,10 +110,9 @@ internal static class RunCommand
                     }
                 };
             }
-            int result = r.GetValue(Prompt) is string prompt
-                ? OneShot(r, engine, session, prompt, images, grammar, ct)
-                : new Chat(r, engine, session, images).Run(ct);
-            return Task.FromResult(result);
+            return r.GetValue(Prompt) is string prompt
+                ? await OneShot(r, engine, session, prompt, images, grammar, ct)
+                : await new Chat(r, engine, session, images).Run(ct);
         });
         return cmd;
     }
@@ -129,45 +129,45 @@ internal static class RunCommand
     public static ThinkingDisplay DefaultDisplay(string? option, bool outputRedirected) =>
         option is not null ? ParseDisplay(option) : outputRedirected ? ThinkingDisplay.None : ThinkingDisplay.Full;
 
-    /// <summary>The model's preset for the thinking mode under the sampling flags (raw text: thinking off).</summary>
-    private static SamplingOptions Sampling(ParseResult r, Engine engine, bool thinking) =>
-        CliOptions.ToSampling(r).Apply(engine.Architecture.DefaultSampling(thinking));
+    /// <summary>The flags every reply shares: the sampling fields over the model's preset, and the reasoning effort.</summary>
+    private static ChatDefaults Defaults(ParseResult r, ReasoningEffort effort) =>
+        new() { ReasoningEffort = effort, Sampling = CliOptions.ToSampling(r) };
 
-    /// <summary>Generates a reply and renders it through <paramref name="parser"/>; the parser is flushed even when the
-    /// generation stops early, so the held-back text is shown.</summary>
-    private static void StreamReply(Session session, IReadOnlyList<int> tokens, SamplingOptions sampling, GenerationOptions gen,
-        ReplyParser parser, ChatRenderer renderer, CancellationToken ct, Action? onFirst = null)
+    /// <summary>A chat turn of <paramref name="messages"/> with the reply's token limit and grammar.</summary>
+    private static ChatTurn Turn(ParseResult r, IReadOnlyList<ChatMessage> messages, Grammar? grammar = null) =>
+        new() { Messages = messages, Knobs = new GenerationKnobs { MaxTokens = r.GetValue(CliOptions.MaxTokens), Grammar = grammar } };
+
+    /// <summary>Runs a reply through the chat pipeline (<see cref="ChatRunner"/>, as the server and the app do) and
+    /// renders it as it comes; a cancelled reply ends where it is (<see cref="ChatReply.Cancelled"/>).
+    /// <paramref name="onFirst"/> runs after the first generated token.</summary>
+    private static Task<ChatReply> RunTurn(Session session, GenerationRequest req, ChatRenderer renderer, CancellationToken ct,
+        Action? onFirst = null)
     {
         bool first = true;
-        try
+        return ChatRunner.RunAsync(new SessionGenerator(session), req, d =>
         {
-            foreach (TokenPiece piece in session.Generate(tokens, sampling, gen, ct))
-            {
-                if (first)
-                {
-                    onFirst?.Invoke();
-                    first = false;
-                }
-                foreach (ReplyPiece p in parser.Push(piece))
-                {
-                    renderer.Write(p);
-                }
-            }
-        }
-        finally
+            renderer.Write(d);
+            return ValueTask.CompletedTask;
+        }, ct, keepOnCancel: true, onToken: reasoning =>
         {
-            foreach (ReplyPiece p in parser.Flush())
+            if (first)
             {
-                renderer.Write(p);
+                first = false;
+                onFirst?.Invoke();
             }
-        }
+            if (reasoning)
+            {
+                renderer.ReasoningToken();
+            }
+        });
     }
 
-    private static int OneShot(ParseResult r, Engine engine, Session session, string prompt, List<ImageData> images, Grammar? grammar,
+    private static async Task<int> OneShot(ParseResult r, Engine engine, Session session, string prompt, List<ImageData> images, Grammar? grammar,
         CancellationToken ct)
     {
         bool raw = r.GetValue(Raw);
         ReasoningEffort effort = CliOptions.Effort(r);
+        GenerationRequest? req = null;
         IReadOnlyList<int> tokens;
         if (raw)
         {
@@ -181,9 +181,17 @@ internal static class RunCommand
                 messages.Add(ChatMessage.System(sys));
             }
             messages.Add(images.Count > 0 ? ChatMessage.User([.. images.Select(i => (ChatPart)i), prompt]) : ChatMessage.User(prompt));
-            tokens = session.BuildChatPrompt(messages, effort);
+            try
+            {
+                req = ChatTurnBuilder.Build(Turn(r, messages, grammar), engine, Defaults(r, effort));
+            }
+            catch (ChatTurnException e)
+            {
+                Console.Error.WriteLine($"error: {e.Message}");
+                return 1;
+            }
+            tokens = req.PromptWithMedia;
         }
-        SamplingOptions sampling = Sampling(r, engine, !raw && effort.Thinks());
         if (CliOptions.ToTuning(r).ShowTop is int top and > 0)
         {
             float[] logits = session.Sync(tokens, out _, ct);
@@ -204,10 +212,12 @@ internal static class RunCommand
             }
         }
         bool interrupted = false;
-        if (raw)
+        GenerationStats stats;
+        if (req is null)
         {
             // Plain text completion: everything the model writes, control tokens included.
             Console.Write(prompt);
+            SamplingOptions sampling = CliOptions.ToSampling(r).Apply(engine.Architecture.DefaultSampling(thinking: false));
             var gen = new GenerationOptions { MaxTokens = r.GetValue(CliOptions.MaxTokens), RenderSpecial = true, Grammar = grammar };
             bool first = true;
             try
@@ -227,23 +237,18 @@ internal static class RunCommand
                 interrupted = true;
             }
             Console.WriteLine();
+            stats = session.LastStats;
         }
         else
         {
             var renderer = new ChatRenderer(Console.Out, Terminal.StdoutColour, DefaultDisplay(r.GetValue(ShowThinking), Console.IsOutputRedirected));
             renderer.BeginReply();
-            try
-            {
-                StreamReply(session, tokens, sampling, ReplyParser.Options(engine, r.GetValue(CliOptions.MaxTokens)) with { Grammar = grammar }, ReplyParser.For(engine),
-                    renderer, ct, OnFirst);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                interrupted = true;
-            }
+            ChatReply reply = await RunTurn(session, req, renderer, ct, OnFirst);
+            interrupted = reply.Cancelled;
             renderer.EndReply(interrupted);
+            stats = reply.Stats;
         }
-        CommandSupport.PrintStats(session.LastStats, r.GetValue(Json));
+        CommandSupport.PrintStats(stats, r.GetValue(Json));
         if (r.GetValue(Verbose))
         {
             if (engine.ExpertStats is { } total)
@@ -302,7 +307,7 @@ internal static class RunCommand
             _pending.AddRange(images);
         }
 
-        public int Run(CancellationToken ct)
+        public async Task<int> Run(CancellationToken ct)
         {
             _renderer.Note("Type a message, or /help for commands. \"\"\" starts a multi-line block; Ctrl+C stops a reply.");
             Console.CancelKeyPress += OnCancelKey;
@@ -344,7 +349,7 @@ internal static class RunCommand
                         }
                         continue;
                     }
-                    Reply(trimmed.StartsWith("//", StringComparison.Ordinal) ? line.TrimStart()[1..] : line, ct);
+                    await Reply(trimmed.StartsWith("//", StringComparison.Ordinal) ? line.TrimStart()[1..] : line, ct);
                 }
             }
             finally
@@ -392,29 +397,23 @@ internal static class RunCommand
             _renderer.Note("(Ctrl+C again or /quit to exit)");
         }
 
-        private void Reply(string message, CancellationToken ct)
+        private async Task Reply(string message, CancellationToken ct)
         {
             _history.Add(_pending.Count > 0 ? ChatMessage.User([.. _pending.Select(i => (ChatPart)i), message]) : ChatMessage.User(message));
             _pending.Clear();
-            var parser = ReplyParser.For(_engine);
             using var turn = CancellationTokenSource.CreateLinkedTokenSource(ct);
             lock (_gate)
             {
                 _turn = turn;
             }
-            bool interrupted = false;
             _renderer.BeginReply();
+            ChatReply reply;
             try
             {
-                Prompt tokens = _session.BuildChatPrompt(_history, _effort);
-                SamplingOptions sampling = Sampling(_r, _engine, _effort.Thinks());
-                StreamReply(_session, tokens, sampling, ReplyParser.Options(_engine, _r.GetValue(CliOptions.MaxTokens)), parser, _renderer, turn.Token);
+                GenerationRequest req = ChatTurnBuilder.Build(Turn(_r, _history), _engine, Defaults(_r, _effort));
+                reply = await RunTurn(_session, req, _renderer, turn.Token);
             }
-            catch (OperationCanceledException) when (turn.IsCancellationRequested)
-            {
-                interrupted = true;
-            }
-            catch (ContextOverflowException e)
+            catch (Exception e) when (e is ChatTurnException or ContextOverflowException)
             {
                 _renderer.EndReply();
                 _renderer.Error($"{e.Message}. /clear starts a new conversation.");
@@ -428,17 +427,17 @@ internal static class RunCommand
                     _turn = null;
                 }
             }
-            _renderer.EndReply(interrupted);
-            if (interrupted && parser.ContentText.Length == 0 && parser.Calls.Count == 0)
+            _renderer.EndReply(reply.Cancelled);
+            if (reply.Cancelled && !reply.HasAnswer)
             {
                 // Nothing of the answer yet: as if the message was not sent.
                 _history.RemoveAt(_history.Count - 1);
             }
             else
             {
-                _history.Add(parser.ToMessage());
+                _history.Add(reply.ToMessage());
             }
-            _renderer.WriteStats(_session.LastStats);
+            _renderer.WriteStats(reply.Stats);
         }
 
         /// <summary>Runs a chat command; false to quit.</summary>

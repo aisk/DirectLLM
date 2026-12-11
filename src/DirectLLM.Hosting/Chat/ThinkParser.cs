@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace DirectLLM.Server;
+namespace DirectLLM.Hosting.Chat;
 
 /// <summary>A piece of parsed output: answer text, reasoning text, or (<paramref name="ToolCall"/> set) a tool call
 /// event, whose <paramref name="Text"/> is empty.</summary>

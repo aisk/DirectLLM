@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DirectLLM.Tokenizer;
 
-namespace DirectLLM.Server;
+namespace DirectLLM.Hosting.Chat;
 
 /// <summary>A tool call event while streaming: the first event of a call has its <see cref="Id"/> and <see cref="Name"/>
 /// (and empty arguments), later ones append <see cref="Arguments"/> (JSON text) to it.</summary>

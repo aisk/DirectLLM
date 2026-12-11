@@ -163,7 +163,7 @@ public class EngineHostTests
                 max_tokens = 10, temperature = 0, enable_thinking = false,
             });
             var events = new List<ChatEvent>();
-            await foreach (ChatEvent e in host.ChatAsync(new ChatTurnRequest(question, ReasoningEffort.Off, SamplingOptions.Greedy)))
+            await foreach (ChatEvent e in host.ChatAsync(new ChatTurnRequest(question, ReasoningEffort.Off, new SamplingOverrides { Temperature = 0 })))
             {
                 events.Add(e);
             }

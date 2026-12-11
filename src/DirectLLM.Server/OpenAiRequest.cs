@@ -1,96 +1,32 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DirectLLM.Hosting.Chat;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Constraints;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Server;
 
-/// <summary>A parsed generation request (chat or text completion), ready for the inference worker.</summary>
-internal sealed record GenerationRequest
-{
-    public required List<int> Prompt { get; init; }
+/// <summary>A parsed generation request: what <see cref="ChatRunner"/> runs, and how the API answers.</summary>
+internal sealed record ApiRequest(GenerationRequest Generation, bool Stream = false, bool IncludeUsage = false);
 
-    /// <summary>The images of <see cref="Prompt"/>, or null.</summary>
-    public Model.PromptMedia? Media { get; init; }
-    public required SamplingOptions Sampling { get; init; }
-    public required int MaxTokens { get; init; }
-    public IReadOnlyList<string> Stop { get; init; } = [];
-    public bool Stream { get; init; }
-    public bool IncludeUsage { get; init; }
-
-    /// <summary>Reuse the KV cache prefix of earlier requests (llama.cpp's cache_prompt); false starts from an empty cache.</summary>
-    public bool CachePrompt { get; init; } = true;
-
-    /// <summary>Split &lt;think&gt; blocks into reasoning_content (chat only).</summary>
-    public bool ParseThinking { get; init; }
-
-    /// <summary>The prompt leaves a think block open, so output starts as reasoning.</summary>
-    public bool StartInReasoning { get; init; }
-
-    /// <summary>Thinking is on (the reply may open or continue a think block before its answer).</summary>
-    public bool Thinking { get; init; }
-
-    /// <summary>The template's think tags (<see cref="IChatTemplate.ThinkOpen"/>).</summary>
-    public string ThinkOpen { get; init; } = "<think>";
-    public string ThinkClose { get; init; } = "</think>";
-
-    /// <summary>Tool call parsing and forcing (chat with tools and tool_choice other than none), or null.</summary>
-    public ToolOutput? Tools { get; init; }
-
-    /// <summary>The grammar of response_format json_object / json_schema (the answer only, not the reasoning), or null.</summary>
-    public Grammar? Grammar { get; init; }
-}
-
-/// <summary>A chat request in API-neutral form (OpenAI chat completions, Responses and Anthropic Messages all map to
-/// it): the messages, tools and thinking settings, and the sampling knobs.</summary>
+/// <summary>A chat request of any of the APIs (OpenAI chat completions, Responses and Anthropic Messages all map to
+/// it): the host-neutral <see cref="ChatTurn"/>, the streaming flags, and the request's field names for errors.</summary>
 internal sealed record ChatInput
 {
-    public required IReadOnlyList<ChatMessage> Messages { get; init; }
-
-    /// <summary>Tool definitions in the chat completions shape: <c>{"type": "function", "function": {...}}</c>.</summary>
-    public IReadOnlyList<JsonNode> Tools { get; init; } = [];
-    public OpenAiRequest.ToolChoice Choice { get; init; } = new(OpenAiRequest.ToolChoiceMode.Auto);
-    public bool ParallelToolCalls { get; init; } = true;
-
-    /// <summary>enable_thinking and reasoning_effort as the request gave them (null: not set).</summary>
-    public bool? EnableThinking { get; init; }
-    public string? ReasoningEffort { get; init; }
-    public bool? PreserveThinking { get; init; }
-    public required Knobs Knobs { get; init; }
-
-    /// <summary>The request field names used in errors.</summary>
-    public string MessagesParam { get; init; } = "messages";
-    public string EffortParam { get; init; } = "reasoning_effort";
-    public string FormatParam { get; init; } = "response_format";
-}
-
-/// <summary>Sampling, length, stop and streaming fields of a request (null: the preset's).</summary>
-internal sealed record Knobs
-{
-    public float? Temperature { get; init; }
-    public float? TopP { get; init; }
-    public float? MinP { get; init; }
-    public int? TopK { get; init; }
-    public float? PresencePenalty { get; init; }
-    public float? FrequencyPenalty { get; init; }
-    public float? RepeatPenalty { get; init; }
-    public int? RepeatLastN { get; init; }
-    public int? Seed { get; init; }
-    public int? MaxTokens { get; init; }
-    public string MaxTokensParam { get; init; } = "max_tokens";
-    public IReadOnlyList<string> Stop { get; init; } = [];
+    public required ChatTurn Turn { get; init; }
     public bool Stream { get; init; }
     public bool IncludeUsage { get; init; }
-    public bool CachePrompt { get; init; } = true;
-    public Grammar? Grammar { get; init; }
+    public ChatFieldNames Names { get; init; } = ChatFieldNames.OpenAi;
+
+    public IReadOnlyList<ChatMessage> Messages => Turn.Messages;
 }
 
 /// <summary>Reads OpenAI-style request bodies with validation; problems become 400 errors.</summary>
 internal static class OpenAiRequest
 {
-    public static GenerationRequest ParseChat(JsonElement body, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue)
+    public static ApiRequest ParseChat(JsonElement body, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue)
     {
         RequireObject(body);
         RejectUnsupported(body);
@@ -133,112 +69,46 @@ internal static class OpenAiRequest
         }
         return new ChatInput
         {
-            Messages = messages,
-            Tools = tools,
-            Choice = choice,
-            ParallelToolCalls = GetBool(body, "parallel_tool_calls") ?? true,
-            EnableThinking = thinkingSet,
-            ReasoningEffort = effort,
-            PreserveThinking = preserveThinking,
-            Knobs = ReadKnobs(body),
+            Turn = new ChatTurn
+            {
+                Messages = messages,
+                Tools = tools,
+                Choice = choice,
+                ParallelToolCalls = GetBool(body, "parallel_tool_calls") ?? true,
+                EnableThinking = thinkingSet,
+                ReasoningEffort = effort,
+                PreserveThinking = preserveThinking,
+                Knobs = ReadKnobs(body),
+            },
+            Stream = ReadStream(body),
+            IncludeUsage = ReadIncludeUsage(body),
         };
     }
 
-    /// <summary>A generation request from a chat in any of the APIs: the template, thinking and tools settled for the
-    /// engine's model family, the prompt tokenized, the sampling knobs applied over the presets.</summary>
+    /// <summary>A generation request from a chat in any of the APIs (<see cref="ChatTurnBuilder.Build"/> with the server's
+    /// defaults); its problems are 400s naming the API's fields.</summary>
     /// <param name="promptOnly">Only render and tokenize the prompt (for counting): no context or knob checks.</param>
-    internal static GenerationRequest BuildChat(ChatInput input, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue,
-        bool promptOnly = false)
-    {
-        IReadOnlyList<ChatMessage> messages = input.Messages;
-        if (messages.Count == 0)
-        {
-            throw ApiException.BadRequest("'messages' must not be empty", input.MessagesParam);
-        }
-        List<JsonNode> tools = [.. input.Tools];
-        ToolChoice choice = input.Choice;
-        if (choice.Mode == ToolChoiceMode.Required && tools.Count == 0)
-        {
-            throw ApiException.BadRequest("'tool_choice' requires a tool but there are no 'tools'", "tool_choice");
-        }
-        if (choice.Mode == ToolChoiceMode.Named && !tools.Any(t => ToolName(t) == choice.Name))
-        {
-            throw ApiException.BadRequest($"'tool_choice' names the function '{choice.Name}', which is not in 'tools'", "tool_choice");
-        }
-        // tool_choice none: the model is not told about the tools at all (as ds4 does), so it cannot call them.
-        if (choice.Mode == ToolChoiceMode.None)
-        {
-            tools = [];
-        }
+    internal static ApiRequest BuildChat(ChatInput input, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue,
+        bool promptOnly = false) =>
+        new(Checked(() => ChatTurnBuilder.Build(input.Turn, engine, options.ChatDefaults, input.Names, maxPromptBytes, promptOnly)),
+            input.Stream, input.IncludeUsage);
 
-        long bytes = messages.Sum(m => (long)Encoding.UTF8.GetByteCount(m.Content) + m.Role.Length + 16 +
-                                       Encoding.UTF8.GetByteCount(m.ReasoningContent ?? "") +
-                                       m.ToolCalls.Sum(c => (long)Encoding.UTF8.GetByteCount(c.Arguments) + c.Name.Length)) +
-                     tools.Sum(t => (long)Encoding.UTF8.GetByteCount(t.ToJsonString()));
-        if (bytes > maxPromptBytes)
-        {
-            throw TooLong(engine.ContextSize);
-        }
-        string? effort = input.ReasoningEffort;
-        bool? thinkingSet = input.EnableThinking;
-        // The server's default effort (dllm serve --reasoning-effort) applies unless the request sets either.
-        if (effort is null && thinkingSet is null)
-        {
-            effort = options.ReasoningEffort.Name();
-        }
-        string settled;
+    /// <summary>Runs <paramref name="build"/>, turning a <see cref="ChatTurnException"/> into a 400.</summary>
+    private static T Checked<T>(Func<T> build)
+    {
         try
         {
-            // The Qwen4 template's rules settle the pair for every family: an unknown effort, or enable_thinking
-            // false with an effort other than off, raises.
-            settled = ChatTemplate.Qwen4Effort(thinkingSet ?? true, effort);
+            return build();
         }
-        catch (ArgumentException e)
+        catch (ChatTurnException e) when (e.NeedsVision)
         {
-            throw ApiException.BadRequest(e.Message, input.EffortParam);
+            throw ApiException.BadRequest("The model takes no images: the server has no vision encoder (dllm serve --mmproj)", e.Field);
         }
-        bool thinking = settled != "off";
-        IChatTemplate template = engine.Template;
-        var templateOptions = new ChatTemplateOptions
+        catch (ChatTurnException e)
         {
-            EnableThinking = thinking, ReasoningEffort = template.SupportsReasoningEffort ? settled : null, Tools = tools,
-            // Only templates that take preserve_thinking read it (default true).
-            PreserveThinking = !template.PreservesThinking || (input.PreserveThinking ?? true),
-        };
-        List<int> prompt = EncodeChat(template, messages, templateOptions, engine.Tokenizer, engine, out string generationPrompt,
-            out Model.PromptMedia? media);
-        // Only the generation prompt (template text after the last message) can open a think block for the output.
-        int open = generationPrompt.LastIndexOf(template.ThinkOpen, StringComparison.Ordinal);
-        bool startInReasoning = open >= 0 && open > generationPrompt.LastIndexOf(template.ThinkClose, StringComparison.Ordinal);
-
-        if (promptOnly)
-        {
-            return new GenerationRequest { Prompt = prompt, Media = media, Sampling = new SamplingOptions(), MaxTokens = 0 };
+            throw ApiException.BadRequest(e.Message, e.Field, e.Code);
         }
-        ToolOutput? toolOutput = tools.Count == 0 ? null : MakeToolOutput(input.ParallelToolCalls, template, tools, choice, engine.Tokenizer);
-        // The family's preset for this request's thinking mode, under the server's defaults, under the request's fields.
-        SamplingOptions baseSampling = options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking));
-        GenerationRequest req = ApplyKnobs(input.Knobs, engine, prompt, baseSampling);
-        if (req.Grammar != null && toolOutput != null)
-        {
-            throw ApiException.BadRequest($"'{input.FormatParam}' with a JSON schema cannot be combined with 'tools' (use tool_choice \"none\")", input.FormatParam);
-        }
-        return req with
-        {
-            ParseThinking = true, StartInReasoning = startInReasoning, Thinking = thinking, Tools = toolOutput, Media = media,
-            ThinkOpen = template.ThinkOpen, ThinkClose = template.ThinkClose,
-        };
     }
-
-    internal enum ToolChoiceMode
-    {
-        Auto,
-        None,
-        Required,
-        Named,
-    }
-
-    internal readonly record struct ToolChoice(ToolChoiceMode Mode, string? Name = null);
 
     /// <summary>The tool definitions: OpenAI's <c>{"type": "function", "function": {"name": ..., ...}}</c>.</summary>
     internal static List<JsonNode> ParseTools(JsonElement body)
@@ -272,7 +142,7 @@ internal static class OpenAiRequest
         return list;
     }
 
-    internal static string ToolName(JsonNode tool) => (string)tool["function"]!["name"]!;
+    internal static string ToolName(JsonNode tool) => ChatTurnBuilder.ToolName(tool);
 
     /// <summary>tool_choice: "auto" (default), "none", "required", or {"type": "function", "function": {"name": f}}.</summary>
     private static ToolChoice ParseToolChoice(JsonElement body, List<JsonNode> tools)
@@ -313,32 +183,7 @@ internal static class OpenAiRequest
         return choice;
     }
 
-    /// <summary>The output side of a request with tools: the template's call syntax and, for a required or named
-    /// tool_choice, the forced opening of a call.</summary>
-    private static ToolOutput MakeToolOutput(bool parallel, IChatTemplate template, List<JsonNode> tools, ToolChoice choice, BpeTokenizer tok)
-    {
-        List<ChatSegment>? forced = choice.Mode switch
-        {
-            ToolChoiceMode.Required => template.ForcedToolCall(null),
-            ToolChoiceMode.Named => template.ForcedToolCall(choice.Name),
-            _ => null,
-        };
-        // What the template puts between a closed think block and the calls.
-        string afterThink = template.AfterThink;
-        return new ToolOutput
-        {
-            Syntax = template.ToolCallSyntax,
-            Tags = template.ToolCallTags,
-            Schemas = new ToolSchemas(tools),
-            Parallel = parallel,
-            Forced = forced is null ? null : string.Concat(forced.Select(s => s.Text)),
-            ForcedTokens = forced is null ? [] : ChatTemplate.Tokenize(tok, forced),
-            AfterThink = afterThink,
-            AfterThinkTokens = tok.Encode(afterThink, parseSpecial: false),
-        };
-    }
-
-    public static GenerationRequest ParseCompletion(JsonElement body, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue)
+    public static ApiRequest ParseCompletion(JsonElement body, Engine engine, DirectLlmServerOptions options, long maxPromptBytes = long.MaxValue)
     {
         RequireObject(body);
         RejectUnsupported(body);
@@ -359,58 +204,13 @@ internal static class OpenAiRequest
             throw ApiException.BadRequest("Tools are only supported by /v1/chat/completions", "tools");
         }
         List<int> prompt = ParsePrompt(p, engine.Tokenizer);
-        return ApplyKnobs(ReadKnobs(body), engine, prompt, options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking: false)));
+        GenerationRequest req = Checked(() =>
+            ChatTurnBuilder.ApplyKnobs(ReadKnobs(body), engine, prompt, options.Sampling.Apply(engine.Architecture.DefaultSampling(thinking: false))));
+        return new ApiRequest(req, ReadStream(body), ReadIncludeUsage(body));
     }
 
     private static ApiException TooLong(int ctx) =>
         ApiException.BadRequest($"The prompt is longer than the context size ({ctx} tokens)", "messages", "context_length_exceeded");
-
-    /// <summary>Tokenizes a chat with the model's template (<see cref="ChatTemplate.RenderSegments"/>): control tokens
-    /// written inside message contents are not parsed (so content cannot inject &lt;|im_end|&gt; / &lt;|im_start|&gt;);
-    /// the template's own tags are. Without such text in the data the ids are those of the whole rendered text.
-    /// Template errors become 400s.</summary>
-    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options, BpeTokenizer tok, out string generationPrompt) =>
-        EncodeChat(ChatTemplate.For(options.Kind), messages, options, tok, null, out generationPrompt, out _);
-
-    /// <summary><see cref="EncodeChat(IReadOnlyList{ChatMessage}, ChatTemplateOptions, BpeTokenizer, out string)"/>
-    /// with <paramref name="template"/> and images: each becomes its tokens (<see cref="Engine.TokenizePrompt"/>),
-    /// placed by <paramref name="media"/>. A model without a vision encoder answers 400.</summary>
-    internal static List<int> EncodeChat(IChatTemplate template, IReadOnlyList<ChatMessage> messages, ChatTemplateOptions options,
-        BpeTokenizer tok, Engine? engine, out string generationPrompt, out Model.PromptMedia? media)
-    {
-        List<ChatSegment> segments;
-        try
-        {
-            segments = template.RenderSegments(messages, options with { AddGenerationPrompt = true });
-        }
-        catch (ArgumentException e)
-        {
-            throw ApiException.BadRequest(e.Message, e.ParamName is "tools" or "tool_calls" ? e.ParamName : "messages");
-        }
-        catch (NotSupportedException e)
-        {
-            throw ApiException.BadRequest(e.Message, "messages");
-        }
-        generationPrompt = template.GenerationPrompt(options.EnableThinking, options.ReasoningEffort);
-        media = null;
-        if (!segments.Any(s => s.Image is not null))
-        {
-            return ChatTemplate.Tokenize(tok, segments);
-        }
-        if (engine?.Vision is null)
-        {
-            throw ApiException.BadRequest("The model takes no images: the server has no vision encoder (dllm serve --mmproj)", "messages");
-        }
-        Model.Prompt prompt = engine.TokenizePrompt(segments);
-        media = prompt.Media;
-        return [.. prompt];
-    }
-
-    /// <inheritdoc cref="EncodeChat(IReadOnlyList{ChatMessage}, ChatTemplateOptions, BpeTokenizer, out string)"/>
-    internal static List<int> EncodeChat(IReadOnlyList<ChatMessage> messages, bool enableThinking, BpeTokenizer tok, out string generationPrompt,
-        ChatTemplateKind kind = ChatTemplateKind.Qwen3, string? reasoningEffort = null) =>
-        EncodeChat(messages, new ChatTemplateOptions { Kind = kind, EnableThinking = enableThinking, ReasoningEffort = reasoningEffort }, tok,
-            out generationPrompt);
 
     private static List<int> ParsePrompt(JsonElement p, BpeTokenizer tok)
     {
@@ -452,105 +252,29 @@ internal static class OpenAiRequest
         return ids;
     }
 
-    /// <summary>The sampling, length and streaming fields of an OpenAI request (chat or text completion).</summary>
-    internal static Knobs ReadKnobs(JsonElement body)
+    /// <summary>The sampling, length and format fields of an OpenAI request (chat or text completion).</summary>
+    internal static GenerationKnobs ReadKnobs(JsonElement body) => new()
     {
-        bool includeUsage = false;
-        if (body.TryGetProperty("stream_options", out JsonElement so) && so.ValueKind == JsonValueKind.Object)
-        {
-            includeUsage = GetBool(so, "include_usage") ?? false;
-        }
-        return new Knobs
-        {
-            Temperature = GetFloat(body, "temperature"),
-            TopP = GetFloat(body, "top_p"),
-            MinP = GetFloat(body, "min_p"),
-            TopK = GetInt(body, "top_k"),
-            PresencePenalty = GetFloat(body, "presence_penalty"),
-            FrequencyPenalty = GetFloat(body, "frequency_penalty"),
-            RepeatPenalty = GetFloat(body, "repeat_penalty"),
-            RepeatLastN = GetInt(body, "repeat_last_n"),
-            Seed = GetInt(body, "seed"),
-            MaxTokens = GetInt(body, "max_completion_tokens") ?? GetInt(body, "max_tokens"),
-            Stop = ParseStop(body, "stop"),
-            Stream = GetBool(body, "stream") ?? false,
-            IncludeUsage = includeUsage,
-            CachePrompt = GetBool(body, "cache_prompt") ?? true,
-            Grammar = ParseResponseFormat(body),
-        };
-    }
+        Temperature = GetFloat(body, "temperature"),
+        TopP = GetFloat(body, "top_p"),
+        MinP = GetFloat(body, "min_p"),
+        TopK = GetInt(body, "top_k"),
+        PresencePenalty = GetFloat(body, "presence_penalty"),
+        FrequencyPenalty = GetFloat(body, "frequency_penalty"),
+        RepeatPenalty = GetFloat(body, "repeat_penalty"),
+        RepeatLastN = GetInt(body, "repeat_last_n"),
+        Seed = GetInt(body, "seed"),
+        MaxTokens = GetInt(body, "max_completion_tokens") ?? GetInt(body, "max_tokens"),
+        Stop = ParseStop(body, "stop"),
+        CachePrompt = GetBool(body, "cache_prompt") ?? true,
+        Grammar = ParseResponseFormat(body),
+    };
 
-    /// <summary>Checks the knobs and applies them over the preset <paramref name="s"/>.</summary>
-    internal static GenerationRequest ApplyKnobs(Knobs k, Engine engine, List<int> prompt, SamplingOptions s)
-    {
-        if (prompt.Count == 0)
-        {
-            throw ApiException.BadRequest("The prompt is empty", "prompt");
-        }
-        int ctx = engine.ContextSize;
-        if (prompt.Count >= ctx)
-        {
-            throw ApiException.BadRequest(
-                $"The prompt has {prompt.Count} tokens but the context size is {ctx}", "messages", "context_length_exceeded");
-        }
-        if (k.Temperature is < 0 or > 2)
-        {
-            throw ApiException.BadRequest("'temperature' must be between 0 and 2", "temperature");
-        }
-        if (k.TopP is < 0 or > 1)
-        {
-            throw ApiException.BadRequest("'top_p' must be between 0 and 1", "top_p");
-        }
-        if (k.MinP is < 0 or > 1)
-        {
-            throw ApiException.BadRequest("'min_p' must be between 0 and 1", "min_p");
-        }
-        if (k.PresencePenalty is < -2 or > 2 || k.FrequencyPenalty is < -2 or > 2)
-        {
-            throw ApiException.BadRequest("Penalties must be between -2 and 2", k.PresencePenalty is < -2 or > 2 ? "presence_penalty" : "frequency_penalty");
-        }
-        if (k.RepeatPenalty is <= 0)
-        {
-            throw ApiException.BadRequest("'repeat_penalty' must be positive", "repeat_penalty");
-        }
-        if (k.RepeatLastN is < -1)
-        {
-            throw ApiException.BadRequest("'repeat_last_n' must be -1 (whole context), 0 (off) or positive", "repeat_last_n");
-        }
-        if (k.MaxTokens is < 1)
-        {
-            throw ApiException.BadRequest($"'{k.MaxTokensParam}' must be at least 1", k.MaxTokensParam);
-        }
-        // llama.cpp convention: a negative seed (-1) asks for a random one.
-        bool randomSeed = k.Seed is < 0;
+    internal static bool ReadStream(JsonElement body) => GetBool(body, "stream") ?? false;
 
-        SamplingOptions sampling = s with
-        {
-            Temperature = k.Temperature ?? s.Temperature,
-            TopP = k.TopP ?? s.TopP,
-            TopK = k.TopK ?? s.TopK,
-            MinP = k.MinP ?? s.MinP,
-            PresencePenalty = k.PresencePenalty ?? s.PresencePenalty,
-            FrequencyPenalty = k.FrequencyPenalty ?? s.FrequencyPenalty,
-            RepeatPenalty = k.RepeatPenalty ?? s.RepeatPenalty,
-            // -1 means the whole context (llama.cpp); spelled out because the sampler's window arithmetic expects a size.
-            PenaltyLastN = k.RepeatLastN is -1 ? ctx : k.RepeatLastN ?? s.PenaltyLastN,
-            Seed = randomSeed ? null : k.Seed ?? s.Seed,
-        };
-
-        int room = ctx - prompt.Count;
-        return new GenerationRequest
-        {
-            Prompt = prompt,
-            Sampling = sampling,
-            MaxTokens = Math.Min(k.MaxTokens ?? room, room),
-            Stop = k.Stop,
-            Stream = k.Stream,
-            IncludeUsage = k.IncludeUsage,
-            CachePrompt = k.CachePrompt,
-            Grammar = k.Grammar,
-        };
-    }
+    /// <summary>stream_options.include_usage.</summary>
+    private static bool ReadIncludeUsage(JsonElement body) =>
+        body.TryGetProperty("stream_options", out JsonElement so) && so.ValueKind == JsonValueKind.Object && (GetBool(so, "include_usage") ?? false);
 
     /// <summary>The grammar of <c>response_format</c>: <c>{"type": "text"}</c> (none), <c>{"type": "json_object"}</c>
     /// (any object, or llama.cpp's <c>"schema"</c> beside it), <c>{"type": "json_schema", "json_schema": {"name",

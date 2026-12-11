@@ -1,4 +1,5 @@
 using System.Globalization;
+using DirectLLM.Hosting.Chat;
 using DirectLLM.Runtime;
 
 namespace DirectLLM.Cli.Chat;
@@ -16,8 +17,9 @@ internal enum ThinkingDisplay
     None,
 }
 
-/// <summary>Writes replies to a <see cref="TextWriter"/>: the reasoning grey (or summarised, or not at all), the answer
-/// in the normal colour, tool calls on their own lines, and the stats line. Leading whitespace of each section and
+/// <summary>Writes replies to a <see cref="TextWriter"/> from the chat pipeline's deltas (<see cref="ChatRunner"/>): the
+/// reasoning grey (or summarised, or not at all), the answer in the normal colour, tool calls on their own lines, and
+/// the stats line. The reasoning ends where the answer or a call starts. Leading whitespace of each section and
 /// trailing whitespace of the reasoning are dropped. Without <c>colour</c> nothing but plain text is written (no
 /// escape codes, no line rewrites).</summary>
 internal sealed class ChatRenderer(TextWriter output, bool colour, ThinkingDisplay thinking, Func<double>? clock = null)
@@ -55,24 +57,24 @@ internal sealed class ChatRenderer(TextWriter output, bool colour, ThinkingDispl
         _statusShown = false;
     }
 
-    public void Write(ReplyPiece piece)
+    public void Write(TextDelta delta)
     {
-        switch (piece.Kind)
+        if (delta.ToolCall is { } call)
         {
-            case ReplyPieceKind.Reasoning:
-                WriteReasoning(piece.Text);
-                break;
-            case ReplyPieceKind.ReasoningEnd:
-                EndReasoning();
-                break;
-            case ReplyPieceKind.Content:
-                WriteContent(piece.Text);
-                break;
-            case ReplyPieceKind.ToolCall:
-                WriteToolCall(piece.Call!);
-                break;
+            WriteToolCall(call);
+        }
+        else if (delta.IsReasoning)
+        {
+            WriteReasoning(delta.Text);
+        }
+        else
+        {
+            WriteContent(delta.Text);
         }
     }
+
+    /// <summary>Counts a generated token of the reasoning, for the summary ("thought for N tokens").</summary>
+    public void ReasoningToken() => _reasoningTokens++;
 
     /// <summary>Ends a reply: closes an open section and the line; <paramref name="interrupted"/> adds a note.</summary>
     public void EndReply(bool interrupted = false)
@@ -136,11 +138,9 @@ internal sealed class ChatRenderer(TextWriter output, bool colour, ThinkingDispl
             _section = Section.Reasoning;
             _sectionStarted = false;
             _heldSpace = "";
-            _reasoningTokens = 0;
             _reasoningHasText = false;
             _reasoningStart = _clock();
         }
-        _reasoningTokens++;
         if (Thinking == ThinkingDisplay.Summary && colour && !_statusShown)
         {
             // A status while it thinks, replaced by the summary when it is done.
@@ -235,7 +235,7 @@ internal sealed class ChatRenderer(TextWriter output, bool colour, ThinkingDispl
         output.Flush();
     }
 
-    private void WriteToolCall(Server.ToolCallDelta call)
+    private void WriteToolCall(ToolCallDelta call)
     {
         EndReasoning();
         if (call.Name is not null)

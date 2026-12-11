@@ -194,4 +194,77 @@ public class ToolCallParserTests
             }
         }
     }
+
+    /// <summary>The answer text (trimmed) and the parser of a Llama 3 bare-JSON run.</summary>
+    private static (string Content, ToolCallParser Parser) Bare(IEnumerable<string> pieces)
+    {
+        var parser = new ToolCallParser(ToolCallSyntax.BareJson);
+        var deltas = new List<TextDelta>();
+        foreach (string piece in pieces)
+        {
+            deltas.AddRange(parser.Push(piece));
+        }
+        deltas.AddRange(parser.Flush());
+        return (string.Concat(deltas.Where(d => d.ToolCall is null).Select(d => d.Text)).Trim(), parser);
+    }
+
+    [Theory]
+    [InlineData("<|python_tag|>{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Paris\"}}")]
+    [InlineData("{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Paris\"}}")]
+    [InlineData("  {\"type\": \"function\", \"name\": \"get_weather\", \"parameters\": {\"city\": \"Paris\"}}\n")]
+    [InlineData("<|python_tag|>{\"type\": \"function\", \"function\": \"get_weather\", \"parameters\": {\"city\": \"Paris\"}}")]
+    [InlineData("{\"function\": {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}}")]
+    public void BareJsonReplyIsACall(string reply)
+    {
+        // Llama 3: the call is the whole reply, optionally after <|python_tag|>; character by character it is held whole.
+        (string content, ToolCallParser parser) = Bare(reply.Select(c => c.ToString()));
+        Assert.Equal("", content);
+        ParsedToolCall call = Assert.Single(parser.Calls);
+        Assert.Equal("get_weather", call.Name);
+        Assert.Equal("{\"city\":\"Paris\"}", call.Arguments);
+    }
+
+    [Fact]
+    public void BareJsonCallsFollowEachOtherAndCutOffObjectsStayText()
+    {
+        const string Calls = "{\"name\": \"a\", \"parameters\": {\"s\": \"}{\"}}; {\"name\": \"b\", \"parameters\": {}};";
+        foreach (IEnumerable<string> pieces in new[] { [Calls], Calls.Select(c => c.ToString()) })
+        {
+            (string content, ToolCallParser calls) = Bare(pieces);
+            Assert.Equal(["a", "b"], calls.Calls.Select(c => c.Name));
+            Assert.Equal("{\"s\":\"}{\"}", calls.Calls[0].Arguments);
+            Assert.Equal("", content);
+        }
+
+        // A second call cut off is dropped, not shown as text.
+        (string cutContent, ToolCallParser cut) = Bare(["{\"name\": \"a\", \"parameters\": {}}; {\"type\": \"function\", \"func"]);
+        Assert.Equal("a", Assert.Single(cut.Calls).Name);
+        Assert.Equal("", cutContent);
+
+        (string text, ToolCallParser none) = Bare(["{\"name\": \"a\", \"param"]);
+        Assert.Empty(none.Calls);
+        Assert.Equal("{\"name\": \"a\", \"param", text);
+    }
+
+    [Fact]
+    public void BareJsonAnswersStreamAndJsonWithoutANameStaysText()
+    {
+        var parser = new ToolCallParser(ToolCallSyntax.BareJson);
+        Assert.Equal([new TextDelta(false, "It is")], parser.Push("It is"));
+        Assert.Equal([new TextDelta(false, " {\"name\": 1}")], parser.Push(" {\"name\": 1}"));
+
+        (string content, ToolCallParser json) = Bare(["{\"answer\": ", "42}"]);
+        Assert.Empty(json.Calls);
+        Assert.Equal("{\"answer\": 42}", content);
+    }
+
+    [Fact]
+    public void FlushReleasesHeldBackTextWhenTheReplyStops()
+    {
+        // "<tool" might start a call: held back until the reply ends, then shown as text.
+        var parser = new ToolCallParser(ToolCallSyntax.Xml);
+        List<TextDelta> pushed = [.. parser.Push("a "), .. parser.Push("<tool")];
+        Assert.DoesNotContain("<tool", string.Concat(pushed.Select(p => p.Text)));
+        Assert.Equal("a <tool", string.Concat(pushed.Concat(parser.Flush()).Select(p => p.Text)));
+    }
 }

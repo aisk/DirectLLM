@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DirectLLM.Hosting.Chat;
 using DirectLLM.Gpu;
 using DirectLLM.Hosting;
 using DirectLLM.Runtime;
@@ -54,6 +55,9 @@ public sealed record DirectLlmServerOptions
     /// its thinking mode (text completions: thinking off), these fields replace the preset's, and the request's own
     /// fields replace both.</summary>
     public SamplingOverrides Sampling { get; init; } = new();
+
+    /// <summary><see cref="ReasoningEffort"/> and <see cref="Sampling"/> as the chat pipeline's defaults.</summary>
+    internal ChatDefaults ChatDefaults => new() { ReasoningEffort = ReasoningEffort, Sampling = Sampling };
 
     /// <summary>Responses of /v1/responses kept in memory for previous_response_id and GET /v1/responses/{id}
     /// (the most recent ones; 0 stores none).</summary>
@@ -588,7 +592,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
     private Task Generate(HttpContext ctx, bool chat) => Serve(ctx, (body, m) =>
     {
-        GenerationRequest req = chat
+        ApiRequest req = chat
             ? OpenAiRequest.ParseChat(body, m.Engine, Options, m.MaxPromptBytes)
             : OpenAiRequest.ParseCompletion(body, m.Engine, Options, m.MaxPromptBytes);
         return (req, new OpenAiCompletionWriter(ctx, ModelId, chat, req.IncludeUsage));
@@ -597,15 +601,15 @@ public sealed class DirectLlmServer : IAsyncDisposable
     private Task Responses(HttpContext ctx) => Serve(ctx, (body, m) =>
     {
         ResponsesRequest r = ResponsesRequest.Parse(body, _responses, ImageInput.For(Options));
-        GenerationRequest req = OpenAiRequest.BuildChat(r.Chat, m.Engine, Options, m.MaxPromptBytes);
+        ApiRequest req = OpenAiRequest.BuildChat(r.Chat, m.Engine, Options, m.MaxPromptBytes);
         return (req, new ResponsesWriter(ctx, ModelId, r, _responses, m.Engine.Tokenizer));
     });
 
     private Task Messages(HttpContext ctx) => Serve(ctx, (body, m) =>
     {
         ChatInput input = MessagesRequest.Parse(body, images: ImageInput.For(Options));
-        GenerationRequest req = OpenAiRequest.BuildChat(input, m.Engine, Options, m.MaxPromptBytes);
-        return (req, new MessagesWriter(ctx, ModelId, req.Prompt.Count));
+        ApiRequest req = OpenAiRequest.BuildChat(input, m.Engine, Options, m.MaxPromptBytes);
+        return (req, new MessagesWriter(ctx, ModelId, req.Generation.Prompt.Count));
     });
 
     /// <summary>/v1/messages/count_tokens: the prompt a Messages request renders to, counted without generating.</summary>
@@ -614,7 +618,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
         JsonElement body = await ReadBody(ctx);
         ChatInput input = MessagesRequest.Parse(body, countOnly: true, ImageInput.For(Options));
         LoadedModel m = await Model(ctx.RequestAborted);
-        List<int> prompt = OpenAiRequest.BuildChat(input, m.Engine, Options, promptOnly: true).Prompt;
+        List<int> prompt = OpenAiRequest.BuildChat(input, m.Engine, Options, promptOnly: true).Generation.Prompt;
         await WriteJson(ctx, new JsonObject { ["input_tokens"] = prompt.Count });
     }
 
@@ -643,7 +647,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
     /// has started, to an error event). With the model loaded the body is parsed before queueing (so a bad request is
     /// a 400 at once); otherwise the job loads the model first and parses after, while a streaming client gets its
     /// headers and keep-alives.</summary>
-    private async Task Serve(HttpContext ctx, Func<JsonElement, LoadedModel, (GenerationRequest Request, ReplyWriter Writer)> parse)
+    private async Task Serve(HttpContext ctx, Func<JsonElement, LoadedModel, (ApiRequest Request, ReplyWriter Writer)> parse)
     {
         // Cheap checks first: a full queue is rejected before the body is parsed and tokenized.
         if (_queue.IsFull)
@@ -660,14 +664,14 @@ public sealed class DirectLlmServer : IAsyncDisposable
             await Model(ctx.RequestAborted); // throws no_model
         }
         LoadedModel? loaded = _source.Current;
-        (GenerationRequest Request, ReplyWriter Writer)? parsed = loaded is null ? null : parse(body, loaded);
+        (ApiRequest Request, ReplyWriter Writer)? parsed = loaded is null ? null : parse(body, loaded);
         bool stream = parsed?.Request.Stream ?? (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("stream", out JsonElement st) &&
                                                   st.ValueKind == JsonValueKind.True);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, _shutdown.Token);
         CancellationToken ct = linked.Token;
 
-        GenerationResult? result = null;
-        GenerationRequest? req = parsed?.Request;
+        ChatReply? result = null;
+        ApiRequest? req = parsed?.Request;
         ReplyWriter? writer = parsed?.Writer;
         var sw = Stopwatch.StartNew();
         // A streaming job starts generating once the request thread has finished writing headers and keep-alives;
@@ -687,11 +691,11 @@ public sealed class DirectLlmServer : IAsyncDisposable
             {
                 begin.TrySetResult();
                 await ready.Task.WaitAsync(jct);
-                result = await RecoverOnDeviceLoss(m.Engine, Stream(Generator(m), req, writer!, jct));
+                result = await RecoverOnDeviceLoss(m.Engine, Stream(Generator(m), req.Generation, writer!, jct));
             }
             else
             {
-                result = await RecoverOnDeviceLoss(m.Engine, GenerationRunner.RunAsync(Generator(m), req, OnDelta(_ => ValueTask.CompletedTask), jct));
+                result = await RecoverOnDeviceLoss(m.Engine, ChatRunner.RunAsync(Generator(m), req.Generation, OnDelta(_ => ValueTask.CompletedTask), jct));
             }
         };
         if (!_queue.TryEnqueue(work, ct, out Task done, out _))
@@ -798,10 +802,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
     }
 
-    private async Task<GenerationResult> Stream(ITokenGenerator generator, GenerationRequest req, ReplyWriter writer, CancellationToken ct)
+    private async Task<ChatReply> Stream(ITokenGenerator generator, GenerationRequest req, ReplyWriter writer, CancellationToken ct)
     {
         await writer.BeginAsync(ct);
-        GenerationResult result = await GenerationRunner.RunAsync(generator, req, OnDelta(d => writer.DeltaAsync(d, ct)), ct);
+        ChatReply result = await ChatRunner.RunAsync(generator, req, OnDelta(d => writer.DeltaAsync(d, ct)), ct);
         await writer.EndAsync(result, ct);
         return result;
     }
