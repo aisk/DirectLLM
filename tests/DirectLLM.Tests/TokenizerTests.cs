@@ -178,7 +178,8 @@ public class TokenizerTests(TokenizerFixture fixture) : IClassFixture<TokenizerF
         BpeTokenizer.EnsurePreTokenizerSupported("deepseek-r1-qwen");
         var e = Assert.Throws<NotSupportedException>(() => BpeTokenizer.EnsurePreTokenizerSupported("default"));
         Assert.Contains("'default'", e.Message);
-        Assert.Throws<NotSupportedException>(() => BpeTokenizer.EnsurePreTokenizerSupported("llama-bpe"));
+        BpeTokenizer.EnsurePreTokenizerSupported("llama-bpe");
+        Assert.Throws<NotSupportedException>(() => BpeTokenizer.EnsurePreTokenizerSupported("tekken"));
         Assert.Throws<NotSupportedException>(() => new BpeTokenizer(["a"], [1], [], -1, -1, -1, false, "gpt-2"));
     }
 

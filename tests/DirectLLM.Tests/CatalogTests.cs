@@ -93,7 +93,7 @@ public sealed class CatalogTests : IDisposable
     {
         JsonObject doc = Doc();
         int all = doc["entries"]!.AsArray().Count;
-        FirstEntry(doc)["arch"] = "llama";
+        FirstEntry(doc)["arch"] = "gemma4";
         doc["entries"]![1]!["minAppVersion"] = "999.0.0";
         Catalog c = Catalog.Parse(doc.ToJsonString());
         Assert.Equal(all - 2, c.Entries.Count);
