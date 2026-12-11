@@ -52,7 +52,8 @@ using GraphicsCaptureSession session = pool.CreateCaptureSession(item);
 session.IsCursorCaptureEnabled = false;
 try
 {
-    session.IsBorderRequired = false;
+    if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
+        session.IsBorderRequired = false;
 }
 catch (Exception)
 {
