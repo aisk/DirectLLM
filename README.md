@@ -4,6 +4,8 @@ English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
 DirectLLM is a local LLM inference engine for Windows, written in C#. It loads GGUF models and runs them on any D3D12 GPU, on the CPU, or split between the two. Models larger than the GPU's memory still run on small cards. It comes as a .NET library, a command-line tool (`dllm`), an HTTP server that speaks the OpenAI and Anthropic APIs, and a Windows app that can keep serving from the tray.
 
+![The DirectLLM app: a chat with Qwen3-8B running on the GPU](docs/images/app-chat.png)
+
 ## What it supports
 
 | Area | Supported |
@@ -44,20 +46,20 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 
 Details: [`docs/design.md`](docs/design.md). The reasoning behind each choice: [`docs/history.md`](docs/history.md).
 
-### Disks
+### Speed by tier
 
-Any disk works, but an NVMe SSD is recommended.
-- **If the model fits in RAM**, the disk only matters for loading and the first pass through cold weights.
-- **If it doesn't**, MoE experts are read from disk during decode, and disk speed sets the pace.
+Each tier down costs speed. Here is Qwen3-30B-A3B Q4_K_M (18.6 GB, 17 GB of it MoE experts) decoding on the dev machine as its weights spill down from a 16 GB card:
 
-The table below covers Qwen3-30B-A3B with its 17 GB of experts squeezed into a smaller RAM arena (`--debug expert-arena=SIZE`).
-- The SATA column and the all-in-RAM baseline (`--debug hog-vram=12G`, about a 4 GB card) are measured; the percentages are the slowdown against that baseline.
-- The other columns are estimates from the bytes read per token (65 MiB at 8 GB, 268 MiB at 4 GB) plus the compute time measured alongside.
+| Where the experts are | Decode (tok/s) | |
+|---|---|---|
+| VRAM: 12 GB of them cached on a 16 GB card | ~70 | ██████████████ |
+| VRAM and RAM: a smaller cache on an 8 GB card, the CPU computes the misses | ~40 | ████████ |
+| RAM: all on the CPU, as with a 4 GB card | ~20 | ████ |
+| Disk, NVMe SSD (8 GB of RAM for experts; est.) | ~10 | ██ |
+| Disk, SATA SSD (8 GB of RAM for experts) | ~5 | █ |
+| Disk, HDD (est.) | ~1 | ▏ |
 
-| RAM for experts | All experts in RAM (no disk reads) | HDD (est.) | SATA SSD, 560 MB/s | NVMe PCIe 3, ~3 GB/s (est.) | NVMe PCIe 4, ~6 GB/s (est.) |
-|---|---|---|---|---|---|
-| 8 GB | 19 tok/s | ~1-1.5 tok/s (−93%) | 5.0 tok/s (−73%) | ~10 tok/s (−47%) | ~11 tok/s (−42%) |
-| 4 GB | 19 tok/s | ~0.3 tok/s (−98%) | 1.6 tok/s (−92%) | ~4.5-5 tok/s (−75%) | ~6 tok/s (−68%) |
+Smaller cards and less RAM are simulated (`--debug hog-vram=N`, `--debug expert-arena=SIZE`), and the estimates come from the bytes read per token (65 MiB) and the compute time measured alongside. While the model fits in RAM, the disk only matters for loading. Once experts are read from it during decode, the disk sets the pace, so an NVMe SSD is recommended. All the measurements: [`docs/design.md`](docs/design.md#performance-measured).
 
 ## Performance
 
