@@ -4,6 +4,8 @@
 
 DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 GGUF 模型，可以跑在任意 D3D12 显卡上，也可以跑在 CPU 上，或者两者分摊。即使模型比显存还大，小显存的卡也能跑。提供四种形态：.NET 库、命令行工具（`dllm`）、兼容 OpenAI 和 Anthropic 接口的 HTTP 服务，以及可以常驻托盘继续提供服务的 Windows 应用。
 
+![DirectLLM 应用：在 GPU 上运行 Qwen3-8B 的对话](docs/images/app-chat.png)
+
 ## 支持范围
 
 | 类别 | 支持情况 |
@@ -44,20 +46,20 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 
 详细设计见 [`docs/design.md`](docs/design.md)，各项取舍背后的考虑见 [`docs/history.md`](docs/history.md)。
 
-### 磁盘
+### 各层级的速度
 
-任何磁盘都能用，但推荐 NVMe SSD。
-- **模型能放进内存时**，磁盘只影响加载速度，以及首次访问冷权重时的速度。
-- **放不下时**，解码过程中要从磁盘读取 MoE 专家，磁盘速度直接决定生成速度。
+权重每往下落一层，速度就慢一截。下面是 Qwen3-30B-A3B Q4_K_M（18.6 GB，其中 17 GB 是 MoE 专家）在开发机上的解码速度，看权重从 16 GB 显卡一路往下溢出时的变化：
 
-下表以 Qwen3-30B-A3B 为例，把它 17 GB 的专家权重压进一块更小的内存区（`--debug expert-arena=SIZE`）。
-- SATA 一列和“全部在内存”的基准值（`--debug hog-vram=12G`，相当于 4 GB 显存的卡）为实测值；百分比是相对这个基准的降速幅度。
-- 其他列是估算值：按每个 token 的读取量（8 GB 时 65 MiB，4 GB 时 268 MiB）加上同时测得的计算耗时推算。
+| 专家放在哪里 | 解码（tok/s） | |
+|---|---|---|
+| 显存：16 GB 显卡上缓存了 12 GB 专家 | ~70 | ██████████████ |
+| 显存加内存：8 GB 显卡上缓存较小，未命中的专家由 CPU 计算 | ~40 | ████████ |
+| 内存：全部由 CPU 计算，相当于 4 GB 显卡 | ~20 | ████ |
+| 磁盘，NVMe SSD（专家可用内存 8 GB；估算） | ~10 | ██ |
+| 磁盘，SATA SSD（专家可用内存 8 GB） | ~5 | █ |
+| 磁盘，HDD（估算） | ~1 | ▏ |
 
-| 专家可用内存 | 专家全部在内存（不读盘） | HDD（估算） | SATA SSD, 560 MB/s | NVMe PCIe 3, ~3 GB/s（估算） | NVMe PCIe 4, ~6 GB/s（估算） |
-|---|---|---|---|---|---|
-| 8 GB | 19 tok/s | ~1-1.5 tok/s (−93%) | 5.0 tok/s (−73%) | ~10 tok/s (−47%) | ~11 tok/s (−42%) |
-| 4 GB | 19 tok/s | ~0.3 tok/s (−98%) | 1.6 tok/s (−92%) | ~4.5-5 tok/s (−75%) | ~6 tok/s (−68%) |
+更小的显卡和内存是模拟出来的（`--debug hog-vram=N`、`--debug expert-arena=SIZE`）；估算值按每个 token 的读盘量（65 MiB）加上同时测得的计算耗时推算。模型能放进内存时，磁盘只影响加载；一旦解码要从磁盘读专家，速度就由磁盘决定，所以推荐 NVMe SSD。全部测量数据见 [`docs/design.md`](docs/design.md#performance-measured)。
 
 ## 性能
 
