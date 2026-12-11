@@ -20,7 +20,7 @@
 
   <ItemGroup>
     <!-- The model paths and gates the other test projects use. -->
-    <Compile Include="..\DirectLLM.Tests\TestSupport\TestModels.cs;..\DirectLLM.Tests\TestSupport\Slow.cs;..\DirectLLM.Tests\TestSupport\GpuGate.cs;..\DirectLLM.Tests\TestSupport\TestEnvironment.cs" LinkBase="TestSupport" />
+    <Compile Include="..\DirectLLM.Tests\TestSupport\TestModels.cs;..\DirectLLM.Tests\TestSupport\Slow.cs;..\DirectLLM.Tests\TestSupport\GpuGate.cs;..\DirectLLM.Tests\TestSupport\TestEnvironment.cs;..\DirectLLM.Tests\TestSupport\IsolatedCalibration.cs" LinkBase="TestSupport" />
   </ItemGroup>
 
   <ItemGroup>

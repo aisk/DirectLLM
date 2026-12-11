@@ -21,7 +21,7 @@
 
   <ItemGroup>
     <!-- The helpers both test projects use (model paths, slow and GPU gates). -->
-    <Compile Include="..\DirectLLM.Tests\TestSupport\TestModels.cs;..\DirectLLM.Tests\TestSupport\Slow.cs;..\DirectLLM.Tests\TestSupport\GpuGate.cs;..\DirectLLM.Tests\TestSupport\TestEnvironment.cs;..\DirectLLM.Tests\TestSupport\JsonSchemaCheck.cs" LinkBase="TestSupport" />
+    <Compile Include="..\DirectLLM.Tests\TestSupport\TestModels.cs;..\DirectLLM.Tests\TestSupport\Slow.cs;..\DirectLLM.Tests\TestSupport\GpuGate.cs;..\DirectLLM.Tests\TestSupport\TestEnvironment.cs;..\DirectLLM.Tests\TestSupport\JsonSchemaCheck.cs;..\DirectLLM.Tests\TestSupport\IsolatedCalibration.cs" LinkBase="TestSupport" />
   </ItemGroup>
 
   <ItemGroup>

@@ -6,6 +6,7 @@ namespace DirectLLM.Cli.Tests;
 
 /// <summary>The one mapping from the user's options to the engine's: the CLI's flags and the app's settings
 /// (<see cref="LoadSettings"/>, as settings.json stores it) give the same <see cref="EngineOptions"/>.</summary>
+[Collection(ProcessStaticsCollection.Name)] // clears DLLM_DEBUG, which every parse reads
 public class LoadSettingsTests
 {
     [Fact]
