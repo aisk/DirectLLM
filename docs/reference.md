@@ -15,6 +15,8 @@ dotnet test -c Release
 ```
 The CLI ends up at `src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe`.
 
+Warnings fail the build (`TreatWarningsAsErrors` in `Directory.Build.props`, for this repository's projects only; NuGet audit advisories stay warnings). `.editorconfig` holds the formatting conventions.
+
 ## Tests
 Some tests need more than the build. Those skip, with a reason, when the machine lacks what they need. They carry a `Category` trait so `--filter` can select them:
 

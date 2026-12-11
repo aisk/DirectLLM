@@ -5,6 +5,11 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>latest</LangVersion>
+    <!-- Warnings are errors in this repository's projects (the Vortice projects have their own props file and keep
+         their settings). NuGet audit advisories stay warnings: a new advisory must not break a build. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
     <!-- A checkout of Vortice.Windows next to this repository (same as NaiveDiffusion). -->
     <VorticeRoot Condition="'$(VorticeRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Vortice.Windows\src')">$(MSBuildThisFileDirectory)..\Vortice.Windows\src\</VorticeRoot>
     <!-- Agent worktrees live in DirectLLM\.claude\worktrees\<name>\. -->
