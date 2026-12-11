@@ -43,7 +43,7 @@ Tests that need a model of some shape, but not trained weights, use synthetic mo
 |---|---|---|
 | `Qwen3`, `Qwen2`, `Llama`, `Granite` | 2 dense layers of each family (QK norm, q/k/v biases, `rope_freqs`, `attention.scale`) | `SyntheticModelTests`: each loads, decodes on the CPU and matches the CPU on the GPU |
 | `Qwen3QuantMix` | Qwen3 dense with one matrix of every type `Dequant` supports | `QuantConsistencyTests`: CPU dot and GPU matvec/GEMM of each type against its dequantization |
-| `Qwen3Moe` | 8 layers of 64 experts, top-8; Q4_K gate/up, Q6_K/Q4_K down | `StorageTests` (expert store and reader), `GpuMoeTests`, `GpuMoeRobustnessTests`, `StorageGpuTests` |
+| `Qwen3Moe` | 8 layers of 64 experts, top-8; Q4_K gate/up, Q6_K/Q4_K down | `ExpertStoreTests`, `GpuMoeTests`, `GpuMoeRobustnessTests`, `StorageGpuTests` |
 | `Qwen35Moe` | 3 Gated DeltaNet and 1 full-attention layer, 32 experts with Q5_K down and a shared expert | `GpuMoeTests` (the qwen35moe block and expert warmer) |
 
 `QuantConsistencyTests` also checks that the quant-type lists agree: `Dequant.IsSupported`, `VecDot.HasDirect`, `ActivationQuant.VecDotType`, `GpuKernels.SupportsMatMul`/`SupportsExperts`, `GpuWeight.StoredType`, and the `WTYPE` guards of `gemm.hlsl`, `gemm_expert.hlsl` and `mv_wtype.hlsl`. A new quant type that misses one of them fails there, and lands in the quant mix by itself.
