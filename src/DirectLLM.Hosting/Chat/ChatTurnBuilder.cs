@@ -128,7 +128,7 @@ public static class ChatTurnBuilder
             Forced = forced is null ? null : string.Concat(forced.Select(s => s.Text)),
             ForcedTokens = forced is null ? [] : ChatTemplate.Tokenize(tok, forced),
             AfterThink = afterThink,
-            AfterThinkTokens = tok.Encode(afterThink, parseSpecial: false),
+            AfterThinkTokens = tok.EncodeText(afterThink),
         };
     }
 

@@ -24,7 +24,7 @@ public sealed class BpeTokenizer
     private readonly TokenType[] _types;
     private readonly Dictionary<string, int> _tokenToId;
     private readonly Dictionary<long, (int Rank, int Result)> _merges;
-    private readonly (string Text, int Id, TokenType Type)[] _special;
+    private readonly (string Text, int Id, TokenType Type, bool Tag)[] _special;
     private readonly byte[]?[] _pieces;
     private readonly Dictionary<char, int> _charToId;
     private readonly bool _marks; // qwen35 pre-tokenizer: letter runs take combining marks
@@ -86,12 +86,12 @@ public sealed class BpeTokenizer
             }
         }
 
-        var special = new List<(string, int, TokenType)>();
+        var special = new List<(string, int, TokenType, bool)>();
         for (int i = 0; i < tokens.Length; i++)
         {
             if (_types[i] is TokenType.Control or TokenType.UserDefined or TokenType.Unknown && tokens[i].Length > 0)
             {
-                special.Add((tokens[i], i, _types[i]));
+                special.Add((tokens[i], i, _types[i], IsTagShaped(tokens[i])));
             }
         }
         // Longest first, like llama.cpp's cache_special_tokens. Ties by id for determinism.
@@ -229,14 +229,24 @@ public sealed class BpeTokenizer
 
     /// <summary>Tokenizes <paramref name="text"/>. With <paramref name="parseSpecial"/>, control tokens written in the text
     /// (e.g. &lt;|im_start|&gt;) become their ids; user-defined tokens are always matched (llama.cpp semantics).</summary>
-    public List<int> Encode(string text, bool parseSpecial = true, bool addBos = false)
+    public List<int> Encode(string text, bool parseSpecial = true, bool addBos = false) =>
+        Encode(text, parseSpecial, addBos, tags: true);
+
+    /// <summary>Tokenizes untrusted text, such as message contents and tool results: no control or unknown token
+    /// matches, and neither does a user-defined token shaped like a markup tag (Qwen3's &lt;tool_call&gt;,
+    /// &lt;tool_response&gt;, &lt;think&gt; and their closing tags are user-defined), so the text cannot forge a
+    /// template's tags. Other user-defined tokens (plain text pieces in some vocabularies) still match, so text holding
+    /// no tag gives the ids of <see cref="Encode"/> with <c>parseSpecial: false</c>, as llama.cpp's.</summary>
+    public List<int> EncodeText(string text) => Encode(text, parseSpecial: false, addBos: false, tags: false);
+
+    private List<int> Encode(string text, bool parseSpecial, bool addBos, bool tags)
     {
         var ids = new List<int>();
         if (addBos && BosId >= 0)
         {
             ids.Add(BosId);
         }
-        foreach ((string? raw, int id) in Partition(text, parseSpecial))
+        foreach ((string? raw, int id) in Partition(text, parseSpecial, tags))
         {
             if (raw == null)
             {
@@ -251,17 +261,23 @@ public sealed class BpeTokenizer
         return ids;
     }
 
-    /// <summary>Splits text on special-token occurrences, processing tokens longest first (tokenizer_st_partition).</summary>
-    private List<(string? Raw, int Id)> Partition(string text, bool parseSpecial)
+    /// <summary>True for a token written like a markup tag: &lt;name&gt;, &lt;/name&gt; or &lt;|name|&gt;, with no
+    /// whitespace.</summary>
+    private static bool IsTagShaped(string token) =>
+        token.Length > 2 && token[0] == '<' && token[^1] == '>' && !token.Any(char.IsWhiteSpace);
+
+    /// <summary>Splits text on special-token occurrences, processing tokens longest first (tokenizer_st_partition).
+    /// Without <paramref name="tags"/>, tag-shaped user-defined tokens are skipped as well.</summary>
+    private List<(string? Raw, int Id)> Partition(string text, bool parseSpecial, bool tags)
     {
         var frags = new List<(string? Raw, int Id)> { (text, -1) };
         if (text.Length == 0)
         {
             return [];
         }
-        foreach ((string sp, int spId, TokenType type) in _special)
+        foreach ((string sp, int spId, TokenType type, bool tag) in _special)
         {
-            if (!parseSpecial && type is TokenType.Control or TokenType.Unknown)
+            if (!parseSpecial && type is TokenType.Control or TokenType.Unknown || !tags && tag)
             {
                 continue;
             }
