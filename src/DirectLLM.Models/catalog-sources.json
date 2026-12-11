@@ -10,10 +10,17 @@
   { "id": "qwen3-14b-q4_k_m", "name": "Qwen3-14B", "repo": "Qwen/Qwen3-14B-GGUF", "quant": "Q4_K_M", "rank": 70, "revision": "530227a7d994db8eca5ab5ced2fb692b614357fd" },
   { "id": "qwen3.5-9b-q4_k_m", "name": "Qwen3.5-9B", "repo": "unsloth/Qwen3.5-9B-GGUF", "quant": "Q4_K_M", "rank": 65, "revision": "3885219b6810b007914f3a7950a8d1b469d598a5", "mmproj": "mmproj-F16.gguf" },
   { "id": "qwen3.5-9b-q8_0", "name": "Qwen3.5-9B", "repo": "unsloth/Qwen3.5-9B-GGUF", "quant": "Q8_0", "rank": 64, "revision": "3885219b6810b007914f3a7950a8d1b469d598a5", "mmproj": "mmproj-F16.gguf" },
+  { "id": "granite-4.2-8b-q4_k_m", "name": "Granite-4.2-8B", "repo": "ibm-granite/granite-4.2-8b-GGUF", "quant": "Q4_K_M", "rank": 58, "revision": "40810e10af3567962da08f06a982d795f4238bd5" },
+  { "id": "llama-3.1-8b-instruct-q4_k_m", "name": "Llama-3.1-8B-Instruct", "repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF", "quant": "Q4_K_M", "rank": 57, "revision": "bf5b95e96dac0462e2a09145ec66cae9a3f12067" },
   { "id": "qwen3-8b-q4_k_m", "name": "Qwen3-8B", "repo": "Qwen/Qwen3-8B-GGUF", "quant": "Q4_K_M", "rank": 60, "revision": "7c41481f57cb95916b40956ab2f0b139b296d974" },
   { "id": "qwen3-8b-q8_0", "name": "Qwen3-8B", "repo": "Qwen/Qwen3-8B-GGUF", "quant": "Q8_0", "rank": 59, "revision": "7c41481f57cb95916b40956ab2f0b139b296d974" },
   { "id": "qwen3-4b-q4_k_m", "name": "Qwen3-4B", "repo": "Qwen/Qwen3-4B-GGUF", "quant": "Q4_K_M", "rank": 50, "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b" },
+  { "id": "granite-4.2-3b-q4_k_m", "name": "Granite-4.2-3B", "repo": "ibm-granite/granite-4.2-3b-GGUF", "quant": "Q4_K_M", "rank": 48, "revision": "c40945d71cd90f249a56985e8155551a9188dc30" },
+  { "id": "llama-3.2-3b-instruct-q4_k_m", "name": "Llama-3.2-3B-Instruct", "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF", "quant": "Q4_K_M", "rank": 47, "revision": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8" },
   { "id": "qwen3-1.7b-q8_0", "name": "Qwen3-1.7B", "repo": "Qwen/Qwen3-1.7B-GGUF", "quant": "Q8_0", "rank": 40, "revision": "90862c4b9d2787eaed51d12237eafdfe7c5f6077" },
+  { "id": "qwen2.5-1.5b-instruct-q8_0", "name": "Qwen2.5-1.5B-Instruct", "repo": "Qwen/Qwen2.5-1.5B-Instruct-GGUF", "quant": "Q8_0", "rank": 38, "revision": "91cad51170dc346986eccefdc2dd33a9da36ead9" },
+  { "id": "llama-3.2-1b-instruct-q8_0", "name": "Llama-3.2-1B-Instruct", "repo": "bartowski/Llama-3.2-1B-Instruct-GGUF", "quant": "Q8_0", "rank": 37, "revision": "067b946cf014b7c697f3654f621d577a3e3afd1c" },
   { "id": "qwen3.5-0.8b-q8_0", "name": "Qwen3.5-0.8B", "repo": "ggml-org/Qwen3.5-0.8B-GGUF", "quant": "Q8_0", "rank": 30, "revision": "1c0b5292de5ccd62235595d1557c0d70d46c3d9d", "mmproj": "mmproj-Qwen3.5-0.8B-Q8_0.gguf" },
-  { "id": "qwen3-0.6b-q8_0", "name": "Qwen3-0.6B", "repo": "Qwen/Qwen3-0.6B-GGUF", "quant": "Q8_0", "rank": 20, "revision": "23749fefcc72300e3a2ad315e1317431b06b590a", "starter": true }
+  { "id": "qwen3-0.6b-q8_0", "name": "Qwen3-0.6B", "repo": "Qwen/Qwen3-0.6B-GGUF", "quant": "Q8_0", "rank": 20, "revision": "23749fefcc72300e3a2ad315e1317431b06b590a", "starter": true },
+  { "id": "qwen2.5-0.5b-instruct-q8_0", "name": "Qwen2.5-0.5B-Instruct", "repo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF", "quant": "Q8_0", "rank": 18, "revision": "9217f5db79a29953eb74d5343926648285ec7e67" }
 ]
