@@ -255,6 +255,10 @@ public static partial class ModelBuilder
                 DecodeMissPolicy = po.DecodeMissPolicy,
                 PrefillMissPolicy = po.PrefillMissPolicy,
                 PerLayerCache = po.ExpertPerLayer,
+                MaxPageBytes = placement.ExpertPageSlots > 0
+                    ? Math.Min(new GpuMoeOptions().MaxPageBytes,
+                        (ulong)placement.ExpertPageSlots * placement.ExpertSlotBytes + placement.ExpertSlotBytes - 1)
+                    : new GpuMoeOptions().MaxPageBytes,
             }, placement.GpuLayers, _store, _store?.RouterInput ?? _arch.CreateRouterInput(file, config));
         }
 
@@ -316,6 +320,15 @@ public static partial class ModelBuilder
                 RamReserve = (ulong)po.RamReserve,
                 PhysicalFreeFloor = Math.Min(report.Hardware.VramMargin, 512UL << 20),
             }, log);
+            // When the expert cache lends the KV its VRAM, the two share the plan's KV at the start, its spare and the
+            // cache: a KV layer that grows past it takes cache pages back, and the cache grows back only within it.
+            // Without a loan the plan holds the full KV free and only the DXGI budget applies.
+            if (placement.KvLendsToCache && _moe?.Cache is { } cache)
+            {
+                gpu.KvShareBytes = placement.KvBytes + placement.KvSpareBytes + placement.ExpertVramBytes;
+                gpu.KvShareOthers = () => cache.Bytes;
+                _governor.VramFits = gpu.KvShareFits;
+            }
             MemorySnapshot loaded = _governor.Status().Snapshot;
             log($"GPU: uploaded {gpu.Weights.AllocatedBytes >> 20} MiB of weights (arena {gpu.Weights.ReservedBytes >> 20} " +
                 $"MiB, planned {arena.Planned >> 20} MiB; scratch {gpu.Scratch.AllocatedBytes >> 20} MiB)" +
@@ -354,6 +367,7 @@ public static partial class ModelBuilder
             {
                 ExpertStats = _moe?.Stats ?? _store?.Stats,
                 Memory = _governor,
+                KvReclaim = _governor is null ? null : new KvMemory(_governor, Gpu),
                 Mtp = layers.Mtp,
                 Hardware = hardware,
             };

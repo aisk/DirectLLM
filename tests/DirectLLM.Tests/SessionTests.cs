@@ -202,6 +202,59 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         AssertClose(fresh.Sync(next, out _), resumed);
     }
 
+    /// <summary>A KV cache that grows as the context fills (and shrinks for a shorter prompt) gives the logits and the
+    /// greedy reply of one created with room for them: a growth copies the rows bit for bit.</summary>
+    [SkippableFact]
+    public void GrowingKvMatchesAPreallocatedOne()
+    {
+        Engine engine = Fixture.Require();
+        List<int> prompt = Repeated(engine, 12);
+        var options = new GenerationOptions { MaxTokens = 24, RenderSpecial = false };
+        using Session roomy = engine.CreateSession();
+        float[] expected = roomy.Sync(prompt, out _);
+        List<int> expectedReply = roomy.Generate(prompt, SamplingOptions.Greedy, options)
+            .Where(p => p.Token >= 0).Select(p => p.Token).ToList();
+        Session grown;
+        KvCache.StepForTest = 32;
+        try
+        {
+            grown = engine.CreateSession();
+        }
+        finally
+        {
+            KvCache.StepForTest = 0;
+        }
+        using (grown)
+        {
+            int start = grown.Kv.Allocated;
+            KvCache.StepForTest = 32;
+            try
+            {
+                Assert.Equal(expected, grown.Sync(prompt, out _));
+                Assert.Equal(expectedReply, grown.Generate(prompt, SamplingOptions.Greedy, options)
+                    .Where(p => p.Token >= 0).Select(p => p.Token).ToList());
+                int large = grown.Kv.Allocated;
+                Output.WriteLine($"{prompt.Count} + {expectedReply.Count} tokens: {start} -> {large} positions");
+                if (engine.Backend == ComputeDevice.Gpu)
+                {
+                    Assert.True(large > start, $"the GPU cache grew ({start} -> {large})");
+                }
+                // A short prompt shrinks the cache again, and still matches a fresh evaluation.
+                List<int> shorter = prompt[..8];
+                float[] resumed = grown.Sync(shorter, out _);
+                Assert.Equal(roomy.Sync(shorter, out _), resumed);
+                if (engine.Backend == ComputeDevice.Gpu)
+                {
+                    Assert.True(grown.Kv.Allocated < large, $"the GPU cache shrank ({large} -> {grown.Kv.Allocated})");
+                }
+            }
+            finally
+            {
+                KvCache.StepForTest = 0;
+            }
+        }
+    }
+
     /// <summary>A chat's second turn reuses the first prompt up to its generation prompt's think block.</summary>
     [SkippableFact]
     public async Task ChatContinuationReusesThePrompt()

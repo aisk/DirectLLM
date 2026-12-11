@@ -103,8 +103,7 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
             return _qsa.CreateKvLayer(capacity);
         }
         _b.RopeTable(capacity);
-        _b.CheckKvBudget(GpuKvLayer.BytesFor(capacity, _b.Config.KvDim));
-        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KvDim);
+        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KvDim, _b);
     }
 
     private GpuKvLayer KvOf(in BlockContext ctx) =>
@@ -113,9 +112,9 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
     public void Begin(int n, in BlockContext ctx)
     {
         GpuKvLayer kv = KvOf(ctx);
-        if (ctx.Pos0 + n > kv.Capacity)
+        if (ctx.Pos0 + n > kv.Allocated)
         {
-            throw new InvalidOperationException($"Context overflow: {ctx.Pos0 + n} > {kv.Capacity}");
+            throw new InvalidOperationException($"KV cache of {kv.Allocated} positions: {ctx.Pos0 + n} needed (KvCache.Reserve grows it)");
         }
     }
 
@@ -147,7 +146,7 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
         if (_qsa is not null && _qsa.Select(input, n, pos0, (GpuQsaKvLayer)ctx.Kv[Layer], rope))
         {
             k.SparseAttention(b.Q, kv.K, kv.V, _qsa.Selection, _qsa.SelectionCount, _qsa.SelectionStride, b.Att,
-                b.Partials, b.AttentionSlots, n, c.HeadCount, c.HeadCountKv, c.HeadDim, kv.Capacity);
+                b.Partials, b.AttentionSlots, n, c.HeadCount, c.HeadCountKv, c.HeadDim, kv.Allocated);
         }
         else
         {

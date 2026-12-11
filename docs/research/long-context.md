@@ -1,6 +1,6 @@
 # Long context: status and plan (2026-12-10)
 
-> **Status (2026-12-12):** `--ctx N` (default 4096, silently clamped) is gone. `--context auto|max|N` (`-c`, `CliOptions.Ctx`) replaced it, with auto as the default: since 2026-12-12 the largest context up to the trained length, at most 128K, that costs no GPU layer and with the context full keeps 75% of the decode estimate at 4K (section 5.8; before, at most 32K within 10% at half full). Done (section 5): `dllm dev ctxbench`, the needle tests (`LongContextTests`), the Qwen4 DirectML reservation capped at the dense range (`DmlKeyCapacity`), attention in the cost model, GQA-grouped decode and prefill attention (`attn_group.hlsl`), and DirectML attention only for shapes that kernel does not cover (LC-0.1-0.3, LC-1.1-1.4, LC-2.1, LC-2.2). Still open: chunked DeltaNet prefill (LC-2.3), all of phase 3 (q8 KV, on-demand KV, Qwen4 tiered KV, a prefill stream for hybrid models) and all of phase 4 (session save and restore, a disk prefix cache, YaRN and context shift). Sections 1-4 predate this work.
+> **Status (2026-12-12):** `--ctx N` (default 4096, silently clamped) is gone. `--context auto|max|N` (`-c`, `CliOptions.Ctx`) replaced it, with auto as the default: since 2026-12-12 the largest context up to the trained length, at most 128K, that costs no GPU layer and with the context full keeps 75% of the decode estimate at 4K (section 5.8; before, at most 32K within 10% at half full). Done (section 5): `dllm dev ctxbench`, the needle tests (`LongContextTests`), the Qwen4 DirectML reservation capped at the dense range (`DmlKeyCapacity`), attention in the cost model, GQA-grouped decode and prefill attention (`attn_group.hlsl`), and DirectML attention only for shapes that kernel does not cover (LC-0.1-0.3, LC-1.1-1.4, LC-2.1, LC-2.2). Still open: chunked DeltaNet prefill (LC-2.3), the rest of phase 3 (q8 KV, Qwen4 tiered KV, a prefill stream for hybrid models; on-demand KV is done, section 5.9) and all of phase 4 (session save and restore, a disk prefix cache, YaRN and context shift). Sections 1-4 predate this work.
 
 The question: how well does long context work today, per model family, and what should be done to make it good?
 
@@ -184,6 +184,8 @@ Gains marked "est." come from the fits above. Every one of them is to be re-meas
 - **Risk:** medium. Parity against llama.cpp is defined with an fp16 cache, so the gate is a KL increase against the engine's own fp16 KV (and a needle test), plus one comparison against llama.cpp with `-ctk q8_0 -ctv q8_0`.
 
 ### 3.4 On-demand (paged) KV
+> **Done (2026-12-12, section 5.9)** with a third mechanism: whole buffers reallocated in 4096-position steps, the rows copied on the GPU, VRAM taken from the expert cache's pages through the memory governor.
+
 - **What:** allocate KV as the conversation grows instead of at session creation. Two mechanisms to evaluate:
   - reserved (tiled) buffers: one virtual buffer per K and V, physical tiles mapped from a heap pool as positions are written. The kernels bind the same buffer, so no shader changes.
   - pages bound as separate buffers, like the expert cache's page table. This needs kernel changes.
@@ -400,7 +402,7 @@ After LC-2.1 the own prefill attention reads each K/V row once per GQA group. `d
 - Plans (`dllm plan`, default context): no reservation for the grouped shapes, so the freed VRAM goes to the expert cache (Qwen3-30B-A3B at its auto context 8192: 3954 → 4058 slots; Qwen3.5-35B-A3B at 32768: 5463 → 5658; Qwen4-35B-A3B: 3172 → 3194). `--context auto` picks the same contexts as before on all seven test models (0.6B 4K, 8B 8K, 30B 8K, Qwen3.5 0.8B 16K, 9B and 35B 32K, Qwen4 32K): its rule is driven by the decode estimate, and the DirectML condition it keeps (the 4096 plan's DirectML choice) no longer changes with the context.
 
 ### 5.8 `--context auto` per model: up to the trained length (2026-12-12)
-The fixed ceiling of 32768 went: auto now tries the doublings of 4096 up to the trained length, at most `ContextSize.AutoCeiling` (131072), and takes the largest whose plan keeps the 4096 plan's GPU layers, head, expert mode and DirectML attention and whose decode estimate *with the context full* keeps `AutoFullDecodeShare` (75%) of the 4096 plan's estimate (before: 90% with the context half full). The rule has no family check: the attention bytes per cached key come from the architecture (`IModelArchitecture.DecodeAttentionBytes`) and the slots the KV cache takes from the expert cache enter through the hit curve. KV stays preallocated per session (3.4 is still open), so the slots are lost for short chats too; `dllm plan` gives the estimate at 4096 and the chosen context's empty and full estimates on its `Context:` line, and the next size it rejected.
+The fixed ceiling of 32768 went: auto now tries the doublings of 4096 up to the trained length, at most `ContextSize.AutoCeiling` (131072), and takes the largest whose plan keeps the 4096 plan's GPU layers, head, expert mode and DirectML attention and whose decode estimate *with the context full* keeps `AutoFullDecodeShare` (75%) of the 4096 plan's estimate (before: 90% with the context half full). The rule has no family check: the attention bytes per cached key come from the architecture (`IModelArchitecture.DecodeAttentionBytes`) and the slots the KV cache takes from the expert cache enter through the hit curve. KV was still preallocated per session here, so the slots were lost for short chats too (on-demand KV, 5.9, gave them back); `dllm plan` gives the estimate at 4096 and the chosen context's empty and full estimates on its `Context:` line, and the next size it rejected.
 
 `dllm plan` on the RX 6800 (14.3 GiB usable, idle):
 
@@ -432,3 +434,30 @@ The fixed ceiling of 32768 went: auto now tries the doublings of 4096 up to the 
 
 - Qwen4 decodes 36-41 tok/s from 8K to 127K, within 0-13% of the estimate and following the text's hit rate as in 5.3; at 127K it is 0.6% under it. Qwen3.5-35B-A3B falls 51-55 → 45 tok/s at 63K, within 6% of the estimate at every point.
 - Needle at the ceiling (`LongContextTests.Qwen4FindsTheNeedleAtTheAutoCeiling`, slow): Qwen4-35B-A3B at 131072, the fact in the middle of a 130,975-token prompt of the docs, answers 73914 (prefill 232 tok/s, 9.5 minutes).
+
+### 5.9 On-demand KV (LC-3.2, 2026-12-12)
+With KV allocated for the whole context, the 128K context of 5.8 cost Qwen4-35B-A3B about 1000 expert slots from the first token, and a short chat was estimated 17% slower than with a 4096 context (42.1 → 35.0 tok/s). Now the KV grows as the conversation fills it (`KvCache.Reserve`), and the expert cache holds its VRAM until then:
+
+- **Growth.** A GPU KV layer (`GpuKvLayer`, `GpuQsaKvLayer` with its indexer keys) starts with 4096 positions and grows before the forward pass that needs it, by at least an eighth and in steps of 4096, up to the context: new buffers, the valid rows copied on the GPU, then a wait until the old buffers are gone, one layer at a time. A truncation to under half of what a layer holds (a new conversation in the session) shrinks it again. CPU KV needs nothing: the OS commits it page by page. Kernels check the allocated positions; the RoPE table stays sized for the context.
+- **Where the VRAM comes from.** The planner decides layers, head, expert mode and DirectML attention with the KV of the full context, as before, and then lends a slot cache the VRAM between that KV and the KV of 4096 positions. A KV layer that would cross the share of KV and cache (`GpuBackend.KvShareBytes`: the start KV, the plan's spare less the cache's reserve, and the cache) asks the memory governor for cache pages (`MemoryGovernor.Release`, through `KvMemory`), and a shrinking KV cache grows them back (`MemoryGovernor.GrowBack`); the governor's own growth stays inside the share. The lending cache's pages are sized so the slots kept with the context full are whole pages (`LendingPageSlots`). The first try, 16 pages of 640 MiB, prefilled 3x and decoded 15% slower than 1 GiB pages, so the pages stay as large as possible.
+- **Failure.** A growth that finds no VRAM after the cache is gone tries the exact size, then throws `ContextOverflowException` before anything is recorded: a reply ends with `FinishReason.Length` at the length reached, a prompt gets the error, and the cache keeps what it held. Session sync and rewind, checkpoints, speculation (the MTP head's own cache grows the same way), layer rebuilds (`Restore` grows first) and device-loss recovery go through the same paths.
+- **Plan.** `dllm plan` prints the KV at the start and with the context full, and the cache's slots at both: for Qwen4-35B-A3B at 131072, KV 597 MiB at the start and 3465 MiB full, 3008 slots at the start and 2034 full (MTP head on the GPU); est. 41.5 tok/s at 4096, 40.9 empty and 34.3 full (before: 35.0 empty, 34.9 full). The golden plans keep every context choice; the summary line's slots are now those at the start (Qwen3-30B-A3B 16K at 14G: 3420 → 3814) with the half-full estimate within 0.3% of before.
+
+Measured (`dllm dev ctxbench --text docs --speculative off`, RX 6800, nothing else on the GPU):
+
+| Qwen4-35B-A3B | Points (decode 128) | Decode tok/s | Est. | Slots |
+|---|---|---|---|---|
+| `-c 4096` | 2K, 3K, 3.5K | 48.3, 40.1, 47.4 (median 47.4) | 43.0 | 3418 |
+| `-c 131072`, on-demand | 2K, 3K, 3.5K | 47.5, 40.1, 45.9 (median 45.9; an earlier run 48.0) | 42.8 | 3386 |
+| `-c 131072`, preallocated (5.8, 8K point) | 8K | 36.3 | 36.6 | 2413 |
+
+| Point (decode 64) | Prefill tok/s (segment) | Decode tok/s | Est. | Est. at measured hits | Expert hits (est.) | Cache pages |
+|---|---|---|---|---|---|---|
+| 8K | 379 | 40.7 | 41.0 | 39.7 | 84.6% (83.4%) | 10/10 |
+| 32K | 396 | 43.8 | 40.9 | 43.6 | 88.8% | 9/10 |
+| 64K | 351 | 37.3 | 38.6 | 40.4 | 85.6% | 8/10 |
+| 127K | 320 | 34.1 | 36.3 | 35.7 | 78.9% | 7/10 |
+
+- Short chats are back at the 4096 plan's speed (within run-to-run noise), and decode degrades with the context as the estimates say: within 0-8% of the estimate at the measured hit rate at every point. Each growth past the spare released one 1 GiB page.
+- The first version kept every layer's old storage until the forward pass ended; during a growth the VRAM held old and new KV of all 40 layers, Windows moved buffers to system memory, and decode fell to 19-31 tok/s at 32K-127K (est. at measured hits 39-46). Waiting for each layer's old storage fixed it.
+- Prefill is faster than in 5.8 (320-396 against 258-278 tok/s), with about 1000 more slots until the context fills.

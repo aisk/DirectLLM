@@ -10,36 +10,89 @@ namespace DirectLLM.Gpu;
 public sealed class GpuQsaKvLayer : IKvLayer
 {
     private readonly GpuDevice _device;
-    private readonly int _dim, _ratio, _pools;
+    private readonly ModelConfig _c;
+    private readonly int _dim, _ratio, _pools, _layer;
+    private readonly GpuBackend? _owner;
 
-    public GpuQsaKvLayer(GpuDevice device, int layer, int capacity, ModelConfig c)
+    /// <param name="owner">See <see cref="GpuKvLayer"/>: counts the layer's VRAM and refuses what does not fit.</param>
+    public GpuQsaKvLayer(GpuDevice device, int layer, int capacity, ModelConfig c, GpuBackend? owner = null)
     {
         _device = device;
-        Kv = new GpuKvLayer(device, layer, capacity, c.KvDim);
+        _c = c;
+        _layer = layer;
+        _owner = owner;
+        Qwen4Config q = c.Qwen4!;
+        _dim = Math.Max(1, q.IndexerDim);
+        _ratio = Math.Max(1, q.CompressRatio);
+        _pools = capacity / _ratio + 1;
+        Kv = new GpuKvLayer(device, layer, capacity, c.KvDim, owner);
         try
         {
-            Qwen4Config q = c.Qwen4!;
-            int dim = Math.Max(1, q.IndexerDim);
-            _dim = dim;
-            _ratio = Math.Max(1, q.CompressRatio);
-            _pools = capacity / _ratio + 1;
-            Raw = device.CreateBuffer((ulong)capacity * (ulong)dim * 2, GpuBufferKind.Device, $"idx.{layer}.raw");
-            Pooled = device.CreateBuffer(PooledBytes(c, capacity), GpuBufferKind.Device, $"idx.{layer}.pooled");
+            (Raw, Pooled) = CreateIndex(Kv.Allocated);
         }
         catch
         {
             Kv.Dispose();
-            Raw?.Dispose();
+            throw;
+        }
+    }
+
+    private ulong RawBytes(int positions) => (ulong)positions * (ulong)_dim * 2;
+
+    private (GpuBuffer Raw, GpuBuffer Pooled) CreateIndex(int positions)
+    {
+        ulong bytes = RawBytes(positions) + PooledBytes(_c, positions);
+        _owner?.TakeKv(bytes);
+        GpuBuffer? raw = null;
+        try
+        {
+            raw = _device.CreateBuffer(RawBytes(positions), GpuBufferKind.Device, $"idx.{_layer}.raw");
+            return (raw, _device.CreateBuffer(PooledBytes(_c, positions), GpuBufferKind.Device, $"idx.{_layer}.pooled"));
+        }
+        catch
+        {
+            raw?.Dispose();
+            _owner?.GiveKv(bytes);
             throw;
         }
     }
 
     public GpuKvLayer Kv { get; }
-    public GpuBuffer Raw { get; }
-    public GpuBuffer Pooled { get; }
+    public GpuBuffer Raw { get; private set; }
+    public GpuBuffer Pooled { get; private set; }
     public int Capacity => Kv.Capacity;
+    public int Allocated => Kv.Allocated;
     public string Device => "gpu";
     public long Bytes => Kv.Bytes + (long)Raw.Size + (long)Pooled.Size;
+
+    public long BytesAt(int positions) => (long)BytesFor(_c, positions);
+
+    /// <summary>Grows (or shrinks) K/V and the indexer keys together; the pools are fixed relative to position 0, so
+    /// the first ones keep their rows.</summary>
+    public void Resize(int positions, int length)
+    {
+        positions = Math.Clamp(positions, Math.Max(1, length), Capacity);
+        if (positions == Allocated)
+        {
+            return;
+        }
+        (GpuBuffer raw, GpuBuffer pooled) = CreateIndex(positions);
+        try
+        {
+            Kv.Resize(positions, length);
+        }
+        catch
+        {
+            ReleaseIndex(raw, pooled);
+            throw;
+        }
+        _device.Copy(raw, 0, Raw, 0, RawBytes(length));
+        ulong pools = (ulong)CpuQsaKvLayer.PoolsOf(length, _ratio, _pools) * (ulong)_dim * 2;
+        _device.Copy(pooled, 0, Pooled, 0, Math.Min(pools, Math.Min(pooled.Size, Pooled.Size)));
+        ReleaseIndex(Raw, Pooled);
+        (Raw, Pooled) = (raw, pooled);
+        _device.Flush("kv resize");
+    }
 
     private static ulong PooledBytes(ModelConfig c, int capacity)
     {
@@ -72,6 +125,10 @@ public sealed class GpuQsaKvLayer : IKvLayer
 
     public void Load(KvLayerState state)
     {
+        if (state.Length > Allocated)
+        {
+            Resize(state.Length, 0);
+        }
         Kv.Load(state);
         if (state.IndexRaw is not { } raw || state.IndexPooled is not { } pooled)
         {
@@ -84,10 +141,16 @@ public sealed class GpuQsaKvLayer : IKvLayer
         _device.Upload<ushort>(Pooled, pooled);
     }
 
+    private void ReleaseIndex(GpuBuffer raw, GpuBuffer pooled)
+    {
+        _owner?.GiveKv(raw.Size + pooled.Size);
+        raw.Dispose();
+        pooled.Dispose();
+    }
+
     public void Dispose()
     {
         Kv.Dispose();
-        Raw.Dispose();
-        Pooled.Dispose();
+        ReleaseIndex(Raw, Pooled);
     }
 }

@@ -126,8 +126,7 @@ public sealed class GpuQsaIndexer
         {
             _b.Scratch.Grow(IdxScores, capacity, out _);
         }
-        _b.CheckKvBudget(GpuQsaKvLayer.BytesFor(_b.Config, capacity));
-        return new GpuQsaKvLayer(_b.Device, _layer, capacity, _b.Config);
+        return new GpuQsaKvLayer(_b.Device, _layer, capacity, _b.Config, _b);
     }
 
     /// <summary>Records the indexer for the batch after its K/V were stored: the raw keys of the <paramref name="n"/>

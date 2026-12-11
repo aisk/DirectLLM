@@ -450,6 +450,42 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         }
     }
 
+    private long _kvHeld;
+
+    /// <summary>When the expert cache lends the KV its VRAM: the VRAM the growable KV layers and the cache share (the
+    /// plan's KV at the start, its spare and the cache); 0 = no share, only the DXGI budget. A KV layer that would
+    /// cross it first takes pages from the cache (<see cref="Model.KvCache.Reserve"/>), and the cache grows back only
+    /// within it.</summary>
+    public ulong KvShareBytes { get; set; }
+
+    /// <summary>The bytes the other side of <see cref="KvShareBytes"/> (the expert cache) holds now.</summary>
+    public Func<ulong>? KvShareOthers { get; set; }
+
+    /// <summary>Bytes the growable KV layers hold (<see cref="TakeKv"/> less <see cref="GiveKv"/>).</summary>
+    public ulong KvHeldBytes => (ulong)Interlocked.Read(ref _kvHeld);
+
+    /// <summary>Whether <paramref name="bytes"/> more fit in <see cref="KvShareBytes"/>.</summary>
+    public bool KvShareFits(ulong bytes) =>
+        KvShareBytes == 0 || KvHeldBytes + (KvShareOthers?.Invoke() ?? 0) + bytes <= KvShareBytes;
+
+    /// <summary>A growable KV layer allocates <paramref name="bytes"/>: checks <see cref="KvShareBytes"/> and the
+    /// budget (<see cref="CheckKvBudget"/>), then counts them.</summary>
+    public void TakeKv(ulong bytes)
+    {
+        if (!KvShareFits(bytes))
+        {
+            throw new OutOfVideoMemoryException(
+                $"the KV cache needs {bytes >> 20} MiB more than the plan leaves it next to the expert cache " +
+                $"({KvHeldBytes >> 20} MiB of KV, {(KvShareOthers?.Invoke() ?? 0) >> 20} MiB of cache, " +
+                $"{KvShareBytes >> 20} MiB together)");
+        }
+        CheckKvBudget(bytes);
+        Interlocked.Add(ref _kvHeld, (long)bytes);
+    }
+
+    /// <summary>A growable KV layer released <paramref name="bytes"/> it took.</summary>
+    public void GiveKv(ulong bytes) => Interlocked.Add(ref _kvHeld, -(long)bytes);
+
     /// <summary>Throws <see cref="OutOfVideoMemoryException"/> when <paramref name="bytes"/> more (one layer of a
     /// new session's KV cache) would push video memory usage over the budget: the plan reserves KV for
     /// <see cref="GpuModel.Options.Sessions"/> sessions, and Windows would silently move resources to system

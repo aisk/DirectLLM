@@ -236,7 +236,8 @@ public sealed class MemoryGovernor : IDisposable
         {
             GrowState g = _grow[item];
             ulong bytes = item.GrowBytes;
-            if (bytes == 0 || item.LiveUnits >= item.Units)
+            if (bytes == 0 || item.LiveUnits >= item.Units ||
+                (item.Tier == MemoryTier.Vram && VramFits is { } fits && !fits(bytes)))
             {
                 continue;
             }
@@ -298,6 +299,47 @@ public sealed class MemoryGovernor : IDisposable
             Act(MemoryEventKind.Warning, null, c, $"{Gib(c)} of high-priority buffers (dense weights, KV) are in system memory{Others(s)}; " +
                 "the expert cache cannot absorb it");
         }
+    }
+
+    /// <summary>Whether <c>bytes</c> more VRAM stay within what the plan gave the model (null: no limit but the
+    /// policy's). A grown KV cache holds VRAM the plan lent it from the expert cache, so the cache does not grow back
+    /// into it (<see cref="GrowBack"/> returns it when the KV cache shrinks).</summary>
+    public Func<ulong, bool>? VramFits { get; set; }
+
+    /// <summary>A KV cache gave back VRAM it had taken from the elastic items (<see cref="Release"/>): grows the VRAM
+    /// items back, a unit at a time while <see cref="VramFits"/> holds, without the quiet period and dead band of a
+    /// grow into memory another program may want (this memory was ours). Returns the bytes added.</summary>
+    public ulong GrowBack(string reason)
+    {
+        ulong added = 0;
+        foreach (IElasticMemory item in _items)
+        {
+            if (item.Tier != MemoryTier.Vram)
+            {
+                continue;
+            }
+            while (item.GrowBytes is var bytes and > 0 && item.LiveUnits < item.Units &&
+                   (VramFits is not { } fits || fits(bytes)))
+            {
+                ElasticGrow r = item.Grow();
+                if (r.Bytes == 0)
+                {
+                    FailedGrows++;
+                    Act(MemoryEventKind.GrowFailed, item, 0, $"could not grow {item.Name} back ({r.Failure})");
+                    break;
+                }
+                added += r.Bytes;
+                UnitsGrown += r.Count;
+                BytesGrown += r.Bytes;
+                Act(MemoryEventKind.Grow, item, r.Bytes, $"grew {item.Name} back by {Gib(r.Bytes)} ({reason}); " +
+                    $"{item.LiveUnits}/{item.Units} {Unit(item)}s");
+            }
+        }
+        if (added > 0)
+        {
+            _best = _probe.Sample();
+        }
+        return added;
     }
 
     /// <summary>Releases elastic VRAM for an allocation that failed (a new session's KV): up to

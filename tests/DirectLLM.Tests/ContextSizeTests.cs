@@ -83,6 +83,47 @@ public class ContextSizeTests
         Assert.Contains($"{ctx * 2} full", why); // the estimate that stopped the next doubling
     }
 
+    /// <summary>KV grows on demand: with an expert cache the plan reserves the KV of 4096 positions and the cache holds
+    /// the rest until the context fills, so an empty session decodes as fast as the plan for 4096 does, and with the
+    /// context full the cache keeps (within a few slots) what a plan that reserved the whole KV gave it.</summary>
+    [Fact]
+    public void TheExpertCacheLendsTheKvItsVramUntilTheContextFills()
+    {
+        ModelInventory inv = Moe30B();
+        HardwareInfo hw = Machine(14, 32);
+        PlacementPlan at4k = PlacementSolver.Solve(inv, hw, Opts with { ContextSize = 4096 });
+        PlacementPlan at16k = PlacementSolver.Solve(inv, hw, Opts with { ContextSize = 16384 });
+        Assert.Equal(ExpertMode.Cache, at16k.ExpertMode);
+        Assert.False(at4k.KvLendsToCache);
+        Assert.True(at16k.KvLendsToCache);
+        Assert.Equal(at16k.KvStartBytes, at16k.KvBytes);
+        Assert.Equal(at4k.KvBytes, at16k.KvStartBytes);
+        Assert.True(at16k.KvFullBytes > 3 * at16k.KvStartBytes);
+        // The start: the 4096 plan's slots, less the larger scratch of a longer context.
+        Assert.True(at16k.ExpertSlots >= at4k.ExpertSlots - 8, $"{at16k.ExpertSlots} slots at the start, {at4k.ExpertSlots} for 4096");
+        Assert.InRange(at16k.EstimatedEmptyTokensPerSecond, 0.98 * at4k.EstimatedEmptyTokensPerSecond, double.MaxValue);
+        // Full: the slots the KV leaves, to within a page boundary of a few slots, never more than the plan has.
+        long fullKv = (long)(at16k.KvFullBytes - at16k.KvStartBytes);
+        int left = at16k.ExpertSlots - (int)((fullKv + (long)at16k.ExpertSlotBytes - 1) / (long)at16k.ExpertSlotBytes);
+        Assert.InRange(at16k.ExpertSlotsFull, left - ExpertPages.MaxPages, at16k.ExpertSlots - 1);
+        Assert.True(at16k.EstimatedFullTokensPerSecond < at16k.EstimatedEmptyTokensPerSecond);
+        string text = at16k.Describe();
+        Assert.Contains($"at the start (4096 tokens)", text);
+        Assert.Contains($"{at16k.ExpertSlots} slots at the start, {at16k.ExpertSlotsFull} with the context full", text);
+    }
+
+    [Theory]
+    [InlineData(1000, 1100, 900)]
+    [InlineData(3000, 1000, 2000)]
+    [InlineData(5379, 1024, 4300)]
+    public void LendingPagesEndWhereTheFullContextLeavesTheCache(int slots, int maxPerPage, int kept)
+    {
+        int page = PlacementSolver.LendingPageSlots(slots, maxPerPage, kept);
+        Assert.InRange(page, 1, maxPerPage);
+        Assert.True((slots + page - 1) / page <= ExpertPages.MaxPages);
+        Assert.True(kept % page < ExpertPages.MaxPages, $"{kept} slots kept in pages of {page}");
+    }
+
     /// <summary>A model that keeps little KV per token (one KV head in 8 layers, 4 KiB a token against 3.2 GiB of
     /// weights) decodes nearly as fast with a full 128K cache: auto grows to the ceiling, below the trained length,
     /// and says so. The same model with Qwen3-8B's KV per token stops far below it.</summary>
