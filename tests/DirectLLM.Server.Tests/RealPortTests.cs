@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using DirectLLM.Hosting;
 using DirectLLM.Server.Tests.Fakes;
 using static DirectLLM.Server.Tests.ApiTestSupport;
@@ -104,6 +105,67 @@ public class RealPortTests
         Assert.Null(server.Endpoint);
         Assert.True(IsFree(second));
         Assert.True(changes >= 3);
+    }
+
+    [Fact]
+    public async Task PortZeroReportsTheBoundPortAndServesOnIt()
+    {
+        await using EngineHost host = TinyHost();
+        await host.UseAsync(Path.Combine(Path.GetTempPath(), "tiny.gguf"));
+        await using var server = new HostedServer(host);
+        var logs = new List<string>();
+
+        Assert.True(await server.StartAsync(0, apiKey: null, logs.Add), server.Error);
+        Assert.NotEqual(0, server.Port);
+        Assert.Equal($"http://127.0.0.1:{server.Port}/v1", server.Endpoint);
+        Assert.Contains($"Serving on {server.Endpoint}", logs);
+        Assert.False(IsFree(server.Port));
+
+        // The reported endpoint serves.
+        using (var client = new HttpClient { BaseAddress = new Uri(server.Endpoint + "/"), Timeout = TimeSpan.FromSeconds(60) })
+        {
+            using HttpResponseMessage res = await client.GetAsync("models");
+            res.EnsureSuccessStatusCode();
+            JsonNode models = JsonNode.Parse(await res.Content.ReadAsStringAsync())!;
+            Assert.Equal("list", (string?)models["object"]);
+            JsonNode tokens = await PostOk(client, "tokenize", new { content = "hi" });
+            Assert.Equal(2, tokens["tokens"]!.AsArray().Count);
+        }
+
+        int bound = server.Port;
+        await server.StopAsync();
+        Assert.True(IsFree(bound));
+    }
+
+    /// <summary><c>dllm serve --port 0</c>'s path: <see cref="DirectLlmServer.RunAsync"/> prints the bound port.</summary>
+    [Fact]
+    public async Task ServeOnPortZeroPrintsTheBoundEndpoint()
+    {
+        await using EngineHost host = TinyHost();
+        await host.UseAsync(Path.Combine(Path.GetTempPath(), "tiny.gguf"));
+        var serving = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new DirectLlmServer(host, host.Queue, new DirectLlmServerOptions
+        {
+            Host = "127.0.0.1", Port = 0, ModelAlias = "tiny",
+            Log = line => { if (line.StartsWith("Serving", StringComparison.Ordinal)) serving.TrySetResult(line); },
+        });
+        using var cts = new CancellationTokenSource();
+        Task run = server.RunAsync(cts.Token);
+        try
+        {
+            string line = await serving.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Match m = Regex.Match(line, @"^Serving tiny on http://127\.0\.0\.1:(\d+) ");
+            Assert.True(m.Success, line);
+            int port = int.Parse(m.Groups[1].Value);
+            Assert.NotEqual(0, port);
+            using HttpClient client = Client(port);
+            Assert.Equal("unloaded", (string?)(await Health(client))["status"]);
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await run;
+        }
     }
 
     [Fact]

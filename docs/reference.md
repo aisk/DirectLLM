@@ -238,7 +238,7 @@ The options say what to run and within what limits; `LoadSettings` (`DirectLLM.H
 
 | Option | Meaning |
 |---|---|
-| `--host ADDR`, `--port N` | Bind address (default 127.0.0.1) and port (default 8080). |
+| `--host ADDR`, `--port N` | Bind address (default 127.0.0.1) and port (default 8080; 0 binds any free port and prints the one bound). |
 | `--api-key KEY` | Require this bearer token on every endpoint except `/health` (or set `DLLM_API_KEY`). |
 | `--allowed-host H` | Also accept this Host header (repeatable; `*` disables the check). |
 | `--max-queue N` | Requests that may wait before a 503 (default 16). |

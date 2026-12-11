@@ -95,6 +95,20 @@ public class SettingsViewModelTests
     }
 
     [Fact]
+    public async Task PortZeroShowsTheBoundPort()
+    {
+        using var dir = new TempDir();
+        var (settings, shell, _, _, clipboard, _, _) = Make(dir);
+        shell.Settings.Port = 0;
+        Assert.Equal("http://127.0.0.1:0/v1", settings.Server.Endpoint);
+        await settings.Server.StartCommand.ExecuteAsync(null);
+        Assert.Equal($"Listening on 127.0.0.1:{FakeServer.BoundForAny}", settings.Server.StatusText);
+        Assert.Equal($"http://127.0.0.1:{FakeServer.BoundForAny}/v1", settings.Server.Endpoint);
+        settings.Server.CopyEndpointCommand.Execute(null);
+        Assert.Equal($"http://127.0.0.1:{FakeServer.BoundForAny}/v1", clipboard.Text);
+    }
+
+    [Fact]
     public async Task SaveValidatesAndStores()
     {
         using var dir = new TempDir();

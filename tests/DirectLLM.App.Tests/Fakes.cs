@@ -247,6 +247,9 @@ internal sealed class FakeServer : IServerControl
 
     public int Starts { get; private set; }
 
+    /// <summary>The port a start on port 0 binds.</summary>
+    public const int BoundForAny = 49152;
+
     public Task<bool> StartAsync(int port, string? apiKey, Action<string>? log = null)
     {
         Starts++;
@@ -258,7 +261,7 @@ internal sealed class FakeServer : IServerControl
             return Task.FromResult(false);
         }
         IsRunning = true;
-        Port = port;
+        Port = port == 0 ? BoundForAny : port; // like Kestrel, port 0 binds a free port the system picks
         ApiKey = apiKey;
         Error = null;
         Changed?.Invoke();
