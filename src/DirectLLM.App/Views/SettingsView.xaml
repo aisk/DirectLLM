@@ -166,16 +166,6 @@
                 </StackPanel>
             </Border>
 
-            <!-- Logs: local only. -->
-            <TextBlock Text="Logs" Style="{StaticResource Group}" />
-            <Border Style="{StaticResource Card}">
-                <StackPanel Orientation="Horizontal" Spacing="12">
-                    <Button Content="Open logs folder" Command="{x:Bind Settings.OpenLogFolderCommand}" IsEnabled="{x:Bind Settings.HasLogFolder}" />
-                    <TextBlock Text="Errors, model loads and crash records are kept in a log on this PC. Nothing is sent anywhere."
-                               Style="{StaticResource Hint}" />
-                </StackPanel>
-            </Border>
-
             <InfoBar Severity="Error" IsOpen="{x:Bind Settings.HasError, Mode=OneWay}" IsClosable="False" Message="{x:Bind Settings.Error, Mode=OneWay}" Margin="0,12,0,0" />
             <InfoBar Severity="Success" IsOpen="{x:Bind Settings.HasMessage, Mode=OneWay}" IsClosable="False" Message="{x:Bind Settings.Message, Mode=OneWay}">
                 <InfoBar.ActionButton>
@@ -186,9 +176,29 @@
                 <Button Content="Save" Command="{x:Bind Settings.SaveCommand}" Style="{StaticResource AccentButtonStyle}" MinWidth="100" />
                 <Button Content="Cancel" Click="Cancel_Click" MinWidth="100" />
             </StackPanel>
-            <TextBlock Text="DirectLLM runs models on this PC. Conversations and settings stay on this computer; the only outbound requests are model downloads."
-                       Style="{StaticResource Hint}" Margin="0,16,0,0" />
-            <TextBlock Text="{x:Bind Settings.VersionText}" Style="{StaticResource Hint}" IsTextSelectionEnabled="True" Margin="0,4,0,0" />
+
+            <!-- About: the version, the license, the notices, privacy and the local logs (nothing is sent anywhere). -->
+            <TextBlock x:Name="AboutGroup" Text="About" Style="{StaticResource Group}" />
+            <Border Style="{StaticResource Card}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="{x:Bind Settings.VersionText}" Style="{StaticResource BodyStrongTextBlockStyle}" IsTextSelectionEnabled="True" />
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="License" Style="{StaticResource Label}" />
+                        <TextBlock Text="{x:Bind Settings.LicenseText}" VerticalAlignment="Center" IsTextSelectionEnabled="True" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="Third-party software" Style="{StaticResource Label}" />
+                        <HyperlinkButton Content="Third-party notices" Command="{x:Bind Settings.OpenNoticesCommand}" Padding="0" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="Logs" Style="{StaticResource Label}" />
+                        <Button Content="Open logs folder" Command="{x:Bind Settings.OpenLogFolderCommand}" IsEnabled="{x:Bind Settings.HasLogFolder}" />
+                        <TextBlock Text="Errors, model loads and crash records, kept on this PC." Style="{StaticResource Hint}" />
+                    </StackPanel>
+                    <TextBlock Text="DirectLLM runs models on this PC. Conversations, settings and logs stay on this computer; there is no telemetry, and the only outbound requests are model downloads."
+                               Style="{StaticResource Hint}" />
+                </StackPanel>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

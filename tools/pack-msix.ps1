@@ -22,6 +22,9 @@ afterwards with: Get-AppxPackage DirectLLM.App | Remove-AppxPackage
 The package version is the VersionPrefix of Directory.Build.props with a fourth part 0 (the Store requires it):
 the script writes it into Package.appxmanifest for the build and puts the file back afterwards.
 
+The script fails if the package lacks LICENSE, THIRD-PARTY-NOTICES.md or the licenses folder (the license and notice
+files of the bundled Microsoft binaries), which Directory.Build.targets adds to the app's output.
+
 The MSIX build writes into the same bin folder as the development build; run `dotnet build -c Release` afterwards
 to get the unpackaged build back.
 
@@ -93,6 +96,21 @@ try {
 }
 $msix = Get-ChildItem $out -Recurse -Filter *.msix | Sort-Object LastWriteTime | Select-Object -Last 1
 "package: $($msix.FullName) ($([math]::Round($msix.Length / 1MB)) MB)"
+
+# The license and the third-party notices must be in the package (Directory.Build.targets adds them as Content).
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::OpenRead($msix.FullName)
+try {
+    $entries = $zip.Entries | ForEach-Object { [Uri]::UnescapeDataString($_.FullName) }
+} finally {
+    $zip.Dispose()
+}
+$required = @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'licenses/DirectML-LICENSE.txt', 'licenses/DirectML-NOTICE.txt', 'licenses/dxil-LICENSE.txt',
+    'licenses/dxcompiler-LICENSE.txt', 'licenses/WindowsAppSDK-LICENSE.txt', 'licenses/WindowsAppSDK-NOTICE.txt',
+    'licenses/WinUI-NOTICE.txt', 'licenses/WebView2-LICENSE.txt', 'licenses/WebView2-NOTICE.txt')
+$missing = @($required | Where-Object { $entries -notcontains $_ })
+if ($missing) { throw "the package lacks: $($missing -join ', ')" }
+"license and notices: $($required.Count) files in the package"
 if ($TestSign) {
     # signtool from the Windows SDK build tools package the packaging targets restored (the newest version).
     $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }

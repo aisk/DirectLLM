@@ -195,6 +195,10 @@ internal sealed class FakeDialogs : IDialogs
 
     public void OpenFolder(string path) => OpenedFolders.Add(path);
 
+    public List<string> OpenedFiles { get; } = [];
+
+    public void OpenFile(string path) => OpenedFiles.Add(path);
+
     /// <summary>Runs while the catalog browser is "open" (the test drives it), then it closes.</summary>
     public Func<CatalogBrowserViewModel, Task>? OnCatalog { get; set; }
 

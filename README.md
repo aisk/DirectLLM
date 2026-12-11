@@ -134,3 +134,7 @@ The engine is tuned on one PC (an RX 6800), and numbers from other hardware are 
 - An engine serves several sessions, but runs one forward pass at a time; the server answers one request at a time.
 - Images only for Qwen3.5 and Qwen4; no video or audio.
 - Tuned on one GPU (an RX 6800); see above for how to help.
+
+## License
+
+BSD 3-Clause, see [`LICENSE`](LICENSE); the bundled third-party components and their licenses are listed in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).

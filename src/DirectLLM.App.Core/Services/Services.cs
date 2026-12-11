@@ -89,6 +89,9 @@ public interface IDialogs
     /// <summary>Opens a folder in File Explorer.</summary>
     void OpenFolder(string path);
 
+    /// <summary>Opens a file in the program Windows associates with it (or asks which one), or a URL in the browser.</summary>
+    void OpenFile(string path);
+
     /// <summary>The catalog browser (All models) until the user closes it or <see cref="CatalogBrowserViewModel"/>
     /// asks to close.</summary>
     Task ShowCatalogAsync(CatalogBrowserViewModel catalog);

@@ -22,6 +22,8 @@
     <!-- The one language of v1; stops the XAML toolchain from copying satellite folders for every locale. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <DefaultLanguage>en-US</DefaultLanguage>
+    <!-- LICENSE, THIRD-PARTY-NOTICES.md and licenses\ in the output and the package (Directory.Build.targets). -->
+    <ShipNotices>true</ShipNotices>
   </PropertyGroup>
 
   <!--

@@ -249,7 +249,7 @@ public partial class App : Application
         }
         if (a.Settings)
         {
-            window.ShowSettings();
+            window.ShowSettings(about: a.About);
         }
         if (a.Send is not null)
         {

@@ -134,3 +134,7 @@ Windows 应用会随其他项目一起构建，用 `dotnet run --project src/Dir
 - 一个引擎可以有多个会话，但同一时间只跑一次前向计算；服务端一次只处理一个请求。
 - 图像输入仅限 Qwen3.5 和 Qwen4，不支持视频和音频。
 - 目前只在一块显卡（RX 6800）上调优过，欢迎按上文的方式贡献数据。
+
+## 许可证
+
+BSD 3-Clause，见 [`LICENSE`](LICENSE)；随附的第三方组件及其许可证列在 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
