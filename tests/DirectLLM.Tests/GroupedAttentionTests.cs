@@ -1,0 +1,75 @@
+using DirectLLM.Gpu;
+using DirectLLM.Runtime;
+using Xunit.Abstractions;
+
+namespace DirectLLM.Tests;
+
+/// <summary>The GPU's grouped attention kernel (attn_group.hlsl) end to end, past 256 keys, on the synthetic model of
+/// its shape (<see cref="SyntheticModels.Qwen3Grouped"/>; the small downloaded models all take the per-head kernel):
+/// prefill batches and decode steps (each chunks the key range its own way) give the logits of the per-head kernel
+/// (attn.hlsl) on the same engine, and of the CPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class GroupedAttentionTests(GpuFixture gpu, ITestOutputHelper output)
+{
+    private const int Prefill = 320, Decode = 24;
+
+    private static EngineOptions Options(ComputeDevice device) => new()
+    {
+        Context = 512,
+        Device = device,
+        Log = _ => { },
+        // The own kernels only: DirectML would take the long prefill batches.
+        Tuning = new TuningOptions { PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off },
+    };
+
+    /// <summary>The logits of the prompt's positions from 256 keys on (prefill batches of 64), then of
+    /// <see cref="Decode"/> decode steps.</summary>
+    private static float[] Run(Engine engine, int[] tokens)
+    {
+        int vocab = engine.Config.VocabSize;
+        using Session s = engine.CreateSession();
+        float[] prompt = s.EvalAll(tokens.AsSpan(0, Prefill));
+        var logits = new List<float>(prompt.AsSpan(256 * vocab).ToArray());
+        for (int i = Prefill; i < tokens.Length; i++)
+        {
+            logits.AddRange(s.Eval(tokens.AsSpan(i, 1)));
+        }
+        return [.. logits];
+    }
+
+    [SkippableFact]
+    public void GroupedKernelMatchesPerHeadAndCpuPast256Keys()
+    {
+        gpu.Require();
+        string path = SyntheticModels.Qwen3Grouped;
+        var rng = new Random(256);
+        int[] tokens = Enumerable.Range(0, Prefill + Decode).Select(_ => rng.Next(256)).ToArray();
+
+        using Engine engine = Engine.Load(path, Options(ComputeDevice.Gpu));
+        Assert.Equal(ComputeDevice.Gpu, engine.Backend);
+        Assert.Equal(engine.Config.LayerCount, engine.Placement!.GpuLayers);
+        Assert.Equal((8, 2, 128), (engine.Config.HeadCount, engine.Config.HeadCountKv, engine.Config.HeadDim));
+        GpuKernels kernels = engine.Model.Owned.OfType<GpuBackend>().Single().Kernels;
+        Assert.True(kernels.UsesGroupedAttention(8, 2, 128));
+        float[] grouped = Run(engine, tokens);
+        kernels.GroupedAttention = false;
+        float[] perHead = Run(engine, tokens);
+        kernels.GroupedAttention = true;
+
+        float[] cpu;
+        using (Engine c = Engine.Load(path, Options(ComputeDevice.Cpu)))
+        {
+            cpu = Run(c, tokens);
+        }
+        Assert.All(grouped, v => Assert.True(float.IsFinite(v)));
+        double kernelsErr = QuantRandom.RmsRelError(grouped, perHead);
+        double groupedErr = QuantRandom.RmsRelError(grouped, cpu), perHeadErr = QuantRandom.RmsRelError(perHead, cpu);
+        output.WriteLine($"rms rel err: grouped vs per-head {kernelsErr:E2}, grouped vs CPU {groupedErr:E2}, " +
+            $"per-head vs CPU {perHeadErr:E2}");
+        // The two kernels differ only in their order of summation.
+        Assert.True(kernelsErr < 1e-4, $"grouped vs per-head: {kernelsErr}");
+        // The CPU quantizes activations to Q8_K, the GPU does not (SyntheticModelGpuTests: 2e-2 to 4e-2).
+        Assert.True(groupedErr < 8e-2, $"grouped vs CPU: {groupedErr}");
+    }
+}
