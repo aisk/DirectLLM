@@ -26,7 +26,7 @@
             </Grid>
         </DataTemplate>
         <ItemsPanelTemplate x:Key="ThumbnailPanel">
-            <StackPanel Orientation="Horizontal" Spacing="6" />
+            <controls:WrapPanel HorizontalSpacing="6" VerticalSpacing="6" />
         </ItemsPanelTemplate>
     </UserControl.Resources>
 
@@ -59,11 +59,15 @@
                                 <Expander Visibility="{x:Bind HasReasoning, Mode=OneWay}" IsExpanded="False"
                                           HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
                                     <Expander.Header>
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
                                             <FontIcon Glyph="&#xE82F;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <TextBlock Text="{x:Bind ReasoningHeader, Mode=OneWay}"
+                                            <TextBlock Grid.Column="1" Text="{x:Bind ReasoningHeader, Mode=OneWay}" TextTrimming="CharacterEllipsis"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        </StackPanel>
+                                        </Grid>
                                     </Expander.Header>
                                     <TextBlock Text="{x:Bind Reasoning, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -74,11 +78,16 @@
                                         <DataTemplate x:DataType="vm:ToolLineViewModel">
                                             <Expander IsExpanded="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,0,0,4">
                                                 <Expander.Header>
-                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Grid ColumnSpacing="8">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
                                                         <FontIcon Glyph="&#xE90F;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                                        <TextBlock Text="{x:Bind Header, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                                        <TextBlock Grid.Column="1" Text="{x:Bind Header, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                                                   ToolTipService.ToolTip="{x:Bind Header, Mode=OneWay}"
                                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                                    </StackPanel>
+                                                    </Grid>
                                                 </Expander.Header>
                                                 <TextBlock Text="{x:Bind Detail, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -86,28 +95,37 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                                <StackPanel Orientation="Horizontal" Spacing="8" Visibility="{x:Bind HasProgress, Mode=OneWay}">
+                                <Grid ColumnSpacing="8" Visibility="{x:Bind HasProgress, Mode=OneWay}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
                                     <ProgressRing Width="16" Height="16" IsActive="{x:Bind HasProgress, Mode=OneWay}" />
-                                    <TextBlock Text="{x:Bind Progress, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                </StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Progress, Mode=OneWay}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
                                 <controls:MarkdownView Markdown="{x:Bind Text, Mode=OneWay}" Visibility="{x:Bind HasText, Mode=OneWay}" />
-                                <StackPanel Orientation="Horizontal" Spacing="8" Visibility="{x:Bind HasStats, Mode=OneWay}">
+                                <Grid ColumnSpacing="8" Visibility="{x:Bind HasStats, Mode=OneWay}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
                                     <Button Click="CopyAnswer_Click" Tag="{x:Bind}" Padding="6,2" Background="Transparent" BorderThickness="0"
                                             ToolTipService.ToolTip="Copy the answer" AutomationProperties.Name="Copy the answer">
                                         <FontIcon Glyph="&#xE8C8;" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                     </Button>
-                                    <TextBlock Text="{x:Bind Stats, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Stats, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                                </StackPanel>
+                                </Grid>
                                 <InfoBar Severity="Error" IsOpen="{x:Bind HasError, Mode=OneWay}" IsClosable="False"
                                          Title="The answer failed" Message="{x:Bind Error, Mode=OneWay}">
                                     <InfoBar.Content>
-                                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,12">
+                                        <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8" Margin="0,0,0,12">
                                             <Button Content="{x:Bind MmprojDownloadText, Mode=OneWay}" Click="DownloadMmproj_Click" Tag="{x:Bind}"
                                                     Style="{StaticResource AccentButtonStyle}" Visibility="{x:Bind CanDownloadMmproj, Mode=OneWay}" />
                                             <Button Content="Choose the mmproj file…" Click="ChooseMmproj_Click" Tag="{x:Bind}"
                                                     Visibility="{x:Bind CanChooseMmproj, Mode=OneWay}" />
-                                        </StackPanel>
+                                        </controls:WrapPanel>
                                     </InfoBar.Content>
                                 </InfoBar>
                             </StackPanel>

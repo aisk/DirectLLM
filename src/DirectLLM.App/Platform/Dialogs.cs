@@ -69,6 +69,21 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
         }
     }
 
+    // A dialog's border, padding and the space kept around it in the window.
+    private const double DialogChrome = 72;
+
+    /// <summary>Makes <paramref name="content"/> <paramref name="preferred"/> wide where the window allows, and as wide
+    /// as fits in a smaller window, so the dialog never runs past the window's edges.</summary>
+    private void FitWidth(ContentDialog dialog, FrameworkElement content, double preferred)
+    {
+        XamlRoot root = Root;
+        void Fit() => content.Width = Math.Max(240, Math.Min(preferred, root.Size.Width - DialogChrome));
+        void Changed(XamlRoot sender, XamlRootChangedEventArgs e) => Fit();
+        Fit();
+        root.Changed += Changed;
+        dialog.Closed += (_, _) => root.Changed -= Changed;
+    }
+
     public async Task<bool> ConfirmAsync(string title, string message, string primary)
     {
         var dialog = new ContentDialog
@@ -98,14 +113,16 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
 
     public async Task ShowCatalogAsync(CatalogBrowserViewModel catalog)
     {
+        var view = new Views.CatalogBrowserView(catalog);
         var dialog = new ContentDialog
         {
             Title = "All models",
-            Content = new Views.CatalogBrowserView(catalog),
+            Content = view,
             CloseButtonText = "Close",
             DefaultButton = ContentDialogButton.Close,
         };
         dialog.Resources["ContentDialogMaxWidth"] = 960.0;
+        FitWidth(dialog, view, 900);
         void Close() => dialog.DispatcherQueue.TryEnqueue(dialog.Hide);
         catalog.CloseRequested += Close;
         try
@@ -120,14 +137,16 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
 
     public async Task ShowAddModelAsync(AddModelViewModel add)
     {
+        var view = new Views.AddModelView(add);
         var dialog = new ContentDialog
         {
             Title = "Add from Hugging Face",
-            Content = new Views.AddModelView(add),
+            Content = view,
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.None,
         };
         dialog.Resources["ContentDialogMaxWidth"] = 720.0;
+        FitWidth(dialog, view, 620);
         void Close() => dialog.DispatcherQueue.TryEnqueue(dialog.Hide);
         add.CloseRequested += Close;
         try

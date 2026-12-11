@@ -37,8 +37,9 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
-        (int w, int h) = app.Arguments.Size ?? (1100, 760);
         double scale = GetDpiScale();
+        SetMinimumSize(scale);
+        (int w, int h) = app.Arguments.Size ?? (1100, 760);
         AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(w * scale), (int)(h * scale)));
         Controls.MarkdownView.OpenLink = async uri =>
         {
@@ -77,7 +78,28 @@ public sealed partial class MainWindow : Window
             _closed = true;
             _statusTimer.Stop();
         };
-        Root.Loaded += (_, _) => _loaded.TrySetResult();
+        Root.Loaded += (_, _) =>
+        {
+            // The minimum is in physical pixels: follow the window to a monitor of another scale.
+            Root.XamlRoot.Changed += (_, _) => SetMinimumSize(Root.XamlRoot.RasterizationScale);
+            _loaded.TrySetResult();
+        };
+    }
+
+    /// <summary>The smallest window the layout is made for, in device-independent pixels: the side pane, a
+    /// conversation with its input row and the status bar all fit without clipping.</summary>
+    private const int MinimumWidth = 800, MinimumHeight = 560;
+
+    private double _minimumScale;
+
+    private void SetMinimumSize(double scale)
+    {
+        if (!_closed && scale != _minimumScale && AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            _minimumScale = scale;
+            presenter.PreferredMinimumWidth = (int)Math.Ceiling(MinimumWidth * scale);
+            presenter.PreferredMinimumHeight = (int)Math.Ceiling(MinimumHeight * scale);
+        }
     }
 
     private readonly TaskCompletionSource _loaded = new();
