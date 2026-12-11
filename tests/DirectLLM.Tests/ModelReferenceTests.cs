@@ -82,11 +82,12 @@ public sealed class ModelReferenceTests : IDisposable
     [Fact]
     public void ResolvesCatalogIdsAndRepositoriesInTheLibrary()
     {
-        var library = new ModelLibrary(_dir);
+        var locations = new ModelLocations(_dir);
+        ModelLibrary library = locations.Library;
         Catalog catalog = Catalog.Embedded();
-        Assert.Equal(("model.gguf", null), ModelResolver.Resolve("model.gguf", catalog, library));
-        Assert.Equal(("unknown-id", null), ModelResolver.Resolve("unknown-id", catalog, library));
-        (string _, string? error) = ModelResolver.Resolve("qwen3-0.6b-q8_0", catalog, library);
+        Assert.Equal(("model.gguf", null), ModelResolver.Resolve("model.gguf", catalog, locations));
+        Assert.Equal(("unknown-id", null), ModelResolver.Resolve("unknown-id", catalog, locations));
+        (string _, string? error) = ModelResolver.Resolve("qwen3-0.6b-q8_0", catalog, locations);
         Assert.Contains("dllm pull qwen3-0.6b-q8_0", error);
         // A downloaded catalog file (the size is what counts as complete).
         CatalogEntry entry = catalog.Find("qwen3-0.6b-q8_0")!;
@@ -96,11 +97,72 @@ public sealed class ModelReferenceTests : IDisposable
         {
             f.SetLength(entry.Size);
         }
-        Assert.Equal((path, null), ModelResolver.Resolve("qwen3-0.6b-q8_0", catalog, library));
-        Assert.Equal((path, null), ModelResolver.Resolve("Qwen/Qwen3-0.6B-GGUF", catalog, library));
-        Assert.Equal((path, null), ModelResolver.Resolve("Qwen/Qwen3-0.6B-GGUF:Q8_0", catalog, library));
-        Assert.NotNull(ModelResolver.Resolve("Qwen/Qwen3-0.6B-GGUF:Q4_K_M", catalog, library).Error);
+        Assert.Equal((path, null), ModelResolver.Resolve("qwen3-0.6b-q8_0", catalog, locations));
+        Assert.Equal((path, null), ModelResolver.Resolve("Qwen/Qwen3-0.6B-GGUF", catalog, locations));
+        Assert.Equal((path, null), ModelResolver.Resolve("Qwen/Qwen3-0.6B-GGUF:Q8_0", catalog, locations));
+        Assert.NotNull(ModelResolver.Resolve("Qwen/Qwen3-0.6B-GGUF:Q4_K_M", catalog, locations).Error);
         Assert.Equal([path], library.Models());
         Assert.Equal(Path.Combine(_dir, "Qwen", "Qwen3-0.6B-GGUF"), Path.GetDirectoryName(path));
+    }
+
+    [Fact]
+    public void ResolvesNamesInTheOtherFolders()
+    {
+        // A flat folder of the user's (as d:\downloads) and an earlier download folder, beside an empty download folder.
+        string flat = Path.Combine(_dir, "flat");
+        string earlier = Path.Combine(_dir, "earlier");
+        var locations = new ModelLocations(Path.Combine(_dir, "root"), [flat, earlier, flat]);
+        Assert.Equal([flat, earlier], locations.Folders);
+        Catalog catalog = Catalog.Embedded();
+        CatalogEntry entry = catalog.Find("qwen3-0.6b-q8_0")!;
+        string copy = Create(Path.Combine(flat, Path.GetFileName(entry.Files[0].Path)), entry.Size);
+        string other = Create(Path.Combine(flat, "sub", "My-Model-Q4_K_M.gguf"), 10);
+        string pulled = Create(new ModelLibrary(earlier).Request("Qwen/Qwen3-8B-GGUF", "main",
+            [new DownloadFile("Qwen3-8B-Q8_0.gguf", 10, "")]).LocalPaths[0], 10);
+
+        Assert.Equal((copy, null), ModelResolver.Resolve("qwen3-0.6b-q8_0", catalog, locations)); // by name and size
+        Assert.Equal((copy, null), ModelResolver.Resolve(Path.GetFileName(copy), catalog, locations));
+        Assert.Equal((other, null), ModelResolver.Resolve("My-Model-Q4_K_M.gguf", catalog, locations));
+        Assert.Equal((other, null), ModelResolver.Resolve("my-model-q4_k_m", catalog, locations));
+        Assert.Equal((pulled, null), ModelResolver.Resolve("Qwen/Qwen3-8B-GGUF:Q8_0", catalog, locations));
+        Assert.Equal(("missing.gguf", null), ModelResolver.Resolve("missing.gguf", catalog, locations));
+
+        // Another size under the catalog's name is not the entry.
+        File.Delete(copy);
+        Create(copy, entry.Size - 1);
+        Assert.NotNull(ModelResolver.Resolve("qwen3-0.6b-q8_0", catalog, locations).Error);
+    }
+
+    [Fact]
+    public void LocationsComeFromTheFlagTheSharedFileAndTheEnvironment()
+    {
+        string file = Path.Combine(_dir, "models.json");
+        Assert.Null(ModelFoldersFile.Read(file));
+        ModelLocations none = ModelLocations.Load(configFile: file, environment: false);
+        Assert.Equal(Path.GetFullPath(ModelLocations.DefaultRoot), none.Root);
+        Assert.Empty(none.Folders);
+
+        new ModelFoldersFile { DownloadFolder = Path.Combine(_dir, "dl") }.WithFolder(@"D:\downloads").WithFolder(@"d:\Downloads")
+            .Write(file);
+        ModelLocations shared = ModelLocations.Load(configFile: file, environment: false);
+        Assert.Equal(Path.Combine(_dir, "dl"), shared.Root);
+        Assert.Equal([@"D:\downloads"], shared.Folders);
+        Assert.Equal([Path.Combine(_dir, "dl"), @"D:\downloads"], shared.All);
+
+        ModelLocations flag = ModelLocations.Load(Path.Combine(_dir, "flag"), [@"E:\models", @"D:\downloads\"], configFile: file, environment: false);
+        Assert.Equal(Path.Combine(_dir, "flag"), flag.Root);
+        Assert.Equal([@"E:\models", @"D:\downloads\"], flag.Folders);
+
+        Assert.Empty(ModelFoldersFile.Read(file)!.WithoutFolder(@"d:\downloads").Folders);
+        File.WriteAllText(file, "{ not json");
+        Assert.Null(ModelFoldersFile.Read(file));
+    }
+
+    private static string Create(string path, long size)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var f = File.Create(path);
+        f.SetLength(size);
+        return path;
     }
 }

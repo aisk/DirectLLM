@@ -2,6 +2,7 @@ using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
 using DirectLLM.App.ViewModels;
 using DirectLLM.Hosting;
+using DirectLLM.Models;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Memory;
 
@@ -84,7 +85,7 @@ public class SettingsViewModelTests
     {
         var host = new FakeEngineHost();
         var dialogs = new FakeDialogs();
-        var store = new SettingsStore(Path.Combine(dir.Path, "settings.json"));
+        var store = new SettingsStore(Path.Combine(dir.Path, "settings.json"), Path.Combine(dir.Path, "models.json"));
         var shell = new ShellViewModel(host, ImmediateDispatcher.Instance, dialogs, store);
         var server = new FakeServer();
         var clipboard = new FakeClipboard();
@@ -107,6 +108,19 @@ public class SettingsViewModelTests
         await settings.SaveCommand.ExecuteAsync(null);
         Assert.StartsWith("RAM limit", settings.Error);
         settings.RamLimit = "";
+        settings.Device = "npu";
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.StartsWith("Device", settings.Error);
+        settings.Device = "GPU:1";
+        settings.Threads = "none";
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.StartsWith("CPU threads", settings.Error);
+        settings.Threads = "6";
+        settings.DebugKeys = "no-such-key=1";
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.StartsWith("Debug keys", settings.Error);
+        settings.DebugKeys = "gpu-layers=3, experts=cpu";
+        settings.Speculative = "off";
         settings.Port = "80";
         await settings.SaveCommand.ExecuteAsync(null);
         Assert.StartsWith("Port", settings.Error);
@@ -117,15 +131,25 @@ public class SettingsViewModelTests
         Assert.Equal("Saved. The model loads with these settings.", settings.Message);
 
         AppSettings saved = store.Load();
-        Assert.Equal("32768", saved.Context);
-        Assert.Equal("8G", saved.VramLimit);
-        Assert.Null(saved.RamLimit);
+        Assert.Equal("32768", saved.Load.Context);
+        Assert.Equal("8G", saved.Load.VramLimit);
+        Assert.Null(saved.Load.RamLimit);
+        Assert.Equal("gpu:1", saved.Load.Device);
+        Assert.Equal(6, saved.Load.Threads);
+        Assert.Equal("off", saved.Load.Speculative);
+        Assert.Equal(["gpu-layers=3", "experts=cpu"], saved.Load.Debug);
+        Assert.Equal("32768", settings.Context);
+        Assert.Equal("8G", settings.VramLimit);
         Assert.Equal(8181, saved.Port);
         Assert.Equal("https://hf-mirror.example", saved.HuggingFaceEndpoint);
         EngineOptions options = saved.EngineOptionsFor("m.gguf");
         Assert.Equal(32768, options.Context.Value);
         Assert.Equal(8L << 30, options.VramLimit);
         Assert.Null(options.RamLimit);
+        Assert.Equal((ComputeDevice.Gpu, 1), (options.Device, options.AdapterIndex));
+        Assert.Equal(6, options.Threads);
+        Assert.Equal(3, options.Tuning.GpuLayers);
+        Assert.Equal(SpeculativeMode.Off, options.Speculative.Mode);
     }
 
     [Fact]
@@ -170,8 +194,12 @@ public class SettingsViewModelTests
         Assert.Equal([@"D:\downloads"], settings.ModelFolders);
         Assert.Equal([@"D:\downloads"], store.Load().ModelFolders);
         Assert.True(store.Load().ModelFoldersOffered);
-        Assert.Empty(shell.Settings.ScanFolders(@"D:\downloads"));
-        Assert.Equal([@"D:\downloads"], shell.Settings.ScanFolders(@"C:\models"));
+        // The folders are in the file dllm reads, not in settings.json.
+        Assert.Equal([@"D:\downloads"], ModelFoldersFile.Read(store.FoldersFile!)!.Folders);
+        Assert.DoesNotContain("\"modelFolders\"", File.ReadAllText(store.Path));
+        Assert.Equal([@"D:\downloads"], ModelLocations.Load(configFile: store.FoldersFile, environment: false).Folders);
+        Assert.Empty(shell.Settings.Locations(@"D:\downloads").Folders);
+        Assert.Equal([@"D:\downloads"], shell.Settings.Locations(@"C:\models").Folders);
         settings.RemoveModelFolderCommand.Execute(@"D:\downloads");
         Assert.Empty(store.Load().ModelFolders);
         Assert.Equal(3, changes);
@@ -237,12 +265,45 @@ public class SettingsViewModelTests
         using var dir = new TempDir();
         string path = dir.File("settings.json", """{ "modelInUse": "m.gguf", "context": null, "mmproj": null, "modelFolders": null }""");
         AppSettings s = new SettingsStore(path).Load();
-        Assert.Equal("auto", s.Context);
+        Assert.Null(s.Load.Context);
         Assert.Empty(s.ModelFolders);
         Assert.Empty(s.Mmproj);
         Assert.Equal(AppSettings.DefaultPort, s.Port);
         Assert.True(s.KeepInTray);
         Assert.True(s.EngineOptionsFor("m.gguf").Context.IsAuto);
+    }
+
+    [Fact]
+    public void TheFoldersMoveToTheSharedFileAndKeepItsOtherEdits()
+    {
+        using var dir = new TempDir();
+        string path = dir.File("settings.json", """{ "modelsFolder": "E:\\dl", "modelFolders": ["D:\\downloads"], "port": 8181 }""");
+        string shared = Path.Combine(dir.Path, "models.json");
+        var store = new SettingsStore(path, shared);
+        AppSettings s = store.Load();
+        Assert.Equal(@"E:\dl", s.ModelsFolder); // read from settings.json until the shared file exists
+        Assert.Equal([@"D:\downloads"], s.ModelFolders);
+        store.Save(s);
+        Assert.Equal(new ModelFoldersFile { DownloadFolder = @"E:\dl", Folders = [@"D:\downloads"] }, ModelFoldersFile.Read(shared));
+        Assert.DoesNotContain("modelsFolder", File.ReadAllText(path));
+
+        // dllm folders add while the app runs: an unrelated save keeps it, and the next start reads it.
+        ModelFoldersFile.Read(shared)!.WithFolder(@"F:\models").Write(shared);
+        s.Port = 8282;
+        store.Save(s);
+        AppSettings next = new SettingsStore(path, shared).Load();
+        Assert.Equal([@"D:\downloads", @"F:\models"], next.ModelFolders);
+        Assert.Equal(@"E:\dl", next.ModelsFolder);
+        Assert.Equal(8282, next.Port);
+    }
+
+    [Fact]
+    public void AnEditedLoadSettingFailsTheLoadWithItsMessage()
+    {
+        using var dir = new TempDir();
+        string path = dir.File("settings.json", """{ "load": { "context": "lots" } }""");
+        AppSettings s = new SettingsStore(path).Load();
+        Assert.Throws<ArgumentException>(() => s.EngineOptionsFor("m.gguf"));
     }
 }
 

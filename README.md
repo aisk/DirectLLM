@@ -96,7 +96,7 @@ set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 %DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI and Anthropic API server
 ```
 
-`dllm recommend` picks two models for this PC: the most capable one that still runs at 5 tok/s or more, and the best experience, at 25 tok/s or more without reading the disk while it writes. `dllm pull` saves models under `%USERPROFILE%\DirectLLM\models` (`--dir` for another folder; Ctrl+C pauses and the same command resumes), where `-m` finds them. Split GGUFs (`-00001-of-00003.gguf`) load from any shard.
+`dllm recommend` picks two models for this PC: the most capable one that still runs at 5 tok/s or more, and the best experience, at 25 tok/s or more without reading the disk while it writes. `dllm pull` saves models under `%USERPROFILE%\DirectLLM\models` (`--models-dir` for another folder; Ctrl+C pauses and the same command resumes), where `-m` finds them. Split GGUFs (`-00001-of-00003.gguf`) load from any shard.
 
 The server works with the official OpenAI clients:
 ```python

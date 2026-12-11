@@ -6,14 +6,10 @@ using DirectLLM.Runtime;
 
 namespace DirectLLM.Cli.Commands;
 
-/// <summary><c>dllm pull</c> and <c>dllm recommend</c>: the downloader and the recommender of DirectLLM.Models.</summary>
+/// <summary><c>dllm pull</c>, <c>list</c>, <c>folders</c> and <c>recommend</c>: the downloader, the model folders
+/// (<see cref="ModelLocations"/>) and the recommender of DirectLLM.Models.</summary>
 internal static class ModelCommands
 {
-    public static readonly Option<string?> Dir = new("--dir")
-    {
-        Description = $"Models folder (default: {ModelLibrary.DefaultRoot}); files go to <dir>\\<owner>\\<repo>",
-    };
-
     public static Command Pull()
     {
         var model = new Argument<string>("model")
@@ -25,12 +21,12 @@ internal static class ModelCommands
         var token = new Option<string?>("--token") { Description = $"Access token for gated repositories (default: {HuggingFaceClient.TokenVariable})" };
         var noMmproj = new Option<bool>("--no-mmproj") { Description = "Leave out the vision encoder (mmproj) a catalog model comes with" };
         var cmd = new Command("pull", "Download a model from Hugging Face: resumable, verified against its SHA-256")
-            { model, quant, Dir, endpoint, token, noMmproj };
+            { model, quant, endpoint, token, noMmproj };
         cmd.SetAction(async (r, ct) =>
         {
             try
             {
-                return await PullAsync(r.GetValue(model)!, r.GetValue(quant), r.GetValue(Dir), r.GetValue(endpoint),
+                return await PullAsync(r.GetValue(model)!, r.GetValue(quant), CliOptions.Locations(r).Library, r.GetValue(endpoint),
                     r.GetValue(token) ?? Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable),
                     !r.GetValue(noMmproj), ct);
             }
@@ -49,10 +45,9 @@ internal static class ModelCommands
         return cmd;
     }
 
-    private static async Task<int> PullAsync(string text, string? quant, string? dir, string? endpoint, string? token,
+    private static async Task<int> PullAsync(string text, string? quant, ModelLibrary library, string? endpoint, string? token,
         bool withMmproj, CancellationToken ct)
     {
-        var library = new ModelLibrary(dir);
         Catalog catalog = Catalog.Load(log: Console.Error.WriteLine);
         ModelReference reference = ModelReference.Parse(text)
             ?? throw new ArgumentException($"'{text}' is not a catalog id, owner/repo[:QUANT] or a Hugging Face URL");
@@ -151,38 +146,15 @@ internal static class ModelCommands
     public static Command Recommend()
     {
         var all = new Option<bool>("--all") { Description = "List every catalog entry, including those too slow here" };
-        var modelsDir = new Option<string[]>("--models-dir")
-        {
-            Description = $"Another folder that holds GGUF models, searched for catalog entries and other models " +
-                          $"(repeatable; also {LocalModels.PathVariable}, separated by ';')",
-            Arity = ArgumentArity.OneOrMore,
-            AllowMultipleArgumentsPerToken = false,
-        };
         var cmd = new Command("recommend", "Recommend models for this PC from the catalog, with estimated speeds")
-            { Dir, modelsDir, all, CliOptions.Threads };
+            { all, CliOptions.Threads };
         cmd.SetAction(r =>
         {
-            var library = new ModelLibrary(r.GetValue(Dir));
+            ModelLocations locations = CliOptions.Locations(r);
             Catalog catalog = Catalog.Load(log: Console.Error.WriteLine);
-            MachineSurvey survey = MachineSurvey.Probe(library.Root, r.GetValue(CliOptions.Threads));
-            string[] folders = [library.Root, .. r.GetValue(modelsDir) ?? [], .. LocalModels.FoldersFromEnvironment()];
-            IReadOnlyList<LocalModel> local = LocalModels.Scan(folders, catalog.Entries);
-            var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (CatalogEntry e in catalog.Entries)
-            {
-                DownloadRequest request = e.Request(library);
-                if (Downloader.IsDownloaded(request))
-                {
-                    installed[e.Id] = request.LocalPaths[0];
-                }
-            }
-            foreach (LocalModel m in local)
-            {
-                if (m.Entry is { } e)
-                {
-                    installed.TryAdd(e.Id, m.Path);
-                }
-            }
+            MachineSurvey survey = MachineSurvey.Probe(locations.Root, r.GetValue(CliOptions.Threads));
+            IReadOnlyList<LocalModel> local = locations.Scan(catalog);
+            IReadOnlyDictionary<string, string> installed = locations.Installed(catalog, local);
             Recommendation rec = Recommender.Recommend(catalog.Entries, survey, e => installed.ContainsKey(e.Id),
                 untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray());
             foreach (string line in Describe(survey, rec, r.GetValue(all), installed))
@@ -192,6 +164,91 @@ internal static class ModelCommands
             return 0;
         });
         return cmd;
+    }
+
+    /// <summary><c>dllm list</c>: the model folders and every model in them, with the catalog entry it is.</summary>
+    public static Command List()
+    {
+        var cmd = new Command("list", "List the models in the download folder and the other model folders");
+        cmd.SetAction(r =>
+        {
+            ModelLocations locations = CliOptions.Locations(r);
+            foreach (string line in DescribeFolders(locations))
+            {
+                Console.WriteLine(line);
+            }
+            Console.WriteLine();
+            IReadOnlyList<LocalModel> local = locations.Scan(Catalog.Load(log: Console.Error.WriteLine));
+            if (local.Count == 0)
+            {
+                Console.WriteLine("No models yet: dllm recommend suggests some, dllm pull <id> downloads one.");
+                return 0;
+            }
+            Console.WriteLine($"{"Model",-45} {"Size",9}  {"Catalog id / architecture",-32} Path");
+            foreach (LocalModel m in local)
+            {
+                string what = m.Entry?.Id ?? m.Arch ?? "?";
+                string note = m.Entry is null && !LocalModels.Supported(m) ? " (not supported by this build)" : "";
+                Console.WriteLine($"{m.Name,-45} {Format.Bytes(m.Size),9}  {what,-32} {m.Path}{note}");
+            }
+            return 0;
+        });
+        return cmd;
+    }
+
+    /// <summary><c>dllm folders</c>: shows the model folders, and edits the shared file (<see cref="ModelFoldersFile"/>)
+    /// the app's Settings edit too.</summary>
+    public static Command Folders()
+    {
+        var folder = new Argument<string>("folder") { Description = "A folder" };
+        var add = new Command("add", "Add a folder with models you already have (searched three levels deep)") { folder };
+        add.SetAction(r => Edit(f => f.WithFolder(Path.GetFullPath(r.GetValue(folder)!))));
+        var remove = new Command("remove", "Remove a folder from the list (its files stay)") { folder };
+        remove.SetAction(r => Edit(f => f.WithoutFolder(Path.GetFullPath(r.GetValue(folder)!))));
+        var target = new Argument<string>("folder") { Description = "The new download folder, or 'default'" };
+        var download = new Command("download", "Set the download folder (models already downloaded stay where they are)") { target };
+        download.SetAction(r => Edit(f => f with
+        {
+            DownloadFolder = string.Equals(r.GetValue(target), "default", StringComparison.OrdinalIgnoreCase)
+                ? null : Path.GetFullPath(r.GetValue(target)!),
+        }));
+        var cmd = new Command("folders", $"Show the model folders; add, remove and download edit {ModelLocations.DefaultConfigFile}, which the app shares")
+            { add, remove, download };
+        cmd.SetAction(r =>
+        {
+            foreach (string line in DescribeFolders(CliOptions.Locations(r)))
+            {
+                Console.WriteLine(line);
+            }
+            return 0;
+        });
+        return cmd;
+
+        static int Edit(Func<ModelFoldersFile, ModelFoldersFile> change)
+        {
+            string path = ModelLocations.DefaultConfigFile;
+            change(ModelFoldersFile.Read(path) ?? new ModelFoldersFile()).Write(path);
+            foreach (string line in DescribeFolders(ModelLocations.Load()))
+            {
+                Console.WriteLine(line);
+            }
+            return 0;
+        }
+    }
+
+    /// <summary>The download folder and the other folders, one per line.</summary>
+    internal static IEnumerable<string> DescribeFolders(ModelLocations locations)
+    {
+        yield return $"Download folder: {locations.Root}";
+        if (locations.Folders.Count == 0)
+        {
+            yield return "Other folders:   none (dllm folders add <folder>, or " + ModelLocations.PathVariable + ")";
+        }
+        for (int i = 0; i < locations.Folders.Count; i++)
+        {
+            string f = locations.Folders[i];
+            yield return $"{(i == 0 ? "Other folders:" : ""),-17}{f}{(Directory.Exists(f) ? "" : " (missing)")}";
+        }
     }
 
     /// <summary>The output of <c>dllm recommend</c>: the survey, the two picks with a reason line, the table, and the

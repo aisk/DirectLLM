@@ -2,18 +2,12 @@ using DirectLLM.Gguf;
 
 namespace DirectLLM.Models;
 
-/// <summary>The models on this PC: the download folder, laid out as <c>&lt;folder&gt;\&lt;owner&gt;\&lt;repo&gt;\&lt;file&gt;</c>
-/// so that two repositories' files of the same name do not collide and a repository name finds its files.
-///
-/// The default folder is <c>%USERPROFILE%\DirectLLM\models</c> (docs/research/gui-design.md 4.5): not under
-/// AppData, whose new files a packaged app redirects into package storage and deletes on uninstall, and not under
-/// Documents, which is often synchronised to OneDrive. The GUI and <c>dllm</c> share it.</summary>
-public sealed class ModelLibrary(string? root = null)
+/// <summary>The layout of a download folder: <c>&lt;folder&gt;\&lt;owner&gt;\&lt;repo&gt;\&lt;file&gt;</c>, so that two
+/// repositories' files of the same name do not collide and a repository name finds its files. Which folder that is
+/// comes from <see cref="ModelLocations"/>.</summary>
+public sealed class ModelLibrary(string root)
 {
-    public static string DefaultRoot =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "DirectLLM", "models");
-
-    public string Root { get; } = Path.GetFullPath(root ?? DefaultRoot);
+    public string Root { get; } = Path.GetFullPath(root);
 
     /// <summary>The folder of <paramref name="repo"/>'s files.</summary>
     public string RepoDirectory(string repo)

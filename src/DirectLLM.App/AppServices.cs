@@ -24,9 +24,10 @@ public sealed class AppServices : IAsyncDisposable
         Server = new HostedServer(Host);
         Secrets = new DpapiSecrets();
         Startup = StartupRegistration.Create();
-        Shell = new ShellViewModel(Host, Ui, Dialogs, new SettingsStore(Paths.SettingsFile));
-        Models = new ModelService(() => Library, () => Shell.Settings.HuggingFaceEndpoint,
-            () => Shell.Settings.ScanFolders(Library.Root),
+        // The model folders live in the file dllm shares; a separate data folder (tests, screenshots) keeps its own.
+        string foldersFile = args.DataDir is null ? ModelLocations.DefaultConfigFile : Path.Combine(Paths.DataDir, "models.json");
+        Shell = new ShellViewModel(Host, Ui, Dialogs, new SettingsStore(Paths.SettingsFile, foldersFile));
+        Models = new ModelService(() => Locations, () => Shell.Settings.HuggingFaceEndpoint,
             () => Shell.Settings.HuggingFaceToken is { } t ? Secrets.Unprotect(t) : null);
         Sessions = new SessionsViewModel(new ConversationStore(Paths.ConversationsDir), Host, Shell, Dialogs, models: Models);
         Sessions.Load();
@@ -57,12 +58,9 @@ public sealed class AppServices : IAsyncDisposable
     /// <summary>A download is running (closing the window then hides it to the tray).</summary>
     public bool Downloading => Landing.Downloads.Any(d => d.State == DownloadState.Downloading);
 
-    /// <summary>The download folder: <c>--models-dir</c>, else the settings', else the default.</summary>
-    public ModelLibrary Library => _library is { } l && l.Root == LibraryRoot ? l : _library = new ModelLibrary(LibraryRoot);
-
-    private ModelLibrary? _library;
-
-    private string LibraryRoot => Path.GetFullPath(Arguments.ModelsDir ?? Shell.Settings.ModelsFolder ?? ModelLibrary.DefaultRoot);
+    /// <summary>The model folders (<see cref="ModelLocations"/>): the download folder (<c>--models-dir</c>, else the
+    /// settings', else the default), the model folders of the settings and <see cref="ModelLocations.PathVariable"/>'s.</summary>
+    public ModelLocations Locations => Shell.Settings.Locations(Arguments.ModelsDir, environment: true);
 
     private bool _disposed;
 

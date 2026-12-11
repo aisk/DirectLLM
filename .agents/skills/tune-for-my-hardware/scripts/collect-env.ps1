@@ -28,9 +28,9 @@ if (-not $Dllm) { $Dllm = Join-Path $repo 'src\DirectLLM.Cli\bin\Release\net10.0
 if (-not (Test-Path $Dllm)) { throw "dllm.exe not found at $Dllm (build first: dotnet build -c Release)" }
 
 # Warnings (no AVX2, on battery, no calibration) go to the console once, from the first call.
-$json = & $Dllm dev env --json --model-dir $ModelDir
+$json = & $Dllm dev env --json --models-dir $ModelDir
 if ($LASTEXITCODE -ne 0) { throw "dllm dev env failed (exit $LASTEXITCODE)" }
-$md = @(& $Dllm dev env --model-dir $ModelDir 2>$null)
+$md = @(& $Dllm dev env --models-dir $ModelDir 2>$null)
 $slug = (($md | Where-Object { $_ -like 'slug: *' }) -replace '^slug: ', '')
 $table = @($md | Where-Object { $_ -like '|*' })
 

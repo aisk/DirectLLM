@@ -1,45 +1,72 @@
+using DirectLLM.Gguf;
+
 namespace DirectLLM.Models;
 
-/// <summary>Turns what <c>-m</c> was given into a file: a path as it is, else a catalog id or a repository name
-/// (<c>owner/repo[:QUANT]</c>, or its URL) found in the download folder. Local only: no network.</summary>
+/// <summary>Turns what <c>-m</c> was given into a file, in <see cref="ModelLocations"/>. Local only: no network.
+/// <list type="number">
+/// <item>An existing file, or a path (rooted, or with a directory): as it is.</item>
+/// <item>A file name (<c>Qwen3-0.6B-Q8_0.gguf</c>): that file in any folder.</item>
+/// <item>A catalog id: its download in the download folder, else its files (name and size) in any folder.</item>
+/// <item>A repository (<c>owner/repo[:QUANT]</c>, or its URL): its download in the download folder, else in another
+/// folder laid out the same way (an earlier download folder).</item>
+/// <item>A model name (<c>Qwen3-0.6B-Q8_0</c>): the GGUF of that name in any folder.</item>
+/// </list></summary>
 public static class ModelResolver
 {
-    /// <summary>The path to load, or an error naming what to pull. Text that is neither an existing file nor a known
-    /// catalog id or repository comes back unchanged (the load then reports the missing file).</summary>
-    public static (string Path, string? Error) Resolve(string text, Catalog catalog, ModelLibrary library)
+    /// <summary>The path to load, or an error naming what to pull. Text that names nothing comes back unchanged
+    /// (the load then reports the missing file).</summary>
+    public static (string Path, string? Error) Resolve(string text, Catalog catalog, ModelLocations locations)
     {
-        if (File.Exists(text) || text.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ||
-            Path.IsPathRooted(text) || text.Contains('\\'))
+        if (File.Exists(text) || Path.IsPathRooted(text) || text.Contains('\\') ||
+            (text.Contains('/') && text.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)))
         {
             return (text, null);
+        }
+        if (text.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase))
+        {
+            return (FindFile(locations, p => string.Equals(Path.GetFileName(p), text, StringComparison.OrdinalIgnoreCase)) ?? text, null);
         }
         ModelReference? reference = ModelReference.Parse(text);
         if (reference?.CatalogId is { } id)
         {
             if (catalog.Find(id) is not { } entry)
             {
-                return (text, null);
+                return (FindFile(locations, p => string.Equals(GgufFile.ModelName(p), text, StringComparison.OrdinalIgnoreCase)) ?? text, null);
             }
-            DownloadRequest request = entry.Request(library);
-            return Downloader.IsDownloaded(request)
-                ? (request.LocalPaths[0], null)
+            DownloadRequest request = entry.Request(locations.Library);
+            if (Downloader.IsDownloaded(request))
+            {
+                return (request.LocalPaths[0], null);
+            }
+            string first = Path.GetFileName(entry.Files[0].Path);
+            return FindFile(locations, p => string.Equals(Path.GetFileName(p), first, StringComparison.OrdinalIgnoreCase) &&
+                                            LocalModels.MatchByName(p, [entry]) is not null) is { } found
+                ? (found, null)
                 : (text, $"{id} is not downloaded: run `dllm pull {id}`");
         }
         if (reference?.Repo is { } repo)
         {
-            string? file = reference.File is { } f ? Path.Combine(library.RepoDirectory(repo), Path.GetFileName(f)) : null;
-            if (file is not null && File.Exists(file))
+            foreach (string folder in locations.All)
             {
-                return (file, null);
+                var library = new ModelLibrary(folder);
+                string? file = reference.File is { } f ? Path.Combine(library.RepoDirectory(repo), Path.GetFileName(f)) : null;
+                if (file is not null && File.Exists(file))
+                {
+                    return (file, null);
+                }
+                if (file is null && library.Find(repo, reference.Quant) is { } found)
+                {
+                    return (found, null);
+                }
             }
-            if (file is null && library.Find(repo, reference.Quant) is { } found)
-            {
-                return (found, null);
-            }
-            return (text, $"no downloaded model matches {text} in {library.Root}: run `dllm pull {text}`");
+            return (text, $"no downloaded model matches {text} in {locations.Root}: run `dllm pull {text}`");
         }
         return (text, null);
     }
+
+    /// <summary>The first model file in <paramref name="locations"/> that <paramref name="match"/> accepts.</summary>
+    private static string? FindFile(ModelLocations locations, Func<string, bool> match) =>
+        LocalModels.Files(locations.All).FirstOrDefault(match);
 }
 
 /// <summary>Checks catalog entries against the live Hub: every file (and the vision encoder) exists at the pinned

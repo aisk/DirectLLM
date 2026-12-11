@@ -101,11 +101,10 @@ public sealed record HubCheck
     public string? InstalledPath { get; init; }
 }
 
-/// <summary>The real <see cref="IModelService"/>: the catalog (the override file or the embedded one), the download
-/// folder and the model folders from the settings, and Hugging Face (the endpoint from the settings, else
-/// <c>HF_ENDPOINT</c>; the token from the settings, else <c>HF_TOKEN</c>).</summary>
-public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> endpoint, Func<IReadOnlyList<string>>? folders = null,
-    Func<string?>? token = null) : IModelService
+/// <summary>The real <see cref="IModelService"/>: the catalog (the override file or the embedded one), the model
+/// folders (<see cref="ModelLocations"/>: the download folder and the others, shared with <c>dllm</c>), and Hugging
+/// Face (the endpoint from the settings, else <c>HF_ENDPOINT</c>; the token from the settings, else <c>HF_TOKEN</c>).</summary>
+public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?> endpoint, Func<string?>? token = null) : IModelService
 {
     private Catalog? _catalog;
     private volatile MachineSurvey? _survey;
@@ -113,41 +112,26 @@ public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> end
     /// <summary>The catalog entries found on this PC by the last survey: id to the first file's path.</summary>
     private volatile IReadOnlyDictionary<string, string>? _installed;
 
-    public ModelService(ModelLibrary library, Func<string?> endpoint) : this(() => library, endpoint)
+    public ModelService(ModelLocations locations, Func<string?> endpoint) : this(() => locations, endpoint)
     {
     }
 
-    private ModelLibrary CurrentLibrary => libraryOf();
+    private ModelLocations Locations => locationsOf();
 
-    public string Folder => CurrentLibrary.Root;
+    public string Folder => Locations.Root;
 
     public Catalog Catalog => _catalog ??= Catalog.Load();
 
     public Task<LandingData> SurveyAsync(CancellationToken ct = default) => Task.Run(() =>
     {
         Catalog catalog = Catalog;
-        ModelLibrary lib = CurrentLibrary;
-        MachineSurvey survey = MachineSurvey.Probe(lib.Root);
+        ModelLocations locations = Locations;
+        MachineSurvey survey = MachineSurvey.Probe(locations.Root);
         _survey = survey;
         ct.ThrowIfCancellationRequested();
-        string[] scanned = [lib.Root, .. folders?.Invoke() ?? []];
-        IReadOnlyList<LocalModel> local = LocalModels.Scan(scanned, catalog.Entries);
-        var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (CatalogEntry e in catalog.Entries)
-        {
-            DownloadRequest request = e.Request(lib);
-            if (Downloader.IsDownloaded(request))
-            {
-                installed[e.Id] = request.LocalPaths[0];
-            }
-        }
-        foreach (LocalModel m in local)
-        {
-            if (m.Entry is { } e)
-            {
-                installed.TryAdd(e.Id, m.Path);
-            }
-        }
+        IReadOnlyList<string> scanned = locations.All;
+        IReadOnlyList<LocalModel> local = locations.Scan(catalog);
+        IReadOnlyDictionary<string, string> installed = locations.Installed(catalog, local);
         _installed = installed;
         Recommendation rec = Recommender.Recommend(catalog.Entries, survey, e => installed.ContainsKey(e.Id),
             untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray());
@@ -168,24 +152,15 @@ public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> end
     }, ct);
 
     /// <summary>A catalog download: the model and its mmproj, if it has one.</summary>
-    public DownloadRequest Request(CatalogEntry entry) => entry.Request(CurrentLibrary, withMmproj: true);
+    public DownloadRequest Request(CatalogEntry entry) => entry.Request(Locations.Library, withMmproj: true);
 
     public DownloadRequest? MmprojRequest(string modelPath) => MmprojRequest(Catalog, modelPath);
 
+    /// <summary>The catalog entry the model at <paramref name="modelPath"/> is (<see cref="LocalModels.MatchByName"/>),
+    /// when it has an mmproj: its download next to the model.</summary>
     internal static DownloadRequest? MmprojRequest(Catalog catalog, string modelPath)
     {
-        long size;
-        try
-        {
-            size = new FileInfo(modelPath).Length;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return null;
-        }
-        string name = Path.GetFileName(modelPath);
-        CatalogEntry? entry = catalog.Entries.FirstOrDefault(e => e.Mmproj is not null && e.Files.Count == 1 &&
-            string.Equals(Path.GetFileName(e.Files[0].Path), name, StringComparison.OrdinalIgnoreCase) && e.Files[0].Size == size);
+        CatalogEntry? entry = LocalModels.MatchByName(modelPath, catalog.Entries.Where(e => e.Mmproj is not null));
         return entry is { Mmproj: { } m } && Path.GetDirectoryName(Path.GetFullPath(modelPath)) is { } dir
             ? new DownloadRequest(entry.Repo, entry.Revision, [m.ToDownload()], dir)
             : null;
@@ -223,7 +198,7 @@ public sealed class ModelService(Func<ModelLibrary> libraryOf, Func<string?> end
         {
             return new HubCheck { Choice = choice, Architecture = remote.Architecture, Unsupported = why };
         }
-        ModelLibrary lib = CurrentLibrary;
+        ModelLibrary lib = Locations.Library;
         CatalogEntry? listed = Catalog.Entries.FirstOrDefault(e =>
             string.Equals(e.Repo, listing.Repo, StringComparison.OrdinalIgnoreCase) &&
             e.Files.Select(f => f.Path).SequenceEqual(choice.Files.Select(f => f.Path), StringComparer.OrdinalIgnoreCase));

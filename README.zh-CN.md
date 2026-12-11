@@ -96,7 +96,7 @@ set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 %DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI and Anthropic API server
 ```
 
-`dllm recommend` 会按这台电脑的配置给出两个推荐：一个是能力最强、仍能跑到 5 tok/s 以上的模型；另一个是体验最好、能到 25 tok/s 以上且生成时不读硬盘的模型。`dllm pull` 默认把模型存到 `%USERPROFILE%\DirectLLM\models`（用 `--dir` 换目录）；按 Ctrl+C 可以暂停，再运行同一条命令就能断点续传。之后 `-m` 直接写模型目录里的 id 或仓库名即可。分卷 GGUF（`-00001-of-00003.gguf`）指定其中任意一卷都能加载。
+`dllm recommend` 会按这台电脑的配置给出两个推荐：一个是能力最强、仍能跑到 5 tok/s 以上的模型；另一个是体验最好、能到 25 tok/s 以上且生成时不读硬盘的模型。`dllm pull` 默认把模型存到 `%USERPROFILE%\DirectLLM\models`（用 `--models-dir` 换目录）；按 Ctrl+C 可以暂停，再运行同一条命令就能断点续传。之后 `-m` 直接写模型目录里的 id 或仓库名即可。分卷 GGUF（`-00001-of-00003.gguf`）指定其中任意一卷都能加载。
 
 服务端可以直接用 OpenAI 官方客户端调用：
 ```python

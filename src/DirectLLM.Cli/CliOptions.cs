@@ -1,24 +1,33 @@
 using System.CommandLine;
-using DirectLLM.Gpu;
+using System.CommandLine.Parsing;
+using DirectLLM.Hosting;
 using DirectLLM.Models;
 using DirectLLM.Runtime;
-using DirectLLM.Storage;
 
 namespace DirectLLM.Cli;
 
-/// <summary>The command-line options shared by the commands, and the one mapping from them to
-/// <see cref="EngineOptions"/> (run, serve, plan, dev parity) and <see cref="SamplingOverrides"/> (run, serve).
-/// An option a command does not declare reads as default(T) (not its declared default).</summary>
+/// <summary>The command-line options shared by the commands. They map to <see cref="LoadSettings"/>
+/// (<see cref="ToLoadSettings"/>), which holds the one mapping to <see cref="EngineOptions"/> (run, serve, plan, dev
+/// parity), <see cref="SamplingOverrides"/> and the reasoning effort (run, serve) that the app shares; the validators
+/// here use its parsers. An option a command does not declare reads as default(T) (not its declared default).</summary>
 internal static class CliOptions
 {
+    /// <summary>The download folder (<see cref="ModelLocations"/>): on the root command, so every command has it.</summary>
+    public static readonly Option<string?> ModelsDir = new("--models-dir")
+    {
+        Description = $"The download folder (default: the one in {ModelLocations.DefaultConfigFile}, else {ModelLocations.DefaultRoot}); " +
+                      "pull downloads to <dir>\\<owner>\\<repo>, -m and list look there and in the other model folders (dllm folders)",
+        Recursive = true,
+    };
+
     public static readonly Option<string> Model = new("--model", "-m")
     {
-        Description = "A GGUF file (any shard of a split model), a catalog id or a downloaded repository (owner/repo[:QUANT]; dllm pull fetches them)",
+        Description = "A GGUF file (any shard of a split model), a file or model name in the model folders, a catalog id or a downloaded repository (owner/repo[:QUANT]; dllm pull fetches them)",
         Required = true,
         CustomParser = r =>
         {
             string text = r.Tokens.Count > 0 ? r.Tokens[0].Value : "";
-            (string path, string? error) = ModelResolver.Resolve(text, Catalog.Load(), new ModelLibrary());
+            (string path, string? error) = ModelResolver.Resolve(text, Catalog.Load(), Locations(r));
             if (error is not null)
             {
                 r.AddError(error);
@@ -35,7 +44,7 @@ internal static class CliOptions
         {
             try
             {
-                return ContextSize.Parse(r.Tokens.Count > 0 ? r.Tokens[0].Value : "auto");
+                return LoadSettings.ParseContext(r.Tokens.Count > 0 ? r.Tokens[0].Value : "auto");
             }
             catch (ArgumentException e)
             {
@@ -82,62 +91,14 @@ internal static class CliOptions
     static CliOptions()
     {
         ReasoningEffort.AcceptOnlyFromAmong([.. ReasoningEfforts.Names]);
-        SpeculativeDepth.Validators.Add(r =>
-        {
-            if (r.GetValueOrDefault<int>() is < 0 or > SpeculativeOptions.MaxDepth)
-            {
-                r.AddError($"--speculative-depth must be 0 to {SpeculativeOptions.MaxDepth}");
-            }
-        });
-        Device.Validators.Add(r =>
-        {
-            try
-            {
-                ParseDevice(r.GetValueOrDefault<string>());
-            }
-            catch (ArgumentException e)
-            {
-                r.AddError(e.Message);
-            }
-        });
-        foreach (Option<string?> limit in new[] { VramLimit, RamLimit })
-        {
-            limit.Validators.Add(r =>
-            {
-                try
-                {
-                    if (ByteSize.Parse(r.GetValueOrDefault<string?>()) <= 0 && r.GetValueOrDefault<string?>() is not null)
-                    {
-                        r.AddError($"{limit.Name} must be more than 0");
-                    }
-                }
-                catch (ArgumentException e)
-                {
-                    r.AddError($"{limit.Name}: {e.Message}");
-                }
-            });
-        }
-        Debug.Validators.Add(r =>
-        {
-            try
-            {
-                Tuning(r.GetValueOrDefault<string[]>() ?? []);
-            }
-            catch (ArgumentException e)
-            {
-                r.AddError(e.Message);
-            }
-        });
-        foreach (Option<int?> o in new[] { ImageMinTokens, ImageMaxTokens })
-        {
-            o.Validators.Add(r =>
-            {
-                if (r.GetValueOrDefault<int?>() is < 1)
-                {
-                    r.AddError($"{o.Name} must be at least 1");
-                }
-            });
-        }
+        Check(Threads, v => LoadSettings.Default with { Threads = v }, nameof(LoadSettings.Threads));
+        Check(SpeculativeDepth,v => LoadSettings.Default with { SpeculativeDepth = v }, nameof(LoadSettings.SpeculativeDepth));
+        Check(Device, v => LoadSettings.Default with { Device = v }, nameof(LoadSettings.Device));
+        Check(VramLimit, v => LoadSettings.Default with { VramLimit = v }, nameof(LoadSettings.VramLimit));
+        Check(RamLimit, v => LoadSettings.Default with { RamLimit = v }, nameof(LoadSettings.RamLimit));
+        Check(Debug, v => LoadSettings.Default with { Debug = v ?? [] }, nameof(LoadSettings.Debug));
+        Check(ImageMinTokens, v => LoadSettings.Default with { ImageMinTokens = v }, nameof(LoadSettings.ImageMinTokens));
+        Check(ImageMaxTokens, v => LoadSettings.Default with { ImageMaxTokens = v }, nameof(LoadSettings.ImageMaxTokens));
         MaxTokens.Validators.Add(r =>
         {
             if (r.GetValueOrDefault<int?>() is < 1)
@@ -146,6 +107,16 @@ internal static class CliOptions
             }
         });
     }
+
+    /// <summary>Validates <paramref name="option"/> as the <see cref="LoadSettings"/> field it sets.</summary>
+    private static void Check<T>(Option<T> option, Func<T, LoadSettings> settings, string field) =>
+        option.Validators.Add(r =>
+        {
+            foreach (LoadSettingsError e in settings(r.GetValueOrDefault<T>()).Validate().Where(e => e.Field == field))
+            {
+                r.AddError($"{option.Name}: {e.Message}");
+            }
+        });
 
     public static Command WithLoadOptions(Command cmd) => With(cmd, Load);
 
@@ -158,66 +129,39 @@ internal static class CliOptions
         return cmd;
     }
 
-    /// <summary>--device: auto, cpu, gpu (the first hardware adapter) or gpu:N (DXGI adapter N).</summary>
-    public static (ComputeDevice Device, int? Adapter) ParseDevice(string? s)
-    {
-        string v = (s ?? "auto").Trim().ToLowerInvariant();
-        switch (v)
-        {
-            case "auto":
-                return (ComputeDevice.Auto, null);
-            case "cpu":
-                return (ComputeDevice.Cpu, null);
-            case "gpu":
-                return (ComputeDevice.Gpu, null);
-        }
-        if (v.StartsWith("gpu:", StringComparison.Ordinal) && int.TryParse(v[4..], out int n) && n >= 0)
-        {
-            return (ComputeDevice.Gpu, n);
-        }
-        throw new ArgumentException($"--device: expected auto, cpu, gpu or gpu:N, got '{s}'");
-    }
+    /// <summary>The model folders: <c>--models-dir</c> over the shared file, and <see cref="ModelLocations.PathVariable"/>.</summary>
+    public static ModelLocations Locations(ParseResult r) => ModelLocations.Load(r.GetValue(ModelsDir));
 
-    /// <summary>A size option: null when not given.</summary>
-    private static long? Size(ParseResult r, Option<string?> option) =>
-        r.GetValue(option) is string s ? ByteSize.Parse(s) : null;
+    private static ModelLocations Locations(SymbolResult r) => ModelLocations.Load(r.GetValue(ModelsDir));
+
+    /// <summary>--device: auto, cpu, gpu (the first hardware adapter) or gpu:N (DXGI adapter N).</summary>
+    public static (ComputeDevice Device, int? Adapter) ParseDevice(string? s) => LoadSettings.ParseDevice(s);
 
     /// <summary>The debug keys of <c>DLLM_DEBUG</c>, then <paramref name="flags"/> (the flags win).</summary>
-    public static TuningOptions Tuning(IEnumerable<string> flags) =>
-        DebugKeys.Apply(flags.SelectMany(DebugKeys.Split), DebugKeys.Apply(DebugKeys.Split(Environment.GetEnvironmentVariable("DLLM_DEBUG"))));
+    public static TuningOptions Tuning(IEnumerable<string> flags) => LoadSettings.ParseTuning(DebugEntries(flags));
+
+    private static string[] DebugEntries(IEnumerable<string> flags) =>
+        [.. DebugKeys.Split(Environment.GetEnvironmentVariable("DLLM_DEBUG")), .. flags];
 
     /// <summary>The mechanism overrides: <c>DLLM_DEBUG</c> and <c>--debug</c>.</summary>
     public static TuningOptions ToTuning(ParseResult r) => Tuning(r.GetValue(Debug) ?? []);
 
-    /// <summary>The engine options of a command; <paramref name="contextSize"/> overrides --context (parity sizes the
-    /// context from the reference file).</summary>
-    public static EngineOptions ToEngineOptions(ParseResult r, ContextSize? contextSize = null) => new()
+    /// <summary>The flags as <see cref="LoadSettings"/>; <paramref name="contextSize"/> overrides --context (parity
+    /// sizes the context from the reference file).</summary>
+    public static LoadSettings ToLoadSettings(ParseResult r, ContextSize? contextSize = null) => new()
     {
-        Context = contextSize ?? r.GetValue(Ctx),
+        Context = (contextSize ?? r.GetValue(Ctx)).ToString(),
         Threads = r.GetValue(Threads),
-        Device = ParseDevice(r.GetValue(Device)).Device,
-        AdapterIndex = ParseDevice(r.GetValue(Device)).Adapter,
-        VramLimit = Size(r, VramLimit),
-        RamLimit = Size(r, RamLimit),
-        Tuning = ToTuning(r),
-        Speculative = new SpeculativeOptions { Mode = r.GetValue(Speculative), Depth = r.GetValue(SpeculativeDepth) },
+        Device = r.GetValue(Device),
+        VramLimit = r.GetValue(VramLimit),
+        RamLimit = r.GetValue(RamLimit),
+        Debug = DebugEntries(r.GetValue(Debug) ?? []),
+        Speculative = r.GetValue(Speculative).ToString(),
+        SpeculativeDepth = r.GetValue(SpeculativeDepth),
         Mmproj = r.GetValue(Mmproj),
-        ImageTokens = ImageTokens(r),
-    };
-
-    /// <summary>--image-min-tokens and --image-max-tokens over the defaults (a minimum above the default maximum
-    /// raises the maximum with it).</summary>
-    public static Vision.ImageTokenLimits ImageTokens(ParseResult r)
-    {
-        var limits = new Vision.ImageTokenLimits();
-        int min = r.GetValue(ImageMinTokens) ?? limits.MinTokens;
-        int max = r.GetValue(ImageMaxTokens) ?? Math.Max(limits.MaxTokens, min);
-        return new Vision.ImageTokenLimits { MinTokens = Math.Min(min, max), MaxTokens = max };
-    }
-
-    /// <summary>The sampling flags given on the command line; the others stay null and keep the preset's values.</summary>
-    public static SamplingOverrides ToSampling(ParseResult r) => new()
-    {
+        ImageMinTokens = r.GetValue(ImageMinTokens),
+        ImageMaxTokens = r.GetValue(ImageMaxTokens),
+        ReasoningEffort = r.GetValue(ReasoningEffort),
         Temperature = r.GetValue(Temperature),
         TopK = r.GetValue(TopK),
         TopP = r.GetValue(TopP),
@@ -225,7 +169,16 @@ internal static class CliOptions
         Seed = r.GetValue(Seed),
     };
 
+    /// <summary>The engine options of a command; <paramref name="contextSize"/> overrides --context.</summary>
+    public static EngineOptions ToEngineOptions(ParseResult r, ContextSize? contextSize = null) =>
+        ToLoadSettings(r, contextSize).ToEngineOptions();
+
+    /// <summary>--image-min-tokens and --image-max-tokens over the defaults.</summary>
+    public static Vision.ImageTokenLimits ImageTokens(ParseResult r) => ToLoadSettings(r).ImageTokens();
+
+    /// <summary>The sampling flags given on the command line; the others stay null and keep the preset's values.</summary>
+    public static SamplingOverrides ToSampling(ParseResult r) => ToLoadSettings(r).ToSampling();
+
     /// <summary>--reasoning-effort (Default when not given).</summary>
-    public static ReasoningEffort Effort(ParseResult r) =>
-        r.GetValue(ReasoningEffort) is string s ? ReasoningEfforts.Parse(s) : DirectLLM.Runtime.ReasoningEffort.Default;
+    public static ReasoningEffort Effort(ParseResult r) => ToLoadSettings(r).Effort();
 }

@@ -71,7 +71,7 @@ src/DirectLLM/                 the engine (classlib)
                                    expert cache: GpuExpertCacheMemory in Gpu/, with ResidencyProbe and probe_read.hlsl;
                                    the RAM expert arena: ExpertArenaMemory in Storage/)
 src/DirectLLM.Models/          HuggingFaceClient (tree listing, resolve, ranges), Downloader (resumable .part, SHA-256,
-                                   shards), Catalog (catalog.json with reduced GGUF headers), Recommender, ModelLibrary
+                                   shards), Catalog (catalog.json with reduced GGUF headers), Recommender, ModelLocations, ModelLibrary
                                    and ModelResolver (-m by catalog id or repository); uses the engine's GgufFile and
                                    Engine.Plan only
 src/DirectLLM.Hosting/         the engine host shared by the hosts: EngineHost (the model in use, loading on demand),
@@ -544,7 +544,7 @@ Models with a multi-token-prediction layer (Qwen4-35B-A3B; Qwen3.5 where the con
 - `Downloader` writes `FILE.part` plus a sidecar naming the endpoint, repository, commit, size and hash; a mismatching sidecar restarts the file. A 206 must match the asked range, a 200 restarts from zero, a 416 at the end is complete. Redirects are followed by hand so the token goes to the endpoint host only; a 403/404 from the CDN is an expired link and is retried through the endpoint. The hash is checked over the whole file after the last byte, then the file is renamed.
 
 ## Debug keys
-Mechanism overrides live in one table, `DebugKeys.All` (`src/DirectLLM/Runtime/DebugKeys.cs`): a key, its values, its default and its effect, and how it sets its `TuningOptions` property. `--debug key=value` and `DLLM_DEBUG=key=value,...` (the flag wins) both go through `DebugKeys.Apply`; `dllm dev keys --markdown` prints the table [`reference.md`](reference.md) copies. `TuningOptions` reaches every consumer through `ModelBuilder` (device frames and spin, layers per submit, compute units, the profiler, the memory governor, D3DKMT, the expert cache partitions and I/O, the CPU warmer, the fused hyper-connection mixers), so nothing reads the environment below the CLI. The other variables are `DLLM_API_KEY` (serve), `DLLM_MODEL_PATH` (recommend), `HF_ENDPOINT` and `HF_TOKEN` (pull, the catalog) and `NO_COLOR`; the test variables are read by `TestEnvironment` in the test projects.
+Mechanism overrides live in one table, `DebugKeys.All` (`src/DirectLLM/Runtime/DebugKeys.cs`): a key, its values, its default and its effect, and how it sets its `TuningOptions` property. `--debug key=value` and `DLLM_DEBUG=key=value,...` (the flag wins) both go through `DebugKeys.Apply`; `dllm dev keys --markdown` prints the table [`reference.md`](reference.md) copies. `TuningOptions` reaches every consumer through `ModelBuilder` (device frames and spin, layers per submit, compute units, the profiler, the memory governor, D3DKMT, the expert cache partitions and I/O, the CPU warmer, the fused hyper-connection mixers), so nothing reads the environment below the CLI. The other variables are `DLLM_API_KEY` (serve), `DLLM_MODEL_PATH` (the model folders, `ModelLocations`), `HF_ENDPOINT` and `HF_TOKEN` (pull, the catalog) and `NO_COLOR`; the test variables are read by `TestEnvironment` in the test projects.
 
 ## Testing
 Tests are xUnit with `Xunit.SkippableFact`. Tests that need something the machine lacks skip with a reason:
