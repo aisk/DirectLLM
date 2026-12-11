@@ -170,8 +170,8 @@ public sealed unsafe class VisionModel : IDisposable
 
     /// <summary>The position embedding of every patch of a <paramref name="px"/> x <paramref name="py"/> patch grid,
     /// in merge order ([patch][Width]): the learned grid resized bilinearly with aligned corners (ggml_interpolate)
-    /// when the patch grid differs from it.</summary>
-    public float[] PositionEmbeddings(int px, int py)
+    /// when the patch grid differs from it. Runs on <paramref name="pool"/> (serial without one).</summary>
+    public float[] PositionEmbeddings(int px, int py, CpuThreadPool? pool = null)
     {
         int d = Config.Width, g = Config.PositionGrid;
         float[] grid = new float[(long)px * py * d];
@@ -185,26 +185,29 @@ public sealed unsafe class VisionModel : IDisposable
             float sf0 = px > 1 && g > 1 ? (float)(px - 1) / (g - 1) : (float)px / g;
             float sf1 = py > 1 && g > 1 ? (float)(py - 1) / (g - 1) : (float)py / g;
             float* table = PositionTable;
-            Parallel.For(0, py, i1 =>
+            VisionParallel.For(pool, py, (r0, r1) =>
             {
-                float y = i1 / sf1;
-                int y0 = (int)MathF.Floor(y), y1 = y0 + 1;
-                y0 = Math.Clamp(y0, 0, g - 1);
-                y1 = Math.Clamp(y1, 0, g - 1);
-                float dy = Math.Clamp(y - y0, 0f, 1f);
-                for (int i0 = 0; i0 < px; i0++)
+                for (int i1 = r0; i1 < r1; i1++)
                 {
-                    float x = i0 / sf0;
-                    int x0 = (int)MathF.Floor(x), x1 = x0 + 1;
-                    x0 = Math.Clamp(x0, 0, g - 1);
-                    x1 = Math.Clamp(x1, 0, g - 1);
-                    float dx = Math.Clamp(x - x0, 0f, 1f);
-                    float* ra = table + (long)(y0 * g + x0) * d, rb = table + (long)(y0 * g + x1) * d;
-                    float* rc = table + (long)(y1 * g + x0) * d, rd = table + (long)(y1 * g + x1) * d;
-                    Span<float> dst = grid.AsSpan((i1 * px + i0) * d, d);
-                    for (int e = 0; e < d; e++)
+                    float y = i1 / sf1;
+                    int y0 = (int)MathF.Floor(y), y1 = y0 + 1;
+                    y0 = Math.Clamp(y0, 0, g - 1);
+                    y1 = Math.Clamp(y1, 0, g - 1);
+                    float dy = Math.Clamp(y - y0, 0f, 1f);
+                    for (int i0 = 0; i0 < px; i0++)
                     {
-                        dst[e] = ra[e] * (1 - dx) * (1 - dy) + rb[e] * dx * (1 - dy) + rc[e] * (1 - dx) * dy + rd[e] * dx * dy;
+                        float x = i0 / sf0;
+                        int x0 = (int)MathF.Floor(x), x1 = x0 + 1;
+                        x0 = Math.Clamp(x0, 0, g - 1);
+                        x1 = Math.Clamp(x1, 0, g - 1);
+                        float dx = Math.Clamp(x - x0, 0f, 1f);
+                        float* ra = table + (long)(y0 * g + x0) * d, rb = table + (long)(y0 * g + x1) * d;
+                        float* rc = table + (long)(y1 * g + x0) * d, rd = table + (long)(y1 * g + x1) * d;
+                        Span<float> dst = grid.AsSpan((i1 * px + i0) * d, d);
+                        for (int e = 0; e < d; e++)
+                        {
+                            dst[e] = ra[e] * (1 - dx) * (1 - dy) + rb[e] * dx * (1 - dy) + rc[e] * (1 - dx) * dy + rd[e] * dx * dy;
+                        }
                     }
                 }
             });

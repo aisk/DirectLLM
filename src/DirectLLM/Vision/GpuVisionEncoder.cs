@@ -1,3 +1,4 @@
+using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
@@ -274,8 +275,8 @@ public sealed unsafe class GpuVisionEncoder : IDisposable
     /// <see cref="CpuVisionEncoder.Encode"/>. Records into the device's open list and submits after every block
     /// through <paramref name="submit"/> (default <see cref="GpuDevice.Submit"/>: a GPU backend passes its own), so
     /// no submission runs long; waits for the result. The caller serializes calls with every other use of the
-    /// device.</summary>
-    public float[] Encode(PreprocessedImage image, Func<string, ulong>? submit = null)
+    /// device. The host-side work runs on <paramref name="pool"/> (serial without one).</summary>
+    public float[] Encode(PreprocessedImage image, Func<string, ulong>? submit = null, CpuThreadPool? pool = null)
     {
         VisionConfig c = _m.Config;
         if (image.PatchSize != c.PatchSize || image.Patches.Length != (long)image.PatchCount * c.PatchElements)
@@ -290,14 +291,17 @@ public sealed unsafe class GpuVisionEncoder : IDisposable
         submit ??= what => _gpu.Submit(what);
 
         // Host side: the patch bias plus the position embedding is the residual the patch GEMM accumulates into.
-        float[] x0 = _m.PositionEmbeddings(image.PatchesX, image.PatchesY);
+        float[] x0 = _m.PositionEmbeddings(image.PatchesX, image.PatchesY, pool);
         float* bias = _m.PatchBias;
-        Parallel.For(0, n, t =>
+        VisionParallel.For(pool, n, (t0, t1) =>
         {
-            Span<float> row = x0.AsSpan(t * d, d);
-            for (int i = 0; i < d; i++)
+            for (int t = t0; t < t1; t++)
             {
-                row[i] += bias[i];
+                Span<float> row = x0.AsSpan(t * d, d);
+                for (int i = 0; i < d; i++)
+                {
+                    row[i] += bias[i];
+                }
             }
         });
         float[] rope = _m.RopeTable(image.PatchesX, image.PatchesY);

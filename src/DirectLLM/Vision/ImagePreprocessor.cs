@@ -1,3 +1,5 @@
+using DirectLLM.Cpu;
+
 namespace DirectLLM.Vision;
 
 /// <summary>Limits on the token count of one image (merged tokens of 32 x 32 pixels for Qwen). The image is resized
@@ -79,11 +81,13 @@ public static class ImagePreprocessor
         return TargetSize(width, height, config.Factor, min, max);
     }
 
-    /// <summary>Resizes, normalizes and patchifies <paramref name="image"/>.</summary>
-    public static PreprocessedImage Preprocess(ImageData image, VisionConfig config, ImageTokenLimits limits)
+    /// <summary>Resizes, normalizes and patchifies <paramref name="image"/>; the resize runs on
+    /// <paramref name="pool"/> (serial without one).</summary>
+    public static PreprocessedImage Preprocess(ImageData image, VisionConfig config, ImageTokenLimits limits,
+        CpuThreadPool? pool = null)
     {
         (int w, int h) = TargetSize(image.Width, image.Height, config, limits);
-        byte[] rgb = Resize(image.Rgb, image.Width, image.Height, w, h);
+        byte[] rgb = Resize(image.Rgb, image.Width, image.Height, w, h, pool);
         return Patchify(rgb, w, h, config);
     }
 
@@ -140,8 +144,8 @@ public static class ImagePreprocessor
 
     /// <summary>Pillow's separable bicubic resampling (a = -0.5, the filter widened when downsampling, 22-bit
     /// fixed-point weights, the horizontal pass first, each pass rounded and clamped to 8 bits), as llama.cpp's
-    /// <c>resize_pillow</c>. Returns [th][tw][3] RGB.</summary>
-    public static byte[] Resize(byte[] rgb, int w, int h, int tw, int th)
+    /// <c>resize_pillow</c>. Returns [th][tw][3] RGB. Runs on <paramref name="pool"/> (serial without one).</summary>
+    public static byte[] Resize(byte[] rgb, int w, int h, int tw, int th, CpuThreadPool? pool = null)
     {
         if (tw == w && th == h)
         {
@@ -151,12 +155,12 @@ public static class ImagePreprocessor
         if (tw != w)
         {
             (int[] bounds, int[] weights, int k) = Weights(w, tw);
-            src = Horizontal(src, w, h, tw, bounds, weights, k);
+            src = Horizontal(pool, src, w, h, tw, bounds, weights, k);
         }
         if (th != h)
         {
             (int[] bounds, int[] weights, int k) = Weights(h, th);
-            src = Vertical(src, tw, th, bounds, weights, k);
+            src = Vertical(pool, src, tw, th, bounds, weights, k);
         }
         return src;
     }
@@ -221,52 +225,71 @@ public static class ImagePreprocessor
 
     private static byte Clip8(int v) => v < 0 ? (byte)0 : v > 255 ? (byte)255 : (byte)v;
 
-    private static byte[] Horizontal(byte[] src, int inW, int h, int outW, int[] bounds, int[] weights, int ksize)
+    private static byte[] Horizontal(CpuThreadPool? pool, byte[] src, int inW, int h, int outW, int[] bounds,
+        int[] weights, int ksize)
     {
         byte[] dst = new byte[(long)outW * h * 3];
-        Parallel.For(0, h, y =>
+        VisionParallel.For(pool, h, (y0, y1) =>
         {
-            int srcRow = y * inW * 3, dstRow = y * outW * 3;
-            for (int xx = 0; xx < outW; xx++)
+            for (int y = y0; y < y1; y++)
             {
-                int xmin = bounds[xx * 2], xcnt = bounds[xx * 2 + 1];
-                int k = xx * ksize;
-                int s0 = 1 << (PrecisionBits - 1), s1 = s0, s2 = s0;
-                int p = srcRow + xmin * 3;
-                for (int x = 0; x < xcnt; x++, p += 3)
-                {
-                    int wv = weights[k + x];
-                    s0 += src[p] * wv;
-                    s1 += src[p + 1] * wv;
-                    s2 += src[p + 2] * wv;
-                }
-                dst[dstRow + xx * 3] = Clip8(s0 >> PrecisionBits);
-                dst[dstRow + xx * 3 + 1] = Clip8(s1 >> PrecisionBits);
-                dst[dstRow + xx * 3 + 2] = Clip8(s2 >> PrecisionBits);
+                HorizontalRow(src, dst, y, inW, outW, bounds, weights, ksize);
             }
         });
         return dst;
     }
 
-    private static byte[] Vertical(byte[] src, int w, int outH, int[] bounds, int[] weights, int ksize)
+    private static void HorizontalRow(byte[] src, byte[] dst, int y, int inW, int outW, int[] bounds, int[] weights,
+        int ksize)
+    {
+        int srcRow = y * inW * 3, dstRow = y * outW * 3;
+        for (int xx = 0; xx < outW; xx++)
+        {
+            int xmin = bounds[xx * 2], xcnt = bounds[xx * 2 + 1];
+            int k = xx * ksize;
+            int s0 = 1 << (PrecisionBits - 1), s1 = s0, s2 = s0;
+            int p = srcRow + xmin * 3;
+            for (int x = 0; x < xcnt; x++, p += 3)
+            {
+                int wv = weights[k + x];
+                s0 += src[p] * wv;
+                s1 += src[p + 1] * wv;
+                s2 += src[p + 2] * wv;
+            }
+            dst[dstRow + xx * 3] = Clip8(s0 >> PrecisionBits);
+            dst[dstRow + xx * 3 + 1] = Clip8(s1 >> PrecisionBits);
+            dst[dstRow + xx * 3 + 2] = Clip8(s2 >> PrecisionBits);
+        }
+    }
+
+    private static byte[] Vertical(CpuThreadPool? pool, byte[] src, int w, int outH, int[] bounds, int[] weights,
+        int ksize)
     {
         int rowElems = w * 3;
         byte[] dst = new byte[(long)rowElems * outH];
-        Parallel.For(0, outH, yy =>
+        VisionParallel.For(pool, outH, (y0, y1) =>
         {
-            int ymin = bounds[yy * 2], ycnt = bounds[yy * 2 + 1];
-            int k = yy * ksize;
-            int dstRow = yy * rowElems;
-            for (int i = 0; i < rowElems; i++)
+            for (int yy = y0; yy < y1; yy++)
             {
-                int acc = 1 << (PrecisionBits - 1);
-                for (int y = 0; y < ycnt; y++)
-                {
-                    acc += src[(ymin + y) * rowElems + i] * weights[k + y];
-                }
-                dst[dstRow + i] = Clip8(acc >> PrecisionBits);
+                VerticalRow(src, dst, yy, rowElems, bounds, weights, ksize);
             }
         });
         return dst;
+    }
+
+    private static void VerticalRow(byte[] src, byte[] dst, int yy, int rowElems, int[] bounds, int[] weights, int ksize)
+    {
+        int ymin = bounds[yy * 2], ycnt = bounds[yy * 2 + 1];
+        int k = yy * ksize;
+        int dstRow = yy * rowElems;
+        for (int i = 0; i < rowElems; i++)
+        {
+            int acc = 1 << (PrecisionBits - 1);
+            for (int y = 0; y < ycnt; y++)
+            {
+                acc += src[(ymin + y) * rowElems + i] * weights[k + y];
+            }
+            dst[dstRow + i] = Clip8(acc >> PrecisionBits);
+        }
     }
 }
