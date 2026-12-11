@@ -15,286 +15,8 @@ namespace DirectLLM.Runtime;
 ///
 /// Planning has one path (<see cref="Plan(GgufFile, Options)"/>), used by loading and by <see cref="Engine.Plan"/>
 /// (<c>dllm plan</c>), so the printed plan is the one loading builds.</summary>
-public static class ModelBuilder
+public static partial class ModelBuilder
 {
-    /// <summary>Options of one build, resolved from <see cref="EngineOptions"/> (<see cref="From"/>).</summary>
-    internal sealed record Options
-    {
-        public TuningOptions Tuning { get; init; } = new();
-
-        /// <summary>The vision encoder's host memory (<see cref="ModelInventory.VisionBytes"/>).</summary>
-        public ulong VisionBytes { get; init; }
-
-        /// <summary>The vision encoder's VRAM on the GPU (<see cref="ModelInventory.VisionVramBytes"/>).</summary>
-        public ulong VisionVramBytes { get; init; }
-
-        /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
-        public ModelInventory Inventory(GgufFile file) =>
-            ModelInventory.FromGguf(file) with { VisionBytes = VisionBytes, VisionVramBytes = VisionVramBytes };
-
-        /// <summary>DXGI adapter index; -1 = first hardware adapter.</summary>
-        public int AdapterIndex { get; init; } = -1;
-
-        /// <summary>Sessions the plan reserves KV for.</summary>
-        public int Sessions { get; init; } = 1;
-
-        /// <summary>VRAM the plan may use at most (0 = no limit).</summary>
-        public ulong VramLimit { get; init; }
-
-        /// <summary>RAM the plan may count on for host-read weights (0 = no limit).</summary>
-        public ulong RamLimit { get; init; }
-
-        /// <summary><paramref name="hw"/> with the limits of these options.</summary>
-        public HardwareInfo Limit(HardwareInfo hw) => hw with { VramLimit = VramLimit, RamLimit = RamLimit };
-
-        /// <summary>KV capacity per session (clamped to the model). With <see cref="AutoContext"/>: the largest
-        /// context the plan may choose.</summary>
-        public int ContextSize { get; init; } = 4096;
-
-        /// <summary>The plan chooses the context (<see cref="Runtime.ContextSize.Auto"/>), at most
-        /// <see cref="ContextSize"/>.</summary>
-        public bool AutoContext { get; init; }
-
-        /// <summary>How the context was chosen (null = as given).</summary>
-        public string? ContextNote { get; init; }
-
-        /// <summary>These options with the context fixed at <paramref name="tokens"/>.</summary>
-        public Options WithContext(int tokens, string? note) =>
-            this with { ContextSize = tokens, AutoContext = false, ContextNote = note };
-
-        public int MaxBatch { get; init; } = 256;
-
-        /// <summary>The GPU plan chooses <see cref="MaxBatch"/> (<see cref="PlacementSolver.ChooseBatch"/>); CPU
-        /// builds keep <see cref="TuningOptions.DefaultPrefillBatch"/>.</summary>
-        public bool AutoBatch { get; init; }
-
-        /// <summary>CPU threads; 0 = physical cores.</summary>
-        public int Threads { get; init; }
-
-        public Action<string>? Log { get; init; }
-
-        /// <summary>The load's progress (layers built, the upload wait).</summary>
-        public LoadReporter? Progress { get; init; }
-
-        /// <summary>Speculative decoding: whether the MTP draft head is built.</summary>
-        public SpeculativeOptions Speculative { get; init; } = new();
-
-        /// <summary>Whether the plan may put the MTP draft head on the GPU (<see cref="PlanOptions.Mtp"/>); a build
-        /// that ran out of video memory gives it up first (<see cref="BackOff"/>).</summary>
-        public bool GpuMtp { get; init; } = true;
-
-        /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
-        /// runs) unless DirectML attention is off, with descriptors for its binding sets.</summary>
-        public GpuDeviceOptions DeviceOptions(ModelConfig config) => new()
-        {
-            AdapterIndex = AdapterIndex,
-            FramesInFlight = Tuning.GpuFrames,
-            FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
-            EnableDirectML = Tuning.DmlAttention != DmlAttentionMode.Off,
-            DirectMLOptional = true,
-            DmlDescriptorCapacity = Tuning.DmlAttention != DmlAttentionMode.Off
-                ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity
-                : 4096,
-        };
-
-        /// <summary>DirectML attention settings for <paramref name="gpuLayers"/> GPU layers (a binding set per layer,
-        /// query offset of a batch and planned session).</summary>
-        public DmlAttentionOptions AttentionOptions(ModelConfig config, int gpuLayers, PlacementPlan? plan)
-        {
-            int rowCap = plan is { DmlAttention: true } ? plan.DmlAttentionRows : DmlAttention.MaxRows;
-            int batch = plan?.MaxBatch ?? (AutoBatch ? PlacementSolver.BatchCandidates[0] : MaxBatch);
-            int offsets = DmlAttention.QueryOffsetsPerShape(batch, rowCap, ContextSize);
-            return new DmlAttentionOptions
-            {
-                MinKeys = plan?.DmlAttentionMinKeys ?? Tuning.DmlAttentionMinKeys ?? AdapterDefaults.Fallback.DmlAttentionMinKeys,
-                RowCap = rowCap,
-                MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
-                KeyCapacity = PlacementSolver.DmlKeyCapacity(config, ContextSize),
-                BindingSets = Math.Max(8, offsets * Math.Max(1, gpuLayers) * Math.Max(1, Sessions)),
-                Log = Log,
-            };
-        }
-
-        /// <summary>The solver's inputs for a plan with GPU layers.</summary>
-        public PlanOptions PlanOptions => new()
-        {
-            Tuning = Tuning, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
-        };
-
-        /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
-        public PlanOptions CpuPlanOptions => new()
-        {
-            Tuning = new TuningOptions
-            {
-                GpuLayers = 0,
-                ExpertSource = Tuning.ExpertSource,
-                ExpertArena = Tuning.ExpertArena,
-            },
-            ContextSize = ContextSize,
-            ContextNote = ContextNote,
-            MaxBatch = MaxBatch,
-            Sessions = Sessions,
-        };
-
-        /// <summary>The engine's mapping: the context request (a count clamped to [16, the model's trained length]
-        /// with a warning, max = the trained length, auto = chosen by the plan up to
-        /// <see cref="Runtime.ContextSize.AutoCeiling"/>), threads and the prefill batch resolved.</summary>
-        public static Options From(EngineOptions options, ModelConfig config, Action<string>? log)
-        {
-            int trained = Math.Max(16, config.ContextLength);
-            Runtime.ContextSize request = options.Context;
-            int context;
-            string? note = null;
-            if (request.IsAuto)
-            {
-                context = Math.Min(trained, Runtime.ContextSize.AutoCeiling);
-            }
-            else if (request.IsMax)
-            {
-                context = trained;
-                note = "max: the model's trained length";
-            }
-            else
-            {
-                context = Math.Clamp(request.Value!.Value, 16, trained);
-                if (request.Value > trained)
-                {
-                    note = $"{request.Value} asked, more than the model's trained {trained}";
-                    log?.Invoke($"warning: context {request.Value} is longer than the model's trained {trained} tokens; using {trained}");
-                }
-            }
-            return Build(options, context, note, log) with { AutoContext = request.IsAuto };
-        }
-
-        private static Options Build(EngineOptions options, int context, string? note, Action<string>? log) => new()
-        {
-            ContextSize = context,
-            ContextNote = note,
-            Tuning = options.Tuning,
-            AdapterIndex = options.AdapterIndex ?? -1,
-            Sessions = options.Sessions,
-            VramLimit = (ulong)Math.Max(0, options.VramLimit ?? 0),
-            RamLimit = (ulong)Math.Max(0, options.RamLimit ?? 0),
-            MaxBatch = options.Tuning.PrefillBatch ?? TuningOptions.DefaultPrefillBatch,
-            AutoBatch = options.Tuning.PrefillBatch is null,
-            Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
-            Log = log,
-            Speculative = options.Speculative,
-        };
-    }
-
-    /// <summary>The backend <paramref name="requested"/> resolves to: Auto is the GPU when a hardware adapter is
-    /// present and <paramref name="gpuLayers"/> is not 0. True when GPU layers are built (and planned).</summary>
-    public static bool UsesGpu(ComputeDevice requested, int? gpuLayers)
-    {
-        ComputeDevice backend = requested;
-        if (backend == ComputeDevice.Auto)
-        {
-            backend = gpuLayers == 0 || !GpuDevice.IsHardwareAvailable() ? ComputeDevice.Cpu : ComputeDevice.Gpu;
-        }
-        return backend == ComputeDevice.Gpu && gpuLayers != 0;
-    }
-
-    /// <summary>Probes and plans without loading weights, the way a build with these options would: on the GPU (a
-    /// device of the configured adapter, after the VRAM hog) when <paramref name="gpu"/>, else the CPU-only plan. The
-    /// plan is solved when <see cref="PlanReport.Plan"/> is read.</summary>
-    internal static PlanReport Plan(GgufFile file, Options options, bool gpu)
-    {
-        if (!gpu)
-        {
-            return PlanCpu(file, options);
-        }
-        TuningOptions po = options.Tuning;
-        using var device = new GpuDevice(options.DeviceOptions(ModelArchitectures.ReadConfig(file)));
-        using IDisposable? hog = po.VramHog > 0 ? device.HoldVideoMemory((ulong)po.VramHog) : null;
-        return Plan(file, options, device);
-    }
-
-    /// <summary>Probes <paramref name="device"/> (after any hog it holds) for the GPU placement.</summary>
-    internal static PlanReport Plan(GgufFile file, Options options, GpuDevice device)
-    {
-        int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-        var inventory = options.Inventory(file);
-        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt);
-        if (ProbeForTest.Value is { } fix)
-        {
-            hw = fix(hw);
-        }
-        hw = options.Limit(hw);
-        // DirectML attention is probed per context: its reservation grows with the keys.
-        var probed = new Dictionary<int, HardwareInfo>();
-        HardwareInfo At(int context) => options.Tuning.DmlAttention == DmlAttentionMode.Off ? hw
-            : probed.TryGetValue(context, out HardwareInfo? h) ? h
-            : probed[context] = hw.WithDmlAttention(device, inventory.Config, context);
-        return PlanGpu(inventory, options, At);
-    }
-
-    /// <summary>The GPU plan of <paramref name="inventory"/> on the hardware <paramref name="at"/> gives for a context
-    /// size: the MTP choice, then the context and batch when the options leave them to the plan.</summary>
-    private static PlanReport PlanGpu(ModelInventory inventory, Options options, Func<int, HardwareInfo> at)
-    {
-        PlanOptions o = options.PlanOptions with
-        {
-            Mtp = options.GpuMtp && options.Tuning.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
-            Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: true),
-        };
-        if (options.AutoContext)
-        {
-            (int context, string note) = PlacementSolver.ChooseContext(inventory, at, o, options.ContextSize);
-            o = o with { ContextSize = context, ContextNote = note };
-        }
-        if (options.AutoBatch)
-        {
-            o = o with { MaxBatch = PlacementSolver.ChooseBatch(inventory, at(o.ContextSize), o) };
-        }
-        return new PlanReport(inventory, at(o.ContextSize), o);
-    }
-
-    /// <summary>The plan on <paramref name="hw"/> as given (no probe, no device; DirectML attention unprobed): the GPU
-    /// plan when <paramref name="gpu"/> and the hardware has a GPU, else the CPU-only plan.</summary>
-    internal static PlanReport PlanOn(GgufFile file, Options options, HardwareInfo hw, bool gpu)
-    {
-        var inventory = options.Inventory(file);
-        hw = options.Limit(hw);
-        return gpu && hw.GpuAvailable ? PlanGpu(inventory, options, _ => hw) : PlanCpu(inventory, options, hw);
-    }
-
-    /// <summary>Tests: replaces what the GPU probe read (in this async flow), so a plan and a load that probe at
-    /// different moments see the same memory figures whatever other processes allocate in between.</summary>
-    internal static readonly AsyncLocal<Func<HardwareInfo, HardwareInfo>?> ProbeForTest = new();
-
-    /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
-    internal static PlanReport PlanCpu(GgufFile file, Options options)
-    {
-        HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path));
-        return PlanCpu(options.Inventory(file), options, hw);
-    }
-
-    private static PlanReport PlanCpu(ModelInventory inventory, Options options, HardwareInfo hw)
-    {
-        PlanOptions o = options.CpuPlanOptions with
-        {
-            Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: false),
-        };
-        if (options.AutoContext)
-        {
-            (int context, string note) = PlacementSolver.ChooseContext(inventory, _ => hw, o, options.ContextSize);
-            o = o with { ContextSize = context, ContextNote = note };
-        }
-        return new PlanReport(inventory, hw, o);
-    }
-
-    /// <summary><paramref name="options"/> with the context of the CPU-only plan when the plan chooses it.</summary>
-    internal static Options ResolveCpuContext(GgufFile file, Options options)
-    {
-        if (!options.AutoContext)
-        {
-            return options;
-        }
-        PlanOptions o = PlanCpu(file, options).Options;
-        return options.WithContext(o.ContextSize, o.ContextNote);
-    }
-
     /// <summary>Builds attempted after the first one ran out of video memory (<see cref="BackOff"/>).</summary>
     public const int MaxLoadRetries = 8;
 
@@ -377,49 +99,29 @@ public static class ModelBuilder
     /// <see cref="OutOfVideoMemoryException"/> after planning, as if an allocation had failed.</summary>
     internal static readonly AsyncLocal<int> FailBuildsForTest = new();
 
+    /// <summary>One GPU build: plan on the device, then the backends, the MoE state, the blocks, the wait for the
+    /// uploads and the memory governor (<see cref="GpuBuild"/> holds what each step made). Everything made is released
+    /// when a step fails; running out of video memory after planning becomes <see cref="BuildOutOfMemoryException"/>
+    /// for <see cref="CreateGpu"/> to back off.</summary>
     private static Transformer? CreateGpuOnce(GgufFile file, ModelConfig config, Options options,
         out PlacementPlan placement, bool onlyIfFaster)
     {
         Action<string> log = options.Log ?? (_ => { });
-        int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-        TuningOptions po = options.Tuning;
-        IModelArchitecture arch = ModelArchitectures.Of(config);
-        var device = new GpuDevice(options.DeviceOptions(config));
-        IDisposable? hog = null;
-        GpuBackend? gpu = null;
-        CpuBackend? cpu = null;
-        GpuMoeShared? moe = null;
-        GpuLayerStream? stream = null;
-        ExpertStore? store = null;
-        MemoryGovernor? governor = null;
-        GpuExpertCacheMemory? cacheMemory = null;
+        options = options with { Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads };
+        var build = new GpuBuild(file, config, new GpuDevice(options.DeviceOptions(config)), log);
         PlacementPlan? planned = null;
-        var built = new List<IDisposable>();
         try
         {
-            if (po.VramHog > 0)
-            {
-                hog = device.HoldVideoMemory((ulong)po.VramHog);
-            }
-            PlanReport report = Plan(file, options with { Threads = threads }, device);
-            ModelInventory inventory = report.Inventory;
+            PlanReport report = build.Plan(options);
             placement = report.Plan;
             options = options.WithContext(placement.ContextSize, placement.ContextNote) with { MaxBatch = placement.MaxBatch };
-            log($"GPU: {placement}");
-            log($"GPU: {report.Hardware.DescribeVram()}");
-            if (placement.GpuLayers == 0 || (onlyIfFaster && !placement.GpuBeatsCpu))
+            if (!GpuWanted(placement, onlyIfFaster, log))
             {
-                if (placement.GpuLayers > 0)
-                {
-                    log($"GPU: estimated {placement.EstimatedTokensPerSecond:F1} tok/s vs {placement.EstimatedCpuTokensPerSecond:F1} on the CPU; using the CPU");
-                }
-                hog?.Dispose();
-                hog = null;
-                device.Dispose();
+                build.Dispose();
                 return null;
             }
             // Checked before any upload, so an unsupported layer or head fails fast instead of after loading.
-            ModelManifest manifest = inventory.Manifest!;
+            ModelManifest manifest = report.Inventory.Manifest!;
             manifest.CheckGpu(file, placement.GpuLayers, placement.HeadOnGpu);
             planned = placement;
             if (FailBuildsForTest.Value > 0)
@@ -427,19 +129,98 @@ public static class ModelBuilder
                 FailBuildsForTest.Value--;
                 throw new OutOfVideoMemoryException("allocation failure injected by a test");
             }
+            build.CreateBackends(options, placement);
+            build.CreateMoeState(placement, options.Tuning);
+            ArenaExpectation arena = build.ExpectArena(manifest, placement);
+            GpuLayers layers = build.CreateBlocks(options, placement);
+            build.WaitForUploads(options, report, arena);
+            return build.Assemble(layers, options.MaxBatch, report.Hardware);
+        }
+        catch (Exception e)
+        {
+            build.Dispose();
+            if (e is OutOfVideoMemoryException oom && planned is not null && !build.Device.IsLost)
+            {
+                throw new BuildOutOfMemoryException(planned, oom);
+            }
+            throw;
+        }
+    }
 
-            gpu = new GpuBackend(device, config, options.MaxBatch, arch.GpuScratch(config), hog)
+    /// <summary>Whether a GPU plan is built: it has GPU layers and (with <paramref name="onlyIfFaster"/>) the cost model
+    /// says it beats the CPU.</summary>
+    private static bool GpuWanted(PlacementPlan placement, bool onlyIfFaster, Action<string> log)
+    {
+        if (placement.GpuLayers == 0)
+        {
+            return false;
+        }
+        if (onlyIfFaster && !placement.GpuBeatsCpu)
+        {
+            log($"GPU: estimated {placement.EstimatedTokensPerSecond:F1} tok/s vs {placement.EstimatedCpuTokensPerSecond:F1} on the CPU; using the CPU");
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>The weight-arena requests a GPU build makes, in the planner's order, and the arena the planner
+    /// simulated for them.</summary>
+    private readonly record struct ArenaExpectation(ulong[] Requests, ulong Planned);
+
+    /// <summary>The blocks of a GPU build: every layer's attention and FFN, the output head and the MTP draft head.</summary>
+    private sealed record GpuLayers(IAttentionBlock[] Attention, IBlockExecutor[] Ffn, IOutputHead Head, IMtpHead? Mtp,
+        BlockBuild Blocks);
+
+    /// <summary>What one GPU build made so far, step by step; <see cref="Dispose"/> releases it after a failed step
+    /// (blocks, then the governor, the MoE state, the backends, the device last).</summary>
+    private sealed class GpuBuild(GgufFile file, ModelConfig config, GpuDevice device, Action<string> log) : IDisposable
+    {
+        private readonly IModelArchitecture _arch = ModelArchitectures.Of(config);
+        private readonly List<IDisposable> _blocks = new();
+        private IDisposable? _hog;
+        private GpuBackend? _gpu;
+        private CpuBackend? _cpu;
+        private GpuMoeShared? _moe;
+        private GpuLayerStream? _stream;
+        private ExpertStore? _store;
+        private MemoryGovernor? _governor;
+        private GpuExpertCacheMemory? _cacheMemory;
+
+        public GpuDevice Device => device;
+
+        private GpuBackend Gpu => _gpu ?? throw new InvalidOperationException("the GPU backend is not built yet");
+
+        private CpuBackend Cpu => _cpu ?? throw new InvalidOperationException("the CPU backend is not built yet");
+
+        /// <summary>Holds the VRAM hog (a simulated smaller card), then plans on the device.</summary>
+        public PlanReport Plan(Options options)
+        {
+            if (options.Tuning.VramHog > 0)
+            {
+                _hog = device.HoldVideoMemory((ulong)options.Tuning.VramHog);
+            }
+            PlanReport report = ModelBuilder.Plan(file, options, device);
+            log($"GPU: {report.Plan}");
+            log($"GPU: {report.Hardware.DescribeVram()}");
+            return report;
+        }
+
+        /// <summary>The GPU backend (which takes over the hog), its DirectML attention, and the CPU backend.</summary>
+        public void CreateBackends(Options options, PlacementPlan placement)
+        {
+            TuningOptions po = options.Tuning;
+            _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog)
             {
                 Attention = po.Attention,
                 DecodeLayersPerSubmit = po.GpuLayersPerSubmit ?? device.Defaults.LayersPerSubmit,
                 FuseHyperConnections = po.HcFused,
             };
-            gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
-            gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
-            hog = null; // owned by the backend now
+            _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
+            _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
+            _hog = null; // owned by the backend now
             if (placement.DmlAttention)
             {
-                gpu.Kernels.DmlAttention = new DmlAttention(device, config.HeadCount, config.HeadCountKv,
+                _gpu.Kernels.DmlAttention = new DmlAttention(device, config.HeadCount, config.HeadCountKv,
                     config.HeadDim, options.AttentionOptions(config, placement.GpuLayers + (placement.MtpOnGpu ? 1 : 0),
                         placement));
             }
@@ -447,145 +228,179 @@ public static class ModelBuilder
             {
                 log($"GPU: prefill attention: {placement.DmlAttentionText}");
             }
-            cpu = new CpuBackend(config, threads, options.Tuning.Cpu, options.Tuning.Attention);
-            int n = placement.GpuLayers;
-            if (config.IsMoe && placement.ExpertSource == ExpertSource.Arena)
-            {
-                store = CreateStore(file, config, placement, po, cpu, log);
-            }
-            if (config.IsMoe)
-            {
-                moe = new GpuMoeShared(gpu, cpu, file, new GpuMoeOptions
-                {
-                    Mode = placement.ExpertMode,
-                    CacheSlots = placement.ExpertSlots,
-                    PrefillCacheSlots = placement.PrefillExpertSlots,
-                    DecodeMissPolicy = po.DecodeMissPolicy,
-                    PrefillMissPolicy = po.PrefillMissPolicy,
-                    VerifyMissPolicy = po.VerifyMissPolicy,
-                    PerLayerCache = po.ExpertPerLayer,
-                }, n, store, store?.RouterInput ?? arch.CreateRouterInput(file, config));
-            }
-            // Same request list as the planner's arena simulation, so chunks are sized the way it assumed.
-            ulong[] requestList = manifest.ArenaRequests(n, placement.HeadOnGpu)
-                .Concat(placement.MtpOnGpu ? manifest.Mtp!.ArenaRequests : []).ToArray();
-            gpu.Weights.ExpectedBytes = requestList.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
-            ulong plannedArena = GpuArena.Simulate(requestList);
+            _cpu = new CpuBackend(config, options.Threads, po.Cpu, po.Attention);
+        }
 
+        /// <summary>A MoE model's host expert arena (when the plan reads the experts through one) and its GPU MoE
+        /// state (expert cache or resident experts, as planned).</summary>
+        public void CreateMoeState(PlacementPlan placement, TuningOptions po)
+        {
+            if (!config.IsMoe)
+            {
+                return;
+            }
+            if (placement.ExpertSource == ExpertSource.Arena)
+            {
+                _store = CreateStore(file, config, placement, po, Cpu, log);
+            }
+            _moe = new GpuMoeShared(Gpu, Cpu, file, new GpuMoeOptions
+            {
+                Mode = placement.ExpertMode,
+                CacheSlots = placement.ExpertSlots,
+                PrefillCacheSlots = placement.PrefillExpertSlots,
+                DecodeMissPolicy = po.DecodeMissPolicy,
+                PrefillMissPolicy = po.PrefillMissPolicy,
+                VerifyMissPolicy = po.VerifyMissPolicy,
+                PerLayerCache = po.ExpertPerLayer,
+            }, placement.GpuLayers, _store, _store?.RouterInput ?? _arch.CreateRouterInput(file, config));
+        }
+
+        /// <summary>Tells the weight arena what it will be asked for: the planner's arena simulation's request list, so
+        /// chunks are sized the way it assumed.</summary>
+        public ArenaExpectation ExpectArena(ModelManifest manifest, PlacementPlan placement)
+        {
+            ulong[] requests = manifest.ArenaRequests(placement.GpuLayers, placement.HeadOnGpu)
+                .Concat(placement.MtpOnGpu ? manifest.Mtp!.ArenaRequests : []).ToArray();
+            Gpu.Weights.ExpectedBytes = requests.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
+            return new ArenaExpectation(requests, GpuArena.Simulate(requests));
+        }
+
+        /// <summary>The prefill stream of the CPU layers (when planned), every layer's blocks (uploading the GPU
+        /// layers' weights), the output head and the MTP draft head.</summary>
+        public GpuLayers CreateBlocks(Options options, PlacementPlan placement)
+        {
+            int n = placement.GpuLayers;
             if (placement.StreamBytes > 0)
             {
-                stream = TryCreateStream(gpu, cpu, file, placement, options.ContextSize, log);
+                _stream = TryCreateStream(Gpu, Cpu, file, placement, options.ContextSize, log);
             }
-            var b = new BlockBuild { File = file, Config = config, Cpu = cpu, Gpu = gpu, Moe = moe, Store = store };
-            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, n, built, options.Progress);
-            if (stream is not null)
+            var b = new BlockBuild { File = file, Config = config, Cpu = Cpu, Gpu = Gpu, Moe = _moe, Store = _store };
+            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(_arch, b, n, _blocks, options.Progress);
+            if (_stream is not null)
             {
                 for (int i = n; i < config.LayerCount; i++)
                 {
-                    attn[i] = new StreamedAttnBlock(attn[i], stream);
-                    ffn[i] = new StreamedFfnBlock(ffn[i], stream);
+                    attn[i] = new StreamedAttnBlock(attn[i], _stream);
+                    ffn[i] = new StreamedFfnBlock(ffn[i], _stream);
                 }
             }
-            IOutputHead head = arch.CreateHead(b, placement.HeadOnGpu);
-            built.Add(head);
-            IMtpHead? mtp = CreateMtp(arch, b, head, options, placement, log);
+            IOutputHead head = _arch.CreateHead(b, placement.HeadOnGpu);
+            _blocks.Add(head);
+            IMtpHead? mtp = CreateMtp(_arch, b, head, options, placement, log);
             if (mtp is not null)
             {
-                built.Add(mtp);
+                _blocks.Add(mtp);
             }
-            // Wait for the weight uploads before the first forward (and to surface errors here).
+            return new GpuLayers(attn, ffn, head, mtp, b);
+        }
+
+        /// <summary>Waits for the weight uploads (so their errors surface here, before the first forward), then starts
+        /// the memory governor with the expert cache and the arena as what it may shrink, and logs what was uploaded
+        /// against the plan.</summary>
+        public void WaitForUploads(Options options, PlanReport report, ArenaExpectation arena)
+        {
+            TuningOptions po = options.Tuning;
+            PlacementPlan placement = report.Plan;
+            GpuBackend gpu = Gpu;
             options.Progress?.Report(LoadStage.Uploading, LoadReporter.LayersEnd, "Uploading the weights");
             device.Flush("load");
             (ulong usage, ulong budget, _) = device.VideoMemory();
-            governor = new MemoryGovernor(MemoryProbeForTest.Value?.Invoke(device) ?? new WindowsMemoryProbe(device, kmt: po.Kmt), new MemoryPolicy
+            _governor = new MemoryGovernor(MemoryProbeForTest.Value?.Invoke(device) ?? new WindowsMemoryProbe(device, kmt: po.Kmt), new MemoryPolicy
             {
                 Enabled = po.MemoryGovernor,
                 Rebuild = po.MemoryRebuild,
                 RamReserve = (ulong)po.RamReserve,
                 PhysicalFreeFloor = Math.Min(report.Hardware.VramMargin, 512UL << 20),
             }, log);
-            MemorySnapshot loaded = governor.Status().Snapshot;
+            MemorySnapshot loaded = _governor.Status().Snapshot;
             log($"GPU: uploaded {gpu.Weights.AllocatedBytes >> 20} MiB of weights (arena {gpu.Weights.ReservedBytes >> 20} " +
-                $"MiB, planned {plannedArena >> 20} MiB; scratch {gpu.Scratch.AllocatedBytes >> 20} MiB)" +
+                $"MiB, planned {arena.Planned >> 20} MiB; scratch {gpu.Scratch.AllocatedBytes >> 20} MiB)" +
                 (placement.ExpertVramBytes > 0 ? $" + {placement.ExpertVramBytes >> 20} MiB for experts" : "") +
                 $"; video memory {usage >> 20}/{budget >> 20} MiB budget" +
                 (loaded.PhysicalFree is { } free ? $", {free >> 20} MiB physically free" : ""));
-            if (moe?.Cache is not null)
+            if (_moe?.Cache is not null)
             {
-                cacheMemory = new GpuExpertCacheMemory(moe, PlacementSolver.MinSlots(config),
+                _cacheMemory = new GpuExpertCacheMemory(_moe, PlacementSolver.MinSlots(config),
                     placement.CostModel.VramBandwidth, log);
-                governor.Register(cacheMemory);
+                _governor.Register(_cacheMemory);
                 // A stale or wrong free figure shows here: pages Windows placed in system memory are dropped before
                 // the first token.
-                if (governor.Verify("after load") > 0)
+                if (_governor.Verify("after load") > 0)
                 {
-                    log($"warning: {cacheMemory.Units - cacheMemory.LiveUnits} expert-cache pages were placed in " +
+                    log($"warning: {_cacheMemory.Units - _cacheMemory.LiveUnits} expert-cache pages were placed in " +
                         "system memory and were dropped");
                 }
             }
-            if (store is not null)
+            if (_store is not null)
             {
-                governor.Register(new ExpertArenaMemory(store, ExpertStore.MinSlots(config)));
+                _governor.Register(new ExpertArenaMemory(_store, ExpertStore.MinSlots(config)));
             }
-            foreach (string warning in GpuModel.LoadWarnings(gpu.Weights.Requests, requestList,
-                         gpu.Weights.ReservedBytes, plannedArena, usage, budget))
+            foreach (string warning in GpuModel.LoadWarnings(gpu.Weights.Requests, arena.Requests,
+                         gpu.Weights.ReservedBytes, arena.Planned, usage, budget))
             {
                 log("warning: " + warning);
             }
-            // Disposal order: blocks (by the Transformer), then the MoE state, the CPU backend, the GPU backend (device last).
-            var owned = new List<IDisposable> { governor };
-            if (cacheMemory is not null)
-            {
-                owned.Add(cacheMemory);
-            }
-            if (stream is not null)
-            {
-                owned.Add(stream);
-            }
-            if (moe is not null)
-            {
-                owned.Add(moe);
-            }
-            if (store is not null)
-            {
-                owned.Add(store); // after the MoE state: background uploads release their arena holds first
-            }
-            owned.Add(cpu);
-            owned.Add(gpu);
-            return new Transformer(config, arch.CreateEmbedding(b), attn, ffn, head, options.MaxBatch, owned.ToArray())
-            {
-                ExpertStats = moe?.Stats ?? store?.Stats,
-                Memory = governor,
-                Mtp = mtp,
-                Hardware = report.Hardware,
-            };
         }
-        catch (Exception e)
+
+        /// <summary>The model, which owns everything built from here on.</summary>
+        public Transformer Assemble(GpuLayers layers, int maxBatch, HardwareInfo hardware) =>
+            new(config, _arch.CreateEmbedding(layers.Blocks), layers.Attention, layers.Ffn, layers.Head, maxBatch, Owned())
+            {
+                ExpertStats = _moe?.Stats ?? _store?.Stats,
+                Memory = _governor,
+                Mtp = layers.Mtp,
+                Hardware = hardware,
+            };
+
+        /// <summary>What the model owns besides its blocks, in disposal order: the governor, the MoE state, the CPU
+        /// backend, the GPU backend (device last).</summary>
+        private IDisposable[] Owned()
         {
-            foreach (IDisposable d in built)
+            var owned = new List<IDisposable> { _governor! };
+            if (_cacheMemory is not null)
+            {
+                owned.Add(_cacheMemory);
+            }
+            if (_stream is not null)
+            {
+                owned.Add(_stream);
+            }
+            if (_moe is not null)
+            {
+                owned.Add(_moe);
+            }
+            if (_store is not null)
+            {
+                owned.Add(_store); // after the MoE state: background uploads release their arena holds first
+            }
+            owned.Add(Cpu);
+            owned.Add(Gpu);
+            return owned.ToArray();
+        }
+
+        /// <summary>Releases everything made so far: the blocks, then the rest in <see cref="Owned"/>'s order; without
+        /// a GPU backend, the hog and the device itself.</summary>
+        public void Dispose()
+        {
+            foreach (IDisposable d in _blocks)
             {
                 d.Dispose();
             }
-            governor?.Dispose();
-            cacheMemory?.Dispose();
-            stream?.Dispose();
-            moe?.Dispose();
-            store?.Dispose();
-            cpu?.Dispose();
-            if (gpu is not null)
+            _governor?.Dispose();
+            _cacheMemory?.Dispose();
+            _stream?.Dispose();
+            _moe?.Dispose();
+            _store?.Dispose();
+            _cpu?.Dispose();
+            if (_gpu is not null)
             {
-                gpu.Dispose();
+                _gpu.Dispose();
             }
             else
             {
-                hog?.Dispose();
+                _hog?.Dispose();
                 device.Dispose();
             }
-            if (e is OutOfVideoMemoryException oom && planned is not null && !device.IsLost)
-            {
-                throw new BuildOutOfMemoryException(planned, oom);
-            }
-            throw;
         }
     }
 
@@ -718,39 +533,6 @@ public static class ModelBuilder
             RamReserve = (ulong)options.Tuning.RamReserve,
         }, options.Progress);
     }
-
-    /// <summary>Whether a build with <paramref name="options"/> loads the MTP draft head: the model has an MTP layer,
-    /// and the mode is on, or auto for a family that speculates by default.</summary>
-    public static bool WantsMtp(IModelArchitecture arch, ModelConfig config, SpeculativeOptions options, bool gpu) =>
-        config.NextnLayers > 0 && options.Mode switch
-        {
-            SpeculativeMode.On => true,
-            SpeculativeMode.Auto => arch.SpeculatesByDefault(gpu),
-            _ => false,
-        };
-
-    /// <summary>How a build with <paramref name="options"/> speculates, for the plan's speculative estimate: its mode
-    /// when it loads the draft head (<see cref="WantsMtp"/>) with one draft per step, the depth the estimate is fitted
-    /// for (deeper drafts measured slower everywhere); else null.</summary>
-    internal static SpeculativeMode? PlannedSpeculation(ModelConfig config, SpeculativeOptions options, bool gpu)
-    {
-        IModelArchitecture arch = ModelArchitectures.Of(config);
-        if (!WantsMtp(arch, config, options, gpu))
-        {
-            return null;
-        }
-        int depth = options.Depth > 0 ? options.Depth : arch.DefaultSpeculativeDepth;
-        return depth == 1 ? options.Mode : null;
-    }
-
-    /// <summary>The draft vocabulary of <paramref name="options"/> (0: the family's default, -1: all).</summary>
-    public static int DraftVocabulary(IModelArchitecture arch, SpeculativeOptions options) =>
-        options.DraftVocabulary switch
-        {
-            < 0 => 0,
-            0 => arch.DraftVocabulary,
-            int rows => rows,
-        };
 
     /// <summary>The MTP draft head when the build wants it (<see cref="WantsMtp"/>): the MTP layer on the GPU when the
     /// plan put it there (<see cref="PlacementPlan.MtpOnGpu"/>), else on the CPU; the projection over the trunk head's

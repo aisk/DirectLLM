@@ -1,0 +1,188 @@
+using DirectLLM.Cpu;
+using DirectLLM.Gguf;
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+
+namespace DirectLLM.Runtime;
+
+// ModelBuilder: the options of one build and the backend they resolve to.
+public static partial class ModelBuilder
+{
+    /// <summary>Options of one build, resolved from <see cref="EngineOptions"/> (<see cref="From"/>).</summary>
+    internal sealed record Options
+    {
+        public TuningOptions Tuning { get; init; } = new();
+
+        /// <summary>The vision encoder's host memory (<see cref="ModelInventory.VisionBytes"/>).</summary>
+        public ulong VisionBytes { get; init; }
+
+        /// <summary>The vision encoder's VRAM on the GPU (<see cref="ModelInventory.VisionVramBytes"/>).</summary>
+        public ulong VisionVramBytes { get; init; }
+
+        /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
+        public ModelInventory Inventory(GgufFile file) =>
+            ModelInventory.FromGguf(file) with { VisionBytes = VisionBytes, VisionVramBytes = VisionVramBytes };
+
+        /// <summary>DXGI adapter index; -1 = first hardware adapter.</summary>
+        public int AdapterIndex { get; init; } = -1;
+
+        /// <summary>Sessions the plan reserves KV for.</summary>
+        public int Sessions { get; init; } = 1;
+
+        /// <summary>VRAM the plan may use at most (0 = no limit).</summary>
+        public ulong VramLimit { get; init; }
+
+        /// <summary>RAM the plan may count on for host-read weights (0 = no limit).</summary>
+        public ulong RamLimit { get; init; }
+
+        /// <summary><paramref name="hw"/> with the limits of these options.</summary>
+        public HardwareInfo Limit(HardwareInfo hw) => hw with { VramLimit = VramLimit, RamLimit = RamLimit };
+
+        /// <summary>KV capacity per session (clamped to the model). With <see cref="AutoContext"/>: the largest
+        /// context the plan may choose.</summary>
+        public int ContextSize { get; init; } = 4096;
+
+        /// <summary>The plan chooses the context (<see cref="Runtime.ContextSize.Auto"/>), at most
+        /// <see cref="ContextSize"/>.</summary>
+        public bool AutoContext { get; init; }
+
+        /// <summary>How the context was chosen (null = as given).</summary>
+        public string? ContextNote { get; init; }
+
+        /// <summary>These options with the context fixed at <paramref name="tokens"/>.</summary>
+        public Options WithContext(int tokens, string? note) =>
+            this with { ContextSize = tokens, AutoContext = false, ContextNote = note };
+
+        public int MaxBatch { get; init; } = 256;
+
+        /// <summary>The GPU plan chooses <see cref="MaxBatch"/> (<see cref="PlacementSolver.ChooseBatch"/>); CPU
+        /// builds keep <see cref="TuningOptions.DefaultPrefillBatch"/>.</summary>
+        public bool AutoBatch { get; init; }
+
+        /// <summary>CPU threads; 0 = physical cores.</summary>
+        public int Threads { get; init; }
+
+        public Action<string>? Log { get; init; }
+
+        /// <summary>The load's progress (layers built, the upload wait).</summary>
+        public LoadReporter? Progress { get; init; }
+
+        /// <summary>Speculative decoding: whether the MTP draft head is built.</summary>
+        public SpeculativeOptions Speculative { get; init; } = new();
+
+        /// <summary>Whether the plan may put the MTP draft head on the GPU (<see cref="PlanOptions.Mtp"/>); a build
+        /// that ran out of video memory gives it up first (<see cref="BackOff"/>).</summary>
+        public bool GpuMtp { get; init; } = true;
+
+        /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
+        /// runs) unless DirectML attention is off, with descriptors for its binding sets.</summary>
+        public GpuDeviceOptions DeviceOptions(ModelConfig config) => new()
+        {
+            AdapterIndex = AdapterIndex,
+            FramesInFlight = Tuning.GpuFrames,
+            FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
+            EnableDirectML = Tuning.DmlAttention != DmlAttentionMode.Off,
+            DirectMLOptional = true,
+            DmlDescriptorCapacity = Tuning.DmlAttention != DmlAttentionMode.Off
+                ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity
+                : 4096,
+        };
+
+        /// <summary>DirectML attention settings for <paramref name="gpuLayers"/> GPU layers (a binding set per layer,
+        /// query offset of a batch and planned session).</summary>
+        public DmlAttentionOptions AttentionOptions(ModelConfig config, int gpuLayers, PlacementPlan? plan)
+        {
+            int rowCap = plan is { DmlAttention: true } ? plan.DmlAttentionRows : DmlAttention.MaxRows;
+            int batch = plan?.MaxBatch ?? (AutoBatch ? PlacementSolver.BatchCandidates[0] : MaxBatch);
+            int offsets = DmlAttention.QueryOffsetsPerShape(batch, rowCap, ContextSize);
+            return new DmlAttentionOptions
+            {
+                MinKeys = plan?.DmlAttentionMinKeys ?? Tuning.DmlAttentionMinKeys ?? AdapterDefaults.Fallback.DmlAttentionMinKeys,
+                RowCap = rowCap,
+                MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
+                KeyCapacity = PlacementSolver.DmlKeyCapacity(config, ContextSize),
+                BindingSets = Math.Max(8, offsets * Math.Max(1, gpuLayers) * Math.Max(1, Sessions)),
+                Log = Log,
+            };
+        }
+
+        /// <summary>The solver's inputs for a plan with GPU layers.</summary>
+        public PlanOptions PlanOptions => new()
+        {
+            Tuning = Tuning, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
+        };
+
+        /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
+        public PlanOptions CpuPlanOptions => new()
+        {
+            Tuning = new TuningOptions
+            {
+                GpuLayers = 0,
+                ExpertSource = Tuning.ExpertSource,
+                ExpertArena = Tuning.ExpertArena,
+            },
+            ContextSize = ContextSize,
+            ContextNote = ContextNote,
+            MaxBatch = MaxBatch,
+            Sessions = Sessions,
+        };
+
+        /// <summary>The engine's mapping: the context request (a count clamped to [16, the model's trained length]
+        /// with a warning, max = the trained length, auto = chosen by the plan up to
+        /// <see cref="Runtime.ContextSize.AutoCeiling"/>), threads and the prefill batch resolved.</summary>
+        public static Options From(EngineOptions options, ModelConfig config, Action<string>? log)
+        {
+            int trained = Math.Max(16, config.ContextLength);
+            Runtime.ContextSize request = options.Context;
+            int context;
+            string? note = null;
+            if (request.IsAuto)
+            {
+                context = Math.Min(trained, Runtime.ContextSize.AutoCeiling);
+            }
+            else if (request.IsMax)
+            {
+                context = trained;
+                note = "max: the model's trained length";
+            }
+            else
+            {
+                context = Math.Clamp(request.Value!.Value, 16, trained);
+                if (request.Value > trained)
+                {
+                    note = $"{request.Value} asked, more than the model's trained {trained}";
+                    log?.Invoke($"warning: context {request.Value} is longer than the model's trained {trained} tokens; using {trained}");
+                }
+            }
+            return Build(options, context, note, log) with { AutoContext = request.IsAuto };
+        }
+
+        private static Options Build(EngineOptions options, int context, string? note, Action<string>? log) => new()
+        {
+            ContextSize = context,
+            ContextNote = note,
+            Tuning = options.Tuning,
+            AdapterIndex = options.AdapterIndex ?? -1,
+            Sessions = options.Sessions,
+            VramLimit = (ulong)Math.Max(0, options.VramLimit ?? 0),
+            RamLimit = (ulong)Math.Max(0, options.RamLimit ?? 0),
+            MaxBatch = options.Tuning.PrefillBatch ?? TuningOptions.DefaultPrefillBatch,
+            AutoBatch = options.Tuning.PrefillBatch is null,
+            Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
+            Log = log,
+            Speculative = options.Speculative,
+        };
+    }
+
+    /// <summary>The backend <paramref name="requested"/> resolves to: Auto is the GPU when a hardware adapter is
+    /// present and <paramref name="gpuLayers"/> is not 0. True when GPU layers are built (and planned).</summary>
+    public static bool UsesGpu(ComputeDevice requested, int? gpuLayers)
+    {
+        ComputeDevice backend = requested;
+        if (backend == ComputeDevice.Auto)
+        {
+            backend = gpuLayers == 0 || !GpuDevice.IsHardwareAvailable() ? ComputeDevice.Cpu : ComputeDevice.Gpu;
+        }
+        return backend == ComputeDevice.Gpu && gpuLayers != 0;
+    }
+}
