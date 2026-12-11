@@ -132,6 +132,7 @@ public sealed class Transformer : IDisposable
         CancellationToken ct, bool decode, IHiddenSink? sink, PromptMedia? media, int mediaIndex)
     {
         CheckInput(tokens, kv);
+        sink?.Reserve(kv.Length + tokens.Length);
         int vocab = Config.VocabSize;
         if (logits.Length < (allLogits ? tokens.Length : 1) * (long)vocab)
         {
@@ -151,10 +152,17 @@ public sealed class Transformer : IDisposable
                     InsertMedia(media, mediaIndex + done, n);
                 }
                 Trace?.Invoke("embd", _hidden);
+                int next = Math.Min(MaxBatch, tokens.Length - done - n);
+                if (_nextTokens.Length < next)
+                {
+                    _nextTokens = new int[MaxBatch];
+                }
+                tokens.Slice(done + n, next).CopyTo(_nextTokens);
                 var ctx = new BlockContext(kv.Length, kv, ct, decode)
                 {
                     Tokens = kv.Stage(chunk),
                     Positions = kv.StagePositions(n, media, mediaIndex + done),
+                    NextTokens = _nextTokens.AsMemory(0, next),
                 };
                 for (int layer = 0; layer < Config.LayerCount; layer++)
                 {
@@ -236,6 +244,8 @@ public sealed class Transformer : IDisposable
             }
         }
     }
+
+    private int[] _nextTokens = [];
 
     private void CheckInput(ReadOnlySpan<int> tokens, KvCache kv)
     {

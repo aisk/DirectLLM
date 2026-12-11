@@ -90,6 +90,70 @@ public sealed unsafe class PleTable
         return rows;
     }
 
+    /// <summary>Starts reading the table pages of the rows <paramref name="tokens"/> will gather (after
+    /// <paramref name="history"/>, the tokens before them) into the page cache in the background, so the next
+    /// <see cref="Gather"/> finds them in RAM: a cold row is a random 4 KiB read from the disk, and a long prompt's
+    /// chunks spend most of their gather waiting for them (Qwen4-35B-A3B on a SATA SSD at 128K: about 0.8 ms a token,
+    /// a fifth of the prefill). One prefetch runs at a time; a call while one runs does nothing.</summary>
+    public void Prefetch(ReadOnlySpan<int> tokens, ReadOnlySpan<int> history)
+    {
+        if (tokens.Length == 0 || !OperatingSystem.IsWindows() || _prefetch is { IsCompleted: false })
+        {
+            return;
+        }
+        int[] rows = Rows(tokens, history);
+        nint data = (nint)_data;
+        long rowBytes = _rowBytes;
+        _prefetch = Task.Run(() =>
+        {
+            const long page = 4096;
+            var pages = new long[rows.Length * 2];
+            for (int i = 0; i < rows.Length; i++)
+            {
+                long start = data + rows[i] * rowBytes;
+                pages[2 * i] = start / page;
+                pages[2 * i + 1] = (start + rowBytes - 1) / page; // a row may cross into the next page
+            }
+            Array.Sort(pages);
+            var ranges = new MemoryRange[pages.Length];
+            int count = 0;
+            long last = -2;
+            foreach (long pg in pages)
+            {
+                if (pg == last)
+                {
+                    continue;
+                }
+                if (pg == last + 1)
+                {
+                    ranges[count - 1].Bytes += (nuint)page;
+                }
+                else
+                {
+                    ranges[count++] = new MemoryRange { Address = (nint)(pg * page), Bytes = (nuint)page };
+                }
+                last = pg;
+            }
+            fixed (MemoryRange* r = ranges)
+            {
+                // Best effort: a failure only means the gather reads the pages itself.
+                PrefetchVirtualMemory(-1, (nuint)count, r, 0);
+            }
+        });
+    }
+
+    private Task? _prefetch;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MemoryRange
+    {
+        public nint Address;
+        public nuint Bytes;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PrefetchVirtualMemory(nint process, nuint entries, MemoryRange* ranges, uint flags);
+
     /// <summary>Dequantizes (and scales) the table rows <paramref name="rows"/> into <paramref name="dst"/>
     /// [rows x head_dim] on <paramref name="pool"/>. <paramref name="dst"/> is only written, so it may be
     /// write-combined memory (an upload staging buffer).</summary>
