@@ -12,13 +12,13 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 
 | Area | Supported |
 |---|---|
-| **Models** | Qwen3 dense and MoE (`qwen3`, `qwen3moe`); Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet hybrid); Qwen4 MoE (`qwen4exp`: hyper-connections, QSA sparse attention, n-gram embedding) |
+| **Models** | Qwen3 dense and MoE (`qwen3`, `qwen3moe`); Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet hybrid); Qwen4 MoE (`qwen4exp`: hyper-connections, QSA sparse attention, n-gram embedding); dense Qwen2.5 (`qwen2`), Llama 3 (`llama`) and Granite 4.2 (`granite`) |
 | **Quant types** | CPU and GPU: F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, the K-quants (Q2_K to Q6_K), the IQ types (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS) and MXFP4 |
 | **Image input** | Qwen3.5 and Qwen4 with the model's mmproj GGUF (Qwen3-VL vision encoder, on the GPU or the CPU): `dllm run --image`, `/image` in the chat, the app, and image parts in every server API |
 | **Speculative decoding** | The model's own MTP layer drafts tokens and one pass verifies them (Qwen4, and Qwen3.5 GGUFs that keep the layer). On by default for Qwen4 and for Qwen3.5 on the GPU, and only while it measures faster than plain decoding |
 | **Long context** | `--context auto` takes the largest context up to 32K that costs no GPU layer and at most 10% of decode speed; `max` goes up to the model's trained length |
 | **Memory** | Plans against the VRAM Windows grants. While running it shrinks its MoE expert caches in VRAM and RAM when other programs need the memory, and grows them back when they leave |
-| **Models** | `dllm recommend` plans a catalog of Qwen GGUFs on this PC and picks two; `dllm pull` downloads them, or any supported GGUF repository on Hugging Face |
+| **Models** | `dllm recommend` plans a catalog of Qwen, Llama and Granite GGUFs on this PC and picks two; `dllm pull` downloads them, or any supported GGUF repository on Hugging Face |
 | **Server** | `/v1/chat/completions`, `/v1/completions`, `/v1/responses` and Anthropic's `/v1/messages`: SSE streaming, reasoning, tool calls, structured output from a JSON schema, model loading on demand |
 | **Windows app** | Chat with Markdown and images, model downloads with recommendations, the server, and a tray icon to keep serving with the window closed |
 | **Hardware** | Any D3D12 GPU (developed on an AMD RX 6800), x64 CPU with AVX2/FMA, Windows 10/11 |

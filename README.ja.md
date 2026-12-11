@@ -12,13 +12,13 @@ DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エ�
 
 | 項目 | 対応内容 |
 |---|---|
-| **モデル** | Qwen3 の密モデルと MoE（`qwen3`、`qwen3moe`）、Qwen3.5 の密モデルと MoE（`qwen35`、`qwen35moe`：Gated DeltaNet ハイブリッド）、Qwen4 MoE（`qwen4exp`：hyper-connections、QSA スパースアテンション、n-gram 埋め込み） |
+| **モデル** | Qwen3 の密モデルと MoE（`qwen3`、`qwen3moe`）、Qwen3.5 の密モデルと MoE（`qwen35`、`qwen35moe`：Gated DeltaNet ハイブリッド）、Qwen4 MoE（`qwen4exp`：hyper-connections、QSA スパースアテンション、n-gram 埋め込み）、密モデルの Qwen2.5（`qwen2`）、Llama 3（`llama`）、Granite 4.2（`granite`） |
 | **量子化形式** | CPU と GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、K 系（Q2_K～Q6_K）、IQ 系（IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS）、MXFP4 |
 | **画像入力** | Qwen3.5 と Qwen4（モデル用の mmproj GGUF が必要。Qwen3-VL 視覚エンコーダーを GPU または CPU で実行）：`dllm run --image`、対話中の `/image`、デスクトップアプリ、サーバーの全 API の画像パーツ |
 | **投機的デコード** | モデル自身の MTP 層が続くトークンを下書きし、1 回の計算でまとめて検証します（Qwen4 と、MTP 層を残した Qwen3.5 の GGUF）。既定では Qwen4 は GPU でも CPU でも、Qwen3.5 は GPU 上で有効になり、通常のデコードより速いと実測できる間だけ働きます |
 | **長いコンテキスト** | `--context auto` は、GPU に載る層を減らさず、デコード速度の低下が 10% 以内に収まる最大のコンテキスト（上限 32K）を選びます。`max` ならモデルの学習時の長さまで使えます |
 | **メモリ** | Windows が割り当てる VRAM 予算に合わせて配置を計画します。実行中に他のプログラムが VRAM や RAM を必要とすれば、VRAM と RAM 上の MoE エキスパートキャッシュを縮め、解放されれば元に戻します |
-| **モデルの入手** | `dllm recommend` は内蔵カタログの Qwen GGUF をこの PC 向けに計画し、2 つを推薦します。`dllm pull` はそれらや、Hugging Face 上の対応する任意の GGUF リポジトリを取得します |
+| **モデルの入手** | `dllm recommend` は内蔵カタログの Qwen・Llama・Granite の GGUF をこの PC 向けに計画し、2 つを推薦します。`dllm pull` はそれらや、Hugging Face 上の対応する任意の GGUF リポジトリを取得します |
 | **サーバー** | `/v1/chat/completions`、`/v1/completions`、`/v1/responses`、Anthropic 形式の `/v1/messages`：SSE ストリーミング、思考過程（reasoning）、ツール呼び出し、JSON スキーマに従う構造化出力、要求時のモデル読み込み |
 | **Windows アプリ** | Markdown と画像に対応した対話、推薦付きのモデル取得、内蔵サーバー、ウィンドウを閉じても通知領域に常駐してサーバーを続ける機能 |
 | **ハードウェア** | D3D12 対応の任意の GPU（開発環境は AMD RX 6800）、AVX2/FMA 対応の x64 CPU、Windows 10/11 |
