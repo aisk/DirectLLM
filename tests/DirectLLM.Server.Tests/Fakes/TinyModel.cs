@@ -62,6 +62,10 @@ internal static class TinyModel
     public static Engine LoadQwen3() =>
         Engine.Load(Qwen3.File.Path, new EngineOptions { Context = Context, Device = ComputeDevice.Cpu, Log = _ => { } });
 
+    /// <summary>A new engine over the file of <see cref="Qwen35Flavour"/>, the caller's to dispose.</summary>
+    public static Engine LoadQwen35Flavour() =>
+        Engine.Load(Qwen35Flavour.File.Path, new EngineOptions { Context = Context, Device = ComputeDevice.Cpu, Log = _ => { } });
+
     private static byte[] Build(string name, string template)
     {
         var tokens = new List<string>();
