@@ -20,6 +20,15 @@ public static class TestModels
     public static string Qwen3_8B => Path.Combine(ModelsDir, "Qwen3-8B-Q4_K_M.gguf");
     public static string Qwen3_30B_A3B => Path.Combine(ModelsDir, "Qwen3-30B-A3B-Q4_K_M.gguf");
 
+    /// <summary>Qwen/Qwen2.5-0.5B-Instruct-GGUF, Q8_0 (qwen2: q/k/v biases, no QK norm; 14 heads over 2 KV heads of 64).</summary>
+    public static string Qwen25_05B => Path.Combine(ModelsDir, "qwen2.5-0.5b-instruct-q8_0.gguf");
+
+    /// <summary>bartowski/Llama-3.2-1B-Instruct-GGUF, Q8_0 (llama: interleaved RoPE with rope_freqs, tied output).</summary>
+    public static string Llama32_1B => Path.Combine(ModelsDir, "Llama-3.2-1B-Instruct-Q8_0.gguf");
+
+    /// <summary>ibm-granite/granite-4.2-3b-GGUF, Q4_K_M (granite: attention.scale 1/64, 40 heads over 8 KV heads of 64).</summary>
+    public static string Granite42_3B => Path.Combine(ModelsDir, "granite-4.2-3b-Q4_K_M.gguf");
+
     /// <summary>ggml-org/Qwen3.5-0.8B-GGUF, Q8_0 (qwen35: Gated DeltaNet hybrid).</summary>
     public static string Qwen35_08B => Path.Combine(ModelsDir, "Qwen3.5-0.8B-Q8_0.gguf");
 
@@ -84,7 +93,8 @@ public static class TestModels
     /// <summary>The small downloaded models and the generated ones (<see cref="ModelTier.Small"/>).</summary>
     public static IReadOnlyList<string> Small =>
     [
-        .. Generated, Qwen3_06B, Qwen35_08B, Qwen35_08BMmproj, Qwen35_08BMmprojF16, Qwen4WideMxfp4,
+        .. Generated, Qwen3_06B, Qwen35_08B, Qwen35_08BMmproj, Qwen35_08BMmprojF16, Qwen4WideMxfp4, Qwen25_05B, Llama32_1B,
+        Granite42_3B,
         .. Qwen3_06BQuants.Select(Qwen3_06BQuant), Qwen3_06BQuant("Q4_K_M"),
     ];
 

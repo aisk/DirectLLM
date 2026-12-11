@@ -47,6 +47,15 @@ public sealed record SamplingOptions
 
     /// <summary>Qwen4's recommended settings with thinking disabled (reasoning effort off).</summary>
     public static SamplingOptions Qwen4NoThinking => new() { Temperature = 0.7f, TopK = 20, TopP = 0.8f, MinP = 0, PresencePenalty = 1.5f };
+
+    /// <summary>Qwen2.5's generation_config.json.</summary>
+    public static SamplingOptions Qwen25 => new() { Temperature = 0.7f, TopK = 20, TopP = 0.8f, RepeatPenalty = 1.05f };
+
+    /// <summary>Llama 3.x's generation_config.json.</summary>
+    public static SamplingOptions Llama3 => new() { Temperature = 0.6f, TopP = 0.9f };
+
+    /// <summary>Granite 4.2's (the GGUF's general.sampling.temp and top_p).</summary>
+    public static SamplingOptions Granite => new() { Temperature = 1.0f, TopP = 0.95f };
 }
 
 /// <summary>Sampling fields set by the user (CLI flags, <c>dllm serve</c> defaults); null fields keep the value of the

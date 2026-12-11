@@ -56,17 +56,19 @@ public static unsafe class CpuOps
         }
     }
 
-    /// <summary>Rotation table for NEOX RoPE at one position: cos/sin pairs for i in [0, dims/2), computed like
-    /// ggml_rope_cache_init (theta *= theta_scale iteratively, float).</summary>
+    /// <summary>Rotation table for RoPE at one position: cos/sin pairs for i in [0, dims/2), computed like
+    /// ggml_rope_cache_init (theta *= theta_scale iteratively, float; pair i turns by theta / factors[i] when the
+    /// model has frequency factors).</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void RopeCache(int pos, int dims, float freqBase, float* cache)
+    public static void RopeCache(int pos, int dims, float freqBase, float* cache, float[]? factors = null)
     {
         float thetaScale = MathF.Pow(freqBase, -2.0f / dims);
         float theta = pos;
         for (int i0 = 0; i0 < dims; i0 += 2)
         {
-            cache[i0] = MathF.Cos(theta);
-            cache[i0 + 1] = MathF.Sin(theta);
+            float t = factors is null ? theta : theta / factors[i0 / 2];
+            cache[i0] = MathF.Cos(t);
+            cache[i0 + 1] = MathF.Sin(t);
             theta *= thetaScale;
         }
     }
@@ -114,6 +116,19 @@ public static unsafe class CpuOps
         }
     }
 
+    /// <summary>Interleaved rotation of one head in place (ggml's NORM mode): pairs (2i, 2i + 1).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void RopeInterleaved(float* x, float* cache, int dims)
+    {
+        for (int i = 0; i < dims; i += 2)
+        {
+            float c = cache[i], s = cache[i + 1];
+            float x0 = x[i], x1 = x[i + 1];
+            x[i] = x0 * c - x1 * s;
+            x[i + 1] = x0 * s + x1 * c;
+        }
+    }
+
     /// <summary>gate = silu(gate) * up.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void SiluMul(float* gate, float* up, int n)
@@ -128,6 +143,10 @@ public static unsafe class CpuOps
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Add(float* dst, float* src, long n) =>
         TensorPrimitives.Add(new ReadOnlySpan<float>(dst, (int)n), new ReadOnlySpan<float>(src, (int)n), new Span<float>(dst, (int)n));
+
+    /// <summary>x *= s.</summary>
+    public static void Scale(float* x, float s, long n) =>
+        TensorPrimitives.Multiply(new ReadOnlySpan<float>(x, (int)n), s, new Span<float>(x, (int)n));
 
     /// <summary>In-place softmax over n values; returns nothing. Uses max subtraction.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

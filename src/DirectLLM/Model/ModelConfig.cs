@@ -66,6 +66,14 @@ public sealed record ModelConfig
     /// architecture.</summary>
     public bool PartialRope { get; init; }
 
+    /// <summary>How the dense attention block (<c>CpuAttnBlock</c>, <c>GpuAttnBlock</c>) projects and rotates Q and K:
+    /// Qwen3's by default; set by the architecture for the other dense families.</summary>
+    public AttentionStyle Attention { get; init; } = AttentionStyle.Qwen3;
+
+    /// <summary>Per-pair RoPE frequency divisors (<c>rope_freqs.weight</c>, Llama 3's long-context scaling): pair i
+    /// turns by theta_i / factor_i. Null: none.</summary>
+    public float[]? RopeFreqFactors { get; init; }
+
     /// <summary>The fields every family shares, read under the "<paramref name="arch"/>." prefix. The architecture
     /// (<c>Runtime/Architectures</c>) adds its own on top and then calls <see cref="Validated"/>.</summary>
     public static ModelConfig ReadCommon(GgufFile f, string arch)
@@ -136,4 +144,17 @@ public sealed record ModelConfig
 
     public int QDim => HeadCount * HeadDim;
     public int KvDim => HeadCountKv * HeadDim;
+}
+
+/// <summary>The variant of the dense attention prologue a family uses. <see cref="QkNorm"/>: per-head RMSNorm of Q and
+/// K (attn_q_norm, attn_k_norm; Qwen3). <see cref="Bias"/>: attn_q/k/v.bias added after the projections (Qwen2).
+/// <see cref="Interleaved"/>: RoPE turns adjacent pairs (2i, 2i+1), ggml's NORM mode (Llama, Granite), instead of
+/// NEOX's (i, i + d/2). <see cref="QueryScale"/>: Q is multiplied by it after RoPE, so the 1/sqrt(head_dim) the
+/// attention kernels apply becomes the family's own scale (Granite's attention.scale).</summary>
+public sealed record AttentionStyle(bool QkNorm, bool Bias, bool Interleaved, float QueryScale = 1f)
+{
+    public static AttentionStyle Qwen3 { get; } = new(QkNorm: true, Bias: false, Interleaved: false);
+
+    /// <summary>The prologue Qwen3's prefill stream records (<c>GpuLayerStream</c> carries no biases).</summary>
+    public bool IsQwen3 => this == Qwen3;
 }

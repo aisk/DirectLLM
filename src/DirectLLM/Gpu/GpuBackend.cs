@@ -247,7 +247,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         {
             for (int p = 0; p < slots; p++)
             {
-                CpuOps.RopeCache(p, dims, Config.RopeFreqBase, t + (long)p * dims);
+                CpuOps.RopeCache(p, dims, Config.RopeFreqBase, t + (long)p * dims, Config.RopeFreqFactors);
             }
         }
         Device.Upload(rope, table.AsSpan());

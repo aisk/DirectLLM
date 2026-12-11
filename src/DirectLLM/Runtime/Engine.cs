@@ -213,9 +213,9 @@ public sealed partial class Engine : IDisposable
             ChatTemplateSource = File.GetStringOrDefault("tokenizer.chat_template");
             ChatTemplateIsChatMl = ChatTemplate.LooksLikeChatMl(ChatTemplateSource);
             ChatTemplateKind = Architecture.ChatTemplate(ChatTemplateSource);
-            if (!ChatTemplateIsChatMl)
+            if (!ChatTemplate.LooksLike(ChatTemplateKind, ChatTemplateSource))
             {
-                log("warning: tokenizer.chat_template does not look like ChatML; chat uses ChatML anyway");
+                log($"warning: tokenizer.chat_template does not look like the {ChatTemplateKind} template; chat uses it anyway");
             }
             CpuCapabilities.EnsureSupported();
             _log = log;

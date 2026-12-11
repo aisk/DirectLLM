@@ -28,7 +28,9 @@ public sealed class BpeTokenizer
     private readonly byte[]?[] _pieces;
     private readonly Dictionary<char, int> _charToId;
     private readonly bool _marks; // qwen35 pre-tokenizer: letter runs take combining marks
-    private readonly bool _ignoreMerges; // qwen4: a word that is itself a token is emitted whole
+    private readonly bool _ignoreMerges; // qwen4, llama3: a word that is itself a token is emitted whole
+    private readonly int _digits; // llama3: digits in runs of up to three
+    private readonly bool _gpt2; // granite-docling: the GPT-2 pattern
     private readonly ConcurrentDictionary<string, int[]> _cache = new(StringComparer.Ordinal);
     private int _cacheCount;
 
@@ -100,7 +102,9 @@ public sealed class BpeTokenizer
         AddBos = addBos;
         PreTokenizer = pre;
         _marks = pre is "qwen35" or "qwen4";
-        _ignoreMerges = pre == "qwen4";
+        _ignoreMerges = pre == "qwen4" || Llama3PreTokenizers.Contains(pre);
+        _digits = Llama3PreTokenizers.Contains(pre) ? 3 : 1;
+        _gpt2 = pre == "granite-docling";
 
         var eog = new HashSet<int>();
         if (eos >= 0)
@@ -111,7 +115,7 @@ public sealed class BpeTokenizer
         {
             eog.Add(eot);
         }
-        foreach (string name in new[] { "<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|end|>", "<end_of_turn>", "<|fim_pad|>", "<|repo_name|>", "<|file_sep|>" })
+        foreach (string name in new[] { "<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|eom_id|>", "<|end|>", "<end_of_turn>", "<|fim_pad|>", "<|repo_name|>", "<|file_sep|>" })
         {
             if (_tokenToId.TryGetValue(name, out int id) && _types[id] is TokenType.Control or TokenType.UserDefined)
             {
@@ -138,14 +142,21 @@ public sealed class BpeTokenizer
         int bos = f.GetInt32OrDefault("tokenizer.ggml.bos_token_id", -1);
         int eos = f.GetInt32OrDefault("tokenizer.ggml.eos_token_id", -1);
         int eot = f.GetInt32OrDefault("tokenizer.ggml.eot_token_id", -1);
-        bool addBos = f.GetBoolOrDefault("tokenizer.ggml.add_bos_token", false);
+        // llama.cpp adds BOS by default for the llama3 pre-tokenizers when the file does not say.
+        bool addBos = f.GetBoolOrDefault("tokenizer.ggml.add_bos_token", Llama3PreTokenizers.Contains(pre));
         return new BpeTokenizer(tokens, types, merges, bos, eos, eot, addBos, pre);
     }
 
+    /// <summary>tokenizer.ggml.pre values of LLAMA_VOCAB_PRE_TYPE_LLAMA3 (Llama 3.x): the qwen2 rules with digits in runs
+    /// of up to three, ignore_merges, and BOS added unless the file says otherwise.</summary>
+    public static IReadOnlyList<string> Llama3PreTokenizers { get; } = ["llama3", "llama-v3", "llama-bpe"];
+
     /// <summary>tokenizer.ggml.pre values that llama.cpp maps to LLAMA_VOCAB_PRE_TYPE_QWEN2, plus "qwen35"
-    /// (LLAMA_VOCAB_PRE_TYPE_QWEN35: the qwen2 rules with combining marks in letter runs) and "qwen4" (qwen35's rules
-    /// with ignore_merges: a pre-tokenized word that is a vocabulary token is not merged).</summary>
-    public static IReadOnlyList<string> SupportedPreTokenizers { get; } = ["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "qwen35", "qwen4"];
+    /// (LLAMA_VOCAB_PRE_TYPE_QWEN35: the qwen2 rules with combining marks in letter runs), "qwen4" (qwen35's rules
+    /// with ignore_merges: a pre-tokenized word that is a vocabulary token is not merged), the llama3 ones
+    /// (<see cref="Llama3PreTokenizers"/>) and "granite-docling" (the GPT-2 pattern, <see cref="Gpt2PreTokenizer"/>).</summary>
+    public static IReadOnlyList<string> SupportedPreTokenizers { get; } =
+        ["qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "domyn-edge", "qwen35", "qwen4", .. Llama3PreTokenizers, "granite-docling"];
 
     /// <summary>Throws for pre-tokenizers other than qwen2's and qwen35's. llama.cpp's "default" (used when tokenizer.ggml.pre is
     /// missing) and the others are different regex chains: using the qwen2 rules would silently give different ids.</summary>
@@ -221,7 +232,7 @@ public sealed class BpeTokenizer
                 ids.Add(id);
                 continue;
             }
-            foreach (string word in Qwen2PreTokenizer.Split(raw, _marks))
+            foreach (string word in _gpt2 ? Gpt2PreTokenizer.Split(raw) : Qwen2PreTokenizer.Split(raw, _marks, _digits))
             {
                 ids.AddRange(EncodeWord(word));
             }

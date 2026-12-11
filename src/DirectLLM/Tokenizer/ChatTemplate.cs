@@ -93,6 +93,25 @@ public enum ChatTemplateKind
     /// holding a think block (a reply stored as generated, "reasoning&lt;/think&gt;answer") has it split off into the
     /// reasoning, where the template would keep it in the content, so the turn re-renders as it was generated.</summary>
     Qwen4,
+
+    /// <summary>Qwen2.5 (the Qwen2.5 GGUFs' template): ChatML with a default system prompt ("You are Qwen, created by
+    /// Alibaba Cloud. You are a helpful assistant.") when the conversation has none; contents as given; tools and calls
+    /// as Qwen3's (calls <c>&lt;tool_call&gt;\n{"name": ..., "arguments": ...}\n&lt;/tool_call&gt;</c>, each after a
+    /// newline); no thinking.</summary>
+    Qwen25,
+
+    /// <summary>Llama 3.x (the Llama 3.2 GGUFs' template): <c>&lt;|begin_of_text|&gt;</c>, then header-delimited turns
+    /// ending in <c>&lt;|eot_id|&gt;</c>; the system turn always comes first with the knowledge cut-off and today's
+    /// date (<see cref="ChatTemplateOptions.Date"/>); contents trimmed; tools as indented JSON in the first user turn;
+    /// a call is the reply's whole content, <c>{"name": ..., "parameters": ...}</c> (one per message); tool results
+    /// in <c>ipython</c> turns, JSON-quoted as the template's <c>tojson</c> does. No thinking.</summary>
+    Llama3,
+
+    /// <summary>Granite 4.x (the Granite 4.2 GGUFs' template): ChatML, a system turn always (empty without a system
+    /// message) with the tools after it in Qwen3.5's format; assistant turns carry a think block
+    /// (<c>&lt;think&gt;&lt;/think&gt;</c> when empty), truncated to the answer before the last user message; calls
+    /// as Qwen3-Coder XML; the generation prompt opens a think block, or closes an empty one without thinking.</summary>
+    Granite,
 }
 
 /// <summary>How to render a conversation.</summary>
@@ -112,6 +131,10 @@ public sealed record ChatTemplateOptions
 
     /// <summary>Qwen4 only: keep the reasoning of replies before the last user message (the template's default).</summary>
     public bool PreserveThinking { get; init; } = true;
+
+    /// <summary>Llama 3 only: the date the system turn gives (its <c>strftime_now("%d %b %Y")</c>); null for
+    /// today.</summary>
+    public DateOnly? Date { get; init; }
 }
 
 /// <summary>A piece of a rendered prompt: text, or one of the template's own tags (<see cref="ChatTemplate.Tags"/>),
@@ -131,7 +154,7 @@ public static class ChatTemplate
     /// <summary>The tags the templates write that are special tokens of the Qwen vocabularies.</summary>
     public static IReadOnlyList<string> Tags { get; } =
         ["<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>",
-            VisionStart, ImagePad, VisionEnd];
+            VisionStart, ImagePad, VisionEnd, "<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"];
 
     /// <summary>The tags around an image's tokens (Qwen3.5 and Qwen4); the image is <see cref="ImagePad"/> repeated
     /// once per token.</summary>
@@ -152,6 +175,16 @@ public static class ChatTemplate
     /// <summary>True if the GGUF template looks like ChatML (uses &lt;|im_start|&gt; / &lt;|im_end|&gt;).</summary>
     public static bool LooksLikeChatMl(string? template) =>
         template != null && template.Contains("<|im_start|>", StringComparison.Ordinal) && template.Contains("<|im_end|>", StringComparison.Ordinal);
+
+    /// <summary>True if the GGUF template looks like the one <paramref name="kind"/> renders: ChatML, or Llama 3's
+    /// header-delimited turns.</summary>
+    public static bool LooksLike(ChatTemplateKind kind, string? template) => kind == ChatTemplateKind.Llama3
+        ? template?.Contains("<|start_header_id|>", StringComparison.Ordinal) == true
+        : LooksLikeChatMl(template);
+
+    /// <summary>True if the template kind has a thinking mode (a think block the generation prompt opens or
+    /// closes).</summary>
+    public static bool Thinks(ChatTemplateKind kind) => kind is not (ChatTemplateKind.Qwen25 or ChatTemplateKind.Llama3);
 
     /// <summary>True if the GGUF template opens the think block in the generation prompt when thinking is enabled
     /// (Qwen3.5's flavour). The model's architecture picks the flavour (<c>IModelArchitecture.ChatTemplate</c>).</summary>
@@ -187,6 +220,15 @@ public static class ChatTemplate
                 break;
             case ChatTemplateKind.Qwen35:
                 RenderQwen35(w, messages, options);
+                break;
+            case ChatTemplateKind.Qwen25:
+                RenderQwen25(w, messages, options);
+                break;
+            case ChatTemplateKind.Llama3:
+                RenderLlama3(w, messages, options);
+                break;
+            case ChatTemplateKind.Granite:
+                RenderGranite(w, messages, options);
                 break;
             default:
                 RenderQwen3(w, messages, options);
@@ -274,6 +316,9 @@ public static class ChatTemplate
             ? "<|im_start|>assistant\n<think></think>"
             : "<|im_start|>assistant\n<think>",
         ChatTemplateKind.Qwen35 => enableThinking ? "<|im_start|>assistant\n<think>\n" : "<|im_start|>assistant\n<think>\n\n</think>\n\n",
+        ChatTemplateKind.Qwen25 => "<|im_start|>assistant\n",
+        ChatTemplateKind.Llama3 => "<|start_header_id|>assistant<|end_header_id|>\n\n",
+        ChatTemplateKind.Granite => enableThinking ? "<|im_start|>assistant\n<think>\n" : "<|im_start|>assistant\n<think></think>",
         _ => enableThinking ? "<|im_start|>assistant\n" : "<|im_start|>assistant\n<think>\n\n</think>\n\n",
     };
 
@@ -714,6 +759,356 @@ public static class ChatTemplate
         }
         FlushRun();
         return result;
+    }
+
+    // ------------------------------------------------------------------ Qwen2.5
+
+    private static void RenderQwen25(Writer w, IReadOnlyList<ChatMessage> messages, ChatTemplateOptions o)
+    {
+        const string DefaultSystem = "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.";
+        bool firstSystem = messages.Count > 0 && messages[0].Role == "system";
+        w.Template("<|im_start|>system\n");
+        if (firstSystem)
+        {
+            w.Data(messages[0].Content);
+        }
+        else
+        {
+            w.Template(DefaultSystem);
+        }
+        if (o.Tools is { Count: > 0 } tools)
+        {
+            w.Template("\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>");
+            foreach (JsonNode tool in tools)
+            {
+                w.Template("\n");
+                w.Data(PyJson.Dumps(tool));
+            }
+            // The template's Jinja string literal keeps the doubled braces.
+            w.Template("\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{{\"name\": <function-name>, \"arguments\": <args-json-object>}}\n</tool_call>");
+        }
+        w.Template("<|im_end|>\n");
+
+        for (int i = 0; i < messages.Count; i++)
+        {
+            ChatMessage m = messages[i];
+            if (m.Role == "user" || (m.Role == "system" && i > 0) || (m.Role == "assistant" && m.ToolCalls.Count == 0))
+            {
+                w.Template($"<|im_start|>{m.Role}\n");
+                w.Data(m.Content);
+                w.Template("<|im_end|>\n");
+            }
+            else if (m.Role == "assistant")
+            {
+                w.Template("<|im_start|>assistant");
+                if (m.Content.Length > 0)
+                {
+                    w.Template("\n");
+                    w.Data(m.Content);
+                }
+                foreach (ToolCall call in m.ToolCalls)
+                {
+                    w.Template("\n<tool_call>\n{\"name\": \"");
+                    w.Data(call.Name);
+                    w.Template("\", \"arguments\": ");
+                    w.Data(TryParse(call.Arguments, out JsonNode? args) ? PyJson.Dumps(args) : call.Arguments);
+                    w.Template("}\n</tool_call>");
+                }
+                w.Template("<|im_end|>\n");
+            }
+            else if (m.Role == "tool")
+            {
+                if (i == 0 || messages[i - 1].Role != "tool")
+                {
+                    w.Template("<|im_start|>user");
+                }
+                w.Template("\n<tool_response>\n");
+                w.Data(m.Content);
+                w.Template("\n</tool_response>");
+                if (i == messages.Count - 1 || messages[i + 1].Role != "tool")
+                {
+                    w.Template("<|im_end|>\n");
+                }
+            }
+        }
+        if (o.AddGenerationPrompt)
+        {
+            w.Template(GenerationPrompt(o.EnableThinking, ChatTemplateKind.Qwen25));
+        }
+    }
+
+    // ------------------------------------------------------------------ Llama 3
+
+    private static void RenderLlama3(Writer w, IReadOnlyList<ChatMessage> messages, ChatTemplateOptions o)
+    {
+        DateOnly date = o.Date ?? DateOnly.FromDateTime(DateTime.Now);
+        IReadOnlyList<JsonNode>? tools = o.Tools is { Count: > 0 } t ? t : null;
+        int start = 0;
+        string system = "";
+        if (messages.Count > 0 && messages[0].Role == "system")
+        {
+            system = messages[0].Content.Trim();
+            start = 1;
+        }
+        w.Template("<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n");
+        if (tools is not null)
+        {
+            w.Template("Environment: ipython\n");
+        }
+        w.Template("Cutting Knowledge Date: December 2023\nToday Date: "
+            + date.ToString("dd MMM yyyy", System.Globalization.CultureInfo.InvariantCulture) + "\n\n");
+        w.Data(system);
+        w.Template("<|eot_id|>");
+
+        if (tools is not null)
+        {
+            // The tools go into the first message after the system one, which must exist.
+            if (start >= messages.Count)
+            {
+                throw new ArgumentException(
+                    "Cannot put tools in the first user message when there's no first user message!", nameof(messages));
+            }
+            w.Template("<|start_header_id|>user<|end_header_id|>\n\nGiven the following functions, please respond with a JSON for a function call with its proper arguments that best answers the given prompt.\n\nRespond in the format {\"name\": function name, \"parameters\": dictionary of argument name and its value}.Do not use variables.\n\n");
+            foreach (JsonNode tool in tools)
+            {
+                w.Data(PyJson.Dumps(tool, 4));
+                w.Template("\n\n");
+            }
+            w.Data(messages[start].Content.Trim());
+            w.Template("<|eot_id|>");
+            start++;
+        }
+
+        for (int i = start; i < messages.Count; i++)
+        {
+            ChatMessage m = messages[i];
+            if (m.Role is "tool" or "ipython")
+            {
+                // A string is iterable to Jinja, so the template's tojson branch quotes it.
+                w.Template("<|start_header_id|>ipython<|end_header_id|>\n\n");
+                w.Data(PyJson.Dumps(JsonValue.Create(m.Content)));
+                w.Template("<|eot_id|>");
+            }
+            else if (m.ToolCalls.Count > 0)
+            {
+                if (m.ToolCalls.Count != 1)
+                {
+                    throw new ArgumentException("This model only supports single tool-calls at once!", nameof(messages));
+                }
+                ToolCall call = m.ToolCalls[0];
+                w.Template("<|start_header_id|>assistant<|end_header_id|>\n\n{\"name\": \"");
+                w.Data(call.Name);
+                w.Template("\", \"parameters\": ");
+                w.Data(TryParse(call.Arguments, out JsonNode? args) ? PyJson.Dumps(args) : call.Arguments);
+                w.Template("}<|eot_id|>");
+            }
+            else
+            {
+                w.Template($"<|start_header_id|>{m.Role}<|end_header_id|>\n\n");
+                w.Data(m.Content.Trim());
+                w.Template("<|eot_id|>");
+            }
+        }
+        if (o.AddGenerationPrompt)
+        {
+            w.Template(GenerationPrompt(o.EnableThinking, ChatTemplateKind.Llama3));
+        }
+    }
+
+    // ------------------------------------------------------------------ Granite
+
+    private static void RenderGranite(Writer w, IReadOnlyList<ChatMessage> messages, ChatTemplateOptions o)
+    {
+        int start = messages.Count > 0 && messages[0].Role == "system" ? 1 : 0;
+        string system = start == 1 ? messages[0].Content : "";
+        int lastUser = -1;
+        for (int i = start; i < messages.Count; i++)
+        {
+            if (messages[i].Role == "user")
+            {
+                lastUser = i;
+            }
+        }
+        w.Template("<|im_start|>system\n");
+        w.Data(system);
+        if (o.Tools is { Count: > 0 } tools)
+        {
+            if (system.Length > 0)
+            {
+                w.Template("\n\n");
+            }
+            w.Template("# Tools\n\nYou have access to the following functions:\n\n<tools>");
+            foreach (JsonNode tool in tools)
+            {
+                JsonNode spec = tool is JsonObject to && to.TryGetPropertyValue("function", out JsonNode? fn) && fn is not null ? fn : tool;
+                if (spec is JsonObject so && so["defer_loading"] is JsonValue d && d.GetValueKind() == JsonValueKind.True)
+                {
+                    continue;
+                }
+                w.Template("\n");
+                w.Data(GraniteToolJson(spec));
+            }
+            w.Template(Qwen35ToolsFooter);
+        }
+        w.Template("<|im_end|>\n");
+
+        for (int i = start; i < messages.Count; i++)
+        {
+            ChatMessage m = messages[i];
+            switch (m.Role)
+            {
+                case "assistant":
+                    RenderGraniteAssistant(w, m, truncated: i < lastUser);
+                    break;
+                case "user" or "system":
+                    w.Template($"<|im_start|>{m.Role}\n");
+                    w.Data(m.Content);
+                    w.Template("<|im_end|>\n");
+                    break;
+                case "tool":
+                    // loop.previtem is undefined for the first message, so a leading tool result opens no turn.
+                    if (i > start && messages[i - 1].Role != "tool")
+                    {
+                        w.Template("<|im_start|>user\n");
+                    }
+                    w.Template("<tool_response>\n");
+                    w.Data(m.Content);
+                    w.Template("\n</tool_response>\n");
+                    if (i == messages.Count - 1 || messages[i + 1].Role != "tool")
+                    {
+                        w.Template("<|im_end|>\n");
+                    }
+                    break;
+                default:
+                    w.Template($"<|im_start|>{m.Role}\n");
+                    w.Data(m.Content);
+                    w.Template("<|im_end|>\n");
+                    break;
+            }
+        }
+        if (o.AddGenerationPrompt)
+        {
+            w.Template(GenerationPrompt(o.EnableThinking, ChatTemplateKind.Granite));
+        }
+    }
+
+    /// <summary>One Granite assistant turn. <paramref name="truncated"/>: before the last user message, where the
+    /// template keeps only the answer after the think block (truncate_history_thinking).</summary>
+    private static void RenderGraniteAssistant(Writer w, ChatMessage m, bool truncated)
+    {
+        string content;
+        if (m.ReasoningContent is { } r && r.Trim().Length > 0)
+        {
+            content = "<think>\n" + r + "\n</think>\n" + m.Content;
+        }
+        else
+        {
+            content = m.Content;
+            if (!content.Contains("<think>", StringComparison.Ordinal) && !content.Contains("</think>", StringComparison.Ordinal))
+            {
+                content = "<think></think>" + content;
+            }
+        }
+        if (m.ToolCalls.Count > 0)
+        {
+            w.Template("<|im_start|>assistant\n");
+            if (!truncated)
+            {
+                GraniteText(w, content.Trim());
+                w.Template("\n");
+            }
+            else
+            {
+                string c = content;
+                if (c.Contains("</think>", StringComparison.Ordinal))
+                {
+                    c = c[(c.LastIndexOf("</think>", StringComparison.Ordinal) + "</think>".Length)..];
+                }
+                else if (c.Contains("<think>", StringComparison.Ordinal))
+                {
+                    c = c[..c.IndexOf("<think>", StringComparison.Ordinal)];
+                }
+                w.Template("<think></think>");
+                w.Data(c.Trim());
+                w.Template("\n");
+            }
+            foreach (ToolCall call in m.ToolCalls)
+            {
+                w.Template("<tool_call>\n<function=");
+                w.Data(call.Name);
+                w.Template(">\n");
+                foreach ((string key, JsonNode? value) in Arguments(call))
+                {
+                    w.Template("<parameter=");
+                    w.Data(key);
+                    w.Template(">\n");
+                    w.Data(value is JsonObject or JsonArray ? PyJson.Dumps(value) : PyJson.Str(value));
+                    w.Template("\n</parameter>\n");
+                }
+                w.Template("</function>\n</tool_call>\n");
+            }
+            w.Template("<|im_end|>\n");
+            return;
+        }
+        w.Template("<|im_start|>assistant\n");
+        if (!truncated)
+        {
+            GraniteText(w, content.Trim());
+        }
+        else
+        {
+            string c = content;
+            if (c.Contains("<think>", StringComparison.Ordinal) && c.Contains("</think>", StringComparison.Ordinal))
+            {
+                c = "<think></think>" + c[(c.LastIndexOf("</think>", StringComparison.Ordinal) + "</think>".Length)..];
+            }
+            GraniteText(w, c.Trim());
+        }
+        w.Template("<|im_end|>\n");
+    }
+
+    /// <summary>Writes an assistant content the Granite template composed: its think tags (which it wrote, or the
+    /// reply generated) as tags, the rest as data.</summary>
+    private static void GraniteText(Writer w, string text)
+    {
+        int pos = 0;
+        while (pos < text.Length)
+        {
+            int open = text.IndexOf("<think>", pos, StringComparison.Ordinal);
+            int close = text.IndexOf("</think>", pos, StringComparison.Ordinal);
+            int at = open < 0 ? close : close < 0 ? open : Math.Min(open, close);
+            if (at < 0)
+            {
+                w.Data(text[pos..]);
+                return;
+            }
+            w.Data(text[pos..at]);
+            string tag = at == open ? "<think>" : "</think>";
+            w.Template(tag);
+            pos = at + tag.Length;
+        }
+    }
+
+    /// <summary>The Granite template's tool_to_json: the spec's members but defer_loading and strict, keys printed
+    /// unescaped, values with tojson.</summary>
+    private static string GraniteToolJson(JsonNode spec)
+    {
+        if (spec is not JsonObject o)
+        {
+            return PyJson.Dumps(spec);
+        }
+        var sb = new StringBuilder("{");
+        bool first = true;
+        foreach ((string key, JsonNode? value) in o)
+        {
+            if (key is "defer_loading" or "strict")
+            {
+                continue;
+            }
+            sb.Append(first ? "" : ", ").Append('"').Append(key).Append("\": ").Append(PyJson.Dumps(value));
+            first = false;
+        }
+        return sb.Append('}').ToString();
     }
 
     // ------------------------------------------------------------------ shared

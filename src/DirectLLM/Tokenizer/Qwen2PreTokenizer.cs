@@ -4,7 +4,8 @@ namespace DirectLLM.Tokenizer;
 
 /// <summary>The qwen2 pre-tokenizer: splits text into words for BPE. A port of llama.cpp's hand-written matcher
 /// (unicode_regex_split_custom_qwen2) for the pattern
-/// <c>(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+</c>,
+/// <c>(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+</c>
+/// (and llama3's, which takes digits in runs of up to three),
 /// which matches llama.cpp exactly (including the lookahead at fragment ends) where a .NET Regex might not.
 /// Code point classes come from llama.cpp's tables (<see cref="UnicodeFlags"/>), not from .NET.
 ///
@@ -26,8 +27,10 @@ public static class Qwen2PreTokenizer
 
     private static int ToLowerAscii(int c) => c is >= 'A' and <= 'Z' ? c + 32 : c;
 
-    /// <summary>Splits <paramref name="text"/> into words; <paramref name="marks"/> selects the qwen35 rules.</summary>
-    public static List<string> Split(string text, bool marks = false)
+    /// <summary>Splits <paramref name="text"/> into words; <paramref name="marks"/> selects the qwen35 rules,
+    /// <paramref name="digits"/> = 3 the llama3 rules (unicode_regex_split_custom_llama3: the qwen2 pattern with
+    /// <c>\p{N}{1,3}</c>).</summary>
+    public static List<string> Split(string text, bool marks = false, int digits = 1)
     {
         // Letter runs: \p{L} (qwen2) or [\p{L}\p{M}] (qwen35).
         CpFlags letter = marks ? CpFlags.Letter | CpFlags.Mark : CpFlags.Letter;
@@ -105,10 +108,25 @@ public static class Qwen2PreTokenizer
                 }
             }
 
-            // \p{N}
+            // \p{N} (llama3: \p{N}{1,3})
             if ((fl & CpFlags.Number) != 0)
             {
-                pos++;
+                if (digits == 1)
+                {
+                    pos++;
+                }
+                else
+                {
+                    int ini = pos;
+                    while ((F(pos) & CpFlags.Number) != 0)
+                    {
+                        if (++pos - ini >= digits)
+                        {
+                            Add(pos);
+                            ini = pos;
+                        }
+                    }
+                }
                 Add(pos);
                 continue;
             }

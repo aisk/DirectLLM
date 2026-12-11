@@ -1,7 +1,8 @@
 # Regenerates chat_templates.json: the GGUF chat templates (templates/*.jinja, tokenizer.chat_template of
-# Qwen3-0.6B, Qwen3.5-35B-A3B and Qwen4-35B-A3B) rendered with jinja2 the way transformers' apply_chat_template
-# renders them (trim_blocks, lstrip_blocks, tojson = json.dumps(ensure_ascii=False), a no-op generation tag), for
-# conversations with tools, tool calls and tool results. ChatTemplateGoldenTests renders the same cases in C#.
+# Qwen3-0.6B, Qwen3.5-35B-A3B, Qwen4-35B-A3B, Qwen2.5-0.5B-Instruct, Llama-3.2-1B-Instruct and granite-4.2-3b)
+# rendered with jinja2 the way transformers' apply_chat_template renders them (trim_blocks, lstrip_blocks,
+# tojson = json.dumps(ensure_ascii=False), a no-op generation tag), for conversations with tools, tool calls and
+# tool results. ChatTemplateGoldenTests renders the same cases in C#.
 # Usage: python gen_chat_templates.py   (needs jinja2)
 import json, os
 import jinja2
@@ -113,12 +114,28 @@ QWEN4_CASES = [
 ]
 
 
+LLAMA3_CASES = [
+    ("single_call", [SYSTEM, ASK, assistant("", CALLS[:1]), tool("{\"temp\": 18}", "call_1")], TOOLS, {}),
+    ("no_system_multi_turn", [ASK, assistant("  Sunny.  "), {"role": "user", "content": " And Tokyo? "}], None, {}),
+]
+GRANITE_CASES = [
+    ("history_truncated", [SYSTEM, ASK, assistant("Paris is mild.", None, "think 1"), {"role": "user", "content": "And Tokyo?"},
+                           assistant("Let me look.", CALLS[1:], "think 2"), tool("Sunny", "call_2")], TOOLS, {}),
+    ("generated_think_in_content", [ASK, assistant("weighing it\n</think>\n\nMild."), {"role": "user", "content": "Ok"}],
+     None, {"enable_thinking": False}),
+]
+
+
 def main():
     out = []
-    for family in ["qwen3", "qwen35", "qwen4"]:
-        cases = CASES + (QWEN4_CASES if family == "qwen4" else [])
+    for family in ["qwen3", "qwen35", "qwen4", "qwen25", "llama3", "granite"]:
+        cases = CASES + {"qwen4": QWEN4_CASES, "llama3": LLAMA3_CASES, "granite": GRANITE_CASES}.get(family, [])
         for name, messages, tools, options in cases:
             kwargs = {"add_generation_prompt": True, "enable_thinking": True}
+            if family == "llama3":
+                # The template's strftime_now date, fixed (ChatTemplateOptions.Date).
+                kwargs["date_string"] = "26 Jul 2024"
+                kwargs["bos_token"] = "<|begin_of_text|>"
             kwargs.update(options)
             entry = {"family": family, "name": name, "messages": messages, "tools": tools, "options": kwargs}
             try:
