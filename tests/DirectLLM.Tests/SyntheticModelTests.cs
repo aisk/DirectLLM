@@ -22,6 +22,7 @@ public class SyntheticModelTests(ITestOutputHelper output)
     [InlineData("qwen2", "Qwen2", ChatTemplateKind.Qwen25)]
     [InlineData("llama", "Llama", ChatTemplateKind.Llama3)]
     [InlineData("granite", "Granite", ChatTemplateKind.Granite)]
+    [InlineData("qwen3-grouped", "Qwen3", ChatTemplateKind.Qwen3)]
     [InlineData("qwen3moe", "Qwen3", ChatTemplateKind.Qwen3)]
     [InlineData("qwen35moe", "Qwen3.5", ChatTemplateKind.Qwen35)]
     public void ResolvesTheFamily(string model, string family, ChatTemplateKind kind)

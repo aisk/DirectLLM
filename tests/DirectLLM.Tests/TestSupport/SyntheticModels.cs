@@ -43,6 +43,11 @@ public static class SyntheticModels
     /// <summary>Granite 4 (<c>granite</c>): Llama's graph with attention.scale 1/64.</summary>
     public static string Granite => Get("synthetic-granite.gguf", () => Dense("granite", 2, 512, _ => GgmlType.Q8_0, 5));
 
+    /// <summary>Qwen3 dense in the shape the GPU's grouped attention kernel takes (attn_group.hlsl: head_dim 128, 4
+    /// query heads per KV head): 8 heads over 2 KV heads of 128, 2 layers, FF 512, Q8_0.</summary>
+    public static string Qwen3Grouped => Get("synthetic-qwen3-grouped.gguf",
+        () => Dense("qwen3", 2, 512, _ => GgmlType.Q8_0, 8, heads: 8, headDim: 128));
+
     /// <summary>Qwen3 MoE (<c>qwen3moe</c>), shaped like Qwen3-30B-A3B in small: <see cref="MoeLayers"/> layers of
     /// <see cref="MoeExperts"/> experts, top-8, expert FF 256; Q4_K gate/up experts and Q6_K (odd layers) or Q4_K
     /// (even layers) down experts, as the Q4_K_M file alternates them; Q8_0 attention, F32 router.</summary>
@@ -76,6 +81,7 @@ public static class SyntheticModels
         ["qwen2"] = () => Qwen2,
         ["llama"] = () => Llama,
         ["granite"] = () => Granite,
+        ["qwen3-grouped"] = () => Qwen3Grouped,
         ["qwen3moe"] = () => Qwen3Moe,
         ["qwen35moe"] = () => Qwen35Moe,
     };
@@ -164,7 +170,8 @@ public static class SyntheticModels
 
     /// <summary>A dense model of <paramref name="arch"/>: <paramref name="layers"/> layers of FF <paramref name="ff"/>,
     /// matrix j of layer l (q, k, v, output, gate, up, down) of type <paramref name="type"/>(7 l + j).</summary>
-    private static GgufBuilder Dense(string arch, int layers, int ff, Func<int, GgmlType> type, int seed)
+    private static GgufBuilder Dense(string arch, int layers, int ff, Func<int, GgmlType> type, int seed,
+        int heads = Heads, int headDim = HeadDim)
     {
         var rng = new Random(seed);
         var b = new GgufBuilder(arch, $"Synthetic {arch}");
@@ -174,7 +181,7 @@ public static class SyntheticModels
             "granite" => "granite-docling",
             _ => "qwen2",
         };
-        Common(b, arch, layers, Heads * HeadDim);
+        Common(b, arch, layers, heads * headDim, headDim);
         b.Add($"{arch}.feed_forward_length", ff);
         if (arch == "granite")
         {
@@ -191,9 +198,9 @@ public static class SyntheticModels
         if (arch == "llama")
         {
             // Llama 3's factors: 1 for the high frequencies, up to 8 for the low ones.
-            b.F32("rope_freqs.weight", [HeadDim / 2], i => i < HeadDim / 4 ? 1f : 1f + 7f * (i - HeadDim / 4) / (HeadDim / 4));
+            b.F32("rope_freqs.weight", [headDim / 2], i => i < headDim / 4 ? 1f : 1f + 7f * (i - headDim / 4) / (headDim / 4));
         }
-        int qd = Heads * HeadDim, kvd = KvHeads * HeadDim;
+        int qd = heads * headDim, kvd = KvHeads * headDim;
         for (int l = 0; l < layers; l++)
         {
             string p = $"blk.{l}.";
@@ -204,8 +211,8 @@ public static class SyntheticModels
             b.Tensor(p + "attn_output.weight", type(7 * l + 3), qd, Embd, rng);
             if (arch == "qwen3")
             {
-                b.Norm(p + "attn_q_norm.weight", HeadDim, rng);
-                b.Norm(p + "attn_k_norm.weight", HeadDim, rng);
+                b.Norm(p + "attn_q_norm.weight", headDim, rng);
+                b.Norm(p + "attn_k_norm.weight", headDim, rng);
             }
             if (arch == "qwen2")
             {
@@ -324,15 +331,15 @@ public static class SyntheticModels
     }
 
     /// <summary>The keys every family reads (<see cref="Model.ModelConfig.ReadCommon"/>).</summary>
-    private static void Common(GgufBuilder b, string arch, int layers, int qd)
+    private static void Common(GgufBuilder b, string arch, int layers, int qd, int headDim = HeadDim)
     {
         b.Add($"{arch}.block_count", layers);
         b.Add($"{arch}.context_length", 4096);
         b.Add($"{arch}.embedding_length", Embd);
-        b.Add($"{arch}.attention.head_count", qd / HeadDim);
+        b.Add($"{arch}.attention.head_count", qd / headDim);
         b.Add($"{arch}.attention.head_count_kv", KvHeads);
-        b.Add($"{arch}.attention.key_length", HeadDim);
-        b.Add($"{arch}.attention.value_length", HeadDim);
+        b.Add($"{arch}.attention.key_length", headDim);
+        b.Add($"{arch}.attention.value_length", headDim);
         b.Add($"{arch}.rope.freq_base", 1_000_000f);
         b.Add($"{arch}.attention.layer_norm_rms_epsilon", 1e-6f);
     }
