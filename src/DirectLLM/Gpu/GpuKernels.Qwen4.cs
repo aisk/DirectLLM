@@ -38,7 +38,6 @@ public sealed partial class GpuKernels
         KernelId.HcMixFused => _gpu.GetKernel("hc_mixf.hlsl", Defines(("WQ8", k.A), ("HC", k.B), ("TPR", k.C),
             ("PENDING", k.D))),
         KernelId.MoeCombineHc => _gpu.GetKernel("moe_combine.hlsl", Defines(("HC", k.A))),
-        KernelId.AttnGroup => _gpu.GetKernel("attn_group.hlsl", Defines(("HD", k.A), ("G", k.B), ("SPARSE", k.C))),
         KernelId.QsaStore => _gpu.GetKernel("qsa_store.hlsl", Defines(("D", k.A))),
         KernelId.QsaPool => _gpu.GetKernel("qsa_pool.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
         KernelId.QsaQuery => _gpu.GetKernel("qsa_query.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
