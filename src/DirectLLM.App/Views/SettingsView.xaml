@@ -49,7 +49,28 @@
                         <TextBox Text="{x:Bind Settings.RamLimit, Mode=TwoWay}" Width="160" PlaceholderText="None" AutomationProperties.Name="RAM limit" />
                         <TextBlock Text="the most RAM a model may count on (16G)" Style="{StaticResource Hint}" />
                     </StackPanel>
-                    <TextBlock Text="These apply when the model loads." Style="{StaticResource Hint}" />
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="Device" Style="{StaticResource Label}" />
+                        <TextBox Text="{x:Bind Settings.Device, Mode=TwoWay}" Width="160" AutomationProperties.Name="Device" />
+                        <TextBlock Text="auto, cpu, gpu, or gpu:N for adapter N" Style="{StaticResource Hint}" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="CPU threads" Style="{StaticResource Label}" />
+                        <TextBox Text="{x:Bind Settings.Threads, Mode=TwoWay}" Width="160" PlaceholderText="Physical cores" AutomationProperties.Name="CPU threads" />
+                        <TextBlock Text="threads for the layers on the CPU" Style="{StaticResource Hint}" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="Speculative decoding" Style="{StaticResource Label}" />
+                        <ComboBox ItemsSource="{x:Bind Settings.SpeculativeModes}" SelectedItem="{x:Bind Settings.Speculative, Mode=TwoWay}" Width="160"
+                                  AutomationProperties.Name="Speculative decoding" />
+                        <TextBlock Text="draft with the model's multi-token-prediction layer (auto: while it is faster)" Style="{StaticResource Hint}" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock Text="Debug keys" Style="{StaticResource Label}" />
+                        <TextBox Text="{x:Bind Settings.DebugKeys, Mode=TwoWay}" Width="160" PlaceholderText="None" AutomationProperties.Name="Debug keys" />
+                        <TextBlock Text="key=value, separated by commas (dllm dev keys lists them)" Style="{StaticResource Hint}" />
+                    </StackPanel>
+                    <TextBlock Text="These apply when the model loads, as dllm's flags of the same names do." Style="{StaticResource Hint}" />
                 </StackPanel>
             </Border>
 

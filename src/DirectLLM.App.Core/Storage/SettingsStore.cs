@@ -1,17 +1,21 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using DirectLLM.Hosting;
+using DirectLLM.Models;
 using DirectLLM.Runtime;
 
 namespace DirectLLM.App.Storage;
 
 /// <summary>The app's settings (<c>settings.json</c>). Unknown fields are ignored and missing ones keep their
-/// defaults, so an older or newer file still loads.</summary>
+/// defaults, so an older or newer file still loads. The download folder and the model folders are
+/// <see cref="ModelLocations"/>'s, which <see cref="SettingsStore"/> keeps in the file <c>dllm</c> shares.</summary>
 public sealed class AppSettings
 {
     /// <summary>The GGUF in use (loaded on first use), or null.</summary>
     [JsonPropertyName("modelInUse")] public string? ModelInUse { get; set; }
 
-    /// <summary>The download folder; null: <c>%USERPROFILE%\DirectLLM\models</c>.</summary>
+    /// <summary>The download folder; null: <see cref="ModelLocations.DefaultRoot"/>.</summary>
     [JsonPropertyName("modelsFolder")] public string? ModelsFolder { get; set; }
 
     /// <summary>GGUF files opened from elsewhere ("Open a GGUF"), most recent first.</summary>
@@ -32,14 +36,9 @@ public sealed class AppSettings
     /// <summary>The landing screen's "Add a folder with models you already have" was answered or dismissed.</summary>
     [JsonPropertyName("modelFoldersOffered")] public bool ModelFoldersOffered { get; set; }
 
-    /// <summary>"auto", "max" or a number of tokens (<see cref="ContextSize.Parse"/>).</summary>
-    [JsonPropertyName("context")] public string Context { get; set; } = "auto";
-
-    /// <summary>The most video memory a load may plan for ("8G"), or null for none.</summary>
-    [JsonPropertyName("vramLimit")] public string? VramLimit { get; set; }
-
-    /// <summary>The most RAM a load may count on ("16G"), or null for none.</summary>
-    [JsonPropertyName("ramLimit")] public string? RamLimit { get; set; }
+    /// <summary>The model options (context, device, threads, limits, speculation, debug keys), applied at the next
+    /// load; the same fields and mapping as <c>dllm</c>'s flags.</summary>
+    [JsonPropertyName("load")] public LoadSettings Load { get; set; } = new();
 
     /// <summary>The vision tower (mmproj GGUF) chosen for a model file.</summary>
     [JsonPropertyName("mmproj")] public Dictionary<string, string> Mmproj { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -61,54 +60,47 @@ public sealed class AppSettings
     /// <summary>"Still running in the tray" was shown once.</summary>
     [JsonPropertyName("trayNoticeShown")] public bool TrayNoticeShown { get; set; }
 
-    /// <summary>The folders scanned for models besides the download folder, without duplicates.</summary>
-    public IReadOnlyList<string> ScanFolders(string downloadFolder) =>
-        ModelFolders.Where(f => !string.Equals(Path.GetFullPath(f).TrimEnd('\\'), Path.GetFullPath(downloadFolder).TrimEnd('\\'),
-            StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    /// <summary>The model folders: <paramref name="root"/> (the app's <c>--models-dir</c>) or the download folder, the
+    /// model folders and, when <paramref name="environment"/>, <see cref="ModelLocations.PathVariable"/>'s.</summary>
+    public ModelLocations Locations(string? root = null, bool environment = false) =>
+        new(root ?? ModelsFolder, [.. ModelFolders, .. environment ? ModelLocations.FoldersFromEnvironment() : []]);
 
-    /// <summary>The load options for <paramref name="modelPath"/>: context, limits and its mmproj. A value that does
-    /// not parse (an edited file) is left at the engine's default.</summary>
-    public EngineOptions EngineOptionsFor(string modelPath)
-    {
-        static long? Size(string? s)
-        {
-            try
-            {
-                return string.IsNullOrWhiteSpace(s) ? null : ByteSize.Parse(s) is > 0 and var v ? v : null;
-            }
-            catch (ArgumentException)
-            {
-                return null;
-            }
-        }
-        ContextSize context;
-        try
-        {
-            context = ContextSize.Parse(Context ?? "auto");
-        }
-        catch (ArgumentException)
-        {
-            context = ContextSize.Auto;
-        }
-        return new EngineOptions
-        {
-            Context = context,
-            VramLimit = Size(VramLimit),
-            RamLimit = Size(RamLimit),
-            Mmproj = Mmproj.GetValueOrDefault(modelPath),
-        };
-    }
+    /// <summary>The load options for <paramref name="modelPath"/>: <see cref="Load"/> with its mmproj. A field that
+    /// does not parse (an edited file) fails the load with its message.</summary>
+    public EngineOptions EngineOptionsFor(string modelPath) =>
+        (Load with { Mmproj = Mmproj.GetValueOrDefault(modelPath) }).ToEngineOptions();
 }
 
 /// <summary>Loads and saves <see cref="AppSettings"/>. A file that cannot be read gives the defaults; the next save
-/// replaces it.</summary>
-public sealed class SettingsStore(string path)
+/// replaces it. With <paramref name="foldersFile"/> (the app: <see cref="ModelLocations.DefaultConfigFile"/>), the
+/// download folder and the model folders live in that shared file instead of <c>settings.json</c>; until it exists,
+/// the ones in <c>settings.json</c> are read and the next save moves them there.</summary>
+public sealed class SettingsStore(string path, string? foldersFile = null)
 {
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
     public string Path { get; } = path;
 
+    /// <summary>The shared folders file, or null to keep the folders in <c>settings.json</c>.</summary>
+    public string? FoldersFile { get; } = foldersFile;
+
+    /// <summary>The shared file as last read or written: a save rewrites it only when the folders changed, so a
+    /// <c>dllm folders</c> edit made while the app runs is not undone by an unrelated save.</summary>
+    private ModelFoldersFile? _shared;
+
     public AppSettings Load()
+    {
+        AppSettings s = Read();
+        if (FoldersFile is not null && ModelFoldersFile.Read(FoldersFile) is { } shared)
+        {
+            _shared = shared;
+            s.ModelsFolder = shared.DownloadFolder;
+            s.ModelFolders = [.. shared.Folders];
+        }
+        return s;
+    }
+
+    private AppSettings Read()
     {
         try
         {
@@ -116,7 +108,8 @@ public sealed class SettingsStore(string path)
             {
                 s.OpenedModels ??= [];
                 s.ModelFolders ??= [];
-                s.Context ??= "auto";
+                s.Load ??= new LoadSettings();
+                s.Load = s.Load with { Debug = s.Load.Debug ?? [] };
                 s.Mmproj = new Dictionary<string, string>(s.Mmproj ?? [], StringComparer.OrdinalIgnoreCase);
                 s.MeasuredSpeed = new Dictionary<string, double>(s.MeasuredSpeed ?? [], StringComparer.OrdinalIgnoreCase);
                 return s;
@@ -128,5 +121,20 @@ public sealed class SettingsStore(string path)
         return new AppSettings();
     }
 
-    public void Save(AppSettings settings) => AtomicFile.WriteAllText(Path, JsonSerializer.Serialize(settings, Json));
+    public void Save(AppSettings settings)
+    {
+        JsonObject json = JsonSerializer.SerializeToNode(settings, Json)!.AsObject();
+        if (FoldersFile is not null)
+        {
+            var shared = new ModelFoldersFile { DownloadFolder = settings.ModelsFolder, Folders = [.. settings.ModelFolders] };
+            if (!shared.Equals(_shared))
+            {
+                shared.Write(FoldersFile);
+                _shared = shared;
+            }
+            json.Remove("modelsFolder");
+            json.Remove("modelFolders");
+        }
+        AtomicFile.WriteAllText(Path, json.ToJsonString(Json));
+    }
 }

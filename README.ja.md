@@ -96,7 +96,7 @@ set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 %DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI and Anthropic API server
 ```
 
-`dllm recommend` はこの PC に合うモデルを 2 つ挙げます。5 tok/s 以上で動くなかで最も賢いものと、25 tok/s 以上で生成中にディスクを読まない快適なものです。`dllm pull` はモデルを `%USERPROFILE%\DirectLLM\models` に保存します（別の場所は `--dir`）。Ctrl+C で一時停止し、同じコマンドをもう一度実行すれば続きから再開します。保存したモデルは `-m` にカタログ ID やリポジトリ名を書くだけで使えます。分割 GGUF（`-00001-of-00003.gguf`）はどの分割ファイルを指定しても読み込めます。
+`dllm recommend` はこの PC に合うモデルを 2 つ挙げます。5 tok/s 以上で動くなかで最も賢いものと、25 tok/s 以上で生成中にディスクを読まない快適なものです。`dllm pull` はモデルを `%USERPROFILE%\DirectLLM\models` に保存します（別の場所は `--models-dir`）。Ctrl+C で一時停止し、同じコマンドをもう一度実行すれば続きから再開します。保存したモデルは `-m` にカタログ ID やリポジトリ名を書くだけで使えます。分割 GGUF（`-00001-of-00003.gguf`）はどの分割ファイルを指定しても読み込めます。
 
 サーバーは OpenAI の公式クライアントからそのまま使えます。
 ```python

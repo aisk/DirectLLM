@@ -1,0 +1,197 @@
+using System.Globalization;
+using System.Text.Json.Serialization;
+using DirectLLM.Runtime;
+
+namespace DirectLLM.Hosting;
+
+/// <summary>One problem with a <see cref="LoadSettings"/> field: the field's property name and what is wrong.</summary>
+public sealed record LoadSettingsError(string Field, string Message);
+
+/// <summary>The user's options for loading and running a model, as the user writes them (the CLI's flags, the app's
+/// settings), and the one mapping from them to <see cref="EngineOptions"/>, <see cref="SamplingOverrides"/> and
+/// <see cref="ReasoningEffort"/>. Null or blank fields keep the engine's default. <see cref="Validate"/> checks every
+/// field with the parsers the mapping uses, so a value that validates also maps.</summary>
+public sealed record LoadSettings
+{
+    /// <summary>Every field at the engine's default.</summary>
+    public static LoadSettings Default { get; } = new();
+
+    /// <summary>"auto", "max" or a token count ("8192", "32K"); see <see cref="ContextSize.Parse"/>.</summary>
+    [JsonPropertyName("context")] public string? Context { get; init; }
+
+    /// <summary>CPU threads; null or 0: the physical cores.</summary>
+    [JsonPropertyName("threads")] public int? Threads { get; init; }
+
+    /// <summary>"auto", "cpu", "gpu" (the first hardware adapter) or "gpu:N" (DXGI adapter N).</summary>
+    [JsonPropertyName("device")] public string? Device { get; init; }
+
+    /// <summary>The most video memory a load may plan for ("8G"); null: what is free.</summary>
+    [JsonPropertyName("vramLimit")] public string? VramLimit { get; init; }
+
+    /// <summary>The most RAM a load may count on ("16G"); null: what is free.</summary>
+    [JsonPropertyName("ramLimit")] public string? RamLimit { get; init; }
+
+    /// <summary>"auto", "on" or "off" (<see cref="SpeculativeMode"/>).</summary>
+    [JsonPropertyName("speculative")] public string? Speculative { get; init; }
+
+    /// <summary>Drafts per decode step, 1 to <see cref="SpeculativeOptions.MaxDepth"/>; null or 0: the model's.</summary>
+    [JsonPropertyName("speculativeDepth")] public int? SpeculativeDepth { get; init; }
+
+    /// <summary>Mechanism overrides, <c>key=value</c>, each entry possibly a comma-separated list; later entries
+    /// win (<see cref="DebugKeys"/>).</summary>
+    [JsonPropertyName("debug")] public IReadOnlyList<string> Debug { get; init; } = [];
+
+    /// <summary>The vision encoder (mmproj GGUF), <see cref="EngineOptions.NoMmproj"/>, or null to look next to the
+    /// model.</summary>
+    [JsonPropertyName("mmproj")] public string? Mmproj { get; init; }
+
+    [JsonPropertyName("imageMinTokens")] public int? ImageMinTokens { get; init; }
+    [JsonPropertyName("imageMaxTokens")] public int? ImageMaxTokens { get; init; }
+
+    /// <summary>"off", "low", "high" or "xhigh"; null: the model's (<see cref="ReasoningEfforts"/>).</summary>
+    [JsonPropertyName("reasoningEffort")] public string? ReasoningEffort { get; init; }
+
+    [JsonPropertyName("temperature")] public float? Temperature { get; init; }
+    [JsonPropertyName("topK")] public int? TopK { get; init; }
+    [JsonPropertyName("topP")] public float? TopP { get; init; }
+    [JsonPropertyName("presencePenalty")] public float? PresencePenalty { get; init; }
+    [JsonPropertyName("seed")] public int? Seed { get; init; }
+
+    /// <summary>Every field that does not parse or is out of range; empty when the settings map.</summary>
+    public IReadOnlyList<LoadSettingsError> Validate()
+    {
+        var errors = new List<LoadSettingsError>();
+        void Check(string field, Action parse)
+        {
+            try
+            {
+                parse();
+            }
+            catch (ArgumentException e)
+            {
+                errors.Add(new LoadSettingsError(field, e.Message));
+            }
+        }
+        Check(nameof(Context), () => ParseContext(Context));
+        Check(nameof(Threads), () => Positive(Threads, "threads", 0));
+        Check(nameof(Device), () => ParseDevice(Device));
+        Check(nameof(VramLimit), () => ParseSize(VramLimit));
+        Check(nameof(RamLimit), () => ParseSize(RamLimit));
+        Check(nameof(Speculative), () => ParseSpeculative(Speculative));
+        Check(nameof(SpeculativeDepth), () => ParseDepth(SpeculativeDepth));
+        Check(nameof(Debug), () => ParseTuning(Debug));
+        Check(nameof(ImageMinTokens), () => Positive(ImageMinTokens, "image tokens", 1));
+        Check(nameof(ImageMaxTokens), () => Positive(ImageMaxTokens, "image tokens", 1));
+        Check(nameof(ReasoningEffort), () => ParseEffort(ReasoningEffort));
+        return errors;
+    }
+
+    /// <summary>The engine's load options. Throws <see cref="ArgumentException"/> for a field that does not parse
+    /// (<see cref="Validate"/> lists them all).</summary>
+    public EngineOptions ToEngineOptions()
+    {
+        (ComputeDevice device, int? adapter) = ParseDevice(Device);
+        return new EngineOptions
+        {
+            Context = ParseContext(Context),
+            Threads = Positive(Threads, "threads", 0) ?? 0,
+            Device = device,
+            AdapterIndex = adapter,
+            VramLimit = ParseSize(VramLimit),
+            RamLimit = ParseSize(RamLimit),
+            Tuning = ParseTuning(Debug),
+            Speculative = new SpeculativeOptions { Mode = ParseSpeculative(Speculative), Depth = ParseDepth(SpeculativeDepth) },
+            Mmproj = string.IsNullOrWhiteSpace(Mmproj) ? null : Mmproj,
+            ImageTokens = ImageTokens(),
+        };
+    }
+
+    /// <summary>The sampling fields given; the others stay null and keep the preset's values.</summary>
+    public SamplingOverrides ToSampling() => new()
+    {
+        Temperature = Temperature,
+        TopK = TopK,
+        TopP = TopP,
+        PresencePenalty = PresencePenalty,
+        Seed = Seed,
+    };
+
+    /// <summary>The reasoning effort (<see cref="Runtime.ReasoningEffort.Default"/> when not given).</summary>
+    public ReasoningEffort Effort() => ParseEffort(ReasoningEffort);
+
+    /// <summary>The image token limits over the defaults (a minimum above the default maximum raises the maximum
+    /// with it).</summary>
+    public Vision.ImageTokenLimits ImageTokens()
+    {
+        var limits = new Vision.ImageTokenLimits();
+        int min = Positive(ImageMinTokens, "image tokens", 1) ?? limits.MinTokens;
+        int max = Positive(ImageMaxTokens, "image tokens", 1) ?? Math.Max(limits.MaxTokens, min);
+        return new Vision.ImageTokenLimits { MinTokens = Math.Min(min, max), MaxTokens = max };
+    }
+
+    public static ContextSize ParseContext(string? s) =>
+        string.IsNullOrWhiteSpace(s) ? ContextSize.Auto : ContextSize.Parse(s);
+
+    /// <summary>auto, cpu, gpu (the first hardware adapter) or gpu:N (DXGI adapter N); blank is auto.</summary>
+    public static (ComputeDevice Device, int? Adapter) ParseDevice(string? s)
+    {
+        string v = string.IsNullOrWhiteSpace(s) ? "auto" : s.Trim().ToLowerInvariant();
+        switch (v)
+        {
+            case "auto":
+                return (ComputeDevice.Auto, null);
+            case "cpu":
+                return (ComputeDevice.Cpu, null);
+            case "gpu":
+                return (ComputeDevice.Gpu, null);
+        }
+        if (v.StartsWith("gpu:", StringComparison.Ordinal) &&
+            int.TryParse(v[4..], NumberStyles.None, CultureInfo.InvariantCulture, out int n))
+        {
+            return (ComputeDevice.Gpu, n);
+        }
+        throw new ArgumentException($"expected auto, cpu, gpu or gpu:N, got '{s}'");
+    }
+
+    /// <summary>A size limit ("8G"): null when blank, else more than 0.</summary>
+    public static long? ParseSize(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s))
+        {
+            return null;
+        }
+        long v = ByteSize.Parse(s);
+        return v > 0 ? v : throw new ArgumentException($"expected a size above 0 such as 8G, got '{s}'");
+    }
+
+    /// <summary>A size limit as it is stored: trimmed and upper case ("8g" is "8G"), null when blank. Throws when it
+    /// does not parse.</summary>
+    public static string? NormalizeSize(string? s) =>
+        ParseSize(s) is null ? null : s!.Trim().ToUpperInvariant();
+
+    public static SpeculativeMode ParseSpeculative(string? s) =>
+        (string.IsNullOrWhiteSpace(s) ? "auto" : s.Trim().ToLowerInvariant()) switch
+        {
+            "auto" => SpeculativeMode.Auto,
+            "on" => SpeculativeMode.On,
+            "off" => SpeculativeMode.Off,
+            _ => throw new ArgumentException($"expected auto, on or off, got '{s}'"),
+        };
+
+    private static int ParseDepth(int? depth) => depth is null or 0 ? 0
+        : depth is >= 1 and <= SpeculativeOptions.MaxDepth ? depth.Value
+        : throw new ArgumentException($"speculative depth must be 0 to {SpeculativeOptions.MaxDepth}");
+
+    /// <summary>The mechanism overrides of <paramref name="entries"/> (each <c>key=value</c> or a comma-separated
+    /// list of them), applied in order.</summary>
+    public static TuningOptions ParseTuning(IEnumerable<string>? entries) =>
+        DebugKeys.Apply((entries ?? []).SelectMany(DebugKeys.Split));
+
+    public static ReasoningEffort ParseEffort(string? s) =>
+        string.IsNullOrWhiteSpace(s) ? Runtime.ReasoningEffort.Default
+        : ReasoningEfforts.Names.Contains(s.Trim().ToLowerInvariant()) ? ReasoningEfforts.Parse(s)
+        : throw new ArgumentException($"expected {string.Join(", ", ReasoningEfforts.Names)}, got '{s}'");
+
+    private static int? Positive(int? v, string what, int min) =>
+        v is null || v >= min ? v : throw new ArgumentException($"{what} must be at least {min}");
+}

@@ -143,6 +143,7 @@ public class CliParseTests
     [InlineData("run -m model.gguf -p hi --vram-limit 6")]
     [InlineData("run -m model.gguf -p hi --ram-limit lots")]
     [InlineData("run -m model.gguf -p hi --vram-limit 0")]
+    [InlineData("run -m model.gguf -p hi -t -1")]
     [InlineData("run -m model.gguf -p hi --backend gpu")]
     [InlineData("run -m model.gguf -p hi --adapter 0")]
     public void BadDevicesAndLimitsAreParseErrors(string line) => Assert.NotEmpty(Parse(line).Errors);
@@ -178,29 +179,60 @@ public class CliParseTests
         Assert.Empty(Parse("dev parity -m model.gguf --kl-base logits.bin").Errors);
         RootCommand root = Program.BuildRoot();
         Assert.True(root.Subcommands.Single(c => c.Name == "dev").Hidden);
-        Assert.Equal(["run", "serve", "plan", "inspect", "calibrate", "pull", "recommend"], root.Subcommands.Where(c => !c.Hidden).Select(c => c.Name));
+        Assert.Equal(["run", "serve", "plan", "inspect", "calibrate", "pull", "list", "folders", "recommend"], root.Subcommands.Where(c => !c.Hidden).Select(c => c.Name));
         Assert.Empty(Parse("dev catalog sources.json --out catalog.json").Errors);
     }
 
     [Fact]
     public void PullAndRecommendParse()
     {
-        Assert.Empty(Parse("pull Qwen/Qwen3-8B-GGUF --quant Q8_0 --dir d:\\models").Errors);
-        Assert.Empty(Parse("pull qwen3-8b-q4_k_m").Errors);
+        Assert.Empty(Parse("pull Qwen/Qwen3-8B-GGUF --quant Q8_0 --models-dir d:\\models").Errors);
+        Assert.Empty(Parse("--models-dir d:\\models pull qwen3-8b-q4_k_m").Errors);
         Assert.NotEmpty(Parse("pull").Errors);
-        Assert.Empty(Parse("recommend --all").Errors);
+        Assert.NotEmpty(Parse("pull qwen3-8b-q4_k_m --dir d:\\models").Errors); // one flag: --models-dir
+        Assert.Empty(Parse("recommend --all --models-dir d:\\models").Errors);
+        Assert.NotEmpty(Parse("recommend --models-dir a --models-dir b").Errors);
+        Assert.Empty(Parse("list").Errors);
+        Assert.Empty(Parse("folders").Errors);
+        Assert.Empty(Parse("folders add d:\\downloads").Errors);
+        Assert.Empty(Parse("folders remove d:\\downloads").Errors);
+        Assert.Empty(Parse("folders download default").Errors);
+        Assert.NotEmpty(Parse("folders add").Errors);
+        Assert.Empty(Parse("dev env --json --models-dir d:\\models").Errors);
     }
 
     [Fact]
     public void ModelTakesAPathOrNamesThePullForAKnownModel()
     {
-        Assert.Equal("model.gguf", Parse("plan -m model.gguf").GetValue(CliOptions.Model));
+        string empty = Path.Combine(Path.GetTempPath(), $"dllm-none-{Guid.NewGuid():N}");
+        Assert.Equal("model.gguf", Parse($"plan --models-dir {empty} -m model.gguf").GetValue(CliOptions.Model));
         ParseResult r = Parse("plan -m no-such-catalog-entry-q9");
         Assert.Empty(r.Errors); // unknown: a path, the load reports it
         string id = DirectLLM.Models.Catalog.Embedded().Entries[0].Id;
-        if (new DirectLLM.Models.ModelLibrary().Find(DirectLLM.Models.Catalog.Embedded().Entries[0].Repo, null) is null)
+        if (DirectLLM.Models.ModelResolver.Resolve(id, DirectLLM.Models.Catalog.Embedded(),
+                DirectLLM.Models.ModelLocations.Load(empty)).Error is not null)
         {
-            Assert.Contains(Parse($"plan -m {id}").Errors, e => e.Message.Contains($"dllm pull {id}"));
+            Assert.Contains(Parse($"plan --models-dir {empty} -m {id}").Errors, e => e.Message.Contains($"dllm pull {id}"));
+            Assert.Contains(Parse($"plan -m {id} --models-dir {empty}").Errors, e => e.Message.Contains($"dllm pull {id}"));
+        }
+    }
+
+    [Fact]
+    public void ModelResolvesInTheModelsDir()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"dllm-lib-{Guid.NewGuid():N}");
+        try
+        {
+            string file = Path.Combine(dir, "owner", "repo", "Some-Model-Q8_0.gguf");
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllBytes(file, [0]);
+            Assert.Equal(file, Parse($"run -p hi -m owner/repo --models-dir {dir}").GetValue(CliOptions.Model));
+            Assert.Equal(file, Parse($"--models-dir {dir} serve -m Some-Model-Q8_0").GetValue(CliOptions.Model));
+            Assert.Equal(file, Parse($"plan -m Some-Model-Q8_0.gguf --models-dir {dir}").GetValue(CliOptions.Model));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
         }
     }
 

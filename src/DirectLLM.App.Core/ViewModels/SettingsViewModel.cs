@@ -10,7 +10,8 @@ using DirectLLM.Runtime;
 
 namespace DirectLLM.App.ViewModels;
 
-/// <summary>The settings page (docs/research/gui-design.md 3.7): the model options (context, VRAM and RAM limits,
+/// <summary>The settings page (docs/research/gui-design.md 3.7): the model options (<see cref="LoadSettings"/>: context,
+/// VRAM and RAM limits, device, CPU threads, speculative decoding and debug keys, as dllm's flags,
 /// applied at the next load), the models (download folder, model folders, Hugging Face endpoint and token,
 /// calibration), the server (port, API key, endpoint) and startup. Folder and key changes are saved at once; the text
 /// fields with Save.</summary>
@@ -41,11 +42,29 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string Context { get; set; } = "";
 
+    /// <summary>auto, cpu, gpu or gpu:N.</summary>
+    [ObservableProperty]
+    public partial string Device { get; set; } = "";
+
+    /// <summary>Empty for the physical cores.</summary>
+    [ObservableProperty]
+    public partial string Threads { get; set; } = "";
+
     [ObservableProperty]
     public partial string VramLimit { get; set; } = "";
 
     [ObservableProperty]
     public partial string RamLimit { get; set; } = "";
+
+    /// <summary>auto, on or off (<see cref="SpeculativeModes"/>).</summary>
+    [ObservableProperty]
+    public partial string Speculative { get; set; } = "auto";
+
+    public IReadOnlyList<string> SpeculativeModes { get; } = ["auto", "on", "off"];
+
+    /// <summary>Mechanism overrides, <c>key=value</c> separated by commas (<c>dllm dev keys</c> lists them).</summary>
+    [ObservableProperty]
+    public partial string DebugKeys { get; set; } = "";
 
     [ObservableProperty]
     public partial string Port { get; set; } = "";
@@ -139,12 +158,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>Reads the fields from the settings (the page opens, or Cancel).</summary>
     public void Reset()
     {
-        Context = Settings.Context;
-        VramLimit = Settings.VramLimit ?? "";
-        RamLimit = Settings.RamLimit ?? "";
+        ShowLoad(Settings.Load);
         Port = Settings.Port.ToString(CultureInfo.InvariantCulture);
         HuggingFaceEndpoint = Settings.HuggingFaceEndpoint ?? "";
-        DownloadFolder = Settings.ModelsFolder ?? ModelLibrary.DefaultRoot;
+        DownloadFolder = Settings.ModelsFolder ?? ModelLocations.DefaultRoot;
         ModelFolders.Clear();
         foreach (string f in Settings.ModelFolders)
         {
@@ -173,24 +190,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     private async Task SaveAsync()
     {
         Message = null;
-        string context = Context.Trim().Length == 0 ? "auto" : Context.Trim();
-        try
+        if (ReadLoad() is not { } load)
         {
-            context = ContextSize.Parse(context).ToString();
-        }
-        catch (ArgumentException)
-        {
-            Error = "Context: auto, max, or a number of tokens such as 8192 or 32K.";
-            return;
-        }
-        if (!TrySize(VramLimit, out string? vram))
-        {
-            Error = "VRAM limit: empty for none, or a size such as 8G.";
-            return;
-        }
-        if (!TrySize(RamLimit, out string? ram))
-        {
-            Error = "RAM limit: empty for none, or a size such as 16G.";
             return;
         }
         if (!int.TryParse(Port.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int port) || port is < 1024 or > 65535)
@@ -209,16 +210,14 @@ public sealed partial class SettingsViewModel : ObservableObject
             return;
         }
         Error = null;
-        bool modelChanged = context != Settings.Context || vram != Settings.VramLimit || ram != Settings.RamLimit;
+        bool modelChanged = !SameLoad(load, Settings.Load);
         bool portChanged = port != Settings.Port;
-        Settings.Context = context;
-        Settings.VramLimit = vram;
-        Settings.RamLimit = ram;
+        Settings.Load = load;
         Settings.Port = port;
         Settings.HuggingFaceEndpoint = endpoint;
         _shell.Save();
-        Context = context;
         Port = port.ToString(CultureInfo.InvariantCulture);
+        ShowLoad(load);
         bool loaded = _shell.IsLoaded;
         CanReload = modelChanged && loaded;
         Message = modelChanged && loaded ? "Saved. The loaded model keeps its settings until it loads again."
@@ -229,28 +228,67 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
-    private static bool TrySize(string text, out string? value)
+    /// <summary>Shows <paramref name="load"/> in the model fields.</summary>
+    private void ShowLoad(LoadSettings load)
     {
-        value = null;
-        string t = text.Trim();
-        if (t.Length == 0)
-        {
-            return true;
-        }
-        try
-        {
-            if (ByteSize.Parse(t) <= 0)
-            {
-                return false;
-            }
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-        value = t.ToUpperInvariant();
-        return true;
+        Context = load.Context ?? "auto";
+        Device = load.Device ?? "auto";
+        Threads = load.Threads is > 0 and int t ? t.ToString(CultureInfo.InvariantCulture) : "";
+        VramLimit = load.VramLimit ?? "";
+        RamLimit = load.RamLimit ?? "";
+        Speculative = load.Speculative ?? "auto";
+        DebugKeys = string.Join(", ", load.Debug);
     }
+
+    /// <summary>The model fields as <see cref="LoadSettings"/> (normalized: "32k" is "32768", "8g" is "8G"), or null
+    /// with <see cref="Error"/> set for the first field <see cref="LoadSettings.Validate"/> rejects.</summary>
+    private LoadSettings? ReadLoad()
+    {
+        static string? Text(string s) => s.Trim().Length == 0 ? null : s.Trim();
+        int? threads = null;
+        if (Text(Threads) is { } t)
+        {
+            if (!int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n < 1)
+            {
+                Error = "CPU threads: empty for the physical cores, or a number such as 8.";
+                return null;
+            }
+            threads = n;
+        }
+        var load = Settings.Load with
+        {
+            Context = Text(Context) ?? "auto",
+            Device = (Text(Device) ?? "auto").ToLowerInvariant(),
+            Threads = threads,
+            VramLimit = Text(VramLimit),
+            RamLimit = Text(RamLimit),
+            Speculative = (Text(Speculative) ?? "auto").ToLowerInvariant(),
+            Debug = Runtime.DebugKeys.Split(DebugKeys).ToArray(),
+        };
+        if (load.Validate().FirstOrDefault() is { } e)
+        {
+            Error = e.Field switch
+            {
+                nameof(LoadSettings.Context) => "Context: auto, max, or a number of tokens such as 8192 or 32K.",
+                nameof(LoadSettings.Device) => "Device: auto, cpu, gpu, or gpu:N for adapter N.",
+                nameof(LoadSettings.VramLimit) => "VRAM limit: empty for none, or a size such as 8G.",
+                nameof(LoadSettings.RamLimit) => "RAM limit: empty for none, or a size such as 16G.",
+                nameof(LoadSettings.Speculative) => "Speculative decoding: auto, on or off.",
+                nameof(LoadSettings.Debug) => $"Debug keys: {e.Message}.",
+                _ => $"{e.Field}: {e.Message}.",
+            };
+            return null;
+        }
+        return load with
+        {
+            Context = LoadSettings.ParseContext(load.Context).ToString(),
+            VramLimit = LoadSettings.NormalizeSize(load.VramLimit),
+            RamLimit = LoadSettings.NormalizeSize(load.RamLimit),
+        };
+    }
+
+    private static bool SameLoad(LoadSettings a, LoadSettings b) =>
+        a with { Debug = Array.Empty<string>() } == b with { Debug = Array.Empty<string>() } && a.Debug.SequenceEqual(b.Debug);
 
     /// <summary>Unloads the model and loads it again with the saved options.</summary>
     [RelayCommand]
@@ -278,7 +316,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             return;
         }
-        Settings.ModelsFolder = string.Equals(folder, ModelLibrary.DefaultRoot, StringComparison.OrdinalIgnoreCase) ? null : folder;
+        Settings.ModelsFolder = string.Equals(folder, ModelLocations.DefaultRoot, StringComparison.OrdinalIgnoreCase) ? null : folder;
         _shell.Save();
         DownloadFolder = folder;
         FoldersChanged?.Invoke();

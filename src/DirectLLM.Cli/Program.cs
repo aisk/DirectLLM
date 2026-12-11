@@ -22,13 +22,15 @@ public static class Program
     /// <summary>The <c>dllm</c> command tree: the user commands and the hidden <c>dev</c> group.</summary>
     internal static RootCommand BuildRoot()
     {
-        var root = new RootCommand("dllm - DirectLLM local inference");
+        var root = new RootCommand("dllm - DirectLLM local inference") { CliOptions.ModelsDir };
         root.Subcommands.Add(RunCommand.Create());
         root.Subcommands.Add(ServeCommand.Create());
         root.Subcommands.Add(PlanCommand.Create());
         root.Subcommands.Add(InspectCommand.Create());
         root.Subcommands.Add(CalibrateCommand.Create());
         root.Subcommands.Add(ModelCommands.Pull());
+        root.Subcommands.Add(ModelCommands.List());
+        root.Subcommands.Add(ModelCommands.Folders());
         root.Subcommands.Add(ModelCommands.Recommend());
         root.Subcommands.Add(DevCommand.Create());
         return root;

@@ -26,11 +26,8 @@ internal static partial class EnvCommand
     public static Command Create()
     {
         var json = new Option<bool>("--json") { Description = "Print JSON (env.json) instead of the Markdown table" };
-        var modelDir = new Option<string?>("--model-dir")
-        {
-            Description = $"Folder that holds the models; its disk is reported, by drive letter (default: {ModelLibrary.DefaultRoot})",
-        };
-        var cmd = new Command("env", "The hardware and software of this PC, for a tuning PR or hardware report") { json, modelDir };
+        // The disk of the download folder (--models-dir) is reported, by drive letter.
+        var cmd = new Command("env", "The hardware and software of this PC, for a tuning PR or hardware report") { json };
         cmd.SetAction(r =>
         {
             if (!OperatingSystem.IsWindows())
@@ -38,7 +35,7 @@ internal static partial class EnvCommand
                 Console.Error.WriteLine("error: dllm dev env reads Windows only");
                 return 1;
             }
-            JsonObject env = Collect(r.GetValue(modelDir) ?? ModelLibrary.DefaultRoot);
+            JsonObject env = Collect(CliOptions.Locations(r).Root);
             if (r.GetValue(json))
             {
                 Console.WriteLine(env.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));

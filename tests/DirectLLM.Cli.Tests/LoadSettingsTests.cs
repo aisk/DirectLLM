@@ -1,0 +1,83 @@
+using System.Text.Json;
+using DirectLLM.Hosting;
+using DirectLLM.Runtime;
+
+namespace DirectLLM.Cli.Tests;
+
+/// <summary>The one mapping from the user's options to the engine's: the CLI's flags and the app's settings
+/// (<see cref="LoadSettings"/>, as settings.json stores it) give the same <see cref="EngineOptions"/>.</summary>
+public class LoadSettingsTests
+{
+    [Fact]
+    public void TheFlagsAndTheSettingsMapAlike()
+    {
+        string? old = Environment.GetEnvironmentVariable("DLLM_DEBUG");
+        Environment.SetEnvironmentVariable("DLLM_DEBUG", null);
+        try
+        {
+            EngineOptions cli = CliOptions.ToEngineOptions(Program.BuildRoot().Parse(
+                "run -m model.gguf -p hi -c 32K -t 6 --device gpu:1 --vram-limit 6G --ram-limit 12G --speculative off " +
+                "--speculative-depth 2 --debug gpu-layers=3 --debug experts=cpu --image-max-tokens 1000"));
+            var app = JsonSerializer.Deserialize<LoadSettings>("""
+                { "context": "32768", "threads": 6, "device": "GPU:1", "vramLimit": "6g", "ramLimit": "12G",
+                  "speculative": "Off", "speculativeDepth": 2, "debug": ["gpu-layers=3, experts=cpu"], "imageMaxTokens": 1000 }
+                """)!;
+            Assert.Empty(app.Validate());
+            EngineOptions fromApp = app.ToEngineOptions();
+            Assert.Equal(cli, fromApp with { Tuning = cli.Tuning, Speculative = cli.Speculative, ImageTokens = cli.ImageTokens });
+            Assert.Equal(cli.Tuning, fromApp.Tuning);
+            Assert.Equal(cli.Speculative, fromApp.Speculative);
+            Assert.Equal(cli.ImageTokens, fromApp.ImageTokens);
+            Assert.Equal(32768, cli.Context.Value);
+            Assert.Equal((ComputeDevice.Gpu, 1), (cli.Device, cli.AdapterIndex));
+            Assert.Equal(6, cli.Threads);
+            Assert.Equal(3, cli.Tuning.GpuLayers);
+            Assert.Equal(new SpeculativeOptions { Mode = SpeculativeMode.Off, Depth = 2 }, cli.Speculative);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DLLM_DEBUG", old);
+        }
+    }
+
+    [Fact]
+    public void DefaultsAreTheEngines()
+    {
+        EngineOptions o = LoadSettings.Default.ToEngineOptions();
+        Assert.Equal(new EngineOptions() with { Tuning = o.Tuning, Speculative = o.Speculative, ImageTokens = o.ImageTokens }, o);
+        Assert.Equal(new TuningOptions(), o.Tuning);
+        Assert.Equal(new SpeculativeOptions(), o.Speculative);
+        Assert.Equal(new Vision.ImageTokenLimits(), o.ImageTokens);
+        Assert.Equal(ReasoningEffort.Default, LoadSettings.Default.Effort());
+        Assert.Equal(new SamplingOverrides(), LoadSettings.Default.ToSampling());
+    }
+
+    [Fact]
+    public void ValidateNamesEveryBadField()
+    {
+        var bad = new LoadSettings
+        {
+            Context = "lots", Threads = -1, Device = "npu", VramLimit = "0", RamLimit = "6", Speculative = "maybe",
+            SpeculativeDepth = 99, Debug = ["no-such-key=1"], ImageMinTokens = 0, ReasoningEffort = "medium",
+        };
+        Assert.Equal(
+            [nameof(LoadSettings.Context), nameof(LoadSettings.Threads), nameof(LoadSettings.Device), nameof(LoadSettings.VramLimit),
+             nameof(LoadSettings.RamLimit), nameof(LoadSettings.Speculative), nameof(LoadSettings.SpeculativeDepth),
+             nameof(LoadSettings.Debug), nameof(LoadSettings.ImageMinTokens), nameof(LoadSettings.ReasoningEffort)],
+            bad.Validate().Select(e => e.Field));
+        Assert.Throws<ArgumentException>(() => bad.ToEngineOptions());
+        Assert.Equal("8G", LoadSettings.NormalizeSize(" 8g "));
+        Assert.Null(LoadSettings.NormalizeSize(" "));
+    }
+
+    [Fact]
+    public void SamplingAndEffortMapAlike()
+    {
+        var r = Program.BuildRoot().Parse("serve -m model.gguf --temperature 0.3 --top-k 20 --seed 1 --reasoning-effort low");
+        Assert.Empty(r.Errors);
+        var settings = new LoadSettings { Temperature = 0.3f, TopK = 20, Seed = 1, ReasoningEffort = "LOW" };
+        Assert.Equal(settings.ToSampling(), CliOptions.ToSampling(r));
+        Assert.Equal(ReasoningEffort.Low, settings.Effort());
+        Assert.Equal(settings.Effort(), CliOptions.Effort(r));
+    }
+}

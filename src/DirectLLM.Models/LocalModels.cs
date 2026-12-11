@@ -36,31 +36,23 @@ public sealed record LocalModel
     public string Name => GgufFile.ModelName(Path);
 }
 
-/// <summary>Finds the models already on this PC: GGUF files in the download folder and in the folders the user names
-/// (<c>--models-dir</c>, <see cref="PathVariable"/>), matched against the catalog by file name and size, by SHA-256
-/// when the file is small enough to hash quickly, or by tensors for a merged split model. Reads headers only.</summary>
+/// <summary>Finds the models already on this PC: GGUF files in the folders of <see cref="ModelLocations"/>, matched
+/// against the catalog by file name and size, by SHA-256 when the file is small enough to hash quickly, or by tensors
+/// for a merged split model. Reads headers only.</summary>
 public static class LocalModels
 {
-    /// <summary>More folders that hold models, separated by ';' (like PATH).</summary>
-    public const string PathVariable = "DLLM_MODEL_PATH";
-
     /// <summary>Files up to this size are hashed when their size matches an entry but their name does not.</summary>
     public const long Sha256Limit = 2L << 30;
 
     /// <summary>How deep a folder is searched (the download folder's layout is <c>owner\repo\file</c>).</summary>
     public const int MaxDepth = 3;
 
-    /// <summary>The folders of <see cref="PathVariable"/>.</summary>
-    public static IReadOnlyList<string> FoldersFromEnvironment() =>
-        (Environment.GetEnvironmentVariable(PathVariable) ?? "")
-        .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    /// <summary>Every model under <paramref name="folders"/> (missing folders are skipped; a file found twice counts
-    /// once), each matched against <paramref name="catalog"/>. A split model is listed once, by its first shard.</summary>
-    public static IReadOnlyList<LocalModel> Scan(IEnumerable<string> folders, IReadOnlyList<CatalogEntry> catalog)
+    /// <summary>The first file of every model under <paramref name="folders"/>, <see cref="MaxDepth"/> levels deep:
+    /// missing folders are skipped, a file found twice counts once, a split model by its first shard, and no mmproj
+    /// or imatrix files.</summary>
+    public static IEnumerable<string> Files(IEnumerable<string> folders)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var found = new List<LocalModel>();
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = true, MaxRecursionDepth = MaxDepth, IgnoreInaccessible = true,
@@ -74,18 +66,38 @@ public static class LocalModels
             }
             foreach (string path in Directory.EnumerateFiles(folder, "*.gguf", options).Order(StringComparer.OrdinalIgnoreCase))
             {
-                if (GgufFile.ParseShardName(path) is { Index: > 0 } || RepoFiles.IsAddOn(path) ||
-                    !seen.Add(Path.GetFullPath(path)))
+                if (GgufFile.ParseShardName(path) is not { Index: > 0 } && !RepoFiles.IsAddOn(path) &&
+                    seen.Add(Path.GetFullPath(path)))
                 {
-                    continue;
-                }
-                if (Inspect(path, catalog) is { } model)
-                {
-                    found.Add(model);
+                    yield return path;
                 }
             }
         }
-        return found;
+    }
+
+    /// <summary>Every model under <paramref name="folders"/> (<see cref="Files"/>), each matched against
+    /// <paramref name="catalog"/>.</summary>
+    public static IReadOnlyList<LocalModel> Scan(IEnumerable<string> folders, IReadOnlyList<CatalogEntry> catalog) =>
+        Files(folders).Select(p => Inspect(p, catalog)).OfType<LocalModel>().ToArray();
+
+    /// <summary>The entry of <paramref name="catalog"/> whose files the model whose first file is
+    /// <paramref name="path"/> has, by file name and size (every shard); null when none, or a file is missing.</summary>
+    public static CatalogEntry? MatchByName(string path, IEnumerable<CatalogEntry> catalog)
+    {
+        try
+        {
+            string[] files = FilesOf(path);
+            if (files.Length == 0 || !files.All(File.Exists))
+            {
+                return null;
+            }
+            long[] sizes = files.Select(f => new FileInfo(f).Length).ToArray();
+            return catalog.FirstOrDefault(e => MatchesByName(e, files, sizes));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The model whose first file is <paramref name="path"/>, matched against <paramref name="catalog"/>;
