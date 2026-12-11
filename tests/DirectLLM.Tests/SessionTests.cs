@@ -206,16 +206,16 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         Engine engine = Fixture.Require();
         Skip.IfNot(Fixture.Trained, "a random model's reply does not survive detokenizing");
         using Session s = engine.CreateSession();
-        var options = new ChatOptions { ReasoningEffort = ReasoningEffort.Off, Generation = new GenerationOptions { MaxTokens = 16, RenderSpecial = false } };
+        var options = new GenerationOptions { MaxTokens = 16, RenderSpecial = false };
         ChatMessage[] turn1 = [ChatMessage.User("Name a color.")];
         string reply = "";
-        await foreach (TokenPiece p in s.ChatAsync(turn1, SamplingOptions.Greedy, options))
+        await foreach (TokenPiece p in s.GenerateAsync(s.BuildChatPrompt(turn1, ReasoningEffort.Off), SamplingOptions.Greedy, options))
         {
             reply += p.Text;
         }
         int prompt1 = s.LastStats.PromptTokens;
         ChatMessage[] turn2 = [.. turn1, ChatMessage.Assistant(reply), ChatMessage.User("Another one.")];
-        await foreach (TokenPiece _ in s.ChatAsync(turn2, SamplingOptions.Greedy, options))
+        await foreach (TokenPiece _ in s.GenerateAsync(s.BuildChatPrompt(turn2, ReasoningEffort.Off), SamplingOptions.Greedy, options))
         {
         }
         Output.WriteLine($"reply '{reply}', prompt 1: {prompt1} tokens, turn 2 reused {s.LastStats.ReusedTokens}");
