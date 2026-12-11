@@ -10,9 +10,9 @@ using Xunit.Abstractions;
 namespace DirectLLM.Tests;
 
 /// <summary>The host RAM / SSD tiers of the routed experts: the arena's slot bookkeeping, the unbuffered reader
-/// (alignment, merging, splitting, against a temp file of known content), the expert store on real Qwen3-30B-A3B
-/// experts (bytes equal to the mmap, CPU MoE parity, prefetch) and its failure paths. The planner's side of the tiers is
-/// in PlannerTests, the SSD calibration in CalibrationTests.</summary>
+/// (alignment, merging, splitting, against a temp file of known content), the expert store on the experts of the
+/// generated <see cref="SyntheticModels.Qwen3Moe"/> (bytes equal to the mmap, CPU MoE parity, prefetch) and its failure
+/// paths. The planner's side of the tiers is in PlannerTests, the SSD calibration in CalibrationTests.</summary>
 public class StorageTests(ITestOutputHelper output)
 {
     // ------------------------------------------------------------------ arena
@@ -297,19 +297,17 @@ public class StorageTests(ITestOutputHelper output)
         }
     }
 
-    // ------------------------------------------------------------------ store on real experts
+    // ------------------------------------------------------------------ store on generated experts
 
     private static ExpertStore Store(GgufFile f, ModelConfig c, int slots = 0, PrefetchMode prefetch = PrefetchMode.Off,
         CpuBackend? cpu = null) =>
         new(f, c, new ExpertStoreOptions { Slots = slots > 0 ? slots : ExpertStore.MinSlots(c), Prefetch = prefetch }, cpu: cpu,
             routerInput: cpu is null ? null : ModelArchitectures.Of(c).CreateRouterInput(f, c));
 
-    [Trait("Category", "Model")]
-    [SkippableFact]
+    [Fact]
     public unsafe void ArenaBytesEqualMmapBytes()
     {
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using ExpertStore store = Store(f, c);
         output.WriteLine($"reader unbuffered: {store.Reader.Unbuffered}");
@@ -317,7 +315,7 @@ public class StorageTests(ITestOutputHelper output)
         {
             var mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
             ArenaExpertWeights arena = store.ForLayer(layer);
-            int[] experts = [0, 1, 2, 63, c.ExpertCount - 1]; // 0-2 adjacent in the file: merged reads
+            int[] experts = [0, 1, 2, c.ExpertCount / 2, c.ExpertCount - 1]; // 0-2 adjacent in the file: merged reads
             arena.Acquire(experts);
             try
             {
@@ -344,17 +342,15 @@ public class StorageTests(ITestOutputHelper output)
         output.WriteLine(s.ArenaSummary);
         Assert.Equal(15, s.ArenaMisses);
         // Again: all in RAM now.
-        store.ForLayer(1).Acquire([2, 63]);
+        store.ForLayer(1).Acquire([2, c.ExpertCount / 2]);
         store.ForLayer(1).Release();
         Assert.Equal(2, store.Stats.Snapshot().ArenaHits);
     }
 
-    [Trait("Category", "Model")]
-    [SkippableFact]
+    [Fact]
     public void CpuMoeFromArenaMatchesMmap()
     {
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 8);
         // A small arena: the prefill batch evicts earlier experts, decode steps re-read some.
@@ -379,16 +375,15 @@ public class StorageTests(ITestOutputHelper output)
         output.WriteLine(s.ToString());
         Assert.True(s.ArenaMisses > 0 && s.ArenaHits > 0);
         Assert.True(s.Prefetched > 0, "decode of layer 0 prefetches layer 1"); // prefetch forced on
-        Assert.True(s.SsdBytes >= s.ArenaMisses * 3_000_000L);
+        long expertBytes = new MmapExpertWeights(f, 0, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount).Get(0).Bytes;
+        Assert.True(s.SsdBytes >= s.ArenaMisses * expertBytes);
         Assert.Equal(0, store.Arena.LruOrder().Length - store.Arena.Used); // nothing left pinned or loading
     }
 
-    [Trait("Category", "Model")]
-    [SkippableFact]
+    [Fact]
     public void PrefetchedExpertsAreHits()
     {
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using ExpertStore store = Store(f, c, prefetch: PrefetchMode.On);
         store.BeginStep(1);
@@ -405,8 +400,12 @@ public class StorageTests(ITestOutputHelper output)
         // A prefetch never evicts what this or the previous step used: a full arena of recent entries refuses it.
         int slots = store.Arena.Slots;
         int key = 0;
-        for (int layer = 10; key < slots && layer < c.LayerCount; layer++)
+        for (int layer = 0; key < slots && layer < c.LayerCount; layer++)
         {
+            if (layer == 5)
+            {
+                continue;
+            }
             ArenaExpertWeights lw = store.ForLayer(layer);
             int[] batch = Enumerable.Range(0, Math.Min(c.ExpertCount, slots - key)).ToArray();
             lw.Acquire(batch);
@@ -414,10 +413,11 @@ public class StorageTests(ITestOutputHelper output)
             key += batch.Length;
         }
         Assert.Equal(slots, store.Arena.Used);
-        Assert.Equal(0, store.Prefetch(5, [100, 101]));
+        int[] uncached = [c.ExpertCount - 2, c.ExpertCount - 1];
+        Assert.Equal(0, store.Prefetch(5, uncached));
         store.BeginStep(1);
         store.BeginStep(1);
-        Assert.Equal(2, store.Prefetch(5, [100, 101])); // old enough now
+        Assert.Equal(2, store.Prefetch(5, uncached)); // old enough now
         store.WaitForPrefetches();
     }
 
@@ -807,15 +807,13 @@ public class StorageTests(ITestOutputHelper output)
         Assert.Equal(a.Used, a.LruOrder().Length); // every mapped slot is an eviction candidate again
     }
 
-    // ------------------------------------------------------------------ store failure paths (real experts)
+    // ------------------------------------------------------------------ store failure paths (generated experts)
 
     /// <summary>A demand read fails: Acquire throws, nothing stays pinned or loading, and the next Acquire works.</summary>
-    [Trait("Category", "Model")]
-    [SkippableFact]
+    [Fact]
     public void DemandReadFailureReleasesEverything()
     {
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using ExpertStore store = Store(f, c);
         ArenaExpertWeights w = store.ForLayer(3);
@@ -836,14 +834,12 @@ public class StorageTests(ITestOutputHelper output)
 
     /// <summary>A prefetch fails while the forward thread waits for it: the waiter reads the expert itself; if that
     /// read fails too, the slot is freed instead of staying "loading" forever (review bug 3).</summary>
-    [Trait("Category", "Model")]
-    [SkippableTheory]
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public unsafe void PrefetchFailureThenWaiterReRead(bool reReadSucceeds)
     {
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using ExpertStore store = Store(f, c, prefetch: PrefetchMode.On);
         using var gate = new ManualResetEventSlim(false);
@@ -865,13 +861,13 @@ public class StorageTests(ITestOutputHelper output)
         store.BeginStep(1);
         Assert.Equal(1, store.Prefetch(5, [7]));
         int key = 5 * c.ExpertCount + 7, slot = store.Arena.Find(key);
-        Task release = Task.Run(() =>
+        Thread release = WorkerThreads.Start(() =>
         {
             // Once the waiter holds its pin and the prefetch read is stuck, let the prefetch fail.
             SpinWait.SpinUntil(() => store.Arena.PinCount(slot) > 0 && Volatile.Read(ref entered) > 0, 10_000);
             Volatile.Write(ref phase, reReadSucceeds ? 1 : 2);
             gate.Set();
-        });
+        }, "release-prefetch");
         ArenaExpertWeights w = store.ForLayer(5);
         if (reReadSucceeds)
         {
@@ -889,7 +885,7 @@ public class StorageTests(ITestOutputHelper output)
             Assert.Throws<IOException>(() => w.Acquire([7]));
             Assert.Equal(-1, store.Arena.Find(key));
         }
-        release.Wait();
+        Assert.True(release.Join(WorkerThreads.Hang), "the releasing thread hung");
         Assert.True(store.WaitForPrefetches(TimeSpan.FromSeconds(10)));
         Assert.Equal(0, store.Arena.TotalPins);
         Assert.Equal(0, store.Arena.Loading);
@@ -898,12 +894,10 @@ public class StorageTests(ITestOutputHelper output)
 
     /// <summary>Every slot pinned by the step itself: a clear error at once, and the pins of the failed call are
     /// released. Slots that only prefetches in flight occupy: the demand waits for them and succeeds.</summary>
-    [Trait("Category", "Model")]
-    [SkippableFact]
+    [Fact]
     public void SlotExhaustionFailsWhenPermanentAndWaitsWhenTransient()
     {
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         int nExp = c.ExpertCount;
         using ExpertStore store = Store(f, c, prefetch: PrefetchMode.On);
@@ -935,15 +929,18 @@ public class StorageTests(ITestOutputHelper output)
         int need = extra - prefetched + 2;
         // The release comes from a thread of the workers' priority: a thread-pool task could start later than the
         // store's 30 s wait on a busy machine.
+        // Ordered by events, not by time: on a busy machine this thread can be descheduled for longer than the sleep.
+        long releasedAt = 0;
         WorkerThreads.Start(() =>
         {
             Thread.Sleep(300);
+            Volatile.Write(ref releasedAt, System.Diagnostics.Stopwatch.GetTimestamp());
             gate.Set();
         }, "release-prefetches");
         var sw = System.Diagnostics.Stopwatch.StartNew();
         l1.Acquire(Enumerable.Range(0, need).ToArray());
         output.WriteLine($"demand of {need} waited {sw.ElapsedMilliseconds} ms for {prefetched} prefetches");
-        Assert.True(sw.ElapsedMilliseconds >= 200);
+        Assert.True(Volatile.Read(ref releasedAt) != 0, "the demand did not wait for the prefetches in flight");
         l1.Release();
         l0.Release();
         Assert.True(store.WaitForPrefetches(TimeSpan.FromSeconds(10)));
@@ -954,12 +951,10 @@ public class StorageTests(ITestOutputHelper output)
     /// <summary>A hold keeps its expert through evictions; it is not counted as a miss; Dispose waits for an
     /// outstanding hold (a background upload still copying) before freeing the arena, and leaks it rather than free
     /// memory under a copy that never ends.</summary>
-    [Trait("Category", "Model")]
-    [SkippableFact]
+    [Fact]
     public unsafe void HoldSurvivesEvictionAndDelaysDispose()
     {
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         var store = Store(f, c);
         try
@@ -970,7 +965,7 @@ public class StorageTests(ITestOutputHelper output)
             int key = 4 * c.ExpertCount + 9, slot = store.Arena.Find(key);
             Assert.Equal(1, store.HoldsInFlight);
             // Sweep enough experts to cycle the whole arena twice.
-            for (int layer = 10; layer < 14; layer++)
+            foreach (int layer in new[] { 0, 1, 2, 3 })
             {
                 ArenaExpertWeights w = store.ForLayer(layer);
                 w.Acquire(Enumerable.Range(0, c.ExpertCount).ToArray());
@@ -983,12 +978,14 @@ public class StorageTests(ITestOutputHelper output)
             // On a thread of the workers' priority: a thread-pool task could start later than Dispose's 10 s wait
             // for the hold on a busy machine, and the store would then leak the arena as for a hold never released.
             Exception? copyFailure = null;
+            long releasedAt = 0;
             Thread copy = WorkerThreads.Start(() =>
             {
                 try
                 {
                     Thread.Sleep(300);
                     _ = *store.Arena.Slot(slot); // the slot memory is still mapped while the hold is out
+                    Volatile.Write(ref releasedAt, System.Diagnostics.Stopwatch.GetTimestamp());
                     hold.Dispose();
                 }
                 catch (Exception e)
@@ -999,7 +996,8 @@ public class StorageTests(ITestOutputHelper output)
             var sw = System.Diagnostics.Stopwatch.StartNew();
             store.Dispose();
             output.WriteLine($"dispose waited {sw.ElapsedMilliseconds} ms for the hold");
-            Assert.True(sw.ElapsedMilliseconds >= 200);
+            // Ordered by events, not by time (this thread can be descheduled for longer than the copy's sleep).
+            Assert.True(Volatile.Read(ref releasedAt) != 0, "Dispose returned before the hold was released");
             Assert.True(copy.Join(WorkerThreads.Hang), "the background copy hung");
             Assert.Null(copyFailure);
             Assert.Throws<ObjectDisposedException>(() => store.Arena.Slot(0));
@@ -1026,12 +1024,10 @@ public class StorageTests(ITestOutputHelper output)
         leaky.Arena.Dispose();
     }
 
-    [Trait("Category", "Model")]
-    [SkippableFact]
+    [Fact]
     public void StoreDisposeWithPrefetchesInFlight()
     {
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         var store = Store(f, c, prefetch: PrefetchMode.On);
         store.Reader.DisposeGrace = TimeSpan.FromMilliseconds(200);
@@ -1048,12 +1044,10 @@ public class StorageTests(ITestOutputHelper output)
         Assert.Equal(0, store.Prefetch(7, [1])); // advisory after dispose: dropped, not thrown
     }
 
-    [Trait("Category", "Model")]
-    [SkippableFact]
+    [Fact]
     public unsafe void LookaheadWantsAtMostEveryExpert()
     {
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 4);
         using var store = new ExpertStore(f, c, new ExpertStoreOptions
@@ -1093,7 +1087,6 @@ public class StorageTests(ITestOutputHelper output)
 /// <summary>The GPU MoE block reading its misses and uploads from the host arena, against the CPU block.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-[Trait("Category", "Model")]
 public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
 {
     [SkippableTheory]
@@ -1103,8 +1096,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
     public void GpuMoeFromArenaMatchesCpu(ExpertMissPolicy policy, int slots)
     {
         GpuDevice device = fixture.Require();
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         using var cpu = new CpuBackend(c, 8);
         using var gpu = new GpuBackend(device, c, 32, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
@@ -1157,6 +1149,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
     /// (reader threads, arena memory) and builds a new one, and decoding continues with the same result. Slow (a
     /// whole 18 GB engine, twice): set DLLM_SLOW_TESTS=1.</summary>
     [Trait("Category", "Slow")]
+    [Trait("Category", "Model")]
     [SkippableFact]
     [Trait("Category", "Huge")]
     public unsafe void DeviceLossRecoveryRebuildsTheArena()
