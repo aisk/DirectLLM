@@ -260,14 +260,11 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `expert-slots` | N | 0 | cap on VRAM expert cache slots (0 = as many as fit) |
 | `decode-miss` | cpu / upload | cpu | expert cache misses in decode: compute on the CPU or upload |
 | `prefill-miss` | cpu / upload | upload | expert cache misses in prefill |
-| `verify-miss` | cpu / upload | upload | expert cache misses of a speculative verify batch when decode-miss is cpu |
 | `mtp-device` | auto / cpu | auto | the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU |
 | `spec-probe` | N | 8 | --speculative auto: plain decode steps between two speculative probes while plain decoding measures faster (while speculation does, a plain probe every 8 times as many steps); 0 = speculate on every step |
-| `draft-vocab-fallback` | on / off | on | the MTP draft picks from the whole vocabulary while 2 of the last 32 text tokens are past its draft rows (Qwen4: 98304; Chinese text needs it), else from those rows only |
 | `expert-source` | auto / mmap / arena | auto | host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads; auto uses the arena when the experts do not fit comfortably in free RAM |
 | `expert-arena` | size | auto | size of the RAM expert arena (selects the arena; simulates a machine with less RAM) |
 | `expert-lru` | auto / layer / global | auto | per-layer or global LRU partitions of the VRAM expert cache |
-| `expert-io` | unbuffered / buffered | unbuffered | expert arena SSD reads bypass the OS page cache, or go through it |
 | `ssd-prefetch` | auto / on / off | auto | read the next layer's predicted experts from the SSD into the arena ahead of decode; auto: on SSDs calibrated at 2 GB/s or more |
 | `cpu-warm` | on / off | on | CPU decode: idle threads warm the CPU caches with the next step's weights and predicted experts |
 | `dml-attention` | auto / on / off | auto | prefill attention over long contexts through DirectML; auto only for attention shapes the own grouped kernel does not cover (GQA groups other than 4 or 8, e.g. Qwen3-0.6B; elsewhere the own kernel is as fast) and only when the plan has VRAM to spare, on for every shape even at the cost of GPU layers |
@@ -286,7 +283,6 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `memory-rebuild` | on / off | off | when the expert cache cannot absorb VRAM pressure (dense weights or KV in system memory for 3 samples), rebuild the model with fewer GPU layers at the next turn, moving every session's KV and recurrent state; rebuild with more once VRAM has been free for 5 minutes (2 GiB dead band) |
 | `ram-reserve` | size | 2G | RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with 4 GiB more free |
 | `kmt` | on / off | on | read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
-| `hc-fused` | on / off | on | Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches |
 
 ## Environment variables
 

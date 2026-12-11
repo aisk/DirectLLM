@@ -46,10 +46,6 @@ public sealed record TuningOptions
     /// <summary>Expert cache misses in prefill.</summary>
     public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;
 
-    /// <summary>Expert cache misses of a speculative verify batch when decode misses run on the CPU
-    /// (<see cref="GpuMoeOptions.VerifyMissPolicy"/>).</summary>
-    public ExpertMissPolicy VerifyMissPolicy { get; init; } = ExpertMissPolicy.Upload;
-
     /// <summary>The plan may put the MTP draft head on the GPU (false: always on the CPU).</summary>
     public bool GpuMtp { get; init; } = true;
 
@@ -57,10 +53,6 @@ public sealed record TuningOptions
     /// speculative step while plain decoding is faster, a plain one while speculation is); 0 speculates on every step
     /// (<see cref="SpeculationController"/>).</summary>
     public int SpeculativeProbe { get; init; } = SpeculationController.DefaultProbeInterval;
-
-    /// <summary>The MTP draft picks from the whole vocabulary while the recent text uses tokens past the draft rows
-    /// (<see cref="MtpSpeculator.VocabularyFallback"/>); false: always the draft rows.</summary>
-    public bool DraftVocabularyFallback { get; init; } = true;
 
     /// <summary>Host copy of the routed experts: the mmap (page cache), the host arena (fixed RAM budget, unbuffered
     /// SSD reads), or Auto (the planner: arena when the experts do not fit comfortably in free RAM, or when
@@ -98,9 +90,6 @@ public sealed record TuningOptions
 
     /// <summary>Per-layer (true) or global (false) LRU partitions of the VRAM expert cache (null = automatic).</summary>
     public bool? ExpertPerLayer { get; init; }
-
-    /// <summary>Expert arena SSD reads bypass the OS page cache (false: buffered reads).</summary>
-    public bool ExpertIoUnbuffered { get; init; } = true;
 
     /// <summary>Command allocators in flight (<see cref="GpuDeviceOptions.FramesInFlight"/>; null = the adapter's,
     /// from <see cref="AdapterDefaults"/>).</summary>
@@ -140,9 +129,6 @@ public sealed record TuningOptions
 
     /// <summary>Read D3DKMTQueryStatistics (undocumented; used only after its layout check passes).</summary>
     public bool Kmt { get; init; } = true;
-
-    /// <summary>Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches.</summary>
-    public bool HcFused { get; init; } = true;
 
     /// <summary>The CPU kernels' fast-path switches.</summary>
     public CpuTuning Cpu { get; init; } = CpuTuning.Default;

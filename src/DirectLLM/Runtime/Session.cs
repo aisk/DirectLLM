@@ -215,7 +215,6 @@ public sealed partial class Session : IDisposable
             ? new MtpSpeculator(head, _kv.Capacity)
             {
                 Main = _kv,
-                VocabularyFallback = _engine.Options.Tuning.DraftVocabularyFallback,
                 IsText = t => _engine.Tokenizer.TypeOf(t) == TokenType.Normal,
             }
             : null;

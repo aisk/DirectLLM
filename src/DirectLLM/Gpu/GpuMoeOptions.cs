@@ -43,7 +43,7 @@ public sealed record GpuMoeOptions
     /// <summary>Misses of a speculative verify (a decode batch of 2 to 4 rows) when <see cref="DecodeMissPolicy"/> is
     /// Cpu. Upload (the default): the rows pick about twice a token's distinct experts, and their CPU misses cost a
     /// verify step 2.4x a token's (Qwen4-35B-A3B, RX 6800: 15.6 vs 6.5 ms), more than uploading them (k=1: 47 vs
-    /// 44.5 tok/s); the uploads also stay cached for the next steps. `--debug verify-miss=cpu` sets Cpu.</summary>
+    /// 44.5 tok/s); the uploads also stay cached for the next steps. Tests set Cpu.</summary>
     public ExpertMissPolicy VerifyMissPolicy { get; init; } = ExpertMissPolicy.Upload;
 
     public int CpuPolicyUploadsPerLayer { get; init; } = 1;

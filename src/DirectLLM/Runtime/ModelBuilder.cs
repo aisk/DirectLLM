@@ -218,7 +218,6 @@ public static partial class ModelBuilder
             {
                 Attention = po.Attention,
                 DecodeLayersPerSubmit = po.GpuLayersPerSubmit ?? device.Defaults.LayersPerSubmit,
-                FuseHyperConnections = po.HcFused,
             };
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
             _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
@@ -255,7 +254,6 @@ public static partial class ModelBuilder
                 PrefillCacheSlots = placement.PrefillExpertSlots,
                 DecodeMissPolicy = po.DecodeMissPolicy,
                 PrefillMissPolicy = po.PrefillMissPolicy,
-                VerifyMissPolicy = po.VerifyMissPolicy,
                 PerLayerCache = po.ExpertPerLayer,
             }, placement.GpuLayers, _store, _store?.RouterInput ?? _arch.CreateRouterInput(file, config));
         }
@@ -611,7 +609,6 @@ public static partial class ModelBuilder
         {
             Slots = plan.ArenaSlots,
             Prefetch = prefetch,
-            Unbuffered = tuning.ExpertIoUnbuffered,
             // Uncalibrated: unknown (0), so auto prefetch stays off with a note instead of judging a default rate.
             SsdBandwidth = plan.CostModel.SsdCalibrated ? plan.CostModel.SsdRandomBandwidth : 0,
             Log = log,
