@@ -26,14 +26,29 @@ public sealed class ServerFixture : IAsyncLifetime
         {
             return;
         }
-        // Auto picks the GPU when there is one; DLLM_NO_GPU=1 keeps the engine on the CPU like the other GPU tests.
+        // The GPU when there is one, like the other GPU tests (Auto could pick the CPU when another process holds
+        // the VRAM); DLLM_NO_GPU=1 keeps the engine on the CPU.
         Engine = Engine.Load(ModelPath, new EngineOptions
         {
             Context = 2048,
-            Device = GpuGate.Available ? ComputeDevice.Auto : ComputeDevice.Cpu,
+            Device = GpuGate.Available ? ComputeDevice.Gpu : ComputeDevice.Cpu,
             Log = _ => { },
         });
         (Server, App, Client) = await StartAsync(new DirectLlmServerOptions { ModelAlias = "qwen3-test", Log = null });
+    }
+
+    /// <summary>The engine; skips (or fails, with DLLM_REQUIRE) when the model is absent.</summary>
+    public Engine RequireEngine()
+    {
+        TestModels.Require(ModelPath);
+        return Engine!;
+    }
+
+    /// <summary>The server; skips (or fails, with DLLM_REQUIRE) when the model is absent.</summary>
+    public DirectLlmServer RequireServer()
+    {
+        TestModels.Require(ModelPath);
+        return Server!;
     }
 
     public async Task<(DirectLlmServer, WebApplication, HttpClient)> StartAsync(DirectLlmServerOptions options)
@@ -69,7 +84,7 @@ public class ServerTests(ServerFixture fx)
     {
         get
         {
-            Skip.If(fx.Client == null, $"{ServerFixture.ModelPath} not found");
+            TestModels.Require(ServerFixture.ModelPath);
             return fx.Client!;
         }
     }
@@ -347,7 +362,7 @@ public class ServerTests(ServerFixture fx)
     [SkippableFact]
     public async Task ApiKeyIsRequiredWhenConfigured()
     {
-        Skip.If(fx.Engine == null, "model not found");
+        TestModels.Require(ServerFixture.ModelPath);
         var (server, app, client) = await fx.StartAsync(new DirectLlmServerOptions { ApiKey = "secret", Log = null });
         await using (app)
         await using (server)
@@ -364,7 +379,7 @@ public class ServerTests(ServerFixture fx)
     [SkippableFact]
     public async Task ApiKeyCoversEveryEndpointExceptHealth()
     {
-        Skip.If(fx.Engine == null, "model not found");
+        TestModels.Require(ServerFixture.ModelPath);
         var (server, app, client) = await fx.StartAsync(new DirectLlmServerOptions { ApiKey = "secret", Log = null });
         await using (app)
         await using (server)
@@ -385,7 +400,7 @@ public class ServerTests(ServerFixture fx)
     [SkippableFact]
     public async Task OversizedBodyGives413()
     {
-        Skip.If(fx.Engine == null, "model not found");
+        TestModels.Require(ServerFixture.ModelPath);
         var (server, app, client) = await fx.StartAsync(new DirectLlmServerOptions { MaxRequestBodyBytes = 1000, Log = null });
         await using (app)
         await using (server)
@@ -421,7 +436,7 @@ public class ServerTests(ServerFixture fx)
         evil.Headers.Host = "evil.example:8080";
         await AssertError(await Client.SendAsync(evil), HttpStatusCode.Forbidden);
 
-        Skip.If(fx.Engine == null, "model not found");
+        TestModels.Require(ServerFixture.ModelPath);
         var (server, app, client) = await fx.StartAsync(new DirectLlmServerOptions { AllowedHosts = ["my.box"], Log = null });
         await using (app)
         await using (server)
@@ -471,7 +486,7 @@ public class ServerTests(ServerFixture fx)
     [SkippableFact]
     public void ControlTokensInContentAreNotParsed()
     {
-        Engine engine = fx.Engine ?? throw new SkipException("model not found");
+        Engine engine = fx.RequireEngine();
         var tok = engine.Tokenizer;
         int imEnd = tok.Find("<|im_end|>")!.Value;
         var plain = new List<DirectLLM.Tokenizer.ChatMessage> { new("system", "Be brief."), new("user", "Hello\n\nthere") };
@@ -489,7 +504,7 @@ public class ServerTests(ServerFixture fx)
     [SkippableFact]
     public void Qwen35ReplyAfterTheLastUserMessageKeepsItsReasoning()
     {
-        Engine engine = fx.Engine ?? throw new SkipException("model not found");
+        Engine engine = fx.RequireEngine();
         var tok = engine.Tokenizer;
         const DirectLLM.Tokenizer.ChatTemplateKind kind = DirectLLM.Tokenizer.ChatTemplateKind.Qwen35;
         var msgs = new List<DirectLLM.Tokenizer.ChatMessage>
@@ -508,7 +523,7 @@ public class ServerTests(ServerFixture fx)
     [SkippableFact]
     public void Qwen4EncodingMatchesTheRenderedConversation()
     {
-        Engine engine = fx.Engine ?? throw new SkipException("model not found");
+        Engine engine = fx.RequireEngine();
         var tok = engine.Tokenizer;
         const DirectLLM.Tokenizer.ChatTemplateKind kind = DirectLLM.Tokenizer.ChatTemplateKind.Qwen4;
         var msgs = new List<DirectLLM.Tokenizer.ChatMessage>
@@ -541,7 +556,7 @@ public class ServerTests(ServerFixture fx)
     [SkippableFact]
     public async Task ErrorInTheMiddleOfAStreamBecomesAnSseEvent()
     {
-        DirectLlmServer server = fx.Server ?? throw new SkipException("model not found");
+        DirectLlmServer server = fx.RequireServer();
         int n = 0;
         server.TestDeltaHook = _ =>
         {
@@ -649,7 +664,7 @@ public class ServerTests(ServerFixture fx)
     [SkippableFact]
     public async Task QueuedStreamGetsKeepAlivesAndCancellingItReleasesTheSlot()
     {
-        Skip.If(fx.Engine == null, "model not found");
+        TestModels.Require(ServerFixture.ModelPath);
         var (server, app, client) = await fx.StartAsync(new DirectLlmServerOptions
         {
             MaxQueue = 1, KeepAliveInterval = TimeSpan.FromMilliseconds(100), Log = null,
@@ -688,7 +703,7 @@ public class ServerTests(ServerFixture fx)
     [SkippableFact]
     public async Task ShutdownEndsRunningAndQueuedJobs()
     {
-        Skip.If(fx.Engine == null, "model not found");
+        TestModels.Require(ServerFixture.ModelPath);
         var (server, app, client) = await fx.StartAsync(new DirectLlmServerOptions { MaxQueue = 4, Log = null });
         await using (server)
         {

@@ -10,7 +10,7 @@ namespace DirectLLM.Server.Tests;
 [Trait("Category", "Model")]
 public class ServeDefaultsTests(ServerFixture fx)
 {
-    private Engine Engine => fx.Engine ?? throw new SkipException($"{ServerFixture.ModelPath} not found");
+    private Engine Engine => fx.RequireEngine();
 
     private static JsonElement Body(string json) => JsonDocument.Parse(json).RootElement;
 

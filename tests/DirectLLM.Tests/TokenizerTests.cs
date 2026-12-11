@@ -21,7 +21,7 @@ public sealed class TokenizerFixture : IDisposable
 
     public BpeTokenizer Require()
     {
-        Skip.If(Tokenizer == null, $"{TestModels.Qwen3_06B} not found");
+        TestModels.Require(TestModels.Qwen3_06B);
         return Tokenizer!;
     }
 

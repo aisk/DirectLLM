@@ -39,7 +39,7 @@ public class ToolCallServerTests(ServerFixture fx)
     {
         get
         {
-            Skip.If(fx.Client == null, $"{ServerFixture.ModelPath} not found");
+            TestModels.Require(ServerFixture.ModelPath);
             return fx.Client!;
         }
     }

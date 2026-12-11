@@ -58,8 +58,10 @@ public sealed class HuggingFaceClient : IDisposable
     }
 
     /// <summary><c>HF_ENDPOINT</c> when set, else <see cref="DefaultEndpoint"/>.</summary>
-    public static string ResolveEndpoint() =>
-        Environment.GetEnvironmentVariable(EndpointVariable) is { Length: > 0 } e ? e : DefaultEndpoint;
+    public static string ResolveEndpoint() => ResolveEndpoint(Environment.GetEnvironmentVariable(EndpointVariable));
+
+    /// <summary><paramref name="variable"/> (the value of <c>HF_ENDPOINT</c>) when set, else <see cref="DefaultEndpoint"/>.</summary>
+    internal static string ResolveEndpoint(string? variable) => variable is { Length: > 0 } ? variable : DefaultEndpoint;
 
     /// <summary>The version in the user agent: <see cref="BuildInfo.Version"/> (no build metadata).</summary>
     public static string Version => BuildInfo.Version;
