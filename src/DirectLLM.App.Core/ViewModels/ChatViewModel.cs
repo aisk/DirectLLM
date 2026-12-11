@@ -558,13 +558,18 @@ public sealed partial class ChatViewModel : ObservableObject
         }
     }
 
-    /// <summary>The conversation for the model: answers that failed or stopped before any text left out, images
-    /// read from the store.</summary>
+    /// <summary>The conversation for the model: answers that failed or stopped before any text left out, answers with
+    /// their reasoning (the template keeps or drops it, as for the server's and the CLI's history), images read from
+    /// the store.</summary>
     private ChatMessage[] History() => Conversation.Messages
         .Where(m => m.Role == "user" || m.Content.Length > 0)
         .Select(m =>
         {
-            if (m.Role != "user" || m.Images is not { Count: > 0 } images)
+            if (m.Role != "user")
+            {
+                return new ChatMessage(m.Role, m.Content, string.IsNullOrEmpty(m.Reasoning) ? null : m.Reasoning);
+            }
+            if (m.Images is not { Count: > 0 } images)
             {
                 return new ChatMessage(m.Role, m.Content);
             }

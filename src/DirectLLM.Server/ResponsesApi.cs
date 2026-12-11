@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DirectLLM.Hosting.Chat;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Constraints;
 using DirectLLM.Tokenizer;
@@ -65,6 +66,12 @@ internal sealed class ResponseStore(int capacity)
 /// fields the response object echoes.</summary>
 internal sealed record ResponsesRequest
 {
+    /// <summary>The Responses names of the fields a chat error reports.</summary>
+    private static readonly ChatFieldNames Names = new()
+    {
+        Messages = "input", Effort = "reasoning.effort", Format = "text.format", MaxTokens = "max_output_tokens",
+    };
+
     public required ChatInput Chat { get; init; }
 
     /// <summary>The conversation before this reply, without the instructions.</summary>
@@ -137,7 +144,7 @@ internal sealed record ResponsesRequest
             grammar = FormatGrammar(type, f.TryGetProperty("schema", out JsonElement schema) ? schema : null, "text.format");
             format = JsonNode.Parse(f.GetRawText())!;
         }
-        var knobs = new Knobs
+        var knobs = new GenerationKnobs
         {
             Temperature = GetFloat(body, "temperature"),
             TopP = GetFloat(body, "top_p"),
@@ -145,8 +152,6 @@ internal sealed record ResponsesRequest
             MinP = GetFloat(body, "min_p"),
             Seed = GetInt(body, "seed"),
             MaxTokens = GetInt(body, "max_output_tokens"),
-            MaxTokensParam = "max_output_tokens",
-            Stream = GetBool(body, "stream") ?? false,
             Grammar = grammar,
         };
         bool parallel = GetBool(body, "parallel_tool_calls") ?? true;
@@ -173,15 +178,17 @@ internal sealed record ResponsesRequest
         {
             Chat = new ChatInput
             {
-                Messages = messages,
-                Tools = tools,
-                Choice = choice,
-                ParallelToolCalls = parallel,
-                ReasoningEffort = effort,
-                Knobs = knobs,
-                MessagesParam = "input",
-                EffortParam = "reasoning.effort",
-                FormatParam = "text.format",
+                Turn = new ChatTurn
+                {
+                    Messages = messages,
+                    Tools = tools,
+                    Choice = choice,
+                    ParallelToolCalls = parallel,
+                    ReasoningEffort = effort,
+                    Knobs = knobs,
+                },
+                Stream = ReadStream(body),
+                Names = Names,
             },
             History = history,
             Instructions = instructions,
@@ -409,7 +416,7 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
     private readonly StringBuilder _openText = new();
     private string? _openKind;
 
-    private JsonObject Envelope(string status, JsonArray output, GenerationResult? result)
+    private JsonObject Envelope(string status, JsonArray output, ChatReply? result)
     {
         var r = new JsonObject
         {
@@ -449,7 +456,7 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
         return r;
     }
 
-    private static string Status(GenerationResult r) => r.FinishReason == "length" ? "incomplete" : "completed";
+    private static string Status(ChatReply r) => r.FinishReason == "length" ? "incomplete" : "completed";
 
     private JsonObject ReasoningItem(string id, string text) => new()
     {
@@ -483,7 +490,7 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
         ["name"] = name,
     };
 
-    public override JsonNode Response(GenerationResult result)
+    public override JsonNode Response(ChatReply result)
     {
         var output = new JsonArray();
         if (result.Reasoning.Length > 0)
@@ -503,7 +510,7 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
         return response;
     }
 
-    private void Save(GenerationResult result, JsonObject response)
+    private void Save(ChatReply result, JsonObject response)
     {
         if (!request.Store)
         {
@@ -666,7 +673,7 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
         }
     }
 
-    public override async Task EndAsync(GenerationResult result, CancellationToken ct)
+    public override async Task EndAsync(ChatReply result, CancellationToken ct)
     {
         await Close(ct);
         if (_items.Count == 0)

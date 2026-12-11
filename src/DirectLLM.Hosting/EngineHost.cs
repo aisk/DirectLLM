@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using DirectLLM.Gguf;
+using DirectLLM.Hosting.Chat;
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
 
@@ -500,30 +501,23 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             }
             LoadedModel m = await GetAsync(jct).ConfigureAwait(false);
             CheckImages(m.Engine, request.Messages);
+            var defaults = new ChatDefaults { ReasoningEffort = request.ReasoningEffort, Sampling = request.Sampling ?? new SamplingOverrides() };
+            GenerationRequest generation = ChatTurnBuilder.Build(new ChatTurn { Messages = request.Messages }, m.Engine, defaults,
+                maxPromptBytes: m.MaxPromptBytes);
             Interlocked.Increment(ref _turns);
             Raise();
             try
             {
                 events.Writer.TryWrite(new ChatEvent.Started());
-                bool thinking = request.ReasoningEffort != ReasoningEffort.Off;
-                SamplingOptions sampling = request.Sampling ?? m.Engine.Architecture.DefaultSampling(thinking);
-                bool stopped = false;
-                try
+                ChatReply reply = await ChatRunner.RunAsync(new SessionGenerator(m.Session), generation, d =>
                 {
-                    await foreach (TokenPiece piece in m.Session.ChatAsync(request.Messages, sampling,
-                                       new ChatOptions { ReasoningEffort = request.ReasoningEffort }, jct).ConfigureAwait(false))
+                    if (d.ToolCall is null && d.Text.Length > 0)
                     {
-                        if (piece.Text.Length > 0)
-                        {
-                            events.Writer.TryWrite(new ChatEvent.Piece(piece.Text, piece.IsReasoning));
-                        }
+                        events.Writer.TryWrite(new ChatEvent.Piece(d.Text, d.IsReasoning));
                     }
-                }
-                catch (OperationCanceledException) when (jct.IsCancellationRequested)
-                {
-                    stopped = true;
-                }
-                events.Writer.TryWrite(new ChatEvent.Finished(m.Session.LastStats, stopped));
+                    return ValueTask.CompletedTask;
+                }, jct, keepOnCancel: true).ConfigureAwait(false);
+                events.Writer.TryWrite(new ChatEvent.Finished(reply.Stats, reply.Cancelled) { Reply = reply });
             }
             finally
             {

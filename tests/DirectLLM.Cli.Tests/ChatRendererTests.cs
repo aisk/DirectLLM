@@ -1,7 +1,6 @@
 using System.Text.RegularExpressions;
 using DirectLLM.Cli.Chat;
 using DirectLLM.Runtime;
-using DirectLLM.Server;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Cli.Tests;
@@ -21,26 +20,34 @@ public partial class ChatRendererTests
         return () => readings[Math.Min(i++, readings.Length - 1)];
     }
 
-    private static string Render(IEnumerable<ReplyPiece> pieces, bool colour, ThinkingDisplay display, bool interrupted = false,
+    private static TextDelta R(string text) => new(true, text);
+    private static TextDelta C(string text) => new(false, text);
+    private static TextDelta Call(ToolCallDelta call) => new(false, "", call);
+
+    /// <summary>Renders the deltas as the chat pipeline gives them, each reasoning delta one token.</summary>
+    private static string Render(IEnumerable<TextDelta> pieces, bool colour, ThinkingDisplay display, bool interrupted = false,
         Func<double>? clock = null)
     {
         var w = new StringWriter();
         var r = new ChatRenderer(w, colour, display, clock);
         r.BeginReply();
-        foreach (ReplyPiece p in pieces)
+        foreach (TextDelta p in pieces)
         {
             r.Write(p);
+            if (p.IsReasoning)
+            {
+                r.ReasoningToken();
+            }
         }
         r.EndReply(interrupted);
         return w.ToString();
     }
 
     /// <summary>Qwen3's shape: whitespace after &lt;think&gt; and before &lt;/think&gt;, two newlines before the answer.</summary>
-    private static readonly ReplyPiece[] ThinkThenAnswer =
+    private static readonly TextDelta[] ThinkThenAnswer =
     [
-        ReplyPiece.Reasoning("\n"), ReplyPiece.Reasoning("Let me"), ReplyPiece.Reasoning(" think."), ReplyPiece.Reasoning("\n"),
-        ReplyPiece.ReasoningEnd,
-        ReplyPiece.Content("\n\n"), ReplyPiece.Content("The answer"), ReplyPiece.Content(" is 5."),
+        R("\n"), R("Let me"), R(" think."), R("\n"),
+                C("\n\n"), C("The answer"), C(" is 5."),
     ];
 
     [Fact]
@@ -89,7 +96,7 @@ public partial class ChatRendererTests
     [Fact]
     public void WhitespaceOnlyReasoningShowsNothing()
     {
-        ReplyPiece[] pieces = [ReplyPiece.Reasoning("\n\n"), ReplyPiece.ReasoningEnd, ReplyPiece.Content("Hi")];
+        TextDelta[] pieces = [R("\n\n"), C("Hi")];
         Assert.Equal("Hi\n", Render(pieces, colour: false, ThinkingDisplay.Full));
         Assert.Equal("Hi\n", Render(pieces, colour: false, ThinkingDisplay.Summary));
     }
@@ -97,13 +104,13 @@ public partial class ChatRendererTests
     [Fact]
     public void ToolCallsGoOnLinesOfTheirOwn()
     {
-        ReplyPiece[] pieces =
+        TextDelta[] pieces =
         [
-            ReplyPiece.Content("Let me check."),
-            ReplyPiece.ToolCall(new ToolCallDelta(0, "call_1", "get_weather", "")),
-            ReplyPiece.ToolCall(new ToolCallDelta(0, null, null, "{\"city\": \"Paris\"}")),
-            ReplyPiece.ToolCall(new ToolCallDelta(1, "call_2", "get_time", "")),
-            ReplyPiece.ToolCall(new ToolCallDelta(1, null, null, "{\"tz\": \"CET\"}")),
+            C("Let me check."),
+            Call(new ToolCallDelta(0, "call_1", "get_weather", "")),
+            Call(new ToolCallDelta(0, null, null, "{\"city\": \"Paris\"}")),
+            Call(new ToolCallDelta(1, "call_2", "get_time", "")),
+            Call(new ToolCallDelta(1, null, null, "{\"tz\": \"CET\"}")),
         ];
         const string expected = "Let me check.\ntool call: get_weather {\"city\": \"Paris\"}\ntool call: get_time {\"tz\": \"CET\"}\n";
         Assert.Equal(expected, Render(pieces, colour: false, ThinkingDisplay.Full));
@@ -115,10 +122,10 @@ public partial class ChatRendererTests
     [Fact]
     public void ContentAfterAToolCallStartsANewLine()
     {
-        ReplyPiece[] pieces =
+        TextDelta[] pieces =
         [
-            ReplyPiece.ToolCall(new ToolCallDelta(0, "c", "f", "{}")),
-            ReplyPiece.Content("\nDone."),
+            Call(new ToolCallDelta(0, "c", "f", "{}")),
+            C("\nDone."),
         ];
         Assert.Equal("tool call: f {}\nDone.\n", Render(pieces, colour: false, ThinkingDisplay.Full));
     }
@@ -126,7 +133,7 @@ public partial class ChatRendererTests
     [Fact]
     public void CancelMidReasoningClosesTheLineAndResetsTheColour()
     {
-        ReplyPiece[] pieces = [ReplyPiece.Reasoning("Hmm,"), ReplyPiece.Reasoning(" let")];
+        TextDelta[] pieces = [R("Hmm,"), R(" let")];
         Assert.Equal("Thinking…\nHmm, let\n[interrupted]\n", Render(pieces, colour: false, ThinkingDisplay.Full, interrupted: true));
 
         string tty = Render(pieces, colour: true, ThinkingDisplay.Full, interrupted: true);
@@ -142,14 +149,14 @@ public partial class ChatRendererTests
     [Fact]
     public void CancelMidAnswerKeepsTheText()
     {
-        ReplyPiece[] pieces = [ReplyPiece.Content("The ans")];
+        TextDelta[] pieces = [C("The ans")];
         Assert.Equal("The ans\n[interrupted]\n", Render(pieces, colour: false, ThinkingDisplay.Full, interrupted: true));
     }
 
     [Fact]
     public void CjkTextPassesThroughUnchanged()
     {
-        ReplyPiece[] pieces = [ReplyPiece.Reasoning("用户问"), ReplyPiece.Reasoning("早上好"), ReplyPiece.ReasoningEnd, ReplyPiece.Content("早安。")];
+        TextDelta[] pieces = [R("用户问"), R("早上好"), C("早安。")];
         Assert.Equal("Thinking…\n用户问早上好\n\n早安。\n", Plain(Render(pieces, colour: true, ThinkingDisplay.Full)));
     }
 
@@ -169,36 +176,32 @@ public partial class ChatRendererTests
     }
 
     [Fact]
-    public void ReplyParserAndRendererKeepTagsOffTheScreen()
+    public void ThePipelinesFilterAndTheRendererKeepTagsOffTheScreen()
     {
-        // Qwen4: <think> and </think> are control tokens (empty text); Qwen3 renders them as text. Neither shows.
-        const int open = 1, close = 2;
-        foreach (string tagText in new[] { "", "<think>" })
+        // The chat pipeline renders the think tags as text (Qwen3's added tokens and Qwen4's control tokens alike) and
+        // its filter drops them: neither shows.
+        var filter = new OutputFilter([], parseThinking: true);
+        var w = new StringWriter();
+        var r = new ChatRenderer(w, colour: false, ThinkingDisplay.Full);
+        r.BeginReply();
+        var reasoning = new System.Text.StringBuilder();
+        var content = new System.Text.StringBuilder();
+        foreach (string token in new[] { "<think>", "\nPlan", " it.\n", "</think>", "\n\n", "Done", "." })
         {
-            var parser = new ReplyParser(open, close, ToolCallSyntax.Xml);
-            TokenPiece[] tokens =
-            [
-                new(open, tagText, true), new(10, "\nPlan", true), new(11, " it.\n", true), new(close, tagText.Replace("<", "</"), true),
-                new(12, "\n\n", false), new(13, "Done", false), new(14, ".", false),
-            ];
-            var w = new StringWriter();
-            var r = new ChatRenderer(w, colour: false, ThinkingDisplay.Full);
-            r.BeginReply();
-            foreach (TokenPiece t in tokens)
+            foreach (TextDelta d in filter.Push(token))
             {
-                foreach (ReplyPiece p in parser.Push(t))
-                {
-                    r.Write(p);
-                }
+                r.Write(d);
+                (d.IsReasoning ? reasoning : content).Append(d.Text);
             }
-            foreach (ReplyPiece p in parser.Flush())
-            {
-                r.Write(p);
-            }
-            r.EndReply();
-            Assert.Equal("Thinking…\nPlan it.\n\nDone.\n", w.ToString());
-            Assert.Equal("Plan it.", parser.ReasoningText);
-            Assert.Equal("Done.", parser.ContentText);
         }
+        foreach (TextDelta d in filter.Flush())
+        {
+            r.Write(d);
+            content.Append(d.Text);
+        }
+        r.EndReply();
+        Assert.Equal("Thinking…\nPlan it.\n\nDone.\n", w.ToString());
+        Assert.Equal("Plan it.", reasoning.ToString());
+        Assert.Equal("Done.", content.ToString());
     }
 }

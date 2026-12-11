@@ -15,7 +15,7 @@ public class ServeDefaultsTests
     private const string Messages = """ "messages": [{"role": "user", "content": "hi"}] """;
 
     private GenerationRequest Chat(DirectLlmServerOptions options, string fields = "") =>
-        OpenAiRequest.ParseChat(Body($$"""{ {{Messages}} {{(fields.Length > 0 ? "," + fields : "")}} }"""), Engine, options);
+        OpenAiRequest.ParseChat(Body($$"""{ {{Messages}} {{(fields.Length > 0 ? "," + fields : "")}} }"""), Engine, options).Generation;
 
     [Fact]
     public void ServeDefaultsReplaceOnlyTheirFieldsOfEachRequestsPreset()
@@ -75,9 +75,9 @@ public class ServeDefaultsTests
     public void TextCompletionsStartFromTheNonThinkingPresetUnderTheServeDefaults()
     {
         var options = new DirectLlmServerOptions { Sampling = new SamplingOverrides { Temperature = 0.3f }, Log = null };
-        GenerationRequest r = OpenAiRequest.ParseCompletion(Body("""{"prompt": "Once upon a time"}"""), Engine, options);
+        GenerationRequest r = OpenAiRequest.ParseCompletion(Body("""{"prompt": "Once upon a time"}"""), Engine, options).Generation;
         Assert.Equal(SamplingOptions.Qwen3NoThinking with { Temperature = 0.3f }, r.Sampling);
-        GenerationRequest own = OpenAiRequest.ParseCompletion(Body("""{"prompt": "Once upon a time", "temperature": 1.1}"""), Engine, options);
+        GenerationRequest own = OpenAiRequest.ParseCompletion(Body("""{"prompt": "Once upon a time", "temperature": 1.1}"""), Engine, options).Generation;
         Assert.Equal(1.1f, own.Sampling.Temperature);
     }
 }

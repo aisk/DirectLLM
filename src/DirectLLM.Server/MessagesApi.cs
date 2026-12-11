@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DirectLLM.Hosting.Chat;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Constraints;
 using DirectLLM.Tokenizer;
@@ -13,6 +14,9 @@ namespace DirectLLM.Server;
 internal static class MessagesRequest
 {
     /// <param name="countOnly">For count_tokens: max_tokens is not needed.</param>
+    /// <summary>The Messages names of the fields a chat error reports.</summary>
+    private static readonly ChatFieldNames Names = new() { Effort = "thinking", Format = "output_format" };
+
     public static ChatInput Parse(JsonElement body, bool countOnly = false, ImageInput? images = null)
     {
         RequireObject(body);
@@ -46,24 +50,26 @@ internal static class MessagesRequest
         }
         return new ChatInput
         {
-            Messages = messages,
-            Tools = tools,
-            Choice = choice,
-            ParallelToolCalls = parallel,
-            EnableThinking = thinking,
-            ReasoningEffort = effort,
-            EffortParam = "thinking",
-            FormatParam = "output_format",
-            Knobs = new Knobs
+            Turn = new ChatTurn
             {
-                Temperature = GetFloat(body, "temperature"),
-                TopP = GetFloat(body, "top_p"),
-                TopK = GetInt(body, "top_k"),
-                MaxTokens = maxTokens,
-                Stop = ParseStop(body, "stop_sequences"),
-                Stream = GetBool(body, "stream") ?? false,
-                Grammar = grammar,
+                Messages = messages,
+                Tools = tools,
+                Choice = choice,
+                ParallelToolCalls = parallel,
+                EnableThinking = thinking,
+                ReasoningEffort = effort,
+                Knobs = new GenerationKnobs
+                {
+                    Temperature = GetFloat(body, "temperature"),
+                    TopP = GetFloat(body, "top_p"),
+                    TopK = GetInt(body, "top_k"),
+                    MaxTokens = maxTokens,
+                    Stop = ParseStop(body, "stop_sequences"),
+                    Grammar = grammar,
+                },
             },
+            Stream = ReadStream(body),
+            Names = Names,
         };
     }
 
@@ -298,7 +304,7 @@ internal sealed class MessagesWriter(HttpContext ctx, string model, int promptTo
         }
     }
 
-    private static string StopReason(GenerationResult r) =>
+    private static string StopReason(ChatReply r) =>
         r.FinishReason == "tool_calls" ? "tool_use"
         : r.FinishReason == "length" ? "max_tokens"
         : r.StopSequence is not null ? "stop_sequence"
@@ -312,7 +318,7 @@ internal sealed class MessagesWriter(HttpContext ctx, string model, int promptTo
         ["output_tokens"] = s.GeneratedTokens,
     };
 
-    public override JsonNode Response(GenerationResult result)
+    public override JsonNode Response(ChatReply result)
     {
         var content = new JsonArray();
         if (result.Reasoning.Length > 0)
@@ -433,7 +439,7 @@ internal sealed class MessagesWriter(HttpContext ctx, string model, int promptTo
         await Event("content_block_delta", new JsonObject { ["index"] = _index, ["delta"] = delta }, ct);
     }
 
-    public override async Task EndAsync(GenerationResult result, CancellationToken ct)
+    public override async Task EndAsync(ChatReply result, CancellationToken ct)
     {
         await Close(ct);
         JsonObject usage = Usage(result.Stats);
