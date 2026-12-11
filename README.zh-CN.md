@@ -38,7 +38,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 
 ## 工作原理
 
-- **GPU。** 基于 D3D12 自研 HLSL 计算 kernel，直接读取 4-bit 和 8-bit 权重，不需要先转成 fp16 副本。DirectML 只用在基准测试证明它更快的地方：长上下文 prefill 的注意力计算，且仅限自研分组注意力 kernel 未覆盖的 head 布局。
+- **GPU。** 基于 D3D12 自研 HLSL 计算 kernel，直接读取 4-bit 和 8-bit 权重，不需要先转成 fp16 副本。在支持 shader model 6.4 的 GPU 上，处理提示词（prefill）时会像 llama.cpp 的 CPU 路径那样把激活量化为 int8，再用打包的 int8 点积做矩阵乘法。DirectML 只用在基准测试证明它更快的地方：长上下文 prefill 的注意力计算，且仅限自研分组注意力 kernel 未覆盖的 head 布局。
 - **CPU。** 每种量化类型都有 AVX2/FMA kernel，GPU 放不下的部分都由 CPU 承担。
 - **三级存储：显存、内存和磁盘**（即通过内存映射直接使用 GGUF 文件本身）。规划器（`dllm plan`）根据本机实测校准的带宽，决定哪些层放到 GPU 上、显存里缓存多少个 MoE 专家。
   - **MoE 专家未命中。** 解码阶段由 CPU 直接从内存计算；预填充（prefill）阶段则上传到 GPU。
@@ -69,16 +69,16 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 
 | 模型 | Prefill | 解码 |
 |---|---|---|
-| Qwen3-0.6B Q8_0 | ~3500 | ~300 |
-| Qwen3-8B Q4_K_M | ~690 | ~78 |
-| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~225 | ~83 |
-| Qwen3.5-0.8B Q8_0 | ~4200 | ~330（不投机时 ~313） |
-| Qwen3.5-9B Q4_K_M | ~670 | ~70 |
-| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~220 | ~64 |
-| Qwen4-35B-A3B Q4_K_M (37 GB) | ~210 | ~52（不投机时 ~50） |
-| Qwen2.5-0.5B Instruct Q8_0 | ~4800 | ~400 |
-| Llama 3.2 1B Instruct Q8_0 | ~3000 | ~257 |
-| Granite 4.2 3B Q4_K_M | ~1190 | ~124 |
+| Qwen3-0.6B Q8_0 | ~4100 | ~300 |
+| Qwen3-8B Q4_K_M | ~1080 | ~78 |
+| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~245 | ~83 |
+| Qwen3.5-0.8B Q8_0 | ~4800 | ~330（不投机时 ~313） |
+| Qwen3.5-9B Q4_K_M | ~1020 | ~70 |
+| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~240 | ~64 |
+| Qwen4-35B-A3B Q4_K_M (37 GB) | ~230 | ~52（不投机时 ~50） |
+| Qwen2.5-0.5B Instruct Q8_0 | ~5700 | ~400 |
+| Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
+| Granite 4.2 3B Q4_K_M | ~1740 | ~124 |
 | Qwen3-30B-A3B，模拟 4 GB 显存（`--debug hog-vram=12G`） | ~220 | ~23 |
 | Qwen3-30B-A3B，纯 CPU | ~41 | ~14 |
 

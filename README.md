@@ -38,7 +38,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 
 ## How it works
 
-- **GPU.** Own HLSL compute kernels on D3D12, which read 4-bit and 8-bit weights directly with no fp16 copies. DirectML is used only where benchmarks show it wins: long-context prefill attention for the head layouts the own grouped attention kernel does not cover.
+- **GPU.** Own HLSL compute kernels on D3D12, which read 4-bit and 8-bit weights directly with no fp16 copies. For prompt processing (prefill) on GPUs with shader model 6.4, the activations are quantized to int8 the way llama.cpp's CPU path does it, and the matrix products use packed int8 dot products. DirectML is used only where benchmarks show it wins: long-context prefill attention for the head layouts the own grouped attention kernel does not cover.
 - **CPU.** AVX2/FMA kernels for every quant type, covering whatever the GPU doesn't hold.
 - **Three tiers: VRAM, RAM and disk** (the GGUF file itself, memory-mapped). A planner (`dllm plan`) uses the calibrated bandwidths of your machine to decide which layers go to the GPU and how many MoE experts to cache in VRAM.
   - **MoE expert misses.** In decode, the CPU computes them from RAM. In prefill, they are uploaded.
@@ -69,16 +69,16 @@ These figures come from an RX 6800 16 GB, a Ryzen 7 5700X, 32 GB of RAM and a SA
 
 | Model | Prefill | Decode |
 |---|---|---|
-| Qwen3-0.6B Q8_0 | ~3500 | ~300 |
-| Qwen3-8B Q4_K_M | ~690 | ~78 |
-| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~225 | ~83 |
-| Qwen3.5-0.8B Q8_0 | ~4200 | ~330 (~313 without speculation) |
-| Qwen3.5-9B Q4_K_M | ~670 | ~70 |
-| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~220 | ~64 |
-| Qwen4-35B-A3B Q4_K_M (37 GB) | ~210 | ~52 (~50 without speculation) |
-| Qwen2.5-0.5B Instruct Q8_0 | ~4800 | ~400 |
-| Llama 3.2 1B Instruct Q8_0 | ~3000 | ~257 |
-| Granite 4.2 3B Q4_K_M | ~1190 | ~124 |
+| Qwen3-0.6B Q8_0 | ~4100 | ~300 |
+| Qwen3-8B Q4_K_M | ~1080 | ~78 |
+| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~245 | ~83 |
+| Qwen3.5-0.8B Q8_0 | ~4800 | ~330 (~313 without speculation) |
+| Qwen3.5-9B Q4_K_M | ~1020 | ~70 |
+| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~240 | ~64 |
+| Qwen4-35B-A3B Q4_K_M (37 GB) | ~230 | ~52 (~50 without speculation) |
+| Qwen2.5-0.5B Instruct Q8_0 | ~5700 | ~400 |
+| Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
+| Granite 4.2 3B Q4_K_M | ~1740 | ~124 |
 | Qwen3-30B-A3B on a simulated 4 GB card (`--debug hog-vram=12G`) | ~220 | ~23 |
 | Qwen3-30B-A3B, CPU only | ~41 | ~14 |
 

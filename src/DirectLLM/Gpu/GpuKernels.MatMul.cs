@@ -40,6 +40,132 @@ public sealed partial class GpuKernels
     /// <summary>Most split-K parts of one GEMM (the split kernel's dispatch limit).</summary>
     public const int MaxGemmSplits = 64;
 
+    /// <summary>Run the prefill GEMMs of the <see cref="SupportsInt8Gemm"/> types as int8 GEMMs (gemm_q8.hlsl,
+    /// gemm_q8_expert.hlsl): the activations quantized as llama.cpp's CPU path does for the weight type
+    /// (<see cref="ActivationBlock"/>; quant_q8_1.hlsl, into <see cref="QuantScratch"/>), packed int8 dot products.
+    /// Defaults to whether the device runs SM 6.4 (<see cref="GpuDevice.SupportsInt8Dot"/>); the debug key
+    /// gemm-int8=off clears it. Without a
+    /// <see cref="QuantScratch"/>, or for a GEMM whose activations do not fit it, the fp32 dequant GEMMs run.</summary>
+    public bool Int8Gemm
+    {
+        get => _int8Gemm;
+        set
+        {
+            if (value && !_gpu.SupportsInt8Dot)
+            {
+                throw new NotSupportedException($"{_gpu.AdapterName} runs shader model {_gpu.ShaderModel}; the int8 GEMMs need 6.4");
+            }
+            _int8Gemm = value;
+            _xqSource = null;
+        }
+    }
+
+    private bool _int8Gemm;
+
+    /// <summary>Scratch for the int8 GEMMs' quantized activations (<see cref="QuantizedActivationBytes"/>); null runs
+    /// the fp32 GEMMs. Its own buffer: a split-K GEMM writes its partials to <see cref="GemmScratch"/> while it reads
+    /// these.</summary>
+    public GpuBufferRange? QuantScratch
+    {
+        get => _quantScratch;
+        set
+        {
+            _quantScratch = value;
+            _xqSource = null;
+        }
+    }
+
+    private GpuBufferRange? _quantScratch;
+
+    /// <summary>Shader profile of the int8 kernels (dot4add_i8packed).</summary>
+    private const string Int8Profile = "cs_6_4";
+
+    /// <summary>Weight types the int8 GEMMs cover: blocks of 32 (or 256 in sub-blocks of 32) with one scale per 32
+    /// or 16 elements and at most a min per 32.</summary>
+    public static bool SupportsInt8Gemm(GgmlType type) =>
+        type is GgmlType.Q4_0 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K or GgmlType.IQ4_NL;
+
+    // The X the quantized activations in QuantScratch come from, and the device's command count after the
+    // last GEMM that read them: the next GEMM over the same X reuses them while nothing has been recorded since (the
+    // q/k/v and gate/up projections of one input run back to back).
+    private GpuBuffer? _xqSource;
+    private ulong _xqOffset, _xqStamp;
+    private int _xqRows, _xqIn, _xqBlock;
+
+    /// <summary>Values per activation scale for the int8 GEMM of <paramref name="type"/>, as ggml's vec_dot_type: 256
+    /// (Q8_K) for the K-quants, 32 (Q8_0) for the others. Matching it keeps the rounding llama.cpp's reference
+    /// logits saw: per-32 scales on Granite 4.2 3B Q4_K_M moved the mean KL against llama.cpp from about 9e-3 (fp32) to
+    /// 1.4e-2, these to 6e-3.</summary>
+    internal static int ActivationBlock(GgmlType type) =>
+        type is GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K ? 256 : 32;
+
+    /// <summary>Bytes of the quantized copy of X [rows][nIn]: the int8 values, then a (scale, scaled sum) float pair
+    /// per 32, rounded up to 256.</summary>
+    public static ulong QuantizedActivationBytes(int rows, int nIn)
+    {
+        ulong q = (ulong)rows * (ulong)nIn;
+        return (q + q / 4 + 255) & ~255UL;
+    }
+
+    /// <summary>The quantized copy of X [rows][nIn] (int8 values, then the block scales from byte
+    /// <paramref name="dsOff"/>) in <see cref="QuantScratch"/>. Reused when the previous int8 GEMM read the same X
+    /// and nothing has been recorded (or dropped) since; false when the int8 GEMMs are off or the copy does not
+    /// fit.</summary>
+    private bool QuantizeActivations(GpuBufferRange x, int rows, int nIn, GgmlType type, out GpuBufferRange xq,
+        out uint dsOff)
+    {
+        xq = default;
+        dsOff = 0;
+        int block = ActivationBlock(type);
+        if (!_int8Gemm || _quantScratch is not GpuBufferRange scratch || nIn % block != 0)
+        {
+            return false;
+        }
+        ulong bytes = QuantizedActivationBytes(rows, nIn);
+        if (bytes > scratch.Length)
+        {
+            return false;
+        }
+        xq = scratch.Slice(0, bytes);
+        dsOff = (uint)((ulong)rows * (ulong)nIn);
+        if (ReferenceEquals(_xqSource, x.Buffer) && _xqOffset == x.Offset && _xqRows == rows && _xqIn == nIn &&
+            _xqBlock == block && _xqStamp == _gpu.CommandCount)
+        {
+            return true;
+        }
+        uint blocks = (uint)((ulong)rows * (ulong)nIn / 32);
+        uint groups = (blocks + 63) / 64;
+        uint gx = Math.Min(groups, 65535u);
+        using (GpuDevice.TimingScope region = Region("quant_q8"))
+        {
+            _gpu.Dispatch(Kernel(KernelId.QuantQ8, block), gx, (groups + gx - 1) / gx, 1, [blocks, dsOff, gx], [x], [xq]);
+        }
+        // Device buffers change only through recorded commands; host-visible ones the CPU may write at any time.
+        _xqSource = x.Buffer.Kind == GpuBufferKind.Device ? x.Buffer : null;
+        _xqOffset = x.Offset;
+        _xqRows = rows;
+        _xqIn = nIn;
+        _xqBlock = block;
+        return true;
+    }
+
+    /// <summary>After an int8 GEMM that wrote <paramref name="y"/>: keeps the quantized X for the next GEMM unless
+    /// Y overlaps the X it came from.</summary>
+    private void KeepQuantized(GpuBufferRange y)
+    {
+        if (_xqSource is null)
+        {
+            return;
+        }
+        ulong xEnd = _xqOffset + (ulong)_xqRows * (ulong)_xqIn * 4;
+        if (ReferenceEquals(y.Buffer, _xqSource) && y.Offset < xEnd && _xqOffset < y.Offset + y.Length)
+        {
+            _xqSource = null;
+            return;
+        }
+        _xqStamp = _gpu.CommandCount;
+    }
+
     private static readonly string[] MatVecFiles =
         ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl", "matvec_q5_k.hlsl",
             "matvec_wtype.hlsl"];
@@ -147,9 +273,12 @@ public sealed partial class GpuKernels
         x.Require((ulong)m * (ulong)nIn * 4, "gemm X");
         y.Require((ulong)m * (ulong)nOut * 4, "gemm Y");
         (_, _, int wtype) = MatVecInfo(type);
+        GpuBufferRange xq = default;
+        uint dsOff = 0;
+        bool int8 = SupportsInt8Gemm(type) && QuantizeActivations(x, m, nIn, type, out xq, out dsOff);
         GemmTile tile = GemmTileOverride?.Invoke(m, nOut, nIn) ??
-                        ChooseGemmTile(m, nOut, nIn, RowGranularity(type), ComputeUnits,
-                            GemmScratch?.Length ?? 0);
+                        ChooseGemmTile(m, nOut, nIn, RowGranularity(type), ComputeUnits, GemmScratch?.Length ?? 0,
+                            maxBm: int8 ? 64 : 128);
         (int bm, int bn, int splits) = tile;
         if (bm is not (16 or 32 or 64 or 128) || bn is not (64 or 128) || splits < 1 || splits > MaxGemmSplits)
         {
@@ -157,11 +286,21 @@ public sealed partial class GpuKernels
         }
         uint gx = (uint)((nOut + bn - 1) / bn);
         uint gy = (uint)((m + bm - 1) / bm);
+        KernelId id = int8 ? KernelId.GemmQ8 : KernelId.Gemm;
+        GpuBufferRange input = int8 ? xq : x;
         if (splits == 1)
         {
-            ComputeKernel kernel = Kernel(KernelId.Gemm, wtype, bm, bn, accumulate ? 1 : 0);
-            using GpuDevice.TimingScope region = Region("gemm", type);
-            _gpu.Dispatch(kernel, gx, gy, 1, [(uint)m, (uint)nOut, (uint)nIn, (uint)nIn], [w, x], [y]);
+            ComputeKernel kernel = Kernel(id, wtype, bm, bn, accumulate ? 1 : 0);
+            using (GpuDevice.TimingScope region = Region(int8 ? "gemm_q8" : "gemm", type))
+            {
+                _gpu.Dispatch(kernel, gx, gy, 1, int8
+                    ? [(uint)m, (uint)nOut, (uint)nIn, (uint)nIn, dsOff]
+                    : [(uint)m, (uint)nOut, (uint)nIn, (uint)nIn], [w, input], [y]);
+            }
+            if (int8)
+            {
+                KeepQuantized(y);
+            }
             return;
         }
         int ks = SplitLength(nIn, splits, RowGranularity(type));
@@ -173,10 +312,11 @@ public sealed partial class GpuKernels
             throw new ArgumentException($"gemm: split-K {splits} needs {partBytes} bytes of GemmScratch");
         }
         GpuBufferRange parts = scratch.Require(partBytes, "gemm split-K partials").Slice(0, partBytes);
-        using (GpuDevice.TimingScope region = Region("gemm", type))
+        using (GpuDevice.TimingScope region = Region(int8 ? "gemm_q8" : "gemm", type))
         {
-            _gpu.Dispatch(Kernel(KernelId.Gemm, wtype, bm, bn, 0, 1), gx, gy, (uint)splits,
-                [(uint)m, (uint)nOut, (uint)nIn, (uint)ks], [w, x], [parts]);
+            _gpu.Dispatch(Kernel(id, wtype, bm, bn, 0, 1), gx, gy, (uint)splits, int8
+                ? [(uint)m, (uint)nOut, (uint)nIn, (uint)ks, dsOff]
+                : [(uint)m, (uint)nOut, (uint)nIn, (uint)ks], [w, input], [parts]);
         }
         uint total = (uint)(((count + 3) / 4 + 255) / 256);
         uint rx = Math.Min(total, 65535u);
@@ -184,6 +324,10 @@ public sealed partial class GpuKernels
         {
             _gpu.Dispatch(Kernel(KernelId.GemmReduce, accumulate ? 1 : 0), rx, (total + rx - 1) / rx, 1,
                 [(uint)count, (uint)splits, rx], [parts], [y]);
+        }
+        if (int8)
+        {
+            KeepQuantized(y);
         }
     }
 
@@ -200,12 +344,14 @@ public sealed partial class GpuKernels
     /// whenever it still gives half a group per CU; smaller tiles below that. Each group walks K serially
     /// (load, barrier, 32 FMA steps, barrier), so a GPU with few groups per CU waits on memory: split-K up to
     /// <paramref name="groupsPerCu"/> groups per CU, at least <paramref name="minSplit"/> elements of K per
-    /// part.</summary>
+    /// part. The int8 GEMMs cap the rows at <paramref name="maxBm"/> = 64: their 128x128 tile keeps 64 integer
+    /// sums per thread beside the 64 accumulators, leaves one group per CU and ran at 15-18 TOPS against 19-22 for
+    /// 64x128 on the 8B shapes.</summary>
     public static GemmTile ChooseGemmTile(int m, int nOut, int nIn, int granularity, int computeUnits,
-        ulong scratchBytes, int groupsPerCu = 16, int minSplit = 256)
+        ulong scratchBytes, int groupsPerCu = 16, int minSplit = 256, int maxBm = 128)
     {
         int cus = Math.Max(1, computeUnits);
-        int bm = Math.Clamp((int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)m), 16, 128);
+        int bm = Math.Clamp((int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)m), 16, maxBm);
         long Groups(int tm, int tn) => (long)((nOut + tn - 1) / tn) * ((m + tm - 1) / tm);
         if (bm == 128 && Groups(128, 128) * 2 < cus)
         {

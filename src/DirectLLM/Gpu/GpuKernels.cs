@@ -21,6 +21,7 @@ public sealed partial class GpuKernels
     public GpuKernels(GpuDevice gpu)
     {
         _gpu = gpu;
+        Int8Gemm = gpu.SupportsInt8Dot;
     }
 
     public GpuDevice Device => _gpu;
@@ -49,6 +50,7 @@ public sealed partial class GpuKernels
         MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnNormGate,
         GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
         QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnGroup, VitNorm, VitBias, VitAttn, VitQ8,
+        QuantQ8, GemmQ8, GemmExpertQ8,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -77,6 +79,11 @@ public sealed partial class GpuKernels
         KernelId.Gemm => _gpu.GetKernel("gemm.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
             ("ACC", k.D), ("SPLITK", k.E))),
         KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
+        KernelId.QuantQ8 => _gpu.GetKernel("quant_q8_1.hlsl", Defines(("QK", k.A))),
+        KernelId.GemmQ8 => _gpu.GetKernel("gemm_q8.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
+            ("ACC", k.D), ("SPLITK", k.E)), profile: Int8Profile),
+        KernelId.GemmExpertQ8 => _gpu.GetKernel("gemm_q8_expert.hlsl", Defines(("WTYPE", k.A), ("BM", k.B),
+            ("BN", k.C)), profile: Int8Profile),
         KernelId.RmsNorm => k.A > 1 ? _gpu.GetKernel("rmsnorm.hlsl", Defines(("GROUPS", k.A))) : _gpu.GetKernel("rmsnorm.hlsl"),
         KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", QkNormRopeDefines(k.A, k.B)),
         KernelId.Attn => _gpu.GetKernel("attn.hlsl", k.B != 0 ? Defines(("HD", k.A), ("SPARSE", 1)) : Defines(("HD", k.A))),

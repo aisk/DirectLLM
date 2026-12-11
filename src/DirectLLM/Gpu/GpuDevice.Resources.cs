@@ -318,5 +318,6 @@ public sealed unsafe partial class GpuDevice
         FlushBarriers();
         _list.CopyBufferRegion(destination.Resource, destinationOffset, source.Resource, sourceOffset, bytes);
         _recorded = true;
+        CommandCount++;
     }
 }

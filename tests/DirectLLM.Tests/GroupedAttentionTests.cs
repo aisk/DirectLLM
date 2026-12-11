@@ -19,8 +19,9 @@ public class GroupedAttentionTests(GpuFixture gpu, ITestOutputHelper output)
         Context = 512,
         Device = device,
         Log = _ => { },
-        // The own kernels only: DirectML would take the long prefill batches.
-        Tuning = new TuningOptions { PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off },
+        // The own kernels only: DirectML would take the long prefill batches. Fp32 GEMMs: the int8 GEMMs' rounding
+        // turns the kernels' different order of summation into a difference of about 4e-3.
+        Tuning = new TuningOptions { PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = false },
     };
 
     /// <summary>The logits of the prompt's positions from 256 keys on (prefill batches of 64), then of

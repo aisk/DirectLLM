@@ -129,9 +129,21 @@ public sealed partial class GpuKernels
         y.Require((ulong)pairs * (ulong)nOut * 4, "gemm_expert Y");
         (_, _, int wtype) = MatVecInfo(type);
         int bn = 64;
-        ComputeKernel kernel = Kernel(KernelId.GemmExpert, wtype, bm, bn);
         uint gx = (uint)((nOut + bn - 1) / bn);
-        using GpuDevice.TimingScope region = Region("gemm_expert", type);
+        if (SupportsInt8Gemm(type) && QuantizeActivations(x, xRows, nIn, type, out GpuBufferRange xq, out uint dsOff))
+        {
+            using (GpuDevice.TimingScope region = Region("gemm_expert_q8", type))
+            {
+                _gpu.Dispatch(Kernel(KernelId.GemmExpertQ8, wtype, bm, bn), gx, (uint)tiles, 1,
+                    [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
+                        (uint)xDiv, (uint)orderOffset, (uint)tile0, dsOff],
+                    ExpertSrvs(pages, xq, table), [y]);
+            }
+            KeepQuantized(y);
+            return;
+        }
+        ComputeKernel kernel = Kernel(KernelId.GemmExpert, wtype, bm, bn);
+        using GpuDevice.TimingScope fp32Region = Region("gemm_expert", type);
         _gpu.Dispatch(kernel, gx, (uint)tiles, 1,
             [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
                 (uint)xDiv, (uint)orderOffset, (uint)tile0],

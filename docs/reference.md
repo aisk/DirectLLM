@@ -277,6 +277,7 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `gpu-frame-spin-us` | auto / N | auto | microseconds to spin on a frame fence before blocking; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 500 |
 | `gpu-layers-per-submit` | auto / N | auto | layers recorded per GPU submission for batches under 16 tokens; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 4 |
 | `gpu-compute-units` | auto / N | auto | compute units (AMD CUs, NVIDIA SMs, Intel Xe cores) the GEMM tile choice assumes; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 60 |
+| `gemm-int8` | on / off | on | prefill GEMMs of Q4_0, Q8_0, Q4_K, Q5_K, Q6_K and IQ4_NL weights over activations quantized to int8 as llama.cpp's CPU path does (Q8_0, Q8_K for the K-quants), with packed int8 dot products (where the GPU runs shader model 6.4); off: the fp32 dequant GEMMs |
 | `profile` | off / cpu / all | off | dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU) |
 | `trace` | on / off | off | dllm run: print the hidden-state checksums of every block |
 | `show-top` | N | 0 | dllm run -p: print the top N candidates after the prompt |

@@ -115,6 +115,7 @@ public sealed unsafe partial class GpuDevice
         }
         _list.Dispatch(groupsX, groupsY, groupsZ);
         _recorded = true;
+        CommandCount++;
         foreach (GpuBufferRange uav in uavs)
         {
             uav.Buffer.PendingWrites.Add((uav.Offset, uav.Length));
@@ -153,16 +154,16 @@ public sealed unsafe partial class GpuDevice
 
     // ---------------------------------------------------------------- kernels
 
-    /// <summary>The device-owned kernel for (file, entry point, defines), compiled
+    /// <summary>The device-owned kernel for (file, entry point, defines, profile), compiled
     /// and cached on first use. Do not dispose it.</summary>
     public ComputeKernel GetKernel(string file, IReadOnlyDictionary<string, string>? defines = null,
-        string entryPoint = "main")
+        string entryPoint = "main", string profile = "cs_6_0")
     {
         ThrowIfLost();
-        string key = entryPoint + "|" + ComputeKernel.DescribeName(file, defines);
+        string key = entryPoint + "|" + profile + "|" + ComputeKernel.DescribeName(file, defines);
         if (!_kernels.TryGetValue(key, out ComputeKernel? kernel))
         {
-            kernel = BuildKernel(Compiler, file, defines, entryPoint, "cs_6_0", null, shared: true);
+            kernel = BuildKernel(Compiler, file, defines, entryPoint, profile, null, shared: true);
             _kernels[key] = kernel;
         }
         return kernel;

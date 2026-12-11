@@ -98,13 +98,29 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     }
 
     /// <summary>The same 2560 tokens in batches of 64 and of 512 give the same logits: the sparse selection is per
-    /// token.</summary>
+    /// token. On fp32 GEMMs: the int8 GEMMs' rounding turns the batches' different order of summation into logit
+    /// differences of about 4e-2.</summary>
     [SkippableFact]
     public void BatchSplitDoesNotChangeTheLogits()
     {
         Engine large = fixture.Require();
+        GpuKernels kernels = large.Model.Owned.OfType<GpuBackend>().Single().Kernels;
+        bool int8 = kernels.Int8Gemm;
+        kernels.Int8Gemm = false;
+        try
+        {
+            CheckBatchSplit(large);
+        }
+        finally
+        {
+            kernels.Int8Gemm = int8;
+        }
+    }
+
+    private void CheckBatchSplit(Engine large)
+    {
         using Engine small = Engine.Load(TestModels.Qwen4Wide,
-            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64 } });
+            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64, GemmInt8 = false } });
         int[] tokens = LongTokens(large, Qwen4ModelTests.LongPrompt);
         using Session a = small.CreateSession(), b = large.CreateSession();
         int vocab = large.Config.VocabSize;
