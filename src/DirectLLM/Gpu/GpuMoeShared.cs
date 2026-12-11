@@ -98,7 +98,7 @@ public sealed unsafe class GpuMoeShared : IDisposable
             }
             if (options.Mode != ExpertMode.Cpu || Cache is not null)
             {
-                Uploader = Track(new ExpertUploader(gpu, cpu.Pool, maxSlot, 8, options.UploadsPerSubmit));
+                Uploader = Track(new ExpertUploader(gpu, cpu.Pool, maxSlot, StagingBuffers, options.UploadsPerSubmit));
             }
         }
         catch
@@ -128,6 +128,11 @@ public sealed unsafe class GpuMoeShared : IDisposable
     }
 
     /// <summary>MoE layers on the GPU (layers 0 .. GpuLayers-1).</summary>
+    /// <summary>Staging buffers of the expert uploader. With the prefill GEMMs interleaved with the uploads the GPU
+    /// copies fall behind the memcpy at times; 8 buffers made the CPU wait for them (Qwen4-35B-A3B at 32K: 441 tok/s,
+    /// 32 buffers: 462). About 3 MiB each.</summary>
+    public const int StagingBuffers = 32;
+
     public int GpuLayers { get; }
 
     /// <summary>The host expert arena, or null when the experts are read from the mmap.</summary>

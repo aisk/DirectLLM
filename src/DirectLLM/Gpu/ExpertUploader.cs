@@ -11,6 +11,7 @@ public sealed unsafe class ExpertUploader : IDisposable
     private readonly GpuBackend _b;
     private readonly CpuThreadPool _pool;
     private readonly GpuBuffer[] _ring;
+    private readonly GpuBuffer[] _batch;
     private readonly int _uploadsPerSubmit;
     private int _next;
     private int _sinceSubmit;
@@ -27,6 +28,7 @@ public sealed unsafe class ExpertUploader : IDisposable
         _pool = pool;
         _uploadsPerSubmit = Math.Max(1, uploadsPerSubmit);
         _ring = new GpuBuffer[Math.Max(2, ringSize)];
+        _batch = new GpuBuffer[Math.Min(4, _ring.Length / 2)];
         _async = new GpuBuffer[AsyncSlots];
         _asyncCopy = new Task?[AsyncSlots];
         _asyncWhat = new (int, int, ulong)[AsyncSlots];
@@ -141,62 +143,99 @@ public sealed unsafe class ExpertUploader : IDisposable
         return false;
     }
 
+    /// <summary>Experts <see cref="Upload(GpuBufferRange[], ExpertWeights[], int)"/> copies at most at once (half
+    /// the ring, so the CPU fills one half while the GPU copies the other).</summary>
+    public int MaxBatch => Math.Min(4, _ring.Length / 2);
+
+    private readonly GpuBufferRange[] _one = new GpuBufferRange[1];
+    private readonly ExpertWeights[] _oneW = new ExpertWeights[1];
+
     /// <summary>Records the copy of one expert (its matrices back to back) into <paramref name="destination"/>.</summary>
     public void Upload(GpuBufferRange destination, in ExpertWeights w)
     {
+        _one[0] = destination;
+        _oneW[0] = w;
+        Upload(_one, _oneW, 1);
+    }
+
+    /// <summary>Records the copies of <paramref name="count"/> experts (at most <see cref="MaxBatch"/>), each into its
+    /// destination: one parallel memcpy fills their staging buffers, so every worker has pieces to copy.</summary>
+    public void Upload(GpuBufferRange[] destinations, ExpertWeights[] weights, int count)
+    {
         _b.Device.UploadCancellation.ThrowIfCancellationRequested();
-        ulong bytes = (ulong)w.Bytes;
-        GpuBuffer staging = _ring[_next];
-        _next = (_next + 1) % _ring.Length;
-        GpuDevice device = _b.Device;
-        if (staging.Epoch == device.OpenEpoch)
+        if (count < 1 || count > MaxBatch)
         {
-            _b.Submit("expert upload");
-            _sinceSubmit = 0;
+            throw new ArgumentOutOfRangeException(nameof(count));
         }
-        if (!device.IsComplete(staging.LastUseFence))
+        GpuDevice device = _b.Device;
+        const long piece = 256 << 10;
+        var dst = new nint[count];
+        var src = new (nint Gate, nint Up, nint Down, long G, long U, long Total)[count];
+        var firstPiece = new int[count + 1];
+        for (int i = 0; i < count; i++)
         {
-            long tw = CpuProfiler.Start();
-            device.Wait(staging.LastUseFence);
-            CpuProfiler.Stop("moe.upload-wait", tw);
+            GpuBuffer staging = _ring[_next];
+            _next = (_next + 1) % _ring.Length;
+            if (staging.Epoch == device.OpenEpoch)
+            {
+                _b.Submit("expert upload");
+                _sinceSubmit = 0;
+            }
+            if (!device.IsComplete(staging.LastUseFence))
+            {
+                long tw = CpuProfiler.Start();
+                device.Wait(staging.LastUseFence);
+                CpuProfiler.Stop("moe.upload-wait", tw);
+            }
+            _batch[i] = staging;
+            ExpertWeights w = weights[i];
+            dst[i] = (nint)staging.MappedPointer;
+            src[i] = ((nint)w.Gate.Data, (nint)w.Up.Data, (nint)w.Down.Data, w.Gate.ByteSize, w.Up.ByteSize, w.Bytes);
+            firstPiece[i + 1] = firstPiece[i] + (int)((w.Bytes + piece - 1) / piece);
         }
         long tc = CpuProfiler.Start();
-        byte* dst = staging.MappedPointer;
-        long g = w.Gate.ByteSize, u = w.Up.ByteSize, d = w.Down.ByteSize;
-        byte* gs = w.Gate.Data, us = w.Up.Data, ds = w.Down.Data;
-        const long piece = 256 << 10;
-        long total = g + u + d;
-        int pieces = (int)((total + piece - 1) / piece);
-        _pool.For(pieces, (s, e) =>
+        _pool.For(firstPiece[count], (s, e) =>
         {
+            int x = 0;
             for (int i = s; i < e; i++)
             {
-                long o0 = i * piece, o1 = Math.Min(total, o0 + piece);
+                while (i >= firstPiece[x + 1])
+                {
+                    x++;
+                }
+                (nint gp, nint up, nint dp, long g, long u, long total) = src[x];
+                byte* to = (byte*)dst[x];
+                long o0 = (long)(i - firstPiece[x]) * piece, o1 = Math.Min(total, o0 + piece);
                 while (o0 < o1)
                 {
-                    byte* src;
+                    byte* from;
                     long off, len;
                     if (o0 < g)
                     {
-                        src = gs; off = o0; len = g;
+                        from = (byte*)gp; off = o0; len = g;
                     }
                     else if (o0 < g + u)
                     {
-                        src = us; off = o0 - g; len = u;
+                        from = (byte*)up; off = o0 - g; len = u;
                     }
                     else
                     {
-                        src = ds; off = o0 - g - u; len = d;
+                        from = (byte*)dp; off = o0 - g - u; len = total - g - u;
                     }
                     long n = Math.Min(o1 - o0, len - off);
-                    Buffer.MemoryCopy(src + off, dst + o0, n, n);
+                    Buffer.MemoryCopy(from + off, to + o0, n, n);
                     o0 += n;
                 }
             }
         });
         CpuProfiler.Stop("moe.upload-memcpy", tc);
-        device.Copy(destination.Slice(0, bytes), staging.Slice(0, bytes));
-        if (++_sinceSubmit >= _uploadsPerSubmit)
+        for (int i = 0; i < count; i++)
+        {
+            ulong bytes = (ulong)weights[i].Bytes;
+            device.Copy(destinations[i].Slice(0, bytes), _batch[i].Slice(0, bytes));
+        }
+        _sinceSubmit += count;
+        if (_sinceSubmit >= _uploadsPerSubmit)
         {
             long ts = CpuProfiler.Start();
             _b.Submit("expert upload");
