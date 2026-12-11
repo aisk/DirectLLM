@@ -38,6 +38,9 @@ public sealed record AppArguments
     /// <summary>Open the settings page once the window shows (screenshots).</summary>
     public bool Settings { get; init; }
 
+    /// <summary>Open the settings page scrolled to About once the window shows (screenshots).</summary>
+    public bool About { get; init; }
+
     /// <summary>Open the catalog browser once the landing screen has its survey (screenshots).</summary>
     public bool Catalog { get; init; }
 
@@ -84,6 +87,9 @@ public sealed record AppArguments
                     break;
                 case "--settings":
                     a = a with { Settings = true };
+                    break;
+                case "--about":
+                    a = a with { Settings = true, About = true };
                     break;
                 case "--catalog":
                     a = a with { Catalog = true };

@@ -76,4 +76,26 @@ public class AppLogTests
         Assert.Equal([folder], dialogs.OpenedFolders);
         Assert.True(Directory.Exists(folder));
     }
+
+    [Fact]
+    public void AboutOpensTheShippedNotices()
+    {
+        using var dir = new TempDir();
+        var dialogs = new FakeDialogs();
+        var shell = new ShellViewModel(new FakeEngineHost(), ImmediateDispatcher.Instance, dialogs,
+            new SettingsStore(Path.Combine(dir.Path, "settings.json")));
+        var secrets = new FakeSecrets();
+        var server = new ServerViewModel(new FakeServer(), shell, secrets, new FakeClipboard(), ImmediateDispatcher.Instance);
+        // Without the file next to the app (a development layout that lost it), the repository's copy online.
+        var settings = new SettingsViewModel(shell, server, secrets, dialogs, new NoStartupRegistration())
+        {
+            NoticesPath = Path.Combine(dir.Path, SettingsViewModel.NoticesFile),
+        };
+        Assert.Contains("BSD 3-Clause", settings.LicenseText);
+        settings.OpenNoticesCommand.Execute(null);
+        string notices = dir.File(SettingsViewModel.NoticesFile, "# Third-party notices");
+        settings = new SettingsViewModel(shell, server, secrets, dialogs, new NoStartupRegistration()) { NoticesPath = notices };
+        settings.OpenNoticesCommand.Execute(null);
+        Assert.Equal([SettingsViewModel.NoticesUrl, notices], dialogs.OpenedFiles);
+    }
 }

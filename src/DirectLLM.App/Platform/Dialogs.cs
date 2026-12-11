@@ -51,6 +51,9 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
     public void OpenFolder(string path) =>
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = false })?.Dispose();
 
+    // Through Explorer too: it asks for a program when none is associated with the extension instead of failing.
+    public void OpenFile(string path) => OpenFolder(path);
+
     private async Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
     {
         await _one.WaitAsync();

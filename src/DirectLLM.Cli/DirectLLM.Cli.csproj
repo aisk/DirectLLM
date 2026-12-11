@@ -16,6 +16,8 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>dllm</AssemblyName>
     <RootNamespace>DirectLLM.Cli</RootNamespace>
+    <!-- LICENSE, THIRD-PARTY-NOTICES.md and licenses\ in the output (Directory.Build.targets). -->
+    <ShipNotices>true</ShipNotices>
   </PropertyGroup>
 
   <!-- The commit this binary is built from, for dllm dev env (hardware reports). Without git it stays empty. -->

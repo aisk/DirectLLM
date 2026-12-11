@@ -124,11 +124,15 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Shows the settings page.</summary>
-    public void ShowSettings()
+    public void ShowSettings(bool about = false)
     {
         _app.Settings.Reset();
         Pane.Content = _settingsView ??= new SettingsView(_app.Settings);
         SessionList.SelectedItem = null;
+        if (about)
+        {
+            _settingsView.ScrollToAbout();
+        }
     }
 
     /// <summary>Shows the models screen (the landing screen).</summary>

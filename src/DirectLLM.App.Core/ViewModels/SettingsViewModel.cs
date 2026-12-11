@@ -64,8 +64,21 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public string TokenText => HasToken ? "A token is set" : "None (only needed for gated repositories)";
 
-    /// <summary>The build's version (<see cref="BuildInfo.Version"/>), shown at the bottom of the page.</summary>
+    /// <summary>The build's version (<see cref="BuildInfo.Version"/>), shown in About.</summary>
     public string VersionText => $"DirectLLM {BuildInfo.Version}";
+
+    /// <summary>DirectLLM's license (the <c>LICENSE</c> file).</summary>
+    public string LicenseText =>"BSD 3-Clause License. Copyright (c) 2026, An Long.";
+
+    /// <summary>The notices file next to the app (<c>THIRD-PARTY-NOTICES.md</c>, copied there by the build).</summary>
+    public string NoticesPath { get; init; } = Path.Combine(AppContext.BaseDirectory, NoticesFile);
+
+    public const string NoticesFile = "THIRD-PARTY-NOTICES.md";
+    public const string NoticesUrl = "https://github.com/aisk/DirectLLM/blob/master/THIRD-PARTY-NOTICES.md";
+
+    /// <summary>Opens the third-party notices: the file shipped with the app, or the repository's copy online.</summary>
+    [RelayCommand]
+    private void OpenNotices() => _dialogs.OpenFile(File.Exists(NoticesPath) ? NoticesPath : NoticesUrl);
 
     [ObservableProperty]
     public partial bool KeepInTray { get; set; }

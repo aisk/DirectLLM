@@ -1,0 +1,32 @@
+<Project>
+
+  <!--
+    The license, the third-party notices and the license and notice files of the Microsoft binaries that ship
+    (DirectML.dll, dxil.dll and, in the app, the Windows App SDK and WebView2), next to the programs that ship:
+    projects that set ShipNotices (the app, dllm). As Content, so the MSIX package carries them too;
+    tools/pack-msix.ps1 checks that it does. A file missing here (a package version moved) fails the build.
+  -->
+  <ItemGroup Condition="'$(ShipNotices)' == 'true'">
+    <_Notice Include="$(MSBuildThisFileDirectory)LICENSE" Link="LICENSE" />
+    <_Notice Include="$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" />
+    <_Notice Include="$(NuGetPackageRoot)microsoft.ai.directml\$(DirectMLVersion)\LICENSE.txt" Link="licenses\DirectML-LICENSE.txt" />
+    <_Notice Include="$(NuGetPackageRoot)microsoft.ai.directml\$(DirectMLVersion)\ThirdPartyNotices.txt" Link="licenses\DirectML-NOTICE.txt" />
+    <_Notice Include="$(NuGetPackageRoot)vortice.dxc.native\1.0.5\LICENSE-MS.txt" Link="licenses\dxil-LICENSE.txt" />
+    <_Notice Include="$(NuGetPackageRoot)vortice.dxc.native\1.0.5\LICENSE-LLVM.txt" Link="licenses\dxcompiler-LICENSE.txt" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(ShipNotices)' == 'true' and '$(UseWinUI)' == 'true'">
+    <_Notice Include="$(NuGetPackageRoot)microsoft.windowsappsdk.runtime\2.7.2\license.txt" Link="licenses\WindowsAppSDK-LICENSE.txt" />
+    <_Notice Include="$(NuGetPackageRoot)microsoft.windowsappsdk.runtime\2.7.2\NOTICE.txt" Link="licenses\WindowsAppSDK-NOTICE.txt" />
+    <_Notice Include="$(NuGetPackageRoot)microsoft.windowsappsdk.winui\2.7.2\NOTICE.txt" Link="licenses\WinUI-NOTICE.txt" />
+    <_Notice Include="$(NuGetPackageRoot)microsoft.web.webview2\1.0.3719.77\LICENSE.txt" Link="licenses\WebView2-LICENSE.txt" />
+    <_Notice Include="$(NuGetPackageRoot)microsoft.web.webview2\1.0.3719.77\NOTICE.txt" Link="licenses\WebView2-NOTICE.txt" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(ShipNotices)' == 'true'">
+    <Content Include="@(_Notice)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="CheckNotices" BeforeTargets="Build" Condition="'$(ShipNotices)' == 'true'">
+    <Error Condition="!Exists('%(_Notice.FullPath)')" Text="A license or notice file to ship is missing: %(_Notice.FullPath) (a package version in Directory.Build.targets is out of date?)" />
+  </Target>
+
+</Project>
