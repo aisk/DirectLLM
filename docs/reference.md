@@ -37,6 +37,17 @@ Some tests need more than the build. Those skip, with a reason, when the machine
 | `Huge` | also `Slow`: loads a 30B/35B model (parity, sessions, expert cache, device loss, vision on Qwen4-35B). Without it, `Slow` fits in 16 GB of RAM |
 | `Network` | `DLLM_NETWORK_TESTS=1` and the Hugging Face Hub (or `HF_ENDPOINT`): the catalog's files, sizes and SHA-256 against the API, and a 4-byte range read; no model is downloaded |
 
+Tests that need a model of some shape, but not trained weights, use synthetic models that the tests write themselves (`tests/DirectLLM.Tests/TestSupport/SyntheticModels.cs`), so they run on a fresh clone and in CI without a `Model` trait. No download, script or Python: the first test that asks for one writes it from C# with fixed seeds (well under a second, 1-63 MB each) into a folder of the test process under `%TEMP%\dllm-synthetic` (`DLLM_SYNTHETIC_DIR` overrides it), deleted when the process exits. Each has n_embd 256 and 64-wide heads, random valid blocks from `QuantRandom.Weights`, and a vocabulary of the 256 byte tokens plus the chat templates' special tokens, so its text means nothing:
+
+| Model | Shape | Used by |
+|---|---|---|
+| `Qwen3`, `Qwen2`, `Llama`, `Granite` | 2 dense layers of each family (QK norm, q/k/v biases, `rope_freqs`, `attention.scale`) | `SyntheticModelTests`: each loads, decodes on the CPU and matches the CPU on the GPU |
+| `Qwen3QuantMix` | Qwen3 dense with one matrix of every type `Dequant` supports | `QuantConsistencyTests`: CPU dot and GPU matvec/GEMM of each type against its dequantization |
+| `Qwen3Moe` | 8 layers of 64 experts, top-8; Q4_K gate/up, Q6_K/Q4_K down | `StorageTests` (expert store and reader), `GpuMoeTests`, `GpuMoeRobustnessTests`, `StorageGpuTests` |
+| `Qwen35Moe` | 3 Gated DeltaNet and 1 full-attention layer, 32 experts with Q5_K down and a shared expert | `GpuMoeTests` (the qwen35moe block and expert warmer) |
+
+`QuantConsistencyTests` also checks that the quant-type lists agree: `Dequant.IsSupported`, `VecDot.HasDirect`, `ActivationQuant.VecDotType`, `GpuKernels.SupportsMatMul`/`SupportsExperts`, `GpuWeight.StoredType`, and the `WTYPE` guards of `gemm.hlsl`, `gemm_expert.hlsl` and `mv_wtype.hlsl`. A new quant type that misses one of them fails there, and lands in the quant mix by itself.
+
 The tiny Qwen4 models (random weights; 31 MB for the CPU ones, 185-476 MB for the GPU-sized ones, so they are not in the repository) are built by a script; without them every Qwen4 model test skips with a reason that names it:
 ```
 pwsh tools\gen-test-models.ps1                  # into $env:DLLM_MODELS_DIR (default d:\downloads)\tiny-qwen4-moe
