@@ -5,10 +5,12 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="$(VorticeRoot)Vortice.Direct3D12\Vortice.Direct3D12.csproj" />
-    <ProjectReference Include="$(VorticeRoot)Vortice.DXGI\Vortice.DXGI.csproj" />
-    <ProjectReference Include="$(VorticeRoot)Vortice.DirectML\Vortice.DirectML.csproj" />
-    <ProjectReference Include="$(VorticeRoot)Vortice.Dxc\Vortice.Dxc.csproj" />
+    <PackageReference Include="Vortice.Direct3D12" Version="$(VorticeVersion)" />
+    <PackageReference Include="Vortice.DXGI" Version="$(VorticeVersion)" />
+    <PackageReference Include="Vortice.DirectML" Version="$(VorticeVersion)" />
+    <PackageReference Include="Vortice.Dxc" Version="$(VorticeVersion)" />
+    <!-- Only DirectML.dll is taken from it (below); its build files would copy nothing for AnyCPU anyway. -->
+    <PackageReference Include="Microsoft.AI.DirectML" Version="$(DirectMLVersion)" IncludeAssets="none" PrivateAssets="all" GeneratePathProperty="true" />
   </ItemGroup>
 
   <ItemGroup>
@@ -21,9 +23,9 @@
     <EmbeddedResource Include="Gpu\Shaders\**\*.hlsl" LogicalName="DirectLLM.Shaders.%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
-  <!-- One DirectML.dll at the output root; Directory.Build.targets drops the transitive runtimes\** tree. -->
+  <!-- One DirectML.dll at the output root, which flows to every project that references this one. -->
   <ItemGroup>
-    <Content Include="$(VorticeRoot)Vortice.DirectML\runtimes\win-x64\native\DirectML.dll"
+    <Content Include="$(PkgMicrosoft_AI_DirectML)\bin\x64-win\DirectML.dll"
              Link="DirectML.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 

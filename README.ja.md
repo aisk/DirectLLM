@@ -78,7 +78,7 @@ RX 6800 16 GB、Ryzen 7 5700X、RAM 32 GB、SATA SSD の環境で、既定の配
 
 ## クイックスタート
 
-.NET 10 SDK と、このリポジトリと同じ階層にチェックアウトした [Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows)（`..\Vortice.Windows`）が必要です。
+.NET 10 SDK が必要です。その他の依存関係はビルド時に NuGet から取得されます。
 
 ```
 dotnet build -c Release

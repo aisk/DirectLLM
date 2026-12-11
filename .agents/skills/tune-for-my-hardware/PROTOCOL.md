@@ -48,7 +48,7 @@ The script checks the first two and records the third; the rest are yours to est
 Binaries differ in speed for reasons that have nothing to do with the change, so both arms of a two-binary comparison are built the same way:
 
 - `dotnet build -c Release` at the root of each tree, nothing added: no `dotnet run`, no `publish`, no extra `-p:` property, no Debug.
-- The baseline is upstream `master` at the commit the branch started from, built in `.tune/baseline` in the same session, with the same SDK and the same `..\Vortice.Windows` checkout.
+- The baseline is upstream `master` at the commit the branch started from, built in `.tune/baseline` in the same session, with the same SDK (the Vortice packages are part of the tree).
 - During the search there is one binary and the arms differ by debug keys only, which removes the question.
 
 ## When a result does not count

@@ -79,5 +79,5 @@ These make a PR something other than tuning; the maintainers will ask for a repo
 - a constant every adapter reads (`CostModel` defaults, `AdapterDefaults.Fallback`, `PlacementSolver` reserves and tolerances, `DmlAttention` thresholds), and `Calibration.cs`: a global value needs evidence from more than one machine;
 - anything keyed on a model, a file name or a quant type: the class is hardware, never the model;
 - an existing test expectation or a parity bound (`ParityBounds`), a skipped or deleted test;
-- a diagnostic key as a default; build files, the catalog, `README*.md`, the Vortice checkout;
+- a diagnostic key as a default; build files, the catalog, `README*.md`, the Vortice packages (`packages\`);
 - a change whose greedy output differs from the baseline without a passing llama.cpp parity test for the family.

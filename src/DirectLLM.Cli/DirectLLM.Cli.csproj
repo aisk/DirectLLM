@@ -18,7 +18,7 @@
     <RootNamespace>DirectLLM.Cli</RootNamespace>
   </PropertyGroup>
 
-  <!-- The commits this binary is built from, for dllm dev env (hardware reports). Without git they stay empty. -->
+  <!-- The commit this binary is built from, for dllm dev env (hardware reports). Without git it stays empty. -->
   <Target Name="EmbedSourceCommits" BeforeTargets="GetAssemblyAttributes">
     <Exec Command="git rev-parse --short=12 HEAD" WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true"
           IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low">
@@ -29,16 +29,9 @@
           IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low">
       <Output TaskParameter="ConsoleOutput" PropertyName="_DllmStatus" />
     </Exec>
-    <Exec Command="git rev-parse --short=12 HEAD" WorkingDirectory="$(VorticeRoot).." ConsoleToMSBuild="true"
-          Condition="'$(VorticeRoot)' != ''" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true"
-          StandardOutputImportance="low" StandardErrorImportance="low">
-      <Output TaskParameter="ConsoleOutput" PropertyName="_VorticeCommit" />
-      <Output TaskParameter="ExitCode" PropertyName="_VorticeCommitExit" />
-    </Exec>
     <ItemGroup>
       <AssemblyMetadata Include="DirectLlmCommit" Value="$(_DllmCommit)" Condition="'$(_DllmCommitExit)' == '0'" />
       <AssemblyMetadata Include="DirectLlmDirty" Value="true" Condition="'$(_DllmCommitExit)' == '0' and '$(_DllmStatus)' != ''" />
-      <AssemblyMetadata Include="VorticeCommit" Value="$(_VorticeCommit)" Condition="'$(_VorticeCommitExit)' == '0'" />
     </ItemGroup>
   </Target>
 

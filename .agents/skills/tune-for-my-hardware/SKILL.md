@@ -38,7 +38,7 @@ Done when the contributor has agreed and named a disk budget and a model folder.
 
 ### 2. Set up, build and describe the machine
 
-1. Check the tools: `gh auth status` succeeds, `dotnet --version` is 10.x, `..\Vortice.Windows` exists (README, Quick start). Report a missing one and stop.
+1. Check the tools: `gh auth status` succeeds, `dotnet --version` is 10.x (README, Quick start). Report a missing one and stop.
 2. Work from current upstream. `<up>` below is the remote whose URL is `aisk/DirectLLM` (`origin` in a direct clone; add it as `upstream` in a clone of a fork). `git fetch <up>`, then `git switch -c tune/wip <up>/master` (step 8 renames the branch). The working tree must be clean first; uncommitted work of the contributor is theirs to stash.
 3. `dotnet build -c Release` at the repository root. This exact command is the only build command of the run (PROTOCOL.md, Builds).
 4. Calibrate, including the disk that holds the models: `dllm calibrate -m <any model file>`; without a model yet, plain `dllm calibrate` now and again with `-m` after step 3.
