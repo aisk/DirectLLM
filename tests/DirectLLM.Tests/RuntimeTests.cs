@@ -455,6 +455,7 @@ public abstract class EngineFixtureBase : IDisposable
 
     public Engine Require()
     {
+        TestModels.Require(TestModels.Qwen3_06B);
         Skip.If(Engine == null, _error ?? "no engine");
         return Engine!;
     }

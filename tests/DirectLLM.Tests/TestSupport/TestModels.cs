@@ -81,32 +81,63 @@ public static class TestModels
     /// <summary>The models built by <see cref="GenerateScript"/> rather than downloaded.</summary>
     public static IReadOnlyList<string> Generated => [Qwen4Tiny, Qwen4TinyNoPle, Qwen4Wide, Qwen4WideNoPle, Qwen4WideF32];
 
+    /// <summary>The small downloaded models and the generated ones (<see cref="ModelTier.Small"/>).</summary>
+    public static IReadOnlyList<string> Small =>
+    [
+        .. Generated, Qwen3_06B, Qwen35_08B, Qwen35_08BMmproj, Qwen35_08BMmprojF16, Qwen4WideMxfp4,
+        .. Qwen3_06BQuants.Select(Qwen3_06BQuant), Qwen3_06BQuant("Q4_K_M"),
+    ];
+
+    /// <summary>Every test model (<see cref="ModelTier.All"/>).</summary>
+    public static IReadOnlyList<string> All =>
+        [.. Small, Qwen3_8B, Qwen35_9B, Qwen3_30B_A3B, Qwen35_35B_A3B, Qwen4_35B_A3B, Qwen4Mmproj];
+
+    /// <summary>The llama.cpp tools the reference tests run.</summary>
+    public static IReadOnlyList<string> Tools => ["llama-perplexity.exe", "llama-mtmd-cli.exe"];
+
+    /// <summary>The smallest tier <paramref name="path"/> belongs to (<see cref="ModelTier.All"/> for a file not
+    /// listed).</summary>
+    public static ModelTier TierOf(string path) =>
+        Generated.Contains(path, StringComparer.OrdinalIgnoreCase) ? ModelTier.Generated
+        : Small.Contains(path, StringComparer.OrdinalIgnoreCase) ? ModelTier.Small
+        : ModelTier.All;
+
+    /// <summary>Whether DLLM_REQUIRE makes a missing <paramref name="path"/> a failure.</summary>
+    public static bool IsRequired(string path) => TestEnvironment.RequiredTier is ModelTier t && TierOf(path) <= t;
+
     /// <summary>Why a test needing <paramref name="path"/> cannot run, or null when the file exists.</summary>
     public static string? MissingReason(string path) => File.Exists(path) ? null
         : Generated.Contains(path, StringComparer.OrdinalIgnoreCase) ? $"{path} not found: run {GenerateScript}"
         : $"{path} not found";
 
-    /// <summary>Skips when the model is absent; fails instead for a generated model with
-    /// DLLM_REQUIRE_TEST_MODELS=1, so a machine meant to run them cannot pass by skipping.</summary>
+    /// <summary>Skips when the model is absent; fails instead when DLLM_REQUIRE names its tier (or a larger one), so a
+    /// machine meant to run those tests cannot pass by skipping.</summary>
     public static string Require(string path)
     {
         if (MissingReason(path) is string reason)
         {
-            Assert.False(TestEnvironment.RequireTestModels && Generated.Contains(path, StringComparer.OrdinalIgnoreCase),
-                $"{reason} (DLLM_REQUIRE_TEST_MODELS=1)");
+            Assert.False(IsRequired(path), $"{reason} (DLLM_REQUIRE={TestEnvironment.RequiredTier.ToString()!.ToLowerInvariant()})");
             Skip.If(true, reason);
         }
         return path;
     }
 
+    /// <summary>Skips when the llama.cpp tool is absent; fails instead with DLLM_REQUIRE=all.</summary>
     public static string RequireTool(string name)
     {
-        string? bin = LlamaBin;
-        Skip.If(bin == null, "llama.cpp tools not found: set DLLM_LLAMA_BIN or build llama.cpp next to the repository");
-        string path = Path.Combine(bin!, name);
-        Skip.IfNot(File.Exists(path), $"{path} not found");
-        return path;
+        if (ToolMissingReason(name) is string reason)
+        {
+            Assert.False(TestEnvironment.RequiredTier == ModelTier.All, $"{reason} (DLLM_REQUIRE=all)");
+            Skip.If(true, reason);
+        }
+        return Path.Combine(LlamaBin!, name);
     }
+
+    /// <summary>Why the llama.cpp tool <paramref name="name"/> cannot run, or null when it exists.</summary>
+    public static string? ToolMissingReason(string name) =>
+        LlamaBin is not string bin ? "llama.cpp tools not found: set DLLM_LLAMA_BIN or build llama.cpp next to the repository"
+        : File.Exists(Path.Combine(bin, name)) ? null
+        : $"{Path.Combine(bin, name)} not found";
 
     public static string DataFile(string name) => Path.Combine(AppContext.BaseDirectory, "Data", name);
 

@@ -5,11 +5,13 @@ namespace DirectLLM.TestSupport;
 /// | Variable | Type | Default | Effect |
 /// |---|---|---|---|
 /// | DLLM_SLOW_TESTS | flag (=1) | off | run the slow model parity tests |
+/// | DLLM_NETWORK_TESTS | flag (=1) | off | run the tests against the real Hugging Face Hub |
 /// | DLLM_NO_GPU | flag (=1) | off | skip the GPU tests |
 /// | DLLM_MODELS_DIR | path | d:\downloads | directory of the GGUF test models |
 /// | DLLM_MMPROJ_DIR | path | DLLM_MODELS_DIR\mmproj | directory of the vision encoders (mmproj GGUFs) |
 /// | DLLM_LLAMA_BIN | path | llama.cpp build/bin next to the repo | llama.cpp binaries for reference logits |
-/// | DLLM_REQUIRE_TEST_MODELS | flag (=1) | off | fail instead of skip when a generated test model (tools\gen-test-models.ps1) is missing |
+/// | DLLM_REQUIRE | generated, small or all | none | fail instead of skip when a test model of that tier is missing (<see cref="ModelTier"/>) |
+/// | DLLM_REQUIRE_TEST_MODELS | flag (=1) | off | the same as DLLM_REQUIRE=generated |
 /// </summary>
 public static class TestEnvironment
 {
@@ -17,6 +19,9 @@ public static class TestEnvironment
 
     /// <summary>DLLM_SLOW_TESTS=1.</summary>
     public static bool SlowTests { get; } = Get("DLLM_SLOW_TESTS") == "1";
+
+    /// <summary>DLLM_NETWORK_TESTS=1.</summary>
+    public static bool NetworkTests { get; } = Get("DLLM_NETWORK_TESTS") == "1";
 
     /// <summary>DLLM_NO_GPU=1.</summary>
     public static bool NoGpu { get; } = Get("DLLM_NO_GPU") == "1";
@@ -30,6 +35,33 @@ public static class TestEnvironment
     /// <summary>DLLM_LLAMA_BIN (null = the default directory).</summary>
     public static string? LlamaBin { get; } = Get("DLLM_LLAMA_BIN");
 
-    /// <summary>DLLM_REQUIRE_TEST_MODELS=1.</summary>
-    public static bool RequireTestModels { get; } = Get("DLLM_REQUIRE_TEST_MODELS") == "1";
+    /// <summary>The raw DLLM_REQUIRE value (null when unset).</summary>
+    public static string? Require { get; } = Get("DLLM_REQUIRE");
+
+    /// <summary>DLLM_REQUIRE (or DLLM_REQUIRE_TEST_MODELS=1 for <see cref="ModelTier.Generated"/>); null for a value
+    /// that is not a tier, which the test-model summary test reports.</summary>
+    public static ModelTier? RequiredTier { get; } = Require switch
+    {
+        null or "" => Get("DLLM_REQUIRE_TEST_MODELS") == "1" ? ModelTier.Generated : ModelTier.None,
+        _ => Enum.TryParse(Require, ignoreCase: true, out ModelTier t) && Enum.IsDefined(t) && !char.IsDigit(Require[0]) ? t : null,
+    };
+}
+
+/// <summary>The test models a machine must have (DLLM_REQUIRE): with a tier set, a missing model of that tier fails
+/// its tests instead of skipping them. Each tier includes the ones before it.</summary>
+public enum ModelTier
+{
+    /// <summary>Nothing required: tests skip when their model is absent.</summary>
+    None,
+
+    /// <summary>The models built by tools\gen-test-models.ps1 (<see cref="TestModels.Generated"/>).</summary>
+    Generated,
+
+    /// <summary>Also the small downloaded models (<see cref="TestModels.Small"/>): Qwen3-0.6B and its quant mixes,
+    /// Qwen3.5-0.8B with its encoders, the MXFP4 tiny Qwen4: a few GB, the models of most model tests.</summary>
+    Small,
+
+    /// <summary>Every model in <see cref="TestModels"/> (<see cref="TestModels.All"/>), the 30B/35B ones included,
+    /// and the llama.cpp tools.</summary>
+    All,
 }

@@ -428,20 +428,11 @@ public class HuggingFaceClientTests
     {
         using var a = new HuggingFaceClient("https://mirror.test/");
         Assert.Equal("https://mirror.test/", a.Endpoint.ToString());
-        string? saved = Environment.GetEnvironmentVariable(HuggingFaceClient.EndpointVariable);
-        try
-        {
-            Environment.SetEnvironmentVariable(HuggingFaceClient.EndpointVariable, "https://hf-mirror.test");
-            using var b = new HuggingFaceClient();
-            Assert.Equal("hf-mirror.test", b.Endpoint.Host);
-            Environment.SetEnvironmentVariable(HuggingFaceClient.EndpointVariable, null);
-            using var c = new HuggingFaceClient();
-            Assert.Equal("huggingface.co", c.Endpoint.Host);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(HuggingFaceClient.EndpointVariable, saved);
-        }
+        // The HF_ENDPOINT value is passed in: setting the variable would race the other test classes.
+        using var b = new HuggingFaceClient(HuggingFaceClient.ResolveEndpoint("https://hf-mirror.test"));
+        Assert.Equal("hf-mirror.test", b.Endpoint.Host);
+        Assert.Equal(HuggingFaceClient.DefaultEndpoint, HuggingFaceClient.ResolveEndpoint(null));
+        Assert.Equal(HuggingFaceClient.DefaultEndpoint, HuggingFaceClient.ResolveEndpoint(""));
     }
 
     [Fact]
