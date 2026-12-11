@@ -32,7 +32,7 @@ Each research note starts with a Status block: what shipped, what changed from t
 | [`research/gui-design.md`](research/gui-design.md) | The desktop app as built: decisions and their reasons, how the build differs from the proposal, what is not built (Store identity, privacy URL, report address), a short history and screenshots |
 | [`research/adaptive-memory.md`](research/adaptive-memory.md) | Adaptive memory budgets: the memory governor, residency priorities, the elastic expert cache and RAM arena, rebuilding with fewer GPU layers |
 | [`research/long-context.md`](research/long-context.md) | Long context: `--context auto`, KV and attention costs, the long-context plan |
-| [`research/tool-use.md`](research/tool-use.md) | Tool use in the app and CLI chat: a proposal, declined (the app stays a chat bot; agents connect to `dllm serve`), kept for its model-fit and security notes |
+| [`research/tool-use.md`](research/tool-use.md) | Tool use in the app and CLI chat: a proposal narrowed to a few simple built-in app tools (time, calculator, web fetch); agents connect to `dllm serve` |
 | [`research/vision.md`](research/vision.md) | Image input: mmproj files, preprocessing, the CPU and GPU vision encoders |
 | [`research/next-models.md`](research/next-models.md) | Next model families and quant types, ranked by structural change; the dense families Qwen2.5, Llama 3 and Granite |
 | [`research/dml-opportunities.md`](research/dml-opportunities.md) | Where DirectML could still beat the own kernels: re-evaluation and plan |
