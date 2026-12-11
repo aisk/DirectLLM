@@ -1,0 +1,477 @@
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Storage;
+
+namespace DirectLLM.Runtime;
+
+public static partial class PlacementSolver
+{
+    /// <summary>The plan for <paramref name="inv"/> on <paramref name="hw"/>: each step below decides one part of it
+    /// on a shared <see cref="PlanDraft"/>, in the order the parts claim VRAM. Weights come first (layers, with a
+    /// forced DirectML reservation and the prefill stream), then the experts of the GPU layers, the MTP draft head,
+    /// the vision encoder and an automatic DirectML reservation, which only take what the earlier parts leave.</summary>
+    internal static PlacementPlan Solve(ModelInventory inv, HardwareInfo hw, PlanOptions o)
+    {
+        var d = new PlanDraft(inv, hw, o);
+        ReserveForcedDml(d);
+        ReserveStream(d);
+        FitLayers(d);
+        SizeStream(d);
+        PlaceExperts(d);
+        PlanMtp(d);
+        PlanVision(d);
+        ReserveDml(d);
+        ChooseExpertMode(d);
+        return BuildPlan(d);
+    }
+
+    /// <summary>The solver's state between the steps of <see cref="Solve"/>: the inputs, what each step decided, and
+    /// the VRAM a set of layers needs next to what is reserved so far.</summary>
+    private sealed class PlanDraft(ModelInventory inv, HardwareInfo hw, PlanOptions o)
+    {
+        public ModelInventory Inv { get; } = inv;
+        public HardwareInfo Hw { get; } = hw;
+        public PlanOptions O { get; } = o;
+        public ModelConfig C => Inv.Config;
+        public int Layers => C.LayerCount;
+        public int MaxBatch { get; } = Math.Max(1, o.MaxBatch);
+        public ulong Scratch { get; } = ScratchBytes(inv.Config, Math.Max(1, o.MaxBatch), o.ContextSize);
+        public ulong HeadBuffers { get; } = inv.HeadBufferBytes(Math.Max(1, o.MaxBatch));
+        public ulong Available { get; } = hw.GpuAvailable ? hw.UsableVram : 0;
+
+        // DirectML attention: rows per pass (0 = none), its VRAM and why it is off.
+        public int DmlRows;
+        public ulong DmlBytes;
+        public string? DmlNote;
+
+        // The prefill stream: its VRAM (counted like weights while layers are fitted), host memory and cost model.
+        public PrefillStreamMode StreamMode;
+        public bool UmaSkip;
+        public ulong StreamBytes;
+        public string? StreamNote, StreamReason;
+        public StreamCostModel? StreamCost;
+        public ulong StreamHost;
+
+        // The layers: how many are on the GPU, the head, and the VRAM reserved so far.
+        public int Count;
+        public bool HeadOnGpu;
+        public ulong Weights;
+        public ulong Used;
+
+        // The experts of the GPU layers, then the MTP draft head and the vision encoder next to them.
+        public ExpertChoice Experts;
+        public ulong MtpBytes;
+        public string? MtpNote;
+        public ulong VisionBytes;
+        public string? VisionNote;
+
+        // The final expert decision: mode, slots, host tier and the decode estimate it was made on.
+        public ExpertMode Mode;
+        public int Slots, PrefillSlots;
+        public ulong SlotBytes, ExpertVram;
+        public HostTier Tier;
+        public DecodeEstimate Est;
+
+        /// <summary>KV (and a hybrid model's recurrent state) of the first <paramref name="n"/> layers: it is per
+        /// session, so it is reserved for every session the caller plans to keep at once.</summary>
+        public ulong Kv(int n) => Inv.SessionBytes(n, O.ContextSize, O.Sessions);
+
+        /// <summary>The head runs on the GPU only when every layer does and its matrix type has a kernel.</summary>
+        public bool HeadWith(int n) => n == Layers && n > 0 && Inv.HeadGpuSupported;
+
+        public ulong WeightsOf(int n, bool withHead) => Inv.ArenaBytes(n, withHead) + (withHead ? HeadBuffers : 0);
+
+        /// <summary>VRAM of <paramref name="n"/> GPU layers: weights, KV, scratch, a forced DirectML reservation and
+        /// the prefill stream while some layers stay on the CPU.</summary>
+        public ulong Need(int n, bool withHead) =>
+            WeightsOf(n, withHead) + Kv(n) + (n > 0 ? Scratch + DmlBytes : 0) +
+            (n > 0 && n < Layers ? StreamBytes : 0);
+
+        /// <summary>Most GPU layers that fit (<see cref="Need"/>).</summary>
+        public int Fit()
+        {
+            int fit = 0;
+            while (fit < Layers && Need(fit + 1, HeadWith(fit + 1)) <= Available)
+            {
+                fit++;
+            }
+            return fit;
+        }
+    }
+
+    /// <summary>DirectML attention forced on: its VRAM counts like weights (it may cost layers). Auto decides in
+    /// <see cref="ReserveDml"/>.</summary>
+    private static void ReserveForcedDml(PlanDraft d)
+    {
+        d.DmlNote = DmlAttentionUnavailable(d.C, d.Hw, d.O);
+        if (d.DmlNote is null && d.O.Tuning.DmlAttention == DmlAttentionMode.On)
+        {
+            d.DmlRows = DmlAttention.MaxRows;
+            d.DmlBytes = DmlAttentionReserve(d.C, d.Hw, d.DmlRows, d.O.ContextSize);
+        }
+    }
+
+    /// <summary>Prefill streaming of a dense model's CPU layers: the largest part of a layer plus one layer's KV,
+    /// reserved like weights whenever some layers stay on the CPU; when that costs GPU layers, only if
+    /// <see cref="StreamPaysOff"/> (Auto) or always (On), as <see cref="FitLayers"/> decides. UMA adapters (Auto) skip
+    /// it: their "VRAM" is system memory, so the stream would copy weights from RAM to RAM through a staging buffer;
+    /// the layers themselves are the better use of the budget.</summary>
+    private static void ReserveStream(PlanDraft d)
+    {
+        d.StreamMode = d.O.Tuning.PrefillStream;
+        d.UmaSkip = d.StreamMode == PrefillStreamMode.Auto && d.Hw.Uma;
+        d.StreamBytes = d.StreamMode != PrefillStreamMode.Off && !d.UmaSkip && !d.C.IsMoe
+            ? StreamReserve(d.Inv, d.O.ContextSize, 0)
+            : 0;
+    }
+
+    /// <summary>The GPU layers: all of them (or the forced count) when they fit, else as many as fit. A forced count
+    /// that does not fit is an error, unless dropping the prefill stream makes it fit. When the stream costs layers,
+    /// <see cref="TradeStreamForLayers"/> decides between them.</summary>
+    private static void FitLayers(PlanDraft d)
+    {
+        PlanOptions o = d.O;
+        if (o.Tuning.GpuLayers is < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(o), o.Tuning.GpuLayers, "GPU layers must be at least 0 (null: as many as fit)");
+        }
+        d.Count = !d.Hw.GpuAvailable ? 0 : o.Tuning.GpuLayers is int forced ? Math.Min(forced, d.Layers) : d.Layers;
+        if (d.Count == 0 || d.Need(d.Count, d.HeadWith(d.Count)) <= d.Available)
+        {
+            return;
+        }
+        if (o.Tuning.GpuLayers is null)
+        {
+            d.Count = d.Fit();
+            TradeStreamForLayers(d);
+            return;
+        }
+        int count = d.Count;
+        ulong stream = d.StreamBytes;
+        d.StreamBytes = 0;
+        if (stream == 0 || d.Need(count, d.HeadWith(count)) > d.Available)
+        {
+            int fit = d.Fit();
+            throw new OutOfVideoMemoryException(
+                $"{count} GPU layers need {d.Need(count, d.HeadWith(count)) >> 20} MiB of video memory, " +
+                $"{d.Available >> 20} MiB are available; at most {fit} layers fit (gpu-layers={fit})" +
+                (d.DmlBytes > 0 ? $" (with {d.DmlBytes >> 20} MiB for DirectML attention; dml-attention=auto keeps layers instead)" : ""));
+        }
+        if (d.StreamMode == PrefillStreamMode.On)
+        {
+            throw new OutOfVideoMemoryException(
+                $"prefill-stream=on needs {stream >> 20} MiB more than gpu-layers={count} leaves " +
+                "(prefill-stream=auto keeps the layers)");
+        }
+        d.StreamNote = $"prefill streaming needs {stream >> 20} MiB more than gpu-layers={count} leaves; " +
+                       "the CPU layers prefill on the CPU";
+    }
+
+    /// <summary>The fitted layers with the stream reserved, against the layers that fit without it: no layer next to
+    /// the stream drops it; a lost layer keeps it when forced (On) or when <see cref="StreamPaysOff"/> (Auto).</summary>
+    private static void TradeStreamForLayers(PlanDraft d)
+    {
+        if (d.StreamBytes == 0)
+        {
+            return;
+        }
+        ulong stream = d.StreamBytes;
+        d.StreamBytes = 0;
+        int without = d.Fit();
+        d.StreamBytes = stream;
+        if (d.Count == 0)
+        {
+            // Not even one layer next to the stream buffer: GPU layers without it.
+            d.StreamBytes = 0;
+            d.Count = without;
+            return;
+        }
+        if (d.Count >= without)
+        {
+            return;
+        }
+        int lost = without - d.Count;
+        if (d.StreamMode == PrefillStreamMode.On)
+        {
+            d.StreamReason = $"forced (prefill-stream=on), costs {lost} GPU layer(s)";
+            return;
+        }
+        (bool pays, double gain, double loss) = StreamPaysOff(d.Inv, d.Hw, d.O, d.Count, without, d.HeadWith);
+        string why = $"a {TypicalPromptTokens}-token prompt prefills {gain:F2} s faster, " +
+                     $"{TypicalGenerationTokens} decoded tokens take {loss:F2} s longer";
+        if (pays)
+        {
+            d.StreamReason = $"costs {lost} GPU layer(s): {why}";
+        }
+        else
+        {
+            d.StreamBytes = 0;
+            d.Count = without;
+            d.StreamNote = $"prefill stream not reserved: it would cost {lost} GPU layer(s), and {why}";
+        }
+    }
+
+    /// <summary>The stream sized for the layers that actually stay on the CPU (0 when none of them can be streamed),
+    /// its cost model and host memory; then the head and the VRAM the layers take.</summary>
+    private static void SizeStream(PlanDraft d)
+    {
+        int count = d.Count;
+        if (d.StreamBytes > 0)
+        {
+            d.StreamBytes = count > 0 && count < d.Layers ? StreamReserve(d.Inv, d.O.ContextSize, count) : 0;
+            d.StreamReason ??= "fits next to the layers (no GPU layer lost)";
+        }
+        if (d.UmaSkip && !d.C.IsMoe && count > 0 && count < d.Layers)
+        {
+            d.StreamNote = "UMA adapter: the CPU layers prefill on the CPU (the stream would copy weights from system " +
+                           "memory to system memory; prefill-stream=on forces it)";
+        }
+        d.StreamCost = d.StreamBytes > 0 ? StreamCost(d.Inv, d.Hw.Cost, d.O.Tuning, count) : null;
+        d.StreamHost = d.StreamBytes > 0 ? StreamHostBytes(d.Inv, count, d.MaxBatch) : 0;
+        d.HeadOnGpu = d.HeadWith(count);
+        d.Weights = d.WeightsOf(count, d.HeadOnGpu);
+        d.Used = d.Need(count, d.HeadOnGpu);
+    }
+
+    /// <summary>Experts of the GPU layers: resident if they all fit, else a slot cache, else the CPU. An explicit slot
+    /// cap below <see cref="MinSlots"/> is an error.</summary>
+    private static void PlaceExperts(PlanDraft d)
+    {
+        ModelConfig c = d.C;
+        PlanOptions o = d.O;
+        if (c.IsMoe && o.Tuning.MaxExpertSlots > 0 && o.Tuning.MaxExpertSlots < MinSlots(c) && o.Tuning.ExpertMode != ExpertMode.Cpu)
+        {
+            throw new ArgumentOutOfRangeException(nameof(o), o.Tuning.MaxExpertSlots,
+                $"expert-slots={o.Tuning.MaxExpertSlots} is below the smallest useful expert cache ({MinSlots(c)} slots, two " +
+                $"tokens' worth of top-{c.ExpertUsedCount} experts); use 0 (as many as fit), at least {MinSlots(c)}, " +
+                "or experts=cpu to compute the experts on the CPU");
+        }
+        d.Experts = Experts(d.Inv, o, d.Count, d.Available, d.Used);
+    }
+
+    /// <summary>The MTP draft head next to the experts, before the DirectML reservation (decode speed first).</summary>
+    private static void PlanMtp(PlanDraft d)
+    {
+        (d.MtpBytes, d.MtpNote, d.Experts) = PlanMtp(d.Inv, d.Hw, d.O, d.Count, d.HeadOnGpu, d.Available, d.Used,
+            d.Experts);
+        d.Used += d.MtpBytes;
+    }
+
+    /// <summary>The vision encoder next to the experts: on the GPU when the trunk starts there and it fits.</summary>
+    private static void PlanVision(PlanDraft d)
+    {
+        (d.VisionBytes, d.VisionNote, d.Experts) = PlanVision(d.Inv, d.O, d.Count, d.Available, d.Used, d.Experts);
+        d.Used += d.VisionBytes;
+    }
+
+    /// <summary>DirectML attention in Auto mode, weights first: the reservation only takes VRAM the plan leaves over.
+    /// It must not cost a layer, the head, resident experts, or more than <see cref="DmlCacheTolerance"/> of the
+    /// estimated decode speed of an expert cache (which otherwise fills all free VRAM). Smaller row caps need less
+    /// (slower per row). Without GPU layers there is none.</summary>
+    private static void ReserveDml(PlanDraft d)
+    {
+        ModelConfig c = d.C;
+        PlanOptions o = d.O;
+        HardwareInfo hw = d.Hw;
+        if (d.Count == 0)
+        {
+            d.DmlRows = 0;
+            d.DmlBytes = 0;
+            d.DmlNote ??= "no GPU layers";
+            return;
+        }
+        if (d.DmlNote is not null || o.Tuning.DmlAttention != DmlAttentionMode.Auto)
+        {
+            return;
+        }
+        ExpertChoice experts = d.Experts;
+        DecodeEstimate? cacheBase = null;
+        foreach (int rows in DmlRowLadder)
+        {
+            ulong reserve = DmlAttentionReserve(c, hw, rows, o.ContextSize);
+            if (d.Used + reserve > d.Available)
+            {
+                continue;
+            }
+            ExpertChoice with;
+            try
+            {
+                with = Experts(d.Inv, o, d.Count, d.Available, d.Used + reserve);
+            }
+            catch (OutOfVideoMemoryException)
+            {
+                continue;
+            }
+            if (with.Mode != experts.Mode)
+            {
+                continue;
+            }
+            if (experts.Mode == ExpertMode.Cache)
+            {
+                double ram = PlanHostTier(d.Inv, hw, o, d.Count, d.HeadOnGpu, experts.Mode,
+                    experts.VramBytes).RamExpertBytes;
+                cacheBase ??= Estimate(d.Inv, hw.Cost, d.Count, d.HeadOnGpu, experts.Mode, experts.Slots,
+                    o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                DecodeEstimate smaller = Estimate(d.Inv, hw.Cost, d.Count, d.HeadOnGpu, with.Mode, with.Slots,
+                    o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                if (with.Slots < MinSlots(c) ||
+                    smaller.TokensPerSecond < (1 - DmlCacheTolerance) * cacheBase.Value.TokensPerSecond)
+                {
+                    continue;
+                }
+            }
+            d.DmlRows = rows;
+            d.DmlBytes = reserve;
+            d.Used += reserve;
+            d.Experts = with;
+            break;
+        }
+        if (d.DmlRows == 0)
+        {
+            d.DmlNote = $"not enough spare VRAM (needs {DmlAttentionReserve(c, hw, DmlRowLadder[^1], o.ContextSize) >> 20} MiB " +
+                        "at the smallest row cap; weights come first)";
+        }
+    }
+
+    /// <summary>The host tier of the experts not resident in VRAM (RAM arena or page cache, then the SSD) and the
+    /// decode estimate per token. A slot cache keeps the host side to its misses (see <see cref="PlanHostTier"/>);
+    /// a cache the solver chose is only used when it beats computing the experts on the CPU, and the CPU experts keep
+    /// the VRAM slots for prefill (Upload policy).</summary>
+    private static void ChooseExpertMode(PlanDraft d)
+    {
+        ModelInventory inv = d.Inv;
+        HardwareInfo hw = d.Hw;
+        PlanOptions o = d.O;
+        int count = d.Count;
+        bool headOnGpu = d.HeadOnGpu;
+        ExpertChoice experts = d.Experts;
+        d.Mode = experts.Mode;
+        d.Slots = experts.Slots;
+        d.SlotBytes = experts.SlotBytes;
+        d.ExpertVram = experts.VramBytes;
+        d.PrefillSlots = 0;
+
+        d.Tier = PlanHostTier(inv, hw, o, count, headOnGpu, d.Mode, d.Mode == ExpertMode.Cache ? d.ExpertVram : 0);
+        CostModel cost = hw.Cost;
+        d.Est = Estimate(inv, cost, count, headOnGpu, d.Mode, d.Slots, o.Tuning.DecodeMissPolicy, null,
+            d.Tier.RamExpertBytes, o.DecodeKeys);
+        if (d.Mode == ExpertMode.Cache && o.Tuning.ExpertMode is null)
+        {
+            HostTier cpuHost = PlanHostTier(inv, hw, o, count, headOnGpu, ExpertMode.Cpu);
+            DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy,
+                null, cpuHost.RamExpertBytes, o.DecodeKeys);
+            if (cpuExperts.Seconds < d.Est.Seconds)
+            {
+                d.Tier = cpuHost;
+                // Decode computes every expert on the CPU. Prefill keeps the slots (Upload policy): uploading a
+                // batch's experts and running the grouped GEMM beats the CPU by 4x even when every expert misses.
+                d.Mode = ExpertMode.Cpu;
+                d.PrefillSlots = o.Tuning.PrefillMissPolicy == ExpertMissPolicy.Upload ? d.Slots : 0;
+                d.Slots = 0;
+                d.ExpertVram = (ulong)d.PrefillSlots * d.SlotBytes;
+                d.Est = cpuExperts;
+            }
+        }
+        else if (d.Mode == ExpertMode.Cpu && o.Tuning.ExpertMode is ExpertMode.Cpu && count > 0 &&
+                 o.Tuning.PrefillMissPolicy == ExpertMissPolicy.Upload && experts.FitSlots >= MinSlots(d.C))
+        {
+            // experts=cpu: decode computes the experts on the CPU as asked, and prefill gets the VRAM that is
+            // left as slots like the automatic Cpu choice above (prefill-miss=cpu keeps prefill on the CPU too).
+            d.PrefillSlots = experts.FitSlots;
+            d.ExpertVram = (ulong)d.PrefillSlots * d.SlotBytes;
+        }
+    }
+
+    /// <summary>The plan of the draft, with the CPU-only estimate next to it and the host RAM it reads.</summary>
+    private static PlacementPlan BuildPlan(PlanDraft d)
+    {
+        ModelInventory inv = d.Inv;
+        ModelConfig c = d.C;
+        HardwareInfo hw = d.Hw;
+        PlanOptions o = d.O;
+        CostModel cost = hw.Cost;
+        int count = d.Count, layers = d.Layers, slots = d.Slots;
+        bool headOnGpu = d.HeadOnGpu;
+        ExpertMode mode = d.Mode;
+        HostTier tier = d.Tier;
+        DecodeEstimate est = d.Est;
+
+        // CPU only: every expert on the host, with the RAM the same source would have.
+        HostTier cpuTier = PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
+        DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null,
+            cpuTier.RamExpertBytes, o.DecodeKeys);
+        // The chosen side's estimate with an empty and a full cache, for the plan's report.
+        double At(int keys) => AtHit(keys, null);
+        double AtHit(int keys, double? hit) => count > 0
+            ? Estimate(inv, cost, count, headOnGpu, mode, slots, o.Tuning.DecodeMissPolicy, null, tier.RamExpertBytes,
+                keys, hit).TokensPerSecond
+            : Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null, cpuTier.RamExpertBytes,
+                keys).TokensPerSecond;
+
+        ulong ramBytes = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes);
+        for (int i = 0; i < layers; i++)
+        {
+            ulong allExperts = (ulong)c.ExpertCount * inv.ExpertBytes[i];
+            ramBytes += i < count
+                ? (mode == ExpertMode.Resident ? 0 : allExperts)
+                : inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] + allExperts;
+        }
+
+        return new PlacementPlan
+        {
+            GpuLayers = count,
+            LayerCount = layers,
+            HeadOnGpu = headOnGpu,
+            IsMoe = c.IsMoe,
+            ExpertMode = mode,
+            ExpertSlots = slots,
+            PrefillExpertSlots = d.PrefillSlots,
+            ExpertSlotBytes = d.SlotBytes,
+            WeightBytes = d.Weights,
+            ExpertVramBytes = d.ExpertVram,
+            KvBytes = d.Kv(count),
+            ScratchBytes = count > 0 ? d.Scratch : 0,
+            AvailableBytes = d.Available,
+            VramBound = hw.GpuAvailable ? hw.VramBoundBy : null,
+            RamBytes = ramBytes,
+            PleTableBytes = inv.PleTableBytes,
+            VisionBytes = inv.VisionBytes,
+            Adapter = hw.Adapter,
+            EstimatedHitRate = est.HitRate,
+            VramReadPerToken = est.VramRead,
+            PcieBytesPerToken = est.Pcie,
+            RamReadPerToken = est.RamRead,
+            EstimatedTokensPerSecond = count > 0 ? est.TokensPerSecond : cpuOnly.TokensPerSecond,
+            EstimatedCpuTokensPerSecond = cpuOnly.TokensPerSecond,
+            EstimatedEmptyTokensPerSecond = At(0),
+            EstimatedFullTokensPerSecond = At(o.ContextSize),
+            Speculation = Speculate(o.Speculation, count > 0 ? est.TokensPerSecond : cpuOnly.TokensPerSecond,
+                draftOnGpu: d.MtpBytes > 0),
+            Estimator = new DecodeEstimator(AtHit),
+            CostModel = cost,
+            ExpertSource = count > 0 ? tier.Source : cpuTier.Source,
+            ArenaSlots = count > 0 ? tier.ArenaSlots : cpuTier.ArenaSlots,
+            ArenaSlotBytes = count > 0 ? tier.SlotBytes : cpuTier.SlotBytes,
+            HostExpertBytes = count > 0 ? tier.HostExpertBytes : cpuTier.HostExpertBytes,
+            EstimatedRamHitRate = count > 0 ? est.RamHitRate : cpuOnly.RamHitRate,
+            SsdReadPerToken = count > 0 ? est.SsdRead : cpuOnly.SsdRead,
+            Notes = new[] { count > 0 ? tier.Note : cpuTier.Note, d.StreamNote, RamLimitNote(inv, hw, count, headOnGpu) }
+                .OfType<string>().ToArray(),
+            DmlAttentionRows = d.DmlRows,
+            DmlAttentionBytes = d.DmlBytes,
+            DmlAttentionMinKeys = DmlAttentionMinKeys(hw, o),
+            DmlAttentionNote = d.DmlRows > 0 ? null : d.DmlNote,
+            StreamBytes = d.StreamBytes,
+            StreamHostBytes = d.StreamHost,
+            StreamCost = d.StreamCost,
+            StreamReason = d.StreamBytes > 0 ? d.StreamReason : null,
+            MaxBatch = d.MaxBatch,
+            ContextSize = o.ContextSize,
+            ContextNote = o.ContextNote,
+            MtpBytes = d.MtpBytes,
+            MtpNote = d.MtpNote,
+            VisionVramBytes = d.VisionBytes,
+            VisionNote = d.VisionNote,
+        };
+    }
+}
