@@ -204,8 +204,9 @@ public sealed partial class Engine : IDisposable
         }
     }
 
-    private Engine(string path, EngineOptions options)
+    private Engine(string path, EngineOptions options, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         Options = options;
         Action<string> log = options.LogSink ?? (s => Console.Error.WriteLine(s));
         File = GgufFile.Open(path);
@@ -228,12 +229,13 @@ public sealed partial class Engine : IDisposable
             _log = log;
             var progress = new LoadReporter(options.LoadProgress);
             progress.Report(LoadStage.Planning, 0.02, "Planning");
-            _build = ModelBuilder.Options.From(options, Config, log) with { Progress = progress };
+            _build = ModelBuilder.Options.From(options, Config, log) with { Progress = progress, Cancellation = ct };
             string? mmproj = ResolveMmproj(path, options, Template, Config, log);
             _build = WithVision(_build, mmproj, options);
             Threads = _build.Threads;
 
             (Model, Placement) = BuildModel(options.Device, GpuFallback.Auto);
+            _build = _build with { Cancellation = default }; // rebuilds after the load are not the load's to cancel
             if (options.Tuning.MemoryRebuild && Placement is not null && Model.Memory is { } governor)
             {
                 _rebuild = new Memory.LayerRebuildMonitor(governor.Policy);
@@ -243,6 +245,7 @@ public sealed partial class Engine : IDisposable
             Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
             if (mmproj is not null)
             {
+                ct.ThrowIfCancellationRequested();
                 progress.Report(LoadStage.Vision, 0.95, "Loading the vision encoder");
             }
             LoadVision(mmproj);
@@ -316,7 +319,12 @@ public sealed partial class Engine : IDisposable
         return (model, placement);
     }
 
-    public static Engine Load(string path, EngineOptions? options = null) => new(path, options ?? new EngineOptions());
+    /// <summary>Loads a model: reads the GGUF and its tokenizer, plans the placement, builds the layers and uploads the
+    /// GPU layers' weights, then loads the vision encoder. Synchronous; <paramref name="ct"/> cancels it between layers,
+    /// between upload chunks and between the steps, releasing everything loaded so far (VRAM, the host expert arena,
+    /// the mapping of the file) before <see cref="OperationCanceledException"/> is thrown.</summary>
+    public static Engine Load(string path, EngineOptions? options = null, CancellationToken ct = default) =>
+        new(path, options ?? new EngineOptions(), ct);
 
     /// <summary>The placement <see cref="Load"/> would use, without loading weights: the same option mapping, backend
     /// choice, device probe (after the VRAM hog) and solver call. With GPU layers this is the GPU plan (whose

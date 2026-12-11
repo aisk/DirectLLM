@@ -144,6 +144,7 @@ public sealed unsafe class ExpertUploader : IDisposable
     /// <summary>Records the copy of one expert (its matrices back to back) into <paramref name="destination"/>.</summary>
     public void Upload(GpuBufferRange destination, in ExpertWeights w)
     {
+        _b.Device.UploadCancellation.ThrowIfCancellationRequested();
         ulong bytes = (ulong)w.Bytes;
         GpuBuffer staging = _ring[_next];
         _next = (_next + 1) % _ring.Length;

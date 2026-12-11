@@ -19,7 +19,7 @@ public sealed record EngineHostOptions
 
     /// <summary>Loads a model (tests replace it): the path, the options with the host's log, a token cancelled when
     /// the host is disposed.</summary>
-    public Func<string, EngineOptions, CancellationToken, Engine> Load { get; init; } = (path, options, _) => Runtime.Engine.Load(path, options);
+    public Func<string, EngineOptions, CancellationToken, Engine> Load { get; init; } = (path, options, ct) => Runtime.Engine.Load(path, options, ct);
 
     /// <summary>Calibrates before the first load on this machine (<see cref="AutoCalibration.Ensure"/>; tests replace
     /// it). Returns whether it measured.</summary>
