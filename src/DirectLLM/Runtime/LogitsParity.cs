@@ -143,6 +143,12 @@ public static class LogitsParity
         {
             s.Clear();
             int[] tokens = reference.Tokens.AsSpan(c * reference.NCtx, reference.NCtx).ToArray();
+            // llama-perplexity saves the text's tokens but evaluates each chunk with its first token replaced by BOS
+            // when the vocabulary adds one (Llama 3).
+            if (engine.Tokenizer.AddBos && engine.Tokenizer.BosId >= 0)
+            {
+                tokens[0] = engine.Tokenizer.BosId;
+            }
             float[] logits = s.EvalAll(tokens);
             for (int j = 0; j < reference.PositionsPerChunk; j++)
             {
