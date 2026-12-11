@@ -159,17 +159,17 @@ public sealed class OutputFilter
     }
 }
 
-/// <summary>Runs one request on the worker's session: generation, then the think split, tool calls and stop strings.
+/// <summary>Runs one request on the worker's session (its <see cref="ITokenGenerator"/>): generation, then the think split, tool calls and stop strings.
 /// A forced tool call (tool_choice required or named) runs in two steps: the reply up to the end of its think block,
 /// then, from the same tokens plus the forced opening of a call (the cached prefix is reused), the rest.</summary>
 internal static class GenerationRunner
 {
-    public static async Task<GenerationResult> RunAsync(Session session, GenerationRequest req, Func<TextDelta, ValueTask> onDelta,
+    public static async Task<GenerationResult> RunAsync(ITokenGenerator generator, GenerationRequest req, Func<TextDelta, ValueTask> onDelta,
         CancellationToken ct)
     {
         if (!req.CachePrompt)
         {
-            session.Clear();
+            generator.Clear();
         }
         ToolCallParser? parser = req.Tools is { } t ? new ToolCallParser(t.Syntax, t.Schemas, t.Parallel) : null;
         var filter = new OutputFilter(req.Stop, req.ParseThinking, req.StartInReasoning, parser);
@@ -188,7 +188,7 @@ internal static class GenerationRunner
             }
         }
 
-        BpeTokenizer tok = session.Engine.Tokenizer;
+        BpeTokenizer tok = generator.Tokenizer;
         int thinkOpen = tok.Find("<think>") ?? -1, thinkClose = tok.Find("</think>") ?? -1, callOpen = tok.Find(ToolCallParser.OpenTag) ?? -1;
         // The think and tool call tags are control tokens in Qwen4's vocabulary: render them, but no other control token.
         var render = new HashSet<int>(ChatTemplate.Tags.Select(tag => tok.Find(tag) ?? -1).Where(id => id >= 0));
@@ -211,7 +211,7 @@ internal static class GenerationRunner
             // Step 1: until the think block closes (or the model starts a call by itself, or ends).
             var generated = new List<int>();
             bool inject = false, afterThink = false, calling = false;
-            await foreach (TokenPiece piece in session.GenerateAsync(WithMedia(prompt, req), req.Sampling, options, ct).ConfigureAwait(false))
+            await foreach (TokenPiece piece in generator.GenerateAsync(WithMedia(prompt, req), req.Sampling, options, ct).ConfigureAwait(false))
             {
                 if (calling)
                 {
@@ -245,7 +245,7 @@ internal static class GenerationRunner
                     break;
                 }
             }
-            first = session.LastStats;
+            first = generator.LastStats;
             if (!inject)
             {
                 // The reply ended, hit the token limit or started a call by itself before a call could be forced.
@@ -257,7 +257,7 @@ internal static class GenerationRunner
             options = options with { MaxTokens = Math.Max(1, req.MaxTokens - generated.Count) };
         }
 
-        await foreach (TokenPiece piece in session.GenerateAsync(WithMedia(prompt, req), req.Sampling, options, ct).ConfigureAwait(false))
+        await foreach (TokenPiece piece in generator.GenerateAsync(WithMedia(prompt, req), req.Sampling, options, ct).ConfigureAwait(false))
         {
             await Deliver(filter.Push(piece.Text)).ConfigureAwait(false);
             if (filter.Stopped)
@@ -265,7 +265,7 @@ internal static class GenerationRunner
                 break;
             }
         }
-        return await Finish(filter, Deliver, content, reasoning, session.LastStats, first).ConfigureAwait(false);
+        return await Finish(filter, Deliver, content, reasoning, generator.LastStats, first).ConfigureAwait(false);
     }
 
     private static async Task<GenerationResult> Finish(OutputFilter filter, Func<List<TextDelta>, ValueTask> deliver, StringBuilder content,

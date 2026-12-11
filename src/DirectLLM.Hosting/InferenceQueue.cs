@@ -121,24 +121,35 @@ public sealed class InferenceQueue<TState> : IAsyncDisposable
             await job.Registration.DisposeAsync().ConfigureAwait(false);
             Volatile.Write(ref _busy, 1);
             job.Started.TrySetResult();
+            Exception? error = null;
+            CancellationToken? cancelled = null;
             try
             {
                 job.Ct.ThrowIfCancellationRequested();
                 await job.Work(_state, job.Ct).ConfigureAwait(false);
-                job.Done.TrySetResult();
             }
             catch (OperationCanceledException e) when (job.Ct.IsCancellationRequested)
             {
-                job.Done.TrySetCanceled(e.CancellationToken);
+                cancelled = e.CancellationToken;
             }
             catch (Exception e)
             {
-                job.Done.TrySetException(e);
+                error = e;
             }
-            finally
+            // The slot is free before the job's end is reported, so a caller that awaited it can queue the next job.
+            Volatile.Write(ref _busy, 0);
+            Interlocked.Decrement(ref _admitted);
+            if (cancelled is { } token)
             {
-                Volatile.Write(ref _busy, 0);
-                Interlocked.Decrement(ref _admitted);
+                job.Done.TrySetCanceled(token);
+            }
+            else if (error is not null)
+            {
+                job.Done.TrySetException(error);
+            }
+            else
+            {
+                job.Done.TrySetResult();
             }
         }
     }

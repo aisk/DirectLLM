@@ -250,12 +250,13 @@ public class InferenceQueueTests
         using var cts2 = new CancellationTokenSource();
         Assert.True(q.TryEnqueue(async (l, ct) => { await gate.Task; l.Add(1); }, default, out Task t1));
         Assert.True(q.TryEnqueue((l, ct) => { l.Add(2); return Task.CompletedTask; }, cts.Token, out Task t2));
-        Assert.True(q.TryEnqueue(async (l, ct) => { await Task.Delay(Timeout.Infinite, ct); }, cts2.Token, out Task t3));
+        Assert.True(q.TryEnqueue(async (l, ct) => { await Task.Delay(Timeout.Infinite, ct); }, cts2.Token, out Task t3, out Task s3));
         cts.Cancel();
         gate.SetResult();
         await t1;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => t2);
-        cts2.CancelAfter(50);
+        await s3; // running: the cancellation reaches the job itself
+        cts2.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => t3);
         Assert.Equal([1], log);
     }
@@ -299,13 +300,9 @@ public class InferenceQueueTests
         Assert.False(q.TryEnqueue((_, ct) => Task.CompletedTask, default, out _));
         gate.SetResult();
         await t1;
-        // The worker frees the slot right after completing the job, on its own thread; the deadline guards against
-        // a hang only (on a busy machine the thread pool can wait seconds for a core).
-        var deadline = DateTime.UtcNow.AddSeconds(60);
-        while (q.IsFull && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(10);
-        }
+        // The slot is free before the job's completion is reported.
+        Assert.False(q.IsFull);
+        Assert.False(q.Busy);
         Assert.True(q.TryEnqueue((_, ct) => Task.CompletedTask, default, out Task t2));
         await t2;
     }

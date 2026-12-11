@@ -2,16 +2,15 @@ using System.Net;
 using System.Text.Json.Nodes;
 using DirectLLM.Hosting;
 using DirectLLM.Runtime;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.TestHost;
+using DirectLLM.Server.Tests.Fakes;
 using static DirectLLM.Server.Tests.ApiTestSupport;
 
 namespace DirectLLM.Server.Tests;
 
-/// <summary>Loading on demand (<see cref="LazyEngineSource"/>): /health and /v1/models answer without loading, the
-/// first request that needs the model loads it once, and no model or a failed load is a 503 with its code. The
-/// loader is a fake except in the last test.</summary>
+/// <summary>Loading on demand (<see cref="LazyEngineSource"/>, <c>dllm serve --load-on-demand</c>): /health and
+/// /v1/models answer without loading and report each state (unloaded, loading, ready, failed, no model), the first
+/// request that needs the model loads it once, and no model or a failed load is a 503 with its code. The loaders are
+/// fakes, or load the tiny model behind a gate.</summary>
 public class LazyLoadingServerTests
 {
     private static readonly object Chat = new
@@ -20,21 +19,13 @@ public class LazyLoadingServerTests
         max_tokens = 10, temperature = 0, enable_thinking = false,
     };
 
-    private static async Task<T> WithServer<T>(IEngineSource source, Func<HttpClient, Task<T>> run)
+    private static readonly Dictionary<string, object?> StreamChat = new()
     {
-        var server = new DirectLlmServer(source, new DirectLlmServerOptions { Log = null, ModelAlias = null });
-        WebApplication app = server.Build(b => b.WebHost.UseTestServer());
-        await app.StartAsync();
-        try
-        {
-            return await run(app.GetTestClient());
-        }
-        finally
-        {
-            await app.DisposeAsync();
-            await server.DisposeAsync();
-        }
-    }
+        ["messages"] = new[] { new { role = "user", content = "What is the capital of France? One word." } },
+        ["max_tokens"] = 10, ["temperature"] = 0, ["enable_thinking"] = false, ["stream"] = true,
+    };
+
+    private static CancellationTokenSource Guard() => new(TimeSpan.FromSeconds(60));
 
     [Fact]
     public async Task HealthAndModelsNeverLoad()
@@ -45,21 +36,18 @@ public class LazyLoadingServerTests
             loads++;
             throw new InvalidOperationException("must not load");
         });
-        await WithServer(source, async client =>
+        await using FakeServer fx = await FakeServer.StartAsync(source);
+        for (int i = 0; i < 3; i++)
         {
-            for (int i = 0; i < 3; i++)
-            {
-                JsonNode health = JsonNode.Parse(await client.GetStringAsync("/health"))!;
-                Assert.Equal("unloaded", (string?)health["status"]);
-                Assert.Equal("my-model", (string?)health["model"]);
-                Assert.Null(health["memory"]);
-                Assert.Null(health["device"]);
-                JsonNode models = JsonNode.Parse(await client.GetStringAsync("/v1/models"))!;
-                Assert.Equal("my-model", (string?)models["data"]![0]!["id"]);
-                Assert.Null(models["data"]![0]!["meta"]);
-            }
-            return 0;
-        });
+            JsonNode health = await Health(fx.Client);
+            Assert.Equal("unloaded", (string?)health["status"]);
+            Assert.Equal("my-model", (string?)health["model"]);
+            Assert.Null(health["memory"]);
+            Assert.Null(health["device"]);
+            JsonNode models = JsonNode.Parse(await fx.Client.GetStringAsync("/v1/models"))!;
+            Assert.Equal("my-model", (string?)models["data"]![0]!["id"]);
+            Assert.Null(models["data"]![0]!["meta"]);
+        }
         Assert.Equal(0, loads);
         Assert.Equal(EngineState.Unloaded, source.State);
     }
@@ -68,25 +56,36 @@ public class LazyLoadingServerTests
     public async Task NoModelIs503NoModel()
     {
         using var source = new LazyEngineSource(null, null);
-        await WithServer(source, async client =>
+        await using FakeServer fx = await FakeServer.StartAsync(source);
+        JsonNode health = await Health(fx.Client);
+        Assert.Equal("no_model", (string?)health["status"]);
+        Assert.Null(health["model"]);
+        JsonNode models = JsonNode.Parse(await fx.Client.GetStringAsync("/v1/models"))!;
+        Assert.Empty(models["data"]!.AsArray());
+        foreach (string path in new[] { "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/tokenize", "/v1/detokenize" })
         {
-            JsonNode health = JsonNode.Parse(await client.GetStringAsync("/health"))!;
-            Assert.Equal("no_model", (string?)health["status"]);
-            JsonNode models = JsonNode.Parse(await client.GetStringAsync("/v1/models"))!;
-            Assert.Empty(models["data"]!.AsArray());
-            foreach (string path in new[] { "/v1/chat/completions", "/v1/responses", "/v1/tokenize" })
+            object body = path switch
             {
-                object body = path == "/v1/responses" ? new { input = "hi" } : path == "/v1/tokenize" ? new { content = "hi" } : Chat;
-                (HttpStatusCode status, JsonNode error) = await Post(client, path, body);
-                Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
-                Assert.Equal("no_model", (string?)error["error"]!["code"]);
-            }
-            (HttpStatusCode s2, JsonNode anthropic) = await Post(client, "/v1/messages",
-                new { max_tokens = 5, messages = new[] { new { role = "user", content = "hi" } } });
-            Assert.Equal(HttpStatusCode.ServiceUnavailable, s2);
-            Assert.Equal("overloaded_error", (string?)anthropic["error"]!["type"]);
-            return 0;
-        });
+                "/v1/responses" => new { input = "hi" },
+                "/v1/tokenize" => new { content = "hi" },
+                "/v1/detokenize" => new { tokens = new[] { 1 } },
+                "/v1/completions" => new { prompt = "hi" },
+                _ => Chat,
+            };
+            (HttpStatusCode status, JsonNode error) = await Post(fx.Client, path, body);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+            Assert.Equal("no_model", (string?)error["error"]!["code"]);
+        }
+        // Streaming too: no headers go out for a request that cannot run.
+        (HttpStatusCode s1, JsonNode e1) = await Post(fx.Client, "/v1/chat/completions", StreamChat);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, s1);
+        Assert.Equal("no_model", (string?)e1["error"]!["code"]);
+        (HttpStatusCode s2, JsonNode anthropic) = await Post(fx.Client, "/v1/messages",
+            new { max_tokens = 5, messages = new[] { new { role = "user", content = "hi" } } });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, s2);
+        Assert.Equal("error", (string?)anthropic["type"]);
+        Assert.Equal("overloaded_error", (string?)anthropic["error"]!["type"]);
+        Assert.Empty(fx.Generator.Calls);
     }
 
     [Fact]
@@ -95,67 +94,98 @@ public class LazyLoadingServerTests
         int loads = 0;
         using var source = new LazyEngineSource("broken", _ =>
         {
-            Interlocked.Increment(ref loads);
-            throw new IOException("the disk is on fire");
-        });
-        await WithServer(source, async client =>
-        {
-            (HttpStatusCode status, JsonNode error) = await Post(client, "/v1/chat/completions", Chat);
-            Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
-            Assert.Equal("model_load_failed", (string?)error["error"]!["code"]);
-            Assert.Contains("the disk is on fire", (string?)error["error"]!["message"]);
-            JsonNode health = JsonNode.Parse(await client.GetStringAsync("/health"))!;
-            Assert.Equal("failed", (string?)health["status"]);
-            Assert.Contains("the disk is on fire", (string?)health["error"]);
-
-            // Streaming: the headers went out while loading, so the failure is an error event.
-            var stream = new Dictionary<string, object?>
+            if (Interlocked.Increment(ref loads) < 4)
             {
-                ["messages"] = new[] { new { role = "user", content = "hi" } }, ["max_tokens"] = 5, ["stream"] = true,
-            };
-            List<SseEvent> events = await PostSse(client, "/v1/chat/completions", stream);
-            Assert.Equal("model_load_failed", (string?)events.Single().Data!["error"]!["code"]);
-            return 0;
+                throw new IOException("the disk is on fire");
+            }
+            return TinyModel.LoadQwen3();
         });
-        Assert.Equal(2, loads);
+        await using FakeServer fx = await FakeServer.StartAsync(source);
+        (HttpStatusCode status, JsonNode error) = await Post(fx.Client, "/v1/chat/completions", Chat);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        Assert.Equal("model_load_failed", (string?)error["error"]!["code"]);
+        Assert.Contains("the disk is on fire", (string?)error["error"]!["message"]);
+        JsonNode health = await Health(fx.Client);
+        Assert.Equal("failed", (string?)health["status"]);
+        Assert.Contains("the disk is on fire", (string?)health["error"]);
+
+        // Streaming: the headers went out while loading, so the failure is an error event.
+        List<SseEvent> events = await PostSse(fx.Client, "/v1/chat/completions", StreamChat);
+        Assert.Equal("model_load_failed", (string?)events.Single().Data!["error"]!["code"]);
+        // An Anthropic stream gets Anthropic's error event.
+        var messages = new Dictionary<string, object?> { ["max_tokens"] = 10, ["messages"] = new[] { new { role = "user", content = "hi" } } };
+        events = await PostSse(fx.Client, "/v1/messages", new Dictionary<string, object?>(messages) { ["stream"] = true });
+        SseEvent failed = events.Single();
+        Assert.Equal("error", failed.Name);
+        Assert.Equal("overloaded_error", (string?)failed.Data!["error"]!["type"]);
+
+        // The fourth load succeeds: the model is ready and the failure is gone.
+        fx.Generator.Reply = _ => "Paris.";
+        JsonNode anthropic = await PostOk(fx.Client, "/v1/messages", messages);
+        Assert.Equal("Paris.", (string?)anthropic["content"]![0]!["text"]);
+        health = await Health(fx.Client);
+        Assert.Equal("ok", (string?)health["status"]);
+        Assert.Null(health["error"]);
+        Assert.Equal(4, loads);
+        Assert.Equal(1, source.Loads);
     }
 
-    /// <summary>A real model behind the lazy source: nothing loads until the first generation, concurrent first
-    /// requests share one load, and then the server runs as usual.</summary>
-    [SkippableFact]
-    [Trait("Category", "Model")]
-    public async Task FirstRequestLoadsOnce()
+    /// <summary>The tiny model behind a lazy source whose load waits at a gate: while loading, /health says so and a
+    /// streaming request gets its headers and keep-alives; concurrent first requests share the one load, a request
+    /// that gives up does not cancel it, and then the server runs as usual.</summary>
+    [Fact]
+    public async Task FirstRequestsShareOneLoad()
     {
-        string path = TestModels.Require(TestModels.Qwen3_06B);
+        using CancellationTokenSource guard = Guard();
         int loads = 0;
-        using var source = new LazyEngineSource(Gguf.GgufFile.ModelName(path), _ =>
+        var loading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var source = new LazyEngineSource("tiny-qwen3", ct =>
         {
             Interlocked.Increment(ref loads);
-            return Engine.Load(path, new EngineOptions
-            {
-                Context = 2048, Device = GpuGate.Available ? ComputeDevice.Gpu : ComputeDevice.Cpu, Log = _ => { },
-            });
+            loading.SetResult();
+            gate.Task.Wait(ct);
+            return TinyModel.LoadQwen3();
         });
-        await WithServer(source, async client =>
+        await using FakeServer fx = await FakeServer.StartAsync(source, new DirectLlmServerOptions { KeepAliveInterval = TimeSpan.FromMilliseconds(5) });
+        fx.Generator.Reply = _ => "Paris.";
+        Assert.Equal("unloaded", (string?)(await Health(fx.Client))["status"]);
+
+        var (res, reader) = await StartStream(fx.Client, "/v1/chat/completions", StreamChat, guard.Token);
+        await loading.Task.WaitAsync(guard.Token);
+        JsonNode health = await Health(fx.Client);
+        Assert.Equal("loading", (string?)health["status"]);
+        Assert.Null(health["device"]);
+        Assert.Equal(": keep-alive", await NextLine(reader, l => l.Length > 0, guard.Token));
+
+        // A second request queues behind the loading one; a third gives up while waiting, which leaves the load be.
+        Task<JsonNode> whole = PostOk(fx.Client, "/v1/chat/completions", Chat);
+        using (var impatient = CancellationTokenSource.CreateLinkedTokenSource(guard.Token))
         {
-            Assert.Equal("unloaded", (string?)JsonNode.Parse(await client.GetStringAsync("/health"))!["status"]);
-            var stream = new Dictionary<string, object?>
+            var (resGone, _) = await StartStream(fx.Client, "/v1/chat/completions", StreamChat, impatient.Token);
+            impatient.Cancel();
+            resGone.Dispose();
+            await fx.LogLine(l => l.Contains("cancelled by the client")).WaitAsync(guard.Token);
+        }
+        Assert.Equal(EngineState.Loading, source.State);
+
+        gate.SetResult();
+        string content = "";
+        while (await reader.ReadLineAsync(guard.Token) is string line)
+        {
+            if (line.StartsWith("data: {"))
             {
-                ["messages"] = new[] { new { role = "user", content = "What is the capital of France? One word." } },
-                ["max_tokens"] = 10, ["temperature"] = 0, ["enable_thinking"] = false, ["stream"] = true,
-            };
-            Task<List<SseEvent>> streamed = PostSse(client, "/v1/chat/completions", stream);
-            Task<JsonNode> whole = PostOk(client, "/v1/chat/completions", Chat);
-            List<SseEvent> events = await streamed;
-            JsonNode r = await whole;
-            Assert.Null(events[^1].Data); // [DONE]
-            Assert.Contains("Paris", string.Concat(events.SkipLast(1).Select(e => (string?)e.Data!["choices"]?[0]?["delta"]?["content"])));
-            Assert.Contains("Paris", (string?)r["choices"]![0]!["message"]!["content"]);
-            JsonNode health = JsonNode.Parse(await client.GetStringAsync("/health"))!;
-            Assert.Equal("ok", (string?)health["status"]);
-            Assert.Equal(2048, (int)JsonNode.Parse(await client.GetStringAsync("/v1/models"))!["data"]![0]!["meta"]!["n_ctx"]!);
-            return 0;
-        });
+                content += (string?)JsonNode.Parse(line[6..])!["choices"]?[0]?["delta"]?["content"];
+            }
+        }
+        res.Dispose();
+        Assert.Equal("Paris.", content);
+        Assert.Equal("Paris.", (string?)(await whole.WaitAsync(guard.Token))["choices"]![0]!["message"]!["content"]);
+        health = await Health(fx.Client);
+        Assert.Equal("ok", (string?)health["status"]);
+        Assert.StartsWith("cpu", (string?)health["device"]);
+        Assert.Equal(TinyModel.Context, (int)JsonNode.Parse(await fx.Client.GetStringAsync("/v1/models"))!["data"]![0]!["meta"]!["n_ctx"]!);
         Assert.Equal(1, loads);
+        Assert.Equal(2, fx.Generator.Calls.Count);
     }
 }

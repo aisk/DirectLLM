@@ -3,18 +3,17 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DirectLLM.Runtime;
+using DirectLLM.Server.Tests.Fakes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 
 namespace DirectLLM.Server.Tests;
 
-/// <summary>Tool calling end to end: Qwen3 0.6B (JSON calls) through the shared server, greedy, with a forced
-/// tool_choice so the call does not depend on the model's judgement; and the tiny Qwen4 (XML calls, random weights)
-/// on the CPU, whose forced call the random output breaks off.</summary>
-[Collection("server")]
-[Trait("Category", "Model")]
-public class ToolCallServerTests(ServerFixture fx)
+/// <summary>Tool calling on /v1/chat/completions with scripted replies: Qwen3's JSON calls and Qwen3.5's XML calls
+/// (the tiny model with each template), calls the model makes by itself, forced calls (tool_choice named or required,
+/// before or after the think block), parallel calls, a tool result round and tool_choice none.</summary>
+public class ToolCallServerTests
 {
     internal static readonly object[] Tools =
     [
@@ -35,28 +34,29 @@ public class ToolCallServerTests(ServerFixture fx)
         },
     ];
 
-    private HttpClient Client
-    {
-        get
-        {
-            TestModels.Require(ServerFixture.ModelPath);
-            return fx.Client!;
-        }
-    }
+    private const string JsonCall = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>";
+
+    private const string XmlCall = "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>";
 
     internal static StringContent Json(object body) => new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
 
-    internal static Dictionary<string, object?> Request(object toolChoice, bool think, int maxTokens, bool stream = false) => new()
+    internal static Dictionary<string, object?> Request(object? toolChoice, bool think, int maxTokens, bool stream = false)
     {
-        ["messages"] = new object[] { new { role = "user", content = "What is the weather in Paris?" } },
-        ["tools"] = Tools,
-        ["tool_choice"] = toolChoice,
-        ["temperature"] = 0,
-        ["max_tokens"] = maxTokens,
-        ["enable_thinking"] = think,
-        ["stream"] = stream,
-        ["cache_prompt"] = false,
-    };
+        var body = new Dictionary<string, object?>
+        {
+            ["messages"] = new object[] { new { role = "user", content = "What is the weather in Paris?" } },
+            ["tools"] = Tools,
+            ["temperature"] = 0,
+            ["max_tokens"] = maxTokens,
+            ["enable_thinking"] = think,
+            ["stream"] = stream,
+        };
+        if (toolChoice is not null)
+        {
+            body["tool_choice"] = toolChoice;
+        }
+        return body;
+    }
 
     internal static async Task<JsonNode> PostOk(HttpClient client, object body)
     {
@@ -107,48 +107,126 @@ public class ToolCallServerTests(ServerFixture fx)
         return (content.ToString(), reasoning.ToString(), calls, finish);
     }
 
-    private static void AssertWeatherCall(JsonNode message, string finish)
+    private static void AssertWeatherCall(JsonNode choice)
     {
-        Assert.Equal("tool_calls", finish);
-        JsonNode call = message["tool_calls"]![0]!;
+        Assert.Equal("tool_calls", (string?)choice["finish_reason"]);
+        JsonNode call = choice["message"]!["tool_calls"]![0]!;
         Assert.StartsWith("call_", (string)call["id"]!);
         Assert.Equal("function", (string?)call["type"]);
         Assert.Equal("get_weather", (string?)call["function"]!["name"]);
         JsonNode args = JsonNode.Parse((string)call["function"]!["arguments"]!)!;
-        Assert.Contains("Paris", (string?)args["city"]);
+        Assert.Equal("Paris", (string?)args["city"]);
     }
 
-    [SkippableFact]
-    public async Task NamedToolChoiceWithoutThinking()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheModelCallsByItself(bool xml)
     {
-        object choice = new { type = "function", function = new { name = "get_weather" } };
-        JsonNode r = await PostOk(Client, Request(choice, think: false, maxTokens: 60));
+        await using FakeServer fx = await FakeServer.StartAsync(engine: xml ? TinyModel.Qwen35Flavour : TinyModel.Qwen3);
+        fx.Generator.Reply = _ => "Let me check.\n\n" + (xml ? XmlCall : JsonCall);
+        JsonNode r = await PostOk(fx.Client, Request(null, think: false, maxTokens: 100));
         JsonNode c = r["choices"]![0]!;
-        AssertWeatherCall(c["message"]!, (string)c["finish_reason"]!);
+        AssertWeatherCall(c);
+        Assert.Equal("Let me check.", ((string?)c["message"]!["content"])?.Trim());
+        // The tools are offered in the system turn; nothing is forced.
+        GenerateCall call = Assert.Single(fx.Generator.Calls);
+        Assert.StartsWith("<|im_start|>system\n", call.PromptText);
+        Assert.Contains("get_weather", call.PromptText);
+        Assert.EndsWith("<|im_start|>assistant\n<think>\n\n</think>\n\n", call.PromptText);
+
+        var s = await Stream(fx.Client, Request(null, think: false, maxTokens: 100, stream: true));
+        Assert.Equal("tool_calls", s.Finish);
+        JsonNode whole = c["message"]!["tool_calls"]![0]!;
+        Assert.Equal([((string)whole["function"]!["name"]!, (string)whole["function"]!["arguments"]!)], s.Calls.Select(x => (x.Name, x.Args)));
+        Assert.Equal((string?)c["message"]!["content"], s.Content);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NamedToolChoiceWithoutThinking(bool xml)
+    {
+        await using FakeServer fx = await FakeServer.StartAsync(engine: xml ? TinyModel.Qwen35Flavour : TinyModel.Qwen3);
+        fx.Generator.Reply = _ => xml ? XmlCall : JsonCall;
+        object choice = new { type = "function", function = new { name = "get_weather" } };
+        JsonNode r = await PostOk(fx.Client, Request(choice, think: false, maxTokens: 60));
+        JsonNode c = r["choices"]![0]!;
+        AssertWeatherCall(c);
+        // The call's opening is part of the prompt.
+        GenerateCall call = Assert.Single(fx.Generator.Calls);
+        Assert.EndsWith(xml ? "<tool_call>\n<function=get_weather>\n" : "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": ", call.PromptText);
 
         // Streaming gives the same call as tool_calls deltas.
-        var s = await Stream(Client, Request(choice, think: false, maxTokens: 60, stream: true));
+        var s = await Stream(fx.Client, Request(choice, think: false, maxTokens: 60, stream: true));
         Assert.Equal("tool_calls", s.Finish);
-        JsonNode call = c["message"]!["tool_calls"]![0]!;
-        Assert.Equal([((string)call["function"]!["name"]!, (string)call["function"]!["arguments"]!)], s.Calls.Select(x => (x.Name, x.Args)));
+        JsonNode whole = c["message"]!["tool_calls"]![0]!;
+        Assert.Equal([((string)whole["function"]!["name"]!, (string)whole["function"]!["arguments"]!)], s.Calls.Select(x => (x.Name, x.Args)));
         Assert.Equal((string?)c["message"]!["content"] ?? "", s.Content);
     }
 
-    /// <summary>With thinking on the call is forced after the think block: the reasoning stays separate.</summary>
-    [SkippableFact]
-    public async Task RequiredToolChoiceAfterThinking()
+    /// <summary>With thinking on, the call is forced after the think block: the reply runs until the block closes, then
+    /// again from the same tokens plus the call's opening; the reasoning stays separate.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequiredToolChoiceAfterThinking(bool xml)
     {
-        JsonNode r = await PostOk(Client, Request("required", think: true, maxTokens: 1200));
+        await using FakeServer fx = await FakeServer.StartAsync(engine: xml ? TinyModel.Qwen35Flavour : TinyModel.Qwen3);
+        fx.Generator.Reply = _ => "<think>\nI should look the weather up.\n</think>\n\n" + (xml ? XmlCall : JsonCall);
+        JsonNode r = await PostOk(fx.Client, Request("required", think: true, maxTokens: 300));
         JsonNode c = r["choices"]![0]!;
-        Assert.False(string.IsNullOrWhiteSpace((string?)c["message"]!["reasoning_content"]));
+        Assert.Equal("I should look the weather up.", (string?)c["message"]!["reasoning_content"]);
         Assert.DoesNotContain("<tool_call>", (string?)c["message"]!["content"] ?? "");
-        AssertWeatherCall(c["message"]!, (string)c["finish_reason"]!);
+        AssertWeatherCall(c);
+        GenerateCall[] calls = [.. fx.Generator.Calls];
+        Assert.Equal(2, calls.Length);
+        Assert.Equal(calls[0].Prompt, calls[1].Prompt.Take(calls[0].Prompt.Count));
+        Assert.EndsWith("I should look the weather up.\n</think>\n\n<tool_call>\n", calls[1].PromptText);
+        // The second step's limit is what the first left, and the usage counts both ("\n\n" and "<tool_call>\n" are
+        // two tokens each).
+        int thought = calls[1].Prompt.Count - calls[0].Prompt.Count - 4;
+        Assert.Equal(300 - thought, calls[1].Options.MaxTokens);
+        Assert.Equal(thought + fx.Generator.LastStats.GeneratedTokens, (int)r["usage"]!["completion_tokens"]!);
+    }
+
+    /// <summary>A forced call where the reply ends before the think block closes: nothing is forced.</summary>
+    [Fact]
+    public async Task ForcedCallNotReachedWhenTheReplyStopsWhileThinking()
+    {
+        await using FakeServer fx = await FakeServer.StartAsync();
+        fx.Generator.Reply = _ => "<think>\nHmm, the weather";
+        JsonNode r = await PostOk(fx.Client, Request("required", think: true, maxTokens: 8));
+        JsonNode c = r["choices"]![0]!;
+        Assert.Equal("length", (string?)c["finish_reason"]);
+        Assert.Null(c["message"]!["tool_calls"]);
+        Assert.Single(fx.Generator.Calls);
+    }
+
+    [Fact]
+    public async Task ParallelCallsAndParallelToolCallsFalse()
+    {
+        await using FakeServer fx = await FakeServer.StartAsync();
+        string other = JsonCall.Replace("Paris", "Rome");
+        fx.Generator.Reply = _ => JsonCall + "\n" + other;
+        JsonNode r = await PostOk(fx.Client, Request(null, think: false, maxTokens: 200));
+        JsonArray calls = r["choices"]![0]!["message"]!["tool_calls"]!.AsArray();
+        Assert.Equal(["Paris", "Rome"], calls.Select(c => (string?)JsonNode.Parse((string)c!["function"]!["arguments"]!)!["city"]));
+        Assert.Equal(2, calls.Select(c => (string?)c!["id"]).Distinct().Count());
+
+        Dictionary<string, object?> single = Request(null, think: false, maxTokens: 200);
+        single["parallel_tool_calls"] = false;
+        r = await PostOk(fx.Client, single);
+        Assert.Single(r["choices"]![0]!["message"]!["tool_calls"]!.AsArray());
+        Assert.Equal("tool_calls", (string?)r["choices"]![0]!["finish_reason"]);
     }
 
     /// <summary>A whole round: the call and its result go back in the history, the model answers in text.</summary>
-    [SkippableFact]
-    public async Task ToolResultRound()
+    [Fact]
+    public async Task ToolResultRoundAndToolChoiceNone()
     {
+        await using FakeServer fx = await FakeServer.StartAsync();
+        fx.Generator.Reply = _ => "It is 21 degrees and sunny in Paris.";
         var body = new Dictionary<string, object?>
         {
             ["messages"] = new object[]
@@ -162,26 +240,32 @@ public class ToolCallServerTests(ServerFixture fx)
                 new { role = "tool", tool_call_id = "call_abc", content = "{\"temperature\": 21, \"sky\": \"sunny\"}" },
             },
             ["tools"] = Tools,
-            ["temperature"] = 0,
             ["max_tokens"] = 60,
             ["enable_thinking"] = false,
-            ["cache_prompt"] = false,
         };
-        JsonNode r = await PostOk(Client, body);
+        JsonNode r = await PostOk(fx.Client, body);
         JsonNode c = r["choices"]![0]!;
         Assert.Equal("stop", (string?)c["finish_reason"]);
         Assert.Null(c["message"]!["tool_calls"]);
-        Assert.Contains("21", (string)c["message"]!["content"]!);
+        Assert.Equal("It is 21 degrees and sunny in Paris.", (string?)c["message"]!["content"]);
+        string prompt = fx.Generator.Calls.Last().PromptText;
+        Assert.Contains(JsonCall, prompt);
+        Assert.Contains("<tool_response>\n{\"temperature\": 21, \"sky\": \"sunny\"}\n</tool_response>", prompt);
 
-        // tool_choice none: the tools are not offered and nothing is parsed.
+        // tool_choice none: the tools are not offered and a call in the reply is plain text.
+        fx.Generator.Reply = _ => JsonCall;
         body["tool_choice"] = "none";
-        r = await PostOk(Client, body);
+        r = await PostOk(fx.Client, body);
         Assert.Equal("stop", (string?)r["choices"]![0]!["finish_reason"]);
+        Assert.Null(r["choices"]![0]!["message"]!["tool_calls"]);
+        Assert.Equal(JsonCall, (string?)r["choices"]![0]!["message"]!["content"]);
+        Assert.DoesNotContain("Get the current weather", fx.Generator.Calls.Last().PromptText);
     }
 }
 
-/// <summary>The tiny Qwen4 (random weights) behind a server on the CPU: the XML call syntax, the control-token think
-/// and tool call tags rendered for the parsers, the reasoning effort, and a forced call followed by stray text.</summary>
+/// <summary>The tiny Qwen4 (random weights, generated by tools\gen-test-models.ps1) behind a server on the CPU: the
+/// XML call syntax, the control-token think and tool call tags rendered for the parsers, the reasoning effort, and a
+/// forced call followed by stray text.</summary>
 [Trait("Category", "Model")]
 public sealed class Qwen4ToolCallServerTests : IAsyncLifetime
 {
@@ -232,6 +316,7 @@ public sealed class Qwen4ToolCallServerTests : IAsyncLifetime
         Dictionary<string, object?> body = ToolCallServerTests.Request(choice, think: false, maxTokens: 8);
         body.Remove("enable_thinking");
         body["reasoning_effort"] = "off";
+        body["cache_prompt"] = false;
         JsonNode r = await ToolCallServerTests.PostOk(Client, body);
         JsonNode c = r["choices"]![0]!;
         // Random weights write text where a parameter should start: the call ends there with the arguments it has

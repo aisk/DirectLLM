@@ -129,22 +129,22 @@ public class ImagePartTests
 }
 
 /// <summary>A model without a vision encoder refuses images.</summary>
-[Collection("server")]
-[Trait("Category", "Model")]
-public class TextOnlyImageServerTests(ServerFixture fx)
+public class TextOnlyImageServerTests
 {
-    [SkippableFact]
+    [Fact]
     public async Task ImagesAre400sWithoutAVisionEncoder()
     {
-        TestModels.Require(ServerFixture.ModelPath);
+        await using Fakes.FakeServer fx = await Fakes.FakeServer.StartAsync();
         string url = "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(TestModels.DataFile("vision_hello.png")));
-        (HttpStatusCode status, JsonNode body) = await Post(fx.Client!, "/v1/chat/completions", new
+        (HttpStatusCode status, JsonNode body) = await Post(fx.Client, "/v1/chat/completions", new
         {
             max_tokens = 4,
             messages = new object[] { new { role = "user", content = new object[] { new { type = "image_url", image_url = new { url } } } } },
         });
         Assert.Equal(HttpStatusCode.BadRequest, status);
+        Assert.Equal("messages", (string?)body["error"]!["param"]);
         Assert.Contains("image", (string?)body["error"]!["message"]);
+        Assert.Empty(fx.Generator.Calls);
     }
 }
 
