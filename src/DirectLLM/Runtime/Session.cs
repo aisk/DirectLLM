@@ -88,7 +88,7 @@ public sealed record GenerationStats
 /// <see cref="Tokens"/> is the cache's token log (<see cref="KvCache.Tokens"/>), so it always matches the cache: a
 /// forward pass that fails or is cancelled part-way keeps the chunks it completed (and their tokens). After device loss (see <see cref="Engine"/>) the cache is recreated and
 /// the token history cleared before the next forward pass, so <see cref="Sync"/> re-prefills the whole prompt.</summary>
-public sealed class Session : IDisposable
+public sealed partial class Session : IDisposable
 {
     private readonly Engine _engine;
     private KvCache _kv;
@@ -437,122 +437,10 @@ public sealed class Session : IDisposable
         _lastLogits = null;
     }
 
-    /// <summary>One speculative decode step after <paramref name="token"/> (sampled, not evaluated yet): the MTP head
-    /// drafts up to <paramref name="depth"/> tokens, one forward pass evaluates the token and the drafts, and the
-    /// sampler walks the rows: a draft it accepts (greedy: the argmax; else speculative sampling, which keeps the
-    /// distribution) is decided and evaluated already; the first one it rejects is replaced by its own sample, and
-    /// after all drafts the last row gives one more. Returns the decided tokens, all accepted by the sampler: the
-    /// cache holds the token and every decided one but the last. The recurrent layers roll the rejected rows back
-    /// through their speculation slots.</summary>
-    private int[] SpeculativeStep(int token, Sampler sampler, int depth, GenerationStats stats, CancellationToken ct)
-    {
-        using (_engine.Gate.Enter())
-        {
-            BeginForward();
-            MtpSpeculator spec = _spec ?? throw new InvalidOperationException("the model has no MTP draft head");
-            _lastLogits = null;
-            if (!_kv.Speculating)
-            {
-                _kv.BeginSpeculation();
-            }
-            int length = _kv.Length;
-            // The verify batch must fit the cache: the token and its drafts.
-            int n = Math.Min(depth, _kv.Capacity - length - 1);
-            int[] drafts = n > 0 ? spec.Draft(token, n, ct) : [];
-            int rows = drafts.Length + 1;
-            int vocab = _engine.Config.VocabSize;
-            _verifyLogits ??= new float[(SpeculativeOptions.MaxDepth + 1) * vocab];
-            Span<int> batch = stackalloc int[rows];
-            batch[0] = token;
-            drafts.CopyTo(batch[1..]);
-            Forward(batch, _verifyLogits.AsSpan(0, rows * vocab), all: true, ct, decode: true);
-
-            var decided = new int[rows];
-            int accepted = 0;
-            while (true)
-            {
-                ReadOnlySpan<float> row = _verifyLogits.AsSpan(accepted * vocab, vocab);
-                if (accepted == drafts.Length)
-                {
-                    decided[accepted] = sampler.Sample(row);
-                    sampler.Accept(decided[accepted]);
-                    break;
-                }
-                int t = sampler.SampleSpeculative(row, drafts[accepted], out bool ok);
-                sampler.Accept(t);
-                decided[accepted] = t;
-                if (!ok)
-                {
-                    break;
-                }
-                accepted++;
-            }
-            stats.SpeculativeSteps++;
-            stats.DraftedTokens += drafts.Length;
-            stats.AcceptedDrafts += accepted;
-            stats.DecodeEvals += accepted + 1;
-            if (accepted < drafts.Length)
-            {
-                int target = length + 1 + accepted;
-                int[] history = _kv.History(target).ToArray();
-                Truncate(target);
-                if (_kv.Length < target)
-                {
-                    // Not restored from a speculation slot (should not happen): replay the missing rows.
-                    Forward(history.AsSpan(_kv.Length), _verifyLogits.AsSpan(0, vocab), all: false, ct, decode: true);
-                }
-            }
-            return decided.AsSpan(0, accepted + 1).ToArray();
-        }
-    }
-
-    /// <summary>Runs the MTP rows plain decode steps left for the draft head (<see cref="MtpSpeculator.CatchUpPending"/>).</summary>
-    private void CatchUpDrafts()
-    {
-        using (_engine.Gate.Enter())
-        {
-            if (!_disposed && _generation == _engine.Generation && _spec is { } spec)
-            {
-                spec.CatchUpPending();
-            }
-        }
-    }
-
-    /// <summary>Stops keeping speculation slots for a plain decode step between speculative ones
-    /// (<see cref="SpeculativeMode.Auto"/>): every evaluated row is decided, so nothing is left to roll back, and a
-    /// recurrent layer would otherwise copy its state into a slot on every plain step. The next speculative step
-    /// starts speculating again.</summary>
-    private void PauseSpeculation()
-    {
-        using (_engine.Gate.Enter())
-        {
-            if (!_disposed && _generation == _engine.Generation)
-            {
-                _kv.EndSpeculation();
-            }
-        }
-    }
-
-    /// <summary>Ends the speculation <see cref="Generate"/> started: the cache drops what a speculative step evaluated
-    /// beyond <paramref name="keep"/> (the length plain decoding would have reached) and its recurrent layers stop
-    /// keeping speculation slots.</summary>
-    private void EndSpeculation(int keep)
-    {
-        using (_engine.Gate.Enter())
-        {
-            if (_disposed || _generation != _engine.Generation || !_kv.Speculating)
-            {
-                return;
-            }
-            if (_kv.Length > keep)
-            {
-                Truncate(keep);
-            }
-            _kv.EndSpeculation();
-        }
-    }
-
-    /// <summary>Generates from a prompt (token ids), streaming text pieces. Synchronous; see <see cref="GenerateAsync"/>.</summary>
+    /// <summary>Generates from a prompt (token ids), streaming text pieces. Synchronous; see <see cref="GenerateAsync"/>.
+    /// The prompt is prefilled (<see cref="Prefill"/>), then each step samples a token (or takes one a speculative
+    /// step decided, <see cref="SpeculativeDecoder"/>), hands it to the reply (<see cref="ReplyTracker"/>: think block,
+    /// grammar, text, stop strings) and evaluates it, until the reply ends.</summary>
     public IEnumerable<TokenPiece> Generate(IReadOnlyList<int> prompt, SamplingOptions sampling, GenerationOptions? options = null,
         CancellationToken ct = default)
     {
@@ -565,69 +453,21 @@ public sealed class Session : IDisposable
         {
             sampler.Accept(t);
         }
-        var detok = new StreamingDetokenizer(tok, options.RenderSpecial, options.RenderTokens);
-        int thinkOpen = tok.Find(_engine.Template.ThinkOpen) ?? -1, thinkClose = tok.Find(_engine.Template.ThinkClose) ?? -1;
-        bool reasoning = false;
-        var text = new System.Text.StringBuilder();
+        var reply = new ReplyTracker(tok, _engine.Template, prompt, options);
 
-        var sw = Stopwatch.StartNew();
-        Model.ExpertStatsSnapshot? experts0 = _engine.ExpertStats;
-        float[] logits = Sync(prompt, out int reused, ct);
-        stats.ReusedTokens = reused;
-        stats.PrefillSeconds = sw.Elapsed.TotalSeconds;
-        Model.ExpertStatsSnapshot? experts1 = _engine.ExpertStats;
-        if (experts0 is { } e0 && experts1 is { } e1)
+        float[] logits = Prefill(prompt, stats, ct, out Model.ExpertStatsSnapshot? experts);
+        LastConstraint = reply.Constraint;
+        if (reply.Constraint is { } constraint)
         {
-            stats.PrefillExperts = e1 - e0;
-        }
-
-        // Thinking already open in the prompt (e.g. a template that opens <think>)?
-        bool closedInPrompt = false;
-        for (int i = prompt.Count - 1; i >= 0; i--)
-        {
-            if (prompt[i] == thinkClose)
-            {
-                closedInPrompt = true;
-                break;
-            }
-            if (prompt[i] == thinkOpen)
-            {
-                reasoning = true;
-                break;
-            }
-            if (i < prompt.Count - 8)
-            {
-                break;
-            }
-        }
-
-        // A grammar constrains the answer, not the reasoning. A reply that may still open its think block (the prompt
-        // neither opened nor closed one) may start with <think>.
-        TokenConstraint? constraint = options.Grammar is { } grammar ? new TokenConstraint(grammar, tok) : null;
-        LastConstraint = constraint;
-        if (constraint != null)
-        {
-            constraint.Active = !reasoning;
-            constraint.ExtraToken = !reasoning && !closedInPrompt ? thinkOpen : -1;
             sampler.Constraint = constraint;
         }
 
-        sw.Restart();
-        // Speculative decoding: a step evaluates the sampled token and the MTP head's drafts in one pass and decides
-        // the tokens after it (the accepted drafts, evaluated already, and one more that is not); they are emitted
-        // one at a time below like sampled ones.
-        int depth = Speculates && constraint == null ? Math.Clamp(options.SpeculativeDepth ?? int.MaxValue, 0, _engine.SpeculativeDepth) : 0;
-        // Auto measures both kinds of step and keeps the faster one; its averages carry over to the next generation.
-        SpeculationController? adaptive = depth == 0 ? null
-            : _adaptive ?? (_engine.Options.Speculative.Mode == SpeculativeMode.Auto
-                ? _adaptive = new SpeculationController(_engine.Options.Tuning.SpeculativeProbe)
-                : null);
-        long stepStart = 0;
-        int steps = 0;
-        bool lastSpeculative = false;
-        int lastTokens = 0; // tokens the last step decided (0: no step yet, or the first, which is not measured)
-        int[] decided = [];
-        int next = 0;
+        var sw = Stopwatch.StartNew();
+        // A constrained generation does not speculate.
+        int depth = Speculates && reply.Constraint == null
+            ? Math.Clamp(options.SpeculativeDepth ?? int.MaxValue, 0, _engine.SpeculativeDepth)
+            : 0;
+        var decoder = new SpeculativeDecoder(this, depth);
         // The cache length plain decoding would leave behind when the loop stops here (the reply's tokens are all
         // evaluated, except one that stopped it); a speculative step may have evaluated more.
         int keep = prompt.Count;
@@ -641,12 +481,7 @@ public sealed class Session : IDisposable
                     stats.FinishReason = FinishReason.Length;
                     break;
                 }
-                int token;
-                if (next < decided.Length)
-                {
-                    token = decided[next++];
-                }
-                else
+                if (!decoder.TryTakeDecided(out int token))
                 {
                     token = sampler.Sample(logits);
                     sampler.Accept(token);
@@ -657,52 +492,9 @@ public sealed class Session : IDisposable
                     break;
                 }
                 stats.GeneratedTokens++;
-                if (constraint != null)
-                {
-                    if (constraint.Active && token == constraint.ExtraToken)
-                    {
-                        constraint.Active = false; // the reply opened its think block
-                    }
-                    else if (token == thinkClose && !constraint.Active)
-                    {
-                        constraint.Active = true;
-                    }
-                    else
-                    {
-                        constraint.Accept(token);
-                    }
-                    constraint.ExtraToken = -1;
-                }
                 // Plain decoding has evaluated every token before this one.
                 keep = prompt.Count + stats.GeneratedTokens - 1;
-                bool isThinkTag = token == thinkOpen || token == thinkClose;
-                if (token == thinkOpen)
-                {
-                    reasoning = true;
-                }
-                string piece = detok.Push(token);
-                bool stop = false;
-                if (options.StopStrings.Count > 0 && piece.Length > 0)
-                {
-                    int before = text.Length;
-                    text.Append(piece);
-                    string all = text.ToString();
-                    foreach (string s in options.StopStrings)
-                    {
-                        int at = all.IndexOf(s, Math.Max(0, before - s.Length), StringComparison.Ordinal);
-                        if (at >= 0)
-                        {
-                            piece = at > before ? all[before..at] : "";
-                            stop = true;
-                            break;
-                        }
-                    }
-                }
-                yield return new TokenPiece(token, piece, reasoning || isThinkTag);
-                if (token == thinkClose)
-                {
-                    reasoning = false;
-                }
+                yield return reply.Push(token, out bool stop);
                 if (stop)
                 {
                     stats.FinishReason = FinishReason.Stop;
@@ -714,60 +506,52 @@ public sealed class Session : IDisposable
                     break;
                 }
                 keep++;
-                if (next < decided.Length)
+                if (decoder.HasDecided)
                 {
                     continue; // a speculative step evaluated this token, and decided the next one
                 }
-                bool speculate = depth > 0 && (adaptive?.Next() ?? true);
-                if (speculate && adaptive is not null)
-                {
-                    // The MTP rows that plain steps left are their upkeep: run them before the speculative step's
-                    // clock starts.
-                    CatchUpDrafts();
-                }
-                long now = Stopwatch.GetTimestamp();
-                if (adaptive is not null && lastTokens > 0)
-                {
-                    adaptive.Record(lastSpeculative, Stopwatch.GetElapsedTime(stepStart, now).TotalSeconds, lastTokens);
-                }
-                stepStart = now;
-                lastSpeculative = speculate;
-                if (lastSpeculative)
-                {
-                    decided = SpeculativeStep(token, sampler, depth, stats, ct);
-                    next = 0;
-                    lastTokens = steps == 0 ? 0 : decided.Length;
-                }
-                else
-                {
-                    if (depth > 0 && _kv.Speculating)
-                    {
-                        PauseSpeculation();
-                    }
-                    logits = EvalDecode(token, ct);
-                    stats.DecodeEvals++;
-                    lastTokens = steps == 0 ? 0 : 1;
-                }
-                steps++;
-                stats.DecodeSeconds = sw.Elapsed.TotalSeconds;
-                if (experts1 is { } d0 && _engine.ExpertStats is { } d1)
-                {
-                    stats.DecodeExperts = d1 - d0;
-                }
+                logits = decoder.Step(token, sampler, stats, ct) ?? logits;
+                RecordDecodeStep(stats, sw, experts);
             }
         }
         finally
         {
-            if (depth > 0)
-            {
-                EndSpeculation(keep);
-            }
+            decoder.End(keep);
             _engine.RecordDecode(stats);
         }
-        string tail = detok.Flush();
-        if (tail.Length > 0)
+        if (reply.Flush() is { } tail)
         {
-            yield return new TokenPiece(-1, tail, reasoning);
+            yield return tail;
+        }
+    }
+
+    /// <summary>Makes the cache hold <paramref name="prompt"/> (<see cref="Sync(IReadOnlyList{int}, out int, CancellationToken)"/>)
+    /// and records the prefill's statistics; <paramref name="experts"/> is the expert statistics after it, from which
+    /// the decode's are counted.</summary>
+    private float[] Prefill(IReadOnlyList<int> prompt, GenerationStats stats, CancellationToken ct,
+        out Model.ExpertStatsSnapshot? experts)
+    {
+        var sw = Stopwatch.StartNew();
+        Model.ExpertStatsSnapshot? before = _engine.ExpertStats;
+        float[] logits = Sync(prompt, out int reused, ct);
+        stats.ReusedTokens = reused;
+        stats.PrefillSeconds = sw.Elapsed.TotalSeconds;
+        experts = _engine.ExpertStats;
+        if (before is { } e0 && experts is { } e1)
+        {
+            stats.PrefillExperts = e1 - e0;
+        }
+        return logits;
+    }
+
+    /// <summary>After a decode step: the decode time so far (<paramref name="decode"/> started with the first step) and
+    /// the expert statistics since <paramref name="prefilled"/>.</summary>
+    private void RecordDecodeStep(GenerationStats stats, Stopwatch decode, Model.ExpertStatsSnapshot? prefilled)
+    {
+        stats.DecodeSeconds = decode.Elapsed.TotalSeconds;
+        if (prefilled is { } d0 && _engine.ExpertStats is { } d1)
+        {
+            stats.DecodeExperts = d1 - d0;
         }
     }
 
