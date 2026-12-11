@@ -7,14 +7,14 @@ using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
 
-/// <summary>The GPU MoE block against the CPU MoE block on real Qwen3-30B-A3B weights, in every expert mode (resident,
-/// slot cache with uploads, slot cache with CPU misses, a cache too small for a prefill batch (run in passes), CPU), for decode
-/// (one matvec per pair) and prefill (grouped GEMM) batches. As in GpuBlockTests, the CPU quantizes activations
-/// (Q8_K) and the GPU does not, so the blocks agree to about 1e-2; wiring mistakes give O(1) errors. Compared is the
-/// block's update of the hidden state (the residual would hide errors).</summary>
+/// <summary>The GPU MoE block against the CPU MoE block on the generated <see cref="SyntheticModels.Qwen3Moe"/> and
+/// <see cref="SyntheticModels.Qwen35Moe"/>, in every expert mode (resident, slot cache with uploads, slot cache with CPU
+/// misses, a cache too small for a prefill batch (run in passes), CPU), for decode (one matvec per pair) and prefill
+/// (grouped GEMM) batches. As in GpuBlockTests, the CPU quantizes activations (Q8_K) and the GPU does not, so the blocks
+/// agree to about 2e-2 on these random weights; wiring mistakes give O(1) errors. Compared is the block's update of the
+/// hidden state (the residual would hide errors).</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-[Trait("Category", "Model")]
 public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
 {
     [SkippableTheory]
@@ -27,10 +27,9 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
     public void MoeBlockMatchesCpu(ExpertMode mode, ExpertMissPolicy policy, int slots)
     {
         GpuDevice device = fixture.Require();
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
-        // Layer 1 has Q6_K down experts, layer 3 Q4_K (the file alternates).
+        // Layer 1 has Q6_K down experts, layer 2 Q4_K (the file alternates, as Q4_K_M files do).
         using var cpu = new CpuBackend(c, 8);
         using var gpu = new GpuBackend(device, c, 32, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
         using var shared = new GpuMoeShared(gpu, cpu, f, new GpuMoeOptions
@@ -40,7 +39,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
             DecodeMissPolicy = policy,
             PrefillMissPolicy = policy,
         }, 4);
-        foreach (int layer in new[] { 1, 3 })
+        foreach (int layer in new[] { 1, 2 })
         {
             using var gpuMoe = GpuPreNormBlock.Moe(gpu, shared, f, layer);
             using var cpuMoe = CpuPreNormBlock.Moe(cpu, f, layer);
@@ -78,8 +77,8 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 
-    /// <summary>Qwen3.5-35B-A3B (qwen35moe: post_attention_norm before the router, Q5_K down experts, the gated
-    /// shared expert): GpuMoeShared builds the CPU expert warmer from the model's FFN norm (it hard-coded
+    /// <summary>Qwen3.5 MoE (qwen35moe, <see cref="SyntheticModels.Qwen35Moe"/>: post_attention_norm before the router,
+    /// Q5_K down experts, the gated shared expert): GpuMoeShared builds the CPU expert warmer from the model's FFN norm (it hard-coded
     /// ffn_norm.weight, so GPU init failed), and the GPU shared-expert MoE block matches the CPU one in CPU-expert mode
     /// and with the slot cache. The warmer predicts layers 1..3 in decode steps only: neither a prompt batch nor a
     /// one-token prompt chunk warms, and layer 0 never does (it has no previous layer in the step).</summary>
@@ -89,8 +88,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
     public void Qwen35MoeBlockMatchesCpuAndWarmsOnlyInDecode(ExpertMode mode, int slots)
     {
         GpuDevice device = fixture.Require();
-        TestModels.Require(TestModels.Qwen35_35B_A3B);
-        using GgufFile f = GgufFile.Open(TestModels.Qwen35_35B_A3B);
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen35Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         Assert.Equal("blk.0.post_attention_norm.weight", "blk.0." + c.FfnNormName);
         const int layers = 4;

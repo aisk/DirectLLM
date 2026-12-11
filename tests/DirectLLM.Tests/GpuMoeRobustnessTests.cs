@@ -36,8 +36,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     private Setup Create(GpuMoeOptions options, int gpuLayers = 4, int maxBatch = 32)
     {
         GpuDevice device = fixture.Require();
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        GgufFile f = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         var cpu = new CpuBackend(c, 8);
         var gpu = new GpuBackend(device, c, maxBatch, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
@@ -70,7 +69,6 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         return s.Gpu.Device.Readback<uint>(s.Shared.SlotMap!, s.Config.LayerCount * s.Config.ExpertCount);
     }
 
-    [Trait("Category", "Model")]
     [SkippableFact]
     public void DiscardedWorkResetsCacheAndSlotMap()
     {
@@ -110,7 +108,6 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         _ = slotBase;
     }
 
-    [Trait("Category", "Model")]
     [SkippableFact]
     public void AbortForwardAfterFailedSubmitResetsTheCache()
     {
@@ -132,7 +129,6 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.True(Compare(cpuMoe, gpuMoe, 1, s.Config.EmbeddingLength, 5) < 3e-2);
     }
 
-    [Trait("Category", "Model")]
     [SkippableFact]
     public void InvalidateSlotUpdatesLruAndSlotMap()
     {
@@ -149,7 +145,6 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.Equal(ExpertPages.Skip, ReadMap(s)[2 * nExp + 7]);
     }
 
-    [Trait("Category", "Model")]
     [SkippableFact]
     public unsafe void BackgroundUploadsLandInTheirSlots()
     {
@@ -189,15 +184,13 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     }
 
     /// <summary>Slots spread over several page buffers (small MaxPageBytes): the kernels pick the page per slot.</summary>
-    [Trait("Category", "Model")]
     [SkippableTheory]
     [InlineData(ExpertMissPolicy.Upload)]
     [InlineData(ExpertMissPolicy.Cpu)]
     public void MultiPageCacheMatchesCpu(ExpertMissPolicy policy)
     {
         GpuDevice device = fixture.Require();
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile probe = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile probe = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(probe);
         ulong slotBytes = Enumerable.Range(0, 4).Max(l => ExpertSlotLayout.Of(probe, l, c).SlotBytes);
         using Setup s = Create(new GpuMoeOptions
@@ -228,7 +221,6 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     /// <summary>Pages dropped between steps (the memory governor's shrink): their experts become uncached in the LRU
     /// and the GPU slot map, their slots are never handed out again, the kernels bind a placeholder for them, and the
     /// block still matches the CPU, down to a cache with no page left and with pages added back.</summary>
-    [Trait("Category", "Model")]
     [SkippableTheory]
     [InlineData(ExpertMissPolicy.Upload, false)]
     [InlineData(ExpertMissPolicy.Cpu, false)]
@@ -236,8 +228,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     public void DroppedPagesMatchCpu(ExpertMissPolicy policy, bool perLayer)
     {
         GpuDevice device = fixture.Require();
-        TestModels.Require(TestModels.Qwen3_30B_A3B);
-        using GgufFile probe = GgufFile.Open(TestModels.Qwen3_30B_A3B);
+        using GgufFile probe = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(probe);
         ulong slotBytes = Enumerable.Range(0, 4).Max(l => ExpertSlotLayout.Of(probe, l, c).SlotBytes);
         using Setup s = Create(new GpuMoeOptions
@@ -310,7 +301,6 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
 
     /// <summary>Resident experts and a warm slot cache run the same kernels on the same bytes: their outputs agree
     /// to rounding (a dropped or swapped low-weight expert would not hide under a loose tolerance).</summary>
-    [Trait("Category", "Model")]
     [SkippableTheory]
     [InlineData(1)]
     [InlineData(3)]
@@ -345,14 +335,13 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     private static float[] RunGpu(GpuPreNormBlock block, int n, int seed)
     {
         using var kv = new KvCache([], 0);
-        HiddenState h = RandomHidden(n, 2048, seed);
+        HiddenState h = RandomHidden(n, SyntheticModels.Embd, seed);
         block.Run(h, new BlockContext(0, kv, default));
         return h.Span.ToArray();
     }
 
     /// <summary>NaN activations reach the router: every path fails the forward with a clear error instead of
     /// routing to arbitrary experts, and the status is cleared for the next forward.</summary>
-    [Trait("Category", "Model")]
     [SkippableTheory]
     [InlineData(ExpertMode.Cache, 1)]
     [InlineData(ExpertMode.Cache, 20)]
