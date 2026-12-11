@@ -162,6 +162,8 @@ public sealed unsafe partial class GpuDevice
         frame.Regions.Clear();
         StartNewList();
         DiscardedEpoch = discarded;
+        // Results the dropped commands would have written (a quantized GEMM input) are not there to reuse.
+        CommandCount++;
         try
         {
             frame.Allocator.Reset();

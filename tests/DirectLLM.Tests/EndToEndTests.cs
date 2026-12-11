@@ -4,11 +4,15 @@ using DirectLLM.Runtime;
 
 namespace DirectLLM.Tests;
 
-/// <summary>End-to-end tests on Qwen3-0.6B-Q8_0. One engine per class and backend.</summary>
+/// <summary>End-to-end tests on Qwen3-0.6B-Q8_0. One engine per class and backend. The GPU's prefill GEMMs run on fp32
+/// activations: a resumed and a fresh evaluation differ in the order of their sums, which the int8 GEMMs' rounding
+/// turns into logit differences of up to about 0.27, past the bounds of these tests (the parity tests cover the int8
+/// GEMMs).</summary>
 public abstract class EngineFixtureBase(ComputeDevice backend) : IDisposable
 {
     private readonly LazyEngine _engine = new(TestModels.Qwen3_06B,
-        new EngineOptions { Context = 512, Device = backend, Tuning = new TuningOptions { PrefillBatch = 128 } }, fixedVram: true);
+        new EngineOptions { Context = 512, Device = backend, Tuning = new TuningOptions { PrefillBatch = 128, GemmInt8 = false } },
+        fixedVram: true);
 
     public EngineOptions Options(int ctx) => new() { Context = ctx, Device = backend };
 

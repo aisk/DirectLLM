@@ -84,6 +84,18 @@ public sealed unsafe partial class GpuDevice : IDisposable
     /// <summary>UMA whose CPU and GPU caches are coherent (write-back upload memory is cheap).</summary>
     public bool IsCacheCoherentUma { get; }
 
+    /// <summary>Highest HLSL shader model the device runs (D3D12_FEATURE_SHADER_MODEL, asked up to 6.7).</summary>
+    public ShaderModel ShaderModel { get; } = ShaderModel.Model6_0;
+
+    /// <summary>Whether the device runs SM 6.4 packed int8 dot products (<c>dot4add_i8packed</c>), which the int8
+    /// GEMMs need.</summary>
+    public bool SupportsInt8Dot => ShaderModel >= ShaderModel.Model6_4;
+
+    /// <summary>Commands recorded so far that can write a buffer (dispatches, DirectML dispatches, copies, uploads
+    /// and other transfer lists), plus one per discard of recorded work: equal counts mean nothing has written in
+    /// between and nothing recorded since was dropped.</summary>
+    public ulong CommandCount { get; private set; }
+
     public static IReadOnlyList<GpuAdapterInfo> EnumerateAdapters()
     {
         using IDXGIFactory6 factory = DXGI.CreateDXGIFactory2<IDXGIFactory6>(false);
@@ -208,6 +220,7 @@ public sealed unsafe partial class GpuDevice : IDisposable
             FeatureDataArchitecture arch = _device.Architecture;
             IsUma = arch.Uma;
             IsCacheCoherentUma = arch.CacheCoherentUMA;
+            ShaderModel = _device.CheckHighestShaderModel(ShaderModel.Model6_7);
             if (DebugLayerActive)
             {
                 _infoQueue = _device.QueryInterfaceOrNull<ID3D12InfoQueue>();

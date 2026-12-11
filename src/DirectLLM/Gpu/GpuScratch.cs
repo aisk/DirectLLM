@@ -40,7 +40,7 @@ public sealed record ScratchBuffer(string Name, Func<int, int, ulong> Bytes, boo
 public static class ScratchNames
 {
     public const string Hidden = "hidden", Norm = "norm";
-    public const string Q = "q", K = "k", V = "v", Att = "att", Partials = "attn-partials", Rope = "rope";
+    public const string Q = "q", K = "k", V = "v", Att = "att", Partials = "attn-partials", Rope = "rope", GemmQ8 = "gemm-q8";
     public const string Gate = "gate", Up = "up";
     public const string Qkvz = "qkvz";
     public const string HcXn = "hc-xn", HcGate = "hc-gate", HcDown = "hc-down", HcLo = "hc-lo", Y = "hc-y";

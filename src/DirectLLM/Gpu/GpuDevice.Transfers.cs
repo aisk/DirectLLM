@@ -52,6 +52,7 @@ public sealed unsafe partial class GpuDevice
             throw new InvalidOperationException($"{what}: submission failed: {exception.Message}", exception);
         }
         slot.Fence = ++_lastSubmitted;
+        CommandCount++;
         return slot.Fence;
     }
 

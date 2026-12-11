@@ -153,6 +153,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
             Partials = Scratch[ScratchNames.Partials];
             AttentionSlots = AttentionSlotsFor(MaxBatch, config);
             Kernels.GemmScratch = Partials;
+            Kernels.QuantScratch = Scratch[ScratchNames.GemmQ8];
             _rope = Scratch.Contains(ScratchNames.Rope) ? Scratch.Slot(ScratchNames.Rope) : null;
             ulong b = (ulong)MaxBatch * 4;
             int width = config.HiddenWidth;
@@ -177,7 +178,17 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         ScratchBuffer.PerToken(ScratchNames.Norm, c.EmbeddingLength),
         ScratchBuffer.OfBatch(ScratchNames.Partials,
             b => GpuKernels.AttentionPartialBytes(AttentionSlotsFor(b, c), c.HeadDim)),
+        ScratchBuffer.OfBatch(ScratchNames.GemmQ8, b => GpuKernels.QuantizedActivationBytes(b, GemmInputWidth(c))),
     ];
+
+    /// <summary>Widest GEMM input per token of the model's GPU parts (the int8 GEMMs' quantized activations): the
+    /// hidden state, the FFN, attention and DeltaNet outputs, the routed experts' down projections over all top-k
+    /// pairs of a token, the MTP layer's concatenated input. A GEMM over a wider input runs the fp32 GEMM.</summary>
+    public static int GemmInputWidth(ModelConfig c) => new[]
+    {
+        c.HiddenWidth, 2 * c.EmbeddingLength, c.FeedForwardLength, c.QDim, c.ExpertUsedCount * c.ExpertFeedForwardLength,
+        c.SharedExpertFeedForwardLength, c.Linear?.ValueDim ?? 0, c.Qwen4?.PleEmbedDim ?? 0,
+    }.Max();
 
     /// <summary>(token, head, chunk) slots of the attention partial buffer for a batch of <paramref name="maxBatch"/>.</summary>
     public static int AttentionSlotsFor(int maxBatch, ModelConfig c) =>

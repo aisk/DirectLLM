@@ -72,6 +72,8 @@ public static class DebugKeys
             { Apply = (t, v) => t with { GpuLayersPerSubmit = Auto(v) ? null : Int(v, 1) } },
         new("gpu-compute-units", "auto / N", "auto", $"compute units (AMD CUs, NVIDIA SMs, Intel Xe cores) the GEMM tile choice assumes; auto: {PerAdapter(AdapterDefaults.Fallback.ComputeUnits)}")
             { Apply = (t, v) => t with { GpuComputeUnits = Auto(v) ? null : Int(v, 1) } },
+        new("gemm-int8", "on / off", "on", "prefill GEMMs of Q4_0, Q8_0, Q4_K, Q5_K, Q6_K and IQ4_NL weights over activations quantized to int8 as llama.cpp's CPU path does (Q8_0, Q8_K for the K-quants), with packed int8 dot products (where the GPU runs shader model 6.4); off: the fp32 dequant GEMMs")
+            { Apply = (t, v) => t with { GemmInt8 = Bool(v) }, IsFlag = true },
         new("profile", "off / cpu / all", "off", "dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU)")
             { Apply = (t, v) => t with { Profile = Flag(v) is { } on ? (on ? ProfileMode.All : ProfileMode.Off) : Choice(v, ("cpu", ProfileMode.Cpu), ("all", ProfileMode.All)) }, IsFlag = true },
         new("trace", "on / off", "off", "dllm run: print the hidden-state checksums of every block")

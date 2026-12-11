@@ -22,12 +22,16 @@ public abstract class SessionModelFixture : IDisposable
     /// <param name="gpuDecodeMisses">Expert cache misses in decode run on the GPU (uploaded) instead of the CPU: a
     /// CPU miss quantizes the activations, so with the default the logits of a decode step depend on what the cache
     /// held, and two sessions can only be compared bit for bit when every expert runs on the GPU.</param>
+    /// <param name="fp32Gemm">Prefill GEMMs on fp32 activations (<see cref="TuningOptions.GemmInt8"/> off): the int8
+    /// GEMMs quantize a batch's activations where decode's matvecs do not, and a rounding step that flips with the
+    /// order of a sum moves single logits by up to about 0.25 on the tiny models, far past tolerances meant for the
+    /// order of summation.</param>
     /// <param name="shared">The big model's shared engine (<see cref="BigEngines.Shared"/>, which has the batch and
     /// decode-miss settings of these tests) instead of one of the fixture's own; the other load options are
     /// ignored.</param>
     protected SessionModelFixture(string path, ComputeDevice backend, int contextSize = 4096, int batch = 64,
         bool slow = false, float tolerance = 1e-3f, bool trained = true, bool longPrompts = false, double? maxKl = null,
-        bool gpuDecodeMisses = false, bool shared = false)
+        bool gpuDecodeMisses = false, bool shared = false, bool fp32Gemm = false)
     {
         ModelPath = path;
         Backend = backend;
@@ -47,7 +51,8 @@ public abstract class SessionModelFixture : IDisposable
                 // SpeculativeGreedyMatchesPlain), and a test can turn it off per generation.
                 Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = SpeculativeOptions.MaxDepth },
                 Log = _ => { },
-                Tuning = new TuningOptions { DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu, PrefillBatch = batch },
+                Tuning = new TuningOptions { DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu, PrefillBatch = batch,
+                    GemmInt8 = !fp32Gemm },
             });
     }
 
@@ -711,7 +716,7 @@ public sealed class Qwen4Fixture() : SessionModelFixture(TestModels.Qwen4Tiny, C
 /// <summary>The GPU-sized tiny Qwen4 (<see cref="TestModels.Qwen4Wide"/>) with every layer on the GPU, in batches of
 /// 64.</summary>
 public sealed class Qwen4GpuSessionFixture() : SessionModelFixture(TestModels.Qwen4Wide, ComputeDevice.Gpu,
-    tolerance: 1e-2f, trained: false, longPrompts: true)
+    tolerance: 1e-2f, trained: false, longPrompts: true, fp32Gemm: true)
 {
 }
 

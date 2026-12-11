@@ -221,6 +221,7 @@ public static partial class ModelBuilder
             };
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
             _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
+            _gpu.Kernels.Int8Gemm = po.GemmInt8 && device.SupportsInt8Dot;
             _hog = null; // owned by the backend now
             if (placement.DmlAttention)
             {

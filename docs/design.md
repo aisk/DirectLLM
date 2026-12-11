@@ -291,6 +291,7 @@ A Qwen3.5 or Qwen4 GPU block is a body inside a wrapper. The body is the layer's
 | `matvec_main.hlsl` + `matvec_<type>.hlsl`, `mv_<type>.hlsl` | Decode matvec `y = W x`, optionally `y += W x` (fused residual). Each thread issues all its rows' loads up front, reads unaligned data branch-free, and reduces in two stages through groupshared memory. Shapes per type and n_in are in `GpuKernels.MatVecShape`. `MC`: up to 4 rows of X, column-interleaved groups, each row computed exactly as alone (speculative verify batches). | F32, F16, Q8_0 (GGUF 34-byte blocks), Q4_K, Q5_K, Q6_K (GGUF 210-byte blocks; no repack needed); the low-bit types through `matvec_wtype.hlsl` (`mv_wtype.hlsl` picks `mv_<type>.hlsl` by the `WTYPE` define) |
 | `matvec_cols.hlsl` | Included by the plain matvec files: with `MC`, thread groups interleaved over up to 4 activation rows, so neighbouring groups read the same weights while they are cached | the matvec types |
 | `gemm.hlsl` + `gemm_body.hlsl` | Prefill GEMM with fused dequant: BM×BN tiles of 256 threads, K step 32, fp32 accumulate, optional accumulate into Y. `SPLITK` splits n_in over the z groups and stores partials. `GpuKernels.ChooseGemmTile` picks the tile and split by shape (see below) | F32, F16, Q8_0, Q4_K, Q5_K, Q6_K and the low-bit types; BM 16-128, BN 64/128 |
+| `quant_q8_1.hlsl`, `gemm_q8.hlsl` + `gemm_q8_body.hlsl` | Prefill GEMM on int8 dot products (SM 6.4 `dot4add_i8packed`), the default where the device has SM 6.4 (`gemm-int8=off` keeps the fp32 kernel): the activations are quantized once to int8 as llama.cpp's CPU path quantizes them for the weight type (`ActivationBlock`: Q8_0, an fp16 scale per 32, for Q8_0 / Q4_0 / IQ4_NL; Q8_K, a scale per 256, for the K-quants; into `QuantScratch`) and reused by the following GEMMs over the same unchanged rows (Q/K/V, gate/up; a device command count tells when X may have changed); the weights' blocks are unpacked to int8 in LDS with their scales (and mins, folded through the sums of the quantized values, as ggml's bsums), integer sums per block, fp32 accumulate. Same tiles, split-K and epilogue as `gemm.hlsl`, rows capped at 64 per tile (the 128×128 tile's integer sums cost occupancy) | Q8_0, Q4_0, Q4_K, Q5_K, Q6_K, IQ4_NL |
 | `gemm_reduce.hlsl` | Split-K reduction: sums the partials in a fixed order (bitwise reproducible), optionally into Y | fp32 |
 | `rmsnorm.hlsl` | RMSNorm of rows; `GROUPS` cycles the weight over row groups (Qwen4's per-stream norm) | fp32 |
 | `qk_norm_rope.hlsl` | Qwen3 attention prologue: per-head q/k RMSNorm, NEOX RoPE, Q rounding, K/V stored as fp16 into the cache. The dense families' variants (`AttentionStyle`): `NONORM` (no q/k norm), `BIAS` (q/k/v biases added first), `INTERLEAVED` (RoPE on adjacent pairs, ggml's NORM mode), and a Q scale before the rounding (Granite's `attention.scale`) | head dim HD |
@@ -308,6 +309,7 @@ A Qwen3.5 or Qwen4 GPU block is a body inside a wrapper. The body is the layer's
 | `moe_map.hlsl` | Routed ids → cache slots through the GPU-resident slot map (decode records expert kernels before the host sees the routing) | uint |
 | `matvec_expert.hlsl` | One matvec per (token, expert) pair, all pairs in one dispatch, slot table SRV, paged slots | Q8_0, Q4_0, Q4_K, Q5_K, Q6_K, the low-bit types |
 | `gemm_expert.hlsl` | Grouped expert GEMM for prefill over a {slot, start, count} tile table | Q8_0, Q4_0, Q4_K, Q5_K, Q6_K, the low-bit types |
+| `gemm_q8_expert.hlsl` | `gemm_expert.hlsl` on int8 dot products over the quantized activations (as `gemm_q8.hlsl`) | Q8_0, Q4_0, Q4_K, Q5_K, Q6_K, IQ4_NL |
 | `moe_swiglu.hlsl` | SwiGLU over fused [gate\|up] expert outputs (`SPLIT` when gate and up have different types) | fp32 |
 | `moe_combine.hlsl` | Weighted sum of the expert outputs + residual (+ the CPU-computed experts) | fp32 |
 | `shexp_scale.hlsl` | Shared-expert gate g *= sigmoid(x · w); `SWIGLU`: reads a stacked [gate \| up] projection and writes silu(gate) · up · sigmoid(x · w), staged through groupshared memory so the bits equal `silu_mul` then `shexp_scale` | fp32 |
@@ -628,24 +630,24 @@ Tests are xUnit with `Xunit.SkippableFact`. Tests that need something the machin
 ## Performance (measured)
 These are the current numbers, in one place; the READMEs quote this table. Machine: RX 6800 16 GB, Ryzen 7 5700X, 32 GB RAM, SATA SSD (Samsung 850 PRO, 562 MB/s), Windows 11, Release build, nothing else on the GPU but the desktop (0.4 GiB). Numbers are tok/s. The measurement logs behind earlier tables, and the tables themselves, are in [`history.md`](history.md#measurement-logs-moved-from-designmd-2026-12-12).
 
-**Method** (2026-12-12, master dfdd8a1): `bench.ps1` of the tuning skill (`.agents/skills/tune-for-my-hardware/scripts/bench.ps1 -Mode chat -Runs 3 -Tokens 256`): `dllm run` with its fixed English prompt (486 tokens with the Qwen tokenizers, 497 with Qwen4's), 256 greedy tokens, thinking off, the default plan and context, speculation `auto` (the default), the median of 3 runs after one discarded warm-up run. Prefill is the prompt's rate (one 486-token batch), decode the rate over the 256 tokens. For the models with an MTP layer a second arm ran with `--speculative off`, alternating with auto. Each model was loaded alone, with the page cache warm from the warm-up run (except Qwen4, whose 34.7 GiB file does not fit in the 32 GB of RAM).
+**Method** (2026-12-12, master dfdd8a1): `bench.ps1` of the tuning skill (`.agents/skills/tune-for-my-hardware/scripts/bench.ps1 -Mode chat -Runs 3 -Tokens 256`): `dllm run` with its fixed English prompt (486 tokens with the Qwen tokenizers, 497 with Qwen4's), 256 greedy tokens, thinking off, the default plan and context, speculation `auto` (the default), the median of 3 runs after one discarded warm-up run. Prefill is the prompt's rate (one 486-token batch), decode the rate over the 256 tokens. For the models with an MTP layer a second arm ran with `--speculative off`, alternating with auto. Each model was loaded alone, with the page cache warm from the warm-up run (except Qwen4, whose 34.7 GiB file does not fit in the 32 GB of RAM). The GPU rows' prefill was re-measured after the int8 GEMMs (same method, `gemm-int8` off and on alternating; [`history.md`](history.md#int8-prefill-gemm-2026-12-12)), except the `hog-vram` rows.
 
 | Model | Setup | Prefill | Decode | Notes |
 |---|---|---|---|---|
-| Qwen3-0.6B Q8_0 | all on GPU | 3527 | 302 | dispatch-bound |
-| Qwen3-8B Q4_K_M | all on GPU | 690 | 78.2 | |
-| Qwen3-30B-A3B Q4_K_M | default: VRAM expert cache, mmap | 225 | 83.2 | after a 29-token prompt: 78.5 (median of 3) |
+| Qwen3-0.6B Q8_0 | all on GPU | 4087 | 306 | dispatch-bound |
+| Qwen3-8B Q4_K_M | all on GPU | 1082 | 78.4 | fp32 GEMMs (`gemm-int8=off`): 691 |
+| Qwen3-30B-A3B Q4_K_M | default: VRAM expert cache, mmap | 247 | 81.8 | after a 29-token prompt: 78.5 (median of 3) |
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=8G` (about an 8 GB card) | 224 | 35.9 | after a 29-token prompt: 40.9 |
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=12G` (about a 4 GB card: experts on the CPU, prefill-only VRAM slots) | 223 | 23.2 | |
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `expert-arena=8G`, `--device gpu` (experts read from the SATA SSD) | 10.9 | 5.9 | 128 tokens |
 | Qwen3-30B-A3B Q4_K_M | CPU only (`--device cpu`) | 40.7 | 14.2 | |
-| Qwen3.5-0.8B Q8_0 (ggml-org, MTP layer) | all on GPU | 4156 (off: 4422) | 332 (off: 313) | 315 of 438 drafts accepted (72%); the prefill also runs the MTP rows |
-| Qwen3.5-9B Q4_K_M (unsloth, no MTP layer) | all on GPU | 671 | 70.2 | |
-| Qwen3.5-35B-A3B Q4_K_M | default: VRAM expert cache, mmap | 223 | 64.4 | |
-| Qwen4-35B-A3B Q4_K_M (bartowski) | default: VRAM expert cache, mmap, MTP draft head on the GPU | 213 (off: 221) | 51.7 (off: 50.0) | 327 of 426 drafts accepted (77%); the greedy text differs between the arms (CPU vs GPU expert misses, see [Speculative decoding](#speculative-decoding-mtp)) |
-| Qwen2.5-0.5B Instruct Q8_0 | all on GPU | 4806 | 401 | |
-| Llama 3.2 1B Instruct Q8_0 | all on GPU | 3030 | 257 | |
-| Granite 4.2 3B Q4_K_M | all on GPU | 1193 | 124 | |
+| Qwen3.5-0.8B Q8_0 (ggml-org, MTP layer) | all on GPU | 4806 | 328 (off: 313) | 315 of 438 drafts accepted (72%); the prefill also runs the MTP rows |
+| Qwen3.5-9B Q4_K_M (unsloth, no MTP layer) | all on GPU | 1022 | 70.3 | fp32 GEMMs: 670 |
+| Qwen3.5-35B-A3B Q4_K_M | default: VRAM expert cache, mmap | 242 | 64.4 | prefill with 128 tokens decoded (`--speculative off`, no MTP layer in this file) |
+| Qwen4-35B-A3B Q4_K_M (bartowski) | default: VRAM expert cache, mmap, MTP draft head on the GPU | 232 (off: 240) | 51.0 (off: 50.0) | 312 of 441 drafts accepted (71%; 327 of 426 with fp32 GEMMs); the greedy text differs between the arms (CPU vs GPU expert misses, see [Speculative decoding](#speculative-decoding-mtp)) |
+| Qwen2.5-0.5B Instruct Q8_0 | all on GPU | 5742 | 403 | |
+| Llama 3.2 1B Instruct Q8_0 | all on GPU | 3968 | 256 | |
+| Granite 4.2 3B Q4_K_M | all on GPU | 1738 | 123 | |
 
 Decode runs of one setup spread by at most 3% from slowest to fastest (the Qwen4 auto arm by 7%), prefill by at most 5% (the dispatch-bound 0.6B by 9%). Other setups, measured earlier with the methods noted (not re-measured on 2026-12-12):
 
@@ -665,7 +667,7 @@ llama.cpp CPU, for comparison (llama-bench, 8 threads, pp474 / tg128):
 
 Kernel-level numbers (RX 6800):
 - **Matvec, cold.** Q8_0 467-499 GB/s, Q4_K 310-493 GB/s, Q6_K 300-493 GB/s and F16 315-482 GB/s across the 8B shapes. Peak is about 512 GB/s.
-- **Prefill GEMM.** About 10-12 TFLOPS fp32.
+- **Prefill GEMM.** About 10-12 TFLOPS on the fp32 kernels, 14-22 TOPS on the int8 ones (GpuBench gemm, M = 512, Qwen3-8B shapes; the RX 6800's peaks are 16.2 and 64.6).
 - **Overheads.** A submit → fence → CPU wake round trip costs about 58 µs. CPU record cost is about 0.33 ms per 8B token.
 - **Transfers.** PCIe upload is 14.2 GB/s (GPU copy), and parallel memcpy from the page cache into staging about 9 GB/s.
 - **Correctness.** Top-1 agreement with llama.cpp is 98-100% and the mean KL 2-8e-3, the same order as llama.cpp with flash attention on vs off.
@@ -695,6 +697,6 @@ Kernel-level numbers (RX 6800):
 **Next:**
 - Prefill attention: the grouped kernel matches DML MultiheadAttention on RDNA2 (DirectML attention now runs only for shapes it does not cover); an LDS-tiled Q·K with causal tile skipping could still make it faster, and a grouped variant for GQA groups of 2 would retire DirectML attention on Qwen3-0.6B (with the per-head kernel its 32K needle test takes 8.5 minutes, with DirectML 2.5).
 - Overlapped or speculative routing for Cache mode.
-- Faster prefill GEMM (register tiles, double-buffered LDS).
+- Faster prefill GEMM: the int8 kernels reach a third of the int8 peak (register pressure caps the 128×128 tile at one group per CU; double-buffered LDS, a repacked layout and fusing the activation quantization into the RMSNorm are left). The MoE models' prefill is bound by the expert uploads (about 70%), not by the GEMMs: overlapping them with compute matters more there.
 - Fast-SSD measurements of prefetch.
 - More architectures (DeepSeek V4-Flash first, [`research/next-models.md`](research/next-models.md)).

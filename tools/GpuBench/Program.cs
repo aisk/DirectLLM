@@ -85,8 +85,13 @@ if (Environment.GetEnvironmentVariable("BENCH_GEMM_TILE") is string gt)
 using GpuBuffer gemmScratch = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(65536, 128), GpuBufferKind.Device,
     "gemm-scratch");
 kernels.GemmScratch = gemmScratch;
+// The int8 GEMMs' quantized activations (BENCH_INT8=0: the fp32 dequant GEMMs).
+using GpuBuffer quantScratch = gpu.CreateBuffer(GpuKernels.QuantizedActivationBytes(Math.Max(gemmM, 2048), 12288),
+    GpuBufferKind.Device, "gemm-q8");
+kernels.QuantScratch = quantScratch;
+kernels.Int8Gemm = gpu.SupportsInt8Dot && Environment.GetEnvironmentVariable("BENCH_INT8") != "0";
 var rng = new Random(1);
-Console.WriteLine($"# {gpu.AdapterName}");
+Console.WriteLine($"# {gpu.AdapterName}, shader model {gpu.ShaderModel}, int8 GEMMs {(kernels.Int8Gemm ? "on" : "off")}");
 
 // (n_in, n_out, what) of Qwen3-8B: q/o, k/v, gate/up, down, output head.
 (int NIn, int NOut, string What)[] shapes =

@@ -153,6 +153,7 @@ public sealed unsafe partial class GpuDevice
         _list.SetDescriptorHeaps(1, _dmlHeaps!);
         _dmlRecorder!.RecordDispatch(_list, dispatchable, bindings);
         _recorded = true;
+        CommandCount++;
         InvalidateComputeState();
         foreach (GpuBufferRange buffer in buffers)
         {
