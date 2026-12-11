@@ -60,24 +60,43 @@ public class ContextSizeTests
     }
 
     /// <summary>Qwen3-8B reads 144 KiB of K and V per token from its 36 layers, so decode slows down as the cache
-    /// fills: the estimates (at half the context) fall with the context, and auto stops where the next doubling
-    /// would cost more than 10% against 4096, although 32K fits in VRAM.</summary>
+    /// fills: the estimates fall with the context, and auto stops where the next doubling would decode with the cache
+    /// full under 75% of the estimate at 4096, although 32K fits in VRAM.</summary>
     [Fact]
-    public void AutoKeepsDecodeWithinTheToleranceAtHalfTheContext()
+    public void AutoKeepsTheFullDecodeEstimateAboveTheShare()
     {
         ModelInventory inv = Dense8B();
         HardwareInfo hw = Machine(24, 32);
-        double Est(int ctx) => PlacementSolver.Solve(inv, hw, Opts with { ContextSize = ctx }).EstimatedTokensPerSecond;
-        Assert.True(Est(8192) < Est(4096) && Est(16384) < Est(8192) && Est(32768) < Est(16384));
-        PlacementPlan at4k = PlacementSolver.Solve(inv, hw, Opts with { ContextSize = 4096 });
+        PlacementPlan Plan(int ctx) => PlacementSolver.Solve(inv, hw, Opts with { ContextSize = ctx });
+        double Full(int ctx) => Plan(ctx).EstimatedFullTokensPerSecond;
+        Assert.True(Full(8192) < Full(4096) && Full(16384) < Full(8192) && Full(32768) < Full(16384));
+        PlacementPlan at4k = Plan(4096);
         Assert.True(at4k.EstimatedEmptyTokensPerSecond > at4k.EstimatedTokensPerSecond);
         Assert.True(at4k.EstimatedTokensPerSecond > at4k.EstimatedFullTokensPerSecond);
-        Assert.Equal(36, PlacementSolver.Solve(inv, hw, Opts with { ContextSize = 32768 }).GpuLayers);
+        Assert.Equal(36, Plan(32768).GpuLayers);
         (int ctx, string why) = PlacementSolver.ChooseContext(inv, _ => hw, Opts, 32768);
-        Assert.True(Est(ctx) >= (1 - ContextSize.AutoTolerance) * Est(4096));
-        Assert.True(Est(ctx * 2) < (1 - ContextSize.AutoTolerance) * Est(4096));
+        double floor = at4k.EstimatedTokensPerSecond;
+        Assert.True(Full(ctx) >= ContextSize.AutoFullDecodeShare * floor);
+        Assert.True(Full(ctx * 2) < ContextSize.AutoFullDecodeShare * floor);
         Assert.InRange(ctx, 8192, 16384);
-        Assert.Contains("within", why);
+        Assert.Contains("the largest that keeps 75%", why);
+        Assert.Contains($"{ctx * 2} full", why); // the estimate that stopped the next doubling
+    }
+
+    /// <summary>A model that keeps little KV per token (one KV head in 8 layers, 4 KiB a token against 3.2 GiB of
+    /// weights) decodes nearly as fast with a full 128K cache: auto grows to the ceiling, below the trained length,
+    /// and says so. The same model with Qwen3-8B's KV per token stops far below it.</summary>
+    [Fact]
+    public void AutoGrowsKvCheapModelsToTheCeiling()
+    {
+        ModelInventory dense = Inventory(8, moe: false);
+        ModelInventory cheap = dense with { Config = dense.Config with { HeadCount = 8, HeadCountKv = 1, ContextLength = 262144 } };
+        (int ctx, string why) = PlacementSolver.ChooseContext(cheap, _ => Machine(24, 32), Opts, ContextSize.AutoCeiling);
+        Assert.Equal(ContextSize.AutoCeiling, ctx);
+        Assert.Contains("the auto ceiling (trained for 262144)", why);
+        Assert.Contains("131072 full", why);
+        ModelInventory heavy = dense with { Config = dense.Config with { HeadCountKv = 16, ContextLength = 262144 } };
+        Assert.True(PlacementSolver.ChooseContext(heavy, _ => Machine(24, 32), Opts, ContextSize.AutoCeiling).Context <= 16384);
     }
 
     [Fact]

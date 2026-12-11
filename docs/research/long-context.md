@@ -1,6 +1,6 @@
 # Long context: status and plan (2026-12-10)
 
-> **Status (2026-12-11):** `--ctx N` (default 4096, silently clamped) is gone. `--context auto|max|N` (`-c`, `CliOptions.Ctx`) replaced it, with auto as the default: the largest context up to 32K that costs no GPU layer and at most 10% of decode speed. Done (section 5): `dllm dev ctxbench`, the needle tests (`LongContextTests`), the Qwen4 DirectML reservation capped at the dense range (`DmlKeyCapacity`), attention in the cost model, GQA-grouped decode and prefill attention (`attn_group.hlsl`), and DirectML attention only for shapes that kernel does not cover (LC-0.1-0.3, LC-1.1-1.4, LC-2.1, LC-2.2). Still open: chunked DeltaNet prefill (LC-2.3), all of phase 3 (q8 KV, on-demand KV, Qwen4 tiered KV, a prefill stream for hybrid models) and all of phase 4 (session save and restore, a disk prefix cache, YaRN and context shift). Sections 1-4 predate this work.
+> **Status (2026-12-12):** `--ctx N` (default 4096, silently clamped) is gone. `--context auto|max|N` (`-c`, `CliOptions.Ctx`) replaced it, with auto as the default: since 2026-12-12 the largest context up to the trained length, at most 128K, that costs no GPU layer and with the context full keeps 75% of the decode estimate at 4K (section 5.8; before, at most 32K within 10% at half full). Done (section 5): `dllm dev ctxbench`, the needle tests (`LongContextTests`), the Qwen4 DirectML reservation capped at the dense range (`DmlKeyCapacity`), attention in the cost model, GQA-grouped decode and prefill attention (`attn_group.hlsl`), and DirectML attention only for shapes that kernel does not cover (LC-0.1-0.3, LC-1.1-1.4, LC-2.1, LC-2.2). Still open: chunked DeltaNet prefill (LC-2.3), all of phase 3 (q8 KV, on-demand KV, Qwen4 tiered KV, a prefill stream for hybrid models) and all of phase 4 (session save and restore, a disk prefix cache, YaRN and context shift). Sections 1-4 predate this work.
 
 The question: how well does long context work today, per model family, and what should be done to make it good?
 
@@ -398,3 +398,37 @@ After LC-2.1 the own prefill attention reads each K/V row once per GQA group. `d
 - **Qwen3-0.6B is the exception:** 16 query heads on 8 KV heads (groups of 2) is a shape `attn_group.hlsl` does not cover, so its prefill runs the per-head kernel. With DirectML off its 32K needle test (`LongContextTests.Qwen3FindsTheNeedle`) took 8.5 minutes instead of 2.5 (16K: 2.1 minutes).
 - **Decision (threshold by shape):** `dml-attention=auto`, the default, plans DirectML attention only for attention shapes the grouped kernel does not cover (`PlacementSolver.DmlAttentionUnavailable` with `GpuKernels.GroupedShape`), still under the spare-VRAM rule; for every test model but Qwen3-0.6B the plan says "own kernel (DirectML: the own grouped kernel is as fast here; dml-attention=on forces it)". `HardwareInfo.DmlAttentionBeatsGroupedKernel` (false here) is where a per-adapter calibration on a GPU with matrix units (dml-opportunities.md, D2.1) would turn it back on; `--debug dml-attention=on` forces it today.
 - Plans (`dllm plan`, default context): no reservation for the grouped shapes, so the freed VRAM goes to the expert cache (Qwen3-30B-A3B at its auto context 8192: 3954 → 4058 slots; Qwen3.5-35B-A3B at 32768: 5463 → 5658; Qwen4-35B-A3B: 3172 → 3194). `--context auto` picks the same contexts as before on all seven test models (0.6B 4K, 8B 8K, 30B 8K, Qwen3.5 0.8B 16K, 9B and 35B 32K, Qwen4 32K): its rule is driven by the decode estimate, and the DirectML condition it keeps (the 4096 plan's DirectML choice) no longer changes with the context.
+
+### 5.8 `--context auto` per model: up to the trained length (2026-12-12)
+The fixed ceiling of 32768 went: auto now tries the doublings of 4096 up to the trained length, at most `ContextSize.AutoCeiling` (131072), and takes the largest whose plan keeps the 4096 plan's GPU layers, head, expert mode and DirectML attention and whose decode estimate *with the context full* keeps `AutoFullDecodeShare` (75%) of the 4096 plan's estimate (before: 90% with the context half full). The rule has no family check: the attention bytes per cached key come from the architecture (`IModelArchitecture.DecodeAttentionBytes`) and the slots the KV cache takes from the expert cache enter through the hit curve. KV stays preallocated per session (3.4 is still open), so the slots are lost for short chats too; `dllm plan` gives the estimate at 4096 and the chosen context's empty and full estimates on its `Context:` line, and the next size it rejected.
+
+`dllm plan` on the RX 6800 (14.3 GiB usable, idle):
+
+| Model | Trained | Before | Now | Est. at 4096 / chosen empty / chosen full (tok/s) | Next size rejected |
+|---|---|---|---|---|---|
+| Qwen3-0.6B, Llama-3.2-1B, Qwen2.5-0.5B, Granite-4.2-3B | 40K-128K | 4096 | 4096 | 0.6B: 254.3 / - / - | 8192 full: 53-70% |
+| Qwen3-8B | 40,960 | 8192 | 8192 | 72.1 / 76.1 / 62.0 (86%) | 16384 full: 73% |
+| Qwen3-30B-A3B | 40,960 | 8192 | 16384 | 72.9 / 70.5 / 55.2 (76%) | 32768 full: 57% |
+| Qwen3.5-0.8B | 262,144 | 16384 | 32768 | 308.7 / 314.7 / 239.7 (78%) | 65536 full: 63% |
+| Qwen3.5-9B | 262,144 | 32768 | 32768 | 69.2 / 70.0 / 59.0 (85%) | 65536 full: 74% |
+| Qwen3.5-35B-A3B | 262,144 | 32768 | 65536 | 59.7 / 56.6 / 47.8 (80%) | 131072 full: 66% |
+| Qwen4-35B-A3B | 1,048,576 | 32768 | 131072 | 42.1 / 35.0 / 34.9 (83%) | - (the ceiling) |
+
+- 75% keeps the dense models where the old rule had them (Qwen3-8B at 16K is 73% full) and bounds the slowdown at the end of a full context to a quarter, about an eighth averaged over a conversation that fills it. Qwen3-30B-A3B moves to 16K (76%).
+- Qwen4's estimate is flat in the keys (QSA reads at most 2051 rows); what it pays for 128K is the 3.4 GiB of KV, about 1100 expert slots (2136 with the MTP head on the GPU against 3191 at 32K), so even an empty cache is estimated 17% slower than the 4096 plan (est. hit rate 77%).
+- Prefill memory is in the plan: the context-sized scratch (RoPE table, QSA score rows of a batch) grows the plan's scratch, the own attention walks the keys in chunks with fixed partials, and DirectML's reservation stops at QSA's dense window. Prefill of 64K-token segments at the 128K context ran without a memory error (below).
+
+`dllm dev ctxbench --text docs --decode 64 --speculative off`, the context of auto's plan, first run after loading (the first point reads experts from the SSD); est. = the plan's estimate at the point:
+
+| Model, context | Point | Prefill tok/s (segment) | Decode tok/s | Est. | Est. at measured hits | Expert hits (est.) |
+|---|---|---|---|---|---|---|
+| Qwen4-35B-A3B, 131072 (2413 slots) | 8K | 118 (cold) | 36.3 | 36.6 | 35.2 | 77.4% (80.1%) |
+| | 32K | 258 | 41.3 | 36.6 | 40.2 | 85.3% |
+| | 64K | 259 | 39.4 | 36.5 | 40.8 | 86.1% |
+| | 127K | 278 | 36.1 | 36.3 | 37.2 | 81.5% |
+| Qwen3.5-35B-A3B, 65536 (5294 slots) | 8K | 143 (cold) | 51.4 | 55.3 | 51.7 | 88.5% (91.0%) |
+| | 32K | 357 | 55.0 | 51.7 | 53.7 | 92.4% |
+| | 63K | 264 | 44.9 | 47.8 | 44.3 | 87.6% |
+
+- Qwen4 decodes 36-41 tok/s from 8K to 127K, within 0-13% of the estimate and following the text's hit rate as in 5.3; at 127K it is 0.6% under it. Qwen3.5-35B-A3B falls 51-55 → 45 tok/s at 63K, within 6% of the estimate at every point.
+- Needle at the ceiling (`LongContextTests.Qwen4FindsTheNeedleAtTheAutoCeiling`, slow): Qwen4-35B-A3B at 131072, the fact in the middle of a 130,975-token prompt of the docs, answers 73914 (prefill 232 tok/s, 9.5 minutes).

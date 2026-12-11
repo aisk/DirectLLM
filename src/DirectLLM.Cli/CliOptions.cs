@@ -38,7 +38,7 @@ internal static class CliOptions
     public static readonly Option<int> Threads = new("--threads", "-t") { Description = "CPU threads (default: physical cores)" };
     public static readonly Option<ContextSize> Ctx = new("--context", "-c")
     {
-        Description = "Context per session: auto (the largest that costs no GPU layer and at most 10% of decode speed with the context half full, 4096..32768), max (the model's trained length) or a token count such as 8192 or 32K",
+        Description = "Context per session: auto (the largest from 4096 up to the trained length, at most 131072, that costs no GPU layer and with the context full decodes at 75% or more of the estimate at 4096), max (the model's trained length) or a token count such as 8192 or 32K",
         DefaultValueFactory = _ => ContextSize.Auto,
         CustomParser = r =>
         {
