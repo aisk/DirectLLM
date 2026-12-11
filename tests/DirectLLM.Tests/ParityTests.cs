@@ -48,6 +48,8 @@ public class ParityTests(ITestOutputHelper output)
             p.StandardOutput.ReadToEnd();
             p.WaitForExit();
             Assert.True(p.ExitCode == 0, $"llama-perplexity failed: {err.Result}");
+            // Too short a text: it writes the header, logs an error and still exits with 0.
+            Assert.True(new FileInfo(file + ".tmp").Length > 16, $"llama-perplexity wrote no logits: {err.Result}");
             File.Move(file + ".tmp", file, overwrite: true);
         }
         return file;
