@@ -22,6 +22,12 @@ public sealed unsafe partial class GpuDevice
 
     // ------------------------------------------------------------- transfers
 
+    /// <summary>Checked before each staging chunk of <see cref="Upload(GpuBuffer, ReadOnlySpan{byte}, ulong)"/> (and
+    /// each expert of <see cref="ExpertUploader.Upload"/>): a model load sets it to its token, so cancelling stops the
+    /// weight uploads, and the reads of the memory-mapped file they page in, within one chunk. The default never
+    /// cancels.</summary>
+    public CancellationToken UploadCancellation { get; set; }
+
     private TransferSlot NextTransferSlot(string what)
     {
         TransferSlot slot = _transfers[_transferIndex];
@@ -86,6 +92,7 @@ public sealed unsafe partial class GpuDevice
         ulong fence = _lastSubmitted;
         for (int done = 0; done < data.Length;)
         {
+            UploadCancellation.ThrowIfCancellationRequested();
             int chunk = (int)Math.Min((ulong)(data.Length - done), StagingChunk);
             TransferSlot slot = NextTransferSlot("upload");
             slot.Upload ??= CreateBuffer(StagingChunk, GpuBufferKind.HostVisible, "upload-staging"); // write-combined

@@ -67,6 +67,11 @@ public static partial class ModelBuilder
         /// <summary>The load's progress (layers built, the upload wait).</summary>
         public LoadReporter? Progress { get; init; }
 
+        /// <summary>Cancels the build: checked before each layer, by the device before each upload chunk, and between
+        /// the steps of a build. A cancelled build releases what it made and throws
+        /// <see cref="OperationCanceledException"/>. Loading sets it; rebuilds after loading leave it unset.</summary>
+        public CancellationToken Cancellation { get; init; }
+
         /// <summary>Speculative decoding: whether the MTP draft head is built.</summary>
         public SpeculativeOptions Speculative { get; init; } = new();
 

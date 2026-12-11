@@ -108,11 +108,15 @@ public static partial class ModelBuilder
     {
         Action<string> log = options.Log ?? (_ => { });
         options = options with { Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads };
+        CancellationToken ct = options.Cancellation;
+        ct.ThrowIfCancellationRequested();
         var build = new GpuBuild(file, config, new GpuDevice(options.DeviceOptions(config)), log);
+        build.Device.UploadCancellation = ct; // every weight upload checks it, chunk by chunk
         PlacementPlan? planned = null;
         try
         {
             PlanReport report = build.Plan(options);
+            ct.ThrowIfCancellationRequested();
             placement = report.Plan;
             options = options.WithContext(placement.ContextSize, placement.ContextNote) with { MaxBatch = placement.MaxBatch };
             if (!GpuWanted(placement, onlyIfFaster, log))
@@ -133,6 +137,7 @@ public static partial class ModelBuilder
             build.CreateMoeState(placement, options.Tuning);
             ArenaExpectation arena = build.ExpectArena(manifest, placement);
             GpuLayers layers = build.CreateBlocks(options, placement);
+            ct.ThrowIfCancellationRequested();
             build.WaitForUploads(options, report, arena);
             return build.Assemble(layers, options.MaxBatch, report.Hardware);
         }
@@ -275,7 +280,8 @@ public static partial class ModelBuilder
                 _stream = TryCreateStream(Gpu, Cpu, file, placement, options.ContextSize, log);
             }
             var b = new BlockBuild { File = file, Config = config, Cpu = Cpu, Gpu = Gpu, Moe = _moe, Store = _store };
-            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(_arch, b, n, _blocks, options.Progress);
+            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(_arch, b, n, _blocks, options.Progress,
+                options.Cancellation);
             if (_stream is not null)
             {
                 for (int i = n; i < config.LayerCount; i++)
@@ -343,14 +349,17 @@ public static partial class ModelBuilder
         }
 
         /// <summary>The model, which owns everything built from here on.</summary>
-        public Transformer Assemble(GpuLayers layers, int maxBatch, HardwareInfo hardware) =>
-            new(config, _arch.CreateEmbedding(layers.Blocks), layers.Attention, layers.Ffn, layers.Head, maxBatch, Owned())
+        public Transformer Assemble(GpuLayers layers, int maxBatch, HardwareInfo hardware)
+        {
+            device.UploadCancellation = default; // the load is done: later uploads are the model's own
+            return new Transformer(config, _arch.CreateEmbedding(layers.Blocks), layers.Attention, layers.Ffn, layers.Head, maxBatch, Owned())
             {
                 ExpertStats = _moe?.Stats ?? _store?.Stats,
                 Memory = _governor,
                 Mtp = layers.Mtp,
                 Hardware = hardware,
             };
+        }
 
         /// <summary>What the model owns besides its blocks, in disposal order: the governor, the MoE state, the CPU
         /// backend, the GPU backend (device last).</summary>
@@ -430,7 +439,7 @@ public static partial class ModelBuilder
                 Log = log,
             };
         }
-        catch (Exception e) when (e is not DeviceRemovedException && !gpu.Device.IsLost)
+        catch (Exception e) when (e is not DeviceRemovedException and not OperationCanceledException && !gpu.Device.IsLost)
         {
             log($"warning: prefill stream disabled ({e.GetType().Name}: {e.Message}); the CPU layers prefill on the CPU");
             return null;
@@ -443,11 +452,13 @@ public static partial class ModelBuilder
     public static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
         Func<CpuBackend, ExpertStore?>? createStore = null, CpuTuning? tuning = null, AttentionTuning? attention = null,
         SpeculativeOptions? speculative = null, Action<string>? log = null, MemoryPolicy? memory = null)
-        => CreateCpu(file, config, threads, maxBatch, createStore, tuning, attention, speculative, log, memory, progress: null);
+        => CreateCpu(file, config, threads, maxBatch, createStore, tuning, attention, speculative, log, memory, progress: null,
+            ct: default);
 
     private static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
         Func<CpuBackend, ExpertStore?>? createStore, CpuTuning? tuning, AttentionTuning? attention,
-        SpeculativeOptions? speculative, Action<string>? log, MemoryPolicy? memory, LoadReporter? progress)
+        SpeculativeOptions? speculative, Action<string>? log, MemoryPolicy? memory, LoadReporter? progress,
+        CancellationToken ct)
     {
         IModelArchitecture arch = ModelArchitectures.Of(config);
         var backend = new CpuBackend(config, threads, tuning, attention);
@@ -455,9 +466,10 @@ public static partial class ModelBuilder
         var built = new List<IDisposable>();
         try
         {
+            ct.ThrowIfCancellationRequested();
             store = config.IsMoe ? createStore?.Invoke(backend) : null;
             var b = new BlockBuild { File = file, Config = config, Cpu = backend, Store = store };
-            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, 0, built, progress);
+            (IAttentionBlock[] attn, IBlockExecutor[] ffn) = CreateLayers(arch, b, 0, built, progress, ct);
             IOutputHead head = arch.CreateHead(b, onGpu: false);
             built.Add(head);
             var mtpOptions = new Options { MaxBatch = maxBatch, Speculative = speculative ?? new() };
@@ -494,15 +506,16 @@ public static partial class ModelBuilder
 
     /// <summary>Every layer's attention and FFN block from <paramref name="arch"/>: layers below
     /// <paramref name="gpuLayers"/> on the GPU, the rest on the CPU. Each block is added to <paramref name="built"/>
-    /// as it is created, so the caller can dispose them when a later one fails.</summary>
+    /// as it is created, so the caller can dispose them when a later one fails or <paramref name="ct"/> cancels.</summary>
     private static (IAttentionBlock[] Attention, IBlockExecutor[] Ffn) CreateLayers(IModelArchitecture arch,
-        BlockBuild b, int gpuLayers, List<IDisposable> built, LoadReporter? progress)
+        BlockBuild b, int gpuLayers, List<IDisposable> built, LoadReporter? progress, CancellationToken ct)
     {
         int layers = b.Config.LayerCount;
         var attn = new IAttentionBlock[layers];
         var ffn = new IBlockExecutor[layers];
         for (int i = 0; i < layers; i++)
         {
+            ct.ThrowIfCancellationRequested();
             bool onGpu = i < gpuLayers;
             attn[i] = arch.CreateAttention(b, i, onGpu);
             built.Add(attn[i]);
@@ -531,7 +544,7 @@ public static partial class ModelBuilder
         {
             Enabled = options.Tuning.MemoryGovernor,
             RamReserve = (ulong)options.Tuning.RamReserve,
-        }, options.Progress);
+        }, options.Progress, options.Cancellation);
     }
 
     /// <summary>The MTP draft head when the build wants it (<see cref="WantsMtp"/>): the MTP layer on the GPU when the
