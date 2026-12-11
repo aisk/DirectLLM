@@ -11,6 +11,11 @@ Builds the generated Qwen4 test models (TestModels.Qwen4Tiny/TinyNoPle/Wide/Wide
 4. tests\DirectLLM.Tests\Data\gen_qwen4_wide.py: tiny-qwen4-wide.gguf, -nople.gguf (185 MB each) and -f32.gguf (476 MB).
 Steps whose outputs exist are skipped unless -Force. The outputs are deterministic (fixed seeds).
 
+The other generated models need no script: tests\DirectLLM.Tests\TestSupport\SyntheticModels.cs writes tiny Qwen3,
+Qwen3 MoE, Qwen3.5 MoE, Qwen2, Llama and Granite models (and one with a matrix of every quant type) on first use, with
+no download and no Python. Only Qwen4 comes from here: its tiny model starts from tiny-random/qwen4-moe's weights and
+tokenizer, which llama.cpp's converter (torch) turns into GGUF.
+
 Python: with uv on the PATH, the scripts run in a throwaway environment with torch, numpy, sentencepiece, protobuf
 and transformers 5 (the model's tokenizer-compat\tokenizer_config.json names TokenizersBackend, which the
 transformers 4.57 of llama.cpp's requirements-convert_hf_to_gguf.txt lacks); otherwise -Python (default "python")

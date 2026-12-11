@@ -2,8 +2,10 @@
 #
 # Hosted runners have no hardware D3D12 adapter. GpuGate skips the GPU tests on a software adapter (WARP) anyway;
 # DLLM_NO_GPU=1 makes that explicit. DLLM_MODELS_DIR points at an empty folder, so every model test skips with its
-# reason. The tiny Qwen4 models are not generated here: tools/gen-test-models.ps1 needs a llama.cpp checkout with
-# qwen4exp plus torch and transformers, and writes about 900 MB.
+# reason. The synthetic models (tests/DirectLLM.Tests/TestSupport/SyntheticModels.cs: tiny Qwen3, Qwen3 MoE,
+# Qwen3.5 MoE, Qwen2, Llama, Granite and an every-quant-type mix) need no step: the tests write them on first use, in
+# well under a second. The tiny Qwen4 models are not generated here: tools/gen-test-models.ps1 needs a llama.cpp
+# checkout with qwen4exp plus torch and transformers, and writes about 900 MB.
 name: CI
 
 on:
