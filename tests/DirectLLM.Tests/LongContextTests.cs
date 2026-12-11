@@ -57,9 +57,16 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
     [SkippableTheory]
     [InlineData(16384)]
     [InlineData(32768)]
-    public void Qwen3FindsTheNeedle(int context) => FindsTheNeedle(TestModels.Qwen3_06B, context);
+    public void Qwen3FindsTheNeedle(int context) => FindsTheNeedle(TestModels.Qwen3_06B, context, [0.1, 0.5, 0.9]);
 
-    private void FindsTheNeedle(string model, int context)
+    /// <summary>Qwen4-35B-A3B at the context <c>--context auto</c> gives it on a 16 GB card (the auto ceiling), the
+    /// needle in the middle: one prompt of 128K tokens (about 6 minutes of prefill on the RX 6800).</summary>
+    [Trait("Category", "Slow")]
+    [SkippableFact]
+    public void Qwen4FindsTheNeedleAtTheAutoCeiling() =>
+        FindsTheNeedle(TestModels.Qwen4_35B_A3B, ContextSize.AutoCeiling, [0.5]);
+
+    private void FindsTheNeedle(string model, int context, double[] depths)
     {
         Slow.Require();
         gpu.Require();
@@ -72,7 +79,7 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
         // Room for the template, the needle, the question and the answer.
         int budget = context - 160;
         var failures = new List<string>();
-        foreach (double depth in new[] { 0.1, 0.5, 0.9 })
+        foreach (double depth in depths)
         {
             int at = (int)(budget * depth);
             string text = tok.Decode(hay.Take(at), special: false) + "\n\n" + Needle + "\n\n" +
