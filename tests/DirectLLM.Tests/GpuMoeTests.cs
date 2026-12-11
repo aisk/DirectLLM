@@ -77,6 +77,58 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 
+    /// <summary>A prefill batch whose GEMMs run in passes interleaved with the uploads (the hits first, then every
+    /// <see cref="GpuMoeOptions.PrefillPassExperts"/> uploaded experts) gives the same bits as one pass after every
+    /// upload: each pair's rows go through the same kernels and tiles. Also with a cache too small for the batch, whose
+    /// passes reuse slots, and with batches that hit experts of the one before.</summary>
+    [SkippableTheory]
+    [InlineData(64)]
+    [InlineData(16)]
+    public void PrefillPassesAreBitExact(int slots)
+    {
+        GpuDevice device = fixture.Require();
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
+        float[][]? reference = null;
+        foreach (int group in new[] { 0, 1, 3 })
+        {
+            using var cpu = new CpuBackend(c, 8);
+            using var gpu = new GpuBackend(device, c, 32, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
+            using var shared = new GpuMoeShared(gpu, cpu, f, new GpuMoeOptions
+            {
+                Mode = ExpertMode.Cache,
+                CacheSlots = slots,
+                PrefillMissPolicy = ExpertMissPolicy.Upload,
+                PrefillPassExperts = group,
+            }, 4);
+            var outputs = new List<float[]>();
+            foreach (int layer in new[] { 1, 2 })
+            {
+                using var gpuMoe = GpuPreNormBlock.Moe(gpu, shared, f, layer);
+                using var kv = new KvCache([], 0);
+                var ctx = new BlockContext(0, kv, default);
+                foreach ((int n, int seed) in new[] { (20, 3), (30, 4), (20, 3) })
+                {
+                    HiddenState h = RandomHidden(n, c.EmbeddingLength, 10 * layer + seed);
+                    gpuMoe.Run(h, ctx);
+                    outputs.Add(h.Span.ToArray());
+                }
+            }
+            ExpertStatsSnapshot s = shared.Stats.Snapshot();
+            output.WriteLine($"slots {slots}, group {group}: {s}");
+            Assert.True(s.Hits > 0 && s.Misses > 0, s.ToString());
+            if (reference is null)
+            {
+                reference = outputs.ToArray();
+                continue;
+            }
+            for (int i = 0; i < reference.Length; i++)
+            {
+                Assert.True(reference[i].AsSpan().SequenceEqual(outputs[i]), $"group {group}, batch {i} differs");
+            }
+        }
+    }
+
     /// <summary>Qwen3.5 MoE (qwen35moe, <see cref="SyntheticModels.Qwen35Moe"/>: post_attention_norm before the router,
     /// Q5_K down experts, the gated shared expert): GpuMoeShared builds the CPU expert warmer from the model's FFN norm (it hard-coded
     /// ffn_norm.weight, so GPU init failed), and the GPU shared-expert MoE block matches the CPU one in CPU-expert mode

@@ -38,6 +38,9 @@ public sealed unsafe class GpuMoeBody : IGpuBody
     private bool[] _onCpu = [];
     private int[] _passOf = [];
     private int _pass, _tilesUsed, _bm = 16;
+    private GpuBufferRange[] _upDst = [];
+    private ExpertWeights[] _upW = [];
+    private int[] _upE = [];
     private readonly Func<int, bool> _isOnCpu;
 
     // Cpu mode with a prefill-only cache (GpuMoeOptions.PrefillCacheSlots): grouped-GEMM batches run as Cache mode.
@@ -596,7 +599,45 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             RequestBackgroundUploads();
         }
         int cpu = 0;
-        int inPass = distinct.Length - misses;
+        int queued = 0;
+        if (_upE.Length == 0 && _m.Uploader is { } up)
+        {
+            _upDst = new GpuBufferRange[up.MaxBatch];
+            _upW = new ExpertWeights[up.MaxBatch];
+            _upE = new int[up.MaxBatch];
+        }
+        // The misses queued for upload are copied a few at a time (one parallel memcpy fills several staging
+        // buffers), always before a pass that reads them is recorded and before their arena pins are released.
+        void FlushUploads()
+        {
+            if (queued == 0)
+            {
+                return;
+            }
+            try
+            {
+                _m.Uploader!.Upload(_upDst, _upW, queued);
+            }
+            catch
+            {
+                for (int i = 0; i < queued; i++)
+                {
+                    _m.InvalidateSlot(Layer, _upE[i]); // the slot holds no valid copy of the expert
+                }
+                queued = 0;
+                throw;
+            }
+            queued = 0;
+        }
+        // inPass: experts pinned since the last BeginBatch; pending: those of the current pass not recorded yet.
+        int inPass = distinct.Length - misses, pending = inPass;
+        int group = _m.Options.PrefillPassExperts;
+        if (passes && group > 0 && misses > 0 && pending > 0)
+        {
+            // The hits' GEMMs run while the CPU fills the staging buffers with the misses.
+            FlushPass(pages);
+            pending = 0;
+        }
         for (int di = 0; di < distinct.Length; di++)
         {
             int e = distinct[di];
@@ -607,9 +648,11 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             int slot = uploads > 0 ? _m.AllocateSlot(Layer, e, scan) : -1;
             if (slot < 0 && uploads > 0 && passes && inPass > 0)
             {
+                FlushUploads();
                 RecordPass(pages);
                 _pass++;
                 inPass = 0;
+                pending = 0;
                 lru.BeginBatch();
                 slot = _m.AllocateSlot(Layer, e, scan);
             }
@@ -623,25 +666,32 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             if (_experts.NeedsAcquire && !_held[e])
             {
                 // Uploads read from the arena in windows: the next misses are read together (merged, in flight).
+                FlushUploads();
                 ReleaseExperts();
                 AcquireMisses(distinct, di, UploadWindow, scan);
             }
             ExpertWeights w = _experts.Get(e);
-            try
-            {
-                _m.Uploader!.Upload(cache.SlotRange(slot), w);
-            }
-            catch
-            {
-                _m.InvalidateSlot(Layer, e); // the slot holds no valid copy of the expert
-                throw;
-            }
+            _upDst[queued] = cache.SlotRange(slot);
+            _upW[queued] = w;
+            _upE[queued++] = e;
             _m.Stats.UploadedBytes += w.Bytes;
             _slotOf[e] = slot;
             _onCpu[e] = false;
             _passOf[e] = _pass;
             inPass++;
+            if (queued == _upE.Length)
+            {
+                FlushUploads();
+            }
+            if (passes && group > 0 && ++pending >= group)
+            {
+                // The GEMMs of the experts uploaded so far run while the CPU copies the next ones.
+                FlushUploads();
+                FlushPass(pages);
+                pending = 0;
+            }
         }
+        FlushUploads();
         if (policy == ExpertMissPolicy.Upload)
         {
             ReleaseExperts(); // the uploads copied them into staging already
@@ -714,6 +764,16 @@ public sealed unsafe class GpuMoeBody : IGpuBody
                 return;
             }
         }
+    }
+
+    /// <summary>Records the current pass's GEMMs, submits them and starts the next pass, keeping the experts pinned:
+    /// the GPU computes the experts resolved so far while the CPU uploads the next ones. Each pair's rows are
+    /// computed by the same kernels as in one pass, so the result is the same.</summary>
+    private void FlushPass(ExpertPages pages)
+    {
+        RecordPass(pages);
+        _pass++;
+        _b.Submit("moe experts");
     }
 
     /// <summary>Appends the tiles of the GPU experts of the current pass and records the grouped GEMMs for them.</summary>
