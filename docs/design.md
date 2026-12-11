@@ -1,6 +1,6 @@
 # DirectLLM design
 
-DirectLLM is a local LLM inference engine in C# for Windows. It reads GGUF models and runs them on D3D12 compute shaders, on AVX2 CPU kernels, or on both. It ships as a library, a CLI (`dllm`) and an OpenAI-compatible HTTP server.
+DirectLLM is a local LLM inference engine in C# for Windows. It reads GGUF models and runs them on D3D12 compute shaders, on AVX2 CPU kernels, or on both. It ships as a library, a CLI (`dllm`), an HTTP server with the OpenAI and Anthropic APIs, and a Windows app.
 
 This document describes the architecture as it is now. The phase-by-phase log (plans, review decisions, experiments, rejected ideas and the measurements behind each choice) is in [`history.md`](history.md). Research notes are in [`research/`](research), the phase 0 GPU spike in [`spike-results.md`](spike-results.md), and the review notes in [`reviews/`](reviews).
 
@@ -117,7 +117,7 @@ No layer reads the environment: the kernel switches are per engine, in `TuningOp
 
 **Split models.** A model split with llama.cpp's gguf-split (`name-00001-of-00003.gguf`, `split.no` / `split.count` / `split.tensors.count`) opens from any of its shards. `GgufFile` maps every shard, takes the metadata from the first and the union of the tensor tables, and records each tensor's shard (`GgufTensor.Shard`). Everything that reads through `TensorData` pointers (the CPU blocks, GPU uploads, the layer stream) needs nothing else. The unbuffered reader takes one handle per shard: each `FileExtent` names its file, and the read plan merges adjacent extents only within one file. `FileLength` and the inventory's `FileBytes` are the sum of the shards; the SSD calibration and the volume probe use the first shard. `GgufFile.FromHeaders` builds a header-only model from the first bytes of each shard, so the planner can run on a model that is not on disk (the catalog, below).
 
-**The routed experts have three explicit tiers:** VRAM slot cache → host source → SSD. The host source is either the mmap or the arena (`--expert-source auto|mmap|arena`).
+**The routed experts have three explicit tiers:** VRAM slot cache → host source → SSD. The host source is either the mmap or the arena (`--debug expert-source=auto|mmap|arena`).
 - **Mmap.** This is the default while the host experts plus the other host-read weights fit in 75% of free RAM. It costs nothing when the file is already cached.
 - **Arena** (`Storage/`).
   - `HostExpertArena` is a slot LRU with pins and reserve/publish. A slot that is still being filled is never handed out.
@@ -142,7 +142,7 @@ The rules it applies:
 - **VRAM budget.** The usable VRAM is the smallest of three bounds (`HardwareInfo.UsableVram`; `VramBoundBy` names the one that applies, and `dllm plan` and the load log print it):
   - the DXGI budget: min(92% of the free budget, free − 512 MiB). Filling the budget makes Windows demote resources to system memory, which is a performance cliff rather than an error;
   - the physically free VRAM: the adapter's dedicated memory minus what all processes use (PDH `GPU Adapter Memory`), minus a margin of max(512 MiB, 5% of the card) (819 MiB on 16 GB). The budget is a per-process cue that does not subtract other processes' memory: a browser and DWM holding 4 GB left a 15.6 GB budget on a card with 12 GB free, and the plan filled it. The margin covers what other programs allocate between two governor checks; strata keeps 15% of the free memory and ds4 8 GiB because they never adapt after load, llama.cpp's `--fit` 1 GiB. UMA adapters skip this bound;
-  - a user limit (`HardwareInfo.VramLimit`, for the planned `--vram-limit`; `VramReserve` replaces the margin for `--vram-reserve`). No CLI option sets them yet.
+  - a user limit (`HardwareInfo.VramLimit`, from `--vram-limit` / `EngineOptions.VramLimit`). `HardwareInfo.VramReserve` replaces the margin; no option sets it: the layer rebuild plans with it to keep its dead band free.
 
   On an idle machine the budget bound is the smaller one, so plans are unchanged. The arena chunking is simulated (`GpuArena.Simulate`), so chunk tails count. KV is reserved for `Sessions` sessions.
 - **Out of video memory while loading** is a size hint, not an error (`ModelBuilder.CreateGpu`): everything built so far is released and the build is planned again one step smaller (`BackOff`): one expert-cache page less (the experts on the CPU below the minimum slots; resident experts become a cache a page smaller), then the MTP draft head off the GPU, then DirectML attention off, then an eighth of the GPU layers. At most 8 retries, each logged as a warning. A KV cache that cannot be allocated when a session is created releases expert-cache pages one at a time and retries (`Transformer.CreateKvCache`).
@@ -185,7 +185,7 @@ The rules it applies:
   - `HoldVideoMemory` (the hog), and device-loss detection (`DeviceRemovedException`, `SimulateDeviceLoss` for tests).
 
   It is not thread-safe. The engine gate serializes its use.
-- **Bindings.** Every kernel uses one root signature: `cbuffer Constants : register(b0)` (at most 16 dwords), `ByteAddressBuffer` t0..t5 and `RWByteAddressBuffer` u0..u3 as root descriptors. Root descriptors have no hardware bounds checks, so C# validates every offset and count. Binding counts are parsed from the DXC-preprocessed source.
+- **Bindings.** Every kernel uses one root signature: `cbuffer Constants : register(b0)` (at most 16 dwords), `ByteAddressBuffer` t0..t17 and `RWByteAddressBuffer` u0..u3 as root descriptors. Root descriptors have no hardware bounds checks, so C# validates every offset and count. Binding counts are parsed from the DXC-preprocessed source.
 - **Shaders.** Kernels are compiled at runtime with Vortice.Dxc (SM 6.x) and cached on disk by source hash, defines and compiler version. Kernel lookup is a struct-keyed cache, so a dispatch allocates nothing.
 - **`GpuBackend`.** It submits per layer for batches of 16 or more tokens (`LayerSubmitMinTokens`), and every 4 layers in decode (`gpu-layers-per-submit`), which keeps each submission short for TDR and desktop smoothness. The CPU waits only for logits, at a GPU→CPU boundary, or for MoE routing. Decode logits are fetched with `WaitSpin`, which polls the fence for up to 3 ms before blocking.
 - **Numerics.**
@@ -394,7 +394,7 @@ Windows does not fail an allocation when other processes take VRAM: it places or
   - Bodies: `GpuDeltaNetBody` with the sigmoid output gate (`gdn_norm_gate`); `GpuSharedExpertBody` over `GpuMoeBody` (the shared expert writes Y, the routed experts' combine adds to it). The CPU expert warmer and the arena lookahead predict from the whole residual (`HcStreamMeanRouterInput`, see [MoE expert cache](#moe-expert-cache)).
   - `GpuGatedAttention` with `GpuQsaIndexer` as its key selector. Raw indexer keys and pooled keys are fp16 in `GpuQsaKvLayer` next to K/V; a batch rebuilds the pools it completes (pools past a truncation are stale until rebuilt, as on the CPU). Up to position 2050 the layer runs the dense attention (own kernel or DirectML); from 2051 each token scores the pools it sees, selects its top 512 plus its unfinished pool (`qsa_select`, per token, so the batch split does not change it) and attends to exactly those cells (`attn_group.hlsl` with `SPARSE`, in batches and decode). Long sparse prefill does not use DirectML: MHA would compute the full masked rectangle over the whole context, while the sparse kernel reads at most 2051 keys per token (docs/reviews/dml-evaluation.md).
   - `GpuPle`: the host hashes each token's 16 rows and dequantizes them from the mmap (Q5_0, 88 bytes each) into a write-combined staging buffer that is copied in on the queue: the 14 GB table never reaches VRAM. Key/value matvecs, `ple_gate` and `ple_conv` run on the GPU. The conv history lives after the layer's DeltaNet state in VRAM (`GpuDeltaNetStateLayer.Extra`), so checkpoints and rewinds cover it; the previous ids come from the token log. The rows are gathered on the CPU pool (the GPU records on the forward thread, so the pool is free).
-  - Planner: the hyper-connection, indexer (BF16 counted as F32) and n-gram weights are per-layer arena requests; QSA layers count K/V + raw + pooled indexer keys; the PLE layer's state counts the conv history x 7. The n-gram table is listed by `dllm plan` as staying in the mmap and is in neither the VRAM nor the RAM figures.
+  - Planner: the hyper-connection, indexer (BF16 counted as F32) and n-gram weights are per-layer arena requests; QSA layers count K/V + raw + pooled indexer keys; the PLE layer's state counts the conv history x 8 (it lives in the DeltaNet state's checkpoint and speculation copies). The n-gram table is listed by `dllm plan` as staying in the mmap and is in neither the VRAM nor the RAM figures.
   - Kernels need rows that are multiples of 32: the tiny test model (n_embd 8) stays on the CPU (`--device gpu` fails with the reason). `tests/DirectLLM.Tests/Data/gen_qwen4_wide.py` (run by `tools\gen-test-models.ps1`) writes a GPU-sized tiny model (n_embd 256) for the GPU tests.
   - Parity (teacher-forced, 256 tokens unless noted; llama.cpp on the CPU, no GPU build here):
     - tiny-wide F32 weights, GPU vs CPU over 2560 tokens (sparse from 2051): KL mean 7e-10, top-1 99.95-100%. Against llama.cpp: KL 1e-8 (256), 1.9e-7 at 3072 tokens with QSA engaged, top-1 99.6-100%.
@@ -499,7 +499,7 @@ Models with a multi-token-prediction layer (Qwen4-35B-A3B; Qwen3.5 where the con
 - **Device loss.** The request gets 503 `device_lost`, or an SSE error event once streaming has started. The engine recovers before the next request.
 
 ## CLI
-`dllm run | serve | plan | inspect | calibrate | recommend | pull`, plus the hidden `dllm dev keys | tokenize | parity | memory | hog | catalog`, built on System.CommandLine with one file per command (`src/DirectLLM.Cli/Commands`). `run` without `-p` is the interactive chat. The sampling flags are `SamplingOverrides` over the model's preset (`IModelArchitecture.DefaultSampling`); on `serve` they are per-field defaults under each request's fields, and each request's thinking mode still picks the preset.
+`dllm run | serve | plan | inspect | calibrate | recommend | pull`, plus the hidden `dllm dev keys | tokenize | parity | memory | hog | catalog | ctxbench | env`, built on System.CommandLine with one file per command (`src/DirectLLM.Cli/Commands`). `run` without `-p` is the interactive chat. The sampling flags are `SamplingOverrides` over the model's preset (`IModelArchitecture.DefaultSampling`); on `serve` they are per-field defaults under each request's fields, and each request's thinking mode still picks the preset.
 - The options are goals and limits (docs/reviews/options-review.md): `--context auto|max|N`, `--device auto|cpu|gpu|gpu:N`, `--vram-limit`, `--ram-limit`, `--threads`, `--speculative`. The planner and the calibration choose the mechanisms; `--debug key=value` forces one.
 - `CliOptions` is the one mapping from flags to `EngineOptions`, `TuningOptions` and `SamplingOverrides`.
 - run, serve and dev parity take the load options. `plan` takes them too, plus `--threads`: every option `ToEngineOptions` reads is declared, because an undeclared option reads as default(T). `plan --device gpu` without a hardware adapter prints an error; `plan` with auto prints the CPU-only plan on a machine without a GPU. [`reference.md`](reference.md) has the option table.
@@ -511,7 +511,7 @@ Models with a multi-token-prediction layer (Qwen4-35B-A3B; Qwen3.5 where the con
 - `Downloader` writes `FILE.part` plus a sidecar naming the endpoint, repository, commit, size and hash; a mismatching sidecar restarts the file. A 206 must match the asked range, a 200 restarts from zero, a 416 at the end is complete. Redirects are followed by hand so the token goes to the endpoint host only; a 403/404 from the CDN is an expired link and is retried through the endpoint. The hash is checked over the whole file after the last byte, then the file is renamed.
 
 ## Debug keys
-Mechanism overrides live in one table, `DebugKeys.All` (`src/DirectLLM/Runtime/DebugKeys.cs`): a key, its values, its default and its effect, and how it sets its `TuningOptions` property. `--debug key=value` and `DLLM_DEBUG=key=value,...` (the flag wins) both go through `DebugKeys.Apply`; `dllm dev keys --markdown` prints the table [`reference.md`](reference.md) copies. `TuningOptions` reaches every consumer through `ModelBuilder` (device frames and spin, layers per submit, compute units, the profiler, the memory governor, D3DKMT, the expert cache partitions and I/O, the CPU warmer, the fused hyper-connection mixers), so nothing reads the environment below the CLI. The only other variable is `DLLM_API_KEY` (serve); the test variables are read by `TestEnvironment` in the test projects.
+Mechanism overrides live in one table, `DebugKeys.All` (`src/DirectLLM/Runtime/DebugKeys.cs`): a key, its values, its default and its effect, and how it sets its `TuningOptions` property. `--debug key=value` and `DLLM_DEBUG=key=value,...` (the flag wins) both go through `DebugKeys.Apply`; `dllm dev keys --markdown` prints the table [`reference.md`](reference.md) copies. `TuningOptions` reaches every consumer through `ModelBuilder` (device frames and spin, layers per submit, compute units, the profiler, the memory governor, D3DKMT, the expert cache partitions and I/O, the CPU warmer, the fused hyper-connection mixers), so nothing reads the environment below the CLI. The other variables are `DLLM_API_KEY` (serve), `DLLM_MODEL_PATH` (recommend), `HF_ENDPOINT` and `HF_TOKEN` (pull, the catalog) and `NO_COLOR`; the test variables are read by `TestEnvironment` in the test projects.
 
 ## Testing
 Tests are xUnit with `Xunit.SkippableFact`. Tests that need something the machine lacks skip with a reason:
@@ -589,7 +589,7 @@ Kernel-level numbers (RX 6800):
 - API: no grammar-constrained tool arguments (llama.cpp constrains them; here a forced call only forces its opening). Qwen4's exact reference token ids (its encoder tokenizes data and tags per field) are approximated by the tag/text split. Qwen3.5 and Qwen4 have no chunked prefill kernel and no prefill stream yet.
 - Qwen4: the batched sparse attention runs at about 4.4 TFLOPS: a group shares the selected K/V across the GQA group's heads, but each token still reads its own selection (no union over the tokens of a batch whose selections overlap, as strata groups them). Prefill mixers (more than 4 tokens) stay unfused (5 dispatches over GEMMs); only their FFN combine folds into the expert combine. Long prefill is bound by expert uploads (`moe.resolve`), not by attention. The Qwen4 expert warmer gains little while most experts hit VRAM: its predictor covers two thirds of the next layer's experts (Qwen3: 88%), and Qwen4's Q6_K up/down experts are more compute-bound on the CPU.
 - No GPU or CPU kernels for IQ1_S, IQ1_M, TQ1_0, TQ2_0 and NVFP4: files with them do not load.
-- One session at a time per engine (FIFO), and placement fixed between rebuilds (KV moves between devices only in a whole-model rebuild of the memory governor).
+- Several sessions per engine, but one forward pass at a time (the FIFO gate), and placement fixed between rebuilds (KV moves between devices only in a whole-model rebuild of the memory governor).
 
 **Performance gaps:**
 - The route readback still costs one sync per Cache-mode MoE layer.
@@ -605,9 +605,7 @@ Kernel-level numbers (RX 6800):
 
 **Next:**
 - Prefill attention: the grouped kernel matches DML MultiheadAttention on RDNA2 (DirectML attention now runs only for shapes it does not cover); an LDS-tiled Q·K with causal tile skipping could still make it faster, and a grouped variant for GQA groups of 2 would retire DirectML attention on Qwen3-0.6B (with the per-head kernel its 32K needle test takes 8.5 minutes, with DirectML 2.5).
-- Own GEMM tile choice / split-K for small n_out at M ≤ 256 (DML F16 is 1.7-3.3x faster there).
 - Overlapped or speculative routing for Cache mode.
 - Faster prefill GEMM (register tiles, double-buffered LDS).
 - Fast-SSD measurements of prefetch.
-- More architectures and quant types on the GPU.
-- A GUI.
+- More architectures (DeepSeek V4-Flash first, [`research/next-models.md`](research/next-models.md)).
