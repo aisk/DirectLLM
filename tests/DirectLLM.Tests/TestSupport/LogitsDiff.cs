@@ -85,6 +85,10 @@ public static class PairedEval
             {
                 onPosition(start + t, a.AsSpan(t * vocab, vocab), b.AsSpan(t * vocab, vocab));
             }
+            // Each chunk leaves two large-object arrays (0.5 GB each at 512 x 248K): collect them now, or the
+            // parallel test run piles up gigabytes of them before the GC's large-object budget triggers.
+            a = b = [];
+            GC.Collect();
         }
     }
 }

@@ -1,23 +1,34 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
 namespace DirectLLM.Runtime;
 
 /// <summary>Reference log-probabilities saved by <c>llama-perplexity --kl-divergence-base FILE</c>.
 /// Layout (tools/perplexity/perplexity.cpp): "_logits_", i32 n_ctx, i32 n_vocab, i32 n_chunk, i32 tokens[n_chunk*n_ctx],
 /// then per chunk, for positions [n_ctx/2, n_ctx-1): u16 record[nv] with nv = 2*((n_vocab+1)/2)+4:
-/// f32 scale, f32 min_log_prob, u16 q[n_vocab] where log_prob = min_log_prob + scale*q (q = 0 means "at or below min").</summary>
+/// f32 scale, f32 min_log_prob, u16 q[n_vocab] where log_prob = min_log_prob + scale*q (q = 0 means "at or below min").
+/// The records stay in the file and are read one position at a time (0.5 MB each at a 248K vocabulary, 760 MB for
+/// one 3072-token chunk).</summary>
 public sealed class LlamaLogitsFile
 {
     public int NCtx { get; }
     public int NVocab { get; }
     public int NChunk { get; }
     public int[] Tokens { get; }
-    private readonly ushort[] _records;
+
+    /// <summary>The file the records are read from.</summary>
+    public string Path { get; }
+
+    private readonly long _recordsOffset;
     private readonly int _nv;
+    private byte[]? _record;
 
     public int First => NCtx / 2;
     public int PositionsPerChunk => NCtx - 1 - First;
 
     public LlamaLogitsFile(string path)
     {
+        Path = path;
         using var br = new BinaryReader(File.OpenRead(path));
         string magic = new(br.ReadChars(8));
         if (magic != "_logits_")
@@ -33,14 +44,13 @@ public sealed class LlamaLogitsFile
             Tokens[i] = br.ReadInt32();
         }
         _nv = 2 * ((NVocab + 1) / 2) + 4;
-        long count = (long)NChunk * PositionsPerChunk * _nv;
-        _records = new ushort[count];
-        byte[] bytes = br.ReadBytes(checked((int)(count * 2)));
-        if (bytes.Length != count * 2)
+        _recordsOffset = br.BaseStream.Position;
+        long bytes = (long)NChunk * PositionsPerChunk * _nv * 2;
+        long have = br.BaseStream.Length - _recordsOffset;
+        if (have < bytes)
         {
-            throw new InvalidDataException($"{path}: truncated ({bytes.Length} of {count * 2} record bytes)");
+            throw new InvalidDataException($"{path}: truncated ({have} of {bytes} record bytes)");
         }
-        Buffer.BlockCopy(bytes, 0, _records, 0, bytes.Length);
     }
 
     /// <summary>Writes the header of a file in this layout (the tokens of every chunk); the records follow with
@@ -86,23 +96,43 @@ public sealed class LlamaLogitsFile
                 q[i] = logits[i] > min ? (ushort)MathF.Round(inv * (logits[i] - min), MidpointRounding.ToEven) : (ushort)0;
             }
         }
-        w.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(q.AsSpan()));
+        w.Write(MemoryMarshal.AsBytes(q.AsSpan()));
     }
 
     /// <summary>Reference log-probs for chunk c at position First + j. Entries at or below the stored minimum are NaN.</summary>
     public float[] LogProbs(int chunk, int j)
     {
-        int offset = (chunk * PositionsPerChunk + j) * _nv;
-        ReadOnlySpan<ushort> rec = _records.AsSpan(offset, _nv);
+        var lp = new float[NVocab];
+        LogProbs(chunk, j, lp);
+        return lp;
+    }
+
+    /// <summary><see cref="LogProbs(int, int)"/> into <paramref name="lp"/> (<see cref="NVocab"/> entries). Not
+    /// thread-safe: it reuses one record buffer.</summary>
+    public void LogProbs(int chunk, int j, Span<float> lp)
+    {
+        byte[] record = _record ??= new byte[_nv * 2];
+        long offset = _recordsOffset + ((long)chunk * PositionsPerChunk + j) * _nv * 2;
+        using (SafeFileHandle h = File.OpenHandle(Path))
+        {
+            for (int read = 0; read < record.Length;)
+            {
+                int n = RandomAccess.Read(h, record.AsSpan(read), offset + read);
+                if (n == 0)
+                {
+                    throw new InvalidDataException($"{Path}: truncated record at chunk {chunk}, position {j}");
+                }
+                read += n;
+            }
+        }
+        ReadOnlySpan<ushort> rec = MemoryMarshal.Cast<byte, ushort>(record);
         float scale = BitConverter.Int32BitsToSingle(rec[0] | (rec[1] << 16));
         float min = BitConverter.Int32BitsToSingle(rec[2] | (rec[3] << 16));
-        var lp = new float[NVocab];
         for (int i = 0; i < NVocab; i++)
         {
             ushort q = rec[4 + i];
             lp[i] = q == 0 ? float.NaN : min + scale * q;
         }
-        return lp;
     }
 }
 
@@ -116,9 +146,15 @@ public sealed record ParityReport(int Positions, double MaxAbsLogProbError, doub
 
 public static class LogitsParity
 {
+    /// <summary>Most bytes of logits one evaluation call of <see cref="Compare"/> returns.</summary>
+    public const long LogitsBudget = 512L << 20;
+
     /// <summary>Teacher-forced comparison: evaluates each chunk's tokens in a fresh cache and compares our log-softmax
     /// at every scored position with the reference. Errors are over tokens within the reference's stored range
-    /// (16 nats below the top), which is where the quantized reference is meaningful.</summary>
+    /// (16 nats below the top), which is where the quantized reference is meaningful.
+    /// A chunk is evaluated in pieces of whole prefill batches, so the engine splits its batches where one call
+    /// would, and only one piece of logits is alive (at most <see cref="LogitsBudget"/>, where a whole 3072-token
+    /// chunk at a 248K vocabulary is 3 GB); pieces before the scored half return only their last row.</summary>
     /// <paramref name="save"/>: also write our log-probs in the reference's layout there.
     public static ParityReport Compare(Engine engine, LlamaLogitsFile reference, int maxChunks = int.MaxValue,
         string? save = null)
@@ -139,6 +175,11 @@ public static class LogitsParity
         {
             LlamaLogitsFile.WriteHeader(writer, reference.NCtx, vocab, nChunk, reference.Tokens);
         }
+        var refLp = new float[vocab];
+        var ours = new double[vocab];
+        int batch = engine.Model.MaxBatch;
+        int piece = (int)Math.Max(batch, LogitsBudget / ((long)vocab * sizeof(float)) / batch * batch);
+        int first = reference.First, end = first + reference.PositionsPerChunk;
         for (int c = 0; c < nChunk; c++)
         {
             s.Clear();
@@ -149,49 +190,58 @@ public static class LogitsParity
             {
                 tokens[0] = engine.Tokenizer.BosId;
             }
-            float[] logits = s.EvalAll(tokens);
-            for (int j = 0; j < reference.PositionsPerChunk; j++)
+            for (int start = 0; start < tokens.Length; start += piece)
             {
-                int pos = reference.First + j;
-                if (writer is not null)
+                int n = Math.Min(piece, tokens.Length - start);
+                if (start + n <= first || start >= end)
                 {
-                    LlamaLogitsFile.WriteRecord(writer, logits.AsSpan(pos * vocab, vocab));
+                    s.Eval(tokens.AsSpan(start, n));
+                    continue;
                 }
-                float[] refLp = reference.LogProbs(c, j);
-                double[] ours = LogSoftmax(logits.AsSpan(pos * vocab, vocab));
-                int refTop = 0, ourTop = 0;
-                for (int i = 0; i < vocab; i++)
+                float[] logits = s.EvalAll(tokens.AsSpan(start, n));
+                for (int pos = Math.Max(start, first); pos < Math.Min(start + n, end); pos++)
                 {
-                    if (!float.IsNaN(refLp[i]) && (float.IsNaN(refLp[refTop]) || refLp[i] > refLp[refTop]))
+                    ReadOnlySpan<float> row = logits.AsSpan((pos - start) * vocab, vocab);
+                    if (writer is not null)
                     {
-                        refTop = i;
+                        LlamaLogitsFile.WriteRecord(writer, row);
                     }
-                    if (ours[i] > ours[ourTop])
+                    reference.LogProbs(c, pos - first, refLp);
+                    LogSoftmax(row, ours);
+                    int refTop = 0, ourTop = 0;
+                    for (int i = 0; i < vocab; i++)
                     {
-                        ourTop = i;
+                        if (!float.IsNaN(refLp[i]) && (float.IsNaN(refLp[refTop]) || refLp[i] > refLp[refTop]))
+                        {
+                            refTop = i;
+                        }
+                        if (ours[i] > ours[ourTop])
+                        {
+                            ourTop = i;
+                        }
                     }
-                }
-                double kl = 0;
-                for (int i = 0; i < vocab; i++)
-                {
-                    if (float.IsNaN(refLp[i]))
+                    double kl = 0;
+                    for (int i = 0; i < vocab; i++)
                     {
-                        continue;
+                        if (float.IsNaN(refLp[i]))
+                        {
+                            continue;
+                        }
+                        double e = Math.Abs(refLp[i] - ours[i]);
+                        maxErr = Math.Max(maxErr, e);
+                        sumErr += e;
+                        nErr++;
+                        double p = Math.Exp(refLp[i]);
+                        kl += p * (refLp[i] - ours[i]);
                     }
-                    double e = Math.Abs(refLp[i] - ours[i]);
-                    maxErr = Math.Max(maxErr, e);
-                    sumErr += e;
-                    nErr++;
-                    double p = Math.Exp(refLp[i]);
-                    kl += p * (refLp[i] - ours[i]);
-                }
-                sumKl += kl;
-                kls.Add(kl);
-                maxKl = Math.Max(maxKl, kl);
-                positions++;
-                if (refTop == ourTop)
-                {
-                    agree++;
+                    sumKl += kl;
+                    kls.Add(kl);
+                    maxKl = Math.Max(maxKl, kl);
+                    positions++;
+                    if (refTop == ourTop)
+                    {
+                        agree++;
+                    }
                 }
             }
         }
@@ -200,6 +250,14 @@ public static class LogitsParity
     }
 
     public static double[] LogSoftmax(ReadOnlySpan<float> logits)
+    {
+        var r = new double[logits.Length];
+        LogSoftmax(logits, r);
+        return r;
+    }
+
+    /// <summary><see cref="LogSoftmax(ReadOnlySpan{float})"/> into <paramref name="into"/>.</summary>
+    public static void LogSoftmax(ReadOnlySpan<float> logits, Span<double> into)
     {
         float max = float.NegativeInfinity;
         foreach (float l in logits)
@@ -212,11 +270,9 @@ public static class LogitsParity
             sum += Math.Exp(l - max);
         }
         double lse = max + Math.Log(sum);
-        var r = new double[logits.Length];
         for (int i = 0; i < logits.Length; i++)
         {
-            r[i] = logits[i] - lse;
+            into[i] = logits[i] - lse;
         }
-        return r;
     }
 }

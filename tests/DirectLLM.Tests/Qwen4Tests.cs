@@ -209,8 +209,8 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     /// <summary>3072 tokens: from position 2051 the QSA layers attend only to the indexer's top 512 pools. llama.cpp
     /// evaluates in micro-batches of 512 (-b 3072, default -ub 512) and so do we: llama.cpp's sparse selection depends
     /// on the batch split (ggml-org/llama.cpp#33751), ours does not (<see cref="BatchSplitDoesNotChangeTheLogits"/>).
-    /// Measured: KL mean 2.7e-6, top-1 99.9%; the f16 indexer cache makes near-tied pools flip. Slow: the comparison
-    /// holds 3072 x 248K logits (3 GB); set DLLM_SLOW_TESTS=1.</summary>
+    /// Measured: KL mean 2.7e-6, top-1 99.9%; the f16 indexer cache makes near-tied pools flip. Slow (3072 tokens of a
+    /// 248K vocabulary, compared 512 positions at a time); set DLLM_SLOW_TESTS=1.</summary>
     [Trait("Category", "Slow")]
     [SkippableFact]
     public void SparseAttentionTeacherForcedLogits()

@@ -42,7 +42,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
             DmlAttention = dml,
             DmlAttentionMinKeys = dmlMinKeys > 0 ? dmlMinKeys : new TuningOptions().DmlAttentionMinKeys,
         };
-        Engine e = Engine.Load(TestModels.Qwen3_06B, new EngineOptions
+        Engine e = FixedVram.Load(TestModels.Qwen3_06B, new EngineOptions
         {
             Context = context,
             Device = ComputeDevice.Gpu,
@@ -64,19 +64,30 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
     private List<int> Prompt(Engine e, int repeats) => e.Tokenizer.Encode(string.Join(" ",
         Enumerable.Range(0, repeats).Select(i => $"Paragraph {i}: the river carried {i * 7 % 13} boats past the old mill.")));
 
-    private float Compare(float[] got, float[] expected, string what, float tolerance = Tolerance, int skipRows = 0,
-        int vocab = 0)
+    private float Compare(float[] got, float[] expected, string what, float tolerance = Tolerance)
+    {
+        float max = MaxDiff(got, expected, 0, what);
+        Check(max, what, tolerance);
+        return max;
+    }
+
+    /// <summary>Largest |got - expected| from index <paramref name="from"/> on; fails on a NaN.</summary>
+    private static float MaxDiff(float[] got, float[] expected, int from, string what)
     {
         Assert.Equal(expected.Length, got.Length);
         float max = 0;
-        for (int i = skipRows * vocab; i < got.Length; i++)
+        for (int i = from; i < got.Length; i++)
         {
             Assert.False(float.IsNaN(got[i]), $"{what}: NaN at {i}");
             max = Math.Max(max, MathF.Abs(got[i] - expected[i]));
         }
+        return max;
+    }
+
+    private void Check(float max, string what, float tolerance)
+    {
         output.WriteLine($"{what}: max |logit diff| {max:F4}");
         Assert.True(max < tolerance, $"{what}: max |logit diff| {max}");
-        return max;
     }
 
     private static int ArgMax(float[] v) => Array.IndexOf(v, v.Max());
@@ -96,13 +107,28 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
         using Session a = on.CreateSession(), b = off.CreateSession();
 
         int vocab = on.Config.VocabSize;
-        float[] la = a.EvalAll(prompt.ToArray()), lb = b.EvalAll(prompt.ToArray());
-        Compare(la, lb, $"{prompt.Count}-token prompt, positions 1+", skipRows: 1, vocab: vocab);
-        Assert.Equal(ArgMax(lb[..vocab]), ArgMax(la[..vocab]));
+        int[] tokens = prompt.ToArray();
+        float[] lastRow = [];
         using (Engine allGpu = Load(PrefillStreamMode.Off, gpuLayers: 28))
         {
             using Session g = allGpu.CreateSession();
-            Compare(la, g.EvalAll(prompt.ToArray()), "vs all layers on the GPU, all positions", GpuTolerance);
+            // Two batches per call: the engines split them as one call would, and only 128 rows of logits per engine
+            // are alive (the whole prompt is about 1.5 GB over the three).
+            float cpuMax = 0, gpuMax = 0;
+            for (int start = 0; start < tokens.Length; start += 2 * Batch)
+            {
+                int[] part = tokens[start..Math.Min(tokens.Length, start + 2 * Batch)];
+                float[] la = a.EvalAll(part), lb = b.EvalAll(part), lg = g.EvalAll(part);
+                if (start == 0)
+                {
+                    Assert.Equal(ArgMax(lb[..vocab]), ArgMax(la[..vocab]));
+                }
+                cpuMax = Math.Max(cpuMax, MaxDiff(la, lb, start == 0 ? vocab : 0, "stream vs CPU"));
+                gpuMax = Math.Max(gpuMax, MaxDiff(la, lg, 0, "stream vs GPU"));
+                lastRow = lb[^vocab..];
+            }
+            Check(cpuMax, $"{prompt.Count}-token prompt, positions 1+", Tolerance);
+            Check(gpuMax, "vs all layers on the GPU, all positions", GpuTolerance);
         }
         int streamedLayers = 28 - GpuLayers;
         long batches = (prompt.Count + Batch - 1) / Batch;
@@ -111,7 +137,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
 
         // Greedy decode on the CPU layers (single tokens never stream); both engines get the same tokens.
         long before = stream.LayersStreamed;
-        int token = ArgMax(lb[^vocab..]);
+        int token = ArgMax(lastRow);
         for (int step = 0; step < 4; step++)
         {
             float[] da = a.Eval([token]), db = b.Eval([token]);
@@ -294,7 +320,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
 [Trait("Category", "Huge")]
 public class PrefillExpertSlotTests(GpuFixture gpu, ITestOutputHelper output)
 {
-    private static Engine Load(ExpertMissPolicy prefillMiss) => Engine.Load(TestModels.Qwen3_30B_A3B, new EngineOptions
+    private static Engine Load(ExpertMissPolicy prefillMiss) => BigEngines.Load(TestModels.Qwen3_30B_A3B, new EngineOptions
     {
         Context = 1024,
         Device = ComputeDevice.Gpu,
