@@ -175,6 +175,19 @@
                 </StackPanel>
             </Border>
 
+            <!-- Tools. -->
+            <TextBlock Text="Tools" Style="{StaticResource Group}" />
+            <Border Style="{StaticResource Card}">
+                <StackPanel Spacing="6">
+                    <CheckBox Content="Allow tools: the model may read the clock and use a calculator while it answers"
+                              IsChecked="{x:Bind Settings.AllowTools, Mode=TwoWay}" />
+                    <CheckBox Content="Web fetch: the model may also read web pages (public sites only)" Margin="28,0,0,0"
+                              IsChecked="{x:Bind Settings.AllowWebFetch, Mode=TwoWay}" IsEnabled="{x:Bind Settings.AllowTools, Mode=OneWay}" />
+                    <TextBlock Text="Only with models whose chat template takes tool calls. Each call shows in the answer."
+                               Style="{StaticResource Hint}" />
+                </StackPanel>
+            </Border>
+
             <!-- Startup. -->
             <TextBlock Text="Startup" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
@@ -216,7 +229,7 @@
                         <Button Content="Open logs folder" Command="{x:Bind Settings.OpenLogFolderCommand}" IsEnabled="{x:Bind Settings.HasLogFolder}" />
                         <TextBlock Text="Errors, model loads and crash records, kept on this PC." Style="{StaticResource Hint}" />
                     </StackPanel>
-                    <TextBlock Text="DirectLLM runs models on this PC. Conversations, settings and logs stay on this computer; there is no telemetry, and the only outbound requests are model downloads."
+                    <TextBlock Text="DirectLLM runs models on this PC. Conversations, settings and logs stay on this computer; there is no telemetry, and the only outbound requests are model downloads and, while the web fetch tool is on, the pages the model reads."
                                Style="{StaticResource Hint}" />
                 </StackPanel>
             </Border>

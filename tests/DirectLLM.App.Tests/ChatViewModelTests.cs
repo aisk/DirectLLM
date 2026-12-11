@@ -136,6 +136,68 @@ public class ChatViewModelTests
         Assert.Null(host.Turns[^1].Messages[0].ReasoningContent);
     }
 
+    /// <summary>An answer that used a tool shows the call as a line, stores the call and its result, comes back the
+    /// same from the file, and sends them back to the model before the answer in the next turn.</summary>
+    [Fact]
+    public async Task ToolTurnsAreShownStoredAndSentBack()
+    {
+        using var dir = new TempDir();
+        var (chat, host, shell) = await Make(dir);
+        const string Args = "{\"expression\": \"6*7\"}";
+        Tokenizer.ChatMessage[] turns =
+        [
+            new("assistant", "Let me compute.", "Use the tool.") { ToolCalls = [new Tokenizer.ToolCall("calculate", Args, "c1")] },
+            Tokenizer.ChatMessage.Tool("42", "c1"),
+        ];
+        host.ToolStep = ([("Use the tool.", true), ("Let me compute.", false)], new Hosting.Chat.Tools.ToolRun("c1", "calculate", Args, "Used calculate: 6*7"), turns);
+        host.Script = [("It is 42.", false)];
+        host.FinalReply = new Hosting.Chat.ChatReply("It is 42.", "", "stop", new GenerationStats());
+        chat.Input = "6 times 7?";
+        await chat.SendCommand.ExecuteAsync(null);
+
+        Assert.NotNull(host.Turns[0].Tools);
+        Assert.Contains(host.Turns[0].Tools!, t => t.Name == "fetch_url");
+        MessageViewModel answer = chat.Messages[^1];
+        Assert.Equal("Let me compute.\n\nIt is 42.", answer.Text);
+        Assert.Equal("Use the tool.", answer.Reasoning);
+        ToolLineViewModel line = Assert.Single(answer.Tools);
+        Assert.Equal("Used calculate: 6*7", line.Header);
+        Assert.Contains("result of calculate", line.Detail);
+
+        StoredMessage stored = chat.Conversation.Messages[^1];
+        Assert.Equal("It is 42.", stored.Content);
+        Assert.Null(stored.Reasoning);
+        Assert.Equal(2, stored.ToolTurns!.Count);
+
+        // Through the file and back.
+        string json = System.Text.Json.JsonSerializer.Serialize(chat.Conversation);
+        Conversation reloaded = System.Text.Json.JsonSerializer.Deserialize<Conversation>(json)!;
+        var again = new ChatViewModel(reloaded, host, shell);
+        MessageViewModel shown = again.Messages[^1];
+        Assert.Equal("Let me compute.\n\nIt is 42.", shown.Text);
+        Assert.Equal("Used calculate: 6*7", Assert.Single(shown.Tools).Header);
+        Assert.Contains("Result:\n42", shown.Tools[0].Detail);
+
+        host.ToolStep = null;
+        again.Input = "Thanks";
+        await again.SendCommand.ExecuteAsync(null);
+        IReadOnlyList<Tokenizer.ChatMessage> history = host.Turns[^1].Messages;
+        Assert.Equal(["user", "assistant", "tool", "assistant", "user"], history.Select(m => m.Role));
+        Assert.Equal(("calculate", Args, "c1"), (history[1].ToolCalls[0].Name, history[1].ToolCalls[0].Arguments, history[1].ToolCalls[0].Id));
+        Assert.Equal(("42", "c1"), (history[2].Content, history[2].ToolCallId));
+        Assert.Equal("It is 42.", history[3].Content);
+
+        // The settings switch tools off, or only the web fetch.
+        shell.Settings.WebFetchEnabled = false;
+        again.Input = "More";
+        await again.SendCommand.ExecuteAsync(null);
+        Assert.DoesNotContain(host.Turns[^1].Tools!, t => t.Name == "fetch_url");
+        shell.Settings.ToolsEnabled = false;
+        again.Input = "Done";
+        await again.SendCommand.ExecuteAsync(null);
+        Assert.Null(host.Turns[^1].Tools);
+    }
+
     [Fact]
     public async Task TheEffortIsPassedAndStored()
     {

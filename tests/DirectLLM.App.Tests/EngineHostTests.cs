@@ -134,6 +134,36 @@ public class EngineHostTests
         }
     }
 
+    /// <summary>Qwen3-0.6B (JSON calls) and Qwen3.5-0.8B (XML calls) with the built-in tools behind the host: the model
+    /// calls the calculator, the result goes back, and it answers with it.</summary>
+    [SkippableTheory]
+    [Trait("Category", "Model")]
+    [InlineData("qwen3")]
+    [InlineData("qwen3.5")]
+    public async Task ASmallModelUsesTheCalculator(string model)
+    {
+        string path = TestModels.Require(model == "qwen3" ? TestModels.Qwen3_06B : TestModels.Qwen35_08B);
+        await using var host = new EngineHost(new EngineHostOptions
+        {
+            Engine = new EngineOptions { Context = 4096, Device = GpuGate.Available ? ComputeDevice.Gpu : ComputeDevice.Cpu },
+            Calibrate = (_, _, _) => false,
+        });
+        await host.UseAsync(path);
+        var question = new[] { new ChatMessage("user", "What is 123456 * 789? Use the calculate tool.") };
+        var events = new List<ChatEvent>();
+        await foreach (ChatEvent e in host.ChatAsync(new ChatTurnRequest(question, ReasoningEffort.Off, new SamplingOverrides { Temperature = 0 },
+                           Hosting.Chat.Tools.BuiltInTools.Create(webFetch: false))))
+        {
+            events.Add(e);
+        }
+        Hosting.Chat.Tools.ToolRun run = events.OfType<ChatEvent.Tool>().Select(t => t.Run).Last(r => r.Result is not null);
+        Assert.Equal("calculate", run.Name);
+        Assert.Equal("97406784", run.Result);
+        ChatEvent.Finished done = Assert.IsType<ChatEvent.Finished>(events[^1]);
+        Assert.Equal(2, done.ToolTurns.Count);
+        Assert.Contains("97406784", done.Reply!.Content.Replace(",", ""));
+    }
+
     /// <summary>Qwen3-0.6B behind the host: nothing loads until the first use, a chat turn and an HTTP request on the
     /// shared queue run on one load, and changing the model in use unloads it.</summary>
     [SkippableFact]

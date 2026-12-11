@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using DirectLLM.Gguf;
 using DirectLLM.Hosting.Chat;
+using DirectLLM.Hosting.Chat.Tools;
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
 
@@ -496,22 +497,26 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             LoadedModel m = await GetAsync(jct).ConfigureAwait(false);
             CheckImages(m.Engine, request.Messages);
             var defaults = new ChatDefaults { ReasoningEffort = request.ReasoningEffort, Sampling = request.Sampling ?? new SamplingOverrides() };
-            GenerationRequest generation = ChatTurnBuilder.Build(new ChatTurn { Messages = request.Messages }, m.Engine, defaults,
-                maxPromptBytes: m.MaxPromptBytes);
+            var turn = new ChatTurn { Messages = request.Messages };
             Interlocked.Increment(ref _turns);
             Raise();
             try
             {
                 events.Writer.TryWrite(new ChatEvent.Started());
-                ChatReply reply = await ChatRunner.RunAsync(new SessionGenerator(m.Session), generation, d =>
+                ToolLoopResult result = await ToolLoop.RunAsync(new SessionGenerator(m.Session), m.Engine, turn, defaults, request.Tools ?? [], d =>
                 {
                     if (d.ToolCall is null && d.Text.Length > 0)
                     {
                         events.Writer.TryWrite(new ChatEvent.Piece(d.Text, d.IsReasoning));
                     }
                     return ValueTask.CompletedTask;
-                }, jct, keepOnCancel: true).ConfigureAwait(false);
-                events.Writer.TryWrite(new ChatEvent.Finished(reply.Stats, reply.Cancelled) { Reply = reply });
+                }, run =>
+                {
+                    events.Writer.TryWrite(new ChatEvent.Tool(run));
+                    return ValueTask.CompletedTask;
+                }, jct, m.MaxPromptBytes).ConfigureAwait(false);
+                ChatReply reply = result.Reply;
+                events.Writer.TryWrite(new ChatEvent.Finished(reply.Stats, reply.Cancelled) { Reply = reply, ToolTurns = result.ToolTurns });
             }
             finally
             {
