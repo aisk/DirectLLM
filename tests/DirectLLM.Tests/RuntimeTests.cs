@@ -344,21 +344,26 @@ public class ThreadPoolTests
         }
     }
 
-    /// <summary>More workers than processors: the pool must still make progress at a reasonable speed. The caller
-    /// (worker 0) runs at the workers' priority: at normal priority it competed with its own above-normal workers'
-    /// spinning, and with every other test's, so the limit measured the machine's load instead of the pool.</summary>
+    /// <summary>More workers than processors: every job still reaches every worker, and the pool keeps moving. Each
+    /// Run is a barrier over all 3 x cores workers, so one needs every worker to get a time slice. Next to threads of
+    /// the same priority that never yield (other tests' CPU workers; reproduced with a busy loop at above-normal
+    /// priority on each of the 16 logical processors) a waiting worker that yields hands its core to such a thread
+    /// for a whole quantum, and so does a worker still to run: 2000 Runs took 164-182 s (about 85 ms each) where
+    /// they take 0.4 s on an idle machine. The caller already ran at the workers' priority; the 30 s limit on the
+    /// whole run measured the load, not the pool. Now the test fails only when no Run completes for 30 s.</summary>
     [Fact]
     public void OversubscribedPoolMakesProgress()
     {
         using var pool = new CpuThreadPool(Environment.ProcessorCount * 3);
-        long total = 0;
-        WorkerThreads.Run(() =>
+        long total = 0, runs = 0;
+        WorkerThreads.RunWhileProgressing(() =>
         {
             for (int i = 0; i < 2000; i++)
             {
                 pool.Run((w, n) => Interlocked.Increment(ref total));
+                Interlocked.Increment(ref runs);
             }
-        }, "pool-caller", hang: TimeSpan.FromSeconds(30));
+        }, () => Interlocked.Read(ref runs), "pool-caller", stall: TimeSpan.FromSeconds(30));
         Assert.Equal(2000L * pool.Threads, total);
     }
 

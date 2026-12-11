@@ -563,12 +563,13 @@ public class StorageTests(ITestOutputHelper output)
             {
                 var groups = Enumerable.Range(0, 6)
                     .Select(i => reader.Submit([new(i * (512L << 10), 4096, (nint)buffer)], advisory: i % 2 == 1)).ToList();
-                SpinWait.SpinUntil(() => Volatile.Read(ref entered) == 2, 5000);
+                WorkerThreads.WaitUntil(() => Volatile.Read(ref entered) == 2, "both lanes inside a read");
+                // Dispose returns after the grace periods (its own Join timeouts); without the cancellation it would
+                // wait for the stuck reads forever. A thread of the workers' priority, so the guard measures a hang
+                // and not how long a busy machine left a normal-priority test thread waiting.
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                reader.Dispose();
-                TimeSpan took = System.Diagnostics.Stopwatch.GetElapsedTime(t0);
-                output.WriteLine($"dispose took {took.TotalMilliseconds:F0} ms");
-                Assert.True(took < TimeSpan.FromSeconds(5), $"{took}");
+                WorkerThreads.Run(reader.Dispose, "reader-dispose");
+                output.WriteLine($"dispose took {System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds:F0} ms");
                 Assert.All(groups, g =>
                 {
                     Assert.True(g.IsCompleted);
@@ -612,10 +613,9 @@ public class StorageTests(ITestOutputHelper output)
                 return null; // then reads for real (or fails on the closed handle)
             };
             ReadGroup g = reader.Submit([new(0, 4096, (nint)buffer)]);
-            SpinWait.SpinUntil(() => Volatile.Read(ref entered) == 1, 5000);
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            reader.Dispose();
-            Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(t0) < TimeSpan.FromSeconds(5));
+            WorkerThreads.WaitUntil(() => Volatile.Read(ref entered) == 1, "the lane inside its read");
+            // The read never ends: Dispose must give up on it (a hang otherwise).
+            WorkerThreads.Run(reader.Dispose, "reader-dispose");
             Assert.True(g.IsCompleted && g.Failed);
             Assert.Contains(logs, s => s.Contains("abandoned"));
             release.Set();
@@ -912,11 +912,13 @@ public class StorageTests(ITestOutputHelper output)
         ArenaExpertWeights l0 = store.ForLayer(0), l1 = store.ForLayer(1);
         l0.Acquire(Enumerable.Range(0, nExp).ToArray()); // a prefill batch pins a whole layer
 
-        // Permanent: more than the free slots, nothing outstanding.
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var e = Assert.Throws<InvalidOperationException>(() => l1.Acquire(Enumerable.Range(0, extra + 1).ToArray()));
-        output.WriteLine(e.Message);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5));
+        // Permanent: more than the free slots, nothing outstanding. It fails at once: waiting for a slot would take
+        // the store's SlotWaitTimeout (30 s), which the hang guard (10 s) catches.
+        WorkerThreads.Run(() =>
+        {
+            var e = Assert.Throws<InvalidOperationException>(() => l1.Acquire(Enumerable.Range(0, extra + 1).ToArray()));
+            output.WriteLine(e.Message);
+        }, "acquire");
         Assert.Equal(nExp, store.Arena.TotalPins);
         Assert.Equal(0, store.Arena.Loading);
 
@@ -931,12 +933,14 @@ public class StorageTests(ITestOutputHelper output)
         int prefetched = store.Prefetch(2, Enumerable.Range(0, ExpertStore.DefaultMaxPrefetchInFlight).ToArray());
         Assert.Equal(ExpertStore.DefaultMaxPrefetchInFlight, prefetched);
         int need = extra - prefetched + 2;
-        Task.Run(() =>
+        // The release comes from a thread of the workers' priority: a thread-pool task could start later than the
+        // store's 30 s wait on a busy machine.
+        WorkerThreads.Start(() =>
         {
             Thread.Sleep(300);
             gate.Set();
-        });
-        sw.Restart();
+        }, "release-prefetches");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         l1.Acquire(Enumerable.Range(0, need).ToArray());
         output.WriteLine($"demand of {need} waited {sw.ElapsedMilliseconds} ms for {prefetched} prefetches");
         Assert.True(sw.ElapsedMilliseconds >= 200);
@@ -976,17 +980,28 @@ public class StorageTests(ITestOutputHelper output)
             Assert.Equal(slot, store.Arena.Find(key));
             Assert.True(store.Arena.IsReady(slot));
             // A background copy still running when the store is disposed: Dispose waits for it.
-            Task copy = Task.Run(() =>
+            // On a thread of the workers' priority: a thread-pool task could start later than Dispose's 10 s wait
+            // for the hold on a busy machine, and the store would then leak the arena as for a hold never released.
+            Exception? copyFailure = null;
+            Thread copy = WorkerThreads.Start(() =>
             {
-                Thread.Sleep(300);
-                _ = *store.Arena.Slot(slot); // the slot memory is still mapped while the hold is out
-                hold.Dispose();
-            });
+                try
+                {
+                    Thread.Sleep(300);
+                    _ = *store.Arena.Slot(slot); // the slot memory is still mapped while the hold is out
+                    hold.Dispose();
+                }
+                catch (Exception e)
+                {
+                    copyFailure = e;
+                }
+            }, "background-copy");
             var sw = System.Diagnostics.Stopwatch.StartNew();
             store.Dispose();
             output.WriteLine($"dispose waited {sw.ElapsedMilliseconds} ms for the hold");
             Assert.True(sw.ElapsedMilliseconds >= 200);
-            copy.Wait();
+            Assert.True(copy.Join(WorkerThreads.Hang), "the background copy hung");
+            Assert.Null(copyFailure);
             Assert.Throws<ObjectDisposedException>(() => store.Arena.Slot(0));
         }
         finally

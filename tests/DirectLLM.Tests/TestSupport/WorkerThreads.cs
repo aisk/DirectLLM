@@ -46,6 +46,42 @@ public static class WorkerThreads
         failure?.Throw();
     }
 
+    /// <summary>Runs <paramref name="body"/> on a thread of the workers' priority and waits for it as long as
+    /// <paramref name="progress"/> keeps moving: it fails only when the count has not changed for
+    /// <paramref name="stall"/> (default <see cref="Hang"/>), a livelock or a deadlock. Work whose every step needs
+    /// many threads to be scheduled (a barrier over more threads than cores) takes as long as the machine's load
+    /// makes it, so a limit on the whole run would measure the load. The body's exception is rethrown here.</summary>
+    public static void RunWhileProgressing(Action body, Func<long> progress, string name, TimeSpan? stall = null)
+    {
+        ExceptionDispatchInfo? failure = null;
+        Thread t = Start(() =>
+        {
+            try
+            {
+                body();
+            }
+            catch (Exception e)
+            {
+                failure = ExceptionDispatchInfo.Capture(e);
+            }
+        }, name);
+        TimeSpan limit = stall ?? Hang;
+        long last = progress(), moved = Stopwatch.GetTimestamp();
+        while (!t.Join(TimeSpan.FromMilliseconds(20)))
+        {
+            long now = progress();
+            if (now != last)
+            {
+                (last, moved) = (now, Stopwatch.GetTimestamp());
+            }
+            else
+            {
+                Assert.True(Stopwatch.GetElapsedTime(moved) < limit, $"{name} made no progress for {limit.TotalSeconds:F0} s (at {now})");
+            }
+        }
+        failure?.Throw();
+    }
+
     /// <summary>Polls <paramref name="condition"/> from the calling thread (one of these threads) until it holds;
     /// fails after <see cref="Hang"/>.</summary>
     public static void WaitUntil(Func<bool> condition, string what)

@@ -273,9 +273,11 @@ public class InferenceQueueTests
         Assert.True(q.IsFull);
         Assert.False(q.TryEnqueue((l, ct) => Task.CompletedTask, default, out _));
 
-        // Cancelled while job 1 still runs: completes as cancelled right away and frees the slot.
+        // Cancelled while job 1 still runs: completes as cancelled right away (inside Cancel, by its registration;
+        // no clock) and frees the slot.
         cts.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => t2.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(t2.IsCanceled);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => t2);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s2);
         Assert.Equal(0, q.Waiting);
         Assert.False(q.IsFull);
@@ -296,7 +298,9 @@ public class InferenceQueueTests
         Assert.False(q.TryEnqueue((_, ct) => Task.CompletedTask, default, out _));
         gate.SetResult();
         await t1;
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        // The worker frees the slot right after completing the job, on its own thread; the deadline guards against
+        // a hang only (on a busy machine the thread pool can wait seconds for a core).
+        var deadline = DateTime.UtcNow.AddSeconds(60);
         while (q.IsFull && DateTime.UtcNow < deadline)
         {
             await Task.Delay(10);
