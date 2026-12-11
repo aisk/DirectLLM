@@ -26,26 +26,49 @@ Some tests need more than the build. Those skip, with a reason, when the machine
 |---|---|
 | `Gpu` | a hardware D3D12 adapter, and `DLLM_NO_GPU` not set to 1 |
 | `Model` | GGUF test models in `DLLM_MODELS_DIR` (default `d:\downloads`): the files listed in `tests/DirectLLM.Tests/TestSupport/TestModels.cs` (Qwen3 0.6B/8B/30B-A3B, Qwen3.5 0.8B/9B/35B-A3B, Qwen4-35B-A3B, the generated tiny Qwen4 models) |
-| `Slow` | `DLLM_SLOW_TESTS=1` (8B/30B/35B parity, the 8K-context prefill, the 3072-token tiny Qwen4 parity that holds 3 GB of logits, a 30B device-loss recovery; several minutes) |
-| `Network` | the Hugging Face Hub (or `HF_ENDPOINT`): the catalog's files, sizes and SHA-256 against the API, and a 4-byte range read; no model is downloaded |
+| `Slow` | `DLLM_SLOW_TESTS=1` (8B/9B parity, the 8K-context prefill and 32K needle, the 3072-token tiny Qwen4 parity that holds 3 GB of logits, and every `Huge` test; about 20 minutes in all) |
+| `Huge` | also `Slow`: loads a 30B/35B model (parity, sessions, expert cache, device loss, vision on Qwen4-35B). Without it, `Slow` fits in 16 GB of RAM |
+| `Network` | `DLLM_NETWORK_TESTS=1` and the Hugging Face Hub (or `HF_ENDPOINT`): the catalog's files, sizes and SHA-256 against the API, and a 4-byte range read; no model is downloaded |
 
 The tiny Qwen4 models (random weights; 31 MB for the CPU ones, 185-476 MB for the GPU-sized ones, so they are not in the repository) are built by a script; without them every Qwen4 model test skips with a reason that names it:
 ```
 pwsh tools\gen-test-models.ps1                  # into $env:DLLM_MODELS_DIR (default d:\downloads)\tiny-qwen4-moe
 pwsh tools\gen-test-models.ps1 -LlamaCpp e:\src\llama.cpp -Force
 ```
-It downloads `tiny-random/qwen4-moe` (pinned revision), converts it with llama.cpp's `convert_hf_to_gguf.py` (a llama.cpp checkout with `qwen4exp`, found next to the repository like the binaries below), then runs `tests/DirectLLM.Tests/Data/gen_qwen4_tiny.py` and `gen_qwen4_wide.py`. With `uv` on the PATH it brings its own Python packages (torch, numpy, transformers 5); otherwise pass `-Python` with them installed. The outputs are deterministic. Set `DLLM_REQUIRE_TEST_MODELS=1` on a machine that must run the Qwen4 tests: a missing generated model then fails instead of skipping.
+It downloads `tiny-random/qwen4-moe` (pinned revision), converts it with llama.cpp's `convert_hf_to_gguf.py` (a llama.cpp checkout with `qwen4exp`, found next to the repository like the binaries below), then runs `tests/DirectLLM.Tests/Data/gen_qwen4_tiny.py` and `gen_qwen4_wide.py`. With `uv` on the PATH it brings its own Python packages (torch, numpy, transformers 5); otherwise pass `-Python` with them installed. The outputs are deterministic.
+
+A test whose model is missing skips, so a fresh clone passes with a third of the suite skipped. `TestModelsTests.TestModelsArePresent` lists every missing model and tool in its skip reason. On a machine that must run them, set `DLLM_REQUIRE` to a tier and a missing file of that tier fails instead:
+
+| `DLLM_REQUIRE` | Required |
+|---|---|
+| `generated` | the generated tiny Qwen4 models (`DLLM_REQUIRE_TEST_MODELS=1` is the same) |
+| `small` | also Qwen3-0.6B and its quant mixes (`qwen3-0.6b-quants`), Qwen3.5-0.8B with its two mmproj files, the MXFP4 tiny Qwen4: a few GB |
+| `all` | every model in `TestModels.cs` (8B to 35B, Qwen4's mmproj) and the llama.cpp tools |
 
 The llama.cpp parity tests also use `llama-perplexity.exe`, which is found in this order:
 1. `DLLM_LLAMA_BIN`;
 2. a `llama.cpp\build\bin` next to the repository, or next to one of its parent folders.
 
 ```
-dotnet test -c Release --filter "Category!=Gpu&Category!=Model"   # pure unit tests: no GPU, no models
+dotnet test -c Release --filter "Category!=Gpu&Category!=Model&Category!=Network"   # pure unit tests: no GPU, no models, offline
 dotnet test -c Release --filter "Category!=Slow"                  # everything but the slow tests
 dotnet test -c Release --filter "Category=Gpu"                    # only the GPU tests
-$env:DLLM_SLOW_TESTS=1; dotnet test -c Release                    # everything, slow tests included (PowerShell)
+pwsh tools\run-slow-tests.ps1                                     # everything, slow tests included
 ```
+
+Run the slow tests with `tools\run-slow-tests.ps1` rather than one `dotnet test`. It builds Release, sets `DLLM_SLOW_TESTS=1`, and runs one `dotnet test` per chunk, so each chunk's test host exits and gives back its models before the next starts:
+
+| Chunk | Filter | Takes |
+|---|---|---|
+| `fast` | `Category!=Slow`, whole solution | the usual suite |
+| `slow` | `Category=Slow&Category!=Huge` | 8B/9B, long context; fits in 16 GB |
+| `huge-qwen3` | `Huge`, Qwen3-30B-A3B | |
+| `huge-qwen35` | `Huge`, Qwen3.5-35B-A3B | |
+| `huge-qwen4` | `Huge`, Qwen4-35B-A3B | |
+
+It stops at the first failed chunk (`-Continue` runs the rest), and prints one line per chunk (passed, failed, skipped, minutes, the test host's peak working set and commit) and the names of the failed tests; each chunk's full output is in `%TEMP%\dllm-slow-tests\<chunk>.log`. Every process of a chunk runs in a job object that is killed when the chunk ends, on a failure or on Ctrl+C, so no test host is left holding a model. It warns about orphaned test hosts from earlier runs but leaves them alone. `-Chunk huge-qwen4,huge-qwen35` runs some chunks, `-NoBuild` skips the build, `-List` prints the chunks.
+
+The `Huge` tests are in the `gpu` collection (the CPU ones too), which runs one class at a time, so at most one 30B/35B model is mapped in a test process. A new test that loads a big model belongs there, with the `Slow` and `Huge` traits.
 
 Tests with a time limit run their own threads at the CPU workers' priority and wait with kernel waits (`TestSupport/WorkerThreads.cs`): the engine's workers run above normal priority and spin, so during a parallel test run (or next to another process's model) a normal-priority thread-pool task or `Task.Delay` continuation can wait seconds for a core. A limit then guards against a hang, not against a loaded machine. Such tests should pass with `DOTNET_PROCESSOR_COUNT=1` and the process pinned to one core.
 
@@ -241,11 +264,13 @@ Tests only (`tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
 | Variable | Default | Effect |
 |---|---|---|
 | `DLLM_SLOW_TESTS` | off | `1`: run the slow model parity tests |
+| `DLLM_NETWORK_TESTS` | off | `1`: run the tests against the real Hugging Face Hub |
 | `DLLM_NO_GPU` | off | `1`: skip the GPU tests |
 | `DLLM_MODELS_DIR` | `d:\downloads` | directory of the GGUF test models |
 | `DLLM_MMPROJ_DIR` | `DLLM_MODELS_DIR\mmproj` | directory of the vision encoders (mmproj GGUFs) of the vision tests |
 | `DLLM_LLAMA_BIN` | (dev machine) | llama.cpp binaries for reference logits (else `llama.cpp\build\bin` next to the repository or a parent folder) |
-| `DLLM_REQUIRE_TEST_MODELS` | off | `1`: fail instead of skip when a generated test model (`tools\gen-test-models.ps1`) is missing |
+| `DLLM_REQUIRE` | none | `generated`, `small` or `all`: fail instead of skip when a test model of that tier is missing (see [Tests](#tests)) |
+| `DLLM_REQUIRE_TEST_MODELS` | off | `1`: the same as `DLLM_REQUIRE=generated` |
 
 ## HTTP server
 Endpoints:
