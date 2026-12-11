@@ -1,3 +1,4 @@
+using DirectLLM.App.Services;
 using DirectLLM.App.ViewModels;
 using DirectLLM.App.Views;
 using Microsoft.UI.Dispatching;
@@ -55,7 +56,7 @@ public sealed partial class MainWindow : Window
         _statusTimer.Tick += (_, _) =>
         {
             Shell.Refresh();
-            _ = Status.TickAsync();
+            Status.TickAsync().Forget("the status bar");
         };
         AppWindow.Changed += (_, e) =>
         {
@@ -106,7 +107,7 @@ public sealed partial class MainWindow : Window
             if (!_statusTimer.IsRunning)
             {
                 _statusTimer.Start();
-                _ = Status.TickAsync();
+                Status.TickAsync().Forget("the status bar");
             }
         }
         else

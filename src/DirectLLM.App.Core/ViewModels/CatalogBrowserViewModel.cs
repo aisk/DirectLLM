@@ -224,7 +224,7 @@ public sealed partial class CatalogBrowserViewModel : ObservableObject
             CloseRequested?.Invoke();
             return;
         }
-        _ = _landing.DownloadAsync(row.Entry);
+        _landing.DownloadAsync(row.Entry).Forget("the download");
         UpdateDownloads();
     }
 

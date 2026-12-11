@@ -1,3 +1,4 @@
+using DirectLLM.App.Services;
 using DirectLLM.App.ViewModels;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -15,19 +16,33 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        // The log is opened again in OnLaunched once the arguments name the data folder; until then it is the default
+        // one, so an exception during startup is recorded too.
+        AppLog.Open(Storage.AppPaths.DefaultDataDir);
+        // An exception on the UI thread (an event handler, a continuation on the dispatcher): in normal use the
+        // window stays and the error is in the log; a smoke run fails.
         UnhandledException += (_, e) =>
         {
             Fail($"unhandled exception{(_quitting ? " while quitting" : "")}: {e.Exception}");
-            // In normal use the window stays; the error is in the log. A smoke run fails.
             e.Handled = !Arguments.Smoke;
         };
-        // What XAML's handler does not see: exceptions of other threads, and faulted tasks nobody awaited.
+        // An exception on any other thread ends the process: write the crash record first (and fail a smoke run).
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
-            Fail($"unhandled exception on a background thread{(_quitting ? " while quitting" : "")}: {e.ExceptionObject}");
-        TaskScheduler.UnobservedTaskException += (_, e) => Log($"warning: unobserved task exception: {e.Exception}");
+        {
+            Environment.ExitCode = 1;
+            string? record = AppLog.Crash($"unhandled exception on a background thread{(_quitting ? " while quitting" : "")}",
+                e.ExceptionObject as Exception);
+            Console.Error.WriteLine($"fatal: {e.ExceptionObject}{(record is null ? "" : $" (crash record: {record})")}");
+        };
+        // A faulted task nobody awaited (one not passed through Forget): logged, and it does not end the process.
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            AppLog.Error("unobserved task exception", e.Exception.GetBaseException());
+            e.SetObserved();
+        };
         // A stowed exception (0xC000027B) ends the process without either handler when WinUI fails fast, for
         // example once the window is closed. The exceptions thrown while quitting are logged as they are thrown,
-        // so app.log names the one that was stowed.
+        // so the log names the one that was stowed.
         AppDomain.CurrentDomain.FirstChanceException += (_, e) =>
         {
             if (_quitting && !_inFirstChance && e.Exception is not OperationCanceledException &&
@@ -62,24 +77,9 @@ public partial class App : Application
         Log("error: " + reason);
     }
 
-    private static readonly Lock LogLock = new();
-
-    /// <summary>Appends a line to <c>app.log</c> in the data folder (the engine's load lines, errors).</summary>
-    public static void Log(string line)
-    {
-        try
-        {
-            string dir = Arguments.DataDir ?? Storage.AppPaths.DefaultDataDir;
-            lock (LogLock)
-            {
-                Directory.CreateDirectory(dir);
-                File.AppendAllText(Path.Combine(dir, "app.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {line}{Environment.NewLine}");
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
+    /// <summary>Appends a line to the app's log, <c>logs\app.log</c> in the data folder (<see cref="AppLog"/>: the
+    /// engine's load lines, errors).</summary>
+    public static void Log(string line) => AppLog.Write(line);
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
@@ -91,6 +91,11 @@ public partial class App : Application
         {
             Console.Error.WriteLine("warning: " + e.Message);
         }
+        if (Arguments.DataDir is { } dataDir)
+        {
+            AppLog.Open(dataDir);
+        }
+        Log($"DirectLLM {BuildInfo.Version} started");
         // The packaged app's startup task (Start at sign-in) starts it in the tray; it can pass no arguments.
         if (Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().GetActivatedEventArgs().Kind ==
             Microsoft.Windows.AppLifecycle.ExtendedActivationKind.StartupTask)
@@ -122,9 +127,9 @@ public partial class App : Application
             ShowWindow();
             _window!.ShowModels();
         };
-        _services.Tray.QuitRequested += () => _ = QuitAsync();
-        _ = _services.Tray.RefreshStartupAsync();
-        _ = StartAsync();
+        _services.Tray.QuitRequested += () => QuitAsync().Forget("quit");
+        _services.Tray.RefreshStartupAsync().Forget("reading the startup task");
+        StartAsync().Forget("restoring the model and the server");
         if (!Arguments.Tray)
         {
             ShowWindow();
@@ -155,10 +160,10 @@ public partial class App : Application
                 }
                 else
                 {
-                    _ = QuitAsync();
+                    QuitAsync().Forget("quit");
                 }
             };
-            _ = StartWindowAsync(_window);
+            StartWindowAsync(_window).Forget("starting the window");
         }
         return _window;
     }
@@ -227,12 +232,12 @@ public partial class App : Application
         if (a.Catalog)
         {
             await survey;
-            _ = s.Landing.BrowseCatalogCommand.ExecuteAsync(null);
+            s.Landing.BrowseCatalogCommand.ExecuteAsync(null).Forget("opening the catalog");
         }
         if (a.AddModel is not null)
         {
             await survey; // the check says Use for a model the survey found on this PC
-            _ = s.Landing.OpenAddModelAsync(a.AddModel);
+            s.Landing.OpenAddModelAsync(a.AddModel).Forget("opening Add model");
         }
         if (a.Load)
         {
@@ -270,7 +275,7 @@ public partial class App : Application
         _exitTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _exitTimer.Interval = delay;
         _exitTimer.IsRepeating = false;
-        _exitTimer.Tick += (_, _) => _ = QuitAsync();
+        _exitTimer.Tick += (_, _) => QuitAsync().Forget("quit");
         _exitTimer.Start();
     }
 }

@@ -542,7 +542,7 @@ public sealed partial class LandingViewModel : ObservableObject
         }
         else if (add.Accepted is { } check)
         {
-            _ = DownloadAsync(check);
+            DownloadAsync(check).Forget("the download");
         }
     }
 

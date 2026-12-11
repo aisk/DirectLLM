@@ -60,8 +60,29 @@ public sealed record EngineOptions
     /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
     public bool AutoRecoverDevice { get; init; } = true;
 
-    /// <summary>Receives warnings (e.g. a chat template that does not look like ChatML). Defaults to stderr.</summary>
+    /// <summary>Receives the log lines (warnings such as a chat template that does not look like ChatML, memory and
+    /// vision lines) as text. Without it and <see cref="Events"/> the lines go to stderr.</summary>
     public Action<string>? Log { get; init; }
+
+    /// <summary>Receives the same lines as <see cref="Log"/>, typed (<see cref="EngineEvent.Parse"/>).</summary>
+    public Action<EngineEvent>? Events { get; init; }
+
+    /// <summary><see cref="Log"/> and <see cref="Events"/> as one sink, or null when neither is set.</summary>
+    internal Action<string>? LogSink
+    {
+        get
+        {
+            Action<string>? log = Log;
+            Action<EngineEvent>? events = Events;
+            return events is null ? log
+                : log is null ? line => events(EngineEvent.Parse(line))
+                : line =>
+                {
+                    log(line);
+                    events(EngineEvent.Parse(line));
+                };
+        }
+    }
 
     /// <summary>The load's progress, from planning to the last upload (<see cref="Runtime.LoadProgress"/>), reported
     /// on the loading thread.</summary>
@@ -183,7 +204,7 @@ public sealed partial class Engine : IDisposable
     private Engine(string path, EngineOptions options)
     {
         Options = options;
-        Action<string> log = options.Log ?? (s => Console.Error.WriteLine(s));
+        Action<string> log = options.LogSink ?? (s => Console.Error.WriteLine(s));
         File = GgufFile.Open(path);
         try
         {
@@ -298,9 +319,9 @@ public sealed partial class Engine : IDisposable
         options ??= new EngineOptions();
         using GgufFile file = GgufFile.Open(path);
         (IModelArchitecture arch, ModelConfig config) = ModelArchitectures.Resolve(file);
-        ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.Log);
+        ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.LogSink);
         ChatTemplateKind kind = arch.ChatTemplate(file.GetStringOrDefault("tokenizer.chat_template"));
-        string? mmproj = ResolveMmproj(path, options, kind, config, options.Log ?? (_ => { }));
+        string? mmproj = ResolveMmproj(path, options, kind, config, options.LogSink ?? (_ => { }));
         build = WithVision(build, mmproj, options);
         return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Device, options.Tuning.GpuLayers));
     }
@@ -314,7 +335,7 @@ public sealed partial class Engine : IDisposable
     {
         options ??= new EngineOptions();
         ModelConfig config = ModelArchitectures.ReadConfig(file);
-        ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.Log);
+        ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.LogSink);
         return ModelBuilder.PlanOn(file, build, hardware, options.Device != ComputeDevice.Cpu && options.Tuning.GpuLayers != 0);
     }
 
