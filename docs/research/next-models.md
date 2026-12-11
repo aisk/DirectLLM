@@ -226,3 +226,23 @@ Muse Glimmer 30B (about 2 days once `gemma4` exists, since it shares sliding-win
 - Active-parameter count for Inkling-2-Mini differs between sources (3.1B vs 3.4B).
 - Licence text for Qwen3.8-Flash-Next ("other") and Laguna-XS was not read.
 - Several release dates differ by a day or two between HF repo creation and press coverage; HF creation dates are used where both exist, except Gemma 4 (blog date).
+
+## 8. Re-ranking for small structural changes (2026-12-11)
+
+DeepSeek is dropped. The question here is narrower than section 6: which families DirectLLM can add with a small change to its existing blocks (Qwen3's attention and dense FFN), ranked by use. Download counts are HF's rolling counter, read 2026-12-11 from the API (`/api/models?filter=gguf&sort=downloads`).
+
+| Rank | Family (llama.cpp arch) | GGUF downloads [HF] | Change against Qwen3's blocks | Verdict |
+|---|---|---|---|---|
+| 1 | Qwen2.5 (`qwen2`) | Qwen/Qwen2.5-1.5B-Instruct-GGUF 1.06M, 0.5B 705k, Coder-7B 569k; the R1 Qwen distills | q/k/v biases, no QK norm; the same tokenizer and ChatML (Hermes tool calls) | Done |
+| 2 | Llama 3.x (`llama`) | bartowski Llama-3.1-8B 416k, 3.2-1B 307k, 3.2-3B 185k; many finetunes and the R1 Llama distills | No QK norm, interleaved (NORM) RoPE with `rope_freqs` factors, BOS, `llama-bpe` pre-tokenizer (digit runs of 3), Llama 3 template | Done (tool calls not parsed) |
+| 3 | Granite 4.2 (`granite`) | ibm-granite 3b 316k, 8b 330k, 30b 291k | Llama's graph plus `attention.scale` (folded into Q); the embedding, residual and logit scales are 1 in 4.2; GPT-2 pre-tokenizer (`granite-docling`); ChatML with `<think>` and Qwen3-Coder XML tool calls | Done |
+| 4 | Ministral 3 / Mistral Small 3.2 (`mistral3`) | 75-95k each | YaRN, Llama 4 attention temperature scaling, Tekken pre-tokenizer (case classes), Pixtral vision tower | Next: the text graph is small, Tekken and YaRN are the work |
+| 5 | Phi-4-mini (`phi3`) | 222k | Fused QKV and gate/up, partial RoPE with LongRoPE factors | Small, less used |
+| 6 | SmolLM3 (`smollm3`), OLMo 2 (`olmo2`) | 92k, less | NoPE layers; post-norms with QK norm over the whole projection | Small, little used |
+| - | gemma4, gpt-oss | 630k and more | Sliding window, sinks, soft-capping, MoE variants | Not small (section 6) |
+
+Notes on the three that were added:
+
+- Qwen2.5 shares Qwen3's tokenizer (`qwen2` pre-tokenizer) and ChatML, so its template is Qwen3's without thinking; the attention needs only the q/k/v biases.
+- Llama 3.2's `rope_freqs.weight` divides each pair's angle (`ggml_rope_cache_init`), so it folds into the shared RoPE table. llama-perplexity replaces the first token of each chunk with BOS when the vocabulary adds one but saves the text's tokens; the parity comparison has to do the same, or the second chunk's KL comes out ten times too high.
+- Granite 4.2-3B's `attention.scale` is 1/64 = 1/head_dim, not 1/sqrt(head_dim): Q is multiplied by 0.125 before the usual 1/sqrt(64), so no attention kernel changes. llama.cpp against itself (flash attention on vs off) already spreads to a mean KL of 8.7e-3 on the Q4_K_M file.

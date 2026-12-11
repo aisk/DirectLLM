@@ -32,7 +32,7 @@ Some tests need more than the build. Those skip, with a reason, when the machine
 | Category | Needs |
 |---|---|
 | `Gpu` | a hardware D3D12 adapter, and `DLLM_NO_GPU` not set to 1 |
-| `Model` | GGUF test models in `DLLM_MODELS_DIR` (default `d:\downloads`): the files listed in `tests/DirectLLM.Tests/TestSupport/TestModels.cs` (Qwen3 0.6B/8B/30B-A3B, Qwen3.5 0.8B/9B/35B-A3B, Qwen4-35B-A3B, the generated tiny Qwen4 models) |
+| `Model` | GGUF test models in `DLLM_MODELS_DIR` (default `d:\downloads`): the files listed in `tests/DirectLLM.Tests/TestSupport/TestModels.cs` (Qwen3 0.6B/8B/30B-A3B, Qwen3.5 0.8B/9B/35B-A3B, Qwen4-35B-A3B, Qwen2.5-0.5B-Instruct, Llama-3.2-1B-Instruct, granite-4.2-3b, the generated tiny Qwen4 models) |
 | `Slow` | `DLLM_SLOW_TESTS=1` (8B/9B parity, the 8K-context prefill and 32K needle, the 3072-token tiny Qwen4 parity that holds 3 GB of logits, and every `Huge` test; about 20 minutes in all) |
 | `Huge` | also `Slow`: loads a 30B/35B model (parity, sessions, expert cache, device loss, vision on Qwen4-35B). Without it, `Slow` fits in 16 GB of RAM |
 | `Network` | `DLLM_NETWORK_TESTS=1` and the Hugging Face Hub (or `HF_ENDPOINT`): the catalog's files, sizes and SHA-256 against the API, and a 4-byte range read; no model is downloaded |
@@ -49,7 +49,7 @@ A test whose model is missing skips, so a fresh clone passes with a third of the
 | `DLLM_REQUIRE` | Required |
 |---|---|
 | `generated` | the generated tiny Qwen4 models (`DLLM_REQUIRE_TEST_MODELS=1` is the same) |
-| `small` | also Qwen3-0.6B and its quant mixes (`qwen3-0.6b-quants`), Qwen3.5-0.8B with its two mmproj files, the MXFP4 tiny Qwen4: a few GB |
+| `small` | also Qwen3-0.6B and its quant mixes (`qwen3-0.6b-quants`), Qwen3.5-0.8B with its two mmproj files, the MXFP4 tiny Qwen4, Qwen2.5-0.5B-Instruct Q8_0 (Qwen/Qwen2.5-0.5B-Instruct-GGUF), Llama-3.2-1B-Instruct Q8_0 (bartowski) and granite-4.2-3b Q4_K_M (ibm-granite): about 8 GB |
 | `all` | every model in `TestModels.cs` (8B to 35B, Qwen4's mmproj) and the llama.cpp tools |
 
 The llama.cpp parity tests also use `llama-perplexity.exe`, which is found in this order:
