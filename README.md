@@ -2,17 +2,22 @@
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-DirectLLM is a local LLM inference engine for Windows, written in C#. It loads GGUF models and runs them on any D3D12 GPU, on the CPU, or split between the two. Models larger than the GPU's memory still run on small cards. It comes as a .NET library, a command-line tool (`dllm`) and an OpenAI-compatible HTTP server.
+DirectLLM is a local LLM inference engine for Windows, written in C#. It loads GGUF models and runs them on any D3D12 GPU, on the CPU, or split between the two. Models larger than the GPU's memory still run on small cards. It comes as a .NET library, a command-line tool (`dllm`), an HTTP server that speaks the OpenAI and Anthropic APIs, and a Windows app that can keep serving from the tray.
 
 ## What it supports
 
 | Area | Supported |
 |---|---|
 | **Models** | Qwen3 dense and MoE (`qwen3`, `qwen3moe`); Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet hybrid); Qwen4 MoE (`qwen4exp`: hyper-connections, QSA sparse attention, n-gram embedding) |
-| **Image input** | Qwen3.5 and Qwen4 with the model's mmproj GGUF (Qwen3-VL vision encoder, on the CPU): `dllm run --image`, `/image` in the chat, image parts in the OpenAI, Responses and Anthropic APIs |
-| **Quant types** | CPU and GPU: F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, MXFP4 (BF16 and Q4_0 are converted on upload) |
+| **Quant types** | CPU and GPU: F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, the K-quants (Q2_K to Q6_K), the IQ types (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS) and MXFP4 |
+| **Image input** | Qwen3.5 and Qwen4 with the model's mmproj GGUF (Qwen3-VL vision encoder, on the GPU or the CPU): `dllm run --image`, `/image` in the chat, the app, and image parts in every server API |
+| **Speculative decoding** | The model's own MTP layer drafts tokens and one pass verifies them (Qwen4, and Qwen3.5 GGUFs that keep the layer). On by default for Qwen4 and for Qwen3.5 on the GPU, and only while it measures faster than plain decoding |
+| **Long context** | `--context auto` takes the largest context up to 32K that costs no GPU layer and at most 10% of decode speed; `max` goes up to the model's trained length |
+| **Memory** | Plans against the VRAM Windows grants. While running it shrinks its MoE expert caches in VRAM and RAM when other programs need the memory, and grows them back when they leave |
+| **Models** | `dllm recommend` plans a catalog of Qwen GGUFs on this PC and picks two; `dllm pull` downloads them, or any supported GGUF repository on Hugging Face |
+| **Server** | `/v1/chat/completions`, `/v1/completions`, `/v1/responses` and Anthropic's `/v1/messages`: SSE streaming, reasoning, tool calls, structured output from a JSON schema, model loading on demand |
+| **Windows app** | Chat with Markdown and images, model downloads with recommendations, the server, and a tray icon to keep serving with the window closed |
 | **Hardware** | Any D3D12 GPU (developed on an AMD RX 6800), x64 CPU with AVX2/FMA, Windows 10/11 |
-| **Interfaces** | .NET library, `dllm` CLI (run, serve, plan, inspect…), OpenAI-compatible server with SSE streaming and reasoning output |
 
 ## Why
 
@@ -20,7 +25,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 - **Direct3D 12 runs on nearly every GPU.** That covers AMD, NVIDIA and Intel (Arc and integrated), Qualcomm Adreno on Snapdragon X laptops, and any other GPU with a WDDM driver. On Windows, D3D12 is the API every vendor ships, certifies and tunes for games. It is also the one drivers keep working when the CUDA or ROCm toolkits don't cover a device.
 - **No Vulkan.** On Windows, Vulkan driver quality varies by vendor, especially for compute and on Intel and Qualcomm hardware. D3D12 avoids that whole class of driver bugs and gaps.
 - **Direct3D features with no cross-platform equivalent**, some already in use and some possible in theory:
-  - **DXGI memory budgets.** The engine already plans against the OS VRAM budget. `SetVideoMemoryReservation`, budget-change notifications and residency priorities could let it reserve VRAM from the OS, and shrink or grow its expert cache as other applications come and go.
+  - **DXGI memory budgets.** The engine plans against the OS VRAM budget, wakes on budget-change notifications and gives its expert cache a lower residency priority than its other buffers, so it shrinks the cache as other applications claim VRAM and grows it back when they leave. `SetVideoMemoryReservation` could also reserve VRAM from the OS.
   - **DirectStorage.** NVMe reads straight into GPU memory, with GPU decompression. This fits expert streaming once a model no longer fits in RAM.
   - **Unified memory.** Integrated GPUs (Intel, AMD APUs, Snapdragon) share memory with the CPU. D3D12 heaps the CPU can see could run them without copies.
   - **Newer shader models.** Wave intrinsics (already used), SM 6.8 work graphs to keep MoE routing on the GPU without CPU round trips, and SM 6.9 cooperative vectors for the matrix units in recent GPUs.
@@ -34,6 +39,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 - **Three tiers: VRAM, RAM and disk** (the GGUF file itself, memory-mapped). A planner (`dllm plan`) uses the calibrated bandwidths of your machine to decide which layers go to the GPU and how many MoE experts to cache in VRAM.
   - **MoE expert misses.** In decode, the CPU computes them from RAM. In prefill, they are uploaded.
   - **Hybrid models (Qwen3.5, Qwen4).** They keep checkpoints of their recurrent state, so a conversation can rewind and reuse its prefix.
+- **Speculation.** The MTP layer drafts the next tokens on the GPU or the CPU, and the trunk verifies them in one batch; a rejected draft rolls the KV cache and the recurrent state back exactly, without recomputing.
 - **Correctness.** Logits are checked against llama.cpp (`dllm dev parity` and the test suite).
 
 Details: [`docs/design.md`](docs/design.md). The reasoning behind each choice: [`docs/history.md`](docs/history.md).
@@ -83,7 +89,7 @@ set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
 %DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
 %DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
-%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI-compatible server
+%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI and Anthropic API server
 ```
 
 `dllm recommend` picks two models for this PC: the most capable one that still runs at 5 tok/s or more, and the best experience, at 25 tok/s or more without reading the disk while it writes. `dllm pull` saves models under `%USERPROFILE%\DirectLLM\models` (`--dir` for another folder; Ctrl+C pauses and the same command resumes), where `-m` finds them. Split GGUFs (`-00001-of-00003.gguf`) load from any shard.
@@ -97,15 +103,21 @@ print(client.chat.completions.create(model="x", messages=[{"role": "user", "cont
 
 And from .NET:
 ```csharp
-using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { ContextSize = 4096 });
+using DirectLLM.Runtime;
+using DirectLLM.Tokenizer;
+
+using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { Context = 8192 });
 using var session = engine.CreateSession();
+ChatMessage[] messages = [ChatMessage.User("Hello")];
 await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
 
+The Windows app builds with the rest; `dotnet run --project src/DirectLLM.App -c Release` starts it. Without a model it shows the recommended models for this PC and downloads one.
+
 ## Documentation
 
-- [`docs/reference.md`](docs/reference.md): building and testing, every CLI command and option, environment variables, the HTTP endpoints, the library API and the source layout.
+- [`docs/reference.md`](docs/reference.md): building and testing, every CLI command and option, environment variables, the HTTP endpoints, the desktop app, the library API and the source layout.
 - [`docs/design.md`](docs/design.md): architecture, the planner, the GPU kernels, the MoE cache, measured performance and known limits.
 - [`docs/README.md`](docs/README.md): an index of all the docs, including research notes on Qwen3.5 and Qwen4, plus reviews.
 
@@ -115,7 +127,8 @@ The engine is tuned on one PC (an RX 6800), and numbers from other hardware are 
 
 ## Status and limits
 
-- Only Qwen-family architectures for now.
-- One session at a time per engine.
-- GPU kernels for Q4_0, Q4_1, Q5_0, Q5_1 and BF16 are missing; layers in those types run on the CPU.
-- Qwen4's MTP head (speculative decoding) is not used yet.
+- Only Qwen-family architectures for now (Qwen3, Qwen3.5, Qwen4).
+- IQ1_S, IQ1_M, TQ1_0, TQ2_0 and NVFP4 are not supported: files that use them do not load.
+- An engine serves several sessions, but runs one forward pass at a time; the server answers one request at a time.
+- Images only for Qwen3.5 and Qwen4; no video or audio.
+- Tuned on one GPU (an RX 6800); see above for how to help.

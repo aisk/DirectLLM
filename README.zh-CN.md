@@ -2,17 +2,22 @@
 
 [English](README.md) | 简体中文 | [日本語](README.ja.md)
 
-DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 GGUF 模型，可以跑在任意 D3D12 显卡上，也可以跑在 CPU 上，或者两者分摊。即使模型比显存还大，小显存的卡也能跑。提供三种形态：.NET 库、命令行工具（`dllm`）和兼容 OpenAI 的 HTTP 服务。
+DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 GGUF 模型，可以跑在任意 D3D12 显卡上，也可以跑在 CPU 上，或者两者分摊。即使模型比显存还大，小显存的卡也能跑。提供四种形态：.NET 库、命令行工具（`dllm`）、兼容 OpenAI 和 Anthropic 接口的 HTTP 服务，以及可以常驻托盘继续提供服务的 Windows 应用。
 
 ## 支持范围
 
 | 类别 | 支持情况 |
 |---|---|
 | **模型** | Qwen3 稠密与 MoE（`qwen3`、`qwen3moe`）；Qwen3.5 稠密与 MoE（`qwen35`、`qwen35moe`：Gated DeltaNet 混合架构）；Qwen4 MoE（`qwen4exp`：hyper-connections、QSA 稀疏注意力、n-gram embedding） |
-| **图像输入** | Qwen3.5 与 Qwen4，需配合模型的 mmproj GGUF（Qwen3-VL 视觉编码器，在 CPU 上运行）：`dllm run --image`、对话中的 `/image`，以及 OpenAI、Responses 和 Anthropic 接口中的图像内容 |
-| **量化类型** | CPU 与 GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、Q2_K、Q3_K、Q4_K、Q5_K、Q6_K、IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS、MXFP4（BF16 和 Q4_0 上传时转换） |
+| **量化类型** | CPU 与 GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、K 系列（Q2_K 到 Q6_K）、IQ 系列（IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS）以及 MXFP4 |
+| **图像输入** | Qwen3.5 与 Qwen4，需配合模型的 mmproj GGUF（Qwen3-VL 视觉编码器，在 GPU 或 CPU 上运行）：`dllm run --image`、对话中的 `/image`、桌面应用，以及服务端所有接口中的图像内容 |
+| **投机解码** | 用模型自带的 MTP 层起草后续 token，再一次性验证（Qwen4，以及保留了该层的 Qwen3.5 GGUF）。Qwen4 默认开启，Qwen3.5 在 GPU 上默认开启，且只在实测比普通解码快时才投机 |
+| **长上下文** | `--context auto` 会选出不牺牲任何 GPU 层、解码速度损失不超过 10% 的最大上下文（最多 32K）；`max` 则用到模型训练时的最大长度 |
+| **内存** | 按 Windows 分配的显存预算做规划。运行中其他程序需要显存或内存时，会收缩显存和内存里的 MoE 专家缓存，等它们释放后再扩回来 |
+| **模型获取** | `dllm recommend` 在这台电脑上为内置的 Qwen GGUF 目录逐一做规划并推荐两个；`dllm pull` 负责下载，也可以下载 Hugging Face 上任何受支持的 GGUF 仓库 |
+| **服务端** | `/v1/chat/completions`、`/v1/completions`、`/v1/responses` 以及 Anthropic 的 `/v1/messages`：SSE 流式输出、思考内容、工具调用、按 JSON schema 约束的结构化输出、按需加载模型 |
+| **Windows 应用** | 支持 Markdown 和图片的对话、带推荐的模型下载、内置服务端，以及关掉窗口后仍可在托盘里继续提供服务 |
 | **硬件** | 任意 D3D12 显卡（开发机为 AMD RX 6800）、支持 AVX2/FMA 的 x64 CPU、Windows 10/11 |
-| **接口** | .NET 库、`dllm` CLI（run、serve、plan、inspect…）、兼容 OpenAI 的服务，支持 SSE 流式输出和思考内容输出 |
 
 ## 为什么做这个
 
@@ -20,7 +25,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 - **Direct3D 12 几乎所有显卡都能跑。** AMD、NVIDIA、Intel（Arc 和核显）、骁龙 X 笔记本上的 Qualcomm Adreno，以及其他任何有 WDDM 驱动的 GPU 都在覆盖范围内。在 Windows 上，D3D12 是每家厂商都会随驱动提供、做认证、并为游戏专门调优的 API；当 CUDA 或 ROCm 工具链不支持某个设备时，驱动依然能保证 D3D12 可用。
 - **不用 Vulkan。** Windows 上的 Vulkan 驱动质量因厂商而异，计算场景以及 Intel、Qualcomm 硬件上尤其明显。用 D3D12 就绕开了这一整类驱动 bug 和功能缺失。
 - **一些没有跨平台对应物的 Direct3D 能力**，有的已经在用，有的理论上可以用上：
-  - **DXGI 显存预算。** 引擎已经按系统给出的显存预算来做规划。借助 `SetVideoMemoryReservation`、预算变更通知和驻留优先级，还可以向系统预留显存，并在其他应用启动或退出时动态收缩或扩大专家缓存。
+  - **DXGI 显存预算。** 引擎按系统给出的显存预算做规划，监听预算变更通知，并把专家缓存的驻留优先级设得比其他缓冲区低，因此其他应用占用显存时会收缩缓存，它们退出后再扩回来。借助 `SetVideoMemoryReservation` 还可以向系统预留显存。
   - **DirectStorage。** 从 NVMe 直接读到显存，并由 GPU 解压。模型大到内存放不下时，正好用来流式加载专家。
   - **统一内存。** 核显（Intel、AMD APU、骁龙）和 CPU 共用内存，用 CPU 可见的 D3D12 堆就能做到零拷贝运行。
   - **新版 Shader Model。** Wave intrinsics（已在使用）；SM 6.8 的 work graphs 可以让 MoE 路由完全留在 GPU 上，省去与 CPU 之间的往返；SM 6.9 的 cooperative vectors 可以用上新显卡里的矩阵单元。
@@ -29,11 +34,12 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 
 ## 工作原理
 
-- **GPU。** 基于 D3D12 自研 HLSL 计算 kernel，直接读取 4-bit 和 8-bit 权重，不需要先转成 fp16 副本。DirectML 只用在基准测试证明它更快的地方（长上下文 prefill 的注意力计算）。
+- **GPU。** 基于 D3D12 自研 HLSL 计算 kernel，直接读取 4-bit 和 8-bit 权重，不需要先转成 fp16 副本。DirectML 只用在基准测试证明它更快的地方：长上下文 prefill 的注意力计算，且仅限自研分组注意力 kernel 未覆盖的 head 布局。
 - **CPU。** 每种量化类型都有 AVX2/FMA kernel，GPU 放不下的部分都由 CPU 承担。
 - **三级存储：显存、内存和磁盘**（即通过内存映射直接使用 GGUF 文件本身）。规划器（`dllm plan`）根据本机实测校准的带宽，决定哪些层放到 GPU 上、显存里缓存多少个 MoE 专家。
   - **MoE 专家未命中。** 解码阶段由 CPU 直接从内存计算；预填充（prefill）阶段则上传到 GPU。
   - **混合架构模型（Qwen3.5、Qwen4）。** 会为循环状态保存检查点，因此对话可以回退并复用已有前缀。
+- **投机解码。** MTP 层在 GPU 或 CPU 上起草后续 token，主干模型一次批量验证；草稿被拒时，KV 缓存和循环状态都能精确回滚，无需重新计算。
 - **正确性。** logits 与 llama.cpp 逐一比对（`dllm dev parity` 和测试套件）。
 
 详细设计见 [`docs/design.md`](docs/design.md)，各项取舍背后的考虑见 [`docs/history.md`](docs/history.md)。
@@ -83,7 +89,7 @@ set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
 %DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
 %DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
-%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI-compatible server
+%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI and Anthropic API server
 ```
 
 `dllm recommend` 会按这台电脑的配置给出两个推荐：一个是能力最强、仍能跑到 5 tok/s 以上的模型；另一个是体验最好、能到 25 tok/s 以上且生成时不读硬盘的模型。`dllm pull` 默认把模型存到 `%USERPROFILE%\DirectLLM\models`（用 `--dir` 换目录）；按 Ctrl+C 可以暂停，再运行同一条命令就能断点续传。之后 `-m` 直接写模型目录里的 id 或仓库名即可。分卷 GGUF（`-00001-of-00003.gguf`）指定其中任意一卷都能加载。
@@ -97,15 +103,21 @@ print(client.chat.completions.create(model="x", messages=[{"role": "user", "cont
 
 在 .NET 中使用：
 ```csharp
-using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { ContextSize = 4096 });
+using DirectLLM.Runtime;
+using DirectLLM.Tokenizer;
+
+using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { Context = 8192 });
 using var session = engine.CreateSession();
+ChatMessage[] messages = [ChatMessage.User("Hello")];
 await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
 
+Windows 应用会随其他项目一起构建，用 `dotnet run --project src/DirectLLM.App -c Release` 启动。还没有模型时，它会列出适合这台电脑的推荐模型并帮你下载。
+
 ## 文档
 
-- [`docs/reference.md`](docs/reference.md)：构建与测试、所有 CLI 命令和选项、环境变量、HTTP 接口、库 API 以及源码结构。
+- [`docs/reference.md`](docs/reference.md)：构建与测试、所有 CLI 命令和选项、环境变量、HTTP 接口、桌面应用、库 API 以及源码结构。
 - [`docs/design.md`](docs/design.md)：架构、规划器、GPU kernel、MoE 缓存、实测性能和已知限制。
 - [`docs/README.md`](docs/README.md)：全部文档的索引，包括 Qwen3.5 和 Qwen4 的研究笔记以及评审记录。
 
@@ -115,7 +127,8 @@ await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoT
 
 ## 现状与限制
 
-- 目前只支持 Qwen 系列架构。
-- 每个引擎同一时间只能有一个会话。
-- Q4_0、Q4_1、Q5_0、Q5_1 和 BF16 还没有 GPU kernel，这些类型的层会在 CPU 上运行。
-- Qwen4 的 MTP 头（投机解码）暂未启用。
+- 目前只支持 Qwen 系列架构（Qwen3、Qwen3.5、Qwen4）。
+- 不支持 IQ1_S、IQ1_M、TQ1_0、TQ2_0 和 NVFP4，使用这些类型的文件无法加载。
+- 一个引擎可以有多个会话，但同一时间只跑一次前向计算；服务端一次只处理一个请求。
+- 图像输入仅限 Qwen3.5 和 Qwen4，不支持视频和音频。
+- 目前只在一块显卡（RX 6800）上调优过，欢迎按上文的方式贡献数据。
