@@ -2,17 +2,22 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | 日本語
 
-DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エンジンです。GGUF モデルを読み込み、D3D12 に対応した任意の GPU、CPU、またはその両方に分割して実行します。GPU のメモリに収まらない大きなモデルも、メモリの少ないカードで動かせます。.NET ライブラリ、コマンドラインツール（`dllm`）、OpenAI 互換の HTTP サーバーの 3 つの形で提供しています。
+DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エンジンです。GGUF モデルを読み込み、D3D12 に対応した任意の GPU、CPU、またはその両方に分割して実行します。GPU のメモリに収まらない大きなモデルも、メモリの少ないカードで動かせます。.NET ライブラリ、コマンドラインツール（`dllm`）、OpenAI と Anthropic の API に互換の HTTP サーバー、そして通知領域に常駐したままサーバーを続けられる Windows アプリの 4 つの形で提供しています。
 
 ## 対応範囲
 
 | 項目 | 対応内容 |
 |---|---|
 | **モデル** | Qwen3 の密モデルと MoE（`qwen3`、`qwen3moe`）、Qwen3.5 の密モデルと MoE（`qwen35`、`qwen35moe`：Gated DeltaNet ハイブリッド）、Qwen4 MoE（`qwen4exp`：hyper-connections、QSA スパースアテンション、n-gram 埋め込み） |
-| **画像入力** | Qwen3.5 と Qwen4（モデル用の mmproj GGUF が必要。Qwen3-VL 視覚エンコーダーを CPU で実行）：`dllm run --image`、対話中の `/image`、OpenAI・Responses・Anthropic 各 API の画像パーツ |
-| **量子化形式** | CPU と GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、Q2_K、Q3_K、Q4_K、Q5_K、Q6_K、IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS、MXFP4（BF16 と Q4_0 は転送時に変換） |
+| **量子化形式** | CPU と GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、K 系（Q2_K～Q6_K）、IQ 系（IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS）、MXFP4 |
+| **画像入力** | Qwen3.5 と Qwen4（モデル用の mmproj GGUF が必要。Qwen3-VL 視覚エンコーダーを GPU または CPU で実行）：`dllm run --image`、対話中の `/image`、デスクトップアプリ、サーバーの全 API の画像パーツ |
+| **投機的デコード** | モデル自身の MTP 層が続くトークンを下書きし、1 回の計算でまとめて検証します（Qwen4 と、MTP 層を残した Qwen3.5 の GGUF）。既定では Qwen4 は GPU でも CPU でも、Qwen3.5 は GPU 上で有効になり、通常のデコードより速いと実測できる間だけ働きます |
+| **長いコンテキスト** | `--context auto` は、GPU に載る層を減らさず、デコード速度の低下が 10% 以内に収まる最大のコンテキスト（上限 32K）を選びます。`max` ならモデルの学習時の長さまで使えます |
+| **メモリ** | Windows が割り当てる VRAM 予算に合わせて配置を計画します。実行中に他のプログラムが VRAM や RAM を必要とすれば、VRAM と RAM 上の MoE エキスパートキャッシュを縮め、解放されれば元に戻します |
+| **モデルの入手** | `dllm recommend` は内蔵カタログの Qwen GGUF をこの PC 向けに計画し、2 つを推薦します。`dllm pull` はそれらや、Hugging Face 上の対応する任意の GGUF リポジトリを取得します |
+| **サーバー** | `/v1/chat/completions`、`/v1/completions`、`/v1/responses`、Anthropic 形式の `/v1/messages`：SSE ストリーミング、思考過程（reasoning）、ツール呼び出し、JSON スキーマに従う構造化出力、要求時のモデル読み込み |
+| **Windows アプリ** | Markdown と画像に対応した対話、推薦付きのモデル取得、内蔵サーバー、ウィンドウを閉じても通知領域に常駐してサーバーを続ける機能 |
 | **ハードウェア** | D3D12 対応の任意の GPU（開発環境は AMD RX 6800）、AVX2/FMA 対応の x64 CPU、Windows 10/11 |
-| **インターフェース** | .NET ライブラリ、`dllm` CLI（run、serve、plan、inspect など）、SSE ストリーミングと思考過程（reasoning）の出力に対応した OpenAI 互換サーバー |
 
 ## なぜ DirectLLM か
 
@@ -20,7 +25,7 @@ DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エ�
 - **Direct3D 12 はほぼすべての GPU で動きます。** AMD、NVIDIA、Intel（Arc と内蔵 GPU）、Snapdragon X 搭載ノート PC の Qualcomm Adreno、そのほか WDDM ドライバを持つあらゆる GPU が対象です。Windows では、D3D12 こそがどのベンダーも提供・認定し、ゲーム向けに最適化している API です。CUDA や ROCm のツールキットが対応しないデバイスでも、ドライバが動作を保ち続けているのはこの API です。
 - **Vulkan は使いません。** Windows の Vulkan ドライバは、ベンダーによって品質にばらつきがあり、特に演算用途や Intel・Qualcomm のハードウェアで顕著です。D3D12 を使えば、この種のドライバの不具合や機能の欠落をまとめて避けられます。
 - **他のプラットフォームに相当するものがない Direct3D の機能**も活用できます。すでに使っているものもあれば、理論上は使えるというものもあります。
-  - **DXGI のメモリ予算**：本エンジンはすでに OS が示す VRAM 予算をもとに配置を計画しています。`SetVideoMemoryReservation`、予算変更の通知、常駐優先度を使えば、OS から VRAM を確保したり、他のアプリケーションの起動・終了に応じてエキスパートキャッシュを伸縮させたりできるはずです。
+  - **DXGI のメモリ予算**：本エンジンは OS が示す VRAM 予算をもとに配置を計画し、予算変更の通知を受けて動き、エキスパートキャッシュの常駐優先度を他のバッファより低くしています。そのため、他のアプリケーションが VRAM を使えばキャッシュを縮め、終了すれば元に戻します。`SetVideoMemoryReservation` を使えば、OS から VRAM を確保することもできるはずです。
   - **DirectStorage**：NVMe から GPU メモリへ直接読み込み、GPU 上で展開できます。モデルが RAM に収まらなくなったときの、エキスパートの逐次読み込みに向いています。
   - **統合メモリ**：内蔵 GPU（Intel、AMD APU、Snapdragon）は CPU とメモリを共有しています。CPU から見える D3D12 ヒープを使えば、コピーなしで実行できる可能性があります。
   - **新しいシェーダーモデル**：Wave 組み込み関数（導入済み）、MoE のルーティングを CPU との往復なしに GPU 上で完結させる SM 6.8 のワークグラフ、最近の GPU が備える行列演算ユニットを使うための SM 6.9 の cooperative vectors。
@@ -29,11 +34,12 @@ DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エ�
 
 ## 仕組み
 
-- **GPU**：D3D12 上で動く自前の HLSL 演算カーネルを使い、4 ビット・8 ビットの重みを fp16 に複製せずそのまま読み込みます。DirectML は、ベンチマークで優位性が確認できた箇所（長いコンテキストの事前計算（prefill）におけるアテンション）に限って使っています。
+- **GPU**：D3D12 上で動く自前の HLSL 演算カーネルを使い、4 ビット・8 ビットの重みを fp16 に複製せずそのまま読み込みます。DirectML は、ベンチマークで優位性が確認できた箇所に限って使っています。長いコンテキストの事前計算（prefill）におけるアテンションのうち、自前のグループ化アテンションカーネルが扱わないヘッド構成の場合です。
 - **CPU**：すべての量子化形式に対応した AVX2/FMA カーネルで、GPU に載せきれない部分を受け持ちます。
 - **VRAM・RAM・ディスクの 3 階層**（ディスクは GGUF ファイルそのものをメモリマップして使います）。配置計画器（`dllm plan`）が、そのマシンで実測・較正した帯域幅をもとに、どの層を GPU に置くか、MoE のエキスパートをいくつ VRAM にキャッシュするかを決めます。
   - **MoE エキスパートのキャッシュミス**：デコード時は CPU が RAM 上のデータで計算し、事前計算時は GPU に転送します。
   - **ハイブリッドモデル（Qwen3.5、Qwen4）**：再帰状態のチェックポイントを保持しているため、会話を巻き戻して共通の先頭部分を再利用できます。
+- **投機的デコード**：MTP 層が GPU または CPU 上で続くトークンを下書きし、本体のモデルが 1 回のバッチでまとめて検証します。下書きが棄却されても、KV キャッシュと再帰状態を再計算なしで正確に巻き戻します。
 - **正しさの検証**：ロジットを llama.cpp と突き合わせて確認しています（`dllm dev parity` とテストスイート）。
 
 詳細は [`docs/design.md`](docs/design.md) を、各設計判断の経緯は [`docs/history.md`](docs/history.md) を参照してください。
@@ -83,7 +89,7 @@ set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
 %DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
 %DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
-%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI-compatible server
+%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI and Anthropic API server
 ```
 
 `dllm recommend` はこの PC に合うモデルを 2 つ挙げます。5 tok/s 以上で動くなかで最も賢いものと、25 tok/s 以上で生成中にディスクを読まない快適なものです。`dllm pull` はモデルを `%USERPROFILE%\DirectLLM\models` に保存します（別の場所は `--dir`）。Ctrl+C で一時停止し、同じコマンドをもう一度実行すれば続きから再開します。保存したモデルは `-m` にカタログ ID やリポジトリ名を書くだけで使えます。分割 GGUF（`-00001-of-00003.gguf`）はどの分割ファイルを指定しても読み込めます。
@@ -97,15 +103,21 @@ print(client.chat.completions.create(model="x", messages=[{"role": "user", "cont
 
 .NET からは次のように使います。
 ```csharp
-using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { ContextSize = 4096 });
+using DirectLLM.Runtime;
+using DirectLLM.Tokenizer;
+
+using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { Context = 8192 });
 using var session = engine.CreateSession();
+ChatMessage[] messages = [ChatMessage.User("Hello")];
 await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
     Console.Write(piece.Text);
 ```
 
+Windows アプリは他のプロジェクトと一緒にビルドされ、`dotnet run --project src/DirectLLM.App -c Release` で起動します。モデルがまだなければ、この PC に合う推薦モデルを示し、取得まで行います。
+
 ## ドキュメント
 
-- [`docs/reference.md`](docs/reference.md)：ビルドとテストの方法、CLI の全コマンドとオプション、環境変数、HTTP エンドポイント、ライブラリ API、ソースコードの構成。
+- [`docs/reference.md`](docs/reference.md)：ビルドとテストの方法、CLI の全コマンドとオプション、環境変数、HTTP エンドポイント、デスクトップアプリ、ライブラリ API、ソースコードの構成。
 - [`docs/design.md`](docs/design.md)：アーキテクチャ、配置計画器、GPU カーネル、MoE キャッシュ、性能の実測値、既知の制限。
 - [`docs/README.md`](docs/README.md)：全ドキュメントの索引。Qwen3.5 と Qwen4 の調査メモやレビューもここから辿れます。
 
@@ -115,7 +127,8 @@ await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoT
 
 ## 現状と制限
 
-- 現時点で対応しているのは Qwen 系のアーキテクチャだけです。
-- 1 つのエンジンで同時に扱えるセッションは 1 つです。
-- Q4_0、Q4_1、Q5_0、Q5_1、BF16 の GPU カーネルはまだありません。これらの形式の層は CPU で実行します。
-- Qwen4 の MTP ヘッド（投機的デコーディング）はまだ使っていません。
+- 現時点で対応しているのは Qwen 系のアーキテクチャ（Qwen3、Qwen3.5、Qwen4）だけです。
+- IQ1_S、IQ1_M、TQ1_0、TQ2_0、NVFP4 には対応していません。これらの形式を含むファイルは読み込めません。
+- 1 つのエンジンで複数のセッションを扱えますが、順伝播は一度に 1 つずつ実行します。サーバーも要求を 1 件ずつ処理します。
+- 画像入力は Qwen3.5 と Qwen4 のみで、動画と音声には対応していません。
+- 調整は 1 枚の GPU（RX 6800）でしか行っていません。協力の方法は前節をご覧ください。
