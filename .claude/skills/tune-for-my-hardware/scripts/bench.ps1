@@ -11,6 +11,10 @@
     chat  dllm run with a fixed ~480-token prompt, -Tokens greedy tokens, thinking off: prefill and decode tok/s.
     ctx   dllm dev ctxbench over -Text up to -Points: prefill tok/s per segment and decode tok/s at each point.
 
+  Speculation: every arm runs with --speculative <-Speculative> (default off), unless its own -AArgs / -BArgs set
+  --speculative. Off keeps the decode rate a measure of the trunk alone: under auto it would also depend on the
+  acceptance rate and on the speculation controller's timing decisions. Greedy output is the same either way.
+
   The script starts only dllm processes and stops the ones it started. It refuses to start while another dllm
   runs. Runs on Windows PowerShell 5.1 and PowerShell 7. PROTOCOL.md defines how to use it.
 
@@ -18,6 +22,9 @@
   # Noise floor, then one key against the default, same binary:
   pwsh bench.ps1 -Model qwen3-8b-q4_k_m -NullRun -Name null-8b
   pwsh bench.ps1 -Model qwen3-8b-q4_k_m -BDebug gpu-layers-per-submit=8 -Name lps8-8b
+.EXAMPLE
+  # What speculation as shipped (auto) adds over plain decoding, on a model with an MTP layer:
+  pwsh bench.ps1 -Model qwen4-35b-a3b-q4_k_m -BArgs "--speculative auto" -BLabel "speculative auto" -Name spec-35b
 .EXAMPLE
   # Final confirmation, two binaries built the same way:
   pwsh bench.ps1 -Model qwen3-8b-q4_k_m -A .claude\worktrees\tune-baseline\src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe `
@@ -37,6 +44,8 @@ param(
     [string]$BLabel = 'candidate',
     # Arguments for both arms, e.g. "--device gpu:1" or "--vram-limit 6G".
     [string]$CommonArgs = '',
+    # --speculative for every arm whose own arguments do not set it.
+    [ValidateSet('off', 'auto', 'on')] [string]$Speculative = 'off',
     [switch]$NullRun,
     [ValidateRange(3, 21)] [int]$Runs = 5,
     [int]$Tokens = 128,
@@ -143,6 +152,10 @@ function Get-Metrics([string]$ModeName, $Result) {
                 $m['decode tok/s'] = [double]$s.decodeTokensPerSecond
                 $m['_prompt'] = [int]$s.promptTokens
                 $m['_decoded'] = [int]$s.generatedTokens
+                if ($s.speculative) {
+                    $m['_drafted'] = [int]$s.speculative.drafted
+                    $m['_accepted'] = [int]$s.speculative.accepted
+                }
             }
         } else {
             $doc = $Result.StdOut | ConvertFrom-Json
@@ -183,8 +196,10 @@ if ($Mode -eq 'chat') {
 } else {
     $modeArgs = "dev ctxbench -m $(Quote $Model) --text $(Quote $Text) --points $Points --decode $Decode --json"
 }
+if ($CommonArgs -match '(^|\s)--speculative(?!-)') { throw 'Set speculation with -Speculative or per arm (-AArgs / -BArgs), not in -CommonArgs.' }
 foreach ($arm in $arms) {
-    $arm | Add-Member Arguments ((@($modeArgs, $CommonArgs, $arm.Args) | Where-Object { $_ }) -join ' ')
+    $spec = if ($arm.Args -match '(^|\s)--speculative(?!-)') { '' } else { "--speculative $Speculative" }
+    $arm | Add-Member Arguments ((@($modeArgs, $CommonArgs, $spec, $arm.Args) | Where-Object { $_ }) -join ' ')
 }
 
 # --- Preconditions --------------------------------------------------------------
@@ -313,6 +328,14 @@ $md += ''
 $note = "Median $pm half the min-max range of $Runs runs, alternating after one discarded warm run per arm; other processes held $vramRange of VRAM."
 if ($null -ne $sameOutput) { $note += " Greedy outputs identical across arms: $(if ($sameOutput) { 'yes' } else { 'NO' })." }
 if ($short.Count) { $note += " $($short.Count) run(s) ended before $Tokens tokens." }
+for ($ai = 0; $ai -lt $arms.Count; $ai++) {
+    $specRuns = @($measured | Where-Object { $_.Arm -eq $ai -and $_.Metrics.Contains('_drafted') })
+    if ($specRuns.Count) {
+        $drafted = ($specRuns | ForEach-Object { $_.Metrics['_drafted'] } | Measure-Object -Sum).Sum
+        $accepted = ($specRuns | ForEach-Object { $_.Metrics['_accepted'] } | Measure-Object -Sum).Sum
+        $note += " $($arms[$ai].Label) speculated: $accepted of $drafted drafts accepted."
+    }
+}
 $md += $note
 $md += ''
 $md += '```'

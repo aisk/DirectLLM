@@ -11,7 +11,7 @@ The contributor runs this on their own Windows PC. The outcome is one pull reque
 - **Tuning PR**: a config-level default that applies to their **hardware class** only, with before/after numbers anyone with that hardware can reproduce.
 - **Report-only PR**: the same measurements with no code change. It is the right outcome whenever nothing beats **noise**, and it is the most wanted outcome on GPUs with a matrix unit (RTX, Arc, RX 7000/9000) and on integrated or Qualcomm GPUs: the project has none of them.
 
-Both add a file under `docs/hardware/`. A report is a PR, not an issue, so that the numbers are versioned next to the code they describe and the next contributor's agent reads them in step 4.
+Both add a file under `docs/hardware/` (the first report creates the folder). A report is a PR, not an issue, so that the numbers are versioned next to the code they describe and the next contributor's agent reads them in step 4.
 
 Three files hold the rules; read each when its step says so:
 
@@ -59,15 +59,15 @@ Done when each chosen model has a saved plan, and loading it leaves the machine 
 
 ### 4. Read what is known about this hardware
 
-Read `docs/hardware/` for files of the same vendor and generation, and the "Hardware" table of `docs/research/dml-opportunities.md`. Note which keys were already tried on this class and with what verdict, so the search spends its runs on what is unknown.
+Read `docs/hardware/`, if it exists yet, for files of the same vendor and generation, and the "Hardware" table of `docs/research/dml-opportunities.md`. Note which keys were already tried on this class and with what verdict, so the search spends its runs on what is unknown.
 
 Done when `log.md` lists the prior reports found (or "none") and what they settle.
 
 ### 5. Baseline
 
-Read PROTOCOL.md now. Per model, run the null run, then the chat baseline, then the ctx baseline.
+Read PROTOCOL.md now. Per model, run the null run, then the chat baseline, then the ctx baseline, then the speculation baseline when the model has an MTP layer. Speculation is off in all of them but the last (PROTOCOL.md, What one invocation does).
 
-Done when the null run's verdicts are all `noise` with medians within 2%, and both baselines are complete. A null run that fails this means the machine is not quiet: fix the conditions and repeat; a number taken on a noisy machine is not a baseline.
+Done when the null run's verdicts are all `noise` with medians within 2%, and the baselines are complete. A null run that fails this means the machine is not quiet: fix the conditions and repeat; a number taken on a noisy machine is not a baseline.
 
 ### 6. Search
 
@@ -84,8 +84,8 @@ Done when every row of the search table that applies to this hardware has a verd
 2. Build the baseline the same way in a worktree: `git worktree add .claude/worktrees/tune-baseline <up>/master`, then `dotnet build -c Release` there and in the main tree.
 3. Final confirmation with two binaries and no debug keys: `bench.ps1 -A <baseline dllm.exe> -B <candidate dllm.exe>`, chat and ctx, on every chosen model.
 4. Correctness, with `DLLM_MODELS_DIR` set to the model folder:
-   - `dotnet test -c Release --filter "Category!=Slow"`;
-   - the slow tests of the touched area, for the models this machine holds in memory: `$env:DLLM_SLOW_TESTS=1; dotnet test -c Release --filter "Category=Slow&FullyQualifiedName~<class>"` (`GpuParityTests`, `Qwen35GpuTests`, `Qwen4GpuTests`, `LongContextTests`, `DmlAttentionTests`, `PlannerTests`, `GpuKernelTests`: pick by what the change reaches);
+   - `dotnet test -c Release --filter "Category!=Slow"`: every fast test, the GPU kernel, DirectML attention, planner and adapter-table tests included (`GpuKernelTests`, `Qwen35GpuKernelTests`, `Qwen4GpuKernelTests`, `DmlAttentionTests`, `PlannerTests`, `AdapterDefaultsTests`), and the model tests for the test models in `DLLM_MODELS_DIR`;
+   - the slow tests of the touched area, for the models this machine holds in memory: `$env:DLLM_SLOW_TESTS=1; dotnet test -c Release --filter "Category=Slow&FullyQualifiedName~<class>"`, the class picked by what the change reaches: `GpuParityTests` and `GpuMoeParityTests` (8B and 30B against llama.cpp), `Qwen4GpuTests`, `Qwen35BigGpuSessionTests` and `Qwen4BigGpuSessionTests` (the 35B models on the GPU, speculation included), `MtpLayerTests`, `LongContextTests` (16K and 32K, DirectML attention), `PrefillExpertSlotTests` (30B prefill with the experts on the CPU);
    - numerics: the final chat comparison must report greedy outputs identical. When they differ, the change alters arithmetic order: it then needs a passing llama.cpp parity test for that model family (`DLLM_LLAMA_BIN`, docs/reference.md, Tests), or it becomes a report.
 5. Other configurations this machine can measure: a second adapter (`-CommonArgs "--device gpu:N"`) and CPU only (`--device cpu`) must come out `noise` or `faster`.
 

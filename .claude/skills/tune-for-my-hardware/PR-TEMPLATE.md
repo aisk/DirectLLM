@@ -17,7 +17,7 @@ Conditions: <what was open, VRAM held by other processes, laptop on AC, disk-bou
 
 ### Baseline
 
-<per model: the plan's one-line summary and estimated decode tok/s, then the base-chat and base-ctx tables with their command lines>
+<per model: the plan's one-line summary and estimated decode tok/s, then the base-chat and base-ctx tables (speculation off) and, for a model with an MTP layer, the base-spec table, with their command lines>
 
 Noise floor (null run): <largest median difference, e.g. "decode 0.6%, prefill 1.4%">.
 

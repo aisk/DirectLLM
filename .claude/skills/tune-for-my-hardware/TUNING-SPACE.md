@@ -4,7 +4,7 @@ A tuning PR is **config-level**: it changes which value a piece of hardware gets
 
 ## Search table
 
-`dllm dev keys` prints every debug key with its values and default; docs/reference.md (Debug keys) explains them. These are the ones whose best value depends on hardware. Skip a row whose condition this machine or model does not meet.
+`dllm dev keys` prints every debug key with its values and default; docs/reference.md (Debug keys) explains them. These are the ones whose best value depends on hardware. Skip a row whose condition this machine or model does not meet. bench.ps1 runs every arm with `--speculative off` (PROTOCOL.md), so the rows above the speculation ones compare the trunk alone.
 
 | Key | Try | Shows in | Applies when |
 |---|---|---|---|
@@ -22,10 +22,10 @@ A tuning PR is **config-level**: it changes which value a piece of hardware gets
 | `ssd-prefetch` | on, off | chat decode | experts read from the SSD (the plan shows a RAM arena) |
 | `cpu-warm` | off | chat decode | CPU layers or CPU expert misses |
 | `--threads` (an argument: `-BArgs "-t N"`) | the logical core count; on hybrid CPUs also P-cores plus E-cores (the default is the P-cores) | chat | CPU layers or CPU expert misses |
-| `--speculative on`, `--speculative-depth 2` (`-BArgs`) | on | chat decode | Qwen4 on the GPU (auto leaves it off there) |
-| `mtp-device` | cpu | chat decode | Qwen4 with speculation on |
+| `--speculative on`, `--speculative-depth 2`, `spec-probe` | arm A `-AArgs "--speculative auto"`; arm B `-BArgs "--speculative on"`, then `-BArgs "--speculative on --speculative-depth 2"`, then `-BArgs "--speculative auto" -BDebug spec-probe=0` | chat decode | a model with an MTP layer (`dllm plan` prints an `MTP draft head` line). Auto speculates already for Qwen4 on both devices and for Qwen3.5 on the GPU, but only while it measures faster; these test whether more speculation wins here |
+| `mtp-device` | `-BDebug mtp-device=cpu`, both arms with `--speculative auto` in `-AArgs` and `-BArgs` | chat decode | the plan puts the MTP draft head on the GPU |
 
-Diagnostic keys are outside the search: `hog-vram`, `expert-arena`, `expert-slots`, `expert-io`, `trace`, `show-top`, `profile`, `kmt`, `memory-governor`, `hc-fused`, `verify-miss`, `prefill-stream-min-tokens`. `gpu-layers`, `experts`, `expert-source` and `--context` are the planner's decisions: try them only to test the planner (below), never as a default.
+Diagnostic keys are outside the search: `hog-vram`, `expert-arena`, `expert-slots`, `expert-io`, `trace`, `show-top`, `profile`, `kmt`, `memory-governor`, `memory-rebuild`, `ram-reserve`, `hc-fused`, `verify-miss`, `draft-vocab-fallback`, `prefill-stream-min-tokens`. `gpu-layers`, `experts`, `expert-source` and `--context` are the planner's decisions: try them only to test the planner (below), never as a default.
 
 **Order and budget.** One key at a time against the default, cheapest metric first (chat, `-Runs 3`). Confirm each `faster` at 5 runs. Then run the confirmed winners together as one arm B: keys interact, and only the combination that is itself `faster` moves on. Budget: about 20 comparisons per model; stop earlier when the remaining rows do not apply.
 
@@ -44,7 +44,7 @@ Save the output verbatim to `.claude/tune/gpubench.txt`. A section that fails (o
 Every hardware-dependent default lives in one table, `AdapterDefaults.Rows` in `src/DirectLLM/Gpu/AdapterDefaults.cs`. A row names a hardware class (`Match`) and sets optional values for the keys it has columns for: `ComputeUnits` (`gpu-compute-units`), `GpuFrames` (`gpu-frames`), `FrameSpinMicroseconds` (`gpu-frame-spin-us`), `LayersPerSubmit` (`gpu-layers-per-submit`) and `DmlAttentionMinKeys` (`dml-attention-min-keys`). Each key is resolved on its own from the most specific row that sets it, else from `AdapterDefaults.Fallback` (the RX 6800's values); a debug key given by the user still wins. A confirmed winner becomes one of three things:
 
 1. **A data row.** Add the class's row under "Tuned values" (or set the value on the row this class already has), for example `new("RX 7900 XT") { LayersPerSubmit = 8 },`, and one `InlineData` line for the class to `ClassesGetTheirRows` in `tests/DirectLLM.Tests/AdapterDefaultsTests.cs` with every value it now gets. An adapter missing from the compute-unit rows gets its `Cu("...", n)` row with the count from the vendor's public specification and an `InlineData` line in `ComputeUnitsComeFromTheAdapterName`. Compute units are specifications: when a count other than the real one measures faster, keep the real one and report the finding. Nothing else changes: the debug key table in docs/reference.md already says `auto` comes from this table.
-2. **A finding about a key without a column** (`decode-miss`, `prefill-miss`, `expert-lru`, `prefill-stream`, `ssd-prefetch`, `cpu-warm`, threads, speculation, `mtp-device`). A new column is a code change, so it is report-only: name the key, the value and the numbers, and the maintainers decide whether the table grows.
+2. **A finding about a key without a column** (`decode-miss`, `prefill-miss`, `expert-lru`, `prefill-stream`, `ssd-prefetch`, `cpu-warm`, threads, speculation, `spec-probe`, `mtp-device`). A new column is a code change, so it is report-only: name the key, the value and the numbers, and the maintainers decide whether the table grows.
 3. **A finding about the planner.** Forcing `gpu-layers`, `experts`, `expert-source`, `prefill-batch` or `--context` beats auto, or the plan's estimated decode speed is more than 20% from the measured one. The planner chose from a calibrated cost model, so the error is in the model or the calibration, which is not config. Report-only: give the plan, the estimate, the measured numbers and the key that won.
 
 ## Hardware class: who gets the new value
