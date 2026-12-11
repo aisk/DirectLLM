@@ -4,7 +4,6 @@
        plan and load summaries (docs/research/gui-design.md 6.4, 7.7). -->
   <ItemGroup>
     <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
-    <ProjectReference Include="..\DirectLLM.Server\DirectLLM.Server.csproj" />
     <ProjectReference Include="..\DirectLLM.Models\DirectLLM.Models.csproj" />
   </ItemGroup>
 

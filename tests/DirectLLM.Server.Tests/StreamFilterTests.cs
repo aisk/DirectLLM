@@ -1,3 +1,4 @@
+using DirectLLM.Hosting;
 using DirectLLM.Server;
 
 namespace DirectLLM.Server.Tests;

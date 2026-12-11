@@ -1,6 +1,6 @@
 using System.Threading.Channels;
 
-namespace DirectLLM.Server;
+namespace DirectLLM.Hosting;
 
 /// <summary>A single worker that runs jobs one at a time against a state it owns (the inference session), fed by a
 /// queue. Admission is counted here: at most one running job plus <c>capacity</c> waiting ones; <see cref="TryEnqueue"/>

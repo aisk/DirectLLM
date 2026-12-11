@@ -5,7 +5,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
+    <ProjectReference Include="..\DirectLLM.Hosting\DirectLLM.Hosting.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -87,7 +87,7 @@ internal sealed class FakeEngineHost : IEngineHost
     {
         if (ModelPath is null)
         {
-            throw new Server.ModelUnavailableException("no_model", "No model");
+            throw new ModelUnavailableException("no_model", "No model");
         }
         Loads++;
         if (FailLoad is not null)
@@ -95,7 +95,7 @@ internal sealed class FakeEngineHost : IEngineHost
             State = HostState.Failed;
             LoadError = FailLoad;
             Raise();
-            throw new Server.ModelUnavailableException("model_load_failed", FailLoad);
+            throw new ModelUnavailableException("model_load_failed", FailLoad);
         }
         State = HostState.Ready;
         Loaded = new LoadSummary
@@ -233,7 +233,7 @@ internal sealed class FakeServer : IServerControl
 {
     public bool IsRunning { get; private set; }
     public int Port { get; private set; }
-    public string? Endpoint => IsRunning ? HostedServer.EndpointFor(Port) : null;
+    public string? Endpoint => IsRunning ? IServerControl.EndpointFor(Port) : null;
     public string? Error { get; set; }
     public string? ApiKey { get; private set; }
     public event Action? Changed;

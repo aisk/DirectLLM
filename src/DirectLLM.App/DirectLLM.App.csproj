@@ -47,7 +47,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\DirectLLM.App.Core\DirectLLM.App.Core.csproj" />
-    <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
+    <ProjectReference Include="..\DirectLLM.Server\DirectLLM.Server.csproj" />
   </ItemGroup>
 
 </Project>

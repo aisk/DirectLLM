@@ -1,4 +1,5 @@
 using System.CommandLine;
+using DirectLLM.Hosting;
 using DirectLLM.Runtime;
 using DirectLLM.Server;
 

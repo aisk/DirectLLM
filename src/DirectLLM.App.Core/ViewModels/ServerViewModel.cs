@@ -41,7 +41,7 @@ public sealed partial class ServerViewModel : ObservableObject
     public string ToggleText => IsRunning ? "Stop server" : "Start server";
 
     /// <summary>The endpoint for the configured port, running or not.</summary>
-    public string Endpoint => HostedServer.EndpointFor(_shell.Settings.Port);
+    public string Endpoint => IServerControl.EndpointFor(_shell.Settings.Port);
 
     /// <summary>The API key in clear, or null when none is set.</summary>
     public string? ApiKey => _shell.Settings.ApiKey is { } p ? _secrets.Unprotect(p) : null;
@@ -52,7 +52,7 @@ public sealed partial class ServerViewModel : ObservableObject
     {
         IsRunning = _server.IsRunning;
         Error = _server.Error;
-        StatusText = _server.IsRunning ? $"Listening on {HostedServer.Address}:{_server.Port}"
+        StatusText = _server.IsRunning ? $"Listening on {IServerControl.Address}:{_server.Port}"
             : _server.Error ?? "Server off";
         OnPropertyChanged(nameof(Endpoint));
         OnPropertyChanged(nameof(HasApiKey));

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DirectLLM.Gpu;
+using DirectLLM.Hosting;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Memory;
 using DirectLLM.Tokenizer;
