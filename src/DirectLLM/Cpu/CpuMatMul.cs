@@ -121,11 +121,6 @@ public sealed unsafe class CpuMatMul : IDisposable
         });
     }
 
-    /// <summary>One-token steps merge into single parallel regions: q, k and v (<see cref="ComputeOne"/>), and gate,
-    /// up, SiLU and the down activations (<see cref="GateUpSilu"/>). False: one region per weight (for comparison;
-    /// <see cref="CpuTuning.FusedDecode"/>).</summary>
-    public bool FusedDecode { get; init; } = true;
-
     // State of the running ComputeOne call, read by the cached job.
     private readonly WeightRef[] _mW = new WeightRef[8];
     private readonly nint[] _mY = new nint[8];

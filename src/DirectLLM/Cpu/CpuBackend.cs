@@ -40,7 +40,7 @@ public sealed unsafe class CpuBackend : IDisposable
         Tuning = tuning ?? CpuTuning.Default;
         Attention = attention ?? AttentionTuning.Default;
         Pool = new CpuThreadPool(threads);
-        MatMul = new CpuMatMul(Pool) { FusedDecode = Tuning.FusedDecode };
+        MatMul = new CpuMatMul(Pool);
     }
 
     public CpuTuning Tuning { get; }

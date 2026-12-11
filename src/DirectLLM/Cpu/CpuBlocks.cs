@@ -53,7 +53,7 @@ internal static unsafe class CpuBlockUtil
     /// <summary>Several matmuls over the same input; activations are quantized once per activation format.</summary>
     public static void MatMulShared(CpuMatMul mm, float* x, int n, params ReadOnlySpan<(WeightRef W, IntPtr Y)> items)
     {
-        if (n == 1 && mm.FusedDecode)
+        if (n == 1)
         {
             GgmlType vdt = ActivationQuant.VecDotType(items[0].W.Type);
             bool same = true;
@@ -212,7 +212,7 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         CpuProfiler.Stop("attn.rope", t0);
         t0 = CpuProfiler.Start();
         CpuAttention.Run(pool, kv, q, att, n, pos0, nHead, nKv, hd, scores, _b.Attention.RoundQueryToF16,
-            _b.Tuning.GroupedDecode);
+            groupedDecode: true);
         CpuProfiler.Stop("attn.core", t0);
         t0 = CpuProfiler.Start();
         if (n == 1)
@@ -275,7 +275,7 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
             _b.PrefetchNext(Layer, CpuStep.FfnIn);
             CpuOps.RmsNorm(x, _norm, norm, nEmbd, c.RmsEps);
             long arb = 0;
-            byte* act = _b.MatMul.FusedDecode ? _b.MatMul.GateUpSilu(_gate, _up, norm, gate, up, _down.Type, out arb) : null;
+            byte* act = _b.MatMul.GateUpSilu(_gate, _up, norm, gate, up, _down.Type, out arb);
             if (act is not null)
             {
                 CpuProfiler.Stop("ffn.gate_up", t0);

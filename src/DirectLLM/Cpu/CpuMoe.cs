@@ -19,9 +19,8 @@ public sealed unsafe class CpuExpertCompute
 {
     private const int UnitRows = 64;
 
-    /// <summary>One-token calls take the single-region decode path (false: the batched path; tests compare them).
-    /// Starts as the backend's <see cref="CpuTuning.ExpertDecodePath"/>.</summary>
-    public bool UseDecodePath { get; set; }
+    /// <summary>One-token calls take the single-region decode path (false: the batched path; tests compare them).</summary>
+    public bool UseDecodePath { get; set; } = true;
 
     private readonly CpuBackend _b;
     private (int E, int R0, int R1)[] _units = [];
@@ -43,7 +42,6 @@ public sealed unsafe class CpuExpertCompute
     public CpuExpertCompute(CpuBackend backend)
     {
         _b = backend;
-        UseDecodePath = backend.Tuning.ExpertDecodePath;
         _gateUpUnit = GateUpUnit;
         _swigluItem = SwigluItem;
         _downUnit = DownUnit;
