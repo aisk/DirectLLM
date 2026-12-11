@@ -1,20 +1,8 @@
-using DirectLLM.Server;
+using DirectLLM.Hosting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Hosting;
 
-namespace DirectLLM.Hosting;
-
-/// <summary>Starting and stopping the app's HTTP server (view models see this; tests fake it).</summary>
-public interface IServerControl
-{
-    bool IsRunning { get; }
-    int Port { get; }
-    string? Endpoint { get; }
-    string? Error { get; }
-    event Action? Changed;
-    Task<bool> StartAsync(int port, string? apiKey, Action<string>? log = null);
-    Task StopAsync();
-}
+namespace DirectLLM.Server;
 
 /// <summary>The app's HTTP server (docs/research/gui-design.md 6.4): the OpenAI-compatible endpoint over
 /// <see cref="EngineHost"/>, sharing its queue with the chat window, bound to 127.0.0.1. It listens before any model
@@ -25,17 +13,12 @@ public sealed class HostedServer(EngineHost host) : IServerControl, IAsyncDispos
     private DirectLlmServer? _server;
     private WebApplication? _app;
 
-    /// <summary>The loopback address; the server is never bound to the LAN.</summary>
-    public const string Address = "127.0.0.1";
-
     public bool IsRunning => _app is not null;
 
     public int Port { get; private set; }
 
     /// <summary>"http://127.0.0.1:8080/v1" while running.</summary>
-    public string? Endpoint => IsRunning ? EndpointFor(Port) : null;
-
-    public static string EndpointFor(int port) => $"http://{Address}:{port}/v1";
+    public string? Endpoint => IsRunning ? IServerControl.EndpointFor(Port) : null;
 
     /// <summary>Why the last start failed ("port 8080 is in use"), or null.</summary>
     public string? Error { get; private set; }
@@ -53,7 +36,7 @@ public sealed class HostedServer(EngineHost host) : IServerControl, IAsyncDispos
             await StopCoreAsync().ConfigureAwait(false);
             var server = new DirectLlmServer(host, host.Queue, new DirectLlmServerOptions
             {
-                Host = Address, Port = port, ApiKey = string.IsNullOrEmpty(apiKey) ? null : apiKey, Log = log,
+                Host = IServerControl.Address, Port = port, ApiKey = string.IsNullOrEmpty(apiKey) ? null : apiKey, Log = log,
             });
             WebApplication app = server.Build();
             try
@@ -74,7 +57,7 @@ public sealed class HostedServer(EngineHost host) : IServerControl, IAsyncDispos
             _app = app;
             Port = port;
             Error = null;
-            log?.Invoke($"Serving on {EndpointFor(port)}");
+            log?.Invoke($"Serving on {IServerControl.EndpointFor(port)}");
             return true;
         }
         finally

@@ -74,15 +74,22 @@ src/DirectLLM.Models/          HuggingFaceClient (tree listing, resolve, ranges)
                                    shards), Catalog (catalog.json with reduced GGUF headers), Recommender, ModelLibrary
                                    and ModelResolver (-m by catalog id or repository); uses the engine's GgufFile and
                                    Engine.Plan only
-src/DirectLLM.Server/          OpenAI-compatible HTTP server (ASP.NET Core minimal API)
+src/DirectLLM.Hosting/         the engine host shared by the hosts: EngineHost (the model in use, loading on demand),
+                                   IEngineSource / LoadedModel / ModelUnavailableException, InferenceQueue (the one job
+                                   queue), IServerControl, PlanSummary, LoadSummary, AutoCalibration; no ASP.NET
+src/DirectLLM.Server/          OpenAI-compatible HTTP server (ASP.NET Core minimal API); HostedServer (the app's server)
 src/DirectLLM.Cli/             dllm (System.CommandLine); CliOptions maps flags to EngineOptions / SamplingOptions
+src/DirectLLM.App.Core/        the app's view models and stores (net10.0, no WinUI)
+src/DirectLLM.App/             the WinUI 3 app
 tools/GpuSpike/                phase 0 GPU measurements (matvec variants, upload, DML vs own GEMM)
 tools/GpuBench/                kernel benchmark on Qwen3-8B shapes (matvec GB/s, GEMM TFLOPS)
 tools/CpuBench/                CPU decode benchmark: DRAM bandwidth, one-token MoE layer, dense layer matvecs
 tests/DirectLLM.Tests/         engine tests; TestSupport/ holds the shared helpers
 tests/DirectLLM.Server.Tests/  server tests
 ```
-The dependencies point downwards, by `using` directives:
+The projects depend downwards: `DirectLLM` (the engine) ← `Models` ← `Hosting` ← {`Server`, `App.Core`}; `Cli` and `App` sit on `Server` (and `Hosting`). `Hosting` and `App.Core` carry no ASP.NET.
+
+Inside the engine the dependencies point downwards, by `using` directives:
 - `Gguf` depends on nothing.
 - `Quant`, `Model` and `Tokenizer` depend only on `Gguf`. `Model` defines the seam interfaces.
 - `Cpu`, `Gpu` and `Storage` implement blocks and expert providers against `Model`. `Gpu` uses the CPU backend for MoE misses and the store for arena-backed experts.

@@ -1,6 +1,6 @@
 using DirectLLM.Runtime;
 
-namespace DirectLLM.Server;
+namespace DirectLLM.Hosting;
 
 /// <summary>Where the server's model stands.</summary>
 public enum EngineState

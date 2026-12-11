@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using DirectLLM.Gguf;
 using DirectLLM.Runtime;
-using DirectLLM.Server;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Hosting;
