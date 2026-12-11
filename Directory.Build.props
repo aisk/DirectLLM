@@ -5,6 +5,15 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>latest</LangVersion>
+    <!-- The one version of every project here (DirectLLM.BuildInfo.Version): the version option of dllm, the
+         server's /health, the app's settings page, the Hugging Face user agent and, through tools/pack-msix.ps1, the
+         MSIX manifest read it. A release build passes an empty suffix (dotnet build -p:VersionSuffix=). -->
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionSuffix Condition="'$(VersionSuffix)' == ''">dev</VersionSuffix>
+    <Authors>DirectLLM contributors</Authors>
+    <Product>DirectLLM</Product>
+    <RepositoryUrl>https://github.com/aisk/DirectLLM</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
     <!-- Warnings are errors in this repository's projects (the Vortice projects have their own props file and keep
          their settings). NuGet audit advisories stay warnings: a new advisory must not break a build. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

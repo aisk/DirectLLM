@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -62,10 +61,8 @@ public sealed class HuggingFaceClient : IDisposable
     public static string ResolveEndpoint() =>
         Environment.GetEnvironmentVariable(EndpointVariable) is { Length: > 0 } e ? e : DefaultEndpoint;
 
-    /// <summary>The library version in the user agent (major.minor.patch, no build metadata).</summary>
-    public static string Version { get; } =
-        (typeof(HuggingFaceClient).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-         ?? "0.0.0").Split('+')[0];
+    /// <summary>The version in the user agent: <see cref="BuildInfo.Version"/> (no build metadata).</summary>
+    public static string Version => BuildInfo.Version;
 
     public Uri Endpoint { get; }
 

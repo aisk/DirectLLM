@@ -178,6 +178,7 @@
             </StackPanel>
             <TextBlock Text="DirectLLM runs models on this PC. Conversations and settings stay on this computer; the only outbound requests are model downloads."
                        Style="{StaticResource Hint}" Margin="0,16,0,0" />
+            <TextBlock Text="{x:Bind Settings.VersionText}" Style="{StaticResource Hint}" IsTextSelectionEnabled="True" Margin="0,4,0,0" />
         </StackPanel>
     </ScrollViewer>
 </UserControl>

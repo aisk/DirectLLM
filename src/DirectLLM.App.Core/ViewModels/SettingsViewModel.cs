@@ -64,6 +64,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public string TokenText => HasToken ? "A token is set" : "None (only needed for gated repositories)";
 
+    /// <summary>The build's version (<see cref="BuildInfo.Version"/>), shown at the bottom of the page.</summary>
+    public string VersionText => $"DirectLLM {BuildInfo.Version}";
+
     [ObservableProperty]
     public partial bool KeepInTray { get; set; }
 

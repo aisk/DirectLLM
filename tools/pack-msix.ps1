@@ -19,6 +19,9 @@ administrator trusts the .cer once (docs/reference.md, "MSIX package"):
 -Register registers the package layout instead (developer mode, no signature needed) for a local test; remove it
 afterwards with: Get-AppxPackage DirectLLM.App | Remove-AppxPackage
 
+The package version is the VersionPrefix of Directory.Build.props with a fourth part 0 (the Store requires it):
+the script writes it into Package.appxmanifest for the build and puts the file back afterwards.
+
 The MSIX build writes into the same bin folder as the development build; run `dotnet build -c Release` afterwards
 to get the unpackaged build back.
 
@@ -41,8 +44,16 @@ New-Item -ItemType Directory -Force $out | Out-Null
 if ($TestSign -and $CertificateThumbprint) { throw '-TestSign and -CertificateThumbprint exclude each other' }
 
 # The publisher of the package; a signing certificate's subject must equal it.
-$manifest = [xml](Get-Content (Join-Path $PSScriptRoot '..\src\DirectLLM.App\Package.appxmanifest'))
+$manifestPath = Join-Path $PSScriptRoot '..\src\DirectLLM.App\Package.appxmanifest'
+$manifestText = [IO.File]::ReadAllText($manifestPath)
+$manifest = [xml]$manifestText
 $publisher = $manifest.Package.Identity.Publisher
+
+# The one version source: Directory.Build.props (major.minor.patch), plus the fourth part 0.
+$versionPrefix = (dotnet msbuild $project -getProperty:VersionPrefix).Trim()
+if ($LASTEXITCODE -ne 0 -or $versionPrefix -notmatch '^\d+\.\d+\.\d+$') { throw "no VersionPrefix in Directory.Build.props ($versionPrefix)" }
+$packageVersion = "$versionPrefix.0"
+"package version: $packageVersion"
 
 $publishArgs = @('publish', $project, '-c', 'Release', '-p:WindowsPackageType=MSIX', '-p:GenerateAppxPackageOnBuild=true',
     '-p:AppxBundle=Never', '-p:AppxSymbolPackageEnabled=false', "-p:AppxPackageDir=$out")
@@ -71,8 +82,15 @@ if ($TestSign) {
 } else {
     $publishArgs += '-p:AppxPackageSigningEnabled=false'
 }
-dotnet @publishArgs
-if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
+$identity = '(<Identity\b[^>]*\bVersion=")[^"]*(")'
+if ($manifestText -notmatch $identity) { throw 'no Identity Version in Package.appxmanifest' }
+[IO.File]::WriteAllText($manifestPath, ($manifestText -replace $identity, "`${1}$packageVersion`${2}"))
+try {
+    dotnet @publishArgs
+    if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
+} finally {
+    [IO.File]::WriteAllText($manifestPath, $manifestText)
+}
 $msix = Get-ChildItem $out -Recurse -Filter *.msix | Sort-Object LastWriteTime | Select-Object -Last 1
 "package: $($msix.FullName) ($([math]::Round($msix.Length / 1MB)) MB)"
 if ($TestSign) {
