@@ -1,0 +1,26 @@
+root = true
+
+[*]
+indent_style = space
+trim_trailing_whitespace = true
+
+[*.{cs,hlsl,ps1,py,xaml}]
+indent_size = 4
+
+[*.{csproj,props,targets,slnx,json,yml,yaml,appxmanifest,manifest}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+# C# conventions of this repository. Style rules are suggestions for the editor; the build gate is the compiler's and
+# the analyzers' warnings (TreatWarningsAsErrors in Directory.Build.props).
+[*.cs]
+csharp_new_line_before_open_brace = all
+csharp_prefer_braces = true:suggestion
+csharp_style_namespace_declarations = file_scoped:suggestion
+csharp_using_directive_placement = outside_namespace:suggestion
+dotnet_sort_system_directives_first = true
+dotnet_style_qualification_for_field = false:suggestion
+dotnet_style_qualification_for_property = false:suggestion
+dotnet_style_qualification_for_method = false:suggestion
