@@ -4,8 +4,9 @@ namespace DirectLLM.TestSupport;
 
 /// <summary>The thresholds of one teacher-forced comparison (a model on a backend against llama.cpp): top-1
 /// agreement at least <see cref="MinTop1"/>, mean KL below <see cref="MaxMeanKl"/>, median KL below
-/// <see cref="MaxMedianKl"/> (no bound by default).</summary>
-public readonly record struct ParityBounds(double MinTop1, double MaxMeanKl, double MaxMedianKl = double.PositiveInfinity)
+/// <see cref="MaxMedianKl"/> (no bound on either KL by default).</summary>
+public readonly record struct ParityBounds(double MinTop1, double MaxMeanKl = double.PositiveInfinity,
+    double MaxMedianKl = double.PositiveInfinity)
 {
     public void Check(ParityReport r)
     {

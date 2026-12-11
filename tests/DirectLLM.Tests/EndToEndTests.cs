@@ -5,38 +5,16 @@ using DirectLLM.Runtime;
 namespace DirectLLM.Tests;
 
 /// <summary>End-to-end tests on Qwen3-0.6B-Q8_0. One engine per class and backend.</summary>
-public abstract class EngineFixtureBase : IDisposable
+public abstract class EngineFixtureBase(ComputeDevice backend) : IDisposable
 {
-    public Engine? Engine { get; }
-    public ComputeDevice Backend { get; }
-    private readonly string? _error;
+    private readonly LazyEngine _engine = new(TestModels.Qwen3_06B,
+        new EngineOptions { Context = 512, Device = backend, Tuning = new TuningOptions { PrefillBatch = 128 } }, fixedVram: true);
 
-    protected EngineFixtureBase(ComputeDevice backend)
-    {
-        Backend = backend;
-        if (!File.Exists(TestModels.Qwen3_06B))
-        {
-            _error = $"{TestModels.Qwen3_06B} not found";
-            return;
-        }
-        if (backend == ComputeDevice.Gpu && !GpuGate.Available)
-        {
-            _error = GpuGate.UnavailableReason;
-            return;
-        }
-        Engine = FixedVram.Load(TestModels.Qwen3_06B, Options(512) with { Tuning = new TuningOptions { PrefillBatch = 128 } });
-    }
+    public EngineOptions Options(int ctx) => new() { Context = ctx, Device = backend };
 
-    public EngineOptions Options(int ctx) => new() { Context = ctx, Device = Backend };
+    public Engine Require() => _engine.Require();
 
-    public Engine Require()
-    {
-        TestModels.Require(TestModels.Qwen3_06B);
-        Skip.If(Engine == null, _error ?? "no engine");
-        return Engine!;
-    }
-
-    public void Dispose() => Engine?.Dispose();
+    public void Dispose() => _engine.Dispose();
 }
 
 public sealed class EngineFixture() : EngineFixtureBase(ComputeDevice.Cpu);

@@ -45,8 +45,7 @@ public class Qwen35BigCpuSessionTests(Qwen35BigCpuFixture fixture, ITestOutputHe
     {
         Fixture.Require();
         ParityReport r = ParityTests.RunShared(Output, Fixture.ModelPath, 256, 1, Fixture.Backend);
-        Assert.True(r.Top1Agreement >= 0.95, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.95, MaxMedianKl: 1e-3).Check(r);
     }
 }
 
@@ -65,8 +64,7 @@ public class Qwen35BigGpuSessionTests(Qwen35BigGpuFixture fixture, ITestOutputHe
     {
         Fixture.Require();
         ParityReport r = ParityTests.RunShared(Output, Fixture.ModelPath, 256, 1, Fixture.Backend);
-        Assert.True(r.Top1Agreement >= 0.95, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.95, MaxMedianKl: 1e-3).Check(r);
     }
 }
 

@@ -10,7 +10,7 @@ namespace DirectLLM.Tests;
 /// device.</summary>
 public abstract class SessionModelFixture : IDisposable
 {
-    private readonly Lazy<Engine> _engine;
+    private readonly LazyEngine _engine;
 
     /// <param name="tolerance">Largest |dlogit| between a resumed and a fresh evaluation (they split the batches
     /// differently).</param>
@@ -38,7 +38,7 @@ public abstract class SessionModelFixture : IDisposable
         Trained = trained;
         LongPrompts = longPrompts;
         GpuDecodeMisses = gpuDecodeMisses;
-        _engine = new(() => Engine.Load(path,
+        _engine = new(path,
             new EngineOptions
             {
                 Context = contextSize,
@@ -48,7 +48,7 @@ public abstract class SessionModelFixture : IDisposable
                 Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = SpeculativeOptions.MaxDepth },
                 Log = _ => { },
                 Tuning = new TuningOptions { DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu, PrefillBatch = batch },
-            }));
+            });
     }
 
     public string ModelPath { get; }
@@ -68,23 +68,21 @@ public abstract class SessionModelFixture : IDisposable
         {
             Slow.Require();
         }
+        if (!IsShared)
+        {
+            return _engine.Require();
+        }
         if (Backend == ComputeDevice.Gpu)
         {
             GpuGate.Require();
         }
         TestModels.Require(ModelPath);
-        Engine e = IsShared ? BigEngines.Shared(ModelPath, Backend) : _engine.Value;
+        Engine e = BigEngines.Shared(ModelPath, Backend);
         Assert.Equal(Backend, e.Backend);
         return e;
     }
 
-    public void Dispose()
-    {
-        if (_engine.IsValueCreated)
-        {
-            _engine.Value.Dispose();
-        }
-    }
+    public void Dispose() => _engine.Dispose();
 }
 
 /// <summary>The session over a recurrent model: prefix reuse through the recurrent checkpoints, rewinds, chat

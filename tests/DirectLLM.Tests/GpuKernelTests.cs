@@ -4,6 +4,7 @@ using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Quant;
 using Xunit.Abstractions;
+using static DirectLLM.TestSupport.GpuTestData;
 
 namespace DirectLLM.Tests;
 
@@ -11,20 +12,6 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Gpu")]
 public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
 {
-    private GpuBuffer Buffer<T>(GpuDevice gpu, ReadOnlySpan<T> data, string name, ulong extra = 16) where T : unmanaged
-    {
-        ulong bytes = (ulong)(data.Length * sizeof(T));
-        GpuBuffer b = gpu.CreateBuffer(bytes + extra, GpuBufferKind.Device, name);
-        gpu.Upload(b, data);
-        return b;
-    }
-
-    private static float[] Read(GpuDevice gpu, GpuBuffer b, int count)
-    {
-        gpu.Flush();
-        return gpu.Readback<float>(b, count);
-    }
-
     public static TheoryData<GgmlType> MatTypes => new()
     {
         GgmlType.F32, GgmlType.F16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.Q4_1, GgmlType.Q5_0,

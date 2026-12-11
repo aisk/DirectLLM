@@ -9,26 +9,13 @@ namespace DirectLLM.Tests;
 /// <summary>The GPU-sized tiny Qwen4 (<see cref="TestModels.Qwen4Wide"/>) with every layer on the GPU.</summary>
 public sealed class Qwen4GpuFixture : IDisposable
 {
-    private readonly Lazy<Engine?> _engine = new(() => File.Exists(TestModels.Qwen4Wide) && GpuGate.UnavailableReason is null
-        ? FixedVram.Load(TestModels.Qwen4Wide,
-            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 512 } })
-        : null);
+    private readonly LazyEngine _engine = new(TestModels.Qwen4Wide,
+        new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 512 } },
+        fixedVram: true);
 
-    public Engine Require()
-    {
-        GpuGate.Require();
-        TestModels.Require(TestModels.Qwen4Wide);
-        Assert.Equal(ComputeDevice.Gpu, _engine.Value!.Backend);
-        return _engine.Value!;
-    }
+    public Engine Require() => _engine.Require();
 
-    public void Dispose()
-    {
-        if (_engine.IsValueCreated)
-        {
-            _engine.Value?.Dispose();
-        }
-    }
+    public void Dispose() => _engine.Dispose();
 }
 
 /// <summary>Qwen4 (qwen4exp) on the GPU: hyper-connection mixers, the sigmoid-gated DeltaNet, QSA attention (dense to

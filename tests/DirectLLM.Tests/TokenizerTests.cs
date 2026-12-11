@@ -6,66 +6,36 @@ using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Tests;
 
-public sealed class TokenizerFixture : IDisposable
+/// <summary>Qwen3-0.6B's tokenizer, read on first use.</summary>
+public sealed class TokenizerFixture
 {
-    public BpeTokenizer? Tokenizer { get; }
-
-    public TokenizerFixture()
+    private readonly Lazy<BpeTokenizer> _tokenizer = new(() =>
     {
-        if (File.Exists(TestModels.Qwen3_06B))
-        {
-            using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
-            Tokenizer = BpeTokenizer.FromGguf(f);
-        }
-    }
+        using GgufFile f = GgufFile.Open(TestModels.Qwen3_06B);
+        return BpeTokenizer.FromGguf(f);
+    });
 
     public BpeTokenizer Require()
     {
         TestModels.Require(TestModels.Qwen3_06B);
-        return Tokenizer!;
-    }
-
-    public void Dispose()
-    {
+        return _tokenizer.Value;
     }
 }
 
 [Trait("Category", "Model")]
 public class TokenizerTests(TokenizerFixture fixture) : IClassFixture<TokenizerFixture>
 {
-    private sealed record Case(string Text, int[] Ids);
-
-    private static List<Case> LoadCases()
-    {
-        using FileStream s = File.OpenRead(TestModels.DataFile("tokenizer_qwen3.json"));
-        var doc = JsonDocument.Parse(s);
-        return doc.RootElement.EnumerateArray()
-            .Select(e => new Case(e.GetProperty("text").GetString()!, e.GetProperty("ids").EnumerateArray().Select(i => i.GetInt32()).ToArray()))
-            .ToList();
-    }
+    private const string Corpus = "tokenizer_qwen3.json";
 
     /// <summary>Expected ids were produced once by llama-tokenize (see Data/gen_tokenizer_data.py).</summary>
     [SkippableFact]
-    public void MatchesLlamaTokenizeOnCorpus()
-    {
-        BpeTokenizer tok = fixture.Require();
-        var failures = new List<string>();
-        foreach (Case c in LoadCases())
-        {
-            int[] ids = tok.Encode(c.Text, parseSpecial: true).ToArray();
-            if (!ids.SequenceEqual(c.Ids))
-            {
-                failures.Add($"{JsonSerializer.Serialize(c.Text)}\n  expected [{string.Join(", ", c.Ids)}]\n  actual   [{string.Join(", ", ids)}]");
-            }
-        }
-        Assert.True(failures.Count == 0, string.Join("\n", failures));
-    }
+    public void MatchesLlamaTokenizeOnCorpus() => TokenizerCorpus.AssertMatches(fixture.Require(), Corpus);
 
     [SkippableFact]
     public void DecodeRoundTripsCorpus()
     {
         BpeTokenizer tok = fixture.Require();
-        foreach (Case c in LoadCases())
+        foreach (TokenizerCorpus.Case c in TokenizerCorpus.Load(Corpus))
         {
             Assert.Equal(c.Text, tok.Decode(c.Ids, special: true));
         }

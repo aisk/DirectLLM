@@ -3,6 +3,7 @@ using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Quant;
 using DirectLLM.Vision;
+using static DirectLLM.TestSupport.GpuTestData;
 
 namespace DirectLLM.Tests;
 
@@ -13,19 +14,6 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Gpu")]
 public unsafe class GpuVisionKernelTests(GpuFixture fixture)
 {
-    private static GpuBuffer Upload(GpuDevice gpu, float[] data, string name)
-    {
-        GpuBuffer b = gpu.CreateBuffer((ulong)data.Length * 4 + 16, GpuBufferKind.Device, name);
-        gpu.Upload<float>(b, data);
-        return b;
-    }
-
-    private static float[] Read(GpuDevice gpu, GpuBuffer b, int count)
-    {
-        gpu.Flush();
-        return gpu.Readback<float>(b, count);
-    }
-
     [SkippableFact]
     public void LayerNormMatchesCpu()
     {
@@ -47,7 +35,7 @@ public unsafe class GpuVisionKernelTests(GpuFixture fixture)
                 CpuVisionEncoder.LayerNorm(px + r * dim, pw, pb, py + r * dim, dim, 1e-6f);
             }
         }
-        using GpuBuffer xb = Upload(gpu, x, "x"), wb = Upload(gpu, w, "w"), bb = Upload(gpu, b, "b");
+        using GpuBuffer xb = Buffer<float>(gpu, x, "x"), wb = Buffer<float>(gpu, w, "w"), bb = Buffer<float>(gpu, b, "b");
         using GpuBuffer yb = gpu.CreateBuffer((ulong)x.Length * 4, GpuBufferKind.Device, "y");
         kernels.LayerNorm(xb.Slice(0, (ulong)x.Length * 4), wb.Slice(0, (ulong)dim * 4), bb.Slice(0, (ulong)dim * 4),
             yb.Slice(0), rows, dim, 1e-6f);
@@ -71,7 +59,7 @@ public unsafe class GpuVisionKernelTests(GpuFixture fixture)
             float v = y[i] + b[i % cols];
             expected[i] = gelu ? CpuVisionEncoder.Gelu(v) : v;
         }
-        using GpuBuffer yb = Upload(gpu, y, "y"), bb = Upload(gpu, b, "b");
+        using GpuBuffer yb = Buffer<float>(gpu, y, "y"), bb = Buffer<float>(gpu, b, "b");
         kernels.BiasAdd(yb.Slice(0, (ulong)y.Length * 4), bb.Slice(0, (ulong)cols * 4), rows, cols, gelu);
         double err = QuantRandom.RelError(Read(gpu, yb, y.Length), expected);
         Assert.True(err < 1e-6, $"rel err {err}");
@@ -95,7 +83,7 @@ public unsafe class GpuVisionKernelTests(GpuFixture fixture)
             ActivationQuant.QuantizeRow(GgmlType.Q8_0, px, pq, n);
             Dequant.Row(GgmlType.Q8_0, pq, pe, n);
         }
-        using GpuBuffer xb = Upload(gpu, x, "x");
+        using GpuBuffer xb = Buffer<float>(gpu, x, "x");
         kernels.RoundToQ8(xb.Slice(0, (ulong)n * 4), n);
         float[] got = Read(gpu, xb, n);
         int differ = 0;
@@ -182,7 +170,7 @@ public unsafe class GpuVisionKernelTests(GpuFixture fixture)
                 }
             }
         }
-        using GpuBuffer qb = Upload(gpu, qkv, "qkv"), rb = Upload(gpu, rope, "rope");
+        using GpuBuffer qb = Buffer<float>(gpu, qkv, "qkv"), rb = Buffer<float>(gpu, rope, "rope");
         using GpuBuffer ob = gpu.CreateBuffer((ulong)n * (ulong)d * 4, GpuBufferKind.Device, "out");
         kernels.VisionAttention(qb.Slice(0, (ulong)qkv.Length * 4), rb.Slice(0, (ulong)rope.Length * 4), ob.Slice(0), n,
             heads, hd);

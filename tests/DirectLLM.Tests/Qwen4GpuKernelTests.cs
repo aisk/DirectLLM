@@ -5,6 +5,7 @@ using DirectLLM.Model;
 using DirectLLM.Quant;
 using R = DirectLLM.Tests.Qwen4Reference;
 using Xunit.Abstractions;
+using static DirectLLM.TestSupport.GpuTestData;
 
 namespace DirectLLM.Tests;
 
@@ -22,21 +23,8 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
 {
     private const float Eps = 1e-6f;
 
-    private static GpuBuffer Buffer<T>(GpuDevice gpu, ReadOnlySpan<T> data, string name) where T : unmanaged
-    {
-        GpuBuffer b = gpu.CreateBuffer((ulong)(data.Length * sizeof(T)) + 16, GpuBufferKind.Device, name);
-        gpu.Upload(b, data);
-        return b;
-    }
-
     private static GpuBuffer Empty(GpuDevice gpu, long floats, string name) =>
         gpu.CreateBuffer((ulong)floats * 4 + 16, GpuBufferKind.Device, name);
-
-    private static float[] Read(GpuDevice gpu, GpuBuffer b, int count)
-    {
-        gpu.Flush();
-        return gpu.Readback<float>(b, count);
-    }
 
     /// <summary>max |got - want| / max |want| over the first want.Length values.</summary>
     private static double RelErr(ReadOnlySpan<float> got, ReadOnlySpan<double> want)

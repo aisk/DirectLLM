@@ -5,6 +5,7 @@ using DirectLLM.Model;
 using DirectLLM.Quant;
 using DirectLLM.Runtime;
 using Xunit.Abstractions;
+using static DirectLLM.TestSupport.GpuTestData;
 
 namespace DirectLLM.Tests;
 
@@ -14,13 +15,6 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Gpu")]
 public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
 {
-    private static GpuBuffer Buffer<T>(GpuDevice gpu, ReadOnlySpan<T> data, string name) where T : unmanaged
-    {
-        GpuBuffer b = gpu.CreateBuffer((ulong)(data.Length * sizeof(T)) + 16, GpuBufferKind.Device, name);
-        gpu.Upload(b, data);
-        return b;
-    }
-
     /// <summary>A long prefill batch at the end of a context over 8K: the attention is split into several
     /// submissions (budget lowered to force it) and still matches a double-precision CPU attention, and the
     /// unsplit result.</summary>
