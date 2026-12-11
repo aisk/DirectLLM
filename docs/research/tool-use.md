@@ -1,6 +1,6 @@
 # Tool use in the app and the CLI chat: design
 
-> **Status (2026-12-12, master `227f6d4`):** proposal. Nothing here is built. The server already renders tools and parses tool calls for every family; the app and `dllm run` send no tools and run none. The decisions the user must make are in [section 11](#11-decisions-for-the-user); what is unverified is in [section 12](#12-unverified).
+> **Status (2026-12-12): declined.** The owner decided the desktop app is a chat bot and a demonstration of the engine, not an agent: it gets no tool loop, no built-in tools and no MCP client, and neither does `dllm run`. Power users connect their own agent to `dllm serve`, which already renders tools and parses tool calls for every family (OpenAI, Responses and Anthropic APIs). What still applies from this proposal: the tokenizer injection check (D10, section 7) for the server, and the model-fit notes (section 5) as guidance for which models to point an agent at. The rest is kept as a record of the option.
 
 The app's chat and the CLI's interactive chat get a tool loop: the model calls a tool, DirectLLM runs it (after asking, where needed), the result goes back, and the model continues until it answers. The tools are a few built in and whatever MCP servers the user configures.
 
