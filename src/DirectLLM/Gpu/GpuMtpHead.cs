@@ -2,6 +2,7 @@ using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.Gpu;
 
@@ -72,13 +73,10 @@ public sealed unsafe class GpuMtpHead : IMtpHead
             _hnorm = backend.UploadVectors(f, p + "hnorm", w, p + "hnorm.weight");
             _ehE = GpuWeight.UploadColumns(backend, f, p + "eh_proj.weight", 0, nEmbd, nEmbd);
             _ehH = GpuWeight.UploadColumns(backend, f, p + "eh_proj.weight", nEmbd, nEmbd, nEmbd);
-            if (_c.Qwen4 is not null)
+            IModelArchitecture arch = ModelArchitectures.Of(_c);
+            _headNorm = arch.CreateMtpHeadNorm(backend, f);
+            if (arch.MtpFeatureNormed)
             {
-                _headNorm = new GpuHcHeadNorm(backend, f, p + "hc_head_");
-            }
-            else
-            {
-                _headNorm = new GpuRmsHeadNorm(backend, f, HeadNormTensor(f, layer));
                 _trunkNorm = new GpuRmsHeadNorm(backend, f);
                 _normedFeature = true;
             }
@@ -124,16 +122,10 @@ public sealed unsafe class GpuMtpHead : IMtpHead
         return f.FindTensor(own) is not null ? own : "token_embd.weight";
     }
 
-    /// <summary>Qwen3.5's MTP head norm: nextn.shared_head_norm, else output_norm.</summary>
-    private static string HeadNormTensor(GgufFile f, int layer)
-    {
-        string own = $"blk.{layer}.nextn.shared_head_norm.weight";
-        return f.FindTensor(own) is not null ? own : "output_norm.weight";
-    }
-
     /// <summary>The head's own weights in upload order (after the layer's blocks): enorm, hnorm, the two halves of
-    /// eh_proj, the head norm, and Qwen3.5's trunk norm. Session state and the layer's blocks are the architecture's
-    /// <see cref="Runtime.IModelArchitecture.DescribeLayer"/> at layer n_layer.</summary>
+    /// eh_proj, then the head norm and the trunk norm the architecture describes
+    /// (<see cref="IModelArchitecture.DescribeMtpHeadNorm"/>). Session state and the layer's blocks are the
+    /// architecture's <see cref="IModelArchitecture.DescribeLayer"/> at layer n_layer.</summary>
     public static BlockManifest Manifest(GgufFile f, ModelConfig c)
     {
         int layer = c.LayerCount, nEmbd = c.EmbeddingLength;
@@ -161,14 +153,7 @@ public sealed unsafe class GpuMtpHead : IMtpHead
                 throw new NotSupportedException($"{eh.Name}: {eh.Type} blocks do not split at column {nEmbd}");
             }
         });
-        BlockManifest head = c.Qwen4 is not null
-            ? GpuHcMixer.Manifest(f, c, p + "hc_head_", inject: false)
-            : BlockManifest.Of(2,
-            [
-                WeightSpec.Vectors(nEmbd, HeadNormTensor(f, layer)),
-                WeightSpec.Vectors(nEmbd, "output_norm.weight"),
-            ]);
-        return input.Then(head).As(WeightRole.Attention);
+        return input.Then(ModelArchitectures.Of(c).DescribeMtpHeadNorm(f, c)).As(WeightRole.Attention);
     }
 
     /// <summary>VRAM of the head's own buffers (hidden state, feature store, inputs) besides its weights, for trunk
@@ -209,7 +194,7 @@ public sealed unsafe class GpuMtpHead : IMtpHead
         int n = hidden.NTokens;
         CheckSlots(slot, n);
         _b.EnsureOnGpu(hidden);
-        _b.FlushPendingCombine();
+        _b.FlushPendingResidual();
         if (_trunkNorm is not null)
         {
             _trunkNorm.Rows(_b.Hidden, 0, n, slot, _store);
@@ -301,7 +286,7 @@ public sealed unsafe class GpuMtpHead : IMtpHead
                 CpuProfiler.Stop("mtp.attention", t0);
                 t0 = CpuProfiler.Start();
                 _ffn.Run(_hidden, ctx);
-                _b.FlushPendingCombine();
+                _b.FlushPendingResidual();
                 CpuProfiler.Stop("mtp.ffn", t0);
             }
             kv.Advance(n);

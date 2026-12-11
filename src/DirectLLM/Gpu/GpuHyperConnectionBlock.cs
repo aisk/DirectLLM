@@ -13,7 +13,7 @@ namespace DirectLLM.Gpu;
 /// - decode-sized batches mix in the two fused dispatches (<see cref="GpuHcMixer.MixFused"/>);
 /// - the MoE body's expert combine adds into R directly with the combine weights (its <see cref="GpuBodyOutput"/>
 ///   overrides <see cref="GpuBodyOutput.AddExperts"/>), so the block has no combine of its own;
-/// - a fused token mixer leaves its combine pending (<see cref="GpuBackend.PendingCombine"/>) and the FFN mixer of
+/// - a fused token mixer leaves its combine pending (<see cref="GpuBackend.PendingResidual"/>) and the FFN mixer of
 ///   the same layer applies it inside its fused kernels; anything else that reads R first records it alone.</summary>
 public class GpuHyperConnectionBlock : IBlockExecutor
 {
@@ -67,13 +67,14 @@ public class GpuHyperConnectionBlock : IBlockExecutor
         Body.Begin(n, ctx);
         bool fused = _mix.CanFuse(n);
         // Only the FFN mixer right after its layer's token mixer takes that block's combine.
-        HcPendingCombine? pending = b.PendingCombine;
-        if (pending is not null && (!fused || pending.Layer != Layer || Kind == BlockKind.Attention || _ple is not null))
+        HcPendingCombine? pending = b.PendingResidual as HcPendingCombine;
+        if (b.PendingResidual is not null &&
+            (pending is null || !fused || pending.Layer != Layer || Kind == BlockKind.Attention || _ple is not null))
         {
-            b.FlushPendingCombine();
+            b.FlushPendingResidual();
             pending = null;
         }
-        b.PendingCombine = null;
+        b.PendingResidual = null;
         _ple?.Record(ctx.Tokens.Span, ctx.History, (GpuDeltaNetStateLayer)ctx.Kv[Layer]);
         if (fused)
         {
@@ -89,7 +90,7 @@ public class GpuHyperConnectionBlock : IBlockExecutor
         {
             if (fused && Kind == BlockKind.Attention)
             {
-                b.PendingCombine = _mix.Pending(_output.Range, n, Layer);
+                b.PendingResidual = _mix.Pending(_output.Range, n, Layer);
             }
             else
             {

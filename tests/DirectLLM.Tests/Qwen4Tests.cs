@@ -97,7 +97,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     {
         Engine engine = fixture.Require();
         ModelConfig c = engine.Config;
-        Assert.True(c.IsQwen4);
+        Assert.NotNull(c.Qwen4);
         Assert.Equal(ComputeDevice.Cpu, engine.Backend);
         Assert.Equal(8, c.LayerCount); // block_count 9 minus the MTP layer
         Assert.Equal(4, c.Qwen4!.HcCount);

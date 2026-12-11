@@ -51,15 +51,13 @@ public static partial class PlacementSolver
     }
 
     /// <summary>K and V bytes a decoded token reads in layer <paramref name="layer"/> with <paramref name="keys"/>
-    /// positions in the cache: every row of a full-attention layer (fp16 K and V, <see cref="ModelConfig.KvDim"/>
-    /// each); none in a recurrent layer, whose state is read whatever the context; in a Qwen4 QSA layer the selected
-    /// rows (at most <see cref="Qwen4Config.SparseFrom"/>) plus, past them, the pooled indexer keys it scores (one
-    /// fp16 key of <see cref="Qwen4Config.IndexerDim"/> per pool). <paramref name="onGpu"/>: the own decode kernels
-    /// read each row once per query head where attn_group.hlsl does not cover the shape
-    /// (<see cref="GpuKernels.GroupedShape"/>).</summary>
+    /// positions in the cache, rows of fp16 K and V (<see cref="ModelConfig.KvDim"/> each): which rows the layer reads
+    /// is the family's (<see cref="IModelArchitecture.DecodeAttentionBytes"/>: all of them, none in a recurrent layer,
+    /// or what a sparse layer selects). <paramref name="onGpu"/>: the own decode kernels read each row once per query
+    /// head where attn_group.hlsl does not cover the shape (<see cref="GpuKernels.GroupedShape"/>).</summary>
     public static double DecodeAttentionBytes(ModelConfig c, int layer, int keys, bool onGpu)
     {
-        if (keys <= 0 || c.Linear?.RecurrentLayers[layer] == true)
+        if (keys <= 0)
         {
             return 0;
         }
@@ -68,11 +66,7 @@ public static partial class PlacementSolver
         {
             row *= c.HeadCount / Math.Max(1, c.HeadCountKv);
         }
-        if (c.Qwen4 is { } q && q.IsQsa(layer) && keys > q.SparseFrom)
-        {
-            return q.SparseFrom * row + (double)keys / q.CompressRatios[layer] * q.IndexerDim * 2;
-        }
-        return keys * row;
+        return ModelArchitectures.Of(c).DecodeAttentionBytes(c, layer, keys, row);
     }
 
     /// <summary>Draft acceptance the speculative estimate assumes for one draft per step, and the range it reports:

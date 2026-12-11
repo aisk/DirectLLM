@@ -1,6 +1,7 @@
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.Gpu;
 
@@ -59,7 +60,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     /// <summary>Makes <paramref name="hidden"/> the hidden state the blocks run on until the returned scope is
     /// disposed, leaving the trunk's untouched (the MTP draft layer runs between the trunk's last layer and its head).
     /// A pending hyper-connection combine of the trunk is applied first; the caller applies its own
-    /// (<see cref="FlushPendingCombine"/>) before the scope ends, which drops one left behind by a failure. The other
+    /// (<see cref="FlushPendingResidual"/>) before the scope ends, which drops one left behind by a failure. The other
     /// scratch is shared, so nothing else may be live across the switch.</summary>
     public HiddenScope UseHidden(GpuBuffer hidden)
     {
@@ -67,7 +68,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         {
             throw new InvalidOperationException("a hidden-state switch is open already");
         }
-        FlushPendingCombine();
+        FlushPendingResidual();
         _hidden = hidden;
         return new HiddenScope(this);
     }
@@ -77,7 +78,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     {
         public void Dispose()
         {
-            backend.PendingCombine = null;
+            backend.PendingResidual = null;
             backend._hidden = backend._trunkHidden;
         }
     }
@@ -261,10 +262,11 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
 
     /// <summary>The RoPE table of a batch, indexed by slot like <see cref="RopeTable(int)"/> (the kernels read row
     /// pos0 + t). With M-RoPE positions (<see cref="BlockContext.Positions"/>, the cache holds an image) it is a
-    /// host-visible table whose rows [pos0, pos0 + n) get the batch's angles, and the rows back to the start of the
-    /// QSA pool pos0 falls in those of the cached slots (a pool sits at its first member's position). Earlier rows
-    /// are not read by this batch; later batches rewrite theirs, and the GPU is idle between forward passes (the
-    /// logits are read back), so a session never sees another's rows.</summary>
+    /// host-visible table whose rows [pos0, pos0 + n) get the batch's angles, and the rows back to pos0 rounded down
+    /// to the family's alignment (<see cref="IModelArchitecture.MRopeAlignment"/>: Qwen4's QSA pool pos0 falls in, as
+    /// a pool sits at its first member's position) those of the cached slots. Earlier rows are not read by this batch;
+    /// later batches rewrite theirs, and the GPU is idle between forward passes (the logits are read back), so a
+    /// session never sees another's rows.</summary>
     public GpuBufferRange RopeTable(in BlockContext ctx, int n, int capacity)
     {
         ReadOnlySpan<int> positions = ctx.Positions.Span;
@@ -288,7 +290,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         int pos0 = ctx.Pos0;
         if (_mropeKey.Kv != ctx.Kv || _mropeKey.Pos0 != pos0 || !positions.Slice(0, n * 3).SequenceEqual(_mropeKey.Positions))
         {
-            int ratio = Config.Qwen4?.CompressRatio ?? 0;
+            int ratio = ModelArchitectures.Of(Config).MRopeAlignment(Config);
             int start = ratio > 0 ? pos0 - pos0 % ratio : pos0;
             var rows = new float[(long)(pos0 + n - start) * dims];
             fixed (float* r = rows)
@@ -323,7 +325,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
             return;
         }
         hidden.SyncToHost(); // another device's copy, if any
-        PendingCombine = null; // the upload replaces the residual it belonged to
+        PendingResidual = null; // the upload replaces the residual it belonged to
         ulong bytes = (ulong)hidden.NTokens * (ulong)hidden.NEmbd * 4;
         GpuBuffer staging = _staging[_stagingIndex];
         _stagingIndex = (_stagingIndex + 1) % _staging.Length;
@@ -347,26 +349,27 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     /// (<see cref="GpuHcMixer.CanFuse"/>); off runs the unfused dispatches (tests, A/B; debug key hc-fused).</summary>
     public bool FuseHyperConnections { get; set; } = true;
 
-    /// <summary>A hyper-connection combine a block left for the next fused mixer (Qwen4: the attention block's, which
-    /// the FFN mixer of the same layer applies on its way). Until then <see cref="Hidden"/> lacks it: anything else
-    /// that reads the residual applies it first (<see cref="FlushPendingCombine"/>; <see cref="Download"/> does).</summary>
-    public HcPendingCombine? PendingCombine { get; set; }
+    /// <summary>An update of the residual a block deferred so that the next block can fuse it into its own work
+    /// (Qwen4: the attention block's hyper-connection combine, which the FFN mixer of the same layer applies on its
+    /// way, <see cref="HcPendingCombine"/>). Until then <see cref="Hidden"/> lacks it: anything else that reads the
+    /// residual applies it first (<see cref="FlushPendingResidual"/>; <see cref="Download"/> does).</summary>
+    public IPendingResidual? PendingResidual { get; set; }
 
-    /// <summary>Records the pending combine (<see cref="PendingCombine"/>) on its own, if there is one.</summary>
-    public void FlushPendingCombine()
+    /// <summary>Records the pending residual update (<see cref="PendingResidual"/>) on its own, if there is
+    /// one.</summary>
+    public void FlushPendingResidual()
     {
-        if (PendingCombine is { } p)
+        if (PendingResidual is { } p)
         {
-            PendingCombine = null;
-            Kernels.HcCombine(p.Y, p.Inject, p.InjStride, p.InjOffset, Hidden, p.Tokens, Config.EmbeddingLength,
-                Config.Qwen4!.HcCount);
+            PendingResidual = null;
+            p.Apply(this);
         }
     }
 
     /// <summary>Download the device copy (records a copy, submits, waits).</summary>
     public void Download(HiddenState hidden, Span<float> destination)
     {
-        FlushPendingCombine();
+        FlushPendingResidual();
         ulong bytes = (ulong)destination.Length * 4;
         Device.Copy(_download.Slice(0, bytes), Hidden.Slice(0, bytes));
         long t0 = CpuProfiler.Start();
@@ -421,7 +424,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     public void AbortForward()
     {
         _layersSinceSubmit = 0;
-        PendingCombine = null;
+        PendingResidual = null;
         if (Device.IsLost || !Device.HasPendingWork)
         {
             return;

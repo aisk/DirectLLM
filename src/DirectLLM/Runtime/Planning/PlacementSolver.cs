@@ -381,25 +381,11 @@ public static partial class PlacementSolver
     }
 
     /// <summary>Most keys a DirectML attention pass sees at a context of <paramref name="contextSize"/>: the context,
-    /// except for a Qwen4 model whose attention layers all select keys with QSA. Those run dense attention, and with
-    /// it DirectML, only while the last query is below <see cref="Qwen4Config.SparseFrom"/> (2051 keys for
-    /// Qwen4-35B-A3B; <see cref="GpuQsaIndexer"/>), so the reservation is sized for that window's key bucket and does
-    /// not grow with the context.</summary>
-    public static int DmlKeyCapacity(ModelConfig c, int contextSize)
-    {
-        if (c.Qwen4 is not { } q)
-        {
-            return contextSize;
-        }
-        for (int i = 0; i < c.LayerCount; i++)
-        {
-            if (c.Linear?.RecurrentLayers[i] != true && !q.IsQsa(i))
-            {
-                return contextSize;
-            }
-        }
-        return Math.Min(contextSize, DmlAttention.KeyBucket(q.SparseFrom, contextSize));
-    }
+    /// unless the family's attention layers switch to sparse attention past a fixed window
+    /// (<see cref="IModelArchitecture.DmlKeyCapacity"/>); then the reservation is sized for that window and does not
+    /// grow with the context.</summary>
+    public static int DmlKeyCapacity(ModelConfig c, int contextSize) =>
+        ModelArchitectures.Of(c).DmlKeyCapacity(c, contextSize);
 
     /// <summary>VRAM of DirectML attention with <paramref name="rows"/> rows per pass at a context of
     /// <paramref name="contextSize"/> keys: the execution temporary of the largest pass (as DirectML reported it

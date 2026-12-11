@@ -1,6 +1,7 @@
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.Cpu;
 
@@ -60,17 +61,13 @@ public sealed unsafe class CpuMtpHead : IMtpHead
         _hnorm = CpuBlockUtil.F32Vector(f, p + "hnorm.weight", _c.HiddenWidth);
         _ehProj = CpuBlockUtil.Weight(f, p + "eh_proj.weight");
         CpuBlockUtil.Check(_ehProj, 2 * nEmbd, nEmbd);
-        if (_c.Qwen4 is not null)
-        {
-            _headNorm = new CpuHcHeadNorm(backend, f, p + "hc_head_");
-        }
-        else
+        IModelArchitecture arch = ModelArchitectures.Of(_c);
+        if (arch.MtpFeatureNormed)
         {
             _trunkNorm = CpuBlockUtil.F32Vector(f, "output_norm.weight", nEmbd);
-            _headNorm = new CpuRmsHeadNorm(backend, f, f.FindTensor(p + "shared_head_norm.weight") is not null
-                ? p + "shared_head_norm.weight" : "output_norm.weight");
             _normedFeature = true;
         }
+        _headNorm = arch.CreateMtpHeadNorm(backend, f);
         _attn = attention;
         _ffn = ffn;
         Projection = projection;

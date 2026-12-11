@@ -94,6 +94,42 @@ public abstract class QwenArchitecture : IModelArchitecture
         }
     }
 
+    /// <summary>An RMSNorm: nextn.shared_head_norm, else output_norm.</summary>
+    public virtual ICpuHeadNorm CreateMtpHeadNorm(CpuBackend b, GgufFile f) =>
+        new CpuRmsHeadNorm(b, f, MtpHeadNormTensor(f, b.Config.LayerCount));
+
+    /// <summary>An RMSNorm: nextn.shared_head_norm, else output_norm.</summary>
+    public virtual IGpuHeadNorm CreateMtpHeadNorm(GpuBackend b, GgufFile f) =>
+        new GpuRmsHeadNorm(b, f, MtpHeadNormTensor(f, b.Config.LayerCount));
+
+    /// <summary>The head norm's output is both the chained feature and the projection's input, so the trunk's rows
+    /// are chained after output_norm.</summary>
+    public virtual bool MtpFeatureNormed => true;
+
+    public virtual BlockManifest DescribeMtpHeadNorm(GgufFile f, ModelConfig c) => BlockManifest.Of(2,
+    [
+        WeightSpec.Vectors(c.EmbeddingLength, MtpHeadNormTensor(f, c.LayerCount)),
+        WeightSpec.Vectors(c.EmbeddingLength, "output_norm.weight"),
+    ]);
+
+    /// <summary>The MTP layer's own head norm, else the trunk's output_norm.</summary>
+    protected static string MtpHeadNormTensor(GgufFile f, int layer)
+    {
+        string own = $"blk.{layer}.nextn.shared_head_norm.weight";
+        return f.FindTensor(own) is not null ? own : "output_norm.weight";
+    }
+
+    /// <summary>Every row of a full-attention layer; none of a recurrent (Gated DeltaNet) layer, whose state is read
+    /// whatever the context.</summary>
+    public virtual double DecodeAttentionBytes(ModelConfig c, int layer, int keys, double rowBytes) =>
+        c.Linear?.RecurrentLayers[layer] == true ? 0 : keys * rowBytes;
+
+    public virtual int DmlKeyCapacity(ModelConfig c, int contextSize) => contextSize;
+
+    public virtual int PleRowsPerToken(ModelConfig c) => 0;
+
+    public virtual int MRopeAlignment(ModelConfig c) => 0;
+
     public virtual bool SpeculatesByDefault(bool gpu) => false;
 
     public virtual ExpertHitCurve ExpertHitCurve => ExpertHitCurve.Default;
@@ -231,6 +267,59 @@ public sealed class Qwen4Architecture : QwenArchitecture
 
     public override IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : CpuOutputHead.HyperConnection(b.Cpu, b.File);
+
+    /// <summary>The nextn.hc_head_ mixer over the hc streams; the chained feature is the layer's residual.</summary>
+    public override ICpuHeadNorm CreateMtpHeadNorm(CpuBackend b, GgufFile f) =>
+        new CpuHcHeadNorm(b, f, $"blk.{b.Config.LayerCount}.nextn.hc_head_");
+
+    /// <summary>The nextn.hc_head_ mixer over the hc streams; the chained feature is the layer's residual.</summary>
+    public override IGpuHeadNorm CreateMtpHeadNorm(GpuBackend b, GgufFile f) =>
+        new GpuHcHeadNorm(b, f, $"blk.{b.Config.LayerCount}.nextn.hc_head_");
+
+    /// <summary>The chained feature is the hc-stream residual before the head mixer.</summary>
+    public override bool MtpFeatureNormed => false;
+
+    public override BlockManifest DescribeMtpHeadNorm(GgufFile f, ModelConfig c) =>
+        GpuHcMixer.Manifest(f, c, $"blk.{c.LayerCount}.nextn.hc_head_", inject: false);
+
+    /// <summary>Past <see cref="Qwen4Config.SparseFrom"/> keys a QSA layer reads the rows it selects plus the pooled
+    /// indexer keys it scores (one fp16 key of <see cref="Qwen4Config.IndexerDim"/> per pool).</summary>
+    public override double DecodeAttentionBytes(ModelConfig c, int layer, int keys, double rowBytes)
+    {
+        if (c.Linear?.RecurrentLayers[layer] == true)
+        {
+            return 0;
+        }
+        Qwen4Config q = c.Qwen4!;
+        if (q.IsQsa(layer) && keys > q.SparseFrom)
+        {
+            return q.SparseFrom * rowBytes + (double)keys / q.CompressRatios[layer] * q.IndexerDim * 2;
+        }
+        return keys * rowBytes;
+    }
+
+    /// <summary>When every attention layer selects its keys with QSA, they run dense attention, and with it DirectML,
+    /// only while the last query is below <see cref="Qwen4Config.SparseFrom"/> (2051 keys for Qwen4-35B-A3B;
+    /// <see cref="GpuQsaIndexer"/>): the capacity is that window's key bucket and does not grow with the
+    /// context.</summary>
+    public override int DmlKeyCapacity(ModelConfig c, int contextSize)
+    {
+        Qwen4Config q = c.Qwen4!;
+        for (int i = 0; i < c.LayerCount; i++)
+        {
+            if (c.Linear?.RecurrentLayers[i] != true && !q.IsQsa(i))
+            {
+                return contextSize;
+            }
+        }
+        return Math.Min(contextSize, DmlAttention.KeyBucket(q.SparseFrom, contextSize));
+    }
+
+    /// <summary>One row per PLE head (<see cref="Qwen4Config.PleHeads"/>; 16 for Qwen4-35B-A3B).</summary>
+    public override int PleRowsPerToken(ModelConfig c) => c.Qwen4!.HasPle ? c.Qwen4.PleHeads : 0;
+
+    /// <summary>The QSA compress ratio.</summary>
+    public override int MRopeAlignment(ModelConfig c) => c.Qwen4!.CompressRatio;
 
     /// <summary>The FFN mixer's per-stream norms, summed over the streams (<see cref="HcStreamMeanRouterInput"/>).</summary>
     public override IRouterInput? CreateRouterInput(GgufFile f, ModelConfig c) => new HcStreamMeanRouterInput(f, c);

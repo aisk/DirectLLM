@@ -84,6 +84,38 @@ public interface IModelArchitecture
     MtpManifest DescribeMtp(GgufFile f, ModelConfig c) =>
         MtpManifest.Of(f, c, DescribeLayer(f, c, c.LayerCount), GpuMtpHead.Manifest(f, c));
 
+    /// <summary>The MTP draft head's norm before the draft projection, on the CPU (<see cref="CpuMtpHead"/>).</summary>
+    ICpuHeadNorm CreateMtpHeadNorm(CpuBackend b, GgufFile f);
+
+    /// <summary>The MTP draft head's norm before the draft projection, on the GPU (<see cref="GpuMtpHead"/>).</summary>
+    IGpuHeadNorm CreateMtpHeadNorm(GpuBackend b, GgufFile f);
+
+    /// <summary>Whether the feature the MTP layer chains is the trunk's output after output_norm (the draft head
+    /// normalizes the trunk's rows itself) rather than its raw residual.</summary>
+    bool MtpFeatureNormed { get; }
+
+    /// <summary>What the GPU draft head uploads for its norms (after its input projection): the head norm of
+    /// <see cref="CreateMtpHeadNorm(GpuBackend, GgufFile)"/>, then output_norm when <see cref="MtpFeatureNormed"/>.</summary>
+    BlockManifest DescribeMtpHeadNorm(GgufFile f, ModelConfig c);
+
+    /// <summary>K and V bytes a decoded token reads in <paramref name="layer"/> with <paramref name="keys"/> (at least
+    /// 1) positions in the cache, each a row of <paramref name="rowBytes"/>: every row of a full-attention layer, none
+    /// of a recurrent one, or what a sparse attention layer selects (<see cref="PlacementSolver.DecodeAttentionBytes"/>).</summary>
+    double DecodeAttentionBytes(ModelConfig c, int layer, int keys, double rowBytes);
+
+    /// <summary>Most keys a dense (DirectML) prefill attention pass sees at a context of
+    /// <paramref name="contextSize"/> (<see cref="PlacementSolver.DmlKeyCapacity"/>): the context, unless every
+    /// attention layer switches to sparse attention past a fixed window.</summary>
+    int DmlKeyCapacity(ModelConfig c, int contextSize);
+
+    /// <summary>Rows of the n-gram table (<see cref="ModelInventory.PleTableBytes"/>) a decoded token reads from the
+    /// mmap; 0 without one.</summary>
+    int PleRowsPerToken(ModelConfig c);
+
+    /// <summary>The M-RoPE table of image positions is rebuilt from the batch start rounded down to a multiple of
+    /// this (Qwen4: compressed keys pool their positions from there); 0 = from the batch start.</summary>
+    int MRopeAlignment(ModelConfig c);
+
     /// <summary>Whether <see cref="SpeculativeMode.Auto"/> turns speculative decoding on for this family, for a trunk
     /// that decodes on the GPU (<paramref name="gpu"/>: any layer there) or on the CPU: where it measured faster than
     /// plain decoding.</summary>
