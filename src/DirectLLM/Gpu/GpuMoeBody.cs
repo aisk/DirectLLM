@@ -607,7 +607,9 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             _upE = new int[up.MaxBatch];
         }
         // The misses queued for upload are copied a few at a time (one parallel memcpy fills several staging
-        // buffers), always before a pass that reads them is recorded and before their arena pins are released.
+        // buffers), always before a pass that reads them is recorded and before their arena pins are released. Only
+        // a GEMM batch queues: a speculative verify's few misses go one by one, so the GPU copies the first while the
+        // CPU fills the next (batching them cost Qwen4-35B-A3B 3% of its speculative decode).
         void FlushUploads()
         {
             if (queued == 0)
@@ -679,7 +681,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             _onCpu[e] = false;
             _passOf[e] = _pass;
             inPass++;
-            if (queued == _upE.Length)
+            if (queued == (passes ? _upE.Length : 1))
             {
                 FlushUploads();
             }
