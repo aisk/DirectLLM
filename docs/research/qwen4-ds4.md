@@ -1,6 +1,6 @@
 # Qwen4: ds4 and strata cross-checked against llama.cpp
 
-> **Status (2026-12-11):** The two gaps noted here are closed. The MTP row ("not used by DirectLLM yet") now drafts tokens: `GpuMtpHead`/`CpuMtpHead` with `MtpSpeculator`, and `--speculative auto` speculates on Qwen4 by default. The ds4 fusions that the GPU section calls missing now exist: the fused mixer `hc_pre.hlsl` + `hc_mixf.hlsl`, and the MoE combine fused with the hyper-connection combine (`moe_combine.hlsl` `HC`). `--debug hc-fused=off` turns them off. The cross-check tables are still accurate.
+> **Status (2026-12-11):** The two gaps noted here are closed. The MTP row ("not used by DirectLLM yet") now drafts tokens: `GpuMtpHead`/`CpuMtpHead` with `MtpSpeculator`, and `--speculative auto` speculates on Qwen4 by default. The ds4 fusions that the GPU section calls missing now exist: the fused mixer `hc_pre.hlsl` + `hc_mixf.hlsl`, and the MoE combine fused with the hyper-connection combine (`moe_combine.hlsl` `HC`). `GpuBackend.FuseHyperConnections` turns them off. The cross-check tables are still accurate.
 
 Read-only references used while adding Qwen4 to DirectLLM (see [qwen4-llamacpp.md](qwen4-llamacpp.md) for the
 llama.cpp side). `ds4.c:N` is a line of `ds4\ds4.c`; its CPU reference for Qwen4 is `ds4.c:70536-71066`. "llama.cpp"

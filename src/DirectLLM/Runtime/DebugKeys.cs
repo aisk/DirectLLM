@@ -1,5 +1,6 @@
 using System.Globalization;
 using DirectLLM.Gpu;
+using DirectLLM.Runtime.Memory;
 using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
@@ -20,6 +21,10 @@ public static class DebugKeys
         internal bool IsFlag { get; init; }
     }
 
+    /// <summary>The governor's default thresholds, which the memory keys' help text quotes (declared before
+    /// <see cref="All"/>, which reads it).</summary>
+    private static readonly MemoryPolicy Policy = new();
+
     /// <summary>Every key, in the order the documentation lists them.</summary>
     public static IReadOnlyList<Key> All { get; } =
     [
@@ -35,22 +40,16 @@ public static class DebugKeys
             { Apply = (t, v) => t with { DecodeMissPolicy = Miss(v) } },
         new("prefill-miss", "cpu / upload", "upload", "expert cache misses in prefill")
             { Apply = (t, v) => t with { PrefillMissPolicy = Miss(v) } },
-        new("verify-miss", "cpu / upload", "upload", "expert cache misses of a speculative verify batch when decode-miss is cpu")
-            { Apply = (t, v) => t with { VerifyMissPolicy = Miss(v) } },
         new("mtp-device", "auto / cpu", "auto", "the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU")
             { Apply = (t, v) => t with { GpuMtp = Choice(v, ("auto", true), ("cpu", false)) } },
         new("spec-probe", "N", SpeculationController.DefaultProbeInterval.ToString(CultureInfo.InvariantCulture), "--speculative auto: plain decode steps between two speculative probes while plain decoding measures faster (while speculation does, a plain probe every 8 times as many steps); 0 = speculate on every step")
             { Apply = (t, v) => t with { SpeculativeProbe = Int(v, 0) } },
-        new("draft-vocab-fallback", "on / off", "on", "the MTP draft picks from the whole vocabulary while 2 of the last 32 text tokens are past its draft rows (Qwen4: 98304; Chinese text needs it), else from those rows only")
-            { Apply = (t, v) => t with { DraftVocabularyFallback = Bool(v) }, IsFlag = true },
         new("expert-source", "auto / mmap / arena", "auto", "host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads; auto uses the arena when the experts do not fit comfortably in free RAM")
             { Apply = (t, v) => t with { ExpertSource = Choice(v, ("auto", ExpertSource.Auto), ("mmap", ExpertSource.Mmap), ("arena", ExpertSource.Arena)) } },
         new("expert-arena", "size", "auto", "size of the RAM expert arena (selects the arena; simulates a machine with less RAM)")
             { Apply = (t, v) => t with { ExpertArena = Auto(v) ? 0 : Size(v) } },
         new("expert-lru", "auto / layer / global", "auto", "per-layer or global LRU partitions of the VRAM expert cache")
             { Apply = (t, v) => t with { ExpertPerLayer = Choice<bool?>(v, ("auto", null), ("layer", true), ("global", false)) } },
-        new("expert-io", "unbuffered / buffered", "unbuffered", "expert arena SSD reads bypass the OS page cache, or go through it")
-            { Apply = (t, v) => t with { ExpertIoUnbuffered = Choice(v, ("unbuffered", true), ("buffered", false)) } },
         new("ssd-prefetch", "auto / on / off", "auto", "read the next layer's predicted experts from the SSD into the arena ahead of decode; auto: on SSDs calibrated at 2 GB/s or more")
             { Apply = (t, v) => t with { Prefetch = Choice(v, ("auto", PrefetchMode.Auto), ("on", PrefetchMode.On), ("off", PrefetchMode.Off)) } },
         new("cpu-warm", "on / off", "on", "CPU decode: idle threads warm the CPU caches with the next step's weights and predicted experts")
@@ -81,14 +80,12 @@ public static class DebugKeys
             { Apply = (t, v) => t with { ShowTop = Int(v, 0) } },
         new("memory-governor", "on / off", "on", "the memory governor's actions at step boundaries (drops expert-cache pages found in system memory and grows them back once VRAM is free; shrinks and grows the RAM expert arena with free RAM); reporting stays on")
             { Apply = (t, v) => t with { MemoryGovernor = Bool(v) }, IsFlag = true },
-        new("memory-rebuild", "on / off", "off", "when the expert cache cannot absorb VRAM pressure (dense weights or KV in system memory for 3 samples), rebuild the model with fewer GPU layers at the next turn, moving every session's KV and recurrent state; rebuild with more once VRAM has been free for 5 minutes (2 GiB dead band)")
+        new("memory-rebuild", "on / off", "off", $"when the expert cache cannot absorb VRAM pressure (dense weights or KV in system memory for {Policy.RebuildSamples} samples), rebuild the model with fewer GPU layers at the next turn, moving every session's KV and recurrent state; rebuild with more once VRAM has been free for {(int)Policy.RebuildQuiet.TotalMinutes} minutes ({Gib(Policy.RebuildMargin)} GiB dead band)")
             { Apply = (t, v) => t with { MemoryRebuild = Bool(v) }, IsFlag = true },
-        new("ram-reserve", "size", "2G", "RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with 4 GiB more free")
+        new("ram-reserve", "size", $"{Gib(Policy.RamReserve)}G", $"RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with {Gib(Policy.RamGrowMargin)} GiB more free")
             { Apply = (t, v) => t with { RamReserve = Size(v) } },
         new("kmt", "on / off", "on", "read D3DKMTQueryStatistics (undocumented; used only after its layout check passes)")
             { Apply = (t, v) => t with { Kmt = Bool(v) }, IsFlag = true },
-        new("hc-fused", "on / off", "on", "Qwen4 on the GPU: the fused hyper-connection mixer kernels in decode-sized batches")
-            { Apply = (t, v) => t with { HcFused = Bool(v) }, IsFlag = true },
     ];
 
     /// <summary><paramref name="tuning"/> with one <c>key=value</c> assignment applied. Throws
@@ -133,6 +130,8 @@ public static class DebugKeys
     /// <summary>The assignments of a <c>DLLM_DEBUG</c> value: comma-separated <c>key=value</c> pairs.</summary>
     public static IEnumerable<string> Split(string? list) =>
         (list ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static ulong Gib(ulong bytes) => bytes >> 30;
 
     private static bool Auto(string v) => v == "auto";
 

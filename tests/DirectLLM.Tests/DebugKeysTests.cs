@@ -13,11 +13,11 @@ public class DebugKeysTests
     {
         TuningOptions t = DebugKeys.Apply([
             "gpu-layers=12", "hog-vram=8G", "experts=cache", "expert-slots=900", "decode-miss=upload",
-            "prefill-miss=cpu", "expert-source=arena", "expert-arena=512M", "expert-lru=global", "expert-io=buffered",
+            "prefill-miss=cpu", "expert-source=arena", "expert-arena=512M", "expert-lru=global",
             "ssd-prefetch=off", "cpu-warm=off", "dml-attention=on", "dml-attention-min-keys=64", "prefill-stream=off",
             "prefill-stream-min-tokens=32", "prefill-batch=512", "gpu-frames=4", "gpu-frame-spin-us=0",
             "gpu-layers-per-submit=2", "gpu-compute-units=72", "profile=cpu", "trace", "show-top=5",
-            "memory-governor=off", "kmt=off", "hc-fused=off",
+            "memory-governor=off", "kmt=off",
         ]);
         Assert.Equal(12, t.GpuLayers);
         Assert.Equal(8L << 30, t.VramHog);
@@ -28,7 +28,6 @@ public class DebugKeysTests
         Assert.Equal(ExpertSource.Arena, t.ExpertSource);
         Assert.Equal(512L << 20, t.ExpertArena);
         Assert.False(t.ExpertPerLayer);
-        Assert.False(t.ExpertIoUnbuffered);
         Assert.Equal(PrefetchMode.Off, t.Prefetch);
         Assert.False(t.Cpu.IdlePrefetch);
         Assert.Equal(DmlAttentionMode.On, t.DmlAttention);
@@ -45,7 +44,6 @@ public class DebugKeysTests
         Assert.Equal(5, t.ShowTop);
         Assert.False(t.MemoryGovernor);
         Assert.False(t.Kmt);
-        Assert.False(t.HcFused);
     }
 
     [Fact]

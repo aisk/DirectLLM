@@ -346,7 +346,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     }
 
     /// <summary>Whether Qwen4's mixers run their fused kernels in decode-sized batches
-    /// (<see cref="GpuHcMixer.CanFuse"/>); off runs the unfused dispatches (tests, A/B; debug key hc-fused).</summary>
+    /// (<see cref="GpuHcMixer.CanFuse"/>); off runs the unfused dispatches (tests, A/B).</summary>
     public bool FuseHyperConnections { get; set; } = true;
 
     /// <summary>An update of the residual a block deferred so that the next block can fuse it into its own work
