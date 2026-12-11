@@ -9,6 +9,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <PackageReference Include="Xunit.SkippableFact" Version="1.5.85" />
   </ItemGroup>
 
   <ItemGroup>
@@ -20,6 +21,9 @@
   <ItemGroup>
     <!-- An empty calibration folder for every load, and the collection of the tests that flip process-wide state. -->
     <Compile Include="..\DirectLLM.Tests\TestSupport\IsolatedCalibration.cs;..\DirectLLM.Tests\TestSupport\ProcessStaticsCollection.cs" LinkBase="TestSupport" />
+    <!-- The test models, and the tiny Qwen3 the server tests write, for the commands that load or list a model. -->
+    <Compile Include="..\DirectLLM.Tests\TestSupport\TestModels.cs;..\DirectLLM.Tests\TestSupport\TestEnvironment.cs" LinkBase="TestSupport" />
+    <Compile Include="..\DirectLLM.Server.Tests\Fakes\TinyModel.cs" LinkBase="TestSupport" />
   </ItemGroup>
 
   <ItemGroup>
