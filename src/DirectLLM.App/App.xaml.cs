@@ -17,11 +17,40 @@ public partial class App : Application
         InitializeComponent();
         UnhandledException += (_, e) =>
         {
-            Fail($"unhandled exception: {e.Exception}");
+            Fail($"unhandled exception{(_quitting ? " while quitting" : "")}: {e.Exception}");
             // In normal use the window stays; the error is in the log. A smoke run fails.
             e.Handled = !Arguments.Smoke;
         };
+        // What XAML's handler does not see: exceptions of other threads, and faulted tasks nobody awaited.
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Fail($"unhandled exception on a background thread{(_quitting ? " while quitting" : "")}: {e.ExceptionObject}");
+        TaskScheduler.UnobservedTaskException += (_, e) => Log($"warning: unobserved task exception: {e.Exception}");
+        // A stowed exception (0xC000027B) ends the process without either handler when WinUI fails fast, for
+        // example once the window is closed. The exceptions thrown while quitting are logged as they are thrown,
+        // so app.log names the one that was stowed.
+        AppDomain.CurrentDomain.FirstChanceException += (_, e) =>
+        {
+            if (_quitting && !_inFirstChance && e.Exception is not OperationCanceledException &&
+                Interlocked.Increment(ref _quitExceptions) <= 20)
+            {
+                _inFirstChance = true; // Log's own I/O errors are first-chance exceptions too
+                try
+                {
+                    Log($"quit: exception thrown: {e.Exception.GetType().FullName}: {e.Exception.Message} " +
+                        $"(HRESULT 0x{e.Exception.HResult:X8}){Environment.NewLine}{Environment.StackTrace}");
+                }
+                finally
+                {
+                    _inFirstChance = false;
+                }
+            }
+        };
     }
+
+    private int _quitExceptions;
+
+    [ThreadStatic]
+    private static bool _inFirstChance;
 
     public static AppArguments Arguments { get; private set; } = new();
 
@@ -151,6 +180,7 @@ public partial class App : Application
             return;
         }
         _quitting = true;
+        Log("quit: started");
         _notifier?.Dispose();
         _tray?.Dispose();
         // Hidden, not closed, while the services shut down: continuations of work still running (the landing
@@ -161,6 +191,7 @@ public partial class App : Application
         {
             await _services.DisposeAsync();
         }
+        Log("quit: services stopped; closing the window");
         _window?.Close();
         Exit();
     }

@@ -69,6 +69,13 @@ public sealed partial class MainWindow : Window
             IsForeground = e.WindowActivationState != WindowActivationState.Deactivated;
             UpdateTimer();
         };
+        // Hiding the window for Quit queues a deactivation and a visibility change that may be dispatched after
+        // Close: their handlers must not touch the closed window's AppWindow.
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _statusTimer.Stop();
+        };
         Root.Loaded += (_, _) => _loaded.TrySetResult();
     }
 
@@ -86,8 +93,14 @@ public sealed partial class MainWindow : Window
     public SessionsViewModel Sessions { get; }
     public StatusViewModel Status { get; }
 
+    private bool _closed;
+
     private void UpdateTimer()
     {
+        if (_closed)
+        {
+            return;
+        }
         if (AppWindow.IsVisible)
         {
             if (!_statusTimer.IsRunning)
