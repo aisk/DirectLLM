@@ -1,5 +1,7 @@
 # Options review (fable, 2026-12-10, master 16b7413)
 
+> **Status (2026-12-11):** all 9 migration items done (section 8); the attention cost term left open there landed in c32bf5b. The prompt-speed sweep of item 8 was never run. `PlacementOptions` and `EnvKnobs` named here became `TuningOptions` and the `DebugKeys` table, and `ChatOptions` is gone (27ee831).
+
 Review of every user-facing parameter: the CLI (`dllm`), the environment variables, the library option records and the server request fields. Review only; no code was changed. Backward compatibility is ignored on purpose (nothing is released).
 
 Sources read: `src/DirectLLM.Cli/CliOptions.cs`, `Program.cs`, `dllm <cmd> --help` for every command, `src/DirectLLM/Runtime/EnvKnobs.cs`, the option records listed in section 4, `src/DirectLLM.Server/OpenAiRequest.cs` and `DirectLlmServer.cs`, `docs/reference.md`, `docs/design.md`, `docs/history.md`, `docs/research/adaptive-memory.md`, `docs/reviews/tech-debt-assessment-2.md`. For contrast: ds4 (`ds4_help.c`, `ds4_cli.c`) and strata (`docs/cli.md`), both pulled today. `dllm plan` was run on Qwen3-8B and Qwen3-30B-A3B for the context figures in section 3; no model was loaded.

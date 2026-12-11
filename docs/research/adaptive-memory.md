@@ -1,5 +1,7 @@
 # Adaptive memory budgets
 
+> **Status (2026-12-11):** Phases 1-8 shipped: the memory governor (`Runtime/Memory/MemoryGovernor.cs`), expert-cache residency priorities and grow-back (`GpuExpertCache`), the elastic RAM arena (`HostExpertArena`), memory events in `/health`, and the layer rebuild (`LayerRebuildMonitor`, `Engine.RebuildLayers`). The rebuild differs from the plan: it moves each session's KV and recurrent state instead of re-prefilling, and it stays opt-in (`--debug memory-rebuild=on`). Still open (section 7): the idle timer, optional reservations, the low-memory notification and a `SetVideoMemoryReservation` trial. The rebuild trigger has not yet fired under real pressure on the RX 6800.
+
 Written 2026-12-10 against master `61120d3`. Phases 1 to 8 are implemented (probe and reporting, planning against physically free VRAM with a load back-off, shrinking the expert cache at step boundaries, residency priorities, growing back, the elastic RAM arena, events, and an opt-in rebuild with fewer or more GPU layers); [section 7](#7-status) says where each phase took the simpler option. `docs/design.md` describes what is built, and the answers the phases gave are marked **[answered]** under [Open questions](#open-questions-and-risks).
 
 Provenance tags used below:

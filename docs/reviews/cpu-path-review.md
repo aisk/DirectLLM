@@ -1,5 +1,7 @@
 # CPU path review (fable, 2026-12-09)
 
+> **Status (2026-12-11):** all 12 bugs fixed (sampler 23f5094, BPE priority-queue merge and tokenizer metadata 843ae19, GGUF validation 15c9537, llama.cpp Unicode tables 7431349, thread pool 3837101, AVX2/FMA check 22b81f8; later the engine gate, stop strings in `ReplyTracker`, chat templates rendered in segments and the token log in `KvCache`). Two of the three test gaps are closed (Q5_K known values 0dd9e1a, AVX2 dots for Q4_0-Q5_K 07e43cd); the `--batch 1` decode parity run was not re-checked. The "API shape" notes were input to the GPU phases and are superseded by them; of the mutable statics, `CpuProfiler.Enabled` remains (tech-debt assessment 2, C2).
+
 Scope: commits ef51dcd..5c33400. No kernel-level bug was found that miscomputes Qwen3. The problems are in the sampler, tokenizer, thread-pool concurrency and GGUF validation.
 
 ## Bugs

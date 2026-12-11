@@ -1,5 +1,7 @@
 # HTTP server review (fable, 2026-12-09)
 
+> **Status (2026-12-11):** 8 of 8 bugs fixed in ac696b0, with tests for the listed gaps. Design points done since: typed context-overflow errors (384e408), chat templates rendered in segments so user text cannot inject control tokens, `response_format` through structured output (22db572), device-loss recovery (4f41e49). The remaining design points and nits were not re-checked one by one. Chat turns now run through Hosting's `ChatRunner` (227c0cb), so the line numbers here are stale.
+
 Scope: src/DirectLLM.Server/**, the `serve` command, tests/DirectLLM.Server.Tests.
 
 ## Bugs

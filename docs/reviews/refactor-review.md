@@ -1,5 +1,7 @@
 # Refactor round review (fable, 2026-12-09, 4ad731b..762a8a2)
 
+> **Status (2026-12-11):** 5 of 5 findings fixed (beb57dc, 3d04b5f, b824bbb, b76d3b2, d563493). The duplicated miss tail in the GPU MoE body it mentions is still open (tech-debt-assessment-3.md, E14).
+
 Verdict: no unintended behaviour regressions; keep. Verified: Release build 0 warnings, tests 208/7 skipped + 45; `dllm plan` diffed old vs new CLI over 10 option sets on 0.6B/8B/30B (only `--gpu-layers 0` differs, intended); `serve` uses the GPU by default and the CPU with `--gpu-layers 0` / `--backend cpu`.
 
 Findings:

@@ -1,5 +1,7 @@
 # Qwen3.5 (qwen35 / qwen35moe) research and DirectLLM design
 
+> **Status (2026-12-11):** Both phases shipped, and both later targets run: Qwen3.5-9B and Qwen3.5-35B-A3B on the CPU and the GPU. Changed since the text: the blocks are bodies under a pre-norm wrapper. `CpuDeltaNetBlock` and `CpuGatedAttnBlock` became `CpuDeltaNetBody` and `CpuGatedAttention` (GPU: `GpuDeltaNetBody`, `GpuGatedAttention`), `GpuMoeBlock` became `GpuMoeBody`, and the template is `Qwen35ChatTemplate`. The MTP layer (sections 1-2: "not run") now drafts tokens for speculative decoding (`MtpSpeculator`, `GpuMtpHead`/`CpuMtpHead`). It is on by default when the head is on the GPU (`da630ac`). Image input through an mmproj also shipped (see vision.md).
+
 GitHub issue #1. Sources: llama.cpp at `C:\Users\asaka\Source\llama.cpp` (commit b40e0def7): `src/models/qwen35.cpp`, `qwen35moe.cpp`, `delta-net-base.cpp`, `models.h` (`build_gdn_l2_norm`), `src/llama-model.cpp` (rope type), `src/llama-memory-recurrent.cpp`, `src/llama-context.cpp` (`rs_replay`), `src/unicode.cpp` (`unicode_regex_split_custom_qwen35`), `ggml/src/ggml-cpu/ops.cpp` (`ssm_conv`, `gated_delta_net`, rope), `ggml/src/ggml-cuda/gated-delta-net-mma.cu`, `ggml/src/ggml-vulkan/vulkan-shaders/gated_delta_net*.comp`, `conversion/qwen.py` (`Qwen3NextModel`, `_LinearAttentionVReorderBase`, `Qwen3_5TextModel`), `tools/server/server-context.cpp` (context checkpoints). The HF configs of Qwen/Qwen3.5-9B and Qwen3.5-35B-A3B. The GGUF read here is ggml-org/Qwen3.5-0.8B-GGUF `Qwen3.5-0.8B-Q8_0.gguf`.
 
 ## 1. Architecture

@@ -1,0 +1,139 @@
+# DirectLLM app: user guide
+
+DirectLLM is a Windows app that runs language models on your own PC. You chat with a model in its window, and other programs on the same PC can use the same model through a local server. Nothing you type leaves the computer: there is no account and no telemetry. The app connects to the internet only to download models from Hugging Face (or a mirror you choose).
+
+You need Windows 10 (version 2004) or later on an x64 CPU with AVX2 and FMA. A Direct3D 12 GPU makes models much faster, but the app also runs on the CPU alone.
+
+For developers: the app's files, arguments and packaging are in [`reference.md`](reference.md#desktop-app), its design in [`research/gui-design.md`](research/gui-design.md).
+
+## First run
+
+The app opens on the **Models** screen. It looks at your PC (graphics card and its video memory, RAM, free disk space) and shows the result in one line at the top. If it has not measured this PC yet, it first does so ("Measuring this PC before recommending a model (a few seconds)…"). Until a measurement succeeds, every speed is marked "rough est." and **Calibrate this PC** is offered.
+
+Then it recommends up to two models from its catalog, each with its download size, estimated speed and how it fits on this PC:
+
+- **Most capable**: the strongest model that runs at a usable speed here (at least 5 tokens per second).
+- **Best experience**: the strongest model that answers comfortably fast (at least 25 tokens per second) without reading the disk while it writes.
+
+When both are the same model, you see one card, **Recommended**. When nothing is comfortable, only Most capable is shown. The speeds are estimates for a short conversation; long conversations are slower, and some models show a second figure in parentheses, the speed with speculative decoding, which depends on the text. A model you already have shows **Use** instead of **Download**.
+
+Below the cards, **New here?** offers a small starter model (Qwen3-0.6B, about 0.6 GB) to try the app quickly.
+
+If you already have GGUF model files, the screen offers **Add a folder…** under "Already have models?": the models in that folder appear under **On this PC**, and a recommended model found there needs no download.
+
+![The Models screen](research/gui-screens/landing.png)
+
+## Getting models
+
+**Download** on a card or the starter line starts the download at once. Downloads show their progress, speed and time left, and can be paused, resumed and cancelled (cancel deletes the partial file). Every file is checked against its SHA-256 before it is used. When a download finishes, click **Use**. If you quit during a download, download the same model again later: it continues where it stopped.
+
+Models that can see images (Qwen3.5, Qwen4) come with their vision file (an "mmproj" GGUF), downloaded next to them.
+
+**Browse all models** lists every model in the catalog with its quantization, size, estimated speed on this PC and fit, and filters by family and download size. Models too slow for this PC, or without the disk space, appear only with **Everything** ticked, greyed with the reason. Fit is one of:
+
+| Fit | Meaning |
+|---|---|
+| VRAM | The whole model is in video memory: fastest |
+| GPU + RAM | Some layers or experts are read from RAM |
+| GPU + RAM + disk, RAM + disk | The model is larger than memory and parts are read from the SSD while it writes: slow |
+| CPU | No usable GPU |
+
+![Browse all models](research/gui-screens/catalog.png)
+
+**Add from Hugging Face…** takes any repository: `owner/name`, `owner/name:Q4_K_M`, or a `huggingface.co` or `hf.co` link to a repository or a GGUF file. **List files** shows the repository's GGUF models with their sizes (split files are grouped as one model). When you pick one, the app reads only its header (a few MB) and tells you whether this build can run it and how fast; an unsupported model is refused before anything large is downloaded. A file the catalog lists is downloaded as the catalog's version; any other is marked "Not from the DirectLLM catalog" and checked against the hash Hugging Face reports.
+
+![Add from Hugging Face](research/gui-screens/add-model.png)
+
+**Open a GGUF…** (on the Models screen and in the model menu) uses a file anywhere on your PC without copying it.
+
+Choosing a model that is not in use opens the **plan** dialog: where the model will run, how much video memory and RAM it takes, the context size and the estimated speed. **Use** makes it the model in use; **Load now** also loads it. Nothing loads when the app starts: the model loads when you send the first message, when a program calls the server, or when you click **Load now** (model menu, tray). **Unload** frees its memory.
+
+## Where models are kept
+
+- **The download folder** receives every download, as `<folder>\<owner>\<repository>\<file>`. It is `%USERPROFILE%\DirectLLM\models` unless you change it in Settings. Models are not deleted when you uninstall the app; delete them in File Explorer.
+- **Model folders** are folders with models you already have, in any layout (searched three levels deep). Add them on the Models screen or in Settings.
+- Both are stored in `%USERPROFILE%\DirectLLM\models.json`, which the `dllm` command-line tool reads too, so the app and `dllm` see the same models.
+- The environment variable `DLLM_MODEL_PATH` adds more folders, separated by `;`.
+
+## Chatting
+
+Click **New chat**, type, and press **Enter** to send (**Shift+Enter** starts a new line). The first message loads the model if needed ("Loading …", then "Reading the prompt…"). Answers stream in and are shown as formatted text: code blocks with a Copy button, tables, lists and quotes. Links ask before they open in your browser.
+
+- **Stop** ends the answer and keeps what was written.
+- **Copy** under an answer copies it.
+- **Regenerate** writes the last answer again.
+- The status bar shows where the model runs, video memory and RAM, and the speed. Click the video-memory figure for details.
+
+**Thinking.** Models that think first show their thinking in a collapsed section, "Thought for N s"; click it to read it. The box under the input sets how much the model thinks in this conversation:
+
+| Choice | Effect |
+|---|---|
+| Think | The model's default (thinking on) |
+| Don't think | Answers directly: faster, sometimes less careful |
+| Think hard | Qwen4 thinks longer; other models treat it as Think |
+
+Qwen2.5 and Llama 3 models do not think, whatever the choice.
+
+**Images.** Click the paperclip, or paste an image or image files into the input box (up to 8 per message). Qwen3.5 and Qwen4 models see images when their vision file (`mmproj*.gguf`) is next to the model. If it is missing, the answer offers to download it (for catalog models) or **Choose the mmproj file…**. A text-only model says it cannot see images.
+
+![A chat with the app](images/app-chat.png)
+
+## Conversations
+
+The list on the left keeps your conversations, newest first, under Today, Yesterday and Earlier. A new chat is saved with its first message and named after it. Right-click a conversation to **Rename** or **Delete** it (deleting asks first and cannot be undone). You can switch to another conversation while one is still answering; it keeps going. **Models** returns to the Models screen.
+
+Conversations are JSON files in `%LOCALAPPDATA%\DirectLLM\conversations`, and their images are in its `images` folder. All conversations share the one loaded model, so switching costs a moment the next time you send, while the model reads the conversation again.
+
+## Settings
+
+Open **Settings** at the bottom left. Change fields, then **Save** (folder changes apply at once).
+
+| Group | Setting | What it does |
+|---|---|---|
+| Model | Context size | How much text a conversation can hold: `auto` (the default: as much as stays fast on this PC), `max` (the model's full length), or a number of tokens (`8192`, `32K`) |
+| | VRAM limit, RAM limit | The most video memory or RAM a model may use (`8G`); empty for none. Use them to leave room for games or other programs |
+| | Device | `auto`, `cpu`, `gpu`, or `gpu:N` for graphics adapter N |
+| | CPU threads | Threads for the parts that run on the CPU; empty for the physical cores |
+| | Speculative decoding | `auto`, `on` or `off`: the model drafts a few tokens ahead with its own prediction layer, where it has one (auto: while it is faster) |
+| | Debug keys | `key=value`, separated by commas, for troubleshooting when asked; `dllm dev keys` lists them. Leave empty |
+| Models | Download folder, Model folders | See [Where models are kept](#where-models-are-kept) |
+| | Hugging Face endpoint | A mirror URL, if huggingface.co is slow or blocked where you are |
+| | Access token | Only for gated repositories; stored encrypted for your Windows account |
+| | Calibrate this PC | Measures the GPU and CPU again for the speed estimates |
+| Server | Start / Stop server, Port, Endpoint, API key | See [Server and tray](#server-and-tray) |
+| Startup | Start DirectLLM when I sign in | Starts in the tray with the server on and nothing loaded (installed app only) |
+| | Keep running in the tray when the window is closed | While the server is on or a download runs |
+
+Model settings apply the next time the model loads; if one is loaded, Save offers **Reload the model now**. The settings are the same as the `dllm` options `--context`, `--vram-limit`, `--ram-limit`, `--device`, `--threads`, `--speculative` and `--debug`. Sampling and thinking are set per conversation, not here.
+
+**About**, at the end of Settings, shows the version, the license (BSD-3-Clause), the third-party notices, and **Open logs folder**.
+
+![Settings, About](research/gui-screens/about.png)
+
+## Server and tray
+
+**Start server** in Settings makes the model available to other programs at `http://127.0.0.1:8080/v1` (the port is a setting). It speaks the OpenAI chat and completions API, the OpenAI Responses API and the Anthropic Messages API, so editor plugins, agents and scripts that use those APIs work with it: set their base URL to the endpoint. It listens on this PC only; other PCs cannot reach it. Without an API key, any program on this PC can use it; **Generate** creates a key, which clients then send as a bearer token. The server remembers whether it was on. The chat window and the server share one model and take turns, in the order requests arrive; the first request loads the model if needed.
+
+The app has an icon in the notification area, a "D": grey with no model, blue when idle, green while loading or answering, red after an error. Its menu shows the model and server state, and has Open DirectLLM (or double-click the icon), Load now or Unload, Start or Stop server, Copy endpoint URL, Copy API key, up to five models to switch to, More models…, Start at sign-in and Quit DirectLLM.
+
+Closing the window hides it to the tray while the server is on or a download runs (a notification says so the first time); otherwise closing quits. Use **Quit DirectLLM** in the tray menu to stop it. Starting the app again while it runs shows the running window. Notifications tell you when a download finished, a model loaded or failed, and the server started, unless the window is in front.
+
+## Logs
+
+**Settings > About > Open logs folder** opens `%LOCALAPPDATA%\DirectLLM\logs` (for the Microsoft Store app, the same folder under the package's storage). `app.log` records model loads, errors and notifications; it is capped at 2 MB, with the previous file kept as `app.1.log`. A crash writes a `crash-*.log` (the last five are kept). Logs stay on your PC; attach them when you report a problem.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| Speeds say "rough est." | Click **Calibrate this PC** (Models screen or Settings); it takes a few seconds |
+| A model is slow, or the status bar warns that another program took video memory | Close games or other GPU programs, choose a smaller model or quantization, or lower the context size. The app gives memory back when other programs need it and gets slower until it returns |
+| A model does not load ("out of memory") | Pick a smaller model, set a smaller context size, or set a VRAM or RAM limit so the plan keeps more on the CPU |
+| "Cannot run here" when adding a model | This build does not support that model's architecture or file type; choose another file |
+| The load fails on an older CPU | The engine needs AVX2 and FMA |
+| Image questions fail | Qwen3.5 and Qwen4 need their mmproj next to the model: use the answer's download offer or **Choose the mmproj file…**. Other models are text-only |
+| Downloads fail or are slow | Set a Hugging Face mirror in Settings; gated repositories need an access token |
+| The server does not start | The status next to Start server says why; if the port is in use, change the port |
+| Start at sign-in is greyed out | It works only in the installed (MSIX) app |
+| The window closed but the app is still running | It is in the tray because the server is on or a download runs; use **Quit DirectLLM**, or turn off "Keep running in the tray" |
+| Something else went wrong | Open the logs folder and look at `app.log` and any `crash-*.log` |

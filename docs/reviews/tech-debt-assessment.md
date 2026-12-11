@@ -1,5 +1,7 @@
 # Tech-debt assessment (fable, 2026-12-09, master c0abef5)
 
+> **Status (2026-12-11):** all 7 refactorings (P1-P7) done in the refactor round (a15d968, 2728fc6, bccae94, 3793d75, 56d3728, 62939bc, fec6474, 3b85ab7, b9297ba), checked by refactor-review.md. Two were later superseded: `PlacementOptions` became `TuningOptions` (9fed4e0) and `EnvKnobs` became the `DebugKeys` table (22f5a58). Follow-ups: tech-debt-assessment-2.md and [tech-debt-assessment-3.md](tech-debt-assessment-3.md), the current one.
+
 Biggest files (lines):
 
 | File | Lines |

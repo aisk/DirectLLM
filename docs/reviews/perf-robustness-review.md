@@ -1,5 +1,7 @@
 # Perf + robustness merge review (fable, 2026-12-09)
 
+> **Status (2026-12-11):** bugs 1-2 fixed (bc14e96: discarded work resets the expert cache and the GPU slot map). Bug 3 (two submits per layer against 3 frames in flight) is not confirmed fixed: frames in flight became a per-adapter default and the `gpu-frames` debug key, but no measurement is recorded. Its "MoE phase 4 review status" open list was mostly closed afterwards (be05e65, e6c0321, d8eff1a); see moe-phase4-review.md.
+
 No data race was found on normal paths: slot map, LRU, copies and moe_map follow command-stream order, async uploads only publish on commit, and dispose order and attention splitting are correct. The problems are on the rare "recorded work discarded" paths, plus one performance issue.
 
 ## Bugs

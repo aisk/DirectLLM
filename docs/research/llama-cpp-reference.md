@@ -1,5 +1,7 @@
 # llama.cpp reference notes (GGUF, quants, Qwen3, tokenizer, sampling)
 
+> **Status (2026-12-11):** Reference notes; still accurate for the GGUF format, the block layouts listed, Qwen3 and the qwen2 BPE tokenizer. They do not cover the types and families added later (Q2_K, Q3_K, the IQ types, MXFP4; qwen35, qwen4exp, qwen2, llama, granite): see `docs/design.md` and the other research notes.
+
 Paths are relative to `C:\Users\asaka\Source\llama.cpp`.
 
 ## 1. GGUF format

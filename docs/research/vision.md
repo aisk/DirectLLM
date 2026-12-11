@@ -1,5 +1,7 @@
 # Image input (vision): research
 
+> **Status (2026-12-11):** The plan in section 5 shipped for Qwen3.5 and Qwen4. The images go through WIC (`Vision/Wic.cs`, own COM interop rather than Vortice), then `CpuVisionEncoder`, or `GpuVisionEncoder` next to a GPU trunk. Image prefixes are reused in the cache, the catalog pins and downloads the mmproj, and server image parts work (section 6). Still open: video input, and windowed attention or tiling for images beyond `MaxTokens`.
+
 Which DirectLLM models can see images, where their vision weights live, how the encoder works and how its output enters the language model. Sources: llama.cpp at `C:\Users\asaka\Source\llama.cpp` (commit 42db93ea2): `tools/mtmd/models/qwen3vl.cpp`, `mtmd-graph.cpp` (`build_inp_temporal_merge`, `resize_position_embeddings`, `build_norm`, `build_ffn`, `build_attn`), `mtmd-model.cpp` (hparams, tensors, token counts), `mtmd-subcontext.cpp` (vision positions, `MTMD_DEBUG_EMBEDDINGS`), `mtmd-image.cpp` (`calc_size_preserved_ratio`, Pillow resampling), `mtmd.cpp` (image markers, decoder positions), `mtmd-helper.cpp` (M-RoPE batches), `ggml/src/ggml-cpu/ops.cpp` (rope, upscale); `src/models/qwen4exp.cpp` (pooled-key positions). ds4 at `C:\Users\asaka\Source\ds4`: `ds4.c` (`qwen4_mrope_pos`), `docs/QWEN4_35B.md`, `docs/SERVER.md`. HF configs and `preprocessor_config.json` of Qwen/Qwen3.5-0.8B and Qwen3.5-35B-A3B, and the HF API file listings (2026-12-11). strata has no vision path for these models.
 
 ## 1. What exists

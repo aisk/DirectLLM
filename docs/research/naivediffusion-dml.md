@@ -1,5 +1,7 @@
 # NaiveDiffusion DirectML stack notes
 
+> **Status (2026-12-11):** Reference notes on NaiveDiffusion; not re-checked against its current source. DirectLLM took a different route: its own HLSL kernels for everything except DirectML prefill attention for the head layouts the grouped kernel does not cover (`Gpu/Dml/DmlAttention.cs`). It also takes `DirectML.dll` from the Microsoft.AI.DirectML package, not from Vortice's `runtimes` folder.
+
 Root: `C:\Users\asaka\Source\NaiveDiffusion\src\NaiveDiffusion\`. GPU layer is `Dml\` (~2.5k lines).
 
 ## Build

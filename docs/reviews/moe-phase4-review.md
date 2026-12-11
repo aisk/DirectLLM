@@ -1,5 +1,7 @@
 # MoE phase 4 review (fable, 2026-12-09, main 4966cfd)
 
+> **Status (2026-12-11):** 3 of 3 bugs fixed (fewer slots than GPU layers ca2b038, cache rollback on discarded work bc14e96, non-finite router logits be05e65). Design issues: 5 of 7 done (calibrated planner d8eff1a and fitted hit rates, highest-weight miss upload, mixed gate/up types and per-layer allocations be05e65, FIFO gate e6c0321); 1 (prefill's host slot tables rely on the route wait) and 2 (resident prefill route readback) were still partial/open in perf-robustness-review.md and were not re-checked. Most test gaps are covered by d2470a7; `--expert-slots` below the minimum is now an error instead of a silent fallback.
+
 Static review: nothing was run or reproduced on a GPU.
 
 ## Bugs

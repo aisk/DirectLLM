@@ -1,5 +1,7 @@
 # Long context: status and plan (2026-12-10)
 
+> **Status (2026-12-11):** `--ctx N` (default 4096, silently clamped) is gone. `--context auto|max|N` (`-c`, `CliOptions.Ctx`) replaced it, with auto as the default: the largest context up to 32K that costs no GPU layer and at most 10% of decode speed. Done (section 5): `dllm dev ctxbench`, the needle tests (`LongContextTests`), the Qwen4 DirectML reservation capped at the dense range (`DmlKeyCapacity`), attention in the cost model, GQA-grouped decode and prefill attention (`attn_group.hlsl`), and DirectML attention only for shapes that kernel does not cover (LC-0.1-0.3, LC-1.1-1.4, LC-2.1, LC-2.2). Still open: chunked DeltaNet prefill (LC-2.3), all of phase 3 (q8 KV, on-demand KV, Qwen4 tiered KV, a prefill stream for hybrid models) and all of phase 4 (session save and restore, a disk prefix cache, YaRN and context shift). Sections 1-4 predate this work.
+
 The question: how well does long context work today, per model family, and what should be done to make it good?
 
 This is static analysis. Other agents were using the GPU, so nothing was run except `dllm inspect` (GGUF headers) and `dllm plan` (no model load). Every speed figure is either a measurement already in the docs (cited) or an extrapolation from one, and is marked as such. The benchmarks that would replace the extrapolations are work items in the plan.

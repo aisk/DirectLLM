@@ -1,5 +1,7 @@
 # Next models for DirectLLM (survey of 2026-12-10)
 
+> **Status (2026-12-11):** Section 1 item 1 and section 5 are done: Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, IQ2_XXS/XS/S, IQ3_XXS/S, IQ4_NL/XS and MXFP4 run on the CPU and the GPU (`5c78c87`, `4d05194`). IQ1_S/IQ1_M are not supported, and Qwen3.5-122B-A10B and Qwen3.8-Flash-Next have not been run. Section 8's re-ranking replaced section 6's order. The dense families Qwen2.5 (`qwen2`), Llama 3 (`llama`) and Granite 4.2 (`granite`) shipped in `380de00` (`Runtime/Architectures/DenseArchitectures.cs`). Their tool calls are parsed too (Llama 3's bare JSON since `04d113b`). Next by section 8: `mistral3` (Tekken, YaRN). DeepSeek-V4-Flash (sections 3-4) is not started; section 8 drops it from the small-change ranking.
+
 Scope: which open-weight architectures to add after qwen3 / qwen3moe / qwen35 / qwen35moe / qwen4exp, and whether a 100B+ DeepSeek model is feasible on consumer hardware.
 
 How to read the evidence:
