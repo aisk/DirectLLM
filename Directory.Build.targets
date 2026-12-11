@@ -6,20 +6,23 @@
     projects that set ShipNotices (the app, dllm). As Content, so the MSIX package carries them too;
     tools/pack-msix.ps1 checks that it does. A file missing here (a package version moved) fails the build.
   -->
+  <PropertyGroup>
+    <_NoticePackages>$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))</_NoticePackages>
+  </PropertyGroup>
   <ItemGroup Condition="'$(ShipNotices)' == 'true'">
     <_Notice Include="$(MSBuildThisFileDirectory)LICENSE" Link="LICENSE" />
     <_Notice Include="$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" />
-    <_Notice Include="$(NuGetPackageRoot)microsoft.ai.directml\$(DirectMLVersion)\LICENSE.txt" Link="licenses\DirectML-LICENSE.txt" />
-    <_Notice Include="$(NuGetPackageRoot)microsoft.ai.directml\$(DirectMLVersion)\ThirdPartyNotices.txt" Link="licenses\DirectML-NOTICE.txt" />
-    <_Notice Include="$(NuGetPackageRoot)vortice.dxc.native\1.0.5\LICENSE-MS.txt" Link="licenses\dxil-LICENSE.txt" />
-    <_Notice Include="$(NuGetPackageRoot)vortice.dxc.native\1.0.5\LICENSE-LLVM.txt" Link="licenses\dxcompiler-LICENSE.txt" />
+    <_Notice Include="$(_NoticePackages)microsoft.ai.directml\$(DirectMLVersion)\LICENSE.txt" Link="licenses\DirectML-LICENSE.txt" />
+    <_Notice Include="$(_NoticePackages)microsoft.ai.directml\$(DirectMLVersion)\ThirdPartyNotices.txt" Link="licenses\DirectML-NOTICE.txt" />
+    <_Notice Include="$(_NoticePackages)vortice.dxc.native\1.0.5\LICENSE-MS.txt" Link="licenses\dxil-LICENSE.txt" />
+    <_Notice Include="$(_NoticePackages)vortice.dxc.native\1.0.5\LICENSE-LLVM.txt" Link="licenses\dxcompiler-LICENSE.txt" />
   </ItemGroup>
   <ItemGroup Condition="'$(ShipNotices)' == 'true' and '$(UseWinUI)' == 'true'">
-    <_Notice Include="$(NuGetPackageRoot)microsoft.windowsappsdk.runtime\2.7.2\license.txt" Link="licenses\WindowsAppSDK-LICENSE.txt" />
-    <_Notice Include="$(NuGetPackageRoot)microsoft.windowsappsdk.runtime\2.7.2\NOTICE.txt" Link="licenses\WindowsAppSDK-NOTICE.txt" />
-    <_Notice Include="$(NuGetPackageRoot)microsoft.windowsappsdk.winui\2.7.2\NOTICE.txt" Link="licenses\WinUI-NOTICE.txt" />
-    <_Notice Include="$(NuGetPackageRoot)microsoft.web.webview2\1.0.3719.77\LICENSE.txt" Link="licenses\WebView2-LICENSE.txt" />
-    <_Notice Include="$(NuGetPackageRoot)microsoft.web.webview2\1.0.3719.77\NOTICE.txt" Link="licenses\WebView2-NOTICE.txt" />
+    <_Notice Include="$(_NoticePackages)microsoft.windowsappsdk.runtime\2.7.2\license.txt" Link="licenses\WindowsAppSDK-LICENSE.txt" />
+    <_Notice Include="$(_NoticePackages)microsoft.windowsappsdk.runtime\2.7.2\NOTICE.txt" Link="licenses\WindowsAppSDK-NOTICE.txt" />
+    <_Notice Include="$(_NoticePackages)microsoft.windowsappsdk.winui\2.7.2\NOTICE.txt" Link="licenses\WinUI-NOTICE.txt" />
+    <_Notice Include="$(_NoticePackages)microsoft.web.webview2\1.0.3719.77\LICENSE.txt" Link="licenses\WebView2-LICENSE.txt" />
+    <_Notice Include="$(_NoticePackages)microsoft.web.webview2\1.0.3719.77\NOTICE.txt" Link="licenses\WebView2-NOTICE.txt" />
   </ItemGroup>
   <ItemGroup Condition="'$(ShipNotices)' == 'true'">
     <Content Include="@(_Notice)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
