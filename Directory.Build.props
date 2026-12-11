@@ -14,14 +14,15 @@
     <Product>DirectLLM</Product>
     <RepositoryUrl>https://github.com/aisk/DirectLLM</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <!-- Warnings are errors in this repository's projects (the Vortice projects have their own props file and keep
-         their settings). NuGet audit advisories stay warnings: a new advisory must not break a build. -->
+    <!-- Warnings are errors. NuGet audit advisories stay warnings: a new advisory must not break a build. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
     <AnalysisLevel>latest</AnalysisLevel>
-    <!-- A checkout of Vortice.Windows next to this repository (same as NaiveDiffusion). -->
-    <VorticeRoot Condition="'$(VorticeRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\Vortice.Windows\src')">$(MSBuildThisFileDirectory)..\Vortice.Windows\src\</VorticeRoot>
-    <!-- Agent worktrees live in DirectLLM\.claude\worktrees\<name>\. -->
-    <VorticeRoot Condition="'$(VorticeRoot)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\..\..\Vortice.Windows\src')">$(MSBuildThisFileDirectory)..\..\..\..\Vortice.Windows\src\</VorticeRoot>
+    <!-- Vortice.Windows packed from an upstream commit into the local feed packages\ (nuget.config,
+         tools\pack-vortice.ps1): no nuget.org release has the DirectML operators the engine uses yet. Once one does,
+         set the nuget.org version here and delete the feed (docs/reference.md, "Vortice"). -->
+    <VorticeVersion>3.8.4-dllm.0d16289</VorticeVersion>
+    <!-- DirectML.dll from Microsoft.AI.DirectML; 1.15.2 is the build Vortice bundles, byte for byte. -->
+    <DirectMLVersion>1.15.2</DirectMLVersion>
   </PropertyGroup>
 </Project>

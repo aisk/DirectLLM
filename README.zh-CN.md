@@ -78,7 +78,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 
 ## 快速上手
 
-需要 .NET 10 SDK，并把 [Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows) 克隆到本仓库同级目录（`..\Vortice.Windows`）。
+需要 .NET 10 SDK。其他依赖在构建时从 NuGet 获取。
 
 ```
 dotnet build -c Release

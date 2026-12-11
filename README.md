@@ -78,7 +78,7 @@ More setups, the exact conditions and llama.cpp numbers for comparison are in [`
 
 ## Quick start
 
-You need the .NET 10 SDK and a checkout of [Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows) next to this repository (`..\Vortice.Windows`).
+You need the .NET 10 SDK. The other dependencies come from NuGet when you build.
 
 ```
 dotnet build -c Release
