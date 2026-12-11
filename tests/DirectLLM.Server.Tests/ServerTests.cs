@@ -286,13 +286,21 @@ public class ServerTests(ServerFixture fx)
         Assert.Equal("Hello world, 你好", (string?)d["content"]);
     }
 
+    /// <summary>The server's log says how the request ended: "cancelled by the client", or the statistics line of a
+    /// generation that ran to its end. (A 10 s limit on the worker becoming idle, against ~30 s for the whole reply,
+    /// measured how long a busy machine left the thread pool waiting.)</summary>
     [SkippableFact]
     public async Task ClientDisconnectCancelsGeneration()
     {
+        Skip.If(fx.Engine == null, "model not found");
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var (server, app, client) = await fx.StartAsync(new DirectLlmServerOptions { Log = log.Enqueue });
+        await using var _ = server;
+        await using var __ = app;
         using var cts = new CancellationTokenSource();
         var body = (Dictionary<string, object?>)Chat("Write a very long story about a dragon.", think: true, maxTokens: 1500, stream: true);
         var req = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions") { Content = Json(body) };
-        HttpResponseMessage res = await Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        HttpResponseMessage res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
         var reader = new StreamReader(await res.Content.ReadAsStreamAsync(cts.Token));
         for (int n = 0; n < 6;)
         {
@@ -306,20 +314,20 @@ public class ServerTests(ServerFixture fx)
         cts.Cancel();
         res.Dispose();
 
-        // 1500 tokens would take ~30 s; the worker must become idle quickly.
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (true)
+        // The request's end is logged once (a guard against a hang only: the whole reply takes ~30 s).
+        var deadline = DateTime.UtcNow.AddSeconds(120);
+        while (!log.Any(l => l.StartsWith("/v1/chat/completions:")))
         {
-            JsonNode health = JsonNode.Parse(await Client.GetStringAsync("/health"))!;
-            if (!(bool)health["busy"]!)
-            {
-                break;
-            }
-            Assert.True(DateTime.UtcNow < deadline, "generation was not cancelled");
-            await Task.Delay(50);
+            Assert.True(DateTime.UtcNow < deadline, "the request's end was not logged");
+            await Task.Delay(20);
         }
+        Assert.Contains(log, l => l.Contains("cancelled by the client"));
+        Assert.DoesNotContain(log, l => l.Contains("/v1/chat/completions: prompt"));
+        await WaitFor(client, h => !(bool)h["busy"]!, "the worker did not become idle");
         // And the session still works.
-        JsonNode r = await PostOk("/v1/chat/completions", Chat("Say OK.", think: false, maxTokens: 4));
+        using HttpResponseMessage ok = await client.PostAsync("/v1/chat/completions", Json(Chat("Say OK.", think: false, maxTokens: 4)));
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        JsonNode r = JsonNode.Parse(await ok.Content.ReadAsStringAsync())!;
         Assert.NotNull(r["choices"]![0]!["message"]!["content"]);
     }
 
@@ -653,7 +661,9 @@ public class ServerTests(ServerFixture fx)
 
     private static async Task WaitFor(HttpClient client, Func<JsonNode, bool> condition, string what)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        // A guard against a hang only: the condition is a state change, and on a busy machine the thread pool that
+        // runs the server and this loop can wait seconds for a core.
+        var deadline = DateTime.UtcNow.AddSeconds(60);
         while (!condition(JsonNode.Parse(await client.GetStringAsync("/health"))!))
         {
             Assert.True(DateTime.UtcNow < deadline, what);
@@ -715,7 +725,6 @@ public class ServerTests(ServerFixture fx)
             Task<HttpResponseMessage> queuedPlain = client.PostAsync("/v1/chat/completions", Json(Chat("Say hi.", think: false, maxTokens: 4)), cts.Token);
             await WaitFor(client, h => (int)h["queued"]! == 2, "requests were not queued");
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
             Task stop = app.StopAsync(cts.Token);
 
             // The running stream ends with an error event instead of generating 1500 tokens.
@@ -724,8 +733,9 @@ public class ServerTests(ServerFixture fx)
             Assert.Contains("shutting down", await NextLine(readerB, l => l.Contains("\"error\""), cts.Token));
             using HttpResponseMessage plain = await queuedPlain;
             await AssertError(plain, HttpStatusCode.ServiceUnavailable);
+            // The error events show the jobs were ended, not run to their end; cts guards against a hang. (A 10 s
+            // limit on the shutdown measured how long a busy machine left the thread pool's continuations waiting.)
             await stop;
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"shutdown took {sw.Elapsed}");
             resA.Dispose();
             resB.Dispose();
             await app.DisposeAsync();

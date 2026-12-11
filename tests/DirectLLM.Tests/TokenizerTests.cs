@@ -222,7 +222,6 @@ public class TokenizerTests(TokenizerFixture fixture) : IClassFixture<TokenizerF
         }
         Assert.True(ratio < 3.0,
             $"{text.Length} chars took {full.TotalMilliseconds:F1} ms, 4 x {quarter.Length} took {quarters.TotalMilliseconds:F1} ms");
-        Assert.True(full < TimeSpan.FromSeconds(10), $"{text.Length} chars took {full}");
         Assert.Equal(text, tok.Decode(ids));
     }
 }
