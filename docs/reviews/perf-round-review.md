@@ -1,5 +1,7 @@
 # Perf round review (fable, 2026-12-09, 955e3fe..5ae3aca: DML attention + GEMM tile/split-K)
 
+> **Status (2026-12-11):** the 4 numbered findings are fixed (2a97d5a: shapes pinned per batch, padded KV slots zeroed, the reservation allocated at build, DmlAttentionTests for the gaps). Of the 5 low items, the split-K clamp (2a97d5a) and the hard-coded compute units (adapter table, d95f97a, 6bb8c8a) are done; the others were not re-checked. DML prefill attention is now only a fallback for head layouts the own grouped kernel does not cover (4d97ed6).
+
 Verdict: keep default-on; no wrong results on normal paths; split-K sharing the attention Partials buffer is safe (adjacent dispatches in one command list, automatic barriers, split falls back to 1 when scratch is short).
 
 High

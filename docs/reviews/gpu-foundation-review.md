@@ -1,5 +1,7 @@
 # GPU foundation review (fable, 2026-12-09)
 
+> **Status (2026-12-11):** all 9 bugs fixed by the phase 2 rework (9cfb17f: async submit, automatic barriers, range checks), as gpu-phase2-review.md confirms; the HLSL hazards and phase 2 design points went into the same rework. The partial leftovers are tracked in gpu-phase2-review.md.
+
 Scope: src/DirectLLM/Gpu/** from the phase 0 spike. Line numbers refer to the spike commit `2a89146`. Fix these in phase 2.
 
 ## Bugs

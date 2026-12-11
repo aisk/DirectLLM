@@ -1,5 +1,7 @@
 # Review: Qwen3.5 (CPU + GPU phase 2) and the CPU decode pass (fable, 2026-12-09, ce86336..6e0704b)
 
+> **Status (2026-12-11):** all 8 findings and the planner finding fixed (48de8eb, e5085b3; see the Status line at the end); NFC is documented, not applied.
+
 Verdict: one blocking regression from the interaction of the two merges (fixed in 🐛 commit after 6e0704b); otherwise no correctness errors in the recurrent state semantics, numerics or races.
 
 Blocking

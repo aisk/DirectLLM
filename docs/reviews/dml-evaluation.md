@@ -1,5 +1,7 @@
 # DirectML evaluation (2026-12-09)
 
+> **Status (2026-12-11):** of the 6 recommendations, 1, 2, 4 (own Q4_0 kernels, 294012e) and 6 are done or settled, 5 (Vortice operator descriptions) was never needed, and 3 was done and then superseded. Stale: section 4's "Default since 2026-12-09" subsection and recommendation 3. Since 4d97ed6, `dml-attention` is a debug key whose `auto` uses DirectML only for head layouts the own grouped kernel (`attn_group.hlsl`, c5668c7) does not cover (GQA groups other than 4 or 8, e.g. Qwen3-0.6B); elsewhere the own kernel is as fast and the reservation goes to the expert cache.
+
 The question: where does DirectML measurably beat the engine's own HLSL kernels, and for which weight formats? This follows the user's policy of using DML where it wins and the own shaders everywhere else.
 
 Machine: RX 6800 16 GB (RDNA2), driver as of 2026-12, DirectML.dll 1.15.2 (bundled with Vortice.DirectML), Release builds. Another agent shared the GPU at times, so every number is a median of 5 timed regions of many back-to-back calls. Runs were alternated and repeated, and the repeats agree within a few percent.

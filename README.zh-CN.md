@@ -122,6 +122,7 @@ Windows 应用会随其他项目一起构建，用 `dotnet run --project src/Dir
 
 ## 文档
 
+- [`docs/app.md`](docs/app.md)：桌面应用的使用指南：首次运行、获取模型、对话、设置、服务器与托盘、日志和故障排除。
 - [`docs/reference.md`](docs/reference.md)：构建与测试、所有 CLI 命令和选项、环境变量、HTTP 接口、桌面应用、库 API 以及源码结构。
 - [`docs/design.md`](docs/design.md)：架构、规划器、GPU kernel、MoE 缓存、实测性能和已知限制。
 - [`docs/README.md`](docs/README.md)：全部文档的索引，包括 Qwen3.5 和 Qwen4 的研究笔记以及评审记录。

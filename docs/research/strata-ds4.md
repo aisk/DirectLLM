@@ -1,5 +1,7 @@
 # strata / ds4 notes
 
+> **Status (2026-12-11):** Reference notes; still accurate. DirectLLM adopted most of the takeaways: the inventory, solver and plan (`ModelInventory`, `PlacementSolver`, `dllm plan`); unbuffered overlapped expert reads (`ExpertFileReader`); the O(1) LRU (`ExpertSlotLru`); lookahead warming; a single-worker queue (`InferenceQueue`); and the OpenAI, Responses and Anthropic endpoints. ds4's disk KV store is not built (long-context.md LC-4.2).
+
 Repos: `C:\Users\asaka\Source\strata` (C++20/CUDA, Linux), `C:\Users\asaka\Source\ds4` (C, Metal/CUDA/ROCm).
 
 ## strata

@@ -1,5 +1,10 @@
 # Tech-debt assessment 2 (fable, 2026-12-10, master f1f556f)
 
+> **Status (2026-12-11):** of 43 items (A1-A7, D1-D6, R1-R6, O1-O6, C1-C5, T1-T7, X1-X2, S0-S3), 29 are done, 5 partial, 7 open and 2 accepted as they are. [tech-debt-assessment-3.md](tech-debt-assessment-3.md) has a "Status of assessment 2" table and supersedes this file.
+> - Done since that table: A7 (`IChatTemplate`, 04d113b), O1 (`Solve` split into steps, c51fffe), O4 (`ModelBuilder` partials and GPU build steps, 46c79d8), S0 (warnings as errors and `.editorconfig`, fa6ec65). R6 is superseded: QSA scratch is declared per token in the scratch pool.
+> - Partial: C2 (`HardwareCalibration.Directory` and `CpuProfiler.Enabled` are still process statics), C5 (`ModelArchitectures.Resolve` still runs twice in `Engine.cs` and in `ModelInventory.cs`), S1 (assessment 3, E13), T6 (raw parity triples) and T7 (`Buffer<T>` x4), both assessment 3, T12.
+> - Open: S3 (assessment 3, E11), D5, D6, R4, O6 (E14), X1 (D5), X2 (D8). Accepted: O5 (leave unless touched) and S2 (the hooks stay internal).
+
 Scope: what accumulated since the refactor round (`d563493..HEAD`, 36 commits), mostly Qwen3.5 and the two Qwen4 commits (`2a8d078`, `2b9b15e`: +7.0K lines). Read-only: nothing was built or run for this review, so behaviour claims come from reading the code. The first assessment's items (option plumbing, GpuDevice/GpuMoe splits, EnvKnobs, ModelBuilder, TestSupport, design.md rewrite) are done and are not repeated.
 
 Priorities: P1 = before more features, P2 = soon, P3 = opportunistic. Sizes: S = under a day, M = one branch of a few days, L = more.

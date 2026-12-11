@@ -1,5 +1,7 @@
 # Low-VRAM perf review (fable, 2026-12-09, 9dd5648: prefill streaming + prefill-only expert slots)
 
+> **Status (2026-12-11):** findings 1-4 addressed in f81f9f2 (streaming decided per batch from calibrated costs, its host memory and reservation planned, prefill slots for `--experts cpu`, PrefillStreamTests); 5 is a note with nothing to fix.
+
 Verdict: keep; no blocking correctness bug. Verified: host KV is the single source of truth (`_kvLoaded` reset by AbortForward/OnWorkDiscarded); readback waits on the fence before host KV writes and before kv.Advance; staging ring and weight buffer reuse are fenced/ordered; device loss rebuilds everything; reservation matches allocation (55 MiB @4K, 167 MiB @32K for 8B); Cpu-mode decode never reads slots. 8B --hog 12 greedy outputs identical across -b 32/48/100/256 and stream auto/off, two-turn chat, 2022-token DML prompt near capacity; 30B 205 slots / --expert-slots 16 identical to --prefill-miss cpu; StreamedLayersMatchGpuBlocks rel err 0.
 
 Findings

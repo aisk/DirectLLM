@@ -1,5 +1,7 @@
 # GPU phase 2 review (fable, 2026-12-09)
 
+> **Status (2026-12-11):** 6 of 6 bugs fixed (4f41e49: split long-prefill attention, simulated VRAM arena, device-loss recovery, submit-timeout and discarded-work handling, the qk_norm_rope guard). The 6 MoE blockers were resolved by the MoE phase (8593609, 5dec30c, c7d5fca: staging ring, expert kernels, GPU slot map, expert-cache planner). Leftovers: 3 of 4 fixed (own submission counter, cached residency arrays, bindings parsed after preprocessing); GPU thread safety is still documented, not asserted (the engine gate covers the public API). The matvec leads were followed in 827ca99 and 81ee0ba.
+
 Static review of 5a377a0..15a0b3d. No bug found that gives wrong results with default parameters. The risks are long-context TDR, VRAM under-planning and error paths. All items of the previous foundation review are fixed, except the partial items listed under "Leftovers".
 
 ## Bugs

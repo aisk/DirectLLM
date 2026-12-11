@@ -1,5 +1,7 @@
 # Qwen4 research notes (release status, lineup, architecture, GGUF, risks)
 
+> **Status (2026-12-11):** Qwen4-35B-A3B (`qwen4exp`) runs on the CPU and the GPU. Split files are supported: `GgufFile` opens a gguf-split model from any shard (`9fe1f41`). The catalog's ggml-org Q4_K_M and Q8_0 entries are three shards, and bartowski's single-file Q4_K_M is also in the catalog. The staged plan in section 7 is done (HC, PLE, QSA, MTP speculation), as are the low-bit types for 2- and 3-bit files and image input via the mmproj. Not done: the dense `qwen4` class (no released model). Not verified here: loading ggml-org's separate MTP file.
+
 Researched 2026-12-09. Sources are listed at the end; local cross-checks are against
 `C:\Users\asaka\Source\llama.cpp` at `b13046-24-gb40e0def7` (2026-12-07).
 Claims are tagged **[verified]** (read from a primary source: HF model card / config.json / HF API file

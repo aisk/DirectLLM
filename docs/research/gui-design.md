@@ -1,8 +1,8 @@
 # DirectLLM GUI design
 
-Written 2026-12-10 against master `83e6e51`, revised the same day after the user's answers (see [Decisions](#decisions-2026-12-10)). The build status of each phase is in [Phase status](#phase-status).
+> **Status (2026-12-11, master `8f98a57`):** built. This was the design proposal of 2026-12-10 (master `83e6e51`); it is now the as-built record. The decisions and their reasons are kept as written. What was built differently is in [As built](#as-built-2026-12-11), what was designed and not built is in [Not built](#not-built), and the phases are condensed into a [History](#10-history). Where a section below disagrees with those two lists, the lists win. For using the app, see the [user guide](../app.md); for its arguments, files and packaging, [`reference.md`](../reference.md#desktop-app).
 
-The product is one Windows app, `DirectLLM.App`, with two faces: a chat window, which opens on a landing screen that recommends and downloads a model, and a tray icon that keeps the OpenAI-compatible server listening. The release target is the Microsoft Store (MSIX). Development stays on the dotnet CLI with an unpackaged build.
+The product is one Windows app, `DirectLLM.App`, with two faces: a chat window, which opens on a landing screen that recommends and downloads a model, and a tray icon that keeps the local server (OpenAI chat and completions, OpenAI Responses and Anthropic Messages APIs) listening. The release target is the Microsoft Store (MSIX). Development stays on the dotnet CLI with an unpackaged build.
 
 Provenance tags:
 
@@ -29,7 +29,40 @@ Provenance tags:
 | Model files | Outside the package: downloaded to `%USERPROFILE%\DirectLLM\models`, or opened from anywhere with the file picker | A full-trust app reads and writes wherever the user can; models survive an uninstall |
 | Model code | `DirectLLM.Models`, a library the CLI uses too: `dllm pull`, `dllm recommend` | One downloader and one recommender |
 
-Not in v1: idle unload, a remote catalog refresh, multiple loaded models, tools/MCP execution, attachments, sampling controls, LAN serving. The full list is in [section 9](#9-what-not-to-build-in-v1).
+Not in v1: idle unload, a remote catalog refresh, multiple loaded models, tools/MCP execution, attachments, sampling controls, LAN serving. The full list is in [section 9](#9-what-not-to-build-in-v1). (Images in chat were built after all; see below.)
+
+## As built (2026-12-11)
+
+Every row of the summary above holds, with one change: the tray uses H.NotifyIcon's core package, not `H.NotifyIcon.WinUI`. The table lists where the build departs from the sections below, and why.
+
+| Section | Proposed | Built | Why |
+|---|---|---|---|
+| 3.1 Layout | Header with the model, a thinking box and a server indicator; settings under the list | Side pane: New chat, **Models** (the landing screen), the conversations, Settings. Header: the model menu and the state text. The server state is in Settings and the tray | The landing screen needed a way back once a conversation is open; the header stayed small |
+| 3.3 Transcript | Copy, Regenerate and a "..." menu with Report content under the last answer; device-loss text | Copy under each answer; Regenerate in the input row; errors in an `InfoBar` "The answer failed" under the answer, with "Choose the mmproj file…" or a catalog mmproj download when an image needs one. No Report content, no tool-call card | The chat sends no tools yet, so the card had nothing to show; Report content waits for the address (U2) |
+| 3.5 Plan dialog | "Don't show this again" checkbox | Use, Load now, Cancel; no checkbox. The model menu lists the model in use, the opened files and the library, then Open a GGUF, Load now and Unload | Choosing a model is rare enough |
+| 3.6 Reasoning effort | A header box per conversation with per-family choices (Qwen4: five levels) | A box in the input row with three choices for every model: **Think**, **Don't think**, **Think hard** (`Default`, `Off`, `High`), kept per conversation. Qwen3 and Qwen3.5 treat Think hard as Think; Qwen2.5 and Llama 3 do not think | One control the same for every family; the server and CLI keep the full levels |
+| 3.7 Settings | Five groups; context as a number and no limits until options-review 5 and 6; no device, threads or mechanism flags | Four groups (Model, Models, Server, Startup), then About. Model: context (`auto`, `max`, N; default auto), VRAM and RAM limits, **device, CPU threads, speculative decoding and debug keys**, all through the CLI's `LoadSettings`, applied at the next load with "Reload the model now". Save and Cancel; folder changes apply at once | `LoadSettings` (c8e631c) maps the same strings for `dllm` and the app, so exposing the CLI's options cost nothing and helps bug reports. The defaults are the CLI's, so a user who never opens Settings sees no difference |
+| 3.7 About | Version, licenses, privacy link, report address | Version, the license (BSD-3-Clause), Third-party notices, Open logs folder, one privacy sentence (no telemetry; downloads are the only outbound requests) | Privacy URL and report address wait on the user (U2) |
+| 4.1 Landing | Download asks for confirmation; "..." per model with Show plan, Open folder, Delete; AVX2 check | Download starts on the click; finished downloads offer Use; the library rows have Use only; Refresh; "Already have models?" offers to add a folder on the first run. No AVX2 check at start: a CPU without AVX2/FMA fails the load (`CpuCapabilities`, an `UnsupportedModelException` with the CPU reason) | Kept for the Store pass; see [Not built](#not-built) |
+| 4.1 Catalog browser | "Runs here" and "Everything" | Family and download-size filters and "Everything (also models too slow here)"; the estimate shows the speculation figure in parentheses where the model drafts by default (bc4b3ca) | |
+| 4.4 Add from Hugging Face | The header fetch is the start of the download; a one-time "not reviewed" notice | The header is read separately (the few MiB `dllm pull` reads); split files are offered, grouped, since the engine loads them; non-catalog files say "Not from the DirectLLM catalog". No one-time notice | Reusing `RemoteModel.FromChoiceAsync` from `dllm pull` |
+| 4.5 Downloader, library | Files in the download folder; opened files and the library in `settings.json`; paused downloads listed again after a restart | Files under `<download folder>\<owner>\<repo>\`; the download folder and the **model folders** live in `%USERPROFILE%\DirectLLM\models.json`, shared with `dllm` (`ModelLocations`), plus `DLLM_MODEL_PATH`. Paused downloads are not listed after a restart; downloading the same model again resumes its `.part` file | One idea of the model folders for the CLI and the app (c8e631c); a packaged app's AppData is invisible to `dllm` |
+| 4.6, 5 Host and status | States include `Recovering`; indeterminate load bar until phase 11 | States `NoModel`, `Unloaded`, `Calibrating`, `Loading`, `Ready`, `Generating`, `Failed`; a determinate load bar from `EngineOptions.LoadProgress`; the status bar shows state, load line, placement, VRAM (button with the governor's report), RAM and speed | Device recovery happens inside the engine (`EngineFaultedException` when nothing builds), so the host needs no state for it |
+| 6.1 Tray | Five icon states including downloading; download percentage in the tooltip | A drawn "D" in four colours: grey (no model), blue (idle), green (loading or generating), red (error). Tooltip: model and state, server status, last speed. The menu is as designed, with up to 5 models | H.NotifyIcon.WinUI depends on the Windows App SDK 1.6 metapackage, which brings back the second `DirectML.dll` (7.1) |
+| 6.3 Notifications | Seven kinds with buttons | Toasts for a finished download, a loaded or failed model and the started server; none while the window is in front; each kind at most once per 10 s; the tray balloon as fallback. No governor, device-loss or port-in-use toasts, no buttons | The first three cover what happens while the window is hidden |
+| 7.2 Crash handling | `state.json` with a clean-exit marker | No marker. Instead a rolling `logs\app.log` (2 MiB, previous kept) and `logs\crash-*.log` (last five), handlers for unhandled and unobserved exceptions on every thread, and Open logs folder (f53cb44) | Logs say what happened; the marker only said that something did |
+| 7.6 Conversation files | OpenAI message fields | `{ schema, id, title, titleSet, created, updated, reasoning, messages: [{ role, content, images?, reasoning, thoughtSeconds, stats, error, model, time }] }` in `conversations\<id>.json`; images once each in `conversations\images\` (named by hash, pruned on delete) | The app stores what it shows (thinking time, stats, errors); the chat pipeline builds the prompt from it |
+| 7.7 Projects | Hosting references Server; the chat uses `Session.ChatAsync`, the server keeps `ThinkParser`, `ToolCallParser`, `GenerationRunner` | Server references Hosting (26cdd29: engine source, `LoadedModel`, `InferenceQueue` in Hosting, `HostedServer` in Server). Every chat turn (server, CLI, app) goes through Hosting's `ChatTurnBuilder` and `ChatRunner` (227c0cb); `Session.ChatAsync` is gone | One pipeline for prompt, reasoning, tool calls and stop strings; tool calls in the app now need no move |
+| 9 Scope | No attachments or images | Images: attach or paste up to 8 per message; Qwen3.5 and Qwen4 see them with an mmproj, which a catalog download fetches and an image question offers to download or choose | The engine had GPU vision; the app was the missing piece |
+
+### Not built
+
+Designed above and not built. The first three wait on the user (decisions U2 and U3 of [tech-debt assessment 3](../reviews/tech-debt-assessment-3.md#decisions-for-the-user)); the Store submission needs all of the first group.
+
+- **Waiting on the user:** the Store identity (publisher, package name; the manifest has `CN=DirectLLM Development`), the hosted privacy-policy URL, and the content-report address.
+- **For the Store submission:** Report content on answers (11.16), the AVX2/FMA check at start (10.4.1), notification activation entries in the manifest (it has none, so clicking a toast in the packaged app is untested), the generative-AI disclosure in the listing, a WACK run, the Store listing text, the `runFullTrust` justification.
+- **Smaller gaps:** the download confirmation (size, folder, free space after), Delete for downloaded models (and "Delete downloaded models…" in Settings), Show plan / Open folder on library rows, listing paused downloads after a restart, the one-time notice for models not from the catalog, the tool-call card, the governor, device-loss and port-in-use notifications and buttons in toasts, the download percentage in the tray tooltip.
+- **Later, as planned in section 9:** idle unload, the remote catalog refresh, tools in the app's chat.
 
 ## Decisions (2026-12-10)
 
@@ -182,6 +215,8 @@ A model that cannot be loaded (unsupported architecture, unreadable file) shows 
 
 ### 3.6 Reasoning effort
 
+> **As built:** one box in the input row with Think, Don't think and Think hard for every model ([As built](#as-built-2026-12-11)).
+
 A `ComboBox` in the header, stored per conversation.
 
 | Model | Choices | Maps to `ReasoningEffort` |
@@ -192,6 +227,8 @@ A `ComboBox` in the header, stored per conversation.
 Sampling follows the model card's preset for the chosen thinking mode. There are no sampling controls in v1.
 
 ### 3.7 Settings page
+
+> **As built:** four groups and About; the Model group also has device, CPU threads, speculative decoding and debug keys ([As built](#as-built-2026-12-11)). The paragraph after the sketch describes the code of 2026-12-10: options-review items 5 and 6 have landed, so context `auto|max|N` and both limits are in.
 
 One page, five groups. Changes to the first group take effect at the next load; if the model is loaded, the page shows "Apply and reload model".
 
@@ -508,6 +545,8 @@ The VRAM item turns amber while `MemoryStatus.Demoted` is true. In tray mode the
 
 ### 6.1 Menu
 
+> **As built:** this menu, from `TrayViewModel`; the icon has four states, not five ([As built](#as-built-2026-12-11)).
+
 ```
 +--------------------------------------+
 |  DirectLLM - Qwen3.5-9B (not loaded) |   (disabled header: model and state, or "No model")
@@ -685,6 +724,8 @@ Threading: all engine calls run off the UI thread. Generation runs on the queue'
 
 ### 7.3 Tray icon
 
+> **As built:** H.NotifyIcon's core package (2.4.1) with the native popup menu, behind `Platform.TrayIcon`; `H.NotifyIcon.WinUI` was dropped because it depends on the Windows App SDK 1.6 metapackage.
+
 | | H.NotifyIcon.WinUI | Win32 interop |
 |---|---|---|
 | What | `TaskbarIcon` XAML element over `Shell_NotifyIcon`, MIT, stable 2.4.1 | `Shell_NotifyIconW`, a hidden message window, `TrackPopupMenu` through P/Invoke |
@@ -720,6 +761,8 @@ WebView2 is rejected for v1: it adds a second process tree to an app whose point
 
 ### 7.6 Persistence
 
+> **As built:** no `state.json`; `logs\` holds `app.log` and crash records; conversation files have their own schema; the model folders are in `%USERPROFILE%\DirectLLM\models.json`, shared with `dllm` ([As built](#as-built-2026-12-11)).
+
 App data is under `%LOCALAPPDATA%\DirectLLM\`; models are in the download folder (section 4.5), `%USERPROFILE%\DirectLLM\models` by default:
 
 ```
@@ -747,6 +790,8 @@ App data is under `%LOCALAPPDATA%\DirectLLM\`; models are in the download folder
 - The package folder is read-only **[doc]**. The engine's shader cache already tolerates an unwritable location **[code]**; phase 0 checks that nothing else writes next to the exe.
 
 ### 7.7 Project layout
+
+> **As built:** the projects are as below, except that `DirectLLM.Server` references `DirectLLM.Hosting` (not the other way round), and the chat pipeline (`ChatTurnBuilder`, `ChatRunner`, the think and tool-call parsers) lives in Hosting and serves the server, the CLI and the app. `docs/design.md` has the current module map.
 
 ```
 src/
@@ -942,88 +987,66 @@ Other points:
 - **ARM64 and x86 packages.**
 - **Every mechanism option** of the engine (`--debug` keys, expert modes, GPU layers, threads, device choice).
 
-## 10. Phased plan
+## 10. History
 
-Each phase is one agent on one branch, leaves master building and passing tests, and ends with something a person can see. Phases 1 and 2 are CLI-only and useful on their own. Phases 0 to 8 give a usable chat app with downloads; 9 and 10 add the tray and the package.
+Built on 2026-12-10 and 11 in the phases this section used to plan, one branch each, in about this order. The commit is the phase's main one.
 
-| # | Branch | Scope | Visible result | Tests |
-|---|---|---|---|---|
-| 0 | `gui-skeleton` | `DirectLLM.App` (empty window with the app title), `DirectLLM.App.Core`, `DirectLLM.App.Tests`, added to the solution. Project settings of 7.1. Resolve the `DirectML.dll` conflict (component packages). `--smoke` flag: start, show the window, exit 0 after 2 s. Check `SelfContained` with the ASP.NET framework reference | `dotnet run --project src/DirectLLM.App` opens a window | Smoke launch in the test project; root `dotnet build` and `dotnet test` unchanged in result |
-| 1 | `models-pull` | `DirectLLM.Models`: Hugging Face client (file list, resolve, redirects, endpoint, token), downloader (`.part` and sidecar, range resume, SHA-256, disk-space check, pause and cancel, shard grouping), reference parsing (`owner/repo`, `:QUANT`, URLs), header-first validation of architecture and tensor types. `dllm pull` | `dllm pull Qwen/Qwen3-0.6B-GGUF:Q8_0` downloads, resumes after Ctrl+C, and verifies | Downloader against a local test HTTP server: resume, ignored range, expired redirect, wrong hash, wrong size, disk full, shards, token not sent to the redirect host. Reference parsing. Header validation with the tiny test GGUFs |
-| 2 | `models-recommend` | Catalog schema and loader, `dllm dev catalog` (inventory from a GGUF header), the first `catalog.json`, hardware survey (adapters, disk class, free space), `Recommender` (two picks, floor and comfort thresholds, safety factor, fit kinds), `dllm recommend`, `dllm pull <catalog-id>` | `dllm recommend` prints the survey, the two picks and the table for this PC | Recommender with synthetic hardware (16 GB + 32 GB, 8 GB + 16 GB, no GPU, HDD, nothing above the floor, both picks equal) and uncalibrated labelling; catalog validation; inventory round trip equals `ModelInventory.FromGguf` |
-| 3 | `gui-hosting` | `DirectLLM.Hosting`: `IEngineHost`, `EngineHost` with loading on demand, the job queue over the host, `PlanSummary`, `LoadSummary` (the CLI prints from them); `DirectLlmServer` on `IEngineSource`; `/health` and `/v1/models` without a loaded model | `dllm plan`, `dllm run` and `dllm serve` behave as before | Host state machine with a fake engine factory; server tests for unloaded, loading, `no_model` and load failure; existing CLI and server tests |
-| 4 | `gui-landing` | Landing screen: survey line, calibration before recommending, the two cards, starter line, catalog browser, "Add from Hugging Face", "Open a GGUF", downloads list with progress, pause, cancel, the library, Use and Load now, plan dialog; settings for folder, endpoint and token | Start the app, download the starter model in one click, load it | `LandingViewModel`, `DownloadsViewModel`, `CatalogBrowserViewModel` with a fake downloader and recommender; `SettingsStore` |
-| 5 | `gui-chat` | Input box, plain-text transcript, streaming through the queue, load on the first message, Stop, reasoning expander, per-message stats, measured speed recorded per model, error bars | A streamed conversation with one model | `ChatViewModel` with a fake host: send, load-then-stream, stop, error, reasoning split, UI batching |
-| 6 | `gui-conversations` | `ConversationStore`, the list (new, rename, delete, switch), titles, save after each message, Regenerate, reasoning-effort control, unclean-exit marker | Conversations survive a restart | Store round trip, atomic write, corrupt file skipped; list view model; regenerate |
-| 7 | `gui-markdown` | `MarkdownBlocks` in Core, `MarkdownView` and `CodeBlock` controls, copy buttons, link confirmation, the tool-call card | Formatted answers with code blocks | Block parser, including partial input while streaming; tool-call message mapping |
-| 8 | `gui-status-settings` | Memory items and flyout, governor `InfoBar`, device-loss handling, the rest of the settings page (context, port, key with DPAPI; limits when the engine has them) | VRAM/RAM figures update; settings apply | Status and settings view models; governor event formatter; key round trip |
-| 9 | `gui-tray` | H.NotifyIcon, the menu, hide-to-tray rules, single instance, `--tray`, server start/stop, Load now and Unload, model choice from the tray, notifications | The icon serves `curl http://127.0.0.1:8080/v1/models` with no window and nothing loaded; the first chat request loads the model | `TrayViewModel`; host test: chat turn and HTTP request interleave in FIFO order, and the first of them triggers one load (TestServer, tiny model) |
-| 10 | `gui-msix` | `Package.appxmanifest`, assets, startup task behind `IStartupRegistration`, notification activation entries, the release command as a script (`tools/pack-msix.ps1`), packaged smoke test: register the package layout, start it, call `/health` from outside, download the starter model, check file locations; WACK run; Store listing text with placeholders for publisher, privacy page and report address | An installable `.msix`; "Start at sign-in" works | The packaged smoke script (manual or a `Slow`-style gated test); manifest lint |
-| 12 | `gui-catalog` (rest of 4, 9 and 10) | Done (2026-12-11). **Browse all models** (`CatalogBrowserViewModel`): every catalog entry planned on this PC with its estimate, fit (tooltip: the plan's line and the short-context caveat), size and state (Use, Download, the download's progress, Resume, Retry); family and size filters; entries below the floor or without the disk space only with "Everything", greyed with the reason; Use closes the dialog before the plan dialog opens (WinUI shows one `ContentDialog` at a time). **Add from Hugging Face** (`AddModelViewModel` over `IModelService.ListRepositoryAsync` and `CheckAsync`): the references of `dllm pull`, the repository's GGUF models at its current commit (shards grouped, now that the engine loads split files), the chosen file's header read (`RemoteModel.FromChoiceAsync`, the few MiB `dllm pull` reads, not the start of the download as 4.4 planned), the architecture checked and an unsupported file refused before the download, the plan's estimate and fit; a catalog file downloads as its entry (pinned commit, mmproj), any other with "not from the DirectLLM catalog" (the one-time notice of 8.8, that DirectLLM has not reviewed such a model, is not done). **Notifications** (`NotificationsViewModel`, `Platform.Notifier`): `AppNotificationManager` toasts for a finished download, a loaded or failed model and the server started, none while the window is in front, each at most once per 10 s; unpackaged, `Register()` gives the exe an AppUserModelID under HKCU, so no package identity is needed; the tray balloon stays as the fallback (elevated, unsupported, registration failed, toast not shown). Not done from 6.3: the governor, device-loss and port-in-use notifications, and buttons in them. **MSIX**: `tools/pack-msix.ps1 -TestSign` signs with a self-signed certificate it creates once (kept as a `.pfx` and `.cer` in `artifacts\msix`, not left in any store); trusting the `.cer` in `LocalMachine\TrustedPeople` is the one administrator step (docs/reference.md). The catalog gained `qwen4-35b-a3b-q4_k_m-bartowski`, the dev machine's own Qwen4 file, identified by its SHA-256 |
-| 11 | `load-progress` | Engine: `IProgress<LoadProgress>` in the model builder; determinate progress bar | A percentage while loading | Engine unit test for monotonic progress |
-| later | `catalog-refresh`, `idle-unload` | The remote catalog refresh; unloading after an idle period | | |
-
-Order notes:
-
-- 0, 1 and 3 are independent and can run in parallel. 2 needs 1. 4 needs 0, 2 and 3.
-- 7 is independent of 6 and 8. 11 is independent of everything after 3.
-- 8's limits depend on options-review item 5.
-- 10 carries the riskiest checks (loopback from a packaged app, the packaged file locations, writing to the profile folder from the package). Pulling a throwaway version of its smoke test forward, right after phase 0, costs an hour and removes the risk early.
-- The recommender's thresholds and safety factor should be checked once against measured speeds of the seven test models on the dev machine. That needs the GPU to itself and belongs at the end of phase 2.
-
-### Phase status
-
-| # | Phase | Status |
+| Phase | Commit | What it added |
 |---|---|---|
-| 0 | `gui-skeleton` | Done (2026-12-11). Component packages instead of the metapackage: the output's `DirectML.dll` is Vortice's. `--smoke` and the smoke test; screenshots through `tools/AppShot` (Windows Graphics Capture). The `SelfContained` + ASP.NET check moves to phase 10, where the package is built |
-| 1 | `models-pull` | Done (`DirectLLM.Models`, `dllm pull`) |
-| 2 | `models-recommend` | Done (`dllm recommend`, the catalog) |
-| 3 | `gui-hosting` | Done (2026-12-11). `DirectLLM.Hosting`: `EngineHost` is the server's `IEngineSource` and owns the queue (`DirectLlmServer(source, queue, options)`; `InferenceQueue.Enqueue` ignores the capacity for the app's turns); a model change retires the old model and a job of its own disposes it after the running job. `PlanSummary` and `LoadSummary`; `dllm plan` and the load lines print from them. `AutoCalibration` moved from the CLI. `dllm serve` keeps its own sources |
-| 4a | `gui-load-plan` (first part of 4) | Done (2026-12-11). The header's model menu (the model in use, opened files, the library, Open a GGUF, Load now, Unload), the plan dialog (`PlanViewModel` over `EngineHost.PlanAsync`: Use, Load now, Cancel; a file that cannot be planned shows why), the status bar (state, load line, placement and memory), the model in use kept in `settings.json`. `--use`, `--load` and `--plan` for screenshots |
-| 4b | `gui-landing` (rest of 4) | Done (2026-12-11). `LandingViewModel` over `IModelService` (`ModelService`: `MachineSurvey`, `Recommender`, `LocalModels`, `Downloader`): the survey line, one or two recommendation cards (Download, or Use when on this PC), the starter line, the downloads list (progress, pause, resume, cancel deletes the `.part`, Use when done), the library of the models folder. Left for later: calibration before recommending (the first load calibrates; the screen says the speeds are rough until then), the catalog browser, "Add from Hugging Face", and the folder, endpoint and token settings (the endpoint is read from `settings.json`) |
-| 4c | (review fixes) | Done (2026-12-11). Model folders: the landing screen offers "Add a folder with models you already have" on the first run, says which folders it lists, and scans them with the download folder (`LocalModels.Scan`), so a catalog model found there is installed (Use, and preferred by the recommender over a download). Calibration before recommending: an uncalibrated PC is measured through the host's queue (`IEngineHost.CalibrateAsync`, the host's state is Calibrating and the status line shows the measurement's lines) before the cards show; if it fails, the cards say "rough est." with "Calibrate this PC" |
-| 5b | (review fixes) | Done (2026-12-11). Images in chat: an attach button and paste (a bitmap, or copied image files) put thumbnails above the input box (removable; at most 8, checked to decode); a message can be images alone; the store keeps them once each in `conversations\images\` (named by hash, pruned when a conversation is deleted) and every turn sends them again as `ChatMessage.User(image…, text)`. When the model can see images but has no mmproj next to it, `EngineHost` throws `ImageInputException` and the failed answer offers "Choose the mmproj file…": the file is checked (a `clip` GGUF projecting to the model's width), kept per model in the settings, the model unloaded and the answer retried. When the model is a catalog file (same name and size) whose entry pins an mmproj, the answer also offers "Download it (111 MiB)": the mmproj is fetched into the model's folder and used. Catalog downloads from the landing screen fetch the mmproj with the model. A text-only model says it cannot see images |
-| 5 | `gui-chat` | Done (2026-12-11). `ChatViewModel`: Send (Enter; Shift+Enter is a new line), the first message loads the model in use (the answer shows "Loading …", then "Reading the prompt…"), streaming in 30 ms batches, the thinking part in a collapsed expander ("Thought for N s"), Stop keeps what was written, Regenerate, per-answer stats, the measured speed kept per model, errors in an `InfoBar` under the answer, the reasoning effort (Think, Don't think, Think hard). Checked with Qwen3-0.6B on the GPU: the process loads `DirectML.dll` from the app folder (Vortice's), not a Windows App SDK copy. Plain text only (Markdown is phase 7) |
-| 6 | `gui-conversations` | Done (2026-12-11). `ConversationStore` (one JSON file per conversation in `conversations\`, atomic writes, a file that does not parse is skipped and kept), `SessionsViewModel`: the list newest first under Today, Yesterday and Earlier, New chat (saved with its first message), switch (a conversation keeps streaming while another is shown), rename and delete from the context menu, titles from the first message, the reasoning effort kept per conversation. Not done: the unclean-exit marker |
-| 7 | `gui-markdown` | Done (2026-12-11). `MarkdownBlocks` in Core (Markdig with pipe tables, strikethrough and autolinks, HTML off so raw HTML stays text) gives plain block records; `MarkdownView` turns them into a RichTextBlock per paragraph and heading, `CodeBlockView` (language, Copy, horizontal scrolling), lists, quotes, rules and tables. On every update it keeps the controls of the leading blocks whose source is unchanged, so a streaming answer rebuilds only its last block. Links open after a confirmation; a Copy button under each answer. Not done: the tool-call card (the chat sends no tools yet) |
-| 8 | `gui-status-settings` | Done (2026-12-11). Status bar: VRAM used/budget (a button with the governor's full report; a warning sign while something is demoted), RAM free, the decode speed (live while streaming, then the answer's), all read once a second off the UI thread while the window is visible; the governor's events (`Engine.MemoryEvent` through `IEngineHost.MemoryEvent`) as an `InfoBar` for 15 s, worded by `MemoryEventText`. Settings page: context, VRAM and RAM limits (applied at the next load through `IEngineHost.OptionsFor`, with "Reload the model now"), download folder, model folders, Hugging Face endpoint and token (DPAPI), Calibrate this PC, server start/stop, port, endpoint, API key (Generate, Copy, Clear; DPAPI), and the startup options. `HostedServer` runs the server over the host (127.0.0.1 only); the server's model id now follows the model in use. Not done: device-loss text in the transcript |
-| 9 | `gui-tray` | Done (2026-12-11). `TrayViewModel` (Core) builds the menu of 6.1 from the shell and the server and runs its items; `Platform.TrayIcon` shows it with H.NotifyIcon's core package (a native popup menu; H.NotifyIcon.WinUI depends on the Windows App SDK 1.6 metapackage, which conflicts with the component packages and brings back the ML package's `DirectML.dll`), with a drawn "D" icon coloured by state. Hide-to-tray on close while the server listens or a download runs, else quit; a first-time balloon. `--tray` starts without the window; single instance per data folder (`AppInstance.FindOrRegisterForKey` and `RedirectActivationToAsync`). Checked by hand: `--tray` with the server on answered `curl /health` ("unloaded") and `/v1/models` with no window, a chat completion loaded the model, a second launch exited and the first showed its window, closing it hid it. The FIFO chat-and-HTTP host test is `EngineHostTests.ChatTurnAndHttpRequestShareOneLoad` (Phase 3). Not done: the tray menu could not be captured (the native popup does not open from a background process without the foreground), app notifications through `AppNotificationManager` (balloons instead), the download percentage in the tooltip |
-| 10 | `gui-msix` | Partly done (2026-12-11). `Package.appxmanifest` (runFullTrust, a disabled `windows.startupTask`; startup activation starts in the tray), generated logos, `tools/pack-msix.ps1` (unsigned or signed with a given certificate; `-Register` for a developer-mode layout registration). Checked: the CLI builds a 105 MB unsigned `.msix` with self-contained .NET, ASP.NET Core and Vortice's `DirectML.dll`; the registered layout starts, its server answers an unpackaged `curl` on 127.0.0.1 (no loopback exemption needed for full trust), app data is redirected into the package's LocalCache; the package was removed afterwards. Not done: installing the `.msix` itself (needs a test certificate trusted by an administrator), turning Start at sign-in on in the packaged app (left off: nothing registered at sign-in on this machine), WACK, notification activation entries, the Store listing text |
-| 11 | `load-progress` | Done (2026-12-11). `EngineOptions.LoadProgress` (`IProgress<LoadProgress>`: stage, fraction, text) reports planning (2%), each layer built (5% to 90%), the GPU upload wait, the vision encoder and done; `LoadReporter` keeps the fraction monotonic across a GPU retry or a CPU fallback. `IEngineHost.LoadFraction` carries it to the status bar, a determinate bar while loading (the spinner only before the first report and while calibrating). Tests: `LoadProgressTests` (the clamp; Qwen3-0.6B on the CPU reports every layer in order, monotonic, ending at 1) and `LoadPercentTests` |
+| 0 Skeleton | `26a1600` | Unpackaged WinUI 3 window from the dotnet CLI on the Windows App SDK component packages (the output's `DirectML.dll` is the engine's), `--smoke`, `tools/AppShot` |
+| 1, 2 Models | `4dc674b` | `DirectLLM.Models`: the Hugging Face client and downloader (`dllm pull`), the catalog with reduced GGUF headers, the recommender (`dllm recommend`) |
+| 3 Hosting | `f8d9f8b` | `EngineHost`: the model in use loaded on demand, one queue for chat turns and the server, `PlanSummary`, `LoadSummary` |
+| 4a Load and plan | `e79d2b4` | The model menu, the plan dialog, the status bar |
+| 4b Landing | `74cbc73` | Survey line, recommendation cards, starter model, downloads, the library |
+| 5 Chat | `a316cad` | Streaming answers, load on the first message, thinking expander, Stop, Regenerate, reasoning effort |
+| 6 Conversations | `e9bfd44` | The session list and one JSON file per conversation |
+| 7 Markdown | `c906520` | `MarkdownBlocks` and `MarkdownView`, code blocks with Copy, link confirmation |
+| 8 Status and settings | `e6f445d` | Memory figures and governor events, the settings page |
+| 4c Folders, calibration | `74e4995` | Model folders, calibration before recommending |
+| 5b Images | `75772ae`, `6e85b9e` | Images in chat; the mmproj offered or downloaded |
+| 9 Tray | `2082fd9` | Tray icon and menu, hide to tray, `--tray`, single instance |
+| 10 MSIX | `325209b` | Manifest, startup task, `tools/pack-msix.ps1`; loopback from the registered package checked |
+| 11 Load progress | `9337caf` | `EngineOptions.LoadProgress` and a determinate bar |
+| 12 Catalog, Hub, notifications | `77ce07b` | Browse all models, Add from Hugging Face, app notifications, `pack-msix.ps1 -TestSign` |
+| Tech-debt waves 0-2 | `a365d00`, `f53cb44`, `ad271c8`, `c8e631c`, `227c0cb` | One version number, rolling logs and crash records, license and notices with About, `LoadSettings` and the shared model folders, the shared chat pipeline |
 
-Spike finding of phase 0: with the display off (power saving), the compositor does not compose a WinUI window's content, so the window captures as an empty white area with `PrintWindow`, a screen copy and Windows Graphics Capture alike. `AppShot` turns the display on before capturing.
+Spike finding of phase 0, still true: with the display off (power saving), the compositor does not compose a WinUI window's content, so it captures as an empty white area with `PrintWindow`, a screen copy and Windows Graphics Capture alike. `AppShot` (and `tools/app-screenshot.ps1`) turns the display on before capturing.
 
-![Phase 0](gui-screens/skeleton.png)
+### Screens
 
-![Phase 4a: the plan dialog](gui-screens/plan.png)
+Captured with `tools/app-screenshot.ps1` while the phases were built; the older ones predate later changes such as the settings page's device, threads, speculation and debug keys.
 
-![Phase 4a: Qwen3-0.6B loaded](gui-screens/loaded.png)
-
-![Phase 4b: the landing screen](gui-screens/landing.png)
-
-![Phase 4b: a paused download of the starter model](gui-screens/download-paused.png)
+![The landing screen](gui-screens/landing.png)
 
 ![The landing screen with D:\downloads as a model folder: the recommended model is already there (Use)](gui-screens/landing-folders.png)
 
-![Phase 5: a chat with Qwen3-0.6B, thinking collapsed](gui-screens/chat.png)
+![A paused download of the starter model](gui-screens/download-paused.png)
 
-![Phase 6: three conversations kept across restarts](gui-screens/conversations.png)
+![The plan dialog](gui-screens/plan.png)
 
-![Phase 7: a Markdown answer from Qwen3-0.6B with a code block, a table and a list](gui-screens/markdown.png)
+![Qwen3-0.6B loaded](gui-screens/loaded.png)
 
-![Phase 8: the settings page](gui-screens/settings.png)
+![A chat with Qwen3-0.6B, thinking collapsed](gui-screens/chat.png)
+
+![Three conversations kept across restarts](gui-screens/conversations.png)
+
+![A Markdown answer with a code block, a table and a list](gui-screens/markdown.png)
 
 ![An image question to Qwen3.5-0.8B with its mmproj](gui-screens/image-chat.png)
 
 ![The same question without the mmproj: the answer offers the catalog download or a file](gui-screens/image-no-mmproj.png)
 
-![Browse all models on the dev machine (D:\downloads as a model folder)](gui-screens/catalog.png)
+![Browse all models (D:\downloads as a model folder)](gui-screens/catalog.png)
 
 ![Add from Hugging Face: bartowski's Qwen4 repository, the Q4_K_M file checked and planned](gui-screens/add-model.png)
 
-Still to do, in the order of the phases above: Markdown answers (7), the status bar's memory figures and the settings page (8; the models folder, the Hugging Face endpoint and token, context, port), the tray and server mode (9), MSIX packaging with the `SelfContained` + ASP.NET check (10), and load progress (11). Left from 4 to 6: the unclean-exit marker.
+![The settings page (before the device, threads, speculation and debug keys)](gui-screens/settings.png)
 
-### Test strategy
+![Settings, About](gui-screens/about.png)
+
+## 11. Tests
+
+Built as planned, in `tests/DirectLLM.App.Tests` (view models over a fake host, the stores, the smoke launch) and the Models and Server tests.
 
 **Library tests for `DirectLLM.Models`** (in `tests/DirectLLM.Tests` or a project of their own, no GPU, no model, no internet): the downloader runs against an in-process HTTP server that can ignore ranges, expire redirects, cut connections and serve wrong bytes. The recommender runs on synthetic `HardwareInfo` and a small test catalog. One test per catalog release checks every entry's schema; a manual, gated test checks that every entry's repository, commit, size and hash still match the live API.
 
@@ -1051,18 +1074,18 @@ The first round of questions is answered; see [Decisions](#decisions-2026-12-10)
 2. **Where the catalog will be hosted** for the later remote refresh.
 3. **The thresholds**: 5 tok/s as the floor, 25 tok/s as comfortable, 0.8 as the safety factor. They are proposals.
 
-Unverified, with the phase that settles each:
+Unverified when this was written, with the phase that settles each (as built: settled items are struck through):
 
-4. **Loopback from the packaged app** (8.4). Documentation supports it for full-trust apps but one Microsoft page is worded broadly. Phase 10, or the early throwaway test.
-5. **`SelfContained` .NET with the ASP.NET Core framework reference inside the MSIX**, and the package size with the engine and Vortice. Phase 0.
-6. **Component packages instead of the Windows App SDK metapackage**, to remove the second `DirectML.dll`. Phase 0.
+4. ~~**Loopback from the packaged app**~~ Settled in phase 10: an unpackaged `curl` reached the registered package's server on 127.0.0.1 with no capability or exemption.
+5. ~~**`SelfContained` .NET with the ASP.NET Core framework reference inside the MSIX**~~ Settled in phase 10: it works; the package is about 105 MB.
+6. ~~**Component packages instead of the Windows App SDK metapackage**~~ Settled in phase 0: the app references `.WinUI`, `.Foundation`, `.Runtime` and `.DWrite`, and the output's `DirectML.dll` is the engine's.
 7. ~~**`ModelInventory` in the catalog**~~ Settled in phase 2: the catalog stores reduced GGUF headers instead, and the inventory and plan from them equal those from the file (section 4.4).
-8. **Estimate quality.** The planner has no attention term and is known to be off (40.9 estimated against about 50 measured for Qwen4). The safety factor, the labels and the measured figures of 4.3 contain the damage; they do not fix the estimate. A recommendation can still be wrong on hardware unlike the dev machine.
+8. **Estimate quality.** When this was written the planner had no attention term and was off (40.9 estimated against about 50 measured for Qwen4); it now estimates with the context half full and lands within 5% for Qwen4 on the dev machine (`ff435c6`). The safety factor, the labels and the measured figures of 4.3 contain the damage; they do not fix the estimate. A recommendation can still be wrong on hardware unlike the dev machine.
 9. **Disk class without elevation**, and what it reports for RAID, Storage Spaces, USB and network drives. Phase 2; unknown classes are treated as "SSD, rough".
 10. **Hugging Face behaviour**: rate limits for anonymous downloads, the response headers on mirrors, and gated-repository errors. Phase 1 codes against what was observed on one public repository.
 11. **Store review of a model downloader** (8.8): no policy forbids it as far as the policy text goes, but the reading is mine.
-12. **H.NotifyIcon 2.4.1 on Windows App SDK 2.7**, window-less start, and the native menu's checks and disabled items. Phase 9; the Win32 fallback is section 7.3.
-13. **The Windows App SDK file and folder picker API** and the startup-task activation kind as named in 8.5 and 8.6. Phases 4 and 10.
+12. ~~**H.NotifyIcon 2.4.1 on Windows App SDK 2.7**~~ Settled in phase 9 with the core `H.NotifyIcon` package (the WinUI one pulls the 1.6 metapackage): window-less start works, and the menu's checks and disabled items are set from `TrayViewModel`.
+13. ~~**The file and folder picker API** and the startup-task activation kind~~ Settled: the app uses the WinRT pickers with `InitializeWithWindow`, and `ExtendedActivationKind.StartupTask` starts it in the tray.
 14. **Store update of an always-running tray app** (8.6).
 15. **The IARC rating** the app receives, and whether reviewers accept the 11.16 position in 8.7.
 16. **`D3DKMTQueryStatistics` in a Store app** (8.3).

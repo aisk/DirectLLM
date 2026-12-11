@@ -1,5 +1,7 @@
 # RAM / SSD tiers review (fable, 2026-12-09)
 
+> **Status (2026-12-11):** 6 of 6 bugs fixed in 4508abf (unbuffered fallback race, in-flight aborts, orphaned Loading slots, exception-safe `Transformer.Dispose`, small-file SSD measurement, reader plan bound), with per-volume SSD calibration from the notes; the test gaps are covered by d70180e. The remaining notes (no `CancelIoEx`, unasserted threading rules) and the nits were not re-checked.
+
 Scope: commits 5603d01..f1451a7. No corruption or deadlock was found on normal paths. Lock order (reader `_queueLock` -> arena `_sync`) and dispose order are correct. The problems are on error and fallback paths.
 
 ## Bugs

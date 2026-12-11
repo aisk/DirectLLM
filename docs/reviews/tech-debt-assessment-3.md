@@ -1,5 +1,10 @@
 # Tech-debt assessment 3 (fable, 2026-12-11, master ff435c6)
 
+> **Status (2026-12-11):** waves 0, 1 and 2 are done except R4 and R5, which wait on the user (U5, U2/U3). Of the 53 items (H1-H9, E1-E14, T1-T12, D1-D9, R1-R9), 35 are done, 4 partial and 14 open.
+> - Done: the wave 0-2 items not listed below, R1 (BSD-3-Clause, d7202d7), and D4 and D7 (Status blocks on the research and review docs, the `docs/README.md` index, an as-built `gui-design.md` and the app user guide `docs/app.md`). T6 landed without a generated tiny mmproj.
+> - Partial: R4 (9bb1044 restores Vortice from a local feed packed from upstream 0d16289, so no sibling checkout is needed; pinning to an upstream NuGet release waits on U5). R5 (the About section with version, license and notices shipped in ad271c8; Store identity, privacy-policy URL and the content-report address wait on U2/U3, and the app has no Report content action yet). H6 (the engine half came with E6's typed errors, c33e419; the server still names `dllm serve --image-urls`, `--image-files` and `--mmproj` in `ImageInput.cs` and `OpenAiRequest.cs`). E10 (step 1, the consistency test, b3e0acc; the `QuantType` table waits for the next batch of types).
+> - Open: wave 3 (H7-H9, E11-E14, T10, T12, D5, D6, D8, D9) and R9 (an investigation, in no wave).
+
 Scope: what accumulated since assessment 2 (`97b560c..HEAD`: 120 commits, 422 files, +56K/-6.6K lines in `src`, `tests` and `tools`), and what a v0.1 and a Microsoft Store submission still need.
 
 Method: read-only. Nothing was built or run, so the warning count and test times are not measured here. Four parallel reads (hosts, engine, tests, docs) plus my own pass over the build, packaging and release files. I re-opened the code behind the top items; line numbers in `design.md`, `gui-design.md` and the research docs come from the docs read and were not all re-checked one by one. Claims marked *(inferred)* were not confirmed by running anything.
