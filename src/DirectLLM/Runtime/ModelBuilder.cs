@@ -588,7 +588,7 @@ public static partial class ModelBuilder
             }
             return mtp;
         }
-        catch (Exception e) when (e is NotSupportedException or InvalidDataException or KeyNotFoundException)
+        catch (Exception e) when (UnsupportedModelException.Describes(e))
         {
             projection?.Dispose();
             log($"warning: the MTP draft head is not supported ({e.Message}); speculative decoding is off");

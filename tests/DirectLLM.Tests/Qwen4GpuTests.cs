@@ -243,9 +243,10 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     {
         GpuGate.Require();
         TestModels.Require(TestModels.Qwen4Tiny);
-        var e = Assert.Throws<NotSupportedException>(() => Engine.Load(TestModels.Qwen4Tiny,
+        var e = Assert.Throws<UnsupportedModelException>(() => Engine.Load(TestModels.Qwen4Tiny,
             new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64 } }));
         Assert.Contains("is not a multiple of 32", e.Message, StringComparison.Ordinal);
+        Assert.Equal((UnsupportedModelReason.Feature, ComputeDevice.Gpu), (e.Reason, e.Device));
         using Engine auto = Engine.Load(TestModels.Qwen4Tiny,
             new EngineOptions { Context = 256, Device = ComputeDevice.Auto, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64 } });
         Assert.Equal(ComputeDevice.Cpu, auto.Backend);

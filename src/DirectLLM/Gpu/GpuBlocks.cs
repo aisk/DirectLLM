@@ -1,5 +1,6 @@
 using DirectLLM.Gguf;
 using DirectLLM.Model;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.Gpu;
 
@@ -157,11 +158,19 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
 
     public static void CheckSupported(GgufTensor t, int cols)
     {
-        if (Problem(t, cols) is { } problem)
+        if (Unsupported(t, cols) is { } problem)
         {
-            throw new NotSupportedException(problem);
+            throw problem;
         }
     }
+
+    /// <summary><see cref="Problem"/> as the exception a load throws: a type without GPU kernels, or a row length
+    /// they do not cover; null when the GPU holds the weight.</summary>
+    public static UnsupportedModelException? Unsupported(GgufTensor t, int cols) =>
+        Problem(t, cols) is { } problem
+            ? new UnsupportedModelException(GpuKernels.SupportsMatMul(StoredType(t.Type))
+                ? UnsupportedModelReason.Feature : UnsupportedModelReason.QuantType, problem) { Device = ComputeDevice.Gpu }
+            : null;
 
     /// <summary>Why the GPU matmul kernels cannot use <paramref name="t"/> with rows of <paramref name="cols"/>, or
     /// null when they can.</summary>

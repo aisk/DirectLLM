@@ -202,7 +202,7 @@ public sealed unsafe class ExpertStore : IDisposable
         if (options.Prefetch == PrefetchMode.Auto && options.SsdBandwidth <= 0)
         {
             _log("note: prefetch auto stays off: the SSD holding the model is not calibrated " +
-                 "(dllm calibrate -m <model> measures it; --debug ssd-prefetch=on forces it)");
+                 "(calibrating the model's drive measures it; the debug key ssd-prefetch=on forces it)");
         }
     }
 

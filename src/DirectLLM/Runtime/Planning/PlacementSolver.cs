@@ -125,7 +125,7 @@ public static partial class PlacementSolver
             dense += inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i];
         }
         return dense > hw.RamLimit
-            ? $"the dense weights read on the host ({dense >> 20} MiB) exceed --ram-limit ({hw.RamLimit >> 20} MiB); " +
+            ? $"the dense weights read on the host ({dense >> 20} MiB) exceed the RAM limit ({hw.RamLimit >> 20} MiB); " +
               "they go through the OS page cache, so the limit is not enforced for them"
             : null;
     }

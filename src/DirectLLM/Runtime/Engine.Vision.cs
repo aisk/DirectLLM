@@ -45,7 +45,8 @@ public sealed partial class Engine
         if (!template.SupportsImages)
         {
             return path is null ? null
-                : throw new NotSupportedException($"{config.Architecture} takes no image input (only Qwen3.5 and Qwen4 do)");
+                : throw new VisionUnavailableException(VisionUnavailableReason.TextOnlyModel,
+                    $"{config.Architecture} takes no image input (only Qwen3.5 and Qwen4 do)");
         }
         return path ?? FindMmproj(modelPath, config, log);
     }
@@ -86,7 +87,7 @@ public sealed partial class Engine
         if (vision.Config.ProjectionDim != Config.EmbeddingLength)
         {
             vision.Dispose();
-            throw new InvalidDataException(
+            throw new VisionUnavailableException(VisionUnavailableReason.InvalidMmproj,
                 $"{Path.GetFileName(path)} projects to {vision.Config.ProjectionDim}, the model's n_embd is {Config.EmbeddingLength}");
         }
         _vision = vision;
@@ -154,7 +155,7 @@ public sealed partial class Engine
         }
         if (fits.Count > 1)
         {
-            log($"vision: {fits.Count} mmproj files fit the model in {dir}; pass one with --mmproj");
+            log($"vision: {fits.Count} mmproj files fit the model in {dir}; none is loaded unless one is chosen");
             return null;
         }
         return fits.Count == 1 ? fits[0] : null;
@@ -174,10 +175,11 @@ public sealed partial class Engine
                 ids.AddRange(Tokenizer.Encode(s.Text, parseSpecial: s.IsTag));
                 continue;
             }
-            VisionModel vision = _vision ?? throw new NotSupportedException(
-                Template.SupportsImages
-                    ? "The model has no vision encoder: load its mmproj GGUF (--mmproj)"
-                    : $"{Config.Architecture} takes no image input");
+            VisionModel vision = _vision ?? throw (Template.SupportsImages
+                ? new VisionUnavailableException(VisionUnavailableReason.NeedsMmproj,
+                    "The model has no vision encoder: load its mmproj GGUF with it")
+                : new VisionUnavailableException(VisionUnavailableReason.TextOnlyModel,
+                    $"{Config.Architecture} takes no image input"));
             List<int> pad = Tokenizer.Encode(ChatTemplate.ImagePad, parseSpecial: true);
             if (pad.Count != 1)
             {

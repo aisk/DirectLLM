@@ -239,7 +239,7 @@ public sealed class Transformer : IDisposable
         }
         if (kv.Length + tokens.Length > kv.Capacity)
         {
-            throw new InvalidOperationException($"Context overflow: {kv.Length} + {tokens.Length} > {kv.Capacity}");
+            throw new Runtime.ContextOverflowException($"Context overflow: {kv.Length} + {tokens.Length} > {kv.Capacity}");
         }
     }
 

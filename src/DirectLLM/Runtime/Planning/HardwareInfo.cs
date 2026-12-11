@@ -153,7 +153,7 @@ public sealed record HardwareInfo
         string bound = VramBoundBy switch
         {
             VramBound.PhysicalFree => $"physically free - {VramMargin >> 20} MiB margin",
-            VramBound.Limit => $"--vram-limit {VramLimit / (double)(1UL << 30):F2} GiB",
+            VramBound.Limit => $"the VRAM limit of {VramLimit / (double)(1UL << 30):F2} GiB",
             _ => "the DXGI budget",
         };
         return $"VRAM budget {G(VramBudget)} (used {G(VramUsage)}){physical}; usable {G(UsableVram)}, bound by {bound}";

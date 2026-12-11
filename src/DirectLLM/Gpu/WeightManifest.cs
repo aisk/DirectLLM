@@ -1,5 +1,6 @@
 using DirectLLM.Gguf;
 using DirectLLM.Model;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.Gpu;
 
@@ -83,7 +84,7 @@ public sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Tenso
 
     /// <summary>Why the GPU cannot hold this weight as <see cref="Form"/> says, or null when it can (experts and
     /// host weights: always null).</summary>
-    public string? GpuProblem(GgufFile f)
+    public UnsupportedModelException? GpuProblem(GgufFile f)
     {
         switch (Form)
         {
@@ -91,7 +92,7 @@ public sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Tenso
                 foreach (string n in Tensors)
                 {
                     GgufTensor t = f.GetTensor(n);
-                    if (GpuWeight.Problem(t, checked((int)t.Ne(0))) is { } problem)
+                    if (GpuWeight.Unsupported(t, checked((int)t.Ne(0))) is { } problem)
                     {
                         return problem;
                     }
@@ -103,14 +104,16 @@ public sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Tenso
                     GgufTensor t = f.GetTensor(n);
                     if (t.Type != GgmlType.F32 || t.ElementCount != Length)
                     {
-                        return $"{t.Name}: expected F32[{Length}], got {t}";
+                        return new UnsupportedModelException(UnsupportedModelReason.Feature,
+                            $"{t.Name}: expected F32[{Length}], got {t}") { Device = ComputeDevice.Gpu };
                     }
                 }
                 return null;
             case WeightForm.WidenedF32:
             {
                 GgmlType type = f.GetTensor(Name).Type;
-                return Quant.Dequant.IsSupported(type) ? null : $"{Name}: type {type} cannot be read";
+                return Quant.Dequant.IsSupported(type) ? null
+                    : new UnsupportedModelException(UnsupportedModelReason.QuantType, $"{Name}: type {type} cannot be read");
             }
             default:
                 return null;
@@ -143,18 +146,26 @@ public sealed record BlockManifest(IReadOnlyList<WeightSpec> Weights, int Decode
     /// <summary>Whether the block has routed experts.</summary>
     public bool HasExperts => Weights.Any(w => w.Form == WeightForm.Experts);
 
-    /// <summary>Throws <see cref="NotSupportedException"/> when the GPU kernels do not cover the block.</summary>
+    /// <summary>Throws <see cref="UnsupportedModelException"/> (for the GPU) when the GPU kernels do not cover the
+    /// block.</summary>
     public void CheckGpu(GgufFile f)
     {
         foreach (Action check in ShapeChecks)
         {
-            check();
+            try
+            {
+                check();
+            }
+            catch (NotSupportedException e) when (e is not UnsupportedModelException)
+            {
+                throw new UnsupportedModelException(UnsupportedModelReason.Feature, e.Message, e) { Device = ComputeDevice.Gpu };
+            }
         }
         foreach (WeightSpec w in Weights)
         {
             if (w.GpuProblem(f) is { } problem)
             {
-                throw new NotSupportedException(problem);
+                throw problem;
             }
         }
     }
@@ -194,7 +205,7 @@ public sealed record MtpManifest(LayerManifest Layer, BlockManifest Head, ulong 
     /// <summary>The weight-arena requests in upload order.</summary>
     public IEnumerable<ulong> ArenaRequests => Layer.ArenaRequests.Concat(Head.ArenaRequests);
 
-    /// <summary>Throws <see cref="NotSupportedException"/> when the GPU kernels do not cover the head.</summary>
+    /// <summary>Throws <see cref="UnsupportedModelException"/> when the GPU kernels do not cover the head.</summary>
     public void CheckGpu(GgufFile f)
     {
         Layer.Attention.CheckGpu(f);
@@ -202,7 +213,7 @@ public sealed record MtpManifest(LayerManifest Layer, BlockManifest Head, ulong 
         Head.CheckGpu(f);
         if (ExpertProblem is { } problem)
         {
-            throw new NotSupportedException(problem);
+            throw new UnsupportedModelException(UnsupportedModelReason.QuantType, problem) { Device = ComputeDevice.Gpu };
         }
     }
 }

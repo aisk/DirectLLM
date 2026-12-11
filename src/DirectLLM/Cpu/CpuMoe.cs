@@ -2,6 +2,7 @@ using System.Runtime.Intrinsics;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
+using DirectLLM.Runtime;
 using DirectLLM.Storage;
 
 namespace DirectLLM.Cpu;
@@ -516,7 +517,8 @@ public sealed unsafe class CpuMoeBody : ICpuBody
         {
             if (!VecDot.HasDirect(t))
             {
-                throw new NotSupportedException($"{p}: expert weight type {t} is not supported on the CPU");
+                throw new UnsupportedModelException(UnsupportedModelReason.QuantType,
+                    $"{p}: expert weight type {t} is not supported on the CPU") { Device = ComputeDevice.Cpu };
             }
         }
         _compute = new CpuExpertCompute(backend);

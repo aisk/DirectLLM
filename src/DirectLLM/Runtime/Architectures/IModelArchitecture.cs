@@ -175,7 +175,7 @@ public sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockMan
         {
             return arch.DescribeMtp(f, c);
         }
-        catch (Exception e) when (e is NotSupportedException or InvalidDataException or KeyNotFoundException)
+        catch (Exception e) when (UnsupportedModelException.Describes(e))
         {
             return null;
         }
@@ -193,7 +193,7 @@ public sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockMan
             m.CheckGpu(f);
             return true;
         }
-        catch (Exception e) when (e is NotSupportedException or InvalidDataException or KeyNotFoundException)
+        catch (Exception e) when (UnsupportedModelException.Describes(e))
         {
             return false;
         }
@@ -207,7 +207,7 @@ public sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockMan
         return withHead ? r.Concat(Head.ArenaRequests) : r;
     }
 
-    /// <summary>Throws <see cref="NotSupportedException"/> when a weight or shape of the first
+    /// <summary>Throws <see cref="UnsupportedModelException"/> when a weight or shape of the first
     /// <paramref name="gpuLayers"/> layers, or of the head when <paramref name="headOnGpu"/>, has no GPU kernel.</summary>
     public void CheckGpu(GgufFile f, int gpuLayers, bool headOnGpu)
     {
@@ -247,11 +247,11 @@ public static class ModelArchitectures
     /// <summary>Every supported <c>general.architecture</c> value.</summary>
     public static IReadOnlyList<string> SupportedNames { get; } = All.SelectMany(a => a.GgufNames).ToArray();
 
-    /// <summary>The family of a <c>general.architecture</c> value; throws <see cref="NotSupportedException"/> for an
+    /// <summary>The family of a <c>general.architecture</c> value; throws <see cref="UnsupportedModelException"/> for an
     /// unsupported one.</summary>
     public static IModelArchitecture For(string ggufName) =>
         All.FirstOrDefault(a => a.GgufNames.Contains(ggufName))
-        ?? throw new NotSupportedException(
+        ?? throw new UnsupportedModelException(UnsupportedModelReason.Architecture,
             $"Architecture '{ggufName}' is not supported (supported: {string.Join(", ", SupportedNames)})");
 
     /// <summary>The family of a config read by <see cref="ReadConfig"/>.</summary>
