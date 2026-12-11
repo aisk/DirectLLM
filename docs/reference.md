@@ -448,10 +448,11 @@ Arguments for tests and screenshots (none is for users):
 ```csharp
 using var engine = Engine.Load(@"d:\downloads\Qwen3-8B-Q4_K_M.gguf", new EngineOptions { Context = 8192, VramLimit = 6L << 30 });
 using var session = engine.CreateSession();
-await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
+await foreach (var piece in session.GenerateAsync(session.BuildChatPrompt(messages, ReasoningEffort.Off), SamplingOptions.Qwen3NoThinking,
+                   new GenerationOptions { RenderSpecial = false }))
     Console.Write(piece.Text);
 ```
-Images: with an mmproj (`EngineOptions.Mmproj`, or found beside the model; `engine.Vision` is null without one), a message takes image parts: `ChatMessage.User(ImageData.Load("photo.png"), "What is in it?")` or `ChatMessage.FromParts(role, parts)` with `ChatPart.FromText` / `ChatPart.FromImage` (namespace `DirectLLM.Vision` for `ImageData`: `Load`, `Decode(bytes)`, `FromRgb`). `Session.ChatAsync` and `Session.BuildChatPrompt` handle them; `engine.TokenizePrompt(segments)` gives the `Prompt` (ids plus image spans) that `Session.Generate` takes. `EngineOptions.ImageTokens` (`ImageTokenLimits`) sets the tokens per image.
+Images: with an mmproj (`EngineOptions.Mmproj`, or found beside the model; `engine.Vision` is null without one), a message takes image parts: `ChatMessage.User(ImageData.Load("photo.png"), "What is in it?")` or `ChatMessage.FromParts(role, parts)` with `ChatPart.FromText` / `ChatPart.FromImage` (namespace `DirectLLM.Vision` for `ImageData`: `Load`, `Decode(bytes)`, `FromRgb`). `Session.BuildChatPrompt` handles them; `engine.TokenizePrompt(segments)` gives the `Prompt` (ids plus image spans) that `Session.Generate` takes. `EngineOptions.ImageTokens` (`ImageTokenLimits`) sets the tokens per image.
 
 Structured output: `new GenerationOptions { Grammar = Grammar.FromJsonSchema(schemaJson) }` (or `Grammar.JsonObject`) constrains the answer of `Session.Generate` (namespace `DirectLLM.Runtime.Constraints`); `session.LastConstraint` has the mask statistics.
 

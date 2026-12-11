@@ -666,9 +666,10 @@ public abstract class EndToEndTestsBase(EngineFixtureBase fixture, Xunit.Abstrac
     {
         Engine engine = fixture.Require();
         using Session s = engine.CreateSession();
-        var options = new ChatOptions { ReasoningEffort = ReasoningEffort.Off, Generation = new GenerationOptions { MaxTokens = 64, RenderSpecial = false } };
+        var options = new GenerationOptions { MaxTokens = 64, RenderSpecial = false };
+        Model.Prompt Chat(string text) => s.BuildChatPrompt([Tokenizer.ChatMessage.User(text)], ReasoningEffort.Off);
         string reply = "";
-        await foreach (TokenPiece p in s.ChatAsync([Tokenizer.ChatMessage.User("Reply with just the word: yes")], SamplingOptions.Greedy, options))
+        await foreach (TokenPiece p in s.GenerateAsync(Chat("Reply with just the word: yes"), SamplingOptions.Greedy, options))
         {
             reply += p.Text;
         }
@@ -681,7 +682,7 @@ public abstract class EndToEndTestsBase(EngineFixtureBase fixture, Xunit.Abstrac
         int n = 0;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
         {
-            await foreach (TokenPiece p in s.ChatAsync([Tokenizer.ChatMessage.User("Write a long story.")], SamplingOptions.Greedy, options, cts.Token))
+            await foreach (TokenPiece p in s.GenerateAsync(Chat("Write a long story."), SamplingOptions.Greedy, options, cts.Token))
             {
                 if (++n == 3)
                 {

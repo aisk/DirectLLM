@@ -576,15 +576,6 @@ public sealed partial class Session : IDisposable
         }
     }
 
-    /// <summary>Renders messages with the ChatML template and generates the assistant reply.</summary>
-    public IAsyncEnumerable<TokenPiece> ChatAsync(IEnumerable<ChatMessage> messages, SamplingOptions sampling,
-        ChatOptions? options = null, CancellationToken ct = default)
-    {
-        options ??= new ChatOptions();
-        Prompt prompt = BuildChatPrompt(messages, options.ReasoningEffort);
-        return GenerateAsync(prompt, sampling, options.Generation, ct);
-    }
-
     /// <summary>The prompt of a chat with the engine's template: the template's tags as special tokens, the message
     /// contents as plain text, each image as its tokens (<see cref="Engine.TokenizePrompt"/>).
     /// <paramref name="reasoningEffort"/>: thinking off, or on at the default or a given effort (effort levels are
@@ -613,10 +604,3 @@ public sealed partial class Session : IDisposable
     }
 }
 
-public sealed record ChatOptions
-{
-    /// <summary>Thinking off, or on at the model's default or a given effort.</summary>
-    public ReasoningEffort ReasoningEffort { get; init; }
-
-    public GenerationOptions Generation { get; init; } = new() { RenderSpecial = false };
-}

@@ -113,7 +113,8 @@ using DirectLLM.Tokenizer;
 using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { Context = 8192 });
 using var session = engine.CreateSession();
 ChatMessage[] messages = [ChatMessage.User("Hello")];
-await foreach (var piece in session.ChatAsync(messages, SamplingOptions.Qwen3NoThinking, new ChatOptions { ReasoningEffort = ReasoningEffort.Off }))
+await foreach (var piece in session.GenerateAsync(session.BuildChatPrompt(messages, ReasoningEffort.Off), SamplingOptions.Qwen3NoThinking,
+                   new GenerationOptions { RenderSpecial = false }))
     Console.Write(piece.Text);
 ```
 
