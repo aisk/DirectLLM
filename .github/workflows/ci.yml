@@ -1,0 +1,75 @@
+# Build and the tests that need no GPU and no model (docs/reference.md, "Tests").
+#
+# Hosted runners have no hardware D3D12 adapter. GpuGate skips the GPU tests on a software adapter (WARP) anyway;
+# DLLM_NO_GPU=1 makes that explicit. DLLM_MODELS_DIR points at an empty folder, so every model test skips with its
+# reason. The tiny Qwen4 models are not generated here: tools/gen-test-models.ps1 needs a llama.cpp checkout with
+# qwen4exp plus torch and transformers, and writes about 900 MB.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # Microsoft.AI.DirectML alone is about 200 MB. The key covers every package reference and the local Vortice feed.
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'Directory.Build.props', 'nuget.config', 'packages/*.nupkg') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Restore
+        run: dotnet restore DirectLLM.slnx
+
+      # The whole solution: engine, CLI, server, the WinUI app (unpackaged), tests and tools. Warnings are errors.
+      - name: Build
+        run: dotnet build DirectLLM.slnx -c Release --no-restore
+
+      - name: Test
+        shell: pwsh
+        env:
+          DLLM_NO_GPU: "1"
+        run: |
+          $models = Join-Path $env:RUNNER_TEMP 'no-models'
+          New-Item -ItemType Directory -Force $models | Out-Null
+          $env:DLLM_MODELS_DIR = $models
+          dotnet test DirectLLM.slnx -c Release --no-build `
+            --filter "Category!=Slow&Category!=Network" `
+            --logger trx --results-directory test-results `
+            --blame-hang-timeout 5m
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results
+          path: test-results
+          retention-days: 14
+          if-no-files-found: warn
