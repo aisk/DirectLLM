@@ -82,12 +82,14 @@ internal static unsafe class CpuBlockUtil
     }
 }
 
-/// <summary>x += Wo · attention(rope(qk_norm(Wq,Wk,Wv · rms(x)))) on the CPU, with the layer's KV cache in host memory.</summary>
+/// <summary>x += Wo · attention(rope(qk_norm(Wq,Wk,Wv · rms(x)))) on the CPU, with the layer's KV cache in host memory.
+/// The config's <see cref="AttentionStyle"/> picks the variant: QK norm or none, projection biases, NEOX or
+/// interleaved RoPE, a query scale.</summary>
 public sealed unsafe class CpuAttnBlock : IAttentionBlock
 {
     private readonly CpuBackend _b;
     private readonly WeightRef _wq, _wk, _wv, _wo;
-    private readonly float* _attnNorm, _qNorm, _kNorm;
+    private readonly float* _attnNorm, _qNorm, _kNorm, _qBias, _kBias, _vBias;
 
     public int Layer { get; }
     public BlockKind Kind => BlockKind.Attention;
@@ -100,8 +102,17 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         ModelConfig c = backend.Config;
         string p = $"blk.{layer}.";
         _attnNorm = CpuBlockUtil.F32Vector(f, p + "attn_norm.weight", c.EmbeddingLength);
-        _qNorm = CpuBlockUtil.F32Vector(f, p + "attn_q_norm.weight", c.HeadDim);
-        _kNorm = CpuBlockUtil.F32Vector(f, p + "attn_k_norm.weight", c.HeadDim);
+        if (c.Attention.QkNorm)
+        {
+            _qNorm = CpuBlockUtil.F32Vector(f, p + "attn_q_norm.weight", c.HeadDim);
+            _kNorm = CpuBlockUtil.F32Vector(f, p + "attn_k_norm.weight", c.HeadDim);
+        }
+        if (c.Attention.Bias)
+        {
+            _qBias = CpuBlockUtil.F32Vector(f, p + "attn_q.bias", c.QDim);
+            _kBias = CpuBlockUtil.F32Vector(f, p + "attn_k.bias", c.KvDim);
+            _vBias = CpuBlockUtil.F32Vector(f, p + "attn_v.bias", c.KvDim);
+        }
         _wq = CpuBlockUtil.Weight(f, p + "attn_q.weight");
         _wk = CpuBlockUtil.Weight(f, p + "attn_k.weight");
         _wv = CpuBlockUtil.Weight(f, p + "attn_v.weight");
@@ -154,7 +165,15 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
         CpuProfiler.Stop("attn.qkv", t0);
         t0 = CpuProfiler.Start();
 
-        float* qNorm = _qNorm, kNorm = _kNorm;
+        float* qNorm = _qNorm, kNorm = _kNorm, qBias = _qBias, kBias = _kBias;
+        AttentionStyle style = c.Attention;
+        if (_vBias is not null)
+        {
+            for (int t = 0; t < n; t++)
+            {
+                CpuOps.Add(v + (long)t * kvDim, _vBias, kvDim);
+            }
+        }
         pool.For(n * (nHead + nKv), (s, e) =>
         {
             for (int i = s; i < e; i++)
@@ -162,9 +181,28 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
                 int t = i / (nHead + nKv);
                 int h = i % (nHead + nKv);
                 float* r = rope + (long)t * hd;
-                float* head = h < nHead ? q + (long)t * qDim + h * hd : k + (long)t * kvDim + (h - nHead) * hd;
-                CpuOps.RmsNorm(head, h < nHead ? qNorm : kNorm, head, hd, eps);
-                CpuOps.RopeNeox(head, r, hd);
+                bool isQ = h < nHead;
+                float* head = isQ ? q + (long)t * qDim + h * hd : k + (long)t * kvDim + (h - nHead) * hd;
+                if (qBias is not null)
+                {
+                    CpuOps.Add(head, isQ ? qBias + h * hd : kBias + (h - nHead) * hd, hd);
+                }
+                if (style.QkNorm)
+                {
+                    CpuOps.RmsNorm(head, isQ ? qNorm : kNorm, head, hd, eps);
+                }
+                if (style.Interleaved)
+                {
+                    CpuOps.RopeInterleaved(head, r, hd);
+                }
+                else
+                {
+                    CpuOps.RopeNeox(head, r, hd);
+                }
+                if (isQ && style.QueryScale != 1f)
+                {
+                    CpuOps.Scale(head, style.QueryScale, hd);
+                }
             }
         });
 

@@ -313,7 +313,8 @@ internal static class OpenAiRequest
     /// tool_choice, the forced opening of a call.</summary>
     private static ToolOutput MakeToolOutput(bool parallel, ChatTemplateKind kind, List<JsonNode> tools, ToolChoice choice, BpeTokenizer tok)
     {
-        ToolCallSyntax syntax = kind == ChatTemplateKind.Qwen3 ? ToolCallSyntax.Json : ToolCallSyntax.Xml;
+        ToolCallSyntax syntax = ToolCallParser.SyntaxFor(kind)
+            ?? throw ApiException.BadRequest($"Tool calls are not supported for the {kind} chat template", "tools");
         string? forced = choice.Mode switch
         {
             ToolChoiceMode.Required => "\n",
@@ -321,7 +322,13 @@ internal static class OpenAiRequest
             ToolChoiceMode.Named => $"\n{{\"name\": \"{choice.Name}\", \"arguments\": ",
             _ => null,
         };
-        string afterThink = kind == ChatTemplateKind.Qwen4 ? "" : "\n\n";
+        // What the template puts between a closed think block and the calls.
+        string afterThink = kind switch
+        {
+            ChatTemplateKind.Qwen4 => "",
+            ChatTemplateKind.Granite => "\n",
+            _ => "\n\n",
+        };
         return new ToolOutput
         {
             Syntax = syntax,

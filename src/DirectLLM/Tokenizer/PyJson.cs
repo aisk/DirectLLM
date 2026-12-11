@@ -13,9 +13,22 @@ public static class PyJson
     public static string Dumps(JsonNode? node)
     {
         var sb = new StringBuilder();
-        Write(sb, node);
+        Write(sb, node, 0, 0);
         return sb.ToString();
     }
+
+    /// <summary><c>json.dumps(x, ensure_ascii=False, indent=<paramref name="indent"/>)</c>: each member and element
+    /// on its own line, indented by level, with "," between them and ": " after keys; empty containers stay
+    /// <c>{}</c> and <c>[]</c> (the Llama 3 template's <c>tojson(indent=4)</c>).</summary>
+    public static string Dumps(JsonNode? node, int indent)
+    {
+        var sb = new StringBuilder();
+        Write(sb, node, indent, 0);
+        return sb.ToString();
+    }
+
+    private static void NewLine(StringBuilder sb, int indent, int level) =>
+        sb.Append('\n').Append(' ', indent * level);
 
     /// <summary>Python's <c>str(x)</c> of a JSON value (the Qwen3.5 template's <c>| string</c>): strings as they are,
     /// True / False / None, numbers as written; objects and arrays never reach it (the template uses tojson).</summary>
@@ -28,7 +41,7 @@ public static class PyJson
         _ => Dumps(node),
     };
 
-    private static void Write(StringBuilder sb, JsonNode? node)
+    private static void Write(StringBuilder sb, JsonNode? node, int indent, int level)
     {
         switch (node)
         {
@@ -42,12 +55,20 @@ public static class PyJson
                 {
                     if (!first)
                     {
-                        sb.Append(", ");
+                        sb.Append(indent > 0 ? "," : ", ");
+                    }
+                    if (indent > 0)
+                    {
+                        NewLine(sb, indent, level + 1);
                     }
                     first = false;
                     WriteString(sb, kv.Key);
                     sb.Append(": ");
-                    Write(sb, kv.Value);
+                    Write(sb, kv.Value, indent, level + 1);
+                }
+                if (indent > 0 && o.Count > 0)
+                {
+                    NewLine(sb, indent, level);
                 }
                 sb.Append('}');
                 break;
@@ -57,9 +78,17 @@ public static class PyJson
                 {
                     if (i > 0)
                     {
-                        sb.Append(", ");
+                        sb.Append(indent > 0 ? "," : ", ");
                     }
-                    Write(sb, a[i]);
+                    if (indent > 0)
+                    {
+                        NewLine(sb, indent, level + 1);
+                    }
+                    Write(sb, a[i], indent, level + 1);
+                }
+                if (indent > 0 && a.Count > 0)
+                {
+                    NewLine(sb, indent, level);
                 }
                 sb.Append(']');
                 break;

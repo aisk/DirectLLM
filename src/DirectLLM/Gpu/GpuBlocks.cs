@@ -259,12 +259,16 @@ public sealed class GpuKvLayer : IKvLayer
 }
 
 /// <summary>x += Wo · attention(rope(qk_norm(Wq,Wk,Wv · rms(x)))) on the GPU, with the layer's KV cache in VRAM.
-/// Records only; the hidden state stays on the GPU.</summary>
+/// Records only; the hidden state stays on the GPU. The config's <see cref="AttentionStyle"/> picks the variant of
+/// the prologue (qk_norm_rope's defines).</summary>
 public sealed class GpuAttnBlock : IAttentionBlock
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _attnNorm, _qkNorm;
     private readonly GpuWeight _wq, _wk, _wv, _wo;
+
+    /// <summary>The projection biases: q [q_dim] and k | v [2][kv_dim]; null without them.</summary>
+    private readonly (GpuBufferRange Q, GpuBufferRange Kv)? _bias;
 
     /// <summary>q|k (and v when it has their type) stacked by rows (<see cref="StackedParts"/>): a one-token step
     /// projects them in one matvec into <see cref="ScratchNames.Qkvz"/>, each row as before; other batches use the
@@ -284,7 +288,15 @@ public sealed class GpuAttnBlock : IAttentionBlock
         CheckShapes(c);
         string p = $"blk.{layer}.";
         _attnNorm = backend.UploadVectors(f, p + "attn_norm", c.EmbeddingLength, p + "attn_norm.weight");
-        _qkNorm = backend.UploadVectors(f, p + "attn_qk_norm", c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight");
+        // Without QK norm the kernel does not read the norms, but the binding needs a buffer: the attention norm.
+        _qkNorm = c.Attention.QkNorm
+            ? backend.UploadVectors(f, p + "attn_qk_norm", c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight")
+            : _attnNorm;
+        if (c.Attention.Bias)
+        {
+            _bias = (backend.UploadVectors(f, p + "attn_q_bias", c.QDim, p + "attn_q.bias"),
+                backend.UploadVectors(f, p + "attn_kv_bias", c.KvDim, p + "attn_k.bias", p + "attn_v.bias"));
+        }
         int parts = StackedParts(f, c, p);
         if (parts > 0)
         {
@@ -342,10 +354,17 @@ public sealed class GpuAttnBlock : IAttentionBlock
             2 => [WeightSpec.StackedMatrix(f, p + "attn_q.weight", p + "attn_k.weight"), WeightSpec.Matrix(f, p + "attn_v.weight")],
             _ => [WeightSpec.Matrix(f, p + "attn_q.weight"), WeightSpec.Matrix(f, p + "attn_k.weight"), WeightSpec.Matrix(f, p + "attn_v.weight")],
         };
+        WeightSpec[] qkNorm = c.Attention.QkNorm
+            ? [WeightSpec.Vectors(c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight")]
+            : [];
+        WeightSpec[] bias = c.Attention.Bias
+            ? [WeightSpec.Vectors(c.QDim, p + "attn_q.bias"), WeightSpec.Vectors(c.KvDim, p + "attn_k.bias", p + "attn_v.bias")]
+            : [];
         return BlockManifest.Of(8 - (parts > 0 ? parts - 1 : 0),
         [
             WeightSpec.Vectors(c.EmbeddingLength, p + "attn_norm.weight"),
-            WeightSpec.Vectors(c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight"),
+            .. qkNorm,
+            .. bias,
             .. qkv,
             WeightSpec.Matrix(f, p + "attn_output.weight"),
         ], () => CheckShapes(c)).As(WeightRole.Attention);
@@ -390,7 +409,7 @@ public sealed class GpuAttnBlock : IAttentionBlock
         }
         else
         {
-            Record(_b, _attnNorm, _qkNorm, _wq, _wk, _wv, _wo, kv.K, kv.V, kv.Capacity, n, pos0);
+            Record(_b, _attnNorm, _qkNorm, _wq, _wk, _wv, _wo, kv.K, kv.V, kv.Capacity, n, pos0, _bias);
         }
         hidden.MarkOnDevice(_b);
     }
@@ -412,7 +431,8 @@ public sealed class GpuAttnBlock : IAttentionBlock
             v = b.V;
         }
         k.QkNormRope(b.Q, qkv.Slice((ulong)c.QDim * 4), v, _qkNorm, b.RopeTable(kv.Capacity), kv.K, kv.V, 1, pos0,
-            c.HeadCount, c.HeadCountKv, c.HeadDim, c.RmsEps, b.Attention.RoundsQuery(1), qIn: qkv);
+            c.HeadCount, c.HeadCountKv, c.HeadDim, c.RmsEps, b.Attention.RoundsQuery(1), qIn: qkv, style: c.Attention,
+            bias: _bias);
         k.Attention(b.Q, kv.K, kv.V, b.Att, b.Partials, b.AttentionSlots, 1, pos0, c.HeadCount, c.HeadCountKv,
             c.HeadDim);
         _wo.MatMul(k, b.Att, 1, b.Hidden, accumulate: true);
@@ -423,7 +443,7 @@ public sealed class GpuAttnBlock : IAttentionBlock
     /// used by <see cref="GpuLayerStream"/>, whose weights and KV are streamed in).</summary>
     internal static void Record(GpuBackend b, GpuBufferRange attnNorm, GpuBufferRange qkNorm, in GpuWeight wq,
         in GpuWeight wk, in GpuWeight wv, in GpuWeight wo, GpuBufferRange kCache, GpuBufferRange vCache,
-        int kvCapacity, int n, int pos0)
+        int kvCapacity, int n, int pos0, (GpuBufferRange Q, GpuBufferRange Kv)? bias = null)
     {
         ModelConfig c = b.Config;
         GpuKernels k = b.Kernels;
@@ -432,7 +452,7 @@ public sealed class GpuAttnBlock : IAttentionBlock
         wk.MatMul(k, b.Norm, n, b.K);
         wv.MatMul(k, b.Norm, n, b.V);
         k.QkNormRope(b.Q, b.K, b.V, qkNorm, b.RopeTable(kvCapacity), kCache, vCache, n, pos0, c.HeadCount,
-            c.HeadCountKv, c.HeadDim, c.RmsEps, b.Attention.RoundsQuery(n));
+            c.HeadCountKv, c.HeadDim, c.RmsEps, b.Attention.RoundsQuery(n), style: c.Attention, bias: bias);
         k.Attention(b.Q, kCache, vCache, b.Att, b.Partials, b.AttentionSlots, n, pos0, c.HeadCount, c.HeadCountKv,
             c.HeadDim);
         wo.MatMul(k, b.Att, n, b.Hidden, accumulate: true);

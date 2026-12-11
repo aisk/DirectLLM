@@ -80,6 +80,16 @@ public sealed class ToolCallParser
 {
     public const string OpenTag = "<tool_call>";
     public const string CloseTag = "</tool_call>";
+
+    /// <summary>The call syntax of a chat template: Hermes JSON for Qwen3 and Qwen2.5, Qwen3-Coder XML for Qwen3.5,
+    /// Qwen4 and Granite; null for Llama 3, whose bare-JSON calls the parser does not read.</summary>
+    public static ToolCallSyntax? SyntaxFor(DirectLLM.Tokenizer.ChatTemplateKind kind) => kind switch
+    {
+        DirectLLM.Tokenizer.ChatTemplateKind.Qwen3 or DirectLLM.Tokenizer.ChatTemplateKind.Qwen25 => ToolCallSyntax.Json,
+        DirectLLM.Tokenizer.ChatTemplateKind.Llama3 => null,
+        _ => ToolCallSyntax.Xml,
+    };
+
     private const string FunctionOpen = "<function=";
     private const string FunctionClose = "</function>";
     private const string ParamOpen = "<parameter=";

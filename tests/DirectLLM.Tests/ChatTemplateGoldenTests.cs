@@ -44,12 +44,18 @@ public class ChatTemplateGoldenTests
         {
             "qwen3" => ChatTemplateKind.Qwen3,
             "qwen35" => ChatTemplateKind.Qwen35,
+            "qwen25" => ChatTemplateKind.Qwen25,
+            "llama3" => ChatTemplateKind.Llama3,
+            "granite" => ChatTemplateKind.Granite,
             _ => ChatTemplateKind.Qwen4,
         };
         JsonNode o = c["options"]!;
         var options = new ChatTemplateOptions
         {
             Kind = kind,
+            Date = o["date_string"] is JsonNode date
+                ? DateOnly.ParseExact((string)date!, "dd MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)
+                : null,
             AddGenerationPrompt = (bool)o["add_generation_prompt"]!,
             EnableThinking = (bool)o["enable_thinking"]!,
             ReasoningEffort = (string?)o["reasoning_effort"],

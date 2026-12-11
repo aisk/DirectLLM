@@ -431,6 +431,11 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
 
         public static LayerLayout? TryCreate(GgufFile f, ModelConfig c, int layer)
         {
+            if (!c.Attention.IsQwen3)
+            {
+                // The stream records Qwen3's prologue only (no biases, QK norm, NEOX RoPE).
+                return null;
+            }
             string p = $"blk.{layer}.";
             bool Vector(GgufTensor t, int length) => t.Type == GgmlType.F32 && t.ElementCount == length;
 

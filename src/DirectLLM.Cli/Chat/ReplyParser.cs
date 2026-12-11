@@ -44,7 +44,9 @@ internal sealed class ReplyParser(int thinkOpen, int thinkClose, ToolCallSyntax 
     public static ReplyParser For(Engine engine) =>
         new(engine.Tokenizer.Find(ThinkParser.OpenTag) ?? -1, engine.Tokenizer.Find(ThinkParser.CloseTag) ?? -1, SyntaxOf(engine.ChatTemplateKind));
 
-    public static ToolCallSyntax SyntaxOf(ChatTemplateKind kind) => kind == ChatTemplateKind.Qwen3 ? ToolCallSyntax.Json : ToolCallSyntax.Xml;
+    /// <summary>The template's call syntax; Llama 3's bare-JSON calls are not parsed (the chat passes no tools to it),
+    /// so the Hermes parser only passes its text through.</summary>
+    public static ToolCallSyntax SyntaxOf(ChatTemplateKind kind) => ToolCallParser.SyntaxFor(kind) ?? ToolCallSyntax.Json;
 
     /// <summary>The generation options of a chat reply: no control tokens rendered except the tool call tags, which
     /// are control tokens in Qwen4's vocabulary and which the tool call parser needs to see.</summary>

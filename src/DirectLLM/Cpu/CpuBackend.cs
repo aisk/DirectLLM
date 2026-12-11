@@ -102,7 +102,7 @@ public sealed unsafe class CpuBackend : IDisposable
             float* t = (float*)_rope.EnsureCapacity((long)n * dims * sizeof(float));
             for (int i = 0; i < n; i++)
             {
-                CpuOps.RopeCache(pos0 + i, dims, Config.RopeFreqBase, t + (long)i * dims);
+                CpuOps.RopeCache(pos0 + i, dims, Config.RopeFreqBase, t + (long)i * dims, Config.RopeFreqFactors);
             }
             _ropePos0 = pos0;
             _ropeCount = n;

@@ -7,9 +7,9 @@ using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Runtime;
 
-/// <summary>One model family (Qwen3, Qwen3.5, Qwen4): every decision that depends on the family, resolved once from
-/// <c>general.architecture</c> (<see cref="ModelArchitectures"/>). It reads the family's config, builds its blocks,
-/// embedding and output head on either device, declares what the GPU build of each takes (the weight manifest and
+/// <summary>One model family (Qwen3, Qwen3.5, Qwen4, and the dense Qwen2.5, Llama 3 and Granite 4.2): every decision
+/// that depends on the family, resolved once from <c>general.architecture</c> (<see cref="ModelArchitectures"/>). It
+/// reads the family's config, builds its blocks, embedding and output head on either device, declares what the GPU build of each takes (the weight manifest and
 /// the scratch), and picks its chat template and sampling defaults. <see cref="ModelBuilder"/>, the planner
 /// (<see cref="ModelInventory"/>) and the GPU support check (<see cref="GpuModel"/>) ask it instead of testing the
 /// family.</summary>
@@ -241,7 +241,8 @@ public sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockMan
 public static class ModelArchitectures
 {
     public static IReadOnlyList<IModelArchitecture> All { get; } =
-        [new Qwen3Architecture(), new Qwen35Architecture(), new Qwen4Architecture()];
+        [new Qwen3Architecture(), new Qwen35Architecture(), new Qwen4Architecture(), new Qwen2Architecture(),
+            new LlamaArchitecture(), new GraniteArchitecture()];
 
     /// <summary>Every supported <c>general.architecture</c> value.</summary>
     public static IReadOnlyList<string> SupportedNames { get; } = All.SelectMany(a => a.GgufNames).ToArray();

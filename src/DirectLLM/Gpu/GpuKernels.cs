@@ -1,4 +1,5 @@
 using DirectLLM.Gguf;
+using DirectLLM.Model;
 
 namespace DirectLLM.Gpu;
 
@@ -78,8 +79,7 @@ public sealed partial class GpuKernels
             ("ACC", k.D), ("SPLITK", k.E))),
         KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
         KernelId.RmsNorm => k.A > 1 ? _gpu.GetKernel("rmsnorm.hlsl", Defines(("GROUPS", k.A))) : _gpu.GetKernel("rmsnorm.hlsl"),
-        KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl",
-            k.B != 0 ? Defines(("HD", k.A), ("QIN", 1)) : Defines(("HD", k.A))),
+        KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", QkNormRopeDefines(k.A, k.B)),
         KernelId.Attn => _gpu.GetKernel("attn.hlsl", k.B != 0 ? Defines(("HD", k.A), ("SPARSE", 1)) : Defines(("HD", k.A))),
         KernelId.AttnCombine => _gpu.GetKernel("attn_combine.hlsl", Defines(("HD", k.A))),
         KernelId.SiluMul => _gpu.GetKernel("silu_mul.hlsl"),
@@ -194,6 +194,21 @@ public sealed partial class GpuKernels
 
     private static Dictionary<string, string> Defines(params (string Key, object Value)[] pairs) =>
         pairs.ToDictionary(p => p.Key, p => p.Value.ToString()!);
+
+    /// <summary>qk_norm_rope's defines for head dim <paramref name="hd"/> and the variant flags.</summary>
+    private static Dictionary<string, string> QkNormRopeDefines(int hd, int flags)
+    {
+        Dictionary<string, string> d = Defines(("HD", hd));
+        foreach ((int flag, string name) in (ReadOnlySpan<(int, string)>)
+                 [(QkQIn, "QIN"), (QkNoNorm, "NONORM"), (QkBias, "BIAS"), (QkInterleaved, "INTERLEAVED")])
+        {
+            if ((flags & flag) != 0)
+            {
+                d[name] = "1";
+            }
+        }
+        return d;
+    }
 
     /// <summary>Threads per row group, rows per thread and row groups per thread group of the matvec kernels for
     /// rows of <paramref name="units"/> work units (GpuBench, Qwen3-8B shapes on the RX 6800): 64 threads per row
@@ -380,11 +395,20 @@ public sealed partial class GpuKernels
     /// rounded to fp16) and K, and the fp16 KV-cache store of K and V at slots
     /// [pos0, pos0 + n). <paramref name="norms"/> holds q_norm then k_norm
     /// (head_dim floats each); <paramref name="rope"/> is the [slot][head_dim]
-    /// cos/sin table.</summary>
+    /// cos/sin table. <paramref name="style"/> (default Qwen3's) picks the
+    /// variant: without QK norm <paramref name="norms"/> is not read; with
+    /// biases <paramref name="bias"/> holds the q bias [q_dim] and the k | v
+    /// bias [2][kv_dim]; interleaved RoPE; the query scale.</summary>
     public void QkNormRope(GpuBufferRange q, GpuBufferRange k, GpuBufferRange v, GpuBufferRange norms,
         GpuBufferRange rope, GpuBufferRange kCache, GpuBufferRange vCache, int n, int pos0, int nHead, int nKv,
-        int hd, float eps, bool roundQ, GpuBufferRange? qIn = null)
+        int hd, float eps, bool roundQ, GpuBufferRange? qIn = null, AttentionStyle? style = null,
+        (GpuBufferRange Q, GpuBufferRange Kv)? bias = null)
     {
+        style ??= AttentionStyle.Qwen3;
+        if (style.Bias != bias.HasValue)
+        {
+            throw new ArgumentException("qk_norm_rope: the biases must be given exactly when the style has them");
+        }
         // HD/4 threads per head and a tree reduction over them: HD/4 must be a power of two.
         if (hd < 8 || hd > 512 || !System.Numerics.BitOperations.IsPow2(hd) || n <= 0 || n > 65535 || pos0 < 0)
         {
@@ -396,18 +420,45 @@ public sealed partial class GpuKernels
         q.Require((ulong)n * qDim * 4, "Q");
         k.Require((ulong)n * kvDim * 4, "K");
         v.Require((ulong)n * kvDim * 4, "V");
-        norms.Require((ulong)hd * 8, "q/k norm weights");
+        if (style.QkNorm)
+        {
+            norms.Require((ulong)hd * 8, "q/k norm weights");
+        }
         rope.Require(slots * (ulong)hd * 4, "rope table");
         kCache.Require(slots * kvDim * 2, "K cache");
         vCache.Require(slots * kvDim * 2, "V cache");
         qIn?.Require((ulong)n * qDim * 4, "Q in");
-        ComputeKernel kernel = Kernel(KernelId.QkNormRope, hd, qIn is null ? 0 : 1);
+        bias?.Q.Require(qDim * 4, "q bias");
+        bias?.Kv.Require(kvDim * 8, "k/v bias");
+        int flags = (qIn is null ? 0 : QkQIn) | (style.QkNorm ? 0 : QkNoNorm) | (style.Bias ? QkBias : 0)
+            | (style.Interleaved ? QkInterleaved : 0);
+        ComputeKernel kernel = Kernel(KernelId.QkNormRope, hd, flags);
         using GpuDevice.TimingScope region = Region("qk_norm_rope");
-        _gpu.Dispatch(kernel, (uint)(nHead + 2 * nKv), (uint)n, 1,
-            [(uint)nHead, (uint)nKv, (uint)pos0, BitConverter.SingleToUInt32Bits(eps), roundQ ? 1u : 0u,
-                (uint)qDim, (uint)kvDim],
-            qIn is { } qi ? [k, v, norms, rope, qi] : [k, v, norms, rope], [q, kCache, vCache]);
+        ReadOnlySpan<uint> constants =
+        [
+            (uint)nHead, (uint)nKv, (uint)pos0, BitConverter.SingleToUInt32Bits(eps), roundQ ? 1u : 0u,
+            (uint)qDim, (uint)kvDim, BitConverter.SingleToUInt32Bits(style.QueryScale),
+        ];
+        (uint gx, uint gy) = ((uint)(nHead + 2 * nKv), (uint)n);
+        switch (qIn, bias)
+        {
+            case ({ } qi, { } bb):
+                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope, qi, bb.Q, bb.Kv], [q, kCache, vCache]);
+                break;
+            case ({ } qi, null):
+                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope, qi], [q, kCache, vCache]);
+                break;
+            case (null, { } bb):
+                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope, bb.Q, bb.Kv], [q, kCache, vCache]);
+                break;
+            default:
+                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope], [q, kCache, vCache]);
+                break;
+        }
     }
+
+    /// <summary>qk_norm_rope variant flags (the kernel key's second field).</summary>
+    private const int QkQIn = 1, QkNoNorm = 2, QkBias = 4, QkInterleaved = 8;
 
     /// <summary>Chunking of the attention key range for <paramref name="n"/>
     /// queries ending at slot <paramref name="lenMax"/>: enough chunks for
