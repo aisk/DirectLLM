@@ -201,6 +201,7 @@ public class VisionGpuChatTests(GpuFixture gpu, ITestOutputHelper output)
     /// the QSA pooled keys and the n-gram embedding at the image positions. Slow: DLLM_SLOW_TESTS=1, run it alone.</summary>
     [Trait("Category", "Slow")]
     [SkippableFact]
+    [Trait("Category", "Huge")]
     public void Qwen4AnswersImageQuestions()
     {
         Slow.Require();

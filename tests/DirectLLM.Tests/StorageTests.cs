@@ -1143,6 +1143,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
     /// whole 18 GB engine, twice): set DLLM_SLOW_TESTS=1.</summary>
     [Trait("Category", "Slow")]
     [SkippableFact]
+    [Trait("Category", "Huge")]
     public unsafe void DeviceLossRecoveryRebuildsTheArena()
     {
         Slow.Require();

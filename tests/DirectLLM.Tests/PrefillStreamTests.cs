@@ -291,6 +291,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]
 [Trait("Category", "Slow")]
+[Trait("Category", "Huge")]
 public class PrefillExpertSlotTests(GpuFixture gpu, ITestOutputHelper output)
 {
     private static Engine Load(ExpertMissPolicy prefillMiss) => Engine.Load(TestModels.Qwen3_30B_A3B, new EngineOptions

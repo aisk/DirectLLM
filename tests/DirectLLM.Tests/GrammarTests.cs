@@ -153,7 +153,9 @@ public class GrammarTests(ITestOutputHelper output)
 }
 
 /// <summary>Constrained generation on real models: the answer parses and validates against the schema, with thinking
-/// on and off. The random-weight Qwen4 model shows the grammar holds whatever the logits say.</summary>
+/// on and off. The random-weight Qwen4 model shows the grammar holds whatever the logits say. On the GPU when there is
+/// one, so in the gpu collection.</summary>
+[Collection("gpu")]
 [Trait("Category", "Model")]
 public class GrammarGenerationTests(ITestOutputHelper output)
 {
@@ -192,7 +194,8 @@ public class GrammarGenerationTests(ITestOutputHelper output)
         using Engine engine = Engine.Load(path, new EngineOptions
         {
             Context = 4096,
-            Device = GpuGate.Available ? ComputeDevice.Auto : ComputeDevice.Cpu,
+            // The tiny Qwen4 cannot run on the GPU (dimensions that are not multiples of 32).
+            Device = GpuGate.Available && trained ? ComputeDevice.Gpu : ComputeDevice.Cpu,
             Log = _ => { },
         });
         using Session session = engine.CreateSession();

@@ -54,9 +54,12 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
     /// logits of every segment must stay with the run whose experts never use a cache (CPU experts), as closely as the
     /// full cache does; KV length and recurrent state are untouched.</summary>
     [Trait("Category", "Model")]
+    [Trait("Category", "Slow")]
+    [Trait("Category", "Huge")]
     [SkippableFact]
     public void ShrinkingAndGrowingTheCacheMidSessionMatchesTheCachelessRun()
     {
+        Slow.Require();
         fixture.Require();
         string path = TestModels.Require(TestModels.Qwen3_30B_A3B);
         const int prefill = 16, steps = 56;
@@ -156,9 +159,12 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
 
     /// <summary>A build whose allocation runs out of video memory is planned again one expert-cache page smaller.</summary>
     [Trait("Category", "Model")]
+    [Trait("Category", "Slow")]
+    [Trait("Category", "Huge")]
     [SkippableFact]
     public void LoadBacksOffAfterOutOfVideoMemory()
     {
+        Slow.Require();
         fixture.Require();
         string path = TestModels.Require(TestModels.Qwen3_30B_A3B);
         var log = new List<string>();

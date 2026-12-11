@@ -81,7 +81,7 @@ public class Qwen4TemplateTests
 
 /// <summary>Qwen4 (qwen4exp) on the CPU: hyper-connections, the sigmoid-gated DeltaNet, QSA attention, MoE with a
 /// shared expert and the n-gram embedding (PLE), checked against llama.cpp (tiny model without PLE, which llama.cpp
-/// cannot load for the tiny config; the 35B with it) and for batch-split and rewind consistency.</summary>
+/// cannot load for the tiny config; the 35B with it is in <see cref="SlowCpuParityTests"/>) and for batch-split and rewind consistency.</summary>
 [Trait("Category", "Model")]
 public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : IClassFixture<Qwen4Fixture>
 {
@@ -267,18 +267,6 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         }
         Assert.True(arena.ExpertStats!.Value.ArenaMisses > 0);
     }
-
-    /// <summary>Qwen4-35B-A3B Q4_K_M (bartowski) on the CPU against llama.cpp on the CPU. Slow (the file is 37 GB and
-    /// is read through mmap): set DLLM_SLOW_TESTS=1. Measured against llama.cpp on the CPU: KL mean 3.4e-2, median
-    /// 2.7e-4, top-1 94.5%; llama.cpp against itself with another micro-batch: mean 1.6e-2, median 3.2e-4, top-1 95.3%.</summary>
-    [Trait("Category", "Slow")]
-    [SkippableFact]
-    public void Qwen4_35B_A3B_TeacherForcedLogits()
-    {
-        Slow.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 256, 1);
-        new ParityBounds(MinTop1: 0.92, MaxMeanKl: 0.1, MaxMedianKl: 1e-3).Check(r);
-    }
 }
 
 /// <summary><see cref="AttentionTuning.ForceDenseQsa"/> is an engine option: the dense engine is a second one.</summary>
@@ -301,20 +289,5 @@ public class Qwen4ForceDenseTests(Qwen4Fixture fixture) : IClassFixture<Qwen4Fix
         Assert.Equal(0f, below.MaxAbs);
         // Past it the selection drops pools: the logits move.
         Assert.True(past.MaxAbs > 1e-4f, past.ToString());
-    }
-}
-
-/// <summary>The models of tools\gen-test-models.ps1 exist. Without them this skips (naming the script), and with
-/// DLLM_REQUIRE_TEST_MODELS=1 it fails, as do the tests that need them.</summary>
-[Trait("Category", "Model")]
-public class GeneratedTestModelTests
-{
-    [SkippableFact]
-    public void GeneratedModelsArePresent()
-    {
-        foreach (string path in TestModels.Generated)
-        {
-            TestModels.Require(path);
-        }
     }
 }

@@ -255,6 +255,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     /// llama.cpp on the CPU. Slow: set DLLM_SLOW_TESTS=1.</summary>
     [Trait("Category", "Slow")]
     [SkippableFact]
+    [Trait("Category", "Huge")]
     public void Qwen4_35B_A3B_TeacherForcedLogits()
     {
         Slow.Require();
@@ -267,6 +268,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     /// selection. Slow: set DLLM_SLOW_TESTS=1.</summary>
     [Trait("Category", "Slow")]
     [SkippableFact]
+    [Trait("Category", "Huge")]
     public void Qwen4_35B_A3B_SparseAttentionTeacherForcedLogits()
     {
         Slow.Require();

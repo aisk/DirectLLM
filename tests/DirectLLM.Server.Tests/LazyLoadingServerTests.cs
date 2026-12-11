@@ -132,7 +132,7 @@ public class LazyLoadingServerTests
             Interlocked.Increment(ref loads);
             return Engine.Load(path, new EngineOptions
             {
-                Context = 2048, Device = GpuGate.Available ? ComputeDevice.Auto : ComputeDevice.Cpu, Log = _ => { },
+                Context = 2048, Device = GpuGate.Available ? ComputeDevice.Gpu : ComputeDevice.Cpu, Log = _ => { },
             });
         });
         await WithServer(source, async client =>

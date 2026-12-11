@@ -203,6 +203,7 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
 public class GpuMoeParityTests(GpuFixture gpu, ITestOutputHelper output)
 {
     [Trait("Category", "Slow")]
+    [Trait("Category", "Huge")]
     [SkippableTheory]
     [InlineData(null, 0, -1)]
     [InlineData(ExpertMode.Cache, 200, -1)]
