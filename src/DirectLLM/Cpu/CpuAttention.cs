@@ -65,7 +65,8 @@ public static unsafe class CpuAttention
     /// to cache slots [0, pos0 + t]. <paramref name="scores"/> is [workers x <see cref="ScratchPerWorker"/>] scratch.
     /// <paramref name="roundQueryToF16"/>: batches under <see cref="AttentionNumerics.RoundQueryBelow"/> tokens round
     /// the queries to fp16 (<see cref="AttentionTuning.RoundQueryToF16"/>). <paramref name="groupedDecode"/>: one-token
-    /// attention at head_dim 128 takes the grouped path (<see cref="CpuTuning.GroupedDecode"/>).</summary>
+    /// attention at head_dim 128 takes the grouped path: each K and V row is converted from fp16 once per group of heads
+    /// instead of once per head, with the same arithmetic per head (false: per head, for comparison).</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Run(CpuThreadPool pool, CpuKvLayer kv, float* q, float* output, int n, int pos0,
         int nHead, int nHeadKv, int hd, float* scores, bool roundQueryToF16, bool groupedDecode)
