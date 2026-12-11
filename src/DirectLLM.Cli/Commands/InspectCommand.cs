@@ -1,6 +1,7 @@
 using System.CommandLine;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
+using DirectLLM.Models;
 using DirectLLM.Runtime;
 
 namespace DirectLLM.Cli.Commands;
@@ -41,7 +42,7 @@ internal static class InspectCommand
                 Console.WriteLine($"Config: not supported ({e.Message})");
             }
             long total = f.Tensors.Sum(t => t.ByteSize);
-            Console.WriteLine($"Tensors: {f.Tensors.Count}, {total / (1024.0 * 1024 * 1024):F2} GiB");
+            Console.WriteLine($"Tensors: {f.Tensors.Count}, {Format.GiB(total, 2)}");
             foreach (var g in f.Tensors.GroupBy(t => r.GetValue(all) || !t.Name.StartsWith("blk.") ? t.Name : "blk.*." + string.Join('.', t.Name.Split('.').Skip(2))))
             {
                 var types = g.GroupBy(t => t.Type).Select(x => $"{x.Key}x{x.Count()}");

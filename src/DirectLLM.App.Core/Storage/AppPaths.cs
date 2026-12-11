@@ -11,7 +11,6 @@ public sealed class AppPaths(string dataDir)
     public string DataDir { get; } = Path.GetFullPath(dataDir);
     public string SettingsFile => Path.Combine(DataDir, "settings.json");
     public string ConversationsDir => Path.Combine(DataDir, "conversations");
-    public string CalibrationDir => Path.Combine(DataDir, "calibration");
     public string CatalogOverride => Path.Combine(DataDir, "catalog.json");
 }
 

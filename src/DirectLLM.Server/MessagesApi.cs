@@ -198,16 +198,8 @@ internal static class MessagesRequest
     /// <summary>Client tools <c>{"name", "description", "input_schema"}</c> in the chat shape; server tools are refused.</summary>
     private static List<JsonNode> Tools(JsonElement body)
     {
-        if (!body.TryGetProperty("tools", out JsonElement tools) || tools.ValueKind == JsonValueKind.Null)
-        {
-            return [];
-        }
-        if (tools.ValueKind != JsonValueKind.Array)
-        {
-            throw ApiException.BadRequest("'tools' must be an array", "tools");
-        }
         var list = new List<JsonNode>();
-        foreach (JsonElement t in tools.EnumerateArray())
+        foreach (JsonElement t in ToolArray(body))
         {
             if (t.ValueKind != JsonValueKind.Object || GetString(t, "type") is not (null or "custom"))
             {
@@ -217,16 +209,7 @@ internal static class MessagesRequest
             {
                 throw ApiException.BadRequest("tools.name must be a non-empty string", "tools");
             }
-            var function = new JsonObject { ["name"] = name };
-            if (GetString(t, "description") is string d)
-            {
-                function["description"] = d;
-            }
-            if (t.TryGetProperty("input_schema", out JsonElement p) && p.ValueKind == JsonValueKind.Object)
-            {
-                function["parameters"] = JsonNode.Parse(p.GetRawText());
-            }
-            list.Add(new JsonObject { ["type"] = "function", ["function"] = function });
+            list.Add(ChatTool(t, name, "input_schema"));
         }
         return list;
     }

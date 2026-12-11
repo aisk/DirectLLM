@@ -54,7 +54,7 @@ public class EnvCommandTests
         string[] md = EnvCommand.Markdown(env).ToArray();
         Assert.Contains("| GPU | none |", md);
         Assert.Contains("| CPU | Some CPU, 8 cores / 16 threads, AVX2 FMA |", md);
-        Assert.Contains("| RAM | 31.9 GB |", md);
+        Assert.Contains("| RAM | 31.9 GiB |", md);
         Assert.Contains(md, l => l.StartsWith("| OS |", StringComparison.Ordinal) && l.Contains("laptop ON BATTERY"));
         Assert.Contains(md, l => l.StartsWith("| Calibration | none yet", StringComparison.Ordinal));
     }

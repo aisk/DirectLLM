@@ -1,4 +1,3 @@
-using System.Globalization;
 using DirectLLM.Models;
 using DirectLLM.Runtime;
 
@@ -101,10 +100,12 @@ public sealed record HubCheck
     public string? InstalledPath { get; init; }
 }
 
-/// <summary>The real <see cref="IModelService"/>: the catalog (the override file or the embedded one), the model
+/// <summary>The real <see cref="IModelService"/>: the catalog (the override file <paramref name="catalogPath"/>, by
+/// default <see cref="Catalog.OverridePath"/>, or the embedded one), the model
 /// folders (<see cref="ModelLocations"/>: the download folder and the others, shared with <c>dllm</c>), and Hugging
 /// Face (the endpoint from the settings, else <c>HF_ENDPOINT</c>; the token from the settings, else <c>HF_TOKEN</c>).</summary>
-public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?> endpoint, Func<string?>? token = null) : IModelService
+public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?> endpoint, Func<string?>? token = null,
+    string? catalogPath = null) : IModelService
 {
     private Catalog? _catalog;
     private volatile MachineSurvey? _survey;
@@ -120,7 +121,7 @@ public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?>
 
     public string Folder => Locations.Root;
 
-    public Catalog Catalog => _catalog ??= Catalog.Load();
+    public Catalog Catalog => _catalog ??= Catalog.Load(catalogPath);
 
     public Task<LandingData> SurveyAsync(CancellationToken ct = default) => Task.Run(() =>
     {
@@ -136,11 +137,10 @@ public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?>
         Recommendation rec = Recommender.Recommend(catalog.Entries, survey, e => installed.ContainsKey(e.Id),
             untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray());
         HardwareInfo hw = survey.Hardware;
-        static string G(double b) => string.Create(CultureInfo.InvariantCulture, $"{b / (1L << 30):F1} GB");
-        string gpu = hw.GpuAvailable ? $"{hw.Adapter}, {G(hw.DedicatedVram)} VRAM" : "no GPU";
+        string gpu = hw.GpuAvailable ? $"{hw.Adapter}, {Format.GiB(hw.DedicatedVram)} VRAM" : "no GPU";
         return new LandingData
         {
-            SurveyLine = $"{gpu}  ·  {G(hw.RamTotal)} RAM  ·  {G(survey.FreeDisk)} free in {survey.Folder}",
+            SurveyLine = $"{gpu}  ·  {Format.GiB(hw.RamTotal)} RAM  ·  {Format.GiB(survey.FreeDisk)} free in {survey.Folder}",
             Calibrated = survey.Calibrated,
             Recommendation = rec,
             Installed = installed,
@@ -170,16 +170,14 @@ public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?>
 
     public async Task<IReadOnlyList<string>> DownloadAsync(DownloadRequest request, IProgress<DownloadProgress> progress, CancellationToken ct)
     {
-        using var client = new HuggingFaceClient(endpoint() ?? HuggingFaceClient.ResolveEndpoint(),
-            token?.Invoke() ?? Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable));
+        using HuggingFaceClient client = Client();
         var downloader = new Downloader(client);
         return await downloader.DownloadAsync(request, progress, ct).ConfigureAwait(false);
     }
 
     public void DeletePartial(DownloadRequest request) => Downloader.DeletePartial(request);
 
-    private HuggingFaceClient Client() => new(endpoint() ?? HuggingFaceClient.ResolveEndpoint(),
-        token?.Invoke() ?? Environment.GetEnvironmentVariable(HuggingFaceClient.TokenVariable));
+    private HuggingFaceClient Client() => HuggingFaceClient.FromEnvironment(endpoint(), token?.Invoke());
 
     public async Task<HubListing> ListRepositoryAsync(string repo, string? revision, CancellationToken ct = default)
     {

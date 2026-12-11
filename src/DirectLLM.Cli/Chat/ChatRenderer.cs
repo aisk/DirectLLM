@@ -1,4 +1,5 @@
 using System.Globalization;
+using DirectLLM.Hosting;
 using DirectLLM.Hosting.Chat;
 using DirectLLM.Runtime;
 
@@ -96,19 +97,7 @@ internal sealed class ChatRenderer(TextWriter output, bool colour, ThinkingDispl
 
     /// <summary>The line after a reply: prompt and generated tokens, decode speed, and why it stopped early.</summary>
     public void WriteStats(GenerationStats s)
-    {
-        var parts = new List<string>
-        {
-            s.ReusedTokens > 0 ? $"{s.PromptTokens} prompt tokens ({s.ReusedTokens} cached)" : $"{s.PromptTokens} prompt tokens",
-            $"{s.GeneratedTokens} generated",
-            string.Create(CultureInfo.InvariantCulture, $"{s.DecodeTokensPerSecond:F1} tok/s"),
-        };
-        if (s.FinishReason == FinishReason.Length)
-        {
-            parts.Add("stopped at the token limit");
-        }
-        Note(string.Join(" · ", parts));
-    }
+        => Note(StatsText.Line(s));
 
     /// <summary>A grey line (command output, hints).</summary>
     public void Note(string text)

@@ -512,7 +512,7 @@ public sealed partial class ChatViewModel : ObservableObject
                         break;
                     case ChatEvent.Finished f:
                         finished = true;
-                        answer.Stats = StatsText(f.Stats, f.Stopped);
+                        answer.Stats = StatsText.Line(f.Stats, f.Stopped, prompt: false, separator: "  ·  ");
                         _shell.Status.ReportSpeed(f.Stats.DecodeTokensPerSecond, live: false);
                         if (!f.Stopped && _shell.ModelPath is { } path)
                         {
@@ -585,19 +585,4 @@ public sealed partial class ChatViewModel : ObservableObject
             return ChatMessage.User(parts);
         })
         .ToArray();
-
-    internal static string StatsText(GenerationStats s, bool stopped)
-    {
-        string text = string.Create(CultureInfo.InvariantCulture,
-            $"{s.GeneratedTokens} tokens  ·  {s.DecodeTokensPerSecond:F1} tok/s");
-        if (stopped)
-        {
-            text += "  ·  stopped";
-        }
-        else if (s.FinishReason == FinishReason.Length)
-        {
-            text += "  ·  length limit";
-        }
-        return text;
-    }
 }

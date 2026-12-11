@@ -27,7 +27,7 @@ public class StatusViewModelTests
         Assert.False(grow.Warning);
         Assert.Equal("DirectLLM took back 2.0 GiB of cache pages: 9 of 12 in use.", grow.Message);
         Assert.Equal("dropped 2 pages", MemoryEventText.Format(Event(MemoryEventKind.Warning)).Message);
-        Assert.Equal("512 MiB", MemoryEventText.Size(512UL << 20));
+        Assert.Equal("512 MiB", Format.Bytes(512UL << 20));
     }
 
     [Fact]

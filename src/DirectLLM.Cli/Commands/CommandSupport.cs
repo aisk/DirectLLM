@@ -3,16 +3,75 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using DirectLLM.Cli.Chat;
+using DirectLLM.Gpu;
 using DirectLLM.Hosting;
+using DirectLLM.Hosting.Chat;
 using DirectLLM.Model;
+using DirectLLM.Models;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Constraints;
 using DirectLLM.Runtime.Memory;
 
 namespace DirectLLM.Cli.Commands;
 
-/// <summary>What several commands share: loading the engine and printing generation statistics.</summary>
+/// <summary>What several commands share: the error handling, loading the engine and printing generation statistics.</summary>
 internal static class CommandSupport
 {
+    /// <summary>The exit code of a failure <see cref="ErrorMessage"/> words.</summary>
+    public const int ErrorExitCode = 1;
+
+    /// <summary>The exit code of a command stopped with Ctrl+C.</summary>
+    public const int CancelledExitCode = 130;
+
+    /// <summary>Runs a command (<paramref name="command"/>, the parsed command line's invocation): an expected failure
+    /// prints <c>error: ...</c> on <paramref name="error"/> and returns <see cref="ErrorExitCode"/>, a cancellation
+    /// returns <see cref="CancelledExitCode"/>, and any other exception (a bug) prints its stack trace and returns
+    /// <see cref="ErrorExitCode"/>.</summary>
+    public static int Run(Func<int> command, TextWriter error)
+    {
+        try
+        {
+            return command();
+        }
+        catch (OperationCanceledException)
+        {
+            return CancelledExitCode;
+        }
+        catch (Exception e)
+        {
+            error.WriteLine(ErrorMessage(e) is { } message ? $"error: {message}" : $"Unhandled exception: {e}");
+            return ErrorExitCode;
+        }
+    }
+
+    /// <summary>The line <c>dllm</c> prints for an expected failure: the model cannot be loaded or run here, a file
+    /// cannot be read, the context is full, a download failed. Null for any other exception: a bug, whose stack trace
+    /// is worth showing. The engine's messages name no flag, so the advice on which flag to change is added here.</summary>
+    public static string? ErrorMessage(Exception e) => e switch
+    {
+        ModelUnavailableException m => m.Message + (m.InnerException is { } inner ? Advice(inner) : ""),
+        UnsupportedModelException or VisionUnavailableException or ModelOutOfMemoryException => e.Message + Advice(e),
+        ContextOverflowException or EngineFaultedException or DeviceRemovedException or OutOfVideoMemoryException
+            or ChatTurnException or ImageInputException or JsonSchemaException
+            or DownloadException or HuggingFaceException or HttpRequestException
+            or IOException or UnauthorizedAccessException or InvalidDataException => e.Message,
+        _ => null,
+    };
+
+    /// <summary>What to try next for a load failure, after its message; empty when there is nothing to change.</summary>
+    private static string Advice(Exception e) => e switch
+    {
+        VisionUnavailableException { Reason: VisionUnavailableReason.NeedsMmproj } =>
+            " Pass the model's mmproj GGUF with --mmproj.",
+        VisionUnavailableException { Reason: VisionUnavailableReason.InvalidMmproj } =>
+            " Pass the mmproj GGUF made for this model with --mmproj, or --mmproj none to load it without images.",
+        UnsupportedModelException { Device: ComputeDevice.Gpu } => " --device cpu runs it on the CPU.",
+        ModelOutOfMemoryException { Memory: MemoryKind.Video } =>
+            " A smaller --context or --vram-limit, or --device cpu, may fit.",
+        ModelOutOfMemoryException => " A smaller --context or --ram-limit may fit.",
+        _ => "",
+    };
+
     /// <summary>Loads the model with a "Loading …" status line on a terminal and the engine's notes dropped (warnings
     /// and memory governor actions kept), then prints a short summary: the model, where it runs, the memory it takes.</summary>
     public static Engine LoadEngineQuietly(ParseResult r, ContextSize? contextSize = null)

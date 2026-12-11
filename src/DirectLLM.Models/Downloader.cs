@@ -454,19 +454,3 @@ public sealed class Downloader(HuggingFaceClient client, DownloaderOptions? opti
 [JsonSerializable(typeof(Downloader.Sidecar))]
 [JsonSourceGenerationOptions(WriteIndented = true)]
 internal sealed partial class DownloaderJson : JsonSerializerContext;
-
-/// <summary>Human-readable sizes and rates.</summary>
-public static class Format
-{
-    public static string Bytes(double bytes) => bytes switch
-    {
-        >= 1L << 30 => $"{bytes / (1L << 30):F1} GiB",
-        >= 1L << 20 => $"{bytes / (1L << 20):F0} MiB",
-        >= 1L << 10 => $"{bytes / (1L << 10):F0} KiB",
-        _ => $"{bytes:F0} B",
-    };
-
-    public static string Duration(TimeSpan t) => t.TotalHours >= 1 ? $"{(int)t.TotalHours} h {t.Minutes} min"
-        : t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes} min {t.Seconds} s"
-        : $"{Math.Max(0, (int)t.TotalSeconds)} s";
-}

@@ -71,7 +71,9 @@ internal sealed class ImageInput(bool files, bool urls, long maxBytes)
             }
             try
             {
-                using HttpResponseMessage r = Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+                // The request parsers are synchronous: a synchronous send, not a blocked task.
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                using HttpResponseMessage r = Http.Send(request, HttpCompletionOption.ResponseHeadersRead);
                 r.EnsureSuccessStatusCode();
                 if (r.Content.Headers.ContentLength > maxBytes)
                 {

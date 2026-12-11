@@ -11,7 +11,13 @@ public static class Program
         Console.OutputEncoding = new UTF8Encoding(false);
         Console.InputEncoding = new UTF8Encoding(false);
         ParseResult parsed = BuildRoot().Parse(args);
-        return parsed.Invoke(new InvocationConfiguration { ProcessTerminationTimeout = OwnsCtrlC(parsed) ? null : TimeSpan.FromSeconds(2) });
+        // Failures reach CommandSupport.Run, which prints an expected one as one "error:" line, not a stack trace.
+        var config = new InvocationConfiguration
+        {
+            EnableDefaultExceptionHandler = false,
+            ProcessTerminationTimeout = OwnsCtrlC(parsed) ? null : TimeSpan.FromSeconds(2),
+        };
+        return CommandSupport.Run(() => parsed.Invoke(config), Console.Error);
     }
 
     /// <summary>The interactive chat handles Ctrl+C itself (it stops a reply, not the program), so System.CommandLine

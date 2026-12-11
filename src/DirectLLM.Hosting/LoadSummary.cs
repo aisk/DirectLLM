@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using DirectLLM.Model;
+using DirectLLM.Models;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Memory;
 
@@ -58,13 +59,12 @@ public sealed record LoadSummary
 
     private static string MemoryLine(Engine engine)
     {
-        static string G(ulong bytes) => string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)(1L << 30):F1} GiB");
         if (engine.MemoryStatus is { } m)
         {
             MemorySnapshot s = m.Snapshot;
-            return engine.Placement is null ? $"RAM {G(s.WorkingSet)}" : $"VRAM {G(s.ProcessDedicated ?? s.VramUsage)}, RAM {G(s.WorkingSet)}";
+            return engine.Placement is null ? $"RAM {Format.GiB(s.WorkingSet)}" : $"VRAM {Format.GiB(s.ProcessDedicated ?? s.VramUsage)}, RAM {Format.GiB(s.WorkingSet)}";
         }
         using var self = Process.GetCurrentProcess();
-        return $"RAM {G((ulong)self.WorkingSet64)}";
+        return $"RAM {Format.GiB((ulong)self.WorkingSet64)}";
     }
 }

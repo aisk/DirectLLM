@@ -61,15 +61,8 @@ internal static class ServeCommand
             await engines.UseAsync(r.GetValue(CliOptions.Model)!);
             if (!r.GetValue(onDemand))
             {
-                try
-                {
-                    await engines.LoadAsync(ct);
-                }
-                catch (ModelUnavailableException e)
-                {
-                    Console.Error.WriteLine($"error: {e.Message}");
-                    return 1;
-                }
+                // A failed load ends the command with an "error:" line (CommandSupport.Run).
+                await engines.LoadAsync(ct);
                 CommandSupport.PrintMemory(engines.Current!.Engine);
             }
             await using var server = new DirectLlmServer(engines, engines.Queue, options);

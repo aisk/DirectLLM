@@ -222,19 +222,25 @@ public static class ChatTurnBuilder
         // llama.cpp convention: a negative seed (-1) asks for a random one.
         bool randomSeed = k.Seed is < 0;
 
-        SamplingOptions sampling = s with
+        SamplingOptions sampling = new SamplingOverrides
         {
-            Temperature = k.Temperature ?? s.Temperature,
-            TopP = k.TopP ?? s.TopP,
-            TopK = k.TopK ?? s.TopK,
-            MinP = k.MinP ?? s.MinP,
-            PresencePenalty = k.PresencePenalty ?? s.PresencePenalty,
-            FrequencyPenalty = k.FrequencyPenalty ?? s.FrequencyPenalty,
-            RepeatPenalty = k.RepeatPenalty ?? s.RepeatPenalty,
+            Temperature = k.Temperature,
+            TopP = k.TopP,
+            TopK = k.TopK,
+            MinP = k.MinP,
+            PresencePenalty = k.PresencePenalty,
+            FrequencyPenalty = k.FrequencyPenalty,
+            RepeatPenalty = k.RepeatPenalty,
+            Seed = k.Seed,
+        }.Apply(s) with
+        {
             // -1 means the whole context (llama.cpp); spelled out because the sampler's window arithmetic expects a size.
             PenaltyLastN = k.RepeatLastN is -1 ? ctx : k.RepeatLastN ?? s.PenaltyLastN,
-            Seed = randomSeed ? null : k.Seed ?? s.Seed,
         };
+        if (randomSeed)
+        {
+            sampling = sampling with { Seed = null };
+        }
 
         int room = ctx - prompt.Count;
         return new GenerationRequest

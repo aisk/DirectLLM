@@ -12,10 +12,6 @@ public sealed record MemoryNotice(string Title, string Message, bool Warning);
 /// <summary>Words for the memory governor's events (docs/research/gui-design.md 5).</summary>
 public static class MemoryEventText
 {
-    public static string Size(ulong bytes) => bytes >= 1UL << 30
-        ? string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)(1UL << 30):F1} GiB")
-        : string.Create(CultureInfo.InvariantCulture, $"{bytes >> 20} MiB");
-
     public static MemoryNotice Format(MemoryEvent e)
     {
         bool vram = e.Tier == MemoryTier.Vram;
@@ -24,11 +20,11 @@ public static class MemoryEventText
         return e.Kind switch
         {
             MemoryEventKind.Shrink when vram => new MemoryNotice("Another program took video memory",
-                $"DirectLLM released {Size(e.Bytes)} of {unit} and is running slower" + (left.Length > 0 ? $": {left}." : "."), true),
+                $"DirectLLM released {Models.Format.Bytes(e.Bytes)} of {unit} and is running slower" + (left.Length > 0 ? $": {left}." : "."), true),
             MemoryEventKind.Shrink => new MemoryNotice("RAM is short",
-                $"DirectLLM released {Size(e.Bytes)} of {unit} and reads more from the disk" + (left.Length > 0 ? $": {left}." : "."), true),
+                $"DirectLLM released {Models.Format.Bytes(e.Bytes)} of {unit} and reads more from the disk" + (left.Length > 0 ? $": {left}." : "."), true),
             MemoryEventKind.Grow => new MemoryNotice(vram ? "Video memory is free again" : "RAM is free again",
-                $"DirectLLM took back {Size(e.Bytes)} of {unit}" + (e.Units > 0 ? $": {e.LiveUnits} of {e.Units} in use." : "."), false),
+                $"DirectLLM took back {Models.Format.Bytes(e.Bytes)} of {unit}" + (e.Units > 0 ? $": {e.LiveUnits} of {e.Units} in use." : "."), false),
             MemoryEventKind.GrowFailed => new MemoryNotice("Memory is still short",
                 "DirectLLM could not take the memory back and will try again later.", false),
             MemoryEventKind.Rebuild => new MemoryNotice("The model was reloaded",
@@ -121,7 +117,7 @@ public sealed partial class StatusViewModel : ObservableObject
 
     internal void Apply(MemoryReading m)
     {
-        static string G(ulong b) => string.Create(CultureInfo.InvariantCulture, $"{b / (double)(1UL << 30):F1}");
+        static string G(ulong b) => Models.Format.GiBNumber(b);
         VramText = m.VramUsed is { } used && m.VramBudget is { } budget
             ? (m.Demoted ? "\u26A0 " : "") + $"VRAM {G(used)}/{G(budget)} GiB"
             : "";
