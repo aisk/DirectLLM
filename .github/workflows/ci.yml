@@ -73,3 +73,16 @@ jobs:
           path: test-results
           retention-days: 14
           if-no-files-found: warn
+
+      # Unsigned: it checks that the package builds, and is not meant to be installed (docs/reference.md, "MSIX package").
+      - name: Package the app (MSIX, unsigned)
+        shell: pwsh
+        run: ./tools/pack-msix.ps1 -Out (Join-Path $env:RUNNER_TEMP 'msix')
+
+      - name: Upload the MSIX
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msix
+          path: ${{ runner.temp }}/msix/**/*.msix
+          retention-days: 7
+          if-no-files-found: error
