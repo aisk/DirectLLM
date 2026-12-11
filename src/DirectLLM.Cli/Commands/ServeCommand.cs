@@ -50,18 +50,29 @@ internal static class ServeCommand
                 ImageFiles = r.GetValue(imageFiles),
                 ImageUrls = r.GetValue(imageUrls),
             };
-            if (r.GetValue(onDemand))
+            // The app's engine host: it loads the model (now, or with --load-on-demand on the first request that needs
+            // it), owns it, and runs the requests on its queue.
+            await using var engines = new EngineHost(new EngineHostOptions
             {
-                string path = r.GetValue(CliOptions.Model)!;
-                using var source = new LazyEngineSource(Gguf.GgufFile.ModelName(path), _ => CommandSupport.LoadEngine(r));
-                await using (var lazy = new DirectLlmServer(source, options))
+                Engine = CliOptions.ToEngineOptions(r),
+                MaxQueue = options.MaxQueue,
+                Log = Console.Error.WriteLine,
+            });
+            await engines.UseAsync(r.GetValue(CliOptions.Model)!);
+            if (!r.GetValue(onDemand))
+            {
+                try
                 {
-                    await lazy.RunAsync(ct);
+                    await engines.LoadAsync(ct);
                 }
-                return 0;
+                catch (ModelUnavailableException e)
+                {
+                    Console.Error.WriteLine($"error: {e.Message}");
+                    return 1;
+                }
+                CommandSupport.PrintMemory(engines.Current!.Engine);
             }
-            using Engine engine = CommandSupport.LoadEngine(r);
-            await using var server = new DirectLlmServer(engine, options);
+            await using var server = new DirectLlmServer(engines, engines.Queue, options);
             await server.RunAsync(ct);
             return 0;
         });

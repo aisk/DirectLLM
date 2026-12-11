@@ -7,12 +7,21 @@ using static DirectLLM.Server.Tests.ApiTestSupport;
 
 namespace DirectLLM.Server.Tests;
 
-/// <summary>Loading on demand (<see cref="LazyEngineSource"/>, <c>dllm serve --load-on-demand</c>): /health and
-/// /v1/models answer without loading and report each state (unloaded, loading, ready, failed, no model), the first
-/// request that needs the model loads it once, and no model or a failed load is a 503 with its code. The loaders are
-/// fakes, or load the tiny model behind a gate.</summary>
+/// <summary>Loading on demand (<see cref="EngineHost"/>, as <c>dllm serve --load-on-demand</c> and the app's server use
+/// it): /health and /v1/models answer without loading and report each state (unloaded, loading, ready, failed, no
+/// model), the first request that needs the model loads it once, and no model or a failed load is a 503 with its code.
+/// The loaders are fakes, or load the tiny model behind a gate.</summary>
 public class LazyLoadingServerTests
 {
+    /// <summary>A host whose model in use is <paramref name="model"/> (null: none), loaded by <paramref name="load"/>
+    /// with the host's cancellation token, without calibrating.</summary>
+    private static async Task<EngineHost> Host(string? model, Func<CancellationToken, Engine> load)
+    {
+        var host = new EngineHost(new EngineHostOptions { Load = (_, _, ct) => load(ct), Calibrate = (_, _, _) => false });
+        await host.UseAsync(model is null ? null : Path.Combine(Path.GetTempPath(), model + ".gguf"));
+        return host;
+    }
+
     private static readonly object Chat = new
     {
         messages = new[] { new { role = "user", content = "What is the capital of France? One word." } },
@@ -31,7 +40,7 @@ public class LazyLoadingServerTests
     public async Task HealthAndModelsNeverLoad()
     {
         int loads = 0;
-        using var source = new LazyEngineSource("my-model", _ =>
+        await using EngineHost source = await Host("my-model", _ =>
         {
             loads++;
             throw new InvalidOperationException("must not load");
@@ -49,13 +58,13 @@ public class LazyLoadingServerTests
             Assert.Null(models["data"]![0]!["meta"]);
         }
         Assert.Equal(0, loads);
-        Assert.Equal(EngineState.Unloaded, source.State);
+        Assert.Equal(EngineState.Unloaded, ((IEngineSource)source).State);
     }
 
     [Fact]
     public async Task NoModelIs503NoModel()
     {
-        using var source = new LazyEngineSource(null, null);
+        await using EngineHost source = await Host(null, _ => throw new InvalidOperationException("must not load"));
         await using FakeServer fx = await FakeServer.StartAsync(source);
         JsonNode health = await Health(fx.Client);
         Assert.Equal("no_model", (string?)health["status"]);
@@ -92,7 +101,7 @@ public class LazyLoadingServerTests
     public async Task FailedLoadIs503AndIsRetried()
     {
         int loads = 0;
-        using var source = new LazyEngineSource("broken", _ =>
+        await using EngineHost source = await Host("broken", _ =>
         {
             if (Interlocked.Increment(ref loads) < 4)
             {
@@ -140,7 +149,7 @@ public class LazyLoadingServerTests
         int loads = 0;
         var loading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var source = new LazyEngineSource("tiny-qwen3", ct =>
+        await using EngineHost source = await Host("tiny-qwen3", ct =>
         {
             Interlocked.Increment(ref loads);
             loading.SetResult();
@@ -167,7 +176,7 @@ public class LazyLoadingServerTests
             resGone.Dispose();
             await fx.LogLine(l => l.Contains("cancelled by the client")).WaitAsync(guard.Token);
         }
-        Assert.Equal(EngineState.Loading, source.State);
+        Assert.Equal(EngineState.Loading, ((IEngineSource)source).State);
 
         gate.SetResult();
         string content = "";

@@ -40,10 +40,10 @@ internal sealed class FakeServer : IAsyncDisposable
         return StartAsync(o => new DirectLlmServer(engine, o), engine, options ?? new DirectLlmServerOptions { ModelAlias = "tiny" });
     }
 
-    /// <summary>A server over <paramref name="source"/> (which stays the caller's); replies are scripted with the
-    /// tiny Qwen3 tokenizer.</summary>
-    public static Task<FakeServer> StartAsync(IEngineSource source, DirectLlmServerOptions? options = null) =>
-        StartAsync(o => new DirectLlmServer(source, o), TinyModel.Qwen3, options ?? new DirectLlmServerOptions());
+    /// <summary>A server over <paramref name="host"/> and its queue (both stay the caller's), as <c>dllm serve</c> and the
+    /// app run it; replies are scripted with the tiny Qwen3 tokenizer.</summary>
+    public static Task<FakeServer> StartAsync(EngineHost host, DirectLlmServerOptions? options = null) =>
+        StartAsync(o => new DirectLlmServer(host, host.Queue, o), TinyModel.Qwen3, options ?? new DirectLlmServerOptions());
 
     private static async Task<FakeServer> StartAsync(Func<DirectLlmServerOptions, DirectLlmServer> create, Engine engine,
         DirectLlmServerOptions options)

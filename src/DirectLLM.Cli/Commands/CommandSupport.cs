@@ -48,15 +48,17 @@ internal static class CommandSupport
         return engine;
     }
 
+    /// <summary>Loads the model with every engine line on stderr (--verbose), then the load summary
+    /// (<see cref="LoadSummary"/>, as <c>dllm serve</c> and the app write it) and the memory report.</summary>
     public static Engine LoadEngine(ParseResult r)
     {
         AutoCalibration.Ensure(CliOptions.ToEngineOptions(r), r.GetValue(CliOptions.Model), Console.Error.WriteLine);
         var sw = Stopwatch.StartNew();
         var engine = Engine.Load(r.GetValue(CliOptions.Model)!, CliOptions.ToEngineOptions(r));
-        ModelConfig c = engine.Config;
-        Console.Error.WriteLine($"Loaded {c.Name} ({c.Architecture}, {c.LayerCount} layers, n_embd {c.EmbeddingLength}" +
-            (c.IsMoe ? $", {c.ExpertCount} experts top-{c.ExpertUsedCount}" : "") +
-            $") in {sw.Elapsed.TotalSeconds:F2}s, ctx {engine.ContextSize}, {engine.DeviceSummary}");
+        foreach (string line in LoadSummary.From(engine, sw.Elapsed).Lines())
+        {
+            Console.Error.WriteLine(line);
+        }
         PrintMemory(engine);
         return engine;
     }
