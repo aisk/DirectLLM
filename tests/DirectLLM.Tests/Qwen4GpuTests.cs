@@ -10,7 +10,7 @@ namespace DirectLLM.Tests;
 public sealed class Qwen4GpuFixture : IDisposable
 {
     private readonly Lazy<Engine?> _engine = new(() => File.Exists(TestModels.Qwen4Wide) && GpuGate.UnavailableReason is null
-        ? Engine.Load(TestModels.Qwen4Wide,
+        ? FixedVram.Load(TestModels.Qwen4Wide,
             new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 512 } })
         : null);
 
@@ -97,7 +97,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     }
 
     /// <summary>3072 tokens in batches of 512, as llama.cpp evaluates them (-b 3072, -ub 512): from position 2051
-    /// the QSA layers attend to the indexer's top 512 pools. Slow: the comparison holds 3072 x 248K logits (3 GB);
+    /// the QSA layers attend to the indexer's top 512 pools. Slow (compared 512 positions at a time);
     /// set DLLM_SLOW_TESTS=1.</summary>
     [Trait("Category", "Slow")]
     [SkippableFact]
@@ -198,7 +198,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     public void PartialOffloadMatchesTheFullOffload()
     {
         Engine full = fixture.Require();
-        using Engine half = Engine.Load(TestModels.Qwen4Wide, new EngineOptions
+        using Engine half = FixedVram.Load(TestModels.Qwen4Wide, new EngineOptions
         {
             Context = 4096,
             Device = ComputeDevice.Gpu,
@@ -250,32 +250,5 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         using Engine auto = Engine.Load(TestModels.Qwen4Tiny,
             new EngineOptions { Context = 256, Device = ComputeDevice.Auto, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64 } });
         Assert.Equal(ComputeDevice.Cpu, auto.Backend);
-    }
-
-    /// <summary>Qwen4-35B-A3B Q4_K_M with the default placement (every layer on the GPU, VRAM expert cache) against
-    /// llama.cpp on the CPU. Slow: set DLLM_SLOW_TESTS=1.</summary>
-    [Trait("Category", "Slow")]
-    [SkippableFact]
-    [Trait("Category", "Huge")]
-    public void Qwen4_35B_A3B_TeacherForcedLogits()
-    {
-        Slow.Require();
-        GpuGate.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 256, 1, ComputeDevice.Gpu);
-        new ParityBounds(MinTop1: 0.92, MaxMeanKl: 0.1, MaxMedianKl: 1e-3).Check(r);
-    }
-
-    /// <summary>The 35B over 3072 tokens in batches of 512 (as llama.cpp's -ub 512): the last third with QSA's sparse
-    /// selection. Slow: set DLLM_SLOW_TESTS=1.</summary>
-    [Trait("Category", "Slow")]
-    [SkippableFact]
-    [Trait("Category", "Huge")]
-    public void Qwen4_35B_A3B_SparseAttentionTeacherForcedLogits()
-    {
-        Slow.Require();
-        GpuGate.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 3072, 1, ComputeDevice.Gpu,
-            configure: o => o with { Tuning = o.Tuning with { PrefillBatch = 512 } }, corpus: LongCorpusFile());
-        new ParityBounds(MinTop1: 0.9, MaxMeanKl: 0.1, MaxMedianKl: 2e-3).Check(r);
     }
 }

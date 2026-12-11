@@ -22,12 +22,16 @@ public abstract class SessionModelFixture : IDisposable
     /// <param name="gpuDecodeMisses">Expert cache misses in decode run on the GPU (uploaded) instead of the CPU: a
     /// CPU miss quantizes the activations, so with the default the logits of a decode step depend on what the cache
     /// held, and two sessions can only be compared bit for bit when every expert runs on the GPU.</param>
+    /// <param name="shared">The big model's shared engine (<see cref="BigEngines.Shared"/>, which has the batch and
+    /// decode-miss settings of these tests) instead of one of the fixture's own; the other load options are
+    /// ignored.</param>
     protected SessionModelFixture(string path, ComputeDevice backend, int contextSize = 4096, int batch = 64,
         bool slow = false, float tolerance = 1e-3f, bool trained = true, bool longPrompts = false, double? maxKl = null,
-        bool gpuDecodeMisses = false)
+        bool gpuDecodeMisses = false, bool shared = false)
     {
         ModelPath = path;
         Backend = backend;
+        IsShared = shared;
         IsSlow = slow;
         Tolerance = tolerance;
         MaxKl = maxKl;
@@ -49,6 +53,7 @@ public abstract class SessionModelFixture : IDisposable
 
     public string ModelPath { get; }
     public ComputeDevice Backend { get; }
+    public bool IsShared { get; }
     public bool IsSlow { get; }
     public float Tolerance { get; }
     public double? MaxKl { get; }
@@ -68,7 +73,7 @@ public abstract class SessionModelFixture : IDisposable
             GpuGate.Require();
         }
         TestModels.Require(ModelPath);
-        Engine e = _engine.Value;
+        Engine e = IsShared ? BigEngines.Shared(ModelPath, Backend) : _engine.Value;
         Assert.Equal(Backend, e.Backend);
         return e;
     }
@@ -673,61 +678,3 @@ public class Qwen4GpuSessionTests(Qwen4GpuSessionFixture fixture, ITestOutputHel
 {
 }
 
-public sealed class Qwen35BigCpuFixture() : SessionModelFixture(TestModels.Qwen35_35B_A3B, ComputeDevice.Cpu,
-    contextSize: 1024, slow: true, tolerance: 2e-2f)
-{
-}
-
-public sealed class Qwen35BigGpuFixture() : SessionModelFixture(TestModels.Qwen35_35B_A3B, ComputeDevice.Gpu,
-    contextSize: 1024, slow: true, maxKl: 0.05, gpuDecodeMisses: true)
-{
-}
-
-public sealed class Qwen4BigCpuFixture() : SessionModelFixture(TestModels.Qwen4_35B_A3B, ComputeDevice.Cpu,
-    contextSize: 1024, slow: true, tolerance: 2e-2f)
-{
-}
-
-public sealed class Qwen4BigGpuFixture() : SessionModelFixture(TestModels.Qwen4_35B_A3B, ComputeDevice.Gpu,
-    contextSize: 1024, slow: true, maxKl: 0.05, gpuDecodeMisses: true)
-{
-}
-
-/// <summary>Qwen3.5-35B-A3B on the CPU. Slow; in the gpu collection so one 35B model is loaded at a time.</summary>
-[Collection("gpu")]
-[Trait("Category", "Slow")]
-[Trait("Category", "Model")]
-[Trait("Category", "Huge")]
-public class Qwen35BigCpuSessionTests(Qwen35BigCpuFixture fixture, ITestOutputHelper output)
-    : SessionTests(fixture, output), IClassFixture<Qwen35BigCpuFixture>
-{
-}
-
-[Collection("gpu")]
-[Trait("Category", "Slow")]
-[Trait("Category", "Gpu")]
-[Trait("Category", "Model")]
-[Trait("Category", "Huge")]
-public class Qwen35BigGpuSessionTests(Qwen35BigGpuFixture fixture, ITestOutputHelper output)
-    : SessionTests(fixture, output), IClassFixture<Qwen35BigGpuFixture>
-{
-}
-
-[Collection("gpu")]
-[Trait("Category", "Slow")]
-[Trait("Category", "Model")]
-[Trait("Category", "Huge")]
-public class Qwen4BigCpuSessionTests(Qwen4BigCpuFixture fixture, ITestOutputHelper output)
-    : SessionTests(fixture, output), IClassFixture<Qwen4BigCpuFixture>
-{
-}
-
-[Collection("gpu")]
-[Trait("Category", "Slow")]
-[Trait("Category", "Gpu")]
-[Trait("Category", "Model")]
-[Trait("Category", "Huge")]
-public class Qwen4BigGpuSessionTests(Qwen4BigGpuFixture fixture, ITestOutputHelper output)
-    : SessionTests(fixture, output), IClassFixture<Qwen4BigGpuFixture>
-{
-}

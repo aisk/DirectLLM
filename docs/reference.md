@@ -33,7 +33,7 @@ Some tests need more than the build. Those skip, with a reason, when the machine
 |---|---|
 | `Gpu` | a hardware D3D12 adapter, and `DLLM_NO_GPU` not set to 1 |
 | `Model` | GGUF test models in `DLLM_MODELS_DIR` (default `d:\downloads`): the files listed in `tests/DirectLLM.Tests/TestSupport/TestModels.cs` (Qwen3 0.6B/8B/30B-A3B, Qwen3.5 0.8B/9B/35B-A3B, Qwen4-35B-A3B, Qwen2.5-0.5B-Instruct, Llama-3.2-1B-Instruct, granite-4.2-3b, the generated tiny Qwen4 models) |
-| `Slow` | `DLLM_SLOW_TESTS=1` (8B/9B parity, the 8K-context prefill and 32K needle, the 3072-token tiny Qwen4 parity that holds 3 GB of logits, and every `Huge` test; about 20 minutes in all) |
+| `Slow` | `DLLM_SLOW_TESTS=1` (8B/9B parity, the 8K-context prefill and 32K needle, the 3072-token tiny Qwen4 parity, and every `Huge` test; about 20 minutes in all) |
 | `Huge` | also `Slow`: loads a 30B/35B model (parity, sessions, expert cache, device loss, vision on Qwen4-35B). Without it, `Slow` fits in 16 GB of RAM |
 | `Network` | `DLLM_NETWORK_TESTS=1` and the Hugging Face Hub (or `HF_ENDPOINT`): the catalog's files, sizes and SHA-256 against the API, and a 4-byte range read; no model is downloaded |
 
@@ -76,17 +76,23 @@ pwsh tools\run-slow-tests.ps1                                     # everything, 
 
 Run the slow tests with `tools\run-slow-tests.ps1` rather than one `dotnet test`. It builds Release, sets `DLLM_SLOW_TESTS=1`, and runs one `dotnet test` per chunk, so each chunk's test host exits and gives back its models before the next starts:
 
-| Chunk | Filter | Takes |
-|---|---|---|
-| `fast` | `Category!=Slow`, whole solution | the usual suite |
-| `slow` | `Category=Slow&Category!=Huge` | 8B/9B, long context; fits in 16 GB |
-| `huge-qwen3` | `Huge`, Qwen3-30B-A3B | |
-| `huge-qwen35` | `Huge`, Qwen3.5-35B-A3B | |
-| `huge-qwen4` | `Huge`, Qwen4-35B-A3B | |
+| Chunk | Filter | Takes | Peak working set, time (RX 6800, 32 GB) |
+|---|---|---|---|
+| `fast` | `Category!=Slow`, whole solution | the usual suite | 8 GB, 3.5 min |
+| `slow` | `Category=Slow&Category!=Huge` | 8B/9B, long context | 8 GB, 7 min |
+| `huge-qwen3` | `Huge`, Qwen3-30B-A3B | 9 loads of their own | 11 GB, 1.5 min |
+| `huge-qwen35` | `Huge`, Qwen3.5-35B-A3B | 2 shared engines, 1 load of its own | 13 GB, 3.6 min |
+| `huge-qwen4` | `Huge`, Qwen4-35B-A3B | 2 shared engines | 12 GB, 7.5 min |
+
+Every chunk stays under 16 GB of working set, so the suite runs next to a desktop on a 32 GB machine. The commit is higher than the working set in the `huge` chunks (up to 27 GB): the GPU driver charges commit for the video memory a load allocates, and the arena is committed whole.
 
 It stops at the first failed chunk (`-Continue` runs the rest), and prints one line per chunk (passed, failed, skipped, minutes, the test host's peak working set and commit) and the names of the failed tests; each chunk's full output is in `%TEMP%\dllm-slow-tests\<chunk>.log`. Every process of a chunk runs in a job object that is killed when the chunk ends, on a failure or on Ctrl+C, so no test host is left holding a model. It warns about orphaned test hosts from earlier runs but leaves them alone. `-Chunk huge-qwen4,huge-qwen35` runs some chunks, `-NoBuild` skips the build, `-List` prints the chunks.
 
-The `Huge` tests are in the `gpu` collection (the CPU ones too), which runs one class at a time, so at most one 30B/35B model is mapped in a test process. A new test that loads a big model belongs there, with the `Slow` and `Huge` traits.
+The `Huge` tests are in the `gpu` collection (the CPU ones too), which runs one class at a time, and load their 30B/35B models through `TestSupport/BigEngines.cs`, which keeps at most one big engine alive in the test process. `BigEngines.Shared(model, device)` returns one engine per model and device for every test that can share it: the session tests, the parity tests at the default placement (`ParityTests.RunShared`) and Qwen4's vision chat. Its options suit them all: 4096 tokens on the GPU and 1024 on the CPU, prefill batches of 64, the MTP draft head, GPU expert misses uploaded in decode, Qwen4's mmproj on the GPU, and the host experts in a 10 GB arena (through the mmap a 35B model's experts stay in the test host's working set until it holds the whole file, and an automatic arena is sized from the RAM free when the chunk starts). After every big load `BigEngines` trims the test host's working set: the file pages the load read to upload weights are not read again. Those tests sit in one class per model and device (`BigModelTests.cs`), so each chunk loads each shared engine once whatever order the collection runs its classes in. A test that needs other options gets an engine of its own from `BigEngines.Load`, which disposes the shared one first. The gpu collection's fixture releases the shared engine when the collection ends. A new test that loads a big model belongs in the gpu collection, with the `Slow` and `Huge` traits, and loads through `BigEngines` (in its engine's class when the shared options suit it).
+
+Every test process plans against an empty calibration folder: `TestSupport/IsolatedCalibration.cs`, linked into each test project, points `HardwareCalibration.Directory` at a new folder under `%TEMP%` before any test runs, so no plan reads the machine's real calibration. A test that asserts layer counts or where layers went loads through `FixedVram` (or `FixedVram.Load`), which pins the VRAM the planner sees, so the counts do not follow what other processes hold. Tests that flip process-wide state (`HardwareCalibration.Directory`, `DLLM_DEBUG`) are in the `process statics` collection, which runs alone after the parallel ones.
+
+`LogitsParity.Compare` evaluates a chunk in pieces of whole prefill batches and reads the reference one position at a time, so it holds at most 512 MB of logits however long the chunk (a whole 3072-token chunk at a 248K vocabulary was 3 GB, plus 760 MB of reference). Tests that compare long prompts do the same with `PairedEval`, or with whole batches per call.
 
 Tests with a time limit run their own threads at the CPU workers' priority and wait with kernel waits (`TestSupport/WorkerThreads.cs`): the engine's workers run above normal priority and spin, so during a parallel test run (or next to another process's model) a normal-priority thread-pool task or `Task.Delay` continuation can wait seconds for a core. A limit then guards against a hang, not against a loaded machine. Work whose every step needs many threads scheduled (`OversubscribedPoolMakesProgress`: 2000 Runs of a pool with three workers per core) is bounded by its progress instead (`WorkerThreads.RunWhileProgressing`): next to busy threads of the workers' priority on every core each step waits about a quantum, and 2000 steps took three minutes where they take 0.4 s on an idle machine, so the test fails only when the count stops moving. A wait for a state change (a server's `/health`, a queue slot) has a guard of 60 s or more, and a check that something happens at once asserts the state right after the call (a cancelled queued job is cancelled inside `Cancel`) instead of timing it. Such tests should pass with `DOTNET_PROCESSOR_COUNT=1` and the process pinned to one core, with busy loops at above-normal priority on the other cores.
 

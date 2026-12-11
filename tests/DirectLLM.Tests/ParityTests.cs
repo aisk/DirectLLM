@@ -68,11 +68,27 @@ public class ParityTests(ITestOutputHelper output)
             Log = output.WriteLine,
             Tuning = new TuningOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers, PrefillBatch = ctx },
         };
-        using Engine engine = Engine.Load(model, configure?.Invoke(options) ?? options);
+        using Engine engine = BigEngines.Load(model, configure?.Invoke(options) ?? options);
         if (backend == ComputeDevice.Gpu)
         {
             Assert.Equal(ComputeDevice.Gpu, engine.Backend);
         }
+        ParityReport r = LogitsParity.Compare(engine, reference);
+        output.WriteLine($"{Path.GetFileName(model)} [{engine.DeviceSummary}]: {r}");
+        return r;
+    }
+
+    /// <summary><see cref="Run(ITestOutputHelper, string, int, int, ComputeDevice, int, Func{EngineOptions, EngineOptions}?, string?)"/>
+    /// on the shared engine of a big model (<see cref="BigEngines.Shared"/>): its context covers <paramref name="ctx"/>,
+    /// its prefill batch is 64 where a load of its own would use <paramref name="ctx"/>.</summary>
+    internal static ParityReport RunShared(ITestOutputHelper output, string model, int ctx, int chunks, ComputeDevice backend,
+        string? corpus = null)
+    {
+        TestModels.Require(model);
+        var reference = new LlamaLogitsFile(ReferenceFile(model, ctx, chunks, corpus));
+        Engine engine = BigEngines.Shared(model, backend);
+        Assert.Equal(backend, engine.Backend);
+        Assert.True(engine.ContextSize >= ctx, $"shared context {engine.ContextSize} < {ctx}");
         ParityReport r = LogitsParity.Compare(engine, reference);
         output.WriteLine($"{Path.GetFileName(model)} [{engine.DeviceSummary}]: {r}");
         return r;
@@ -92,8 +108,9 @@ public class ParityTests(ITestOutputHelper output)
     }
 }
 
-/// <summary>The slow CPU parity tests on 8B and 35B models. In the gpu collection although they need no GPU: that
-/// collection runs one class at a time, so at most one big model is mapped in the test process.</summary>
+/// <summary>The slow CPU parity test on the 8B model (the 35B ones run on their shared engine, in
+/// BigModelTests.cs). In the gpu collection although it needs no GPU: that collection runs one class at a
+/// time, so at most one big model is mapped in the test process.</summary>
 [Collection("gpu")]
 [Trait("Category", "Slow")]
 [Trait("Category", "Model")]
@@ -107,29 +124,6 @@ public class SlowCpuParityTests(ITestOutputHelper output)
         ParityReport r = ParityTests.Run(output, TestModels.Qwen3_8B, 256, 1);
         Assert.True(r.Top1Agreement >= 0.97, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
-    }
-
-    /// <summary>Qwen3.5-35B-A3B (qwen35moe) on the CPU: routed experts plus the gated shared expert.</summary>
-    [Trait("Category", "Huge")]
-    [SkippableFact]
-    public void Qwen35_35B_A3B_TeacherForcedLogits()
-    {
-        Slow.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_35B_A3B, 256, 1);
-        Assert.True(r.Top1Agreement >= 0.95, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
-    }
-
-    /// <summary>Qwen4-35B-A3B Q4_K_M (bartowski) on the CPU against llama.cpp on the CPU (the file is 37 GB and is
-    /// read through mmap). Measured against llama.cpp on the CPU: KL mean 3.4e-2, median 2.7e-4, top-1 94.5%;
-    /// llama.cpp against itself with another micro-batch: mean 1.6e-2, median 3.2e-4, top-1 95.3%.</summary>
-    [Trait("Category", "Huge")]
-    [SkippableFact]
-    public void Qwen4_35B_A3B_TeacherForcedLogits()
-    {
-        Slow.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen4_35B_A3B, 256, 1);
-        new ParityBounds(MinTop1: 0.92, MaxMeanKl: 0.1, MaxMedianKl: 1e-3).Check(r);
     }
 }
 
@@ -200,18 +194,17 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
         Assert.True(r.MedianKl < 1e-3, r.ToString());
     }
 
-    /// <summary>Qwen3.5-35B-A3B Q4_K_M (qwen35moe: routed experts plus the gated shared expert) on the GPU with the
-    /// planner's expert placement, and with 20 GPU layers and a CPU suffix. Slow: set DLLM_SLOW_TESTS=1.</summary>
+    /// <summary>Qwen3.5-35B-A3B Q4_K_M (qwen35moe: routed experts plus the gated shared expert) with 20 GPU layers and
+    /// a CPU suffix (the planner's placement runs on the shared engine, <see cref="Qwen35BigGpuSessionTests"/>).
+    /// Slow: set DLLM_SLOW_TESTS=1.</summary>
     [Trait("Category", "Slow")]
     [Trait("Category", "Huge")]
-    [SkippableTheory]
-    [InlineData(-1)]
-    [InlineData(20)]
-    public void Qwen35_35B_A3B_TeacherForcedLogits(int gpuLayers)
+    [SkippableFact]
+    public void Qwen35_35B_A3B_PartialOffloadTeacherForcedLogits()
     {
         Slow.Require();
         gpu.Require();
-        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_35B_A3B, 256, 1, ComputeDevice.Gpu, gpuLayers);
+        ParityReport r = ParityTests.Run(output, TestModels.Qwen35_35B_A3B, 256, 1, ComputeDevice.Gpu, 20);
         Assert.True(r.Top1Agreement >= 0.95, r.ToString());
         Assert.True(r.MedianKl < 1e-3, r.ToString());
     }
