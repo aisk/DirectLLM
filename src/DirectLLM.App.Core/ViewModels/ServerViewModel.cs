@@ -40,8 +40,9 @@ public sealed partial class ServerViewModel : ObservableObject
 
     public string ToggleText => IsRunning ? "Stop server" : "Start server";
 
-    /// <summary>The endpoint for the configured port, running or not.</summary>
-    public string Endpoint => IServerControl.EndpointFor(_shell.Settings.Port);
+    /// <summary>The endpoint on the bound port while running (the system's choice for port 0), else on the
+    /// configured port.</summary>
+    public string Endpoint => _server.Endpoint ?? IServerControl.EndpointFor(_shell.Settings.Port);
 
     /// <summary>The API key in clear, or null when none is set.</summary>
     public string? ApiKey => _shell.Settings.ApiKey is { } p ? _secrets.Unprotect(p) : null;

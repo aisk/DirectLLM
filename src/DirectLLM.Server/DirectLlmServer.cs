@@ -13,6 +13,8 @@ using DirectLLM.Runtime.Memory;
 using DirectLLM.Tokenizer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
@@ -208,12 +210,30 @@ public sealed class DirectLlmServer : IAsyncDisposable
         return app;
     }
 
+    /// <summary>The port a started <paramref name="app"/> listens on, read from Kestrel's
+    /// <see cref="IServerAddressesFeature"/>: the system's choice when asked for port 0. Falls back to
+    /// <paramref name="requested"/> when the server reports no address (a TestServer).</summary>
+    public static int BoundPort(WebApplication app, int requested)
+    {
+        ICollection<string>? addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses;
+        foreach (string a in addresses ?? [])
+        {
+            // "http://127.0.0.1:54321" or "http://[::1]:54321": the port follows the last colon.
+            int colon = a.LastIndexOf(':');
+            if (colon >= 0 && int.TryParse(a.AsSpan(colon + 1).TrimEnd('/'), out int port) && port > 0)
+            {
+                return port;
+            }
+        }
+        return requested;
+    }
+
     /// <summary>Builds the app and serves until <paramref name="ct"/> is cancelled.</summary>
     public async Task RunAsync(CancellationToken ct = default)
     {
         await using WebApplication app = Build();
         await app.StartAsync(ct).ConfigureAwait(false);
-        Options.Log?.Invoke($"Serving {ModelId} on http://{UrlHost(Options.Host)}:{Options.Port} (OpenAI and Anthropic APIs at /v1)" +
+        Options.Log?.Invoke($"Serving {ModelId} on http://{UrlHost(Options.Host)}:{BoundPort(app, Options.Port)} (OpenAI and Anthropic APIs at /v1)" +
             (_source.State == EngineState.Unloaded ? "; the model loads on the first request" : ""));
         if (!IsLoopback(Options.Host) && Options.ApiKey == null)
         {

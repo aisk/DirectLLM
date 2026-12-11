@@ -11,7 +11,10 @@ public interface IServerControl
     public static string EndpointFor(int port) => $"http://{Address}:{port}/v1";
 
     bool IsRunning { get; }
+    /// <summary>The port bound while running: the system's choice when started on port 0.</summary>
     int Port { get; }
+
+    /// <summary>The endpoint on the bound port while running, else null.</summary>
     string? Endpoint { get; }
     string? Error { get; }
     event Action? Changed;

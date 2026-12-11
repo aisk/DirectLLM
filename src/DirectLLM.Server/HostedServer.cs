@@ -15,6 +15,7 @@ public sealed class HostedServer(EngineHost host) : IServerControl, IAsyncDispos
 
     public bool IsRunning => _app is not null;
 
+    /// <summary>The port bound while running: the system's choice when started on port 0.</summary>
     public int Port { get; private set; }
 
     /// <summary>"http://127.0.0.1:8080/v1" while running.</summary>
@@ -55,9 +56,9 @@ public sealed class HostedServer(EngineHost host) : IServerControl, IAsyncDispos
             }
             _server = server;
             _app = app;
-            Port = port;
+            Port = DirectLlmServer.BoundPort(app, port);
             Error = null;
-            log?.Invoke($"Serving on {IServerControl.EndpointFor(port)}");
+            log?.Invoke($"Serving on {IServerControl.EndpointFor(Port)}");
             return true;
         }
         finally
