@@ -102,9 +102,7 @@ public class ParityTests(ITestOutputHelper output)
     public void Qwen3_06B_TeacherForcedLogits()
     {
         ParityReport r = Run(TestModels.Qwen3_06B, 256, 2);
-        Assert.True(r.Top1Agreement >= 0.98, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
-        Assert.True(r.MeanKl < 5e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.98, MaxMeanKl: 5e-3, MaxMedianKl: 1e-3).Check(r);
     }
 }
 
@@ -122,8 +120,7 @@ public class SlowCpuParityTests(ITestOutputHelper output)
     {
         Slow.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen3_8B, 256, 1);
-        Assert.True(r.Top1Agreement >= 0.97, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.97, MaxMedianKl: 1e-3).Check(r);
     }
 }
 
@@ -145,9 +142,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
         ParityReport r = ParityTests.Run(output, TestModels.Qwen3_06B, 256, 2, ComputeDevice.Gpu, gpuLayers);
         // Top-1 over 254 positions moves by 2 near-ties (97.6-98.4%) with the GEMM's split-K summation order
         // alone, while the KL stays put; the KL bounds are the tight ones.
-        Assert.True(r.Top1Agreement >= 0.97, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
-        Assert.True(r.MeanKl < 5e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.97, MaxMeanKl: 5e-3, MaxMedianKl: 1e-3).Check(r);
     }
 
     /// <summary>Slow (generates the llama.cpp reference on first use): set DLLM_SLOW_TESTS=1.</summary>
@@ -160,8 +155,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
         Slow.Require();
         gpu.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen3_8B, 256, 1, ComputeDevice.Gpu, gpuLayers);
-        Assert.True(r.Top1Agreement >= 0.97, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.97, MaxMedianKl: 1e-3).Check(r);
     }
 
     /// <summary>Qwen3.5-0.8B (Gated DeltaNet hybrid): every layer on the GPU, and 14 (a mix of DeltaNet and
@@ -173,9 +167,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
     {
         gpu.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen35_08B, 256, 2, ComputeDevice.Gpu, gpuLayers);
-        Assert.True(r.Top1Agreement >= 0.97, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
-        Assert.True(r.MeanKl < 5e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.97, MaxMeanKl: 5e-3, MaxMedianKl: 1e-3).Check(r);
     }
 
     /// <summary>Qwen3.5-9B Q4_K_M (Q5_K matrices, separate attn_qkv / attn_gate, 32 value heads over 16 key
@@ -190,8 +182,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
         Slow.Require();
         gpu.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen35_9B, 256, 1, ComputeDevice.Gpu, gpuLayers);
-        Assert.True(r.Top1Agreement >= 0.94, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.94, MaxMedianKl: 1e-3).Check(r);
     }
 
     /// <summary>Qwen3.5-35B-A3B Q4_K_M (qwen35moe: routed experts plus the gated shared expert) with 20 GPU layers and
@@ -205,7 +196,6 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
         Slow.Require();
         gpu.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen35_35B_A3B, 256, 1, ComputeDevice.Gpu, 20);
-        Assert.True(r.Top1Agreement >= 0.95, r.ToString());
-        Assert.True(r.MedianKl < 1e-3, r.ToString());
+        new ParityBounds(MinTop1: 0.95, MaxMedianKl: 1e-3).Check(r);
     }
 }

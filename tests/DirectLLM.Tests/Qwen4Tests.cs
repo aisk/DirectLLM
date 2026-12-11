@@ -152,23 +152,8 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     /// <summary>Expected ids from llama-tokenize (Data/gen_tokenizer_data.py ... qwen4): the qwen35 rules plus
     /// ignore_merges (a word that is itself in the vocabulary is one token, whatever the merges would give).</summary>
     [SkippableFact]
-    public void TokenizerMatchesLlamaTokenize()
-    {
-        Engine engine = fixture.Require();
-        using FileStream s = File.OpenRead(TestModels.DataFile("tokenizer_qwen4.json"));
-        var failures = new List<string>();
-        foreach (JsonElement e in JsonDocument.Parse(s).RootElement.EnumerateArray())
-        {
-            string text = e.GetProperty("text").GetString()!;
-            int[] expected = e.GetProperty("ids").EnumerateArray().Select(i => i.GetInt32()).ToArray();
-            int[] ids = engine.Tokenizer.Encode(text, parseSpecial: true).ToArray();
-            if (!ids.SequenceEqual(expected))
-            {
-                failures.Add($"{JsonSerializer.Serialize(text)}\n  expected [{string.Join(", ", expected)}]\n  actual   [{string.Join(", ", ids)}]");
-            }
-        }
-        Assert.True(failures.Count == 0, string.Join("\n", failures));
-    }
+    public void TokenizerMatchesLlamaTokenize() =>
+        TokenizerCorpus.AssertMatches(fixture.Require().Tokenizer, "tokenizer_qwen4.json");
 
     /// <summary>Row ids from transformers' Qwen4MoeTextNGramEmbedding for the tiny config: n-grams cut at EOS
     /// (248044), missing predecessors read as EOS.</summary>

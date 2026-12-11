@@ -67,4 +67,18 @@ internal static class TestData
         Assert.Equal(count, tokens.Length);
         return tokens;
     }
+
+    /// <summary>max |a[i] - b[i]| over <paramref name="a"/>'s length.</summary>
+    public static double MaxAbs(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    {
+        double m = 0;
+        for (int i = 0; i < a.Length; i++)
+        {
+            m = Math.Max(m, Math.Abs(a[i] - b[i]));
+        }
+        return m;
+    }
+
+    /// <summary>max |a[i] - b[i]| over the shorter sequence.</summary>
+    public static double MaxAbs(IEnumerable<double> a, IEnumerable<double> b) => a.Zip(b).Max(p => Math.Abs(p.First - p.Second));
 }

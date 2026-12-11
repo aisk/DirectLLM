@@ -49,8 +49,6 @@ public class DeltaNetKernelTests(ITestOutputHelper output)
         return Enumerable.Range(0, d * d).Select(_ => rng.NextDouble() - 0.5).ToArray();
     }
 
-    private static double MaxAbs(IEnumerable<double> a, IEnumerable<double> b) => a.Zip(b).Max(p => Math.Abs(p.First - p.Second));
-
     /// <summary>The fp32 recurrence (state stored transposed, in two calls to cross a batch boundary) matches the
     /// double-precision recurrence: outputs and final state.</summary>
     [Theory]
@@ -406,23 +404,8 @@ public class Qwen35ModelTests(Qwen35Fixture fixture, ITestOutputHelper output)
 
     /// <summary>Expected ids from llama-tokenize (Data/gen_tokenizer_data.py ... qwen35).</summary>
     [SkippableFact]
-    public void TokenizerMatchesLlamaTokenize()
-    {
-        Engine engine = Fixture.Require();
-        using FileStream s = File.OpenRead(TestModels.DataFile("tokenizer_qwen35.json"));
-        var failures = new List<string>();
-        foreach (JsonElement e in JsonDocument.Parse(s).RootElement.EnumerateArray())
-        {
-            string text = e.GetProperty("text").GetString()!;
-            int[] expected = e.GetProperty("ids").EnumerateArray().Select(i => i.GetInt32()).ToArray();
-            int[] ids = engine.Tokenizer.Encode(text, parseSpecial: true).ToArray();
-            if (!ids.SequenceEqual(expected))
-            {
-                failures.Add($"{JsonSerializer.Serialize(text)}\n  expected [{string.Join(", ", expected)}]\n  actual   [{string.Join(", ", ids)}]");
-            }
-        }
-        Assert.True(failures.Count == 0, string.Join("\n", failures));
-    }
+    public void TokenizerMatchesLlamaTokenize() =>
+        TokenizerCorpus.AssertMatches(Fixture.Require().Tokenizer, "tokenizer_qwen35.json");
 
     /// <summary>Same thresholds as Qwen3-0.6B's CPU parity, except top-1 (97%): its KL is lower than Qwen3's
     /// (mean 8e-4 vs 2.4e-3), but 5 of 254 positions are near-ties.</summary>

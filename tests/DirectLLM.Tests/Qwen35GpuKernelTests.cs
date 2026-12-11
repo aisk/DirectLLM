@@ -2,6 +2,7 @@ using DirectLLM.Cpu;
 using DirectLLM.Gpu;
 using DirectLLM.Quant;
 using Xunit.Abstractions;
+using static DirectLLM.TestSupport.GpuTestData;
 
 namespace DirectLLM.Tests;
 
@@ -12,29 +13,6 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Gpu")]
 public unsafe class Qwen35GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
 {
-    private static GpuBuffer Buffer<T>(GpuDevice gpu, ReadOnlySpan<T> data, string name) where T : unmanaged
-    {
-        GpuBuffer b = gpu.CreateBuffer((ulong)(data.Length * sizeof(T)) + 16, GpuBufferKind.Device, name);
-        gpu.Upload(b, data);
-        return b;
-    }
-
-    private static float[] Read(GpuDevice gpu, GpuBuffer b, int count)
-    {
-        gpu.Flush();
-        return gpu.Readback<float>(b, count);
-    }
-
-    private static double MaxAbs(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
-    {
-        double m = 0;
-        for (int i = 0; i < a.Length; i++)
-        {
-            m = Math.Max(m, Math.Abs(a[i] - b[i]));
-        }
-        return m;
-    }
-
     /// <summary>Conv output rows [n x channels] of hk q heads, hk k heads (each L2-normalized) and hv v heads, and
     /// GB = [n x hv] g, then [n x hv] beta, shaped like a real layer's.</summary>
     private static (float[] Conv, float[] Gb) DeltaInputs(int n, int hk, int hv, int d, Random rng)
