@@ -464,22 +464,29 @@ Structured output: `new GenerationOptions { Grammar = Grammar.FromJsonSchema(sch
 `EngineOptions` holds the goals and limits, as the CLI options: `Context` (`ContextSize.Auto` by default, `ContextSize.Max`, or a count; an `int` converts), `Device` and `AdapterIndex`, `VramLimit`, `RamLimit`, `Threads`, `Sessions` (KV reserved for that many sessions), `Speculative`. `EngineOptions.Tuning` (`TuningOptions`) holds the mechanism overrides, one property per debug key; its defaults leave every decision to the planner, and `DebugKeys.Apply` fills it from `key=value` strings. `engine.ContextSize` is the context the load resolved. `Engine.Plan(path, options)` returns the plan without loading the weights; `Engine.Plan(file, hardware, options)` plans a `GgufFile` (also a header-only one, `GgufFile.FromHeaders`) on given hardware without probing it.
 
 ## Layout
+[`design.md`](design.md#module-map) has the module map with the main types of each folder.
 - `src/DirectLLM`: the engine.
   - `Gguf`: the GGUF reader.
   - `Quant`: dequantization and activation quantization.
   - `Cpu`: AVX2 kernels and CPU blocks.
-  - `Gpu`: the D3D12 device, HLSL shaders, GPU blocks and the MoE expert cache (`Gpu/Dml`: DirectML prefill attention).
+  - `Gpu`: the D3D12 device, HLSL shaders (`Gpu/Shaders`), GPU blocks and the MoE expert cache (`Gpu/Dml`: DirectML prefill attention).
   - `Model`: config, the block seam, KV cache, MoE routing and the forward pass.
   - `Storage`: the host expert arena and unbuffered SSD reads.
-  - `Tokenizer`: BPE and ChatML.
-  - `Runtime`: engine, session, sampler, model builder and calibration (`Runtime/Planning`: the placement planner).
-- `src/DirectLLM.Models`: the Hugging Face client, downloader, catalog (`catalog.json`, built from `catalog-sources.json` by `dllm dev catalog`) and recommender.
-- `src/DirectLLM.Server`: the OpenAI-compatible server.
-- `src/DirectLLM.Hosting`: what the app, the CLI and the server share: the chat pipeline (`Chat/`: `ChatTurnBuilder`, `ChatRunner`), `EngineHost` (the model in use, loading on demand, the job queue that chat turns and the server share), `PlanSummary` (the facts `dllm plan` prints), `LoadSummary` (the "loaded" lines) and calibration on first use.
+  - `Tokenizer`: BPE, the pre-tokenizers and the chat templates (`Tokenizer/ChatTemplates`).
+  - `Vision`: image decoding, preprocessing, the mmproj model and the CPU and GPU vision encoders.
+  - `Runtime`: engine, session, speculation, sampler, model builder and calibration.
+    - `Runtime/Architectures`: one `IModelArchitecture` per model family.
+    - `Runtime/Planning`: the placement planner and the cost model.
+    - `Runtime/Memory`: the memory governor.
+    - `Runtime/Constraints`: grammars and the constrained sampling of structured output.
+- `src/DirectLLM.Models`: the Hugging Face client, downloader, catalog (`catalog.json`, built from `catalog-sources.json` by `dllm dev catalog`), recommender and the model folders.
+- `src/DirectLLM.Hosting`: what the app, the CLI and the server share: the chat pipeline (`Chat/`: `ChatTurnBuilder`, `ChatRunner`), `EngineHost` (the model in use, loading on demand, the job queue that chat turns and the server share), `LoadSettings` (options to `EngineOptions`), `PlanSummary` (the facts `dllm plan` prints), `LoadSummary` (the "loaded" lines) and calibration on first use.
+- `src/DirectLLM.Server`: the HTTP server (OpenAI chat and text completions, Responses, Anthropic Messages).
 - `src/DirectLLM.Cli`: `dllm`.
-- `src/DirectLLM.App`: the WinUI 3 app; `src/DirectLLM.App.Core`: its view models and stores (plain `net10.0`, tested in `tests/DirectLLM.App.Tests`).
+- `src/DirectLLM.App`: the WinUI 3 app; `src/DirectLLM.App.Core`: its view models and stores (plain `net10.0`).
 - `tools/AppShot`: captures a window with Windows Graphics Capture (`tools/app-screenshot.ps1`).
 - `tools/GpuSpike`: the phase 0 GPU measurements.
 - `tools/GpuBench`: the kernel benchmark.
-- `tests/`: engine and server tests (`tests/DirectLLM.Tests/TestSupport`: shared helpers).
+- `tools/CpuBench`: the CPU decode benchmark (DRAM bandwidth, a one-token MoE layer, dense layer matvecs).
+- `tests/DirectLLM.Tests`: engine tests (`TestSupport`: shared helpers); `tests/DirectLLM.Server.Tests`: the server; `tests/DirectLLM.Cli.Tests`: `dllm`'s parsing and commands; `tests/DirectLLM.App.Tests`: the app's view models and stores.
 - `docs/`: design, project history, research notes, spike results and reviews (index in [`README.md`](README.md)).

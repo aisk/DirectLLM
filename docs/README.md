@@ -16,6 +16,13 @@
 | [`spike-results.md`](spike-results.md) | Phase 0 GPU spike on the RX 6800: matvec variants, uploads, own GEMM vs DirectML, TDR and timing |
 | [`spike-raw-rx6800.md`](spike-raw-rx6800.md) | Raw output of the spike run |
 
+## Extending DirectLLM
+
+| File | What it is |
+|---|---|
+| [`adding-an-architecture.md`](adding-an-architecture.md) | Adding a model family: the `IModelArchitecture` members, config, blocks, manifest, tokenizer, chat template, sampling, tests and catalog |
+| [`adding-a-quant-type.md`](adding-a-quant-type.md) | Adding a GGML quant type: where support is decided, the CPU dequantization and dot, the GPU matvec, GEMM and expert kernels, golden data and parity |
+
 ## Research
 
 Each research note starts with a Status block: what shipped, what changed from the note's plan, what is still open. The bodies are kept as written.

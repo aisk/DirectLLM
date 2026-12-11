@@ -2,7 +2,7 @@
 
 DirectLLM is a local LLM inference engine in C# for Windows. It reads GGUF models and runs them on D3D12 compute shaders, on AVX2 CPU kernels, or on both. It ships as a library, a CLI (`dllm`), an HTTP server with the OpenAI and Anthropic APIs, and a Windows app.
 
-This document describes the architecture as it is now. The phase-by-phase log (plans, review decisions, experiments, rejected ideas and the measurements behind each choice) is in [`history.md`](history.md). Research notes are in [`research/`](research), the phase 0 GPU spike in [`spike-results.md`](spike-results.md), and the review notes in [`reviews/`](reviews).
+This document describes the architecture as it is now. The phase-by-phase log (plans, review decisions, experiments, rejected ideas and the measurements behind each choice) is in [`history.md`](history.md). Research notes are in [`research/`](research), the phase 0 GPU spike in [`spike-results.md`](spike-results.md), and the review notes in [`reviews/`](reviews). How to add a model family or a quant type: [`adding-an-architecture.md`](adding-an-architecture.md), [`adding-a-quant-type.md`](adding-a-quant-type.md).
 
 ## Goals and constraints
 - **Input.** GGUF files. The architectures are Qwen3 dense (`qwen3`) and Qwen3 MoE (`qwen3moe`), and Qwen3.5 dense and MoE (`qwen35`, `qwen35moe`: Gated DeltaNet layers between gated full-attention layers), see [Qwen3.5](#qwen35-hybrid-models), and Qwen4 MoE (`qwen4exp`: hyper-connections, QSA sparse attention, an n-gram embedding), see [Qwen4](#qwen4), and the dense families on Qwen3's blocks: Qwen2.5 (`qwen2`), Llama 3 (`llama`) and Granite 4.2 (`granite`), see [Dense families](#dense-families-qwen25-llama-3-granite-42). The quant types are F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS and MXFP4 on both the CPU and the GPU, except BF16 and Q4_0 on the GPU (BF16 matrices are widened to F32 and Q4_0 matrices converted to Q8_0 on upload; Q4_0 experts have their own kernels). See [Low-bit quant types](#low-bit-quant-types).
@@ -33,61 +33,103 @@ DirectML is used where it measurably wins, isolated behind the GPU kernels:
 ```
 src/DirectLLM/                 the engine (classlib)
   Gguf/       DirectLLM.Gguf       GgufFile (memory-mapped reader, validated tensor table, split models, header-only
-                                   models for planning), GgmlType, block geometry
-  Quant/      DirectLLM.Quant      scalar reference dequant, activation quantization (Q8_0 / Q8_K), fp16 / bf16
-  Cpu/        DirectLLM.Cpu        AVX2 VecDot / VecDotX4, CpuMatMul, CpuAttention, CpuOps, thread pool, topology,
-                                   CpuBackend (+ CpuTuning), CPU blocks: Qwen3's dense CpuAttnBlock / CpuFfnBlock, and
-                                   bodies (ICpuBody: CpuDeltaNetBody + DeltaNet kernels and state, CpuGatedAttention +
-                                   CpuQsaIndexer / CpuQsaKvLayer, CpuMoeBody, CpuSharedExpertBody) under wrappers
-                                   (CpuPreNormBlock, CpuHyperConnectionBlock + CpuHcMixer, CpuPle), CpuOutputHead
-                                   (+ ICpuHeadNorm), embeddings, CpuExpertCompute, ExpertWarmer (predicted-expert
-                                   prefetch beside GPU layers), CpuProfiler
+                                   models for planning; the header parser in GgufFile.Header), GgmlType, block geometry
+  Quant/      DirectLLM.Quant      Dequant (scalar reference, bit-exact with ggml), ActivationQuant (Q8_0 / Q8_K),
+                                   Fp16 (fp16 / bf16), IqTables (generated IQ grids)
+  Cpu/        DirectLLM.Cpu        AVX2 VecDot (+ VecDot.LowBit) / VecDotX4, CpuMatMul, CpuAttention, CpuOps,
+                                   CpuThreadPool, CpuTopology, CpuCapabilities (the AVX2/FMA check), NativeBuffer,
+                                   CpuBackend (+ CpuTuning); CPU blocks: Qwen3's dense CpuAttnBlock / CpuFfnBlock and
+                                   CpuEmbedding (CpuBlocks.cs), and bodies (ICpuBody: CpuDeltaNetBody + DeltaNet kernels
+                                   and DeltaNetState, CpuGatedAttention + CpuQsaIndexer / CpuQsaKvLayer, CpuMoeBody and
+                                   CpuExpertCompute (CpuMoe.cs), CpuSharedExpertBody) under wrappers (CpuPreNormBlock,
+                                   CpuHyperConnectionBlock + CpuHcMixer, CpuPle in Qwen4Ple.cs with PleTable), assembled
+                                   per family in Qwen35Blocks and Qwen4Blocks; CpuQwen4Embedding (the row in every hc
+                                   stream), CpuOutputHead (+ ICpuHeadNorm), CpuMtpHead, RouterInput, ExpertWarmer
+                                   (predicted-expert prefetch beside GPU layers), CpuProfiler
   Gpu/        DirectLLM.Gpu        GpuDevice (partial files: lifecycle, resources, dispatch, submit, transfers, timing,
-                                   memory/hog, Dml), GpuBuffer/GpuArena, ShaderCompiler, ComputeKernel, GpuKernels,
-                                   GpuBackend, GPU blocks: Qwen3's dense GpuAttnBlock / GpuFfnBlock, and bodies
-                                   (IGpuBody: GpuDeltaNetBody, GpuGatedAttention + GpuQsaIndexer, GpuMoeBody,
-                                   GpuSharedExpertBody) under wrappers (GpuPreNormBlock, GpuHyperConnectionBlock +
-                                   GpuHcMixer, GpuPle), GpuOutputHead (+ IGpuHeadNorm), MoE state (GpuMoeShared,
+                                   memory/hog, Dml; GpuDeviceOptions, GpuExceptions), GpuBuffer/GpuArena,
+                                   ShaderCompiler, ComputeKernel, AdapterDefaults (per-adapter compute units),
+                                   GpuKernels (partials: MatMul, Attention, Moe, Qwen35, Qwen4, Vision, Dml),
+                                   GpuBackend + GpuScratch, WeightManifest (the manifest records); GPU blocks: Qwen3's
+                                   dense GpuAttnBlock / GpuFfnBlock (GpuBlocks.cs), and bodies (IGpuBody:
+                                   GpuDeltaNetBody + GpuDeltaNetStateLayer, GpuGatedAttention + GpuQsaIndexer /
+                                   GpuQsaKvLayer, GpuMoeBody, GpuSharedExpertBody) under wrappers (GpuPreNormBlock,
+                                   GpuHyperConnectionBlock + GpuHcMixer and IPendingResidual, GpuPle), assembled per
+                                   family in GpuQwen35Blocks and GpuQwen4Blocks; GpuOutputHead (+ IGpuHeadNorm),
+                                   GpuMtpHead + GpuDraftProjection, MoE state (GpuMoeShared, GpuMoeOptions,
                                    GpuExpertCache, ExpertSlotLru, ExpertUploader, ExpertSlotLayout, MoeReadbackLayout),
-                                   GpuLayerStream (prefill of CPU layers on the GPU), GpuModel checks
-  Gpu/Shaders/                     HLSL, embedded as DirectLLM.Shaders.<file>
+                                   GpuExpertCacheMemory + ResidencyProbe (the governor's view of the cache),
+                                   GpuLayerStream + StreamCostModel (prefill of CPU layers on the GPU), GpuModel checks
+  Gpu/Shaders/                     HLSL, embedded as DirectLLM.Shaders.<file> (see the kernel table)
   Gpu/Dml/                         DirectML: DmlOperator, DmlAttention (prefill attention)
-  Model/      DirectLLM.Model      ModelConfig, WeightRef, the block seam (Blocks.cs), HiddenState, KvCache,
-                                   Transformer (forward driver), MoE routing / plan / expert providers / stats
-  Storage/    DirectLLM.Storage    HostExpertArena, ExpertFileReader (unbuffered SSD reads), ExpertStore
-  Tokenizer/  DirectLLM.Tokenizer  BPE (GPT-2 byte level; Qwen2, Llama 3 and GPT-2 pre-tokenizers), chat templates, streaming detokenizer
+  Model/      DirectLLM.Model      ModelConfig (+ Qwen35Config: LinearAttentionConfig; Qwen4Config), WeightRef, the
+                                   block seam and HiddenState (Blocks.cs), KvCache + KvState, CheckpointRing,
+                                   AttentionNumerics, PromptMedia, IMtpHead / IDraftProjection, Transformer (forward
+                                   driver), MoE routing, plan, mmap expert provider and stats (Moe.cs)
+  Storage/    DirectLLM.Storage    HostExpertArena, ExpertArenaMemory, ExpertFileReader (unbuffered SSD reads),
+                                   ExpertStore (+ ExpertStoreOptions, ExpertSource, PrefetchMode, ArenaExpertWeights)
+  Tokenizer/  DirectLLM.Tokenizer  BpeTokenizer and ByteLevel (GPT-2 byte level), Qwen2PreTokenizer (Qwen2 and Llama 3
+                                   rules) and Gpt2PreTokenizer over UnicodeFlags, StreamingDetokenizer, PyJson,
+                                   ChatTemplate (static entry points, ChatMessage, the tags)
+  Tokenizer/ChatTemplates/         IChatTemplate, ChatTemplateBase (ChatML defaults), ChatTemplateWriter, one class per
+                                   format: Qwen3, Qwen35, Qwen4, Qwen25, Llama3, Granite
   Vision/     DirectLLM.Vision     image input: Wic (decode / encode), ImageData, ImagePreprocessor (smart resize,
                                    Pillow bicubic, patches), VisionConfig + VisionModel (the mmproj GGUF),
-                                   CpuVisionEncoder (Qwen3-VL ViT + merger), GpuVisionEncoder (the same on D3D12)
-  Runtime/    DirectLLM.Runtime    Engine, EngineOptions, TuningOptions, DebugKeys, ContextSize, ModelBuilder, Session,
-                                   Sampler, EngineGate, Calibration, LogitsParity, ByteSize
-  Runtime/Architectures/           IModelArchitecture (one per family: Qwen3, Qwen35, Qwen4, Qwen2, Llama, Granite; from
-                                   general.architecture by ModelArchitectures): the family's config, its CPU and GPU
-                                   blocks, embedding and head, chat template and sampling defaults
-  Runtime/Planning/                ModelInventory, HardwareInfo, CostModel, PlanOptions, PlacementSolver (+ cost model),
-                                   PlacementPlan, PlanReport
-  Runtime/Memory/                  the memory governor: MemorySnapshot / IMemoryProbe, WindowsMemoryProbe (DXGI, PDH,
-                                   D3DKMT, RAM), MemoryPolicy, MemoryGovernor, MemoryEvent, IElasticMemory (the VRAM
-                                   expert cache: GpuExpertCacheMemory in Gpu/, with ResidencyProbe and probe_read.hlsl;
-                                   the RAM expert arena: ExpertArenaMemory in Storage/)
+                                   CpuVisionEncoder (Qwen3-VL ViT + merger, on the model's CPU pool through
+                                   VisionParallel), GpuVisionEncoder (the same on D3D12)
+  Runtime/    DirectLLM.Runtime    Engine (+ Engine.Memory: rebuilds; Engine.Vision), EngineOptions, TuningOptions,
+                                   DebugKeys, ContextSize, LoadProgress, EngineEvent, ModelBuilder (+ .Options, .Plan),
+                                   Session, ReplyTracker, SpeculativeDecoder, SpeculationController, MtpSpeculator,
+                                   SpeculativeOptions, Sampler, ReasoningEffort, EngineGate, HardwareCalibration
+                                   (Calibration.cs + Calibration.Bench.cs), LogitsParity, ByteSize; the typed errors
+                                   (UnsupportedModelException, VisionUnavailableException, ModelOutOfMemoryException,
+                                   ContextOverflowException, EngineFaultedException)
+  Runtime/Architectures/           IModelArchitecture (one per family, from general.architecture by ModelArchitectures):
+                                   the family's config, its CPU and GPU blocks and manifest, embedding and head, chat
+                                   template and sampling defaults. QwenArchitecture.cs: Qwen3 (dense and MoE), Qwen35,
+                                   Qwen4; DenseArchitectures.cs: Qwen2, Llama, Granite
+  Runtime/Constraints/             structured output: Grammar (+ GrammarBuilder, GrammarMatcher), JsonSchemaGrammar,
+                                   TokenTrie, TokenConstraint
+  Runtime/Planning/                ModelInventory, HardwareInfo, CostModel, ExpertHitCurve, PlanOptions,
+                                   PlacementSolver (+ .Solve, .CostModel), PlacementPlan, PlanReport
+  Runtime/Memory/                  the memory governor: MemorySnapshot / IMemoryProbe, WindowsMemoryProbe (DXGI, PDH in
+                                   PdhGpuCounters, D3DKMT in KmtStatistics, RAM in SystemMemory), MemoryPolicy,
+                                   MemoryGovernor, MemoryEvent, LayerRebuild (the rebuild monitor), IElasticMemory (the
+                                   VRAM expert cache: GpuExpertCacheMemory in Gpu/; the RAM expert arena:
+                                   ExpertArenaMemory in Storage/)
 src/DirectLLM.Models/          HuggingFaceClient (tree listing, resolve, ranges), Downloader (resumable .part, SHA-256,
-                                   shards), Catalog (catalog.json with reduced GGUF headers), Recommender, ModelLocations, ModelLibrary
-                                   and ModelResolver (-m by catalog id or repository); uses the engine's GgufFile and
+                                   shards), Catalog (catalog.json with reduced GGUF headers, read by GgufHeader),
+                                   Recommender, ModelLocations (the model folders), LocalModels, ModelLibrary,
+                                   ModelReference and ModelResolver (-m by file, catalog id or repository), RemoteModel
+                                   (a repository's files and headers), Format; uses the engine's GgufFile and
                                    Engine.Plan only
 src/DirectLLM.Hosting/         what the hosts share: the chat pipeline (Chat/: ChatTurn, ChatTurnBuilder, ChatRunner,
-                                   OutputFilter with ThinkParser, ToolCallParser and StopStringFilter), EngineHost (the
-                                   model in use, loading on demand), IEngineSource / LoadedModel /
-                                   ModelUnavailableException, InferenceQueue (the one job queue), IServerControl,
-                                   PlanSummary, LoadSummary, AutoCalibration; no ASP.NET
-src/DirectLLM.Server/          OpenAI-compatible HTTP server (ASP.NET Core minimal API); HostedServer (the app's server)
-src/DirectLLM.Cli/             dllm (System.CommandLine); CliOptions maps flags to EngineOptions / SamplingOptions
-src/DirectLLM.App.Core/        the app's view models and stores (net10.0, no WinUI)
-src/DirectLLM.App/             the WinUI 3 app
-tools/GpuSpike/                phase 0 GPU measurements (matvec variants, upload, DML vs own GEMM)
-tools/GpuBench/                kernel benchmark on Qwen3-8B shapes (matvec GB/s, GEMM TFLOPS)
+                                   ITokenGenerator, OutputFilter with ThinkParser, ToolCallParser and StopStringFilter),
+                                   EngineHost / IEngineHost (the model in use, loading on demand), IEngineSource,
+                                   LoadedModel and ModelUnavailableException (EngineSource.cs), InferenceQueue (the one
+                                   job queue), LoadSettings (dllm's flags and the app's settings to EngineOptions),
+                                   IServerControl, PlanSummary, LoadSummary, StatsText, MemoryReading, AutoCalibration;
+                                   no ASP.NET
+src/DirectLLM.Server/          the HTTP server (ASP.NET Core minimal API): DirectLlmServer, OpenAiRequest (chat and
+                                   text completions), ResponsesApi, MessagesApi, ReplyWriter (one writer per API),
+                                   ImageInput, ApiException; HostedServer (the app's server)
+src/DirectLLM.Cli/             dllm (System.CommandLine): Program, CliOptions (flags to LoadSettings and sampling),
+                                   Commands/ (one file per command, plus CommandSupport), Chat/ (ChatRenderer,
+                                   InputReader, Terminal)
+src/DirectLLM.App.Core/        the app without WinUI (net10.0): ViewModels/, Storage/ (settings, conversations,
+                                   paths), Services/ (ModelService, AppLog, IUiDispatcher, MmprojCheck), Markdown/
+                                   (MarkdownBlocks), AppArguments
+src/DirectLLM.App/             the WinUI 3 app: App, MainWindow, Views/, Controls/MarkdownView, Platform/ (tray,
+                                   toasts, clipboard, dialogs, DPAPI, startup registration, UI dispatcher),
+                                   SingleInstance, AppServices
+tools/GpuSpike/                phase 0 GPU measurements (matvec variants, upload, DML vs own GEMM; DmlGemm)
+tools/GpuBench/                kernel benchmark on Qwen3-8B shapes (matvec GB/s, GEMM TFLOPS, gemmtune; DmlLinear)
 tools/CpuBench/                CPU decode benchmark: DRAM bandwidth, one-token MoE layer, dense layer matvecs
+tools/AppShot/                 captures a window with Windows Graphics Capture (tools/app-screenshot.ps1)
 tests/DirectLLM.Tests/         engine tests; TestSupport/ holds the shared helpers
 tests/DirectLLM.Server.Tests/  server tests
+tests/DirectLLM.Cli.Tests/     dllm: parsing, LoadSettings, the commands run in-process, chat input and rendering
+tests/DirectLLM.App.Tests/     the app's view models, stores and host against fakes, and a smoke launch
 ```
 The projects depend downwards: `DirectLLM` (the engine) ← `Models` ← `Hosting` ← {`Server`, `App.Core`}; `Cli` and `App` sit on `Server` (and `Hosting`). `Hosting` and `App.Core` carry no ASP.NET.
 
@@ -177,17 +219,10 @@ The rules it applies:
   - The host hit rate uses a curve fitted to arena runs: miss rate `exp(−6.2 f^1.15)`, normalized so that f = 1 gives a hit rate of exactly 1.
   - `Auto` uses the GPU only when the estimate beats the CPU estimate.
 - **MTP draft head** (`PlanOptions.Mtp`, set when the build loads one: `--speculative on`, or auto where the family speculates). `PlanMtp` puts it on the GPU (`PlacementPlan.MtpBytes`, `dllm plan` prints it) when every layer and the head are there, the kernels cover it (`ModelManifest.Mtp`, an `MtpManifest`: the layer's blocks from `DescribeLayer(n_layer)`, the head's own weights from `GpuMtpHead.Manifest`, the resident experts) and its VRAM fits: the weights' arena growth (simulated after the head's requests, which the build makes in the same order), 256 resident experts, its KV for every session and its buffers (`ModelInventory.MtpBytes`; Qwen4-35B-A3B at 4K: 521 MiB). It is paid out of the expert cache (Qwen4-35B-A3B on 16 GB: 3426 → 3250 slots, est. hit rate 92% → 91%) as long as the expert mode stays and the estimated decode speed drops by at most `MtpCacheTolerance` (5%): the CPU head costs a step about 5 ms, the GPU one about 1.4. Otherwise the head runs on the CPU, and the plan says why (`MtpNote`).
-- **Speculation beside the estimate** (`PlacementPlan.Speculation`, `PlacementSolver.Speculate`). Where the build speculates with one draft per step (`--speculative auto` for Qwen4 and for Qwen3.5 with an MTP layer on the GPU, or `on`; `PlanOptions.Speculation`), the plan adds a second estimate: a speculative step costs the plain step times 1 + `VerifyStepShare` (0.5: the verify row's misses and multi-row matvecs, the speculation slots, the accepted tokens' MTP rows) plus the draft (`GpuDraftSeconds` 1.4 ms, `CpuDraftSeconds` 5 ms) and decides 1 + acceptance tokens. It is given at 65% acceptance and at 50% and 90%; auto never goes below the plain estimate (it decodes plainly where drafts lose). The draft head's VRAM is already in the plain estimate (its slots come out of the expert cache). The share is fitted to the A/B runs below (step time minus the draft over the plain step): Qwen4-35B-A3B 0.34-0.76 (mean about 0.55, higher on code, whose two rows miss more experts), its CPU backend 0.43, Qwen3.5-9B 0.44-0.50. The acceptance is the text's, so the figure stays beside the plain one: `--context auto`, the recommendation's picks and the placement use the plain estimate. `dllm plan` prints `With speculative decoding (one MTP draft per step): 42.7 tok/s at 65% draft acceptance (40.3-49.2 at 50%-90%; ...)`, `dllm recommend` and the app `est. 42 tok/s (44 with speculation)`. Against measured decode (RX 6800, warm, 256 tokens, greedy, thinking off; tok/s, mean of 3 runs per mode):
-
-  | Model (plan) | prompt | off | auto (acceptance) | est. plain / with speculation (range) |
-  |---|---|---|---|---|
-  | Qwen4-35B-A3B Q4_K_M (2989 slots, ctx 32K) | code | 42.6 | 44.6 (87%) | 40.3 / 42.7 (40.3-49.2) |
-  | | English chat | 42.3 | 44.7 (67%) | |
-  | Qwen3.5-9B Q4_K_M (bartowski, 2 runs) | code | 68.7 | 83.9 (91%) | 61.7 / 64.2 (61.7-73.9) |
-  | | English chat | 68.7 | 72.9 (70-74%) | |
-
-  Qwen4's speculative estimate is 4% under the measured auto speed on both prompts. On Qwen3.5-9B the plain estimate is 10% low, which carries over; at the measured acceptance the formula gives 82.2 tok/s for the code prompt (measured 83.9). Single runs of one mode varied by 10% between sessions (Qwen4 off: 39.6 in one, 43.8-44.4 in the next), and so did the gain (+10% then +2-4%).
+- **Speculation beside the estimate** (`PlacementPlan.Speculation`, `PlacementSolver.Speculate`). Where the build speculates with one draft per step (`--speculative auto` for Qwen4 and for Qwen3.5 with an MTP layer on the GPU, or `on`; `PlanOptions.Speculation`), the plan adds a second estimate: a speculative step costs the plain step times 1 + `VerifyStepShare` (0.5: the verify row's misses and multi-row matvecs, the speculation slots, the accepted tokens' MTP rows) plus the draft (`GpuDraftSeconds` 1.4 ms, `CpuDraftSeconds` 5 ms) and decides 1 + acceptance tokens. It is given at 65% acceptance and at 50% and 90%; auto never goes below the plain estimate (it decodes plainly where drafts lose). The draft head's VRAM is already in the plain estimate (its slots come out of the expert cache). The share is fitted to the A/B runs in history.md (step time minus the draft over the plain step): Qwen4-35B-A3B 0.34-0.76 (mean about 0.55, higher on code, whose two rows miss more experts), its CPU backend 0.43, Qwen3.5-9B 0.44-0.50. The acceptance is the text's, so the figure stays beside the plain one: `--context auto`, the recommendation's picks and the placement use the plain estimate. `dllm plan` prints `With speculative decoding (one MTP draft per step): 42.7 tok/s at 65% draft acceptance (40.3-49.2 at 50%-90%; ...)`, `dllm recommend` and the app `est. 42 tok/s (44 with speculation)`. Against measured decode ([`history.md`](history.md#measurement-logs-moved-from-designmd-2026-12-12)), Qwen4-35B-A3B's speculative estimate was 4% under its auto speed on two prompts, and Qwen3.5-9B's 10% low, as its plain estimate is.
 - **DirectML attention.** Its temporary and mask are reserved like scratch, see the rule under [DirectML prefill attention](#directml-prefill-attention).
+- **Context** (`--context auto`, the default; `ContextSize.Auto`, `PlacementSolver.ChooseContext`). The ceiling is the model's trained length, at most `ContextSize.AutoCeiling` (32768); `max` and a token count skip the choice. The planner solves the plan at the floor (`AutoFloor`, 4096), then tries the ceiling and the doublings of the floor below it, largest first, and takes the first whose plan keeps the floor plan's GPU layers, head placement, expert mode and DirectML attention, whose decode estimate (with the context half full) stays within `AutoTolerance` (10%) of the floor's, and whose KV cache of the CPU layers fits in `HostKvFraction` (25%) of the free RAM. Otherwise it keeps the floor. The note (`PlanOptions.ContextNote`) says which rule decided; `dllm plan` prints it on the `Context:` line. A CPU-only plan chooses the same way against its own plan; a GPU plan probes DirectML attention for each candidate context (`HardwareInfo.WithDmlAttention`). The engine keeps the context of its first build (`Options.WithContext`), so a device-loss recovery or a layer rebuild keeps the sessions' KV size.
+- **Prefill batch** (`prefill-batch=auto`, the default; `PlacementSolver.ChooseBatch`). After the context, a GPU plan takes the largest of 512, 256 and 128 tokens per prefill step whose plan keeps the 128-token plan's GPU layers, head placement and expert mode, with a decode estimate within `BatchTolerance` (2%) of it. Larger batches pass over the weights fewer times but need more scratch VRAM. A CPU build keeps `TuningOptions.DefaultPrefillBatch` (256). Each GPU build plans the batch again, so a rebuild with fewer layers can take another.
 - **Calibration** (`dllm calibrate`, about 3 s). It measures VRAM matvec bandwidth, CPU Q4_K dot bandwidth, upload and copy bandwidth, round trip, submit, dispatch, the cost of a CPU expert call, and the prefill rates of the stream decision: CPU batched matmul (64 tokens, 460 GFLOP/s on the dev machine) and GPU GEMM (256 tokens, 8.9 TFLOP/s). An older cache without the prefill rates uses conservative defaults (0.6 TFLOP/s CPU, 5 TFLOP/s GPU) with a 2x margin.
   - The result is cached in `%LOCALAPPDATA%\DirectLLM\calibration`, keyed by adapter, driver, CPU and threads. A CPU-only plan or load (no device) uses the most recent calibration of the same CPU and threads, whatever its adapter, so `dllm calibrate` on a machine with a GPU also calibrates `--device cpu` and `gpu-layers=0`. `run`, `serve` and `plan` measure on first use when there is no entry.
   - `dllm calibrate -m model` also measures unbuffered sequential and random reads on the model's volume, cached per volume GUID.
@@ -231,7 +266,7 @@ A Qwen3.5 or Qwen4 GPU block is a body inside a wrapper. The body is the layer's
 
 ### DirectML prefill attention
 `DmlAttention` runs causal GQA prefill attention through DirectML MultiheadAttention1 (feature level 6.3) over the fp16 KV cache, as one graph per shape: Cast(fp32 Q → fp16) → MHA1 with a Boolean causal mask (written by `attn_mask.hlsl`) → Cast(fp16 → fp32). The per-head split-K kernel ran at about 0.8 TFLOPS in long prefill and DML at about 2 TFLOPS, even though it computes the whole masked rectangle; the grouped kernel reads each K/V row once per GQA group and is as fast or faster, so by default the path runs only where the grouped kernel does not (measured below).
-- **Measured against the grouped kernel** (RX 6800, `dllm dev ctxbench --points 2K,8K,16K,32K`, warm, average prefill tok/s from 0 to the point, own / DirectML; long-context.md 5.7): Qwen3-8B 687/667, 496/494, 359/350, 228/221; Qwen3-30B-A3B (expert slots pinned at 2800 in both) 348/336, 369/333, 305/252, 216/165; Qwen3.5-35B-A3B 382/371, 463/445, 443/422, 399/369; Qwen4-35B-A3B (DirectML covers only its dense window below 2051 keys) 326/318, 386/383, 395/394, 393/393. The reservation cost Qwen3.5-35B-A3B 195 expert slots at 32K (decode at 32K 49.6 → 47.2 tok/s), Qwen3-30B-A3B 104 at 8K and Qwen4 22; on Qwen3-8B it held 308 MiB at 8K and 1.2 GiB at 32K.
+- **Measured against the grouped kernel** (RX 6800, `dllm dev ctxbench` at 2K-32K, warm; the figures are in [`history.md`](history.md#measurement-logs-moved-from-designmd-2026-12-12) and long-context.md 5.7): the own kernel prefilled as fast as DirectML or faster on Qwen3-8B, Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen4-35B-A3B at every point, and DirectML's reservation took VRAM from the expert cache (Qwen3.5-35B-A3B: 195 slots at 32K, decode at 32K 49.6 → 47.2 tok/s).
 - **Selection** (`GpuKernels.TryDmlAttention`). A batch goes through DML when it has at least 64 queries and its last query sees at least `DmlAttentionMinKeys` keys (1536). Decode, short prompts and the tail of a chunked prompt stay on the own kernel. Below 64 rows DML loses at every key count; 64-row passes only win from about 3K keys.
 - **Shapes.** Compiling a shape is about a millisecond; its initializer is recorded into the open list ahead of the first pass (no wait). An 8K prompt spends about 150 ms in total on its shapes. Shapes are bucketed and cached:
   - query rows: the power of two covering the batch, from 128 (64 at 3K+ keys) up to the row cap (256). A larger batch runs as several passes, the last one overlapping the previous; a smaller one is padded into the spare rows of the Q and output buffers. Rows are independent, so overlapped or padded rows are harmless.
@@ -253,14 +288,22 @@ A Qwen3.5 or Qwen4 GPU block is a body inside a wrapper. The body is the layer's
 ### Kernel table
 | Shader | Purpose | Types / variants |
 |---|---|---|
-| `matvec_main.hlsl` + `matvec_<type>.hlsl`, `mv_<type>.hlsl` | Decode matvec `y = W x`, optionally `y += W x` (fused residual). Each thread issues all its rows' loads up front, reads unaligned data branch-free, and reduces in two stages through groupshared memory. Shapes per type and n_in are in `GpuKernels.MatVecShape`. `MC`: up to 4 rows of X, column-interleaved groups, each row computed exactly as alone (speculative verify batches). | F32, F16, Q8_0 (GGUF 34-byte blocks), Q4_K, Q5_K, Q6_K (GGUF 210-byte blocks; no repack needed); the low-bit types through `matvec_wtype.hlsl` (`WTYPE` picks `mv_<type>.hlsl`) |
+| `matvec_main.hlsl` + `matvec_<type>.hlsl`, `mv_<type>.hlsl` | Decode matvec `y = W x`, optionally `y += W x` (fused residual). Each thread issues all its rows' loads up front, reads unaligned data branch-free, and reduces in two stages through groupshared memory. Shapes per type and n_in are in `GpuKernels.MatVecShape`. `MC`: up to 4 rows of X, column-interleaved groups, each row computed exactly as alone (speculative verify batches). | F32, F16, Q8_0 (GGUF 34-byte blocks), Q4_K, Q5_K, Q6_K (GGUF 210-byte blocks; no repack needed); the low-bit types through `matvec_wtype.hlsl` (`mv_wtype.hlsl` picks `mv_<type>.hlsl` by the `WTYPE` define) |
+| `matvec_cols.hlsl` | Included by the plain matvec files: with `MC`, thread groups interleaved over up to 4 activation rows, so neighbouring groups read the same weights while they are cached | the matvec types |
 | `gemm.hlsl` + `gemm_body.hlsl` | Prefill GEMM with fused dequant: BM×BN tiles of 256 threads, K step 32, fp32 accumulate, optional accumulate into Y. `SPLITK` splits n_in over the z groups and stores partials. `GpuKernels.ChooseGemmTile` picks the tile and split by shape (see below) | F32, F16, Q8_0, Q4_K, Q5_K, Q6_K and the low-bit types; BM 16-128, BN 64/128 |
 | `gemm_reduce.hlsl` | Split-K reduction: sums the partials in a fixed order (bitwise reproducible), optionally into Y | fp32 |
 | `rmsnorm.hlsl` | RMSNorm of rows; `GROUPS` cycles the weight over row groups (Qwen4's per-stream norm) | fp32 |
 | `qk_norm_rope.hlsl` | Qwen3 attention prologue: per-head q/k RMSNorm, NEOX RoPE, Q rounding, K/V stored as fp16 into the cache. The dense families' variants (`AttentionStyle`): `NONORM` (no q/k norm), `BIAS` (q/k/v biases added first), `INTERLEAVED` (RoPE on adjacent pairs, ggml's NORM mode), and a Q scale before the rounding (Granite's `attention.scale`) | head dim HD |
 | `attn.hlsl`, `attn_combine.hlsl` | Causal GQA over the fp16 KV cache, one group per (query head, key chunk, token), then merged; the shapes `attn_group.hlsl` does not cover | head dim HD |
 | `attn_group.hlsl` | Causal GQA, one group per (KV head, key chunk, token): each K/V row is read once for the GQA group's 4 or 8 heads, staged as fp16 in groupshared memory; scores with the query dims in registers, P·V with one conversion per value for 4 heads. `SPARSE`: over each token's selected cells (Qwen4 QSA) | head dim 128 / 256 |
+| `attn_mask.hlsl`, `zero.hlsl` | DirectML attention's causal Boolean mask; zero-fill of the KV slots a DirectML pass reads past its last key | int32 / bytes |
 | `silu_mul.hlsl` | `G = silu(G) * U` (dense FFN) | fp32 |
+| `gated_qk_norm_rope.hlsl` | Qwen3.5 / Qwen4 gated attention prologue: Q taken from the [q \| gate] projection, per-head q/k RMSNorm, partial NEOX RoPE over the first `ROPE` dims, Q rounding, K/V stored as fp16 into the cache | head dim HD |
+| `sigmoid_gate.hlsl` | The gated attention's output gate: A *= sigmoid(gate), the gate read from the [q \| gate] projection | fp32 |
+| `gdn_conv.hlsl` | Gated DeltaNet causal depthwise conv1d + SiLU over a batch, with the rolling history of the last KERNEL - 1 inputs in the session state | fp32 |
+| `gdn_prep.hlsl` | Gated DeltaNet prologue after the conv: L2-normalized q and k heads, the gates g = softplus(alpha + dt_bias) · ssm_a and beta = sigmoid(b) | fp32 |
+| `gdn_recurrent.hlsl` | The gated delta rule token by token over a batch, the D x D state per value head in registers, the dots reduced across `LANES` threads per column | fp32 state |
+| `gdn_norm_gate.hlsl` | Gated RMSNorm of the DeltaNet output: rms_norm(o) · ssm_norm · silu(z); `SIGMOID`: Qwen4's sigmoid(z) | fp32 |
 | `moe_topk.hlsl` | Router softmax + top-k + renormalize, one token per group; sets a status word on non-finite logits | fp32 |
 | `moe_map.hlsl` | Routed ids → cache slots through the GPU-resident slot map (decode records expert kernels before the host sees the routing) | uint |
 | `matvec_expert.hlsl` | One matvec per (token, expert) pair, all pairs in one dispatch, slot table SRV, paged slots | Q8_0, Q4_0, Q4_K, Q5_K, Q6_K, the low-bit types |
@@ -274,6 +317,8 @@ A Qwen3.5 or Qwen4 GPU block is a body inside a wrapper. The body is the layer's
 | `qsa_store.hlsl`, `qsa_pool.hlsl`, `qsa_query.hlsl`, `qsa_score.hlsl`, `qsa_select.hlsl` | Qwen4 QSA indexer: raw keys to fp16, pooled keys (mean of `ratio`, k_norm, RoPE), queries (q_norm, RoPE), pool scores sum_h relu(q_h · k) / sqrt(d), per-token top-k by radix select (ties keep the lower pool) expanded to cells | fp32 / fp16 cache |
 | `attn.hlsl` `SPARSE` | Attention over each token's selected cells (SEL / CNT) instead of [0, pos], per query head (shapes `attn_group.hlsl` does not cover) | head dim HD |
 | `ple_gate.hlsl`, `ple_conv.hlsl` | Qwen4 n-gram embedding: per-stream key/query norms and sigmoid gate; normed dilated causal conv with history, added to the residual | fp32 |
+| `vit_norm.hlsl`, `vit_bias.hlsl`, `vit_attn.hlsl`, `vit_q8.hlsl` | The GPU vision encoder (see [Image input](#image-input)): LayerNorm with bias; bias add with optional tanh GELU; full non-causal attention with the 2D RoPE applied on the way in; activations rounded to Q8_0 blocks before a Q8_0 GEMM | fp32 |
+| `probe_read.hlsl` | The memory governor's read probe: reads two windows of a buffer inside a timestamp region (see [Memory governor](#memory-governor)) | bytes |
 | `common.hlsl`, `wload.hlsl`, `wload_b.hlsl`, `wload_u.hlsl`, `wload_bytes.hlsl`, `expert_pages.hlsl` | Shared helpers: binding layout, unaligned loads, weight loads from one buffer / a parameter buffer / slot pages, at any byte alignment | - |
 | `quant_lowbit.hlsl`, `iq_tables.hlsl` | Low-bit dequantization helpers: the IQ4_NL / MXFP4 levels, E8M0 scales, IQ signs, Q3_K scales; the IQ grids (generated) | - |
 
@@ -321,8 +366,8 @@ The pieces are shared by both devices:
 - **Droppable pages.** `GpuExpertCache.DropPage` releases one page between steps: its slots are retired in the LRU (`ExpertSlotLru.Retire`; `Allocate` never hands them out again), every expert they held is set to Skip in the GPU slot map in stream order, the page's binding points at a 256-byte placeholder no slot table refers to, and the buffer is released after the GPU work recorded so far. Slot numbers of the other pages do not move, and the per-layer partitions lose slots unevenly (a layer with none left computes on the CPU). `GpuExpertCache.AddPage` allocates a dropped page again: a new buffer at the page's residency priority, its slots restored as free (`ExpertSlotLru.Restore`), the binding pointed back at it. The memory governor uses both.
 - **Residency priorities.** Each page is created at `NORMAL - i` (`GpuDevice.ElasticPriority`). Committed UAV buffers default to `HIGH + size / 10 MB`, so dense weights, KV and scratch rank above every page. Measured with `dllm dev memory --probe-gib 8 --elastic 4` and a second process taking 10 or 12 GiB: with default priorities Windows demoted buffer 1 (counted in D3DKMT's high class); with the last four at the cache's priority it demoted buffer 5, one of them, in both runs (counted below high). So priorities choose the class that is demoted, but not the order inside it: the governor still probes every page. `MakeResident`/`Evict` are not used: they page out to disk and say nothing about demotion; destroying a page is the documented way to give residency back.
 
-### Memory governor
-Windows does not fail an allocation when other processes take VRAM: it places or moves whole buffers into system memory, and the only symptom is speed (a browser and DWM took Qwen3-30B decode from 75 to 14 tok/s). The governor (`Runtime/Memory`, design in `docs/research/adaptive-memory.md`) measures that, shrinks the expert cache instead, and grows it back once the memory is free again; it does the same for the RAM expert arena under RAM pressure.
+## Memory governor
+The governor manages the two elastic memories of a running engine, the VRAM expert cache and the RAM expert arena, and requests layer rebuilds for what neither can give back. Windows does not fail an allocation when other processes take VRAM: it places or moves whole buffers into system memory, and the only symptom is speed (a browser and DWM took Qwen3-30B decode from 75 to 14 tok/s). The governor (`Runtime/Memory`, design in `docs/research/adaptive-memory.md`) measures that, shrinks the expert cache instead, and grows it back once the memory is free again; it does the same for the RAM expert arena under RAM pressure.
 - **Signals** (`WindowsMemoryProbe`, one `MemorySnapshot`): DXGI local and non-local budget and usage of our process; PDH `GPU Adapter Memory` (dedicated and shared usage of all processes) and `GPU Process Memory` of our process, collected by a background timer once a second (0.4 ms per collect); `D3DKMTQueryStatistics` (process segment group: budget, usage, demoted bytes by priority class; the high and maximum classes are reported apart as `KmtDemotedCritical`), undocumented, so its layout (Windows SDK 10.0.28000 header) is used only after a runtime check that its local budget and usage match DXGI's, from a zeroed buffer larger than the struct so a wrong layout cannot write past it (`kmt=off` turns it off); RAM free, commit headroom and our working set. Sampling is microseconds and safe from any thread. DXGI's budget-change notification (`RegisterVideoMemoryBudgetChangeNotificationEvent`) sets a flag that makes the next step boundary sample at once.
 - **Measured on the RX 6800** (8 x 1 GiB buffers, then a second process taking 10 GiB): D3DKMT's demoted bytes rose by exactly the demoted page at the next sample; PDH's shared usage of our process one second later; the DXGI budget fell below our usage; DXGI's **non-local usage did not move** (a demoted buffer stays charged to the local group). When the other process exited, the demoted page came back to VRAM by itself.
 - **Read probe** (`ResidencyProbe`, `probe_read.hlsl`): one dispatch per page reads two 16 MiB windows (start and end) inside a timestamp region, three rounds in three submissions, median kept, windows moving each round so the 128 MiB Infinity Cache cannot serve a repeat. VRAM pages read at 300-500 GB/s, a demoted page at 13 GB/s; below `min(60 GB/s, VRAM bandwidth / 4)` a page counts as demoted. 12 pages take about 6 ms.
@@ -343,7 +388,7 @@ Windows does not fail an allocation when other processes take VRAM: it places or
   - **The gate.** Every forward pass and KV allocation takes `Engine.Gate`, a FIFO ticket gate (`EngineGate`). It is reentrant per thread, and `EnterAsync` lets streaming wait without holding a thread. Sessions on different threads therefore interleave but never overlap.
   - **Device loss.** On `DeviceRemovedException` the engine marks the device lost and bumps its generation. Sessions drop their KV and history. Before the next forward, `RecoverDevice` rebuilds the device and re-uploads the weights, or falls back to the CPU.
   - **Dispose.** `Dispose` cancels running forwards and waits for the gate.
-- **`EngineOptions`.** Goals and limits: the context (`ContextSize`: auto, max or a count), the device and adapter, `VramLimit`, `RamLimit`, threads, sessions, speculation and logging. The mechanisms are in an embedded `TuningOptions` record, one property per debug key (GPU layers, hog, expert mode and slots, miss policies, expert source and arena, prefetch, DirectML attention, the prefill stream and batch, GPU submission, profiling, the governor); its defaults leave every choice to the planner. `ModelBuilder.Options` (internal) is the resolved form: the context and the prefill batch the plan chose, fixed after the first build so a device rebuild keeps them.
+- **`EngineOptions`.** Goals and limits: the context (`ContextSize`: auto, max or a count), the device and adapter, `VramLimit`, `RamLimit`, threads, sessions, speculation and logging. The mechanisms are in an embedded `TuningOptions` record, one property per debug key (GPU layers, hog, expert mode and slots, miss policies, expert source and arena, prefetch, DirectML attention, the prefill stream and batch, GPU submission, profiling, the governor); its defaults leave every choice to the planner. `ModelBuilder.Options` (internal) is the resolved form: the context the plan chose, fixed after the first build so a device rebuild keeps it, and the prefill batch (see [Planner and calibration](#planner-and-calibration)).
 - **`Session`.**
   - **Prefix reuse.** `Sync(tokens)` keeps the longest common prefix of the cached tokens and the new prompt (ds4 `session_sync`).
   - **Parts of a generation.** `Session` keeps the KV cache, the gate and the rebuild state; `Generate` is the loop that ties the parts together: `Prefill` (sync the prompt, its statistics), the sampler, `ReplyTracker` (the think block opened by the prompt or the reply, the grammar constraint outside it, detokenization and stop strings), `SpeculativeDecoder` (each step plain or speculative, the auto mode's timing, the draft head's catch-up, the end of speculation) and the decode statistics.
@@ -479,34 +524,15 @@ Models with a multi-token-prediction layer (Qwen4-35B-A3B; Qwen3.5 where the con
 - **Cost.** These numbers are for Qwen4-35B, greedy, 256 tokens after a short prompt, warm, RX 6800 (another process loaded the machine during the A/B runs, so single runs vary by up to 30%; ratios are within one binary).
   - The GPU draft head costs a step about 1.4 ms (input 0.3, layer 0.1 of CPU time, the draft's logits wait 1 ms) instead of the CPU head's 5.
   - The verify's misses decide the rest. Two rows pick about twice a token's distinct experts and the hit rate drops (82% vs 86%), so with CPU misses a verify step paid 15.6 ms of CPU experts against a token's 6.5. Uploading them instead (`GpuMoeOptions.VerifyMissPolicy`, default Upload) makes k=1 5-6% faster (47 vs 44.5 tok/s on the code prompt), and the uploads stay cached. Sharing a miss between the rows already happens (`MoePlan` reads each expert once per batch). Warming the draft token's experts is not possible before the verify: its routing is known only in the verify itself.
-  - A/B before the vocabulary fallback (base: the CPU draft head and CPU verify misses; mean of 2 alternating runs, tok/s; another process loaded the machine):
-
-    | prompt (k=1 acceptance) | off | k=1 | k=2 | k=3 | base k=1 / off |
-    |---|---|---|---|---|---|
-    | code (92%) | 36.5 | 44.8 | 40.2 | 31.0 | 36.7 / 31.6 |
-    | chat (74%) | 37.7 | 46.6 | 44.8 | 34.0 | 38.1 / 32.4 |
-    | Chinese (50%) | 41.8 | 39.9 | 39.8 | 30.5 | 35.3 / 30.4 |
-
+  - Depth: an A/B of k = 1-3 on three prompts before the vocabulary fallback is in [`history.md`](history.md#measurement-logs-moved-from-designmd-2026-12-12).
   - k=2 and k=3 lose to k=1 everywhere, so the default depth is 1.
   - On the CPU backend (6.2 tok/s plain), k=1 gains (7.0 tok/s), because a second row costs the CPU MoE much less than a second step.
 - **Auto: speculation that measures itself** (`Runtime/SpeculationController.cs`, one per session, kept across its generations). With `--speculative auto` the draft head is loaded for Qwen4 on both devices and for Qwen3.5 on the GPU (`IModelArchitecture.SpeculatesByDefault`), and `Generate` asks the controller before each step whether to speculate.
   - A step's cost is the wall time from its start to the next step's start (forward passes, sampling, emitting its tokens), its yield the tokens it decided: 1 for a plain step, the accepted drafts + 1 for a speculative one. Moving averages (mean of the first samples, then weight 0.2) give the two speeds; speculation stays on while its speed is at least the plain one and comes back only 2% above it. So the acceptance rate enters through the yield, and the draft (about 1.4 ms) and the wider verify pass (its extra expert misses) through the time: the break-even is measured, not a fixed acceptance (with Qwen4's costs a speculative step takes about 1.5 plain steps, so it pays above about 50% acceptance).
   - Warm-up: speculative and plain steps alternate, speculative first, until 3 speculative and 2 plain steps are measured; the first step of a generation is not measured (it pays the prompt tail's expert misses). Then the mode not in use is probed: a speculative step every 8 plain ones (`--debug spec-probe=N`; 0 speculates on every step) and a plain step every 64 speculative ones, so a change of text turns it back both ways.
   - A plain step between speculative ones ends the cache's speculation first (`KvCache.EndSpeculation`; every row is decided), so the recurrent layers do not copy their state into a speculation slot on every plain step; the next speculative step begins it again. The MTP rows plain steps leave run before the next speculative step's clock starts (`MtpSpeculator.CatchUpPending`): they are the plain steps' upkeep.
-  - Greedy output is the plain output whatever the controller chooses (`SessionTests.SpeculativeGreedyMatchesPlain` mixes the two kinds; with `decode-miss=upload` the 35B's replies to the four prompts below are identical with `off`, `on` and `auto`). With the default CPU decode misses a plain step's experts are computed on the CPU and a verify row's on the GPU, so a reply can take another path after a near tie, as two plain runs with different cache histories can.
-  - A/B, Qwen4-35B-A3B, RX 6800, warm, 256 tokens, thinking off, greedy (temperature 0, no presence penalty) except the sampled row (the model card's non-thinking sampling, seed 7); mean of 3 alternating runs, tok/s, with the vocabulary fallback; the same binary for all modes:
-
-    | prompt | off | on (k=1) | auto | auto vs off / vs on | acceptance on / auto | plain steps in auto |
-    |---|---|---|---|---|---|---|
-    | code (Python + pytest) | 39.35 | 44.48 | 44.21 | +12.4% / -0.6% | 91% / 91% | 5 of 137 |
-    | English chat (travel plan) | 44.69 | 49.93 | 49.36 | +10.4% / -1.1% | 74% / 73% | 5 of 150 |
-    | Chinese prose | 54.54 | 60.21 | 58.73 | +7.7% / -2.5% | 61% / 59% | 5 of 163 |
-    | mixed (Chinese explanation of Python) | 40.59 | 45.82 | 44.88 | +10.6% / -2.1% | 84% / 83% | 8 of 144 |
-    | Chinese prose, sampled | 50.45 | 52.71 | 51.52 | +2.1% / -2.3% | 51% / 49% | 5 of 174 |
-
-    The same prompts on Qwen3.5 (greedy, mean of 2-3 alternating runs, tok/s; off / on / auto, acceptance in auto): bartowski's 9B Q4_K_M code 69.2 / 84.7 / 83.8 (90%), English chat 69.2 / 75.8 / 75.5 (75%), Chinese prose 69.1 / 73.9 / 70.3 (64%), mixed 69.4 / 82.0 / 80.6 (83%); the 0.8B Q8_0, dispatch-bound at 320 tok/s, 319.1 / 358.5 / 351.1 (88%), 320.6 / 326.9 / 322.2 (64%), 321.0 / 298.2 / 303.9 (51%: auto plain for 176 of 229 steps, 5% below `off` from the loaded head's upkeep), 322.0 / 355.8 / 346.5 (81%). Before, auto left Qwen3.5 plain.
-
-    Runs of one mode agree within 1% (the sampled row within 8%: its first run was slower in every mode). Auto trails `on` by its probes and its plain warm-up, and by a slightly different reply where plain steps compute CPU misses (59% against 61% acceptance on the Chinese prompt).
+  - Greedy output is the plain output whatever the controller chooses (`SessionTests.SpeculativeGreedyMatchesPlain` mixes the two kinds; with `decode-miss=upload` the 35B's replies to the four greedy prompts of that A/B are identical with `off`, `on` and `auto`). With the default CPU decode misses a plain step's experts are computed on the CPU and a verify row's on the GPU, so a reply can take another path after a near tie, as two plain runs with different cache histories can.
+  - Measured on Qwen4-35B-A3B (RX 6800, greedy, 256 tokens, mean of 3 alternating runs; the tables are in [`history.md`](history.md#measurement-logs-moved-from-designmd-2026-12-12)): auto was 8-12% faster than `off` on code, English chat, Chinese prose and mixed prompts and 2% on sampled Chinese prose, 1-2.5% behind `on`. Qwen3.5-9B (bartowski) gained 2-21%; the dispatch-bound 0.8B lost up to 5% on a prompt with 51% acceptance.
   - Where speculation loses, auto decodes plainly with the draft head loaded: its VRAM (594 MiB, about 200 expert slots of 3172) and the upkeep of the MTP rows. Forced to plain steps it decoded the Chinese prompt 1.5% slower than `off` (53.6-53.9 against 54.2-54.7 tok/s; with the upkeep in batches of 8, as before, 3-7% slower). Without the vocabulary fallback (45% acceptance) `on` still beat `off` on that prompt (56.7 against 54.6), so on this card none of the test prompts makes speculation lose.
 - **Memory.** On the GPU the draft head is planned VRAM (`PlacementPlan.MtpBytes`, above): weights (eh_proj halves and the layer's Q4_0 matrices as Q8_0), 453 MiB of resident Q4_0 experts, its KV and the feature store. The draft projection's row and logits buffers are part of the head's VRAM (`ModelInventory.HeadBufferBytes`). The extra recurrent state copy per DeltaNet layer (the third slot) is in `StateCopies`. The CPU draft head's KV cache is CPU RAM (context x 512 x 2 floats for Qwen4, plus the indexer keys).
 
@@ -556,6 +582,15 @@ Every chat turn, from the server's three APIs, `dllm run` (`-p` and the interact
 - `Recommender` plans each entry with `Engine.Plan(file, hardware)` on steady figures (dedicated VRAM, nothing in use; RAM minus max(4 GiB, a quarter)), on the CPU when a MoE model is faster there; the fit (VRAM, GPU + RAM, GPU + RAM + disk, RAM + disk, CPU) comes from the plan's GPU layers, expert residency and host source. Picks use the estimate × 0.8 against 5 and 25 tok/s; a plan that reads the disk per token is not "best experience", nor anything on an HDD.
 - `Downloader` writes `FILE.part` plus a sidecar naming the endpoint, repository, commit, size and hash; a mismatching sidecar restarts the file. A 206 must match the asked range, a 200 restarts from zero, a 416 at the end is complete. Redirects are followed by hand so the token goes to the endpoint host only; a 403/404 from the CDN is an expired link and is retried through the endpoint. The hash is checked over the whole file after the last byte, then the file is renamed.
 
+## Desktop app
+The WinUI 3 app runs the engine in its own process (design and the as-built record in [`research/gui-design.md`](research/gui-design.md), the user guide in [`app.md`](app.md)).
+- **Two projects.** `DirectLLM.App.Core` (plain `net10.0`, no WinUI) holds the view models (CommunityToolkit.Mvvm), the stores and the services, so `tests/DirectLLM.App.Tests` runs them against fakes. `DirectLLM.App` holds the views and the platform parts (tray icon, toasts, clipboard, dialogs, DPAPI, startup registration) behind the interfaces the view models take (`IUiDispatcher`, `IDialogs`, ...).
+- **Composition.** `AppServices` builds every object once per process, by hand (no DI container): one `EngineHost`, the `HostedServer` on it, the settings and conversation stores, `ModelService` and the view models. The main window and the tray are two views of them; a tray-only start creates no window.
+- **The engine host.** `EngineHost` (Hosting) is the model in use, loaded on demand and at most one at a time, and the one job queue (`InferenceQueue`) that chat turns and the HTTP server share, so a load, a calibration and a generation never overlap. A chat turn (`ChatTurnRequest`) goes through the chat pipeline below, and reports `ChatEvent`s (waiting, loading, started, pieces, finished). `HostState` (no model, unloaded, calibrating, loading, ready, generating, failed) drives the status bar, the input box and the landing screen. Changing the model takes effect for the next job; the old model is released by a job of its own.
+- **Settings.** `SettingsStore` keeps the app's settings in `%LOCALAPPDATA%\DirectLLM\settings.json` (secrets through DPAPI); the load options are a `LoadSettings`, the same mapping `dllm` uses, and the model folders are `ModelLocations`' `%USERPROFILE%\DirectLLM\models.json`, shared with `dllm`. Conversations are one JSON file each (`ConversationStore`).
+- **Models.** `ModelService` wraps the catalog, the recommender, the downloader and the library (`DirectLLM.Models`) for the landing screen, the catalog browser and Add from Hugging Face.
+- **Logs.** `AppLog` writes a rolling `logs\app.log` and crash records; unhandled and unobserved exceptions on every thread are logged.
+
 ## Debug keys
 Mechanism overrides live in one table, `DebugKeys.All` (`src/DirectLLM/Runtime/DebugKeys.cs`): a key, its values, its default and its effect, and how it sets its `TuningOptions` property. `--debug key=value` and `DLLM_DEBUG=key=value,...` (the flag wins) both go through `DebugKeys.Apply`; `dllm dev keys --markdown` prints the table [`reference.md`](reference.md) copies. `TuningOptions` reaches every consumer through `ModelBuilder` (device frames and spin, layers per submit, compute units, the profiler, the memory governor, D3DKMT, the expert cache partitions and I/O, the CPU warmer, the fused hyper-connection mixers), so nothing reads the environment below the CLI. The other variables are `DLLM_API_KEY` (serve), `DLLM_MODEL_PATH` (the model folders, `ModelLocations`), `HF_ENDPOINT` and `HF_TOKEN` (pull, the catalog) and `NO_COLOR`; the test variables are read by `TestEnvironment` in the test projects.
 
@@ -591,30 +626,38 @@ Tests are xUnit with `Xunit.SkippableFact`. Tests that need something the machin
   - `GpuFixture`, `TestData` (random hidden states, pattern files, the long corpus), `LogitsDiff` / `PairedEval`, `ProcessStaticsCollection`, `PlannerInputs`, `QuantRandom` and `MixedExpert` serve the engine tests.
 
 ## Performance (measured)
-These are all the current numbers in one place. Machine: RX 6800 16 GB, Ryzen 7 5700X, 32 GB RAM, SATA SSD (562 MB/s), Release build. Numbers are tok/s unless noted. `history.md` has how each one was obtained and the numbers that came before them.
+These are the current numbers, in one place; the READMEs quote this table. Machine: RX 6800 16 GB, Ryzen 7 5700X, 32 GB RAM, SATA SSD (Samsung 850 PRO, 562 MB/s), Windows 11, Release build, nothing else on the GPU but the desktop (0.4 GiB). Numbers are tok/s. The measurement logs behind earlier tables, and the tables themselves, are in [`history.md`](history.md#measurement-logs-moved-from-designmd-2026-12-12).
+
+**Method** (2026-12-12, master dfdd8a1): `bench.ps1` of the tuning skill (`.agents/skills/tune-for-my-hardware/scripts/bench.ps1 -Mode chat -Runs 3 -Tokens 256`): `dllm run` with its fixed English prompt (486 tokens with the Qwen tokenizers, 497 with Qwen4's), 256 greedy tokens, thinking off, the default plan and context, speculation `auto` (the default), the median of 3 runs after one discarded warm-up run. Prefill is the prompt's rate (one 486-token batch), decode the rate over the 256 tokens. For the models with an MTP layer a second arm ran with `--speculative off`, alternating with auto. Each model was loaded alone, with the page cache warm from the warm-up run (except Qwen4, whose 34.7 GiB file does not fit in the 32 GB of RAM).
+
+| Model | Setup | Prefill | Decode | Notes |
+|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | all on GPU | 3527 | 302 | dispatch-bound |
+| Qwen3-8B Q4_K_M | all on GPU | 690 | 78.2 | |
+| Qwen3-30B-A3B Q4_K_M | default: VRAM expert cache, mmap | 225 | 83.2 | after a 29-token prompt: 78.5 (median of 3) |
+| Qwen3-30B-A3B Q4_K_M | `hog-vram=8G` (about an 8 GB card) | 224 | 35.9 | after a 29-token prompt: 40.9 |
+| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G` (about a 4 GB card: experts on the CPU, prefill-only VRAM slots) | 223 | 23.2 | |
+| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `expert-arena=8G`, `--device gpu` (experts read from the SATA SSD) | 10.9 | 5.9 | 128 tokens |
+| Qwen3-30B-A3B Q4_K_M | CPU only (`--device cpu`) | 40.7 | 14.2 | |
+| Qwen3.5-0.8B Q8_0 (ggml-org, MTP layer) | all on GPU | 4156 (off: 4422) | 332 (off: 313) | 315 of 438 drafts accepted (72%); the prefill also runs the MTP rows |
+| Qwen3.5-9B Q4_K_M (unsloth, no MTP layer) | all on GPU | 671 | 70.2 | |
+| Qwen3.5-35B-A3B Q4_K_M | default: VRAM expert cache, mmap | 223 | 64.4 | |
+| Qwen4-35B-A3B Q4_K_M (bartowski) | default: VRAM expert cache, mmap, MTP draft head on the GPU | 213 (off: 221) | 51.7 (off: 50.0) | 327 of 426 drafts accepted (77%); the greedy text differs between the arms (CPU vs GPU expert misses, see [Speculative decoding](#speculative-decoding-mtp)) |
+| Qwen2.5-0.5B Instruct Q8_0 | all on GPU | 4806 | 401 | |
+| Llama 3.2 1B Instruct Q8_0 | all on GPU | 3030 | 257 | |
+| Granite 4.2 3B Q4_K_M | all on GPU | 1193 | 124 | |
+
+Decode runs of one setup spread by at most 3% from slowest to fastest (the Qwen4 auto arm by 7%), prefill by at most 5% (the dispatch-bound 0.6B by 9%). Other setups, measured earlier with the methods noted (not re-measured on 2026-12-12):
 
 | Model | Setup | Prefill | Decode | Conditions |
 |---|---|---|---|---|
-| Qwen3-8B Q4_K_M | all on GPU | ~520 | 73.2-74.2 (est. 75.1) | decode: 256 tokens, 23-token prompt, idle machine (browser and desktop holding about 1.5-2 GB of VRAM); prefill from the first README |
 | Qwen3-8B Q4_K_M | `hog-vram=12G` (about a 4 GB card): 16 layers + prefill stream | 411 | 9.7 (est. 10.9) | 474-token prompt, 128 tokens; `prefill-stream=off` (17 layers): 51 and 10.2 |
 | Qwen3-8B Q4_K_M | CPU only | 29 | 6.3 | 474-token prompt, 128 tokens |
 | Qwen3-0.6B, low-bit mixes | all on GPU / CPU only | - | Q4_K_M 282 / 67; Q2_K 263 / 83; Q3_K_M 278 / 65; Q4_1 305 / 63; Q5_1 286 / 56; IQ4_NL 255 / 67; IQ4_XS 247 / 63; IQ3_XXS 238 / 52; IQ3_M 240 / 45; IQ2_XXS 261 / 49; IQ2_XS 259 / 49; IQ2_M 232 / 38 | 128 tokens after an 8-token prompt, one run each (`dllm run --raw`); the GPU figures are dispatch-bound at this size |
-| Qwen3-30B-A3B Q4_K_M | default (VRAM expert cache, mmap) | 209-240 | 67.2-70.3 (est. 73.6); 54-61 | 256 tokens after a 23-token prompt, idle machine, 1 GiB expert pages (4 GiB pages: 31); second figure after a 903-token prompt on a shared machine |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=8G` (about an 8 GB card) | 173 | 41.0 (est. 38.3); 26-28 | same two conditions |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G` (experts on the CPU, 203 prefill-only VRAM slots) | 143 | 20.2 (est. 23.1) | 474-token prompt, 128 tokens; median of 3 on a shared machine (18.4 without the expert warmer) |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `--device gpu`, `expert-arena=8G` | 5.6 | 5.05 (est. 7.0) | 128-token prompt; 65 MiB SSD reads/token |
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `--device gpu`, `expert-arena=4G` | 5.6 | 1.61 (est. 2.0) | 128-token prompt; 268 MiB SSD reads/token, SSD-bound |
 | Qwen3-30B-A3B Q4_K_M | `--device cpu`, `expert-arena=8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |
-| Qwen3-30B-A3B Q4_K_M | CPU only | 38-40 | 13.2-13.7 | 474-token prompt, 128 tokens |
-| Qwen3.5-35B-A3B Q4_K_M | default (VRAM expert cache of 6060 slots, mmap) | 117-152 | 46.0; 31-42 (est. 67) | first figure: 23-token prompt, 256 tokens, idle machine, 1 GiB expert pages (4 GiB pages: about 41); then 444-token prompt, 512 tokens, warm page cache; from a cold arena 13.8 / 38-41; before the Q5_K expert kernels (experts on the CPU): 7.7 / 4.8 |
-| Qwen4-35B-A3B Q4_K_M | default (VRAM expert cache of 3490 slots, mmap) | 224; 344-364 | 46.5-46.7; 40 | first figures: 884-token prompt (batch 256), then 4448- and 11120-token prompts (batch 512, QSA sparse past 2050); decode: 256 tokens after a 33-token prompt, warm page cache (cold: 10-32), then 64 tokens at 11K context |
-| Qwen4-35B-A3B Q4_K_M | the same, fused mixers and grouped sparse attention, A/B against the build before | 177; 310; 328 (before: 176; 284-294; 299-301) | 50.0-50.9 (before: 49.1-49.9) | 891-, 4349- and 10838-token prompts from the parity corpus (batch 256, 512, 512), alternating runs; sparse attention 3.7 s → 0.68 s of the 10838-token prompt (0.8 → 4.3 TFLOPS); decode: 256 tokens after a 39-token prompt, warm |
-| Qwen4-35B-A3B Q4_K_M | expert warmer (`HcStreamMeanRouterInput`), A/B against the build without it | | default (92% decode hits): 45.2 (before: 45.4-45.9); `hog-vram=5G` (78.5% hits): 34.8-35.1 (before: 34.4-34.8); `hog-vram=7G` (68%): 29.4-30.5 (before: 30.4); `experts=cpu`: 25.7-25.9 (before: 24.3-24.4) | 42-token prompt, 256 tokens, greedy, warm, alternating runs (first run of each set dropped: cold page cache); with the full FFN mixer as predictor: 44.2, 34.3 and 24.4. Qwen3-30B and Qwen3.5-35B unchanged (same warmed / used counts; 67.0 and 50.5 default, 21.0 and 26.9 with `experts=cpu`) |
-| Qwen3.5-0.8B Q8_0 | CPU only | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark; llama-bench at the same time: pp474 172 ± 57, tg128 19 ± 7 |
-
-With the same 474-token prompt and 128 tokens, all on the GPU:
-- Qwen3-8B: 600 prefill, 74.2 decode.
-- Qwen3-30B-A3B: 185 prefill, 73 decode. With `hog-vram=8G`: 152 and 30.
+| Qwen3.5-0.8B Q8_0 | CPU only | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark |
+| Qwen4-35B-A3B Q4_K_M | long prompts, default plan | 177; 310; 328 | | 891-, 4349- and 10838-token prompts from the parity corpus (batch 256, 512, 512); sparse attention 0.68 s of the 10838-token prompt |
 
 llama.cpp CPU, for comparison (llama-bench, 8 threads, pp474 / tg128):
 - Qwen3-8B: 51.7 / 6.8.
@@ -630,7 +673,7 @@ Kernel-level numbers (RX 6800):
 ## Known limits and next steps
 - The memory governor's layer rebuild is opt-in (`memory-rebuild=on`). The governor acts only while a forward pass runs: an idle server keeps its memory until the next request, and a rebuild back to more layers waits for one.
 **Scope:**
-- Only Qwen3, Qwen3.5 (dense and MoE) and Qwen4 MoE.
+- Only Qwen3, Qwen3.5 (dense and MoE), Qwen4 MoE and the dense Qwen2.5, Llama 3 and Granite 4.2 (no MoE files of those three).
 - Images: Qwen3.5 and Qwen4 only. No video or audio. The GPU encoder runs a whole image as one sequence (no windowed attention), so its activations grow with `MaxTokens`.
 - API: no grammar-constrained tool arguments (llama.cpp constrains them; here a forced call only forces its opening). Qwen4's exact reference token ids (its encoder tokenizes data and tags per field) are approximated by the tag/text split. Qwen3.5 and Qwen4 have no chunked prefill kernel and no prefill stream yet.
 - Qwen4: the batched sparse attention runs at about 4.4 TFLOPS: a group shares the selected K/V across the GQA group's heads, but each token still reads its own selection (no union over the tokens of a batch whose selections overlap, as strata groups them). Prefill mixers (more than 4 tokens) stay unfused (5 dispatches over GEMMs); only their FFN combine folds into the expert combine. Long prefill is bound by expert uploads (`moe.resolve`), not by attention. The Qwen4 expert warmer gains little while most experts hit VRAM: its predictor covers two thirds of the next layer's experts (Qwen3: 88%), and Qwen4's Q6_K up/down experts are more compute-bound on the CPU.

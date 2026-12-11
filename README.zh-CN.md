@@ -54,27 +54,35 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 
 | 专家放在哪里 | 解码（tok/s） | |
 |---|---|---|
-| 显存：16 GB 显卡上缓存了 12 GB 专家 | ~70 | ██████████████ |
-| 显存加内存：8 GB 显卡上缓存较小，未命中的专家由 CPU 计算 | ~40 | ████████ |
-| 内存：全部由 CPU 计算，相当于 4 GB 显卡 | ~20 | ████ |
+| 显存：16 GB 显卡上缓存了 12 GB 专家 | ~83 | ██████████████ |
+| 显存加内存：8 GB 显卡上缓存较小，未命中的专家由 CPU 计算 | ~36 | ██████ |
+| 内存：全部由 CPU 计算，相当于 4 GB 显卡 | ~23 | ████ |
 | 磁盘，NVMe SSD（专家可用内存 8 GB；估算） | ~10 | ██ |
-| 磁盘，SATA SSD（专家可用内存 8 GB） | ~5 | █ |
+| 磁盘，SATA SSD（专家可用内存 8 GB） | ~6 | █ |
 | 磁盘，HDD（估算） | ~1 | ▏ |
 
-更小的显卡和内存是模拟出来的（`--debug hog-vram=N`、`--debug expert-arena=SIZE`）；估算值按每个 token 的读盘量（65 MiB）加上同时测得的计算耗时推算。模型能放进内存时，磁盘只影响加载；一旦解码要从磁盘读专家，速度就由磁盘决定，所以推荐 NVMe SSD。全部测量数据见 [`docs/design.md`](docs/design.md#performance-measured)。
+测法与下面的性能表相同（提示词 486 个 token；换成很短的提示词时，前两行约为 78 和 41）。更小的显卡和内存是模拟出来的（`--debug hog-vram=N`、`--debug expert-arena=SIZE`）；估算值按每个 token 的读盘量（65 MiB）加上同时测得的计算耗时推算。模型能放进内存时，磁盘只影响加载；一旦解码要从磁盘读专家，速度就由磁盘决定，所以推荐 NVMe SSD。全部测量数据见 [`docs/design.md`](docs/design.md#performance-measured)。
 
 ## 性能
 
-测试平台：RX 6800 16 GB、Ryzen 7 5700X、32 GB 内存、SATA SSD；使用默认规划（模型可完全放入内存），页缓存已预热。单位为 token/s。
+测试平台：RX 6800 16 GB、Ryzen 7 5700X、32 GB 内存、SATA SSD；使用默认规划和默认的投机解码（`auto`）。每个数字是预热一次之后 3 次运行的中位数：先输入 486 个 token 的英文提示词，再以贪心采样、关闭思考生成 256 个 token。单位为 token/s。
 
 | 模型 | Prefill | 解码 |
 |---|---|---|
-| Qwen3-8B Q4_K_M | ~520 | ~74 |
-| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~210-240 | ~70 |
-| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~120-150 | ~46 |
-| Qwen4-35B-A3B Q4_K_M (37 GB) | ~220-360 | ~46 |
-| Qwen3-30B-A3B，模拟 4 GB 显存（`--debug hog-vram=12G`） | ~140 | ~20 |
-| Qwen3-30B-A3B，纯 CPU | ~40 | ~13 |
+| Qwen3-0.6B Q8_0 | ~3500 | ~300 |
+| Qwen3-8B Q4_K_M | ~690 | ~78 |
+| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~225 | ~83 |
+| Qwen3.5-0.8B Q8_0 | ~4200 | ~330（不投机时 ~313） |
+| Qwen3.5-9B Q4_K_M | ~670 | ~70 |
+| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~220 | ~64 |
+| Qwen4-35B-A3B Q4_K_M (37 GB) | ~210 | ~52（不投机时 ~50） |
+| Qwen2.5-0.5B Instruct Q8_0 | ~4800 | ~400 |
+| Llama 3.2 1B Instruct Q8_0 | ~3000 | ~257 |
+| Granite 4.2 3B Q4_K_M | ~1190 | ~124 |
+| Qwen3-30B-A3B，模拟 4 GB 显存（`--debug hog-vram=12G`） | ~220 | ~23 |
+| Qwen3-30B-A3B，纯 CPU | ~41 | ~14 |
+
+投机解码只对保留了 MTP 层的 GGUF 生效（这里是 Qwen3.5-0.8B 和 Qwen4）；测试用的 Qwen3.5-9B 文件没有这一层。
 
 更多配置下的数据、具体测试条件以及 llama.cpp 的对比数据，见 [`docs/design.md`](docs/design.md#performance-measured)。
 
