@@ -235,6 +235,10 @@ public sealed record PlacementPlan
         });
         s.AppendLine($"Context: {ContextSize} tokens per session" + (GpuLayers > 0 ? $", KV {M(KvBytes)} in VRAM" : "") +
                      (ContextNote is { } why ? $" ({why})" : ""));
+        s.AppendLine("  KV is allocated for the whole context when a session is created" +
+                     (IsMoe && ExpertMode == ExpertMode.Cache
+                         ? "; the plan reserves it before the expert cache, so the estimates count the slots it takes"
+                         : ""));
         s.AppendLine($"Prefill batch: {MaxBatch} tokens per pass");
         s.AppendLine($"Layers: {GpuLayers}/{LayerCount} on GPU{(HeadOnGpu ? ", output head on GPU" : ", output head on CPU")}");
         if (IsMoe)

@@ -12,9 +12,11 @@ public readonly record struct ContextSize
 
     /// <summary>The largest context, from <see cref="AutoFloor"/> up to the model's trained length and at most
     /// <see cref="AutoCeiling"/>, whose plan keeps the GPU layers, the output head, the expert mode and DirectML
-    /// attention of the plan at <see cref="AutoFloor"/> and whose estimated decode speed with the context half full
-    /// (attention reads every cached key) stays within <see cref="AutoTolerance"/> of it
-    /// (docs/reviews/options-review.md section 7, docs/research/long-context.md).</summary>
+    /// attention of the plan at <see cref="AutoFloor"/> and whose estimated decode speed with the context full keeps
+    /// <see cref="AutoFullDecodeShare"/> of the estimate at <see cref="AutoFloor"/>. The estimate holds what the
+    /// architecture's attention reads per cached key and the expert slots the larger KV cache takes, so dense models
+    /// stop early and models with little KV per token (hybrid, sparse attention) grow toward their trained length
+    /// (docs/design.md, Context).</summary>
     public static ContextSize Auto => default;
 
     /// <summary>The model's trained context length.</summary>
@@ -29,11 +31,14 @@ public readonly record struct ContextSize
     /// <summary>Smallest context <see cref="Auto"/> picks (unless the model is trained for less).</summary>
     public const int AutoFloor = 4096;
 
-    /// <summary>Largest context <see cref="Auto"/> picks; <see cref="Max"/> or a token count go beyond it.</summary>
-    public const int AutoCeiling = 32768;
+    /// <summary>Largest context <see cref="Auto"/> picks, the longest one the decode estimate was checked against
+    /// (<c>dllm dev ctxbench</c> to 128K on Qwen4-35B-A3B); <see cref="Max"/> or a token count go beyond it.</summary>
+    public const int AutoCeiling = 131072;
 
-    /// <summary>Share of the estimated decode speed at <see cref="AutoFloor"/> a larger automatic context may cost.</summary>
-    public const double AutoTolerance = 0.10;
+    /// <summary>Share of the estimated decode speed at <see cref="AutoFloor"/> that <see cref="Auto"/>'s context must
+    /// keep with the cache full: a full context decodes at most a quarter slower than a short chat, about an eighth
+    /// on average over a conversation that fills it.</summary>
+    public const double AutoFullDecodeShare = 0.75;
 
     public bool IsAuto => _tokens == 0;
 

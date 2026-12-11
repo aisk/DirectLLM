@@ -143,7 +143,8 @@ public class GoldenPlanTests
             s.Append($"{machine} batch: ").Append(Run(() => PlacementSolver.ChooseBatch(inv, hw, Ctx4K).ToString(CultureInfo.InvariantCulture))).Append('\n');
             s.Append($"{machine} context: ").Append(Run(() =>
             {
-                (int ctx, string note) = PlacementSolver.ChooseContext(inv, _ => hw, Ctx4K, 16384);
+                (int ctx, string note) = PlacementSolver.ChooseContext(inv, _ => hw, Ctx4K,
+                    Math.Min(inv.Config.ContextLength, ContextSize.AutoCeiling));
                 return $"{ctx} ({note})";
             })).Append('\n');
         }
