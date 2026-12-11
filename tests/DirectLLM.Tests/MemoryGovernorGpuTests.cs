@@ -67,7 +67,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         var options = new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = log.Add };
         float[][] reference;
         int[] tokens;
-        using (Engine cpu = Engine.Load(path, options with { Tuning = options.Tuning with { ExpertMode = ExpertMode.Cpu } }))
+        using (Engine cpu = BigEngines.Load(path, options with { Tuning = options.Tuning with { ExpertMode = ExpertMode.Cpu } }))
         {
             tokens = cpu.Tokenizer.Encode(
                 "The history of memory management in operating systems begins with fixed partitions, moves through " +
@@ -79,7 +79,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
             Assert.Equal(prefill + steps, tokens.Length);
             reference = Run(cpu, tokens, prefill, _ => { });
         }
-        using Engine cached = Engine.Load(path, options with
+        using Engine cached = BigEngines.Load(path, options with
         {
             Tuning = options.Tuning with { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
         });
@@ -169,7 +169,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         string path = TestModels.Require(TestModels.Qwen3_30B_A3B);
         var log = new List<string>();
         ModelBuilder.FailBuildsForTest.Value = 2;
-        using Engine e = Engine.Load(path, new EngineOptions
+        using Engine e = BigEngines.Load(path, new EngineOptions
         {
             Context = 256,
             Device = ComputeDevice.Gpu,

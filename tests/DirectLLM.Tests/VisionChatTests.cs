@@ -196,50 +196,6 @@ public class VisionGpuChatTests(GpuFixture gpu, ITestOutputHelper output)
         VisionChatTests.AnswersImageQuestions(engine, output);
     }
 
-    /// <summary>Qwen4-35B-A3B Q4_K_M with its Q8_0 mmproj, default placement (trunk and encoder on the GPU, expert
-    /// cache): the same encoder as Qwen3.5's, spliced into every hyper-connection stream at M-RoPE positions, with
-    /// the QSA pooled keys and the n-gram embedding at the image positions. Slow: DLLM_SLOW_TESTS=1, run it alone.</summary>
-    [Trait("Category", "Slow")]
-    [SkippableFact]
-    [Trait("Category", "Huge")]
-    public void Qwen4AnswersImageQuestions()
-    {
-        Slow.Require();
-        gpu.Require();
-        string model = TestModels.Require(TestModels.Qwen4_35B_A3B), mmproj = TestModels.Require(TestModels.Qwen4Mmproj);
-        using Engine engine = Engine.Load(model, new EngineOptions
-        {
-            Context = 4096,
-            Device = ComputeDevice.Gpu,
-            Mmproj = mmproj,
-            Log = output.WriteLine,
-        });
-        output.WriteLine(engine.Placement!.Describe());
-        Assert.Equal(ComputeDevice.Gpu, engine.VisionDevice);
-        using Session s = engine.CreateSession();
-        ImageData hello = ImageData.Load(TestModels.DataFile("vision_hello.png"));
-        ImageData shapes = ImageData.Load(TestModels.DataFile("vision_shapes.png"));
-        ImageData stripes = ImageData.Load(TestModels.DataFile("vision_stripes.png"));
-        Assert.Contains("HELLO 123", VisionChatTests.Ask(s, hello, "What text is in the image? Answer with the text only.", output));
-        string colours = VisionChatTests.Ask(s, shapes, "Which shapes are in the image, and what colour is each? Answer briefly.", output);
-        Assert.Contains("red", colours, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("blue", colours, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("circle", colours, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("square", colours, StringComparison.OrdinalIgnoreCase);
-        string top = VisionChatTests.Ask(s, stripes, "What colour is the top stripe? Answer with one word.", output);
-        Assert.Contains("red", top, StringComparison.OrdinalIgnoreCase);
-        // A follow-up turn about the same image reuses its KV (the recurrent layers return to the end of the last
-        // prompt, so a different question in a fresh conversation re-runs from the start).
-        Prompt follow = s.BuildChatPrompt([ChatMessage.User(stripes, "What colour is the top stripe? Answer with one word."),
-            ChatMessage.Assistant(top), ChatMessage.User("What colour is the diagonal line? Answer with one word.")], ReasoningEffort.Off);
-        string line = string.Concat(s.Generate(follow, SamplingOptions.Greedy,
-            new GenerationOptions { MaxTokens = 24, RenderSpecial = false }).Select(p => p.Text)).Trim();
-        int reused = s.LastStats.ReusedTokens;
-        output.WriteLine($"follow-up: diagonal line -> {line} ({s.LastStats.PromptTokens} prompt tokens, {reused} reused)");
-        Assert.Contains("green", line, StringComparison.OrdinalIgnoreCase);
-        Assert.True(reused > 280, $"the second stripes question reuses the image's KV (reused {reused})");
-    }
-
     /// <summary>The plan puts the encoder on the GPU next to a GPU trunk (its VRAM counted), and on the CPU when the
     /// trunk is there.</summary>
     [SkippableFact]

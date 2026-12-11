@@ -1158,7 +1158,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         fixture.Require();
         TestModels.Require(TestModels.Qwen3_30B_A3B);
         var logs = new List<string>();
-        using Engine engine = Engine.Load(TestModels.Qwen3_30B_A3B, new EngineOptions
+        using Engine engine = BigEngines.Load(TestModels.Qwen3_30B_A3B, new EngineOptions
         {
             Context = 256,
             Device = ComputeDevice.Gpu,

@@ -31,7 +31,12 @@ public sealed class GpuFixture : IDisposable
         return Device!;
     }
 
-    public void Dispose() => Device?.Dispose();
+    /// <summary>The end of the gpu collection: the shared big engine (<see cref="BigEngines"/>) goes first.</summary>
+    public void Dispose()
+    {
+        BigEngines.Release();
+        Device?.Dispose();
+    }
 }
 
 /// <summary>GPU tests run one at a time (one desktop GPU, VRAM-heavy models).</summary>
