@@ -18,20 +18,28 @@ public enum EngineState
     Failed,
 }
 
-/// <summary>What the server needs of a loaded model: the engine, the one session whose KV cache the requests share,
-/// and the longest prompt worth tokenizing.</summary>
+/// <summary>What the server and the app's chat need of a loaded model: the engine, the one session whose KV cache the
+/// requests and turns share, and the longest prompt worth tokenizing. Disposing it releases the session, and the engine
+/// when <see cref="OwnsEngine"/>.</summary>
 public sealed class LoadedModel : IDisposable
 {
+    private readonly bool _ownsEngine;
+
     public Engine Engine { get; }
     public Session Session { get; }
+
+    /// <summary>True if the engine is disposed with this (<see cref="EngineHost"/> loaded it); false if it stays its
+    /// caller's (<see cref="LoadedEngineSource"/>).</summary>
+    public bool OwnsEngine => _ownsEngine;
 
     /// <summary>No token is longer than the longest vocabulary entry, so a text with more UTF-8 bytes than the context
     /// times that cannot fit: such prompts are rejected before tokenizing.</summary>
     public long MaxPromptBytes { get; }
 
-    public LoadedModel(Engine engine)
+    public LoadedModel(Engine engine, bool ownsEngine)
     {
         Engine = engine;
+        _ownsEngine = ownsEngine;
         int maxTokenBytes = 1;
         for (int id = 0; id < engine.Tokenizer.VocabSize; id++)
         {
@@ -41,8 +49,14 @@ public sealed class LoadedModel : IDisposable
         Session = engine.CreateSession();
     }
 
-    /// <summary>Releases the session (the engine belongs to whoever loaded it).</summary>
-    public void Dispose() => Session.Dispose();
+    public void Dispose()
+    {
+        Session.Dispose();
+        if (_ownsEngine)
+        {
+            Engine.Dispose();
+        }
+    }
 }
 
 /// <summary>The server's model, loaded or not. <see cref="Current"/> and <see cref="State"/> never load (so
@@ -72,15 +86,15 @@ public sealed class ModelUnavailableException(string code, string message, Excep
     public string Code { get; } = code;
 }
 
-/// <summary>An engine that is loaded already (<c>dllm serve</c>'s default): the source never loads, and the engine
-/// stays its caller's.</summary>
+/// <summary>An engine that is loaded already (a program that embeds the server with its own engine): the source never
+/// loads, and the engine stays its caller's. <c>dllm serve</c> and the app load through <see cref="EngineHost"/>.</summary>
 public sealed class LoadedEngineSource : IEngineSource, IDisposable
 {
     private readonly LoadedModel _model;
 
     public LoadedEngineSource(Engine engine)
     {
-        _model = new LoadedModel(engine);
+        _model = new LoadedModel(engine, ownsEngine: false);
     }
 
     public string? ModelId => Gguf.GgufFile.ModelName(_model.Engine.File.Path);
@@ -89,137 +103,4 @@ public sealed class LoadedEngineSource : IEngineSource, IDisposable
     public string? LoadError => null;
     public ValueTask<LoadedModel> GetAsync(CancellationToken ct) => ValueTask.FromResult(_model);
     public void Dispose() => _model.Dispose();
-}
-
-/// <summary>Loads the model on the first request that needs it (<c>dllm serve --load-on-demand</c>, the GUI's
-/// server). The engine it loads is its own and is disposed with it. A failed load is reported to the requests
-/// waiting for it, and the next request tries again.</summary>
-public sealed class LazyEngineSource : IEngineSource, IDisposable
-{
-    private readonly Func<CancellationToken, Engine>? _load;
-    private readonly Lock _lock = new();
-    private LoadedModel? _model;
-    private Task<LoadedModel>? _loading;
-    private readonly CancellationTokenSource _disposed = new();
-
-    /// <param name="modelId">The id of the model in use, or null for none (every load then fails with
-    /// <c>no_model</c>).</param>
-    /// <param name="load">Loads the engine (on a pool thread); its token is cancelled when the source is disposed.</param>
-    public LazyEngineSource(string? modelId, Func<CancellationToken, Engine>? load)
-    {
-        ModelId = modelId;
-        _load = modelId is null ? null : load;
-    }
-
-    public string? ModelId { get; }
-
-    public EngineState State
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _load is null ? EngineState.NoModel
-                    : _model is not null ? EngineState.Ready
-                    : _loading is not null ? EngineState.Loading
-                    : LoadError is not null ? EngineState.Failed
-                    : EngineState.Unloaded;
-            }
-        }
-    }
-
-    public LoadedModel? Current
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _model;
-            }
-        }
-    }
-
-    public string? LoadError { get; private set; }
-
-    /// <summary>Loads completed (for tests).</summary>
-    public int Loads { get; private set; }
-
-    public async ValueTask<LoadedModel> GetAsync(CancellationToken ct)
-    {
-        Task<LoadedModel> loading;
-        lock (_lock)
-        {
-            if (_model is not null)
-            {
-                return _model;
-            }
-            if (_load is null)
-            {
-                throw new ModelUnavailableException("no_model", "No model is in use; choose one before sending requests");
-            }
-            ObjectDisposedException.ThrowIf(_disposed.IsCancellationRequested, this);
-            _loading ??= Task.Run(Load);
-            loading = _loading;
-        }
-        return await loading.WaitAsync(ct).ConfigureAwait(false);
-    }
-
-    private LoadedModel Load()
-    {
-        Engine? engine = null;
-        try
-        {
-            engine = _load!(_disposed.Token);
-            var model = new LoadedModel(engine);
-            lock (_lock)
-            {
-                _model = model;
-                _loading = null;
-                LoadError = null;
-                Loads++;
-            }
-            return model;
-        }
-        catch (Exception e)
-        {
-            engine?.Dispose();
-            lock (_lock)
-            {
-                _loading = null;
-                LoadError = e.Message;
-            }
-            throw new ModelUnavailableException("model_load_failed", $"Loading the model failed: {e.Message}", e);
-        }
-    }
-
-    public void Dispose()
-    {
-        Task<LoadedModel>? loading;
-        lock (_lock)
-        {
-            if (_disposed.IsCancellationRequested)
-            {
-                return;
-            }
-            _disposed.Cancel();
-            loading = _loading;
-        }
-        try
-        {
-            loading?.Wait();
-        }
-        catch (Exception)
-        {
-        }
-        lock (_lock)
-        {
-            if (_model is { } m)
-            {
-                m.Dispose();
-                m.Engine.Dispose();
-                _model = null;
-            }
-        }
-        _disposed.Dispose();
-    }
 }

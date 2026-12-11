@@ -57,7 +57,7 @@ internal static class TinyModel
         return Engine.Load(path, new EngineOptions { Context = Context, Device = ComputeDevice.Cpu, Log = _ => { } });
     }
 
-    /// <summary>A new engine over the Qwen3 file, the caller's to dispose (a <see cref="Hosting.LazyEngineSource"/>'s
+    /// <summary>A new engine over the Qwen3 file, the caller's to dispose (a <see cref="Hosting.EngineHost"/>'s
     /// loader).</summary>
     public static Engine LoadQwen3() =>
         Engine.Load(Qwen3.File.Path, new EngineOptions { Context = Context, Device = ComputeDevice.Cpu, Log = _ => { } });

@@ -304,7 +304,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             }
             foreach (LoadedModel m in release)
             {
-                Dispose(m);
+                m.Dispose();
             }
             if (release.Count > 0)
             {
@@ -312,12 +312,6 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             }
         }, CancellationToken.None, out Task done, out _);
         return done;
-    }
-
-    private static void Dispose(LoadedModel m)
-    {
-        m.Dispose();
-        m.Engine.Dispose();
     }
 
     public Task LoadAsync(CancellationToken ct = default)
@@ -442,7 +436,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             var sw = Stopwatch.StartNew();
             engine = _options.Load(path, options, _disposed.Token);
             engine.MemoryEvent += e => MemoryEvent?.Invoke(e);
-            var model = new LoadedModel(engine);
+            var model = new LoadedModel(engine, ownsEngine: true);
             LoadSummary summary = LoadSummary.From(engine, sw.Elapsed);
             foreach (string line in summary.Lines())
             {
@@ -582,7 +576,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
         }
         foreach (LoadedModel m in release)
         {
-            Dispose(m);
+            m.Dispose();
         }
         _disposed.Dispose();
     }
