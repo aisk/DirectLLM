@@ -69,6 +69,8 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
     /// <summary>Trunk feature rows kept for the next draft step.</summary>
     public int PendingRows => _count;
 
+    public void Reserve(int positions) => _kv.Reserve(positions);
+
     public void Accept(HiddenState hidden, int pos0)
     {
         int n = hidden.NTokens;
