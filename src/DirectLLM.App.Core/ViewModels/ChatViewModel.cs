@@ -29,8 +29,46 @@ public sealed partial class ImageViewModel(string name, string path, Action<Imag
     private void Remove() => remove?.Invoke(this);
 }
 
+/// <summary>A tool call in an answer: one collapsed line ("Used fetch_url: example.com") that expands to the arguments
+/// and the result.</summary>
+public sealed partial class ToolLineViewModel : ObservableObject
+{
+    /// <summary>The most characters of a result the transcript shows (the model gets all of it).</summary>
+    public const int MaxShown = 4000;
+
+    public ToolLineViewModel(string id, string line, string arguments, string? result)
+    {
+        Id = id;
+        _line = line;
+        _arguments = arguments;
+        Update(result);
+    }
+
+    private readonly string _line;
+    private readonly string _arguments;
+
+    /// <summary>The call's id, which its result answers.</summary>
+    public string Id { get; }
+
+    /// <summary>"Using fetch_url: example.com…" while it runs, then "Used fetch_url: example.com".</summary>
+    [ObservableProperty]
+    public partial string Header { get; private set; } = "";
+
+    [ObservableProperty]
+    public partial string Detail { get; private set; } = "";
+
+    /// <summary>Shows the result (null: the call is running).</summary>
+    public void Update(string? result)
+    {
+        Header = result is null ? string.Concat("Using", _line.AsSpan(4), "…") : _line;
+        string shown = result is null ? "" : result.Length <= MaxShown ? result : result[..MaxShown] + "…";
+        Detail = result is null ? "Arguments: " + _arguments : $"Arguments: {_arguments}\n\nResult:\n{shown}";
+    }
+}
+
 /// <summary>One message in the transcript. An answer streams into <see cref="Text"/> and <see cref="Reasoning"/>;
-/// the thinking part shows collapsed under "Thought for N s".</summary>
+/// the thinking part shows collapsed under "Thought for N s", and each tool call as a collapsed line
+/// (<see cref="Tools"/>). An answer that used tools shows the text and the reasoning of all its steps.</summary>
 public sealed partial class MessageViewModel : ObservableObject
 {
     public MessageViewModel(StoredMessage stored, Func<string, string>? imagePath = null)
@@ -42,7 +80,30 @@ public sealed partial class MessageViewModel : ObservableObject
         Stats = stored.Stats;
         Error = stored.Error;
         ThoughtSeconds = stored.ThoughtSeconds;
+        if (stored.ToolTurns is { Count: > 0 } turns)
+        {
+            IEnumerable<StoredToolTurn> steps = turns.Where(t => t.Role == "assistant");
+            Text = Join(steps.Select(t => t.Content).Append(stored.Content));
+            Reasoning = Join(steps.Select(t => t.Reasoning ?? "").Append(stored.Reasoning ?? ""));
+            var results = turns.Where(t => t.Role == "tool" && t.ToolCallId is not null)
+                .GroupBy(t => t.ToolCallId!).ToDictionary(g => g.Key, g => g.First().Content);
+            foreach (StoredToolCall call in steps.SelectMany(t => t.ToolCalls ?? []))
+            {
+                string id = call.Id ?? "";
+                Tools.Add(new ToolLineViewModel(id, Hosting.Chat.Tools.ChatTool.Line(Hosting.Chat.Tools.BuiltInTools.Find(call.Name), call.Name, call.Arguments),
+                    call.Arguments, results.GetValueOrDefault(id) ?? ""));
+            }
+        }
+        Tools.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasTools));
     }
+
+    /// <summary>The non-empty parts, a blank line between them.</summary>
+    internal static string Join(IEnumerable<string> parts) => string.Join("\n\n", parts.Select(p => p.Trim()).Where(p => p.Length > 0));
+
+    /// <summary>The tool calls of the answer, in order.</summary>
+    public ObservableCollection<ToolLineViewModel> Tools { get; } = [];
+
+    public bool HasTools => Tools.Count > 0;
 
     public StoredMessage Stored { get; }
     public bool IsUser => Stored.Role == "user";
@@ -452,9 +513,23 @@ public sealed partial class ChatViewModel : ObservableObject
         var reasoning = new StringBuilder();
         var sinceFlush = Stopwatch.StartNew();
         long? thinkStart = null;
+        double thoughtBefore = 0;
         long? firstPiece = null;
         int pieces = 0;
         bool finished = false;
+        // After a tool call the next step's text and reasoning start a new paragraph.
+        bool newText = false, newReasoning = false;
+        ChatEvent.Finished? done = null;
+        void EndThinking()
+        {
+            if (answer.IsThinking && thinkStart is { } t)
+            {
+                answer.IsThinking = false;
+                thoughtBefore += Stopwatch.GetElapsedTime(t).TotalSeconds;
+                answer.ThoughtSeconds = thoughtBefore;
+                thinkStart = null;
+            }
+        }
         void Flush()
         {
             answer.Text = text.ToString();
@@ -469,7 +544,9 @@ public sealed partial class ChatViewModel : ObservableObject
         try
         {
             IReadOnlyList<ChatMessage> history = History();
-            await foreach (ChatEvent e in _host.ChatAsync(new ChatTurnRequest(history, Effort.Effort), _turn.Token))
+            AppSettings settings = _shell.Settings;
+            IReadOnlyList<Hosting.Chat.Tools.ChatTool>? tools = settings.ToolsEnabled ? Hosting.Chat.Tools.BuiltInTools.Create(settings.WebFetchEnabled) : null;
+            await foreach (ChatEvent e in _host.ChatAsync(new ChatTurnRequest(history, Effort.Effort, Tools: tools), _turn.Token))
             {
                 switch (e)
                 {
@@ -493,25 +570,54 @@ public sealed partial class ChatViewModel : ObservableObject
                                 thinkStart = Stopwatch.GetTimestamp();
                                 answer.IsThinking = true;
                             }
-                            reasoning.Append(piece.Text);
+                            if (newReasoning && piece.Text.Trim().Length > 0)
+                            {
+                                newReasoning = false;
+                                reasoning.Length = reasoning.ToString().TrimEnd().Length;
+                                reasoning.Append(reasoning.Length > 0 ? "\n\n" + piece.Text.TrimStart() : piece.Text.TrimStart());
+                            }
+                            else if (!newReasoning)
+                            {
+                                reasoning.Append(piece.Text);
+                            }
                         }
                         else
                         {
-                            if (answer.IsThinking)
+                            EndThinking();
+                            if (newText && piece.Text.Trim().Length > 0)
                             {
-                                answer.IsThinking = false;
-                                answer.ThoughtSeconds = Stopwatch.GetElapsedTime(thinkStart!.Value).TotalSeconds;
+                                newText = false;
+                                text.Length = text.ToString().TrimEnd().Length;
+                                text.Append(text.Length > 0 ? "\n\n" : "");
+                                text.Append(piece.Text.TrimStart());
                             }
-                            // The template's blank lines between the thinking and the answer.
-                            text.Append(text.Length == 0 ? piece.Text.TrimStart() : piece.Text);
+                            else if (!newText)
+                            {
+                                // The template's blank lines between the thinking and the answer.
+                                text.Append(text.Length == 0 ? piece.Text.TrimStart() : piece.Text);
+                            }
                         }
                         if (sinceFlush.Elapsed >= FlushInterval)
                         {
                             Flush();
                         }
                         break;
+                    case ChatEvent.Tool { Run: var run }:
+                        EndThinking();
+                        newText = newReasoning = true;
+                        if (answer.Tools.FirstOrDefault(l => l.Id == run.Id) is { } line)
+                        {
+                            line.Update(run.Result);
+                        }
+                        else
+                        {
+                            answer.Tools.Add(new ToolLineViewModel(run.Id, run.Line, run.Arguments, run.Result));
+                        }
+                        Flush();
+                        break;
                     case ChatEvent.Finished f:
                         finished = true;
+                        done = f;
                         answer.Stats = StatsText.Line(f.Stats, f.Stopped, prompt: false, separator: "  ·  ");
                         _shell.Status.ReportSpeed(f.Stats.DecodeTokensPerSecond, live: false);
                         if (!f.Stopped && _shell.ModelPath is { } path)
@@ -540,16 +646,19 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         finally
         {
-            if (answer.IsThinking && thinkStart is { } t)
-            {
-                answer.IsThinking = false;
-                answer.ThoughtSeconds = Stopwatch.GetElapsedTime(t).TotalSeconds;
-            }
+            EndThinking();
             Flush();
             text.Clear();
             answer.Progress = null;
             answer.IsStreaming = false;
             answer.Commit();
+            if (done is { ToolTurns.Count: > 0, Reply: { } last })
+            {
+                // The text shown is every step's; the history keeps the steps and the last answer apart.
+                stored.ToolTurns = [.. done.ToolTurns.Select(StoredToolTurn.From)];
+                stored.Content = last.Content.Trim();
+                stored.Reasoning = last.Reasoning.Trim() is { Length: > 0 } r ? r : null;
+            }
             Conversation.Messages.Add(stored);
             _turn.Dispose();
             _turn = null;
@@ -560,18 +669,19 @@ public sealed partial class ChatViewModel : ObservableObject
 
     /// <summary>The conversation for the model: answers that failed or stopped before any text left out, answers with
     /// their reasoning (the template keeps or drops it, as for the server's and the CLI's history), images read from
-    /// the store.</summary>
+    /// the store, and the tool calls and results of an answer that used tools before it.</summary>
     private ChatMessage[] History() => Conversation.Messages
         .Where(m => m.Role == "user" || m.Content.Length > 0)
-        .Select(m =>
+        .SelectMany(m =>
         {
             if (m.Role != "user")
             {
-                return new ChatMessage(m.Role, m.Content, string.IsNullOrEmpty(m.Reasoning) ? null : m.Reasoning);
+                var answer = new ChatMessage(m.Role, m.Content, string.IsNullOrEmpty(m.Reasoning) ? null : m.Reasoning);
+                return m.ToolTurns is { Count: > 0 } turns ? [.. turns.Select(t => t.ToMessage()), answer] : [answer];
             }
             if (m.Images is not { Count: > 0 } images)
             {
-                return new ChatMessage(m.Role, m.Content);
+                return new[] { new ChatMessage(m.Role, m.Content) };
             }
             var parts = new List<ChatPart>();
             foreach (string name in images)
@@ -582,7 +692,7 @@ public sealed partial class ChatViewModel : ObservableObject
             {
                 parts.Add(m.Content);
             }
-            return ChatMessage.User(parts);
+            return new[] { ChatMessage.User(parts) };
         })
         .ToArray();
 }

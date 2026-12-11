@@ -30,9 +30,10 @@ public enum HostState
 /// <summary>One chat turn of the app: the conversation so far (ending with the user's message; earlier answers with
 /// their reasoning, which the template keeps or drops), how much to think, and sampling fields over the model card's
 /// preset for the thinking mode (null: the preset). <see cref="EngineHost"/> runs it through the chat pipeline
-/// (<see cref="Chat.ChatTurnBuilder"/>, <see cref="Chat.ChatRunner"/>) as the server and the CLI do.</summary>
+/// (<see cref="Chat.ChatTurnBuilder"/>, <see cref="Chat.ChatRunner"/>) as the server and the CLI do, in the tool loop
+/// (<see cref="Chat.Tools.ToolLoop"/>) when <paramref name="Tools"/> are given.</summary>
 public sealed record ChatTurnRequest(IReadOnlyList<ChatMessage> Messages, ReasoningEffort ReasoningEffort = ReasoningEffort.Default,
-    SamplingOverrides? Sampling = null);
+    SamplingOverrides? Sampling = null, IReadOnlyList<Chat.Tools.ChatTool>? Tools = null);
 
 /// <summary>What a chat turn reports while it runs, in order: <see cref="Waiting"/> (when jobs are ahead),
 /// <see cref="Loading"/> (when the turn loads the model), <see cref="Started"/>, the <see cref="Piece"/>s, then
@@ -51,12 +52,19 @@ public abstract record ChatEvent
     /// <summary>Generated text; <paramref name="IsReasoning"/> marks the thinking part.</summary>
     public sealed record Piece(string Text, bool IsReasoning) : ChatEvent;
 
+    /// <summary>A tool call starts (<see cref="Chat.Tools.ToolRun.Result"/> null) or ends; the model goes on after
+    /// it.</summary>
+    public sealed record Tool(Chat.Tools.ToolRun Run) : ChatEvent;
+
     /// <summary>The turn ended: at the end of the answer, at the token limit, or <paramref name="Stopped"/> by its
     /// token.</summary>
     public sealed record Finished(GenerationStats Stats, bool Stopped) : ChatEvent
     {
         /// <summary>The reply: answer, reasoning and tool calls (null from fakes).</summary>
         public Chat.ChatReply? Reply { get; init; }
+
+        /// <summary>The tool calls and results before <see cref="Reply"/> (<see cref="Chat.Tools.ToolLoopResult.ToolTurns"/>).</summary>
+        public IReadOnlyList<ChatMessage> ToolTurns { get; init; } = [];
     }
 }
 

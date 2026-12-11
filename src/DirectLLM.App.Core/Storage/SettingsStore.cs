@@ -57,6 +57,13 @@ public sealed class AppSettings
     /// <summary>Closing the window keeps the app in the tray while the server is on or a download runs.</summary>
     [JsonPropertyName("keepInTray")] public bool KeepInTray { get; set; } = true;
 
+    /// <summary>Chat answers may use the built-in tools (the clock, the calculator), with models whose template takes
+    /// tool calls.</summary>
+    [JsonPropertyName("toolsEnabled")] public bool ToolsEnabled { get; set; } = true;
+
+    /// <summary>With <see cref="ToolsEnabled"/>, the model may also fetch web pages (<c>fetch_url</c>).</summary>
+    [JsonPropertyName("webFetchEnabled")] public bool WebFetchEnabled { get; set; } = true;
+
     /// <summary>"Still running in the tray" was shown once.</summary>
     [JsonPropertyName("trayNoticeShown")] public bool TrayNoticeShown { get; set; }
 

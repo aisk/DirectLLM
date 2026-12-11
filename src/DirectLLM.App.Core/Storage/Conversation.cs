@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using DirectLLM.Tokenizer;
 
 namespace DirectLLM.App.Storage;
 
@@ -18,6 +19,13 @@ public sealed class StoredMessage
 
     [JsonPropertyName("reasoning")] public string? Reasoning { get; set; }
 
+    /// <summary>An answer that used tools: the calls and their results before <see cref="Content"/>, in order (each
+    /// assistant step with its calls, then a "tool" turn per call). <see cref="Content"/> and <see cref="Reasoning"/>
+    /// are the last step's.</summary>
+    [JsonPropertyName("toolTurns")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StoredToolTurn>? ToolTurns { get; set; }
+
     /// <summary>Seconds spent thinking, for "Thought for N s".</summary>
     [JsonPropertyName("thoughtSeconds")] public double? ThoughtSeconds { get; set; }
 
@@ -31,6 +39,55 @@ public sealed class StoredMessage
     [JsonPropertyName("model")] public string? Model { get; set; }
 
     [JsonPropertyName("time")] public DateTimeOffset Time { get; set; }
+}
+
+/// <summary>One tool call of a stored step.</summary>
+public sealed class StoredToolCall
+{
+    [JsonPropertyName("id")] public string? Id { get; set; }
+
+    [JsonPropertyName("name")] public required string Name { get; set; }
+
+    /// <summary>The arguments, a JSON object as text.</summary>
+    [JsonPropertyName("arguments")] public string Arguments { get; set; } = "{}";
+}
+
+/// <summary>A step of an answer that used tools (<see cref="StoredMessage.ToolTurns"/>): an assistant message with its
+/// calls, or a "tool" message with one call's result.</summary>
+public sealed class StoredToolTurn
+{
+    /// <summary>"assistant" or "tool".</summary>
+    [JsonPropertyName("role")] public required string Role { get; set; }
+
+    [JsonPropertyName("content")] public string Content { get; set; } = "";
+
+    [JsonPropertyName("reasoning")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reasoning { get; set; }
+
+    [JsonPropertyName("toolCalls")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<StoredToolCall>? ToolCalls { get; set; }
+
+    /// <summary>The call a "tool" turn answers.</summary>
+    [JsonPropertyName("toolCallId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ToolCallId { get; set; }
+
+    public static StoredToolTurn From(ChatMessage m) => new()
+    {
+        Role = m.Role,
+        Content = m.Content,
+        Reasoning = m.ReasoningContent,
+        ToolCalls = m.ToolCalls.Count > 0 ? [.. m.ToolCalls.Select(c => new StoredToolCall { Id = c.Id, Name = c.Name, Arguments = c.Arguments })] : null,
+        ToolCallId = m.ToolCallId,
+    };
+
+    public ChatMessage ToMessage() => new(Role, Content, string.IsNullOrEmpty(Reasoning) ? null : Reasoning)
+    {
+        ToolCalls = ToolCalls?.Select(c => new ToolCall(c.Name, c.Arguments, c.Id)).ToList() ?? [],
+        ToolCallId = ToolCallId,
+    };
 }
 
 /// <summary>A conversation as stored, one JSON file each (docs/research/gui-design.md 7.6).</summary>

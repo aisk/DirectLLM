@@ -78,6 +78,22 @@ Qwen2.5 and Llama 3 models do not think, whatever the choice.
 
 ![A chat with the app](images/app-chat.png)
 
+## Tools
+
+While it answers, the model may use three built-in tools:
+
+| Tool | What it does |
+|---|---|
+| `get_current_time` | Reads the local date, time and time zone |
+| `calculate` | Evaluates an arithmetic expression (`+ - * / % ^`, parentheses, `pi`, `e`, `sqrt`, `ln`, `sin`, `round`, `min`, `max` and similar) with its own small parser |
+| `fetch_url` | Reads a web page: HTTP(S) GET only, public sites only (local, private and link-local addresses are refused after the name is resolved, and on every redirect), at most 2 MB and 15 s, HTML reduced to text |
+
+Each call shows in the answer as a collapsed line, such as "Used calculate: 123456 * 789", above the text; click it to see the arguments and the result. Calls run without asking. A result is cut to an eighth of the context (at most 4,096 tokens). One message allows at most 5 rounds of tool calls, after which the model answers with what it has; a call repeated with the same arguments is not run again. **Stop** works as usual, also while a tool runs. Conversations keep the calls and results, so a reopened conversation continues with them.
+
+Tools are offered only to models whose chat template takes tool calls (Qwen3, Qwen3.5, Qwen4, Qwen2.5, Granite 4.2, Llama 3). Small models call them less reliably. Switch them off, or only the web fetch, in Settings. There is no file access, no code execution and no MCP in the app; to give a model other tools, connect an agent to the [server](#server-and-tray), which passes tools through. `dllm run` has no tools.
+
+![A tool call in an answer](research/gui-screens/tools.png)
+
 ## Conversations
 
 The list on the left keeps your conversations, newest first, under Today, Yesterday and Earlier. A new chat is saved with its first message and named after it. Right-click a conversation to **Rename** or **Delete** it (deleting asks first and cannot be undone). You can switch to another conversation while one is still answering; it keeps going. **Models** returns to the Models screen.
@@ -101,6 +117,7 @@ Open **Settings** at the bottom left. Change fields, then **Save** (folder chang
 | | Access token | Only for gated repositories; stored encrypted for your Windows account |
 | | Calibrate this PC | Measures the GPU and CPU again for the speed estimates |
 | Server | Start / Stop server, Port, Endpoint, API key | See [Server and tray](#server-and-tray) |
+| Tools | Allow tools, Web fetch | On by default; see [Tools](#tools). Applies from the next message |
 | Startup | Start DirectLLM when I sign in | Starts in the tray with the server on and nothing loaded (installed app only) |
 | | Keep running in the tray when the window is closed | While the server is on or a download runs |
 

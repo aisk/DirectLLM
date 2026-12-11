@@ -111,6 +111,32 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
+    /// <summary>Answers may use the built-in tools (applies from the next message).</summary>
+    [ObservableProperty]
+    public partial bool AllowTools { get; set; }
+
+    partial void OnAllowToolsChanged(bool value)
+    {
+        if (Settings.ToolsEnabled != value)
+        {
+            Settings.ToolsEnabled = value;
+            _shell.Save();
+        }
+    }
+
+    /// <summary>With <see cref="AllowTools"/>, the model may fetch web pages.</summary>
+    [ObservableProperty]
+    public partial bool AllowWebFetch { get; set; }
+
+    partial void OnAllowWebFetchChanged(bool value)
+    {
+        if (Settings.WebFetchEnabled != value)
+        {
+            Settings.WebFetchEnabled = value;
+            _shell.Save();
+        }
+    }
+
     [ObservableProperty]
     public partial bool StartAtSignIn { get; set; }
 
@@ -169,6 +195,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         HasToken = Settings.HuggingFaceToken is not null;
         KeepInTray = Settings.KeepInTray;
+        AllowTools = Settings.ToolsEnabled;
+        AllowWebFetch = Settings.WebFetchEnabled;
         Error = null;
         Message = null;
         CanReload = false;

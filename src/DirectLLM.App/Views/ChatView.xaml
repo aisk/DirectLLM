@@ -68,6 +68,24 @@
                                     <TextBlock Text="{x:Bind Reasoning, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </Expander>
+                                <!-- Tool calls: one collapsed line each, expanding to the arguments and the result. -->
+                                <ItemsControl ItemsSource="{x:Bind Tools}" Visibility="{x:Bind HasTools, Mode=OneWay}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:ToolLineViewModel">
+                                            <Expander IsExpanded="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,0,0,4">
+                                                <Expander.Header>
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <FontIcon Glyph="&#xE90F;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                        <TextBlock Text="{x:Bind Header, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    </StackPanel>
+                                                </Expander.Header>
+                                                <TextBlock Text="{x:Bind Detail, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </Expander>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                                 <StackPanel Orientation="Horizontal" Spacing="8" Visibility="{x:Bind HasProgress, Mode=OneWay}">
                                     <ProgressRing Width="16" Height="16" IsActive="{x:Bind HasProgress, Mode=OneWay}" />
                                     <TextBlock Text="{x:Bind Progress, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

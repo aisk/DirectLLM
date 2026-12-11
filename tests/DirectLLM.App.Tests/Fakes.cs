@@ -26,6 +26,12 @@ internal sealed class FakeEngineHost : IEngineHost
     /// <summary>The pieces a turn replays: (text, reasoning).</summary>
     public List<(string Text, bool Reasoning)> Script { get; set; } = [("Hello", false), ("!", false)];
 
+    /// <summary>A tool step played before <see cref="Script"/>: its pieces, then the call's start and end; the turns go
+    /// into <see cref="ChatEvent.Finished.ToolTurns"/>, and <see cref="FinalReply"/> is the reply.</summary>
+    public (List<(string Text, bool Reasoning)> Pieces, Hosting.Chat.Tools.ToolRun Run, IReadOnlyList<Tokenizer.ChatMessage> Turns)? ToolStep { get; set; }
+
+    public Hosting.Chat.ChatReply? FinalReply { get; set; }
+
     /// <summary>After this many pieces a turn holds until it is cancelled (lets tests stop a turn at a known point,
     /// where a delay per piece raced with the test's own delay on a busy machine).</summary>
     public int? HoldAfter { get; set; }
@@ -131,6 +137,15 @@ internal sealed class FakeEngineHost : IEngineHost
             throw new ImageInputException("Fake can see images with its vision file.", ModelPath, needsMmproj: true);
         }
         yield return new ChatEvent.Started();
+        if (ToolStep is { } step)
+        {
+            foreach ((string text, bool reasoning) in step.Pieces)
+            {
+                yield return new ChatEvent.Piece(text, reasoning);
+            }
+            yield return new ChatEvent.Tool(step.Run);
+            yield return new ChatEvent.Tool(step.Run with { Result = "result of " + step.Run.Name });
+        }
         int n = 0;
         bool stopped = false;
         foreach ((string text, bool reasoning) in Script)
@@ -155,7 +170,10 @@ internal sealed class FakeEngineHost : IEngineHost
         {
             throw FailTurn;
         }
-        yield return new ChatEvent.Finished(new GenerationStats { GeneratedTokens = n, DecodeEvals = n, DecodeSeconds = n / 42.5, FinishReason = FinishReason.Stop }, stopped);
+        yield return new ChatEvent.Finished(new GenerationStats { GeneratedTokens = n, DecodeEvals = n, DecodeSeconds = n / 42.5, FinishReason = FinishReason.Stop }, stopped)
+        {
+            Reply = FinalReply, ToolTurns = ToolStep?.Turns ?? [],
+        };
     }
 }
 
