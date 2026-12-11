@@ -357,6 +357,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
         EngineState state = _source.State;
         var health = new JsonObject
         {
+            ["version"] = BuildInfo.Version,
             ["status"] = state switch
             {
                 EngineState.Ready => m!.Engine.IsDeviceLost ? "recovering" : "ok",

@@ -17,6 +17,8 @@ The CLI ends up at `src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe`.
 
 Warnings fail the build (`TreatWarningsAsErrors` in `Directory.Build.props`, for this repository's projects only; NuGet audit advisories stay warnings). `.editorconfig` holds the formatting conventions.
 
+**Version.** `Directory.Build.props` holds the one version: `VersionPrefix` (`0.1.0`) and `VersionSuffix` (`dev`; a release build passes `-p:VersionSuffix=`), so every assembly is `0.1.0-dev`. `DirectLLM.BuildInfo.Version` reads it (without the `+commit` build metadata the SDK appends); `dllm --version` prints it with the commit, the server's `/health` has it as `version`, the app shows it at the bottom of Settings, the Hugging Face requests send it as `User-Agent: DirectLLM/<version>`, the catalog hides entries whose `minAppVersion` is newer than its numeric part, and `tools\pack-msix.ps1` writes `<VersionPrefix>.0` into the MSIX manifest.
+
 ## Tests
 Some tests need more than the build. Those skip, with a reason, when the machine lacks what they need. They carry a `Category` trait so `--filter` can select them:
 
@@ -247,7 +249,7 @@ Tests only (`tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
 
 ## HTTP server
 Endpoints:
-- `GET /health`: `status` (`ok`, `recovering` after device loss; with `--load-on-demand` also `unloaded`, `loading`, `failed` with an `error`, or `no_model`), `model`, `device`, `busy`, `queued`, `memory`. Never loads the model.
+- `GET /health`: `status` (`ok`, `recovering` after device loss; with `--load-on-demand` also `unloaded`, `loading`, `failed` with an `error`, or `no_model`), `model`, `device`, `busy`, `queued`, `memory`, `version` (the build's, e.g. `0.1.0-dev`). Never loads the model.
 - `GET /v1/models`: the model in use (its details in `meta` once loaded). Never loads the model.
 - `POST /v1/chat/completions`: SSE streaming, `reasoning_content` for thinking, `usage`, `stop`, `reasoning_effort` (`off`, `low`, `high`, `xhigh`; every model, levels as for `--reasoning-effort`) and its older switch `enable_thinking` (`false` with an effort other than `off` is a 400), `preserve_thinking` (Qwen4), all three at the top level or in `chat_template_kwargs`, and tool calling (below).
 - `POST /v1/completions`
@@ -352,7 +354,7 @@ Tray: the app has a notification-area icon (a "D": grey with no model, blue idle
 
 ### MSIX package
 
-`tools\pack-msix.ps1` builds the package from the dotnet CLI (`dotnet publish` with `-p:WindowsPackageType=MSIX -p:GenerateAppxPackageOnBuild=true`; no Visual Studio). The package is `artifacts\msix\DirectLLM.App_<version>_x64_Test\DirectLLM.App_<version>_x64.msix`, about 105 MB: self-contained .NET including ASP.NET Core (the server), the Windows App SDK app-local, and Vortice's `DirectML.dll`. `src/DirectLLM.App/Package.appxmanifest` declares a full-trust desktop app (`runFullTrust`) and a `windows.startupTask` (`DirectLLMStartup`, `Enabled="false"`): Start at sign-in enables it when the user asks, and a startup activation starts the app in the tray. The logos in `src/DirectLLM.App/Assets` are generated placeholders, and the publisher (`CN=DirectLLM Development`) is a development identity until the Store assigns the real one.
+`tools\pack-msix.ps1` builds the package from the dotnet CLI (`dotnet publish` with `-p:WindowsPackageType=MSIX -p:GenerateAppxPackageOnBuild=true`; no Visual Studio). The package is `artifacts\msix\DirectLLM.App_<version>_x64_Test\DirectLLM.App_<version>_x64.msix`, about 105 MB: self-contained .NET including ASP.NET Core (the server), the Windows App SDK app-local, and Vortice's `DirectML.dll`. `src/DirectLLM.App/Package.appxmanifest` declares a full-trust desktop app (`runFullTrust`) and a `windows.startupTask` (`DirectLLMStartup`, `Enabled="false"`): Start at sign-in enables it when the user asks, and a startup activation starts the app in the tray. The logos in `src/DirectLLM.App/Assets` are generated placeholders, and the publisher (`CN=DirectLLM Development`) is a development identity until the Store assigns the real one. The package version is `VersionPrefix` of `Directory.Build.props` with a fourth part 0 (the Store requires it): the script writes it into the manifest for the build and restores the file afterwards, so the manifest's own `Version` is not the source.
 
 - Unsigned by default. `-CertificateThumbprint T` signs with a certificate from the current user's store.
 - `-TestSign` signs with a self-signed test certificate whose subject is the manifest's publisher. The first run creates it (code signing, 2 years) and keeps it in `artifacts\msix\DirectLLM-TestSign.pfx` (password `-CertificatePassword`, default `DirectLLM-test`) with the public part in `DirectLLM-TestSign.cer`; it is removed from the certificate store again, so nothing on the machine trusts it. Later runs reuse the `.pfx`. To install the signed package, an administrator trusts the certificate once, then the user installs:

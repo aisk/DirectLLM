@@ -205,8 +205,7 @@ public sealed class Catalog
     }
 
     private static bool NewerThanApp(string? minAppVersion) =>
-        minAppVersion is not null && Version.TryParse(minAppVersion, out Version? min) &&
-        Version.TryParse(HuggingFaceClient.Version, out Version? app) && min > app;
+        minAppVersion is not null && Version.TryParse(minAppVersion, out Version? min) && min > BuildInfo.NumericVersion;
 
     /// <summary>The entry with <paramref name="id"/> (case-insensitive), or null.</summary>
     public CatalogEntry? Find(string id) => Entries.FirstOrDefault(e => e.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
