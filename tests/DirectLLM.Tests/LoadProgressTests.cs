@@ -26,6 +26,7 @@ public class LoadProgressTests
         new LoadReporter(null).Layer(1, 2); // no target: nothing to do
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void ALoadReportsEveryLayerInOrder()
     {

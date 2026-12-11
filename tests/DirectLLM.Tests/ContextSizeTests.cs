@@ -136,6 +136,7 @@ public class ContextSizeTests
         Assert.Equal(128, PlacementSolver.ChooseBatch(inv, tight, o));
     }
 
+    [Trait("Category", "Model")]
     [SkippableFact]
     public void EngineResolvesTheContextOnce()
     {

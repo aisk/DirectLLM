@@ -153,6 +153,7 @@ public class MtpLayerTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(40)]
     [Trait("Category", "Gpu")]
     [Trait("Category", "Slow")]
+    [Trait("Category", "Huge")]
     public void Qwen4MtpFfnMatchesOnTheGpu(int layer)
     {
         Slow.Require();

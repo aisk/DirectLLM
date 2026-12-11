@@ -143,7 +143,7 @@ public class EngineHostTests
         string path = TestModels.Require(TestModels.Qwen3_06B);
         await using var host = new EngineHost(new EngineHostOptions
         {
-            Engine = new EngineOptions { Context = 2048, Device = GpuGate.Available ? ComputeDevice.Auto : ComputeDevice.Cpu },
+            Engine = new EngineOptions { Context = 2048, Device = GpuGate.Available ? ComputeDevice.Gpu : ComputeDevice.Cpu },
             Calibrate = (_, _, _) => false,
         });
         await host.UseAsync(path);
