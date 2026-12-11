@@ -160,41 +160,21 @@ public sealed partial class Engine : IDisposable
         {
             using (Gate.Enter())
             {
-                return Model.ExpertStats?.Snapshot();
+                return _fault is null ? Model.ExpertStats?.Snapshot() : null;
             }
         }
     }
 
-    /// <summary>The memory signals and what the memory governor did (<see cref="Memory.MemoryGovernor"/>), with a
-    /// fresh sample; null when the model has no governor or the engine is disposed. Does not wait for the gate (the
-    /// server's /health reads it while a request runs).</summary>
-    public Memory.MemoryStatus? MemoryStatus => _disposed ? null : Model.Memory?.Status();
-
-    /// <summary>Raised for each action of the memory governor (<see cref="Memory.MemoryEvent"/>: pages dropped or
-    /// added, arena slots released under RAM pressure, warnings), on the thread that runs the forward pass while it
-    /// holds the gate; a handler must not block or call into the engine. Survives device-loss rebuilds. The last
-    /// events are also in <see cref="MemoryStatus"/>.</summary>
-    public event Action<Memory.MemoryEvent>? MemoryEvent;
-
-    private void WatchMemory()
-    {
-        if (Model.Memory is { } m)
-        {
-            m.Event += e => MemoryEvent?.Invoke(e);
-            m.Sampled = OnMemorySample;
-        }
-    }
-
     /// <summary>One-line description of where the model runs.</summary>
-    public string DeviceSummary => (Placement is { } p ? $"gpu ({p})" : $"cpu ({Threads} threads)") +
-                                   (ArenaSummary is { } a ? $", {a}" : "");
+    public string DeviceSummary => _fault is not null ? "faulted (no model)"
+        : (Placement is { } p ? $"gpu ({p})" : $"cpu ({Threads} threads)") + (ArenaSummary is { } a ? $", {a}" : "");
 
     /// <summary>The host expert arena, when the experts are read through one.</summary>
     public string? ArenaSummary
     {
         get
         {
-            ExpertStore? s = Model.Owned.OfType<ExpertStore>().FirstOrDefault();
+            ExpertStore? s = _fault is null ? Model.Owned.OfType<ExpertStore>().FirstOrDefault() : null;
             return s is null ? null
                 : $"expert arena {s.Arena.Slots} slots ({s.Arena.Bytes >> 20} MiB, {(s.Reader.Unbuffered ? "unbuffered" : "buffered")} SSD reads)";
         }
@@ -225,7 +205,7 @@ public sealed partial class Engine : IDisposable
             _build = WithVision(_build, mmproj, options);
             Threads = _build.Threads;
 
-            (Model, Placement) = BuildModel(options.Device, fallbackToCpu: false);
+            (Model, Placement) = BuildModel(options.Device, GpuFallback.Auto);
             if (options.Tuning.MemoryRebuild && Placement is not null && Model.Memory is { } governor)
             {
                 _rebuild = new Memory.LayerRebuildMonitor(governor.Policy);
@@ -252,12 +232,31 @@ public sealed partial class Engine : IDisposable
     /// <summary>The resolved build options (threads resolved; the context fixed by the first build).</summary>
     private ModelBuilder.Options _build;
 
-    /// <summary>Builds the forward driver for <paramref name="requested"/>. With <paramref name="fallbackToCpu"/>
-    /// (recovery) any GPU failure falls back to the CPU, otherwise only for <see cref="ComputeDevice.Auto"/>.</summary>
-    private (Transformer Model, PlacementPlan? Placement) BuildModel(ComputeDevice requested, bool fallbackToCpu)
+    /// <summary>What <see cref="BuildModel"/> does when the GPU build fails.</summary>
+    private enum GpuFallback
     {
+        /// <summary>The CPU for <see cref="ComputeDevice.Auto"/>, else throw (the first load).</summary>
+        Auto,
+
+        /// <summary>Always the CPU.</summary>
+        Cpu,
+
+        /// <summary>Throw (the caller has a fallback of its own, <see cref="SwapModel"/>).</summary>
+        Throw,
+    }
+
+    /// <summary>Builds the forward driver for <paramref name="requested"/>; <paramref name="fallback"/> says whether a
+    /// GPU failure builds a CPU model instead.</summary>
+    private (Transformer Model, PlacementPlan? Placement) BuildModel(ComputeDevice requested, GpuFallback fallback)
+    {
+        if (FailBuildsForTest > 0)
+        {
+            FailBuildsForTest--;
+            throw new InvalidOperationException("model build failed (test)");
+        }
         Transformer? model = null;
         PlacementPlan? placement = null;
+        bool fallbackToCpu = fallback == GpuFallback.Cpu || (fallback == GpuFallback.Auto && requested == ComputeDevice.Auto);
         if (ModelBuilder.UsesGpu(requested, Options.Tuning.GpuLayers))
         {
             try
@@ -275,8 +274,7 @@ public sealed partial class Engine : IDisposable
                     placement = plan.GpuLayers > 0 ? plan : null;
                 }
             }
-            catch (Exception e) when ((fallbackToCpu || requested == ComputeDevice.Auto) &&
-                                      e is not OperationCanceledException and not ArgumentException)
+            catch (Exception e) when (fallbackToCpu && e is not OperationCanceledException and not ArgumentException)
             {
                 _log($"warning: GPU initialization failed ({e.Message}); running on the CPU");
                 model = null;
@@ -320,6 +318,8 @@ public sealed partial class Engine : IDisposable
         return ModelBuilder.PlanOn(file, build, hardware, options.Device != ComputeDevice.Cpu && options.Tuning.GpuLayers != 0);
     }
 
+    internal void LogWarning(string message) => _log("warning: " + message);
+
     public Session CreateSession()
     {
         using (Gate.Enter())
@@ -329,13 +329,18 @@ public sealed partial class Engine : IDisposable
         }
     }
 
-    /// <summary>Called under <see cref="Gate"/> before a forward pass: throws if disposed, and rebuilds a lost
+    /// <summary>Called under <see cref="Gate"/> before a forward pass: throws if disposed or faulted
+    /// (<see cref="EngineFaultedException"/>), and rebuilds a lost
     /// device when <see cref="EngineOptions.AutoRecoverDevice"/> is on (else throws
     /// <see cref="DeviceRemovedException"/> until <see cref="RecoverDevice"/> is called). At the start of a turn
     /// (<paramref name="turnStart"/>: a session syncs a prompt) it also acts on a pending layer rebuild.</summary>
     internal void EnsureReady(bool turnStart = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_fault is not null)
+        {
+            throw new EngineFaultedException(_fault.Message, _fault.InnerException);
+        }
         if (_deviceLost)
         {
             if (!Options.AutoRecoverDevice)
@@ -347,285 +352,6 @@ public sealed partial class Engine : IDisposable
         else if (turnStart && _rebuild?.Pending is { } request)
         {
             ConsiderRebuild(request);
-        }
-    }
-
-    // ------------------------------------------------------------------ sessions and layer rebuilds
-
-    private readonly List<WeakReference<Session>> _sessions = new();
-
-    internal void Register(Session session)
-    {
-        lock (_sessions)
-        {
-            _sessions.Add(new WeakReference<Session>(session));
-        }
-    }
-
-    internal void Unregister(Session session)
-    {
-        lock (_sessions)
-        {
-            _sessions.RemoveAll(w => !w.TryGetTarget(out Session? s) || ReferenceEquals(s, session));
-        }
-    }
-
-    private List<Session> LiveSessions()
-    {
-        lock (_sessions)
-        {
-            _sessions.RemoveAll(w => !w.TryGetTarget(out _));
-            var live = new List<Session>();
-            foreach (WeakReference<Session> w in _sessions)
-            {
-                if (w.TryGetTarget(out Session? s))
-                {
-                    live.Add(s);
-                }
-            }
-            return live;
-        }
-    }
-
-    internal void LogWarning(string message) => _log("warning: " + message);
-
-    private Memory.LayerRebuildMonitor? _rebuild;
-
-    /// <summary>The layer rebuild monitor (debug key memory-rebuild; null when off or the model loaded on the CPU).</summary>
-    internal Memory.LayerRebuildMonitor? LayerRebuild => _rebuild;
-
-    /// <summary>Rebuilds of the model with another number of GPU layers under memory pressure or after it.</summary>
-    public int LayerRebuilds => (_rebuild?.Fewer ?? 0) + (_rebuild?.More ?? 0);
-
-    /// <summary>The decode speed of a finished reply: the layer rebuild's guard.</summary>
-    internal void RecordDecode(GenerationStats stats)
-    {
-        if (_rebuild is { } r && stats.DecodeEvals >= 16 && stats.DecodeTokensPerSecond > 0)
-        {
-            r.Measured = stats.DecodeTokensPerSecond;
-        }
-    }
-
-    private void OnMemorySample(Memory.MemorySnapshot s)
-    {
-        if (_rebuild is not { } r || Model.Memory is not { } governor)
-        {
-            return;
-        }
-        bool before = r.Pending is not null;
-        int live = governor.Items.Where(i => i.Tier == Memory.MemoryTier.Vram).Sum(i => i.LiveUnits);
-        r.OnSample(s, live, Placement?.GpuLayers ?? 0, Config.LayerCount);
-        if (!before && r.Pending is { } request)
-        {
-            if (request.More)
-            {
-                _log($"memory: {request.Reason}; checking for more GPU layers at the next turn");
-            }
-            else
-            {
-                governor.Record(Memory.MemoryEventKind.Warning, s.KmtDemotedCritical ?? 0, Placement?.GpuLayers ?? 0,
-                    Config.LayerCount, $"{request.Reason}; the model is rebuilt with fewer GPU layers at the next turn");
-            }
-        }
-    }
-
-    /// <summary>The plan for the memory <paramref name="s"/> reports free to this process if it released its model
-    /// (what other processes hold, from PDH, plus an in-process VRAM hog), with <paramref name="extraReserve"/> more
-    /// left free; and the usable VRAM it planned with. Null without a GPU build to plan from.</summary>
-    private (PlacementPlan? Plan, ulong Usable) PlanFor(Memory.MemorySnapshot s, ulong extraReserve)
-    {
-        if (Model.Hardware is not { } loaded)
-        {
-            return (null, 0);
-        }
-        ulong hog = (ulong)Math.Max(0, Options.Tuning.VramHog);
-        HardwareInfo hw = _build.Limit(loaded with
-        {
-            VramBudget = s.VramBudget > 0 ? s.VramBudget : loaded.VramBudget,
-            VramUsage = hog,
-            AdapterDedicatedUsed = s.OthersDedicated is { } others ? others + hog : loaded.AdapterDedicatedUsed,
-            VramReserve = extraReserve > 0 ? loaded.VramMargin + extraReserve : loaded.VramReserve,
-        });
-        try
-        {
-            PlanReport report = ModelBuilder.PlanOn(File, _build, hw, gpu: true);
-            return (report.Plan, hw.UsableVram);
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            _log($"warning: memory: planning a layer rebuild failed ({e.Message})");
-            return (null, 0);
-        }
-    }
-
-    /// <summary>At the start of a turn, under the gate: plans for the memory free now and rebuilds when
-    /// <see cref="Memory.MemoryPolicy.RebuildRefusal"/> has no objection.</summary>
-    private void ConsiderRebuild(Memory.RebuildRequest request)
-    {
-        Memory.LayerRebuildMonitor monitor = _rebuild!;
-        if (Placement is not { } live || Model.Memory is not { } governor)
-        {
-            monitor.Refused(request);
-            return;
-        }
-        Memory.MemorySnapshot s = governor.Sample();
-        (PlacementPlan? candidate, ulong usable) = PlanFor(s, 0);
-        PlacementPlan? band = request.More ? PlanFor(s, monitor.Policy.RebuildMargin).Plan : null;
-        string? refusal = monitor.Policy.RebuildRefusal(request.More, live.GpuLayers, candidate, band, monitor.Measured, s);
-        if (refusal is not null)
-        {
-            monitor.Refused(request);
-            _log($"memory: no layer rebuild ({request.Reason}): {refusal}");
-            return;
-        }
-        RebuildLayers(request.More, usable, $"{request.Reason}; planned {candidate!.GpuLayers} GPU layers at " +
-            $"{candidate.EstimatedTokensPerSecond:F1} tok/s" + (monitor.Measured is { } m ? $", measured {m:F1}" : ""));
-    }
-
-    /// <summary>Rebuilds the model with VRAM capped at <paramref name="vramCap"/> (0 = as free), keeping every session:
-    /// each one's KV cache, recurrent states with their checkpoints, token log and draft-head cache are copied to the
-    /// host, the model is released and built again (the device-loss path's build, planned against the memory free
-    /// now), and the states are copied into the new model's caches on whatever devices their layers moved to. Under
-    /// the gate, between forward passes. Raises a <see cref="Memory.MemoryEventKind.Rebuild"/> event.</summary>
-    internal void RebuildLayers(bool more, ulong vramCap, string reason)
-    {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        int before = Placement?.GpuLayers ?? 0;
-        Memory.MemoryGovernor? previous = Model.Memory;
-        List<Session> sessions = LiveSessions();
-        foreach (Session session in sessions)
-        {
-            session.PrepareForRebuild();
-        }
-        Model.FlushDevices();
-        var states = sessions.Select(x => (Session: x, State: x.SaveForRebuild())).ToList();
-        long moved = states.Sum(p => p.State?.Bytes ?? 0);
-        Interlocked.Increment(ref _generation);
-        DisposeGpuVision();
-        try
-        {
-            Model.Dispose();
-        }
-        catch (Exception e)
-        {
-            _log($"warning: releasing the model for a rebuild failed: {e.Message}");
-        }
-        ulong limit = _build.VramLimit;
-        _build = _build with { VramLimit = vramCap == 0 ? limit : limit > 0 ? Math.Min(limit, vramCap) : vramCap };
-        try
-        {
-            (Model, Placement) = BuildModel(Options.Device, fallbackToCpu: true);
-        }
-        finally
-        {
-            _build = _build with { VramLimit = limit };
-        }
-        if (previous is not null)
-        {
-            Model.Memory?.Inherit(previous);
-        }
-        WatchMemory();
-        Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
-        BuildGpuVision();
-        foreach ((Session session, Session.RebuildState? state) in states)
-        {
-            try
-            {
-                session.RestoreAfterRebuild(state);
-            }
-            catch (Exception e) when (e is not DeviceRemovedException)
-            {
-                _log($"warning: a session could not get a KV cache after the rebuild ({e.Message}); it starts over");
-            }
-        }
-        _rebuild?.Rebuilt(more);
-        int after = Placement?.GpuLayers ?? 0;
-        string message = $"rebuilt the model with {after} of {Config.LayerCount} layers on the GPU (was {before}; " +
-                         $"{reason}); moved {moved >> 20} MiB of state of {states.Count(p => p.State is not null)} " +
-                         $"sessions in {sw.Elapsed.TotalSeconds:F1} s";
-        if (Model.Memory is { } governor)
-        {
-            governor.Record(Memory.MemoryEventKind.Rebuild, (ulong)moved, after, Config.LayerCount, message);
-        }
-        else
-        {
-            _log("memory: " + message);
-        }
-    }
-
-    /// <summary>Called (inside an exception filter, under <see cref="Gate"/>) when a forward pass failed. Returns
-    /// true when the failure means the device is lost; the engine then invalidates every session's KV.</summary>
-    internal bool OnForwardFailed(Exception e)
-    {
-        if (e is DeviceRemovedException || FindGpu()?.Device.IsLost == true)
-        {
-            if (!_deviceLost)
-            {
-                _deviceLost = true;
-                Interlocked.Increment(ref _generation);
-                _log($"warning: GPU device lost ({e.Message}); sessions are reset");
-            }
-            return true;
-        }
-        return false;
-    }
-
-    /// <summary>Rebuilds the model after device loss: disposes the old one, creates a new GPU device and uploads
-    /// the weights again (re-planning against the current budget), or falls back to the CPU if that fails. Every
-    /// session's KV cache is invalidated; sessions re-prefill on their next request. Returns true if the model runs
-    /// on the GPU afterwards. Does nothing (returns the current state) if the device is not lost, unless
-    /// <paramref name="force"/>.</summary>
-    public bool RecoverDevice(bool force = false)
-    {
-        using (Gate.Enter())
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_deviceLost || force)
-            {
-                RecoverCore();
-            }
-            return Placement is not null;
-        }
-    }
-
-    private void RecoverCore()
-    {
-        Interlocked.Increment(ref _generation);
-        DisposeGpuVision();
-        try
-        {
-            Model.Dispose();
-        }
-        catch (Exception e)
-        {
-            _log($"warning: releasing the lost device failed: {e.Message}");
-        }
-        (Model, Placement) = BuildModel(Options.Device, fallbackToCpu: true);
-        WatchMemory();
-        Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
-        _deviceLost = false;
-        BuildGpuVision();
-        Recoveries++;
-        _log($"recovered from device loss: now {DeviceSummary}");
-    }
-
-    /// <summary>Test hook: makes the next GPU model build fail (to exercise the CPU fallback of recovery).</summary>
-    internal bool FailGpuBuildForTest { get; set; }
-
-    private GpuBackend? FindGpu() => Model.Owned.OfType<GpuBackend>().FirstOrDefault();
-
-    /// <summary>Test hook: makes the GPU device behave as removed (the next forward pass fails with
-    /// <see cref="DeviceRemovedException"/>). Returns false on a CPU-only engine.</summary>
-    internal bool SimulateDeviceLoss()
-    {
-        using (Gate.Enter())
-        {
-            if (FindGpu() is not { } gpu)
-            {
-                return false;
-            }
-            gpu.Device.SimulateDeviceLoss();
-            return true;
         }
     }
 
@@ -646,7 +372,10 @@ public sealed partial class Engine : IDisposable
             }
             _disposed = true;
             DisposeGpuVision();
-            Model?.Dispose();
+            if (_fault is null)
+            {
+                Model.Dispose();
+            }
             DisposeVision();
             File.Dispose();
         }
