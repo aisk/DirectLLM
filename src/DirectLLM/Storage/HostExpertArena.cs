@@ -81,9 +81,9 @@ public sealed unsafe class HostExpertArena : IDisposable
         _liveSlots = slots;
         if (_memory == null)
         {
-            throw new OutOfMemoryException(
+            throw new Runtime.ModelOutOfMemoryException(Runtime.MemoryKind.System,
                 $"cannot commit {bytes >> 20} MiB for the expert arena (error {Marshal.GetLastWin32Error()}); " +
-                "use a smaller --ram-limit or expert-arena");
+                "a smaller RAM limit or expert arena fits in less");
         }
     }
 

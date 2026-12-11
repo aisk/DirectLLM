@@ -695,7 +695,7 @@ public class PlannerTests
         Assert.True(plan.AvailableBytes <= 3UL << 30);
         Assert.True(plan.TotalBytes <= 3UL << 30);
         Assert.True(plan.GpuLayers < free.GpuLayers);
-        Assert.Contains("--vram-limit", limited.DescribeVram());
+        Assert.Contains("the VRAM limit", limited.DescribeVram());
         // A limit above what is free changes nothing.
         Assert.Equal(free, PlacementSolver.Solve(inv, Machine(16, 32) with { VramLimit = 64UL << 30 }, Ctx4K));
     }
@@ -715,7 +715,7 @@ public class PlannerTests
         Assert.Contains("weights limited to 8.00 GiB", limited.DescribeRam());
         // A dense model whose CPU layers exceed the limit: planned as before, with a warning.
         PlacementPlan dense = PlacementSolver.Solve(Dense8B(), Machine(0, 32) with { RamLimit = 1UL << 30 }, Ctx4K);
-        Assert.Contains(dense.Notes, n => n.Contains("--ram-limit"));
+        Assert.Contains(dense.Notes, n => n.Contains("the RAM limit"));
         Assert.DoesNotContain(PlacementSolver.Solve(Dense8B(), Machine(0, 32), Ctx4K).Notes, n => n.Contains("--ram-limit"));
     }
 

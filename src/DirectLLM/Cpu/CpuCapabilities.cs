@@ -1,4 +1,5 @@
 using System.Runtime.Intrinsics.X86;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.Cpu;
 
@@ -30,7 +31,7 @@ public static class CpuCapabilities
         {
             missing.Add("FMA");
         }
-        throw new NotSupportedException(
+        throw new UnsupportedModelException(UnsupportedModelReason.Cpu,
             $"The CPU backend needs an x64 CPU with AVX2 and FMA (Intel Haswell / AMD Zen or newer); missing: {string.Join(", ", missing)}");
     }
 }

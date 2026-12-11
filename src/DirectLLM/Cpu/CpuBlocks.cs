@@ -1,6 +1,7 @@
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.Cpu;
 
@@ -27,7 +28,8 @@ internal static unsafe class CpuBlockUtil
         }
         if (!VecDot.HasDirect(w.Type))
         {
-            throw new NotSupportedException($"{w.Name}: weight type {w.Type} is not supported on the CPU");
+            throw new UnsupportedModelException(UnsupportedModelReason.QuantType,
+                $"{w.Name}: weight type {w.Type} is not supported on the CPU") { Device = ComputeDevice.Cpu };
         }
     }
 

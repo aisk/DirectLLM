@@ -209,10 +209,12 @@ public sealed partial class Engine : IDisposable
         ct.ThrowIfCancellationRequested();
         Options = options;
         Action<string> log = options.LogSink ?? (s => Console.Error.WriteLine(s));
-        File = GgufFile.Open(path);
+        File = OpenModel(path);
+        LoadStep step = LoadStep.Config;
         try
         {
             (Architecture, Config) = ModelArchitectures.Resolve(File);
+            step = LoadStep.Tokenizer;
             Tokenizer = BpeTokenizer.FromGguf(File);
             ChatTemplateSource = File.GetStringOrDefault("tokenizer.chat_template");
             ChatTemplateIsChatMl = ChatTemplate.LooksLikeChatMl(ChatTemplateSource);
@@ -225,15 +227,18 @@ public sealed partial class Engine : IDisposable
             {
                 Tokenizer.AddEog(stop);
             }
+            step = LoadStep.Cpu;
             CpuCapabilities.EnsureSupported();
             _log = log;
             var progress = new LoadReporter(options.LoadProgress);
             progress.Report(LoadStage.Planning, 0.02, "Planning");
             _build = ModelBuilder.Options.From(options, Config, log) with { Progress = progress, Cancellation = ct };
+            step = LoadStep.Vision;
             string? mmproj = ResolveMmproj(path, options, Template, Config, log);
             _build = WithVision(_build, mmproj, options);
             Threads = _build.Threads;
 
+            step = LoadStep.Build;
             (Model, Placement) = BuildModel(options.Device, GpuFallback.Auto);
             _build = _build with { Cancellation = default }; // rebuilds after the load are not the load's to cancel
             if (options.Tuning.MemoryRebuild && Placement is not null && Model.Memory is { } governor)
@@ -248,17 +253,69 @@ public sealed partial class Engine : IDisposable
                 ct.ThrowIfCancellationRequested();
                 progress.Report(LoadStage.Vision, 0.95, "Loading the vision encoder");
             }
+            step = LoadStep.Vision;
             LoadVision(mmproj);
             progress.Report(LoadStage.Done, 1, "Loaded");
         }
-        catch
+        catch (Exception e)
         {
             DisposeVision();
             Model?.Dispose();
             File.Dispose();
+            if (LoadError(e, step) is { } typed)
+            {
+                throw typed;
+            }
             throw;
         }
     }
+
+    /// <summary>What a load was doing when it failed (<see cref="LoadError"/>).</summary>
+    private enum LoadStep
+    {
+        Config,
+        Tokenizer,
+        Cpu,
+        Vision,
+        Build,
+    }
+
+    /// <summary>Maps the GGUF reader's rejection of <paramref name="path"/> to <see cref="UnsupportedModelException"/>.</summary>
+    private static GgufFile OpenModel(string path)
+    {
+        try
+        {
+            return GgufFile.Open(path);
+        }
+        catch (InvalidDataException e)
+        {
+            throw new UnsupportedModelException(UnsupportedModelReason.File,
+                $"{Path.GetFileName(path)} is not a GGUF model the engine can read: {e.Message}", e);
+        }
+    }
+
+    /// <summary>The typed exception a load throws for <paramref name="e"/>, raised during <paramref name="step"/>: the
+    /// model or its vision encoder is not supported (<see cref="UnsupportedModelException"/>,
+    /// <see cref="VisionUnavailableException"/>), or the plan did not fit (<see cref="ModelOutOfMemoryException"/>);
+    /// null to rethrow <paramref name="e"/> as it is (typed already, cancelled, or another failure).</summary>
+    private static Exception? LoadError(Exception e, LoadStep step) => e switch
+    {
+        UnsupportedModelException or VisionUnavailableException or ModelOutOfMemoryException or OperationCanceledException
+            => null,
+        OutOfVideoMemoryException => new ModelOutOfMemoryException(MemoryKind.Video,
+            $"The model does not fit in video memory: {e.Message}", e),
+        OutOfMemoryException => new ModelOutOfMemoryException(MemoryKind.System,
+            $"The model does not fit in memory: {e.Message}", e),
+        _ when !UnsupportedModelException.Describes(e) => null,
+        _ when step == LoadStep.Vision => new VisionUnavailableException(VisionUnavailableReason.InvalidMmproj,
+            $"The vision encoder cannot be used: {e.Message}", e),
+        _ => UnsupportedModelException.From(e, step switch
+        {
+            LoadStep.Tokenizer => UnsupportedModelReason.Tokenizer,
+            LoadStep.Cpu => UnsupportedModelReason.Cpu,
+            _ => UnsupportedModelReason.Feature,
+        }),
+    };
 
     /// <summary>The resolved build options (threads resolved; the context fixed by the first build).</summary>
     private ModelBuilder.Options _build;

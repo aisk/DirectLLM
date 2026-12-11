@@ -15,7 +15,8 @@ public class ArchitectureTests
         Assert.IsType<Qwen3Architecture>(ModelArchitectures.For("qwen3moe"));
         Assert.IsType<Qwen35Architecture>(ModelArchitectures.For("qwen35moe"));
         Assert.IsType<Qwen4Architecture>(ModelArchitectures.For("qwen4exp"));
-        var e = Assert.Throws<NotSupportedException>(() => ModelArchitectures.For("gemma4"));
+        var e = Assert.Throws<UnsupportedModelException>(() => ModelArchitectures.For("gemma4"));
+        Assert.Equal(UnsupportedModelReason.Architecture, e.Reason);
         Assert.Equal(
             "Architecture 'gemma4' is not supported (supported: qwen3, qwen3moe, qwen35, qwen35moe, qwen4exp, qwen2, llama, granite)",
             e.Message);
