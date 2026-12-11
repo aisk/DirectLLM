@@ -15,7 +15,7 @@ public abstract class QwenArchitecture : IModelArchitecture
     public abstract IReadOnlyList<string> GgufNames { get; }
     public abstract ModelConfig Configure(GgufFile f, ModelConfig common);
     public abstract IAttentionBlock CreateAttention(BlockBuild b, int layer, bool onGpu);
-    public abstract ChatTemplateKind ChatTemplate(string? ggufTemplate);
+    public abstract IChatTemplate ChatTemplate(string? ggufTemplate);
 
     public virtual IBlockExecutor CreateFfn(BlockBuild b, int layer, bool onGpu)
     {
@@ -166,8 +166,8 @@ public sealed class Qwen3Architecture : QwenArchitecture
 
     /// <summary>Qwen3, or Qwen3.5's flavour when the GGUF template opens the think block itself (a Qwen3 model
     /// shipped with the newer template).</summary>
-    public override ChatTemplateKind ChatTemplate(string? ggufTemplate) =>
-        Tokenizer.ChatTemplate.OpensThinkBlock(ggufTemplate) ? ChatTemplateKind.Qwen35 : ChatTemplateKind.Qwen3;
+    public override IChatTemplate ChatTemplate(string? ggufTemplate) =>
+        Tokenizer.ChatTemplate.OpensThinkBlock(ggufTemplate) ? Qwen35ChatTemplate.Instance : Qwen3ChatTemplate.Instance;
 }
 
 /// <summary>Qwen3.5 dense and MoE (<c>qwen35</c>, <c>qwen35moe</c>): Gated DeltaNet layers between gated
@@ -194,7 +194,7 @@ public sealed class Qwen35Architecture : QwenArchitecture
     public override IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c) =>
         GpuQwen35Blocks.Scratch(c).Concat(FfnScratch(c));
 
-    public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Qwen35;
+    public override IChatTemplate ChatTemplate(string? ggufTemplate) => Qwen35ChatTemplate.Instance;
 
     public override ExpertHitCurve ExpertHitCurve => ExpertHitCurve.Qwen35;
 
@@ -324,7 +324,7 @@ public sealed class Qwen4Architecture : QwenArchitecture
     /// <summary>The FFN mixer's per-stream norms, summed over the streams (<see cref="HcStreamMeanRouterInput"/>).</summary>
     public override IRouterInput? CreateRouterInput(GgufFile f, ModelConfig c) => new HcStreamMeanRouterInput(f, c);
 
-    public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Qwen4;
+    public override IChatTemplate ChatTemplate(string? ggufTemplate) => Qwen4ChatTemplate.Instance;
 
     /// <summary>The Qwen4 model card's presets (<see cref="SamplingOptions.Qwen4Thinking"/>,
     /// <see cref="SamplingOptions.Qwen4NoThinking"/>); thinking off is reasoning effort off.</summary>

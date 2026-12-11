@@ -117,6 +117,8 @@ QWEN4_CASES = [
 LLAMA3_CASES = [
     ("single_call", [SYSTEM, ASK, assistant("", CALLS[:1]), tool("{\"temp\": 18}", "call_1")], TOOLS, {}),
     ("no_system_multi_turn", [ASK, assistant("  Sunny.  "), {"role": "user", "content": " And Tokyo? "}], None, {}),
+    ("ipython_result", [SYSTEM, ASK, assistant("", CALLS[1:]), {"role": "ipython", "content": "Sunny, 25C"},
+                        assistant("Sunny in Tokyo."), {"role": "user", "content": "Thanks!"}], TOOLS, {}),
 ]
 GRANITE_CASES = [
     ("history_truncated", [SYSTEM, ASK, assistant("Paris is mild.", None, "think 1"), {"role": "user", "content": "And Tokyo?"},

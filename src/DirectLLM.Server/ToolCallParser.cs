@@ -3,18 +3,9 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Server;
-
-/// <summary>How a model writes its tool calls.</summary>
-public enum ToolCallSyntax
-{
-    /// <summary>Qwen3 (Hermes): <c>&lt;tool_call&gt;\n{"name": "f", "arguments": {...}}\n&lt;/tool_call&gt;</c>.</summary>
-    Json,
-
-    /// <summary>Qwen3.5 and Qwen4 (Qwen3-Coder XML): <c>&lt;tool_call&gt;\n&lt;function=f&gt;\n&lt;parameter=k&gt;\nvalue\n&lt;/parameter&gt;\n&lt;/function&gt;\n&lt;/tool_call&gt;</c>.</summary>
-    Xml,
-}
 
 /// <summary>A tool call event while streaming: the first event of a call has its <see cref="Id"/> and <see cref="Name"/>
 /// (and empty arguments), later ones append <see cref="Arguments"/> (JSON text) to it.</summary>
@@ -75,20 +66,13 @@ public sealed class ToolSchemas
 /// emitted whole at its &lt;/tool_call&gt;. Values of XML parameters are typed like llama.cpp's parser: JSON if they
 /// parse as JSON and the parameter is not declared as a string, else a string. Malformed calls are not lost: a call
 /// whose start cannot be parsed comes out as answer text, and a call cut off after its start is closed with the
-/// arguments seen so far (<see cref="Truncated"/>).</summary>
+/// arguments seen so far (<see cref="Truncated"/>). In the bare-JSON syntax (Llama 3) a reply that starts with a JSON
+/// object (after whitespace and <c>&lt;|python_tag|&gt;</c>) is held until the object closes and is a call if it has a
+/// name; a reply that starts with anything else is answer text and streams right away.</summary>
 public sealed class ToolCallParser
 {
-    public const string OpenTag = "<tool_call>";
-    public const string CloseTag = "</tool_call>";
-
-    /// <summary>The call syntax of a chat template: Hermes JSON for Qwen3 and Qwen2.5, Qwen3-Coder XML for Qwen3.5,
-    /// Qwen4 and Granite; null for Llama 3, whose bare-JSON calls the parser does not read.</summary>
-    public static ToolCallSyntax? SyntaxFor(DirectLLM.Tokenizer.ChatTemplateKind kind) => kind switch
-    {
-        DirectLLM.Tokenizer.ChatTemplateKind.Qwen3 or DirectLLM.Tokenizer.ChatTemplateKind.Qwen25 => ToolCallSyntax.Json,
-        DirectLLM.Tokenizer.ChatTemplateKind.Llama3 => null,
-        _ => ToolCallSyntax.Xml,
-    };
+    public const string OpenTag = ChatTemplateBase.ToolCallOpen;
+    public const string CloseTag = ChatTemplateBase.ToolCallClose;
 
     private const string FunctionOpen = "<function=";
     private const string FunctionClose = "</function>";
@@ -111,6 +95,9 @@ public sealed class ToolCallParser
     private readonly List<ParsedToolCall> _calls = [];
     private State _state;
     private bool _afterCall;
+
+    // Bare JSON: the reply turned out to be an answer.
+    private bool _plain;
 
     // The XML call in progress.
     private string? _id;
@@ -170,6 +157,11 @@ public sealed class ToolCallParser
 
     private void Process(List<TextDelta> output, bool final)
     {
+        if (_syntax == ToolCallSyntax.BareJson)
+        {
+            ProcessBareJson(output, final);
+            return;
+        }
         while (!Done)
         {
             string all = _buf.ToString();
@@ -300,11 +292,22 @@ public sealed class ToolCallParser
         {
             return false;
         }
-        if (node is not JsonObject o || o["name"] is not JsonValue nv || nv.GetValueKind() != JsonValueKind.String)
+        if (node is not JsonObject o)
         {
             return false;
         }
+        JsonNode? nameNode = o["name"];
         JsonNode? args = o["arguments"] ?? o["parameters"];
+        if (nameNode is null && _syntax == ToolCallSyntax.BareJson)
+        {
+            // Small Llama 3 models also name the function under "function": a string, or an object with the call.
+            nameNode = o["function"] is JsonObject f ? f["name"] : o["function"];
+            args ??= o["function"] is JsonObject g ? g["arguments"] ?? g["parameters"] : null;
+        }
+        if (nameNode is not JsonValue nv || nv.GetValueKind() != JsonValueKind.String)
+        {
+            return false;
+        }
         string arguments = args switch
         {
             null => "{}",
@@ -318,6 +321,116 @@ public sealed class ToolCallParser
         output.Add(new TextDelta(false, "", new ToolCallDelta(index, null, null, arguments)));
         _calls.Add(new ParsedToolCall(id, name, arguments));
         return true;
+    }
+
+    // ------------------------------------------------------------------ bare JSON (Llama 3)
+
+    private void ProcessBareJson(List<TextDelta> output, bool final)
+    {
+        while (!Done)
+        {
+            string all = _buf.ToString();
+            if (_plain)
+            {
+                EmitText(output, all);
+                _buf.Clear();
+                return;
+            }
+            string s = all.TrimStart();
+            if (_calls.Count > 0 && s.StartsWith(';'))
+            {
+                // Calls may follow each other, separated by whitespace or a semicolon.
+                s = s[1..].TrimStart();
+            }
+            bool tagged = s.StartsWith(Llama3ChatTemplate.PythonTag, StringComparison.Ordinal);
+            if (tagged)
+            {
+                s = s[Llama3ChatTemplate.PythonTag.Length..].TrimStart();
+            }
+            else if (s.Length > 0 && !final && Llama3ChatTemplate.PythonTag.StartsWith(s, StringComparison.Ordinal))
+            {
+                return; // could still become the tag
+            }
+            if (s.Length == 0)
+            {
+                if (final)
+                {
+                    EmitText(output, tagged || _calls.Count > 0 ? "" : all);
+                    _buf.Clear();
+                }
+                return;
+            }
+            if (s[0] != '{')
+            {
+                _plain = true;
+                continue;
+            }
+            int end = JsonObjectEnd(s);
+            if (end < 0)
+            {
+                if (!final)
+                {
+                    return;
+                }
+                if (_calls.Count > 0)
+                {
+                    // Another call cut off: its name and arguments are lost.
+                    Truncated = true;
+                    _buf.Clear();
+                    return;
+                }
+                // Cut off before the object closed: the text is the answer.
+                _plain = true;
+                continue;
+            }
+            if (!TryJsonCall(output, s[..end]))
+            {
+                _plain = true;
+                continue;
+            }
+            Finish(output, s[end..]);
+        }
+    }
+
+    /// <summary>The length of the JSON object <paramref name="s"/> starts with (its closing brace included), or -1
+    /// while it is open.</summary>
+    private static int JsonObjectEnd(string s)
+    {
+        int depth = 0;
+        bool inString = false, escaped = false;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (c == '"')
+                {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"')
+            {
+                inString = true;
+            }
+            else if (c is '{' or '[')
+            {
+                depth++;
+            }
+            else if (c is '}' or ']' && --depth == 0)
+            {
+                return i + 1;
+            }
+        }
+        return -1;
     }
 
     // ------------------------------------------------------------------ XML (Qwen3.5, Qwen4)

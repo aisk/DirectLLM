@@ -89,6 +89,61 @@ public class ReplyParserTests
         Assert.Equal("Paris", JsonNode.Parse(args)!["city"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("<|python_tag|>{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Paris\"}}")]
+    [InlineData("{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Paris\"}}")]
+    [InlineData("  {\"type\": \"function\", \"name\": \"get_weather\", \"parameters\": {\"city\": \"Paris\"}}\n")]
+    [InlineData("<|python_tag|>{\"type\": \"function\", \"function\": \"get_weather\", \"parameters\": {\"city\": \"Paris\"}}")]
+    [InlineData("{\"function\": {\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}}")]
+    public void BareJsonReplyIsACall(string reply)
+    {
+        // Llama 3: the call is the whole reply, optionally after <|python_tag|>; character by character it is held whole.
+        var parser = new ReplyParser(Open, Close, ToolCallSyntax.BareJson);
+        List<ReplyPiece> pieces = Run(parser, reply.Select(c => new TokenPiece(10, c.ToString(), false)));
+        Assert.DoesNotContain(pieces, p => p.Kind == ReplyPieceKind.Content);
+        ParsedToolCall call = Assert.Single(parser.Calls);
+        Assert.Equal("get_weather", call.Name);
+        Assert.Equal("{\"city\":\"Paris\"}", call.Arguments);
+    }
+
+    [Fact]
+    public void BareJsonCallsFollowEachOtherAndCutOffObjectsStayText()
+    {
+        const string Calls = "{\"name\": \"a\", \"parameters\": {\"s\": \"}{\"}}; {\"name\": \"b\", \"parameters\": {}};";
+        foreach (IEnumerable<TokenPiece> pieces in new[] { Content(Calls), Calls.Select(c => new TokenPiece(10, c.ToString(), false)) })
+        {
+            var calls = new ReplyParser(Open, Close, ToolCallSyntax.BareJson);
+            Run(calls, pieces);
+            Assert.Equal(["a", "b"], calls.Calls.Select(c => c.Name));
+            Assert.Equal("{\"s\":\"}{\"}", calls.Calls[0].Arguments);
+            Assert.Equal("", calls.ContentText);
+        }
+
+        // A second call cut off is dropped, not shown as text.
+        var cut = new ReplyParser(Open, Close, ToolCallSyntax.BareJson);
+        Run(cut, Content("{\"name\": \"a\", \"parameters\": {}}; {\"type\": \"function\", \"func"));
+        Assert.Equal("a", Assert.Single(cut.Calls).Name);
+        Assert.Equal("", cut.ContentText);
+
+        var parser = new ReplyParser(Open, Close, ToolCallSyntax.BareJson);
+        Run(parser, Content("{\"name\": \"a\", \"param"));
+        Assert.Empty(parser.Calls);
+        Assert.Equal("{\"name\": \"a\", \"param", parser.ContentText);
+    }
+
+    [Fact]
+    public void BareJsonAnswersStreamAndJsonWithoutANameStaysText()
+    {
+        var parser = new ReplyParser(Open, Close, ToolCallSyntax.BareJson);
+        Assert.Equal([ReplyPiece.Content("It is")], parser.Push(new TokenPiece(10, "It is", false)));
+        Assert.Equal([ReplyPiece.Content(" {\"name\": 1}")], parser.Push(new TokenPiece(11, " {\"name\": 1}", false)));
+
+        parser = new ReplyParser(Open, Close, ToolCallSyntax.BareJson);
+        Run(parser, Content("{\"answer\": ", "42}"));
+        Assert.Empty(parser.Calls);
+        Assert.Equal("{\"answer\": 42}", parser.ContentText);
+    }
+
     [Fact]
     public void FlushReleasesHeldBackTextWhenTheReplyStops()
     {

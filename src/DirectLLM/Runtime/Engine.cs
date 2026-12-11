@@ -135,8 +135,11 @@ public sealed partial class Engine : IDisposable
     public string? ChatTemplateSource { get; }
     public bool ChatTemplateIsChatMl { get; }
 
-    /// <summary>The ChatML flavour chat prompts are rendered with (picked by <see cref="Architecture"/>).</summary>
-    public ChatTemplateKind ChatTemplateKind { get; }
+    /// <summary>The chat template prompts are rendered and replies parsed with (picked by <see cref="Architecture"/>).</summary>
+    public IChatTemplate Template { get; }
+
+    /// <summary>The name of <see cref="Template"/>.</summary>
+    public ChatTemplateKind ChatTemplateKind => Template.Kind;
     public int ContextSize { get; }
     public int Threads { get; }
 
@@ -212,17 +215,21 @@ public sealed partial class Engine : IDisposable
             Tokenizer = BpeTokenizer.FromGguf(File);
             ChatTemplateSource = File.GetStringOrDefault("tokenizer.chat_template");
             ChatTemplateIsChatMl = ChatTemplate.LooksLikeChatMl(ChatTemplateSource);
-            ChatTemplateKind = Architecture.ChatTemplate(ChatTemplateSource);
-            if (!ChatTemplate.LooksLike(ChatTemplateKind, ChatTemplateSource))
+            Template = Architecture.ChatTemplate(ChatTemplateSource);
+            if (!Template.LooksLike(ChatTemplateSource))
             {
-                log($"warning: tokenizer.chat_template does not look like the {ChatTemplateKind} template; chat uses it anyway");
+                log($"warning: tokenizer.chat_template does not look like the {Template.Kind} template; chat uses it anyway");
+            }
+            foreach (string stop in Template.StopTags)
+            {
+                Tokenizer.AddEog(stop);
             }
             CpuCapabilities.EnsureSupported();
             _log = log;
             var progress = new LoadReporter(options.LoadProgress);
             progress.Report(LoadStage.Planning, 0.02, "Planning");
             _build = ModelBuilder.Options.From(options, Config, log) with { Progress = progress };
-            string? mmproj = ResolveMmproj(path, options, ChatTemplateKind, Config, log);
+            string? mmproj = ResolveMmproj(path, options, Template, Config, log);
             _build = WithVision(_build, mmproj, options);
             Threads = _build.Threads;
 
@@ -320,8 +327,8 @@ public sealed partial class Engine : IDisposable
         using GgufFile file = GgufFile.Open(path);
         (IModelArchitecture arch, ModelConfig config) = ModelArchitectures.Resolve(file);
         ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.LogSink);
-        ChatTemplateKind kind = arch.ChatTemplate(file.GetStringOrDefault("tokenizer.chat_template"));
-        string? mmproj = ResolveMmproj(path, options, kind, config, options.LogSink ?? (_ => { }));
+        IChatTemplate template = arch.ChatTemplate(file.GetStringOrDefault("tokenizer.chat_template"));
+        string? mmproj = ResolveMmproj(path, options, template, config, options.LogSink ?? (_ => { }));
         build = WithVision(build, mmproj, options);
         return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Device, options.Tuning.GpuLayers));
     }

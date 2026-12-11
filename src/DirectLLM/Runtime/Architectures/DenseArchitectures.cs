@@ -69,7 +69,7 @@ public sealed class Qwen2Architecture : DenseArchitecture
     protected override AttentionStyle Style(GgufFile f, ModelConfig common) =>
         new(QkNorm: false, Bias: true, Interleaved: false);
 
-    public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Qwen25;
+    public override IChatTemplate ChatTemplate(string? ggufTemplate) => Qwen25ChatTemplate.Instance;
 
     /// <summary>Qwen2.5's generation_config.json: temperature 0.7, top-p 0.8, top-k 20, repetition penalty 1.05.
     /// There is no thinking mode.</summary>
@@ -86,7 +86,7 @@ public sealed class LlamaArchitecture : DenseArchitecture
     protected override AttentionStyle Style(GgufFile f, ModelConfig common) =>
         new(QkNorm: false, Bias: false, Interleaved: true);
 
-    public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Llama3;
+    public override IChatTemplate ChatTemplate(string? ggufTemplate) => Llama3ChatTemplate.Instance;
 
     /// <summary>Llama 3.x's generation_config.json: temperature 0.6, top-p 0.9.</summary>
     public override SamplingOptions DefaultSampling(bool thinking) => SamplingOptions.Llama3;
@@ -116,7 +116,7 @@ public sealed class GraniteArchitecture : DenseArchitecture
             QueryScale: scale == 0f ? 1f : scale * MathF.Sqrt(common.HeadDim));
     }
 
-    public override ChatTemplateKind ChatTemplate(string? ggufTemplate) => ChatTemplateKind.Granite;
+    public override IChatTemplate ChatTemplate(string? ggufTemplate) => GraniteChatTemplate.Instance;
 
     /// <summary>The GGUF's general.sampling values for Granite 4.2: temperature 1.0, top-p 0.95.</summary>
     public override SamplingOptions DefaultSampling(bool thinking) => SamplingOptions.Granite;

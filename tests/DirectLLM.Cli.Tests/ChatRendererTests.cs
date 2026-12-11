@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using DirectLLM.Cli.Chat;
 using DirectLLM.Runtime;
 using DirectLLM.Server;
+using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Cli.Tests;
 

@@ -283,10 +283,10 @@ public class Qwen35TemplateTests
     [Fact]
     public void DetectsQwen35()
     {
-        Assert.Equal(ChatTemplateKind.Qwen35, ModelArchitectures.For("qwen35").ChatTemplate(null));
+        Assert.Equal(ChatTemplateKind.Qwen35, ModelArchitectures.For("qwen35").ChatTemplate(null).Kind);
         Assert.Equal(ChatTemplateKind.Qwen35,
-            ModelArchitectures.For("qwen3").ChatTemplate("{%- if enable_thinking is defined and enable_thinking is true %}"));
-        Assert.Equal(ChatTemplateKind.Qwen3, ModelArchitectures.For("qwen3").ChatTemplate("<|im_start|>"));
+            ModelArchitectures.For("qwen3").ChatTemplate("{%- if enable_thinking is defined and enable_thinking is true %}").Kind);
+        Assert.Equal(ChatTemplateKind.Qwen3, ModelArchitectures.For("qwen3").ChatTemplate("<|im_start|>").Kind);
     }
 
     /// <summary>Expected text from the Qwen3.5 GGUF chat template (jinja) for the same messages.</summary>

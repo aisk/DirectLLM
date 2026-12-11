@@ -31,35 +31,40 @@ internal readonly record struct ReplyPiece(ReplyPieceKind Kind, string Text = ""
 
 /// <summary>Turns the engine's generated pieces into <see cref="ReplyPiece"/>s: the reasoning by the session's own
 /// <see cref="TokenPiece.IsReasoning"/> flag (the think tag tokens themselves are dropped, so neither Qwen3's rendered
-/// tags nor Qwen4's control tokens reach the screen), the answer through the server's <see cref="ToolCallParser"/>.
-/// Collects the reply for the chat history.</summary>
-internal sealed class ReplyParser(int thinkOpen, int thinkClose, ToolCallSyntax syntax)
+/// tags nor Qwen4's control tokens reach the screen), the answer through the server's <see cref="ToolCallParser"/>
+/// (<paramref name="syntax"/> null: no call parsing). Collects the reply for the chat history.</summary>
+internal sealed class ReplyParser(int thinkOpen, int thinkClose, ToolCallSyntax? syntax)
 {
-    private readonly ToolCallParser _tools = new(syntax);
+    private readonly ToolCallParser? _tools = syntax is { } s ? new(s) : null;
     private readonly StringBuilder _reasoning = new();
     private readonly StringBuilder _content = new();
     private bool _inReasoning;
 
     /// <summary>The parser for <paramref name="engine"/>'s think tags and tool call syntax.</summary>
-    public static ReplyParser For(Engine engine) =>
-        new(engine.Tokenizer.Find(ThinkParser.OpenTag) ?? -1, engine.Tokenizer.Find(ThinkParser.CloseTag) ?? -1, SyntaxOf(engine.ChatTemplateKind));
+    public static ReplyParser For(Engine engine)
+    {
+        IChatTemplate template = engine.Template;
+        return new(engine.Tokenizer.Find(template.ThinkOpen) ?? -1, engine.Tokenizer.Find(template.ThinkClose) ?? -1, SyntaxOf(template));
+    }
 
-    /// <summary>The template's call syntax; Llama 3's bare-JSON calls are not parsed (the chat passes no tools to it),
-    /// so the Hermes parser only passes its text through.</summary>
-    public static ToolCallSyntax SyntaxOf(ChatTemplateKind kind) => ToolCallParser.SyntaxFor(kind) ?? ToolCallSyntax.Json;
+    /// <summary>The template's call syntax, if its calls are tagged. The chat offers no tools, so a call the model
+    /// writes anyway is shown as a call only when a tag marks it; a bare-JSON reply (Llama 3) stays an answer.</summary>
+    public static ToolCallSyntax? SyntaxOf(IChatTemplate template) =>
+        template.ToolCallSyntax is ToolCallSyntax.BareJson ? null : template.ToolCallSyntax;
 
-    /// <summary>The generation options of a chat reply: no control tokens rendered except the tool call tags, which
-    /// are control tokens in Qwen4's vocabulary and which the tool call parser needs to see.</summary>
+    /// <summary>The generation options of a chat reply: no control tokens rendered except the template's tool call
+    /// tags when it parses calls (<see cref="SyntaxOf"/>), which are control tokens in Qwen4's vocabulary and which the
+    /// tool call parser needs to see.</summary>
     public static GenerationOptions Options(Engine engine, int? maxTokens)
     {
-        var render = new HashSet<int>(new[] { ToolCallParser.OpenTag, ToolCallParser.CloseTag }
-            .Select(tag => engine.Tokenizer.Find(tag) ?? -1).Where(id => id >= 0));
+        IReadOnlyList<string> tags = SyntaxOf(engine.Template) is null ? [] : engine.Template.ToolCallTags;
+        var render = new HashSet<int>(tags.Select(tag => engine.Tokenizer.Find(tag) ?? -1).Where(id => id >= 0));
         return new GenerationOptions { MaxTokens = maxTokens, RenderSpecial = false, RenderTokens = render };
     }
 
     public string ReasoningText => _reasoning.ToString().Trim();
     public string ContentText => _content.ToString().Trim();
-    public IReadOnlyList<ParsedToolCall> Calls => _tools.Calls;
+    public IReadOnlyList<ParsedToolCall> Calls => _tools?.Calls ?? [];
 
     /// <summary>The assistant message for the history.</summary>
     public ChatMessage ToMessage() => new("assistant", ContentText, ReasoningText)
@@ -95,7 +100,7 @@ internal sealed class ReplyParser(int thinkOpen, int thinkClose, ToolCallSyntax 
             _inReasoning = false;
             output.Add(ReplyPiece.ReasoningEnd);
         }
-        Route(output, _tools.Push(piece.Text));
+        Route(output, _tools?.Push(piece.Text) ?? [new TextDelta(false, piece.Text)]);
         return output;
     }
 
@@ -103,7 +108,10 @@ internal sealed class ReplyParser(int thinkOpen, int thinkClose, ToolCallSyntax 
     public List<ReplyPiece> Flush()
     {
         var output = new List<ReplyPiece>();
-        Route(output, _tools.Flush());
+        if (_tools is not null)
+        {
+            Route(output, _tools.Flush());
+        }
         return output;
     }
 

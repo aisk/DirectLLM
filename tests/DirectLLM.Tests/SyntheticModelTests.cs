@@ -29,7 +29,7 @@ public class SyntheticModelTests(ITestOutputHelper output)
         using GgufFile f = GgufFile.Open(SyntheticModels.All[model]());
         (IModelArchitecture arch, ModelConfig c) = ModelArchitectures.Resolve(f);
         Assert.Equal(family, arch.Name);
-        Assert.Equal(kind, arch.ChatTemplate(null));
+        Assert.Equal(kind, arch.ChatTemplate(null).Kind);
         Assert.Equal(SyntheticModels.Embd, c.EmbeddingLength);
         Assert.Equal(256 + SyntheticModels.SpecialTokens.Count, c.VocabSize);
         Assert.Equal(model is "qwen3moe" or "qwen35moe", c.IsMoe);
