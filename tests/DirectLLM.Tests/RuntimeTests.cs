@@ -453,7 +453,7 @@ public abstract class EngineFixtureBase : IDisposable
             _error = GpuGate.UnavailableReason;
             return;
         }
-        Engine = Engine.Load(TestModels.Qwen3_06B, Options(512) with { Tuning = new TuningOptions { PrefillBatch = 128 } });
+        Engine = FixedVram.Load(TestModels.Qwen3_06B, Options(512) with { Tuning = new TuningOptions { PrefillBatch = 128 } });
     }
 
     public EngineOptions Options(int ctx) => new() { Context = ctx, Device = Backend };

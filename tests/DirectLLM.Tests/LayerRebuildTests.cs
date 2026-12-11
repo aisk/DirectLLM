@@ -10,7 +10,8 @@ namespace DirectLLM.Tests;
 /// <summary>The layer rebuild (docs/research/adaptive-memory.md phase 8) on small models: a session's KV, recurrent
 /// state, checkpoints, token log and draft-head cache survive a rebuild bit for bit when the layers stay where they
 /// were, follow layers that move to the CPU, and the memory-rebuild policy rebuilds at a turn boundary only, with
-/// fewer layers under scripted pressure and with all of them once it is gone.</summary>
+/// fewer layers under scripted pressure and with all of them once it is gone. The loads and rebuilds plan against
+/// <see cref="FixedVram"/>, so the layer counts do not follow what other processes hold.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]
@@ -66,6 +67,7 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
     public void RebuildInPlaceKeepsTheSessionBitForBit(string model)
     {
         gpu.Require();
+        using var vram = new FixedVram();
         string path = TestModels.Require(PathOf(model));
         using Engine engine = Engine.Load(path, Options());
         int[] tokens = engine.Tokenizer.Encode(Text, parseSpecial: false, addBos: false).Take(48).ToArray();
@@ -96,6 +98,7 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
     public void RebuildWithFewerLayersFollowsAFreshLoad(string model)
     {
         gpu.Require();
+        using var vram = new FixedVram();
         string path = TestModels.Require(PathOf(model));
         using Engine engine = Engine.Load(path, Options());
         int[] tokens = engine.Tokenizer.Encode(Text, parseSpecial: false, addBos: false).Take(48).ToArray();
@@ -147,6 +150,7 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
     public void PressureRebuildsAtTheNextTurnAndMemoryBringsTheLayersBack()
     {
         gpu.Require();
+        using var vram = new FixedVram();
         string path = TestModels.Require(TestModels.Qwen3_06B);
         ulong total = 16 * GiB;
         MemorySnapshot idle = new()

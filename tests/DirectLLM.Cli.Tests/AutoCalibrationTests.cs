@@ -5,6 +5,7 @@ using DirectLLM.Runtime;
 namespace DirectLLM.Cli.Tests;
 
 /// <summary>Calibration on first use: measured once per configuration, then read from the cache.</summary>
+[Collection(ProcessStaticsCollection.Name)] // swaps HardwareCalibration.Directory
 public class AutoCalibrationTests
 {
     [Fact]

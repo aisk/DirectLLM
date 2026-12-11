@@ -23,4 +23,12 @@ public sealed class FixedVram : IDisposable
     }
 
     public void Dispose() => ModelBuilder.ProbeForTest.Value = _previous;
+
+    /// <summary><see cref="Engine.Load"/> planned against <paramref name="budgetGiB"/> of free VRAM: for tests that
+    /// assert where the layers went, which the live probe would make depend on what other processes hold.</summary>
+    public static Engine Load(string path, EngineOptions options, double budgetGiB = 6)
+    {
+        using var vram = new FixedVram(budgetGiB);
+        return Engine.Load(path, options);
+    }
 }

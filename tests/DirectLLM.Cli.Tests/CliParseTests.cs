@@ -156,23 +156,6 @@ public class CliParseTests
     public void BadDebugKeysAreParseErrors(string line) => Assert.NotEmpty(Parse(line).Errors);
 
     [Fact]
-    public void TheDebugFlagWinsOverTheEnvironment()
-    {
-        string? old = Environment.GetEnvironmentVariable("DLLM_DEBUG");
-        Environment.SetEnvironmentVariable("DLLM_DEBUG", "gpu-layers=7,trace");
-        try
-        {
-            TuningOptions t = CliOptions.Tuning(["gpu-layers=2"]);
-            Assert.Equal(2, t.GpuLayers);
-            Assert.True(t.Trace);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("DLLM_DEBUG", old);
-        }
-    }
-
-    [Fact]
     public void DevToolsLiveInTheHiddenDevGroup()
     {
         Assert.Empty(Parse("dev tokenize -m model.gguf -p hi --ids").Errors);
@@ -275,5 +258,27 @@ public class CliParseTests
         Assert.True(Program.OwnsCtrlC(Parse("run -m model.gguf")));
         Assert.False(Program.OwnsCtrlC(Parse("run -m model.gguf -p hi")));
         Assert.False(Program.OwnsCtrlC(Parse("serve -m model.gguf")));
+    }
+}
+
+/// <summary>DLLM_DEBUG is process-wide and every parse in the assembly reads it, so this class runs alone.</summary>
+[Collection(ProcessStaticsCollection.Name)]
+public class DebugEnvironmentTests
+{
+    [Fact]
+    public void TheDebugFlagWinsOverTheEnvironment()
+    {
+        string? old = Environment.GetEnvironmentVariable("DLLM_DEBUG");
+        Environment.SetEnvironmentVariable("DLLM_DEBUG", "gpu-layers=7,trace");
+        try
+        {
+            TuningOptions t = CliOptions.Tuning(["gpu-layers=2"]);
+            Assert.Equal(2, t.GpuLayers);
+            Assert.True(t.Trace);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DLLM_DEBUG", old);
+        }
     }
 }
