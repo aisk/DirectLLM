@@ -204,7 +204,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         return range;
     }
 
-    /// <summary>Upload a tensor of any CPU-supported type dequantized to F32 (BF16 matrices, F16 conv taps).</summary>
+    /// <summary>Upload a tensor of any CPU-supported type dequantized to F32 (the n-gram conv taps).</summary>
     public GpuBufferRange UploadAsF32(GgufFile file, GgufTensor tensor)
     {
         long count = tensor.ElementCount;
@@ -225,18 +225,19 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         return range;
     }
 
-    /// <summary>Upload several F32 vectors back to back into one arena range.</summary>
+    /// <summary>Upload several float vectors as F32 back to back into one arena range (F16 / BF16 ones widened:
+    /// <see cref="GgufFile.F32Data"/>).</summary>
     public GpuBufferRange UploadVectors(GgufFile file, string name, int length, params string[] tensors)
     {
         GpuBufferRange range = Weights.Allocate((ulong)(length * tensors.Length * 4), name);
         for (int i = 0; i < tensors.Length; i++)
         {
             GgufTensor t = file.GetTensor(tensors[i]);
-            if (t.Type != GgmlType.F32 || t.ElementCount != length)
+            if (!GgufFile.IsFloatType(t.Type) || t.ElementCount != length)
             {
                 throw new InvalidDataException($"{t.Name}: expected F32[{length}], got {t}");
             }
-            Device.Upload(range.Slice((ulong)(i * length * 4), (ulong)length * 4), file.TensorData(t),
+            Device.Upload(range.Slice((ulong)(i * length * 4), (ulong)length * 4), (byte*)file.F32Data(t),
                 (ulong)length * 4);
         }
         return range;

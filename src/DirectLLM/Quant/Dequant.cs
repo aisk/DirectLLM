@@ -20,12 +20,7 @@ public static unsafe class Dequant
         {
             case GgmlType.F32: Buffer.MemoryCopy(src, dst, (long)n * 4, (long)n * 4); break;
             case GgmlType.F16: Fp16.ToFloat((ushort*)src, dst, n); break;
-            case GgmlType.BF16:
-                for (int i = 0; i < n; i++)
-                {
-                    dst[i] = Fp16.BF16ToFloat(((ushort*)src)[i]);
-                }
-                break;
+            case GgmlType.BF16: Fp16.BF16ToFloat((ushort*)src, dst, n); break;
             case GgmlType.Q8_0: Q8_0(src, dst, n); break;
             case GgmlType.Q4_0: Q4_0(src, dst, n); break;
             case GgmlType.Q4_1: Q4_1(src, dst, n); break;

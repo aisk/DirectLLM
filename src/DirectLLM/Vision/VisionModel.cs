@@ -53,12 +53,12 @@ public sealed unsafe class VisionModel : IDisposable
         float* Vec(string name, int n)
         {
             GgufTensor t = file.GetTensor(name);
-            if (t.Type != GgmlType.F32 || t.ElementCount != n)
+            if (!GgufFile.IsFloatType(t.Type) || t.ElementCount != n)
             {
                 throw new InvalidDataException($"{name}: expected F32[{n}], got {t}");
             }
             bytes += t.ByteSize;
-            return (float*)file.TensorData(t);
+            return file.F32Data(t);
         }
 
         WeightRef Mat(string name, int cols, int rows)
@@ -82,17 +82,18 @@ public sealed unsafe class VisionModel : IDisposable
         GgufTensor p1 = file.GetTensor("v.patch_embd.weight.1");
         foreach (GgufTensor t in new[] { p0, p1 })
         {
-            if (t.Type is not (GgmlType.F32 or GgmlType.F16) || t.ElementCount != (long)pe * d || t.Ne(0) != c.PatchSize ||
+            if (!GgufFile.IsFloatType(t.Type) || t.ElementCount != (long)pe * d || t.Ne(0) != c.PatchSize ||
                 t.Ne(2) != 3)
             {
-                throw new InvalidDataException($"{t.Name}: expected F32 or F16 [{c.PatchSize}, {c.PatchSize}, 3, {d}], got {t}");
+                throw new InvalidDataException($"{t.Name}: expected F32, F16 or BF16 [{c.PatchSize}, {c.PatchSize}, 3, {d}], got {t}");
             }
         }
         _patch = (float*)NativeMemory.AlignedAlloc((nuint)((long)pe * d * sizeof(float)), 64);
         float[] row = new float[pe];
         foreach (GgufTensor t in new[] { p0, p1 })
         {
-            // An F16 kernel (unsloth's mmproj-F16) is widened: the sum of the two halves is kept in F32 either way.
+            // An F16 or BF16 kernel (unsloth's mmproj-F16, -BF16) is widened: the sum of the two halves is kept in
+            // F32 either way.
             byte* src = file.TensorData(t);
             long rowBytes = t.ByteSize / d;
             for (int r = 0; r < d; r++)

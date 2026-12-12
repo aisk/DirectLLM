@@ -40,6 +40,10 @@ void dequant8(uint row, uint k0, uint part, out float4 lo, out float4 hi)
     uint4 h = wld4(WB + (row * K + k0 + part * 8u) * 2u);
     lo = float4(half_lo(h.x), half_hi(h.x), half_lo(h.y), half_hi(h.y));
     hi = float4(half_lo(h.z), half_hi(h.z), half_lo(h.w), half_hi(h.w));
+#elif WTYPE == 30
+    uint4 h = wld4(WB + (row * K + k0 + part * 8u) * 2u);
+    lo = float4(bf16_lo(h.x), bf16_hi(h.x), bf16_lo(h.y), bf16_hi(h.y));
+    hi = float4(bf16_lo(h.z), bf16_hi(h.z), bf16_lo(h.w), bf16_hi(h.w));
 #elif WTYPE == 2
     // Q4_0: parts 0, 1 are the low nibbles of qs[0..7], qs[8..15] (elements 0-15), parts 2, 3 the high ones.
     uint base = WB + (row * (K / 32u) + k0 / 32u) * 18u;

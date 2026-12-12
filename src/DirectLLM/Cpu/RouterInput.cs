@@ -38,10 +38,10 @@ public sealed unsafe class FfnNormRouterInput : IRouterInput
         _norms = new nint[c.LayerCount];
         for (int l = 0; l < c.LayerCount; l++)
         {
-            if (f.FindTensor($"blk.{l}.{c.FfnNormName}") is { Type: GgmlType.F32 } t &&
+            if (f.FindTensor($"blk.{l}.{c.FfnNormName}") is { } t && GgufFile.IsFloatType(t.Type) &&
                 t.ElementCount == c.EmbeddingLength)
             {
-                _norms[l] = (nint)f.TensorData(t);
+                _norms[l] = (nint)f.F32Data(t);
             }
         }
     }
@@ -74,10 +74,10 @@ public sealed unsafe class HcStreamMeanRouterInput : IRouterInput
         _gammas = new nint[c.LayerCount];
         for (int l = 0; l < c.LayerCount; l++)
         {
-            if (f.FindTensor($"blk.{l}.hc_ffn_norm.weight") is { Type: GgmlType.F32 } t &&
+            if (f.FindTensor($"blk.{l}.hc_ffn_norm.weight") is { } t && GgufFile.IsFloatType(t.Type) &&
                 t.ElementCount == c.HiddenWidth)
             {
-                _gammas[l] = (nint)f.TensorData(t);
+                _gammas[l] = (nint)f.F32Data(t);
             }
         }
     }

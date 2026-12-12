@@ -19,6 +19,7 @@ public class SyntheticModelTests(ITestOutputHelper output)
     [Theory]
     [InlineData("qwen3", "Qwen3", ChatTemplateKind.Qwen3)]
     [InlineData("qwen3-quantmix", "Qwen3", ChatTemplateKind.Qwen3)]
+    [InlineData("qwen3-bf16", "Qwen3", ChatTemplateKind.Qwen3)]
     [InlineData("qwen2", "Qwen2", ChatTemplateKind.Qwen25)]
     [InlineData("llama", "Llama", ChatTemplateKind.Llama3)]
     [InlineData("granite", "Granite", ChatTemplateKind.Granite)]

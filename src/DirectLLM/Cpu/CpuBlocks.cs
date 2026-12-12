@@ -10,14 +10,15 @@ internal static unsafe class CpuBlockUtil
 {
     public static WeightRef Weight(GgufFile f, string name) => WeightRef.From(f, f.GetTensor(name));
 
+    /// <summary>A float vector (F32, or F16 / BF16 widened at load: <see cref="GgufFile.F32Data"/>).</summary>
     public static float* F32Vector(GgufFile f, string name, int expected)
     {
         GgufTensor t = f.GetTensor(name);
-        if (t.Type != GgmlType.F32 || t.ElementCount != expected)
+        if (!GgufFile.IsFloatType(t.Type) || t.ElementCount != expected)
         {
             throw new InvalidDataException($"{name}: expected F32[{expected}], got {t}");
         }
-        return (float*)f.TensorData(t);
+        return f.F32Data(t);
     }
 
     public static void Check(in WeightRef w, int cols, int rows)

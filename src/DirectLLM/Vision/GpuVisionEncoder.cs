@@ -113,7 +113,7 @@ public sealed unsafe class GpuVisionEncoder : IDisposable
             }
         }
         GgmlType down = file.GetTensor("v.blk.0.ffn_down.weight").Type;
-        if (PaddedFeedForward(c, down) != c.FeedForward && down is not (GgmlType.F16 or GgmlType.F32))
+        if (PaddedFeedForward(c, down) != c.FeedForward && down is not (GgmlType.F16 or GgmlType.BF16 or GgmlType.F32))
         {
             return $"v.blk.0.ffn_down.weight: {c.FeedForward} columns of {down} cannot be padded";
         }

@@ -4,9 +4,9 @@ using DirectLLM.Runtime;
 
 namespace DirectLLM.Gpu;
 
-/// <summary>A weight matrix resident in the GPU weight arena (GGUF layout). Two types are widened on upload, both
-/// exactly: BF16 (Qwen4's indexer projections and output mixer) to F32, and Q4_0 (Qwen4's MTP layer) to Q8_0, which
-/// has the matvec, GEMM and fused mixer kernels. They are small.</summary>
+/// <summary>A weight matrix resident in the GPU weight arena (GGUF layout). One type is widened on upload, exactly:
+/// Q4_0 (Qwen4's MTP layer) to Q8_0, which has the matvec, GEMM and fused mixer kernels. BF16 stays BF16: its matvec
+/// and GEMM widen each value to fp32 on the way in.</summary>
 public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int Cols, int Rows, GpuBufferRange Range)
 {
     public static GpuWeight Upload(GpuBackend b, GgufFile f, string name, int cols, int rows)
@@ -19,7 +19,6 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
         CheckSupported(t, cols);
         return t.Type switch
         {
-            GgmlType.BF16 => new GpuWeight(name, GgmlType.F32, cols, rows, b.UploadAsF32(f, t)),
             GgmlType.Q4_0 => UploadColumns(b, f, name, 0, cols, rows),
             _ => new GpuWeight(name, t.Type, cols, rows, b.UploadTensor(f, t)),
         };
@@ -49,10 +48,8 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
         long srcStart = GgmlTypeInfo.RowSize(t.Type, colStart);
         long dstRow = GgmlTypeInfo.RowSize(stored, cols);
         var data = new byte[dstRow * rows];
-        float[] widened = t.Type == GgmlType.BF16 ? new float[n] : [];
         byte* src = f.TensorData(t);
         fixed (byte* dst = data)
-        fixed (float* w = widened)
         {
             for (long r = 0; r < rows; r++)
             {
@@ -61,11 +58,6 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
                 if (t.Type == GgmlType.Q4_0)
                 {
                     Q4_0ToQ8_0(s + srcStart, d, cols / 32);
-                }
-                else if (t.Type == GgmlType.BF16)
-                {
-                    Quant.Dequant.Row(t.Type, s, w, n);
-                    Buffer.MemoryCopy(w + colStart, d, dstRow, dstRow);
                 }
                 else
                 {
@@ -146,13 +138,11 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
     /// <summary>The type a GGUF type is stored as in VRAM (<see cref="Upload"/>).</summary>
     public static GgmlType StoredType(GgmlType type) => type switch
     {
-        GgmlType.BF16 => GgmlType.F32,
         GgmlType.Q4_0 => GgmlType.Q8_0,
         _ => type,
     };
 
-    /// <summary>Arena bytes of <paramref name="t"/> as <see cref="Upload"/> stores it (BF16 widened to F32, Q4_0 to
-    /// Q8_0).</summary>
+    /// <summary>Arena bytes of <paramref name="t"/> as <see cref="Upload"/> stores it (Q4_0 widened to Q8_0).</summary>
     public static ulong UploadBytes(GgufTensor t) =>
         (ulong)GgmlTypeInfo.RowSize(StoredType(t.Type), t.Ne(0)) * (ulong)(t.ElementCount / t.Ne(0));
 
