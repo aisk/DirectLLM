@@ -55,8 +55,7 @@ public class Qwen4LoraTests(GpuFixture gpu, ITestOutputHelper output)
             Device = device,
             Log = output.WriteLine,
             Tuning = new TuningOptions { PrefillBatch = ctx },
-            // No MTP head: parity needs none, and the AD model's (Q8_0 experts, larger than its other layers')
-            // does not fit the expert staging buffers yet.
+            // No MTP head: parity needs none.
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
         };
         ParityReport with, without;

@@ -410,10 +410,6 @@ internal sealed class GgufBuilder
         Add("general.name", name);
     }
 
-    private GgufBuilder()
-    {
-    }
-
     /// <summary>A copy of <paramref name="f"/>'s metadata and tensors; <paramref name="replace"/> gives a tensor's new
     /// type and data, or null to copy it.</summary>
     public static GgufBuilder Copy(GgufFile f, Func<GgufTensor, (GgmlType Type, byte[] Data)?>? replace = null)
