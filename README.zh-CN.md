@@ -14,6 +14,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 |---|---|
 | **模型** | Qwen3 稠密与 MoE（`qwen3`、`qwen3moe`）；Qwen3.5 稠密与 MoE（`qwen35`、`qwen35moe`：Gated DeltaNet 混合架构）；Qwen4 MoE（`qwen4exp`：hyper-connections、QSA 稀疏注意力、n-gram embedding）；稠密的 Qwen2.5（`qwen2`）、Llama 3（`llama`）和 Granite 4.2（`granite`） |
 | **量化类型** | CPU 与 GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、K 系列（Q2_K 到 Q6_K）、IQ 系列（IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS）以及 MXFP4 |
+| **LoRA 适配器** | 在运行时套用 llama.cpp 格式的 GGUF LoRA 适配器，GPU 和 CPU 均可，覆盖密集矩阵、MoE 专家和词嵌入，可同时加载多个：`--lora FILE`、`--lora-scaled FILE:SCALE`，或在桌面应用的设置中选择 |
 | **图像输入** | Qwen3.5 与 Qwen4，需配合模型的 mmproj GGUF（Qwen3-VL 视觉编码器，在 GPU 或 CPU 上运行）：`dllm run --image`、对话中的 `/image`、桌面应用，以及服务端所有接口中的图像内容 |
 | **投机解码** | 用模型自带的 MTP 层起草后续 token，再一次性验证（Qwen4，以及保留了该层的 Qwen3.5 GGUF）。Qwen4 默认开启，Qwen3.5 在 GPU 上默认开启，且只在实测比普通解码快时才投机 |
 | **长上下文** | `--context auto` 会在不牺牲任何 GPU 层、上下文占满时解码速度仍不低于 4K 时 75% 的前提下，把上下文向模型训练长度（最多 128K）扩展：16 GB 显卡上密集的 Qwen3 为 8K-16K，Qwen3.5-35B-A3B 为 64K，Qwen4-35B-A3B 为 128K。KV 缓存随对话增长，从专家缓存收回显存，所以短对话保持 4K 上下文时的速度；`max` 则用到模型训练时的最大长度 |
