@@ -3,7 +3,7 @@ using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Hosting;
 
-/// <summary>Where the host's model stands (docs/research/gui-design.md 4.6). The status bar, the input box and the
+/// <summary>Where the host's model stands (docs/design-app.md 4.6). The status bar, the input box and the
 /// landing screen bind to it.</summary>
 public enum HostState
 {

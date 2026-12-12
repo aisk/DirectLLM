@@ -100,7 +100,7 @@ public interface IDialogs
     Task ShowAddModelAsync(AddModelViewModel add);
 }
 
-/// <summary>Windows notifications (docs/research/gui-design.md 6.3): app notifications where the system supports
+/// <summary>Windows notifications (docs/design-app.md 6.3): app notifications where the system supports
 /// them, else the tray icon's balloons. Tests record them.</summary>
 public interface INotifier
 {

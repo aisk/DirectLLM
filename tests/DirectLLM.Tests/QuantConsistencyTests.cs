@@ -9,7 +9,8 @@ using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
 
-/// <summary>The quant-type dispatch lists agree (tech-debt assessment 3, E10 step 1): each type's support is decided
+/// <summary>The quant-type dispatch lists agree (docs/adding-a-quant-type.md, "Where a type is decided"): each
+/// type's support is decided
 /// in several places (<see cref="Dequant.IsSupported"/>, <see cref="VecDot.HasDirect"/>,
 /// <see cref="ActivationQuant.VecDotType"/>, <see cref="GpuKernels.SupportsMatMul"/>,
 /// <see cref="GpuKernels.SupportsExperts"/>, <see cref="GpuWeight.StoredType"/> and the WTYPE lists of the HLSL), and

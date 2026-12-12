@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The MSIX package of DirectLLM.App (docs/research/gui-design.md 7.1, docs/reference.md "MSIX package"): a full-trust
+  The MSIX package of DirectLLM.App (docs/design-app.md 7.1, docs/reference.md "MSIX package"): a full-trust
   desktop app (runFullTrust) with a startup task that is off until the user turns on "Start at sign-in". The publisher
   is a development placeholder; the Store assigns the real identity at submission.
 -->

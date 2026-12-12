@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!-- What the app, the CLI and the server share: the chat pipeline, the model in use, loading on demand, the one job queue, and the
-       plan and load summaries (docs/research/gui-design.md 6.4, 7.7). -->
+       plan and load summaries (docs/design-app.md 6.4, 7.7). -->
   <ItemGroup>
     <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
     <ProjectReference Include="..\DirectLLM.Models\DirectLLM.Models.csproj" />

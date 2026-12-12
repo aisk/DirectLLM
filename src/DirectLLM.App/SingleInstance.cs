@@ -5,7 +5,7 @@ using Microsoft.Windows.AppLifecycle;
 
 namespace DirectLLM.App;
 
-/// <summary>One process per data folder (docs/research/gui-design.md 6.2): a second launch hands its activation to
+/// <summary>One process per data folder (docs/design-app.md 6.2): a second launch hands its activation to
 /// the running one, which shows its window, and exits. A different <c>--data-dir</c> (screenshots, tests) is a
 /// different instance.</summary>
 internal static class SingleInstance

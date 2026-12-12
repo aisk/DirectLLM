@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace DirectLLM.Runtime.Memory;
 
 /// <summary>Watches the memory signals at step boundaries and shrinks elastic memory that Windows demoted
-/// (docs/research/adaptive-memory.md 4.2, 4.3 level 1). Runs on the forward thread under the engine gate, so it never
+/// (docs/design-memory.md 4.2, 4.3 level 1). Runs on the forward thread under the engine gate, so it never
 /// races the device: <see cref="OnStepBoundary"/> is a timestamp compare except about once a second, when it samples
 /// the probe and asks <see cref="MemoryPolicy.Decide"/> whether a read probe is due; a probe releases the
 /// expert-cache pages found in system memory at once (a demoted page is worse than none: its hits read over PCIe at
@@ -16,7 +16,8 @@ namespace DirectLLM.Runtime.Memory;
 /// <see cref="MemoryPolicy.GrowSurvival"/> resets it. Instant decrease and slow increase also keep two adaptive
 /// programs from chasing each other. Every action is logged and counted in <see cref="Status"/>.
 ///
-/// Limits the user sets (a VRAM limit or reserve, docs/reviews/options-review.md 5.1) enter through the policy's
+/// Limits the user sets (a VRAM limit or reserve, docs/decisions.md, "Load options are goals and limits") enter
+/// through the policy's
 /// <see cref="MemoryPolicy.PhysicalFreeFloor"/> and the planner's <see cref="HardwareInfo"/>; the governor itself
 /// only reacts to what the machine reports.</summary>
 public sealed class MemoryGovernor : IDisposable
@@ -282,7 +283,7 @@ public sealed class MemoryGovernor : IDisposable
 
     /// <summary>Warns once per rise when buffers of the high priority classes (dense weights, KV, scratch) sit in
     /// system memory: the expert cache, below normal priority, should have gone first, and dropping its pages cannot
-    /// bring them back. A layer rebuild is the remedy (docs/research/adaptive-memory.md 4.3 level 4).</summary>
+    /// bring them back. A layer rebuild is the remedy (docs/design-memory.md 4.3 level 4).</summary>
     private void WarnCritical(MemorySnapshot s)
     {
         if (s.KmtDemotedCritical is not { } c)

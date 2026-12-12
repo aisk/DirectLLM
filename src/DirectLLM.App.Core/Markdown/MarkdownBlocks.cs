@@ -49,7 +49,7 @@ public sealed record MdInline(MdInlineKind Kind, string Text, MdStyle Style = Md
 public sealed record MdCell(IReadOnlyList<MdInline> Inlines);
 
 /// <summary>One block of a chat answer, as plain data the WinUI side turns into controls
-/// (docs/research/gui-design.md 7.5). <see cref="Source"/> is the block's markdown: a renderer keeps the controls of
+/// (docs/design-app.md 7.5). <see cref="Source"/> is the block's markdown: a renderer keeps the controls of
 /// a block whose source did not change, so while an answer streams only the last block is rebuilt.</summary>
 public sealed record MdBlock
 {

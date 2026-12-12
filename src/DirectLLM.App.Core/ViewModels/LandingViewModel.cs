@@ -193,7 +193,7 @@ public sealed partial class LibraryItemViewModel(LandingViewModel owner, Library
     private bool CanUse() => !InUse;
 }
 
-/// <summary>The landing screen (docs/research/gui-design.md 3.2): this PC in one line, the two recommendations, the
+/// <summary>The landing screen (docs/design-app.md 4.1): this PC in one line, the two recommendations, the
 /// starter model, Open a GGUF, the downloads and the library. Use goes through the shell's plan dialog.</summary>
 public sealed partial class LandingViewModel : ObservableObject
 {
@@ -205,7 +205,7 @@ public sealed partial class LandingViewModel : ObservableObject
     private LandingData? _data;
 
     /// <param name="calibrateFirst">Measure this PC before the first recommendation when it is not calibrated
-    /// (docs/research/gui-design.md 4.2); off for smoke runs and tests that do not test it.</param>
+    /// (docs/design-app.md 4.2); off for smoke runs and tests that do not test it.</param>
     public LandingViewModel(IModelService models, ShellViewModel shell, IUiDispatcher ui, IDialogs? dialogs = null,
         bool calibrateFirst = false)
     {

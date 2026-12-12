@@ -164,7 +164,7 @@ public static partial class PlacementSolver
     /// line with the decode work (<see cref="CostModel.CopyBandwidth"/>). Attention reads the K and V of
     /// <paramref name="keys"/> cached positions per layer (<see cref="DecodeAttentionBytes"/>) at the bandwidth of the
     /// layer's device: the grouped decode kernel streams them at about the matvec rate (Qwen3-8B, RX 6800: 445 GB/s
-    /// against 405 calibrated; ctxbench in docs/research/long-context.md). <paramref name="cacheHitRate"/> replaces the
+    /// against 405 calibrated; ctxbench in docs/decisions.md). <paramref name="cacheHitRate"/> replaces the
     /// estimated hit rate of a slot cache (a measured one, to check the rest of the model).</summary>
     public static DecodeEstimate Estimate(ModelInventory inv, CostModel m, int count, bool headOnGpu, ExpertMode mode,
         int slots, ExpertMissPolicy missPolicy, bool? perLayerOption = null,

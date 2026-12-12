@@ -42,7 +42,8 @@ public sealed record DmlAttentionOptions
 
 /// <summary>Causal GQA prefill attention through DirectML MultiheadAttention1 (feature level 6.3) over the fp16 KV
 /// cache. Measured on the RX 6800 it is ~2.5x faster than the own split-K kernel once a pass covers 2K+ keys and
-/// slower below ~1.3K (docs/reviews/dml-evaluation.md), so only long passes use it (<see cref="Applies"/>).
+/// slower below ~1.3K (docs/decisions.md, "Against the per-head kernel"), so only long passes use it
+/// (<see cref="Applies"/>).
 ///
 /// One graph per shape (query rows, key slots): Cast of the fp32 Q to fp16, MHA1 with a Boolean causal mask, Cast
 /// of the output back to fp32. Shapes are bucketed so a long prompt compiles few of them:

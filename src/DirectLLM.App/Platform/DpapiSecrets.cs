@@ -4,7 +4,7 @@ using DirectLLM.App.Services;
 
 namespace DirectLLM.App.Platform;
 
-/// <summary>Secrets encrypted with DPAPI for the current user (docs/research/gui-design.md 6.6): the settings file
+/// <summary>Secrets encrypted with DPAPI for the current user (docs/design-app.md 6.6): the settings file
 /// holds only ciphertext, readable by this user on this machine.</summary>
 public sealed class DpapiSecrets : ISecrets
 {

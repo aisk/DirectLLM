@@ -4,7 +4,7 @@ namespace GpuSpike;
 
 /// <summary>Scalar reference for the two block formats the spike measures,
 /// following llama.cpp's dequantize_row_q8_0 / dequantize_row_q4_K
-/// (docs/research/llama-cpp-reference.md), plus random valid block data.</summary>
+/// (docs/model-reference.md, "Block layouts"), plus random valid block data.</summary>
 internal static class QuantRef
 {
     public const int Q8_0BlockBytes = 34;

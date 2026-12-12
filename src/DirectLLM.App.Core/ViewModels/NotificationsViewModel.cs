@@ -5,7 +5,7 @@ using DirectLLM.Models;
 
 namespace DirectLLM.App.ViewModels;
 
-/// <summary>Which notifications the app sends (docs/research/gui-design.md 6.3): a download finished, the model
+/// <summary>Which notifications the app sends (docs/design-app.md 6.3): a download finished, the model
 /// loaded (or failed to), the server started. None while the window is in the foreground (the window shows the same
 /// thing), and the same notification at most once per <see cref="MinInterval"/>.</summary>
 public sealed class NotificationsViewModel

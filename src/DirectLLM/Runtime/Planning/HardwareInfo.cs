@@ -24,7 +24,7 @@ public sealed record HardwareInfo
     public ulong DedicatedVram { get; init; }
 
     /// <summary>Dedicated memory in use on the adapter by all processes (PDH <c>GPU Adapter Memory</c>; null =
-    /// unknown). The DXGI budget does not subtract what other processes hold (docs/research/adaptive-memory.md 2.1).</summary>
+    /// unknown). The DXGI budget does not subtract what other processes hold (docs/design-memory.md 2.1).</summary>
     public ulong? AdapterDedicatedUsed { get; init; }
 
     /// <summary>VRAM DirectLLM may use at most (0 = no limit): <c>--vram-limit</c>.</summary>
@@ -112,7 +112,7 @@ public sealed record HardwareInfo
 
     /// <summary>The margin kept below the physically free VRAM: max(512 MiB, 5% of the card). It covers what other
     /// programs allocate between two governor checks (a browser tab, DWM resizing its surfaces: hundreds of MiB), not
-    /// a steady state: the governor corrects mistakes at run time (docs/research/adaptive-memory.md 4.1), so a large
+    /// a steady state: the governor corrects mistakes at run time (docs/design-memory.md 4.1), so a large
     /// fixed reserve would only cost speed on every run. Strata keeps 15% of the free memory and ds4 8 GiB because
     /// they never adapt after load; llama.cpp's --fit keeps 1 GiB per device. 5% of a 16 GB card is 819 MiB.</summary>
     public static ulong DefaultVramMargin(ulong dedicated) => Math.Max(512UL << 20, dedicated / 20);

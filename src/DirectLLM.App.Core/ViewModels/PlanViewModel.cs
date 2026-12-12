@@ -3,7 +3,7 @@ using DirectLLM.Hosting;
 
 namespace DirectLLM.App.ViewModels;
 
-/// <summary>The plan dialog (docs/research/gui-design.md 3.5): the facts of <c>dllm plan</c> for a model that is not
+/// <summary>The plan dialog (docs/design-app.md 3.5): the facts of <c>dllm plan</c> for a model that is not
 /// in use yet, computed without loading it. A model that cannot be planned shows the error and only Cancel.</summary>
 public sealed partial class PlanViewModel : ObservableObject
 {

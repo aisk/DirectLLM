@@ -9,7 +9,7 @@ namespace DirectLLM.App.ViewModels;
 /// <summary>A memory-governor event as the window shows it: a title, one sentence, and whether it is a warning.</summary>
 public sealed record MemoryNotice(string Title, string Message, bool Warning);
 
-/// <summary>Words for the memory governor's events (docs/research/gui-design.md 5).</summary>
+/// <summary>Words for the memory governor's events (docs/design-app.md 5).</summary>
 public static class MemoryEventText
 {
     public static MemoryNotice Format(MemoryEvent e)
@@ -34,7 +34,7 @@ public static class MemoryEventText
     }
 }
 
-/// <summary>The status bar's live figures (docs/research/gui-design.md 5): video memory and RAM, refreshed every
+/// <summary>The status bar's live figures (docs/design-app.md 5): video memory and RAM, refreshed every
 /// second while the window is visible, the decode speed (live while an answer streams, the last answer's otherwise),
 /// and the memory governor's last event, shown for 15 s.</summary>
 public sealed partial class StatusViewModel : ObservableObject

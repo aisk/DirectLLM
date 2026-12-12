@@ -16,7 +16,7 @@ public sealed record HubFileViewModel(GgufChoice Choice)
     public string Size => Format.Bytes(Choice.Size) + (Choice.Files.Count > 1 ? $" in {Choice.Files.Count} files" : "");
 }
 
-/// <summary>"Add from Hugging Face" (docs/research/gui-design.md 4.4): a repository (<c>owner/name</c>,
+/// <summary>"Add from Hugging Face" (docs/design-app.md 4.4): a repository (<c>owner/name</c>,
 /// <c>owner/name:QUANT</c>) or a <c>huggingface.co</c>/<c>hf.co</c> URL of a repository or a file; the repository's
 /// GGUF files with their sizes; the header of the chosen one (a few MiB) checked against what this build runs and
 /// planned on this PC; then Download (into the landing screen's list) or Use when it is already here.</summary>

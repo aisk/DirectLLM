@@ -31,7 +31,7 @@ public sealed unsafe partial class GpuDevice
     /// completes (and is returned by <see cref="ExecuteAndWait"/>). Regions may
     /// nest; a region that spans a submission is dropped. Both ends are preceded
     /// by a global UAV barrier, so regions serialize the work around them.
-    /// Caveat (RX 6800, see docs/spike-results.md): a region can come out one
+    /// Caveat (RX 6800, see docs/decisions.md, "Timing"): a region can come out one
     /// dispatch short; put many iterations in a region for numbers you rely on.</summary>
     public TimingScope Time(string name)
     {

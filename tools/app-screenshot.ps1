@@ -9,7 +9,7 @@ capture never touches the user's conversations or settings. AppShot turns the di
 display off, WinUI content is not composed and the window captures as a white rectangle.
 
 .EXAMPLE
-& tools\app-screenshot.ps1 -Out docs\research\gui-screens\landing.png
+& tools\app-screenshot.ps1 -Out docs\images\app-landing.png
 & tools\app-screenshot.ps1 -Out chat.png -Wait 30 -AppArgs '--use','D:\downloads\Qwen3-0.6B-Q8_0.gguf','--send','Hello'
 #>
 param(

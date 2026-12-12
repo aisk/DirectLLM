@@ -31,7 +31,7 @@ public sealed partial class SessionItemViewModel(SessionsViewModel owner, Conver
     private Task DeleteAsync() => owner.DeleteAsync(this);
 }
 
-/// <summary>The session list (docs/research/gui-design.md 3.4): the conversations, newest first in Today, Yesterday
+/// <summary>The session list (docs/design-app.md 3.2): the conversations, newest first in Today, Yesterday
 /// and Earlier; New chat, switch, rename and delete. A conversation is saved after each message and answer; a new
 /// chat is not saved until its first message.</summary>
 public sealed partial class SessionsViewModel : ObservableObject
