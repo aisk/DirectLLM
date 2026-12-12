@@ -56,6 +56,14 @@ public sealed partial class ChatView : UserControl
         }
     }
 
+    /// <summary>Gives the transcript the column's width outright: sized to its content, a short chat without a
+    /// thinking block came out wider than the column and off-centre, the user's bubble past its right edge.</summary>
+    private void Scroller_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        Thickness m = Transcript.Margin;
+        Transcript.Width = Math.Max(0, Math.Min(Transcript.MaxWidth, e.NewSize.Width - m.Left - m.Right));
+    }
+
     private void Scroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
         if (!e.IsIntermediate)
