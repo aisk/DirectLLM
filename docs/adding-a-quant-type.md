@@ -14,7 +14,7 @@ A type is supported where these lists say so. `QuantConsistencyTests.PredicatesA
 | `Quant/ActivationQuant.cs` | `VecDotType`: what the activations are quantized to for the dot, as ggml's `vec_dot_type` (Q8_0 for 32-element blocks, Q8_K for 256-element ones) |
 | `Gpu/GpuKernels.MatMul.cs` | `SupportsMatMul` (`IsLowBit` for the types of `matvec_wtype.hlsl`), `MatVecInfo` (file, work unit, `WTYPE`), `MatVecShape` |
 | `Gpu/GpuKernels.Moe.cs` | `SupportsExperts`: the expert kernels |
-| `Gpu/GpuBlocks.cs` | `GpuWeight.StoredType`: a type the GPU stores as another (BF16 widened to F32, Q4_0 converted to Q8_0) |
+| `Gpu/GpuBlocks.cs` | `GpuWeight.StoredType`: a type the GPU stores as another (Q4_0 converted to Q8_0) |
 | `Gpu/Shaders/mv_wtype.hlsl`, `gemm_body.hlsl` | The `WTYPE` branches; an unknown `WTYPE` is a compile error |
 
 ## Steps
