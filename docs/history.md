@@ -1,24 +1,15 @@
 # DirectLLM history
 
-The project log: the original v1 design, the review decisions, and the notes and measurements of each phase, in the
-order they were written. It used to be `design.md`; that file now describes the current architecture, and its
-performance table is the one place for current numbers. Entries below are kept as written (paths, option names and
-numbers are those of their time; for example `--vram-budget` became `--hog` / `-ngl`, and `GpuStreamed` was never
-built).
-
-Later work (not phase-logged here): the RAM / SSD tier failure-path fixes (`reviews/storage-tiers-review.md`) and the
-tech-debt refactor (`reviews/tech-debt-assessment.md`: PlacementOptions and `Engine.Plan`, GpuDevice / GpuMoe split into
-files, EnvKnobs, `Runtime/ModelBuilder` and `Runtime/Planning`, test regrouping, this split of the docs).
-
-The features that followed the phase notes (speculation, the server APIs, the memory governor, the catalog, the
-new quant types, image input, the app, the dense families) are summarized at the end, followed by the measurement logs
-moved out of `design.md` when its performance table was re-measured.
+The project log, in the order it was written: the original v1 design, the review decisions that changed it, and the
+notes and measurements of each phase, then a summary of the features that followed. Entries keep the paths, option
+names and numbers of their time (for example `--vram-budget` became `--hog` and then `--debug hog-vram`, and
+`GpuStreamed` was never built). [`design.md`](design.md) describes the current architecture and holds the current
+performance table; [`decisions.md`](decisions.md) keeps the measurements that still justify a choice.
 
 ## Original v1 design
 
 Local LLM inference engine in C# on Windows, built on the Vortice.Windows checkout NaiveDiffusion uses (D3D12 + DirectML).
 First version: a library, a CLI, and an OpenAI-compatible HTTP server. A GUI may follow.
-Research notes: `docs/research/*.md`.
 
 ### Goals and constraints
 - GGUF input (Qwen3 dense, Qwen3 MoE first). Quant types: F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K. Own quant format later if needed.
@@ -130,13 +121,13 @@ After the server review: `--api-key` covers every endpoint except `/health`; POS
 5. CLI completion + HTTP server (upper layer, can run in parallel any time after 1).
 6. Performance and streaming tiers (GpuStreamed, unbuffered SSD, prefetch, DML GEMM if the spike says it wins).
 
-## Review decisions (fable review, 2026-12-09)
+## Review decisions (2026-12-09)
 Accepted: block-level seam; static per-layer placement with device-owned KV; AVX2 CPU kernels in phase 1; teacher-forced parity; phase 0 spike; no wave intrinsics; TDR bounds; cut GpuStreamed / split-K / small-batch matvec / extra quant types / extra endpoints from v1; missing items below.
 Kept, against the review's lean: DirectML stays in scope as the user prefers it, but only where the spike shows it wins (prefill GEMM); the engine does not depend on it.
 Missing items to cover: context overflow policy (stop with finish_reason=length in v1), cancellation checks per token/layer, device-removed recovery in the server, GPU timestamp queries, chat template read from GGUF and checked against ChatML, page-fault stats in /stats.
 
 ## Phase 2 notes (GPU dense path)
-- Foundation (after `reviews/gpu-foundation-review.md`): `Submit` returns a fence, 3 rotating frames, fence-deferred release, state tracking per command-list epoch with automatic UAV barriers/transitions, exact binding counts parsed from the HLSL, range-checked `GpuBufferRange`s, `_lost` + `DeviceRemovedException`, shader cache validation, PSO cache keyed by (file, defines), arenas with tail padding, no implicit flushes (Upload/Readback refuse buffers the open list uses), InfoQueue messages in debug. `MakeResident` was removed: committed buffers are resident at creation and nothing evicts them.
+- Foundation (after the review of the phase 0 GPU code): `Submit` returns a fence, 3 rotating frames, fence-deferred release, state tracking per command-list epoch with automatic UAV barriers/transitions, exact binding counts parsed from the HLSL, range-checked `GpuBufferRange`s, `_lost` + `DeviceRemovedException`, shader cache validation, PSO cache keyed by (file, defines), arenas with tail padding, no implicit flushes (Upload/Readback refuse buffers the open list uses), InfoQueue messages in debug. `MakeResident` was removed: committed buffers are resident at creation and nothing evicts them.
 - Numerics: the GPU keeps activations fp32 (the CPU path quantizes them to Q8 like llama.cpp), so GPU and CPU are not bit-identical; parity is judged against llama.cpp logits. RoPE cos/sin is computed on the CPU (`CpuOps.RopeCache`) and uploaded. `f32tof16` truncates on RDNA2, so KV stores and Q rounding use a manual round-to-nearest-even. Q is rounded to fp16 for batches under 64 tokens, like `CpuAttention.RoundQueryToF16` and llama.cpp's CPU flash attention.
 - Attention: one split-K kernel (chunks of 128 keys, online softmax) plus a combine kernel serves decode and causal prefill; KV is fp16 in device-owned buffers per layer.
 - Residency: `HiddenState` can be owned by a device (`IHiddenStateDevice`); consecutive GPU blocks never touch the host, and host accessors download on demand, so a GPU prefix / CPU suffix crosses PCIe once per forward. The output head runs on the GPU only when every layer does, and only for requested rows.
@@ -156,7 +147,7 @@ Missing items to cover: context overflow policy (stop with finish_reason=length 
 - Locking: `Engine.Gate` serializes forward passes of all sessions of an engine (the backends share scratch), FIFO (see the fix-pass notes).
 - Gaps (phase 4): the route readback (one sync per layer) is still ~40% of decode time (speculative/overlapped routing is the next step); cold page-cache numbers not measured (no admin rights to flush the standby list); no expert prefetch; the hit-rate model is fitted to one model.
 
-## Robustness notes (after `reviews/gpu-phase2-review.md`)
+## Robustness notes (after the GPU phase 2 review)
 - Attention: a causal batch is split by tokens so each pass covers at most `AttentionWorkBudget` query-key pairs (default 2^25, about 20 ms on the RX 6800; measured 8.3M pairs in 5.3 ms), with a submit between passes. A slice is the same problem with Q/output ranges offset by t0 and pos0 + t0, so the shaders are unchanged.
 - VRAM plan: `GpuArena.Simulate` replays the arena's chunking over the per-layer upload order (`ModelInventory.LayerArenaRequests`), so chunk tails and dedicated buffers are counted; dedicated buffers also reduce `ExpectedBytes`. KV is reserved for `EngineOptions.Sessions` sessions; a session beyond the budget fails with `OutOfVideoMemoryException` at creation. The head stays on the CPU when its type has no kernel, and is type-checked before uploads. After loading, arena size vs plan and usage vs budget are logged as warnings.
 - Failure paths: a Submit whose allocator wait times out marks the device lost. A forward that throws or is cancelled submits its recorded work (or discards it and resets the expert cache) and keeps the completed chunks: `Session.Tokens` always equals the KV length. `KvCache.Length` is no longer publicly writable.
@@ -195,7 +186,7 @@ The routed experts have three explicit tiers: VRAM slot cache -> host RAM arena 
 - Source (`--expert-source auto|mmap|arena`, `EngineOptions.ExpertSource`): auto keeps the mmap while the host experts plus the other host-read weights fit in 75% of free RAM. Otherwise it uses an arena of free RAM minus 4 GiB. `--ram-budget` (`EngineOptions.RamBudget`) selects the arena with that size, raised to `ExpertStore.MinSlots` (n_expert + max(4k, 24 prefetches + 2 holds) slots) with a note. The arena's reads bypass the page cache, so a budget simulates a small-RAM machine honestly even when the file is cached.
 - Planner: `dllm calibrate -m model` also measures unbuffered sequential reads (8 MiB, queue depth 4) and 3 MiB random reads (queue depth 4) of the model file, read-only. They are cached per volume (`ssd-<hash>.json`, keyed by the volume GUID path from `GetFinalPathNameByHandle`, so junctions, mount points and subst drives resolve to the real volume), independent of the adapter/CPU/threads key, so the CPU-only probe finds them too (`HardwareCalibration.WithSsdOf`). The estimate adds SSD bytes / random bandwidth per token. The RAM hit rate uses the VRAM fraction + RAM fraction of the host experts on a curve fitted to the arena runs (`EstimateHostHitRate`, miss rate exp(-6.2 f^1.15), normalized so f = 1 gives exactly 1). `dllm plan` prints the arena (slots, size, estimated hit rate of host lookups) and the SSD MiB per token. Stats: `ExpertStats` gains arena hits/misses, SSD bytes/reads and prefetched/used, which `dllm run` prints for prefill and decode.
 
-Measured (Release, 30B-A3B Q4_K_M, 903-token prompt + 128 tokens unless noted). Other agents shared the machine, so allow +-15%:
+Measured (Release, 30B-A3B Q4_K_M, 903-token prompt + 128 tokens unless noted). The machine was shared with other benchmarks, so allow +-15%:
 
 | Setup | Prefill tok/s | Decode tok/s | SSD MiB/token (decode) | Notes |
 |---|---|---|---|---|
@@ -225,7 +216,7 @@ Changes:
 - **Prefill-only expert slots.** When the planner prefers Cpu experts for decode, it keeps the slots it would have given a cache, for prefill only (`PrefillExpertSlots`). Grouped-GEMM batches run the layer in Cache mode with uploads, and decode is unchanged. Prefill: 57 to 138 tok/s.
 - **Prefill stream** (`GpuLayerStream`, `--prefill-stream auto|off`). Prefill batches of 32 or more tokens run the CPU layers of a dense partial offload on the GPU, with their weights streamed in four parts through a 41 MiB buffer and the host KV copied in and out. Prefill: 51 to 411 tok/s. The 55 MiB reservation costs one GPU layer (17 to 16), so decode goes from 10.2 to 9.7 tok/s.
 
-Before / after (medians of 3 alternating runs; the reviewer shared the GPU, so contended runs were re-run):
+Before / after (medians of 3 alternating runs; the GPU was shared, so contended runs were re-run):
 
 | Setup | Prefill before | Prefill after | Decode before | Decode after |
 |---|---|---|---|---|
@@ -254,7 +245,7 @@ Changes (all bit-identical to the paths they replace; the tests compare them):
 - **Grouped decode attention**: the query heads of a KV head share each fp16 to fp32 conversion of the K and V rows.
 - **Vectorized Q8_K quantization** (max search and narrowing).
 
-Before / after (474-token prompt, 128 tokens, medians of 3 alternating runs). Another agent ran 30B / 8B benchmarks and GPU tests throughout, so runs flagged as overlapping were re-run, and the spread is larger than usual:
+Before / after (474-token prompt, 128 tokens, medians of 3 alternating runs). Other 30B / 8B benchmarks and GPU tests ran throughout, so runs flagged as overlapping were re-run, and the spread is larger than usual:
 
 | Setup | Prefill before | Prefill after | Decode before | Decode after |
 |---|---|---|---|---|
@@ -265,20 +256,20 @@ Before / after (474-token prompt, 128 tokens, medians of 3 alternating runs). An
 | 8B full GPU | 591.1 | 595.7 | 73.81 | 73.95 |
 | 30B full GPU | 195.8 | 194.5 | 60.03 | 60.61 |
 
-30B full GPU had only one clean pair; the other runs overlapped another agent's GPU tests.
+30B full GPU had only one clean pair; the other runs overlapped other GPU tests.
 
 The `--hog 12` MoE gain (about +10%) is the warmer. The dense and CPU-only cases are within noise: they stream every weight once per token, close to the measured bandwidth, so there is little idle time to fill. llama.cpp CPU (llama-bench, 8 threads, measured in the previous pass): 8B tg128 6.8, 30B tg128 14.7. The remaining gap to it is about 7% on 30B.
 
 Parity: `dllm parity` gives identical reports before and after for 8B CPU (batch 1 and 256), 30B CPU (batch 1) and 30B `--hog 12` (batch 1). Batch 1 runs every position through the new one-token paths. For example, 30B: top-1 97.64%, mean KL 6.8e-3.
 
-## Qwen3.5 review fixes (after `reviews/qwen35-cpu-decode-review.md`)
+## Qwen3.5 review fixes
 - **Expert warmer.** Built with the model's FFN norm (qwen35moe: `post_attention_norm`); runs only in decode steps (`BlockContext.Decode`), and never for layer 0, which used to predict from the previous token's last remembered layer (wasted prefetch, inflated `Warmed`). Test: qwen35moe `GpuMoeShared` + warmer + shared-expert blocks against the CPU.
 - **Decode cancel.** A decode step checks cancellation only before it starts; it took no checkpoint, so stopping it between layers rolled the recurrent state back to the end of the prompt and the next turn re-ran the whole reply. Prompt chunks still stop between layers.
 - **Checkpoints** after every prompt batch whatever its size (a 1-token chunk, e.g. a 5-token rest or (rest - 4) % batch == 1, took none).
 - **VRAM state.** `GpuDeltaNetStateLayer` allocates its 4 checkpoints up front (`CheckKvBudget` counted only the live state) and handles `WorkDiscarded`: snapshots of the discarded list are dropped, a lost live state is restored before the next update or the session truncates to an older checkpoint (`KvCache.HoldsLength`).
 - **Scores scratch** of the gated attention sized by `CpuAttention.ScratchFloats` (the grouped head-dim-128 decode path needs more than threads x capacity).
 - **Template.** `ChatMessage.ReasoningContent`, tool results as `<tool_response>` user turns, and `ArgumentException` (400) where the jinja raises. NFC (GGUF `normalizer`) is not applied, as in llama.cpp.
-- **Q5_K expert kernels**, so qwen35moe gets a VRAM expert cache, and the host source: experts held by the VRAM cache no longer count against the mmap's RAM comfort test. Qwen3-30B-A3B keeps its expert cache (4153 slots); on this machine with about 20 GiB free it now also gets the mmap (it got an arena of 15.8 GiB): 256 tokens 29.7 (before, mmap) / 29.9 (after), and from a cold arena 17.9 with a 1.6 tok/s prompt. Measurements in `research/qwen35.md`.
+- **Q5_K expert kernels**, so qwen35moe gets a VRAM expert cache, and the host source: experts held by the VRAM cache no longer count against the mmap's RAM comfort test. Qwen3-30B-A3B keeps its expert cache (4153 slots); on this machine with about 20 GiB free it now also gets the mmap (it got an arena of 15.8 GiB): 256 tokens 29.7 (before, mmap) / 29.9 (after), and from a cold arena 17.9 with a 1.6 tok/s prompt.
 
 ## 1 GiB expert cache pages (30B decode at 31 tok/s)
 Qwen3-30B-A3B full-GPU decode had dropped from about 73 to 31 tok/s on an idle machine (256 tokens, 23-token prompt). It was not a code regression: a6757b7, measured the same day, also ran at 31.5, and with the fix below it gives 64.7 against 68-70 for master.
@@ -302,7 +293,7 @@ Fix: 1 GiB pages, up to 16 of them (t0..t15, root SRVs raised from 6 to 18: 60 o
   | Qwen3-30B-A3B Q4_K_M | 331.4 / 316-334 | 67.32 (66.35-67.94) / 64.3-68.6 (one cold round of 37.7 left out), within noise |
   | Qwen3.5-35B-A3B Q4_K_M | 332.9 / 332.2 | 59.33 (58.77-59.70) / 58.10 (57.04-58.59), +2.1% |
   | Qwen4-35B-A3B Q4_K_M (spot check, default speculation) | 248.2 / 247.0 | 42.77 / 42.74 |
-- **Planner hit curves** (long-context.md 5.6): per-family curves and clustered layer misses. Default plan at 1K/8K/32K: Qwen3.5-35B-A3B's estimate from +13-16% to within 2%; Qwen3-30B-A3B +10/−11/−2% (before +14/−8/0), Qwen4 +16/+6/+1% (before +17/+6/+2), the 1K outliers being texts that route off the cache.
+- **Planner hit curves** ([`decisions.md`](decisions.md#expert-hit-rate-per-family-misses-clustered-by-layer)): per-family curves and clustered layer misses. Default plan at 1K/8K/32K: Qwen3.5-35B-A3B's estimate from +13-16% to within 2%; Qwen3-30B-A3B +10/−11/−2% (before +14/−8/0), Qwen4 +16/+6/+1% (before +17/+6/+2), the 1K outliers being texts that route off the cache.
 - **Qwen3.5 MTP.** Of the Qwen3.5 GGUFs checked, only ggml-org's 0.8B Q8_0 and bartowski's 9B keep the MTP layer (`nextn_predict_layers`, the `nextn` tensors); unsloth's 0.8B-35B and the 35B-A3B conversions (unsloth, ggml-org Q8_0) drop it. On the 9B one draft gains 7-23% (`on`) and auto 2-21%, so auto now speculates for Qwen3.5 on the GPU (design.md, Speculative decoding).
 - Not done: fewer route syncs (a layer's CPU misses need its routing before the next layer starts; the wait is mostly the GPU's own work up to the route), and Qwen4's remaining 8-10% at its measured hit rate.
 
@@ -368,97 +359,16 @@ Fix: 1 GiB pages, up to 16 of them (t0..t15, root SRVs raised from 6 to 18: 60 o
 Written on 2026-12-12 from the commits and the docs of the time; the commit hashes say where to look. `design.md` describes each feature as it is now.
 
 - **Tool calls and reasoning effort** (4d0609b, cfa7ed8, 745fdc7). The chat templates render tools and calls as each GGUF's Jinja does (Qwen3 JSON in `<tool_call>`, Qwen3.5 and Qwen4 as Qwen3-Coder XML), the server parses calls incrementally and forces the opening of a call for `tool_choice: required` or a named function. `--reasoning-effort` maps Qwen4's levels and turns thinking off for the others. `dllm run` shows reasoning, answer and calls apart.
-- **Options review** (`reviews/options-review.md`; 22f5a58, c4da108, 96e63f0, d95f97a, 82acdea). The flags became goals and limits (`--context auto|max|N`, `--device auto|cpu|gpu|gpu:N`, `--vram-limit`, `--ram-limit`), and the mechanism flags and tuning variables one table of debug keys (`--debug key=value`, `DLLM_DEBUG`, `dllm dev keys`). `--context auto` takes the largest context up to 32K that keeps the GPU layers and 90% of the decode estimate (c32bf5b counted attention's KV reads in the estimate, so the half-full context is planned); the GPU plan picks the prefill batch from 512, 256 and 128 the same way, within 2%. Calibration runs on first use, and the compute units come from a table of known adapters.
+- **Options review** (22f5a58, c4da108, 96e63f0, d95f97a, 82acdea). The flags became goals and limits (`--context auto|max|N`, `--device auto|cpu|gpu|gpu:N`, `--vram-limit`, `--ram-limit`), and the mechanism flags and tuning variables one table of debug keys (`--debug key=value`, `DLLM_DEBUG`, `dllm dev keys`). `--context auto` takes the largest context up to 32K that keeps the GPU layers and 90% of the decode estimate (c32bf5b counted attention's KV reads in the estimate, so the half-full context is planned); the GPU plan picks the prefill batch from 512, 256 and 128 the same way, within 2%. Calibration runs on first use, and the compute units come from a table of known adapters.
 - **Split models** (9fe1f41): a gguf-split model opens from any shard, and header-only models let the planner run on a file that is not on disk.
 - **Speculative decoding** (e7f9988, d19b067, 34a3258, 33e58bc, da630ac, bc4b3ca). First a CPU draft head over the MTP layer with one verify pass per step and exact rollback (the recurrent state's per-row speculation slots, 597ee79), then the head on the GPU with resident Q4_0 experts (294012e ran Q4_0 on the GPU for it) and uploaded verify misses, then `auto`, which measures speculative and plain steps per session and drafts from the whole vocabulary when the text needs it. Auto was turned on for Qwen4 on the GPU, then for Qwen3.5 GGUFs with an MTP layer on the GPU. The plan's speculative estimate (1.5 plain steps plus the draft per step) came last. The A/B tables are below under the moved measurement logs.
 - **Grouped attention** (c5668c7, 4d97ed6). `attn_group.hlsl` reads each K/V row once per GQA group in decode and prefill, dense and sparse: Qwen3 decode at 32K doubled. It prefills as fast as DirectML's MultiheadAttention on RDNA2, so DirectML attention now runs only for the shapes it does not cover (Qwen3-0.6B) and its reservation goes to the expert cache.
-- **Models: catalog, pull, recommend** (4dc674b, 2cda4ef, 2c6efd2, 1383fa8, 24da250, ea335e3; design in `research/gui-design.md` 4.3-4.5). `DirectLLM.Models`: a Hugging Face client, a resumable downloader that checks SHA-256, a catalog of GGUFs with reduced headers at pinned commits (and the mmproj of the models that take images), and a recommender that plans each entry on this PC. `dllm pull`, `dllm recommend`, and `-m` by catalog id or repository. Models already on the PC are found in the download folder, `--models-dir` and `DLLM_MODEL_PATH`.
+- **Models: catalog, pull, recommend** (4dc674b, 2cda4ef, 2c6efd2, 1383fa8, 24da250, ea335e3; design in `design-app.md` 4.3-4.5). `DirectLLM.Models`: a Hugging Face client, a resumable downloader that checks SHA-256, a catalog of GGUFs with reduced headers at pinned commits (and the mmproj of the models that take images), and a recommender that plans each entry on this PC. `dllm pull`, `dllm recommend`, and `-m` by catalog id or repository. Models already on the PC are found in the download folder, `--models-dir` and `DLLM_MODEL_PATH`.
 - **Structured output** (22db572). A JSON schema compiles into a byte-level grammar that constrains the sampler over a token trie; the mask is computed only when the model's own choice is refused. `response_format`, `GenerationOptions.Grammar` and `dllm run --json-schema`.
 - **Three server APIs** (d748558, c21500b, f6688a9). The OpenAI Responses API (`/v1/responses`, items, typed events, `previous_response_id` over a response store) and Anthropic's Messages API (`/v1/messages`, thinking and tool-use blocks, `count_tokens`, `x-api-key`) beside chat and text completions; then loading on demand (`IEngineSource`, `dllm serve --load-on-demand`), with `/health` and `/v1/models` that never load.
-- **Memory governor** (0bf0f16, b718b8e, 2e0013b, 7d7a172, 48e2d9c, 57a8b6a; `research/adaptive-memory.md`). Expert-cache pages that Windows moved to system memory are dropped at step boundaries (a read probe finds them), out of video memory at load backs off one step at a time, and memory is reported in `run`, `/stats` and `/health`. Then residency priorities below every other buffer, D3DKMT's demoted bytes split by priority class, growing back one page at a time after a quiet period with a dead band, the RAM arena committing only live slots and giving them back under RAM pressure, events, and the opt-in layer rebuild (`memory-rebuild=on`) that moves every session's state into a model with fewer or more GPU layers. Pressure test on Qwen3-30B with a second process taking 8 GiB: decode 39-25 tok/s under pressure and back to 60-68 after it left, where it had stayed at 20-23 without the governor.
-- **Quant types** (294012e, 5c78c87, 4d05194, 28e986d, b3e0acc; `research/next-models.md`). Q4_0 on the GPU (expert kernels; dense matrices converted to Q8_0 on upload), then Q2_K, Q3_K, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS and MXFP4 on the CPU (bit for bit against ggml's dequantization) and Q4_1, Q5_0, Q5_1 and all of those on the GPU (matvec, GEMM and expert kernels), checked against llama.cpp on llama-quantize mixes of Qwen3-0.6B and an MXFP4 requantization of the wide tiny Qwen4. A consistency test keeps the type lists of the CPU, the GPU and the shaders in agreement.
-- **Image input** (1ca8c32, bf8ce6a, 13ee016, ddbd78d, 6d2522d; `research/vision.md`). WIC decoding and mtmd's preprocessing, the Qwen3-VL vision encoder on the CPU (checked against llama-mtmd-cli), image embeddings spliced into Qwen3.5 and Qwen4 prompts at M-RoPE positions on both devices with the prefix cache keyed on the image, images in every server API, the encoder counted in the plan, then the encoder on the GPU: a 1024 x 1024 image in 0.6-0.8 s instead of 37-124 s.
-- **The desktop app** (26a1600 to 77ce07b, then f53cb44, 5b3dedc, 40d332f; `research/gui-design.md`, `app.md`). A WinUI 3 app built from the dotnet CLI on the Windows App SDK component packages (so the engine keeps its own DirectML.dll), on `DirectLLM.Hosting` (f8d9f8b: the engine host that loads on demand and shares one job queue between chat turns and the server). In order: the model menu and plan dialog with a status bar, the landing screen with recommendations and downloads, chat with streaming and reasoning effort, conversations, Markdown answers, settings and live status, finding the user's models and calibrating before recommending, images, the tray and start at sign-in, load progress, the catalog browser, Add from Hugging Face and notifications; then logs and crash records, CI and the unsigned MSIX, and test signing.
-- **Dense families** (380de00, ea335e3, 05dbaa4; `research/next-models.md`). Qwen2.5 (`qwen2`), Llama 3 (`llama`) and Granite 4.2 (`granite`) on Qwen3's dense blocks: q/k/v biases, interleaved RoPE with `rope_freqs` factors, a Q scale for `attention.scale`, the Llama 3 and GPT-2 pre-tokenizers, their chat templates and tool-call syntax, checked against llama.cpp on the CPU and the GPU.
-- **Tech-debt assessments 2 and 3** (`reviews/tech-debt-assessment-2.md`, `reviews/tech-debt-assessment-3.md`). The family seam (`IModelArchitecture`, the weight manifest, bodies and wrappers, dc09fde to 6c27e55), then the hosts (one chat pipeline and one `LoadSettings` in Hosting, 227c0cb and c8e631c; one `EngineHost`, 110c1a3), the engine's typed errors, cancellable loads and the split of `ModelBuilder`, `Session.Generate` and the large files, synthetic test models written by the tests, and the docs (an index, status blocks, the app guide, this history and the contributor pages).
-
-## Measurement logs moved from design.md (2026-12-12)
-`design.md` keeps one performance table, re-measured on 2026-12-12 with the tuning skill's rig (486-token prompt, 256 greedy tokens, median of 3 after a warm-up). The A/B logs and the table it replaced moved here, as written.
-
-### Speculation estimate against measured decode
-RX 6800, warm, 256 tokens, greedy, thinking off; tok/s, mean of 3 runs per mode:
-
-| Model (plan) | prompt | off | auto (acceptance) | est. plain / with speculation (range) |
-|---|---|---|---|---|
-| Qwen4-35B-A3B Q4_K_M (2989 slots, ctx 32K) | code | 42.6 | 44.6 (87%) | 40.3 / 42.7 (40.3-49.2) |
-| | English chat | 42.3 | 44.7 (67%) | |
-| Qwen3.5-9B Q4_K_M (bartowski, 2 runs) | code | 68.7 | 83.9 (91%) | 61.7 / 64.2 (61.7-73.9) |
-| | English chat | 68.7 | 72.9 (70-74%) | |
-
-Qwen4's speculative estimate is 4% under the measured auto speed on both prompts. On Qwen3.5-9B the plain estimate is 10% low, which carries over; at the measured acceptance the formula gives 82.2 tok/s for the code prompt (measured 83.9). Single runs of one mode varied by 10% between sessions (Qwen4 off: 39.6 in one, 43.8-44.4 in the next), and so did the gain (+10% then +2-4%).
-
-### Speculation depth (Qwen4-35B-A3B, before the vocabulary fallback)
-Greedy, 256 tokens after a short prompt, warm, RX 6800; another process loaded the machine during the A/B runs, so single runs vary by up to 30%; ratios are within one binary.
-
-A/B before the vocabulary fallback (base: the CPU draft head and CPU verify misses; mean of 2 alternating runs, tok/s; another process loaded the machine):
-
-  | prompt (k=1 acceptance) | off | k=1 | k=2 | k=3 | base k=1 / off |
-  |---|---|---|---|---|---|
-  | code (92%) | 36.5 | 44.8 | 40.2 | 31.0 | 36.7 / 31.6 |
-  | chat (74%) | 37.7 | 46.6 | 44.8 | 34.0 | 38.1 / 32.4 |
-  | Chinese (50%) | 41.8 | 39.9 | 39.8 | 30.5 | 35.3 / 30.4 |
-
-### Speculation auto against off and on
-A/B, Qwen4-35B-A3B, RX 6800, warm, 256 tokens, thinking off, greedy (temperature 0, no presence penalty) except the sampled row (the model card's non-thinking sampling, seed 7); mean of 3 alternating runs, tok/s, with the vocabulary fallback; the same binary for all modes:
-
-  | prompt | off | on (k=1) | auto | auto vs off / vs on | acceptance on / auto | plain steps in auto |
-  |---|---|---|---|---|---|---|
-  | code (Python + pytest) | 39.35 | 44.48 | 44.21 | +12.4% / -0.6% | 91% / 91% | 5 of 137 |
-  | English chat (travel plan) | 44.69 | 49.93 | 49.36 | +10.4% / -1.1% | 74% / 73% | 5 of 150 |
-  | Chinese prose | 54.54 | 60.21 | 58.73 | +7.7% / -2.5% | 61% / 59% | 5 of 163 |
-  | mixed (Chinese explanation of Python) | 40.59 | 45.82 | 44.88 | +10.6% / -2.1% | 84% / 83% | 8 of 144 |
-  | Chinese prose, sampled | 50.45 | 52.71 | 51.52 | +2.1% / -2.3% | 51% / 49% | 5 of 174 |
-
-  The same prompts on Qwen3.5 (greedy, mean of 2-3 alternating runs, tok/s; off / on / auto, acceptance in auto): bartowski's 9B Q4_K_M code 69.2 / 84.7 / 83.8 (90%), English chat 69.2 / 75.8 / 75.5 (75%), Chinese prose 69.1 / 73.9 / 70.3 (64%), mixed 69.4 / 82.0 / 80.6 (83%); the 0.8B Q8_0, dispatch-bound at 320 tok/s, 319.1 / 358.5 / 351.1 (88%), 320.6 / 326.9 / 322.2 (64%), 321.0 / 298.2 / 303.9 (51%: auto plain for 176 of 229 steps, 5% below `off` from the loaded head's upkeep), 322.0 / 355.8 / 346.5 (81%). Before, auto left Qwen3.5 plain.
-
-  Runs of one mode agree within 1% (the sampled row within 8%: its first run was slower in every mode). Auto trails `on` by its probes and its plain warm-up, and by a slightly different reply where plain steps compute CPU misses (59% against 61% acceptance on the Chinese prompt).
-
-### DirectML prefill attention against the grouped kernel
-Measured against the grouped kernel (RX 6800, `dllm dev ctxbench --points 2K,8K,16K,32K`, warm, average prefill tok/s from 0 to the point, own / DirectML; long-context.md 5.7): Qwen3-8B 687/667, 496/494, 359/350, 228/221; Qwen3-30B-A3B (expert slots pinned at 2800 in both) 348/336, 369/333, 305/252, 216/165; Qwen3.5-35B-A3B 382/371, 463/445, 443/422, 399/369; Qwen4-35B-A3B (DirectML covers only its dense window below 2051 keys) 326/318, 386/383, 395/394, 393/393. The reservation cost Qwen3.5-35B-A3B 195 expert slots at 32K (decode at 32K 49.6 → 47.2 tok/s), Qwen3-30B-A3B 104 at 8K and Qwen4 22; on Qwen3-8B it held 308 MiB at 8K and 1.2 GiB at 32K.
-
-### The performance table before 2026-12-12
-These are all the current numbers in one place. Machine: RX 6800 16 GB, Ryzen 7 5700X, 32 GB RAM, SATA SSD (562 MB/s), Release build. Numbers are tok/s unless noted. `history.md` has how each one was obtained and the numbers that came before them.
-
-| Model | Setup | Prefill | Decode | Conditions |
-|---|---|---|---|---|
-| Qwen3-8B Q4_K_M | all on GPU | ~520 | 73.2-74.2 (est. 75.1) | decode: 256 tokens, 23-token prompt, idle machine (browser and desktop holding about 1.5-2 GB of VRAM); prefill from the first README |
-| Qwen3-8B Q4_K_M | `hog-vram=12G` (about a 4 GB card): 16 layers + prefill stream | 411 | 9.7 (est. 10.9) | 474-token prompt, 128 tokens; `prefill-stream=off` (17 layers): 51 and 10.2 |
-| Qwen3-8B Q4_K_M | CPU only | 29 | 6.3 | 474-token prompt, 128 tokens |
-| Qwen3-0.6B, low-bit mixes | all on GPU / CPU only | - | Q4_K_M 282 / 67; Q2_K 263 / 83; Q3_K_M 278 / 65; Q4_1 305 / 63; Q5_1 286 / 56; IQ4_NL 255 / 67; IQ4_XS 247 / 63; IQ3_XXS 238 / 52; IQ3_M 240 / 45; IQ2_XXS 261 / 49; IQ2_XS 259 / 49; IQ2_M 232 / 38 | 128 tokens after an 8-token prompt, one run each (`dllm run --raw`); the GPU figures are dispatch-bound at this size |
-| Qwen3-30B-A3B Q4_K_M | default (VRAM expert cache, mmap) | 209-240 | 67.2-70.3 (est. 73.6); 54-61 | 256 tokens after a 23-token prompt, idle machine, 1 GiB expert pages (4 GiB pages: 31); second figure after a 903-token prompt on a shared machine |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=8G` (about an 8 GB card) | 173 | 41.0 (est. 38.3); 26-28 | same two conditions |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G` (experts on the CPU, 203 prefill-only VRAM slots) | 143 | 20.2 (est. 23.1) | 474-token prompt, 128 tokens; median of 3 on a shared machine (18.4 without the expert warmer) |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `--device gpu`, `expert-arena=8G` | 5.6 | 5.05 (est. 7.0) | 128-token prompt; 65 MiB SSD reads/token |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `--device gpu`, `expert-arena=4G` | 5.6 | 1.61 (est. 2.0) | 128-token prompt; 268 MiB SSD reads/token, SSD-bound |
-| Qwen3-30B-A3B Q4_K_M | `--device cpu`, `expert-arena=8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |
-| Qwen3-30B-A3B Q4_K_M | CPU only | 38-40 | 13.2-13.7 | 474-token prompt, 128 tokens |
-| Qwen3.5-35B-A3B Q4_K_M | default (VRAM expert cache of 6060 slots, mmap) | 117-152 | 46.0; 31-42 (est. 67) | first figure: 23-token prompt, 256 tokens, idle machine, 1 GiB expert pages (4 GiB pages: about 41); then 444-token prompt, 512 tokens, warm page cache; from a cold arena 13.8 / 38-41; before the Q5_K expert kernels (experts on the CPU): 7.7 / 4.8 |
-| Qwen4-35B-A3B Q4_K_M | default (VRAM expert cache of 3490 slots, mmap) | 224; 344-364 | 46.5-46.7; 40 | first figures: 884-token prompt (batch 256), then 4448- and 11120-token prompts (batch 512, QSA sparse past 2050); decode: 256 tokens after a 33-token prompt, warm page cache (cold: 10-32), then 64 tokens at 11K context |
-| Qwen4-35B-A3B Q4_K_M | the same, fused mixers and grouped sparse attention, A/B against the build before | 177; 310; 328 (before: 176; 284-294; 299-301) | 50.0-50.9 (before: 49.1-49.9) | 891-, 4349- and 10838-token prompts from the parity corpus (batch 256, 512, 512), alternating runs; sparse attention 3.7 s → 0.68 s of the 10838-token prompt (0.8 → 4.3 TFLOPS); decode: 256 tokens after a 39-token prompt, warm |
-| Qwen4-35B-A3B Q4_K_M | expert warmer (`HcStreamMeanRouterInput`), A/B against the build without it | | default (92% decode hits): 45.2 (before: 45.4-45.9); `hog-vram=5G` (78.5% hits): 34.8-35.1 (before: 34.4-34.8); `hog-vram=7G` (68%): 29.4-30.5 (before: 30.4); `experts=cpu`: 25.7-25.9 (before: 24.3-24.4) | 42-token prompt, 256 tokens, greedy, warm, alternating runs (first run of each set dropped: cold page cache); with the full FFN mixer as predictor: 44.2, 34.3 and 24.4. Qwen3-30B and Qwen3.5-35B unchanged (same warmed / used counts; 67.0 and 50.5 default, 21.0 and 26.9 with `experts=cpu`) |
-| Qwen3.5-0.8B Q8_0 | CPU only | 122-140 | 18-26 | 772-token prompt, 128 tokens, on a machine shared with another benchmark; llama-bench at the same time: pp474 172 ± 57, tg128 19 ± 7 |
-
-With the same 474-token prompt and 128 tokens, all on the GPU:
-- Qwen3-8B: 600 prefill, 74.2 decode.
-- Qwen3-30B-A3B: 185 prefill, 73 decode. With `hog-vram=8G`: 152 and 30.
-
-llama.cpp CPU, for comparison (llama-bench, 8 threads, pp474 / tg128):
-- Qwen3-8B: 51.7 / 6.8.
-- Qwen3-30B-A3B: 64.5 / 14.7.
-
-Kernel-level numbers (RX 6800):
-- **Matvec, cold.** Q8_0 467-499 GB/s, Q4_K 310-493 GB/s, Q6_K 300-493 GB/s and F16 315-482 GB/s across the 8B shapes. Peak is about 512 GB/s.
-- **Prefill GEMM.** About 10-12 TFLOPS fp32.
-- **Overheads.** A submit → fence → CPU wake round trip costs about 58 µs. CPU record cost is about 0.33 ms per 8B token.
-- **Transfers.** PCIe upload is 14.2 GB/s (GPU copy), and parallel memcpy from the page cache into staging about 9 GB/s.
-- **Correctness.** Top-1 agreement with llama.cpp is 98-100% and the mean KL 2-8e-3, the same order as llama.cpp with flash attention on vs off.
+- **Memory governor** (0bf0f16, b718b8e, 2e0013b, 7d7a172, 48e2d9c, 57a8b6a; `design-memory.md`). Expert-cache pages that Windows moved to system memory are dropped at step boundaries (a read probe finds them), out of video memory at load backs off one step at a time, and memory is reported in `run`, `/stats` and `/health`. Then residency priorities below every other buffer, D3DKMT's demoted bytes split by priority class, growing back one page at a time after a quiet period with a dead band, the RAM arena committing only live slots and giving them back under RAM pressure, events, and the opt-in layer rebuild (`memory-rebuild=on`) that moves every session's state into a model with fewer or more GPU layers. Pressure test on Qwen3-30B with a second process taking 8 GiB: decode 39-25 tok/s under pressure and back to 60-68 after it left, where it had stayed at 20-23 without the governor.
+- **Quant types** (294012e, 5c78c87, 4d05194, 28e986d, b3e0acc). Q4_0 on the GPU (expert kernels; dense matrices converted to Q8_0 on upload), then Q2_K, Q3_K, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS and MXFP4 on the CPU (bit for bit against ggml's dequantization) and Q4_1, Q5_0, Q5_1 and all of those on the GPU (matvec, GEMM and expert kernels), checked against llama.cpp on llama-quantize mixes of Qwen3-0.6B and an MXFP4 requantization of the wide tiny Qwen4. A consistency test keeps the type lists of the CPU, the GPU and the shaders in agreement.
+- **Image input** (1ca8c32, bf8ce6a, 13ee016, ddbd78d, 6d2522d; `model-reference.md`). WIC decoding and mtmd's preprocessing, the Qwen3-VL vision encoder on the CPU (checked against llama-mtmd-cli), image embeddings spliced into Qwen3.5 and Qwen4 prompts at M-RoPE positions on both devices with the prefix cache keyed on the image, images in every server API, the encoder counted in the plan, then the encoder on the GPU: a 1024 x 1024 image in 0.6-0.8 s instead of 37-124 s.
+- **The desktop app** (26a1600 to 77ce07b, then f53cb44, 5b3dedc, 40d332f; `design-app.md`, `app.md`). A WinUI 3 app built from the dotnet CLI on the Windows App SDK component packages (so the engine keeps its own DirectML.dll), on `DirectLLM.Hosting` (f8d9f8b: the engine host that loads on demand and shares one job queue between chat turns and the server). In order: the model menu and plan dialog with a status bar, the landing screen with recommendations and downloads, chat with streaming and reasoning effort, conversations, Markdown answers, settings and live status, finding the user's models and calibrating before recommending, images, the tray and start at sign-in, load progress, the catalog browser, Add from Hugging Face and notifications; then logs and crash records, CI and the unsigned MSIX, and test signing.
+- **Dense families** (380de00, ea335e3, 05dbaa4). Qwen2.5 (`qwen2`), Llama 3 (`llama`) and Granite 4.2 (`granite`) on Qwen3's dense blocks: q/k/v biases, interleaved RoPE with `rope_freqs` factors, a Q scale for `attention.scale`, the Llama 3 and GPT-2 pre-tokenizers, their chat templates and tool-call syntax, checked against llama.cpp on the CPU and the GPU.
+- **Tech-debt assessments 2 and 3** (2026-12-10 and 2026-12-11). The family seam (`IModelArchitecture`, the weight manifest, bodies and wrappers, dc09fde to 6c27e55), then the hosts (one chat pipeline and one `LoadSettings` in Hosting, 227c0cb and c8e631c; one `EngineHost`, 110c1a3), the engine's typed errors, cancellable loads and the split of `ModelBuilder`, `Session.Generate` and the large files, synthetic test models written by the tests, and the docs (an index, status blocks, the app guide, this history and the contributor pages).
