@@ -37,9 +37,9 @@
         </Grid.RowDefinitions>
 
         <!-- The transcript. -->
-        <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" ViewChanged="Scroller_ViewChanged">
+        <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" ViewChanged="Scroller_ViewChanged" SizeChanged="Scroller_SizeChanged">
             <ItemsControl x:Name="Transcript" ItemsSource="{x:Bind Chat.Messages}" Margin="32,8,32,16" MaxWidth="860"
-                          SizeChanged="Transcript_SizeChanged">
+                          HorizontalAlignment="Center" SizeChanged="Transcript_SizeChanged">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:MessageViewModel">
                         <Grid Margin="0,8">
