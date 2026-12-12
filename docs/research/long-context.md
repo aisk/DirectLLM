@@ -461,3 +461,17 @@ Measured (`dllm dev ctxbench --text docs --speculative off`, RX 6800, nothing el
 - Short chats are back at the 4096 plan's speed (within run-to-run noise), and decode degrades with the context as the estimates say: within 0-8% of the estimate at the measured hit rate at every point. Each growth past the spare released one 1 GiB page.
 - The first version kept every layer's old storage until the forward pass ended; during a growth the VRAM held old and new KV of all 40 layers, Windows moved buffers to system memory, and decode fell to 19-31 tok/s at 32K-127K (est. at measured hits 39-46). Waiting for each layer's old storage fixed it.
 - Prefill is faster than in 5.8 (320-396 against 258-278 tok/s), with about 1000 more slots until the context fills.
+
+### 5.10 Long prefill: the 16-minute needle and the expert uploads (2026-12-12)
+The 128K needle test (`Qwen4FindsTheNeedleAtTheAutoCeiling`) took 16 minutes in the `slow` chunk against 9.5 before. Alone it takes 6.8 minutes on the same build (406 s, prefill 331 tok/s): the chunk's other tests (8B and 9B parity, the CPU tests) ran beside it and took RAM, page cache and memory bandwidth from a model larger than RAM. KV growth was not the cause, as the main KV is reserved for a prompt's whole length before its first chunk. A profiled 127K ctxbench on master (281 tok/s, 470 s) found three costs:
+
+- The expert uploads: `moe.resolve` 242 s, of which the memcpy from the page cache 227 s (about 10 GB/s), and the route wait 95 s, the GPU idle during each layer's memcpy. The GEMMs now run in passes between the uploads (`design.md`, Pipelined passes; `history.md`, Pipelined MoE prefill).
+- The PLE table: Qwen4's n-gram rows are random 4 KiB reads from the 14 GB table, which the expert uploads keep evicting from the page cache: `ple.gather` 106 s, 0.8 ms a token on the SATA SSD. The next chunk's rows are now prefetched in the background (`PleTable.Prefetch`): 1.3 s.
+- The MTP head's KV grew chunk by chunk and took a fourth cache page, which the governor grew back and gave away again. It is now reserved with the prompt.
+
+| Qwen4-35B-A3B (decode 64, `--speculative off`) | 8K | 32K | 64K | 127K | Whole 127K prompt |
+|---|---|---|---|---|---|
+| master, prefill tok/s of the segment | 444-461 | 360 | 353 | 338 | 352 |
+| after | 487 | 502 | 481 | 437 | 410 |
+
+The needle test alone after: 377-408 s (prefill 335-356 tok/s), inside master's spread, while one 127K ctxbench call with speculation on prefills 411 tok/s. Why the test gains less is open. In the `slow` chunk it now takes 7.0 minutes (the whole chunk 14.1).
