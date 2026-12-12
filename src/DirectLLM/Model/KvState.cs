@@ -3,7 +3,7 @@ namespace DirectLLM.Model;
 /// <summary>One cache layer's session state in host memory, in a form both devices read and write: what
 /// <see cref="IKvLayer.Save"/> copies out of a layer and <see cref="IKvLayer.Load"/> copies into a new layer of the
 /// same shape on either device (a layer rebuild moves layers between the GPU and the CPU mid-session,
-/// docs/research/adaptive-memory.md phase 8). The CPU and GPU layers of each kind share their layouts, so the copy is
+/// docs/design-memory.md 5). The CPU and GPU layers of each kind share their layouts, so the copy is
 /// byte for byte; only the QSA indexer keys change type (fp16 here, as in VRAM; the CPU keeps them as fp32 holding
 /// fp16 values).</summary>
 public sealed class KvLayerState

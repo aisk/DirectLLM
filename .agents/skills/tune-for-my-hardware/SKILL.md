@@ -59,7 +59,7 @@ Done when each chosen model has a saved plan, and loading it leaves the machine 
 
 ### 4. Read what is known about this hardware
 
-Read `docs/hardware/`, if it exists yet, for files of the same vendor and generation, and the "Hardware" table of `docs/research/dml-opportunities.md`. Note which keys were already tried on this class and with what verdict, so the search spends its runs on what is unknown.
+Read `docs/hardware/`, if it exists yet, for files of the same vendor and generation, and the "Hardware" table of `docs/decisions.md`. Note which keys were already tried on this class and with what verdict, so the search spends its runs on what is unknown.
 
 Done when `log.md` lists the prior reports found (or "none") and what they settle.
 

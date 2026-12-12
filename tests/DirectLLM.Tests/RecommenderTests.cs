@@ -3,7 +3,7 @@ using DirectLLM.Runtime;
 
 namespace DirectLLM.Tests;
 
-/// <summary>The two picks of gui-design.md 4.3: the floor and comfort thresholds after the safety factor, disk
+/// <summary>The two picks of docs/design-app.md 4.3: the floor and comfort thresholds after the safety factor, disk
 /// reads, disk space, HDDs, the starter fallback, rough labels; and real plans from the catalog's headers on
 /// synthetic machines.</summary>
 public class RecommenderTests

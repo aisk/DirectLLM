@@ -79,7 +79,7 @@ public sealed record CatalogDocument
     [JsonPropertyName("entries")] public IReadOnlyList<CatalogEntry> Entries { get; init; } = [];
 }
 
-/// <summary>The models DirectLLM offers to download (docs/research/gui-design.md 4.4). The embedded
+/// <summary>The models DirectLLM offers to download (docs/design-app.md 4.4). The embedded
 /// <c>catalog.json</c> is used unless an override file exists and is valid (<c>%LOCALAPPDATA%\DirectLLM\catalog.json</c>,
 /// for manual updates and tests). Entries whose architecture this build does not run, or whose
 /// <c>minAppVersion</c> is newer than it, are left out, so the file can be updated ahead of the app.</summary>

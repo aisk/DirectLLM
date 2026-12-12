@@ -2,7 +2,7 @@ using DirectLLM.Runtime.Memory;
 
 namespace DirectLLM.Hosting;
 
-/// <summary>The memory figures the app's status bar shows (docs/research/gui-design.md 5): video memory from the
+/// <summary>The memory figures the app's status bar shows (docs/design-app.md 5): video memory from the
 /// loaded model's governor (DXGI usage and budget), RAM from the system. Without a loaded GPU model only RAM is
 /// known.</summary>
 public sealed record MemoryReading

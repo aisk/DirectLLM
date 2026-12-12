@@ -15,7 +15,7 @@ namespace DirectLLM.Models;
 /// The shared file is <see cref="DefaultConfigFile"/> (<see cref="ModelFoldersFile"/>): the app's Settings and
 /// <c>dllm folders</c> edit it. Everything sits under <c>%USERPROFILE%\DirectLLM</c>, not under AppData, whose new
 /// files a packaged app redirects into its package storage (so the CLI would not see them) and deletes on uninstall,
-/// and not under Documents, which is often synchronised to OneDrive (docs/research/gui-design.md 4.5).</summary>
+/// and not under Documents, which is often synchronised to OneDrive (docs/design-app.md 4.5).</summary>
 public sealed class ModelLocations
 {
     /// <summary>More folders that hold models, separated by ';' (like PATH).</summary>

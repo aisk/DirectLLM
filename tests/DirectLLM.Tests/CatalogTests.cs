@@ -152,7 +152,7 @@ public sealed class CatalogTests : IDisposable
         Assert.Equal("qwen3-0.6b-q8_0", c.Find("Qwen/Qwen3-0.6B-GGUF", null)?.Id);
     }
 
-    /// <summary>The open question of gui-design.md 4.4 (does a stored inventory plan like the file?), settled: the
+    /// <summary>The open question of docs/design-app.md 4.4 (does a stored inventory plan like the file?), settled: the
     /// catalog stores reduced headers, and the inventory and plan computed from one equal the real file's.</summary>
     [Trait("Category", "Model")]
     [SkippableTheory]

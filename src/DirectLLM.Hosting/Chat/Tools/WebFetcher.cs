@@ -9,7 +9,8 @@ namespace DirectLLM.Hosting.Chat.Tools;
 /// the model is told why.</summary>
 public sealed class FetchRefusedException(string message) : Exception(message);
 
-/// <summary>The read-only web fetch of the <c>fetch_url</c> tool (docs/research/tool-use.md 9.3): HTTP(S) GET only,
+/// <summary>The read-only web fetch of the <c>fetch_url</c> tool (docs/decisions.md, "fetch_url network rules"):
+/// HTTP(S) GET only,
 /// no cookies, no credentials, no proxy. The connection goes only to addresses checked after DNS resolution (a
 /// <see cref="SocketsHttpHandler.ConnectCallback"/>, so DNS rebinding cannot swap them), and redirects are followed by
 /// hand and checked again. Loopback, private, carrier-grade NAT, link-local, unique-local, multicast and reserved

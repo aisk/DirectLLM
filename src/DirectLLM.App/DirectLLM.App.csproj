@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The WinUI 3 app (docs/research/gui-design.md 7.1). Unpackaged by default, so `dotnet build` and `dotnet run`
+    The WinUI 3 app (docs/design-app.md 7.1). Unpackaged by default, so `dotnet build` and `dotnet run`
     need no package registration; the release build passes -p:WindowsPackageType=MSIX.
     The Windows App SDK is app-local (self-contained), so no runtime installer is needed.
   -->
@@ -29,7 +29,7 @@
   <!--
     The component packages instead of the Microsoft.WindowsAppSDK metapackage: the metapackage also pulls
     Microsoft.WindowsAppSDK.ML and .AI, which put their own DirectML.dll (and ONNX Runtime) in the output, where the
-    engine's DirectML.dll goes (docs/research/gui-design.md 7.1). The app uses none of ML, AI, Widgets or Search.
+    engine's DirectML.dll goes (docs/design-app.md 7.1). The app uses none of ML, AI, Widgets or Search.
   -->
   <ItemGroup>
     <!-- The tray icon: H.NotifyIcon's core package (a native popup menu). H.NotifyIcon.WinUI depends on the Windows

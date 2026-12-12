@@ -49,7 +49,7 @@ public static class AdapterDefaults
         // A blocking wait wakes up late (tens of microseconds or more), and the oldest frame is usually about to finish.
         FrameSpinMicroseconds: 500,
         LayersPerSubmit: 4,
-        // DirectML wins from ~1.3K keys at 256 rows and ~1.5K at 128 (dml-evaluation.md, section 4, 2026-12 sweep).
+        // DirectML wins from ~1.3K keys at 256 rows and ~1.5K at 128 (docs/decisions.md, "Thresholds", 2026-12 sweep).
         DmlAttentionMinKeys: 1536);
 
     private static AdapterRow Cu(string model, int units) => new(model) { ComputeUnits = units };

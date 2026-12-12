@@ -187,7 +187,8 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
 
     /// <summary>Qwen3.5-9B Q4_K_M (Q5_K matrices, separate attn_qkv / attn_gate, 32 value heads over 16 key
     /// heads). Slow: set DLLM_SLOW_TESTS=1. The top-1 bound is lower than Qwen3-8B's: the CPU path agrees with
-    /// llama.cpp on the same 127 positions only to about the same degree (see docs/research/qwen35.md).</summary>
+    /// llama.cpp on the same 127 positions only to about the same degree (see docs/model-reference.md, "Qwen3.5 parity
+    /// against llama.cpp").</summary>
     [Trait("Category", "Slow")]
     [SkippableTheory]
     [InlineData(-1)]

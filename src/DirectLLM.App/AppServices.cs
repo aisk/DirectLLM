@@ -9,7 +9,7 @@ using Microsoft.UI.Dispatching;
 
 namespace DirectLLM.App;
 
-/// <summary>The app's objects, built once per process (docs/research/gui-design.md 7.4: no DI container): the engine
+/// <summary>The app's objects, built once per process (docs/design-app.md 7.4: no DI container): the engine
 /// host, the server, the stores and the view models. The main window and the tray icon are two views of them; the
 /// window may not exist (a tray-only start) or be created later.</summary>
 public sealed class AppServices : IAsyncDisposable

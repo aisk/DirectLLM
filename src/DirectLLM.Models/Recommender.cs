@@ -5,7 +5,7 @@ using DirectLLM.Runtime;
 
 namespace DirectLLM.Models;
 
-/// <summary>How a plan places the model (docs/research/gui-design.md 4.1).</summary>
+/// <summary>How a plan places the model (docs/design-app.md 4.1).</summary>
 public enum FitKind
 {
     /// <summary>Every layer and expert on the GPU.</summary>
@@ -180,7 +180,7 @@ public sealed record Recommendation
 }
 
 /// <summary>Plans every catalog entry on this machine with the real solver (from the header each entry carries, no
-/// file and no network) and picks two (docs/research/gui-design.md 4.3).
+/// file and no network) and picks two (docs/design-app.md 4.3).
 ///
 /// The planner's decode estimate is known to be off (no attention term), so thresholds apply to the estimate times
 /// <see cref="SafetyFactor"/>; the numbers shown are the plain estimates, marked as estimates, and as rough when the

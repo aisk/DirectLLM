@@ -4,7 +4,7 @@ using Windows.ApplicationModel;
 
 namespace DirectLLM.App.Platform;
 
-/// <summary>Start at sign-in (docs/research/gui-design.md 8.6): the packaged app's <c>windows.startupTask</c>
+/// <summary>Start at sign-in (docs/design-app.md 8.6): the packaged app's <c>windows.startupTask</c>
 /// (declared disabled in Package.appxmanifest, enabled only when the user ticks the box). The unpackaged development
 /// build has no startup task and registers nothing.</summary>
 public static class StartupRegistration

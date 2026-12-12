@@ -7,7 +7,7 @@ namespace DirectLLM.Hosting;
 /// <summary>The facts of <c>dllm plan</c> as data: the model, the hardware and the placement plan, read from one
 /// <see cref="PlanReport"/>. <c>dllm plan</c> prints <see cref="Lines"/>; the app's plan dialog shows the rows
 /// (<see cref="Device"/>, <see cref="Placement"/>, <see cref="Vram"/> and the rest). Both come from here so they
-/// cannot drift (docs/research/gui-design.md 3.5).</summary>
+/// cannot drift (docs/design-app.md 3.5).</summary>
 public sealed record PlanSummary
 {
     /// <summary>The file name without its extension (the model id).</summary>

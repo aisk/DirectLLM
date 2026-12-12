@@ -21,7 +21,7 @@ public enum TrayAction
     Quit,
 }
 
-/// <summary>One line of the tray menu (docs/research/gui-design.md 6.1). A null <see cref="Text"/> is a separator.</summary>
+/// <summary>One line of the tray menu (docs/design-app.md 6.1). A null <see cref="Text"/> is a separator.</summary>
 public sealed record TrayItem(string? Text, TrayAction Action = TrayAction.None, string? Path = null, bool Enabled = true,
     bool? Checked = null)
 {
@@ -38,7 +38,7 @@ public enum TrayIconState
     Error,
 }
 
-/// <summary>The tray icon and its menu (docs/research/gui-design.md 6): the model and server state, Open, Load now or
+/// <summary>The tray icon and its menu (docs/design-app.md 6): the model and server state, Open, Load now or
 /// Unload, Start or Stop server, Copy endpoint and API key, the models on this PC (up to 5), Start at sign-in and
 /// Quit. The menu is rebuilt whenever the shell or the server changes; the app turns it into the native menu.</summary>
 public sealed class TrayViewModel
@@ -132,7 +132,7 @@ public sealed class TrayViewModel
     }
 
     /// <summary>Whether closing the window hides it to the tray (and the app keeps running) instead of quitting:
-    /// "keep running in the tray" is on and the server listens or a download runs (gui-design.md 6.2).</summary>
+    /// "keep running in the tray" is on and the server listens or a download runs (docs/design-app.md 6.2).</summary>
     public bool HidesOnClose(bool downloading) => _shell.Settings.KeepInTray && (_server.IsRunning || downloading);
 
     /// <summary>True the first time the window is hidden to the tray (the app then says it is still running).</summary>

@@ -6,7 +6,7 @@ using DirectLLM.Hosting;
 
 namespace DirectLLM.App.ViewModels;
 
-/// <summary>The server as the tray and the settings page show it (docs/research/gui-design.md 6): start and stop,
+/// <summary>The server as the tray and the settings page show it (docs/design-app.md 6): start and stop,
 /// the endpoint, the API key. The server binds to 127.0.0.1 only; the key is optional and kept encrypted.</summary>
 public sealed partial class ServerViewModel : ObservableObject
 {

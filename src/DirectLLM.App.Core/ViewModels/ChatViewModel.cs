@@ -200,7 +200,7 @@ public sealed record EffortChoice(ReasoningEffort Effort, string Label)
     public override string ToString() => Label;
 }
 
-/// <summary>A conversation (docs/research/gui-design.md 3.3): the transcript, the input box, Send, Stop and
+/// <summary>A conversation (docs/design-app.md 3.3): the transcript, the input box, Send, Stop and
 /// Regenerate. A turn goes through the host's queue and loads the model in use when needed; the answer streams in
 /// batches of about 30 ms.</summary>
 public sealed partial class ChatViewModel : ObservableObject

@@ -6,8 +6,8 @@ namespace DirectLLM.Runtime.Memory;
 /// cache could not absorb) or to more (memory came back).</summary>
 public sealed record RebuildRequest(bool More, string Reason);
 
-/// <summary>Decides when the engine rebuilds its model with another number of GPU layers (docs/research/adaptive-
-/// memory.md phase 8). Owned by the engine, so its state outlives the models it rebuilds; fed by the governor's
+/// <summary>Decides when the engine rebuilds its model with another number of GPU layers (docs/design-memory.md
+/// 5). Owned by the engine, so its state outlives the models it rebuilds; fed by the governor's
 /// samples on the forward thread (<see cref="OnSample"/>), it only raises a request (<see cref="Pending"/>). The
 /// engine acts on it where a session starts a turn, after planning against the memory free then and checking
 /// <see cref="MemoryPolicy.RebuildRefusal"/>.

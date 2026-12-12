@@ -10,7 +10,7 @@ using DirectLLM.Runtime;
 
 namespace DirectLLM.App.ViewModels;
 
-/// <summary>The settings page (docs/research/gui-design.md 3.7): the model options (<see cref="LoadSettings"/>: context,
+/// <summary>The settings page (docs/design-app.md 3.7): the model options (<see cref="LoadSettings"/>: context,
 /// VRAM and RAM limits, device, CPU threads, speculative decoding and debug keys, as dllm's flags,
 /// applied at the next load), the models (download folder, model folders, Hugging Face endpoint and token,
 /// calibration), the server (port, API key, endpoint) and startup. Folder and key changes are saved at once; the text

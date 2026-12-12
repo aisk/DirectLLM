@@ -2,11 +2,11 @@ namespace DirectLLM.Gpu;
 
 /// <summary>Finds where a buffer physically lives by timing a GPU read of it (probe_read.hlsl): VRAM reads at
 /// hundreds of GB/s, a buffer Windows demoted to system memory is read over PCIe at about 10-25 GB/s. No Windows API
-/// reports placement per buffer (docs/research/adaptive-memory.md 2.2), so this is the per-buffer answer.
+/// reports placement per buffer (docs/design-memory.md 2.2), so this is the per-buffer answer.
 ///
 /// Each range is read in two windows of <see cref="WindowBytes"/> (its start and its end, so a partly placed
 /// buffer shows too), once per round in one submission, and the median of the rounds is kept: another process's GPU
-/// work can stretch a dispatch, and a timestamp region can come out short (docs/spike-results.md). The windows
+/// work can stretch a dispatch, and a timestamp region can come out short (docs/decisions.md, "Timing"). The windows
 /// move each round, so the 128 MiB last-level cache of the RX 6800 does not serve a repeat.</summary>
 public sealed class ResidencyProbe : IDisposable
 {

@@ -4,7 +4,7 @@ using System.Reflection;
 namespace DirectLLM.App.Tests;
 
 /// <summary>Starts the built app with <c>--smoke</c>: it shows the main window, runs a layout pass and exits 0, or
-/// non-zero on an unhandled exception or a binding failure (docs/research/gui-design.md, test strategy). Skips when
+/// non-zero on an unhandled exception or a binding failure (docs/design-app.md, test strategy). Skips when
 /// the app is not built (the solution build builds it) or the session has no desktop.</summary>
 public class SmokeLaunchTests
 {

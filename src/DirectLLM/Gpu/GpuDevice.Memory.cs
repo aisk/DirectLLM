@@ -32,7 +32,7 @@ public sealed unsafe partial class GpuDevice
 
     /// <summary>DXGI's view of this process's video memory: budget and usage of the local (VRAM) and non-local
     /// (system memory) segment groups. All zero on adapters that do not report. Usage is accounting: a buffer Windows
-    /// demoted to system memory may still count as local (docs/research/adaptive-memory.md 2.1).</summary>
+    /// demoted to system memory may still count as local (docs/design-memory.md 2.1).</summary>
     public VideoMemoryInfo QueryVideoMemory()
     {
         if (_adapter3 is null)

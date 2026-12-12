@@ -7,7 +7,7 @@ namespace DirectLLM.Runtime.Memory;
 /// of all processes together (<c>GPU Adapter Memory</c>) and of this process (<c>GPU Process Memory</c>).
 ///
 /// Microsoft names the adapter-wide figure the accurate one; the per-process counters of other processes over-count
-/// memory they share (docs/research/adaptive-memory.md 2.3), so only our own process's are read. A collection takes a
+/// memory they share (docs/design-memory.md 2.3), so only our own process's are read. A collection takes a
 /// few milliseconds and the counters refresh about once a second, so a background timer collects them every
 /// <see cref="Period"/> and readers get the last values without waiting (open risk 8 of the design).</summary>
 internal sealed class PdhGpuCounters : IDisposable

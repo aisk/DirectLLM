@@ -7,7 +7,7 @@ using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
 
-/// <summary>The layer rebuild (docs/research/adaptive-memory.md phase 8) on small models: a session's KV, recurrent
+/// <summary>The layer rebuild (docs/design-memory.md 5) on small models: a session's KV, recurrent
 /// state, checkpoints, token log and draft-head cache survive a rebuild bit for bit when the layers stay where they
 /// were, follow layers that move to the CPU, and the memory-rebuild policy rebuilds at a turn boundary only, with
 /// fewer layers under scripted pressure and with all of them once it is gone. The loads and rebuilds plan against

@@ -113,7 +113,7 @@ public sealed partial class CatalogRowViewModel : ObservableObject
     private void Go() => _owner.Go(this);
 }
 
-/// <summary>The catalog browser (docs/research/gui-design.md 4.1, "Browse all models"): every catalog entry with its
+/// <summary>The catalog browser (docs/design-app.md 4.1, "Browse all models"): every catalog entry with its
 /// estimated speed and fit on this PC and whether it is on this PC, filtered by family and size; entries that do not
 /// run at a usable speed here are listed only with "Everything". Download starts the download in the landing
 /// screen's list (the dialog stays open); Use closes the dialog and goes through the plan dialog.</summary>

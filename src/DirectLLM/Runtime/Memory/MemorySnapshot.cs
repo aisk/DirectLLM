@@ -1,6 +1,6 @@
 namespace DirectLLM.Runtime.Memory;
 
-/// <summary>One reading of the memory signals (docs/research/adaptive-memory.md 2.2 and 2.4). A null field is a
+/// <summary>One reading of the memory signals (docs/design-memory.md 2.2 and 2.4). A null field is a
 /// signal this machine or probe does not provide.</summary>
 public readonly record struct MemorySnapshot
 {

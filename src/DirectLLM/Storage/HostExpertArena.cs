@@ -16,7 +16,7 @@ namespace DirectLLM.Storage;
 /// stamp given, so a prefetch never evicts what the current step uses or just loaded on demand.</item>
 /// <item>Elastic: the address range of every slot is reserved once, and only the live slots [0, <see cref="LiveSlots"/>)
 /// are committed. <see cref="Shrink"/> retires slots from the high end (free or ready and unpinned ones only) and
-/// decommits them; <see cref="Grow"/> commits them again (the memory governor, docs/research/adaptive-memory.md 4.6).</item>
+/// decommits them; <see cref="Grow"/> commits them again (the memory governor, docs/design-memory.md 4.6).</item>
 /// </list>
 /// Thread safe (one lock): reader threads publish while the forward thread pins.</summary>
 public sealed unsafe class HostExpertArena : IDisposable
