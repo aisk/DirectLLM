@@ -30,9 +30,14 @@ public sealed unsafe class GpuMoeShared : IDisposable
         TilesOffset = (ulong)pairs * 4;
         OrderOffset = TilesOffset + (ulong)MaxTiles * 12;
         ulong maxSlot = 0;
-        for (int i = 0; i < gpuLayers; i++)
+        // The MTP layers' experts (resident, uploaded through the same staging) count too: a file may store them
+        // wider than the trunk's (Q8_0 against Q4_K-Q6_K).
+        for (int i = 0; i < c.BlockCount; i++)
         {
-            maxSlot = Math.Max(maxSlot, ExpertSlotLayout.Of(file, i, c).SlotBytes);
+            if (i < gpuLayers || (i >= c.LayerCount && file.FindTensor($"blk.{i}.ffn_gate_exps.weight") is not null))
+            {
+                maxSlot = Math.Max(maxSlot, ExpertSlotLayout.Of(file, i, c).SlotBytes);
+            }
         }
         MaxSlotBytes = maxSlot;
         Compute = new CpuExpertCompute(cpu);
