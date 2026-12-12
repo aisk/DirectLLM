@@ -14,6 +14,7 @@ DirectLLM は、C# で書かれた Windows 向けのローカル LLM 推論エ�
 |---|---|
 | **モデル** | Qwen3 の密モデルと MoE（`qwen3`、`qwen3moe`）、Qwen3.5 の密モデルと MoE（`qwen35`、`qwen35moe`：Gated DeltaNet ハイブリッド）、Qwen4 MoE（`qwen4exp`：hyper-connections、QSA スパースアテンション、n-gram 埋め込み）、密モデルの Qwen2.5（`qwen2`）、Llama 3（`llama`）、Granite 4.2（`granite`） |
 | **量子化形式** | CPU と GPU：F32、F16、BF16、Q8_0、Q4_0、Q4_1、Q5_0、Q5_1、K 系（Q2_K～Q6_K）、IQ 系（IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS、IQ3_S、IQ4_NL、IQ4_XS）、MXFP4 |
+| **LoRA アダプター** | llama.cpp 形式の GGUF LoRA アダプターを実行時に適用（GPU・CPU 両対応。密な行列、MoE のエキスパート、埋め込みのいずれにも対応し、複数の同時適用も可能）：`--lora FILE`、`--lora-scaled FILE:SCALE`、またはデスクトップアプリの設定 |
 | **画像入力** | Qwen3.5 と Qwen4（モデル用の mmproj GGUF が必要。Qwen3-VL 視覚エンコーダーを GPU または CPU で実行）：`dllm run --image`、対話中の `/image`、デスクトップアプリ、サーバーの全 API の画像パーツ |
 | **投機的デコード** | モデル自身の MTP 層が続くトークンを下書きし、1 回の計算でまとめて検証します（Qwen4 と、MTP 層を残した Qwen3.5 の GGUF）。既定では Qwen4 は GPU でも CPU でも、Qwen3.5 は GPU 上で有効になり、通常のデコードより速いと実測できる間だけ働きます |
 | **長いコンテキスト** | `--context auto` は、GPU に載る層を減らさず、コンテキストが満杯でも 4K 時の 75% 以上のデコード速度を保てる範囲で、モデルの学習時の長さ（上限 128K）までコンテキストを広げます。16 GB のカードでは密な Qwen3 で 8K-16K、Qwen3.5-35B-A3B で 64K、Qwen4-35B-A3B で 128K です。KV キャッシュは会話が伸びるにつれてエキスパートキャッシュから VRAM を取り戻しながら増えるので、短い会話は 4K のときの速度のままです。`max` ならモデルの学習時の長さまで使えます |

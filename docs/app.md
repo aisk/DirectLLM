@@ -111,6 +111,7 @@ Open **Settings** at the bottom left. Change fields, then **Save** (folder chang
 | | Device | `auto`, `cpu`, `gpu`, or `gpu:N` for graphics adapter N |
 | | CPU threads | Threads for the parts that run on the CPU; empty for the physical cores |
 | | Speculative decoding | `auto`, `on` or `off`: the model drafts a few tokens ahead with its own prediction layer, where it has one (auto: while it is faster) |
+| | LoRA adapter | A LoRA adapter (llama.cpp's GGUF adapter format) made for the model, picked with Choose… and applied at the scale beside it (1: as trained), as `--lora-scaled FILE:SCALE` does; Clear removes it. An adapter for another model fails the load with a message naming it |
 | | Debug keys | `key=value`, separated by commas, for troubleshooting when asked; `dllm dev keys` lists them. Leave empty |
 | Models | Download folder, Model folders | See [Where models are kept](#where-models-are-kept) |
 | | Hugging Face endpoint | A mirror URL, if huggingface.co is slow or blocked where you are |

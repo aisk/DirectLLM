@@ -213,6 +213,8 @@ The options say what to run and within what limits; `LoadSettings` (`DirectLLM.H
 | `--debug key=value` | Force a mechanism the planner or the calibration chooses (repeatable; see [Debug keys](#debug-keys)). |
 | `--mmproj FILE\|none` | The vision projector (an mmproj GGUF of the model, e.g. `mmproj-Qwen3.5-0.8B-Q8_0.gguf`) for image input. Default: the one `mmproj*.gguf` beside the model whose projection fits it; `none` loads none. Qwen3.5 and Qwen4 only. The encoder runs on the GPU when the model's first layer does and its weights and the activations of the largest image fit in VRAM, else on the CPU (host memory); the plan's `vision encoder:` line says which and why. |
 | `--image-min-tokens N`, `--image-max-tokens N` | Tokens per image (default 256 and 2116): an image is resized, keeping its aspect, to a multiple of 32 pixels whose 32 x 32 tiles number between the two. More tokens read small text better and cost prefill time. |
+| `--lora FILE` | A LoRA adapter in llama.cpp's GGUF format, applied at run time at scale 1 (as llama.cpp's `--lora`). Repeatable, or comma-separated; several adapters add up. Each targeted matrix adds scale · alpha / rank · B (A x), with `adapter.lora.alpha` from the file (without one: the scale as it is). An adapter made for another architecture or base model (a tensor the model lacks, other shapes) fails the load with an `error:` line naming the file and tensor. The plan counts its pairs (`LoRA N MiB` with the VRAM). |
+| `--lora-scaled FILE:SCALE` | The same with a scale, e.g. `adapter.gguf:0.5` or `D:\models\adapter.gguf:1.8` (the scale follows the last colon). Scale 0 checks the adapter and leaves it out. |
 
 **Run and serve.**
 
