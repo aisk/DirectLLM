@@ -33,7 +33,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
   - **DXGI 显存预算。** 引擎按系统给出的显存预算做规划，监听预算变更通知，并把专家缓存的驻留优先级设得比其他缓冲区低，因此其他应用占用显存时会收缩缓存，它们退出后再扩回来。借助 `SetVideoMemoryReservation` 还可以向系统预留显存。
   - **DirectStorage。** 从 NVMe 直接读到显存，并由 GPU 解压。模型大到内存放不下时，正好用来流式加载专家。
   - **统一内存。** 核显（Intel、AMD APU、骁龙）和 CPU 共用内存，用 CPU 可见的 D3D12 堆就能做到零拷贝运行。
-  - **新版 Shader Model。** Wave intrinsics（已在使用）；SM 6.8 的 work graphs 可以让 MoE 路由完全留在 GPU 上，省去与 CPU 之间的往返；SM 6.9 的 cooperative vectors 可以用上新显卡里的矩阵单元。
+  - **新版 Shader Model。** Wave intrinsics（已在使用）；SM 6.8 的 work graphs 可以让 MoE 路由完全留在 GPU 上，省去与 CPU 之间的往返；Shader Model 6.10 的 LinAlg 矩阵运算（2026 年 4 月起预览）可以用上新显卡里的矩阵单元。
   - **面向 NPU 的 DirectML / Windows ML。** 在 Copilot+ PC 上，可以把一部分计算交给 NPU。
   - **系统集成。** 任务管理器能按进程显示 GPU 占用。借助硬件加速 GPU 调度和进程优先级，推理可以和桌面、游戏友好地共享 GPU。共享资源和 PIX 性能分析也和普通 D3D12 应用一样可用。
 
@@ -47,7 +47,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 - **投机解码。** MTP 层在 GPU 或 CPU 上起草后续 token，主干模型一次批量验证；草稿被拒时，KV 缓存和循环状态都能精确回滚，无需重新计算。
 - **正确性。** logits 与 llama.cpp 逐一比对（`dllm dev parity` 和测试套件）。
 
-详细设计见 [`docs/design.md`](docs/design.md)，各项取舍背后的考虑见 [`docs/history.md`](docs/history.md)。
+详细设计见 [`docs/design.md`](docs/design.md)，主要取舍背后的实测依据见 [`docs/decisions.md`](docs/decisions.md)。
 
 ### 各层级的速度
 
@@ -134,7 +134,7 @@ Windows 应用会随其他项目一起构建，用 `dotnet run --project src/Dir
 - [`docs/app.md`](docs/app.md)：桌面应用的使用指南：首次运行、获取模型、对话、设置、服务器与托盘、日志和故障排除。
 - [`docs/reference.md`](docs/reference.md)：构建与测试、所有 CLI 命令和选项、环境变量、HTTP 接口、桌面应用、库 API 以及源码结构。
 - [`docs/design.md`](docs/design.md)：架构、规划器、GPU kernel、MoE 缓存、实测性能和已知限制。
-- [`docs/README.md`](docs/README.md)：全部文档的索引，包括 Qwen3.5 和 Qwen4 的研究笔记以及评审记录。
+- [`docs/README.md`](docs/README.md)：全部文档的索引，包括贡献指南、决策记录、路线图和项目历史。
 
 ## 贡献性能数据
 
@@ -142,7 +142,7 @@ Windows 应用会随其他项目一起构建，用 `dotnet run --project src/Dir
 
 ## 现状与限制
 
-- 目前只支持 Qwen 系列架构（Qwen3、Qwen3.5、Qwen4）。
+- 只支持上面列出的架构；Qwen2.5、Llama 3 和 Granite 4.2 只支持稠密模型。
 - 不支持 IQ1_S、IQ1_M、TQ1_0、TQ2_0 和 NVFP4，使用这些类型的文件无法加载。
 - 一个引擎可以有多个会话，但同一时间只跑一次前向计算；服务端一次只处理一个请求。
 - 图像输入仅限 Qwen3.5 和 Qwen4，不支持视频和音频。

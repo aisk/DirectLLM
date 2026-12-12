@@ -384,7 +384,7 @@ print(r.choices[0].finish_reason, r.choices[0].message.tool_calls)
 ```
 
 ## Desktop app
-`DirectLLM.App` is the WinUI 3 app (design: [`research/gui-design.md`](research/gui-design.md)). It builds with the solution, from the dotnet CLI alone: no Visual Studio, no workload, no `-p:Platform`. The project fixes `x64` and `win-x64` itself, so `dotnet build -c Release` at the root builds it, XAML compiler included.
+`DirectLLM.App` is the WinUI 3 app (design: [`design-app.md`](design-app.md)). It builds with the solution, from the dotnet CLI alone: no Visual Studio, no workload, no `-p:Platform`. The project fixes `x64` and `win-x64` itself, so `dotnet build -c Release` at the root builds it, XAML compiler included.
 
 ```
 dotnet build -c Release
@@ -492,4 +492,4 @@ Structured output: `new GenerationOptions { Grammar = Grammar.FromJsonSchema(sch
 - `tools/GpuBench`: the kernel benchmark.
 - `tools/CpuBench`: the CPU decode benchmark (DRAM bandwidth, a one-token MoE layer, dense layer matvecs).
 - `tests/DirectLLM.Tests`: engine tests (`TestSupport`: shared helpers); `tests/DirectLLM.Server.Tests`: the server; `tests/DirectLLM.Cli.Tests`: `dllm`'s parsing and commands; `tests/DirectLLM.App.Tests`: the app's view models and stores.
-- `docs/`: design, project history, research notes, spike results and reviews (index in [`README.md`](README.md)).
+- `docs/`: user guides, design, contributor guides, decisions, roadmap and history (index in [`README.md`](README.md)).
