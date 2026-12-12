@@ -1,6 +1,6 @@
 # Adding a model architecture
 
-How to make DirectLLM load a new `general.architecture`. The dense families Qwen2.5, Llama 3 and Granite 4.2 were added this way in one commit (380de00), on top of Qwen3's blocks. Read [`design.md`](design.md) first: [the block seam](design.md#the-block-seam-and-placement), [the weight manifest](design.md#planner-and-calibration) and [the chat pipeline](design.md#chat-pipeline). [`research/next-models.md`](research/next-models.md) ranks the next families by how much they change.
+How to make DirectLLM load a new `general.architecture`. The dense families Qwen2.5, Llama 3 and Granite 4.2 were added this way in one commit (380de00), on top of Qwen3's blocks. Read [`design.md`](design.md) first: [the block seam](design.md#the-block-seam-and-placement), [the weight manifest](design.md#planner-and-calibration) and [the chat pipeline](design.md#chat-pipeline). [`model-reference.md`](model-reference.md) has the math and GGUF layouts of the supported families, and [`roadmap.md`](roadmap.md#models) ranks the next families by how much they change.
 
 ## What a family is
 

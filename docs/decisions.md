@@ -1,0 +1,445 @@
+# Decisions
+
+The main technical decisions, why they were taken, and the measurements that still justify them. Each entry says what
+would change it. [`design.md`](design.md) describes how the result works; [`history.md`](history.md) has the order in
+which things happened; open work is in [`roadmap.md`](roadmap.md).
+
+**GPU and DirectML**
+
+- [D3D12 compute with own kernels; DirectML optional](#d3d12-compute-with-own-kernels-directml-optional)
+- [Decode matvec: GGUF blocks in VRAM, several rows per thread](#decode-matvec-gguf-blocks-in-vram-several-rows-per-thread)
+- [Uploads and weights in system memory](#uploads-and-weights-in-system-memory)
+- [Submission granularity and TDR](#submission-granularity-and-tdr)
+- [Timing: many iterations per timestamp region](#timing-many-iterations-per-timestamp-region)
+- [DirectML for linear layers: not used](#directml-for-linear-layers-not-used)
+- [DirectML prefill attention: only where the grouped kernel does not cover the shape](#directml-prefill-attention-only-where-the-grouped-kernel-does-not-cover-the-shape)
+- [DirectML: version, limits and pitfalls](#directml-version-limits-and-pitfalls)
+- [Matrix units: DirectML metacommands until LinAlg ships](#matrix-units-directml-metacommands-until-linalg-ships)
+
+**Engine, hosts and the app**
+
+- [Load options are goals and limits](#load-options-are-goals-and-limits)
+- [Context size from the decode estimate](#context-size-from-the-decode-estimate)
+- [Attention in the decode estimate](#attention-in-the-decode-estimate)
+- [Decode attention reads each K/V row once per GQA group](#decode-attention-reads-each-kv-row-once-per-gqa-group)
+- [Expert hit rate per family, misses clustered by layer](#expert-hit-rate-per-family-misses-clustered-by-layer)
+- [KV cache grows on demand](#kv-cache-grows-on-demand)
+- [Qwen4 decode past 2K follows the expert cache](#qwen4-decode-past-2k-follows-the-expert-cache)
+- [Long prefill of Qwen4](#long-prefill-of-qwen4)
+- [Long-context correctness checks](#long-context-correctness-checks)
+- [No sparse attention for dense models; YaRN and context shift last](#no-sparse-attention-for-dense-models-yarn-and-context-shift-last)
+- [Speculative decoding: auto by default, depth 1](#speculative-decoding-auto-by-default-depth-1)
+- [Prefill batch chosen by the planner](#prefill-batch-chosen-by-the-planner)
+- [The app's tools: a chat bot, not an agent](#the-apps-tools-a-chat-bot-not-an-agent)
+- [Prior art from strata and ds4](#prior-art-from-strata-and-ds4)
+
+# GPU and DirectML
+
+Unless a line says otherwise, measurements in this part come from the dev machine: RX 6800 16 GB (RDNA2, 60 CU, 128 MiB Infinity Cache, about 512 GB/s, 16.2 fp32 TFLOPS), Ryzen 7 5700X, 32 GB RAM, PCIe 4.0, Windows 11, DirectML.dll 1.15.2. "Spike" means the phase 0 GPU spike (`tools/GpuSpike`, 2026-12-09); "evaluation" means the DirectML evaluation of 2026-12-09 (`tools/GpuBench`). Every GPU result in both was checked against a scalar C# reference with fp64 accumulation: own kernels within 4e-6 relative, DirectML fp16 graphs about 1e-3.
+
+## D3D12 compute with own kernels; DirectML optional
+**Decision.** The engine runs its own HLSL compute shaders on one D3D12 device and uses DirectML only for operators where it measurably wins, behind the same kernel interface and with the own kernel as fallback. The design and its reasons are in [design.md](design.md#why-d3d12-compute-with-directml-optional).
+
+**Why.** DirectML compiles per fixed shape, cannot express the K-quant block layouts, and has no fused int8 dequantization. Decode is a bandwidth-bound batch-1 matvec over a KV length that changes every token, which is the opposite of what DirectML is built for.
+
+**Evidence** (spike, RX 6800):
+- Fused-dequant matvecs reach about 490 GB/s on Q8_0 (96% of peak) and about 410 GB/s on Q4_K (80%), cold, on 12288x4096.
+- At prefill size (M=512) the own Q4_K GEMM matches or beats DirectML's fp16 GEMM while reading 4-bit weights (next sections).
+- A mixed command list (own GEMM, DirectML GEMM, own GEMM in one submission) works and gives bit-identical own results, so DirectML can be used per operator.
+- Shader compile: 43-310 ms per kernel uncached, 0.8 ms from the disk cache (dxcompiler 1.9). Hence runtime DXC with a disk cache.
+
+**What would change it.** A GPU whose matrix units only DirectML can reach (see [Matrix units](#matrix-units-directml-metacommands-until-linalg-ships)), measured per adapter by the rules in [What the GpuBench numbers decide](#what-the-gpubench-numbers-decide).
+
+## Decode matvec: GGUF blocks in VRAM, several rows per thread
+**Decision.** Weights stay in their GGUF block layout in VRAM (no repack, including the 34-byte Q8_0 and 210-byte Q6_K blocks). Each thread accumulates several rows so every activation load is reused; reductions go through groupshared memory, not wave intrinsics. Per-type shapes are picked by row length (`GpuKernels.MatVecShape`), not per device.
+
+**Evidence** (spike, cold = rotating over at least 384 MiB of weight copies so the Infinity Cache cannot hold them; GB/s):
+
+| variant | Q8_0 GGUF 12288x4096 | Q8_0 repacked | Q4_K 12288x4096 | Q4_K 151936x1024 |
+|---|---|---|---|---|
+| one thread per row | 327 | 33 | 241 | 189 |
+| 64 threads per row, 1 row | 413 | 403 | 221 | 165 |
+| 64 threads per row, 4 rows | 486 | 302 | 406 | 223 |
+| 32 threads per row, 4 rows, 4 row groups | 446 | 188 | 409 | 379 |
+
+- Rows per thread is the lever: Q4_K with one row per thread tops out at about 220 GB/s (bound by activation loads and ALU).
+- `WaveActiveSum` and the groupshared tree are within noise everywhere, so the tree is used (no wave-size dependence).
+- Aligned dword loads with 16-bit funnel shifts read the GGUF Q8_0 blocks as fast as a 4-byte-aligned repacked layout, and more robustly across variants.
+- Short rows (Q4_K with n_in=1024: 16 units of 64 values) need fewer threads per row.
+- The Infinity Cache gives 1.1-1.2 TB/s when the same weights are re-read, which is why every matvec benchmark runs cold. The launch floor is about 25-40 µs for a 4096x4096 matvec with its barrier.
+
+Current matvec rates are in [design.md](design.md#performance-measured).
+
+**What would change it.** Another GPU vendor or wave width where the RDNA2-tuned shapes underperform (measured with `GpuBench matvec`).
+
+## Uploads and weights in system memory
+**Decision.** One staging type: a custom heap buffer (write-combined, L0, UAV-capable, `GpuBufferKind.HostVisible`), filled in chunks while the GPU copies the previous chunk. A decode matvec may read host-resident weights in place; prefill GEMMs copy them into VRAM first. Streaming weights over PCIe is a capacity fallback, not a speed path.
+
+**Evidence** (spike, RX 6800, PCIe 4.0):
+- Custom heap and UPLOAD heap are equally fast: 16-17 GB/s CPU memcpy into write-combined memory, 14.2 GB/s GPU copy; done back to back, 7.4-7.6 GB/s.
+- Readback: 13.9 GB/s GPU copy, 15.3 GB/s CPU.
+- A Q4_K 12288x4096 matvec reading weights from the custom heap: 13.9 GB/s; copy into a VRAM window plus matvec: 13.8 GB/s. Both are the PCIe limit, about 30x slower than VRAM.
+- A GEMM reading weights from system memory re-reads them per tile: 4x slower than copying first (measured in NaiveDiffusion on the same machine). `Evict`/`MakeResident` paging ran at about 1 GB/s there.
+
+**What would change it.** A UMA device (integrated GPU), where host and device memory are the same.
+
+## Submission granularity and TDR
+**Decision.** Submit per layer in prefill and every few layers in decode, so each submission stays far below the Windows TDR limit (about 2 s) and the desktop stays responsive. Details in [design.md](design.md#device-and-submission).
+
+**Evidence** (spike, RX 6800): the longest single dispatch was 5.7 ms (Q4_K GEMM, M=512, N=4096, K=12288); one Qwen3-8B layer of a 512-token prefill is about 7 GEMMs, about 30 ms; matvecs take 25-400 µs. No TDR, device removal or hang occurred in any spike run, including with the debug layer. Long attention passes are sliced by a work budget (`AttentionWorkBudget`) for the same reason.
+
+**What would change it.** A much slower GPU (an integrated one) where a layer approaches the TDR limit: the budget and the per-layer split would have to shrink.
+
+## Timing: many iterations per timestamp region
+**Decision.** A GPU timestamp region is trusted only to within one dispatch. Benchmarks time many iterations per region; per-layer profiles treat region times as plus or minus one dispatch, or time several layers per region. Probes that read timestamps (`ResidencyProbe`) take the median of several rounds.
+
+**Evidence** (spike, RX 6800, timestamp frequency 100 MHz): regions are bracketed by global UAV barriers (`GpuDevice.Time`), yet a region can come out one dispatch short: a lone 0.42 ms M=64 GEMM read as 0.006 ms, while the wall-clock slope confirmed 0.42 ms per dispatch. A one-thread "fence" dispatch before the timestamp and resolving the queries in a separate submission did not fix it. With many iterations the error is at most 1/iterations. Other GPU work on the machine can also stretch a region.
+
+**What would change it.** A driver on which a single-dispatch region reads correctly; re-check with `GpuBench` sections that time one dispatch against the wall clock.
+
+## DirectML for linear layers: not used
+**Decision.** Every linear layer (matvec and GEMM, every supported weight type, dense and MoE) runs on the own fused-dequant kernels. DirectML GEMM stays in the benchmarks only (`DmlGemm` in `tools/GpuSpike`, `DmlLinear` in `tools/GpuBench`).
+
+**Why.**
+- DirectML's only weight quantization is Dequantize. Zero points must be of the quantized type, so an fp16 zero point (Q4_K's `- dmin*m`) is refused (E_INVALIDARG): Q4_K, Q5_K and Q6_K cannot be expressed directly.
+- int8 Dequantize is not fused: the graph writes the fp16 weights into a temporary (N x K x 2 bytes) at about 24 GB/s.
+- An fp16 weight copy costs 3.6x the VRAM of Q4_K, against the engine's first goal.
+- There is no gather-GEMM, so routed experts would each be a dispatch with their own binding; the own kernels run all (token, expert) pairs in one dispatch.
+- The integer matmul operators (`MATRIX_MULTIPLY_INTEGER`, `QUANTIZED_LINEAR_MATRIX_MULTIPLY`, `MATRIX_MULTIPLY_INTEGER_TO_FLOAT`) take per-tensor or per-row scales and int8 activations, not GGUF's per-block scales.
+
+**Evidence, decode** (evaluation, 2026-12-09, RX 6800, µs per call, cold, fp32 activations with the casts included):
+
+| shape (8B) | own Q8_0 | DML int8 | own Q4_K | DML uint4 (Q4_0) | own F16 | DML F16 |
+|---|---|---|---|---|---|---|
+| q/o 4096x4096 | 38.2 | 712.3 | 25.4 | 29.0 | 76.2 | 70.9 |
+| gate/up 12288x4096 | 109.2 | 2120.5 | 63.2 | 64.2 | 208.5 | 203.1 |
+| down 4096x12288 | 110.0 | 2121.4 | 69.5 | 62.7 | 227.5 | 204.7 |
+
+- Q8_0 through DirectML is 15-20x slower. uint4 with a zero point is fused for small M (no temporary, 250-500 GB/s) and ties own Q4_K within ±15% at the same bytes. F16 ties within ±10% (DirectML ahead on Qwen3-30B-A3B q/o, 37.5 against 52.7 µs, where the own F16 shape is weak at K=2048).
+- CPU record cost of a 4096x4096 matvec: own dispatch 0.86 µs, DirectML bind + record 7.1 µs (about 1 ms per Qwen3-8B token over 252 matvecs).
+
+**Evidence, prefill** (spike and evaluation, RX 6800):
+- Spike, Q4_K weights against DirectML fp16 GEMM on the same values (ms): M=512 4096x4096 1.86 vs 1.92; M=512 12288x4096 4.54 (11.4 TFLOPS) vs 5.31 (9.7); M=64 4096x4096 0.43 vs 0.27 (DirectML's one clear win, small M and small N). `AllowHalfPrecisionComputation` changed nothing: no fp16-rate path or metacommand on this driver.
+- Evaluation at M=512: the own GEMM ties or beats DirectML for every format (DirectML F16 0-50% slower, uint4 8-20% slower, int8 1.3-2.7x slower).
+- At M=128 DirectML F16 was 1.7-3.3x faster wherever n_out ≤ 1536 (k/v, Qwen3-0.6B o/down, the 30B expert gate+up). That was the own GEMM under-filling 60 CUs with a fixed 64x128 tile; choosing the tile by thread-group count plus split-K (`GpuKernels.ChooseGemmTile`, `gemm_reduce.hlsl`) closed it: 8B Q4_K at M=128, k/v 0.44 → 0.13 ms (DirectML F16: 0.143), q/o 0.69 → 0.40, down 1.8 → 1.1 (`GpuBench gemmtune`, 2026-12-09).
+- The int8 GEMMs on `dot4add_i8packed` (2026-12-12) reach 14-22 TOPS at M=512, further ahead of DirectML's 8-10 TFLOPS fp16 ([design.md](design.md#performance-measured)).
+
+**What would change it.** A driver whose GEMM or "INT4 Dequantize + GEMM fusion" metacommand runs on matrix units, shown by the metacommand A/B and worth at least 1.3x on GEMM at M ≥ 256 (see the decision rules below). Q4_K could then go through an exact two-GEMM form: `y = Σ_b s_b (q_b · x_b) − Σ_b m_b (Σ x_b)`, uint4 Dequantize with block scales fused into the GEMM plus a correction GEMM of the per-block sums of X with the min matrix (1/32 of the main GEMM), from a repack of the same bits; scales rounded to fp16 (about 1e-3). Q5_K and Q6_K have no 4-bit container and stay own either way.
+
+## DirectML prefill attention: only where the grouped kernel does not cover the shape
+**Decision.** `dml-attention=auto` (the default) plans DirectML MultiheadAttention1 for long causal prefill only for head layouts the grouped kernel `attn_group.hlsl` does not cover (GQA groups other than 4 or 8, or head dims other than 128 and 256; among the test models Qwen3-0.6B, groups of 2), and only from VRAM the plan leaves over. Elsewhere the own grouped kernel runs and the VRAM goes to the expert cache. `--debug dml-attention=on` forces DirectML; `HardwareInfo.DmlAttentionBeatsGroupedKernel` (false on the RX 6800) is where a per-adapter calibration would turn it back on. The mechanics (shape buckets, padded keys, binding sets, VRAM rule, failure handling) are in [design.md](design.md#directml-prefill-attention).
+
+It used to be on for every model: DirectML beat the per-head split-K kernel by about 2.5x from 2K keys (Qwen3-8B prefill +11% at 2K, +43% at 4K, +68% at 8K, 2026-12-09) until the grouped kernel, which reads each K/V row once per GQA group, tied or beat it (2026-12-10).
+
+### Against the per-head kernel
+This comparison still decides the shapes the grouped kernel does not cover, which run the per-head `attn.hlsl`.
+
+Evaluation, 2026-12-09, RX 6800, Qwen3-8B heads (32 q / 8 kv x 128), 256 query rows, ms per pass, own per-head kernel / DirectML MHA1:
+
+| keys | 256 | 512 | 768 | 1024 | 1280 | 1792 | 2048 | 4096 | 8192 |
+|---|---|---|---|---|---|---|---|---|---|
+| own / DML | 0.62 / 0.98 | 1.87 / 2.73 | 3.08 / 2.31 | 4.35 / 6.62 | 5.94 / 3.66 | 8.67 / 4.99 | 10.03 / 3.74 | 20.61 / 8.08 | 42.04 / 16.74 |
+
+- DirectML is slower below about 1.3K keys (1.5-2x below 1K, and a slow per-shape algorithm at 1024 keys) and about 2.5x faster from 2K: the per-head kernel runs at about 0.8 TFLOPS, DirectML at about 2 TFLOPS while computing the whole masked rectangle. Decode attention stays own at every length.
+- Qwen3-0.6B (16/8 heads) and Qwen3-30B-A3B (32/4) scale the same way: 512 rows at 1536 keys, 10.0 / 17.0 ms own against 3.7 / 8.0 ms DirectML. On 2026-12-10 Qwen3-0.6B's per-head prefill was still 3.4x slower than DirectML at 32K.
+- Parity at `-c 4096` (Qwen3-8B against llama-perplexity, 4094 positions): own 95.24% top-1, KL mean 5.32e-3; DirectML 95.24%, 5.32e-3. DirectML rounds Q to fp16 in every pass.
+
+### Thresholds
+Sweep of rows x keys (evaluation, `GpuBench dmlsweep`, 2026-12-09, RX 6800, 8B heads, ms per pass, own per-head kernel / DirectML):
+
+| rows | 1024 | 1536 | 2048 | 3072 | 4096 | 8192 keys |
+|---|---|---|---|---|---|---|
+| 32 | 1.05 / 1.55 | 1.75 / 2.44 | 2.14 / 2.11 | 2.30 / 2.64 | 4.09 / 4.56 | 6.04 / 18.68 |
+| 64 | 4.95 / 15.67 | 3.94 / 12.12 | 7.06 / 4.92 | 4.02 / 2.33 | 5.39 / 3.39 | 10.86 / 6.57 |
+| 128 | 2.48 / 3.68 | 4.05 / 4.87 | 5.33 / 3.45 | 7.97 / 4.31 | 11.01 / 5.73 | 21.30 / 11.06 |
+| 256 | 4.38 / 5.67 | 7.37 / 5.28 | 10.15 / 3.84 | 15.42 / 5.50 | 20.72 / 8.03 | 42.32 / 17.51 |
+
+From this: no DirectML below 64 query rows; 64-row passes only from about 3K keys; the smallest key bucket is 2048 (1024-1792 keys hit slow algorithms); the default minimum is 1536 keys (`DmlAttentionMinKeys`, from about 1.3K at 256 rows and 1.5K at 128); rows are powers of two up to 256, since per row a 256-row pass is 20% faster than a 128-row pass at 8K keys. These constants are fitted to one card and one DirectML version.
+
+### Against the grouped kernel
+`dllm dev ctxbench --points 2K,8K,16K,32K`, 2026-12-10, RX 6800, warm, average prefill tok/s from 0 to the point, own grouped kernel / DirectML:
+
+| model | 2K | 8K | 16K | 32K |
+|---|---|---|---|---|
+| Qwen3-8B | 687 / 667 | 496 / 494 | 359 / 350 | 228 / 221 |
+| Qwen3-30B-A3B (expert slots pinned at 2800) | 348 / 336 | 369 / 333 | 305 / 252 | 216 / 165 |
+| Qwen3.5-35B-A3B | 382 / 371 | 463 / 445 | 443 / 422 | 399 / 369 |
+| Qwen4-35B-A3B (DirectML only on the dense window below 2051 keys) | 326 / 318 | 386 / 383 | 395 / 394 | 393 / 393 |
+
+The reservation also costs: on Qwen3-8B 308 MiB at 8K and 1.2 GiB at 32K; 195 expert slots on Qwen3.5-35B-A3B at 32K (decode at 32K 49.6 → 47.2 tok/s), 104 on Qwen3-30B-A3B at 8K, 22 on Qwen4. The engine's Cast → MHA1 → Cast graph needs about a third of the bare operator's temporary (300 against 940 MiB at 256 x 8192, 8B heads). Long sparse prefill (Qwen4 QSA past 2050 keys) never uses DirectML: MHA1 would compute the whole masked rectangle, while the sparse kernel reads at most 2051 keys per token.
+
+**What would change it.** A per-adapter calibration showing DirectML faster than the grouped kernel (likely only on GPUs with matrix units); a grouped kernel for groups of 2, which would remove the remaining use on the RX 6800.
+
+## DirectML: version, limits and pitfalls
+**Decision.** The engine ships DirectML.dll 1.15.2 from the Microsoft.AI.DirectML package (the build Vortice.DirectML bundles), creates the DirectML device optionally (`DirectMLOptional`: no DirectML.dll or too low a feature level leaves the device without it), and treats DirectML as frozen.
+
+**Facts** (checked 2026-12-10 against Microsoft's documentation):
+- DirectML is in sustained engineering: "DirectML continues to be supported, but new feature development has moved to Windows ML". 1.15.x with feature level 6.4 is the end of the line; the latest release is 1.15.4, redistributable only. No FP8 type, no RotaryEmbedding, no gather-GEMM will arrive.
+- On the RX 6800 (2026-12-09) `HighestFeatureLevel` is 6.4. MultiheadAttention1, Dequantize, Quantize, MeanVarianceNormalization2 and the int4 / uint4 types are feature level 6.3 (1.15.0); its notes list an "(LLM) INT4 Dequantize + GEMM fusion metacommand" and "(LLM) Multihead Attention fusion".
+- Metacommands are on by default; `DML_EXECUTION_FLAG_DISABLE_META_COMMANDS` turns them off, which makes an A/B possible. `ID3D12Device5::EnumerateMetaCommands` lists a driver's metacommands.
+
+**Pitfalls found** (evaluation 2026-12-09 on the RX 6800 unless noted):
+- **Binding tables are written on the CPU.** `IDMLBindingTable.Bind*` writes descriptors immediately and the GPU reads them at execution: rebinding one table per layer before the previous layer ran silently gave wrong results (0.17% top-1 in the first prototype). Each distinct binding needs its own set; shared temporaries are rebound only after a flush.
+- **Signed int4 with scale-only Dequantize fused into GEMM is wrong for M ≤ 16** (negative nibbles come out as `nib - 24`); uint4 with zero point 8 (Q4_0's encoding) is correct at every M. `GpuBench dmlint4` reproduces it.
+- **Per-shape algorithms.** Time is not monotonic in the key count (1024 keys slower than 2048). Compile plus initialize costs 6-50 ms per shape in isolation, about 1 ms when recorded into the open command list (an 8K prompt's 13 shapes: 1.83 s → 150 ms).
+- **Padded keys are multiplied.** A masked score becomes a finite filter value (-10000), so NaN or Inf in a padded K or V row poisons every output row; padded KV slots are zeroed first.
+- **Mixed command lists.** DirectML sets its own descriptor heap (harmless: own kernels use root descriptors only) and the compute root signature and PSO must be set again afterwards (`InvalidateComputeState`). Buffers DirectML touches must be in UNORDERED_ACCESS, with a UAV barrier before consumers.
+- **Buffers below 4 GiB.** One D3D12 buffer must stay below 4 GiB (`GpuDevice.CreateBuffer` refuses larger), and allocations rounded up to near 4 GiB removed the device in NaiveDiffusion (same machine).
+- From NaiveDiffusion's DirectML stack (same machine, notes not re-checked after 2026-12-11), relevant if more DirectML operators are adopted: a graph input that no node reads removes the device at the first dispatch; tensors need 16-byte alignment and DirectML rounds sizes to 4 bytes (zero the padding); an fp16 GEMM with a constant weight keeps a hidden second copy unless rows % 64 == 0; AMD's fp16 MVN2 has a first-dispatch rounding quirk; a failed binding-table `Reset` is not checked unless `.CheckError()` is called; the DXGI budget shrinks under memory pressure (15.2 → 13.4 GiB measured), and demand paging in the middle of a dispatch caused TDRs, so the whole set is made resident before a submit.
+- **Vortice.DirectML gaps** (2026-12-09): no managed descriptions for `MatrixMultiplyIntegerToFloat`, `Quantize`, `ActivationHardSwish`, `Resample2/3`, `Fold/Unfold`, `QuantizedLinearAveragePooling`; `BufferTensorDescription.CalculateMinimumImpliedSize` returns 0 for Int4/Uint4 (compute `ceil(n/2)` yourself). Nothing in the engine needs them.
+- **Vortice.Direct3D12 wart** (spike): `SetComputeRoot32BitConstants<T>(index, ReadOnlySpan<T>, destOffset)` treats `destOffset` as bytes while the other overloads take dwords; the engine calls the pointer overload.
+
+**What would change it.** DirectML 1.15.4 brings bug fixes only; adopting it means updating the bundled DLL and re-running the evaluation and `dmlint4`.
+
+## Matrix units: DirectML metacommands until LinAlg ships
+**Decision.** On GPUs with matrix units the own HLSL cannot use them before Shader Model 6.10; DirectML can, through driver metacommands. So DirectML stays in the engine as the bridge for compute-bound prefill operators (attention, possibly GEMM for weights it expresses exactly), chosen per adapter by measurement. Decode has no candidate on any hardware: it is bound by memory bandwidth and dispatch latency.
+
+**Facts** (checked 2026-12-10):
+- Shader Model 6.9 went retail in February 2026 (Agility SDK 1.619, DXC 1.9.2602.16) without cooperative vectors; they were folded into the D3D12 LinAlg API of Shader Model 6.10.
+- D3D12 LinAlg is in preview since April 2026 (Agility SDK 1.720.1-preview, DXC 1.10.2605.2, `D3D12EnableExperimentalFeatures`, developer mode). HLSL `dx::linalg::Matrix` with `Thread` (matrix-vector), `Wave` and `ThreadGroup` scopes; component types F16, F32 and `F8_E4M3FN`. Drivers: AMD RX 9000 through a developer preview driver, NVIDIA on request, Intel planned, WARP for correctness.
+- LinAlg works in compute shaders, so a GEMM can dequantize a Q4_K tile into an fp16 matrix and multiply it on the matrix unit with the 4-bit weights as the only copy. It is also the only Windows path to FP8 weights. It cannot ship while it needs a preview driver, and the RX 6800 has no matrix unit (only WARP can run it here).
+
+### Hardware
+| Hardware | Matrix unit | What the own HLSL uses | What DirectML may add | Known |
+|---|---|---|---|---|
+| RX 6800 (RDNA2, dev machine) | none | all of it: about 512 GB/s, 10-12 TFLOPS fp32 GEMM, 14-22 TOPS int8 GEMM | nothing for GEMM (measured, 2026-12-09); MHA won by algorithm, not hardware, and the grouped kernel ties it (2026-12-10) | measured: own kernels everywhere, DirectML attention only for groups of 2 |
+| RDNA3 (RX 7000), RDNA4 (RX 9000) | WMMA (fp16, bf16) | shader ALUs only | metacommands if the driver runs GEMM / MHA on WMMA | unmeasured; LinAlg preview driver exists for RX 9000 |
+| NVIDIA RTX | tensor cores | shader ALUs only | GEMM metacommands are the usual route to tensor cores from D3D12 | unmeasured |
+| Intel Arc (Alchemist, Battlemage), Xe iGPUs | XMX | shader ALUs only | the feature level 6.3 notes mention Intel's "GemmWave" and Arc metacommand fixes | unmeasured; integrated GPUs are UMA and bandwidth-bound |
+
+Consequences:
+- The own kernels' tuning is RDNA2-specific: GEMM tiles from the compute unit count (`AdapterDefaults`, 60 by default), 64-wide waves, `MatVecShape` per type. On another vendor they may be far from their best, while DirectML's operators carry each vendor's tuning.
+- A matrix unit helps only compute-bound work: prefill GEMM and prefill attention.
+- Taking GEMM through DirectML costs the weight format: fp16 is 3.6x the VRAM of Q4_K. It is acceptable only where it reads the same bits (uint4 and the two-GEMM Q4_K form) or where VRAM is spare.
+
+### What the GpuBench numbers decide
+The `GpuBench` DirectML sections (`dmlinfo`, `dmllinear`, `dmlint4`, `dmlmha`, `dmlsweep`, `dmlrecord`) and `gemmtune` measure own against DirectML per operator, shape and format on one adapter. Their numbers decide:
+- **An operator class moves to DirectML on an adapter** only when it is at least 15% faster end to end (prefill tok/s on a real model, not only the microbenchmark), with unchanged llama.cpp parity. The margin pays for the dependency, the VRAM reservation and the first-use compile.
+- **GEMM through DirectML** is considered only at ≥ 1.3x over the own GEMM at M ≥ 256, with a metacommand shown to be in use (the timing changes with `DISABLE_META_COMMANDS`).
+- **A DirectML cell counts only with an error at the fp16 level** (2e-3 relative against an fp64 reference) or better; this caught the signed-int4 bug.
+- **Weights are never duplicated in VRAM** for DirectML unless the plan has the VRAM to spare after layers, output head and expert cache (the rule DirectML attention follows).
+- **Every DirectML path keeps its own kernel as fallback** (one warning, then own).
+- **Attention:** `dmlsweep` gives the crossover per row count (minimum keys, or "never"). If DirectML beats the grouped kernel on that adapter, `HardwareInfo.DmlAttentionBeatsGroupedKernel` and `DmlAttentionMinKeys` (`dml-attention-min-keys`, an `AdapterDefaults` row) are what change; otherwise the defaults stand.
+- **`gemmtune`** decides the GEMM tile and split per shape, and with it whether the compute unit count in `AdapterDefaults` is right for the adapter.
+
+Method, as in the evaluation: weights rotated over at least 512 MiB of copies; the median of 5 timed regions of many back-to-back calls (see [Timing](#timing-many-iterations-per-timestamp-region)); own and DirectML alternated; casts included (the engine's activations are fp32); compile time, temporary bytes and CPU record cost noted.
+
+### Reproduce
+```
+dotnet run -c Release --project tools/GpuSpike -- [--quick] [--only hog,upload,matvec,stream,gemm] [--adapter N] [--out file.md]
+dotnet run -c Release --project tools/GpuBench -- matvec gemm [--m 512] [--types Q4_K,Q6_K]
+dotnet run -c Release --project tools/GpuBench -- gemmtune --ms 16,64,128,512,2048 --models 8B --types Q4_K
+dotnet run -c Release --project tools/GpuBench -- dmlinfo dmllinear dmlmha dmlrecord --fp16io
+dotnet run -c Release --project tools/GpuBench -- dmllinear --ms 1,128,512 --models 8B --all   # also int8 + zero point, elementwise, int4
+dotnet run -c Release --project tools/GpuBench -- dmlint4                                       # signed int4 bug
+dotnet run -c Release --project tools/GpuBench -- dmlmha --models 8B --attn "256,0;256,1792;256,7936"
+dotnet run -c Release --project tools/GpuBench -- dmlsweep --rows 64,128,256 --keys 1024,2048,4096,8192 --models 8B
+dllm dev ctxbench -m <model> --points 2K,8K,16K,32K [--debug dml-attention=on]                  # end to end
+BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench -- gemm --m 128    # fixed GEMM tile
+```
+
+# Engine, hosts and the app
+
+Unless a section says otherwise, measurements ran on the dev machine: RX 6800 16 GB, Ryzen 7 5700X, 32 GB RAM, SATA SSD (562 MB/s), Windows 11, Release build, one model loaded at a time.
+
+## Load options are goals and limits
+**Decision (2026-12-10).** A user option states a goal or a limit; the planner and the calibration choose the mechanisms. The load options are `--context`, `--device`, `--vram-limit`, `--ram-limit`, `--threads` and `--speculative` ([reference.md](reference.md#options)). Every mechanism (GPU layers, VRAM hog, expert mode and slots, miss policies, expert source and arena, DirectML attention, prefill stream and batch, submission, profiling, the governor) is a debug key in one table, set by `--debug key=value` or `DLLM_DEBUG` ([reference.md](reference.md#debug-keys)), so a feature adds a key, not a flag.
+
+**Why.** Before, five commands each printed 13 device options in llama.cpp's spellings (`-ngl`, `-b`, `-c 4096`), twelve of which overrode a choice the planner already made, and debug tools (`--hog`, `--ram-budget`, `--show-top`) sat beside `--model`. A user could not say "use at most 6 GB of VRAM": the nearest option, `--hog`, really allocated what it withheld. Flags and environment variables were two lists that had drifted (`DLLM_DML_ATTENTION` beat the command line; everywhere else the flag won).
+
+**Limits.**
+- `--vram-limit SIZE`: the plan takes the smaller of the limit and what is free; the memory governor only shrinks below the plan, so the limit holds while running. It occupies nothing; `--debug hog-vram` stays for measurements, because only physical occupation reproduces Windows' demotion.
+- `--ram-limit SIZE`: RAM the planner counts on for weights read on the host. MoE experts that do not fit under it go through a RAM arena sized from what it leaves; for the dense weights of CPU layers it is a planning input and a plan note, not a cap, because the page cache belongs to the OS.
+- A limit is reproducible, a reserve ("leave X free") follows the machine; they combine as min(limit, free − reserve). Limits came first; reserves were left to the adaptive-memory work, which replaced the fixed 512 MiB with the physically free bound and a margin of max(512 MiB, 5% of the card) ([design.md](design.md#planner-and-calibration)). No option sets a reserve; `HardwareInfo.VramReserve` serves the layer rebuild.
+
+Also decided: `--device gpu:N` replaces `--backend` and `--adapter`; the token limit is unlimited by default; calibration runs on first use of a configuration (about 3 s). `--prefer decode|prompt` and `--sessions N` on `serve` were considered and not added: auto already weighs a typical turn, and the server runs one session.
+
+**What would change it.** A workload the planner serves badly that a goal option would fix, or memory other programs need that the physically-free margin does not cover (then `--vram-reserve` / `--ram-reserve`).
+
+## Context size from the decode estimate
+**Decision (2026-12-12).** `--context auto`, the default, takes the largest doubling of 4096 up to the trained length, at most 131072, whose plan keeps the 4096 plan's GPU layers, head, expert mode and DirectML attention and whose decode estimate with the context full keeps 75% of the 4096 plan's. The rule has no family check: attention bytes per cached key and the slots the KV takes from the expert cache decide it ([design.md](design.md#planner-and-calibration)).
+
+**Why.** The old default of 4096 was inherited and wrong both ways: on Qwen3-8B the whole 40K context fits beside the weights, on Qwen3-30B-A3B context costs expert slots. 75% bounds the slowdown at the end of a full context to a quarter, about an eighth averaged over a conversation that fills it, and keeps dense models where the earlier rule had them.
+
+**Evidence** (`dllm plan`, 14.3 GiB usable, idle, 2026-12-12; estimates in tok/s):
+
+| Model | Trained | Auto | Est. at 4096 / chosen empty / chosen full | Next size, full |
+|---|---|---|---|---|
+| Qwen3-0.6B, Llama-3.2-1B, Qwen2.5-0.5B, Granite-4.2-3B | 40K-128K | 4096 | 0.6B: 254.3 | 8192: 53-70% |
+| Qwen3-8B | 40,960 | 8192 | 72.1 / 76.1 / 62.0 (86%) | 16384: 73% |
+| Qwen3-30B-A3B | 40,960 | 16384 | 72.9 / 70.5 / 55.2 (76%) | 32768: 57% |
+| Qwen3.5-0.8B | 262,144 | 32768 | 308.7 / 314.7 / 239.7 (78%) | 65536: 63% |
+| Qwen3.5-9B | 262,144 | 32768 | 69.2 / 70.0 / 59.0 (85%) | 65536: 74% |
+| Qwen3.5-35B-A3B | 262,144 | 65536 | 59.7 / 56.6 / 47.8 (80%) | 131072: 66% |
+| Qwen4-35B-A3B | 1,048,576 | 131072 | 41.5 / 40.9 / 34.3 (with on-demand KV) | the ceiling |
+
+At these contexts ctxbench decoded within 0-13% of the estimate: Qwen4-35B-A3B 36-41 tok/s from 8K to 127K, Qwen3.5-35B-A3B 51-55 tok/s to 32K and 44.9 at 63K. 131072 is the ceiling because it is the longest context the estimate was checked against. Superseded: the 2026-12-10 rule (10% at half full, ceiling 32768).
+
+**What would change it.** Quantized KV (contexts double), the estimate drifting from ctxbench by more than about 15%, or the estimate checked past 128K.
+
+## Attention in the decode estimate
+**Decision (2026-12-10).** The decode estimate adds what a token's attention reads (`PlacementSolver.DecodeAttentionBytes`: every cached key in a full-attention layer, none in a DeltaNet layer, at most 2051 selected rows plus the pooled indexer keys in a QSA layer) at the calibrated VRAM bandwidth, or the CPU bandwidth for CPU layers. Plans are estimated half full; `dllm plan` also prints empty and full.
+
+**Why.** Without it the estimate of Qwen3-8B was 75.0 tok/s at every context from 4K to 40K while it measured 67 → 45 tok/s from 1K to 8K, so `--context auto` could not see what context costs.
+
+**Evidence** (RX 6800, 2026-12-10). The grouped decode kernel streams K/V at about the matvec rate: fitted against the ctxbench matrix below, Qwen3-8B reads its KV at 445 GB/s against 405 GB/s calibrated for the matvecs, so no separate coefficient is calibrated. Estimate (`dllm plan -c 32768`) against measured, tok/s:
+
+| Model | Estimate at 0 / 16K / 32K keys | Measured at 1K / 16K / 32K |
+|---|---|---|
+| Qwen3-8B | 75.0 / 51.8 / 39.6 | 75.2 / 53.0 / 42.0 |
+| Qwen3-30B-A3B | 56.7 / 46.3 / 39.1 | 58.6 (4K) / 58.6 / 44.4 |
+| Qwen3.5-35B-A3B | 60.1 / 57.2 / 54.6 | 50.8 / 53.4 / 46.3 |
+| Qwen4-35B-A3B | 42.9 / 42.6 / 42.6 | 40.2 / 47.3 / 39.5 |
+
+The dense model is within 2-6% at every point, a little low. The MoE models scatter by the expert hit rate of the text at each point (the Qwen3.5 gap was its expert model, refitted below).
+
+**The matrix** (`dllm dev ctxbench --text docs`: one session filled with this repository's docs, 217K tokens, prefilled to each point, 64-128 greedy tokens decoded there). Decode tok/s, before / after the grouped decode attention:
+
+| Model | 1K | 4K | 8K | 16K | 32K | 64K |
+|---|---|---|---|---|---|---|
+| Qwen3-8B (36 KV layers) | 70.2 / 75.2 | 57.6 / 70.8 | 46.9 / 64.8 | 33.8 / 53.0 | 21.5 / 42.0 | - |
+| Qwen3-30B-A3B (48 KV layers) | - | 46.6 / 58.6 | 39.6 / 57.0 | 29.5 / 58.6 | 18.6 / 44.4 | - |
+| Qwen3.5-35B-A3B (10 KV layers) | 50.0 / 50.8 | 49.7 / 53.2 | 45.0 / 50.6 | 43.4 / 53.4 | 34.0 / 46.3 | 25.8 / 41.5 |
+| Qwen4-35B-A3B (10 QSA layers) | 39.7 / 40.2 | 42.8 / 45.5 | 40.1 / 43.5 | 44.8 / 47.3 | 37.4 / 39.5 | 39.0 / 38.9 |
+
+Average prefill from 0 to 32K after the change: Qwen3-8B 219, Qwen3-30B-A3B 224 (before 59, own kernel), Qwen3.5-35B-A3B 314, Qwen4-35B-A3B 381 tok/s. The GPU was shared at times; one 30B pair was thrown out, and its figures are two alternated pairs that agreed within 4%. The first point of a MoE model after loading reads experts from the SSD (Qwen3-30B 1K prefill 39 tok/s cold, 288 warm).
+
+**What would change it.** A GPU whose decode attention does not stream at the matvec rate (then a coefficient per adapter), or quantized KV.
+
+## Decode attention reads each K/V row once per GQA group
+**Decision (2026-12-10).** `attn_group.hlsl` runs every attention whose shape it covers (head dim 128 or 256, 4 or 8 query heads per KV head: every test model but Qwen3-0.6B), staging each K/V row once for the whole GQA group. The per-head kernel stays only for the other shapes; there is no debug key.
+
+**Why.** The per-head kernel read each row once per query head: at 8K Qwen3-8B read 1.15 GiB of KV per token in 8.7 ms (130 GB/s), at the card's bandwidth once the 4 repeats are counted.
+
+**Evidence** (RX 6800, 2026-12-10). Kernel with cold KV, Qwen3-8B shape, ms per layer per token, per head / grouped: 0.040 / 0.018 at 1K, 0.248 / 0.094 at 8K, 0.942 / 0.326 at 32K; 340-410 GB/s from 16K on for all three shapes. Model decode: Qwen3-8B +95% at 32K, Qwen3-30B-A3B +139% at 32K, Qwen3.5-35B-A3B +61% at 64K (matrix above), no regression at 1K. Outputs agree with the per-head kernel to fp32 rounding (relative error under 1e-5 up to 64K keys, `GpuKernelTests.GroupedAttentionMatchesPerHead`). Its effect on DirectML prefill attention is under [DirectML prefill attention](#directml-prefill-attention-only-where-the-grouped-kernel-does-not-cover-the-shape).
+
+**What would change it.** A model that matters with GQA groups of 2 (Qwen3-0.6B): that needs a variant of the kernel.
+
+## Expert hit rate per family, misses clustered by layer
+**Decision (2026-12-11).** The VRAM expert-cache hit-rate curve is fitted per family (`IModelArchitecture.ExpertHitCurve`), and the share of MoE layers that take the CPU expert path is `1 − hit^(0.6 k)`, not `1 − hit^k`. Qwen4 adds 55 µs per n-gram row read from the mmap (not calibrated) and 75 µs per CPU-path layer. Formulas: [design.md](design.md#planner-and-calibration).
+
+**Why.** ctxbench prints the estimate at the measured hit rate and the share of layers that ran a CPU expert, which splits an error into the curve and the rest. Both were off: the one curve fitted on Qwen3-30B-A3B put Qwen3.5-35B-A3B's default at 98% hits against 91-94% measured, and at the measured hit rate the estimate was 7.5% too slow everywhere, because a token off the cached distribution misses several experts of the same layer.
+
+**Evidence** (slot sweeps of 900-4500 slots, 1K-8K points of the docs, warm, RX 6800, 2026-12-11). Layers on the CPU path: Qwen3.5 34% at 91% hits (independent misses would give 53%), Qwen3-30B 54% at 85% (73%), Qwen4 47% at 88% (64%). At the measured hit rate the estimate is within 1.6% (mean of 20 Qwen3-30B and Qwen3.5 points, 54-99% hits); Qwen4 went from 8-10% fast to within 5%. Mean error over the sweeps at the estimated hit rate: 6.0% for Qwen3-30B and Qwen3.5 (before 15.3%), 9.6% for Qwen4. Qwen3.5-35B-A3B's default plan went from 13-16% high to within 2% at 1K, 8K and 32K. The remaining outliers are points whose text routes off the cache (Qwen4 at 1K: 82% hits against 86-91% elsewhere), where a point of hits is 2-3% of decode.
+
+**What would change it.** The curves come from one model per family, one text and one machine; another corpus, card or expert count needs its own sweep.
+
+## KV cache grows on demand
+**Decision (2026-12-12).** A GPU KV layer starts with 4096 positions and grows before the forward pass that needs it, in steps of 4096, one layer at a time, waiting until each layer's old buffers are gone. The plan decides everything with the full context's KV and lends a slot cache the VRAM in between; a growing KV takes cache pages back through the memory governor and a shrinking one returns them ([design.md](design.md#planner-and-calibration)).
+
+**Why.** With KV allocated for the whole context, Qwen4-35B-A3B's 128K context cost about 1000 expert slots from the first token, and a short chat was estimated 17% slower than at 4096 (42.1 → 35.0 tok/s).
+
+**Evidence** (ctxbench `--speculative off`, Qwen4-35B-A3B, nothing else on the GPU, 2026-12-12):
+- Short chats at 2K-3.5K: median 47.4 tok/s with `-c 4096` (3418 slots), 45.9 (an earlier run 48.0) with `-c 131072` on demand (3386 slots); preallocated 128K had decoded 36.3 at 8K with 2413 slots.
+- Long: decode 40.7 / 43.8 / 37.3 / 34.1 tok/s at 8K / 32K / 64K / 127K, within 0-8% of the estimate at the measured hit rate; prefill 320-396 tok/s against 258-278 preallocated.
+- 16 pages of 640 MiB prefilled 3x and decoded 15% slower than 1 GiB pages, so lending pages stay as large as possible.
+- Holding every layer's old storage until the pass ended overcommitted VRAM: Windows moved buffers to system memory and decode fell to 19-31 tok/s at 32K-127K. Waiting per layer fixed it.
+
+Reserved tiled buffers or pages bound as separate buffers were weighed; whole buffers reallocated in steps need no kernel or binding change.
+
+**What would change it.** Growth stalls visible in decode, or a model whose KV is large against the card.
+
+## Qwen4 decode past 2K follows the expert cache
+**Decision (2026-12-10).** Qwen4's decode at long context is a matter for the expert cache, not for attention: QSA reads at most 2051 rows per layer.
+
+**Evidence** (ctxbench, Qwen4-35B-A3B, two warm runs, RX 6800, 2026-12-10). Decode 37-49 tok/s at every point from 1K to 64K, tracking the decode hit rate (82-92%) rather than the length: 16K at 90% hits decoded faster than 4K and 8K. Profiled, the attention-side kernels of all 10 QSA layers take 0.66 ms per token at 2K, 0.76 at 11K and 1.0 at 32K, while from 2K to 11K the CPU expert calls grew from 1005 to 1487 per 64 tokens (+0.9 ms CPU experts, +1.6 ms of GPU wait on the route per token). The earlier 52 → 40 tok/s after an 11K prompt is the same effect: the prompt's experts take the slots the short chat had.
+
+**What would change it.** QSA kernels growing past a millisecond or two per token (`qsa_select` grows with the pooled keys, so at 1M it may).
+
+## Long prefill of Qwen4
+**Decision (2026-12-12).** The next chunk's n-gram (PLE) rows are prefetched in the background, and the MTP head's KV is reserved with the prompt instead of growing chunk by chunk.
+
+**Why.** A profiled 127K ctxbench (281 tok/s, 470 s) spent 242 s in the expert uploads (227 s of memcpy from the page cache at about 10 GB/s, plus 95 s with the GPU waiting; handled by pipelined passes, [design.md](design.md#known-limits)), 106 s in `ple.gather` (random 4 KiB reads from the 14 GB table, which the expert uploads keep evicting from the page cache: 0.8 ms a token on the SATA SSD), and the MTP head's KV took a fourth cache page that the governor grew back and gave away again.
+
+**Evidence** (ctxbench `--speculative off`, segment prefill tok/s, RX 6800, 2026-12-12), before / after: 8K 444-461 / 487, 32K 360 / 502, 64K 353 / 481, 127K 338 / 437; whole 127K prompt 352 / 410. `ple.gather` 106 s → 1.3 s. The 128K needle test alone: 377-408 s, inside its earlier spread (it had taken 16 minutes only in the `slow` chunk, beside tests that took RAM and memory bandwidth).
+
+**What would change it.** An NVMe drive or RAM that holds the whole model.
+
+## Long-context correctness checks
+**Decision (2026-12-10).** Long context is checked by needle tests at 16K, 32K and the auto ceiling, and by DirectML's fp16 attention against the own kernel at long key counts. DirectML attention needs no key cap.
+
+**Evidence** (RX 6800):
+- `LongContextTests.Qwen3FindsTheNeedle` (slow, 2026-12-10): Qwen3-0.6B, a fact at 10%, 50% and 90% of a 16K and a 32K prompt of the docs, answers at all six (32K: 2.5 minutes with DirectML attention, 8.5 with the per-head kernel).
+- `LongContextTests.Qwen4FindsTheNeedleAtTheAutoCeiling` (slow, 2026-12-12): Qwen4-35B-A3B at 131072, the fact in the middle of a 130,975-token prompt, answers (6.3-6.8 minutes alone).
+- `DmlAttentionTests.MatchesOwnKernelAtLongContext` (2026-12-10): relative error 1.0e-3 at 16K, 1.6e-3 at 32K and 2.0e-3 at 40K keys with near-flat scores (the worst case for an fp16 sum), against 3-4.5e-4 for one fp16 rounding: growing slowly, no breakdown up to Qwen3's trained length. The test allows 3e-3.
+
+**What would change it.** A failing needle at a length auto picks, or DirectML attention past 40K keys.
+
+## No sparse attention for dense models; YaRN and context shift last
+**Decision (2026-12-10).** Long context means the hybrid families (Qwen3.5 262K and Qwen4 1M trained, a fifth of Qwen3's KV per token). Qwen3 stays at its GGUF's context: no top-k or sliding-window attention for dense models; YaRN and context shift are opt-in and last.
+
+**Why.** Sparse attention on a model not trained for it changes the output with no reference to judge it by. YaRN would take Qwen3 to 131,072, but Qwen3-8B there needs 18.4 GiB of fp16 KV and would decode at about 6 tok/s, and static YaRN changes short-context behaviour. Context shift (re-rotating the kept K rows after dropping old turns) is the approximation llama.cpp makes; hybrid models cannot shift at all (the DeltaNet state cannot forget tokens, QSA pools are fixed groups of 4).
+
+**What would change it.** Demand for a dense model at long context on a card with room for its KV.
+
+## Speculative decoding: auto by default, depth 1
+**Decision (2026-12-11).** `--speculative auto` is the default: the draft head loads for Qwen4 on both devices and for Qwen3.5 with an MTP layer on the GPU, and each session measures the tok/s of speculative and plain steps and keeps the faster, probing the other. One draft per step. Verify misses are uploaded. The plan gives a speculative estimate beside the plain one, which `--context auto`, the recommendation and the placement use ([design.md](design.md#speculative-decoding-mtp)).
+
+**Why.** The break-even depends on the text's acceptance and the card: with Qwen4's costs a speculative step takes about 1.5 plain steps, so it pays above about 50% acceptance. Measuring step times catches the draft, the wider verify pass and its extra expert misses at once.
+
+**Evidence: depth** (Qwen4-35B-A3B, greedy, 256 tokens, warm, RX 6800, before the vocabulary fallback; the machine was shared, so ratios hold within one binary; mean of 2 alternating runs, tok/s):
+
+| Prompt (k=1 acceptance) | off | k=1 | k=2 | k=3 |
+|---|---|---|---|---|
+| code (92%) | 36.5 | 44.8 | 40.2 | 31.0 |
+| chat (74%) | 37.7 | 46.6 | 44.8 | 34.0 |
+| Chinese (50%) | 41.8 | 39.9 | 39.8 | 30.5 |
+
+k=2 and k=3 lose to k=1 everywhere. The Chinese loss went with the vocabulary fallback (acceptance 45% → 61%).
+
+**Evidence: auto** (Qwen4-35B-A3B, warm, 256 tokens, thinking off, greedy except the sampled row; mean of 3 alternating runs, same binary, with the vocabulary fallback; RX 6800, 2026-12-11):
+
+| Prompt | off | on | auto | auto vs off / vs on | acceptance (auto) |
+|---|---|---|---|---|---|
+| code | 39.35 | 44.48 | 44.21 | +12.4% / −0.6% | 91% |
+| English chat | 44.69 | 49.93 | 49.36 | +10.4% / −1.1% | 73% |
+| Chinese prose | 54.54 | 60.21 | 58.73 | +7.7% / −2.5% | 59% |
+| mixed | 40.59 | 45.82 | 44.88 | +10.6% / −2.1% | 83% |
+| Chinese prose, sampled | 50.45 | 52.71 | 51.52 | +2.1% / −2.3% | 49% |
+
+Qwen3.5-9B (bartowski Q4_K_M), off / on / auto: code 69.2 / 84.7 / 83.8, chat 69.2 / 75.8 / 75.5, Chinese 69.1 / 73.9 / 70.3. The dispatch-bound 0.8B gains on code (319.1 / 358.5 / 351.1) and loses up to 5% at 51% acceptance (321.0 / 298.2 / 303.9), the loaded head's upkeep. Forced to plain steps, Qwen4 with the head loaded decoded 1.5% slower than `off`. The performance table of 2026-12-12 has Qwen4-35B-A3B at 52.4 (auto) against 49.6 (off) ([design.md](design.md#performance-measured)).
+
+**Evidence: the estimate.** A speculative step is costed as 1.5 plain steps plus the draft (the share fitted to the runs above: Qwen4 0.34-0.76, Qwen3.5-9B 0.44-0.50). Qwen4-35B-A3B at 32K: estimate 42.7 tok/s at 65% acceptance, measured auto 44.6 (code) and 44.7 (chat), 4% above. Qwen3.5-9B: estimate 64.2, measured 83.9 (code, 91%) and 72.9 (chat); its plain estimate is 10% low and that carries over (at the measured acceptance the formula gives 82.2 for code).
+
+**What would change it.** A card where the draft or the verify costs more, so auto stays plain and the head's VRAM is lost (then load the head only on `on`); depth 2 needs acceptance near 90% and a cheaper second row.
+
+## Prefill batch chosen by the planner
+**Decision (2026-12-10).** A GPU plan takes the largest of 512, 256 and 128 tokens per prefill step that keeps the 128-token plan's layers, head and expert mode and 98% of its decode estimate; the CPU keeps 256.
+
+**Why.** The old 256 was inherited from llama.cpp; larger batches pass over the weights fewer times but need scratch VRAM, which the plan can weigh.
+
+**Evidence.** None beyond the kernels handling 512 in the tests: the prompt-speed sweep was never run.
+
+**What would change it.** The sweep.
+
+## The app's tools: a chat bot, not an agent
+**Decision (2026-12-12).** The desktop app is a chat bot and a demonstration of the engine, not an agent. It has three built-in tools, `get_current_time`, `calculate` (its own parser) and `fetch_url`, run without approval, at most 5 tool rounds per message, a repeated call not run again, each result cut to an eighth of the context (at most 4,096 tokens), switchable in Settings ([app.md](app.md#tools)). There is no MCP client, no file access, no code execution and no approval UI; `dllm run` and `dllm serve` run no tools. Agents and editors that want other tools connect to `dllm serve`, which passes tools through to the model.
+
+**Why.**
+- An MCP client, file tools and an interpreter make a different product: an SDK and its dependencies, per-tool approval, a file-scope check the OS does not enforce for a full-trust app, child processes in job objects, and Store review of an app that starts user-configured programs. Agents that do this already talk to OpenAI- and Anthropic-compatible servers.
+- With no file access and no other way out, a fetched page cannot make the model leak private data, so read-only fetches under the network rules below need no approval.
+- No web search: it needs a third-party service and a key, and would send queries to a service the project does not run.
+
+**Model fit.** Not measured: the one real-model tool check is Qwen3.5-0.8B making one forced call and answering from the result. Outside reports (Open WebUI, Jan) say local models under about 30B often write malformed calls or fail multi-step use. Expected: the 30B-class MoE models reliable over several steps, 8-9B models good at one or two, 3-4B models fine for single calls, 1.7B and under unreliable (repeats, invented tools). Hence few rounds, repeats stopped, and a switch for tools and for the fetch alone.
+
+**Tags in results.** Message data, tool results included, is tokenized as text: tag-shaped user-defined tokens (`<think>`, `<tool_call>`, `<tool_response>` in Qwen3, Qwen3.5, Qwen2.5 and Granite) are not matched, so a page cannot close its `<tool_response>` block or forge a call (`TagInjectionTests`). This covers the server's `tool` messages too.
+
+**What would change it.** A decision to make the app an agent; then tools in their own library outside the engine and server, per-tool approval, MCP servers in a job object with a minimal environment, file tools inside one resolved root, and a tool benchmark per catalog model first.
+
+### fetch_url network rules
+`WebFetcher` (`src/DirectLLM.Hosting/Chat/Tools/WebFetcher.cs`):
+- `http` and `https` only, GET only; no cookies, credentials, proxy or body; URLs with a user name or password are refused. User agent `DirectLLM/<version>`.
+- The host is resolved once and the connection goes only to the checked addresses (a `ConnectCallback`), so DNS rebinding cannot swap them. If any resolved address is not public, the fetch is refused: loopback, RFC 1918, carrier-grade NAT, link-local (the cloud metadata address included), IPv6 unique-local, site-local and link-local, multicast, unspecified and reserved ranges; IPv4-mapped and NAT64 addresses are judged by their IPv4 address. No setting allows local addresses.
+- Redirects are followed by hand, at most 5, each checked again.
+- At most 2 MB read and 15 s spent. HTML is reduced to text (scripts, styles and hidden elements dropped), other text returned as it is, anything else named and not shown.
+
+## Prior art from strata and ds4
+**Decision (2026-12-11).** Adopted from strata (C++/CUDA) and ds4 (C, Metal/CUDA/ROCm):
+- The planner's shape (strata): an inventory from headers, a pure solver, a printed plan (`ModelInventory`, `PlacementSolver`, `dllm plan`); `--dry-run` became a `plan` command sharing the load options, so the two cannot drift.
+- Routed experts canonical in RAM or the file with a VRAM slot cache; everything else resident (both).
+- Unbuffered overlapped expert reads, at least 4 in flight, adjacent extents merged, no buffered fallback (both; `ExpertFileReader`).
+- An O(1) LRU (strata: scanning 5.3K entries cost 14 ms a step; `ExpertSlotLru`), hits protected before misses are evicted (ds4).
+- Lookahead warming of the next layer's experts from the current activation (ds4).
+- KV prefix reuse (ds4 `session_sync`, `Session.Sync`), and a job queue in front of a single session worker (ds4, `InferenceQueue`), with the OpenAI, Responses and Anthropic endpoints.
+
+Not taken: ds4's disk KV store (open), strata's static hot-expert tier from route traces (+7% decode there), and their fixed reserves (strata 15% of free VRAM and 8 GiB of RAM, ds4 8 GiB), which exist because neither adapts after load.

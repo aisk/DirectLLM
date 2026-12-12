@@ -4,7 +4,7 @@ DirectLLM is a Windows app that runs language models on your own PC. You chat wi
 
 You need Windows 10 (version 2004) or later on an x64 CPU with AVX2 and FMA. A Direct3D 12 GPU makes models much faster, but the app also runs on the CPU alone.
 
-For developers: the app's files, arguments and packaging are in [`reference.md`](reference.md#desktop-app), its design in [`research/gui-design.md`](research/gui-design.md).
+For developers: the app's files, arguments and packaging are in [`reference.md`](reference.md#desktop-app), its design in [`design-app.md`](design-app.md).
 
 ## First run
 
@@ -21,7 +21,7 @@ Below the cards, **New here?** offers a small starter model (Qwen3-0.6B, about 0
 
 If you already have GGUF model files, the screen offers **Add a folder…** under "Already have models?": the models in that folder appear under **On this PC**, and a recommended model found there needs no download.
 
-![The Models screen](research/gui-screens/landing.png)
+![The Models screen](images/app-landing.png)
 
 ## Getting models
 
@@ -38,11 +38,11 @@ Models that can see images (Qwen3.5, Qwen4) come with their vision file (an "mmp
 | GPU + RAM + disk, RAM + disk | The model is larger than memory and parts are read from the SSD while it writes: slow |
 | CPU | No usable GPU |
 
-![Browse all models](research/gui-screens/catalog.png)
+![Browse all models](images/app-catalog.png)
 
 **Add from Hugging Face…** takes any repository: `owner/name`, `owner/name:Q4_K_M`, or a `huggingface.co` or `hf.co` link to a repository or a GGUF file. **List files** shows the repository's GGUF models with their sizes (split files are grouped as one model). When you pick one, the app reads only its header (a few MB) and tells you whether this build can run it and how fast; an unsupported model is refused before anything large is downloaded. A file the catalog lists is downloaded as the catalog's version; any other is marked "Not from the DirectLLM catalog" and checked against the hash Hugging Face reports.
 
-![Add from Hugging Face](research/gui-screens/add-model.png)
+![Add from Hugging Face](images/app-add-model.png)
 
 **Open a GGUF…** (on the Models screen and in the model menu) uses a file anywhere on your PC without copying it.
 
@@ -92,7 +92,7 @@ Each call shows in the answer as a collapsed line, such as "Used calculate: 1234
 
 Tools are offered only to models whose chat template takes tool calls (Qwen3, Qwen3.5, Qwen4, Qwen2.5, Granite 4.2, Llama 3). Small models call them less reliably. Switch them off, or only the web fetch, in Settings. There is no file access, no code execution and no MCP in the app; to give a model other tools, connect an agent to the [server](#server-and-tray), which passes tools through. `dllm run` has no tools.
 
-![A tool call in an answer](research/gui-screens/tools.png)
+![A tool call in an answer](images/app-tools.png)
 
 ## Conversations
 
@@ -126,7 +126,7 @@ Model settings apply the next time the model loads; if one is loaded, Save offer
 
 **About**, at the end of Settings, shows the version, the license (BSD-3-Clause), the third-party notices, and **Open logs folder**.
 
-![Settings, About](research/gui-screens/about.png)
+![Settings, About](images/app-about.png)
 
 ## Server and tray
 

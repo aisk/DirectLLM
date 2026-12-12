@@ -33,7 +33,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
   - **DXGI memory budgets.** The engine plans against the OS VRAM budget, wakes on budget-change notifications and gives its expert cache a lower residency priority than its other buffers, so it shrinks the cache as other applications claim VRAM and grows it back when they leave. `SetVideoMemoryReservation` could also reserve VRAM from the OS.
   - **DirectStorage.** NVMe reads straight into GPU memory, with GPU decompression. This fits expert streaming once a model no longer fits in RAM.
   - **Unified memory.** Integrated GPUs (Intel, AMD APUs, Snapdragon) share memory with the CPU. D3D12 heaps the CPU can see could run them without copies.
-  - **Newer shader models.** Wave intrinsics (already used), SM 6.8 work graphs to keep MoE routing on the GPU without CPU round trips, and SM 6.9 cooperative vectors for the matrix units in recent GPUs.
+  - **Newer shader models.** Wave intrinsics (already used), SM 6.8 work graphs to keep MoE routing on the GPU without CPU round trips, and Shader Model 6.10's LinAlg matrix operations (in preview since April 2026) for the matrix units in recent GPUs.
   - **DirectML / Windows ML for NPUs.** On Copilot+ PCs, some work could go to the NPU.
   - **System integration.** Task Manager shows GPU usage per process. Hardware-accelerated GPU scheduling and process priorities let inference share the GPU politely with the desktop and games. Shared resources and PIX profiling work as they do for any D3D12 app.
 
@@ -47,7 +47,7 @@ DirectLLM is a local LLM inference engine for Windows, written in C#. It loads G
 - **Speculation.** The MTP layer drafts the next tokens on the GPU or the CPU, and the trunk verifies them in one batch; a rejected draft rolls the KV cache and the recurrent state back exactly, without recomputing.
 - **Correctness.** Logits are checked against llama.cpp (`dllm dev parity` and the test suite).
 
-Details: [`docs/design.md`](docs/design.md). The reasoning behind each choice: [`docs/history.md`](docs/history.md).
+Details: [`docs/design.md`](docs/design.md). The measurements behind the main choices: [`docs/decisions.md`](docs/decisions.md).
 
 ### Speed by tier
 
@@ -134,7 +134,7 @@ The Windows app builds with the rest; `dotnet run --project src/DirectLLM.App -c
 - [`docs/app.md`](docs/app.md): the desktop app's user guide: first run, getting models, chatting, settings, the server and tray, logs and troubleshooting.
 - [`docs/reference.md`](docs/reference.md): building and testing, every CLI command and option, environment variables, the HTTP endpoints, the desktop app, the library API and the source layout.
 - [`docs/design.md`](docs/design.md): architecture, the planner, the GPU kernels, the MoE cache, measured performance and known limits.
-- [`docs/README.md`](docs/README.md): an index of all the docs, including research notes on Qwen3.5 and Qwen4, plus reviews.
+- [`docs/README.md`](docs/README.md): an index of all the docs, with the contributor guides, the decisions log, the roadmap and the history.
 
 ## Contributing performance data
 
@@ -142,7 +142,7 @@ The engine is tuned on one PC (an RX 6800), and numbers from other hardware are 
 
 ## Status and limits
 
-- Only Qwen-family architectures for now (Qwen3, Qwen3.5, Qwen4).
+- Only the architectures listed above; Qwen2.5, Llama 3 and Granite 4.2 only as dense models.
 - IQ1_S, IQ1_M, TQ1_0, TQ2_0 and NVFP4 are not supported: files that use them do not load.
 - An engine serves several sessions, but runs one forward pass at a time; the server answers one request at a time.
 - Images only for Qwen3.5 and Qwen4; no video or audio.
