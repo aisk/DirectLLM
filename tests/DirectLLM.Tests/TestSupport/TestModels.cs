@@ -89,6 +89,14 @@ public static class TestModels
     public static string Qwen4_35B_A3BUncensored =>
         Path.Combine(ModelsDir, "AtomicChat", "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf");
 
+    /// <summary>AtomicChat's two LoRA adapters beside <see cref="Qwen4_35B_A3BUncensored"/>: the Repair LoRA
+    /// (output.weight, rank 8, F16) for that model, and the uncensoring LoRA (rank 1, F32; attention and DeltaNet
+    /// outputs, shared and routed experts' down, one PLE value and the embedding) for <see cref="Qwen4_35B_A3B"/> at
+    /// scale 1.8. Optional: not in <see cref="All"/>.</summary>
+    public static string Qwen4RepairLora => Path.Combine(ModelsDir, "AtomicChat", "Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf");
+
+    public static string Qwen4UncensoredLora => Path.Combine(ModelsDir, "AtomicChat", "Qwen4-35B-A3B-Uncensored-LoRA.gguf");
+
     /// <summary>The script that builds the generated models (<see cref="Generated"/>).</summary>
     public const string GenerateScript = @"tools\gen-test-models.ps1";
 

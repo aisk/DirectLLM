@@ -6,9 +6,15 @@ namespace DirectLLM.Gpu;
 
 /// <summary>A weight matrix resident in the GPU weight arena (GGUF layout). One type is widened on upload, exactly:
 /// Q4_0 (Qwen4's MTP layer) to Q8_0, which has the matvec, GEMM and fused mixer kernels. BF16 stays BF16: its matvec
-/// and GEMM widen each value to fp32 on the way in.</summary>
+/// and GEMM widen each value to fp32 on the way in.
+///
+/// <see cref="Lora"/>: the LoRA adapters' pairs of the matrix (or of the matrices of a stack), which
+/// <see cref="MatMul"/> adds after the product (llama.cpp's build_lora_mm).</summary>
 public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int Cols, int Rows, GpuBufferRange Range)
 {
+    /// <summary>The adapters' pairs, each at the row of the stack its matrix starts at; null without any.</summary>
+    public GpuLoraPart[]? Lora { get; init; }
+
     public static GpuWeight Upload(GpuBackend b, GgufFile f, string name, int cols, int rows)
     {
         GgufTensor t = f.GetTensor(name);
@@ -17,11 +23,12 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
             throw new InvalidDataException($"{name}: expected {cols}x{rows}, got [{string.Join(", ", t.Dims)}]");
         }
         CheckSupported(t, cols);
-        return t.Type switch
+        GpuWeight w = t.Type switch
         {
             GgmlType.Q4_0 => UploadColumns(b, f, name, 0, cols, rows),
             _ => new GpuWeight(name, t.Type, cols, rows, b.UploadTensor(f, t)),
         };
+        return w with { Lora = b.Lora?.Parts(name) };
     }
 
     /// <summary>Columns [<paramref name="colStart"/>, colStart + <paramref name="cols"/>) of every row of the
@@ -115,7 +122,15 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
             b.Device.Upload(range.Slice(offset, (ulong)t.ByteSize), f.TensorData(t), (ulong)t.ByteSize);
             offset += (ulong)t.ByteSize;
         }
-        return new GpuWeight(label, ts[0].Type, cols, rows.Sum(), range);
+        List<GpuLoraPart>? lora = null;
+        for (int i = 0, row = 0; i < names.Length; row += rows[i], i++)
+        {
+            if (b.Lora?.Parts(names[i], row) is { } parts)
+            {
+                (lora ??= []).AddRange(parts);
+            }
+        }
+        return new GpuWeight(label, ts[0].Type, cols, rows.Sum(), range) { Lora = lora?.ToArray() };
     }
 
     /// <summary>Q4_0 blocks {half d; uint8 qs[16]} to Q8_0 blocks {half d; int8 qs[32]}: the same d, element j the
@@ -187,13 +202,34 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
         {
             throw new ArgumentOutOfRangeException(nameof(start), $"rows [{start}, {start + count}) of {Rows}");
         }
+        GpuLoraPart[]? lora = null;
+        if (Lora is { } parts)
+        {
+            // A view is one matrix of the stack (or the stack): it keeps the pairs of the matrices inside it.
+            lora = parts.Where(p => p.RowStart >= start && p.RowStart + p.Pair.NOut <= start + count)
+                .Select(p => p with { RowStart = p.RowStart - start }).ToArray();
+            if (parts.Any(p => p.RowStart < start + count && p.RowStart + p.Pair.NOut > start) &&
+                lora.Length != parts.Count(p => p.RowStart < start + count && p.RowStart + p.Pair.NOut > start))
+            {
+                throw new ArgumentException($"{Name}: rows [{start}, {start + count}) split a LoRA target");
+            }
+        }
         return new GpuWeight($"{Name}[{start}:{start + count}]", Type, Cols, count,
-            Range.Slice(offset, Range.Length - offset));
+            Range.Slice(offset, Range.Length - offset)) { Lora = lora is { Length: > 0 } ? lora : null };
     }
 
-    /// <summary>Y (+)= X W^T for <paramref name="n"/> rows of X.</summary>
-    public void MatMul(GpuKernels k, GpuBufferRange x, int n, GpuBufferRange y, bool accumulate = false) =>
+    /// <summary>Y (+)= X W^T for <paramref name="n"/> rows of X, then the adapters' terms (<see cref="Lora"/>) added.</summary>
+    public void MatMul(GpuKernels k, GpuBufferRange x, int n, GpuBufferRange y, bool accumulate = false)
+    {
         k.MatMul(Type, Range, Cols, Rows, x, n, y, accumulate);
+        if (Lora is { } parts)
+        {
+            foreach (GpuLoraPart p in parts)
+            {
+                k.Lora(p.Pair, x, Cols, n, y, Rows, p.RowStart);
+            }
+        }
+    }
 }
 
 /// <summary>KV storage of one layer in VRAM: K and V as fp16, [allocated x n_kv_head x head_dim] each. It starts with

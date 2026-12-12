@@ -53,7 +53,9 @@ public sealed class GpuHcMixer
             }
         }
         _up = GpuWeight.Upload(backend, f, prefix + "up.weight", _lr, hcDim);
-        _fusable = _merged && GpuKernels.HcFusedSupports(_down.Type, _up.Type, _nEmbd, _hc, _lr);
+        // The fused kernels compute the matrices themselves: a LoRA on them takes the unfused path.
+        _fusable = _merged && GpuKernels.HcFusedSupports(_down.Type, _up.Type, _nEmbd, _hc, _lr) &&
+                   _down.Lora is null && _up.Lora is null;
         _xn = backend.Scratch[ScratchNames.HcXn];
         _gate = backend.Scratch[ScratchNames.HcGate];
         _downOut = backend.Scratch[downScratch];

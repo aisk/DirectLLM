@@ -50,7 +50,7 @@ public sealed partial class GpuKernels
         MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnNormGate,
         GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
         QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnGroup, VitNorm, VitBias, VitAttn, VitQ8,
-        QuantQ8, GemmQ8, GemmExpertQ8,
+        QuantQ8, GemmQ8, GemmExpertQ8, Lora,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -95,11 +95,12 @@ public sealed partial class GpuKernels
             ("NR", k.C), ("RPG", k.D))),
         KernelId.GemmExpert => _gpu.GetKernel("gemm_expert.hlsl", Defines(("WTYPE", k.A), ("BM", k.B),
             ("BN", k.C))),
-        KernelId.MoeSwiglu => _gpu.GetKernel("moe_swiglu.hlsl", Defines(("SPLIT", k.A))),
+        KernelId.MoeSwiglu => _gpu.GetKernel("moe_swiglu.hlsl", Defines(("SPLIT", k.A), ("LORA", k.B))),
         KernelId.MoeCombine => _gpu.GetKernel("moe_combine.hlsl"),
         KernelId.MoeMap => _gpu.GetKernel("moe_map.hlsl"),
         KernelId.AttnMask => _gpu.GetKernel("attn_mask.hlsl"),
         KernelId.Zero => _gpu.GetKernel("zero.hlsl"),
+        KernelId.Lora => _gpu.GetKernel("lora.hlsl", Defines(("EXPERT", k.A))),
         _ => BuildQwen35(k),
     };
 

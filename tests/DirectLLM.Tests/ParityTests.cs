@@ -12,16 +12,20 @@ public class ParityTests(ITestOutputHelper output)
 {
     private static readonly object ReferenceLock = new();
 
-    /// <summary>Serialized: CPU and GPU parity tests may ask for the same file concurrently.</summary>
-    internal static string ReferenceFile(string model, int ctx, int chunks, string? corpus = null)
+    /// <summary>Serialized: CPU and GPU parity tests may ask for the same file concurrently. <paramref name="lora"/>:
+    /// llama.cpp's <c>--lora-scaled</c> adapters (run from the adapter's folder, as llama.cpp splits FILE:SCALE at
+    /// every colon and a drive letter would break it).</summary>
+    internal static string ReferenceFile(string model, int ctx, int chunks, string? corpus = null,
+        IReadOnlyList<(string Path, float Scale)>? lora = null)
     {
         lock (ReferenceLock)
         {
-            return ReferenceFileLocked(model, ctx, chunks, corpus);
+            return ReferenceFileLocked(model, ctx, chunks, corpus, lora ?? []);
         }
     }
 
-    private static string ReferenceFileLocked(string model, int ctx, int chunks, string? corpus)
+    private static string ReferenceFileLocked(string model, int ctx, int chunks, string? corpus,
+        IReadOnlyList<(string Path, float Scale)> lora)
     {
         string perplexity = TestModels.RequireTool("llama-perplexity.exe");
         corpus ??= TestModels.DataFile("parity_corpus.txt"); // excerpt of the llama.cpp README
@@ -29,8 +33,10 @@ public class ParityTests(ITestOutputHelper output)
         Directory.CreateDirectory(dir);
         // The model's size and write time in the key: a regenerated model (tools\gen-test-models.ps1) gets new references.
         var m = new FileInfo(model);
+        string adapters = string.Concat(lora.Select(l =>
+            $"-lora-{Path.GetFileNameWithoutExtension(l.Path)}-{new FileInfo(l.Path).Length:x}-{l.Scale.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
         string file = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(model)}-{m.Length:x}-{m.LastWriteTimeUtc.Ticks:x}" +
-            $"-c{ctx}-n{chunks}-{new FileInfo(corpus).Length}.bin");
+            $"-c{ctx}-n{chunks}-{new FileInfo(corpus).Length}{adapters}.bin");
         if (!File.Exists(file))
         {
             var psi = new ProcessStartInfo(perplexity)
@@ -42,6 +48,15 @@ public class ParityTests(ITestOutputHelper output)
             foreach (string a in new[] { "-m", model, "-f", corpus, "-c", ctx.ToString(), "-b", ctx.ToString(), "--chunks", chunks.ToString(), "--kl-divergence-base", file + ".tmp" })
             {
                 psi.ArgumentList.Add(a);
+            }
+            if (lora.Count > 0)
+            {
+                Assert.True(lora.Select(l => Path.GetDirectoryName(Path.GetFullPath(l.Path))).Distinct().Count() == 1,
+                    "the adapters must share a folder");
+                psi.WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(lora[0].Path))!;
+                psi.ArgumentList.Add("--lora-scaled");
+                psi.ArgumentList.Add(string.Join(",", lora.Select(l =>
+                    $"{Path.GetFileName(l.Path)}:{l.Scale.ToString(System.Globalization.CultureInfo.InvariantCulture)}")));
             }
             using Process p = Process.Start(psi)!;
             Task<string> err = p.StandardError.ReadToEndAsync();

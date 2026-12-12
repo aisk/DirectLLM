@@ -101,6 +101,14 @@ public sealed record ModelInventory
     /// the activations of the largest image; 0 without an mmproj or when the GPU kernels do not cover it.</summary>
     public ulong VisionVramBytes { get; init; }
 
+    /// <summary>Host memory of the LoRA adapters' pairs as fp32 (<see cref="Adapters.LoraSet.HostBytes"/>); 0 without
+    /// adapters.</summary>
+    public ulong LoraBytes { get; init; }
+
+    /// <summary>VRAM of the LoRA adapters' pairs when the layers they target are on the GPU
+    /// (<see cref="Gpu.GpuLoraSet.PlanBytes"/>): reserved next to the weights of a plan with GPU layers.</summary>
+    public ulong LoraVramBytes { get; init; }
+
     /// <summary>VRAM of <paramref name="sessions"/> sessions' state for the first <paramref name="layers"/> layers
     /// (see <see cref="SessionBytes(int, int)"/>).</summary>
     public ulong SessionBytes(int layers, int contextSize, int sessions)

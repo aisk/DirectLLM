@@ -410,6 +410,30 @@ internal sealed class GgufBuilder
         Add("general.name", name);
     }
 
+    private GgufBuilder()
+    {
+    }
+
+    /// <summary>A copy of <paramref name="f"/>'s metadata and tensors; <paramref name="replace"/> gives a tensor's new
+    /// type and data, or null to copy it.</summary>
+    public static GgufBuilder Copy(GgufFile f, Func<GgufTensor, (GgmlType Type, byte[] Data)?>? replace = null)
+    {
+        var b = new GgufBuilder();
+        foreach (string key in f.MetadataKeys)
+        {
+            b._metadata.Add((key, f.Metadata[key]));
+        }
+        foreach (GgufTensor t in f.Tensors)
+        {
+            (GgmlType type, byte[] data) = replace?.Invoke(t) ?? (t.Type, f.TensorSpan(t).ToArray());
+            b._tensors.Add((t.Name, t.Dims, type, data));
+        }
+        return b;
+    }
+
+    /// <summary>A tensor of <paramref name="type"/> with the given bytes.</summary>
+    public void Raw(string name, long[] dims, GgmlType type, byte[] data) => _tensors.Add((name, dims, type, data));
+
     public int VocabSize { get; set; }
 
     public void Add(string key, string value) => _metadata.Add((key, new GgufValue(GgufValueType.String, value)));

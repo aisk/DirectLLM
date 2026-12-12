@@ -66,6 +66,7 @@ internal static unsafe class CpuBlockUtil
             {
                 // One parallel region for all of them.
                 mm.ComputeOne(items, mm.Quantize(items[0].W.Type, x, 1, items[0].W.Cols, out _));
+                AddLora(mm, x, 1, items);
                 return;
             }
         }
@@ -81,6 +82,19 @@ internal static unsafe class CpuBlockUtil
                 current = vdt;
             }
             mm.Compute(w, act, arb, n, (float*)y, w.Rows, 0, w.Rows);
+        }
+        AddLora(mm, x, n, items);
+    }
+
+    private static void AddLora(CpuMatMul mm, float* x, int n, ReadOnlySpan<(WeightRef W, IntPtr Y)> items)
+    {
+        if (mm.Lora is null)
+        {
+            return;
+        }
+        foreach ((WeightRef w, IntPtr y) in items)
+        {
+            mm.AddLora(w, x, n, (float*)y, w.Rows, 0, w.Rows);
         }
     }
 }
@@ -283,6 +297,7 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
                 t0 = CpuProfiler.Start();
                 _b.PrefetchNext(Layer, CpuStep.FfnOut);
                 _b.MatMul.Compute(_down, act, arb, 1, o, nEmbd, 0, nEmbd);
+                _b.MatMul.AddLora(_down, gate, 1, o, nEmbd, 0, nEmbd); // gate holds silu(gate) * up
                 CpuOps.Add(x, o, nEmbd);
                 CpuProfiler.Stop("ffn.down", t0);
                 return;
@@ -313,9 +328,12 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
 public sealed unsafe class CpuEmbedding : IEmbedding
 {
     private readonly WeightRef _w;
+    private readonly Adapters.LoraTensor[] _lora;
 
-    public CpuEmbedding(GgufFile f)
+    /// <param name="lora">The adapters' token embedding pairs: each row gains scale · B · A[token].</param>
+    public CpuEmbedding(GgufFile f, Adapters.LoraTensor[]? lora = null)
     {
+        _lora = lora ?? [];
         _w = CpuBlockUtil.Weight(f, "token_embd.weight");
         if (!Dequant.IsSupported(_w.Type))
         {
@@ -336,5 +354,6 @@ public sealed unsafe class CpuEmbedding : IEmbedding
             }
             Dequant.Row(_w.Type, _w.Row(id), x + (long)t * _w.Cols, _w.Cols);
         }
+        CpuLora.AddLookup(_lora, tokens, x, _w.Cols);
     }
 }

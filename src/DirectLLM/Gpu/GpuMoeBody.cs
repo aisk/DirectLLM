@@ -50,6 +50,26 @@ public sealed unsafe class GpuMoeBody : IGpuBody
     private GpuBufferRange _input;
     private GpuBodyOutput? _output;
 
+    // The LoRA adapters' pairs of the experts (null: none): on the GPU for the pairs it computes, on the host for the
+    // CPU's. The gate and up terms of a batch go to _loraTerms (in GateUp's layout) for the SwiGLU to add.
+    private readonly GpuLoraExperts? _lora;
+    private readonly Adapters.LoraExperts? _hostLora;
+    private readonly GpuBuffer? _loraTerms;
+    private bool _termsReady;
+
+    /// <summary>The batch's gate and up terms when it has them (<see cref="RecordLoraTerms"/>).</summary>
+    private GpuBufferRange? LoraTerms
+    {
+        get
+        {
+            if (!_termsReady || _loraTerms is null)
+            {
+                return null;
+            }
+            return _loraTerms;
+        }
+    }
+
     public int Layer { get; }
 
     /// <summary>The layer's expert mode: the shared one, except on the MTP layer, whose experts are always resident
@@ -75,6 +95,16 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         _mmap = new MmapExpertWeights(f, layer, c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount);
         _experts = !_mtp && shared.Store is { } store ? store.ForLayer(layer) : _mmap;
         _layout = ExpertSlotLayout.Of(f, layer, c);
+        _hostLora = Adapters.LoraExperts.For(backend.Lora?.Host, layer);
+        if (_hostLora is not null)
+        {
+            _lora = backend.Lora!.Experts(layer);
+            if (_lora!.GateUp)
+            {
+                _loraTerms = backend.Lora.ExpertTerms(
+                    (ulong)backend.MaxBatch * (ulong)c.ExpertUsedCount * (ulong)c.ExpertFeedForwardLength * 8);
+            }
+        }
         if (Mode != ExpertMode.Cpu && !_layout.GpuSupported(c))
         {
             throw new NotSupportedException(
@@ -198,6 +228,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         }
         _router.MatMul(kr, input, n, _m.Logits);
         kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k, _m.Status, Layer);
+        RecordLoraTerms(n);
         if (Layer == 0)
         {
             _m.Stats.Tokens += n;
@@ -208,6 +239,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         {
             // Ids stay on the GPU: the expert kernels read them as slot indices of the layer's expert buffer.
             RecordExperts(_residentPages, _m.Ids, n, gemm: false, tiles: 0, bm: 0);
+            AddDownLora(n, null);
             output.AddExperts(kr, _m.Down, _m.Weights, _m.Ids, null, n, nEmbd, k);
             if (Layer == _m.GpuLayers - 1)
             {
@@ -446,7 +478,57 @@ public sealed unsafe class GpuMoeBody : IGpuBody
                 warmer!.Remember(Layer, (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Hidden), o);
             }
         }
+        if (anyGpu)
+        {
+            AddDownLora(n, _m.Table);
+        }
         _output!.AddExperts(kr, _m.Down, _m.Weights, _m.Table, extra, n, nEmbd, k);
+    }
+
+    /// <summary>The adapters' gate and up terms of every (token, expert) pair of the batch, into _loraTerms in GateUp's
+    /// layout: computed once after the routing, added by each SwiGLU (also those of later passes).</summary>
+    private void RecordLoraTerms(int n)
+    {
+        _termsReady = false;
+        if (_lora is not { GateUp: true } lora)
+        {
+            return;
+        }
+        ModelConfig c = _b.Config;
+        GpuKernels kr = _b.Kernels;
+        int k = c.ExpertUsedCount, nff = c.ExpertFeedForwardLength, pairs = n * k;
+        ulong half = (ulong)pairs * (ulong)nff * 4;
+        GpuBufferRange terms = _loraTerms!.Slice(0, 2 * half);
+        kr.Zero(terms);
+        bool fused = _layout.FusedGateUp;
+        foreach (GpuLoraPair p in lora.Gate)
+        {
+            kr.LoraExperts(p, _input, k, _m.Ids, null, pairs, fused ? terms : terms.Slice(0, half),
+                fused ? 2 * nff : nff, 0);
+        }
+        foreach (GpuLoraPair p in lora.Up)
+        {
+            kr.LoraExperts(p, _input, k, _m.Ids, null, pairs, fused ? terms : terms.Slice(half, half),
+                fused ? 2 * nff : nff, fused ? nff : 0);
+        }
+        _termsReady = true;
+    }
+
+    /// <summary>The adapters' down terms of the pairs the GPU computed (all, or those whose slot in
+    /// <paramref name="table"/> is not <see cref="ExpertPages.Skip"/>), added to their expert outputs before the
+    /// weighted combine.</summary>
+    private void AddDownLora(int n, GpuBufferRange? table)
+    {
+        if (_lora is not { Down.Length: > 0 } lora)
+        {
+            return;
+        }
+        ModelConfig c = _b.Config;
+        int k = c.ExpertUsedCount, nEmbd = c.EmbeddingLength;
+        foreach (GpuLoraPair p in lora.Down)
+        {
+            _b.Kernels.LoraExperts(p, _m.Act, 1, _m.Ids, table, n * k, _m.Down, nEmbd, 0);
+        }
     }
 
     /// <summary>Decode (one token, or the few rows of a speculative verify) with the slot cache and CPU misses: the GPU maps the routed ids to slots itself (moe_map over
@@ -533,6 +615,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             extra = RunCpuExperts(n, k, nExp, nEmbd, normBytes, misses, scan: false, requestUploads: true, warmer, out _);
         }
         store?.IssuePrefetch();
+        AddDownLora(n, table);
         _output!.AddExperts(kr, _m.Down, _m.Weights, table, extra, n, nEmbd, k);
     }
 
@@ -552,7 +635,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
         float* x = (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Norm);
         o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
         long t1 = CpuProfiler.Start();
-        _m.Compute.Run(x, _cpuPlan, _weights, _experts, o);
+        _m.Compute.Run(x, _cpuPlan, _weights, _experts, o, lora: _hostLora);
         CpuProfiler.Stop("moe.cpu-experts", t1);
         warmer?.Stop();
         Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
@@ -826,7 +909,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
             {
                 kr.MatVecExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _input, k, table, pairs, upOut);
             }
-            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused);
+            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused, lora: LoraTerms);
             kr.MatVecExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, 1, table, pairs, _m.Down);
         }
         else if (tiles > 0)
@@ -840,7 +923,7 @@ public sealed unsafe class GpuMoeBody : IGpuBody
                 kr.GemmExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _input, n, k, tileTable,
                     orderOffset, _plan.PlannedPairs, tiles, bm, pairs, upOut, tile0);
             }
-            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused);
+            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused, lora: LoraTerms);
             kr.GemmExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, pairs, 1, tileTable,
                 orderOffset, _plan.PlannedPairs, tiles, bm, pairs, _m.Down, tile0);
         }

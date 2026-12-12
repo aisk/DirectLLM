@@ -66,6 +66,32 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string DebugKeys { get; set; } = "";
 
+    /// <summary>The LoRA adapter applied at load (<see cref="LoadSettings.Lora"/>, the first of them); empty for none.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LoraText), nameof(HasLora))]
+    public partial string LoraPath { get; set; } = "";
+
+    /// <summary>The adapter's scale (1: as trained).</summary>
+    [ObservableProperty]
+    public partial string LoraScale { get; set; } = "1";
+
+    public bool HasLora => LoraPath.Length > 0;
+
+    public string LoraText => HasLora ? Path.GetFileName(LoraPath) : "None";
+
+    /// <summary>Picks the LoRA adapter (a GGUF adapter file); saved with Save.</summary>
+    [RelayCommand]
+    private async Task ChooseLoraAsync()
+    {
+        if (await _dialogs.PickFileAsync(".gguf") is { } path)
+        {
+            LoraPath = path;
+        }
+    }
+
+    [RelayCommand]
+    private void ClearLora() => LoraPath = "";
+
     [ObservableProperty]
     public partial string Port { get; set; } = "";
 
@@ -266,6 +292,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         RamLimit = load.RamLimit ?? "";
         Speculative = load.Speculative ?? "auto";
         DebugKeys = string.Join(", ", load.Debug);
+        LoraPath = load.Lora.FirstOrDefault()?.Path ?? "";
+        LoraScale = (load.Lora.FirstOrDefault()?.Scale ?? 1f).ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>The model fields as <see cref="LoadSettings"/> (normalized: "32k" is "32768", "8g" is "8G"), or null
@@ -283,6 +311,13 @@ public sealed partial class SettingsViewModel : ObservableObject
             }
             threads = n;
         }
+        float loraScale = 1f;
+        if (Text(LoraScale) is { } ls &&
+            !float.TryParse(ls, NumberStyles.Float, CultureInfo.InvariantCulture, out loraScale))
+        {
+            Error = "LoRA scale: a number such as 1 or 0.5.";
+            return null;
+        }
         var load = Settings.Load with
         {
             Context = Text(Context) ?? "auto",
@@ -292,6 +327,9 @@ public sealed partial class SettingsViewModel : ObservableObject
             RamLimit = Text(RamLimit),
             Speculative = (Text(Speculative) ?? "auto").ToLowerInvariant(),
             Debug = Runtime.DebugKeys.Split(DebugKeys).ToArray(),
+            Lora = Text(LoraPath) is { } lora
+                ? [new LoraSetting { Path = lora, Scale = loraScale }, .. Settings.Load.Lora.Skip(1)]
+                : [],
         };
         if (load.Validate().FirstOrDefault() is { } e)
         {
@@ -303,6 +341,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 nameof(LoadSettings.RamLimit) => "RAM limit: empty for none, or a size such as 16G.",
                 nameof(LoadSettings.Speculative) => "Speculative decoding: auto, on or off.",
                 nameof(LoadSettings.Debug) => $"Debug keys: {e.Message}.",
+                nameof(LoadSettings.Lora) => $"LoRA adapter: {e.Message}.",
                 _ => $"{e.Field}: {e.Message}.",
             };
             return null;
@@ -316,7 +355,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     }
 
     private static bool SameLoad(LoadSettings a, LoadSettings b) =>
-        a with { Debug = Array.Empty<string>() } == b with { Debug = Array.Empty<string>() } && a.Debug.SequenceEqual(b.Debug);
+        a with { Debug = Array.Empty<string>(), Lora = Array.Empty<LoraSetting>() } ==
+        b with { Debug = Array.Empty<string>(), Lora = Array.Empty<LoraSetting>() } &&
+        a.Debug.SequenceEqual(b.Debug) && a.Lora.SequenceEqual(b.Lora);
 
     /// <summary>Unloads the model and loads it again with the saved options.</summary>
     [RelayCommand]

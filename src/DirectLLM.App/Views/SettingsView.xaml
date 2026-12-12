@@ -67,6 +67,16 @@
                         <TextBlock Text="draft with the model's multi-token-prediction layer (auto: while it is faster)" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                        <TextBlock Text="LoRA adapter" Style="{StaticResource Label}" />
+                        <TextBlock Text="{x:Bind Settings.LoraText, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="240"
+                                   ToolTipService.ToolTip="{x:Bind Settings.LoraPath, Mode=OneWay}" />
+                        <Button Content="Choose…" Command="{x:Bind Settings.ChooseLoraCommand}" />
+                        <Button Content="Clear" Command="{x:Bind Settings.ClearLoraCommand}" Visibility="{x:Bind Settings.HasLora, Mode=OneWay}" />
+                        <TextBlock Text="Scale" VerticalAlignment="Center" />
+                        <TextBox Text="{x:Bind Settings.LoraScale, Mode=TwoWay}" Width="70" AutomationProperties.Name="LoRA scale" />
+                        <TextBlock Text="a GGUF adapter for this model, applied at the scale (as --lora-scaled)" Style="{StaticResource Hint}" />
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock Text="Debug keys" Style="{StaticResource Label}" />
                         <TextBox Text="{x:Bind Settings.DebugKeys, Mode=TwoWay}" Width="160" PlaceholderText="None" AutomationProperties.Name="Debug keys" />
                         <TextBlock Text="key=value, separated by commas (dllm dev keys lists them)" Style="{StaticResource Hint}" />

@@ -105,6 +105,13 @@ public sealed record PlacementPlan
     /// <summary>Whether the vision encoder runs on the GPU.</summary>
     public bool VisionOnGpu => VisionVramBytes > 0;
 
+    /// <summary>VRAM reserved for the LoRA adapters' pairs (<see cref="ModelInventory.LoraVramBytes"/>); 0 without
+    /// adapters or GPU layers.</summary>
+    public ulong LoraVramBytes { get; init; }
+
+    /// <summary>Host memory of the LoRA adapters' pairs (<see cref="ModelInventory.LoraBytes"/>).</summary>
+    public ulong LoraBytes { get; init; }
+
     /// <summary>Why an mmproj's encoder stays on the CPU (null: on the GPU, or no mmproj).</summary>
     public string? VisionNote { get; init; }
 
@@ -227,7 +234,7 @@ public sealed record PlacementPlan
 
     public ulong TotalBytes =>
         WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes + DmlAttentionBytes + StreamBytes + MtpBytes +
-        VisionVramBytes;
+        VisionVramBytes + LoraVramBytes;
 
     /// <summary>The old one-line summary.</summary>
     public override string ToString() =>
@@ -238,7 +245,8 @@ public sealed record PlacementPlan
         (DmlAttention ? $", DML attention {DmlAttentionBytes >> 20} MiB" : "") +
         (StreamBytes > 0 ? $", prefill stream {StreamBytes >> 20} MiB" : "") +
         (MtpBytes > 0 ? $", MTP draft head {MtpBytes >> 20} MiB" : "") +
-        (VisionVramBytes > 0 ? $", vision encoder {VisionVramBytes >> 20} MiB" : "") + $" of {AvailableBytes >> 20} MiB available";
+        (VisionVramBytes > 0 ? $", vision encoder {VisionVramBytes >> 20} MiB" : "") +
+        (LoraVramBytes > 0 ? $", LoRA {LoraVramBytes >> 20} MiB" : "") + $" of {AvailableBytes >> 20} MiB available";
 
     public string ExpertModeText => ExpertMode switch
     {
@@ -282,7 +290,8 @@ public sealed record PlacementPlan
         s.AppendLine($"VRAM: weights {M(WeightBytes)}, experts {M(ExpertVramBytes)}, KV {M(KvBytes)}, scratch {M(ScratchBytes)}, " +
                      $"DML attention {M(DmlAttentionBytes)}" + (StreamBytes > 0 ? $", prefill stream {M(StreamBytes)}" : "") +
                      (MtpBytes > 0 ? $", MTP draft head {M(MtpBytes)}" : "") +
-                     (VisionVramBytes > 0 ? $", vision encoder {M(VisionVramBytes)}" : "") + $" = {M(TotalBytes)}");
+                     (VisionVramBytes > 0 ? $", vision encoder {M(VisionVramBytes)}" : "") +
+                     (LoraVramBytes > 0 ? $", LoRA {M(LoraVramBytes)}" : "") + $" = {M(TotalBytes)}");
         if (GpuLayers > 0)
         {
             s.AppendLine($"Prefill attention: {DmlAttentionText}");

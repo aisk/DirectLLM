@@ -46,6 +46,14 @@ public sealed unsafe class CpuBackend : IDisposable
     public CpuTuning Tuning { get; }
     public AttentionTuning Attention { get; }
 
+    /// <summary>The model's LoRA adapters (null: none): the matmuls add the terms of the matrices they target
+    /// (<see cref="CpuMatMul.Lora"/>), the embedding and the expert compute theirs.</summary>
+    public Adapters.LoraSet? Lora
+    {
+        get => MatMul.Lora;
+        init => MatMul.Lora = value;
+    }
+
     /// <summary>Most bytes queued for idle prefetch at once: half the last-level cache, so the prefetched weights
     /// survive until their step streams the rest.</summary>
     public static long PrefetchBudget { get; } = (CpuTopology.LastLevelCacheBytes() ?? 8 << 20) / 2;

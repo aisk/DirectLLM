@@ -7,6 +7,13 @@ namespace DirectLLM.Hosting;
 /// <summary>One problem with a <see cref="LoadSettings"/> field: the field's property name and what is wrong.</summary>
 public sealed record LoadSettingsError(string Field, string Message);
 
+/// <summary>A LoRA adapter of <see cref="LoadSettings.Lora"/>: its GGUF file and the user's scale (1: as trained).</summary>
+public sealed record LoraSetting
+{
+    [JsonPropertyName("path")] public string Path { get; init; } = "";
+    [JsonPropertyName("scale")] public float Scale { get; init; } = 1f;
+}
+
 /// <summary>The user's options for loading and running a model, as the user writes them (the CLI's flags, the app's
 /// settings), and the one mapping from them to <see cref="EngineOptions"/>, <see cref="SamplingOverrides"/> and
 /// <see cref="ReasoningEffort"/>. Null or blank fields keep the engine's default. <see cref="Validate"/> checks every
@@ -44,6 +51,9 @@ public sealed record LoadSettings
     /// <summary>The vision encoder (mmproj GGUF), <see cref="EngineOptions.NoMmproj"/>, or null to look next to the
     /// model.</summary>
     [JsonPropertyName("mmproj")] public string? Mmproj { get; init; }
+
+    /// <summary>LoRA adapters applied at run time (<see cref="EngineOptions.Adapters"/>), in order.</summary>
+    [JsonPropertyName("lora")] public IReadOnlyList<LoraSetting> Lora { get; init; } = [];
 
     [JsonPropertyName("imageMinTokens")] public int? ImageMinTokens { get; init; }
     [JsonPropertyName("imageMaxTokens")] public int? ImageMaxTokens { get; init; }
@@ -83,6 +93,7 @@ public sealed record LoadSettings
         Check(nameof(ImageMinTokens), () => Positive(ImageMinTokens, "image tokens", 1));
         Check(nameof(ImageMaxTokens), () => Positive(ImageMaxTokens, "image tokens", 1));
         Check(nameof(ReasoningEffort), () => ParseEffort(ReasoningEffort));
+        Check(nameof(Lora), () => ParseLora(Lora));
         return errors;
     }
 
@@ -103,7 +114,32 @@ public sealed record LoadSettings
             Speculative = new SpeculativeOptions { Mode = ParseSpeculative(Speculative), Depth = ParseDepth(SpeculativeDepth) },
             Mmproj = string.IsNullOrWhiteSpace(Mmproj) ? null : Mmproj,
             ImageTokens = ImageTokens(),
+            Adapters = ParseLora(Lora),
         };
+    }
+
+    /// <summary>The adapters of <paramref name="lora"/>: a path each, and a finite scale.</summary>
+    public static IReadOnlyList<Adapters.LoraSpec> ParseLora(IEnumerable<LoraSetting>? lora)
+    {
+        Adapters.LoraSpec[] specs = (lora ?? []).Select(l => string.IsNullOrWhiteSpace(l.Path)
+                ? throw new ArgumentException("a LoRA adapter needs a file")
+                : !float.IsFinite(l.Scale)
+                    ? throw new ArgumentException($"LoRA scale must be a finite number, got {l.Scale}")
+                    : new Adapters.LoraSpec(l.Path.Trim(), l.Scale))
+            .ToArray();
+        return specs.Length == 0 ? [] : specs; // the shared empty list: options without adapters compare equal
+    }
+
+    /// <summary>LoRA adapters as llama.cpp's flags give them: <c>--lora FILE</c> (scale 1) and
+    /// <c>--lora-scaled FILE:SCALE</c>, each possibly a comma-separated list (<see cref="Adapters.LoraSpec.Parse"/>).</summary>
+    public static IReadOnlyList<LoraSetting> ParseLoraFlags(IEnumerable<string>? lora, IEnumerable<string>? scaled)
+    {
+        static IEnumerable<string> Split(IEnumerable<string>? v) =>
+            (v ?? []).SelectMany(s => s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return Split(lora).Select(s => new LoraSetting { Path = s })
+            .Concat(Split(scaled).Select(s => Adapters.LoraSpec.Parse(s, scaled: true))
+                .Select(l => new LoraSetting { Path = l.Path, Scale = l.Scale }))
+            .ToArray();
     }
 
     /// <summary>The sampling fields given; the others stay null and keep the preset's values.</summary>

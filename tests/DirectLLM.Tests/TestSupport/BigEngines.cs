@@ -22,7 +22,8 @@ public static class BigEngines
 
     /// <summary>The models <see cref="Load"/> treats as big: loading one releases the shared engine first.</summary>
     public static bool IsBig(string model) =>
-        model == TestModels.Qwen3_30B_A3B || model == TestModels.Qwen35_35B_A3B || model == TestModels.Qwen4_35B_A3B;
+        model == TestModels.Qwen3_30B_A3B || model == TestModels.Qwen35_35B_A3B || model == TestModels.Qwen4_35B_A3B ||
+        model == TestModels.Qwen4_35B_A3BUncensored;
 
     /// <summary>The options of the shared engine of <paramref name="model"/> on <paramref name="device"/>: 4096
     /// tokens on the GPU (the 3072-token parity, the vision chat), 1024 on the CPU (the session tests), prefill batches

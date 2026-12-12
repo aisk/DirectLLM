@@ -29,7 +29,8 @@ public abstract class QwenArchitecture : IModelArchitecture
             : CpuPreNormBlock.Moe(b.Cpu, b.File, layer, b.Store);
     }
 
-    public virtual IEmbedding CreateEmbedding(BlockBuild b) => new CpuEmbedding(b.File);
+    public virtual IEmbedding CreateEmbedding(BlockBuild b) =>
+        new CpuEmbedding(b.File, b.Cpu.Lora?.Lookup("token_embd.weight"));
 
     public virtual IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? new GpuOutputHead(b.RequireGpu(), b.File) : new CpuOutputHead(b.Cpu, b.File);
@@ -245,7 +246,8 @@ public sealed class Qwen4Architecture : QwenArchitecture
 
     public override IEnumerable<ScratchBuffer> GpuScratch(ModelConfig c) => GpuQwen4Blocks.Scratch(c);
 
-    public override IEmbedding CreateEmbedding(BlockBuild b) => new CpuQwen4Embedding(b.File, b.Config);
+    public override IEmbedding CreateEmbedding(BlockBuild b) =>
+        new CpuQwen4Embedding(b.File, b.Config, b.Cpu.Lora?.Lookup("token_embd.weight"));
 
     /// <summary>The draft head picks from the first 98304 tokens (ds4's choice: the 248K vocabulary's tail is rare
     /// scripts and multi-word pieces), which cuts the draft projection's 515 MiB read by 60%.</summary>
