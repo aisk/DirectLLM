@@ -358,10 +358,10 @@ Design: [design.md#qwen4](../design.md#qwen4). Every Qwen4 part runs on the GPU;
 | `qsa_select.hlsl` | `idx_select` (index :26-70), `idx_expand` :121 | Both: exact radix select on the float bits, ties keep the lower pool; DirectLLM selects and expands in one kernel. |
 | `attn.hlsl` `SPARSE` + `attn_combine.hlsl` | `attention` :132 | Split over chunks of the selection with an online-softmax merge. |
 | `gdn_norm_gate.hlsl` `SIGMOID` | `gdn_out` :1893 | |
-| `ple_gate.hlsl`, `ple_conv.hlsl` | `ngram_gate` :1902, `ngram_conv` :1928 | Same history layout (the last 9 rows); DirectLLM rounds the conv inputs to f16 when the taps are F16, as llama.cpp does. |
+| `ple_gate.hlsl`, `ple_conv.hlsl` | `ngram_gate` :1902, `ngram_conv` :1928 | Same history layout (the last 9 rows); DirectLLM rounds the conv inputs to f16 when the taps are F16, as llama.cpp does; BF16 taps are widened to F32 and the inputs stay fp32. |
 
 **Choices.**
-- **BF16** (indexer projections, output mixer): widened to F32 at upload (no BF16 matvec kernel); the planner counts them at 4 bytes per weight.
+- **BF16** (indexer projections, output mixer): widened to F32 at upload at first (no BF16 matvec kernel); since 2026-12-12 they stay BF16 (`matvec_bf16.hlsl`, the GEMM's WTYPE 30) at 2 bytes per weight.
 - **n-gram table**: the host hashes the rows and dequantizes the 16 rows a token needs from the mmap (Q5_0) into a write-combined staging buffer that the queue copies in. Nothing of the 14 GB table is resident; `dllm plan` lists it as left in the mmap. A Q5_0 GPU kernel is not needed.
 - **Recurrent state**: the PLE conv history follows layer 1's DeltaNet state in VRAM, and the last two token ids its host side, both in its 4 checkpoints, so rewinds behave as on the CPU.
 - **Sparse selection** is per token (`Qwen4GpuKernelTests.SelectionDoesNotDependOnTheBatchSplit`; `Qwen4GpuTests.BatchSplitDoesNotChangeTheLogits`: batches of 64 and 512 agree to 2.5e-10 KL past 2100).
