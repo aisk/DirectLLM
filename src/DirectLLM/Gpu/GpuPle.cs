@@ -45,9 +45,9 @@ public sealed unsafe class GpuPle : IDisposable
             p + "ple_norm_query.weight", p + "ple_norm_conv.weight");
         GgufTensor conv = f.GetTensor(p + "ple_conv1d.weight");
         if (conv.ElementCount != (long)hcDim * q.PleConvKernel || conv.Ne(0) != q.PleConvKernel ||
-            conv.Type is not (GgmlType.F32 or GgmlType.F16))
+            !GgufFile.IsFloatType(conv.Type))
         {
-            throw new InvalidDataException($"{conv.Name}: expected F32/F16 [{q.PleConvKernel} x {hcDim}], got {conv}");
+            throw new InvalidDataException($"{conv.Name}: expected F32/F16/BF16 [{q.PleConvKernel} x {hcDim}], got {conv}");
         }
         _taps = backend.UploadAsF32(f, conv);
         _roundInputs = conv.Type == GgmlType.F16;

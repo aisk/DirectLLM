@@ -10,6 +10,10 @@
 float half_lo(uint v) { return f16tof32(v & 0xFFFFu); }
 float half_hi(uint v) { return f16tof32(v >> 16); }
 
+// bf16 halves of a dword: the upper 16 bits of an fp32 (exact).
+float bf16_lo(uint v) { return asfloat(v << 16); }
+float bf16_hi(uint v) { return asfloat(v & 0xFFFF0000u); }
+
 // fp32 -> fp16 bits with round-to-nearest-even, like F16C/_cvtss_sh and C#'s
 // (Half) cast. The intrinsic f32tof16 truncates on some drivers (measured on
 // the RX 6800), which would make the KV cache differ from the CPU path.

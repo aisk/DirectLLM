@@ -40,11 +40,11 @@ public abstract class DenseArchitecture : QwenArchitecture
         {
             return null;
         }
-        if (t.Type != GgmlType.F32 || t.ElementCount != c.RopeDims / 2)
+        if (!GgufFile.IsFloatType(t.Type) || t.ElementCount != c.RopeDims / 2)
         {
             throw new InvalidDataException($"rope_freqs.weight: expected F32[{c.RopeDims / 2}], got {t}");
         }
-        return f.HasData ? new ReadOnlySpan<float>(f.TensorData(t), c.RopeDims / 2).ToArray() : null;
+        return f.HasData ? new ReadOnlySpan<float>(f.F32Data(t), c.RopeDims / 2).ToArray() : null;
     }
 
     public override IAttentionBlock CreateAttention(BlockBuild b, int layer, bool onGpu) =>

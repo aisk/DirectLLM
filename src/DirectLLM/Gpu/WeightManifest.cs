@@ -34,7 +34,7 @@ public enum WeightRole
 /// <summary>How a GPU part stores a weight: its type requirements and its weight-arena bytes.</summary>
 public enum WeightForm
 {
-    /// <summary>A matrix for the GPU matmul kernels (F32, F16, BF16 widened to F32, Q8_0, Q4_K, Q5_K, Q6_K); its row
+    /// <summary>A matrix for the GPU matmul kernels (F32, F16, BF16, Q8_0, the K-quants, the low-bit types); its row
     /// length a multiple of the type's block (<see cref="GpuWeight.Upload"/>).</summary>
     Matrix,
 
@@ -102,7 +102,7 @@ public sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Tenso
                 foreach (string n in Tensors)
                 {
                     GgufTensor t = f.GetTensor(n);
-                    if (t.Type != GgmlType.F32 || t.ElementCount != Length)
+                    if (!GgufFile.IsFloatType(t.Type) || t.ElementCount != Length)
                     {
                         return new UnsupportedModelException(UnsupportedModelReason.Feature,
                             $"{t.Name}: expected F32[{Length}], got {t}") { Device = ComputeDevice.Gpu };

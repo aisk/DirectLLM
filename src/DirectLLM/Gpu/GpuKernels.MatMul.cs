@@ -7,7 +7,7 @@ public sealed partial class GpuKernels
 {
     /// <summary>Weight types with GPU matvec/GEMM kernels.</summary>
     public static bool SupportsMatMul(GgmlType type) =>
-        type is GgmlType.F32 or GgmlType.F16 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K
+        type is GgmlType.F32 or GgmlType.F16 or GgmlType.BF16 or GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K
             || IsLowBit(type);
 
     /// <summary>The types matvec_wtype.hlsl covers (row code mv_&lt;type&gt;.hlsl): Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, the IQ2,
@@ -168,7 +168,7 @@ public sealed partial class GpuKernels
 
     private static readonly string[] MatVecFiles =
         ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl", "matvec_q5_k.hlsl",
-            "matvec_wtype.hlsl"];
+            "matvec_wtype.hlsl", "matvec_bf16.hlsl"];
 
     /// <summary>The matvec file of the types without their own: its WTYPE define picks the row code.</summary>
     private const int GenericMatVecFile = 6;
@@ -179,6 +179,7 @@ public sealed partial class GpuKernels
     {
         GgmlType.F32 => (0, 32, 0),
         GgmlType.F16 => (1, 32, 1),
+        GgmlType.BF16 => (7, 32, 30),
         GgmlType.Q8_0 => (2, 32, 8),
         GgmlType.Q4_K => (3, 64, 12),
         GgmlType.Q6_K => (4, 64, 14),
@@ -215,12 +216,12 @@ public sealed partial class GpuKernels
 
     /// <summary>Threads per row group, rows per thread and row groups per thread group of the matvec kernels for
     /// rows of <paramref name="units"/> work units (GpuBench, Qwen3-8B shapes on the RX 6800): 64 threads per row
-    /// group and 4 rows per thread; Q6_K rows of 64 units are faster with 32 threads (2 units each); F16 prefers
+    /// group and 4 rows per thread; Q6_K rows of 64 units are faster with 32 threads (2 units each); F16 (and BF16) prefers
     /// 128 threads and one row per thread (its rows are 4x the bytes of Q4_K). Short rows use fewer threads per row
     /// and several row groups.</summary>
     private static (int Tpr, int Nr, int Rpg) MatVecShape(GgmlType type, int units) => type switch
     {
-        GgmlType.F16 when units >= 128 => (128, 1, 1),
+        GgmlType.F16 or GgmlType.BF16 when units >= 128 => (128, 1, 1),
         GgmlType.Q6_K when units is >= 32 and < 128 => (32, 4, 2),
         _ when units >= 64 => (64, 4, 1),
         _ when units >= 32 => (32, 4, 2),

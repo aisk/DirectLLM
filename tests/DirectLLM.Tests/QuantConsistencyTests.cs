@@ -140,7 +140,7 @@ public unsafe class QuantConsistencyTests(ITestOutputHelper output)
     }
 }
 
-/// <summary>Every type as the engine uploads it (<see cref="GpuWeight.Upload"/>, which widens BF16 and Q4_0) and
+/// <summary>Every type as the engine uploads it (<see cref="GpuWeight.Upload"/>, which widens Q4_0 to Q8_0) and
 /// multiplies it on the GPU (matvec and a GEMM batch), against the CPU's dequantization of the file's bytes.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]

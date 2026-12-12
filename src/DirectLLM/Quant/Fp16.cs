@@ -57,6 +57,20 @@ public static class Fp16
         }
     }
 
+    /// <summary>bfloat16 values to floats (exact: the upper 16 bits of an fp32), 8 at a time.</summary>
+    public static unsafe void BF16ToFloat(ushort* src, float* dst, int n)
+    {
+        int i = 0;
+        for (; i + 8 <= n; i += 8)
+        {
+            (Vector256.WidenLower(Vector128.Load(src + i).ToVector256Unsafe()) << 16).AsSingle().Store(dst + i);
+        }
+        for (; i < n; i++)
+        {
+            dst[i] = BF16ToFloat(src[i]);
+        }
+    }
+
     public static unsafe void FromFloat(float* src, ushort* dst, int n)
     {
         for (int i = 0; i < n; i++)

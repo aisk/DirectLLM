@@ -54,8 +54,9 @@ public sealed unsafe class CpuPle
         }
         switch (conv.Type)
         {
-            case GgmlType.F32:
-                _conv = (float*)f.TensorData(conv);
+            case GgmlType.F32 or GgmlType.BF16:
+                // A BF16 kernel is widened exactly; its inputs stay fp32 (as for the BF16 matrices).
+                _conv = f.F32Data(conv);
                 break;
             case GgmlType.F16:
                 _convF16 = (ushort*)f.TensorData(conv);

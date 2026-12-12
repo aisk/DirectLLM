@@ -84,6 +84,11 @@ public static class TestModels
     /// <summary>bartowski/Qwen_Qwen4-35B-A3B-GGUF, Q4_K_M (qwen4exp: hyper-connections, QSA, a 14 GB n-gram table).</summary>
     public static string Qwen4_35B_A3B => Path.Combine(ModelsDir, "Qwen4-35B-A3B-Q4_K_M.gguf");
 
+    /// <summary>An uncensored fine-tune of Qwen4-35B-A3B (AtomicChat, Q4_K_M in 2 shards; the first shard's path), with
+    /// BF16 n-gram conv taps and indexer projections and Q8_0 MTP experts.</summary>
+    public static string Qwen4_35B_A3BUncensored =>
+        Path.Combine(ModelsDir, "AtomicChat", "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf");
+
     /// <summary>The script that builds the generated models (<see cref="Generated"/>).</summary>
     public const string GenerateScript = @"tools\gen-test-models.ps1";
 

@@ -33,6 +33,17 @@ public static class SyntheticModels
     public static string Qwen3QuantMix => Get("synthetic-qwen3-quantmix.gguf", () =>
         Dense("qwen3", (QuantMixTypes.Count + 6) / 7, 256, slot => QuantMixTypes[slot % QuantMixTypes.Count], 2));
 
+    /// <summary>Qwen3 dense in BF16 wherever a float tensor can be: the matrices, the token embedding (and so the tied
+    /// output head) and the norms; 2 layers, FF 512.</summary>
+    public static string Qwen3Bf16 => Get("synthetic-qwen3-bf16.gguf", Qwen3Bf16File);
+
+    /// <summary><see cref="Qwen3Bf16"/> with every BF16 tensor widened to F32: the same values exactly.</summary>
+    public static string Qwen3Bf16AsF32 => Get("synthetic-qwen3-bf16-as-f32.gguf",
+        () => Qwen3Bf16File().Retype(GgmlType.F32, (_, t) => t == GgmlType.BF16));
+
+    private static GgufBuilder Qwen3Bf16File() =>
+        Dense("qwen3", 2, 512, _ => GgmlType.BF16, 9, embedding: GgmlType.BF16).Retype(GgmlType.BF16, (_, _) => true);
+
     /// <summary>Qwen2 (<c>qwen2</c>): q/k/v biases, no QK norm, a separate output head.</summary>
     public static string Qwen2 => Get("synthetic-qwen2.gguf", () => Dense("qwen2", 2, 512, _ => GgmlType.Q8_0, 3));
 
@@ -78,6 +89,7 @@ public static class SyntheticModels
     {
         ["qwen3"] = () => Qwen3,
         ["qwen3-quantmix"] = () => Qwen3QuantMix,
+        ["qwen3-bf16"] = () => Qwen3Bf16,
         ["qwen2"] = () => Qwen2,
         ["llama"] = () => Llama,
         ["granite"] = () => Granite,
@@ -171,7 +183,7 @@ public static class SyntheticModels
     /// <summary>A dense model of <paramref name="arch"/>: <paramref name="layers"/> layers of FF <paramref name="ff"/>,
     /// matrix j of layer l (q, k, v, output, gate, up, down) of type <paramref name="type"/>(7 l + j).</summary>
     private static GgufBuilder Dense(string arch, int layers, int ff, Func<int, GgmlType> type, int seed,
-        int heads = Heads, int headDim = HeadDim)
+        int heads = Heads, int headDim = HeadDim, GgmlType embedding = GgmlType.Q8_0)
     {
         var rng = new Random(seed);
         var b = new GgufBuilder(arch, $"Synthetic {arch}");
@@ -189,7 +201,7 @@ public static class SyntheticModels
         }
         Vocabulary(b, tokenizerPre, addBos: arch is "llama" or "granite");
         int vocab = b.VocabSize;
-        b.Tensor("token_embd.weight", GgmlType.Q8_0, Embd, vocab, rng);
+        b.Tensor("token_embd.weight", embedding, Embd, vocab, rng);
         b.Norm("output_norm.weight", Embd, rng);
         if (arch != "qwen3")
         {
@@ -434,6 +446,70 @@ internal sealed class GgufBuilder
     /// <summary>An RMSNorm weight near <paramref name="scale"/>.</summary>
     public void Norm(string name, int n, Random rng, float scale = 1f) =>
         F32(name, [n], _ => scale * (1f + (float)(rng.NextDouble() - 0.5) * 0.2f));
+
+    /// <summary>The metadata and tensors of <paramref name="f"/> (its bytes as they are), to rewrite some.</summary>
+    public static GgufBuilder From(GgufFile f)
+    {
+        var b = new GgufBuilder();
+        b._metadata.AddRange(f.MetadataKeys.Select(k => (k, f.Metadata[k])));
+        foreach (GgufTensor t in f.Tensors)
+        {
+            b._tensors.Add((t.Name, t.Dims.ToArray(), t.Type, f.TensorSpan(t).ToArray()));
+        }
+        return b;
+    }
+
+    private GgufBuilder()
+    {
+    }
+
+    /// <summary>Every tensor the CPU dequantizes for which <paramref name="select"/> holds stored as
+    /// <paramref name="type"/> (F32 or BF16; to BF16 with round-to-nearest-even), the others as they are.</summary>
+    public GgufBuilder Retype(GgmlType type, Func<string, GgmlType, bool> select)
+    {
+        if (type is not (GgmlType.F32 or GgmlType.BF16))
+        {
+            throw new ArgumentOutOfRangeException(nameof(type));
+        }
+        var b = new GgufBuilder();
+        b._metadata.AddRange(_metadata);
+        b.VocabSize = VocabSize;
+        foreach ((string name, long[] dims, GgmlType t, byte[] data) in _tensors)
+        {
+            if (!Dequant.IsSupported(t) || t == type || !select(name, t))
+            {
+                b._tensors.Add((name, dims, t, data));
+                continue;
+            }
+            float[] v = Widen(t, data, checked((int)dims.Aggregate(1L, (a, d) => a * d)));
+            byte[] bytes = type == GgmlType.F32 ? new byte[v.Length * 4] : new byte[v.Length * 2];
+            for (int i = 0; i < v.Length; i++)
+            {
+                if (type == GgmlType.F32)
+                {
+                    BitConverter.TryWriteBytes(bytes.AsSpan(i * 4), v[i]);
+                }
+                else
+                {
+                    uint bits = BitConverter.SingleToUInt32Bits(v[i]);
+                    BitConverter.TryWriteBytes(bytes.AsSpan(i * 2), (ushort)((bits + 0x7FFFu + ((bits >> 16) & 1u)) >> 16));
+                }
+            }
+            b._tensors.Add((name, dims, type, bytes));
+        }
+        return b;
+    }
+
+    private static unsafe float[] Widen(GgmlType type, byte[] data, int n)
+    {
+        var v = new float[n];
+        fixed (byte* src = data)
+        fixed (float* dst = v)
+        {
+            Dequant.Row(type, src, dst, v.Length);
+        }
+        return v;
+    }
 
     public void Write(string path)
     {

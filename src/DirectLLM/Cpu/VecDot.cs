@@ -155,20 +155,28 @@ public static unsafe partial class VecDot
         return sum;
     }
 
+    /// <summary>Eight bf16 values widened to floats (exact).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> LoadBF16(ushort* p) =>
+        (Vector256.WidenLower(Vector128.Load(p).ToVector256Unsafe()) << 16).AsSingle();
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static float BF16(ushort* w, float* a, int n)
     {
         int i = 0;
         float sum = 0;
-        if (UseAvx2)
+        if (UseAvx2 && n >= 32)
         {
-            Vector256<float> s0 = default;
-            for (; i + 8 <= n; i += 8)
+            // F32's accumulators and order: a BF16 row gives the bits of the same row widened to F32.
+            Vector256<float> s0 = default, s1 = default, s2 = default, s3 = default;
+            for (; i + 32 <= n; i += 32)
             {
-                Vector256<uint> u = Vector256.WidenLower(Vector128.Load(w + i).ToVector256Unsafe()) << 16;
-                s0 = Fma.MultiplyAdd(u.AsSingle(), Vector256.Load(a + i), s0);
+                s0 = Fma.MultiplyAdd(LoadBF16(w + i), Vector256.Load(a + i), s0);
+                s1 = Fma.MultiplyAdd(LoadBF16(w + i + 8), Vector256.Load(a + i + 8), s1);
+                s2 = Fma.MultiplyAdd(LoadBF16(w + i + 16), Vector256.Load(a + i + 16), s2);
+                s3 = Fma.MultiplyAdd(LoadBF16(w + i + 24), Vector256.Load(a + i + 24), s3);
             }
-            sum = HSum(s0);
+            sum = HSum((s0 + s1) + (s2 + s3));
         }
         for (; i < n; i++)
         {

@@ -389,6 +389,7 @@ public sealed unsafe partial class GgufFile : IDisposable
 
     public void Dispose()
     {
+        FreeWidened();
         foreach (Mapping? m in _maps)
         {
             m?.Dispose();
