@@ -167,6 +167,14 @@ public sealed unsafe class ExpertUploader : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(count));
         }
+        for (int i = 0; i < count; i++)
+        {
+            if ((ulong)weights[i].Bytes > _ring[0].Size)
+            {
+                throw new ArgumentException(
+                    $"{weights[i].Gate.Name}: an expert of {weights[i].Bytes} bytes; the staging buffers hold {_ring[0].Size}");
+            }
+        }
         GpuDevice device = _b.Device;
         const long piece = 256 << 10;
         var dst = new nint[count];
