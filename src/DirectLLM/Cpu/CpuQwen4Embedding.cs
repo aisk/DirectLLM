@@ -9,9 +9,13 @@ public sealed unsafe class CpuQwen4Embedding : IEmbedding
 {
     private readonly WeightRef _w;
     private readonly int _hc;
+    private readonly Adapters.LoraTensor[] _lora;
 
-    public CpuQwen4Embedding(GgufFile f, ModelConfig config)
+    /// <param name="lora">The adapters' token embedding pairs: each row gains scale · B · A[token] before it is
+    /// copied into the streams (llama.cpp adds them to the lookup).</param>
+    public CpuQwen4Embedding(GgufFile f, ModelConfig config, Adapters.LoraTensor[]? lora = null)
     {
+        _lora = lora ?? [];
         _w = CpuBlockUtil.Weight(f, "token_embd.weight");
         _hc = config.Qwen4!.HcCount;
         if (!Dequant.IsSupported(_w.Type))
@@ -38,6 +42,7 @@ public sealed unsafe class CpuQwen4Embedding : IEmbedding
             }
             float* row = x + (long)t * _hc * nEmbd;
             Dequant.Row(_w.Type, _w.Row(id), row, nEmbd);
+            CpuLora.AddLookup(_lora, tokens.Slice(t, 1), row, nEmbd);
             for (int s = 1; s < _hc; s++)
             {
                 Buffer.MemoryCopy(row, row + (long)s * nEmbd, nEmbd * sizeof(float), nEmbd * sizeof(float));

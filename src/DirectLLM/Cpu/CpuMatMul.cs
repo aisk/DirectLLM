@@ -1,3 +1,4 @@
+using DirectLLM.Adapters;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
@@ -13,6 +14,7 @@ public sealed unsafe class CpuMatMul : IDisposable
 
     private readonly CpuThreadPool _pool;
     private readonly NativeBuffer _act = new();
+    private readonly NativeBuffer _lora = new();
 
     public CpuMatMul(CpuThreadPool pool)
     {
@@ -20,6 +22,24 @@ public sealed unsafe class CpuMatMul : IDisposable
     }
 
     public CpuThreadPool Pool => _pool;
+
+    /// <summary>The model's LoRA adapters: <see cref="Run"/> adds their terms to the matrices they target (by the
+    /// weight's tensor name); the fused paths (<see cref="Compute"/>, <see cref="ComputeOne"/>) leave that to their
+    /// callers (<see cref="AddLora"/>). Null: none.</summary>
+    public LoraSet? Lora { get; set; }
+
+    /// <summary>The adapters' pairs for the matrix <paramref name="w"/> (empty without any).</summary>
+    public LoraTensor[] LoraOf(in WeightRef w) => Lora?.Matmul(w.Name) ?? [];
+
+    /// <summary>Adds the adapters' terms of <paramref name="w"/> to rows [<paramref name="rowStart"/>,
+    /// <paramref name="rowEnd"/>) of y [n x <paramref name="ldy"/>] for the input x [n x w.Cols].</summary>
+    public void AddLora(in WeightRef w, float* x, int nTokens, float* y, int ldy, int rowStart, int rowEnd)
+    {
+        if (Lora is { } set && set.Matmul(w.Name) is { Length: > 0 } pairs)
+        {
+            CpuLora.AddMatmul(_pool, pairs, x, nTokens, w.Cols, y, ldy, rowStart, rowEnd, _lora);
+        }
+    }
 
     /// <summary>Output is [nTokens x w.Rows], row-major.</summary>
     public void Run(in WeightRef w, float* x, int nTokens, float* y) => Run(w, x, nTokens, y, 0, w.Rows);
@@ -33,6 +53,7 @@ public sealed unsafe class CpuMatMul : IDisposable
         }
         byte* act = Quantize(w.Type, x, nTokens, w.Cols, out long actRowBytes);
         Compute(w, act, actRowBytes, nTokens, y, w.Rows, rowStart, rowEnd);
+        AddLora(w, x, nTokens, y, w.Rows, rowStart, rowEnd);
     }
 
     /// <summary>Quantizes activations into the internal buffer for a weight type; returns the buffer.</summary>
@@ -195,7 +216,8 @@ public sealed unsafe class CpuMatMul : IDisposable
         GgmlType downAct = ActivationQuant.VecDotType(downType);
         actRowBytes = ActivationQuant.RowBytes(downAct, rows);
         if (rows % 256 != 0 || up.Rows != rows || up.Cols != gate.Cols || downAct == GgmlType.F32 ||
-            !VecDot.HasDirect(gate.Type) || !VecDot.HasDirect(up.Type))
+            !VecDot.HasDirect(gate.Type) || !VecDot.HasDirect(up.Type) || LoraOf(gate).Length > 0 ||
+            LoraOf(up).Length > 0)
         {
             return null;
         }
@@ -248,6 +270,7 @@ public sealed unsafe class CpuMatMul : IDisposable
     public void Dispose()
     {
         _act.Dispose();
+        _lora.Dispose();
         _actUp.Dispose();
         _actDown.Dispose();
     }

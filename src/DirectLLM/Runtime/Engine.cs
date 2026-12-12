@@ -103,6 +103,11 @@ public sealed record EngineOptions
 
     /// <summary>How many tokens an image may take; it is resized to fit.</summary>
     public Vision.ImageTokenLimits ImageTokens { get; init; } = new();
+
+    /// <summary>LoRA adapters (llama.cpp's GGUF adapter format) applied at run time, each with its scale (llama.cpp's
+    /// <c>--lora</c> / <c>--lora-scaled</c>): every targeted matrix adds scale · alpha / rank · B (A x). An adapter
+    /// for another architecture or other shapes fails the load with <see cref="Adapters.LoraAdapterException"/>.</summary>
+    public IReadOnlyList<Adapters.LoraSpec> Adapters { get; init; } = [];
 }
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
@@ -233,6 +238,8 @@ public sealed partial class Engine : IDisposable
             var progress = new LoadReporter(options.LoadProgress);
             progress.Report(LoadStage.Planning, 0.02, "Planning");
             _build = ModelBuilder.Options.From(options, Config, log) with { Progress = progress, Cancellation = ct };
+            _lora = Adapters.LoraSet.Load(options.Adapters, File, ModelArchitecture(File), log);
+            _build = _build with { Lora = _lora };
             step = LoadStep.Vision;
             string? mmproj = ResolveMmproj(path, options, Template, Config, log);
             _build = WithVision(_build, mmproj, options);
@@ -261,6 +268,7 @@ public sealed partial class Engine : IDisposable
         {
             DisposeVision();
             Model?.Dispose();
+            _lora?.Dispose();
             File.Dispose();
             if (LoadError(e, step) is { } typed)
             {
@@ -301,7 +309,7 @@ public sealed partial class Engine : IDisposable
     private static Exception? LoadError(Exception e, LoadStep step) => e switch
     {
         UnsupportedModelException or VisionUnavailableException or ModelOutOfMemoryException or OperationCanceledException
-            => null,
+            or Adapters.LoraAdapterException => null,
         OutOfVideoMemoryException => new ModelOutOfMemoryException(MemoryKind.Video,
             $"The model does not fit in video memory: {e.Message}", e),
         OutOfMemoryException => new ModelOutOfMemoryException(MemoryKind.System,
@@ -319,6 +327,12 @@ public sealed partial class Engine : IDisposable
 
     /// <summary>The resolved build options (threads resolved; the context fixed by the first build).</summary>
     private ModelBuilder.Options _build;
+
+    // The LoRA adapters in host memory (null: none): the backends of every build read them; the engine owns them.
+    private Adapters.LoraSet? _lora;
+
+    /// <summary>The model's <c>general.architecture</c>, which an adapter's must equal.</summary>
+    private static string ModelArchitecture(GgufFile f) => f.GetStringOrDefault("general.architecture") ?? "";
 
     /// <summary>What <see cref="BuildModel"/> does when the GPU build fails.</summary>
     private enum GpuFallback
@@ -395,6 +409,8 @@ public sealed partial class Engine : IDisposable
         IChatTemplate template = arch.ChatTemplate(file.GetStringOrDefault("tokenizer.chat_template"));
         string? mmproj = ResolveMmproj(path, options, template, config, options.LogSink ?? (_ => { }));
         build = WithVision(build, mmproj, options);
+        using Adapters.LoraSet? lora = Adapters.LoraSet.Load(options.Adapters, file, ModelArchitecture(file));
+        build = build with { Lora = lora };
         return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Device, options.Tuning.GpuLayers));
     }
 
@@ -470,6 +486,7 @@ public sealed partial class Engine : IDisposable
                 Model.Dispose();
             }
             DisposeVision();
+            _lora?.Dispose();
             File.Dispose();
         }
     }

@@ -103,6 +103,10 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
                 continue;
             }
             _layouts[layer] = l;
+            foreach ((string name, _, _, _, _, _) in l.Matrices)
+            {
+                backend.Lora?.Parts(name); // the adapters' pairs of streamed layers go to VRAM now, not mid-forward
+            }
             if (_firstLayer < 0 || layer < _firstLayer)
             {
                 _firstLayer = layer;
@@ -202,8 +206,8 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
         _b.EnsureOnGpu(hidden);
         Load(layer, 0);
         LoadKv(kv, pos0);
-        GpuAttnBlock.Record(_b, l.Range(_weights, l.AttnNorm), l.Range(_weights, l.QkNorm), l.Weight(_weights, 0),
-            l.Weight(_weights, 1), l.Weight(_weights, 2), l.Weight(_weights, 3), _k, _v, Capacity, n, pos0);
+        GpuAttnBlock.Record(_b, l.Range(_weights, l.AttnNorm), l.Range(_weights, l.QkNorm), l.Weight(_weights, 0, _b.Lora),
+            l.Weight(_weights, 1, _b.Lora), l.Weight(_weights, 2, _b.Lora), l.Weight(_weights, 3, _b.Lora), _k, _v, Capacity, n, pos0);
         ulong rows = (ulong)n * _kvRowBytes, from = (ulong)pos0 * _kvRowBytes;
         if (_pending.Count == _kvOutSlots)
         {
@@ -230,12 +234,12 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
         _b.EnsureOnGpu(hidden);
         Load(layer, 1);
         k.RmsNorm(_b.Hidden, l.Range(_weights, l.FfnNorm), _b.Norm, n, c.EmbeddingLength, c.RmsEps);
-        l.Weight(_weights, 4).MatMul(k, _b.Norm, n, _b.Gate);
+        l.Weight(_weights, 4, _b.Lora).MatMul(k, _b.Norm, n, _b.Gate);
         Load(layer, 2);
-        l.Weight(_weights, 5).MatMul(k, _b.Norm, n, _b.Up);
+        l.Weight(_weights, 5, _b.Lora).MatMul(k, _b.Norm, n, _b.Up);
         k.SiluMul(_b.Gate, _b.Up, n * c.FeedForwardLength);
         Load(layer, 3);
-        l.Weight(_weights, 6).MatMul(k, _b.Gate, n, _b.Hidden, accumulate: true);
+        l.Weight(_weights, 6, _b.Lora).MatMul(k, _b.Gate, n, _b.Hidden, accumulate: true);
         hidden.MarkOnDevice(_b);
         _b.Submit("streamed layer");
         LayersStreamed++;
@@ -423,10 +427,12 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
 
         public GpuBufferRange Range(GpuBuffer b, (ulong Offset, ulong Bytes) r) => b.Slice(r.Offset, r.Bytes);
 
-        public GpuWeight Weight(GpuBuffer b, int i)
+        /// <summary>Matrix <paramref name="i"/> in the stream buffer, with the adapters' pairs of its tensor
+        /// (<paramref name="lora"/>: they live in VRAM like a GPU layer's).</summary>
+        public GpuWeight Weight(GpuBuffer b, int i, GpuLoraSet? lora)
         {
             (string name, GgmlType type, int cols, int rows, ulong offset, ulong bytes) = Matrices[i];
-            return new GpuWeight(name, type, cols, rows, b.Slice(offset, bytes));
+            return new GpuWeight(name, type, cols, rows, b.Slice(offset, bytes)) { Lora = lora?.Parts(name) };
         }
 
         public static LayerLayout? TryCreate(GgufFile f, ModelConfig c, int layer)

@@ -33,6 +33,10 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
     public GpuKernels Kernels { get; }
     public ModelConfig Config { get; }
     public GpuArena Weights { get; }
+
+    /// <summary>The LoRA adapters' pairs in VRAM (null: no adapters): the weights of GPU layers pick theirs up on
+    /// upload (<see cref="GpuWeight.Lora"/>). The backend owns it.</summary>
+    public GpuLoraSet? Lora { get; set; }
     public int MaxBatch { get; }
 
     /// <summary>(token, head, chunk) slots of the attention partial buffer.</summary>
@@ -536,6 +540,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
         }
         _download?.Dispose();
         Weights.Dispose();
+        Lora?.Dispose();
     }
 
     public void Dispose()

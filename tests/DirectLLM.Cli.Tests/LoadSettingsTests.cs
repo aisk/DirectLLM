@@ -10,6 +10,36 @@ namespace DirectLLM.Cli.Tests;
 public class LoadSettingsTests
 {
     [Fact]
+    public void LoraAdaptersMapFromTheFlagsAndTheSettings()
+    {
+        string? old = Environment.GetEnvironmentVariable("DLLM_DEBUG");
+        Environment.SetEnvironmentVariable("DLLM_DEBUG", null);
+        try
+        {
+            IReadOnlyList<LoraSetting> l = LoadSettings.ParseLoraFlags(["a.gguf,b.gguf"], [@"C:\c.gguf:0.5", "d.gguf:2"]);
+            Assert.Equal(["a.gguf", "b.gguf", @"C:\c.gguf", "d.gguf"], l.Select(x => x.Path));
+            Assert.Equal([1f, 1f, 0.5f, 2f], l.Select(x => x.Scale));
+            var settings = new LoadSettings { Lora = l };
+            Assert.Empty(settings.Validate());
+            Assert.Equal(l.Select(x => new Adapters.LoraSpec(x.Path, x.Scale)), settings.ToEngineOptions().Adapters);
+            Assert.Contains(new LoadSettings { Lora = [new LoraSetting { Path = " " }] }.Validate(), e => e.Field == "Lora");
+            Assert.Contains(new LoadSettings { Lora = [new LoraSetting { Path = "a", Scale = float.NaN }] }.Validate(),
+                e => e.Field == "Lora");
+            Assert.Equal(l, JsonSerializer.Deserialize<LoadSettings>(JsonSerializer.Serialize(settings))!.Lora);
+            Assert.Equal(l, CliOptions.ToLoadSettings(Program.BuildRoot().Parse(
+                @"run -m model.gguf -p hi --lora a.gguf,b.gguf --lora-scaled C:\c.gguf:0.5 --lora-scaled d.gguf:2")).Lora);
+            Assert.NotEmpty(Program.BuildRoot().Parse("run -m model.gguf -p hi --lora-scaled a.gguf").Errors);
+            Assert.Empty(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("run -m model.gguf -p hi")).Adapters);
+            Assert.Empty(Program.BuildRoot().Parse("serve -m model.gguf --lora a.gguf").Errors);
+            Assert.Empty(Program.BuildRoot().Parse("plan -m model.gguf --lora-scaled a.gguf:1.8").Errors);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DLLM_DEBUG", old);
+        }
+    }
+
+    [Fact]
     public void TheFlagsAndTheSettingsMapAlike()
     {
         string? old = Environment.GetEnvironmentVariable("DLLM_DEBUG");

@@ -223,6 +223,10 @@ public static partial class ModelBuilder
             _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
             _gpu.Kernels.Int8Gemm = po.GemmInt8 && device.SupportsInt8Dot;
             _hog = null; // owned by the backend now
+            if (options.Lora is { } lora)
+            {
+                _gpu.Lora = new GpuLoraSet(device, lora);
+            }
             if (placement.DmlAttention)
             {
                 _gpu.Kernels.DmlAttention = new DmlAttention(device, config.HeadCount, config.HeadCountKv,
@@ -233,7 +237,7 @@ public static partial class ModelBuilder
             {
                 log($"GPU: prefill attention: {placement.DmlAttentionText}");
             }
-            _cpu = new CpuBackend(config, options.Threads, po.Cpu, po.Attention);
+            _cpu = new CpuBackend(config, options.Threads, po.Cpu, po.Attention) { Lora = options.Lora };
         }
 
         /// <summary>A MoE model's host expert arena (when the plan reads the experts through one) and its GPU MoE
@@ -333,6 +337,7 @@ public static partial class ModelBuilder
             MemorySnapshot loaded = _governor.Status().Snapshot;
             log($"GPU: uploaded {gpu.Weights.AllocatedBytes >> 20} MiB of weights (arena {gpu.Weights.ReservedBytes >> 20} " +
                 $"MiB, planned {arena.Planned >> 20} MiB; scratch {gpu.Scratch.AllocatedBytes >> 20} MiB)" +
+                (gpu.Lora is { } lora ? $" + {lora.AllocatedBytes / (1024.0 * 1024):F1} MiB of LoRA pairs" : "") +
                 (placement.ExpertVramBytes > 0 ? $" + {placement.ExpertVramBytes >> 20} MiB for experts" : "") +
                 $"; video memory {usage >> 20}/{budget >> 20} MiB budget" +
                 (loaded.PhysicalFree is { } free ? $", {free >> 20} MiB physically free" : ""));
@@ -464,17 +469,18 @@ public static partial class ModelBuilder
     /// switches (null: the defaults).</summary>
     public static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
         Func<CpuBackend, ExpertStore?>? createStore = null, CpuTuning? tuning = null, AttentionTuning? attention = null,
-        SpeculativeOptions? speculative = null, Action<string>? log = null, MemoryPolicy? memory = null)
+        SpeculativeOptions? speculative = null, Action<string>? log = null, MemoryPolicy? memory = null,
+        Adapters.LoraSet? lora = null)
         => CreateCpu(file, config, threads, maxBatch, createStore, tuning, attention, speculative, log, memory, progress: null,
-            ct: default);
+            ct: default, lora);
 
     private static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
         Func<CpuBackend, ExpertStore?>? createStore, CpuTuning? tuning, AttentionTuning? attention,
         SpeculativeOptions? speculative, Action<string>? log, MemoryPolicy? memory, LoadReporter? progress,
-        CancellationToken ct)
+        CancellationToken ct, Adapters.LoraSet? lora)
     {
         IModelArchitecture arch = ModelArchitectures.Of(config);
-        var backend = new CpuBackend(config, threads, tuning, attention);
+        var backend = new CpuBackend(config, threads, tuning, attention) { Lora = lora };
         ExpertStore? store = null;
         var built = new List<IDisposable>();
         try
@@ -557,7 +563,7 @@ public static partial class ModelBuilder
         {
             Enabled = options.Tuning.MemoryGovernor,
             RamReserve = (ulong)options.Tuning.RamReserve,
-        }, options.Progress, options.Cancellation);
+        }, options.Progress, options.Cancellation, options.Lora);
     }
 
     /// <summary>The MTP draft head when the build wants it (<see cref="WantsMtp"/>): the MTP layer on the GPU when the

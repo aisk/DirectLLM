@@ -1,4 +1,5 @@
 using System.Runtime.Intrinsics;
+using DirectLLM.Adapters;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
@@ -37,7 +38,12 @@ public sealed unsafe class CpuExpertCompute
     private float* _g, _u, _d, _out;
     private bool _accumulate;
     private MoePlan? _plan;
-    private readonly Action<int, int> _gateUpUnit, _swigluItem, _downUnit, _combineRange;
+    private readonly Action<int, int> _gateUpUnit, _swigluItem, _downUnit, _combineRange, _loraGateUpItem, _loraDownItem;
+
+    // The adapters' expert pairs of the current call (null: none), the input and each planned pair's expert.
+    private LoraExperts? _lora;
+    private float* _x;
+    private int[] _expertOf = [];
 
     public CpuExpertCompute(CpuBackend backend)
     {
@@ -46,14 +52,17 @@ public sealed unsafe class CpuExpertCompute
         _swigluItem = SwigluItem;
         _downUnit = DownUnit;
         _combineRange = CombineRange;
+        _loraGateUpItem = LoraGateUpItem;
+        _loraDownItem = LoraDownItem;
         _decodeJob = DecodeWorker;
     }
 
     /// <summary>Computes the planned pairs of <paramref name="plan"/> for the normalized input
     /// <paramref name="x"/> [n x n_embd] and writes (or adds to) <paramref name="output"/> [n x n_embd]. Tokens without
-    /// planned pairs get zeros (or are left unchanged when accumulating).</summary>
+    /// planned pairs get zeros (or are left unchanged when accumulating). <paramref name="lora"/>: the adapters' pairs
+    /// of the layer's experts (added per pair, see <see cref="LoraExperts"/>).</summary>
     public void Run(float* x, MoePlan plan, ReadOnlySpan<float> pairWeights, IExpertWeightProvider weights,
-        float* output, bool accumulate = false)
+        float* output, bool accumulate = false, LoraExperts? lora = null)
     {
         int n = plan.Tokens, k = plan.TopK, pairs = plan.Pairs, nExp = plan.ExpertCount;
         int nEmbd = _b.Config.EmbeddingLength, nff = _b.Config.ExpertFeedForwardLength;
@@ -109,11 +118,34 @@ public sealed unsafe class CpuExpertCompute
         _k = k;
         _out = output;
         _accumulate = accumulate;
-        if (n == 1 && plan.PlannedPairs == plan.DistinctCount && UseDecodePath)
+        _lora = lora;
+        _x = x;
+        // Gate and up pairs change the SwiGLU input, which the decode path computes inside its region: the batched
+        // path adds them. Down pairs are added after the decode path's combine.
+        if (n == 1 && plan.PlannedPairs == plan.DistinctCount && UseDecodePath && lora is not { GateUp: true })
         {
             RunDecode(x);
+            if (lora is not null)
+            {
+                AddDecodeLora(lora);
+            }
             _plan = null;
+            _lora = null;
             return;
+        }
+        if (lora is not null)
+        {
+            if (_expertOf.Length < pairs)
+            {
+                _expertOf = new int[pairs];
+            }
+            for (int i = 0; i < plan.DistinctCount; i++)
+            {
+                for (int j = _startOf[i]; j < _startOf[i + 1]; j++)
+                {
+                    _expertOf[j] = _experts[i];
+                }
+            }
         }
 
         // Gate and up: units over (expert, rows of [gate | up]). CpuMatMul.Quantize reuses one buffer, so when the
@@ -144,6 +176,10 @@ public sealed unsafe class CpuExpertCompute
             }
         }
         pool.ForDynamic(unitCount, 1, _gateUpUnit);
+        if (lora is { GateUp: true })
+        {
+            pool.ForDynamic(plan.PlannedPairs, 1, _loraGateUpItem);
+        }
         pool.ForDynamic(plan.PlannedPairs, 4, _swigluItem);
 
         // Down: units over (expert, output rows). Activations of unplanned pairs are quantized but never read.
@@ -157,10 +193,55 @@ public sealed unsafe class CpuExpertCompute
             }
         }
         pool.ForDynamic(unitCount, 1, _downUnit);
+        if (lora is { Down.Length: > 0 })
+        {
+            pool.ForDynamic(plan.PlannedPairs, 1, _loraDownItem);
+        }
 
         // Weighted sum of the planned experts in selection order.
         pool.For(n, _combineRange);
         _plan = null;
+        _lora = null;
+    }
+
+    /// <summary>The adapters' gate and up terms of the planned pair at <paramref name="i"/> (in plan order), added
+    /// to its gate and up rows before SwiGLU.</summary>
+    private void LoraGateUpItem(int i, int worker)
+    {
+        LoraExperts lora = _lora!;
+        int p = _order[i], e = _expertOf[i];
+        float* x = _x + (long)(p / _k) * _nEmbd;
+        float* t = stackalloc float[Math.Min(lora.MaxRank, 1024)];
+        float* tmp = lora.MaxRank <= 1024 ? t : (float*)_b.Scratch($"moe_lora_t{worker}", lora.MaxRank);
+        CpuLora.AddExpert(lora.Gate, e, x, _g + (long)p * _nff, 1f, tmp);
+        CpuLora.AddExpert(lora.Up, e, x, _u + (long)p * _nff, 1f, tmp);
+    }
+
+    /// <summary>The adapters' down term of the planned pair at <paramref name="i"/>, added to its expert output
+    /// before the weighted sum.</summary>
+    private void LoraDownItem(int i, int worker)
+    {
+        LoraExperts lora = _lora!;
+        int p = _order[i], e = _expertOf[i];
+        float* t = stackalloc float[Math.Min(lora.MaxRank, 1024)];
+        float* tmp = lora.MaxRank <= 1024 ? t : (float*)_b.Scratch($"moe_lora_t{worker}", lora.MaxRank);
+        CpuLora.AddExpert(lora.Down, e, _g + (long)p * _nff, _d + (long)p * _nEmbd, 1f, tmp);
+    }
+
+    /// <summary>The decode path's down terms, added to the combined output with each pair's routing weight (the
+    /// gate and up terms take the batched path).</summary>
+    private void AddDecodeLora(LoraExperts lora)
+    {
+        if (lora.Down.Length == 0)
+        {
+            return;
+        }
+        float* t = (float*)_b.Scratch("moe_lora_t", lora.MaxRank);
+        for (int i = 0; i < _decodeE; i++)
+        {
+            int j = _pairOf[i];
+            CpuLora.AddExpert(lora.Down, _experts[i], _g + (long)i * _nff, _out, _weights[j], t);
+        }
     }
 
     private void GateUpUnit(int ui, int worker)
@@ -491,6 +572,7 @@ public sealed unsafe class CpuMoeBody : ICpuBody
     private readonly ExpertStats? _stats;
     private readonly CpuExpertCompute _compute;
     private readonly MoePlan _plan = new();
+    private readonly LoraExperts? _lora;
     private int[] _ids = [];
     private float[] _weights = [];
 
@@ -520,6 +602,7 @@ public sealed unsafe class CpuMoeBody : ICpuBody
             }
         }
         _compute = new CpuExpertCompute(backend);
+        _lora = LoraExperts.For(backend.Lora, layer);
     }
 
     public IExpertWeightProvider Experts => _experts;
@@ -569,7 +652,7 @@ public sealed unsafe class CpuMoeBody : ICpuBody
         {
             _experts.Acquire(_plan.Experts, scan: n >= ScanMinTokens);
             t0 = CpuProfiler.Start();
-            _compute.Run(norm, _plan, _weights, _experts, o);
+            _compute.Run(norm, _plan, _weights, _experts, o, lora: _lora);
             CpuProfiler.Stop("moe.experts", t0);
         }
         finally

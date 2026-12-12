@@ -19,9 +19,18 @@ public static partial class ModelBuilder
         /// <summary>The vision encoder's VRAM on the GPU (<see cref="ModelInventory.VisionVramBytes"/>).</summary>
         public ulong VisionVramBytes { get; init; }
 
+        /// <summary>The LoRA adapters the model is built with (null: none); the engine owns them.</summary>
+        public Adapters.LoraSet? Lora { get; init; }
+
         /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
         public ModelInventory Inventory(GgufFile file) =>
-            ModelInventory.FromGguf(file) with { VisionBytes = VisionBytes, VisionVramBytes = VisionVramBytes };
+            ModelInventory.FromGguf(file) with
+            {
+                VisionBytes = VisionBytes,
+                VisionVramBytes = VisionVramBytes,
+                LoraBytes = Lora?.HostBytes ?? 0,
+                LoraVramBytes = GpuLoraSet.PlanBytes(Lora),
+            };
 
         /// <summary>DXGI adapter index; -1 = first hardware adapter.</summary>
         public int AdapterIndex { get; init; } = -1;

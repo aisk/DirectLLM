@@ -93,10 +93,10 @@ public static partial class PlacementSolver
 
         public ulong WeightsOf(int n, bool withHead) => Inv.ArenaBytes(n, withHead) + (withHead ? HeadBuffers : 0);
 
-        /// <summary>VRAM of <paramref name="n"/> GPU layers: weights, KV, scratch, a forced DirectML reservation and
-        /// the prefill stream while some layers stay on the CPU.</summary>
+        /// <summary>VRAM of <paramref name="n"/> GPU layers: weights, KV, scratch, the LoRA adapters' pairs, a forced
+        /// DirectML reservation and the prefill stream while some layers stay on the CPU.</summary>
         public ulong Need(int n, bool withHead) =>
-            WeightsOf(n, withHead) + Kv(n) + (n > 0 ? Scratch + DmlBytes : 0) +
+            WeightsOf(n, withHead) + Kv(n) + (n > 0 ? Scratch + Inv.LoraVramBytes + DmlBytes : 0) +
             (n > 0 && n < Layers ? StreamBytes : 0);
 
         /// <summary>Most GPU layers that fit (<see cref="Need"/>).</summary>
@@ -473,8 +473,8 @@ public static partial class PlacementSolver
         // The KV the plan reserves: of the start when it lends the rest to the expert cache, else of the full context.
         bool lends = d.KvLent > 0;
         ulong kvReserved = lends ? d.KvStart(count) : d.Kv(count);
-        ulong total = d.Weights + d.ExpertVram + kvReserved + (count > 0 ? d.Scratch : 0) + d.DmlBytes + d.StreamBytes +
-                      d.MtpBytes + d.VisionBytes;
+        ulong total = d.Weights + d.ExpertVram + kvReserved + (count > 0 ? d.Scratch + inv.LoraVramBytes : 0) +
+                      d.DmlBytes + d.StreamBytes + d.MtpBytes + d.VisionBytes;
         // What the KV grows into before it takes cache pages: the VRAM the plan leaves, less the reserve the cache
         // keeps free (ExpertReserveBytes).
         ulong reserve = Math.Min(ExpertReserveBytes, d.Available / 8);
@@ -601,6 +601,8 @@ public static partial class PlacementSolver
             MtpNote = d.MtpNote,
             VisionVramBytes = d.VisionBytes,
             VisionNote = d.VisionNote,
+            LoraVramBytes = count > 0 ? inv.LoraVramBytes : 0,
+            LoraBytes = inv.LoraBytes,
         };
     }
 }

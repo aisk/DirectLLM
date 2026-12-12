@@ -77,8 +77,20 @@ internal static class CliOptions
     public static readonly Option<int?> ImageMinTokens = new("--image-min-tokens") { Description = $"Fewest tokens an image takes; smaller images are scaled up (default: {new Vision.ImageTokenLimits().MinTokens})" };
     public static readonly Option<int?> ImageMaxTokens = new("--image-max-tokens") { Description = $"Most tokens an image takes; larger images are scaled down (default: {new Vision.ImageTokenLimits().MaxTokens})" };
 
+    public static readonly Option<string[]> Lora = new("--lora")
+    {
+        Description = "LoRA adapter (llama.cpp's GGUF adapter format) to apply at scale 1; repeatable or comma-separated",
+        Arity = ArgumentArity.OneOrMore,
+    };
+
+    public static readonly Option<string[]> LoraScaled = new("--lora-scaled")
+    {
+        Description = "LoRA adapter with a scale, FILE:SCALE (such as adapter.gguf:0.5); repeatable or comma-separated",
+        Arity = ArgumentArity.OneOrMore,
+    };
+
     /// <summary>The load options of every command that loads a model (besides the model, context and threads).</summary>
-    public static readonly Option[] Load = [Device, VramLimit, RamLimit, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Debug];
+    public static readonly Option[] Load = [Device, VramLimit, RamLimit, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -99,6 +111,17 @@ internal static class CliOptions
         Check(Debug, v => LoadSettings.Default with { Debug = v ?? [] }, nameof(LoadSettings.Debug));
         Check(ImageMinTokens, v => LoadSettings.Default with { ImageMinTokens = v }, nameof(LoadSettings.ImageMinTokens));
         Check(ImageMaxTokens, v => LoadSettings.Default with { ImageMaxTokens = v }, nameof(LoadSettings.ImageMaxTokens));
+        LoraScaled.Validators.Add(r =>
+        {
+            try
+            {
+                LoadSettings.ParseLoraFlags(null, r.GetValueOrDefault<string[]?>());
+            }
+            catch (ArgumentException e)
+            {
+                r.AddError($"{LoraScaled.Name}: {e.Message}");
+            }
+        });
         MaxTokens.Validators.Add(r =>
         {
             if (r.GetValueOrDefault<int?>() is < 1)
@@ -161,6 +184,7 @@ internal static class CliOptions
         Mmproj = r.GetValue(Mmproj),
         ImageMinTokens = r.GetValue(ImageMinTokens),
         ImageMaxTokens = r.GetValue(ImageMaxTokens),
+        Lora = LoadSettings.ParseLoraFlags(r.GetValue(Lora), r.GetValue(LoraScaled)),
         ReasoningEffort = r.GetValue(ReasoningEffort),
         Temperature = r.GetValue(Temperature),
         TopK = r.GetValue(TopK),

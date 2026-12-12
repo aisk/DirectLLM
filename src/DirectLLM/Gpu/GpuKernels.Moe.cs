@@ -151,8 +151,10 @@ public sealed partial class GpuKernels
     }
 
     /// <summary>A[p] = silu(GU[p][0, nff)) * GU[p][nff, 2 nff) for <paramref name="pairs"/> rows; with
-    /// <paramref name="split"/>, GU holds all gate rows [pairs][nff] followed by all up rows [pairs][nff].</summary>
-    public void MoeSwiglu(GpuBufferRange gu, GpuBufferRange a, int pairs, int nff, bool split = false)
+    /// <paramref name="split"/>, GU holds all gate rows [pairs][nff] followed by all up rows [pairs][nff].
+    /// <paramref name="lora"/>: the LoRA adapters' gate and up terms in GU's layout, added to GU first.</summary>
+    public void MoeSwiglu(GpuBufferRange gu, GpuBufferRange a, int pairs, int nff, bool split = false,
+        GpuBufferRange? lora = null)
     {
         if (pairs <= 0 || nff <= 0 || nff % 4 != 0)
         {
@@ -160,12 +162,14 @@ public sealed partial class GpuKernels
         }
         ulong count = (ulong)pairs * (ulong)nff;
         gu.Require(count * 8, "moe_swiglu GU");
+        lora?.Require(count * 8, "moe_swiglu LoRA terms");
         a.Require(count * 4, "moe_swiglu A");
         uint groups = (uint)((count / 4 + 255) / 256);
         uint gx = Math.Min(groups, 65535u);
         uint gy = (groups + gx - 1) / gx;
         using GpuDevice.TimingScope region = Region("moe_swiglu");
-        _gpu.Dispatch(Kernel(KernelId.MoeSwiglu, split ? 1 : 0), gx, gy, 1, [(uint)nff, (uint)count, gx], [gu], [a]);
+        _gpu.Dispatch(Kernel(KernelId.MoeSwiglu, split ? 1 : 0, lora is null ? 0 : 1), gx, gy, 1,
+            [(uint)nff, (uint)count, gx], [gu, lora ?? gu], [a]);
     }
 
     /// <summary>H[t] += sum_j w[t k + j] D[t k + j] (+ E[t]) over pairs whose slot is not
