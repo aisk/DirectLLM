@@ -15,6 +15,333 @@
   <data name="AppDescription" xml:space="preserve">
     <value>在這台電腦上執行語言模型。</value>
   </data>
+  <data name="App_TrayNoticeMessage" xml:space="preserve">
+    <value>伺服器會繼續接聽。若要結束，請使用系統匣圖示的選單。</value>
+  </data>
+  <data name="App_TrayNoticeTitle" xml:space="preserve">
+    <value>DirectLLM 仍在系統匣中執行</value>
+  </data>
+  <data name="Dialog_AddModelTitle" xml:space="preserve">
+    <value>從 Hugging Face 新增</value>
+  </data>
+  <data name="Dialog_AllModelsTitle" xml:space="preserve">
+    <value>所有模型</value>
+  </data>
+  <data name="Dialog_Cancel" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="Dialog_Close" xml:space="preserve">
+    <value>關閉</value>
+  </data>
+  <data name="Dialog_ConfigApply" xml:space="preserve">
+    <value>套用</value>
+  </data>
+  <data name="Dialog_ConfigApplyTitle" xml:space="preserve">
+    <value>將 {0} 設定為使用 DirectLLM？</value>
+  </data>
+  <data name="Dialog_ConfigRestoreBackup" xml:space="preserve">
+    <value>還原備份</value>
+  </data>
+  <data name="Dialog_ConfigRevert" xml:space="preserve">
+    <value>還原</value>
+  </data>
+  <data name="Dialog_ConfigRevertTitle" xml:space="preserve">
+    <value>從 {0} 的設定中移除 DirectLLM？</value>
+  </data>
+  <data name="Dialog_ConfigShowSnippet" xml:space="preserve">
+    <value>顯示程式碼片段</value>
+  </data>
+  <data name="Dialog_Copied" xml:space="preserve">
+    <value>已複製</value>
+  </data>
+  <data name="Dialog_Copy" xml:space="preserve">
+    <value>複製</value>
+  </data>
+  <data name="Dialog_OK" xml:space="preserve">
+    <value>確定</value>
+  </data>
+  <data name="Main_AgentsNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>代理程式</value>
+  </data>
+  <data name="Main_AgentsNavText.Text" xml:space="preserve">
+    <value>代理程式</value>
+  </data>
+  <data name="Main_ChatNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>聊天</value>
+  </data>
+  <data name="Main_ChatNavText.Text" xml:space="preserve">
+    <value>聊天</value>
+  </data>
+  <data name="Main_LoadProgress.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>載入進度</value>
+  </data>
+  <data name="Main_MenuLoadNow" xml:space="preserve">
+    <value>立即載入</value>
+  </data>
+  <data name="Main_MenuOpenGguf" xml:space="preserve">
+    <value>開啟 GGUF 檔案…</value>
+  </data>
+  <data name="Main_MenuUnload" xml:space="preserve">
+    <value>卸載</value>
+  </data>
+  <data name="Main_ModelButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>目前模型</value>
+  </data>
+  <data name="Main_ModelsNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="Main_ModelsNavText.Text" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="Main_NewChat.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>新增聊天</value>
+  </data>
+  <data name="Main_NewChatText.Text" xml:space="preserve">
+    <value>新增聊天</value>
+  </data>
+  <data name="Main_OpenLinkButton" xml:space="preserve">
+    <value>開啟</value>
+  </data>
+  <data name="Main_OpenLinkTitle" xml:space="preserve">
+    <value>開啟此連結？</value>
+  </data>
+  <data name="Main_PageAgents" xml:space="preserve">
+    <value>代理程式</value>
+  </data>
+  <data name="Main_PageChat" xml:space="preserve">
+    <value>聊天</value>
+  </data>
+  <data name="Main_PageModels" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="Main_PageServer" xml:space="preserve">
+    <value>伺服器</value>
+  </data>
+  <data name="Main_PageSettings" xml:space="preserve">
+    <value>設定</value>
+  </data>
+  <data name="Main_ServerNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>伺服器</value>
+  </data>
+  <data name="Main_ServerNavText.Text" xml:space="preserve">
+    <value>伺服器</value>
+  </data>
+  <data name="Main_SessionDelete.Text" xml:space="preserve">
+    <value>刪除</value>
+  </data>
+  <data name="Main_SessionList.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>對話</value>
+  </data>
+  <data name="Main_SessionRename.Text" xml:space="preserve">
+    <value>重新命名</value>
+  </data>
+  <data name="Main_SettingsNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>設定</value>
+  </data>
+  <data name="Main_SettingsNavText.Text" xml:space="preserve">
+    <value>設定</value>
+  </data>
+  <data name="Main_VramButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>顯示記憶體</value>
+  </data>
+  <data name="Main_VramButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>記憶體詳細資料</value>
+  </data>
+  <data name="Notify_DownloadReady" xml:space="preserve">
+    <value>{0} 已就緒</value>
+  </data>
+  <data name="Notify_DownloadReadyMessage" xml:space="preserve">
+    <value>已下載並驗證，{0}。</value>
+  </data>
+  <data name="Notify_LoadFailed" xml:space="preserve">
+    <value>無法載入 {0}</value>
+  </data>
+  <data name="Notify_LoadFailedMessage" xml:space="preserve">
+    <value>載入失敗。</value>
+  </data>
+  <data name="Notify_Loaded" xml:space="preserve">
+    <value>已載入 {0}</value>
+  </data>
+  <data name="Notify_ServerStarted" xml:space="preserve">
+    <value>DirectLLM 伺服器已啟動</value>
+  </data>
+  <data name="Notify_ServerStartedMessage" xml:space="preserve">
+    <value>{0}。OpenAI 相容端點：{1}</value>
+  </data>
+  <data name="Plan_CannotUse" xml:space="preserve">
+    <value>無法使用此模型：{0}</value>
+  </data>
+  <data name="Plan_ContextTokens" xml:space="preserve">
+    <value>{0} 個 token</value>
+  </data>
+  <data name="Plan_FileNotFound" xml:space="preserve">
+    <value>找不到檔案。</value>
+  </data>
+  <data name="Plan_LabelContext" xml:space="preserve">
+    <value>上下文</value>
+  </data>
+  <data name="Plan_LabelDevice" xml:space="preserve">
+    <value>裝置</value>
+  </data>
+  <data name="Plan_LabelModel" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="Plan_LabelPlacement" xml:space="preserve">
+    <value>配置</value>
+  </data>
+  <data name="Plan_LabelSpeed" xml:space="preserve">
+    <value>速度</value>
+  </data>
+  <data name="Plan_LargerThanFreeRam" xml:space="preserve">
+    <value>檔案大於可用記憶體：不常用的部分會視需要從 SSD 讀取。</value>
+  </data>
+  <data name="Plan_LoadNow" xml:space="preserve">
+    <value>立即載入</value>
+  </data>
+  <data name="Plan_NotCalibrated" xml:space="preserve">
+    <value>尚未校正這台電腦，速度僅為粗略估計。</value>
+  </data>
+  <data name="Plan_Title" xml:space="preserve">
+    <value>使用 {0}？</value>
+  </data>
+  <data name="Plan_Use" xml:space="preserve">
+    <value>使用</value>
+  </data>
+  <data name="Settings_AboutGroup.Text" xml:space="preserve">
+    <value>關於</value>
+  </data>
+  <data name="Settings_AddFolder.Text" xml:space="preserve">
+    <value>新增資料夾…</value>
+  </data>
+  <data name="Settings_AgentsGroup.Text" xml:space="preserve">
+    <value>代理程式</value>
+  </data>
+  <data name="Settings_AllowTools.Content" xml:space="preserve">
+    <value>允許工具：模型回答時可以讀取時鐘、使用計算機</value>
+  </data>
+  <data name="Settings_AllowWebFetch.Content" xml:space="preserve">
+    <value>網頁擷取：模型也可以讀取網頁（僅限公開網站）</value>
+  </data>
+  <data name="Settings_CalibrateButton.Content" xml:space="preserve">
+    <value>校正這台電腦</value>
+  </data>
+  <data name="Settings_Calibrated" xml:space="preserve">
+    <value>已完成這台電腦的校正。</value>
+  </data>
+  <data name="Settings_CalibratedAlready" xml:space="preserve">
+    <value>這台電腦已校正過（`dllm calibrate` 可重新測量）。</value>
+  </data>
+  <data name="Settings_Calibrating" xml:space="preserve">
+    <value>正在測量這台電腦…</value>
+  </data>
+  <data name="Settings_CalibrationFailed" xml:space="preserve">
+    <value>校正失敗：{0}</value>
+  </data>
+  <data name="Settings_CalibrationHint.Text" xml:space="preserve">
+    <value>測量 GPU 和 CPU，用於估計速度</value>
+  </data>
+  <data name="Settings_CalibrationLabel.Text" xml:space="preserve">
+    <value>校正</value>
+  </data>
+  <data name="Settings_Cancel.Content" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="Settings_ChatGroup.Text" xml:space="preserve">
+    <value>聊天</value>
+  </data>
+  <data name="Settings_ContextBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>上下文大小</value>
+  </data>
+  <data name="Settings_ContextHint.Text" xml:space="preserve">
+    <value>auto、max 或 token 數（8192、32K）</value>
+  </data>
+  <data name="Settings_ContextLabel.Text" xml:space="preserve">
+    <value>上下文大小</value>
+  </data>
+  <data name="Settings_DebugBox.PlaceholderText" xml:space="preserve">
+    <value>無</value>
+  </data>
+  <data name="Settings_DebugBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>偵錯鍵</value>
+  </data>
+  <data name="Settings_DebugHint.Text" xml:space="preserve">
+    <value>key=value，以逗號分隔（dllm dev keys 可列出全部）</value>
+  </data>
+  <data name="Settings_DebugLabel.Text" xml:space="preserve">
+    <value>偵錯鍵</value>
+  </data>
+  <data name="Settings_DeviceBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>裝置</value>
+  </data>
+  <data name="Settings_DeviceHint.Text" xml:space="preserve">
+    <value>auto、cpu、gpu，或用 gpu:N 指定第 N 個介面卡</value>
+  </data>
+  <data name="Settings_DeviceLabel.Text" xml:space="preserve">
+    <value>裝置</value>
+  </data>
+  <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
+    <value>變更…</value>
+  </data>
+  <data name="Settings_DownloadFolderLabel.Text" xml:space="preserve">
+    <value>下載資料夾</value>
+  </data>
+  <data name="Settings_DownloadFolderOpen.Content" xml:space="preserve">
+    <value>開啟</value>
+  </data>
+  <data name="Settings_EndpointBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Hugging Face 端點</value>
+  </data>
+  <data name="Settings_EndpointHint.Text" xml:space="preserve">
+    <value>如需鏡像，請填寫其 URL</value>
+  </data>
+  <data name="Settings_EndpointLabel.Text" xml:space="preserve">
+    <value>Hugging Face 端點</value>
+  </data>
+  <data name="Settings_ErrorContext" xml:space="preserve">
+    <value>上下文：auto、max，或 token 數，例如 8192 或 32K。</value>
+  </data>
+  <data name="Settings_ErrorDebugKeys" xml:space="preserve">
+    <value>偵錯鍵：{0}。</value>
+  </data>
+  <data name="Settings_ErrorDevice" xml:space="preserve">
+    <value>裝置：auto、cpu、gpu，或用 gpu:N 指定第 N 個介面卡。</value>
+  </data>
+  <data name="Settings_ErrorEndpoint" xml:space="preserve">
+    <value>Hugging Face 端點：留空以使用預設值，或輸入 URL，例如 https://huggingface.co。</value>
+  </data>
+  <data name="Settings_ErrorIdleMinutes" xml:space="preserve">
+    <value>閒置分鐘數：請輸入 1 到 1440 之間的數字。</value>
+  </data>
+  <data name="Settings_ErrorLora" xml:space="preserve">
+    <value>LoRA 配接器：{0}。</value>
+  </data>
+  <data name="Settings_ErrorLoraScale" xml:space="preserve">
+    <value>LoRA 縮放：請輸入數字，例如 1 或 0.5。</value>
+  </data>
+  <data name="Settings_ErrorRamLimit" xml:space="preserve">
+    <value>RAM 上限：留空表示不限制，或輸入大小，例如 16G。</value>
+  </data>
+  <data name="Settings_ErrorSpeculative" xml:space="preserve">
+    <value>推測解碼：auto、on 或 off。</value>
+  </data>
+  <data name="Settings_ErrorThreads" xml:space="preserve">
+    <value>CPU 執行緒數：留空則使用實體核心數，或輸入數字，例如 8。</value>
+  </data>
+  <data name="Settings_ErrorVramLimit" xml:space="preserve">
+    <value>VRAM 上限：留空表示不限制，或輸入大小，例如 8G。</value>
+  </data>
+  <data name="Settings_IdleHint.Text" xml:space="preserve">
+    <value>分鐘後卸載模型（按「儲存」後生效）；釋放記憶體，下一個要求會重新載入</value>
+  </data>
+  <data name="Settings_IdleMinutesBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>閒置分鐘數</value>
+  </data>
+  <data name="Settings_IdleUnload.Content" xml:space="preserve">
+    <value>在閒置</value>
+  </data>
+  <data name="Settings_KeepInTray.Content" xml:space="preserve">
+    <value>關閉視窗後繼續在系統匣中執行（伺服器開啟或正在下載時）</value>
+  </data>
   <data name="Settings_LanguageBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>顯示語言</value>
   </data>
@@ -29,5 +356,332 @@
   </data>
   <data name="Settings_LanguageSystem" xml:space="preserve">
     <value>跟隨系統</value>
+  </data>
+  <data name="Settings_LicenseLabel.Text" xml:space="preserve">
+    <value>授權</value>
+  </data>
+  <data name="Settings_LoadOnServerStart.Content" xml:space="preserve">
+    <value>伺服器啟動時載入模型（否則在收到第一個要求時載入）</value>
+  </data>
+  <data name="Settings_LogsHint.Text" xml:space="preserve">
+    <value>錯誤、模型載入與當機紀錄，保存在這台電腦上。</value>
+  </data>
+  <data name="Settings_LogsLabel.Text" xml:space="preserve">
+    <value>記錄</value>
+  </data>
+  <data name="Settings_LoraChoose.Content" xml:space="preserve">
+    <value>選擇…</value>
+  </data>
+  <data name="Settings_LoraClear.Content" xml:space="preserve">
+    <value>清除</value>
+  </data>
+  <data name="Settings_LoraHint.Text" xml:space="preserve">
+    <value>此模型的 GGUF 配接器，依所設縮放比例套用（同 --lora-scaled）</value>
+  </data>
+  <data name="Settings_LoraLabel.Text" xml:space="preserve">
+    <value>LoRA 配接器</value>
+  </data>
+  <data name="Settings_LoraNone" xml:space="preserve">
+    <value>無</value>
+  </data>
+  <data name="Settings_LoraScaleBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>LoRA 縮放</value>
+  </data>
+  <data name="Settings_LoraScaleLabel.Text" xml:space="preserve">
+    <value>縮放</value>
+  </data>
+  <data name="Settings_ModelFoldersHint.Text" xml:space="preserve">
+    <value>存放現有模型的資料夾</value>
+  </data>
+  <data name="Settings_ModelFoldersLabel.Text" xml:space="preserve">
+    <value>模型資料夾</value>
+  </data>
+  <data name="Settings_ModelGroup.Text" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="Settings_ModelNote.Text" xml:space="preserve">
+    <value>這些設定在模型載入時生效，與 dllm 的同名參數相同。</value>
+  </data>
+  <data name="Settings_ModelsGroup.Text" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="Settings_OpenLogs.Content" xml:space="preserve">
+    <value>開啟記錄資料夾</value>
+  </data>
+  <data name="Settings_Privacy.Text" xml:space="preserve">
+    <value>DirectLLM 在這台電腦上執行模型。對話、設定和記錄都保存在本機；沒有遙測，唯一的對外要求是下載模型，以及在網頁擷取工具開啟時模型讀取的網頁。</value>
+  </data>
+  <data name="Settings_RamBox.PlaceholderText" xml:space="preserve">
+    <value>無</value>
+  </data>
+  <data name="Settings_RamBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>RAM 上限</value>
+  </data>
+  <data name="Settings_RamHint.Text" xml:space="preserve">
+    <value>模型最多可使用的記憶體（16G）</value>
+  </data>
+  <data name="Settings_RamLabel.Text" xml:space="preserve">
+    <value>RAM 上限</value>
+  </data>
+  <data name="Settings_ReloadFailed" xml:space="preserve">
+    <value>模型無法載入：{0}</value>
+  </data>
+  <data name="Settings_ReloadNow.Content" xml:space="preserve">
+    <value>立即重新載入模型</value>
+  </data>
+  <data name="Settings_Reloaded" xml:space="preserve">
+    <value>已使用新設定重新載入。</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigs.Content" xml:space="preserve">
+    <value>移除所有代理程式設定</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigsButton" xml:space="preserve">
+    <value>全部移除</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigsHint.Text" xml:space="preserve">
+    <value>從代理程式的設定檔中移除 DirectLLM 的項目；請在解除安裝前執行</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigsMessage" xml:space="preserve">
+    <value>DirectLLM 會移除它寫入代理程式設定檔的項目，這些檔案中的其他內容維持不變。</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigsTitle" xml:space="preserve">
+    <value>移除所有代理程式設定？</value>
+  </data>
+  <data name="Settings_RemoveFolder.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>移除資料夾</value>
+  </data>
+  <data name="Settings_RemoveFolder.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>從清單中移除</value>
+  </data>
+  <data name="Settings_Save.Content" xml:space="preserve">
+    <value>儲存</value>
+  </data>
+  <data name="Settings_Saved" xml:space="preserve">
+    <value>已儲存。</value>
+  </data>
+  <data name="Settings_SavedLoaded" xml:space="preserve">
+    <value>已儲存。已載入的模型在重新載入前仍沿用原設定。</value>
+  </data>
+  <data name="Settings_SavedNextLoad" xml:space="preserve">
+    <value>已儲存。模型將以這些設定載入。</value>
+  </data>
+  <data name="Settings_SpeculativeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>推測解碼</value>
+  </data>
+  <data name="Settings_SpeculativeHint.Text" xml:space="preserve">
+    <value>使用模型的多 token 預測層產生草稿（auto：較快時才啟用）</value>
+  </data>
+  <data name="Settings_SpeculativeLabel.Text" xml:space="preserve">
+    <value>推測解碼</value>
+  </data>
+  <data name="Settings_StartAtSignIn.Content" xml:space="preserve">
+    <value>登入時啟動 DirectLLM（僅系統匣、伺服器開啟、不載入模型）</value>
+  </data>
+  <data name="Settings_StartupGroup.Text" xml:space="preserve">
+    <value>啟動</value>
+  </data>
+  <data name="Settings_ThirdPartyLabel.Text" xml:space="preserve">
+    <value>協力廠商軟體</value>
+  </data>
+  <data name="Settings_ThirdPartyNotices.Content" xml:space="preserve">
+    <value>協力廠商聲明</value>
+  </data>
+  <data name="Settings_ThreadsBox.PlaceholderText" xml:space="preserve">
+    <value>實體核心數</value>
+  </data>
+  <data name="Settings_ThreadsBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>CPU 執行緒數</value>
+  </data>
+  <data name="Settings_ThreadsHint.Text" xml:space="preserve">
+    <value>CPU 上執行的層所用的執行緒數</value>
+  </data>
+  <data name="Settings_ThreadsLabel.Text" xml:space="preserve">
+    <value>CPU 執行緒數</value>
+  </data>
+  <data name="Settings_Title.Text" xml:space="preserve">
+    <value>設定</value>
+  </data>
+  <data name="Settings_TokenClear.Content" xml:space="preserve">
+    <value>清除</value>
+  </data>
+  <data name="Settings_TokenLabel.Text" xml:space="preserve">
+    <value>存取權杖</value>
+  </data>
+  <data name="Settings_TokenNone" xml:space="preserve">
+    <value>無（僅存取受限存放庫時需要）</value>
+  </data>
+  <data name="Settings_TokenPrompt" xml:space="preserve">
+    <value>Hugging Face 存取權杖</value>
+  </data>
+  <data name="Settings_TokenSet" xml:space="preserve">
+    <value>已設定權杖</value>
+  </data>
+  <data name="Settings_TokenSetButton.Content" xml:space="preserve">
+    <value>設定…</value>
+  </data>
+  <data name="Settings_ToolsHint.Text" xml:space="preserve">
+    <value>僅適用於「聊天」頁面中的聊天，且僅限聊天範本支援工具呼叫的模型。每次呼叫都會顯示在回答中。</value>
+  </data>
+  <data name="Settings_VramBox.PlaceholderText" xml:space="preserve">
+    <value>無</value>
+  </data>
+  <data name="Settings_VramBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>VRAM 上限</value>
+  </data>
+  <data name="Settings_VramHint.Text" xml:space="preserve">
+    <value>模型最多可使用的顯示記憶體（8G）</value>
+  </data>
+  <data name="Settings_VramLabel.Text" xml:space="preserve">
+    <value>VRAM 上限</value>
+  </data>
+  <data name="Shell_DetailLoaded" xml:space="preserve">
+    <value>{0} · {1} · 上下文 {2} · 載入耗時 {3:F1} 秒</value>
+  </data>
+  <data name="Shell_DetailNoModel" xml:space="preserve">
+    <value>選擇模型以開始</value>
+  </data>
+  <data name="Shell_DetailUnloaded" xml:space="preserve">
+    <value>傳送訊息時載入</value>
+  </data>
+  <data name="Shell_FileNotFound" xml:space="preserve">
+    <value>找不到檔案</value>
+  </data>
+  <data name="Shell_NoModel" xml:space="preserve">
+    <value>沒有模型</value>
+  </data>
+  <data name="Shell_SaveFailed" xml:space="preserve">
+    <value>無法儲存設定：{0}</value>
+  </data>
+  <data name="Shell_StateCalibrating" xml:space="preserve">
+    <value>正在測量這台電腦…</value>
+  </data>
+  <data name="Shell_StateFailed" xml:space="preserve">
+    <value>載入失敗</value>
+  </data>
+  <data name="Shell_StateGenerating" xml:space="preserve">
+    <value>正在產生</value>
+  </data>
+  <data name="Shell_StateLoading" xml:space="preserve">
+    <value>正在載入…</value>
+  </data>
+  <data name="Shell_StateNotLoaded" xml:space="preserve">
+    <value>未載入</value>
+  </data>
+  <data name="Shell_StateReady" xml:space="preserve">
+    <value>就緒</value>
+  </data>
+  <data name="Shell_StateServingMany" xml:space="preserve">
+    <value>正在處理，{0} 個等候中</value>
+  </data>
+  <data name="Shell_StateServingOne" xml:space="preserve">
+    <value>正在處理要求</value>
+  </data>
+  <data name="Startup_DisabledByPolicy" xml:space="preserve">
+    <value>已被這台電腦上的原則關閉。</value>
+  </data>
+  <data name="Startup_DisabledByUser" xml:space="preserve">
+    <value>已在「工作管理員 &gt; 啟動應用程式」中關閉，請在該處重新開啟。</value>
+  </data>
+  <data name="Startup_EnabledByPolicy" xml:space="preserve">
+    <value>已被這台電腦上的原則開啟。</value>
+  </data>
+  <data name="Startup_InstalledOnly" xml:space="preserve">
+    <value>僅適用於安裝版</value>
+  </data>
+  <data name="Status_GrowFailed" xml:space="preserve">
+    <value>DirectLLM 無法收回記憶體，稍後會再試一次。</value>
+  </data>
+  <data name="Status_GrowFailedTitle" xml:space="preserve">
+    <value>記憶體仍然不足</value>
+  </data>
+  <data name="Status_GrowRam" xml:space="preserve">
+    <value>DirectLLM 收回了 {0} 的專家槽位。</value>
+  </data>
+  <data name="Status_GrowRamTitle" xml:space="preserve">
+    <value>記憶體已恢復可用</value>
+  </data>
+  <data name="Status_GrowRamUnits" xml:space="preserve">
+    <value>DirectLLM 收回了 {0} 的專家槽位：使用中 {1}/{2}。</value>
+  </data>
+  <data name="Status_GrowVram" xml:space="preserve">
+    <value>DirectLLM 收回了 {0} 的快取頁面。</value>
+  </data>
+  <data name="Status_GrowVramTitle" xml:space="preserve">
+    <value>顯示記憶體已恢復可用</value>
+  </data>
+  <data name="Status_GrowVramUnits" xml:space="preserve">
+    <value>DirectLLM 收回了 {0} 的快取頁面：使用中 {1}/{2}。</value>
+  </data>
+  <data name="Status_RamFree" xml:space="preserve">
+    <value>RAM 可用 {0} GiB</value>
+  </data>
+  <data name="Status_RamReport" xml:space="preserve">
+    <value>RAM：{1} GiB 中可用 {0} GiB。GPU 上沒有模型。</value>
+  </data>
+  <data name="Status_Rebuild" xml:space="preserve">
+    <value>DirectLLM 現在在 GPU 上執行 {1} 層中的 {0} 層，對話已保留。</value>
+  </data>
+  <data name="Status_RebuildTitle" xml:space="preserve">
+    <value>模型已重新載入</value>
+  </data>
+  <data name="Status_ShrinkRam" xml:space="preserve">
+    <value>DirectLLM 釋放了 {0} 的專家槽位，將更常從磁碟讀取。</value>
+  </data>
+  <data name="Status_ShrinkRamTitle" xml:space="preserve">
+    <value>記憶體不足</value>
+  </data>
+  <data name="Status_ShrinkRamUnits" xml:space="preserve">
+    <value>DirectLLM 釋放了 {0} 的專家槽位，將更常從磁碟讀取：剩餘 {1}/{2} 個專家槽位。</value>
+  </data>
+  <data name="Status_ShrinkVram" xml:space="preserve">
+    <value>DirectLLM 釋放了 {0} 的快取頁面，執行速度會變慢。</value>
+  </data>
+  <data name="Status_ShrinkVramTitle" xml:space="preserve">
+    <value>其他程式佔用了顯示記憶體</value>
+  </data>
+  <data name="Status_ShrinkVramUnits" xml:space="preserve">
+    <value>DirectLLM 釋放了 {0} 的快取頁面，執行速度會變慢：剩餘 {1}/{2} 個快取頁面。</value>
+  </data>
+  <data name="Status_WarningTitle" xml:space="preserve">
+    <value>記憶體警告</value>
+  </data>
+  <data name="Tray_CopyApiKey" xml:space="preserve">
+    <value>複製 API 金鑰</value>
+  </data>
+  <data name="Tray_CopyEndpoint" xml:space="preserve">
+    <value>複製端點 URL</value>
+  </data>
+  <data name="Tray_Launch" xml:space="preserve">
+    <value>啟動 {0}</value>
+  </data>
+  <data name="Tray_LoadNow" xml:space="preserve">
+    <value>立即載入</value>
+  </data>
+  <data name="Tray_ModelState" xml:space="preserve">
+    <value>{0}（{1}）</value>
+  </data>
+  <data name="Tray_MoreModels" xml:space="preserve">
+    <value>更多模型…</value>
+  </data>
+  <data name="Tray_Open" xml:space="preserve">
+    <value>開啟 DirectLLM</value>
+  </data>
+  <data name="Tray_Quit" xml:space="preserve">
+    <value>結束 DirectLLM</value>
+  </data>
+  <data name="Tray_StartAtSignIn" xml:space="preserve">
+    <value>登入時啟動</value>
+  </data>
+  <data name="Tray_StartAtSignInInstalledOnly" xml:space="preserve">
+    <value>登入時啟動（僅限安裝版）</value>
+  </data>
+  <data name="Tray_StartServer" xml:space="preserve">
+    <value>啟動伺服器</value>
+  </data>
+  <data name="Tray_StopServer" xml:space="preserve">
+    <value>停止伺服器</value>
+  </data>
+  <data name="Tray_Unload" xml:space="preserve">
+    <value>卸載模型</value>
   </data>
 </root>

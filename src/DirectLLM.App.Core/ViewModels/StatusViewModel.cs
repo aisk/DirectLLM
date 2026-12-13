@@ -1,5 +1,6 @@
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.Hosting;
 using DirectLLM.Runtime.Memory;
@@ -15,21 +16,23 @@ public static class MemoryEventText
     public static MemoryNotice Format(MemoryEvent e)
     {
         bool vram = e.Tier == MemoryTier.Vram;
-        string unit = vram ? "cache pages" : "expert slots";
-        string left = e.Units > 0 ? $"{e.LiveUnits} of {e.Units} {unit} left" : "";
+        bool units = e.Units > 0;
+        string bytes = Models.Format.Bytes(e.Bytes);
+        // The VRAM tier's units are cache pages, the RAM tier's expert slots.
         return e.Kind switch
         {
-            MemoryEventKind.Shrink when vram => new MemoryNotice("Another program took video memory",
-                $"DirectLLM released {Models.Format.Bytes(e.Bytes)} of {unit} and is running slower" + (left.Length > 0 ? $": {left}." : "."), true),
-            MemoryEventKind.Shrink => new MemoryNotice("RAM is short",
-                $"DirectLLM released {Models.Format.Bytes(e.Bytes)} of {unit} and reads more from the disk" + (left.Length > 0 ? $": {left}." : "."), true),
-            MemoryEventKind.Grow => new MemoryNotice(vram ? "Video memory is free again" : "RAM is free again",
-                $"DirectLLM took back {Models.Format.Bytes(e.Bytes)} of {unit}" + (e.Units > 0 ? $": {e.LiveUnits} of {e.Units} in use." : "."), false),
-            MemoryEventKind.GrowFailed => new MemoryNotice("Memory is still short",
-                "DirectLLM could not take the memory back and will try again later.", false),
-            MemoryEventKind.Rebuild => new MemoryNotice("The model was reloaded",
-                $"DirectLLM now runs {e.LiveUnits} of {e.Units} layers on the GPU; the conversation was kept.", false),
-            _ => new MemoryNotice("Memory warning", e.Message, true),
+            MemoryEventKind.Shrink when vram => new MemoryNotice(Loc.Get("Status_ShrinkVramTitle"),
+                units ? Loc.Format("Status_ShrinkVramUnits", bytes, e.LiveUnits, e.Units) : Loc.Format("Status_ShrinkVram", bytes), true),
+            MemoryEventKind.Shrink => new MemoryNotice(Loc.Get("Status_ShrinkRamTitle"),
+                units ? Loc.Format("Status_ShrinkRamUnits", bytes, e.LiveUnits, e.Units) : Loc.Format("Status_ShrinkRam", bytes), true),
+            MemoryEventKind.Grow when vram => new MemoryNotice(Loc.Get("Status_GrowVramTitle"),
+                units ? Loc.Format("Status_GrowVramUnits", bytes, e.LiveUnits, e.Units) : Loc.Format("Status_GrowVram", bytes), false),
+            MemoryEventKind.Grow => new MemoryNotice(Loc.Get("Status_GrowRamTitle"),
+                units ? Loc.Format("Status_GrowRamUnits", bytes, e.LiveUnits, e.Units) : Loc.Format("Status_GrowRam", bytes), false),
+            MemoryEventKind.GrowFailed => new MemoryNotice(Loc.Get("Status_GrowFailedTitle"), Loc.Get("Status_GrowFailed"), false),
+            MemoryEventKind.Rebuild => new MemoryNotice(Loc.Get("Status_RebuildTitle"),
+                Loc.Format("Status_Rebuild", e.LiveUnits, e.Units), false),
+            _ => new MemoryNotice(Loc.Get("Status_WarningTitle"), e.Message, true),
         };
     }
 }
@@ -121,9 +124,9 @@ public sealed partial class StatusViewModel : ObservableObject
         VramText = m.VramUsed is { } used && m.VramBudget is { } budget
             ? (m.Demoted ? "\u26A0 " : "") + $"VRAM {G(used)}/{G(budget)} GiB"
             : "";
-        RamText = m.RamTotal > 0 ? $"RAM {G(m.RamAvailable)} GiB free" : "";
+        RamText = m.RamTotal > 0 ? Loc.Format("Status_RamFree", G(m.RamAvailable)) : "";
         IsDemoted = m.Demoted;
-        Report = m.Report ?? (m.RamTotal > 0 ? $"RAM: {G(m.RamAvailable)} of {G(m.RamTotal)} GiB free. No model on the GPU." : "");
+        Report = m.Report ?? (m.RamTotal > 0 ? Loc.Format("Status_RamReport", G(m.RamAvailable), G(m.RamTotal)) : "");
     }
 
     /// <summary>The decode speed: <paramref name="live"/> while an answer streams, else the finished answer's.</summary>

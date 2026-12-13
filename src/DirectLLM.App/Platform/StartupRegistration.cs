@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using Windows.ApplicationModel;
 
@@ -60,9 +61,9 @@ public static class StartupRegistration
 
         private static string? NoteFor(StartupTaskState state) => state switch
         {
-            StartupTaskState.DisabledByUser => "Turned off in Task Manager > Startup apps; turn it on there.",
-            StartupTaskState.DisabledByPolicy => "Turned off by a policy on this PC.",
-            StartupTaskState.EnabledByPolicy => "Turned on by a policy on this PC.",
+            StartupTaskState.DisabledByUser => Loc.Get("Startup_DisabledByUser"),
+            StartupTaskState.DisabledByPolicy => Loc.Get("Startup_DisabledByPolicy"),
+            StartupTaskState.EnabledByPolicy => Loc.Get("Startup_EnabledByPolicy"),
             _ => null,
         };
     }

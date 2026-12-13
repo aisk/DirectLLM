@@ -163,8 +163,7 @@ public partial class App : Application
                     _window.AppWindow.Hide();
                     if (_services.Tray.TakeHideNotice())
                     {
-                        _notifier?.Show("DirectLLM is still running in the tray",
-                            "The server keeps listening. Quit from the tray icon's menu.");
+                        _notifier?.Show(Localization.Loc.Get("App_TrayNoticeTitle"), Localization.Loc.Get("App_TrayNoticeMessage"));
                     }
                 }
                 else

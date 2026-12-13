@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.ViewModels;
 using Microsoft.UI.Xaml;
@@ -91,7 +92,7 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
             Title = title,
             Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
             PrimaryButtonText = primary,
-            CloseButtonText = "Cancel",
+            CloseButtonText = Loc.Get("Dialog_Cancel"),
             DefaultButton = ContentDialogButton.Primary,
         };
         return await ShowAsync(dialog) == ContentDialogResult.Primary;
@@ -104,8 +105,8 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
         {
             Title = title,
             Content = box,
-            PrimaryButtonText = "OK",
-            CloseButtonText = "Cancel",
+            PrimaryButtonText = Loc.Get("Dialog_OK"),
+            CloseButtonText = Loc.Get("Dialog_Cancel"),
             DefaultButton = ContentDialogButton.Primary,
         };
         return await ShowAsync(dialog) == ContentDialogResult.Primary ? box.Text : null;
@@ -116,9 +117,9 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
         var view = new Views.CatalogBrowserView(catalog);
         var dialog = new ContentDialog
         {
-            Title = "All models",
+            Title = Loc.Get("Dialog_AllModelsTitle"),
             Content = view,
-            CloseButtonText = "Close",
+            CloseButtonText = Loc.Get("Dialog_Close"),
             DefaultButton = ContentDialogButton.Close,
         };
         dialog.Resources["ContentDialogMaxWidth"] = 960.0;
@@ -140,9 +141,9 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
         var view = new Views.AddModelView(add);
         var dialog = new ContentDialog
         {
-            Title = "Add from Hugging Face",
+            Title = Loc.Get("Dialog_AddModelTitle"),
             Content = view,
-            CloseButtonText = "Cancel",
+            CloseButtonText = Loc.Get("Dialog_Cancel"),
             DefaultButton = ContentDialogButton.None,
         };
         dialog.Resources["ContentDialogMaxWidth"] = 720.0;
@@ -172,9 +173,9 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
         {
             Title = plan.Title,
             Content = content,
-            PrimaryButtonText = "Load now",
-            SecondaryButtonText = "Use",
-            CloseButtonText = "Cancel",
+            PrimaryButtonText = Loc.Get("Plan_LoadNow"),
+            SecondaryButtonText = Loc.Get("Plan_Use"),
+            CloseButtonText = Loc.Get("Dialog_Cancel"),
             DefaultButton = ContentDialogButton.Primary,
         };
 
@@ -194,8 +195,9 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
             }
             (string Label, string Value)[] items =
             [
-                ("Model", plan.Model), ("Device", plan.Device), ("Placement", plan.Placement), ("VRAM", plan.Vram),
-                ("RAM", plan.Ram), ("Context", plan.Context), ("Speed", plan.Speed),
+                (Loc.Get("Plan_LabelModel"), plan.Model), (Loc.Get("Plan_LabelDevice"), plan.Device),
+                (Loc.Get("Plan_LabelPlacement"), plan.Placement), ("VRAM", plan.Vram), ("RAM", plan.Ram),
+                (Loc.Get("Plan_LabelContext"), plan.Context), (Loc.Get("Plan_LabelSpeed"), plan.Speed),
             ];
             for (int i = 0; i < items.Length; i++)
             {
@@ -257,8 +259,8 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
         {
             Title = title,
             Content = content,
-            PrimaryButtonText = "Copy",
-            CloseButtonText = "Close",
+            PrimaryButtonText = Loc.Get("Dialog_Copy"),
+            CloseButtonText = Loc.Get("Dialog_Close"),
             DefaultButton = ContentDialogButton.Primary,
         };
         dialog.Resources["ContentDialogMaxWidth"] = 860.0;
@@ -267,7 +269,7 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
         {
             ClipboardService.SetText(text);
             e.Cancel = true; // stay open: Copy is not Close
-            dialog.PrimaryButtonText = "Copied";
+            dialog.PrimaryButtonText = Loc.Get("Dialog_Copied");
         };
         await ShowAsync(dialog);
     }
@@ -313,11 +315,13 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
         }
         var dialog = new ContentDialog
         {
-            Title = preview.IsRevert ? $"Remove DirectLLM from {preview.AgentName}'s configuration?" : $"Configure {preview.AgentName} for DirectLLM?",
+            Title = preview.IsRevert
+                ? Loc.Format("Dialog_ConfigRevertTitle", preview.AgentName) : Loc.Format("Dialog_ConfigApplyTitle", preview.AgentName),
             Content = content,
-            PrimaryButtonText = preview.CanApply ? (preview.IsRevert ? "Revert" : "Apply") : "",
-            SecondaryButtonText = preview.IsRevert ? (preview.CanRestoreBackup ? "Restore the backup" : "") : "Show the snippet",
-            CloseButtonText = "Cancel",
+            PrimaryButtonText = preview.CanApply ? (preview.IsRevert ? Loc.Get("Dialog_ConfigRevert") : Loc.Get("Dialog_ConfigApply")) : "",
+            SecondaryButtonText = preview.IsRevert
+                ? (preview.CanRestoreBackup ? Loc.Get("Dialog_ConfigRestoreBackup") : "") : Loc.Get("Dialog_ConfigShowSnippet"),
+            CloseButtonText = Loc.Get("Dialog_Cancel"),
             DefaultButton = preview.CanApply ? ContentDialogButton.Primary : ContentDialogButton.Close,
         };
         dialog.Resources["ContentDialogMaxWidth"] = 900.0;
