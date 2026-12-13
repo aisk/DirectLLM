@@ -47,6 +47,16 @@ public sealed record AppArguments
     /// <summary>Open "Add from Hugging Face" with this text and list its files (screenshots).</summary>
     public string? AddModel { get; init; }
 
+    /// <summary>The page shown at start (<c>--page server|agents|chat|models|settings</c>); the older flags select
+    /// their page too. Null: the Server page.</summary>
+    public ViewModels.AppPage? Page { get; init; }
+
+    /// <summary>Fill the request log with a scripted set of requests (screenshots).</summary>
+    public bool DemoRequests { get; init; }
+
+    /// <summary>A fixed agent detection result instead of probing this PC (screenshots, the smoke run).</summary>
+    public bool DemoAgents { get; init; }
+
     /// <summary>Window size in device-independent pixels (screenshots).</summary>
     public (int Width, int Height)? Size { get; init; }
 
@@ -86,16 +96,30 @@ public sealed record AppArguments
                     a = a with { Plan = Next() };
                     break;
                 case "--settings":
-                    a = a with { Settings = true };
+                    a = a with { Settings = true, Page = ViewModels.AppPage.Settings };
                     break;
                 case "--about":
-                    a = a with { Settings = true, About = true };
+                    a = a with { Settings = true, About = true, Page = ViewModels.AppPage.Settings };
                     break;
                 case "--catalog":
-                    a = a with { Catalog = true };
+                    a = a with { Catalog = true, Page = ViewModels.AppPage.Models };
                     break;
                 case "--add-model":
-                    a = a with { AddModel = Next() };
+                    a = a with { AddModel = Next(), Page = ViewModels.AppPage.Models };
+                    break;
+                case "--page":
+                    string name = Next();
+                    a = a with
+                    {
+                        Page = Enum.TryParse(name, ignoreCase: true, out ViewModels.AppPage page) && !int.TryParse(name, out _)
+                            ? page : throw new ArgumentException($"--page takes server, agents, chat, models or settings, not {name}"),
+                    };
+                    break;
+                case "--demo-requests":
+                    a = a with { DemoRequests = true };
+                    break;
+                case "--demo-agents":
+                    a = a with { DemoAgents = true };
                     break;
                 case var s when s.StartsWith("----AppNotificationActivated:", StringComparison.Ordinal):
                     break; // a click on a notification started the app (unpackaged): a normal start
@@ -103,7 +127,7 @@ public sealed record AppArguments
                     a = a with { Attach = Next() };
                     break;
                 case "--send":
-                    a = a with { Send = Next() };
+                    a = a with { Send = Next(), Page = ViewModels.AppPage.Chat };
                     break;
                 case "--size":
                     string[] parts = Next().Split('x');

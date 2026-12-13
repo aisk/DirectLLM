@@ -301,6 +301,23 @@ public sealed partial class ChatViewModel : ObservableObject
 
     public string Title => Conversation.Title;
 
+    /// <summary>How long after an agent's last request the chat warns that chatting slows the agent down.</summary>
+    public static readonly TimeSpan AgentActiveWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>"An agent is using the model…" while the last HTTP request is less than five minutes old
+    /// (docs/design-app.md 6.8): a chat turn replaces the agent's cached prompt.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAgentNotice))]
+    public partial string? AgentNotice { get; private set; }
+
+    public bool HasAgentNotice => AgentNotice is not null;
+
+    /// <summary>Reads the request log again (the window's timer).</summary>
+    public void RefreshAgentNotice() =>
+        AgentNotice = _shell.Requests.LastAgentActivity is { } t && _clock.Now - t < AgentActiveWindow
+            ? "An agent is using the model. Chatting here makes its next request slower."
+            : null;
+
     private string ImagePath(string name) => _store?.ImagePath(name) ?? name;
 
     /// <summary>Images attached to the next message.</summary>
@@ -520,6 +537,7 @@ public sealed partial class ChatViewModel : ObservableObject
         // After a tool call the next step's text and reasoning start a new paragraph.
         bool newText = false, newReasoning = false;
         ChatEvent.Finished? done = null;
+        long logId = _shell.Requests.ChatStarted();
         void EndThinking()
         {
             if (answer.IsThinking && thinkStart is { } t)
@@ -646,6 +664,7 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         finally
         {
+            _shell.Requests.ChatFinished(logId, done?.Stats, answer.Error, stopped: done?.Stopped ?? answer.Error is null);
             EndThinking();
             Flush();
             text.Clear();

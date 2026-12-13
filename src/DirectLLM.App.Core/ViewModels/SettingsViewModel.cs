@@ -13,8 +13,8 @@ namespace DirectLLM.App.ViewModels;
 /// <summary>The settings page (docs/design-app.md 3.7): the model options (<see cref="LoadSettings"/>: context,
 /// VRAM and RAM limits, device, CPU threads, speculative decoding and debug keys, as dllm's flags,
 /// applied at the next load), the models (download folder, model folders, Hugging Face endpoint and token,
-/// calibration), the server (port, API key, endpoint) and startup. Folder and key changes are saved at once; the text
-/// fields with Save.</summary>
+/// calibration), the chat's tools and startup. The server's port, key and network access are on the Server page.
+/// Folder, tool and startup changes are saved at once; the text fields with Save.</summary>
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly ShellViewModel _shell;
@@ -93,9 +93,6 @@ public sealed partial class SettingsViewModel : ObservableObject
     private void ClearLora() => LoraPath = "";
 
     [ObservableProperty]
-    public partial string Port { get; set; } = "";
-
-    [ObservableProperty]
     public partial string HuggingFaceEndpoint { get; set; } = "";
 
     [ObservableProperty]
@@ -163,6 +160,26 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
+    /// <summary>Starting the server also loads the model in use.</summary>
+    [ObservableProperty]
+    public partial bool LoadOnServerStart { get; set; }
+
+    partial void OnLoadOnServerStartChanged(bool value)
+    {
+        if (Settings.LoadOnServerStart != value)
+        {
+            Settings.LoadOnServerStart = value;
+            _shell.Save();
+        }
+    }
+
+    /// <summary>Unload the model after <see cref="IdleMinutes"/> idle minutes (applies with Save).</summary>
+    [ObservableProperty]
+    public partial bool IdleUnload { get; set; }
+
+    [ObservableProperty]
+    public partial string IdleMinutes { get; set; } = "30";
+
     [ObservableProperty]
     public partial bool StartAtSignIn { get; set; }
 
@@ -211,7 +228,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     public void Reset()
     {
         ShowLoad(Settings.Load);
-        Port = Settings.Port.ToString(CultureInfo.InvariantCulture);
+        LoadOnServerStart = Settings.LoadOnServerStart;
+        IdleUnload = Settings.IdleUnloadMinutes > 0;
+        IdleMinutes = (Settings.IdleUnloadMinutes > 0 ? Settings.IdleUnloadMinutes : 30).ToString(CultureInfo.InvariantCulture);
         HuggingFaceEndpoint = Settings.HuggingFaceEndpoint ?? "";
         DownloadFolder = Settings.ModelsFolder ?? ModelLocations.DefaultRoot;
         ModelFolders.Clear();
@@ -238,20 +257,19 @@ public sealed partial class SettingsViewModel : ObservableObject
         _settingStartup = false;
     }
 
-    /// <summary>Checks and saves the text fields. Model options apply at the next load; a running server restarts on
-    /// a new port.</summary>
+    /// <summary>Checks and saves the text fields. Model options apply at the next load.</summary>
     [RelayCommand]
-    private async Task SaveAsync()
+    private Task SaveAsync()
     {
         Message = null;
         if (ReadLoad() is not { } load)
         {
-            return;
+            return Task.CompletedTask;
         }
-        if (!int.TryParse(Port.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int port) || port is < 1024 or > 65535)
+        if (!int.TryParse(IdleMinutes.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int idle) || idle is < 1 or > 1440)
         {
-            Error = "Port: a number from 1024 to 65535.";
-            return;
+            Error = "Idle minutes: a number from 1 to 1440.";
+            return Task.CompletedTask;
         }
         string? endpoint = HuggingFaceEndpoint.Trim().TrimEnd('/');
         if (endpoint.Length == 0)
@@ -261,25 +279,21 @@ public sealed partial class SettingsViewModel : ObservableObject
         else if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("https" or "http"))
         {
             Error = "Hugging Face endpoint: empty for the default, or a URL such as https://huggingface.co.";
-            return;
+            return Task.CompletedTask;
         }
         Error = null;
         bool modelChanged = !SameLoad(load, Settings.Load);
-        bool portChanged = port != Settings.Port;
         Settings.Load = load;
-        Settings.Port = port;
         Settings.HuggingFaceEndpoint = endpoint;
+        Settings.IdleUnloadMinutes = IdleUnload ? idle : 0;
         _shell.Save();
-        Port = port.ToString(CultureInfo.InvariantCulture);
+        IdleMinutes = idle.ToString(CultureInfo.InvariantCulture);
         ShowLoad(load);
         bool loaded = _shell.IsLoaded;
         CanReload = modelChanged && loaded;
         Message = modelChanged && loaded ? "Saved. The loaded model keeps its settings until it loads again."
             : modelChanged ? "Saved. The model loads with these settings." : "Saved.";
-        if (portChanged)
-        {
-            await Server.ApplyAsync();
-        }
+        return Task.CompletedTask;
     }
 
     /// <summary>Shows <paramref name="load"/> in the model fields.</summary>
@@ -468,11 +482,25 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>The token in clear, or null.</summary>
     public string? Token => Settings.HuggingFaceToken is { } p ? _secrets.Unprotect(p) : null;
 
-    [RelayCommand]
-    private Task GenerateApiKeyAsync() => Server.SetApiKeyAsync(ServerViewModel.NewKey());
+    /// <summary>Removes every agent configuration the app wrote (before uninstalling); set by the app to the Agents
+    /// page's Revert all.</summary>
+    public Func<Task<string>>? RemoveAgentConfigs { get; set; }
 
     [RelayCommand]
-    private Task ClearApiKeyAsync() => Server.SetApiKeyAsync(null);
+    private async Task RemoveAllAgentConfigsAsync()
+    {
+        if (RemoveAgentConfigs is null)
+        {
+            return;
+        }
+        if (!await _dialogs.ConfirmAsync("Remove all agent configurations?",
+                "DirectLLM removes the entries it wrote to agents' configuration files. Everything else in those files stays.", "Remove all"))
+        {
+            return;
+        }
+        Error = null;
+        Message = await RemoveAgentConfigs();
+    }
 
     /// <summary>Measures this PC again (the cost model the planner and the recommendations use).</summary>
     [RelayCommand]

@@ -135,10 +135,11 @@ public class SettingsViewModelTests
         Assert.StartsWith("Debug keys", settings.Error);
         settings.DebugKeys = "gpu-layers=3, experts=cpu";
         settings.Speculative = "off";
-        settings.Port = "80";
+        settings.IdleUnload = true;
+        settings.IdleMinutes = "0";
         await settings.SaveCommand.ExecuteAsync(null);
-        Assert.StartsWith("Port", settings.Error);
-        settings.Port = "8181";
+        Assert.StartsWith("Idle minutes", settings.Error);
+        settings.IdleMinutes = "45";
         settings.HuggingFaceEndpoint = "https://hf-mirror.example/";
         await settings.SaveCommand.ExecuteAsync(null);
         Assert.Null(settings.Error);
@@ -154,7 +155,7 @@ public class SettingsViewModelTests
         Assert.Equal(["gpu-layers=3", "experts=cpu"], saved.Load.Debug);
         Assert.Equal("32768", settings.Context);
         Assert.Equal("8G", settings.VramLimit);
-        Assert.Equal(8181, saved.Port);
+        Assert.Equal(45, saved.IdleUnloadMinutes);
         Assert.Equal("https://hf-mirror.example", saved.HuggingFaceEndpoint);
         EngineOptions options = saved.EngineOptionsFor("m.gguf");
         Assert.Equal(32768, options.Context.Value);
@@ -227,9 +228,9 @@ public class SettingsViewModelTests
         await settings.Server.StartCommand.ExecuteAsync(null);
         Assert.True(server.IsRunning);
         Assert.Null(server.ApiKey);
-        Assert.Equal("Listening on 127.0.0.1:8080", settings.Server.StatusText);
+        Assert.Equal("Listening on 127.0.0.1:3556", settings.Server.StatusText);
 
-        await settings.GenerateApiKeyCommand.ExecuteAsync(null);
+        await settings.Server.GenerateApiKeyCommand.ExecuteAsync(null);
         string key = settings.Server.ApiKey!;
         Assert.Equal(43, key.Length); // 32 bytes, base64url without padding
         Assert.Equal("p:" + key, store.Load().ApiKey);
@@ -238,9 +239,9 @@ public class SettingsViewModelTests
         settings.Server.CopyApiKeyCommand.Execute(null);
         Assert.Equal(key, clipboard.Text);
         settings.Server.CopyEndpointCommand.Execute(null);
-        Assert.Equal("http://127.0.0.1:8080/v1", clipboard.Text);
+        Assert.Equal("http://127.0.0.1:3556/v1", clipboard.Text);
 
-        await settings.ClearApiKeyCommand.ExecuteAsync(null);
+        await settings.Server.ClearApiKeyCommand.ExecuteAsync(null);
         Assert.Null(store.Load().ApiKey);
         Assert.Null(server.ApiKey);
         Assert.True(store.Load().ServerOn);
@@ -251,13 +252,12 @@ public class SettingsViewModelTests
     {
         using var dir = new TempDir();
         var (settings, _, server, _, _, _, store) = Make(dir);
-        server.BusyPort = 8080;
+        server.BusyPort = 3556;
         await settings.Server.StartCommand.ExecuteAsync(null);
         Assert.False(settings.Server.IsRunning);
-        Assert.Equal("Port 8080 is in use. Choose another in Settings.", settings.Server.StatusText);
+        Assert.Equal("Port 3556 is in use.", settings.Server.StatusText);
         Assert.False(store.Load().ServerOn);
-        settings.Port = "8181";
-        await settings.SaveCommand.ExecuteAsync(null);
+        await settings.Server.SetPortAsync(8181);
         await settings.Server.StartCommand.ExecuteAsync(null);
         Assert.True(settings.Server.IsRunning);
         Assert.Equal(8181, server.Port);

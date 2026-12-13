@@ -193,7 +193,11 @@ internal sealed class FakeDialogs : IDialogs
         return Task.FromResult(PlanChoice);
     }
 
-    public Task<bool> ConfirmAsync(string title, string message, string primary) => Task.FromResult(Confirm);
+    public Task<bool> ConfirmAsync(string title, string message, string primary)
+    {
+        Confirms.Add(title);
+        return Task.FromResult(Confirm);
+    }
 
     public Task<string?> PromptAsync(string title, string initial) => Task.FromResult(Prompt);
 
@@ -226,6 +230,27 @@ internal sealed class FakeDialogs : IDialogs
     public Func<AddModelViewModel, Task>? OnAddModel { get; set; }
 
     public Task ShowAddModelAsync(AddModelViewModel add) => OnAddModel?.Invoke(add) ?? Task.CompletedTask;
+
+    public List<(string Title, string Caption, string Text)> Texts { get; } = [];
+
+    public Task ShowTextAsync(string title, string caption, string text)
+    {
+        Texts.Add((title, caption, text));
+        return Task.CompletedTask;
+    }
+
+    public List<Agents.Config.ConfigPreview> Previews { get; } = [];
+
+    /// <summary>The answer to configuration previews.</summary>
+    public ConfigChoice ConfigChoice { get; set; } = ConfigChoice.Apply;
+
+    public List<string> Confirms { get; } = [];
+
+    public Task<ConfigChoice> ShowConfigPreviewAsync(Agents.Config.ConfigPreview preview)
+    {
+        Previews.Add(preview);
+        return Task.FromResult(ConfigChoice);
+    }
 }
 
 /// <summary>Records notifications.</summary>
@@ -268,13 +293,17 @@ internal sealed class FakeServer : IServerControl
     /// <summary>The port a start on port 0 binds.</summary>
     public const int BoundForAny = 49152;
 
-    public Task<bool> StartAsync(int port, string? apiKey, Action<string>? log = null)
+    /// <summary>The host of the last start (null: loopback).</summary>
+    public string? Host { get; private set; }
+
+    public Task<bool> StartAsync(int port, string? apiKey, Action<string>? log = null, string? address = null)
     {
         Starts++;
+        Host = address;
         if (port == BusyPort)
         {
             IsRunning = false;
-            Error = $"Port {port} is in use. Choose another in Settings.";
+            Error = $"Port {port} is in use.";
             Changed?.Invoke();
             return Task.FromResult(false);
         }

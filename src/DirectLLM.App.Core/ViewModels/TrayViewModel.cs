@@ -16,6 +16,7 @@ public enum TrayAction
     CopyEndpoint,
     CopyApiKey,
     UseModel,
+    LaunchAgent,
     MoreModels,
     StartAtSignIn,
     Quit,
@@ -38,9 +39,9 @@ public enum TrayIconState
     Error,
 }
 
-/// <summary>The tray icon and its menu (docs/design-app.md 6): the model and server state, Open, Load now or
-/// Unload, Start or Stop server, Copy endpoint and API key, the models on this PC (up to 5), Start at sign-in and
-/// Quit. The menu is rebuilt whenever the shell or the server changes; the app turns it into the native menu.</summary>
+/// <summary>The tray icon and its menu (docs/design-app.md 6.1): the model and server state, Open (the Server
+/// page), Start or Stop server, Load now or Unload, Copy endpoint and API key, the agents launched from the window (up
+/// to 3, in their last folder), the models on this PC (up to 5), Start at sign-in and Quit. The menu is rebuilt whenever the shell or the server changes; the app turns it into the native menu.</summary>
 public sealed class TrayViewModel
 {
     /// <summary>The most models the menu lists.</summary>
@@ -59,6 +60,23 @@ public sealed class TrayViewModel
         _shell.PropertyChanged += OnChanged;
         _server.PropertyChanged += OnChanged;
         Rebuild();
+    }
+
+    private AgentsViewModel? _agents;
+
+    /// <summary>The Agents page's view model: its launched agents get Launch entries.</summary>
+    public AgentsViewModel? Agents
+    {
+        get => _agents;
+        set
+        {
+            _agents = value;
+            if (value is not null)
+            {
+                value.Launched += Rebuild;
+            }
+            Rebuild();
+        }
     }
 
     public IReadOnlyList<TrayItem> Menu { get; private set; } = [];
@@ -97,6 +115,7 @@ public sealed class TrayViewModel
             TrayItem.Separator,
             new("Open DirectLLM", TrayAction.Open),
         };
+        items.Add(_server.IsRunning ? new("Stop server", TrayAction.StopServer) : new("Start server", TrayAction.StartServer));
         if (_shell.IsLoaded)
         {
             items.Add(new("Unload", TrayAction.Unload));
@@ -105,13 +124,20 @@ public sealed class TrayViewModel
         {
             items.Add(new("Load now", TrayAction.LoadNow, Enabled: _shell.LoadNowCommand.CanExecute(null)));
         }
-        items.Add(_server.IsRunning ? new("Stop server", TrayAction.StopServer) : new("Start server", TrayAction.StartServer));
         items.Add(new("Copy endpoint URL", TrayAction.CopyEndpoint));
         if (_server.HasApiKey)
         {
             items.Add(new("Copy API key", TrayAction.CopyApiKey));
         }
         items.Add(TrayItem.Separator);
+        if (_agents?.TrayAgents is { Count: > 0 } agents)
+        {
+            foreach ((string id, string name, _) in agents)
+            {
+                items.Add(new("Launch " + name, TrayAction.LaunchAgent, id));
+            }
+            items.Add(TrayItem.Separator);
+        }
         foreach (ModelChoice c in _shell.Choices.Where(c => c.Exists).Take(MaxModels))
         {
             items.Add(new(c.Name, TrayAction.UseModel, c.Path, Checked: c.InUse));
@@ -179,6 +205,9 @@ public sealed class TrayViewModel
             case TrayAction.UseModel when item.Path is { } path:
                 // No plan dialog from the tray: the model becomes the one in use and loads at its next use.
                 await _shell.UseAsync(path);
+                break;
+            case TrayAction.LaunchAgent when item.Path is { } id && _agents is not null:
+                await _agents.LaunchFromTrayAsync(id);
                 break;
             case TrayAction.MoreModels:
                 MoreModelsRequested?.Invoke();

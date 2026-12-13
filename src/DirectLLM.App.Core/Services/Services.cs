@@ -65,6 +65,21 @@ public enum PlanChoice
     LoadNow,
 }
 
+/// <summary>What the user chose in the configuration preview.</summary>
+public enum ConfigChoice
+{
+    Cancel,
+
+    /// <summary>Apply (or, for a revert preview, Revert).</summary>
+    Apply,
+
+    /// <summary>Revert by putting the backup's bytes back.</summary>
+    RestoreBackup,
+
+    /// <summary>Show the snippet instead (a refused write).</summary>
+    Snippet,
+}
+
 /// <summary>The dialogs and pickers the view models ask for; the app shows WinUI dialogs, tests answer at once.</summary>
 public interface IDialogs
 {
@@ -98,6 +113,13 @@ public interface IDialogs
 
     /// <summary>The "Add from Hugging Face" dialog until the user closes it or the view model asks to close.</summary>
     Task ShowAddModelAsync(AddModelViewModel add);
+
+    /// <summary>Text to read and copy (a snippet, a launch's details), with <paramref name="caption"/> above it.</summary>
+    Task ShowTextAsync(string title, string caption, string text);
+
+    /// <summary>The configuration preview (docs/design-app.md 11.4): the file, the diff, the backup and Revert's
+    /// sentence; Apply (or Revert, or Restore the backup) only when the preview allows it.</summary>
+    Task<ConfigChoice> ShowConfigPreviewAsync(Agents.Config.ConfigPreview preview);
 }
 
 /// <summary>Windows notifications (docs/design-app.md 6.3): app notifications where the system supports
