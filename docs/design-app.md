@@ -217,7 +217,7 @@ One card per agent of the catalog (section 11), installed ones first. Above the 
 | OpenAI Responses API                                             |
 | [ Launch v ]   [ Revert config ]     [ Snippet ]                 |
 +------------------------------------------------------------------+
-| Aider                  not installed                             |
+| Crush                  not installed                             |
 | OpenAI Chat Completions API                                      |
 | [ Snippet ]   [ How to install ]                                 |
 +------------------------------------------------------------------+
@@ -767,9 +767,8 @@ Each fact below was taken from the agent's own documentation or source in Decemb
 | **Claude Code** | `claude.exe` on PATH or in `%USERPROFILE%\.local\bin`; `claude --version` | Variables only (11.2) | Snippet (the `env` block of `%USERPROFILE%\.claude\settings.json` redirects every Claude Code session; decision D2) | Anthropic Messages |
 | **Codex** | `codex.exe` on PATH, in `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` or WinGet's Links folder | `codex --profile directllm` over an app-owned profile file | The same profile file, `%USERPROFILE%\.codex\directllm.config.toml` (owned file) | OpenAI Responses (the only wire API Codex has since it dropped `wire_api = "chat"`) |
 | **opencode** | `opencode` on PATH; the major version decides the schema | `OPENCODE_CONFIG_CONTENT` with `--standalone` (phase 0: 2.4.3 takes the v1 `provider` schema in it; without `--standalone` v2 talks to its background service, which does not see our variables) | A `directllm` provider in `%USERPROFILE%\.config\opencode\opencode.json(c)` (`provider` in v1, `providers` in v2) | OpenAI Chat Completions |
-| **Qwen Code** | `qwen` on PATH or `%LOCALAPPDATA%\qwen-code` | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL` | An item in `modelProviders.openai` of `%USERPROFILE%\.qwen\settings.json` | OpenAI Chat Completions |
 | **Crush** | `crush` on PATH | `CRUSH_GLOBAL_CONFIG` and `CRUSH_GLOBAL_DATA` pointing at app-owned folders with a `crush.json`, plus `-m directllm/directllm` (phase 0, 0.105) | A marked block in `%USERPROFILE%\.config\crush\crushrc`, or `providers.directllm` in the older `crush.json` when that is the file in use | OpenAI Chat Completions |
-| **Aider** | `aider` on PATH | Flags: `--model openai/directllm --openai-api-base … --model-metadata-file …`, key in `OPENAI_API_KEY` | Snippet (`.aider.conf.yml` holds one default model, not a list) | OpenAI Chat Completions, no tool calling |
+| **Grok Build** | `grok` on PATH, in `GROK_BIN_DIR` or `%USERPROFILE%\.grok\bin`, or npm's folder | `GROK_MODELS_BASE_URL`, `GROK_DEFAULT_MODEL`, `XAI_API_KEY`, plus `--model directllm` | A `[model.directllm]` table between DirectLLM's markers in `config.toml` of `GROK_HOME` or `%USERPROFILE%\.grok` | OpenAI Chat Completions |
 | **Continue** | `cn` on PATH; the extension folder `continue.continue-*` under `%USERPROFILE%\.vscode\extensions` | `cn --config <app-owned yaml>` | Snippet for `%USERPROFILE%\.continue\config.yaml` (a merge into a YAML list is not safely reversible) | OpenAI Chat Completions |
 | **Zed** | Its uninstall registry entry or `%LOCALAPPDATA%\Programs\Zed` | None (no per-launch provider) | `language_models.openai_compatible.directllm` in `%APPDATA%\Zed\settings.json` (unpackaged app; Snippet in the packaged one, 8.9); the key through `DIRECTLLM_API_KEY` or Zed's own key store | OpenAI Chat Completions |
 | **Kilo Code** | Its extension folder; `%USERPROFILE%\.config\kilo` | None | `provider.directllm` in `%USERPROFILE%\.config\kilo\kilo.jsonc` (to verify) | OpenAI Chat Completions |
@@ -780,7 +779,7 @@ Each fact below was taken from the agent's own documentation or source in Decemb
 | Cursor (desktop) | - | Listed as **not supported**: its requests go through the vendor's servers, which cannot reach 127.0.0.1 | | |
 | Roo Code | - | Listed as **discontinued** (archived 2026-05); its fork Zoo Code gets a snippet in Roo's import format, to verify | | |
 
-The first six are tier 1: they get Launch, and they are the release's test matrix. The order of work follows what is installed on the development machine (2026-12-13: Claude Code 2.1.346, Codex 0.174.0, opencode 2.4.3, Crush 0.105.0, the Claude Code extension for VS Code), then Qwen Code and Aider.
+The first five are tier 1 (D1): they get Launch, and they are the release's test matrix. The order of work follows what is installed on the development machine (2026-12-13: Claude Code 2.1.346, Codex 0.174.0, opencode 2.4.3, Crush 0.105.0, the Claude Code extension for VS Code), then Grok Build.
 
 ### 11.2 Launch
 
@@ -797,9 +796,8 @@ Launch builds a `LaunchPlan` (executable, arguments, variables, working folder, 
 | Claude Code | `ANTHROPIC_BASE_URL` (no `/v1`), `ANTHROPIC_AUTH_TOKEN` (not `ANTHROPIC_API_KEY`: the token is sent at once as a bearer header and the saved claude.ai sign-in is neither sent nor changed; the base URL without a token would send that sign-in's token to us, so both are always set together), `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` (all the alias), `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (the context: an unknown model is otherwise assumed to have a million tokens), `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` (a background model call, S6), `CLAUDE_CODE_ATTRIBUTION_HEADER=0` (the attribution block at the head of the system prompt changes per request and would defeat the KV prefix cache). The same variables go once more in the `env` block of an app-owned settings file passed with `--settings`, which ranks above the user's `settings.json` (phase 0). Command: `claude --settings <app data>\agents\claude-settings.json` |
 | Codex | Writes `%USERPROFILE%\.codex\directllm.config.toml` (`model`, `model_provider = "directllm"`, `model_context_window`, `[model_providers.directllm]` with `base_url` including `/v1`, `wire_api = "responses"`, `env_key = "DIRECTLLM_API_KEY"`, `stream_idle_timeout_ms`), sets `DIRECTLLM_API_KEY`, runs `codex --profile directllm`. Needs Codex 0.134 or later (the first with profile files); older versions get Snippet. Phase 0 (0.174): `-c` overrides alone work and need no file: `codex -m directllm -c model_provider="directllm" -c model_providers.directllm={name="DirectLLM",base_url="http://127.0.0.1:3556/v1",wire_api="responses",env_key="DIRECTLLM_API_KEY"} -c model_context_window=<ctx>`; the profile file stays the persistent form. Codex warns "Model metadata for `directllm` not found" once; harmless |
 | opencode | `OPENCODE_CONFIG_CONTENT` with the provider (`npm: "@ai-sdk/openai-compatible"`, `options.baseURL`, `options.apiKey`, the model with `tool_call` and `limit`), `model`, and `"agent": {"title": {"disable": true}}` (S6), merged over the user's configuration for that process; command `opencode --standalone` (`opencode run --standalone -m directllm/directllm` non-interactively). Phase 0: v2.4.3 accepts the v1 `provider` schema here; `--standalone` is needed because v2 otherwise sends the run to its background service |
-| Qwen Code | `OPENAI_BASE_URL` (with `/v1`), `OPENAI_API_KEY`, `OPENAI_MODEL`; command `qwen --auth-type openai` |
 | Crush | `CRUSH_GLOBAL_CONFIG=<app data>\agents\crush` holding an app-owned `crush.json` (`providers.directllm`: `type: "openai-compat"`, `base_url`, `api_key`, `models` with `context_window` and `default_max_tokens`; `models.large` and `models.small`), `CRUSH_GLOBAL_DATA=<app data>\agents\crush-data`, `CRUSH_DISABLE_METRICS=1`, `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1`; command `crush -m directllm/directllm`. Note: Crush still reads skills from the user's profile (`~/.claude/skills` among others) |
-| Aider | `aider --model openai/directllm --openai-api-base <base> --model-metadata-file <app data>\agents\aider.model.metadata.json --no-show-model-warnings`, `OPENAI_API_KEY` in the environment. The metadata file (context and output limits, zero cost) is app-owned |
+| Grok Build | `GROK_MODELS_BASE_URL` (with `/v1`), `GROK_DEFAULT_MODEL` (the alias), `XAI_API_KEY` (its last fallback, which also keeps it from starting the browser sign-in); command `grok --model directllm`. From its documentation, not yet run (section 15) |
 | Continue (`cn`) | `cn --config <app data>\agents\continue.yaml`, an app-owned file with one model (`provider: openai`, `apiBase`, `capabilities: [tool_use]`, `contextLength`) |
 
 App-owned files live in `%LOCALAPPDATA%\DirectLLM\agents\`, except where the agent only reads its own folder (Codex's profile file); they are rewritten at each launch and listed under the card's Details.
@@ -817,8 +815,8 @@ A persistent configuration is one `ConfigPatch` per agent, of three kinds:
 | Kind | What it does | Revert | Used for |
 |---|---|---|---|
 | `OwnedFile` | Creates a file that is ours alone, named `directllm.*`, in the agent's folder | Deletes it (when its bytes are still ours; else asks) | Codex |
-| `JsonEntry` | Sets one property named `directllm` (or one array item with `"id": "directllm"`) at a fixed path of a JSON or JSONC file, creating the parents and the file when missing | Removes that property or item, and the parents it created if they are empty again | opencode, Qwen Code, Zed, Kilo Code, Crush's `crush.json` |
-| `MarkedBlock` | Appends a block between `# >>> DirectLLM >>>` and `# <<< DirectLLM <<<` to a line-comment text file | Removes the block and the blank line before it | Crush's `crushrc` |
+| `JsonEntry` | Sets one property named `directllm` (or one array item with `"id": "directllm"`) at a fixed path of a JSON or JSONC file, creating the parents and the file when missing | Removes that property or item, and the parents it created if they are empty again | opencode, Zed, Kilo Code, Crush's `crush.json` |
+| `MarkedBlock` | Appends a block between `# >>> DirectLLM >>>` and `# <<< DirectLLM <<<` to a line-comment text file | Removes the block and the blank line before it | Crush's `crushrc`, Grok's `config.toml` |
 
 Rules, the same for all three:
 
@@ -840,7 +838,7 @@ Rules, the same for all three:
 
 ### 11.6 Snippets
 
-Every agent has a snippet: the text to paste, the file it belongs in, and one line on how to select the entry in the agent. It is generated by the same builder as the patch, from the current `AgentEndpoint`, so it cannot drift from what Apply writes. Agents with nothing else: those not installed; Claude Code's global redirect, Aider's and Continue's (the file holds a default or a list we cannot edit reversibly); the VS Code ones whose settings live in secret storage or under `AppData` in the packaged app; and Cline. The not-supported rows of 11.1 show the reason and no snippet.
+Every agent has a snippet: the text to paste, the file it belongs in, and one line on how to select the entry in the agent. It is generated by the same builder as the patch, from the current `AgentEndpoint`, so it cannot drift from what Apply writes. Agents with nothing else: those not installed; Claude Code's global redirect and Continue's (the file holds a list we cannot edit reversibly); the VS Code ones whose settings live in secret storage or under `AppData` in the packaged app; and Cline. The not-supported rows of 11.1 show the reason and no snippet.
 
 ### 11.7 Detection
 
@@ -943,7 +941,7 @@ Done: `tools/agent-probe.ps1` with `dllm serve --dump-requests`; the findings ar
 | 4.1 Editors | New `App.Core/Agents/Config/JsoncEditor.cs`, `MarkedBlock.cs`, `ConfigPatch.cs`, `LineDiff.cs` | Golden tests on synthetic files, including comments, CRLF and LF, tabs, trailing commas, an empty file |
 | 4.2 Store | New `App.Core/Agents/Config/AppliedConfigStore.cs` (manifest, backups, states) over `AtomicFile` | Backup tests of section 10 |
 | 4.3 Preview dialog | `IDialogs.ShowConfigPreviewAsync`, `App/Platform/Dialogs.cs`, new `App/Views/ConfigPreviewView.xaml` | View-model test for the refuse cases; screenshot |
-| 4.4 Per agent | Patches for Codex, opencode (both schemas), Qwen Code, Crush (both files), then Zed and Kilo Code | Golden files per agent |
+| 4.4 Per agent | Patches for Codex, opencode (both schemas), Crush (both files), Grok, then Zed and Kilo Code | Golden files per agent |
 | 4.5 Staleness | Out of date and Update on the cards; Update all from the port and key change; Remove all in Settings | View-model tests |
 
 ### Phase 5: server compatibility (parallel to 1 to 4)
