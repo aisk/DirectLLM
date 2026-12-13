@@ -194,6 +194,25 @@ public sealed class PrefixDiskTests : IDisposable
     }
 
     [Fact]
+    public void WhenTheLongerPrefixFailsAtItsFirstBlockTheShorterOnesOwnTailIsRead()
+    {
+        // abcde's extent starts in the block abc ends in (1024); it fails at that first block, before abc's end, so
+        // the restore reads abc's own tail block from abc's extent (another branch) and resumes at abc's anchor.
+        using DiskPrefixStore s = Open();
+        int[] abcde = Tokens(3, 3000);
+        s.Write(Job(s, abcde, 1100, Layouts, 1100));
+        s.Write(Job(s, abcde, 2600, Layouts, 2600));
+        DiskNode longer = s.Nodes.Where(n => n.Kind == DiskNodeKind.Extent).MaxBy(n => n.End)!;
+        Assert.Equal(1024, longer.First);
+        Flip(Path.Combine(s.Folder, longer.RelativePath), longer.Bytes - longer.Blocks.Length * longer.BlockBytes + 10); // block 0
+        DiskReadResult r = ReadBest(s, [.. abcde[..2600], 1, 2], Layouts);
+        Assert.Equal(1100, r.Position);
+        Assert.Equal(States(1100, Layouts)[2], r.States![2]);
+        Assert.Contains("checksum", r.Problem);
+        AssertRows(State(abcde, Layouts), r, Layouts);
+    }
+
+    [Fact]
     public void AFlippedByteShortensAKvOnlyRestoreToTheBlocksBeforeIt()
     {
         using DiskPrefixStore s = Open();
