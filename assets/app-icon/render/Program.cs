@@ -9,8 +9,6 @@ string output = Path.GetFullPath(args.Length > 1 ? args[1] : Path.Combine(source
 
 const string GlyphBlack = "#1A1A1A";
 const string GlyphWhite = "#FFFFFF";
-SKColor busyDot = SKColor.Parse("#6FAE7C");
-SKColor errorDot = SKColor.Parse("#D0675F");
 
 var art = new Artwork(source);
 
@@ -98,8 +96,6 @@ static IEnumerable<(string Theme, TrayState State, string Label)> TrayVariants()
         yield return (theme, TrayState.Off, "stopped");
         yield return (theme, TrayState.Busy, "working");
         yield return (theme, TrayState.Error, "error");
-        yield return (theme, TrayState.BusyDot, "working (dot)");
-        yield return (theme, TrayState.ErrorDot, "error (dot)");
     }
 }
 
@@ -107,29 +103,15 @@ static string TrayName(string theme, TrayState state) =>
     state switch
     {
         TrayState.Serving => $"tray-{theme}",
-        TrayState.BusyDot => $"tray-{theme}-busy-dot",
-        TrayState.ErrorDot => $"tray-{theme}-error-dot",
         _ => $"tray-{theme}-{state.ToString().ToLowerInvariant()}",
     };
 
-// The tray glyph at one pixel size. Serving, Off, Busy and Error are drawn in the SVG, in one colour. BusyDot and
-// ErrorDot are the coloured alternative: the serving glyph with a hole in the lower right corner and a dot in it.
+// The tray glyph at one pixel size: one state group of the SVG, in one colour.
 SKBitmap Tray(string theme, TrayState state, int size)
 {
     SKBitmap bitmap = NewBitmap(size, size);
     using var canvas = new SKCanvas(bitmap);
-    bool dot = state is TrayState.BusyDot or TrayState.ErrorDot;
-    string group = dot ? "serving" : state.ToString().ToLowerInvariant();
-    art.DrawTray(canvas, 0, 0, size, group, theme == "dark" ? GlyphWhite : GlyphBlack);
-    if (dot)
-    {
-        float unit = size / 16f;
-        float cx = size - 3.5f * unit, cy = size - 3.5f * unit;
-        using var clear = new SKPaint { BlendMode = SKBlendMode.Clear, IsAntialias = true };
-        canvas.DrawCircle(cx, cy, 4.5f * unit, clear);
-        using var fill = new SKPaint { Color = state == TrayState.ErrorDot ? errorDot : busyDot, IsAntialias = true };
-        canvas.DrawCircle(cx, cy, 3.5f * unit, fill);
-    }
+    art.DrawTray(canvas, 0, 0, size, state.ToString().ToLowerInvariant(), theme == "dark" ? GlyphWhite : GlyphBlack);
     return bitmap;
 }
 
@@ -197,7 +179,7 @@ void RenderContactSheet(string path)
             x += size * 6 + 12;
         }
 
-        // 3. The tray glyph and its optional states at 16, 20, 24 and 32 px.
+        // 3. The tray glyph in its four states at 16, 20, 24 and 32 px.
         int sx = x0 + 400;
         Text(canvas, "Tray glyph and states", sx, 372, 13, theme.Text);
         int row = 0;
@@ -372,7 +354,7 @@ static void WriteIco(string path, int[] sizes, Func<int, SKBitmap> render)
     }
 }
 
-enum TrayState { Serving, Off, Busy, Error, BusyDot, ErrorDot }
+enum TrayState { Serving, Off, Busy, Error }
 
 sealed record Theme(SKColor Back, SKColor Panel, SKColor Taskbar, SKColor Text, SKColor Dim)
 {
