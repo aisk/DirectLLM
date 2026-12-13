@@ -216,17 +216,39 @@ The store is an elastic item (`IElasticMemory`, `PrefixStoreMemory`) with floor 
 
 ## 8. Expected win
 
-Transfer rates on the dev machine: PCIe upload 14.2 GB/s, about 9 GB/s with the staging copy (measured, [design.md](design.md)); readback of this size is not measured yet (phase 1). The estimates below take 3 to 9 GB/s both ways.
+Transfer rates on the dev machine: PCIe upload 14.2 GB/s, about 9 GB/s with the staging copy (measured, [design.md](design.md)). The estimates below took 3 to 9 GB/s both ways; phase 1 measured them.
+
+### 8.1 Phase 1: measured
+
+`dllm dev prefix-swap -m MODEL --tokens 17K,64K`: prefill N random text tokens, park the session (`Session.Park`: settle the recurrent layers, catch up the draft head, flush, `KvCache.Save` of the main and draft caches), clear it, restore it (`Session.Resume`), best of 3; then the prefill of the same prompt from an empty cache, and the logits of the prompt's last token again from the restored state. Every layer on the GPU (RX 6800, PCIe 4.0 x16), the default plan:
+
+| Model | Tokens | State | Park | Restore | Prefill it replaces | (Park + restore) / prefill | Logits after restore |
+|---|---|---|---|---|---|---|---|
+| Qwen3.5-9B Q4_K_M | 17,408 | 795 MiB | 0.17 s (5.0 GB/s) | 0.18 s (4.7 GB/s) | 19.0 s | 0.018 | bit-exact |
+| Qwen3.5-9B Q4_K_M | 65,536 | 2,300 MiB | 0.37 s (6.4 GB/s) | 0.34 s (7.0 GB/s) | 177 s | 0.004 | bit-exact |
+| Qwen4-35B-A3B Q4_K_M | 17,408 | 748 MiB | 0.14 s (5.5 GB/s) | 0.14 s (5.7 GB/s) | 21.5 s | 0.013 | bit-exact |
+| Qwen4-35B-A3B Q4_K_M | 65,536 | 1,944 MiB | 0.34 s (6.0 GB/s) | 0.34 s (6.0 GB/s) | 86.8 s | 0.008 | bit-exact |
+| Qwen3-8B Q4_K_M | 17,408 | 2,448 MiB | 0.40 s (6.5 GB/s) | 0.55 s (4.7 GB/s) | 41.6 s | 0.023 | max diff 0.09 |
+| Qwen3-8B Q4_K_M | 40,960 (its trained length) | 5,760 MiB | 0.93 s (6.5 GB/s) | 1.00 s (6.1 GB/s) | 210 s | 0.009 | max diff 0.11 |
+
+- **Go.** Park + restore is 0.4% to 2.3% of the prefill it replaces on all three models, far under the tenth phase 1 asked for, so phase 2 builds on the existing copy path and phase 4's native segments and partial copies stay optional.
+- Readback runs at 5 to 6.5 GB/s and upload at 4.7 to 7 GB/s: both are synchronous 32 MiB staging chunks (`GpuDevice.Readback` and `Upload` wait for each), so the copy and the host memcpy do not overlap. Double-buffered readback would roughly halve the park; at these ratios it is not needed.
+- The state sizes match section 4's derived ones (9B: 544 MiB of KV + 24 layers x 5 state copies at 2.1 MiB = 796 MiB).
+- The recurrent models restore bit for bit: re-evaluating the prompt's last token resumes at the checkpoint 4 tokens before the end and runs the same batch the prefill ran. Qwen3-8B (KV only) re-evaluates the last token alone where the prefill ran it inside a batch, so its logits differ at the batch's rounding; the round-trip tests (section 12) compare equal batches and are bit-exact on it too.
+- The prefill rates are of random tokens at the stated length (attention over the whole prefix), lower than section 1's figures for real prompts; the ratio is what matters.
+- Qwen4-35B-A3B at 64K: the clear before each restore returned the KV's VRAM to the expert cache (2 pages) and the restore took it back, the page churn section 5.7 is about.
+
+### 8.2 Estimated
 
 | Case | State | Park + restore, *derived* | Today | After |
 |---|---|---|---|---|
-| Crush session on the 9B (17.2K) | 0.54 GiB KV + 0.25 GiB state | 0.2 to 0.6 s | 42 s, 20 s of it the re-prefill | about 22 to 23 s |
+| Crush session on the 9B (17.2K) | 0.54 GiB KV + 0.25 GiB state | 0.2 to 0.6 s (measured: 0.35 s) | 42 s, 20 s of it the re-prefill | about 22 to 23 s |
 | Chat turn beside Claude Code on the 9B (20.5K, then 60K) | 0.9 GiB, then 2.1 GiB | 0.2 to 0.7 s, then 0.5 to 1.4 s | 24 s, then 70 s, on the agent's next request | under 1.5 s |
-| The same on Qwen4-35B-A3B (17K at about 380 tok/s) | 0.7 GiB | 0.2 to 0.5 s | about 45 s | under 1 s |
-| Qwen3-8B, 17K | 2.4 GiB | 0.5 to 1.6 s | about 16 to 25 s | under 2 s |
+| The same on Qwen4-35B-A3B (17K at about 380 tok/s) | 0.7 GiB | 0.2 to 0.5 s (measured: 0.28 s) | about 45 s | under 1 s |
+| Qwen3-8B, 17K | 2.4 GiB | 0.5 to 1.6 s (measured: 0.94 s) | about 16 to 25 s | under 2 s |
 | A request that continues the live conversation | none | 0 | unchanged | unchanged: one comparison per entry |
 
-With delta parks (5.6) the repeated side request of a long session costs the restore only. If the measured readback is far below 3 GB/s, the dense models are the ones affected first; phase 1 decides whether phase 4's partial copies move up.
+With delta parks (5.6) the repeated side request of a long session costs the restore only.
 
 ## 9. Concurrency
 
