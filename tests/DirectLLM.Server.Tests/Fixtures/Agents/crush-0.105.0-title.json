@@ -1,0 +1,24 @@
+{
+ "path": "/v1/chat/completions",
+ "headers": {
+  "User-Agent": "Charm-Crush/v0.105.0 (https://charm.land/crush)"
+ },
+ "body": {
+  "messages": [
+   {
+    "content": "You will generate a short title based on the first message a user begins a conversation with.\n\n<rules>\n- Keep the title in the same language that the user wrote their message in.\n- Ensure it is not more than 50 characters long.\n- The title should be a summary of the user's message.\n- It should be one line long.\n- Do not use quotes or colons.\n- The entire text you return will be used as the title.\n- Never return anything that is more than one sentence (one line) long.\n</rules>\n\n /no_think",
+    "role": "system"
+   },
+   {
+    "content": "Generate a concise title for the following content:\n\n\n\nCreate a file named hello.txt in the current folder containing exactly the text: hi\n <think>\n\n</think>",
+    "role": "user"
+   }
+  ],
+  "model": "directllm",
+  "max_tokens": 40,
+  "stream_options": {
+   "include_usage": true
+  },
+  "stream": true
+ }
+}

@@ -26,6 +26,7 @@
 
   <ItemGroup>
     <None Include="..\DirectLLM.Tests\Data\vision_*.png" Link="Data\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures\**\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

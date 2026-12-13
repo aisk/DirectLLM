@@ -11,13 +11,20 @@ public sealed class ApiException(int status, string message, string type = "inva
     public string? Code { get; } = code;
     public string? Param { get; } = param;
 
+    /// <summary>For context_length_exceeded: the prompt's tokens and the context size, when known.</summary>
+    public int? PromptTokens { get; init; }
+    public int? ContextSize { get; init; }
+
     public static ApiException BadRequest(string message, string? param = null, string? code = null) =>
         new(400, message, "invalid_request_error", code, param);
 
     public JsonObject ToJson() => Body(Message, Type, Code, Param);
 
-    /// <summary>The Anthropic error shape: {"type": "error", "error": {"type", "message"}}, the type from the status.</summary>
-    public JsonObject ToAnthropicJson() => AnthropicBody(Status, Message);
+    /// <summary>The Anthropic error shape: {"type": "error", "error": {"type", "message"}}, the type from the status. A
+    /// prompt longer than the context is worded as Anthropic words it ("prompt is too long: N tokens > M maximum"):
+    /// Claude Code matches that text to compact the conversation by itself and retry.</summary>
+    public JsonObject ToAnthropicJson() => AnthropicBody(Status,
+        Code == "context_length_exceeded" && PromptTokens is int n && ContextSize is int max ? $"prompt is too long: {n} tokens > {max} maximum" : Message);
 
     public static JsonObject AnthropicBody(int status, string message) => new()
     {

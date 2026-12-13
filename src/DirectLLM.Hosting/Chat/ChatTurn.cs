@@ -99,6 +99,11 @@ public sealed class ChatTurnException(string message, string field, string? code
 
     /// <summary>The turn holds images and the model has no vision encoder: each host words its own advice.</summary>
     public bool NeedsVision { get; init; }
+
+    /// <summary>For context_length_exceeded: the prompt's tokens (an estimate from its size when it was refused before
+    /// tokenizing) and the context size, for hosts that report them (the server's Anthropic wording).</summary>
+    public int? PromptTokens { get; init; }
+    public int? ContextSize { get; init; }
 }
 
 /// <summary>A chat turn or text completion ready for <see cref="ChatRunner"/>: the prompt, the sampling, the limits,

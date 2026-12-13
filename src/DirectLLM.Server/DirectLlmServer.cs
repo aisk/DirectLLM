@@ -25,7 +25,11 @@ namespace DirectLLM.Server;
 public sealed record DirectLlmServerOptions
 {
     public string Host { get; init; } = "127.0.0.1";
-    public int Port { get; init; } = 8080;
+    /// <summary>3556: "DLLM" on a phone keypad, outside the ports Windows reserves (the dynamic range and Hyper-V's
+    /// excluded ranges) and away from 8080, which many dev servers take.</summary>
+    public int Port { get; init; } = DefaultPort;
+
+    public const int DefaultPort = 3556;
 
     /// <summary>Model id reported by /v1/models and in responses; defaults to the GGUF file name without extension.</summary>
     public string? ModelAlias { get; init; }
@@ -44,8 +48,13 @@ public sealed record DirectLlmServerOptions
     /// Host header is checked only if this list is non-empty. "*" disables the check.</summary>
     public IReadOnlyList<string> AllowedHosts { get; init; } = [];
 
-    /// <summary>Largest accepted request body; larger ones get 413.</summary>
-    public long MaxRequestBodyBytes { get; init; } = 4 * 1024 * 1024;
+    /// <summary>Largest accepted request body; larger ones get 413. 32 MiB: an agent's long session with pasted
+    /// images or screenshots in its tool results grows past a few MiB.</summary>
+    public long MaxRequestBodyBytes { get; init; } = 32 * 1024 * 1024;
+
+    /// <summary>Debugging: a folder that receives each request body (with its path and headers, keys removed) as a
+    /// numbered JSON file, and one line per request with its status in <c>requests.log</c>. Null disables.</summary>
+    public string? RequestDumpFolder { get; init; }
 
     /// <summary>How often a queued streaming request gets an SSE keep-alive comment.</summary>
     public TimeSpan KeepAliveInterval { get; init; } = TimeSpan.FromSeconds(10);
@@ -136,7 +145,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
         _responses = new ResponseStore(Math.Max(0, Options.StoredResponses));
         _ownsQueue = queue is null;
         _queue = queue ?? new InferenceQueue<IEngineSource>(source, Options.MaxQueue);
+        Dump = Options.RequestDumpFolder is { } folder ? new RequestDump(folder) : null;
     }
+
+    private RequestDump? Dump { get; }
 
     /// <summary>True if <paramref name="host"/> (a name or address, brackets optional) is a loopback host.</summary>
     public static bool IsLoopback(string host)
@@ -267,10 +279,12 @@ public sealed class DirectLlmServer : IAsyncDisposable
         {
             CheckRequest(ctx);
             await next(ctx);
+            Dump?.Line(ctx, null);
         }
         catch (ApiException e) when (!ctx.Response.HasStarted)
         {
             await WriteError(ctx, e.Status, IsAnthropic(ctx) ? e.ToAnthropicJson() : e.ToJson());
+            Dump?.Line(ctx, e.Message);
         }
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
         {
@@ -363,6 +377,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             throw new ApiException(e.StatusCode, e.Message, "invalid_request_error", e.StatusCode == 413 ? "request_too_large" : null);
         }
         ReadOnlyMemory<byte> json = buffer.GetBuffer().AsMemory(0, (int)buffer.Length);
+        Dump?.Body(ctx, json.Span);
         if (!System.Text.Unicode.Utf8.IsValid(json.Span))
         {
             throw ApiException.BadRequest("The request body is not valid UTF-8");
@@ -476,16 +491,22 @@ public sealed class DirectLlmServer : IAsyncDisposable
         };
     }
 
-    /// <summary>/v1/models never loads: the model in use is listed (its details only once loaded); none, an empty list.</summary>
+    /// <summary>The model name agent configurations use (docs/design-app.md 11.3): listed by /v1/models beside the
+    /// model's own id, so a configuration that names it keeps working whatever model is loaded. Like every other
+    /// name, it is served by the model in use: requests are not checked against the list.</summary>
+    public const string AgentAlias = "directllm";
+
+    /// <summary>/v1/models never loads: the model in use is listed (its details only once loaded), then the
+    /// <see cref="AgentAlias"/> entry; no model in use, an empty list.</summary>
     private Task Models(HttpContext ctx)
     {
         var data = new JsonArray();
         if (_source.ModelId is not null)
         {
             Engine? e = _source.Current?.Engine;
-            data.Add(new JsonObject
+            JsonObject Entry(string id) => new()
             {
-                ["id"] = ModelId,
+                ["id"] = id,
                 ["object"] = "model",
                 ["created"] = _created,
                 ["owned_by"] = "directllm",
@@ -498,7 +519,12 @@ public sealed class DirectLlmServer : IAsyncDisposable
                     ["n_layer"] = e.Config.LayerCount,
                     ["n_embd"] = e.Config.EmbeddingLength,
                 },
-            });
+            };
+            data.Add(Entry(ModelId));
+            if (ModelId != AgentAlias)
+            {
+                data.Add(Entry(AgentAlias));
+            }
         }
         return WriteJson(ctx, new JsonObject { ["object"] = "list", ["data"] = data });
     }
@@ -620,14 +646,14 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
     private Task Responses(HttpContext ctx) => Serve(ctx, (body, m) =>
     {
-        ResponsesRequest r = ResponsesRequest.Parse(body, _responses, ImageInput.For(Options));
+        ResponsesRequest r = ResponsesRequest.Parse(body, _responses, ImageInput.For(Options), vision: m.Engine.Vision is not null);
         ApiRequest req = OpenAiRequest.BuildChat(r.Chat, m.Engine, Options, m.MaxPromptBytes);
         return (req, new ResponsesWriter(ctx, ModelId, r, _responses, m.Engine.Tokenizer));
     });
 
     private Task Messages(HttpContext ctx) => Serve(ctx, (body, m) =>
     {
-        ChatInput input = MessagesRequest.Parse(body, images: ImageInput.For(Options));
+        ChatInput input = MessagesRequest.Parse(body, images: ImageInput.For(Options), vision: m.Engine.Vision is not null);
         ApiRequest req = OpenAiRequest.BuildChat(input, m.Engine, Options, m.MaxPromptBytes);
         return (req, new MessagesWriter(ctx, ModelId, req.Generation.Prompt.Count));
     });
