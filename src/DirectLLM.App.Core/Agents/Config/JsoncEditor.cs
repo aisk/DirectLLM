@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using DirectLLM.App.Localization;
 
 namespace DirectLLM.App.Agents.Config;
 
@@ -48,7 +49,7 @@ public static partial class JsoncEditor
                 createdParents = path.Count - i;
                 return Insert(bytes, obj, depth, path[i], Nest(path.Skip(i + 1).ToArray(), name, value), unit, newline);
             }
-            obj = p.Child ?? throw new FormatException($"\"{path[i]}\" in the file is not an object.");
+            obj = p.Child ?? throw new FormatException(Loc.Format("Agents_Json_NotAnObject", path[i]));
             depth++;
         }
         Property? existing = obj.Properties.LastOrDefault(x => x.Name == name);
@@ -217,18 +218,18 @@ public static partial class JsoncEditor
             var reader = new Utf8JsonReader(bytes, Reader);
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
             {
-                throw new FormatException("The file's top level is not a JSON object.");
+                throw new FormatException(Loc.Get("Agents_Json_TopLevel"));
             }
             ObjectSpan root = ReadObject(ref reader);
             if (reader.Read())
             {
-                throw new FormatException("The file has more than one JSON value.");
+                throw new FormatException(Loc.Get("Agents_Json_MoreThanOne"));
             }
             return root;
         }
         catch (JsonException e)
         {
-            throw new FormatException($"The file is not valid JSON: {e.Message}", e);
+            throw new FormatException(Loc.Format("Agents_Json_InvalidWithReason", e.Message), e);
         }
     }
 
@@ -262,7 +263,7 @@ public static partial class JsoncEditor
         }
         if (reader.TokenType != JsonTokenType.EndObject)
         {
-            throw new FormatException("The file is not valid JSON.");
+            throw new FormatException(Loc.Get("Agents_Json_Invalid"));
         }
         return new ObjectSpan(open, (int)reader.TokenStartIndex, properties);
     }

@@ -1,3 +1,4 @@
+using DirectLLM.App.Localization;
 using DirectLLM.App.ViewModels;
 using Microsoft.UI.Xaml.Controls;
 
@@ -32,6 +33,6 @@ public sealed partial class AgentsView : UserControl
         {
             menu.Items.Add(new MenuFlyoutSeparator());
         }
-        menu.Items.Add(new MenuFlyoutItem { Text = "Browse…", Command = card.BrowseCommand, Icon = new FontIcon { Glyph = "" } });
+        menu.Items.Add(new MenuFlyoutItem { Text = Loc.Get("Agents_Browse"), Command = card.BrowseCommand, Icon = new FontIcon { Glyph = "" } });
     }
 }

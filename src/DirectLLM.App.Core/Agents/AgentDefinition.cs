@@ -1,4 +1,5 @@
 using DirectLLM.App.Agents.Config;
+using DirectLLM.App.Localization;
 
 namespace DirectLLM.App.Agents;
 
@@ -93,7 +94,7 @@ public sealed record AgentDefinition
         AgentApi.AnthropicMessages => "Anthropic Messages API",
         AgentApi.OpenAiResponses => "OpenAI Responses API",
         AgentApi.OpenAiChat => "OpenAI Chat Completions API",
-        AgentApi.Several => "OpenAI or Anthropic API",
-        _ => "Not an API DirectLLM serves",
+        AgentApi.Several => Loc.Get("Agents_Api_Several"),
+        _ => Loc.Get("Agents_Api_Other"),
     };
 }
