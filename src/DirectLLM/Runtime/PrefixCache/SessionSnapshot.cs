@@ -50,6 +50,12 @@ internal sealed class SessionSnapshot
     /// <summary>Per cache layer what it saves per position (R13; null when made without them, in tests).</summary>
     public KvRowLayout[]? Layouts { get; }
 
+    /// <summary>The draft head's per-layer layouts (null without one).</summary>
+    public KvRowLayout[]? DraftLayouts { get; init; }
+
+    /// <summary>Whether the state came from a request with <c>cache_prompt: false</c>: never written to disk.</summary>
+    public bool NoDisk { get; set; }
+
     /// <summary>Positions in the cache.</summary>
     public int Length => Main.Length;
 

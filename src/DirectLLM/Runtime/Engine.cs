@@ -286,6 +286,7 @@ public sealed partial class Engine : IDisposable
                 {
                     Identity = SnapshotIdentity.Of(File, options.Adapters, mmproj),
                 };
+                OpenDiskTier(options, mmproj);
             }
             WatchMemory();
             ContextSize = _build.ContextSize;
@@ -370,7 +371,104 @@ public sealed partial class Engine : IDisposable
     /// more; the plan's estimate before), the upload rate, and the disk's (<see cref="PrefixRates"/>).</summary>
     internal PrefixRates PrefixRates => new(
         _prefillRate > 0 ? _prefillRate : (Placement is null ? 100 : PrefixRates.Default.PrefillTokensPerSecond),
-        PrefixRates.Default.UploadBytesPerSecond);
+        PrefixRates.Default.UploadBytesPerSecond,
+        DiskStore?.ReadBytesPerSecond ?? 1e9,
+        DiskStore?.LatencySeconds ?? 0.005);
+
+    /// <summary>The prefix cache's disk tier (docs/design-prefix-cache-tiers.md); null when it is off.</summary>
+    internal DiskPrefixStore? DiskStore { get; private set; }
+
+    /// <summary>The disk tier's figures; null when it is off. Readable from any thread.</summary>
+    public PrefixDiskStatus? PrefixDiskStatus => DiskStore?.Status;
+
+    /// <summary>Opens the disk tier beside the RAM tier: its folder's salt names every prefix from now on, and RAM
+    /// entries evicted by the budget are handed to its writer (T4).</summary>
+    private void OpenDiskTier(EngineOptions options, string? mmproj)
+    {
+        if (!options.Tuning.PrefixDisk || options.PrefixCacheDiskBytes == 0 || PrefixStore is not { } store)
+        {
+            return;
+        }
+        string? dir = options.PrefixCacheDirectory ??
+                      (Environment.GetEnvironmentVariable(DiskPrefixStore.DirectoryVariable) is { Length: > 0 } env ? env : null);
+        SnapshotIdentity identity;
+        try
+        {
+            identity = SnapshotIdentity.Of(File, options.Adapters, mmproj, content: true);
+        }
+        catch (IOException e)
+        {
+            LogWarning($"prefix-cache: the disk cache is off: the model's content fingerprint failed ({e.Message})");
+            return;
+        }
+        DiskStore = DiskPrefixStore.Open(dir, options.PrefixCacheDiskBytes, identity, new DiskTierOptions(), Log, LogWarning);
+        if (DiskStore is not { } disk)
+        {
+            return;
+        }
+        store.Chain = disk.Chain;
+        Log($"prefix-cache: disk cache in {disk.Root} ({DiskPrefixStore.Gib(disk.BudgetBytes)} for every model" +
+            (disk.ReadBytesPerSecond is { } r ? $", read {r / 1e9:F1} GB/s" : "") + ")");
+        store.OnBudgetEviction = e =>
+        {
+            DiskTriggers triggers = options.Tuning.PrefixDiskWrite ??
+                (options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
+            if ((triggers & DiskTriggers.Evicted) != 0 &&
+                Session.JobFor(e.Snapshot, disk, DiskTriggers.Evicted, PrefixRates.PrefillTokensPerSecond, default) is { } job)
+            {
+                disk.Enqueue(job, store.BudgetBytes / 4);
+            }
+        };
+    }
+
+    /// <summary>T5 (docs/design-prefix-cache-tiers.md 7.1): the live conversations and the RAM entries not on disk,
+    /// best score first, written for at most <see cref="DiskTierOptions.UnloadWriteSeconds"/>; then the tier closes.</summary>
+    private void CloseDiskTier()
+    {
+        if (DiskStore is not { } disk)
+        {
+            return;
+        }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        TimeSpan budget = TimeSpan.FromSeconds(disk.Options.UnloadWriteSeconds);
+        try
+        {
+            if (_fault is null)
+            {
+                Session[] sessions;
+                lock (_sessions)
+                {
+                    sessions = _sessions.Select(w => w.TryGetTarget(out Session? s) ? s : null).OfType<Session>().ToArray();
+                }
+                foreach (Session s in sessions)
+                {
+                    if (sw.Elapsed < budget && s.UnloadJob() is { } job)
+                    {
+                        disk.Enqueue(job);
+                    }
+                }
+            }
+            DiskTriggers triggers = Options.Tuning.PrefixDiskWrite ??
+                (Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
+            if (PrefixStore is { } store && (triggers & DiskTriggers.Unload) != 0)
+            {
+                DateTimeOffset now = store.Time.GetUtcNow();
+                foreach (PrefixEntry e in store.Entries.OrderByDescending(e => PrefixScore.Decayed(e.Uses, now, PrefixScore.RamHalfLife)))
+                {
+                    if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Unload, PrefixRates.PrefillTokensPerSecond, default) is { } job)
+                    {
+                        disk.Enqueue(job);
+                    }
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException or OutOfMemoryException)
+        {
+            LogWarning($"prefix-cache: writing at unload failed ({e.Message})");
+        }
+        TimeSpan left = budget - sw.Elapsed;
+        disk.Close(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+    }
 
     /// <summary>Records a prefill of <paramref name="tokens"/> evaluated tokens in <paramref name="seconds"/>.</summary>
     internal void RecordPrefill(int tokens, double seconds)
@@ -557,6 +655,7 @@ public sealed partial class Engine : IDisposable
             {
                 return;
             }
+            CloseDiskTier();
             _disposed = true;
             DisposeGpuVision();
             if (_fault is null)

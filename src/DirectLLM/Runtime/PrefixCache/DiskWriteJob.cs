@@ -1,0 +1,152 @@
+using DirectLLM.Model;
+
+namespace DirectLLM.Runtime.PrefixCache;
+
+/// <summary>The disk tier's thresholds (docs/design-prefix-cache-tiers.md 7, 8). Tests lower them.</summary>
+internal sealed record DiskTierOptions
+{
+    /// <summary>Shorter prefixes are not written.</summary>
+    public int MinDiskTokens { get; init; } = 2048;
+
+    /// <summary>A prefix is written only when its prefill takes this much longer than reading it back.</summary>
+    public double MinDiskGainSeconds { get; init; } = 2;
+
+    /// <summary>A restore from disk must save at least this much over prefilling.</summary>
+    public double MinDiskRestoreSeconds { get; init; } = 1;
+
+    /// <summary>A restore from disk may cost at most this share of the prefill it replaces; the read stops at that
+    /// deadline.</summary>
+    public double DiskCostShare { get; init; } = 0.5;
+
+    /// <summary>Files unused for this long are deleted.</summary>
+    public int MaxAgeDays { get; init; } = 30;
+
+    /// <summary>T3: a conversation restored from RAM is written this long after the restore.</summary>
+    public double ParkWriteDelaySeconds { get; init; } = 10;
+
+    /// <summary>T5: at most this long of writes at unload.</summary>
+    public double UnloadWriteSeconds { get; init; } = 5;
+
+    /// <summary>The day's write cap; null: twice the budget. Past it only stable heads are written.</summary>
+    public long? MaxWriteBytesPerDay { get; init; }
+
+    /// <summary>Journals larger than this are compacted into the index.</summary>
+    public long CompactJournalBytes { get; init; } = 1 << 20;
+
+    /// <summary>The volume keeps at least max(this, 5% of its size) free.</summary>
+    public long FreeSpaceFloor { get; init; } = 8L << 30;
+}
+
+/// <summary>What the writer writes (docs/design-prefix-cache-tiers.md 7.2): rows [0, <see cref="Length"/>) of an
+/// immutable host state (a parked snapshot or a readback of the live cache), named by the prompt's chain hashes, and
+/// anchors at positions up to it.</summary>
+internal sealed class DiskWriteJob
+{
+    public required KvCacheState Main { get; init; }
+
+    public KvCacheState? Draft { get; init; }
+
+    public required KvRowLayout[] Layouts { get; init; }
+
+    public KvRowLayout[]? DraftLayouts { get; init; }
+
+    /// <summary>The prefix written.</summary>
+    public required int Length { get; init; }
+
+    /// <summary>The chain's root (the folder's salt).</summary>
+    public required UInt128 Root { get; init; }
+
+    /// <summary>Chain hashes at every block boundary up to <see cref="Length"/> (at least Length / 256 of them).</summary>
+    public required UInt128[] Boundaries { get; init; }
+
+    /// <summary>The chain hash at <see cref="Length"/>.</summary>
+    public required UInt128 EndHash { get; init; }
+
+    /// <summary>Anchors at positions up to <see cref="Length"/>: position, chain hash, states per layer.</summary>
+    public IReadOnlyList<(int Position, UInt128 Hash, float[]?[] States)> Anchors { get; init; } = [];
+
+    public required DiskTriggers Trigger { get; init; }
+
+    /// <summary>Not written before this time (T3).</summary>
+    public DateTimeOffset NotBefore { get; init; }
+
+    /// <summary>The model's prefill rate when the job was made (the files' <c>saved</c> seconds).</summary>
+    public required double PrefillTokensPerSecond { get; init; }
+
+    public bool HasMedia { get; init; }
+
+    /// <summary>Host bytes the job holds (the queue's bound).</summary>
+    public long HeldBytes { get; init; }
+
+    /// <summary>Called on the writer thread with the bytes written (0: nothing new, or skipped).</summary>
+    public Action<long>? Done { get; init; }
+
+    /// <summary>The chain hash at a block boundary, at 0 or at <see cref="Length"/>; 0 (no name) elsewhere.</summary>
+    public UInt128 HashAt(int position) => position == 0 ? Root
+        : position == Length ? EndHash
+        : position % DiskFormat.BlockTokens == 0 && position / DiskFormat.BlockTokens <= Boundaries.Length
+            ? Boundaries[position / DiskFormat.BlockTokens - 1]
+            : 0;
+}
+
+/// <summary>Where a prompt's prefix is on disk: per restorable position the files to read (docs/design-prefix-cache-tiers.md 8.1).</summary>
+internal sealed class DiskPlan
+{
+    /// <summary>The extents in chain order with the blocks of each that the prompt matches.</summary>
+    public List<(DiskNode Extent, int Blocks)> Extents { get; } = new();
+
+    /// <summary>Restorable positions, ascending, with the anchor read there (hybrid) and the bytes a restore to them reads.</summary>
+    public List<DiskCandidate> Candidates { get; } = new();
+
+    public bool Empty => Candidates.Count == 0;
+}
+
+internal readonly record struct DiskCandidate(int Position, long Bytes, int Files, DiskNode? Anchor)
+{
+    /// <summary>The extents to read, in chain order, with the blocks of each.</summary>
+    public IReadOnlyList<(DiskNode Extent, int Blocks)> Pieces { get; init; } = [];
+}
+
+/// <summary>The restore decision for the disk (docs/design-prefix-cache-tiers.md 8.1, 8.2): pure.</summary>
+internal static class DiskRestorePolicy
+{
+    /// <summary>The candidate with the largest gain over prefilling from <paramref name="keepLive"/>, if it saves at
+    /// least <see cref="DiskTierOptions.MinDiskRestoreSeconds"/> and <paramref name="minTokens"/> tokens and costs at
+    /// most <see cref="DiskTierOptions.DiskCostShare"/> of the prefill it replaces; else null with the reason.</summary>
+    public static DiskCandidate? Choose(DiskPlan plan, int keepLive, int minTokens, PrefixRates rates, DiskTierOptions o,
+        out double cost, out double prefill, out string? refusal)
+    {
+        DiskCandidate? best = null;
+        double bestGain = double.NegativeInfinity;
+        cost = prefill = 0;
+        refusal = null;
+        double rate = Math.Min(rates.DiskBytesPerSecond ?? 1e9, rates.UploadBytesPerSecond);
+        foreach (DiskCandidate c in plan.Candidates)
+        {
+            if (c.Position < keepLive + minTokens)
+            {
+                continue;
+            }
+            double p = PrefixScore.Prefill(c.Position - keepLive, rates.PrefillTokensPerSecond);
+            double k = PrefixScore.Transfer(c.Bytes, rate) + c.Files * rates.DiskLatencySeconds;
+            double gain = p - k;
+            if (gain >= o.MinDiskRestoreSeconds && k <= o.DiskCostShare * p)
+            {
+                if (gain > bestGain)
+                {
+                    (best, bestGain, cost, prefill) = (c, gain, k, p);
+                }
+            }
+            else if (best is null)
+            {
+                (cost, prefill) = (k, p);
+                refusal = $"estimated {k:F1} s against a {p:F1} s prefill";
+            }
+        }
+        if (best is not null)
+        {
+            refusal = null;
+        }
+        return best;
+    }
+}

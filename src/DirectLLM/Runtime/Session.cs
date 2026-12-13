@@ -85,6 +85,12 @@ public sealed record GenerationStats
     /// rate).</summary>
     public double SwapSeconds { get; set; }
 
+    /// <summary>Seconds of the disk read when the prefix came from disk (within <see cref="SwapSeconds"/>).</summary>
+    public double DiskReadSeconds { get; set; }
+
+    /// <summary>Host bytes this request queued for the disk writer (a stable head or a shared prefix, T1 and T2).</summary>
+    public long DiskQueuedBytes { get; set; }
+
     /// <summary>Decode speed: forward passes after the first sampled token over their time.</summary>
     public double DecodeTokensPerSecond => DecodeSeconds > 0 ? DecodeEvals / DecodeSeconds : 0;
 
@@ -124,6 +130,9 @@ public enum PrefixSource
 
     /// <summary>A conversation the prefix cache had parked in RAM, restored for this request.</summary>
     Restored,
+
+    /// <summary>A prefix the prefix cache kept on disk, restored for this request (docs/design-prefix-cache-tiers.md).</summary>
+    Disk,
 }
 
 /// <summary>A conversation state: the tokens in the KV cache and the cache itself.
@@ -197,7 +206,11 @@ public sealed partial class Session : IDisposable
     private SessionSnapshot Snapshot()
     {
         KvCacheState main = _kv.Save();
-        return new(main, _spec?.Kv.Save(), _livePromptLength, LiveAnchorsUpTo(main.Length), _kv.Layouts);
+        return new(main, _spec?.Kv.Save(), _livePromptLength, LiveAnchorsUpTo(main.Length), _kv.Layouts)
+        {
+            DraftLayouts = _spec?.Kv.Layouts,
+            NoDisk = _liveNoDisk,
+        };
     }
 
     /// <summary>Records what must run before <see cref="SaveForRebuild"/> on the old model: the recurrent layers back to
@@ -390,6 +403,7 @@ public sealed partial class Session : IDisposable
             lcp = _kv.Length;
             reused = lcp;
             _livePromptLength = tokens.Count;
+            _liveNoDisk = !cachePrompt;
             LogRestore(lcp);
             if (lcp > 0 && _lastPrefix.Source == PrefixSource.None)
             {
@@ -684,6 +698,20 @@ public sealed partial class Session : IDisposable
         {
             decoder.End(keep);
             _engine.RecordDecode(stats);
+            if (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    using (_engine.Gate.Enter())
+                    {
+                        QueueTurnWrites(options.CachePrompt);
+                    }
+                }
+                catch (Exception e) when (e is IOException or OutOfMemoryException or InvalidOperationException)
+                {
+                    _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
+                }
+            }
         }
         if (reply.Flush() is { } tail)
         {
@@ -712,6 +740,7 @@ public sealed partial class Session : IDisposable
         stats.EvictedTokens = p.EvictedTokens;
         stats.LostTokens = p.LostTokens;
         stats.SwapSeconds = p.SwapSeconds;
+        stats.DiskReadSeconds = p.DiskReadSeconds;
         stats.PrefillSeconds = Math.Max(0, sw.Elapsed.TotalSeconds - p.SwapSeconds);
         experts = _engine.ExpertStats;
         if (before is { } e0 && experts is { } e1)

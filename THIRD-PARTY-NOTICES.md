@@ -21,7 +21,7 @@ are not listed.
 | [Vortice.Mathematics](https://github.com/amerkoleci/Vortice.Mathematics) | 2.1.0 | app, dllm, server | MIT, [text below](#mit-license) |
 | [SharpGen.Runtime, SharpGen.Runtime.COM](https://github.com/SharpGenTools/SharpGenTools) | 2.4.2-beta | app, dllm, server | MIT, [text below](#mit-license) |
 | [System.CommandLine](https://github.com/dotnet/command-line-api) | 3.0.0 | dllm | MIT, [text below](#mit-license) |
-| System.Numerics.Tensors, System.Security.Cryptography.ProtectedData, System.Drawing.Common, Microsoft.Win32.SystemEvents ([.NET](https://github.com/dotnet/runtime), [Windows Forms](https://github.com/dotnet/winforms)) | 9.0.0, 11.0.1, 10.0.0, 10.0.0 | app, dllm, server | MIT, [text below](#mit-license) |
+| System.Numerics.Tensors, System.IO.Hashing, System.Security.Cryptography.ProtectedData, System.Drawing.Common, Microsoft.Win32.SystemEvents ([.NET](https://github.com/dotnet/runtime), [Windows Forms](https://github.com/dotnet/winforms)) | 9.0.0, 9.0.0, 11.0.1, 10.0.0, 10.0.0 | app, dllm, server | MIT, [text below](#mit-license) |
 | [.NET runtime](https://github.com/dotnet/runtime) and [ASP.NET Core](https://github.com/dotnet/aspnetcore) shared frameworks, when the build is self-contained (the MSIX) | 10 | app | MIT, [text below](#mit-license); their own third-party notices: [runtime](https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT), [ASP.NET Core](https://github.com/dotnet/aspnetcore/blob/main/THIRD-PARTY-NOTICES.txt) |
 | [Windows App SDK](https://github.com/microsoft/WindowsAppSDK) (Microsoft.WindowsAppSDK.WinUI, .Foundation, .Runtime, .DWrite, .Base, .InteractiveExperiences), app-local | 2.7.2 | app | Microsoft Software License Terms, Microsoft Windows App SDK: the `license.txt` of each package ([nuget.org](https://www.nuget.org/packages/Microsoft.WindowsAppSDK.Runtime/2.7.2/License)); [notice below](#windows-app-sdk-and-webview2) |
 | [Microsoft Edge WebView2 SDK](https://aka.ms/webview) (`WebView2Loader.dll`, `Microsoft.Web.WebView2.Core.dll`), a dependency of WinUI | 1.0.3719.77 | app | BSD-3-Clause style, [text below](#microsoft-edge-webview2-sdk) |
@@ -44,7 +44,7 @@ Copyright notices of the MIT-licensed components:
 - Vortice.Mathematics: Copyright (c) Amer Koleci and contributors
 - SharpGen.Runtime, SharpGen.Runtime.COM: Copyright (c) 2010-2017 Alexandre Mutel, 2017 Jeremy Koritzinsky
 - System.CommandLine: Copyright (c) .NET Foundation and Contributors
-- System.Numerics.Tensors, System.Security.Cryptography.ProtectedData, System.Drawing.Common,
+- System.Numerics.Tensors, System.IO.Hashing, System.Security.Cryptography.ProtectedData, System.Drawing.Common,
   Microsoft.Win32.SystemEvents, the .NET runtime, ASP.NET Core: Copyright (c) .NET Foundation and Contributors
 - llama.cpp / ggml: Copyright (c) 2023-2026 The ggml authors
 

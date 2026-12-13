@@ -46,15 +46,27 @@ public sealed partial class Session
     {
         PrefixCacheOptions o = store.Options;
         _restoreMedia = null;
+        _restoredFromDisk = false;
+        _divergence = 0;
         int n = tokens.Count;
         ReadOnlySpan<int> prompt = AsSpan(tokens, out int[]? copy);
         int common = Math.Min(lcp, n - 1);
         var entries = new List<EntryView>(store.Count);
         int bestCommon = common;
+        // Diverged: the prompt shares a prefix with a state and leaves it before that state's prompt ends (not a
+        // continuation): two conversations met there (T2's second sighting).
+        if (common < _livePromptLength - o.ContinuationSlack && common < _kv.Length)
+        {
+            _divergence = common;
+        }
         foreach (PrefixEntry e in store.Entries)
         {
             int c = Math.Min(CommonPrefix(e.Snapshot, prompt, media), n - 1);
             bestCommon = Math.Max(bestCommon, c);
+            if (c < Math.Min(e.Snapshot.Length, Math.Max(e.Snapshot.PromptLength, 1)) - o.ContinuationSlack)
+            {
+                _divergence = Math.Max(_divergence, c);
+            }
             entries.Add(new EntryView(e.Id, e.Snapshot.SettledLength(c)));
         }
         long bytes = _kv.Length == 0 ? 0 : _kv.SaveBytes(_kv.Length) + (_spec?.Kv.SaveBytes(_spec.Kv.Length) ?? 0);
@@ -63,8 +75,15 @@ public sealed partial class Session
             : [];
         int liveKeep = Math.Max(_kv.SettledLength(common), LiveAnchorAt(common)?.Position ?? 0);
         var live = new LiveView(_kv.Length, liveKeep, common, _livePromptLength, bytes, covering.Count > 0);
+        DiskCandidate? disk = cachePrompt
+            ? PlanDisk(store, Math.Max(liveKeep, entries.Count == 0 ? 0 : entries.Max(e => e.Keep)), n)
+            : null;
+        if (disk is { } dc)
+        {
+            entries.Add(new EntryView(DiskEntryId, dc.Position));
+        }
         PrefixDecision d = PrefixCachePolicy.Decide(live, entries, cachePrompt, store.BudgetBytes, o);
-        PrefixEntry? target = d.RestoreEntryId == 0 ? null : store.Entries.First(e => e.Id == d.RestoreEntryId);
+        PrefixEntry? target = d.RestoreEntryId is 0 or DiskEntryId ? null : store.Entries.First(e => e.Id == d.RestoreEntryId);
         var evicted = new List<Eviction>();
         var ev = new PrefixEvent();
         var sw = Stopwatch.StartNew();
@@ -81,8 +100,13 @@ public sealed partial class Session
             double t0 = sw.Elapsed.TotalSeconds;
             try
             {
+                bool first = !target.WasRestored;
                 Resume(target.Snapshot);
                 store.Touch(target);
+                if (first)
+                {
+                    QueueReturnedTo(target);
+                }
                 ev = ev with { Source = PrefixSource.Restored, RestoredBytes = target.Snapshot.Bytes };
             }
             catch (Exception e) when (e is not Gpu.DeviceRemovedException)
@@ -94,6 +118,10 @@ public sealed partial class Session
             _restoreSeconds = sw.Elapsed.TotalSeconds - t0;
             _restoreLength = target.Snapshot.Length;
         }
+        else if (d.RestoreEntryId == DiskEntryId)
+        {
+            ev = RestoreFromDisk(store, disk!.Value, prompt, media, liveKeep, ev);
+        }
         else if (cachePrompt && liveKeep > 0)
         {
             // The request reuses the live state: a use of the entries that hold it (R3).
@@ -104,7 +132,9 @@ public sealed partial class Session
         }
         if (cachePrompt && _kv.IsRecurrent)
         {
-            WantAnchor(store, bestCommon, Math.Max(liveKeep, target is null ? 0 : entries.First(e => e.Id == target.Id).Keep));
+            int resumed = target is not null ? entries.First(e => e.Id == target.Id).Keep
+                : _restoredFromDisk ? _kv.Length : 0;
+            WantAnchor(store, bestCommon, Math.Max(liveKeep, resumed));
         }
         ev = ev with
         {
@@ -230,7 +260,12 @@ public sealed partial class Session
     /// <summary>Logs the restore once <see cref="Sync"/> knows how many tokens it kept.</summary>
     private void LogRestore(int kept)
     {
-        if (_lastPrefix.Source == PrefixSource.Restored)
+        if (_lastPrefix.Source == PrefixSource.Disk)
+        {
+            _lastPrefix = _lastPrefix with { RestoredTokens = kept };
+            _engine.Log(DiskRestoreLine(kept));
+        }
+        else if (_lastPrefix.Source == PrefixSource.Restored)
         {
             _lastPrefix = _lastPrefix with { RestoredTokens = kept };
             _engine.Log($"prefix-cache: restored {kept} of {_restoreLength} tokens from RAM ({_lastPrefix.RestoredBytes >> 20} MiB, " +
