@@ -114,6 +114,10 @@ public sealed record TuningOptions
     /// regions, whose barriers serialize the GPU.</summary>
     public ProfileMode Profile { get; init; } = ProfileMode.Off;
 
+    /// <summary>Simulated int8 KV rows on the GPU (<see cref="Gpu.GpuKernels.KvSimulation"/>; phase 0.2 of
+    /// docs/design-agent-context.md): none by default.</summary>
+    public Gpu.KvSimulation KvSimulation { get; init; }
+
     /// <summary><c>dllm run</c>: print the hidden-state checksums of every block.</summary>
     public bool Trace { get; init; }
 
