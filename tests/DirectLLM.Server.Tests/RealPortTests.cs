@@ -181,7 +181,7 @@ public class RealPortTests
             Assert.False(await server.StartAsync(port, apiKey: null));
             Assert.False(server.IsRunning);
             Assert.Null(server.Endpoint);
-            Assert.Equal($"Port {port} is in use. Choose another in Settings.", server.Error);
+            Assert.Equal($"Port {port} is in use.", server.Error);
 
             // Another port works and clears the error.
             int free = FreePort();
