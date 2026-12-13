@@ -1,20 +1,26 @@
 # DirectLLM app design
 
-The desktop app, `DirectLLM.App`, is one Windows process with two faces: a chat window that opens on a **Models** screen (the landing screen), which recommends and downloads a model, and a tray icon that keeps the local server (OpenAI chat and completions, OpenAI Responses, Anthropic Messages) listening. The release target is the Microsoft Store (MSIX); development uses the dotnet CLI and an unpackaged build.
+The desktop app, `DirectLLM.App`, is one Windows process whose main job is to run the local server (OpenAI chat and completions, OpenAI Responses, Anthropic Messages) and to connect code agents to it. Its window opens on the **Server** page: start and stop, the model, the endpoint, live status and a request log. The **Agents** page starts an installed code agent against the server with one click, or writes the agent's configuration, reversibly. **Chat** is a secondary page that talks to the same loaded model; **Models** recommends and downloads models. A tray icon keeps the server listening while the window is closed. The release target is the Microsoft Store (MSIX); development uses the dotnet CLI and an unpackaged build.
 
-This document records the design as built, the decisions and their reasons. Using the app: [`app.md`](app.md). Its arguments, files and packaging commands: [`reference.md`](reference.md#desktop-app) and [`reference.md`](reference.md#msix-package). The engine, the chat pipeline and the module map: [`design.md`](design.md). Work not done yet: [`roadmap.md`](roadmap.md).
+**State of this document.** The engine hosting, the server, the tray, the chat, the models screen, persistence and packaging are built and described as built (sections 3.2 to 3.6, 4, 5, 6.3 to 6.6, 7, 8.1 to 8.8). The server-centred window and the agent integration (sections 3.1, 3.7 to 3.9, 6.1, 6.2, 6.7, 6.8, 8.9, 11, 12) are the design to build; the work is cut into tasks in section 13. The section numbers of the built parts did not change, so the code comments that cite them stay valid.
+
+Using the app: [`app.md`](app.md). Its arguments, files and packaging commands: [`reference.md`](reference.md#desktop-app) and [`reference.md`](reference.md#msix-package). The engine, the chat pipeline and the module map: [`design.md`](design.md). Work not done yet: [`roadmap.md`](roadmap.md).
 
 ## 1. Summary
 
 | Decision | Choice | Main reason |
 |---|---|---|
 | Product shape | One exe, one process, at most one loaded model. The window and the tray icon are two views of it | One engine needs no IPC and no second copy of the weights |
-| Getting a model | A landing screen that surveys the PC, recommends up to two models from a shipped catalog with estimated speeds, and downloads from Hugging Face | A new user has no GGUF; neither has a Store reviewer |
-| Loading | Nothing loads at startup. The first chat message or HTTP request loads the model; Load now does it explicitly | Starting at sign-in must not occupy VRAM |
-| Engine hosting | In-process | Single-project MSIX packs one executable; no HTTP hop for the chat; the engine recovers device loss in-process |
+| Centre of the app | The local server. The window opens on the Server page; chat is one page among four | The engine's users are mostly agents and editors; a chat window is one more client of the same endpoint |
+| Agents | A catalog of known agents in the app: detection, a per-launch start with the endpoint injected into that process only, and an optional persistent configuration with preview, backup and revert | Pointing an agent at a local endpoint takes a different file, variable and URL shape for each agent; that is the part users get wrong |
+| Touching other programs' files | Only on an explicit click, after a diff preview, with a backup, as one named entry that Revert removes again. Launch never writes to a file the user owns | The user's agent setup must survive DirectLLM, including its uninstall |
+| Getting a model | The Models page surveys the PC, recommends up to two models from a shipped catalog with estimated speeds, and downloads from Hugging Face. With no model, the Server page shows the top recommendation | A new user has no GGUF; neither has a Store reviewer |
+| Loading | Nothing loads at startup. The first HTTP request or chat message loads the model; Load now does it explicitly; "Load the model when the server starts" is an option, off by default | Starting at sign-in must not occupy VRAM |
+| Engine hosting | In-process, the server included (`HostedServer` over `EngineHost`) | Single-project MSIX packs one executable; no HTTP hop for the chat; the dashboard reads the engine directly |
+| Binding | 127.0.0.1 only, API key optional | Safe by default; see 6.6 and decision D3 in section 14 |
 | Packaging | One project, two modes: unpackaged for `dotnet run`, MSIX for release | The Store needs MSIX; the dev loop needs no package registration |
 | Runtime deployment | Windows App SDK self-contained; .NET self-contained in the package | No runtime to install on the dev machine or the user's |
-| Chat and server concurrency | One session, one FIFO queue shared by the chat window and HTTP requests | No second KV cache |
+| Chat and server concurrency | One session, one FIFO queue shared by the chat page and HTTP requests | No second KV cache |
 | Chat pipeline | Every chat turn (server, CLI, app) goes through Hosting's `ChatTurnBuilder` and `ChatRunner` | One implementation of prompt, reasoning, tool calls and stop strings |
 | Tray icon | H.NotifyIcon (core package), native popup menu | Less code than Win32 interop; works packaged and unpackaged |
 | MVVM | CommunityToolkit.Mvvm, view models in a plain `net10.0` library | Unit tests without a UI thread |
@@ -26,19 +32,52 @@ This document records the design as built, the decisions and their reasons. Usin
 
 ## 2. Users and use cases
 
-**The chatting user** wants to talk to a local model and may not have one yet: starts the app, sees what this PC can run, downloads the recommended model (or opens a GGUF they have), types, reads a streamed answer, stops or regenerates it, and finds yesterday's conversations in the list the next day. They never see a flag, and see one line when memory pressure made the model slower.
+**The agent user** (the main case) has a code agent installed (Claude Code, Codex, opencode, ...) and wants it to run on a local model: opens the app, clicks Start, opens Agents, clicks **Launch** on the agent's card and picks a project folder. A terminal opens with the agent talking to the local model; nothing in the agent's own configuration changed. Later they turn on Start at sign-in, and the endpoint is there whenever an agent asks for it. They watch the Server page to see what the agent sends, how fast the model answers and why a request failed.
 
-**The developer** wants `http://127.0.0.1:8080/v1` for an editor plugin, an agent or a script: turns on Start at sign-in once, after which the icon is in the tray and the endpoint listens; the model loads when the first request arrives. They copy the endpoint URL and API key from the tray menu, switch the model there, and open the window occasionally.
+**The developer** wants `http://127.0.0.1:8080/v1` for an editor plugin or a script: copies the endpoint and the key from the Server page or the tray menu, or copies a ready configuration snippet from the Agents page.
 
-Both are the same person on some days, so the chat window and the server share the loaded model.
+**The chatting user** wants to talk to a local model: downloads the recommended model, opens Chat, types, reads a streamed answer, and finds yesterday's conversations the next day. Chat loses no feature in this design; it loses the first screen.
+
+All three are the same person on some days, so the chat page and the server share the loaded model.
 
 ## 3. Main window
 
-### 3.1 Layout
+### 3.1 Layout and navigation
 
-A side pane on the left: **New chat**, **Models** (the landing screen), the conversations, and **Settings** at the bottom. The right pane is the landing screen, a conversation or the settings page. Above a conversation, a small header holds the model menu (3.5) and the state text. A status bar runs along the bottom (section 5). The server's state is in Settings and the tray, not in the window header.
+A side pane on the left with four pages and Settings at the bottom (the Agents and Server entries are new; Chat and Models are the built views); the right pane shows the selected page. A status bar runs along the bottom on every page (section 5).
 
-The Models button exists because the landing screen needs a way back once a conversation is open.
+```
++----------------+--------------------------------------------------+
+| Server      *  |                                                  |
+| Agents         |   the selected page                              |
+| Chat           |                                                  |
+| Models         |                                                  |
+|----------------|                                                  |
+| (Chat only:)   |                                                  |
+|  New chat      |                                                  |
+|  Today         |                                                  |
+|   conversation |                                                  |
+|   ...          |                                                  |
+|----------------|                                                  |
+| Settings       |                                                  |
++----------------+--------------------------------------------------+
+| state · placement · VRAM · RAM · speed                            |
++-------------------------------------------------------------------+
+```
+
+| Page | Content | View and view model |
+|---|---|---|
+| **Server** (home) | Start and stop, the model, the endpoint and key, live status, the request log (3.8) | `ServerView`, `ServerDashboardViewModel` over `ServerViewModel` |
+| **Agents** | Detected agents with Launch and Apply config, snippets for the rest (3.9, section 11) | `AgentsView`, `AgentsViewModel` |
+| **Chat** | The chat as built (3.2 to 3.6). The conversation list and New chat show in the side pane under the page list while Chat is selected | `ChatView`, `ChatViewModel`, `SessionsViewModel` |
+| **Models** | The landing screen of earlier builds (4.1): survey, recommendation, downloads, library | `LandingView`, `LandingViewModel` |
+| **Settings** | 3.7 | `SettingsView`, `SettingsViewModel` |
+
+- The window opens on **Server** on every launch. `ShellViewModel.Page` (`AppPage`: `Server`, `Agents`, `Chat`, `Models`, `Settings`) holds the selection; `--page NAME` selects one at start (screenshots, tests), and the older `--settings`, `--catalog`, `--add-model`, `--send` keep working by selecting their page.
+- A small dot beside **Server** in the pane shows the server state on every page: grey off, blue listening, green serving a request, red failed to start.
+- The model menu (3.5) is in the header of the Server page and of the Chat page: one control, one view model.
+- First run, no model in use: the Server page puts a **Get a model** card where the model card is: the top recommendation with Download (the same item the Models page shows, from `LandingViewModel`), and **More models** leading to the Models page. The Start button works before a model exists; requests then answer 503 `no_model` (6.4).
+- The pane keeps the plain buttons and the `ListView` of the current window instead of a `NavigationView`: the conversation list needs its grouping and context menus, and the pane has five fixed entries.
 
 ### 3.2 Session list
 
@@ -71,7 +110,7 @@ One item per message; the view follows the bottom while streaming unless the use
 - The reasoning-effort box (3.6) sits in the input row.
 - Images: the paperclip button, or paste images or image files; up to 8 per message.
 - Behind HTTP requests in the queue, the answer shows "Waiting for N requests"; a turn that loads the model shows "Loading …", then "Reading the prompt…".
-- Sending the first message loads the model in use if needed (4.6). With no model in use the box is disabled and the landing screen is where one is chosen.
+- Sending the first message loads the model in use if needed (4.6). With no model in use the box is disabled and the Models page is where one is chosen.
 
 ### 3.5 Model menu and plan dialog
 
@@ -95,26 +134,108 @@ Qwen2.5 and Llama 3 do not think whatever the choice. One control that behaves t
 
 ### 3.7 Settings page
 
-Five groups, then About. Edits apply on **Save** (Cancel reverts); folder changes apply at once.
+Four groups, then About. Edits apply on **Save** (Cancel reverts); folder changes apply at once. The server's switch, port and key moved to the Server page (3.8), because they are what that page is for.
 
 | Group | Settings |
 |---|---|
 | Model | Context (`auto`, `max`, N; default auto), VRAM and RAM limits, device, CPU threads, speculative decoding, LoRA adapter and scale, debug keys |
 | Models | Download folder, model folders, Hugging Face endpoint (a mirror), access token, Calibrate this PC |
-| Server | Start/stop, port, endpoint (Copy), API key (Generate, Copy, Clear) |
-| Tools | Allow tools, web fetch |
-| Startup | Start at sign-in (installed app only), keep running in the tray when the window is closed |
+| Chat | Allow tools, web fetch |
+| Startup | Start at sign-in (installed app only), keep running in the tray when the window is closed, load the model when the server starts, unload the model after N idle minutes (off by default) |
 | About | Version, license (BSD-3-Clause), third-party notices, Open logs folder, one privacy sentence: no telemetry; model downloads are the only outbound requests |
 
 The Model group is the CLI's `LoadSettings` (stored as `load` in `settings.json`): the same strings map to `EngineOptions` for `dllm` and the app, so exposing every CLI load option cost nothing and helps bug reports, and a user who never opens Settings gets the CLI's defaults. The values apply at the next load; with a model loaded, Save offers **Reload the model now**.
 
-The server binds to 127.0.0.1 only; there is no host field (6.6).
+### 3.8 Server page
 
-## 4. Landing screen, models and loading
+The home page. Four cards, top to bottom; the page scrolls, the request log takes the remaining height.
 
-### 4.1 Landing screen
+```
++------------------------------------------------------------------+
+| (o) Server is running        [ Stop ]        Qwen4-35B-A3B  v    |
+|     http://127.0.0.1:8080/v1  [Copy]                             |
++------------------------------------------------------------------+
+| Model   Qwen4-35B-A3B Q4_K_M · Ready · GPU 36/36 layers · ctx 65536
+|         [Unload]  [Change...]      tools: yes  images: yes        |
++------------------------------------------------------------------+
+| Connect   OpenAI base URL     http://127.0.0.1:8080/v1    [Copy] |
+|           Anthropic base URL  http://127.0.0.1:8080       [Copy] |
+|           Model id            directllm                   [Copy] |
+|           API key             none   [Generate] [Copy] [Clear]   |
+|           Port  [8080]        [Open Agents ->]                   |
++------------------------------------------------------------------+
+| Now    1 running · 0 waiting · 48.2 tok/s decode · 410 prefill   |
+|        VRAM 13.1 / 15.2 GiB · RAM free 9.8 GiB                   |
+|        Since start: 212 requests · 1.9 M prompt · 86 K output    |
++------------------------------------------------------------------+
+| Requests                                        [Clear] [Copy]   |
+| 14:02:11  Claude Code  /v1/messages   200  18.4K (17.9K cached)  |
+|           -> 412 tok · 47 tok/s · 9.8 s · tool_use               |
+| 14:01:58  Claude Code  /v1/messages   400  context_length_exceeded
+| ...                                                              |
++------------------------------------------------------------------+
+```
 
-The landing screen is the right pane on every launch and whenever no conversation is open; the Models button returns to it. It shows:
+**Server card.** One large switch with the state in words: "Server is off", "Starting…", "Server is running", or the failure ("Port 8080 is in use") with **Change port** beside it. Start and Stop are `ServerViewModel.StartAsync` and `StopAsync` as built; the choice is remembered (`serverOn`), so the server is back after a restart or a sign-in start. Stopping while requests run asks first ("2 requests are running. Stop anyway?"); stopping cancels them (as `HostedServer.StopCoreAsync` does).
+
+**Model card.** The model in use with its state, the placement line and the context from `LoadSummary` once loaded, Load now or Unload, and Change… (the model menu of 3.5, then the plan dialog). Two capability badges, read from the GGUF without loading (`tools`: the chat template takes tool definitions; `images`: an mmproj is known for the model), because agents need the first. While loading, the bar and the load's last line show here as well as in the status bar.
+
+A line under the card appears when the loaded or planned context is below 32,768 tokens: "Code agents need a larger context (32K or more). **Use 64K**" sets `load.context` to `65536` and offers the reload, after showing the plan's new speed estimate (the plan dialog with the changed context). The threshold and the suggestion are constants of `AgentCatalog` (11.1).
+
+**Connect card.** The two base URLs differ on purpose: OpenAI clients want the `/v1` suffix, Anthropic clients (Claude Code) want none; showing both removes the most common mistake. The model id shown is the stable alias `directllm` (11.3) with the real id (`/v1/models`) in its tooltip. The API key row is the built one (Generate, Copy, Clear; DPAPI). The port box applies on Enter by restarting a running server; when persistent agent configurations exist for the old port, the dialog says which and offers to update them (11.5).
+
+**Now card.** Bound to `ServerDashboardViewModel`, refreshed once a second while the page is visible, from the request observer (6.7) and `IEngineHost.ReadMemory()`: running and waiting requests, the decode and prefill speed of the running request (the last one when idle), VRAM and RAM as in the status bar, and totals since the server started. A chat turn counts as a request from "Chat".
+
+**Request log.** The last 200 finished requests and the running ones, newest first, from the observer (6.7): time, client (the agent the `User-Agent` maps to, else the header's first token), endpoint, HTTP status, prompt tokens with the part read from the KV cache, output tokens, decode speed, duration, and the finish reason or the error code. A failed row expands to the error message. The log holds metadata only: no prompt, no answer, no header values. It lives in memory and is gone with the process; `logs\app.log` keeps the one line per request it has today. Copy puts the visible rows on the clipboard as tab-separated text for bug reports.
+
+Error states of the page:
+
+| State | What shows |
+|---|---|
+| Port in use | The server card turns to the error with the port box and **Try another port** (picks a free one near it) |
+| No model in use | The Get a model card (3.1); the server can still run |
+| The model file is gone | The model card says "File not found" with Change… |
+| Load failed | The model card shows the reason (`LoadError`) and **Try again**; requests keep answering 503 `model_load_failed` and retry the load |
+| Device lost | The failed request's row carries `device_lost`; the engine recovers by itself (section 5) |
+| Queue full | Rows with 503 and "queue full"; the Now card shows 16 waiting |
+| Memory pressure | The governor's `InfoBar` (section 5) appears on this page as on the others |
+
+### 3.9 Agents page
+
+One card per agent of the catalog (section 11), installed ones first. Above the cards, one strip repeats what an agent needs from the server: running or not, the model, its context, and whether the model takes tools; each missing item is a warning with its fix (Start, Use 64K, Change model…).
+
+```
++------------------------------------------------------------------+
+| Server running · Qwen4-35B-A3B · ctx 65536 · tools: yes          |
++------------------------------------------------------------------+
+| Claude Code            2.1.346 · installed                       |
+| Anthropic Messages API                                           |
+| [ Launch v ]   [ Apply config... ]   [ Snippet ]                 |
+|   Launch in:  C:\src\myproject   (recent folders, Browse...)     |
++------------------------------------------------------------------+
+| Codex                  0.174.0 · installed · config applied      |
+| OpenAI Responses API                                             |
+| [ Launch v ]   [ Revert config ]     [ Snippet ]                 |
++------------------------------------------------------------------+
+| Aider                  not installed                             |
+| OpenAI Chat Completions API                                      |
+| [ Snippet ]   [ How to install ]                                 |
++------------------------------------------------------------------+
+```
+
+- **Launch** starts the agent in a new terminal window, in a folder, with the endpoint, the key and the model injected into that process only (11.2). The button's menu lists the last ten folders and **Browse…**; a plain click uses the last folder, and asks the first time. When the server is off, Launch starts it first. Launch changes no file the user owns; what it will run is under the card's **Details** (the command line and the variables, the key masked).
+- **Apply config…** writes the agent's persistent configuration so the agent reaches DirectLLM when started from anywhere (11.4). It opens a preview dialog: the file's path, a diff of before and after, where the backup goes, and what Revert will do. **Revert config** removes the entry again. The card says "config applied", or "config out of date" with **Update** when the port, the key or the context changed since.
+- **Snippet** shows the same configuration as text to copy, with the path of the file it belongs in; it is the only action for agents that are not installed and for those whose configuration the app cannot write safely (11.6).
+- A card shows a compatibility note where one applies, from the catalog: "Needs a model with tools", "Unofficial: the vendor does not support other models", "Its background requests share the one model; expect a pause when they overlap" (12).
+- **Rescan** runs detection again; detection also runs when the page opens, off the UI thread, and never blocks the page (cards fill in as results arrive).
+
+Error states: the executable disappeared between detection and Launch (the card returns to "not installed"); the terminal could not start (the error with the command line to copy); the configuration file does not parse or changed on disk while the preview was open (nothing is written; Snippet is offered); a Revert whose entry the user has since edited (the diff shows what will be removed and asks).
+
+## 4. Models page, models and loading
+
+### 4.1 Models page (the landing screen)
+
+The Models page is the landing screen of earlier builds, and the code keeps that name (`LandingView`, `LandingViewModel`). It shows:
 
 - **This PC** in one line: adapter and VRAM, RAM, the download volume and its free space, and "calibrated" or "not calibrated".
 - **The recommendation** (4.3): up to two cards, Most capable and Best experience, or one card titled "Recommended" when they are the same model. Each card has the download size, the estimated decode speed and the fit in words. A model already on this PC shows **Use** instead of **Download**.
@@ -247,35 +368,42 @@ The menu, built by `TrayViewModel`:
 DirectLLM - Qwen3.5-9B (not loaded)    disabled: model and state, or "No model"
 Listening on 127.0.0.1:8080            disabled status line
 -----------------------------------
-Open DirectLLM                         also a double-click on the icon
-Load now                               or Unload
+Open DirectLLM                         also a double-click on the icon; opens the Server page
 Stop server                            or Start server
+Load now                               or Unload
 Copy endpoint URL
 Copy API key                           only when a key is set
 -----------------------------------
+Launch Claude Code                     installed agents launched before, up to 3, in their last folder
+Launch Codex
+-----------------------------------
 * Qwen3.5-9B Q4_K_M                    models on this PC, up to 5; * = in use
   Qwen3-0.6B Q8_0
-  More models...                       opens the landing screen
+  More models...                       opens the Models page
 -----------------------------------
 v Start at sign-in
 Quit DirectLLM
 ```
 
-The menu is flat on purpose: the models are top-level items, because H.NotifyIcon's native popup mode does not clearly support submenus.
+The menu is flat on purpose: H.NotifyIcon's native popup mode does not clearly support submenus. An agent appears in it only after its first Launch from the window, so the folder is known and the tray never opens a picker.
 
 ### 6.2 Lifecycle
 
 | Event | Result |
 |---|---|
-| Normal launch | The window opens on the landing screen; the tray icon appears; nothing is loaded; the server listens if it was on last time |
-| Launch at sign-in (startup task) or `--tray` | No window. The server listens if it was on. Nothing is loaded |
+| Normal launch | The window opens on the Server page; the tray icon appears; nothing is loaded; the server listens if it was on last time |
+| First launch ever | The same, with the server off and the Get a model card. The server starts on the user's first click on Start (or on Launch), and is remembered from then on (decision D4) |
+| Launch at sign-in (startup task) or `--tray` | No window. The server listens if it was on. Nothing is loaded, unless "load the model when the server starts" is on |
+| Server start with "load the model when the server starts" | The load is enqueued as Load now does; a failure shows as a failed load, and the server keeps listening |
 | First HTTP request that needs the model | The model loads, then the request runs (6.4) |
+| N idle minutes with "unload after N idle minutes" on | The model is unloaded through the queue (no request running or waiting, no chat turn, no download using the host); the next request loads it again. Agents then pay the load and a full prefill, which is why it is off by default |
 | Second launch | One process per data folder (`AppInstance.FindOrRegisterForKey`): the second launch hands its activation to the running one, which shows its window, and exits |
 | Window closed with the server on or a download running, "keep running in the tray" on | The window hides; the first time, a notification says DirectLLM is still running in the tray |
 | Window closed otherwise | The app quits |
-| Quit DirectLLM | Removes the tray icon, stops the server, disposes the engine and the services, exits |
+| Quit DirectLLM | With requests running, asks first. Removes the tray icon, stops the server, disposes the engine and the services, exits. Agents the app launched are separate processes and keep running; their next request fails to connect |
+| Launch of an agent | The server starts if it is off. The app keeps no handle on the agent: it is the user's terminal |
 
-Choosing another model in the tray menu makes it the model in use with no plan dialog (there is no window) and loads nothing until the next use or Load now.
+Choosing another model in the tray menu makes it the model in use with no plan dialog (there is no window) and loads nothing until the next use or Load now. A model change while an agent session is open is allowed: the agent's next request runs on the new model, because the server does not match the request's model name (11.3).
 
 ### 6.3 Notifications
 
@@ -325,6 +453,39 @@ The server runs requests one at a time from a bounded FIFO queue (`InferenceQueu
 - **API key**: optional, off by default. When set, every endpoint except `/health` requires it as a bearer token. Generate makes 32 random bytes as base64url. It is stored encrypted with DPAPI (current user) in `settings.json`, as is the Hugging Face token.
 - Without a key, any process of any user on the machine can use the endpoint, as with `dllm serve`.
 - LAN binding is not offered: it would need a firewall rule, a mandatory key and a different threat model.
+
+The loopback rule decides what the Agents page can serve: an agent inside WSL 2 reaches a Windows loopback server only with WSL's mirrored networking mode, and an agent on another PC not at all. Both would need the non-loopback bind this section rules out; it is decision D3 (section 14), and until it is taken the Agents page lists Windows agents only.
+
+### 6.7 Request observer
+
+The dashboard and the request log need more than the one log line per request the server writes today, and `HostState.Generating` does not show HTTP requests. The server gets one hook:
+
+```csharp
+// DirectLLM.Server
+public interface IRequestObserver
+{
+    void Started(RequestStart start);      // id, time, path, user agent, streaming
+    void Progress(long id, RequestPhase phase, int promptTokens, int cachedTokens, int outputTokens);
+                                           // Queued, Loading, Prefill, Decode; at most 4 calls a second per request
+    void Finished(RequestRecord record);   // id, status, error code and message, finish reason, GenerationStats, duration
+}
+public sealed record DirectLlmServerOptions { ...; public IRequestObserver? Observer { get; init; } }
+```
+
+- The server calls it from the request pipeline for every endpoint except `/health` and `/v1/models` (pollers would fill the log). `Finished` is raised exactly once per `Started`, on every path: success, `ApiException`, cancellation by the client, device loss, a failed load, a server stop.
+- The records carry no request or response text and no header value except the `User-Agent`.
+- `HostedServer.StartAsync` takes the observer and passes it on; `dllm serve` passes none.
+- `RequestLog` (App.Core) implements it: a ring of 200 records, the running requests, counters since the server started, and a `Changed` event throttled to four a second. `EngineHost.ChatAsync` reports the chat's turns to the same log through a second small interface on the host (`IEngineHost.Activity`), so the Now card and the log show the chat as a client.
+- `ServerDashboardViewModel` reads `RequestLog` and `IEngineHost.ReadMemory()` on the window's one-second timer, which stops while the window is hidden (section 5).
+
+### 6.8 Chat and agents on one engine
+
+Nothing changes in how the two share the model: one `EngineHost`, one session, one FIFO queue (6.4, 6.5). What the server-centred app adds is that an agent session is now the normal case, so the cost of sharing is stated where the user meets it:
+
+- **The KV prefix.** An agent's prompt is 10,000 to 25,000 tokens of system text and tool definitions before the first user word, reused from the KV cache on every later request of that session. A chat turn in between replaces the session's prefix, and the agent's next request reads its whole prompt again (tens of seconds). The Chat page shows one line above the input while the last HTTP request is less than five minutes old: "An agent is using the model. Chatting here makes its next request slower." It does not block.
+- **Background requests of the agent itself** (titles, summaries on a "small" model) hit the same single session and have the same effect; the launch variables turn off those that can be turned off (11.2), and the lasting fix is server work (12, S6).
+- **Order.** FIFO stays. A chat turn behind an agent request waits and says so (3.4), and the other way round.
+- **Tools.** The chat's three built-in tools stay in the chat. Agents bring their own tools through the API; the app runs none for them.
 
 ## 7. Architecture and technology
 
@@ -402,8 +563,12 @@ App data is under `%LOCALAPPDATA%\DirectLLM\` (`AppPaths`; `--data-dir` moves it
 ```
 %LOCALAPPDATA%\DirectLLM\
   settings.json          model in use, opened files, load options (LoadSettings), port, API key (DPAPI),
-                         server on, keep in tray, tools, Hugging Face endpoint and token (DPAPI),
-                         mmproj per model, measured speed per model
+                         server on, keep in tray, load at server start, idle unload, tools,
+                         Hugging Face endpoint and token (DPAPI), mmproj per model, measured speed per model,
+                         recent agent folders
+  agents\applied.json    the agent configurations the app wrote (11.5)
+  agents\backups\        the files as they were before each write, five per file
+  agents\                app-owned files a launch passes to an agent (11.2)
   catalog.json           optional override of the embedded catalog (4.4)
   conversations\<id>.json   one file per conversation
   conversations\images\  attached images, once each, named by hash, pruned when no conversation uses them
@@ -437,13 +602,17 @@ src/
   DirectLLM.Cli/        dllm, including pull, recommend and dev catalog over DirectLLM.Models
   DirectLLM.App.Core/   net10.0; references Hosting, CommunityToolkit.Mvvm, Markdig
                         ViewModels/, Storage/ (ConversationStore, SettingsStore, AppPaths),
-                        Markdown/ (MarkdownBlocks), Services/ (interfaces, ModelService)
+                        Markdown/ (MarkdownBlocks), Services/ (interfaces, ModelService, RequestLog),
+                        Agents/ (AgentCatalog, AgentDetector, LaunchPlan, AgentEndpoint),
+                        Agents/Config/ (ConfigPatch, JsoncEditor, MarkedBlock, AppliedConfigStore)
   DirectLLM.App/        net10.0-windows10.0.19041.0, WinUI 3; references App.Core and Server
                         App, MainWindow, AppServices, SingleInstance, Views/, Controls/,
-                        Platform/ (tray, notifier, dialogs, clipboard, DPAPI, startup, dispatcher),
+                        Platform/ (tray, notifier, dialogs, clipboard, DPAPI, startup, dispatcher,
+                        terminal launcher, agent environment),
                         Package.appxmanifest, Assets/
 tests/
-  DirectLLM.App.Tests/  view models over a fake host, the stores, the smoke launch
+  DirectLLM.App.Tests/  view models over a fake host, the stores, the agents (detection, launch plans,
+                        config golden files), the smoke launch
 ```
 
 `DirectLLM.Models` sits below Hosting so that `dllm pull` and `dllm recommend` need neither ASP.NET nor a UI; it uses the engine only for the GGUF reader, `ModelInventory` and the solver. `PlanSummary` and `LoadSummary` give the plan dialog, the status bar and the CLI the same facts and the same "Loaded …" line. Hosting holds the chat pipeline, so the server, the CLI and the app run every chat turn the same way. `DirectLLM.App` is in `DirectLLM.slnx`.
@@ -538,31 +707,248 @@ No policy rule addresses model downloads as such. The ones that touch it:
 - **Hugging Face**: the public API, anonymously, with a `DirectLLM/<version>` user agent and one connection per download.
 - **Mirrors**: the endpoint setting points the app at another host; catalog downloads stay verified by the shipped hash.
 
+### 8.9 Launching agents and writing their configuration
+
+- **Policy.** Launching a program the user installed, on a click, is ordinary for a full-trust app. Writing another program's configuration is covered by the consent rule (10.2.8): it happens only from the preview dialog's confirm button, never at install, start or update, and Revert undoes it. The app installs no agent and offers no installer (10.2.3: no secondary software); "How to install" opens the vendor's page in the browser.
+- **Package context of a launched agent.** A process started by a packaged app inherits the package context, and its writes under `AppData` are redirected to the package's storage (7.6). An agent that keeps state there (opencode and Crush under `%LOCALAPPDATA%`) would then run on a private copy of its state. The packaged app therefore starts agents outside the package context: `CreateProcess` with `PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY` and `PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE`. To verify in the packaged smoke test: the launched agent sees the user's real `%LOCALAPPDATA%`.
+- **Configuration files under `AppData`.** For the same reason the packaged app cannot edit a file under `%APPDATA%` or `%LOCALAPPDATA%` in place (Zed's `settings.json`, VS Code's user settings): its write lands in the package's copy. Files under `%USERPROFILE%` outside `AppData` are not redirected, and every agent with Launch keeps its configuration there (11.4). For the `AppData` ones the packaged app offers Snippet only, unless a helper started outside the package context (the app's own exe with `--apply-config <job>`) proves reliable; the unpackaged build writes them directly.
+- **Privacy statement.** One more sentence: the app reads the configuration files of the listed agents to detect them and writes them only when asked.
+
 ## 9. Out of scope
 
 Deliberately not in the app:
 
-- More than one loaded model, or a model per conversation. A conversation records which model wrote each answer; it does not reload it.
+- More than one loaded model, or a model per conversation or per agent. A conversation records which model wrote each answer; it does not reload it.
+- An agent of our own: no file access, no code execution, no MCP in the app. The app starts and configures other people's agents; the chat keeps its three built-in tools.
+- Installing, updating or removing agents; managing their sign-ins; running them inside the window (no embedded terminal); tracking or stopping a launched agent.
+- Changing an agent's default model or provider. Apply config adds an entry named `directllm` beside what the user has; the user selects it in the agent, or uses Launch.
+- Storing request or response bodies in the request log, exporting it, or keeping it across restarts.
 - Model search or browsing on Hugging Face, model cards, ratings. The catalog and a pasted repository are the ways in.
 - Parallel download connections, bandwidth limits, scheduled downloads, moving the model folder's contents.
-- Tools beyond the three built-in ones: no file access, no code execution, no MCP in the app. Agents that need other tools use the server, which passes tools through.
 - Documents, RAG, web search as a feature.
 - Sampling controls, a system-prompt editor, prompt templates, personas.
 - Editing an earlier message, branching, conversation search, export and import, folders or tags.
 - Automatic context management (summarising or dropping old turns).
 - Syntax highlighting, math, images and raw HTML in markdown.
-- LAN serving, TLS, multiple API keys, per-client limits, CORS switches, a request log or dashboard.
+- LAN serving (decision D3), TLS, multiple API keys, per-client limits, CORS switches.
 - Localisation (the Store listing can still be localised), themes beyond the system light and dark setting.
 - An in-app updater, telemetry, crash upload.
 - ARM64 and x86 packages.
 
 ## 10. Test strategy
 
-In `tests/DirectLLM.App.Tests` (xunit, `net10.0`, no WinUI) and the Models and Server tests.
+In `tests/DirectLLM.App.Tests` (xunit, `net10.0`, no WinUI) and the Models and Server tests. Nothing in the automated tests starts a real agent or touches a real agent's configuration: every agent test runs against a temporary directory standing in for the user profile.
 
 - **`DirectLLM.Models`** (no GPU, no model, no internet): the downloader against an in-process HTTP server that can ignore ranges, expire redirects, cut connections and serve wrong bytes; the recommender on synthetic `HardwareInfo` and a small test catalog; the catalog's schema; plans from the stored headers equal plans from the files. A gated `Network` test checks every entry's repository, commit, size and hash against the Hub.
-- **View models**: a fake `IEngineHost` with scripted states, pieces with delays and failures (context overflow, device lost, cancelled, load failed); a fake model service for the landing screen (progress, pause, failure, both picks equal, uncalibrated); an immediate `IUiDispatcher` and a manual `IClock`, so streaming, batching, "Thought for N s", download speed and notification rate limits are deterministic. Stores run against a temporary directory. These need no GPU and no model.
-- **Host** (`Category=Model`): `EngineHost` with the small test models on the CPU: load on demand, unload, change of model, a chat turn, an HTTP request through `TestServer`, FIFO order of the two, one load for both.
-- **Smoke launch**: the test starts the built `DirectLLM.App.exe --smoke` with a temporary `--data-dir` and expects exit code 0: the app builds the window, the landing screen, the view models and the tray icon, runs a layout pass, makes no network request, and exits. Binding failures (`DebugSettings.BindingFailed`) and unhandled exceptions set a non-zero exit code, which covers the XAML binding errors view-model tests miss. It skips, with a reason, in a non-interactive session.
-- **Not automated**: UI automation of the window and visual checks. Screenshots for documentation come from `tools/app-screenshot.ps1`.
-- **Manual checklist per release**: the packaged smoke test (install, start, `/health` from an unpackaged `curl`), start at sign-in, a starter-model download through a mirror endpoint, a paused download resumed after a restart, a model change during an HTTP request, and a governor event forced with `dllm dev hog`.
+- **View models**: a fake `IEngineHost` with scripted states, pieces with delays and failures; a fake model service; an immediate `IUiDispatcher` and a manual `IClock`. Stores run against a temporary directory. New: `ShellViewModel` page selection and `--page`; `ServerDashboardViewModel` over a scripted `RequestLog` (counters, the running row, throttling with the manual clock, the context warning and its fix); `AgentsViewModel` over a fake detector, launcher and config store (states of a card, Launch starting the server first, out-of-date after a port change).
+- **Agents** (`AgentsTests`, no process started, no real profile):
+  - *Detection*: `AgentDetector` over a fake `IAgentEnvironment` (files, PATH, registry values, the output of `--version`): each agent found by each of its probes, not found, a `--version` that hangs (timeout) or prints garbage.
+  - *Launch plans*: for each agent, `BuildLaunch(endpoint)` equals a checked-in table of executable, arguments and variables, with and without an API key, for two context sizes. The key never appears in the arguments.
+  - *Config patches*: golden files per agent under `tests/DirectLLM.App.Tests/AgentConfigs/<agent>/`: `before.*`, `after.*`, plus `empty`, `missing file`, `with comments`, `already applied (other port)`, `entry edited by the user`. Each case asserts apply(before) = after byte for byte outside the entry, revert(apply(before)) = before byte for byte, apply twice = apply once, and a file that does not parse is refused untouched.
+  - *Backups*: the backup exists before the write, the manifest names it, a write that fails midway leaves the original (`AtomicFile`), Restore puts the backup's bytes back.
+- **Server** (`tests/DirectLLM.Server.Tests`): the observer contract of 6.7 (one `Finished` per `Started` on every path, with `TestServer` and the fake engine); and **agent fixtures**: request bodies recorded from each real agent in phase 0 (13), sanitised, replayed against the fake engine, asserting 200 and a well-formed stream. Each compatibility fix of section 12 lands with its fixture.
+- **Host** (`Category=Model`): as built, plus the load at server start and the idle unload with a manual clock.
+- **Smoke launch**: `DirectLLM.App.exe --smoke` builds every page in turn (Server, Agents with detection faked off, Chat, Models, Settings), runs a layout pass on each and exits 0; binding failures and unhandled exceptions set a non-zero exit code. In a smoke run the agent detector returns a fixed list and the launcher is a no-op, so the test neither reads the profile nor starts anything.
+- **Screenshots** (`tools/app-screenshot.ps1`, not assertions): `-AppArgs '--page','server'` and `'--page','agents'` with `--demo-agents` (a fixed detector result, so the picture does not depend on the machine) produce `docs/images/app-server.png` and `app-agents.png`; the existing chat, landing, catalog and settings shots are retaken through `--page`. A reviewer of a UI task looks at these pictures; they are the only visual check.
+- **Manual checklist per release**, added to the built one: on a machine with the agents installed, Launch each tier-1 agent from the unpackaged and the packaged app and complete one tool-using task ("create hello.txt in this folder"); Apply and Revert each writable configuration and diff the file against its original; Launch with a key set and with none; a port change followed by Update; quit the app under a running agent.
+
+## 11. Agent integration
+
+### 11.1 The catalog
+
+`AgentCatalog` (App.Core, `Agents/`) is a fixed list of `AgentDefinition` records in code: id, name, the API it uses, its detection probes, whether it needs tool calling, its minimum useful context, its `User-Agent` prefix for the request log, how to build its launch, its configuration patch or snippet, its notes and its documentation link. Adding an agent is adding a record and its golden files. The catalog is code, not a downloaded file: a remote list that says which programs to start and which files to write would be a way to run code on every user's PC.
+
+Three constants live beside it: the context below which the pages warn (32,768), the context the fix suggests (65,536), and the output limit written into configurations (8,192, or a quarter of the context when that is smaller).
+
+Each fact below was taken from the agent's own documentation or source in December 2026; "to verify" marks what the documentation did not settle and phase 0 (section 13) must try on a real install. Agent tools change monthly; the phase 0 fixtures are what keeps this table honest.
+
+| Agent | Detection | Launch | Persistent configuration | API |
+|---|---|---|---|---|
+| **Claude Code** | `claude.exe` on PATH or in `%USERPROFILE%\.local\bin`; `claude --version` | Variables only (11.2) | Snippet (the `env` block of `%USERPROFILE%\.claude\settings.json` redirects every Claude Code session; decision D2) | Anthropic Messages |
+| **Codex** | `codex.exe` on PATH, in `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` or WinGet's Links folder | `codex --profile directllm` over an app-owned profile file | The same profile file, `%USERPROFILE%\.codex\directllm.config.toml` (owned file) | OpenAI Responses (the only wire API Codex has since it dropped `wire_api = "chat"`) |
+| **opencode** | `opencode` on PATH; the major version decides the schema | v1: `OPENCODE_CONFIG_CONTENT`; v2: needs the applied configuration (to verify: a per-launch way) | A `directllm` provider in `%USERPROFILE%\.config\opencode\opencode.json(c)` (`provider` in v1, `providers` in v2) | OpenAI Chat Completions |
+| **Qwen Code** | `qwen` on PATH or `%LOCALAPPDATA%\qwen-code` | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL` | An item in `modelProviders.openai` of `%USERPROFILE%\.qwen\settings.json` | OpenAI Chat Completions |
+| **Crush** | `crush` on PATH | Needs the applied configuration (to verify: `CRUSH_GLOBAL_CONFIG` pointing at an app-owned copy) | A marked block in `%USERPROFILE%\.config\crush\crushrc`, or `providers.directllm` in the older `crush.json` when that is the file in use | OpenAI Chat Completions |
+| **Aider** | `aider` on PATH | Flags: `--model openai/directllm --openai-api-base … --model-metadata-file …`, key in `OPENAI_API_KEY` | Snippet (`.aider.conf.yml` holds one default model, not a list) | OpenAI Chat Completions, no tool calling |
+| **Continue** | `cn` on PATH; the extension folder `continue.continue-*` under `%USERPROFILE%\.vscode\extensions` | `cn --config <app-owned yaml>` | Snippet for `%USERPROFILE%\.continue\config.yaml` (a merge into a YAML list is not safely reversible) | OpenAI Chat Completions |
+| **Zed** | Its uninstall registry entry or `%LOCALAPPDATA%\Programs\Zed` | None (no per-launch provider) | `language_models.openai_compatible.directllm` in `%APPDATA%\Zed\settings.json` (unpackaged app; Snippet in the packaged one, 8.9); the key through `DIRECTLLM_API_KEY` or Zed's own key store | OpenAI Chat Completions |
+| **Kilo Code** | Its extension folder; `%USERPROFILE%\.config\kilo` | None | `provider.directllm` in `%USERPROFILE%\.config\kilo\kilo.jsonc` (to verify) | OpenAI Chat Completions |
+| **Cline** | The extension folder `saoudrizwan.claude-dev-*`; `cline` on PATH | To verify: `CLINE_DIR=<app-owned>` and `cline auth -b …` | Snippet: the fields of its OpenAI Compatible provider (its file's schema is undocumented) | OpenAI Chat Completions |
+| **Claude Code for VS Code** | The extension folder `anthropic.claude-code-*` | None | Snippet: `claudeCode.environmentVariables` for VS Code's settings | Anthropic Messages |
+| **GitHub Copilot Chat** | VS Code itself | None | Snippet for `chatLanguageModels.json` (Custom Endpoint; the key sits in VS Code's secret storage) | Chat Completions, Responses or Messages |
+| Gemini CLI | - | Listed as **not supported**: it speaks only the Gemini API | | |
+| Cursor (desktop) | - | Listed as **not supported**: its requests go through the vendor's servers, which cannot reach 127.0.0.1 | | |
+| Roo Code | - | Listed as **discontinued** (archived 2026-05); its fork Zoo Code gets a snippet in Roo's import format, to verify | | |
+
+The first six are tier 1: they get Launch, and they are the release's test matrix. The order of work follows what is installed on the development machine (2026-12-13: Claude Code 2.1.346, Codex 0.174.0, opencode 2.4.3, Crush 0.105.0, the Claude Code extension for VS Code), then Qwen Code and Aider.
+
+### 11.2 Launch
+
+Launch builds a `LaunchPlan` (executable, arguments, variables, working folder, app-owned files to write first) from the agent's definition and an `AgentEndpoint`, and hands it to `ITerminalLauncher`.
+
+**`AgentEndpoint`** is what every builder reads: the OpenAI base (`http://127.0.0.1:8080/v1`), the Anthropic base (`http://127.0.0.1:8080`), the API key (the literal `directllm` when none is set, because most agents refuse an empty key), the model alias (11.3), the context (the loaded model's; else the plan's for the model in use), the output limit, and whether the model takes tools and images.
+
+**The terminal.** The launcher starts `cmd.exe /d /k <agent command>` as a child process with the plan's variables in its environment block and the folder as its working directory. A console child of a window app gets a new console window, which Windows opens in the user's default terminal (Windows Terminal where it is the default); `/k` keeps the window after the agent exits, so a start-up error stays readable, and `cmd` runs the `.cmd` shims npm installs. The variables travel in the environment block of that one process, not on a command line and not in a script file, and nothing is set for the user or the machine. `wt.exe` is not used to start it: a `wt` invocation hands the tab to the running Windows Terminal process, whose environment the tab then inherits instead of ours. In the packaged app the child leaves the package context (8.9).
+
+**Per agent:**
+
+| Agent | Variables and arguments |
+|---|---|
+| Claude Code | `ANTHROPIC_BASE_URL` (no `/v1`), `ANTHROPIC_AUTH_TOKEN` (not `ANTHROPIC_API_KEY`: the token is sent at once as a bearer header and the saved claude.ai sign-in is neither sent nor changed; the base URL without a token would send that sign-in's token to us, so both are always set together), `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` (all the alias), `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (the context: an unknown model is otherwise assumed to have a million tokens), `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`, `CLAUDE_CODE_ATTRIBUTION_HEADER=0` (the attribution block at the head of the system prompt changes per request and would defeat the KV prefix cache). Command: `claude` |
+| Codex | Writes `%USERPROFILE%\.codex\directllm.config.toml` (`model`, `model_provider = "directllm"`, `model_context_window`, `[model_providers.directllm]` with `base_url` including `/v1`, `wire_api = "responses"`, `env_key = "DIRECTLLM_API_KEY"`, `stream_idle_timeout_ms`), sets `DIRECTLLM_API_KEY`, runs `codex --profile directllm`. Needs Codex 0.134 or later (the first with profile files); older versions get Snippet. To verify: `-c` overrides alone, which would need no file |
+| opencode | v1: `OPENCODE_CONFIG_CONTENT` with the provider and `model`, merged over the user's configuration for that process. v2: `opencode` after Apply config, with the model chosen by its model flag (to verify) |
+| Qwen Code | `OPENAI_BASE_URL` (with `/v1`), `OPENAI_API_KEY`, `OPENAI_MODEL`; command `qwen --auth-type openai` |
+| Crush | `crush` after Apply config |
+| Aider | `aider --model openai/directllm --openai-api-base <base> --model-metadata-file <app data>\agents\aider.model.metadata.json --no-show-model-warnings`, `OPENAI_API_KEY` in the environment. The metadata file (context and output limits, zero cost) is app-owned |
+| Continue (`cn`) | `cn --config <app data>\agents\continue.yaml`, an app-owned file with one model (`provider: openai`, `apiBase`, `capabilities: [tool_use]`, `contextLength`) |
+
+App-owned files live in `%LOCALAPPDATA%\DirectLLM\agents\`, except where the agent only reads its own folder (Codex's profile file); they are rewritten at each launch and listed under the card's Details.
+
+**A user configuration that overrides the launch.** Claude Code reads the `env` block of the user's `settings.json` over the process environment. The builder reads that file (read-only) and, when it sets any variable of the table, the card warns before the launch: "Your Claude Code settings set ANTHROPIC_BASE_URL; this launch will use that instead" (to verify in phase 0: passing our variables once more through `claude --settings <app-owned json>`, which should rank above the user's file). The same read-only check runs for Qwen Code's `.env` rules.
+
+### 11.3 The model name
+
+Every launch and every configuration names the model `directllm`, not the GGUF's id. The server does not compare a request's `model` with the model in use (it answers any name with the loaded model), so one configuration keeps working when the user changes the model in the app, and an agent that sends its own names for background work (Claude Code's `claude-…` ids) still gets an answer. Phase 5 pins this with a test and adds `directllm` to `/v1/models` beside the real id, for agents that validate their model against that list. What a written configuration cannot follow is the context: it records the context of the day it was written, and the card says "out of date" when the loaded model's differs (11.5).
+
+### 11.4 Apply config
+
+A persistent configuration is one `ConfigPatch` per agent, of three kinds:
+
+| Kind | What it does | Revert | Used for |
+|---|---|---|---|
+| `OwnedFile` | Creates a file that is ours alone, named `directllm.*`, in the agent's folder | Deletes it (when its bytes are still ours; else asks) | Codex |
+| `JsonEntry` | Sets one property named `directllm` (or one array item with `"id": "directllm"`) at a fixed path of a JSON or JSONC file, creating the parents and the file when missing | Removes that property or item, and the parents it created if they are empty again | opencode, Qwen Code, Zed, Kilo Code, Crush's `crush.json` |
+| `MarkedBlock` | Appends a block between `# >>> DirectLLM >>>` and `# <<< DirectLLM <<<` to a line-comment text file | Removes the block and the blank line before it | Crush's `crushrc` |
+
+Rules, the same for all three:
+
+1. **Text-preserving.** `JsonEntry` does not parse and re-serialise the file: `JsoncEditor` finds the byte range of the target with `Utf8JsonReader` (comments and trailing commas allowed) and splices the new text in, with the file's own indentation and line endings. Comments, key order and formatting outside the entry are untouched; the golden tests compare bytes (section 10).
+2. **One named entry.** The app writes only its `directllm` entry. It never sets the agent's default model or provider, never reorders, never removes anything else.
+3. **Preview first.** The dialog shows the path, a line diff of the file before and after, the backup's path and the sentence Revert will act on. Nothing is written before **Apply**. The API key is masked in the preview and written in clear in the file (the agent needs it; the dialog says so when a key is set). Where the agent can read the key from a variable of its own configuration the entry uses the literal key anyway: a variable would exist only in a terminal the app launched.
+4. **Refuse rather than guess.** A file that does not parse, is read-only, changed on disk since the preview was built (hash compared at write time), or already has a `directllm` entry the app has no record of: nothing is written, and the dialog offers Snippet (or, for the unrecorded entry, shows the diff to replace it and asks).
+5. **Atomic.** The write goes through `AtomicFile` (a temporary file and a rename), after the backup exists.
+
+**Paths** honour the agent's own relocation variables when they are set in the app's environment (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME` where the agent does).
+
+### 11.5 Backup, revert and the manifest
+
+- **Backup.** Before the first write to a file, and before each later write, the file's bytes are copied to `%LOCALAPPDATA%\DirectLLM\agents\backups\<agent>\<yyyyMMdd-HHmmss>-<file name>`; the last five per file are kept. A file that did not exist is recorded as "absent".
+- **Manifest.** `%LOCALAPPDATA%\DirectLLM\agents\applied.json` has one record per applied configuration: agent, file, patch kind, the entry's text as written, the file's hash before and after, the backup's path, and the endpoint values it was written for (port, whether a key, context, alias). The card's states come from it: applied (the entry is in the file as written and the values are current), out of date (the values changed: **Update** re-runs the preview with the new values), modified (the entry is there but differs: the user edited it), gone (the user removed it: the record is dropped).
+- **Revert** removes the entry (the inverse patch), so edits the user made elsewhere in the file since stay. It shows the same preview dialog. When the file still has the exact bytes the app wrote, **Restore the backup** is offered beside it, and gives back the original byte for byte (which matters only for whitespace).
+- **Uninstall.** The packaged app's data folder goes with the package, manifest and backups included, and entries in agents' files stay behind, pointing at a server that is gone. The entry is inert (an extra provider nobody selects) and its name says where it came from; Settings has **Remove all agent configurations**, and the user guide says to use it before uninstalling.
+- **A port or key change** on the Server page lists the applied configurations it makes stale and offers **Update all** (one preview per file).
+
+### 11.6 Snippets
+
+Every agent has a snippet: the text to paste, the file it belongs in, and one line on how to select the entry in the agent. It is generated by the same builder as the patch, from the current `AgentEndpoint`, so it cannot drift from what Apply writes. Agents with nothing else: those not installed; Claude Code's global redirect, Aider's and Continue's (the file holds a default or a list we cannot edit reversibly); the VS Code ones whose settings live in secret storage or under `AppData` in the packaged app; and Cline. The not-supported rows of 11.1 show the reason and no snippet.
+
+### 11.7 Detection
+
+`AgentDetector` runs each definition's probes through `IAgentEnvironment` (files, the PATH with `PATHEXT`, registry values, running a command with a timeout), so tests fake the machine:
+
+- **An executable**: the PATH first, then the definition's known folders (`%USERPROFILE%\.local\bin`, `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `%APPDATA%\npm`, the vendor's install folder). The version is `<exe> --version` with a 5 s timeout, run once per session and cached; an agent whose version call fails is still "installed", without a version.
+- **A VS Code extension**: a folder `<id>-<version>` under `%USERPROFILE%\.vscode\extensions`. `code --list-extensions` is not run: it starts a Node process per call.
+- **A desktop program**: its uninstall registry entry or install folder. A configuration folder alone does not count: it outlives an uninstall.
+
+Detection reads names, versions and, for the override check of 11.2, the agent's settings file. It sends nothing anywhere and writes nothing.
+
+## 12. What agents need from the server
+
+Compared against the server as built ([`reference.md`](reference.md#http-server)). Streaming, tool calls (parallel included), `stream_options.include_usage`, `x-api-key` and bearer keys, `count_tokens`, keep-alives while a model loads, thinking blocks and `cache_control` tolerance are there. The gaps:
+
+| # | Gap | Who hits it | Fix |
+|---|---|---|---|
+| S1 | `/v1/messages` refuses a `system` role inside `messages` (400) | Claude Code sends them and retries only when it recognises the refusal | Accept them: fold each into the conversation as the template's system or user text |
+| S2 | A `tool_result` whose content has a non-text block is a 400; so is a `document` block | Claude Code reading an image or a PDF | Images go to the model when it has an mmproj, else a `[image]` placeholder; documents become a placeholder naming the type |
+| S3 | A server tool in `tools` (web search and the like) is a 400 on Messages; a non-function tool is a 400 on Responses | Claude Code's web search; Codex (to verify which tool types 0.174 sends to an unknown model: `local_shell`, `custom`, `web_search`) | Drop tools the server cannot run and answer with the rest; implement `custom` (free-form) tools and their call items if Codex needs them for patches |
+| S4 | The context-overflow error has our wording | Claude Code compacts by itself only on the wording it knows; Codex and opencode have their own checks | On `/v1/messages`, Anthropic's `invalid_request_error` text for a prompt that is too long (to verify the exact string the client matches) |
+| S5 | Responses: input item types beyond message, function call, its output and reasoning are a 400; message content takes text parts only in some positions | Codex (`custom_tool_call`, `local_shell_call`, images in tool output: to verify) | Per the phase 0 fixtures |
+| S6 | One session, one KV prefix: an agent's background request (a title, a summary) evicts the main conversation's prefix, and the next main request prefills from the start | Claude Code, Crush, opencode (their "small model" calls); the chat page beside an agent | Short term: the launch variables that turn background calls off. The fix: keep a second prefix (a small-context side session for short prompts, or the roadmap's parked sessions in host RAM). This is the largest effect on how an agent feels |
+| S7 | Request bodies above 4 MiB are a 413 | Long agent sessions with pasted images | The app's server raises `MaxRequestBodyBytes` to 32 MiB |
+| S8 | No structured request events | The Server page | The observer of 6.7 |
+| S9 | `/v1/models` lists only the GGUF's id | Agents that check their model name against the list (to verify which) | Add the `directllm` alias entry; a test pins that requests with any model name are served |
+| S10 | Tool arguments are not grammar-constrained | Every tool-calling agent on a small model: a malformed call ends the agent's turn | The roadmap's grammar-constrained tool arguments; until then the Agents page notes "small models call tools less reliably" for models under a size the catalog marks |
+| S11 | `auto` context can settle below what an agent's system prompt needs | Every agent on a small GPU | The 32K warning and the Use 64K fix (3.8); no server change |
+| S12 | No Gemini API | Gemini CLI | Not planned |
+
+The server-side items are small and independent of the window; they are phase 5 and can run in parallel with the UI phases. S6 is roadmap-sized and tracked there.
+
+## 13. Implementation plan
+
+Six phases. Each task names its files and its check; a task is done when its tests pass, `dotnet build -c Release` is clean, the smoke launch passes and, for UI tasks, the screenshot was retaken and looked at. Build and test in the worktree's own output folders; never start or stop the user's running app.
+
+### Phase 0: agents against the server as it is (a spike, no product code)
+
+| Task | What | Output |
+|---|---|---|
+| 0.1 | A script `tools/agent-probe.ps1` that starts `dllm serve` with a small tool-capable model on a free port and a request dump (a debug option writing each request body to a folder), then runs one agent non-interactively with an isolated configuration folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, an app-owned opencode and Crush configuration) on the task "create hello.txt containing hi" | The script; the user's own agent configuration is never read or written |
+| 0.2 | Run it for Claude Code, Codex, opencode and Crush (installed on the development machine); record what fails and why | A findings table added to section 12 (replacing each "to verify"), and sanitised request fixtures under `tests/DirectLLM.Server.Tests/Fixtures/Agents/` |
+| 0.3 | Settle the per-launch questions of 11.1 and 11.2: Codex `-c` overrides, opencode v2, Crush's `CRUSH_GLOBAL_CONFIG`, Claude Code's `--settings`, and that a `cmd /k` child of a window process opens in the default terminal with our environment | The launch table of 11.2 corrected |
+
+### Phase 1: the window around the server
+
+| Task | Files | Check |
+|---|---|---|
+| 1.1 Page model | `App.Core/ViewModels/ShellViewModel.cs` (`AppPage`, `Page`, `NavigateCommand`), `App.Core/AppArguments.cs` (`--page`; the old flags map to pages) | `ShellViewModelTests`, `AppArgumentsTests` |
+| 1.2 Side pane | `App/MainWindow.xaml(.cs)`: four page buttons, the server dot, the conversation list visible on Chat only, the page host | Smoke launch over every page |
+| 1.3 Server page, static cards | New `App/Views/ServerView.xaml(.cs)`; new `App.Core/ViewModels/ServerDashboardViewModel.cs` over `ServerViewModel`, `ShellViewModel` and `LandingViewModel` (the Get a model card); the stop confirmation; Try another port | New `ServerDashboardTests`; screenshot `app-server.png` |
+| 1.4 Settings | Remove the Server group from `SettingsView.xaml` and `SettingsViewModel.cs`, rename Tools to Chat, add the two Startup options to `AppSettings` (`loadOnServerStart`, `idleUnloadMinutes`) | `StatusAndSettingsTests` |
+| 1.5 Context warning | `ServerDashboardViewModel`: the warning and Use 64K through the plan dialog | Unit test with the fake host |
+| 1.6 Tray | `TrayViewModel`: Open goes to Server, menu order | `TrayViewModelTests` |
+
+### Phase 2: live status and the request log
+
+| Task | Files | Check |
+|---|---|---|
+| 2.1 Observer | `Server/DirectLlmServer.cs` (`IRequestObserver`, the calls on every path), `Server/HostedServer.cs` and `Hosting/IServerControl.cs` (pass it through) | New `RequestObserverTests` in Server.Tests: one `Finished` per `Started` for success, 400, 503 queue full, client cancel, failed load, stop |
+| 2.2 `RequestLog` | New `App.Core/Services/RequestLog.cs`; chat turns reported from `Hosting/EngineHost.cs` | Unit tests: ring size, counters, throttling with `IClock` |
+| 2.3 Now card and log | `ServerView.xaml`, `ServerDashboardViewModel` (rows, Copy, Clear, client names from `AgentCatalog` user agents) | View-model tests; screenshot with `--demo-requests` (a scripted log) |
+| 2.4 The agent-active line in chat | `ChatViewModel` reads `RequestLog` | `ChatViewModelTests` |
+
+### Phase 3: Agents page with Launch and Snippet
+
+| Task | Files | Check |
+|---|---|---|
+| 3.1 Catalog and endpoint | New `App.Core/Agents/AgentDefinition.cs`, `AgentCatalog.cs`, `AgentEndpoint.cs` | Catalog tests (unique ids, every agent has a snippet) |
+| 3.2 Detection | New `App.Core/Agents/AgentDetector.cs`, `IAgentEnvironment.cs`; `App/Platform/AgentEnvironment.cs` (the real one) | Detection tests of section 10 |
+| 3.3 Launch plans | New `App.Core/Agents/LaunchPlan.cs` and one builder per tier-1 agent | The launch tables |
+| 3.4 Terminal launcher | New `App.Core/Services/ITerminalLauncher.cs`; `App/Platform/TerminalLauncher.cs` (`CreateProcess` with the environment block, the package breakaway of 8.9) | Manual: launch from the unpackaged build; a test-only launch of `cmd /c set` into a file proves the variables arrive |
+| 3.5 Page | New `App/Views/AgentsView.xaml(.cs)`, `App.Core/ViewModels/AgentsViewModel.cs` (cards, the strip, recent folders in `AppSettings.agentFolders`, Details, Snippet dialog via `IDialogs.ShowTextAsync`) | `AgentsViewModelTests`; screenshot `app-agents.png` with `--demo-agents` |
+| 3.6 Tray entries | `TrayViewModel`: launched agents | `TrayViewModelTests` |
+
+### Phase 4: Apply config and Revert
+
+| Task | Files | Check |
+|---|---|---|
+| 4.1 Editors | New `App.Core/Agents/Config/JsoncEditor.cs`, `MarkedBlock.cs`, `ConfigPatch.cs`, `LineDiff.cs` | Golden tests on synthetic files, including comments, CRLF and LF, tabs, trailing commas, an empty file |
+| 4.2 Store | New `App.Core/Agents/Config/AppliedConfigStore.cs` (manifest, backups, states) over `AtomicFile` | Backup tests of section 10 |
+| 4.3 Preview dialog | `IDialogs.ShowConfigPreviewAsync`, `App/Platform/Dialogs.cs`, new `App/Views/ConfigPreviewView.xaml` | View-model test for the refuse cases; screenshot |
+| 4.4 Per agent | Patches for Codex, opencode (both schemas), Qwen Code, Crush (both files), then Zed and Kilo Code | Golden files per agent |
+| 4.5 Staleness | Out of date and Update on the cards; Update all from the port and key change; Remove all in Settings | View-model tests |
+
+### Phase 5: server compatibility (parallel to 1 to 4)
+
+One task per row S1 to S5, S7 and S9 of section 12, each in `Server/MessagesApi.cs`, `ResponsesApi.cs` or `DirectLlmServer.cs`, each landing with its fixture test from phase 0 and its line in [`reference.md`](reference.md#http-server). S6 gets its own design note before any code.
+
+### Phase 6: lifecycle and documents
+
+| Task | Files | Check |
+|---|---|---|
+| 6.1 Load at server start, idle unload | `ServerViewModel`, `Hosting/EngineHost.cs` (an idle timer on the queue) | Host tests with a manual clock |
+| 6.2 Packaged run | The breakaway launch and the `AppData` rule of 8.9 in the MSIX | The manual checklist of section 10 on the installed package |
+| 6.3 User guide and reference | `docs/app.md` rewritten around Server and Agents, `docs/reference.md` (desktop app, `--page`), `README.md`, new screenshots; the roadmap's App list updated | Links checked; pictures retaken with `tools/app-screenshot.ps1` |
+| 6.4 Code comments | Comments citing sections of this document that moved (the Settings groups of 3.7, the tray of 6.1) | `grep "design-app.md"` |
+
+Phases 1 and 2 give a usable server-first app without any agent code; phase 3 is the first agent release (Launch and Snippet); phase 4 adds the writes. Each phase leaves master shippable.
+
+## 14. Decisions for the owner
+
+Defaults are chosen; each line says what changes if the answer is different.
+
+| # | Question | Default taken here |
+|---|---|---|
+| D1 | Which agents are tier 1 (Launch, tested each release)? | Claude Code, Codex, opencode, Crush (installed on the development machine), then Qwen Code and Aider. Others get Apply config or Snippet |
+| D2 | May the app write Claude Code's global `settings.json` `env` block? It sends every Claude Code session on the PC, the VS Code extension included, to the local model until reverted | No: Launch and Snippet only. Yes would add an `env` patch behind a stronger warning |
+| D3 | Serving beyond loopback (agents in WSL 2 without mirrored networking, another PC)? | No: 127.0.0.1 only, as built (6.6). Yes would add a "Network access" switch that requires an API key, a firewall prompt, and a Host-header allow list |
+| D4 | Is the server on from the first launch? | No: off until the first click on Start or Launch, then remembered. Yes would make a fresh install listen on 8080 at once |
+| D5 | The default port stays 8080? llama.cpp's server and many dev tools use it too, and applied configurations record the port | Yes, 8080, with Try another port. A distinctive default would cut collisions for new installs |
