@@ -1,0 +1,537 @@
+using System.Net;
+using DirectLLM.App.Agents;
+using DirectLLM.App.Agents.Config;
+using DirectLLM.App.Services;
+using DirectLLM.App.Storage;
+using DirectLLM.App.ViewModels;
+using DirectLLM.Hosting;
+using DirectLLM.Runtime;
+
+namespace DirectLLM.App.Tests;
+
+/// <summary>The page model, the request log, the Server page, the Agents page, the tray's agent entries and the idle
+/// unload (docs/design-app.md 3.1, 3.8, 3.9, 6.2, 6.7), over fakes: no server, no engine, no agent.</summary>
+public class ServerPageTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 12, 13, 14, 0, 0, TimeSpan.Zero);
+
+    private sealed class Setup : IDisposable
+    {
+        public TempDir Dir { get; } = new();
+        public FakeEngineHost Host { get; } = new();
+        public FakeDialogs Dialogs { get; } = new();
+        public FakeServer Server { get; } = new();
+        public FakeClipboard Clipboard { get; } = new();
+        public ManualClock Clock { get; } = new(T0);
+        public ShellViewModel Shell { get; }
+        public ServerViewModel ServerView { get; }
+        public ServerDashboardViewModel Dashboard { get; }
+
+        public Setup()
+        {
+            Shell = new ShellViewModel(Host, ImmediateDispatcher.Instance, Dialogs, new SettingsStore(Path.Combine(Dir.Path, "settings.json")), Clock);
+            ServerView = new ServerViewModel(Server, Shell, new FakeSecrets(), Clipboard, ImmediateDispatcher.Instance)
+            {
+                LocalAddresses = () => [IPAddress.Parse("192.168.1.20"), IPAddress.Parse("fd00::20")],
+            };
+            Dashboard = new ServerDashboardViewModel(ServerView, Dialogs, Clipboard, ImmediateDispatcher.Instance) { PortIsFree = p => p != 3557 };
+        }
+
+        public IRequestObserver Observer => Shell.Requests;
+
+        public void Dispose() => Dir.Dispose();
+    }
+
+    // ---- Pages ----
+
+    [Fact]
+    public void TheWindowOpensOnTheServerPageAndNavigates()
+    {
+        using var s = new Setup();
+        Assert.Equal(AppPage.Server, s.Shell.Page);
+        s.Shell.NavigateCommand.Execute(AppPage.Agents);
+        Assert.Equal(AppPage.Agents, s.Shell.Page);
+    }
+
+    [Theory]
+    [InlineData(new[] { "--page", "agents" }, AppPage.Agents)]
+    [InlineData(new[] { "--page", "Chat" }, AppPage.Chat)]
+    [InlineData(new[] { "--settings" }, AppPage.Settings)]
+    [InlineData(new[] { "--about" }, AppPage.Settings)]
+    [InlineData(new[] { "--catalog" }, AppPage.Models)]
+    [InlineData(new[] { "--add-model", "Qwen/Qwen3-0.6B-GGUF" }, AppPage.Models)]
+    [InlineData(new[] { "--send", "hi" }, AppPage.Chat)]
+    public void PageArguments(string[] args, AppPage page) => Assert.Equal(page, AppArguments.Parse(args).Page);
+
+    [Fact]
+    public void ABadPageIsRefused()
+    {
+        Assert.Throws<ArgumentException>(() => AppArguments.Parse(["--page", "nowhere"]));
+        Assert.Throws<ArgumentException>(() => AppArguments.Parse(["--page", "1"]));
+        Assert.Null(AppArguments.Parse([]).Page);
+        Assert.True(AppArguments.Parse(["--demo-agents", "--demo-requests"]) is { DemoAgents: true, DemoRequests: true });
+    }
+
+    // ---- The request log ----
+
+    private static void Request(IRequestObserver o, long id, string agent, int status = 200, string? code = null, int prompt = 1000, int output = 50)
+    {
+        o.Started(new RequestStart(id, T0, "POST", "/v1/messages", agent));
+        o.Progress(id, RequestPhase.Decode, prompt, 0, 10);
+        o.Finished(new RequestRecord
+        {
+            Id = id, Status = status, ErrorCode = code, ErrorMessage = code, FinishReason = code is null ? "stop" : null, Duration = TimeSpan.FromSeconds(2),
+            Stats = code is null ? new GenerationStats { PromptTokens = prompt, ReusedTokens = prompt / 2, GeneratedTokens = output, DecodeEvals = output, DecodeSeconds = 1, PrefillSeconds = 1 } : null,
+        });
+    }
+
+    [Fact]
+    public void TheLogKeepsTheLast200AndCountsSinceStart()
+    {
+        var clock = new ManualClock(T0);
+        var log = new RequestLog(clock);
+        for (int i = 0; i < 205; i++)
+        {
+            Request(log, i, "claude-cli/2.1.346", status: i % 50 == 0 ? 400 : 200, code: i % 50 == 0 ? "context_length_exceeded" : null);
+        }
+        Assert.Equal(RequestLog.Capacity, log.Rows.Count);
+        Assert.Equal(204, log.Rows[0].Id); // newest first
+        Assert.Equal(205, log.TotalRequests);
+        Assert.Equal(5, log.TotalErrors);
+        Assert.Equal(200 * 50 + 5 * 10, log.TotalOutputTokens); // the failed ones count what they wrote
+        Assert.Equal("Claude Code", log.Rows[0].Client);
+        Assert.Equal(500, log.Rows[0].CachedTokens);
+        Assert.Equal(50, log.LastDecodeTokensPerSecond);
+        log.ResetTotals();
+        Assert.Equal(0, log.TotalRequests);
+        Assert.Equal(RequestLog.Capacity, log.Rows.Count);
+        log.Clear();
+        Assert.Empty(log.Rows);
+    }
+
+    [Fact]
+    public void RunningRequestsShowTheirPhaseAndChangesAreThrottled()
+    {
+        var clock = new ManualClock(T0);
+        var log = new RequestLog(clock);
+        int raised = 0;
+        log.Changed += () => raised++;
+        IRequestObserver o = log;
+        o.Started(new RequestStart(1, T0, "POST", "/v1/responses", "codex_cli_rs/0.174.0"));
+        Assert.Equal(1, raised);
+        Assert.Equal(1, log.WaitingCount);
+        int version = log.Version;
+        o.Progress(1, RequestPhase.Prefill, 12_000, 0, 0);
+        o.Progress(1, RequestPhase.Decode, 12_000, 0, 5);
+        Assert.Equal(1, raised); // within 250 ms: held back, but the version moved
+        Assert.True(log.Version > version);
+        Assert.Equal(RequestPhase.Decode, log.Active!.Phase);
+        Assert.Equal(1, log.RunningCount);
+        clock.Advance(TimeSpan.FromMilliseconds(300));
+        o.Progress(1, RequestPhase.Decode, 12_000, 0, 40);
+        Assert.Equal(2, raised);
+        o.Finished(new RequestRecord { Id = 1, Status = 200, Duration = TimeSpan.FromSeconds(1) });
+        Assert.Equal(3, raised); // a finished request is always raised
+        Assert.Null(log.Active);
+        Assert.Equal(T0.AddMilliseconds(300), log.LastAgentActivity);
+    }
+
+    [Fact]
+    public void ChatTurnsAreLoggedButAreNotAgentActivity()
+    {
+        var log = new RequestLog(new ManualClock(T0));
+        long id = log.ChatStarted();
+        Assert.Equal("Chat", log.Active!.Client);
+        log.ChatFinished(id, new GenerationStats { PromptTokens = 20, GeneratedTokens = 5 });
+        Assert.Equal("chat", log.Rows.Single().Endpoint);
+        Assert.Null(log.LastAgentActivity);
+        string tsv = RequestLog.ToTsv(log.Rows);
+        Assert.StartsWith("time\tclient", tsv);
+        Assert.Contains("\tChat\tchat\t200\t20\t", tsv);
+    }
+
+    [Fact]
+    public async Task TheChatWarnsWhileAnAgentUsesTheModel()
+    {
+        using var s = new Setup();
+        await s.Shell.UseAsync(s.Dir.File("m.gguf"));
+        var chat = new ChatViewModel(new Conversation(), s.Host, s.Shell, s.Clock);
+        chat.RefreshAgentNotice();
+        Assert.False(chat.HasAgentNotice);
+        Request(s.Observer, 1, "claude-cli/2.1.346");
+        chat.RefreshAgentNotice();
+        Assert.True(chat.HasAgentNotice);
+        s.Clock.Advance(TimeSpan.FromMinutes(6));
+        chat.RefreshAgentNotice();
+        Assert.False(chat.HasAgentNotice);
+
+        // The chat's own turn is a row of the log.
+        chat.Input = "hi";
+        await chat.SendCommand.ExecuteAsync(null);
+        Assert.Contains(s.Shell.Requests.Rows, r => r.Client == "Chat" && r.Status == 200);
+    }
+
+    // ---- The Server page ----
+
+    [Fact]
+    public async Task TheServerCardStartsStopsAndAsksWhileRequestsRun()
+    {
+        using var s = new Setup();
+        Assert.Equal("Server is off", s.Dashboard.ServerState);
+        Assert.Equal(ServerDot.Off, s.Dashboard.Dot);
+        await s.Dashboard.ToggleCommand.ExecuteAsync(null);
+        Assert.True(s.Server.IsRunning);
+        Assert.Equal("Server is running", s.Dashboard.ServerState);
+        Assert.Equal(ServerDot.Listening, s.Dashboard.Dot);
+        Assert.Null(s.Server.Host); // 127.0.0.1
+
+        s.Observer.Started(new RequestStart(1, T0, "POST", "/v1/messages", "claude-cli/2.1"));
+        s.Observer.Progress(1, RequestPhase.Decode, 100, 0, 1);
+        s.Dashboard.Tick();
+        Assert.Equal(ServerDot.Serving, s.Dashboard.Dot);
+        s.Dialogs.Confirm = false;
+        await s.Dashboard.ToggleCommand.ExecuteAsync(null);
+        Assert.True(s.Server.IsRunning); // the user kept it
+        Assert.Equal("Stop the server?", s.Dialogs.Confirms.Last());
+        s.Dialogs.Confirm = true;
+        await s.Dashboard.ToggleCommand.ExecuteAsync(null);
+        Assert.False(s.Server.IsRunning);
+        Assert.False(s.Shell.Settings.ServerOn);
+    }
+
+    [Fact]
+    public async Task APortInUseOffersAnotherPort()
+    {
+        using var s = new Setup();
+        s.Server.BusyPort = 3556;
+        await s.Dashboard.ToggleCommand.ExecuteAsync(null);
+        Assert.True(s.Dashboard.HasServerError);
+        Assert.Equal(ServerDot.Failed, s.Dashboard.Dot);
+        Assert.Equal("Port 3556 is in use.", s.Dashboard.ServerState);
+        await s.Dashboard.TryAnotherPortCommand.ExecuteAsync(null);
+        Assert.True(s.Server.IsRunning);
+        Assert.Equal(3558, s.Server.Port); // 3557 is taken too
+        Assert.Equal("3558", s.Dashboard.Port);
+        Assert.Equal(3558, s.Shell.Settings.Port);
+    }
+
+    [Fact]
+    public async Task ThePortBoxAppliesOnEnterAndRestartsARunningServer()
+    {
+        using var s = new Setup();
+        await s.ServerView.StartAsync();
+        int changed = 0;
+        s.Dashboard.EndpointChanged = () =>
+        {
+            changed++;
+            return Task.CompletedTask;
+        };
+        s.Dashboard.Port = "80";
+        await s.Dashboard.ApplyPortCommand.ExecuteAsync(null);
+        Assert.NotNull(s.Dashboard.PortError);
+        s.Dashboard.Port = "4000";
+        await s.Dashboard.ApplyPortCommand.ExecuteAsync(null);
+        Assert.Null(s.Dashboard.PortError);
+        Assert.Equal(4000, s.Server.Port);
+        Assert.Equal("http://127.0.0.1:4000/v1", s.ServerView.Endpoint);
+        Assert.Equal("http://127.0.0.1:4000", s.ServerView.AnthropicEndpoint);
+        Assert.Equal(1, changed);
+    }
+
+    [Fact]
+    public async Task NetworkAccessListensOnEveryInterfaceWithAKey()
+    {
+        using var s = new Setup();
+        await s.ServerView.StartAsync();
+        s.Dialogs.Confirm = false;
+        await s.Dashboard.SetNetworkAccessAsync(true);
+        Assert.False(s.ServerView.NetworkAccess); // refused: nothing changes
+        s.Dialogs.Confirm = true;
+        await s.Dashboard.SetNetworkAccessAsync(true);
+        Assert.True(s.ServerView.NetworkAccess);
+        Assert.Equal("::", s.Server.Host);
+        Assert.NotNull(s.Server.ApiKey); // a key was generated
+        Assert.Equal(["http://192.168.1.20:3556/v1", "http://[fd00::20]:3556/v1"], s.ServerView.NetworkEndpoints);
+        Assert.Equal("Listening on every network interface, port 3556", s.ServerView.StatusText);
+        await s.ServerView.SetApiKeyAsync(null);
+        Assert.NotNull(s.ServerView.ApiKey); // the key stays while network access is on
+        Assert.Equal("http://127.0.0.1:3556/v1", s.ServerView.Endpoint); // agents on this PC keep loopback
+        await s.Dashboard.SetNetworkAccessAsync(false);
+        Assert.Null(s.Server.Host);
+        Assert.Empty(s.ServerView.NetworkEndpoints);
+    }
+
+    [Fact]
+    public async Task LoadAtServerStartLoadsTheModel()
+    {
+        using var s = new Setup();
+        await s.Shell.UseAsync(s.Dir.File("m.gguf"));
+        await s.ServerView.StartAsync();
+        Assert.Equal(0, s.Host.Loads);
+        await s.ServerView.StopAsync();
+        s.Shell.Settings.LoadOnServerStart = true;
+        await s.ServerView.StartAsync();
+        Assert.Equal(1, s.Host.Loads);
+    }
+
+    [Fact]
+    public async Task TheModelCardAndTheContextWarning()
+    {
+        using var s = new Setup();
+        Assert.True(s.Dashboard.ShowGetModel);
+        string model = s.Dir.File("Qwen3-0.6B-Q8_0.gguf");
+        await s.Shell.UseAsync(model);
+        Assert.False(s.Dashboard.ShowGetModel);
+        Assert.Equal("Qwen3-0.6B-Q8_0 · Not loaded", s.Dashboard.ModelLine);
+        await s.Host.LoadAsync(); // the fake loads with a 4096 context
+        s.Shell.Refresh();
+        Assert.Equal(4096, s.Dashboard.Context);
+        Assert.True(s.Dashboard.HasContextWarning);
+        Assert.Contains("ctx 4096", s.Dashboard.ModelDetail);
+
+        // Use 64K: the plan dialog with the larger context; Use saves it and reloads the loaded model.
+        s.Host.Plan = new PlanSummary
+        {
+            ModelId = "m", ModelLine = "", InventoryLine = "", HardwareLine = "", Device = "", Placement = "", Vram = "", Ram = "",
+            ContextSize = 65536, EstimatedTokensPerSecond = 100, EstimatedCpuTokensPerSecond = 10, Calibrated = true, PlanText = "",
+        };
+        s.Dialogs.PlanChoice = PlanChoice.Cancel;
+        await s.Dashboard.UseLargerContextCommand.ExecuteAsync(null);
+        Assert.NotEqual("65536", s.Shell.Settings.Load.Context);
+        s.Dialogs.PlanChoice = PlanChoice.Use;
+        await s.Dashboard.UseLargerContextCommand.ExecuteAsync(null);
+        Assert.Equal("65536", s.Shell.Settings.Load.Context);
+        Assert.Equal(2, s.Host.Loads);
+    }
+
+    [Fact]
+    public void TheLogRowsCopyAndClear()
+    {
+        using var s = new Setup();
+        s.Shell.Requests.FillDemo();
+        s.Dashboard.Tick();
+        Assert.Equal(6, s.Dashboard.Rows.Count);
+        RequestRowViewModel running = s.Dashboard.Rows[0];
+        Assert.True(running.IsRunning);
+        Assert.Equal("writing", running.Status);
+        RequestRowViewModel failed = s.Dashboard.Rows.First(r => r.Failed);
+        Assert.Equal("400", failed.Status);
+        Assert.Contains("context_length_exceeded", failed.Detail);
+        Assert.True(failed.HasError);
+        Assert.Equal("18.4K prompt (17.9K cached)", s.Dashboard.Rows.Last().Prompt);
+        Assert.Contains("1 running", s.Dashboard.NowLine);
+        Assert.StartsWith("Since start: 5 requests", s.Dashboard.TotalsLine);
+        s.Dashboard.CopyLogCommand.Execute(null);
+        Assert.Equal(7, s.Clipboard.Text!.Trim().Split('\n').Length);
+        s.Dashboard.ClearLogCommand.Execute(null);
+        Assert.Single(s.Dashboard.Rows); // the running one stays
+    }
+
+    // ---- The Agents page ----
+
+    private sealed class AgentsSetup : IDisposable
+    {
+        public Setup S { get; } = new();
+        public FakeAgentEnvironment Env { get; } = new();
+        public FakeLauncher Launcher { get; } = new();
+        public Dictionary<string, AgentDetection> Found { get; } = [];
+        public AgentsViewModel Agents { get; }
+
+        public AgentsSetup()
+        {
+            Agents = new AgentsViewModel((a, _) => Task.FromResult(Found.GetValueOrDefault(a.Id, AgentDetection.None)), Env, Launcher,
+                new AppliedConfigStore(Path.Combine(S.Dir.Path, "agents"), S.Clock), S.Dashboard, S.Dialogs, S.Clipboard,
+                ImmediateDispatcher.Instance, Path.Combine(S.Dir.Path, "agents"));
+        }
+
+        public AgentCardViewModel Card(string id) => Agents.Cards.Single(c => c.Id == id);
+
+        public void Dispose()
+        {
+            Env.Dispose();
+            S.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task DetectionFillsTheCardsInstalledFirst()
+    {
+        using var a = new AgentsSetup();
+        a.Found["codex"] = new AgentDetection(true, Path.Combine(a.Env.Bin, "codex.exe"), "0.174.0", "command");
+        Assert.True(a.Card("codex").IsDetecting);
+        await a.Agents.EnsureDetectedAsync();
+        Assert.Equal("codex", a.Agents.Cards[0].Id);
+        AgentCardViewModel codex = a.Card("codex");
+        Assert.Equal("0.174.0 · installed", codex.StatusText);
+        Assert.True(codex.CanLaunch);
+        Assert.True(codex.CanApply);
+        AgentCardViewModel claude = a.Card("claude-code");
+        Assert.Equal("not installed", claude.StatusText);
+        Assert.False(claude.HasLaunch);
+        Assert.True(claude.ShowInstall);
+        Assert.True(claude.CanSnippet);
+        Assert.Equal("not supported", a.Card("gemini-cli").StatusText);
+        Assert.Equal("gemini-cli", a.Agents.Cards[^3].Id); // unsupported last
+        Assert.True(a.Agents.ServerOff);
+        Assert.True(a.Agents.HasStripWarning);
+    }
+
+    [Fact]
+    public async Task LaunchStartsTheServerAsksForAFolderAndRemembersIt()
+    {
+        using var a = new AgentsSetup();
+        string exe = a.Env.Touch(Path.Combine(a.Env.Bin, "claude.exe"));
+        a.Found["claude-code"] = new AgentDetection(true, exe, "2.1.346", "command");
+        await a.Agents.EnsureDetectedAsync();
+        string folder = Directory.CreateDirectory(Path.Combine(a.S.Dir.Path, "project")).FullName;
+        a.S.Dialogs.PickedFolder = null;
+        await a.Card("claude-code").LaunchCommand.ExecuteAsync(null);
+        Assert.Empty(a.Launcher.Launches); // no folder chosen
+        a.S.Dialogs.PickedFolder = folder;
+        await a.Card("claude-code").LaunchCommand.ExecuteAsync(null);
+        (LaunchPlan plan, string where) = Assert.Single(a.Launcher.Launches);
+        Assert.Equal(folder, where);
+        Assert.True(a.S.Server.IsRunning); // Launch started the server
+        Assert.Equal("http://127.0.0.1:3556", plan.Variables["ANTHROPIC_BASE_URL"]);
+        Assert.Equal([folder], a.S.Shell.Settings.AgentFolders);
+        Assert.Equal("claude-code", a.S.Shell.Settings.LaunchedAgents.Single().Id);
+
+        // The next plain click uses the last folder without asking.
+        a.S.Dialogs.PickedFolder = null;
+        await a.Card("claude-code").LaunchCommand.ExecuteAsync(null);
+        Assert.Equal(2, a.Launcher.Launches.Count);
+
+        // The tray lists it and launches it in that folder.
+        var tray = new TrayViewModel(a.S.Shell, a.S.ServerView, new FakeStartup(false)) { Agents = a.Agents };
+        TrayItem item = tray.Menu.Single(i => i.Action == TrayAction.LaunchAgent);
+        Assert.Equal("Launch Claude Code", item.Text);
+        await tray.RunAsync(item);
+        Assert.Equal(3, a.Launcher.Launches.Count);
+        Assert.Equal(folder, a.Launcher.Launches[2].Folder);
+    }
+
+    [Fact]
+    public async Task ALaunchThatFailsOffersTheCommandAndAGoneExecutableIsReported()
+    {
+        using var a = new AgentsSetup();
+        string exe = a.Env.Touch(Path.Combine(a.Env.Bin, "codex.exe"));
+        a.Found["codex"] = new AgentDetection(true, exe, "0.174.0", "command");
+        await a.Agents.EnsureDetectedAsync();
+        string folder = Directory.CreateDirectory(Path.Combine(a.S.Dir.Path, "p")).FullName;
+        a.Launcher.Fail = new System.ComponentModel.Win32Exception("The system cannot find the file specified");
+        await a.Card("codex").LaunchInCommand.ExecuteAsync(folder);
+        Assert.Equal("codex --profile directllm", a.S.Clipboard.Text);
+        Assert.Empty(a.S.Shell.Settings.AgentFolders);
+
+        a.Launcher.Fail = null;
+        File.Delete(exe);
+        a.Found.Remove("codex");
+        await a.Card("codex").LaunchInCommand.ExecuteAsync(folder);
+        Assert.Equal("Codex is no longer installed.", a.Agents.Error);
+        Assert.False(a.Card("codex").IsInstalled);
+    }
+
+    [Fact]
+    public async Task CrushLaunchesOnlyAfterApplyAndRevertUndoesIt()
+    {
+        using var a = new AgentsSetup();
+        a.Found["crush"] = new AgentDetection(true, a.Env.Touch(Path.Combine(a.Env.Bin, "crush.exe")), "0.105.0", "command");
+        await a.Agents.EnsureDetectedAsync();
+        AgentCardViewModel crush = a.Card("crush");
+        Assert.True(crush.HasLaunch);
+        Assert.False(crush.CanLaunch);
+        Assert.NotNull(crush.LaunchHint);
+
+        a.S.Dialogs.ConfigChoice = ConfigChoice.Cancel;
+        await crush.ApplyCommand.ExecuteAsync(null);
+        string file = AgentCatalog.CrushFile(a.Env);
+        Assert.False(File.Exists(file)); // cancelled: nothing written
+        a.S.Dialogs.ConfigChoice = ConfigChoice.Apply;
+        await crush.ApplyCommand.ExecuteAsync(null);
+        Assert.True(File.Exists(file));
+        Assert.Equal(ConfigState.Applied, crush.Config);
+        Assert.True(crush.CanLaunch);
+        Assert.Equal("0.105.0 · installed · config applied", crush.StatusText);
+
+        // A port change makes it out of date; Update all writes it again.
+        await a.S.ServerView.SetPortAsync(4000);
+        a.Agents.RefreshCards();
+        Assert.Equal(ConfigState.OutOfDate, crush.Config);
+        Assert.True(crush.CanUpdate);
+        await a.Agents.OfferUpdateAllAsync();
+        Assert.Equal(ConfigState.Applied, crush.Config);
+        Assert.Contains("127.0.0.1:4000", File.ReadAllText(file));
+
+        await crush.RevertCommand.ExecuteAsync(null);
+        Assert.False(File.Exists(file)); // the app created it, so Revert deletes it
+        Assert.Equal(ConfigState.None, crush.Config);
+        Assert.False(crush.CanLaunch);
+    }
+
+    [Fact]
+    public async Task RemoveAllRevertsEveryConfiguration()
+    {
+        using var a = new AgentsSetup();
+        a.Found["crush"] = new AgentDetection(true, "crush.exe", "0.105.0", "command");
+        a.Found["codex"] = new AgentDetection(true, "codex.exe", "0.174.0", "command");
+        await a.Agents.EnsureDetectedAsync();
+        await a.Card("crush").ApplyCommand.ExecuteAsync(null);
+        await a.Card("codex").ApplyCommand.ExecuteAsync(null);
+        Assert.True(File.Exists(AgentCatalog.CodexProfileFile(a.Env)));
+        string result = await a.Agents.RevertAllAsync();
+        Assert.Equal("Removed: Crush, Codex.", result);
+        Assert.False(File.Exists(AgentCatalog.CodexProfileFile(a.Env)));
+        Assert.False(File.Exists(AgentCatalog.CrushFile(a.Env)));
+    }
+
+    [Fact]
+    public async Task SnippetAndDetailsMaskNothingTheyShouldNotShow()
+    {
+        using var a = new AgentsSetup();
+        await a.S.ServerView.SetApiKeyAsync("sk-local-abcdef1234");
+        a.Found["claude-code"] = new AgentDetection(true, "claude.exe", "2.1.346", "command");
+        await a.Agents.EnsureDetectedAsync();
+        await a.Card("claude-code").DetailsCommand.ExecuteAsync(null);
+        Assert.DoesNotContain("sk-local", a.S.Dialogs.Texts.Last().Text);
+        Assert.Contains("ANTHROPIC_AUTH_TOKEN=••••••••1234", a.S.Dialogs.Texts.Last().Text);
+        await a.Card("zed").SnippetCommand.ExecuteAsync(null);
+        Assert.Contains("\"api_url\": \"http://127.0.0.1:3556/v1\"", a.S.Dialogs.Texts.Last().Text);
+    }
+
+    [Fact]
+    public void ThePackagedAppOffersOnlySnippetsForFilesUnderAppData()
+    {
+        using var a = new AgentsSetup();
+        var packaged = new AgentsViewModel((_, _) => Task.FromResult(new AgentDetection(true, "x", "1.0")), a.Env, a.Launcher,
+            new AppliedConfigStore(Path.Combine(a.S.Dir.Path, "agents"), a.S.Clock), a.S.Dashboard, a.S.Dialogs, a.S.Clipboard,
+            ImmediateDispatcher.Instance, a.S.Dir.Path) { Packaged = true };
+        AgentCardViewModel zed = packaged.Cards.Single(c => c.Id == "zed");
+        Assert.Null(packaged.PatchFor(zed, packaged.ContextFor(zed)));
+        AgentCardViewModel crush = packaged.Cards.Single(c => c.Id == "crush");
+        Assert.NotNull(packaged.PatchFor(crush, packaged.ContextFor(crush)));
+    }
+
+    // ---- Idle unload ----
+
+    [Fact]
+    public async Task TheModelUnloadsAfterTheIdleMinutes()
+    {
+        using var s = new Setup();
+        await s.Shell.UseAsync(s.Dir.File("m.gguf"));
+        int minutes = 0;
+        var idle = new IdleUnloader(s.Host, () => minutes, s.Clock);
+        await s.Host.LoadAsync();
+        s.Clock.Advance(TimeSpan.FromHours(1));
+        Assert.False(idle.Check()); // off
+        minutes = 10;
+        s.Host.Pending = 1;
+        Assert.False(idle.Check()); // a request runs
+        s.Host.Pending = 0;
+        s.Clock.Advance(TimeSpan.FromMinutes(9));
+        Assert.False(idle.Check());
+        s.Clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.True(idle.Check());
+        Assert.Equal(HostState.Unloaded, s.Host.State);
+        Assert.False(idle.Check());
+    }
+}

@@ -46,7 +46,7 @@ public sealed class AppSettings
     /// <summary>The server's port on 127.0.0.1.</summary>
     [JsonPropertyName("port")] public int Port { get; set; } = DefaultPort;
 
-    public const int DefaultPort = 8080;
+    public const int DefaultPort = 3556;
 
     /// <summary>The server's API key, encrypted for the current user (DPAPI), base64; null: no key.</summary>
     [JsonPropertyName("apiKey")] public string? ApiKey { get; set; }
@@ -64,6 +64,22 @@ public sealed class AppSettings
     /// <summary>With <see cref="ToolsEnabled"/>, the model may also fetch web pages (<c>fetch_url</c>).</summary>
     [JsonPropertyName("webFetchEnabled")] public bool WebFetchEnabled { get; set; } = true;
 
+    /// <summary>Starting the server also loads the model in use (off: the first request loads it).</summary>
+    [JsonPropertyName("loadOnServerStart")] public bool LoadOnServerStart { get; set; }
+
+    /// <summary>Unload the model after this many idle minutes; 0: never.</summary>
+    [JsonPropertyName("idleUnloadMinutes")] public int IdleUnloadMinutes { get; set; }
+
+    /// <summary>The server listens on every interface (::) instead of 127.0.0.1, with an API key required.</summary>
+    [JsonPropertyName("networkAccess")] public bool NetworkAccess { get; set; }
+
+    /// <summary>The folders agents were launched in, most recent first (at most ten).</summary>
+    [JsonPropertyName("agentFolders")] public List<string> AgentFolders { get; set; } = [];
+
+    /// <summary>The agents launched from the window and the folder of their last launch, most recent first (the
+    /// tray's Launch entries).</summary>
+    [JsonPropertyName("launchedAgents")] public List<LaunchedAgent> LaunchedAgents { get; set; } = [];
+
     /// <summary>"Still running in the tray" was shown once.</summary>
     [JsonPropertyName("trayNoticeShown")] public bool TrayNoticeShown { get; set; }
 
@@ -76,6 +92,13 @@ public sealed class AppSettings
     /// does not parse (an edited file) fails the load with its message.</summary>
     public EngineOptions EngineOptionsFor(string modelPath) =>
         (Load with { Mmproj = Mmproj.GetValueOrDefault(modelPath) }).ToEngineOptions();
+}
+
+/// <summary>An agent launched from the window, and where.</summary>
+public sealed record LaunchedAgent
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("folder")] public required string Folder { get; init; }
 }
 
 /// <summary>Loads and saves <see cref="AppSettings"/>. A file that cannot be read gives the defaults; the next save
@@ -115,6 +138,8 @@ public sealed class SettingsStore(string path, string? foldersFile = null)
             {
                 s.OpenedModels ??= [];
                 s.ModelFolders ??= [];
+                s.AgentFolders ??= [];
+                s.LaunchedAgents ??= [];
                 s.Load ??= new LoadSettings();
                 s.Load = s.Load with { Debug = s.Load.Debug ?? [] };
                 s.Mmproj = new Dictionary<string, string>(s.Mmproj ?? [], StringComparer.OrdinalIgnoreCase);

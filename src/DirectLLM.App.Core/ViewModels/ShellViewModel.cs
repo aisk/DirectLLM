@@ -15,8 +15,18 @@ public sealed record ModelChoice(string Path, bool InUse)
     public string Size => Exists ? Models.Format.Bytes(new FileInfo(Path).Length) : "file not found";
 }
 
-/// <summary>The main window: the model in use and its state (header and status bar), choosing a model through the
-/// plan dialog, Load now and Unload. The pane on the right is the landing screen or a conversation.</summary>
+/// <summary>The pages of the main window (docs/design-app.md 3.1).</summary>
+public enum AppPage
+{
+    Server,
+    Agents,
+    Chat,
+    Models,
+    Settings,
+}
+
+/// <summary>The main window: the page shown, the model in use and its state (header and status bar), choosing a model through the
+/// plan dialog, Load now and Unload. The window opens on the Server page.</summary>
 public sealed partial class ShellViewModel : ObservableObject
 {
     private readonly IEngineHost _host;
@@ -24,8 +34,9 @@ public sealed partial class ShellViewModel : ObservableObject
     private readonly IDialogs _dialogs;
     private readonly SettingsStore _settingsStore;
 
-    public ShellViewModel(IEngineHost host, IUiDispatcher ui, IDialogs dialogs, SettingsStore settings)
+    public ShellViewModel(IEngineHost host, IUiDispatcher ui, IDialogs dialogs, SettingsStore settings, IClock? clock = null)
     {
+        Requests = new RequestLog(clock ?? SystemClock.Instance);
         _host = host;
         _ui = ui;
         _dialogs = dialogs;
@@ -38,6 +49,16 @@ public sealed partial class ShellViewModel : ObservableObject
     }
 
     public string Title => "DirectLLM";
+
+    /// <summary>The page shown in the window; the window opens on <see cref="AppPage.Server"/>.</summary>
+    [ObservableProperty]
+    public partial AppPage Page { get; set; }
+
+    [RelayCommand]
+    public void Navigate(AppPage page) => Page = page;
+
+    /// <summary>The requests the server and the chat ran (the Server page's log and Now card).</summary>
+    public RequestLog Requests { get; }
 
     public AppSettings Settings { get; }
 

@@ -59,8 +59,8 @@ public class TrayViewModelTests
 
         await tray.RunAsync(tray.Menu.Single(i => i.Action == TrayAction.StartServer));
         Assert.True(server.IsRunning);
-        Assert.Equal("Listening on 127.0.0.1:8080", tray.Menu[1].Text);
-        Assert.Equal("DirectLLM - Qwen3-0.6B-Q8_0 (not loaded)\nListening on 127.0.0.1:8080", tray.ToolTip);
+        Assert.Equal("Listening on 127.0.0.1:3556", tray.Menu[1].Text);
+        Assert.Equal("DirectLLM - Qwen3-0.6B-Q8_0 (not loaded)\nListening on 127.0.0.1:3556", tray.ToolTip);
         Assert.Contains(tray.Menu, i => i.Action == TrayAction.StopServer);
         Assert.Equal(TrayIconState.Idle, tray.IconState);
         Assert.True(changes > 0);
@@ -78,7 +78,7 @@ public class TrayViewModelTests
         Assert.Equal(b, tray.Menu.Single(i => i.Checked == true && i.Action == TrayAction.UseModel).Path);
 
         await tray.RunAsync(tray.Menu.Single(i => i.Action == TrayAction.CopyEndpoint));
-        Assert.Equal("http://127.0.0.1:8080/v1", clipboard.Text);
+        Assert.Equal("http://127.0.0.1:3556/v1", clipboard.Text);
     }
 
     [Fact]

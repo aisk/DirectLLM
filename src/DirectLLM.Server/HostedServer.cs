@@ -27,9 +27,10 @@ public sealed class HostedServer(EngineHost host, IRequestObserver? observer = n
     /// <summary>Raised when the server starts, stops or fails to start.</summary>
     public event Action? Changed;
 
-    /// <summary>Starts listening on <paramref name="port"/> with <paramref name="apiKey"/> (null: none); restarts
-    /// when already running. Returns false (and sets <see cref="Error"/>) when the port cannot be bound.</summary>
-    public async Task<bool> StartAsync(int port, string? apiKey, Action<string>? log = null)
+    /// <summary>Starts listening on <paramref name="port"/> of <paramref name="address"/> (null: 127.0.0.1; "::" for every
+    /// interface) with <paramref name="apiKey"/> (null: none); restarts when already running. Returns false (and sets
+    /// <see cref="Error"/>) when the port cannot be bound.</summary>
+    public async Task<bool> StartAsync(int port, string? apiKey, Action<string>? log = null, string? address = null)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
@@ -37,7 +38,7 @@ public sealed class HostedServer(EngineHost host, IRequestObserver? observer = n
             await StopCoreAsync().ConfigureAwait(false);
             var server = new DirectLlmServer(host, host.Queue, new DirectLlmServerOptions
             {
-                Host = IServerControl.Address, Port = port, ApiKey = string.IsNullOrEmpty(apiKey) ? null : apiKey, Log = log,
+                Host = address ?? IServerControl.Address, Port = port, ApiKey = string.IsNullOrEmpty(apiKey) ? null : apiKey, Log = log,
                 Observer = observer,
             });
             WebApplication app = server.Build();
