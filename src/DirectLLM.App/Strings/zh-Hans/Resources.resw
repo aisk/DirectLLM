@@ -1180,6 +1180,12 @@
   <data name="Requests_Prompt" xml:space="preserve">
     <value>提示 {0}</value>
   </data>
+  <data name="Requests_PromptRestored" xml:space="preserve">
+    <value>提示 {0}（从内存恢复 {1}）</value>
+  </data>
+  <data name="Requests_PromptEvicted" xml:space="preserve">
+    <value>提示 {0}（已从内存逐出）</value>
+  </data>
   <data name="Requests_PromptCached" xml:space="preserve">
     <value>提示 {0}（缓存 {1}）</value>
   </data>
@@ -1462,6 +1468,9 @@
   <data name="Settings_ErrorLoraScale" xml:space="preserve">
     <value>LoRA 缩放：请输入数字，例如 1 或 0.5。</value>
   </data>
+  <data name="Settings_ErrorPrefixCache" xml:space="preserve">
+    <value>会话缓存：auto、off，或 4G 这样的大小。</value>
+  </data>
   <data name="Settings_ErrorRamLimit" xml:space="preserve">
     <value>RAM 上限：留空表示不限，或输入大小，例如 16G。</value>
   </data>
@@ -1554,6 +1563,18 @@
   </data>
   <data name="Settings_Privacy.Text" xml:space="preserve">
     <value>DirectLLM 在这台电脑上运行模型。对话、设置和日志都保存在本机；没有遥测，唯一的对外请求是下载模型，以及在网页获取工具开启时模型读取的网页。</value>
+  </data>
+  <data name="Settings_PrefixCacheBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_PrefixCacheBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>内存中的会话缓存</value>
+  </data>
+  <data name="Settings_PrefixCacheHint.Text" xml:space="preserve">
+    <value>保留被 Agent 的附带请求或聊天挤出的会话，下次请求无需重新读取（auto、off、4G）</value>
+  </data>
+  <data name="Settings_PrefixCacheLabel.Text" xml:space="preserve">
+    <value>会话缓存</value>
   </data>
   <data name="Settings_RamBox.PlaceholderText" xml:space="preserve">
     <value>无</value>
@@ -1755,6 +1776,9 @@
   </data>
   <data name="Status_GrowVramUnits" xml:space="preserve">
     <value>DirectLLM 收回了 {0} 的缓存页：正在使用 {1}/{2}。</value>
+  </data>
+  <data name="Status_PrefixCache" xml:space="preserve">
+    <value>前缀缓存 {0} · {1}/{2} GiB</value>
   </data>
   <data name="Status_RamFree" xml:space="preserve">
     <value>RAM 可用 {0} GiB</value>

@@ -47,6 +47,12 @@ public class StatusViewModelTests
         Assert.Equal("VRAM 12.9/14.9 GiB", status.VramText);
         Assert.Equal("RAM 23.2 GiB free", status.RamText);
         Assert.Equal("memory: ...", status.Report);
+        Assert.Equal("", status.PrefixCacheText);
+
+        host.Memory = host.Memory with { PrefixCache = new PrefixCacheStatus(2, 1717986918, 8L << 30) };
+        await status.TickAsync();
+        Assert.Equal("prefix cache 2 · 1.6/8.0 GiB", status.PrefixCacheText);
+        host.Memory = host.Memory with { PrefixCache = null };
 
         host.RaiseMemoryEvent(Event(MemoryEventKind.Shrink));
         Assert.True(status.HasNotice);
@@ -138,6 +144,10 @@ public class SettingsViewModelTests
         await settings.SaveCommand.ExecuteAsync(null);
         Assert.StartsWith("RAM limit", settings.Error);
         settings.RamLimit = "";
+        settings.PrefixCache = "half";
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.StartsWith("Conversation cache", settings.Error);
+        settings.PrefixCache = "3g";
         settings.Device = "npu";
         await settings.SaveCommand.ExecuteAsync(null);
         Assert.StartsWith("Device", settings.Error);
@@ -165,6 +175,7 @@ public class SettingsViewModelTests
         Assert.Equal("32768", saved.Load.Context);
         Assert.Equal("8G", saved.Load.VramLimit);
         Assert.Null(saved.Load.RamLimit);
+        Assert.Equal("3G", saved.Load.PrefixCache);
         Assert.Equal("gpu:1", saved.Load.Device);
         Assert.Equal(6, saved.Load.Threads);
         Assert.Equal("off", saved.Load.Speculative);
@@ -177,6 +188,7 @@ public class SettingsViewModelTests
         Assert.Equal(32768, options.Context.Value);
         Assert.Equal(8L << 30, options.VramLimit);
         Assert.Null(options.RamLimit);
+        Assert.Equal(3L << 30, options.PrefixCacheBytes);
         Assert.Equal((ComputeDevice.Gpu, 1), (options.Device, options.AdapterIndex));
         Assert.Equal(6, options.Threads);
         Assert.Equal(3, options.Tuning.GpuLayers);

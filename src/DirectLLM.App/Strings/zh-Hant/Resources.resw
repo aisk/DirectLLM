@@ -1180,6 +1180,12 @@
   <data name="Requests_Prompt" xml:space="preserve">
     <value>提示 {0}</value>
   </data>
+  <data name="Requests_PromptRestored" xml:space="preserve">
+    <value>提示 {0}（從記憶體還原 {1}）</value>
+  </data>
+  <data name="Requests_PromptEvicted" xml:space="preserve">
+    <value>提示 {0}（已從記憶體逐出）</value>
+  </data>
   <data name="Requests_PromptCached" xml:space="preserve">
     <value>提示 {0}（快取 {1}）</value>
   </data>
@@ -1462,6 +1468,9 @@
   <data name="Settings_ErrorLoraScale" xml:space="preserve">
     <value>LoRA 縮放：請輸入數字，例如 1 或 0.5。</value>
   </data>
+  <data name="Settings_ErrorPrefixCache" xml:space="preserve">
+    <value>對話快取：auto、off，或 4G 這樣的大小。</value>
+  </data>
   <data name="Settings_ErrorRamLimit" xml:space="preserve">
     <value>RAM 上限：留空表示不限制，或輸入大小，例如 16G。</value>
   </data>
@@ -1554,6 +1563,18 @@
   </data>
   <data name="Settings_Privacy.Text" xml:space="preserve">
     <value>DirectLLM 在這台電腦上執行模型。對話、設定和記錄都保存在本機；沒有遙測，唯一的對外要求是下載模型，以及在網頁擷取工具開啟時模型讀取的網頁。</value>
+  </data>
+  <data name="Settings_PrefixCacheBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_PrefixCacheBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>記憶體中的對話快取</value>
+  </data>
+  <data name="Settings_PrefixCacheHint.Text" xml:space="preserve">
+    <value>保留被 Agent 的附帶請求或聊天擠出的對話，下次請求無須重新讀取（auto、off、4G）</value>
+  </data>
+  <data name="Settings_PrefixCacheLabel.Text" xml:space="preserve">
+    <value>對話快取</value>
   </data>
   <data name="Settings_RamBox.PlaceholderText" xml:space="preserve">
     <value>無</value>
@@ -1755,6 +1776,9 @@
   </data>
   <data name="Status_GrowVramUnits" xml:space="preserve">
     <value>DirectLLM 收回了 {0} 的快取頁面：使用中 {1}/{2}。</value>
+  </data>
+  <data name="Status_PrefixCache" xml:space="preserve">
+    <value>前綴快取 {0} · {1}/{2} GiB</value>
   </data>
   <data name="Status_RamFree" xml:space="preserve">
     <value>RAM 可用 {0} GiB</value>

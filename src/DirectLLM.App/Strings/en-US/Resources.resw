@@ -1288,6 +1288,14 @@ Result:
     <value>{0} prompt</value>
     <comment>{0}: a token count such as 18.4K.</comment>
   </data>
+  <data name="Requests_PromptRestored" xml:space="preserve">
+    <value>{0} prompt ({1} restored from RAM)</value>
+    <comment>{0}: prompt tokens, {1}: tokens of the conversation the prefix cache brought back from RAM (counts such as 18.4K).</comment>
+  </data>
+  <data name="Requests_PromptEvicted" xml:space="preserve">
+    <value>{0} prompt (evicted from RAM)</value>
+    <comment>{0}: prompt tokens. The prefix cache had parked this conversation in RAM and dropped it, so the prompt was read again.</comment>
+  </data>
   <data name="Requests_PromptCached" xml:space="preserve">
     <value>{0} prompt ({1} cached)</value>
     <comment>{0}: prompt tokens, {1}: cached tokens (counts such as 18.4K).</comment>
@@ -1578,6 +1586,9 @@ Result:
   <data name="Settings_ErrorLoraScale" xml:space="preserve">
     <value>LoRA scale: a number such as 1 or 0.5.</value>
   </data>
+  <data name="Settings_ErrorPrefixCache" xml:space="preserve">
+    <value>Conversation cache: auto, off, or a size such as 4G.</value>
+  </data>
   <data name="Settings_ErrorRamLimit" xml:space="preserve">
     <value>RAM limit: empty for none, or a size such as 16G.</value>
   </data>
@@ -1673,6 +1684,19 @@ Result:
   </data>
   <data name="Settings_Privacy.Text" xml:space="preserve">
     <value>DirectLLM runs models on this PC. Conversations, settings and logs stay on this computer; there is no telemetry, and the only outbound requests are model downloads and, while the web fetch tool is on, the pages the model reads.</value>
+  </data>
+  <data name="Settings_PrefixCacheBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_PrefixCacheBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Conversation cache in RAM</value>
+  </data>
+  <data name="Settings_PrefixCacheHint.Text" xml:space="preserve">
+    <value>keeps a conversation an agent's side request or a chat turn would replace, so its next request is not read again (auto, off, 4G)</value>
+  </data>
+  <data name="Settings_PrefixCacheLabel.Text" xml:space="preserve">
+    <value>Conversation cache</value>
+    <comment>The prefix cache: RAM that holds conversations the KV cache had to give up (--prefix-cache).</comment>
   </data>
   <data name="Settings_RamBox.PlaceholderText" xml:space="preserve">
     <value>None</value>
@@ -1877,6 +1901,10 @@ Result:
   </data>
   <data name="Status_GrowVramUnits" xml:space="preserve">
     <value>DirectLLM took back {0} of cache pages: {1} of {2} in use.</value>
+  </data>
+  <data name="Status_PrefixCache" xml:space="preserve">
+    <value>prefix cache {0} · {1}/{2} GiB</value>
+    <comment>Server page memory line; {0}: parked conversations, {1}: GiB they take, {2}: the budget in GiB.</comment>
   </data>
   <data name="Status_RamFree" xml:space="preserve">
     <value>RAM {0} GiB free</value>

@@ -70,6 +70,10 @@ public sealed partial class StatusViewModel : ObservableObject
     [ObservableProperty]
     public partial string RamText { get; private set; } = "";
 
+    /// <summary>"prefix cache 2 · 1.6/8.0 GiB" while the prefix cache is on (the Server page's memory line).</summary>
+    [ObservableProperty]
+    public partial string PrefixCacheText { get; private set; } = "";
+
     /// <summary>Something of ours is in system memory (the VRAM item turns amber).</summary>
     [ObservableProperty]
     public partial bool IsDemoted { get; private set; }
@@ -126,6 +130,9 @@ public sealed partial class StatusViewModel : ObservableObject
             : "";
         RamText = m.RamTotal > 0 ? Loc.Format("Status_RamFree", G(m.RamAvailable)) : "";
         IsDemoted = m.Demoted;
+        PrefixCacheText = m.PrefixCache is { } p
+            ? Loc.Format("Status_PrefixCache", p.Entries, G((ulong)p.Bytes), G((ulong)p.BudgetBytes))
+            : "";
         Report = m.Report ?? (m.RamTotal > 0 ? Loc.Format("Status_RamReport", G(m.RamAvailable), G(m.RamTotal)) : "");
     }
 

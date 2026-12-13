@@ -52,6 +52,11 @@
                         <TextBlock x:Uid="Settings_RamHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                        <TextBlock x:Uid="Settings_PrefixCacheLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_PrefixCacheBox" Text="{x:Bind Settings.PrefixCache, Mode=TwoWay}" Width="160" />
+                        <TextBlock x:Uid="Settings_PrefixCacheHint" Style="{StaticResource Hint}" />
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock x:Uid="Settings_DeviceLabel" Style="{StaticResource Label}" />
                         <TextBox x:Uid="Settings_DeviceBox" Text="{x:Bind Settings.Device, Mode=TwoWay}" Width="160" />
                         <TextBlock x:Uid="Settings_DeviceHint" Style="{StaticResource Hint}" />
