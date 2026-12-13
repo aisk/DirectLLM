@@ -257,7 +257,7 @@ Out of scope. The server keeps one FIFO queue and one forward pass at a time; a 
 ## 10. Not solved here
 
 - **opencode's unbounded thinking on its title request**: a queue and reasoning-budget matter. The launch configuration turns the title off.
-- **A cold start**: the first request of a session still prefills everything. The disk tier (phase 5) is what would help a restart.
+- **A cold start**: the first request of a session still prefills everything in RAM alone. The disk tier of [design-prefix-cache-tiers.md](design-prefix-cache-tiers.md) (built) keeps long prefixes across restarts: Claude Code's first request on Qwen3.5-9B after a restart takes 5 s instead of 24 s on a SATA SSD.
 - **Edits far back in a hybrid model's conversation** still fall back to the nearest checkpoint, as on the live state.
 
 ## 11. Observability
