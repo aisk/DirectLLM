@@ -1,6 +1,6 @@
 # Agent-grade context
 
-A design; phase 1 (honest injection) is built, task 1.3 (the server's side) included after decision 5 (section 5.5 says how it was built). `--context auto` picks the context that keeps decode fast. A code agent needs the opposite trade: its first request is 7K to 20K tokens, and a context too small for the work is useless at any speed, while a slower reply is acceptable. This note adds a context goal for agents (`--context auto:64K`), says what the planner gives up to reach it and where it stops, adds a quantized KV cache as the cheapest lever, and makes what an agent is told equal to what the server accepts. Section 10 is the task list; section 11 lists what the user has to decide.
+A design, built except the quantized KV cache: phase 1 (honest injection, section 5.5), phase 2 (the goal, 3.7) and phase 3 (the app, 7.6); phase 0 measured the KV cache (4.9) and [decisions.md](decisions.md#kv-cache-as-int8-measured-not-built-yet) records why phase 4 is not built; 8.1 has the numbers as built. The agent probe of task 0.3 was not run. `--context auto` picks the context that keeps decode fast. A code agent needs the opposite trade: its first request is 7K to 20K tokens, and a context too small for the work is useless at any speed, while a slower reply is acceptable. This note adds a context goal for agents (`--context auto:64K`), says what the planner gives up to reach it and where it stops, adds a quantized KV cache as the cheapest lever, and makes what an agent is told equal to what the server accepts. Section 10 is the task list; section 11 lists what the user has to decide.
 
 Numbers marked *plan* are `dllm plan` output of master e7a4fc4 on the development machine (RX 6800 16 GB, 13.6-13.9 GiB usable that day, 32 GB RAM, 2026-12-13); `--vram-limit` stands in for smaller cards. Numbers marked *derived* are computed from those and are hypotheses until measured.
 
@@ -125,6 +125,17 @@ The plan carries an `AgentFit`:
 
 `Slow`, `Short` and `Unfit` come with suggestions from the recommender (section 7.5): models whose agent plan is `Ok` here, hybrid and MoE families first, because their KV per token is a fifth of a dense model's. A family trained below the target is capped by C and says so: Qwen3 gives 40,960 at most, so on any card Qwen3.5-9B is the better agent model than Qwen3-8B.
 
+### 3.7 As built (phase 2)
+
+- **Spelling.** `ContextSize.AutoTarget(n)` (n ≥ 4096), parsed from `auto:64K`, `auto:65536`, any case; printed `auto:64K` (`auto:50000` when not a multiple of 1024). `IsAuto` is true for both auto forms, `Target` is the aim. The constants of 3.1-3.5 are on `ContextSize` (`AgentTarget`, `AgentMinimum`, `AgentShortFloor`, `AgentEmptyShare`, `AgentDecodeWarn`/`Refuse`, `AgentPrefillWarn`/`Refuse`, `AgentSafetyFactor`). `ModelBuilder.Options.AutoTarget` carries the goal; `PlanGpu` and `PlanCpu` call `PlacementSolver.ChooseAgentContext` instead of `ChooseContext`.
+- **`ChooseAgentContext`** (`PlacementSolver.Agent.cs`) runs plain `ChooseContext` first, then stage A over the doublings of 4096 below the aim min(T, C) and the aim itself, with the conditions of 3.2 (same layers, head, expert mode, DirectML attention, CPU-layer KV in its RAM share, empty decode ≥ 95%, counted full decode ≥ 10 tok/s). It returns `auto`'s choice when that is at least stage A's and at least M, stage A's when that reaches M, else stage B at exactly M over the variants as given, without the MTP head, without DirectML attention, and without both (no KV variant until phase 4), taking the shortest steady turn among those above the refuse lines; else the largest doubling below M that a variant holds above them, never below `auto`. The fit: `Ok`, `Slow` (a warning or a stage B variant; the note names the cost: `32768 for agents, paid up front (8192 would cost GPU layers (30/36, head on CPU))`), `Short`, `Unfit` (below 16384).
+- **Deviation: the prefill lines apply to the cold request,** 20,000 tokens (at most the context) from position 0, not to 2,000 tokens at half full. Agents' timeouts meet the cold request, and the steady 2,000 tokens at half of a 40K context is dominated by the attention term, which put every Qwen3-8B plan at 40K under the warn line although ctxbench prefills its first 32K at 219-228 tok/s on average. Stage B still minimises the steady turn.
+- **Prefill estimate** (`PlacementSolver.Prefill.cs`, `PlacementPlan.EstimatedPrefillTokensPerSecond(tokens, position)`): per batch of the plan's prefill batch, each GPU layer's matrix weights (`ModelInventory.LayerParams`, counted from the GGUF) at 2 FLOP per weight and token at twice the calibrated GEMM rate (`PrefillGemmScale`: the calibration times one Q4_K matmul of 256 tokens, the model's batches run about twice as fast; fitted to the first 8K of Qwen3-8B and Qwen3.5-9B in ctxbench), attention over the cached keys at 0.35 of the calibrated rate (`PrefillAttentionShare`, about 3.1 TFLOP/s on the RX 6800, fitted to how Qwen3-8B's segment rates fall from 8K to 32K), for MoE layers on the GPU the experts a batch touches (E(1 - (1 - k/E)^n)) that the expert cache does not hold, uploaded at the measured upload rate, or the experts on the CPU at the CPU rates; CPU layers streamed by the stream model's cost, or their bytes at CPU bandwidth plus their FLOPs at the CPU prefill rate. `ColdTurnSeconds` and `SteadyTurnSeconds` are built on it (`AgentTurn`). Section 8.1 compares it with ctxbench.
+- **The build is the plan.** `Options.WithPlan` replaces `WithContext` after planning (CreateGpu, its back-off, the CPU fallback): it keeps the context, the agent target, fit and note, and turns the MTP head and DirectML attention off when stage B gave them up, so the load builds the variant that was chosen and `Engine.Placement` reports the fit.
+- **Printing.** `PlanSummary.Plan(path, options)` plans and, for plain `auto` under M, also the agent goal, for the hint line; `PlanSummary` has `Goal`, `Window`, `AgentFit`, `AgentNote`, the decode speeds, `ColdPrefillTokensPerSecond`, the turn times, `AgentWarnings`, `AgentAlternative` and `AgentLines`, which `dllm plan` (and the app's plan text) puts after the context line. `dllm serve`'s `--context` defaults to `auto:64K` (`CliOptions.ServeCtx`); `run`, `chat` and the library stay on `auto`.
+- **Recommender.** Each catalog entry is planned a second time with `auto:64K` (`Estimate.AgentPlan`, `AgentFit`, `AgentText`); **Best for agents** is the highest-ranked eligible entry whose fit is `Ok`, else `Slow`, installed preferred on a tie as for the other picks. Not done: the browse dialog's Agents column, and the tool-template filter (every catalog entry's template takes tools).
+- **Tests.** `AgentContextTests` (parse and print; stage A takes the trained length on 24 GB; never less than `auto` on a grid; stage A pays nothing up front on a grid; stage B at exactly 32K with the shortest turn; the refuse lines on 3 GB; the minimum is the target when smaller; the prefill estimate falls with position and CPU layers). The golden plans gained an `agent:` line per machine (context, fit, MTP, the plan's headline and note); every other line changed only in its hash, because the plan gained public properties (`AgentTarget`, `AgentFit`, `AgentNote`, `EstimatedColdPrefillTokensPerSecond`, `EstimatedSteadyPrefillTokensPerSecond`, `ColdTurnSeconds`, `SteadyTurnSeconds`, `AgentSpeedWarnings`, `BelowAgentFloors`).
+
 ## 4. Quantized KV cache
 
 ### 4.1 llama.cpp (d6affb538, 2026-12-13)
@@ -192,6 +203,13 @@ The pattern: dense models gain decode speed at length and, on small cards, stay 
 
 Not in the first version. A score error passes through the softmax, a V error is averaged by the attention weights, so if anything goes to 4 bits it is V (`K q8, V q4`: 6.1 bits a value, 38% of f16), behind the same gate, opt-in through the debug key, never chosen by `auto`. Its use case is Qwen3 dense on 8 GB and less; the hybrid families do not need it.
 
+### 4.9 Measured (phase 0)
+
+- **Tools.** `tools/GpuBench attnq8` runs the grouped decode-attention kernel with a `KV_I8` path (int8 rows, one fp16 scale per position and KV head, dequantized in the inner loop) beside the f16 kernel on the same keys; results agree within 2.7e-5. `--debug kv-sim=kv|k|v[-rot]` (`GpuKernels.KvSimulation`, `kv_quant_sim.hlsl`) rounds each K/V row written to the cache through int8 and back, with the Hadamard rotation or without, so a f16 model runs q8's numbers in its own kernels; `dllm dev kvq` loads the model once per variant, scores 128 positions at each window against the first load (top-1 agreement, mean, median and maximum KL) and looks for a needle at 10%, 50% and 90% of the longest window. A second f16 load (`--variants off`) scores 100% and 0 on every model and window: the engine is deterministic, so every difference below is q8's.
+- **Speed (H1).** The group-4 shapes are bandwidth-bound and pass the gate: Qwen3-8B 1.03× at 1K, 1.50× at 4K, 1.68× at 16K, 1.70× at 64K; Qwen3.5-9B 1.06×, 1.62× at 16K, 1.82× at 64K. The group-8 shapes are compute-bound and gain nothing: Qwen3-30B-A3B 0.85× at 1K and 0.94-0.96× at 16K-64K, Qwen3.5-35B-A3B 0.98-1.04×, Qwen4's sparse cells 0.96-1.03×. H1 holds for the dense family only; for the MoE families q8 would be memory (expert slots), not speed.
+- **Quality.** Rotated K+V, 4K / 16K / 32K: Qwen3-8B 95.3% / 99.2% / 95.3% top-1, mean KL 3.2e-3 / 1.5e-3 / 2.6e-3; Qwen3.5-9B 97.7% / 92.2% / 95.3%, 6.7e-3 / 1.8e-3 / 4.6e-3; at 4K / 16K Qwen3-30B-A3B 92.2% / 93.8%, 1.3e-2 / 6.6e-3; Qwen3.5-35B-A3B 93.0% / 93.8%, 3.9e-3 / 8.3e-4; Qwen4-35B-A3B 89.1% / 89.8%, 1.4e-2 / 1.2e-3. Without the rotation Qwen3-8B's KL is 1.5× higher, Qwen3-0.6B's ten times; K alone and V alone each cost about as much as both. Every needle was found. MTP acceptance was not measured.
+- **Result.** The gate of 4.7 fails on top-1 for every family (one position in 10 to 20 picks another token) and passes on KL only for some windows; speed passes only where the hybrids already keep the KV small. Phase 4 is not built ([decisions.md](decisions.md#kv-cache-as-int8-measured-not-built-yet)); the tools stay for the next attempt, which starts with a finer scale.
+
 ## 5. Honest injection
 
 **Invariant.** For every agent and every context: the prompt size the agent believes it may send, plus the output it believes it may ask for, is accepted by the server and gets that output. A test enumerates it (section 9).
@@ -251,7 +269,7 @@ Not in the first version. A score error passes through the softmax, a V error is
 
 ## 6. What the planner prints
 
-`dllm plan -m Qwen3-8B-Q4_K_M.gguf --context auto:64K --vram-limit 8G` (proposed):
+`dllm plan -m Qwen3-8B-Q4_K_M.gguf --context auto:64K --vram-limit 8G` (as proposed; section 8.1 has the built output, without q8):
 
 ```
 Context: 40960 tokens per session (auto:64K: the model's trained length), KV q8, 293 MiB in VRAM at the start, 2925 MiB full
@@ -312,6 +330,14 @@ The `For agents:` lines of section 6, and for `Slow` the comparison with the cha
 
 So a model with 64K at 40 tok/s ranks above a model with 16K at 80, and above a more capable model that reaches 32K only by moving layers to the CPU. The existing picks and their thresholds do not change; the browse dialog gains an "Agents" column (`64K`, `32K slow`, `no`).
 
+### 7.6 As built (phase 3)
+
+- **Settings.** Context is a choice (`SettingsViewModel.ContextModes`): Automatic (stored as no value), For code agents (`auto:64K`), For chat (`auto`), Maximum (`max`), Custom (a text box for any `--context` value; typing in it selects Custom). `ShellViewModel.ServerOn` (set by `ServerViewModel` to the server's switch) and `AutomaticForAgents` resolve Automatic in `OptionsFor`, for loads and plans; the dashboard's plan key includes it, so starting or stopping the server plans the unloaded model again.
+- **Model card.** `LoadSummary` and `PlanSummary` carry the fit and the full-context decode; the dashboard's `Fit` and `ContextWarning` give the line of 7.2 for `Slow`, `Short` and `Unfit`, and for a chat goal under 32K the earlier warning. **Reload for agents** (only for a chat goal under 32K) replaces **Use 64K**: with Automatic and the server on it changes nothing in the settings, otherwise it sets For code agents; then the plan dialog and the reload as before. **Models for agents…** opens the Models page.
+- **Agents page.** `AgentDefinition.BasePromptTokens` (Claude Code and its VS Code extension 20,500, Crush 17,200, Codex 9,100, opencode 6,800, from the recorded fixtures); each such card's notes start with the room (`AgentCardViewModel.RoomText`: the window's `Input` less the agent's own prompt) or the warning that the window is smaller. The strip already showed the window and output (phase 1). The Agents strip's buttons are the same two.
+- **Plan dialog.** A For agents row (`PlanViewModel.Agents`): window and output; for an agent goal the full-context decode and the cold start, what was paid and the warnings (the planner's English, as its notes are); for plain `auto` under 32K what For code agents would give.
+- **Strings** in en-US, zh-Hans, zh-Hant and ja (Chinese keeps "Agent"). **Not done:** the one-line plan summary before the first Launch on an unloaded model, the comparison with the chat plan for `Slow` in the dialog, and **Optimize for chat**.
+
 ## 8. Numbers for this machine
 
 `auto:64K` as designed, *plan* for f16 (each row is `dllm plan -c` at that context) and *derived* for q8. 13.6-13.9 GiB usable.
@@ -344,6 +370,38 @@ Smaller cards (*plan* with `--vram-limit`, f16; q8 *derived*):
 | 6G | Qwen3.5-9B | 16384, 66.9 | 32K: 31/32, head on CPU (`Slow`); 64K: 29/32, 18.5 / 16.6 | 32K: 32/32 if 6127 MiB fits, about 64 (`Ok`) |
 
 The 8 GB and 6 GB rows are where the design earns its complexity: f16 reaches the minimum only over the cliff, q8 stays on the GPU, and the recommender's answer for an 8 GB card and agents is Qwen3.5-9B, not Qwen3-8B.
+
+### 8.1 As built
+
+`dllm plan -c auto` and `-c auto:64K` of the agent-context branch, 13.9 GiB usable, 2026-12-14 (decode estimates in tok/s; prefill the estimate of a cold 20K request, the turn 2K in and 400 out):
+
+| Model | `auto` | `auto:64K` | Up-front cost | Decode empty / full | Prefill est., 20K first request / turn | Fit |
+|---|---|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | 4096 | 40960 | none | 361 / 38.5 | 1300 tok/s, 16 s / 9 s | `Ok` |
+| Qwen3.5-0.8B Q8_0 | 32768 | 65536 | none | 315 / 194 | 4700 tok/s, 4 s / 3 s | `Ok` |
+| Qwen3-8B Q4_K_M | 8192 | 40960 | none | 76.1 / 35.7 | 370 tok/s, 53 s / 18 s | `Ok` |
+| Qwen3.5-9B Q4_K_M | 32768 | 65536 | none | 70.0 / 51.0 | 840 tok/s, 24 s / 11 s | `Ok` |
+| Qwen3-30B-A3B Q4_K_M | 16384 | 40960 | none (slots lent to the KV) | 73.5 / 35.3 | 250 tok/s, 78 s / 22 s | `Ok` |
+| Qwen3.5-35B-A3B Q4_K_M | 65536 | 65536 | none | 58.6 / 46.7 | 430 tok/s, 47 s / 15 s | `Ok` |
+| Qwen4-35B-A3B Q4_K_M | 131072 | 131072 | none | 40.3 / 33.7 | 340 tok/s, 58 s / 17 s | `Ok` |
+
+As designed, stage B never runs on 16 GB. With `--vram-limit`: 8G Qwen3-8B 32768 with 3 layers and the head on the CPU (27.3 empty, 16.8 full, `Slow`, and the cold request at 165 tok/s under the warn line); 8G Qwen3-30B-A3B 40960 (20 full, `Slow`: the cold request at 203 tok/s, under the warn line with the 0.8 safety factor); 8G Qwen3.5-9B 65536 `Ok`; 6G Qwen3-8B 12 layers on the CPU (8.4 full, `Slow`); 6G Qwen3.5-9B 1 layer and the head (21.5 full, `Slow`); 6G Qwen3-30B-A3B stops at 32768, the largest that costs nothing up front. Without q8 the 8 GB rows of section 8 stay on the f16 side. `dllm recommend` names Qwen4-35B-A3B Q4_K_M as best for agents on this machine.
+
+**Prefill against ctxbench (task 0.4)** (`dllm dev ctxbench --text docs -c auto:64K`, prefix cache off, measured / estimated tok/s per segment; the first segment starts on a freshly loaded model):
+
+| Model | 0-8K | 8K-16K | 16K-32K | 32K-64K | 20K from 0, measured / est. |
+|---|---|---|---|---|---|
+| Qwen3-8B | 648 / 644 | 324 / 322 | 182 / 184 | | 58 s / 53 s |
+| Qwen3.5-9B | 1053 / 1055 | 820 / 774 | 608 / 553 | 244 / 352 | 24 s / 24 s |
+| Qwen3-30B-A3B | 170 / 414 | 278 / 223 | 181 / 132 | | 98 s / 78 s |
+| Qwen3.5-35B-A3B | 160 / 502 | 468 / 412 | 399 / 326 | 302 / 229 | 78 s / 47 s |
+| Qwen4-35B-A3B | 151 / 352 | 408 / 349 | 413 / 349 | 414 / 350 | 83 s / 58 s |
+
+- Dense and hybrid models are within 10% from 0 to 32K after the GEMM fit (`PrefillGemmScale`; before it the estimate was 34-45% low at 8K); Qwen3.5-9B's 32K-64K segment ran at 244, 31% under the estimate and under the trend of its first three segments.
+- MoE models after their first segment are within 12-27%, the estimate low. Their **first 8K on a fresh load runs at a third of the estimate** (151-170 tok/s), so the cold first request takes 25-65% longer than the plan says: that segment fills the expert cache, and in these runs another process held 1.5-1.7 GiB of VRAM, so the memory governor dropped one to three cache pages after the load. Not fitted: a cold-cache term needs runs on an idle card first. The 0.4 check (25% from 8K to 64K) passes for the dense models and for warm MoE segments, not for a MoE model's first request.
+- Decode in the same runs was 10-25% under the estimate on every model (Qwen3-8B 46.2 at 8K against 62.0), more than the 0-13% of earlier ctxbench runs; the VRAM held by the other process is the likely cause, and the estimate was left as it is.
+
+**q8 (task 0.1, 0.2)**: section 4.9. Phase 4 is not built.
 
 ## 9. Tests
 
