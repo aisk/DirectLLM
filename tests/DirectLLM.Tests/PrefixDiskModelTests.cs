@@ -110,9 +110,12 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     }
 
     /// <summary>T5: the live conversation is written at unload and restored, up to the checkpoint before its
-    /// generation prompt, by the next engine.</summary>
-    [SkippableFact]
-    public void TheLiveConversationIsWrittenAtUnload()
+    /// generation prompt, by the next engine; also when a host (the server's LoadedModel) disposes its session before
+    /// the engine, having queued the unload writes first.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheLiveConversationIsWrittenAtUnload(bool sessionFirst)
     {
         int[] prompt, next;
         using (Engine first = Load(nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, DiskTriggers.Unload))
@@ -121,10 +124,16 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
             Disk(first);
             prompt = [.. LongPrompts.SystemBlock(first, 1, 1500), .. LongPrompts.Random(first, 2, 900)];
             next = [.. prompt[..^2], .. LongPrompts.Random(first, 3, 50)];
-            using Session s = first.CreateSession();
+            Session s = first.CreateSession();
             _ = s.Generate(prompt, new SamplingOptions { Temperature = 0 }, new GenerationOptions { MaxTokens = 1 }).ToList();
             Assert.Empty(first.DiskStore!.Nodes); // nothing before the unload
+            if (sessionFirst)
+            {
+                first.QueueUnloadWrites();
+                s.Dispose();
+            }
             first.Dispose();
+            s.Dispose();
         }
         using Engine again = Load(nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, DiskTriggers.Unload);
         PrefixAnchorTests.SmallThresholds(again);
