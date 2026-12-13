@@ -26,7 +26,15 @@ public sealed record AppliedConfig
     [JsonPropertyName("createdParents")] public int CreatedParents { get; init; }
     [JsonPropertyName("port")] public int Port { get; init; }
     [JsonPropertyName("hasKey")] public bool HasKey { get; init; }
+    /// <summary>The server's context the entry was written for.</summary>
     [JsonPropertyName("context")] public int Context { get; init; }
+
+    /// <summary>The window and output limit the entry tells the agent (<see cref="Hosting.AgentWindow"/>); 0 in
+    /// records written before they were kept.</summary>
+    [JsonPropertyName("window")] public int Window { get; init; }
+
+    [JsonPropertyName("output")] public int Output { get; init; }
+
     [JsonPropertyName("time")] public DateTimeOffset Time { get; init; }
 }
 
@@ -214,7 +222,9 @@ public sealed class AppliedConfigStore(string agentsDir, IClock clock)
             HashAfter = Hash(preview.File)!,
             Port = endpoint.Port,
             HasKey = endpoint.HasKey,
-            Context = endpoint.Context,
+            Context = endpoint.Window.Context,
+            Window = endpoint.Window.Advertised,
+            Output = endpoint.Window.Output,
             Time = clock.Now,
         };
         Save([.. Load().Where(r => r.Agent != preview.Agent), record]);

@@ -1,4 +1,5 @@
 using DirectLLM.App.Agents;
+using DirectLLM.Hosting;
 
 namespace DirectLLM.App.Tests;
 
@@ -6,7 +7,7 @@ namespace DirectLLM.App.Tests;
 /// against <see cref="FakeAgentEnvironment"/>: no process is started and no real profile is read.</summary>
 public class AgentsTests
 {
-    private static readonly AgentEndpoint Endpoint = new() { Port = 3556, Context = 65_536, Tools = true };
+    private static readonly AgentEndpoint Endpoint = new() { Port = 3556, Window = AgentWindow.For(65_536), Tools = true };
 
     [Fact]
     public void TheCatalogHasUniqueIdsAndEverySupportedAgentHasASnippet()
@@ -40,11 +41,6 @@ public class AgentsTests
     public void ClientNamesComeFromTheUserAgent(string? userAgent, string expected) =>
         Assert.Equal(expected, AgentCatalog.ClientName(userAgent));
 
-    [Theory]
-    [InlineData(65_536, 8_192)]
-    [InlineData(16_384, 4_096)]
-    public void TheOutputLimitIsAQuarterOfTheContextAtMost8K(int context, int limit) =>
-        Assert.Equal(limit, AgentCatalog.OutputLimitFor(context));
 
     // ---- Detection ----
 
@@ -127,7 +123,7 @@ public class AgentsTests
     [InlineData("k3y-abcdef", 16_384)]
     public void ClaudeCodeGetsItsVariables(string? key, int context)
     {
-        AgentEndpoint e = Endpoint with { ApiKey = key, Context = context };
+        AgentEndpoint e = Endpoint with { ApiKey = key, Window = AgentWindow.For(context) };
         LaunchPlan p = Plan("claude-code", e);
         LaunchFile settings = Assert.Single(p.Files);
         Assert.Equal($"claude --settings {LaunchPlan.Quote(settings.Path)}", p.CommandLine);
@@ -137,8 +133,9 @@ public class AgentsTests
         Assert.Equal("http://127.0.0.1:3556", p.Variables["ANTHROPIC_BASE_URL"]);
         Assert.Equal(key ?? "directllm", p.Variables["ANTHROPIC_AUTH_TOKEN"]);
         Assert.False(p.Variables.ContainsKey("ANTHROPIC_API_KEY"));
-        Assert.Equal(context.ToString(), p.Variables["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]);
-        Assert.Equal(AgentCatalog.OutputLimitFor(context).ToString(), p.Variables["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]);
+        // The window less the headroom for Claude Code's own compaction request, never the whole context.
+        Assert.Equal(AgentWindow.For(context).Advertised.ToString(), p.Variables["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]);
+        Assert.Equal(AgentWindow.For(context).Output.ToString(), p.Variables["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]);
         Assert.Equal("0", p.Variables["CLAUDE_CODE_ATTRIBUTION_HEADER"]);
         Assert.All(new[] { "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL" },
             v => Assert.Equal("directllm", p.Variables[v]));
@@ -157,7 +154,7 @@ public class AgentsTests
         LaunchPlan p = Plan("codex", e, "0.174.0");
         Assert.Equal("codex -m directllm -c model_provider='directllm' " +
             "-c model_providers.directllm={name='DirectLLM',base_url='http://127.0.0.1:3556/v1',wire_api='responses',env_key='DIRECTLLM_API_KEY'} " +
-            "-c model_context_window=65536", p.CommandLine);
+            "-c model_context_window=61440", p.CommandLine);
         Assert.Empty(p.Files);
         Assert.Equal(key ?? "directllm", p.Variables["DIRECTLLM_API_KEY"]);
         // The profile file is the persistent form (Apply config), from Codex 0.134.

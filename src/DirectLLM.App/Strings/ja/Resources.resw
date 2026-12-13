@@ -230,6 +230,9 @@
   <data name="Agents_DetailsTitle" xml:space="preserve">
     <value>{0}：起動時に実行される内容</value>
   </data>
+  <data name="Agents_DismissStaleButton.Content" xml:space="preserve">
+    <value>閉じる</value>
+  </data>
   <data name="Agents_Explanation.Text" xml:space="preserve">
     <value>「起動」は、このサーバーに接続したエージェントを新しいターミナルで開きます。エージェントのファイルは変更しません。「構成を適用」はプレビューの後、DirectLLM のエントリをエージェントの構成に書き込みます。「元に戻す」で削除できます。</value>
   </data>
@@ -278,6 +281,9 @@
   <data name="Agents_ListSeparator" xml:space="preserve">
     <value>、</value>
   </data>
+  <data name="Agents_NeedsModel" xml:space="preserve">
+    <value>先にモデルを選んでください。エージェントには使用中のモデルのコンテキストを伝えます。</value>
+  </data>
   <data name="Agents_NeedsTools" xml:space="preserve">
     <value>ツール呼び出しに対応したモデルが必要ですが、使用中のモデルは対応していません。</value>
   </data>
@@ -286,6 +292,9 @@
   </data>
   <data name="Agents_NoLongerInstalled" xml:space="preserve">
     <value>{0} がインストールされていません。</value>
+  </data>
+  <data name="Agents_PlanFailed" xml:space="preserve">
+    <value>{0} のコンテキストが分かりません。計画に失敗しました（{1}）。「起動」「構成を適用」「スニペット」にはこれが必要です。</value>
   </data>
   <data name="Agents_Plan_Runs" xml:space="preserve">
     <value>新しいターミナルで実行：{0}</value>
@@ -332,6 +341,9 @@
   <data name="Agents_SnippetTitle" xml:space="preserve">
     <value>{0}：構成スニペット</value>
   </data>
+  <data name="Agents_Stale_Launched" xml:space="preserve">
+    <value>{0}（{1} に起動）には {2} トークンのコンテキストを伝えましたが、現在のモデルでは {3} トークンです。再起動してください。</value>
+  </data>
   <data name="Agents_StartServerButton.Content" xml:space="preserve">
     <value>サーバーを起動</value>
   </data>
@@ -362,17 +374,23 @@
   <data name="Agents_Status_NotSupported" xml:space="preserve">
     <value>非対応</value>
   </data>
-  <data name="Agents_Strip_Context" xml:space="preserve">
-    <value>コンテキスト {0}</value>
+  <data name="Agents_Status_RestartNeeded" xml:space="preserve">
+    <value>再起動が必要</value>
   </data>
   <data name="Agents_Strip_NoModel" xml:space="preserve">
     <value>モデルなし</value>
+  </data>
+  <data name="Agents_Strip_Planning" xml:space="preserve">
+    <value>コンテキストを計画中…</value>
   </data>
   <data name="Agents_Strip_ServerOff" xml:space="preserve">
     <value>サーバー停止中</value>
   </data>
   <data name="Agents_Strip_ServerRunning" xml:space="preserve">
     <value>サーバー実行中</value>
+  </data>
+  <data name="Agents_Strip_Window" xml:space="preserve">
+    <value>エージェント向けコンテキスト {0} / {1} · 出力 {2}</value>
   </data>
   <data name="Agents_TerminalFailed" xml:space="preserve">
     <value>{0}
@@ -698,13 +716,16 @@
     <value>読み込みに失敗しました</value>
   </data>
   <data name="Dashboard_LoadedDetail" xml:space="preserve">
-    <value>{0} · コンテキスト {1}</value>
+    <value>{0} · コンテキスト {1}（エージェント：{2}）</value>
   </data>
   <data name="Dashboard_LoadsFirst" xml:space="preserve">
     <value>最初の要求で読み込みます</value>
   </data>
   <data name="Dashboard_LoadsFirstPlanned" xml:space="preserve">
-    <value>最初の要求で読み込みます · 予定コンテキスト {0}</value>
+    <value>最初の要求で読み込みます · 予定コンテキスト {0}（エージェント：{1}）</value>
+  </data>
+  <data name="Dashboard_LoadsFirstPromised" xml:space="preserve">
+    <value>最初の要求で読み込みます · エージェントに約束したコンテキスト {0}（利用可能 {1}）</value>
   </data>
   <data name="Dashboard_ModelIdTip" xml:space="preserve">
     <value>どのモデル名でも使えます。{0} は変わらない名前です。使用中のモデル：{1}</value>
@@ -1812,6 +1833,9 @@
   </data>
   <data name="Status_WarningTitle" xml:space="preserve">
     <value>メモリの警告</value>
+  </data>
+  <data name="Tray_AgentStale" xml:space="preserve">
+    <value>{0} の再起動が必要です（コンテキストが縮小）</value>
   </data>
   <data name="Tray_CopyApiKey" xml:space="preserve">
     <value>API キーをコピー</value>

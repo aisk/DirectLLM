@@ -21,7 +21,7 @@
           "name": "DirectLLM (local model)",
           "tool_call": true,
           "limit": {
-            "context": 65536,
+            "context": 61440,
             "output": 8192
           }
         }

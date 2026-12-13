@@ -307,6 +307,7 @@ public class ServerPageTests
         await s.Dashboard.UseLargerContextCommand.ExecuteAsync(null);
         Assert.Equal("65536", s.Shell.Settings.Load.Context);
         Assert.Equal(2, s.Host.Loads);
+        Assert.Equal(s.Host.Loaded!.ContextSize, s.Dashboard.Context); // the reload's context, not the number asked for
     }
 
     [Fact]
@@ -359,6 +360,14 @@ public class ServerPageTests
 
     // ---- The Agents page ----
 
+    private static PlanSummary PlanWith(int context) => new()
+    {
+        ModelId = "m", ModelLine = "", InventoryLine = "", HardwareLine = "", Device = "", Placement = "", Vram = "", Ram = "",
+        ContextSize = context, EstimatedTokensPerSecond = 100, EstimatedCpuTokensPerSecond = 10, Calibrated = true, PlanText = "",
+    };
+
+    /// <summary>The Agents page over a fake host. With <paramref name="planned"/>, a model is in use and its plan
+    /// gives that context; without, no model is in use.</summary>
     private sealed class AgentsSetup : IDisposable
     {
         public Setup S { get; } = new();
@@ -367,11 +376,23 @@ public class ServerPageTests
         public Dictionary<string, AgentDetection> Found { get; } = [];
         public AgentsViewModel Agents { get; }
 
-        public AgentsSetup()
+        public AgentsSetup(int? planned = 65_536)
         {
+            if (planned is { } context)
+            {
+                S.Host.Plan = PlanWith(context);
+                S.Shell.UseAsync(S.Dir.File("Qwen3-8B-Q4_K_M.gguf")).GetAwaiter().GetResult();
+            }
             Agents = new AgentsViewModel((a, _) => Task.FromResult(Found.GetValueOrDefault(a.Id, AgentDetection.None)), Env, Launcher,
                 new AppliedConfigStore(Path.Combine(S.Dir.Path, "agents"), S.Clock), S.Dashboard, S.Dialogs, S.Clipboard,
-                ImmediateDispatcher.Instance, Path.Combine(S.Dir.Path, "agents"));
+                ImmediateDispatcher.Instance, Path.Combine(S.Dir.Path, "agents")) { Clock = S.Clock };
+        }
+
+        public async Task<string> FolderAsync(string agent, string exe, string version)
+        {
+            Found[agent] = new AgentDetection(true, Env.Touch(Path.Combine(Env.Bin, exe)), version, "command");
+            await Agents.EnsureDetectedAsync();
+            return Directory.CreateDirectory(Path.Combine(S.Dir.Path, "project")).FullName;
         }
 
         public AgentCardViewModel Card(string id) => Agents.Cards.Single(c => c.Id == id);
@@ -536,6 +557,185 @@ public class ServerPageTests
         Assert.Null(packaged.PatchFor(zed, packaged.ContextFor(zed)));
         AgentCardViewModel crush = packaged.Cards.Single(c => c.Id == "crush");
         Assert.NotNull(packaged.PatchFor(crush, packaged.ContextFor(crush)));
+    }
+
+    // ---- Honest injection (docs/design-agent-context.md 5) ----
+
+    [Fact]
+    public async Task F1_WithNoModelNothingIsToldAndLaunchWaitsForThePlan()
+    {
+        using var a = new AgentsSetup(planned: null);
+        string folder = await a.FolderAsync("claude-code", "claude.exe", "2.1.346");
+        AgentCardViewModel claude = a.Card("claude-code");
+
+        // No model: no window, so no launch, snippet or config, and the card says why (no 65536 fallback).
+        Assert.Null(a.Agents.Endpoint);
+        Assert.False(claude.CanLaunch);
+        Assert.False(claude.CanTell);
+        Assert.Equal(Localization.Loc.Get("Agents_NeedsModel"), claude.LaunchHint);
+        await claude.LaunchInCommand.ExecuteAsync(folder);
+        await claude.SnippetCommand.ExecuteAsync(null);
+        Assert.Empty(a.Launcher.Launches);
+        Assert.Empty(a.S.Dialogs.Texts);
+        Assert.Equal(Localization.Loc.Get("Agents_NeedsModel"), a.Agents.Error);
+
+        // A model whose plan has not come back: Launch waits for it and tells its window.
+        a.S.Host.Plan = PlanWith(40_960);
+        a.S.Host.PlanGate = new TaskCompletionSource();
+        await a.S.Shell.UseAsync(a.S.Dir.File("Qwen3-8B-Q4_K_M.gguf"));
+        Assert.Null(a.Agents.Window);
+        Assert.Contains("planning the context", a.Agents.StripText);
+        Assert.True(claude.CanLaunch); // waits rather than refuses
+        Task launch = claude.LaunchInCommand.ExecuteAsync(folder);
+        Assert.False(launch.IsCompleted);
+        Assert.Empty(a.Launcher.Launches);
+        a.S.Host.PlanGate.SetResult();
+        await launch;
+        (LaunchPlan plan, _) = Assert.Single(a.Launcher.Launches);
+        Assert.Equal("38400", plan.Variables["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]);
+        Assert.Contains("window 38400 of 40960 · output 8192", a.Agents.StripText);
+    }
+
+    [Fact]
+    public async Task F1_AFailedPlanTurnsTheActionsOffWithTheReason()
+    {
+        using var a = new AgentsSetup(planned: null);
+        string folder = await a.FolderAsync("codex", "codex.exe", "0.174.0");
+        await a.S.Shell.UseAsync(a.S.Dir.File("broken.gguf")); // the fake's plan fails: Host.Plan is null
+        AgentCardViewModel codex = a.Card("codex");
+        Assert.Null(a.Agents.Window);
+        Assert.False(codex.CanLaunch);
+        Assert.False(codex.CanApply);
+        Assert.False(codex.CanTell);
+        Assert.Contains("not a GGUF file", codex.LaunchHint);
+        Assert.True(a.Agents.HasPlanProblem);
+        Assert.DoesNotContain("planning the context", a.Agents.StripText);
+        await codex.LaunchInCommand.ExecuteAsync(folder);
+        await codex.ApplyCommand.ExecuteAsync(null);
+        await codex.SnippetCommand.ExecuteAsync(null);
+        Assert.Empty(a.Launcher.Launches);
+        Assert.Empty(a.S.Dialogs.Previews);
+        Assert.Empty(a.S.Dialogs.Texts);
+        Assert.False(File.Exists(AgentCatalog.CodexProfileFile(a.Env)));
+        Assert.Contains("not a GGUF file", a.Agents.Error);
+
+        // A plan that works turns them back on.
+        a.S.Host.Plan = PlanWith(32_768);
+        await a.S.Shell.UseAsync(a.S.Dir.File("Qwen3.5-9B-Q4_K_M.gguf"));
+        Assert.True(codex.CanLaunch);
+        Assert.False(a.Agents.HasPlanProblem);
+    }
+
+    [Fact]
+    public async Task F2_TheContextToldToAgentsIsPromisedToTheNextLoad()
+    {
+        using var a = new AgentsSetup(planned: 32_768);
+        string folder = await a.FolderAsync("claude-code", "claude.exe", "2.1.346");
+        Assert.Null(a.S.Shell.ActivePromise);
+        await a.Card("claude-code").LaunchInCommand.ExecuteAsync(folder);
+        Assert.Equal("30720", a.Launcher.Launches.Single().Plan.Variables["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]);
+        Assert.Equal(32_768, a.S.Shell.ActivePromise!.Context);
+        Assert.Contains("ctx 32768 promised to agents", a.S.Dashboard.ModelDetail);
+
+        // Less video memory is free at the load: plain auto would pick 16K, the load asks for the promised 32K.
+        a.S.Host.Plan = PlanWith(16_384);
+        a.S.Host.LoadContext = 16_384;
+        await a.S.Host.LoadAsync();
+        a.S.Shell.Refresh();
+        Assert.Equal(32_768, a.S.Host.Loaded!.ContextSize);
+        Assert.Equal(32_768, a.S.Dashboard.Context);
+        Assert.False(a.Agents.HasStale);
+
+        // A change of the load settings ends the promise.
+        a.S.Shell.Settings.Load = a.S.Shell.Settings.Load with { Threads = 4 };
+        Assert.Null(a.S.Shell.ActivePromise);
+    }
+
+    [Fact]
+    public async Task F2_ALoadThatFailsWithThePromiseBreaksItAndTheAgentIsToldToRestart()
+    {
+        using var a = new AgentsSetup(planned: 32_768);
+        string folder = await a.FolderAsync("claude-code", "claude.exe", "2.1.346");
+        await a.Card("claude-code").LaunchInCommand.ExecuteAsync(folder);
+        a.S.Host.Plan = PlanWith(16_384);
+        a.S.Host.FailLoad = "out of video memory";
+        await Assert.ThrowsAsync<ModelUnavailableException>(() => a.S.Host.LoadAsync());
+        Assert.True(a.S.Shell.Promise!.Broken);
+        Assert.Null(a.S.Shell.ActivePromise);
+        // The next load goes by the goal: planned again, 16K, less than Claude Code was told.
+        Assert.Equal(16_384, a.S.Dashboard.Context);
+        Assert.True(a.Agents.HasStale);
+        Assert.Contains("Claude Code (started ", a.Agents.StaleText);
+        Assert.Contains("was told a window of 30720 tokens; the model now gives agents 15360", a.Agents.StaleText);
+    }
+
+    [Fact]
+    public async Task F3_UseLargerContextShowsWhatThePlanGivesNotWhatWasAsked()
+    {
+        using var a = new AgentsSetup(planned: 8192);
+        a.S.Host.TrainedContext = 40_960; // Qwen3
+        Assert.True(a.S.Dashboard.HasContextWarning);
+        await a.S.Dashboard.UseLargerContextCommand.ExecuteAsync(null);
+        Assert.Equal("65536", a.S.Shell.Settings.Load.Context);
+        Assert.Equal(40_960, a.S.Dashboard.Context); // the planner's clamp, not 65536
+        Assert.Equal(0, a.S.Host.Loads); // not loaded: Use only saves
+        string folder = await a.FolderAsync("codex", "codex.exe", "0.174.0");
+        await a.Card("codex").LaunchInCommand.ExecuteAsync(folder);
+        Assert.EndsWith("-c model_context_window=38400", a.Launcher.Launches.Single().Plan.CommandLine);
+    }
+
+    [Fact]
+    public async Task F4_ASmallerWindowAfterALaunchAsksForARestartOnThePageAndInTheTray()
+    {
+        using var a = new AgentsSetup(planned: 65_536);
+        string folder = await a.FolderAsync("claude-code", "claude.exe", "2.1.346");
+        a.Found["codex"] = new AgentDetection(true, a.Env.Touch(Path.Combine(a.Env.Bin, "codex.exe")), "0.174.0", "command");
+        await a.Agents.RescanCommand.ExecuteAsync(null);
+        AgentCardViewModel claude = a.Card("claude-code"), codex = a.Card("codex");
+        await claude.LaunchInCommand.ExecuteAsync(folder);
+        await codex.ApplyCommand.ExecuteAsync(null);
+        Assert.Equal(61_440, a.Agents.Store.Find("codex")!.Window); // the manifest records the window
+        var tray = new TrayViewModel(a.S.Shell, a.S.ServerView, new FakeStartup(false)) { Agents = a.Agents };
+        Assert.False(a.Agents.HasStale);
+        Assert.DoesNotContain(tray.Menu, i => i.Text?.Contains("needs a restart") == true);
+
+        // Another model, with a smaller context: the promise was for the other model.
+        a.S.Host.Plan = PlanWith(16_384);
+        await a.S.Shell.UseAsync(a.S.Dir.File("Qwen3-30B-A3B-Q4_K_M.gguf"));
+        Assert.Equal(16_384, a.S.Dashboard.Context);
+        Assert.True(a.Agents.HasStale);
+        Assert.Contains("Claude Code (started ", a.Agents.StaleText);
+        Assert.Contains("was told a window of 61440 tokens; the model now gives agents 15360. Restart it.", a.Agents.StaleText);
+        Assert.True(claude.NeedsRestart);
+        Assert.Contains("restart needed", claude.StatusText);
+        Assert.Equal(ConfigState.OutOfDate, codex.Config); // the applied configuration offers Update
+        TrayItem stale = tray.Menu.Single(i => i.Text == "Claude Code needs a restart: the context is smaller");
+        Assert.False(stale.Enabled);
+
+        // Launching it again tells it the new window and clears the line.
+        await claude.LaunchInCommand.ExecuteAsync(folder);
+        Assert.Equal("15360", a.Launcher.Launches[^1].Plan.Variables["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]);
+        Assert.False(a.Agents.HasStale);
+        Assert.False(claude.NeedsRestart);
+        Assert.DoesNotContain(tray.Menu, i => i.Text?.Contains("needs a restart") == true);
+
+        // A larger window needs no message; a smaller one again can be dismissed.
+        a.S.Host.Plan = PlanWith(131_072);
+        await a.S.Shell.UseAsync(a.S.Dir.File("Qwen4-35B-A3B-Q4_K_M.gguf"));
+        Assert.False(a.Agents.HasStale);
+        a.S.Host.Plan = PlanWith(8192);
+        await a.S.Shell.UseAsync(a.S.Dir.File("Qwen3-0.6B-Q8_0.gguf"));
+        Assert.True(a.Agents.HasStale);
+        a.Agents.DismissStaleCommand.Execute(null);
+        Assert.False(a.Agents.HasStale);
+
+        // A smaller context saved in the settings while the model is not loaded is planned at once.
+        await claude.LaunchInCommand.ExecuteAsync(folder);
+        Assert.Equal("7168", a.Launcher.Launches[^1].Plan.Variables["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]);
+        a.S.Shell.Settings.Load = a.S.Shell.Settings.Load with { Context = "4096" };
+        a.S.Shell.Save();
+        Assert.Equal(4096, a.S.Dashboard.Context);
+        Assert.True(a.Agents.HasStale);
     }
 
     // ---- Idle unload ----

@@ -1,8 +1,12 @@
+using DirectLLM.Hosting;
+
 namespace DirectLLM.App.Agents;
 
 /// <summary>What every launch, configuration and snippet reads (docs/design-app.md 11.2): the server's base URLs
 /// on the loopback address, the key (the literal <c>directllm</c> when none is set, because most agents refuse an
-/// empty key), the model alias, the context and output limit, and the model's capabilities.</summary>
+/// empty key), the model alias, the window agents are told (<see cref="AgentWindow"/>), and the model's
+/// capabilities. There is no default window: an endpoint exists only once the server's context is known
+/// (docs/design-agent-context.md 5.3).</summary>
 public sealed record AgentEndpoint
 {
     public required int Port { get; init; }
@@ -10,8 +14,8 @@ public sealed record AgentEndpoint
     /// <summary>The API key the server requires, or null.</summary>
     public string? ApiKey { get; init; }
 
-    /// <summary>The context of the loaded model, else the plan's for the model in use, else the suggestion.</summary>
-    public int Context { get; init; } = AgentCatalog.SuggestedContext;
+    /// <summary>What agents are told: from the loaded model's context, else the plan's for the model in use.</summary>
+    public required AgentWindow Window { get; init; }
 
     /// <summary>The model calls tools (null: not known).</summary>
     public bool? Tools { get; init; }
@@ -33,7 +37,13 @@ public sealed record AgentEndpoint
 
     public string Model => AgentCatalog.ModelAlias;
 
-    public int OutputLimit => AgentCatalog.OutputLimitFor(Context);
+    /// <summary>The window agents are told (<see cref="AgentWindow.Advertised"/>).</summary>
+    public int ContextWindow => Window.Advertised;
+
+    /// <summary>The prompt limit, for fields that mean the input alone (<see cref="AgentWindow.Input"/>).</summary>
+    public int InputLimit => Window.Input;
+
+    public int OutputLimit => Window.Output;
 
     /// <summary><paramref name="text"/> with the key masked (previews, Details).</summary>
     public string Mask(string text) => ApiKey is { Length: > 0 } k ? text.Replace(k, MaskedKey, StringComparison.Ordinal) : text;

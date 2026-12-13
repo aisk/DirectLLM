@@ -44,10 +44,19 @@
                         <Button x:Uid="Agents_LargerContextButton" Command="{x:Bind Agents.UseLargerContextCommand}" Visibility="{x:Bind Agents.ContextLow, Mode=OneWay}" />
                         <Button x:Uid="Agents_ChangeModelButton" Command="{x:Bind Agents.ChangeModelCommand}" Visibility="{x:Bind Agents.NoTools, Mode=OneWay}" />
                     </controls:WrapPanel>
+                    <TextBlock Text="{x:Bind Agents.PlanProblem, Mode=OneWay}" TextWrapping="Wrap" Visibility="{x:Bind Agents.HasPlanProblem, Mode=OneWay}"
+                               Foreground="{ThemeResource SystemFillColorCautionBrush}" />
                     <TextBlock x:Uid="Agents_Explanation" Style="{StaticResource Hint}" />
                 </StackPanel>
             </Border>
 
+            <!-- Agents launched with a larger window than the model now gives. -->
+            <InfoBar Severity="Warning" IsOpen="{x:Bind Agents.HasStale, Mode=OneWay}" Visibility="{x:Bind Agents.HasStale, Mode=OneWay}" IsClosable="False"
+                     Message="{x:Bind Agents.StaleText, Mode=OneWay}">
+                <InfoBar.ActionButton>
+                    <Button x:Uid="Agents_DismissStaleButton" Command="{x:Bind Agents.DismissStaleCommand}" />
+                </InfoBar.ActionButton>
+            </InfoBar>
             <InfoBar Severity="Error" IsOpen="{x:Bind Agents.HasError, Mode=OneWay}" Visibility="{x:Bind Agents.HasError, Mode=OneWay}" IsClosable="False" Message="{x:Bind Agents.Error, Mode=OneWay, FallbackValue=''}" />
             <InfoBar Severity="Success" IsOpen="{x:Bind Agents.HasMessage, Mode=OneWay}" Visibility="{x:Bind Agents.HasMessage, Mode=OneWay}" IsClosable="False" Message="{x:Bind Agents.Message, Mode=OneWay, FallbackValue=''}" />
 
@@ -83,9 +92,9 @@
                                         </SplitButton.Flyout>
                                     </SplitButton>
                                     <Button x:Uid="Agents_ApplyButton" Command="{x:Bind ApplyCommand}" Visibility="{x:Bind CanApply, Mode=OneWay}" />
-                                    <Button x:Uid="Agents_UpdateButton" Command="{x:Bind UpdateCommand}" Visibility="{x:Bind CanUpdate, Mode=OneWay}" />
+                                    <Button x:Uid="Agents_UpdateButton" Command="{x:Bind UpdateCommand}" Visibility="{x:Bind CanUpdate, Mode=OneWay}" IsEnabled="{x:Bind CanTell, Mode=OneWay}" />
                                     <Button x:Uid="Agents_RevertButton" Command="{x:Bind RevertCommand}" Visibility="{x:Bind CanRevert, Mode=OneWay}" />
-                                    <Button x:Uid="Agents_SnippetButton" Command="{x:Bind SnippetCommand}" Visibility="{x:Bind CanSnippet}" />
+                                    <Button x:Uid="Agents_SnippetButton" Command="{x:Bind SnippetCommand}" Visibility="{x:Bind CanSnippet}" IsEnabled="{x:Bind CanTell, Mode=OneWay}" />
                                     <Button x:Uid="Agents_DetailsButton" Command="{x:Bind DetailsCommand}" Visibility="{x:Bind HasLaunch, Mode=OneWay}" />
                                     <HyperlinkButton x:Uid="Agents_HowToInstallLink" Command="{x:Bind HowToInstallCommand}" Visibility="{x:Bind ShowInstall, Mode=OneWay}" />
                                 </controls:WrapPanel>

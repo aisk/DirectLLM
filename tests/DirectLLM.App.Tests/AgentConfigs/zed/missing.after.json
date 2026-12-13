@@ -7,7 +7,7 @@
           {
             "name": "directllm",
             "display_name": "DirectLLM (local model)",
-            "max_tokens": 65536,
+            "max_tokens": 61440,
             "max_output_tokens": 8192,
             "capabilities": {
               "tools": true,

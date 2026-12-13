@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DirectLLM.App.Agents;
@@ -7,6 +8,7 @@ using DirectLLM.App.Agents.Config;
 using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
+using DirectLLM.Hosting;
 
 namespace DirectLLM.App.ViewModels;
 
@@ -73,6 +75,13 @@ public sealed partial class AgentCardViewModel : ObservableObject
     public bool CanRevert => Config != ConfigState.None;
     public bool CanUpdate => Config == ConfigState.OutOfDate;
     public bool CanSnippet => IsSupported;
+
+    /// <summary>Update and Snippet work now: the window agents are told is known or being planned.</summary>
+    public bool CanTell => _owner.WindowBlock is null;
+
+    /// <summary>This agent was launched with a larger window than the model now gives (docs/design-agent-context.md
+    /// 5.4).</summary>
+    public bool NeedsRestart => _owner.IsStale(Id);
     public bool ShowInstall => IsSupported && !IsInstalled && !IsDetecting && Definition.Url is not null;
 
     public string NotesText => string.Join("\n", Definition.Notes.Concat(
@@ -99,11 +108,12 @@ public sealed partial class AgentCardViewModel : ObservableObject
         Config = patch is null ? ConfigState.None : _owner.Store.State(Id, patch);
         LaunchPlan? plan = IsInstalled ? Definition.Launch?.Invoke(c) : null;
         HasLaunch = plan is not null;
-        bool needsConfig = Definition.LaunchNeedsConfig(c);
-        CanLaunch = HasLaunch && (!needsConfig || Config != ConfigState.None);
-        LaunchHint = HasLaunch && !CanLaunch ? Loc.Format("Agents_LaunchNeedsConfig", Name) : null;
+        bool needsConfig = Definition.LaunchNeedsConfig(c) && Config == ConfigState.None;
+        string? block = _owner.WindowBlock;
+        CanLaunch = HasLaunch && !needsConfig && block is null;
+        LaunchHint = !HasLaunch ? null : needsConfig ? Loc.Format("Agents_LaunchNeedsConfig", Name) : block;
         LaunchWarning = HasLaunch ? Definition.LaunchWarning(c) : null;
-        CanApply = IsInstalled && patch is not null && Config == ConfigState.None;
+        CanApply = IsInstalled && patch is not null && Config == ConfigState.None && block is null;
         var parts = new List<string>();
         if (IsDetecting)
         {
@@ -132,10 +142,16 @@ public sealed partial class AgentCardViewModel : ObservableObject
             ConfigState.Modified => Loc.Get("Agents_Status_ConfigModified"),
             _ => "",
         });
+        if (NeedsRestart)
+        {
+            parts.Add(Loc.Get("Agents_Status_RestartNeeded"));
+        }
         StatusText = string.Join(" · ", parts.Where(p => p.Length > 0));
         OnPropertyChanged(nameof(IsInstalled));
         OnPropertyChanged(nameof(CanRevert));
         OnPropertyChanged(nameof(CanUpdate));
+        OnPropertyChanged(nameof(CanTell));
+        OnPropertyChanged(nameof(NeedsRestart));
         OnPropertyChanged(nameof(ShowInstall));
         OnPropertyChanged(nameof(NotesText));
         OnPropertyChanged(nameof(HasNotes));
@@ -177,8 +193,15 @@ public sealed partial class AgentCardViewModel : ObservableObject
     }
 }
 
+/// <summary>An agent launched in this run of the app, when, and the window it was told (it travels in the launched
+/// process's environment, so a later change does not reach it).</summary>
+public sealed record AgentLaunch(string Id, string Name, DateTimeOffset Time, AgentWindow Told);
+
 /// <summary>The Agents page (docs/design-app.md 3.9, 11): a card per catalog agent, installed ones first, and
-/// the strip of what agents need from the server. Detection runs off the UI thread when the page opens (cards fill in
+/// the strip of what agents need from the server. Every launch, configuration and snippet tells the agent the
+/// <see cref="AgentWindow"/> of the server's real context: the loaded model's, else a fresh plan of the model in use,
+/// which is then promised to its next load (docs/design-agent-context.md 5.3); with neither, those actions are refused
+/// with the reason. Detection runs off the UI thread when the page opens (cards fill in
 /// as results arrive) and on Rescan. Launch starts the server first when it is off; it changes no file the user owns.
 /// Apply config and Revert go through the preview dialog.</summary>
 public sealed partial class AgentsViewModel : ObservableObject
@@ -197,6 +220,9 @@ public sealed partial class AgentsViewModel : ObservableObject
     private readonly IAgentEnvironment _env;
     private readonly string _agentsDir;
     private Task? _detecting;
+    private readonly List<AgentLaunch> _launches = [];
+    private string _staleKey = "";
+    private string? _windowKey;
 
     public AgentsViewModel(Func<AgentDefinition, CancellationToken, Task<AgentDetection>> detect, IAgentEnvironment env, ITerminalLauncher launcher,
         AppliedConfigStore store, ServerDashboardViewModel dashboard, IDialogs dialogs, IClipboard clipboard, IUiDispatcher ui, string agentsDir,
@@ -239,6 +265,12 @@ public sealed partial class AgentsViewModel : ObservableObject
     /// <summary>Raised after a launch (the tray lists launched agents).</summary>
     public event Action? Launched;
 
+    /// <summary>Raised when the launched agents that need a restart change (the tray lists them).</summary>
+    public event Action? StaleChanged;
+
+    /// <summary>The time launches record (tests replace it).</summary>
+    public IClock Clock { get; init; } = SystemClock.Instance;
+
     /// <summary>Opens a page (Change model… opens Models).</summary>
     public event Action<AppPage>? NavigateRequested;
 
@@ -252,6 +284,43 @@ public sealed partial class AgentsViewModel : ObservableObject
     public bool ContextLow => _dashboard.HasContextWarning;
     public bool NoTools => _dashboard.TakesTools == false;
     public bool HasStripWarning => ServerOff || NoModel || ContextLow || NoTools;
+
+    /// <summary>The window agents are told now (the loaded model's context, else the plan's), or null while it is
+    /// planned or when it cannot be.</summary>
+    public AgentWindow? Window => _dashboard.Window;
+
+    /// <summary>Why no window can be told (no model, or the plan failed), or null. Launch, Apply config, Update and
+    /// Snippet are off meanwhile; while a plan runs they wait for it instead.</summary>
+    public string? WindowBlock => !_server.Shell.HasModel ? Loc.Get("Agents_NeedsModel")
+        : Window is null && _dashboard.PlanError is { } e ? Loc.Format("Agents_PlanFailed", _server.Shell.ModelName, e)
+        : null;
+
+    /// <summary>The plan failure for the strip (no model has its own fix), or null.</summary>
+    public string? PlanProblem => _server.Shell.HasModel ? WindowBlock : null;
+
+    public bool HasPlanProblem => PlanProblem is not null;
+
+    /// <summary>The agents launched in this run that were told a larger window than the model now gives.</summary>
+    public IReadOnlyList<AgentLaunch> StaleLaunches => Window is { } w ? [.. _launches.Where(l => l.Told.Advertised > w.Advertised)] : [];
+
+    public bool IsStale(string id) => StaleLaunches.Any(l => l.Id == id);
+
+    /// <summary>"Claude Code (started 14:02) was told a window of 61440 tokens; the model now gives agents 30720.
+    /// Restart it.", one line per agent.</summary>
+    public string StaleText => Window is { } w
+        ? string.Join("\n", StaleLaunches.Select(l => Loc.Format("Agents_Stale_Launched", l.Name,
+            l.Time.ToLocalTime().ToString("t", CultureInfo.CurrentCulture), l.Told.Advertised, w.Advertised)))
+        : "";
+
+    public bool HasStale => StaleLaunches.Count > 0;
+
+    /// <summary>Forgets the stale launches (the user closed or restarted them).</summary>
+    [RelayCommand]
+    private void DismissStale()
+    {
+        _launches.RemoveAll(l => StaleLaunches.Contains(l));
+        RefreshCards();
+    }
 
     /// <summary>An error of the last action (a launch that failed), or null.</summary>
     [ObservableProperty]
@@ -270,17 +339,43 @@ public sealed partial class AgentsViewModel : ObservableObject
 
     private void RefreshStrip()
     {
+        string windowKey = $"{Window?.Context}|{WindowBlock}";
+        if (windowKey != _windowKey)
+        {
+            // The window or the reason there is none changed: what the cards would write, whether they can, and who
+            // needs a restart.
+            _windowKey = windowKey;
+            foreach (AgentCardViewModel card in Cards)
+            {
+                card.Refresh();
+            }
+        }
         var parts = new List<string>
         {
             _server.IsRunning ? Loc.Get("Agents_Strip_ServerRunning") : Loc.Get("Agents_Strip_ServerOff"),
             _server.Shell.HasModel ? _server.Shell.ModelName : Loc.Get("Agents_Strip_NoModel"),
         };
-        if (_dashboard.Context is { } c)
+        if (Window is { } w)
         {
-            parts.Add(Loc.Format("Agents_Strip_Context", c));
+            parts.Add(Loc.Format("Agents_Strip_Window", w.Advertised, w.Context, w.Output));
+        }
+        else if (_server.Shell.HasModel && _dashboard.PlanError is null)
+        {
+            parts.Add(Loc.Get("Agents_Strip_Planning"));
         }
         parts.Add(_dashboard.ToolsText);
         StripText = string.Join(" · ", parts);
+        OnPropertyChanged(nameof(Window));
+        OnPropertyChanged(nameof(PlanProblem));
+        OnPropertyChanged(nameof(HasPlanProblem));
+        OnPropertyChanged(nameof(StaleText));
+        OnPropertyChanged(nameof(HasStale));
+        string staleKey = string.Join(",", StaleLaunches.Select(l => l.Id));
+        if (staleKey != _staleKey)
+        {
+            _staleKey = staleKey;
+            StaleChanged?.Invoke();
+        }
         OnPropertyChanged(nameof(ServerOff));
         OnPropertyChanged(nameof(NoModel));
         OnPropertyChanged(nameof(ContextLow));
@@ -289,17 +384,45 @@ public sealed partial class AgentsViewModel : ObservableObject
         OnPropertyChanged(nameof(TakesTools));
     }
 
-    /// <summary>What the builders read: today's port, key, context and capabilities.</summary>
-    public AgentEndpoint Endpoint => new()
+    /// <summary>What the builders read: today's port, key, window and capabilities; null while the window is not
+    /// known.</summary>
+    public AgentEndpoint? Endpoint => Window is { } w ? EndpointFor(w) : null;
+
+    private AgentEndpoint EndpointFor(AgentWindow window) => new()
     {
         Port = _server.Port,
         ApiKey = _server.ApiKey,
-        Context = _dashboard.Context ?? AgentCatalog.SuggestedContext,
+        Window = window,
         Tools = _dashboard.TakesTools,
         Images = _server.Shell.ModelPath is { } model && Settings.Mmproj.ContainsKey(model),
     };
 
-    internal AgentContext ContextFor(AgentCardViewModel card) => new(Endpoint, _env, card.Detection, _agentsDir);
+    /// <summary>The builders' input for <paramref name="card"/> with <paramref name="endpoint"/>; without one, the
+    /// endpoint the card shows its state with: today's window, else the one its applied configuration recorded,
+    /// else the smallest context. That one only decides what the card offers (whether an entry is out of date,
+    /// whether the agent has a launch) and is never written or handed to an agent.</summary>
+    internal AgentContext ContextFor(AgentCardViewModel card, AgentEndpoint? endpoint = null) =>
+        new(endpoint ?? Endpoint ?? EndpointFor(AgentWindow.For(Store.Find(card.Id) is { Context: > 0 } r ? r.Context : Runtime.ContextSize.AutoFloor)),
+            _env, card.Detection, _agentsDir);
+
+    /// <summary>The endpoint to hand to an agent now, with the window of <see cref="ServerDashboardViewModel.ContextForAgentsAsync"/>;
+    /// null with <see cref="Error"/> set when there is no model or no plan. Once it is handed over,
+    /// <see cref="Promise"/> pins its context for the model's next load.</summary>
+    private async Task<AgentEndpoint?> TellAsync()
+    {
+        int? context = _server.Shell.HasModel ? await _dashboard.ContextForAgentsAsync() : null;
+        if (context is not { } c)
+        {
+            Error = WindowBlock ?? Loc.Get("Agents_NeedsModel");
+            RefreshCards();
+            return null;
+        }
+        return EndpointFor(AgentWindow.For(c));
+    }
+
+    /// <summary>An agent was told <paramref name="endpoint"/>'s window: the next load of the model keeps its
+    /// context.</summary>
+    private void Promise(AgentEndpoint endpoint) => _server.Shell.PromiseContext(endpoint.Window.Context);
 
     /// <summary>The card's patch, or null (none, or under AppData in the packaged app).</summary>
     internal ConfigPatch? PatchFor(AgentCardViewModel card, AgentContext c)
@@ -405,6 +528,10 @@ public sealed partial class AgentsViewModel : ObservableObject
         {
             return;
         }
+        if (await TellAsync() is not { } endpoint)
+        {
+            return;
+        }
         if (!_server.IsRunning)
         {
             await _server.StartAsync();
@@ -414,7 +541,7 @@ public sealed partial class AgentsViewModel : ObservableObject
                 return;
             }
         }
-        AgentContext c = ContextFor(card);
+        AgentContext c = ContextFor(card, endpoint);
         if (card.Definition.Launch?.Invoke(c) is not { } plan)
         {
             Error = Loc.Format("Agents_NoLaunch", card.Name, card.Detection.Version);
@@ -434,8 +561,12 @@ public sealed partial class AgentsViewModel : ObservableObject
             }
             return;
         }
+        Promise(endpoint);
+        _launches.RemoveAll(l => l.Id == card.Id);
+        _launches.Add(new AgentLaunch(card.Id, card.Name, Clock.Now, endpoint.Window));
         Remember(card.Id, folder);
         Message = Loc.Format("Agents_Launched", card.Name, folder);
+        RefreshStrip();
         Launched?.Invoke();
     }
 
@@ -487,17 +618,20 @@ public sealed partial class AgentsViewModel : ObservableObject
     {
         Error = null;
         Message = null;
-        AgentEndpoint e = Endpoint;
-        if (PatchFor(card, ContextFor(card)) is not { } patch)
+        if (await TellAsync() is not { } e)
         {
-            await ShowSnippetAsync(card);
+            return;
+        }
+        if (PatchFor(card, ContextFor(card, e)) is not { } patch)
+        {
+            await ShowSnippetAsync(card, e);
             return;
         }
         ConfigPreview preview = Store.PreviewApply(card.Id, card.Name, patch, e.Mask, e.HasKey);
         ConfigChoice choice = await Dialogs.ShowConfigPreviewAsync(preview);
         if (choice == ConfigChoice.Snippet)
         {
-            await ShowSnippetAsync(card);
+            await ShowSnippetAsync(card, e);
             return;
         }
         if (choice != ConfigChoice.Apply || !preview.CanApply)
@@ -507,6 +641,7 @@ public sealed partial class AgentsViewModel : ObservableObject
         try
         {
             Store.Apply(preview, e);
+            Promise(e);
             Message = Loc.Format("Agents_Applied", card.Name, preview.File);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -520,9 +655,9 @@ public sealed partial class AgentsViewModel : ObservableObject
     {
         Error = null;
         Message = null;
-        AgentEndpoint e = Endpoint;
-        ConfigPatch? patch = card.Definition.Patch?.Invoke(ContextFor(card));
-        if (patch is null || Store.PreviewRevert(card.Id, card.Name, patch, e.Mask) is not { } preview)
+        AgentContext c = ContextFor(card); // a revert removes the entry whatever window it holds
+        ConfigPatch? patch = card.Definition.Patch?.Invoke(c);
+        if (patch is null || Store.PreviewRevert(card.Id, card.Name, patch, c.Endpoint.Mask) is not { } preview)
         {
             card.Refresh();
             return;
@@ -573,12 +708,12 @@ public sealed partial class AgentsViewModel : ObservableObject
         await EnsureDetectedAsync();
         var done = new List<string>();
         var failed = new List<string>();
-        AgentEndpoint e = Endpoint;
         foreach (AppliedConfig record in Store.Records)
         {
             AgentCardViewModel? card = Cards.FirstOrDefault(c => c.Id == record.Agent);
-            ConfigPatch? patch = card?.Definition.Patch?.Invoke(ContextFor(card));
-            if (card is null || patch is null || Store.PreviewRevert(card.Id, card.Name, patch, e.Mask) is not { CanApply: true } preview)
+            AgentContext? c = card is null ? null : ContextFor(card);
+            ConfigPatch? patch = c is null ? null : card!.Definition.Patch?.Invoke(c);
+            if (card is null || patch is null || Store.PreviewRevert(card.Id, card.Name, patch, c!.Endpoint.Mask) is not { CanApply: true } preview)
             {
                 failed.Add(card?.Name ?? record.Agent);
                 continue;
@@ -605,25 +740,40 @@ public sealed partial class AgentsViewModel : ObservableObject
 
     // ---- Snippet and Details ----
 
-    public Task ShowSnippetAsync(AgentCardViewModel card)
+    public async Task ShowSnippetAsync(AgentCardViewModel card, AgentEndpoint? endpoint = null)
     {
         if (card.Definition.Snippet is not { } build)
         {
-            return Task.CompletedTask;
+            return;
         }
-        AgentSnippet s = build(ContextFor(card));
-        return Dialogs.ShowTextAsync(Loc.Format("Agents_SnippetTitle", card.Name), Loc.Format("Agents_SnippetIntro", s.File, s.HowToSelect), s.Text);
+        Error = null;
+        if ((endpoint ?? await TellAsync()) is not { } e)
+        {
+            return;
+        }
+        AgentSnippet s = build(ContextFor(card, e));
+        Promise(e);
+        await Dialogs.ShowTextAsync(Loc.Format("Agents_SnippetTitle", card.Name), Loc.Format("Agents_SnippetIntro", s.File, s.HowToSelect), s.Text);
     }
 
-    public Task ShowDetailsAsync(AgentCardViewModel card)
+    /// <summary>The launch's command, variables and files with the window a launch would tell now (planned if
+    /// needed, promised to nothing: Details hands nothing to an agent).</summary>
+    public async Task ShowDetailsAsync(AgentCardViewModel card)
     {
-        AgentEndpoint e = Endpoint;
-        string text = card.Definition.Launch?.Invoke(ContextFor(card)) is { } plan ? plan.Describe(e) : Loc.Get("Agents_DetailsNoLaunch");
+        Error = null;
+        int? context = _server.Shell.HasModel ? await _dashboard.ContextForAgentsAsync() : null;
+        if (context is not { } n)
+        {
+            Error = WindowBlock ?? Loc.Get("Agents_NeedsModel");
+            return;
+        }
+        AgentEndpoint e = EndpointFor(AgentWindow.For(n));
+        string text = card.Definition.Launch?.Invoke(ContextFor(card, e)) is { } plan ? plan.Describe(e) : Loc.Get("Agents_DetailsNoLaunch");
         if (card.Detection.Executable is { } exe)
         {
             text = Loc.Format("Agents_DetailsFoundAt", exe, text);
         }
-        return Dialogs.ShowTextAsync(Loc.Format("Agents_DetailsTitle", card.Name), Loc.Get("Agents_DetailsIntro"), text);
+        await Dialogs.ShowTextAsync(Loc.Format("Agents_DetailsTitle", card.Name), Loc.Get("Agents_DetailsIntro"), text);
     }
 
     // ---- The strip's fixes ----

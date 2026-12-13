@@ -25,9 +25,6 @@ public static class AgentCatalog
     /// <summary>The context the warning's fix sets.</summary>
     public const int SuggestedContext = 65_536;
 
-    /// <summary>The output limit written into configurations: 8,192, or a quarter of the context when smaller.</summary>
-    public static int OutputLimitFor(int context) => Math.Min(8_192, Math.Max(256, context / 4));
-
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
     private static string Json(JsonNode node) => node.ToJsonString(Indented).Replace("\r\n", "\n");
@@ -59,7 +56,7 @@ public static class AgentCatalog
         ["ANTHROPIC_DEFAULT_SONNET_MODEL"] = e.Model,
         ["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = e.Model,
         ["CLAUDE_CODE_SUBAGENT_MODEL"] = e.Model,
-        ["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = N(e.Context),
+        ["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = N(e.ContextWindow),
         ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = N(e.OutputLimit),
         ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1",
         ["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1",
@@ -118,7 +115,7 @@ public static class AgentCatalog
         "# Written by DirectLLM; Revert config in DirectLLM deletes it. Start Codex with: codex --profile directllm",
         $"model = \"{e.Model}\"",
         "model_provider = \"directllm\"",
-        $"model_context_window = {N(e.Context)}",
+        $"model_context_window = {N(e.ContextWindow)}",
         $"model_max_output_tokens = {N(e.OutputLimit)}",
         "",
         "[model_providers.directllm]",
@@ -148,7 +145,7 @@ public static class AgentCatalog
                 "-m", c.Endpoint.Model,
                 "-c", "model_provider='directllm'",
                 "-c", $"model_providers.directllm={{name='DirectLLM',base_url='{c.Endpoint.OpenAiBase}',wire_api='responses',env_key='DIRECTLLM_API_KEY'}}",
-                "-c", $"model_context_window={N(c.Endpoint.Context)}",
+                "-c", $"model_context_window={N(c.Endpoint.ContextWindow)}",
             ],
             Variables = new Dictionary<string, string> { ["DIRECTLLM_API_KEY"] = c.Endpoint.Key },
         },
@@ -171,7 +168,7 @@ public static class AgentCatalog
             {
                 ["name"] = "DirectLLM (local model)",
                 ["tool_call"] = e.Tools ?? true,
-                ["limit"] = new JsonObject { ["context"] = e.Context, ["output"] = e.OutputLimit },
+                ["limit"] = new JsonObject { ["context"] = e.ContextWindow, ["output"] = e.OutputLimit },
             },
         },
     };
@@ -252,7 +249,7 @@ public static class AgentCatalog
         {
             ["id"] = e.Model,
             ["name"] = "DirectLLM (local model)",
-            ["context_window"] = e.Context,
+            ["context_window"] = e.ContextWindow,
             ["default_max_tokens"] = e.OutputLimit,
         }),
     };
@@ -312,7 +309,7 @@ public static class AgentCatalog
         $"base_url = \"{e.OpenAiBase}\"",
         "api_backend = \"chat_completions\"",
         $"api_key = \"{e.Key}\"",
-        $"context_window = {N(e.Context)}",
+        $"context_window = {N(e.ContextWindow)}",
         $"max_completion_tokens = {N(e.OutputLimit)}");
 
     private static AgentDefinition Grok => new()
@@ -385,7 +382,7 @@ public static class AgentCatalog
         {
             ["name"] = e.Model,
             ["display_name"] = "DirectLLM (local model)",
-            ["max_tokens"] = e.Context,
+            ["max_tokens"] = e.ContextWindow,
             ["max_output_tokens"] = e.OutputLimit,
             ["capabilities"] = new JsonObject { ["tools"] = e.Tools ?? true, ["images"] = e.Images, ["parallel_tool_calls"] = false },
         }),
@@ -407,7 +404,7 @@ public static class AgentCatalog
             $"    model: {c.Endpoint.Model}",
             $"    apiBase: {c.Endpoint.OpenAiBase}",
             $"    apiKey: {c.Endpoint.Key}",
-            $"    contextLength: {N(c.Endpoint.Context)}",
+            $"    contextLength: {N(c.Endpoint.ContextWindow)}",
             "    capabilities: [tool_use]"),
             Loc.Get("Agent_Continue_HowToSelect")),
     };
@@ -425,7 +422,7 @@ public static class AgentCatalog
             $"Base URL:        {c.Endpoint.OpenAiBase}",
             $"API Key:         {c.Endpoint.Key}",
             $"Model ID:        {c.Endpoint.Model}",
-            $"Context Window:  {N(c.Endpoint.Context)}",
+            $"Context Window:  {N(c.Endpoint.ContextWindow)}",
             $"Max Output:      {N(c.Endpoint.OutputLimit)}"),
             Loc.Get("Agent_Cline_HowToSelect")),
     };
@@ -452,7 +449,7 @@ public static class AgentCatalog
                     ["url"] = c.Endpoint.OpenAiBase + "/chat/completions",
                     ["toolCalling"] = c.Endpoint.Tools ?? true,
                     ["vision"] = c.Endpoint.Images,
-                    ["maxInputTokens"] = c.Endpoint.Context - c.Endpoint.OutputLimit,
+                    ["maxInputTokens"] = c.Endpoint.InputLimit,
                     ["maxOutputTokens"] = c.Endpoint.OutputLimit,
                 }),
             })),
