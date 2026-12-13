@@ -274,6 +274,18 @@ public sealed class KvCache : IDisposable
     /// pass that failed part-way (it may have advanced some of them past <see cref="Length"/>).</summary>
     public void Truncate(int length)
     {
+        Length = SettledLength(length);
+        foreach (IKvLayer l in _layers)
+        {
+            l.Truncate(Length);
+        }
+        ShrinkToFit();
+    }
+
+    /// <summary>The length <see cref="Truncate"/>(<paramref name="length"/>) would keep: the longest length not above
+    /// it (and not above <see cref="Length"/>) that every layer can restore.</summary>
+    public int SettledLength(int length)
+    {
         int target = Math.Clamp(length, 0, Length);
         while (true)
         {
@@ -284,16 +296,10 @@ public sealed class KvCache : IDisposable
             }
             if (settled == target)
             {
-                break;
+                return target;
             }
             target = settled; // 0 is always restorable, so this ends
         }
-        Length = target;
-        foreach (IKvLayer l in _layers)
-        {
-            l.Truncate(Length);
-        }
-        ShrinkToFit();
     }
 
     /// <summary>True between <see cref="BeginSpeculation"/> and <see cref="EndSpeculation"/>.</summary>

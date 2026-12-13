@@ -195,6 +195,27 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         _count = Math.Clamp(length - _first, 0, _count);
     }
 
+    /// <summary>The session's cache was replaced by a saved state of <paramref name="length"/> positions: the MTP cache
+    /// holds <paramref name="state"/> (its rows past <paramref name="length"/> dropped; null or a state of another
+    /// shape: none) and no trunk feature is known, so the rows it lacks run on zero features (draft acceptance only).</summary>
+    public void Restore(KvCacheState? state, int length)
+    {
+        if (state is not null && state.Layers.Length == _kv.LayerCount)
+        {
+            _kv.Restore(state);
+            if (_kv.Length > length)
+            {
+                _kv.Truncate(length);
+            }
+        }
+        else
+        {
+            _kv.Clear();
+        }
+        _first = length;
+        _count = 0;
+    }
+
     public void Clear()
     {
         _kv.Clear();
