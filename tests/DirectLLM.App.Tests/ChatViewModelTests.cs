@@ -53,6 +53,54 @@ public class ChatViewModelTests
         Assert.Equal(42.5, shell.Settings.MeasuredSpeed.Values.Single(), 1);
     }
 
+    /// <summary>A reply that filled the context: a notice under it (kept with the conversation), "stopped: the
+    /// context is full" in its statistics, and the request log's row marked.</summary>
+    [Fact]
+    public async Task AReplyThatFillsTheContextShowsANotice()
+    {
+        using var dir = new TempDir();
+        var (chat, host, shell) = await Make(dir);
+        host.Script = [("A long", false), (" answer", false)];
+        host.FinalReply = new Hosting.Chat.ChatReply("A long answer", "", "length", new GenerationStats { FinishReason = FinishReason.Length })
+        {
+            ContextFull = true, ContextSize = 4096,
+        };
+        chat.Input = "Tell me everything.";
+        await chat.SendCommand.ExecuteAsync(null);
+
+        MessageViewModel answer = chat.Messages[1];
+        Assert.Equal("The reply stopped: the context is full (4096 tokens). Start a new conversation, or load the model with a larger context.", answer.Notice);
+        Assert.True(answer.HasNotice);
+        Assert.False(answer.HasError);
+        Assert.EndsWith("stopped: the context is full", answer.Stats);
+        Assert.Equal(answer.Notice, chat.Conversation.Messages[1].Notice);
+        RequestRow row = shell.Requests.Rows.First(r => r.Endpoint == "chat");
+        Assert.True(row.ContextFull);
+        Assert.False(row.Failed);
+        Assert.Equal("length (the context is full: 4096 tokens)", row.End);
+    }
+
+    /// <summary>A turn that fails part-way (the KV cache could not grow): the text so far stays, the error shows
+    /// under it, and the log's row is a failure.</summary>
+    [Fact]
+    public async Task ATurnThatFailsPartWayKeepsItsTextAndShowsTheError()
+    {
+        using var dir = new TempDir();
+        var (chat, host, shell) = await Make(dir);
+        host.Script = [("Half", false), (" an answer", false)];
+        host.FailTurn = new ContextOverflowException("The reply stopped after 2 tokens, with the conversation at 40 of 4096 tokens: The KV cache cannot grow.");
+        chat.Input = "Hi";
+        await chat.SendCommand.ExecuteAsync(null);
+
+        MessageViewModel answer = chat.Messages[1];
+        Assert.Equal("Half an answer", answer.Text);
+        Assert.StartsWith("The reply stopped after 2 tokens", answer.Error);
+        Assert.Null(answer.Notice);
+        RequestRow row = shell.Requests.Rows.First(r => r.Endpoint == "chat");
+        Assert.True(row.Failed);
+        Assert.StartsWith("The reply stopped after 2 tokens", row.ErrorMessage);
+    }
+
     [Fact]
     public async Task NoModelNoSend()
     {

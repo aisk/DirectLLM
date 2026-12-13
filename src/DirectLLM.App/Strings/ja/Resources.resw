@@ -670,6 +670,9 @@
   <data name="Chat_Stopped" xml:space="preserve">
     <value>停止しました</value>
   </data>
+  <data name="Chat_ContextFull" xml:space="preserve">
+    <value>コンテキストが一杯になったため、応答が止まりました（{0} トークン）。新しい会話を始めるか、より大きなコンテキストでモデルを読み込んでください。</value>
+  </data>
   <data name="Chat_Thinking" xml:space="preserve">
     <value>思考中…</value>
   </data>
@@ -1188,6 +1191,9 @@
   </data>
   <data name="Requests_ChatClient" xml:space="preserve">
     <value>チャット</value>
+  </data>
+  <data name="Requests_ContextFull" xml:space="preserve">
+    <value>{0}（コンテキストが一杯：{1} トークン）</value>
   </data>
   <data name="Requests_Done" xml:space="preserve">
     <value>完了</value>

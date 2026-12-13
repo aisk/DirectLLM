@@ -41,10 +41,18 @@ public sealed record RequestRow
     public double PrefillTokensPerSecond { get; init; }
     public TimeSpan Duration { get; init; }
     public string? FinishReason { get; init; }
+
+    /// <summary>The reply stopped because the conversation filled the context of <see cref="ContextSize"/> tokens.</summary>
+    public bool ContextFull { get; init; }
+    public int ContextSize { get; init; }
     public string? ErrorCode { get; init; }
     public string? ErrorMessage { get; init; }
 
     public bool Failed => ErrorCode is not null || Status >= 400;
+
+    /// <summary>How the request ended, for the log's last column: the error code, else the finish reason, with "the
+    /// context is full" for a length stop that filled the context.</summary>
+    public string? End => ErrorCode ?? (ContextFull ? Loc.Format("Requests_ContextFull", FinishReason, ContextSize) : FinishReason);
 }
 
 /// <summary>The requests the server ran and the chat's turns (docs/design-app.md 3.8, 6.7): the last
@@ -214,8 +222,9 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
         return id;
     }
 
-    /// <summary>A chat turn ended: with its statistics, or stopped (no stats), or failed with <paramref name="error"/>.</summary>
-    public void ChatFinished(long id, GenerationStats? stats, string? error = null, bool stopped = false)
+    /// <summary>A chat turn ended: with its statistics, or stopped (no stats), or failed with <paramref name="error"/>;
+    /// <paramref name="contextFull"/> is the context size when the reply stopped because it filled it (0: it did not).</summary>
+    public void ChatFinished(long id, GenerationStats? stats, string? error = null, bool stopped = false, int contextFull = 0)
     {
         lock (_lock)
         {
@@ -227,6 +236,7 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
             {
                 Id = id, Status = error is null ? 200 : 500, ErrorCode = error is null ? null : "error", ErrorMessage = error,
                 FinishReason = stopped ? "stopped" : stats?.FinishReason?.ToString().ToLowerInvariant(), Stats = stats,
+                ContextFull = contextFull > 0 && !stopped && error is null, ContextSize = contextFull,
                 Duration = clock.Now - row.Time,
             });
         }
@@ -249,6 +259,8 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
             PrefillTokensPerSecond = s?.PrefillTokensPerSecond ?? 0,
             Duration = record.Duration,
             FinishReason = record.FinishReason,
+            ContextFull = record.ContextFull,
+            ContextSize = record.ContextSize,
             ErrorCode = record.ErrorCode,
             ErrorMessage = record.ErrorMessage,
         };
@@ -299,7 +311,9 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
                 PrefixText(r), r.OutputTokens.ToString(CultureInfo.InvariantCulture),
                 r.DecodeTokensPerSecond.ToString("F1", CultureInfo.InvariantCulture),
                 r.Duration.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture),
-                r.ErrorCode is { } code ? $"{code}: {r.ErrorMessage}" : r.FinishReason ?? ""));
+                r.ErrorCode is { } code ? $"{code}: {r.ErrorMessage}"
+                : r.ContextFull ? $"{r.FinishReason} (the context is full: {r.ContextSize} tokens)"
+                : r.FinishReason ?? ""));
         }
         return string.Join(Environment.NewLine, lines) + Environment.NewLine;
     }
@@ -322,7 +336,7 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
         [
             ("claude-cli/2.1.346 (external, cli)", "/v1/messages", 200, 18_412, 17_934, 412, 9.8, "tool_use", null, null),
             ("claude-cli/2.1.346 (external, cli)", "/v1/messages", 400, 66_120, 0, 0, 0.4, null, "context_length_exceeded",
-                "The prompt is longer than the context (66120 tokens, context 65536)"),
+                "This model's maximum context length is 65536 tokens. However, the prompt has 66120 tokens and at least 1024 must be left for the reply, so the prompt may have at most 64512 tokens. Please reduce the length of the messages."),
             ("codex_cli_rs/0.174.0", "/v1/responses", 200, 12_805, 12_610, 236, 5.6, "tool_calls", null, null),
             ("opencode/2.4.3", "/v1/chat/completions", 200, 9_877, 9_200, 1_024, 22.1, "stop", null, null),
             ("claude-cli/2.1.346 (external, cli)", "/v1/messages/count_tokens", 200, 0, 0, 0, 0.1, null, null, null),

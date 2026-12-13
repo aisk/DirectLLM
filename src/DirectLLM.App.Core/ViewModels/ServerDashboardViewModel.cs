@@ -57,7 +57,7 @@ public sealed class RequestRowViewModel(RequestRow row)
             {
                 parts.Add(string.Create(CultureInfo.InvariantCulture, $"{Row.Duration.TotalSeconds:F1} s"));
             }
-            if ((Row.ErrorCode ?? Row.FinishReason) is { } end)
+            if (Row.End is { } end)
             {
                 parts.Add(end);
             }

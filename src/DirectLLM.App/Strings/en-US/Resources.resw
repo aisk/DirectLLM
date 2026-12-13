@@ -737,6 +737,10 @@ The command: {1}</value>
     <value>stopped</value>
     <comment>Shown where an answer&apos;s statistics go when it was stopped before finishing.</comment>
   </data>
+  <data name="Chat_ContextFull" xml:space="preserve">
+    <value>The reply stopped: the context is full ({0} tokens). Start a new conversation, or load the model with a larger context.</value>
+    <comment>Shown under an answer that stopped because the conversation filled the model&apos;s context. {0}: the context size in tokens.</comment>
+  </data>
   <data name="Chat_Thinking" xml:space="preserve">
     <value>Thinking…</value>
   </data>
@@ -1293,6 +1297,10 @@ Result:
   <data name="Requests_ChatClient" xml:space="preserve">
     <value>Chat</value>
     <comment>The client name of the app&apos;s own chat in the request log.</comment>
+  </data>
+  <data name="Requests_ContextFull" xml:space="preserve">
+    <value>{0} (the context is full: {1} tokens)</value>
+    <comment>The request log&apos;s end column for a reply that stopped because it filled the context. {0}: the finish reason (length), {1}: the context size in tokens.</comment>
   </data>
   <data name="Requests_Done" xml:space="preserve">
     <value>done</value>

@@ -670,6 +670,9 @@
   <data name="Chat_Stopped" xml:space="preserve">
     <value>已停止</value>
   </data>
+  <data name="Chat_ContextFull" xml:space="preserve">
+    <value>回覆已停止：上下文已滿（{0} 個 token）。請開始新對話，或以更大的上下文載入模型。</value>
+  </data>
   <data name="Chat_Thinking" xml:space="preserve">
     <value>正在思考…</value>
   </data>
@@ -1188,6 +1191,9 @@
   </data>
   <data name="Requests_ChatClient" xml:space="preserve">
     <value>聊天</value>
+  </data>
+  <data name="Requests_ContextFull" xml:space="preserve">
+    <value>{0}（上下文已滿：{1} 個 token）</value>
   </data>
   <data name="Requests_Done" xml:space="preserve">
     <value>完成</value>

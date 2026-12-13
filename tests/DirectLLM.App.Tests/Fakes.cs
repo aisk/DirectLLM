@@ -194,7 +194,8 @@ internal sealed class FakeEngineHost : IEngineHost
         {
             throw FailTurn;
         }
-        yield return new ChatEvent.Finished(new GenerationStats { GeneratedTokens = n, DecodeEvals = n, DecodeSeconds = n / 42.5, FinishReason = FinishReason.Stop }, stopped)
+        yield return new ChatEvent.Finished(new GenerationStats { GeneratedTokens = n, DecodeEvals = n, DecodeSeconds = n / 42.5,
+            FinishReason = FinalReply?.FinishReason == "length" ? FinishReason.Length : FinishReason.Stop }, stopped)
         {
             Reply = FinalReply, ToolTurns = ToolStep?.Turns ?? [],
         };
