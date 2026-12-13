@@ -64,8 +64,8 @@ internal static class CtxBenchCommand
             var rows = new JsonArray();
             if (!asJson)
             {
-                Console.WriteLine("| Context | Segment | Prefill tok/s (segment) | Prefill tok/s (all) | Decode tok/s | Est. tok/s | Est. at measured hits | Decoded | Expert hits (est.) |");
-                Console.WriteLine("|---|---|---|---|---|---|---|---|---|");
+                Console.WriteLine("| Context | Segment | Prefill tok/s (segment) | Prefill tok/s (all) | Est. prefill (segment / all) | Decode tok/s | Est. tok/s | Est. at measured hits | Decoded | Expert hits (est.) |");
+                Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|");
             }
             foreach (int point in fill)
             {
@@ -111,6 +111,10 @@ internal static class CtxBenchCommand
                     ? null : engine.Placement.Estimator?.At(point + decoded / 2, measuredHit);
                 prefillTotal += s.PrefillSeconds;
                 prefillTokens += s.PromptTokens - s.ReusedTokens;
+                // The plan's prefill estimate of the segment (from where it started) and of the whole prompt from 0.
+                int seg = s.PromptTokens - s.ReusedTokens;
+                double? estPrefill = engine.Placement?.EstimatedPrefillTokensPerSecond(seg, point - seg);
+                double? estPrefillAll = engine.Placement?.EstimatedPrefillTokensPerSecond(point, 0);
                 string hits = s.DecodeExperts is { } e && e.Hits + e.Misses > 0
                     ? string.Create(CultureInfo.InvariantCulture, $"{e.HitRate:P1}")
                     : "-";
@@ -124,6 +128,8 @@ internal static class CtxBenchCommand
                         ["prefillSeconds"] = s.PrefillSeconds,
                         ["prefillTokensPerSecond"] = s.PrefillTokensPerSecond,
                         ["prefillAllTokensPerSecond"] = prefillTokens / prefillTotal,
+                        ["estimatedPrefillTokensPerSecond"] = estPrefill,
+                        ["estimatedPrefillAllTokensPerSecond"] = estPrefillAll,
                         ["decodeTokens"] = decoded,
                         ["decodeSeconds"] = s.DecodeSeconds,
                         ["decodeTokensPerSecond"] = s.DecodeTokensPerSecond,
@@ -137,7 +143,7 @@ internal static class CtxBenchCommand
                 else
                 {
                     Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                        $"| {Fmt(point)} | {s.PromptTokens - s.ReusedTokens} | {s.PrefillTokensPerSecond:F0} | {prefillTokens / prefillTotal:F0} | {s.DecodeTokensPerSecond:F1} | {F1(estimate)} | {F1(estimateAtHit)} | {decoded} | {hits}{(engine.Placement is { ExpertMode: ExpertMode.Cache } pl ? $" ({pl.EstimatedHitRate:P1})" : "")}{(s.DecodeExperts is { Syncs: > 0 } z ? $", CPU layers {z.CpuLayerRate:P0}" : "")} |"));
+                        $"| {Fmt(point)} | {s.PromptTokens - s.ReusedTokens} | {s.PrefillTokensPerSecond:F0} | {prefillTokens / prefillTotal:F0} | {F0(estPrefill)} / {F0(estPrefillAll)} | {s.DecodeTokensPerSecond:F1} | {F1(estimate)} | {F1(estimateAtHit)} | {decoded} | {hits}{(engine.Placement is { ExpertMode: ExpertMode.Cache } pl ? $" ({pl.EstimatedHitRate:P1})" : "")}{(s.DecodeExperts is { Syncs: > 0 } z ? $", CPU layers {z.CpuLayerRate:P0}" : "")} |"));
                 }
                 if (CpuProfiler.Enabled)
                 {
@@ -165,6 +171,7 @@ internal static class CtxBenchCommand
     }
 
     private static string F1(double? v) => v is { } x ? x.ToString("F1", CultureInfo.InvariantCulture) : "-";
+    private static string F0(double? v) => v is { } x && x > 0 ? x.ToString("F0", CultureInfo.InvariantCulture) : "-";
 
     private static string Fmt(int tokens) =>
         tokens % 1024 == 0 ? $"{tokens / 1024}K" : tokens.ToString(CultureInfo.InvariantCulture);
