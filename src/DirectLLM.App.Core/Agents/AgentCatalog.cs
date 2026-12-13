@@ -46,7 +46,10 @@ public static class AgentCatalog
     // ---- Claude Code ----
 
     /// <summary>The variables a Claude Code launch sets (11.2). The base URL and the token are always set together:
-    /// the base URL alone would send the saved claude.ai sign-in's token to the local server.</summary>
+    /// the base URL alone would send the saved claude.ai sign-in's token to the local server. Claude Code's own
+    /// background requests (the session title, the auto-mode classifier) are left on: the prefix cache restores the
+    /// main conversation after them, and the server does not think on a request without a <c>thinking</c>
+    /// field.</summary>
     public static IReadOnlyDictionary<string, string> ClaudeVariables(AgentEndpoint e) => new Dictionary<string, string>
     {
         ["ANTHROPIC_BASE_URL"] = e.AnthropicBase,
@@ -58,9 +61,7 @@ public static class AgentCatalog
         ["CLAUDE_CODE_SUBAGENT_MODEL"] = e.Model,
         ["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = N(e.ContextWindow),
         ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = N(e.OutputLimit),
-        ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1",
         ["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1",
-        ["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] = "1",
         ["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "0",
     };
 
@@ -111,13 +112,14 @@ public static class AgentCatalog
     public static string CodexProfileFile(IAgentEnvironment env) => Path.Combine(Home(env, "CODEX_HOME", ".codex"), "directllm.config.toml");
 
     /// <summary>The Codex profile file: the provider, the model and its context. The key is in the file, because a
-    /// Codex started outside the app's terminal has no variable of ours.</summary>
+    /// Codex started outside the app's terminal has no variable of ours. <c>model_context_window</c> is a total
+    /// window: Codex 0.174 compacts at nine tenths of it and stops a turn at 95%. Codex has no output-limit key (it
+    /// sends no <c>max_output_tokens</c>), so none is written.</summary>
     public static string CodexProfile(AgentEndpoint e) => string.Join("\n",
         "# Written by DirectLLM; Revert config in DirectLLM deletes it. Start Codex with: codex --profile directllm",
         $"model = \"{e.Model}\"",
         "model_provider = \"directllm\"",
         $"model_context_window = {N(e.ContextWindow)}",
-        $"model_max_output_tokens = {N(e.OutputLimit)}",
         "",
         "[model_providers.directllm]",
         "name = \"DirectLLM\"",
@@ -199,7 +201,10 @@ public static class AgentCatalog
         Notes = [Loc.Get("Agent_Note_SharedModel")],
         // OPENCODE_CONFIG_CONTENT is merged over the user's configuration for that process (phase 0: 2.4.3 takes the
         // v1 provider schema there). --standalone keeps opencode 2 from handing the run to its background service,
-        // which does not see the variable. Session titles are off: each is a background model call.
+        // which does not see the variable. Session titles are off, not to save the traffic (the prefix cache restores
+        // the main conversation after any side request) but because opencode 2.4.3's title request carries neither an
+        // output limit nor a reasoning effort, so a thinking model thinks about it for thousands of tokens (5,265 on
+        // Qwen3.5-0.8B, 64 to 294 s on Qwen3.5-9B) while the first main request waits behind it.
         Launch = c => new LaunchPlan
         {
             Command = "opencode",

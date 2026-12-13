@@ -8,7 +8,7 @@
   runs the agent in a scratch folder with an isolated configuration: its settings, state and credentials live under
   the probe's output folder, so the user's own agent configuration is neither read nor written. Variables of the
   calling shell that would steer an agent (ANTHROPIC_*, CLAUDE*, OPENAI_*, CODEX_*, OPENCODE_*, CRUSH_*) are removed
-  from the agent's environment. Claude Code gets a dummy token and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1.
+  from the agent's environment. Claude Code gets a dummy token and the launch's variables (its background requests stay on, as in the app's launch).
 
   Output folder: work\ (the agent's working folder), dump\ (request bodies and requests.log), home\ (the agent's
   isolated configuration), agent.out.txt / agent.err.txt, server.err.txt.
@@ -78,7 +78,6 @@ switch ($Agent) {
             CLAUDE_CODE_SUBAGENT_MODEL = $alias
             CLAUDE_CODE_MAX_CONTEXT_TOKENS = "$Ctx"
             CLAUDE_CODE_MAX_OUTPUT_TOKENS = '8192'
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
             CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = '1'
             CLAUDE_CODE_ATTRIBUTION_HEADER = '0'
         }
