@@ -254,12 +254,6 @@
   <data name="Agents_Json_TopLevel" xml:space="preserve">
     <value>ファイルの最上位が JSON オブジェクトではありません。</value>
   </data>
-  <data name="Agents_LargerContextButton.Content" xml:space="preserve">
-    <value>64K コンテキストを使用</value>
-  </data>
-  <data name="Agents_LargerContextButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>コーディング エージェントは長いプロンプトを送ります（32K 以上）</value>
-  </data>
   <data name="Agents_LaunchAnyway" xml:space="preserve">
     <value>起動する</value>
   </data>
@@ -1354,9 +1348,6 @@
   <data name="Server_Unload.Content" xml:space="preserve">
     <value>解放</value>
   </data>
-  <data name="Server_UseLargerContext.Content" xml:space="preserve">
-    <value>64K を使用</value>
-  </data>
   <data name="Sessions_DeleteButton" xml:space="preserve">
     <value>削除</value>
   </data>
@@ -1431,9 +1422,6 @@
   </data>
   <data name="Settings_ContextBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>コンテキスト サイズ</value>
-  </data>
-  <data name="Settings_ContextHint.Text" xml:space="preserve">
-    <value>auto、max、またはトークン数（8192、32K）</value>
   </data>
   <data name="Settings_ContextLabel.Text" xml:space="preserve">
     <value>コンテキスト サイズ</value>
@@ -1986,5 +1974,80 @@
   </data>
   <data name="Tray_Unload" xml:space="preserve">
     <value>モデルを解放</value>
+  </data>
+  <data name="Settings_ContextAutomatic" xml:space="preserve">
+    <value>自動</value>
+  </data>
+  <data name="Settings_ContextAgents" xml:space="preserve">
+    <value>コード エージェント向け（長いコンテキスト、遅くなる場合あり）</value>
+  </data>
+  <data name="Settings_ContextChat" xml:space="preserve">
+    <value>チャット向け（最速）</value>
+  </data>
+  <data name="Settings_ContextMax" xml:space="preserve">
+    <value>最大（モデルの学習時の長さ）</value>
+  </data>
+  <data name="Settings_ContextCustom" xml:space="preserve">
+    <value>カスタム</value>
+  </data>
+  <data name="Settings_ContextModeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>コンテキスト サイズ</value>
+  </data>
+  <data name="Settings_ContextHint.Text" xml:space="preserve">
+    <value>自動：サーバーがオンのときはコード エージェント向け、それ以外はチャット向け。カスタム：auto、max、auto:64K、またはトークン数（8192、32K）</value>
+  </data>
+  <data name="Dashboard_AgentsSlow" xml:space="preserve">
+    <value>コード エージェントには遅めです：コンテキストが満杯のとき推定 {0} tok/s。</value>
+  </data>
+  <data name="Dashboard_AgentsShort" xml:space="preserve">
+    <value>ここではコード エージェントのコンテキストは {0}K だけです。Claude Code 自身のプロンプトは 20.5K あります。</value>
+  </data>
+  <data name="Dashboard_AgentsUnfit" xml:space="preserve">
+    <value>このモデルはこの PC ではコード エージェントに使えません。</value>
+  </data>
+  <data name="Server_ReloadForAgents.Content" xml:space="preserve">
+    <value>エージェント向けに再読み込み</value>
+  </data>
+  <data name="Server_ModelsForAgents.Content" xml:space="preserve">
+    <value>エージェント向けのモデル…</value>
+  </data>
+  <data name="Agents_ReloadForAgentsButton.Content" xml:space="preserve">
+    <value>エージェント向けに再読み込み</value>
+  </data>
+  <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>コード エージェント向けの長いコンテキストでモデルを読み込みます（収まる場合は 64K）</value>
+  </data>
+  <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
+    <value>エージェント向けのモデル…</value>
+  </data>
+  <data name="Agents_Room" xml:space="preserve">
+    <value>自身のプロンプト {1}K の後に、約 {0}K トークンの会話の余地</value>
+  </data>
+  <data name="Agents_WindowTooSmall" xml:space="preserve">
+    <value>コンテキスト（{0} トークン）が {1} 自身の {2}K のプロンプトに足りません</value>
+  </data>
+  <data name="Plan_LabelAgents" xml:space="preserve">
+    <value>エージェント向け</value>
+  </data>
+  <data name="Plan_Agents" xml:space="preserve">
+    <value>コンテキスト {0}、出力 {1} · コンテキスト満杯時に推定 {2} tok/s · 20K の最初のリクエストは約 {3} 秒</value>
+  </data>
+  <data name="Plan_AgentsWindow" xml:space="preserve">
+    <value>コンテキスト {0}、出力 {1}</value>
+  </data>
+  <data name="Plan_AgentsHint" xml:space="preserve">
+    <value>コンテキスト {0}、出力 {1}。コンテキストを「コード エージェント向け」にすると {2} トークン（半分埋まった時に推定 {3} tok/s）</value>
+  </data>
+  <data name="Plan_AgentsGaveUp" xml:space="preserve">
+    <value>このコンテキストのために最初のトークンから払う代償：{0}</value>
+  </data>
+  <data name="Plan_AgentsSlow" xml:space="preserve">
+    <value>エージェントには遅め：{0}</value>
+  </data>
+  <data name="Plan_AgentsShort" xml:space="preserve">
+    <value>短め：この PC では {0}K。Claude Code 自身のプロンプトは 20.5K あります</value>
+  </data>
+  <data name="Plan_AgentsUnfit" xml:space="preserve">
+    <value>このモデルはこの PC ではコード エージェントに使えません</value>
   </data>
 </root>

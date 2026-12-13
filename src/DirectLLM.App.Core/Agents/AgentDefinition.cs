@@ -64,6 +64,11 @@ public sealed record AgentDefinition
     /// <summary>Prefixes of the <c>User-Agent</c> its requests carry (the request log's client column).</summary>
     public IReadOnlyList<string> UserAgents { get; init; } = [];
 
+    /// <summary>The tokens of the agent's own first request (system prompt and tool definitions, Qwen3.5 tokenizer,
+    /// recorded by tools/agent-probe.ps1: docs/design-app.md 12), or null when not recorded. The card shows the
+    /// conversation room the window leaves after it.</summary>
+    public int? BasePromptTokens { get; init; }
+
     /// <summary>The agent needs a model that calls tools.</summary>
     public bool NeedsTools { get; init; } = true;
 

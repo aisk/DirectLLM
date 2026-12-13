@@ -84,8 +84,30 @@ public sealed partial class AgentCardViewModel : ObservableObject
     public bool NeedsRestart => _owner.IsStale(Id);
     public bool ShowInstall => IsSupported && !IsInstalled && !IsDetecting && Definition.Url is not null;
 
-    public string NotesText => string.Join("\n", Definition.Notes.Concat(
+    public string NotesText => string.Join("\n", (RoomText is { } room ? [room] : Array.Empty<string>()).Concat(Definition.Notes).Concat(
         Definition.NeedsTools && _owner.TakesTools == false ? [Loc.Get("Agents_NeedsTools")] : []));
+
+    /// <summary>The conversation the window leaves after the agent's own prompt ("About 33K tokens of conversation
+    /// after its own 20.5K prompt"), or the warning that the window is smaller than that prompt; null when the window
+    /// or the prompt is not known (docs/design-agent-context.md 7.3).</summary>
+    public string? RoomText
+    {
+        get
+        {
+            if (!IsSupported || Definition.BasePromptTokens is not { } own || _owner.Window is not { } w)
+            {
+                return null;
+            }
+            string ownK = (own / 1000.0).ToString("0.#", CultureInfo.CurrentCulture);
+            int room = w.Input - own;
+            return room < AgentRoomMinimum
+                ? Loc.Format("Agents_WindowTooSmall", w.Advertised, Name, ownK)
+                : Loc.Format("Agents_Room", (room / 1000).ToString(CultureInfo.CurrentCulture), ownK);
+        }
+    }
+
+    /// <summary>The least conversation room that counts as room (below it the card warns).</summary>
+    internal const int AgentRoomMinimum = 2048;
 
     public bool HasNotes => NotesText.Length > 0;
 
@@ -282,6 +304,9 @@ public sealed partial class AgentsViewModel : ObservableObject
     public bool ServerOff => !_server.IsRunning;
     public bool NoModel => !_server.Shell.HasModel;
     public bool ContextLow => _dashboard.HasContextWarning;
+
+    /// <summary>Reload for agents is offered (a chat goal with a short context).</summary>
+    public bool CanReloadForAgents => _dashboard.CanReloadForAgents;
     public bool NoTools => _dashboard.TakesTools == false;
     public bool HasStripWarning => ServerOff || NoModel || ContextLow || NoTools;
 
@@ -379,6 +404,7 @@ public sealed partial class AgentsViewModel : ObservableObject
         OnPropertyChanged(nameof(ServerOff));
         OnPropertyChanged(nameof(NoModel));
         OnPropertyChanged(nameof(ContextLow));
+        OnPropertyChanged(nameof(CanReloadForAgents));
         OnPropertyChanged(nameof(NoTools));
         OnPropertyChanged(nameof(HasStripWarning));
         OnPropertyChanged(nameof(TakesTools));
@@ -782,7 +808,7 @@ public sealed partial class AgentsViewModel : ObservableObject
     private Task StartServerAsync() => _server.StartAsync();
 
     [RelayCommand]
-    private Task UseLargerContextAsync() => _dashboard.UseLargerContextAsync();
+    private Task ReloadForAgentsAsync() => _dashboard.ReloadForAgentsAsync();
 
     [RelayCommand]
     private void ChangeModel() => NavigateRequested?.Invoke(AppPage.Models);

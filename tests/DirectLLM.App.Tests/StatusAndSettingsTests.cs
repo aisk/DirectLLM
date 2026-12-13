@@ -195,6 +195,40 @@ public class SettingsViewModelTests
         Assert.Equal(SpeculativeMode.Off, options.Speculative.Mode);
     }
 
+    /// <summary>The Context choice (docs/design-agent-context.md 7.1): Automatic is unset, the others store their
+    /// goal, and a stored value shows as its choice (an existing explicit auto is For chat).</summary>
+    [Fact]
+    public async Task TheContextChoiceStoresItsGoal()
+    {
+        using var dir = new TempDir();
+        var (settings, _, _, _, _, _, store) = Make(dir);
+        Assert.Equal(SettingsViewModel.ContextAutomatic, settings.ContextModeIndex);
+        Assert.False(settings.IsContextCustom);
+        foreach ((int mode, string? stored) in new (int, string?)[]
+                 {
+                     (SettingsViewModel.ContextAgents, "auto:64K"), (SettingsViewModel.ContextChat, "auto"),
+                     (SettingsViewModel.ContextMax, "max"), (SettingsViewModel.ContextAutomatic, null),
+                 })
+        {
+            settings.ContextModeIndex = mode;
+            await settings.SaveCommand.ExecuteAsync(null);
+            Assert.Null(settings.Error);
+            Assert.Equal(stored, store.Load().Load.Context);
+            Assert.Equal(mode, settings.ContextModeIndex);
+        }
+        settings.Context = "48k";
+        Assert.True(settings.IsContextCustom);
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.Equal("49152", store.Load().Load.Context);
+        settings.Context = "auto:48K";
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.Equal("auto:48K", store.Load().Load.Context);
+        Assert.Equal((SettingsViewModel.ContextCustom, "auto:48K"), SettingsViewModel.ContextModeOf("auto:48K"));
+        Assert.Equal((SettingsViewModel.ContextAgents, ""), SettingsViewModel.ContextModeOf("auto:65536"));
+        Assert.Equal((SettingsViewModel.ContextChat, ""), SettingsViewModel.ContextModeOf("auto"));
+        Assert.Equal((SettingsViewModel.ContextAutomatic, ""), SettingsViewModel.ContextModeOf(null));
+    }
+
     [Fact]
     public async Task TheHostLoadsWithTheSavedOptions()
     {

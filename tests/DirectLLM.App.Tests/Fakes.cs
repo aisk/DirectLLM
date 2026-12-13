@@ -57,8 +57,21 @@ internal sealed class FakeEngineHost : IEngineHost
 
     /// <summary>The options' fixed context (the settings' or a promise's), clamped to <see cref="TrainedContext"/>, or
     /// null for a goal.</summary>
-    public int? FixedContext(string path) =>
-        OptionsFor?.Invoke(path).Context.Value is { } n ? Math.Min(n, TrainedContext) : null;
+    public int? FixedContext(string path) => OptionsFor?.Invoke(path).Context switch
+    {
+        { Value: { } n } => Math.Min(n, TrainedContext),
+        { Target: not null } when AgentContext is { } c => Math.Min(c, TrainedContext),
+        _ => null,
+    };
+
+    /// <summary>What an agent goal (<c>auto:N</c>) gives before the trained-length clamp; null: <see cref="Plan"/>'s
+    /// context, as for any goal.</summary>
+    public int? AgentContext { get; set; }
+
+    /// <summary>The agent fit of a plan or load with an agent goal (<c>auto:N</c>); null for other goals.</summary>
+    public AgentFit AgentGoalFit { get; set; } = AgentFit.Ok;
+
+    private AgentFit? FitFor(string path) => OptionsFor?.Invoke(path).Context.Target is not null ? AgentGoalFit : null;
 
     public void Raise() => Changed?.Invoke();
 
@@ -124,6 +137,7 @@ internal sealed class FakeEngineHost : IEngineHost
         {
             Model = "Fake", ContextSize = FixedContext(ModelPath) ?? LoadContext, LoadTime = TimeSpan.FromSeconds(1.5), Placement = "GPU 28/28 layers",
             Where = "gpu: 28/28 layers on Fake GPU", Memory = "VRAM 0.8 GiB, RAM 0.8 GiB",
+            AgentFit = FitFor(ModelPath), FullTokensPerSecond = 30,
         };
         Raise();
         return Task.CompletedTask;
@@ -145,7 +159,7 @@ internal sealed class FakeEngineHost : IEngineHost
             await gate.Task;
         }
         return Plan is null ? throw new InvalidDataException("not a GGUF file")
-            : FixedContext(path) is { } n ? Plan with { ContextSize = n } : Plan;
+            : FixedContext(path) is { } n ? Plan with { ContextSize = n, AgentFit = FitFor(path) } : Plan;
     }
 
     public async IAsyncEnumerable<ChatEvent> ChatAsync(ChatTurnRequest request, [EnumeratorCancellation] CancellationToken ct = default)

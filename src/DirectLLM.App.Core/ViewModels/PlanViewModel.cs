@@ -1,6 +1,8 @@
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using DirectLLM.App.Localization;
 using DirectLLM.Hosting;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.App.ViewModels;
 
@@ -38,6 +40,48 @@ public sealed partial class PlanViewModel : ObservableObject
     public string Ram => Summary?.Ram ?? "";
     public string Context => Summary is { } s ? Loc.Format("Plan_ContextTokens", s.ContextSize) : "";
     public string Speed => Summary?.Speed ?? "";
+
+    /// <summary>The For agents row (docs/design-agent-context.md 7.4): the window agents are told and, for an agent
+    /// goal, the full-context speed and cold start, what the plan gave up, or why agents are short.</summary>
+    public string Agents
+    {
+        get
+        {
+            if (Summary is not { } s)
+            {
+                return "";
+            }
+            AgentWindow w = s.Window;
+            var lines = new List<string>();
+            switch (s.AgentFit)
+            {
+                case AgentFit.Short:
+                    lines.Add(Loc.Format("Plan_AgentsShort", s.ContextSize / 1024));
+                    break;
+                case AgentFit.Unfit:
+                    lines.Add(Loc.Get("Plan_AgentsUnfit"));
+                    break;
+                case not null:
+                    lines.Add(Loc.Format("Plan_Agents", w.Advertised, w.Output, Models.Recommender.Speed(s.FullTokensPerSecond),
+                        Math.Round(s.ColdTurnSeconds).ToString(CultureInfo.CurrentCulture)));
+                    if (s.AgentNote is { } paid)
+                    {
+                        lines.Add(Loc.Format("Plan_AgentsGaveUp", paid));
+                    }
+                    if (s.AgentWarnings.Count > 0)
+                    {
+                        lines.Add(Loc.Format("Plan_AgentsSlow", string.Join("; ", s.AgentWarnings)));
+                    }
+                    break;
+                default:
+                    lines.Add(s.AgentAlternative is { } alt
+                        ? Loc.Format("Plan_AgentsHint", w.Advertised, w.Output, alt.Context, Models.Recommender.Speed(alt.TokensPerSecond))
+                        : Loc.Format("Plan_AgentsWindow", w.Advertised, w.Output));
+                    break;
+            }
+            return string.Join("\n", lines);
+        }
+    }
 
     /// <summary>The planner's notes and the ones the dialog adds (larger than free RAM, not calibrated).</summary>
     public IReadOnlyList<string> Notes => Summary is not { } s ? [] :

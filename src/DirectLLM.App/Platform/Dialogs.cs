@@ -198,6 +198,7 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
                 (Loc.Get("Plan_LabelModel"), plan.Model), (Loc.Get("Plan_LabelDevice"), plan.Device),
                 (Loc.Get("Plan_LabelPlacement"), plan.Placement), ("VRAM", plan.Vram), ("RAM", plan.Ram),
                 (Loc.Get("Plan_LabelContext"), plan.Context), (Loc.Get("Plan_LabelSpeed"), plan.Speed),
+                (Loc.Get("Plan_LabelAgents"), plan.Agents),
             ];
             for (int i = 0; i < items.Length; i++)
             {

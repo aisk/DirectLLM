@@ -294,20 +294,23 @@ public class ServerPageTests
         Assert.True(s.Dashboard.HasContextWarning);
         Assert.Contains("ctx 4096", s.Dashboard.ModelDetail);
 
-        // Use 64K: the plan dialog with the larger context; Use saves it and reloads the loaded model.
+        // Reload for agents: the plan dialog with the agent goal; Use saves it and reloads the loaded model.
+        Assert.True(s.Dashboard.CanReloadForAgents);
         s.Host.Plan = new PlanSummary
         {
             ModelId = "m", ModelLine = "", InventoryLine = "", HardwareLine = "", Device = "", Placement = "", Vram = "", Ram = "",
             ContextSize = 65536, EstimatedTokensPerSecond = 100, EstimatedCpuTokensPerSecond = 10, Calibrated = true, PlanText = "",
         };
         s.Dialogs.PlanChoice = PlanChoice.Cancel;
-        await s.Dashboard.UseLargerContextCommand.ExecuteAsync(null);
-        Assert.NotEqual("65536", s.Shell.Settings.Load.Context);
+        await s.Dashboard.ReloadForAgentsCommand.ExecuteAsync(null);
+        Assert.Null(s.Shell.Settings.Load.Context); // Automatic, as before
         s.Dialogs.PlanChoice = PlanChoice.Use;
-        await s.Dashboard.UseLargerContextCommand.ExecuteAsync(null);
-        Assert.Equal("65536", s.Shell.Settings.Load.Context);
+        await s.Dashboard.ReloadForAgentsCommand.ExecuteAsync(null);
+        Assert.Equal("auto:64K", s.Shell.Settings.Load.Context); // the server is off: Automatic would load for chat
         Assert.Equal(2, s.Host.Loads);
         Assert.Equal(s.Host.Loaded!.ContextSize, s.Dashboard.Context); // the reload's context, not the number asked for
+        Assert.Equal(AgentFit.Ok, s.Dashboard.Fit);
+        Assert.False(s.Dashboard.HasContextWarning);
     }
 
     [Fact]
@@ -671,14 +674,86 @@ public class ServerPageTests
         Assert.Contains("was told a window of 30720 tokens; the model now gives agents 15360", a.Agents.StaleText);
     }
 
+    /// <summary>Automatic context (unset) aims at agents while the server is on (docs/design-agent-context.md 7.1):
+    /// the host's options carry auto:64K, and the plan is taken again when the server starts or stops.</summary>
     [Fact]
-    public async Task F3_UseLargerContextShowsWhatThePlanGivesNotWhatWasAsked()
+    public async Task AutomaticContextFollowsTheServerSwitch()
+    {
+        using var a = new AgentsSetup(planned: null);
+        a.S.Host.Plan = PlanWith(8192); // what plain auto gives
+        a.S.Host.TrainedContext = 40_960;
+        a.S.Host.AgentContext = 65_536;
+        await a.S.Shell.UseAsync(a.S.Dir.File("Qwen3-8B-Q4_K_M.gguf"));
+        a.S.Shell.Refresh();
+        Assert.Null(a.S.Shell.Settings.Load.Context);
+        Assert.False(a.S.Shell.AutomaticForAgents);
+        Assert.True(a.S.Host.OptionsFor!("m.gguf").Context is { IsAuto: true, Target: null });
+        Assert.Equal(8192, a.S.Dashboard.Context);
+        Assert.Null(a.S.Dashboard.Fit);
+        Assert.True(a.S.Dashboard.CanReloadForAgents);
+
+        await a.S.ServerView.StartCommand.ExecuteAsync(null);
+        Assert.True(a.S.Server.IsRunning);
+        Assert.True(a.S.Shell.AutomaticForAgents);
+        Assert.Equal(65536, a.S.Host.OptionsFor("m.gguf").Context.Target);
+        Assert.Equal(40_960, a.S.Dashboard.Context); // planned again with the agent goal
+        Assert.Equal(AgentFit.Ok, a.S.Dashboard.Fit);
+        Assert.False(a.S.Dashboard.HasContextWarning);
+        Assert.Null(a.S.Shell.Settings.Load.Context); // still Automatic
+
+        // An explicit For chat stays for chat with the server on.
+        a.S.Shell.Settings.Load = a.S.Shell.Settings.Load with { Context = "auto" };
+        a.S.Shell.Save();
+        Assert.False(a.S.Shell.AutomaticForAgents);
+        Assert.Null(a.S.Host.OptionsFor("m.gguf").Context.Target);
+    }
+
+    [Theory]
+    [InlineData(AgentFit.Slow, "Slow for code agents: est. 30 tok/s with the context full.")]
+    [InlineData(AgentFit.Short, "Code agents get only 40K here; Claude Code's own prompt is 20.5K.")]
+    [InlineData(AgentFit.Unfit, "This model cannot serve code agents on this PC.")]
+    public async Task TheModelCardSaysWhatAgentsGet(AgentFit fit, string line)
+    {
+        using var a = new AgentsSetup(planned: null);
+        a.S.Host.Plan = PlanWith(8192);
+        a.S.Host.TrainedContext = 40_960;
+        a.S.Host.AgentContext = 65_536;
+        a.S.Host.AgentGoalFit = fit;
+        a.S.Shell.Settings.Load = a.S.Shell.Settings.Load with { Context = "auto:64K" };
+        await a.S.Shell.UseAsync(a.S.Dir.File("Qwen3-8B-Q4_K_M.gguf"));
+        await a.S.Host.LoadAsync();
+        a.S.Shell.Refresh();
+        Assert.Equal(fit, a.S.Dashboard.Fit);
+        Assert.Equal(line, a.S.Dashboard.ContextWarning);
+        Assert.False(a.S.Dashboard.CanReloadForAgents); // already loaded for agents: only Models for agents…
+    }
+
+    [Fact]
+    public async Task EachCardSaysTheRoomAfterTheAgentsOwnPrompt()
+    {
+        using var a = new AgentsSetup(planned: 65_536);
+        await a.FolderAsync("claude-code", "claude.exe", "2.1.346");
+        a.S.Shell.Refresh();
+        // 65536: window 61440, output 8192, input 53248; Claude Code's own prompt is 20.5K.
+        Assert.Equal("About 32K tokens of conversation after its own 20.5K prompt", a.Card("claude-code").RoomText);
+        Assert.StartsWith("About 32K tokens", a.Card("claude-code").NotesText);
+        Assert.Equal("About 44K tokens of conversation after its own 9.1K prompt", a.Card("codex").RoomText);
+        Assert.Null(a.Card("zed").RoomText); // not recorded
+
+        using var small = new AgentsSetup(planned: 16_384);
+        await small.FolderAsync("claude-code", "claude.exe", "2.1.346");
+        Assert.Equal("The window (15360 tokens) is too small for Claude Code's own 20.5K prompt", small.Card("claude-code").RoomText);
+    }
+
+    [Fact]
+    public async Task F3_ReloadForAgentsShowsWhatThePlanGivesNotWhatWasAsked()
     {
         using var a = new AgentsSetup(planned: 8192);
         a.S.Host.TrainedContext = 40_960; // Qwen3
+        a.S.Host.AgentContext = 65_536;
         Assert.True(a.S.Dashboard.HasContextWarning);
-        await a.S.Dashboard.UseLargerContextCommand.ExecuteAsync(null);
-        Assert.Equal("65536", a.S.Shell.Settings.Load.Context);
+        await a.S.Dashboard.ReloadForAgentsCommand.ExecuteAsync(null);
+        Assert.Equal("auto:64K", a.S.Shell.Settings.Load.Context);
         Assert.Equal(40_960, a.S.Dashboard.Context); // the planner's clamp, not 65536
         Assert.Equal(0, a.S.Host.Loads); // not loaded: Use only saves
         string folder = await a.FolderAsync("codex", "codex.exe", "0.174.0");

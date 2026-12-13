@@ -287,12 +287,6 @@
   <data name="Agents_Json_TopLevel" xml:space="preserve">
     <value>The file&apos;s top level is not a JSON object.</value>
   </data>
-  <data name="Agents_LargerContextButton.Content" xml:space="preserve">
-    <value>Use 64K context</value>
-  </data>
-  <data name="Agents_LargerContextButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>Code agents send long prompts: 32K or more</value>
-  </data>
   <data name="Agents_LaunchAnyway" xml:space="preserve">
     <value>Launch anyway</value>
   </data>
@@ -1472,9 +1466,6 @@ Result:
   <data name="Server_Unload.Content" xml:space="preserve">
     <value>Unload</value>
   </data>
-  <data name="Server_UseLargerContext.Content" xml:space="preserve">
-    <value>Use 64K</value>
-  </data>
   <data name="Sessions_DeleteButton" xml:space="preserve">
     <value>Delete</value>
   </data>
@@ -1550,9 +1541,6 @@ Result:
   </data>
   <data name="Settings_ContextBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>Context size</value>
-  </data>
-  <data name="Settings_ContextHint.Text" xml:space="preserve">
-    <value>auto, max, or a number of tokens (8192, 32K)</value>
   </data>
   <data name="Settings_ContextLabel.Text" xml:space="preserve">
     <value>Context size</value>
@@ -2129,5 +2117,89 @@ Result:
   </data>
   <data name="Tray_Unload" xml:space="preserve">
     <value>Unload</value>
+  </data>
+  <data name="Settings_ContextAutomatic" xml:space="preserve">
+    <value>Automatic</value>
+  </data>
+  <data name="Settings_ContextAgents" xml:space="preserve">
+    <value>For code agents (long context, may be slower)</value>
+  </data>
+  <data name="Settings_ContextChat" xml:space="preserve">
+    <value>For chat (fastest)</value>
+  </data>
+  <data name="Settings_ContextMax" xml:space="preserve">
+    <value>Maximum (the model's trained length)</value>
+  </data>
+  <data name="Settings_ContextCustom" xml:space="preserve">
+    <value>Custom</value>
+  </data>
+  <data name="Settings_ContextModeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Context size</value>
+  </data>
+  <data name="Settings_ContextHint.Text" xml:space="preserve">
+    <value>Automatic: for code agents while the server is on, else for chat. Custom: auto, max, auto:64K or a number of tokens (8192, 32K)</value>
+  </data>
+  <data name="Dashboard_AgentsSlow" xml:space="preserve">
+    <value>Slow for code agents: est. {0} tok/s with the context full.</value>
+    <comment>{0}: decode speed estimate.</comment>
+  </data>
+  <data name="Dashboard_AgentsShort" xml:space="preserve">
+    <value>Code agents get only {0}K here; Claude Code's own prompt is 20.5K.</value>
+    <comment>{0}: the context in K tokens.</comment>
+  </data>
+  <data name="Dashboard_AgentsUnfit" xml:space="preserve">
+    <value>This model cannot serve code agents on this PC.</value>
+  </data>
+  <data name="Server_ReloadForAgents.Content" xml:space="preserve">
+    <value>Reload for agents</value>
+  </data>
+  <data name="Server_ModelsForAgents.Content" xml:space="preserve">
+    <value>Models for agents…</value>
+  </data>
+  <data name="Agents_ReloadForAgentsButton.Content" xml:space="preserve">
+    <value>Reload for agents</value>
+  </data>
+  <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Load the model with a long context for code agents (64K where it fits)</value>
+  </data>
+  <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
+    <value>Models for agents…</value>
+  </data>
+  <data name="Agents_Room" xml:space="preserve">
+    <value>About {0}K tokens of conversation after its own {1}K prompt</value>
+    <comment>{0}: thousands of tokens left; {1}: the agent's own prompt in thousands.</comment>
+  </data>
+  <data name="Agents_WindowTooSmall" xml:space="preserve">
+    <value>The window ({0} tokens) is too small for {1}'s own {2}K prompt</value>
+    <comment>{0}: window tokens; {1}: agent name; {2}: its prompt in thousands.</comment>
+  </data>
+  <data name="Plan_LabelAgents" xml:space="preserve">
+    <value>For agents</value>
+  </data>
+  <data name="Plan_Agents" xml:space="preserve">
+    <value>Window {0}, output {1} · est. {2} tok/s with the context full · a 20K first request about {3} s</value>
+    <comment>{0}: window; {1}: output; {2}: tok/s; {3}: seconds.</comment>
+  </data>
+  <data name="Plan_AgentsWindow" xml:space="preserve">
+    <value>Window {0}, output {1}</value>
+  </data>
+  <data name="Plan_AgentsHint" xml:space="preserve">
+    <value>Window {0}, output {1}. Context "For code agents" would give {2} tokens (est. {3} tok/s half full)</value>
+    <comment>{0}: window; {1}: output; {2}: tokens; {3}: tok/s.</comment>
+  </data>
+  <data name="Plan_AgentsGaveUp" xml:space="preserve">
+    <value>Paid for the context from the first token: {0}</value>
+    <comment>{0}: the planner's note (English).</comment>
+  </data>
+  <data name="Plan_AgentsSlow" xml:space="preserve">
+    <value>Slow for agents: {0}</value>
+    <comment>{0}: the planner's warnings (English).</comment>
+  </data>
+  <data name="Plan_AgentsShort" xml:space="preserve">
+    <value>Short: {0}K on this PC; Claude Code's own prompt is 20.5K</value>
+    <comment>{0}: the context in K tokens.</comment>
+  </data>
+  <data name="Plan_AgentsUnfit" xml:space="preserve">
+    <value>This model cannot serve code agents on this PC</value>
   </data>
 </root>

@@ -45,8 +45,73 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>Raised when the folders the library is built from change (the landing screen surveys again).</summary>
     public event Action? FoldersChanged;
 
+    /// <summary>The Custom context: "auto", "max", "auto:48K" or a token count. Typing in it selects Custom.</summary>
     [ObservableProperty]
     public partial string Context { get; set; } = "";
+
+    // The context choice (docs/design-agent-context.md 7.1).
+
+    internal const int ContextAutomatic = 0, ContextAgents = 1, ContextChat = 2, ContextMax = 3, ContextCustom = 4;
+
+    /// <summary>The choices of Context: Automatic (unset: for agents while the server is on at load, else for chat),
+    /// for code agents (<c>auto:64K</c>), for chat (<c>auto</c>), maximum (<c>max</c>), custom.</summary>
+    public IReadOnlyList<string> ContextModes { get; } =
+    [
+        Loc.Get("Settings_ContextAutomatic"), Loc.Get("Settings_ContextAgents"), Loc.Get("Settings_ContextChat"),
+        Loc.Get("Settings_ContextMax"), Loc.Get("Settings_ContextCustom"),
+    ];
+
+    /// <summary>The index in <see cref="ContextModes"/>.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsContextCustom))]
+    public partial int ContextModeIndex { get; set; }
+
+    public bool IsContextCustom => ContextModeIndex == ContextCustom;
+
+    private bool _showingContext;
+
+    partial void OnContextChanged(string value)
+    {
+        if (!_showingContext && value.Trim().Length > 0)
+        {
+            ContextModeIndex = ContextCustom;
+        }
+    }
+
+    /// <summary>The choice and the Custom text of a stored <see cref="LoadSettings.Context"/>.</summary>
+    internal static (int Mode, string Text) ContextModeOf(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored))
+        {
+            return (ContextAutomatic, "");
+        }
+        Runtime.ContextSize c;
+        try
+        {
+            c = LoadSettings.ParseContext(stored);
+        }
+        catch (ArgumentException)
+        {
+            return (ContextCustom, stored);
+        }
+        return c switch
+        {
+            { Target: Runtime.ContextSize.AgentTarget } => (ContextAgents, ""),
+            { IsAuto: true, Target: null } => (ContextChat, ""),
+            { IsMax: true } => (ContextMax, ""),
+            _ => (ContextCustom, stored),
+        };
+    }
+
+    /// <summary>The stored <see cref="LoadSettings.Context"/> of a choice (null for Automatic).</summary>
+    private string? StoredContext(string? custom) => ContextModeIndex switch
+    {
+        ContextAgents => Runtime.ContextSize.AutoTarget(Runtime.ContextSize.AgentTarget).ToString(),
+        ContextChat => "auto",
+        ContextMax => "max",
+        ContextCustom => custom ?? "auto",
+        _ => null,
+    };
 
     /// <summary>auto, cpu, gpu or gpu:N.</summary>
     [ObservableProperty]
@@ -637,7 +702,11 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>Shows <paramref name="load"/> in the model fields.</summary>
     private void ShowLoad(LoadSettings load)
     {
-        Context = load.Context ?? "auto";
+        (int mode, string text) = ContextModeOf(load.Context);
+        _showingContext = true;
+        Context = text;
+        _showingContext = false;
+        ContextModeIndex = mode;
         Device = load.Device ?? "auto";
         Threads = load.Threads is > 0 and int t ? t.ToString(CultureInfo.InvariantCulture) : "";
         VramLimit = load.VramLimit ?? "";
@@ -678,7 +747,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         var load = Settings.Load with
         {
-            Context = Text(Context) ?? "auto",
+            Context = StoredContext(Text(Context)),
             Device = (Text(Device) ?? "auto").ToLowerInvariant(),
             Threads = threads,
             VramLimit = Text(VramLimit),
@@ -712,7 +781,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         return load with
         {
-            Context = LoadSettings.ParseContext(load.Context).ToString(),
+            Context = load.Context is null ? null : LoadSettings.ParseContext(load.Context).ToString(),
             VramLimit = LoadSettings.NormalizeSize(load.VramLimit),
             RamLimit = LoadSettings.NormalizeSize(load.RamLimit),
             // auto is the default: stored as no value, so an untouched field does not count as a change.

@@ -98,9 +98,12 @@
                             </controls:WrapPanel>
                             <InfoBar Severity="Warning" IsOpen="{x:Bind Dashboard.HasContextWarning, Mode=OneWay}" IsClosable="False"
                                      Message="{x:Bind Dashboard.ContextWarning, Mode=OneWay}">
-                                <InfoBar.ActionButton>
-                                    <Button x:Uid="Server_UseLargerContext" Command="{x:Bind Dashboard.UseLargerContextCommand}" />
-                                </InfoBar.ActionButton>
+                                <InfoBar.Content>
+                                    <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6" Margin="0,0,0,12">
+                                        <Button x:Uid="Server_ReloadForAgents" Command="{x:Bind Dashboard.ReloadForAgentsCommand}" Visibility="{x:Bind Dashboard.CanReloadForAgents, Mode=OneWay}" />
+                                        <Button x:Uid="Server_ModelsForAgents" Command="{x:Bind Dashboard.ModelsForAgentsCommand}" />
+                                    </controls:WrapPanel>
+                                </InfoBar.Content>
                             </InfoBar>
                             <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6">
                                 <Button x:Uid="Server_LoadNow" Command="{x:Bind Dashboard.Shell.LoadNowCommand}" />
