@@ -279,4 +279,24 @@ public class PrefixStoreTests
         Assert.Equal(0, s.SettledLength(63));
         Assert.Equal(1050, Snap(Tokens(0, 1100), 1).SettledLength(1050)); // KV only: anywhere
     }
+
+    [Fact]
+    public void BlocksNameEveryPrefixSoAShorterOneStaysAddressable()
+    {
+        // "abc" and "abcde": the longer conversation's blocks start with all of the shorter one's.
+        SessionSnapshot shortOne = Snap(Tokens(0, 600), 1, promptLength: 600, points: [596, 600]);
+        SessionSnapshot longOne = Snap([.. Tokens(0, 600), .. Tokens(9000, 500)], 1, promptLength: 1100, points: [596, 600, 1096, 1100]);
+        Assert.Equal([256, 512, 596, 600], shortOne.Blocks.Select(b => b.Position));
+        Assert.Equal([256, 512, 596, 600, 768, 1024, 1096, 1100], longOne.Blocks.Select(b => b.Position));
+        Assert.Equal(600, PrefixBlocks.LongestShared(shortOne.Blocks, longOne.Blocks));
+        // Fixed boundaries are not restore points of a hybrid state; the checkpoints are.
+        Assert.False(longOne.Blocks.Single(b => b.Position == 512).Restorable);
+        Assert.True(longOne.Blocks.Single(b => b.Position == 596).Restorable);
+        Assert.Equal(600, PrefixBlocks.LongestShared(longOne.Blocks, shortOne.Blocks, restorableOnly: true));
+        // A prompt that diverges at token 300 shares the first block only.
+        int[] other = [.. Tokens(0, 300), .. Tokens(5000, 400)];
+        Assert.Equal(256, PrefixBlocks.LongestShared(PrefixBlocks.Of(other), longOne.Blocks));
+        // An image's key is part of the name.
+        Assert.NotEqual(PrefixBlocks.Of(Tokens(0, 256))[0].Hash, PrefixBlocks.Of(Tokens(0, 256), p => p == 10 ? 42UL : 0)[0].Hash);
+    }
 }

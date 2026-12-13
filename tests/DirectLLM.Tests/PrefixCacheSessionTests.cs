@@ -254,6 +254,14 @@ public class PrefixCacheKvTests(ITestOutputHelper output)
         using Engine engine = Load(ComputeDevice.Cpu, prefixCache: 300L << 20);
         Assert.Equal(300L << 20, engine.PrefixCacheStatus!.BudgetBytes);
         Assert.Equal(0, engine.PrefixCacheStatus.Entries);
+        // The identity a parked state is stamped with: the same file and options give the same key on every load.
+        SnapshotIdentity id = engine.PrefixStore!.Identity!;
+        Assert.Equal(SnapshotIdentity.CurrentLayout, id.LayoutVersion);
+        Assert.Equal(512, id.ContextSize);
+        Assert.Contains("Q8_0", id.Quant);
+        using Engine again = Load(ComputeDevice.Cpu, prefixCache: 300L << 20);
+        Assert.Equal(id.Key, again.PrefixStore!.Identity!.Key);
+        Assert.NotEqual(id.Key, (id with { ContextSize = 1024 }).Key);
     }
 
     /// <summary>Parked states survive device loss (their layout is the device's own): after the loss the next request
