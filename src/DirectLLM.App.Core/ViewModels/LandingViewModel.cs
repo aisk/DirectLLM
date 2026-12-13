@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
 using DirectLLM.Models;
@@ -21,15 +22,18 @@ public sealed partial class PickViewModel(LandingViewModel owner, string title, 
     public string Name => $"{Entry.Name} {Entry.Quant}";
 
     /// <summary>"0.6 GB download" or "0.6 GB on disk".</summary>
-    public string Size => $"{Format.Bytes(Entry.Size)} {(InstalledPath is null ? "download" : "on disk")}";
+    public string Size => InstalledPath is null
+        ? Loc.Format("Models_PickSizeDownload", Format.Bytes(Entry.Size))
+        : Loc.Format("Models_PickSizeOnDisk", Format.Bytes(Entry.Size));
 
     /// <summary>"est. 240 tok/s · fits in VRAM".</summary>
     public string Speed => estimate is null ? "" :
-        $"{(rough ? "rough est." : "est.")} {estimate.SpeedText}  ·  {estimate.FitText}";
+        rough ? Loc.Format("Models_EstimateRough", estimate.SpeedText, estimate.FitText)
+        : Loc.Format("Models_Estimate", estimate.SpeedText, estimate.FitText);
 
     public string? InstalledPath { get; } = installedPath;
     public bool IsInstalled => InstalledPath is not null;
-    public string Action => IsInstalled ? "Use" : "Download";
+    public string Action => IsInstalled ? Loc.Get("Models_Use") : Loc.Get("Models_Download");
 
     [RelayCommand]
     private Task GoAsync() => IsInstalled ? owner.UseAsync(InstalledPath!) : owner.DownloadAsync(Entry);
@@ -98,13 +102,13 @@ public sealed partial class DownloadViewModel : ObservableObject
         {
             State = DownloadState.Verifying;
             Percent = p.FileBytes > 0 ? 100.0 * p.FileBytesDone / p.FileBytes : 100;
-            Text = "Verifying";
+            Text = Loc.Get("Models_Verifying");
             return;
         }
         Percent = p.BytesTotal > 0 ? 100.0 * p.BytesDone / p.BytesTotal : 0;
-        Text = $"{Format.Bytes(p.BytesDone)} / {Format.Bytes(p.BytesTotal)}" +
-               (p.BytesPerSecond > 0 ? $"  ·  {Format.Bytes(p.BytesPerSecond)}/s" : "") +
-               (p.Remaining is { } left ? $"  ·  {Format.Duration(left)} left" : "");
+        Text = Loc.Format("Models_DownloadProgress", Format.Bytes(p.BytesDone), Format.Bytes(p.BytesTotal)) +
+               (p.BytesPerSecond > 0 ? "  ·  " + Loc.Format("Models_DownloadRate", Format.Bytes(p.BytesPerSecond)) : "") +
+               (p.Remaining is { } left ? "  ·  " + Loc.Format("Models_DownloadLeft", Format.Duration(left)) : "");
     }
 
     /// <summary>Runs (or resumes) the download until it ends, is paused or is cancelled.</summary>
@@ -113,14 +117,14 @@ public sealed partial class DownloadViewModel : ObservableObject
         _cts = new CancellationTokenSource();
         State = DownloadState.Downloading;
         long remaining = models.RemainingBytes(Request);
-        Text = remaining < Request.TotalBytes ? $"Resuming, {Format.Bytes(remaining)} to go" : "Starting";
+        Text = remaining < Request.TotalBytes ? Loc.Format("Models_DownloadResuming", Format.Bytes(remaining)) : Loc.Get("Models_DownloadStarting");
         try
         {
             IReadOnlyList<string> paths = await models.DownloadAsync(Request, progress, _cts.Token);
             Path = paths[0];
             Percent = 100;
             State = DownloadState.Done;
-            Text = $"Downloaded and verified, {Format.Bytes(Request.TotalBytes)}";
+            Text = Loc.Format("Models_DownloadDone", Format.Bytes(Request.TotalBytes));
             await _owner.DownloadedAsync(this);
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -133,7 +137,7 @@ public sealed partial class DownloadViewModel : ObservableObject
             else
             {
                 State = DownloadState.Paused;
-                Text = $"Paused at {Format.Bytes(Request.TotalBytes - models.RemainingBytes(Request))} of {Format.Bytes(Request.TotalBytes)}";
+                Text = Loc.Format("Models_DownloadPausedAt", Format.Bytes(Request.TotalBytes - models.RemainingBytes(Request)), Format.Bytes(Request.TotalBytes));
             }
         }
         catch (Exception e) when (e is DownloadException or HttpRequestException or IOException or HuggingFaceException or UnauthorizedAccessException)
@@ -185,7 +189,7 @@ public sealed partial class LibraryItemViewModel(LandingViewModel owner, Library
     public string Name => model.Name;
     public string Detail => $"{Format.Bytes(model.Size)}{(model.Detail is { } d ? $"  ·  {d}" : "")}";
     public bool InUse { get; } = inUse;
-    public string Action => InUse ? "In use" : "Use";
+    public string Action => InUse ? Loc.Get("Models_InUse") : Loc.Get("Models_Use");
 
     [RelayCommand(CanExecute = nameof(CanUse))]
     private Task UseAsync() => owner.UseAsync(Path);
@@ -233,7 +237,7 @@ public sealed partial class LandingViewModel : ObservableObject
     public partial bool IsSurveying { get; private set; }
 
     [ObservableProperty]
-    public partial string SurveyLine { get; private set; } = "Looking at this PC…";
+    public partial string SurveyLine { get; private set; } = Loc.Get("Models_Surveying");
 
     /// <summary>"Speeds are rough estimates until this PC is calibrated (on the first load)", or null.</summary>
     [ObservableProperty]
@@ -261,7 +265,7 @@ public sealed partial class LandingViewModel : ObservableObject
 
     public bool HasStarter => Starter is not null;
 
-    public string StarterText => Starter is { } s ? $"New here? Start with {s.Name}, a small model ({s.Size})." : "";
+    public string StarterText => Starter is { } s ? Loc.Format("Models_StarterText", s.Name, s.Size) : "";
 
     public ObservableCollection<DownloadViewModel> Downloads { get; } = [];
     public ObservableCollection<LibraryItemViewModel> Library { get; } = [];
@@ -340,14 +344,14 @@ public sealed partial class LandingViewModel : ObservableObject
     {
         _calibrationTried = true;
         IsCalibrating = true;
-        CalibrationNote = "Measuring this PC before recommending a model (a few seconds)…";
+        CalibrationNote = Loc.Get("Models_Calibrating");
         try
         {
             await _shell.Host.CalibrateAsync();
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            Error = $"Could not measure this PC: {e.Message}";
+            Error = Loc.Format("Models_CalibrateFailed", e.Message);
         }
         finally
         {
@@ -374,7 +378,7 @@ public sealed partial class LandingViewModel : ObservableObject
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            Error = $"Could not survey this PC: {e.Message}";
+            Error = Loc.Format("Models_SurveyFailed", e.Message);
             SurveyLine = "";
         }
         finally
@@ -385,14 +389,16 @@ public sealed partial class LandingViewModel : ObservableObject
 
     private void Fill(LandingData data)
     {
-        SurveyLine = data.SurveyLine + (data.Calibrated ? "  ·  calibrated" : "  ·  not calibrated");
+        SurveyLine = data.Calibrated
+            ? Loc.Format("Models_SurveyCalibrated", data.SurveyLine)
+            : Loc.Format("Models_SurveyNotCalibrated", data.SurveyLine);
         IsRough = !data.Calibrated;
-        CalibrationNote = data.Calibrated ? null : "Rough estimates: this PC is not calibrated yet. Calibrating measures it in a few seconds.";
+        CalibrationNote = data.Calibrated ? null : Loc.Get("Models_RoughNote");
         FoldersText = data.Folders.Count switch
         {
             0 => "",
-            1 => $"Models from {data.Folders[0]}",
-            _ => $"Models from {string.Join(", ", data.Folders.Take(data.Folders.Count - 1))} and {data.Folders[^1]}",
+            1 => Loc.Format("Models_FoldersOne", data.Folders[0]),
+            _ => Loc.Format("Models_FoldersMany", string.Join(Loc.Get("Models_ListSeparator"), data.Folders.Take(data.Folders.Count - 1)), data.Folders[^1]),
         };
         Recommendation rec = data.Recommendation;
         Picks.Clear();
@@ -400,17 +406,17 @@ public sealed partial class LandingViewModel : ObservableObject
             new(this, title, reason, e.Entry, e, data.Installed.GetValueOrDefault(e.Entry.Id), rec.Rough);
         if (rec.Same && rec.MostCapable is { } both)
         {
-            Picks.Add(Pick("Recommended", "The most capable model here, and it runs comfortably", both));
+            Picks.Add(Pick(Loc.Get("Models_PickRecommended"), Loc.Get("Models_PickRecommendedReason"), both));
         }
         else
         {
             if (rec.MostCapable is { } capable)
             {
-                Picks.Add(Pick("Most capable", "The strongest model that runs at a usable speed here", capable));
+                Picks.Add(Pick(Loc.Get("Models_PickMostCapable"), Loc.Get("Models_PickMostCapableReason"), capable));
             }
             if (rec.BestExperience is { } best)
             {
-                Picks.Add(Pick("Best experience", "Fast replies; the strongest model that stays comfortable", best));
+                Picks.Add(Pick(Loc.Get("Models_PickBestExperience"), Loc.Get("Models_PickBestExperienceReason"), best));
             }
         }
         Notes.Clear();
@@ -419,7 +425,7 @@ public sealed partial class LandingViewModel : ObservableObject
             Notes.Add(note);
         }
         Starter = data.Starter is { } s && !data.Installed.ContainsKey(s.Id) && Picks.All(p => p.Entry.Id != s.Id)
-            ? new PickViewModel(this, "New here?", "Start with the small starter model", s,
+            ? new PickViewModel(this, Loc.Get("Models_PickStarter"), Loc.Get("Models_PickStarterReason"), s,
                 rec.All.FirstOrDefault(e => e.Entry.Id == s.Id), null, rec.Rough)
             : null;
         FillLibrary();
@@ -455,7 +461,7 @@ public sealed partial class LandingViewModel : ObservableObject
             return DownloadAsync(entry);
         }
         string id = $"hf:{check.Request!.Repo}/{check.Choice.Name}";
-        return Download(id, check.Choice.Name, () => check.Request, $"From {check.Request.Repo}; not from the DirectLLM catalog");
+        return Download(id, check.Choice.Name, () => check.Request, Loc.Format("Models_HubNote", check.Request.Repo));
     }
 
     /// <summary>Whether a download of the catalog entry or file <paramref name="id"/> is in the list (any

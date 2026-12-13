@@ -22,11 +22,11 @@
 
         <!-- Filters. -->
         <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="8">
-            <ComboBox x:Name="FamilyBox" Header="Family" ItemsSource="{x:Bind Catalog.Families}" MinWidth="160"
+            <ComboBox x:Name="FamilyBox" x:Uid="Catalog_FamilyBox" ItemsSource="{x:Bind Catalog.Families}" MinWidth="160"
                       SelectionChanged="FamilyBox_SelectionChanged" />
-            <ComboBox x:Name="SizeBox" Header="Download size" ItemsSource="{x:Bind Catalog.Sizes}" MinWidth="160"
+            <ComboBox x:Name="SizeBox" x:Uid="Catalog_SizeBox" ItemsSource="{x:Bind Catalog.Sizes}" MinWidth="160"
                       SelectionChanged="SizeBox_SelectionChanged" />
-            <CheckBox Content="Everything (also models too slow here)" VerticalAlignment="Bottom"
+            <CheckBox x:Uid="Catalog_Everything" VerticalAlignment="Bottom"
                       IsChecked="{x:Bind Catalog.ShowEverything, Mode=TwoWay}" />
         </controls:WrapPanel>
 
@@ -49,11 +49,11 @@
                         <ColumnDefinition Width="120" />
                         <ColumnDefinition Width="120" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="Model" Style="{StaticResource Head}" />
-                    <TextBlock Grid.Column="1" Text="Quant" Style="{StaticResource Head}" />
-                    <TextBlock Grid.Column="2" Text="Size" Style="{StaticResource Head}" />
-                    <TextBlock Grid.Column="3" Text="Est. speed" Style="{StaticResource Head}" />
-                    <TextBlock Grid.Column="4" Text="Fit" Style="{StaticResource Head}" />
+                    <TextBlock x:Uid="Catalog_HeadModel" Style="{StaticResource Head}" />
+                    <TextBlock Grid.Column="1" x:Uid="Catalog_HeadQuant" Style="{StaticResource Head}" />
+                    <TextBlock Grid.Column="2" x:Uid="Catalog_HeadSize" Style="{StaticResource Head}" />
+                    <TextBlock Grid.Column="3" x:Uid="Catalog_HeadSpeed" Style="{StaticResource Head}" />
+                    <TextBlock Grid.Column="4" x:Uid="Catalog_HeadFit" Style="{StaticResource Head}" />
                 </Grid>
 
                 <ListView Grid.Row="1" ItemsSource="{x:Bind Catalog.Rows}" SelectionMode="None" MaxHeight="420">

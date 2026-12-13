@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.Models;
 
@@ -11,11 +12,11 @@ public sealed record SizeFilter(string Label, long Min, long Max)
 {
     public static IReadOnlyList<SizeFilter> All { get; } =
     [
-        new("Any size", 0, long.MaxValue),
-        new("Up to 2 GiB", 0, 2L << 30),
-        new("2 to 10 GiB", 2L << 30, 10L << 30),
-        new("10 to 25 GiB", 10L << 30, 25L << 30),
-        new("Over 25 GiB", 25L << 30, long.MaxValue),
+        new(Loc.Get("Catalog_SizeAny"), 0, long.MaxValue),
+        new(Loc.Get("Catalog_SizeUpTo2"), 0, 2L << 30),
+        new(Loc.Get("Catalog_Size2To10"), 2L << 30, 10L << 30),
+        new(Loc.Get("Catalog_Size10To25"), 10L << 30, 25L << 30),
+        new(Loc.Get("Catalog_SizeOver25"), 25L << 30, long.MaxValue),
     ];
 
     public bool Contains(long bytes) => bytes >= Min && bytes < Max;
@@ -48,22 +49,25 @@ public sealed partial class CatalogRowViewModel : ObservableObject
 
     /// <summary>"41 tok/s" ("rough 41 tok/s" uncalibrated), or "?" when it cannot be planned.</summary>
     public string Speed => Estimate.Error is not null ? "?"
-        : $"{(Rough ? "rough " : "")}{Recommender.ShortSpeed(Estimate.TokensPerSecond, Estimate.SpeculativeTokensPerSecond)} tok/s";
+        : Rough ? Loc.Format("Catalog_SpeedRough", ShortSpeed)
+        : Loc.Format("Catalog_Speed", ShortSpeed);
+
+    private string ShortSpeed => Recommender.ShortSpeed(Estimate.TokensPerSecond, Estimate.SpeculativeTokensPerSecond);
 
     /// <summary>"VRAM", "GPU + RAM", "GPU + RAM + disk", "RAM + disk" or "CPU".</summary>
-    public string Fit => Estimate.Error is not null ? "cannot be planned" : Estimate.FitLabel;
+    public string Fit => Estimate.Error is not null ? Loc.Get("Catalog_CannotPlan") : Estimate.FitLabel;
 
     /// <summary>The fit in words, as the cards say it (the tooltip).</summary>
-    public string FitText => Estimate.Error ?? Estimate.FitText + ". Estimated for a short context; long conversations are slower.";
+    public string FitText => Estimate.Error ?? Loc.Format("Catalog_FitTooltip", Estimate.FitText);
 
     /// <summary>At least the floor speed here, plannable, and on the disk or fitting it.</summary>
     public bool RunsHere => Estimate.Error is null && Estimate.Counted >= Recommender.FloorTokensPerSecond &&
                             (InstalledPath is not null || Estimate.FitsDisk);
 
     /// <summary>Why the row is greyed: "too slow here", "not enough disk space", or the planner's error.</summary>
-    public string? Note => Estimate.Error is not null ? "cannot be planned"
-        : Estimate.Counted < Recommender.FloorTokensPerSecond ? "too slow here"
-        : InstalledPath is null && !Estimate.FitsDisk ? "not enough disk space" : null;
+    public string? Note => Estimate.Error is not null ? Loc.Get("Catalog_CannotPlan")
+        : Estimate.Counted < Recommender.FloorTokensPerSecond ? Loc.Get("Catalog_TooSlow")
+        : InstalledPath is null && !Estimate.FitsDisk ? Loc.Get("Catalog_NoDisk") : null;
 
     public bool HasNote => Note is not null;
 
@@ -83,31 +87,37 @@ public sealed partial class CatalogRowViewModel : ObservableObject
 
     public bool HasStatus => Status.Length > 0;
 
+    /// <summary>The entry's download is running or verifying (Go does nothing then).</summary>
+    private bool _downloading;
+
     internal void Update(DownloadViewModel? download)
     {
+        _downloading = false;
         if (InstalledPath is not null)
         {
-            Action = "Use";
-            Status = "On this PC";
+            Action = Loc.Get("Catalog_Use");
+            Status = Loc.Get("Catalog_StatusOnPc");
         }
         else if (download is null || download.State == DownloadState.Done)
         {
-            Action = "Download";
+            Action = Loc.Get("Catalog_Download");
             Status = "";
         }
         else
         {
+            _downloading = download.State is DownloadState.Downloading or DownloadState.Verifying;
             (Action, Status) = download.State switch
             {
-                DownloadState.Paused => ("Resume", "Paused"),
-                DownloadState.Failed => ("Retry", "Failed"),
-                DownloadState.Verifying => ("Downloading…", "Verifying"),
-                _ => ("Downloading…", "Downloading"),
+                DownloadState.Paused => (Loc.Get("Catalog_Resume"), Loc.Get("Catalog_StatusPaused")),
+                DownloadState.Failed => (Loc.Get("Catalog_Retry"), Loc.Get("Catalog_StatusFailed")),
+                DownloadState.Verifying => (Loc.Get("Catalog_Downloading"), Loc.Get("Catalog_StatusVerifying")),
+                _ => (Loc.Get("Catalog_Downloading"), Loc.Get("Catalog_StatusDownloading")),
             };
         }
+        GoCommand.NotifyCanExecuteChanged();
     }
 
-    private bool CanGo() => Action is not "Downloading…";
+    private bool CanGo() => !_downloading;
 
     [RelayCommand(CanExecute = nameof(CanGo))]
     private void Go() => _owner.Go(this);
@@ -120,7 +130,7 @@ public sealed partial class CatalogRowViewModel : ObservableObject
 public sealed partial class CatalogBrowserViewModel : ObservableObject
 {
     /// <summary>The family filter's "everything" choice.</summary>
-    public const string AllFamilies = "All families";
+    public static string AllFamilies { get; } = Loc.Get("Catalog_AllFamilies");
 
     private readonly LandingViewModel _landing;
     private readonly List<CatalogRowViewModel> _all = [];
@@ -175,8 +185,8 @@ public sealed partial class CatalogBrowserViewModel : ObservableObject
 
     /// <summary>"Speeds are estimates for this PC" (rough when uncalibrated).</summary>
     public string SpeedNote => Rough
-        ? "Speeds are rough estimates: this PC is not calibrated yet. Long conversations are slower."
-        : "Speeds are estimates for this PC and a short context, not measurements. Long conversations are slower.";
+        ? Loc.Get("Catalog_SpeedNoteRough")
+        : Loc.Get("Catalog_SpeedNote");
 
     /// <summary>The note on the speeds in parentheses (<see cref="Recommender.SpeculationNote"/>).</summary>
     public string SpeculationNote => Recommender.SpeculationNote;
@@ -205,8 +215,8 @@ public sealed partial class CatalogBrowserViewModel : ObservableObject
             }
             Rows.Add(r);
         }
-        string count = Rows.Count == 1 ? "1 model" : $"{Rows.Count} models";
-        Summary = hidden == 0 ? count : $"{count}  ·  {hidden} more do not run at a usable speed here (tick Everything)";
+        string count = Rows.Count == 1 ? Loc.Get("Catalog_CountOne") : Loc.Format("Catalog_CountOther", Rows.Count);
+        Summary = hidden == 0 ? count : Loc.Format("Catalog_SummaryHidden", count, hidden);
     }
 
     private void OnDownloadsChanged() => UpdateDownloads();

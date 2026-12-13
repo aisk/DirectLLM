@@ -1,3 +1,4 @@
+using DirectLLM.App.Localization;
 using DirectLLM.Models;
 using DirectLLM.Runtime;
 
@@ -137,10 +138,10 @@ public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?>
         Recommendation rec = Recommender.Recommend(catalog.Entries, survey, e => installed.ContainsKey(e.Id),
             untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray());
         HardwareInfo hw = survey.Hardware;
-        string gpu = hw.GpuAvailable ? $"{hw.Adapter}, {Format.GiB(hw.DedicatedVram)} VRAM" : "no GPU";
+        string gpu = hw.GpuAvailable ? Loc.Format("Models_SurveyGpu", hw.Adapter, Format.GiB(hw.DedicatedVram)) : Loc.Get("Models_SurveyNoGpu");
         return new LandingData
         {
-            SurveyLine = $"{gpu}  ·  {Format.GiB(hw.RamTotal)} RAM  ·  {Format.GiB(survey.FreeDisk)} free in {survey.Folder}",
+            SurveyLine = Loc.Format("Models_SurveyLine", gpu, Format.GiB(hw.RamTotal), Format.GiB(survey.FreeDisk), survey.Folder),
             Calibrated = survey.Calibrated,
             Recommendation = rec,
             Installed = installed,

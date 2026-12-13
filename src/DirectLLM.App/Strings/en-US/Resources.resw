@@ -12,6 +12,76 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="AddModel_AlreadyHere" xml:space="preserve">
+    <value>{0} is already on this PC.</value>
+  </data>
+  <data name="AddModel_BadInput" xml:space="preserve">
+    <value>Enter a repository (owner/name, optionally :QUANT) or a huggingface.co or hf.co link.</value>
+  </data>
+  <data name="AddModel_CannotPlan" xml:space="preserve">
+    <value>Cannot be planned on this PC: {0}</value>
+  </data>
+  <data name="AddModel_DownloadSize" xml:space="preserve">
+    <value>Download {0}</value>
+    <comment>{0}: a size</comment>
+  </data>
+  <data name="AddModel_FileSize" xml:space="preserve">
+    <value>{0}, {1}.</value>
+    <comment>{0}: file name; {1}: its size</comment>
+  </data>
+  <data name="AddModel_InCatalog" xml:space="preserve">
+    <value>In the DirectLLM catalog ({0}): pinned to a commit and verified against the catalog&apos;s SHA-256.</value>
+    <comment>{0}: the catalog id</comment>
+  </data>
+  <data name="AddModel_InputBox.PlaceholderText" xml:space="preserve">
+    <value>owner/name, owner/name:Q4_K_M, or a huggingface.co link</value>
+  </data>
+  <data name="AddModel_ListButton.Content" xml:space="preserve">
+    <value>List files</value>
+  </data>
+  <data name="AddModel_ListFailed" xml:space="preserve">
+    <value>Could not list {0}: {1}</value>
+  </data>
+  <data name="AddModel_ListedOne" xml:space="preserve">
+    <value>{0} at {1}: {2} GGUF model. Choose one to check it.</value>
+    <comment>{0}: repository; {1}: short commit id; {2}: count (1)</comment>
+  </data>
+  <data name="AddModel_ListedOther" xml:space="preserve">
+    <value>{0} at {1}: {2} GGUF models. Choose one to check it.</value>
+    <comment>{0}: repository; {1}: short commit id; {2}: count</comment>
+  </data>
+  <data name="AddModel_Listing" xml:space="preserve">
+    <value>Listing {0}…</value>
+    <comment>{0}: a repository</comment>
+  </data>
+  <data name="AddModel_NoGguf" xml:space="preserve">
+    <value>{0} has no GGUF model files.</value>
+  </data>
+  <data name="AddModel_NotInCatalog" xml:space="preserve">
+    <value>Not from the DirectLLM catalog: verified against the SHA-256 that Hugging Face reports.</value>
+  </data>
+  <data name="AddModel_Prompt" xml:space="preserve">
+    <value>Paste a repository such as Qwen/Qwen3-8B-GGUF, or a link to a repository or a GGUF file.</value>
+  </data>
+  <data name="AddModel_ReadFailed" xml:space="preserve">
+    <value>Could not read {0}: {1}</value>
+  </data>
+  <data name="AddModel_Reading" xml:space="preserve">
+    <value>Reading the header of {0} (a few MiB)…</value>
+    <comment>{0}: file name</comment>
+  </data>
+  <data name="AddModel_SizeInFiles" xml:space="preserve">
+    <value>{0} in {1} files</value>
+    <comment>{0}: total size; {1}: number of files (always 2 or more)</comment>
+  </data>
+  <data name="AddModel_Supported" xml:space="preserve">
+    <value>Architecture {0}: supported by this build</value>
+    <comment>{0}: the GGUF architecture id</comment>
+  </data>
+  <data name="AddModel_Unsupported" xml:space="preserve">
+    <value>Cannot run here: {0}</value>
+    <comment>{0}: why (engine text)</comment>
+  </data>
   <data name="Agent_ClaudeCodeVsCode_File" xml:space="preserve">
     <value>VS Code user settings (settings.json)</value>
   </data>
@@ -402,6 +472,114 @@ The command: {1}</value>
     <value>DirectLLM is still running in the tray</value>
     <comment>Notification the first time closing the window hides it to the tray.</comment>
   </data>
+  <data name="Catalog_AllFamilies" xml:space="preserve">
+    <value>All families</value>
+  </data>
+  <data name="Catalog_CannotPlan" xml:space="preserve">
+    <value>cannot be planned</value>
+  </data>
+  <data name="Catalog_CountOne" xml:space="preserve">
+    <value>1 model</value>
+  </data>
+  <data name="Catalog_CountOther" xml:space="preserve">
+    <value>{0} models</value>
+  </data>
+  <data name="Catalog_Download" xml:space="preserve">
+    <value>Download</value>
+  </data>
+  <data name="Catalog_Downloading" xml:space="preserve">
+    <value>Downloading…</value>
+  </data>
+  <data name="Catalog_Everything.Content" xml:space="preserve">
+    <value>Everything (also models too slow here)</value>
+  </data>
+  <data name="Catalog_FamilyBox.Header" xml:space="preserve">
+    <value>Family</value>
+  </data>
+  <data name="Catalog_FitTooltip" xml:space="preserve">
+    <value>{0}. Estimated for a short context; long conversations are slower.</value>
+    <comment>{0}: how the model fits (engine text)</comment>
+  </data>
+  <data name="Catalog_HeadFit.Text" xml:space="preserve">
+    <value>Fit</value>
+  </data>
+  <data name="Catalog_HeadModel.Text" xml:space="preserve">
+    <value>Model</value>
+  </data>
+  <data name="Catalog_HeadQuant.Text" xml:space="preserve">
+    <value>Quant</value>
+  </data>
+  <data name="Catalog_HeadSize.Text" xml:space="preserve">
+    <value>Size</value>
+  </data>
+  <data name="Catalog_HeadSpeed.Text" xml:space="preserve">
+    <value>Est. speed</value>
+  </data>
+  <data name="Catalog_NoDisk" xml:space="preserve">
+    <value>not enough disk space</value>
+  </data>
+  <data name="Catalog_Resume" xml:space="preserve">
+    <value>Resume</value>
+  </data>
+  <data name="Catalog_Retry" xml:space="preserve">
+    <value>Retry</value>
+  </data>
+  <data name="Catalog_Size10To25" xml:space="preserve">
+    <value>10 to 25 GiB</value>
+  </data>
+  <data name="Catalog_Size2To10" xml:space="preserve">
+    <value>2 to 10 GiB</value>
+  </data>
+  <data name="Catalog_SizeAny" xml:space="preserve">
+    <value>Any size</value>
+  </data>
+  <data name="Catalog_SizeBox.Header" xml:space="preserve">
+    <value>Download size</value>
+  </data>
+  <data name="Catalog_SizeOver25" xml:space="preserve">
+    <value>Over 25 GiB</value>
+  </data>
+  <data name="Catalog_SizeUpTo2" xml:space="preserve">
+    <value>Up to 2 GiB</value>
+  </data>
+  <data name="Catalog_Speed" xml:space="preserve">
+    <value>{0} tok/s</value>
+    <comment>{0}: a speed number</comment>
+  </data>
+  <data name="Catalog_SpeedNote" xml:space="preserve">
+    <value>Speeds are estimates for this PC and a short context, not measurements. Long conversations are slower.</value>
+  </data>
+  <data name="Catalog_SpeedNoteRough" xml:space="preserve">
+    <value>Speeds are rough estimates: this PC is not calibrated yet. Long conversations are slower.</value>
+  </data>
+  <data name="Catalog_SpeedRough" xml:space="preserve">
+    <value>rough {0} tok/s</value>
+  </data>
+  <data name="Catalog_StatusDownloading" xml:space="preserve">
+    <value>Downloading</value>
+  </data>
+  <data name="Catalog_StatusFailed" xml:space="preserve">
+    <value>Failed</value>
+  </data>
+  <data name="Catalog_StatusOnPc" xml:space="preserve">
+    <value>On this PC</value>
+  </data>
+  <data name="Catalog_StatusPaused" xml:space="preserve">
+    <value>Paused</value>
+  </data>
+  <data name="Catalog_StatusVerifying" xml:space="preserve">
+    <value>Verifying</value>
+  </data>
+  <data name="Catalog_SummaryHidden" xml:space="preserve">
+    <value>{0}  ·  {1} more do not run at a usable speed here (tick Everything)</value>
+    <comment>{0}: the model count (Catalog_CountOne/Other); {1}: how many more are hidden. &apos;Everything&apos; is the checkbox Catalog_Everything.</comment>
+  </data>
+  <data name="Catalog_TooSlow" xml:space="preserve">
+    <value>too slow here</value>
+  </data>
+  <data name="Catalog_Use" xml:space="preserve">
+    <value>Use</value>
+  </data>
   <data name="Dashboard_ContextWarning" xml:space="preserve">
     <value>This model runs with a {0}K context. Code agents need a larger one (32K or more).</value>
     <comment>{0}: the context in K tokens.</comment>
@@ -646,6 +824,212 @@ The command: {1}</value>
   </data>
   <data name="Main_VramButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>Memory details</value>
+  </data>
+  <data name="Models_AddFolderLink.Content" xml:space="preserve">
+    <value>Add a folder…</value>
+  </data>
+  <data name="Models_AddFromHub.Text" xml:space="preserve">
+    <value>Add from Hugging Face…</value>
+  </data>
+  <data name="Models_BrowseAll.Text" xml:space="preserve">
+    <value>Browse all models</value>
+  </data>
+  <data name="Models_CalibrateFailed" xml:space="preserve">
+    <value>Could not measure this PC: {0}</value>
+  </data>
+  <data name="Models_CalibrateLink.Content" xml:space="preserve">
+    <value>Calibrate this PC</value>
+  </data>
+  <data name="Models_Calibrating" xml:space="preserve">
+    <value>Measuring this PC before recommending a model (a few seconds)…</value>
+  </data>
+  <data name="Models_CancelDownload.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="Models_CancelDownload.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Cancel and delete</value>
+  </data>
+  <data name="Models_Download" xml:space="preserve">
+    <value>Download</value>
+  </data>
+  <data name="Models_DownloadDone" xml:space="preserve">
+    <value>Downloaded and verified, {0}</value>
+  </data>
+  <data name="Models_DownloadLeft" xml:space="preserve">
+    <value>{0} left</value>
+    <comment>{0}: a duration</comment>
+  </data>
+  <data name="Models_DownloadPausedAt" xml:space="preserve">
+    <value>Paused at {0} of {1}</value>
+  </data>
+  <data name="Models_DownloadProgress" xml:space="preserve">
+    <value>{0} / {1}</value>
+    <comment>bytes done / total</comment>
+  </data>
+  <data name="Models_DownloadRate" xml:space="preserve">
+    <value>{0}/s</value>
+    <comment>{0}: a size; per second</comment>
+  </data>
+  <data name="Models_DownloadResuming" xml:space="preserve">
+    <value>Resuming, {0} to go</value>
+  </data>
+  <data name="Models_DownloadStarting" xml:space="preserve">
+    <value>Starting</value>
+  </data>
+  <data name="Models_DownloadsHeader.Text" xml:space="preserve">
+    <value>Downloads</value>
+  </data>
+  <data name="Models_Estimate" xml:space="preserve">
+    <value>est. {0}  ·  {1}</value>
+    <comment>{0}: speed such as 240 tok/s; {1}: how the model fits (engine text)</comment>
+  </data>
+  <data name="Models_EstimateRough" xml:space="preserve">
+    <value>rough est. {0}  ·  {1}</value>
+  </data>
+  <data name="Models_FolderOffer.Message" xml:space="preserve">
+    <value>Add a folder with GGUF files you already have: they show under On this PC, and a recommended model found there needs no download.</value>
+  </data>
+  <data name="Models_FolderOffer.Title" xml:space="preserve">
+    <value>Already have models?</value>
+  </data>
+  <data name="Models_FolderOfferAdd.Content" xml:space="preserve">
+    <value>Add a folder…</value>
+  </data>
+  <data name="Models_FoldersMany" xml:space="preserve">
+    <value>Models from {0} and {1}</value>
+    <comment>{0}: folder paths joined by Models_ListSeparator; {1}: the last folder</comment>
+  </data>
+  <data name="Models_FoldersOne" xml:space="preserve">
+    <value>Models from {0}</value>
+    <comment>{0}: a folder path</comment>
+  </data>
+  <data name="Models_HubNote" xml:space="preserve">
+    <value>From {0}; not from the DirectLLM catalog</value>
+    <comment>{0}: a Hugging Face repository</comment>
+  </data>
+  <data name="Models_InUse" xml:space="preserve">
+    <value>In use</value>
+  </data>
+  <data name="Models_LibraryHeader.Text" xml:space="preserve">
+    <value>On this PC</value>
+  </data>
+  <data name="Models_ListSeparator" xml:space="preserve">
+    <value>, </value>
+    <comment>Between items of a list (keep the trailing space in English)</comment>
+  </data>
+  <data name="Models_MmprojCannotRead" xml:space="preserve">
+    <value>Cannot read {0}: {1}</value>
+  </data>
+  <data name="Models_MmprojNotVision" xml:space="preserve">
+    <value>{0} is not a vision file (an mmproj GGUF).</value>
+  </data>
+  <data name="Models_MmprojOtherModel" xml:space="preserve">
+    <value>{0} belongs to another model: it projects to {1}, {2} has {3}.</value>
+    <comment>{0}: mmproj file; {1}: its projection size; {2}: model file; {3}: the model&apos;s embedding size</comment>
+  </data>
+  <data name="Models_NoModels.Text" xml:space="preserve">
+    <value>No models yet. Download one above, or open a GGUF file you already have.</value>
+  </data>
+  <data name="Models_OpenGguf.Text" xml:space="preserve">
+    <value>Open a GGUF…</value>
+  </data>
+  <data name="Models_Pause.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Pause</value>
+  </data>
+  <data name="Models_Pause.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Pause</value>
+  </data>
+  <data name="Models_PickBestExperience" xml:space="preserve">
+    <value>Best experience</value>
+  </data>
+  <data name="Models_PickBestExperienceReason" xml:space="preserve">
+    <value>Fast replies; the strongest model that stays comfortable</value>
+  </data>
+  <data name="Models_PickMostCapable" xml:space="preserve">
+    <value>Most capable</value>
+  </data>
+  <data name="Models_PickMostCapableReason" xml:space="preserve">
+    <value>The strongest model that runs at a usable speed here</value>
+  </data>
+  <data name="Models_PickRecommended" xml:space="preserve">
+    <value>Recommended</value>
+  </data>
+  <data name="Models_PickRecommendedReason" xml:space="preserve">
+    <value>The most capable model here, and it runs comfortably</value>
+  </data>
+  <data name="Models_PickSizeDownload" xml:space="preserve">
+    <value>{0} download</value>
+    <comment>{0}: a size such as 0.6 GB</comment>
+  </data>
+  <data name="Models_PickSizeOnDisk" xml:space="preserve">
+    <value>{0} on disk</value>
+  </data>
+  <data name="Models_PickStarter" xml:space="preserve">
+    <value>New here?</value>
+  </data>
+  <data name="Models_PickStarterReason" xml:space="preserve">
+    <value>Start with the small starter model</value>
+  </data>
+  <data name="Models_RecommendedHeader.Text" xml:space="preserve">
+    <value>Recommended for this PC</value>
+  </data>
+  <data name="Models_Refresh.Content" xml:space="preserve">
+    <value>Refresh</value>
+  </data>
+  <data name="Models_Resume.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Resume</value>
+  </data>
+  <data name="Models_Resume.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Resume</value>
+  </data>
+  <data name="Models_RoughNote" xml:space="preserve">
+    <value>Rough estimates: this PC is not calibrated yet. Calibrating measures it in a few seconds.</value>
+  </data>
+  <data name="Models_StarterDownload.Content" xml:space="preserve">
+    <value>Download</value>
+  </data>
+  <data name="Models_StarterText" xml:space="preserve">
+    <value>New here? Start with {0}, a small model ({1}).</value>
+    <comment>{0}: model name; {1}: its size text (Models_PickSizeDownload)</comment>
+  </data>
+  <data name="Models_Subtitle.Text" xml:space="preserve">
+    <value>Language models that run on this PC. Nothing you type leaves this computer.</value>
+  </data>
+  <data name="Models_SurveyCalibrated" xml:space="preserve">
+    <value>{0}  ·  calibrated</value>
+    <comment>{0}: the survey line</comment>
+  </data>
+  <data name="Models_SurveyFailed" xml:space="preserve">
+    <value>Could not survey this PC: {0}</value>
+  </data>
+  <data name="Models_SurveyGpu" xml:space="preserve">
+    <value>{0}, {1} VRAM</value>
+    <comment>{0}: GPU name; {1}: its video memory</comment>
+  </data>
+  <data name="Models_SurveyLine" xml:space="preserve">
+    <value>{0}  ·  {1} RAM  ·  {2} free in {3}</value>
+    <comment>{0}: GPU part; {1}: RAM size; {2}: free disk; {3}: the download folder</comment>
+  </data>
+  <data name="Models_SurveyNoGpu" xml:space="preserve">
+    <value>no GPU</value>
+  </data>
+  <data name="Models_SurveyNotCalibrated" xml:space="preserve">
+    <value>{0}  ·  not calibrated</value>
+  </data>
+  <data name="Models_Surveying" xml:space="preserve">
+    <value>Looking at this PC…</value>
+  </data>
+  <data name="Models_Title.Text" xml:space="preserve">
+    <value>Welcome to DirectLLM</value>
+  </data>
+  <data name="Models_Use" xml:space="preserve">
+    <value>Use</value>
+  </data>
+  <data name="Models_UseDownload.Content" xml:space="preserve">
+    <value>Use</value>
+  </data>
+  <data name="Models_Verifying" xml:space="preserve">
+    <value>Verifying</value>
   </data>
   <data name="Notify_DownloadReady" xml:space="preserve">
     <value>{0} is ready</value>

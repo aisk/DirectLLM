@@ -1,3 +1,4 @@
+using DirectLLM.App.Localization;
 using DirectLLM.Gguf;
 
 namespace DirectLLM.App.Services;
@@ -17,7 +18,7 @@ public static class MmprojCheck
             {
                 if (f.GetStringOrDefault("general.architecture") != "clip")
                 {
-                    return $"{name} is not a vision file (an mmproj GGUF).";
+                    return Loc.Format("Models_MmprojNotVision", name);
                 }
                 dim = f.GetInt32OrDefault("clip.vision.projection_dim", 0);
             }
@@ -25,12 +26,12 @@ public static class MmprojCheck
             string? arch = m.GetStringOrDefault("general.architecture");
             int embd = arch is null ? 0 : m.GetInt32OrDefault(arch + ".embedding_length", 0);
             return embd > 0 && dim != embd
-                ? $"{name} belongs to another model: it projects to {dim}, {Path.GetFileName(model)} has {embd}."
+                ? Loc.Format("Models_MmprojOtherModel", name, dim, Path.GetFileName(model), embd)
                 : null;
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            return $"Cannot read {name}: {e.Message}";
+            return Loc.Format("Models_MmprojCannotRead", name, e.Message);
         }
     }
 }

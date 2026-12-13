@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.Models;
 
@@ -13,7 +14,7 @@ public sealed record HubFileViewModel(GgufChoice Choice)
     public string Quant => Choice.Quant ?? "";
 
     /// <summary>"19.9 GiB" or "34.7 GiB in 3 files".</summary>
-    public string Size => Format.Bytes(Choice.Size) + (Choice.Files.Count > 1 ? $" in {Choice.Files.Count} files" : "");
+    public string Size => Choice.Files.Count > 1 ? Loc.Format("AddModel_SizeInFiles", Format.Bytes(Choice.Size), Choice.Files.Count) : Format.Bytes(Choice.Size);
 }
 
 /// <summary>"Add from Hugging Face" (docs/design-app.md 4.4): a repository (<c>owner/name</c>,
@@ -37,7 +38,7 @@ public sealed partial class AddModelViewModel(IModelService models) : Observable
 
     /// <summary>"Listing Qwen/Qwen3-8B-GGUF…", "Reading the header of …", or the listing's summary.</summary>
     [ObservableProperty]
-    public partial string Status { get; private set; } = "Paste a repository such as Qwen/Qwen3-8B-GGUF, or a link to a repository or a GGUF file.";
+    public partial string Status { get; private set; } = Loc.Get("AddModel_Prompt");
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasError))]
@@ -78,27 +79,28 @@ public sealed partial class AddModelViewModel(IModelService models) : Observable
     public string CheckText => Check switch
     {
         null => "",
-        { Unsupported: { } why } => $"Cannot run here: {why}",
-        { } c => $"Architecture {c.Architecture}: supported by this build",
+        { Unsupported: { } why } => Loc.Format("AddModel_Unsupported", why),
+        { } c => Loc.Format("AddModel_Supported", c.Architecture),
     };
 
     /// <summary>"est. 41 tok/s · GPU, experts partly in RAM" from the plan on this PC.</summary>
     public string PlanText => Check?.Estimate is not { } e ? ""
-        : e.Error is { } err ? $"Cannot be planned on this PC: {err}"
-        : $"{(Check.Rough ? "rough est." : "est.")} {e.SpeedText}  ·  {e.FitText}";
+        : e.Error is { } err ? Loc.Format("AddModel_CannotPlan", err)
+        : Check.Rough ? Loc.Format("Models_EstimateRough", e.SpeedText, e.FitText)
+        : Loc.Format("Models_Estimate", e.SpeedText, e.FitText);
 
     /// <summary>Whether the file comes from the catalog (pinned) or from a pasted repository (verified against the
     /// endpoint's hash only).</summary>
     public string SourceText => Check switch
     {
         { Unsupported: not null } or null => "",
-        { CatalogEntry: { } entry } => $"In the DirectLLM catalog ({entry.Id}): pinned to a commit and verified against the catalog's SHA-256.",
-        _ => "Not from the DirectLLM catalog: verified against the SHA-256 that Hugging Face reports.",
+        { CatalogEntry: { } entry } => Loc.Format("AddModel_InCatalog", entry.Id),
+        _ => Loc.Get("AddModel_NotInCatalog"),
     };
 
     /// <summary>"Use" when the file is already here, else "Download 4.7 GiB".</summary>
-    public string ActionText => Check is { InstalledPath: not null } ? "Use"
-        : Check?.Request is { } r ? $"Download {Format.Bytes(r.TotalBytes)}" : "Download";
+    public string ActionText => Check is { InstalledPath: not null } ? Loc.Get("Models_Use")
+        : Check?.Request is { } r ? Loc.Format("AddModel_DownloadSize", Format.Bytes(r.TotalBytes)) : Loc.Get("Models_Download");
 
     /// <summary>The checked file to download, once the user chose Download.</summary>
     public HubCheck? Accepted { get; private set; }
@@ -125,19 +127,19 @@ public sealed partial class AddModelViewModel(IModelService models) : Observable
         ModelReference? reference = ModelReference.Parse(Input);
         if (reference?.Repo is not { } repo)
         {
-            Error = "Enter a repository (owner/name, optionally :QUANT) or a huggingface.co or hf.co link.";
+            Error = Loc.Get("AddModel_BadInput");
             return;
         }
         CancellationToken ct = Restart();
         IsBusy = true;
-        Status = $"Listing {repo}…";
+        Status = Loc.Format("AddModel_Listing", repo);
         try
         {
             _listing = await models.ListRepositoryAsync(repo, reference.Revision, ct);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            Error = $"Could not list {repo}: {e.Message}";
+            Error = Loc.Format("AddModel_ListFailed", repo, e.Message);
             Status = "";
             return;
         }
@@ -156,12 +158,13 @@ public sealed partial class AddModelViewModel(IModelService models) : Observable
         HasFiles = Files.Count > 0;
         if (!HasFiles)
         {
-            Error = $"{repo} has no GGUF model files.";
+            Error = Loc.Format("AddModel_NoGguf", repo);
             Status = "";
             return;
         }
-        Status = $"{repo} at {_listing.Commit[..Math.Min(10, _listing.Commit.Length)]}: {Files.Count} GGUF " +
-                 (Files.Count == 1 ? "model" : "models") + ". Choose one to check it.";
+        string commit = _listing.Commit[..Math.Min(10, _listing.Commit.Length)];
+        Status = Files.Count == 1 ? Loc.Format("AddModel_ListedOne", repo, commit, Files.Count)
+            : Loc.Format("AddModel_ListedOther", repo, commit, Files.Count);
         (_preselectQuant, _preselectFile) = (reference.Quant, reference.File);
         Selected = Preselect();
     }
@@ -197,14 +200,14 @@ public sealed partial class AddModelViewModel(IModelService models) : Observable
         CancellationToken ct = Restart();
         IsBusy = true;
         Error = null;
-        Status = $"Reading the header of {file.Name} (a few MiB)…";
+        Status = Loc.Format("AddModel_Reading", file.Name);
         try
         {
             HubCheck check = await models.CheckAsync(listing, file.Choice, ct);
             if (Selected == file)
             {
                 Check = check;
-                Status = check.InstalledPath is not null ? $"{file.Name} is already on this PC." : $"{file.Name}, {file.Size}.";
+                Status = check.InstalledPath is not null ? Loc.Format("AddModel_AlreadyHere", file.Name) : Loc.Format("AddModel_FileSize", file.Name, file.Size);
             }
         }
         catch (OperationCanceledException)
@@ -214,7 +217,7 @@ public sealed partial class AddModelViewModel(IModelService models) : Observable
         {
             if (Selected == file)
             {
-                Error = $"Could not read {file.Name}: {e.Message}";
+                Error = Loc.Format("AddModel_ReadFailed", file.Name, e.Message);
                 Status = "";
             }
         }
