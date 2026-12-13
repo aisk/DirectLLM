@@ -77,14 +77,9 @@ public class AgentConfigTests
         {
             Assert.Null(reverted);
         }
-        else if (!beforeFile.Contains("no-final-newline", StringComparison.Ordinal))
-        {
-            Assert.Equal(before, reverted);
-        }
         else
         {
-            // A file without a final line break gets one back: the only byte Revert cannot restore (Restore the backup does).
-            Assert.Equal(before + "\r\n", reverted);
+            Assert.Equal(before, reverted); // byte for byte, a file without a final line break too
         }
     }
 
@@ -144,6 +139,20 @@ public class AgentConfigTests
         // Text after the block (the user added more) stays.
         string later = after + "b = 5\n";
         Assert.Equal("a = 1\nb = 5\n", MarkedBlock.Remove(later));
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void AMarkedBlockInAFileWithoutAFinalLineBreakRevertsByteForByte(string nl)
+    {
+        string before = $"a = 1{nl}b = 2";
+        string after = MarkedBlock.Set(before, "x = 2");
+        Assert.Equal($"a = 1{nl}b = 2{nl}# >>> DirectLLM >>>{nl}x = 2{nl}# <<< DirectLLM <<<{nl}", after);
+        Assert.Equal(before, MarkedBlock.Remove(after));
+        Assert.Equal(before, MarkedBlock.Remove(MarkedBlock.Set(after, "x = 3\ny = 4")));
+        // A blank line the file had before the block stays.
+        Assert.Equal($"a = 1{nl}{nl}", MarkedBlock.Remove(MarkedBlock.Set($"a = 1{nl}{nl}", "x")));
     }
 
     [Fact]
