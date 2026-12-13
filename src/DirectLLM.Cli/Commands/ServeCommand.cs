@@ -10,8 +10,12 @@ internal static class ServeCommand
 {
     public static Command Create()
     {
-        var host = new Option<string>("--host") { Description = "Address to bind", DefaultValueFactory = _ => "127.0.0.1" };
-        var port = new Option<int>("--port") { Description = "Port", DefaultValueFactory = _ => 8080 };
+        var host = new Option<string>("--host")
+        {
+            Description = "Address to bind: 127.0.0.1 (this PC only), :: (every interface, IPv4 and IPv6; set --api-key) or one address",
+            DefaultValueFactory = _ => "127.0.0.1",
+        };
+        var port = new Option<int>("--port") { Description = "Port (0: any free port)", DefaultValueFactory = _ => DirectLlmServerOptions.DefaultPort };
         var alias = new Option<string?>("--alias") { Description = "Model id reported by the API (default: file name)" };
         var apiKey = new Option<string?>("--api-key") { Description = "Require this bearer token on every endpoint except /health (default: DLLM_API_KEY)" };
         var allowedHost = new Option<string[]>("--allowed-host")
@@ -30,9 +34,14 @@ internal static class ServeCommand
         {
             Description = "Listen at once and load the model on the first request that needs it (/health and /v1/models never load it)",
         };
+        var dumpRequests = new Option<string?>("--dump-requests")
+        {
+            Description = "Debugging: write each request body (headers without keys) to this folder, and a line per request to requests.log in it",
+        };
         var cmd = new Command("serve", "OpenAI-compatible HTTP server; the sampling and thinking flags are defaults each request can override")
         {
-            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, imageFiles, imageUrls, onDemand, CliOptions.Threads, CliOptions.Ctx,
+            CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, imageFiles, imageUrls, onDemand, dumpRequests, CliOptions.Threads,
+            CliOptions.Ctx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithLoadOptions(cmd);
@@ -49,6 +58,7 @@ internal static class ServeCommand
                 Cors = r.GetValue(cors),
                 ImageFiles = r.GetValue(imageFiles),
                 ImageUrls = r.GetValue(imageUrls),
+                RequestDumpFolder = r.GetValue(dumpRequests),
             };
             // The app's engine host: it loads the model (now, or with --load-on-demand on the first request that needs
             // it), owns it, and runs the requests on its queue.

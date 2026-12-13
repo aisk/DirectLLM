@@ -35,9 +35,9 @@ internal static class TinyModel
         Load("tiny-qwen3-qwen35-template", "{# <|im_start|> <|im_end|> enable_thinking is defined and enable_thinking is true #}"));
 
     /// <summary>Writes the model (once per content) and loads it on the CPU. The engine lives for the test process.</summary>
-    private static Engine Load(string name, string template)
+    private static Engine Load(string name, string template, int context = Context)
     {
-        byte[] bytes = Build(name, template);
+        byte[] bytes = Build(name, template, Math.Max(4096, context));
         string dir = Path.Combine(Path.GetTempPath(), "dllm-server-tests");
         Directory.CreateDirectory(dir);
         string path = Path.Combine(dir, $"{name}-{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..12]}.gguf");
@@ -54,7 +54,7 @@ internal static class TinyModel
                 File.Delete(tmp); // another test process wrote the same file
             }
         }
-        return Engine.Load(path, new EngineOptions { Context = Context, Device = ComputeDevice.Cpu, Log = _ => { } });
+        return Engine.Load(path, new EngineOptions { Context = context, Device = ComputeDevice.Cpu, Log = _ => { } });
     }
 
     /// <summary>A new engine over the Qwen3 file, the caller's to dispose (a <see cref="Hosting.EngineHost"/>'s
@@ -62,11 +62,19 @@ internal static class TinyModel
     public static Engine LoadQwen3() =>
         Engine.Load(Qwen3.File.Path, new EngineOptions { Context = Context, Device = ComputeDevice.Cpu, Log = _ => { } });
 
+    /// <summary>The Qwen3 model trained (so to speak) for 131072 tokens and loaded with that context: room for a
+    /// recorded agent prompt, which this vocabulary spells in about one token a byte.</summary>
+    public static Engine Qwen3LongContext => s_long.Value;
+
+    private const int LongContext = 131072;
+
+    private static readonly Lazy<Engine> s_long = new(() => Load("tiny-qwen3-long", "{# <|im_start|> <|im_end|> #}", LongContext));
+
     /// <summary>A new engine over the file of <see cref="Qwen35Flavour"/>, the caller's to dispose.</summary>
     public static Engine LoadQwen35Flavour() =>
         Engine.Load(Qwen35Flavour.File.Path, new EngineOptions { Context = Context, Device = ComputeDevice.Cpu, Log = _ => { } });
 
-    private static byte[] Build(string name, string template)
+    private static byte[] Build(string name, string template, int contextLength)
     {
         var tokens = new List<string>();
         var types = new List<int>();
@@ -87,7 +95,7 @@ internal static class TinyModel
         w.String("general.architecture", "qwen3");
         w.String("general.name", name);
         w.UInt32("qwen3.block_count", 1);
-        w.UInt32("qwen3.context_length", 4096);
+        w.UInt32("qwen3.context_length", (uint)contextLength);
         w.UInt32("qwen3.embedding_length", Embd);
         w.UInt32("qwen3.feed_forward_length", Ff);
         w.UInt32("qwen3.attention.head_count", Heads);

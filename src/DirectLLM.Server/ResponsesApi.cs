@@ -84,6 +84,14 @@ internal sealed record ResponsesRequest
     public bool Summary { get; init; }
     public required JsonObject Echo { get; init; }
 
+    /// <summary>The custom (free-form) tools, by name: the model calls each as a function of one string argument,
+    /// <c>input</c>, and the reply is a custom_tool_call item carrying that string.</summary>
+    public IReadOnlySet<string> CustomTools { get; init; } = new HashSet<string>();
+
+    /// <summary>The namespace of each function given inside a namespace tool, by its name: its function_call items
+    /// name the namespace.</summary>
+    public IReadOnlyDictionary<string, string> Namespaces { get; init; } = new Dictionary<string, string>();
+
     /// <summary>OpenAI's reasoning efforts mapped to the server's levels.</summary>
     private static string? Effort(string? effort) => effort switch
     {
@@ -95,7 +103,8 @@ internal sealed record ResponsesRequest
         _ => throw ApiException.BadRequest("'reasoning.effort' must be none, minimal, low, medium, high or xhigh", "reasoning.effort"),
     };
 
-    public static ResponsesRequest Parse(JsonElement body, ResponseStore store, ImageInput? images = null)
+    /// <param name="vision">The model reads images: the images of tool outputs go to it (else each is a placeholder).</param>
+    public static ResponsesRequest Parse(JsonElement body, ResponseStore store, ImageInput? images = null, bool vision = false)
     {
         RequireObject(body);
         if (GetBool(body, "background") == true)
@@ -122,11 +131,11 @@ internal sealed record ResponsesRequest
         {
             throw ApiException.BadRequest("'input' is required", "input");
         }
-        history.AddRange(Input(input, images ?? ImageInput.DataOnly));
+        history.AddRange(Input(input, images ?? ImageInput.DataOnly, vision));
         string? instructions = GetString(body, "instructions");
-        List<ChatMessage> messages = instructions is null ? history : [ChatMessage.System(instructions), .. history];
+        List<ChatMessage> messages = FoldSystem(instructions is null ? history : [ChatMessage.System(instructions), .. history]);
 
-        (List<JsonNode> tools, JsonNode? toolsEcho) = Tools(body);
+        (List<JsonNode> tools, JsonNode? toolsEcho, HashSet<string> custom, Dictionary<string, string> namespaces) = Tools(body);
         ToolChoice choice = Choice(body);
         string? effort = null;
         bool summary = false;
@@ -196,12 +205,23 @@ internal sealed record ResponsesRequest
             Store = GetBool(body, "store") ?? true,
             Summary = summary,
             Echo = echo,
+            CustomTools = custom,
+            Namespaces = namespaces,
         };
     }
 
-    /// <summary>The input items as chat messages: messages, function calls (joined to the assistant turn before them),
-    /// function call outputs, and reasoning (given to the next assistant turn).</summary>
-    private static List<ChatMessage> Input(JsonElement input, ImageInput images)
+    /// <summary>The input items the server has no use for: calls of tools it never offers the model (Tools leaves
+    /// them out) and their results.</summary>
+    private static readonly HashSet<string> SkippedItems = new(StringComparer.Ordinal)
+    {
+        "web_search_call", "file_search_call", "image_generation_call", "code_interpreter_call", "computer_call", "computer_call_output",
+        "tool_search_call", "tool_search_output", "mcp_list_tools", "mcp_call", "mcp_approval_request", "mcp_approval_response",
+    };
+
+    /// <summary>The input items as chat messages: messages, function, custom tool and local shell calls (joined to the
+    /// assistant turn before them), their outputs (images in an output follow the outputs in a user message), and
+    /// reasoning (given to the next assistant turn).</summary>
+    private static List<ChatMessage> Input(JsonElement input, ImageInput images, bool vision)
     {
         if (input.ValueKind == JsonValueKind.String)
         {
@@ -212,8 +232,32 @@ internal sealed record ResponsesRequest
             throw ApiException.BadRequest("'input' must be a string or an array of items", "input");
         }
         var messages = new List<ChatMessage>();
+        var outputImages = new List<ChatPart>();
         string? reasoning = null;
         int i = 0;
+
+        void AddCall(ToolCall call)
+        {
+            if (reasoning is null && messages.Count > 0 && messages[^1] is { Role: "assistant" } last)
+            {
+                messages[^1] = last with { ToolCalls = [.. last.ToolCalls, call] };
+            }
+            else
+            {
+                messages.Add(new ChatMessage("assistant", "", reasoning) { ToolCalls = [call] });
+                reasoning = null;
+            }
+        }
+
+        void FlushImages()
+        {
+            if (outputImages.Count > 0)
+            {
+                messages.Add(ChatMessage.FromParts("user", outputImages));
+                outputImages.Clear();
+            }
+        }
+
         foreach (JsonElement item in input.EnumerateArray())
         {
             string param = $"input[{i++}]";
@@ -222,6 +266,10 @@ internal sealed record ResponsesRequest
                 throw ApiException.BadRequest($"{param} must be an object", param);
             }
             string type = GetString(item, "type") ?? (item.TryGetProperty("role", out _) ? "message" : "");
+            if (!type.EndsWith("_output", StringComparison.Ordinal))
+            {
+                FlushImages();
+            }
             switch (type)
             {
                 case "message":
@@ -263,24 +311,31 @@ internal sealed record ResponsesRequest
                 {
                     string name = GetString(item, "name") ?? throw ApiException.BadRequest($"{param}.name is required", param);
                     string arguments = GetString(item, "arguments") ?? "{}";
-                    var call = new ToolCall(name, arguments, GetString(item, "call_id"));
-                    if (reasoning is null && messages.Count > 0 && messages[^1] is { Role: "assistant" } last)
-                    {
-                        messages[^1] = last with { ToolCalls = [.. last.ToolCalls, call] };
-                    }
-                    else
-                    {
-                        messages.Add(new ChatMessage("assistant", "", reasoning) { ToolCalls = [call] });
-                        reasoning = null;
-                    }
+                    AddCall(new ToolCall(name, arguments, GetString(item, "call_id")));
                     break;
                 }
-                case "function_call_output":
+                case "custom_tool_call":
                 {
-                    string output = item.TryGetProperty("output", out JsonElement o) ? Text(o, param) : "";
-                    messages.Add(ChatMessage.Tool(output, GetString(item, "call_id")));
+                    // A free-form tool's call: its input is the one string argument the model was shown (Tools).
+                    string name = GetString(item, "name") ?? throw ApiException.BadRequest($"{param}.name is required", param);
+                    string arguments = new JsonObject { ["input"] = GetString(item, "input") ?? "" }.ToJsonString();
+                    AddCall(new ToolCall(name, arguments, GetString(item, "call_id")));
                     break;
                 }
+                case "local_shell_call":
+                {
+                    string action = item.TryGetProperty("action", out JsonElement a) && a.ValueKind == JsonValueKind.Object ? a.GetRawText() : "{}";
+                    AddCall(new ToolCall("local_shell", action, GetString(item, "call_id") ?? GetString(item, "id")));
+                    break;
+                }
+                case "function_call_output" or "custom_tool_call_output" or "local_shell_call_output":
+                {
+                    string output = item.TryGetProperty("output", out JsonElement o) ? ToolOutput(o, param, images, vision, outputImages) : "";
+                    messages.Add(ChatMessage.Tool(output, GetString(item, "call_id") ?? GetString(item, "id")));
+                    break;
+                }
+                case var skipped when SkippedItems.Contains(skipped):
+                    break;
                 case "reasoning":
                 {
                     var sb = new StringBuilder();
@@ -301,10 +356,48 @@ internal sealed record ResponsesRequest
                     break;
                 }
                 default:
-                    throw ApiException.BadRequest($"{param}: item type '{type}' is not supported (message, function_call, function_call_output, reasoning)", param);
+                    throw ApiException.BadRequest(
+                        $"{param}: item type '{type}' is not supported (message, function_call, custom_tool_call, local_shell_call, their outputs, reasoning)", param);
             }
         }
+        FlushImages();
         return messages;
+    }
+
+    /// <summary>A tool output: a string, or parts. Text parts are the output's text; an image goes to
+    /// <paramref name="outputImages"/> when the model reads images, else it is a placeholder; a file is a
+    /// placeholder.</summary>
+    private static string ToolOutput(JsonElement o, string param, ImageInput images, bool vision, List<ChatPart> outputImages)
+    {
+        if (o.ValueKind != JsonValueKind.Array)
+        {
+            return Text(o, param);
+        }
+        var sb = new StringBuilder();
+        foreach (JsonElement part in o.EnumerateArray())
+        {
+            string? type = part.ValueKind == JsonValueKind.Object ? GetString(part, "type") : null;
+            switch (type)
+            {
+                case "input_text" or "output_text" or "text":
+                    sb.Append(GetString(part, "text"));
+                    break;
+                case "input_image" when vision:
+                    outputImages.AddRange(ContentParts(JsonDocument.Parse($"[{part.GetRawText()}]").RootElement, $"{param}.output", images));
+                    sb.Append("[image: shown after the tool output]");
+                    break;
+                case "input_image":
+                    sb.Append("[image: the model cannot see images]");
+                    break;
+                case "input_file":
+                    sb.Append($"[file{(GetString(part, "filename") is string n ? " " + n : "")}: this server cannot read files]");
+                    break;
+                default:
+                    sb.Append($"[{type ?? "unknown"} part]");
+                    break;
+            }
+        }
+        return sb.ToString();
     }
 
     /// <summary>A content field: a string, or text parts (input_text, output_text, text, refusal).</summary>
@@ -340,27 +433,89 @@ internal sealed record ResponsesRequest
         }
     }
 
-    /// <summary>Function tools <c>{"type": "function", "name", "description", "parameters"}</c> in the chat shape.</summary>
-    private static (List<JsonNode> Tools, JsonNode? Echo) Tools(JsonElement body)
+    /// <summary>The tools in the chat shape: function tools <c>{"type": "function", "name", "description",
+    /// "parameters"}</c>; custom (free-form) tools as functions of one string, <c>input</c>; the functions of a
+    /// namespace tool (Codex's <c>multi_agent_v1</c>) under their own names. Built-in tools the server cannot run
+    /// (web_search, file_search, local_shell, image_generation, mcp, ...) are left out, as llama.cpp's server does,
+    /// and the request is answered with the rest.</summary>
+    private static (List<JsonNode> Tools, JsonNode? Echo, HashSet<string> Custom, Dictionary<string, string> Namespaces) Tools(JsonElement body)
     {
         var list = new List<JsonNode>();
+        var custom = new HashSet<string>(StringComparer.Ordinal);
+        var namespaces = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (JsonElement t in ToolArray(body))
         {
-            if (t.ValueKind != JsonValueKind.Object || GetString(t, "type") != "function")
-            {
-                throw ApiException.BadRequest("Only function tools ({\"type\": \"function\", \"name\", \"parameters\"}) are supported", "tools");
-            }
-            if (GetString(t, "name") is not { Length: > 0 } name)
-            {
-                throw ApiException.BadRequest("tools.name must be a non-empty string", "tools");
-            }
-            list.Add(ChatTool(t, name, "parameters"));
+            Tool(t, null, list, custom, namespaces);
         }
         // ToolArray let only an absent, null or array 'tools' through.
         JsonNode? echo = body.TryGetProperty("tools", out JsonElement tools) && tools.ValueKind == JsonValueKind.Array
             ? JsonNode.Parse(tools.GetRawText())
             : null;
-        return (list, echo);
+        return (list, echo, custom, namespaces);
+    }
+
+    private static void Tool(JsonElement t, string? space, List<JsonNode> list, HashSet<string> custom, Dictionary<string, string> namespaces)
+    {
+        if (t.ValueKind != JsonValueKind.Object)
+        {
+            throw ApiException.BadRequest("Each tool must be an object ({\"type\": \"function\", \"name\", \"parameters\"})", "tools");
+        }
+        string? type = GetString(t, "type");
+        if (type is "function" or "custom")
+        {
+            if (GetString(t, "name") is not { Length: > 0 } name)
+            {
+                throw ApiException.BadRequest("tools.name must be a non-empty string", "tools");
+            }
+            if (list.Any(x => ChatTurnBuilder.ToolName(x) == name))
+            {
+                return; // the first of two tools with one name (in two namespaces) wins
+            }
+            list.Add(type == "function" ? ChatTool(t, name, "parameters") : CustomTool(t, name));
+            if (type == "custom")
+            {
+                custom.Add(name);
+            }
+            if (space is not null)
+            {
+                namespaces[name] = space;
+            }
+        }
+        else if (type == "namespace" && space is null && t.TryGetProperty("tools", out JsonElement nested) && nested.ValueKind == JsonValueKind.Array)
+        {
+            string ns = GetString(t, "name") ?? "";
+            foreach (JsonElement n in nested.EnumerateArray())
+            {
+                Tool(n, ns, list, custom, namespaces);
+            }
+        }
+    }
+
+    /// <summary>A custom tool <c>{"type": "custom", "name", "description", "format"}</c> as a function of one string,
+    /// <c>input</c>; a grammar format is quoted in the description for the model to follow.</summary>
+    private static JsonObject CustomTool(JsonElement t, string name)
+    {
+        string description = GetString(t, "description") ?? "";
+        if (t.TryGetProperty("format", out JsonElement f) && f.ValueKind == JsonValueKind.Object && GetString(f, "type") == "grammar" &&
+            GetString(f, "definition") is string definition)
+        {
+            description += $"\n\nThe input follows this {GetString(f, "syntax") ?? ""} grammar:\n{definition}";
+        }
+        return new JsonObject
+        {
+            ["type"] = "function",
+            ["function"] = new JsonObject
+            {
+                ["name"] = name,
+                ["description"] = description,
+                ["parameters"] = new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = new JsonObject { ["input"] = new JsonObject { ["type"] = "string", ["description"] = "The tool's free-form input" } },
+                    ["required"] = new JsonArray("input"),
+                },
+            },
+        };
     }
 
     private static ToolChoice Choice(JsonElement body)
@@ -462,15 +617,48 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
         ["content"] = status == "in_progress" ? new JsonArray() : new JsonArray(OutputText(text)),
     };
 
-    private static JsonObject CallItem(string id, string callId, string name, string arguments, string status) => new()
+    private JsonObject CallItem(string id, string callId, string name, string arguments, string status)
+    {
+        var item = new JsonObject
+        {
+            ["id"] = id,
+            ["type"] = "function_call",
+            ["status"] = status,
+            ["arguments"] = arguments,
+            ["call_id"] = callId,
+            ["name"] = name,
+        };
+        if (request.Namespaces.TryGetValue(name, out string? ns))
+        {
+            item["namespace"] = ns;
+        }
+        return item;
+    }
+
+    /// <summary>A custom tool's call: the <c>input</c> argument of the function call the model made.</summary>
+    private static JsonObject CustomItem(string id, string callId, string name, string arguments, string status) => new()
     {
         ["id"] = id,
-        ["type"] = "function_call",
+        ["type"] = "custom_tool_call",
         ["status"] = status,
-        ["arguments"] = arguments,
         ["call_id"] = callId,
         ["name"] = name,
+        ["input"] = status == "in_progress" ? "" : CustomInput(arguments),
     };
+
+    private static string CustomInput(string arguments)
+    {
+        try
+        {
+            return JsonNode.Parse(arguments) is JsonObject o && o["input"] is JsonValue v && v.TryGetValue(out string? s) ? s : arguments;
+        }
+        catch (JsonException)
+        {
+            return arguments;
+        }
+    }
+
+    private bool IsCustom(string name) => request.CustomTools.Contains(name);
 
     public override JsonNode Response(ChatReply result)
     {
@@ -485,7 +673,9 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
         }
         foreach (ParsedToolCall c in result.ToolCalls)
         {
-            output.Add(CallItem("fc_" + Ids.Random(), c.Id, c.Name, c.Arguments, "completed"));
+            output.Add(IsCustom(c.Name)
+                ? CustomItem("ctc_" + Ids.Random(), c.Id, c.Name, c.Arguments, "completed")
+                : CallItem("fc_" + Ids.Random(), c.Id, c.Name, c.Arguments, "completed"));
         }
         JsonObject response = Envelope(Status(result), output, result);
         Save(result, response);
@@ -590,6 +780,13 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
                 }, ct);
                 done = MessageItem(id, text, "completed");
                 break;
+            case "custom_tool_call":
+                done = CustomItem(id, (string)item["call_id"]!, (string)item["name"]!, text, "completed");
+                await Event("response.custom_tool_call_input.done", new JsonObject
+                {
+                    ["item_id"] = id, ["output_index"] = OpenIndex, ["input"] = (string?)done["input"],
+                }, ct);
+                break;
             default:
                 await Event("response.function_call_arguments.done", new JsonObject
                 {
@@ -610,9 +807,22 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
         {
             if (call.Id is not null)
             {
-                await Open("function_call", CallItem("fc_" + Ids.Random(), call.Id, call.Name ?? "", "", "in_progress"), ct);
+                string name = call.Name ?? "";
+                if (IsCustom(name))
+                {
+                    // The arguments are JSON around the input: the input goes out whole when the call ends.
+                    await Open("custom_tool_call", CustomItem("ctc_" + Ids.Random(), call.Id, name, "", "in_progress"), ct);
+                }
+                else
+                {
+                    await Open("function_call", CallItem("fc_" + Ids.Random(), call.Id, name, "", "in_progress"), ct);
+                }
             }
-            if (call.Arguments.Length > 0 && _openKind == "function_call")
+            if (call.Arguments.Length > 0 && _openKind == "custom_tool_call")
+            {
+                _openText.Append(call.Arguments);
+            }
+            else if (call.Arguments.Length > 0 && _openKind == "function_call")
             {
                 _openText.Append(call.Arguments);
                 await Event("response.function_call_arguments.delta", new JsonObject
@@ -670,8 +880,16 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
         await Event(status == "completed" ? "response.completed" : "response.incomplete", new JsonObject { ["response"] = response }, ct);
     }
 
-    public override Task StreamErrorAsync(ApiException error) => Event("error", new JsonObject
+    /// <summary>An error event, then <c>response.failed</c> with the error in the response, which is what clients
+    /// such as Codex read to tell a context overflow (code context_length_exceeded) from other failures.</summary>
+    public override async Task StreamErrorAsync(ApiException error)
     {
-        ["code"] = error.Code ?? error.Type, ["message"] = error.Message, ["param"] = error.Param,
-    }, CancellationToken.None);
+        await Event("error", new JsonObject
+        {
+            ["code"] = error.Code ?? error.Type, ["message"] = error.Message, ["param"] = error.Param,
+        }, CancellationToken.None);
+        JsonObject response = Envelope("failed", new JsonArray(_items.Select(i => (JsonNode)i.DeepClone()).ToArray()), null);
+        response["error"] = new JsonObject { ["code"] = error.Code ?? error.Type, ["message"] = error.Message };
+        await Event("response.failed", new JsonObject { ["response"] = response }, CancellationToken.None);
+    }
 }

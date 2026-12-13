@@ -17,7 +17,8 @@ internal static class MessagesRequest
     /// <summary>The Messages names of the fields a chat error reports.</summary>
     private static readonly ChatFieldNames Names = new() { Effort = "thinking", Format = "output_format" };
 
-    public static ChatInput Parse(JsonElement body, bool countOnly = false, ImageInput? images = null)
+    /// <param name="vision">The model reads images: the images of tool results go to it (else each is a placeholder).</param>
+    public static ChatInput Parse(JsonElement body, bool countOnly = false, ImageInput? images = null, bool vision = false)
     {
         RequireObject(body);
         var messages = new List<ChatMessage>();
@@ -32,8 +33,9 @@ internal static class MessagesRequest
         int i = 0;
         foreach (JsonElement m in msgs.EnumerateArray())
         {
-            Message(m, $"messages[{i++}]", messages, images ?? ImageInput.DataOnly);
+            Message(m, $"messages[{i++}]", messages, images ?? ImageInput.DataOnly, vision);
         }
+        messages = FoldSystem(messages);
 
         List<JsonNode> tools = Tools(body);
         (ToolChoice choice, bool parallel) = Choice(body);
@@ -100,7 +102,9 @@ internal static class MessagesRequest
 
     /// <summary>One message: user turns give text and tool results (each a tool message), assistant turns text,
     /// thinking (the reasoning) and tool_use blocks (the calls).</summary>
-    private static void Message(JsonElement m, string param, List<ChatMessage> messages, ImageInput images)
+    /// <summary>A <c>system</c> message inside <c>messages</c> (Claude Code sends them, though the API has none) is
+    /// kept as one and placed by <see cref="FoldSystem"/>.</summary>
+    private static void Message(JsonElement m, string param, List<ChatMessage> messages, ImageInput images, bool vision)
     {
         if (m.ValueKind != JsonValueKind.Object)
         {
@@ -110,11 +114,17 @@ internal static class MessagesRequest
         {
             "user" => "user",
             "assistant" => "assistant",
-            var other => throw ApiException.BadRequest($"{param}.role '{other}' is not supported (user, assistant)", param),
+            "system" => "system",
+            var other => throw ApiException.BadRequest($"{param}.role '{other}' is not supported (user, assistant, system)", param),
         };
         if (!m.TryGetProperty("content", out JsonElement content))
         {
             throw ApiException.BadRequest($"{param}.content is required", param);
+        }
+        if (role == "system")
+        {
+            messages.Add(ChatMessage.System(Text(content, $"{param}.content")));
+            return;
         }
         if (content.ValueKind == JsonValueKind.String)
         {
@@ -129,6 +139,7 @@ internal static class MessagesRequest
         var parts = new List<ChatPart>();
         var reasoning = new StringBuilder();
         var calls = new List<ToolCall>();
+        var toolImages = new List<ChatPart>(); // the images of this turn's tool results, after them
         foreach (JsonElement block in content.EnumerateArray())
         {
             string? type = block.ValueKind == JsonValueKind.Object ? GetString(block, "type") : null;
@@ -141,6 +152,11 @@ internal static class MessagesRequest
                 case ("user", "image"):
                     parts.Add(ChatPart.FromImage(Image(block, param, images)));
                     break;
+                case ("user", "document"):
+                    string document = Document(block);
+                    text.Append(document);
+                    parts.Add(ChatPart.FromText(document));
+                    break;
                 case ("user", "tool_result"):
                     if (text.Length > 0 || parts.Any(p => p.Image is not null))
                     {
@@ -148,7 +164,9 @@ internal static class MessagesRequest
                         text.Clear();
                         parts.Clear();
                     }
-                    string result = block.TryGetProperty("content", out JsonElement rc) ? Text(rc, $"{param}.content.tool_result") : "";
+                    string result = block.TryGetProperty("content", out JsonElement rc)
+                        ? ToolResult(rc, $"{param}.content.tool_result", images, vision, toolImages)
+                        : "";
                     if (GetBool(block, "is_error") == true)
                     {
                         result = "Error: " + result;
@@ -160,6 +178,9 @@ internal static class MessagesRequest
                     break;
                 case ("assistant", "redacted_thinking"):
                     break;
+                case ("assistant", "server_tool_use" or "web_search_tool_result" or "web_fetch_tool_result" or "code_execution_tool_result"):
+                    // The calls and results of server tools, which this server never makes (Tools leaves them out).
+                    break;
                 case ("assistant", "tool_use"):
                     string name = GetString(block, "name") ?? throw ApiException.BadRequest($"{param}: tool_use needs a name", param);
                     string input = block.TryGetProperty("input", out JsonElement inp) && inp.ValueKind == JsonValueKind.Object ? inp.GetRawText() : "{}";
@@ -169,6 +190,7 @@ internal static class MessagesRequest
                     throw ApiException.BadRequest($"{param}: content blocks of type '{type}' are not supported in {role} messages", param);
             }
         }
+        parts.AddRange(toolImages);
         if (role == "assistant")
         {
             messages.Add(new ChatMessage("assistant", text.ToString(), reasoning.Length > 0 ? reasoning.ToString() : null) { ToolCalls = calls });
@@ -177,6 +199,78 @@ internal static class MessagesRequest
         {
             messages.Add(WithParts("user", text.ToString(), parts, param));
         }
+    }
+
+    /// <summary>The content of a tool_result: a string, or blocks. Text blocks are the result's text; images go to
+    /// <paramref name="toolImages"/> when the model reads images (they follow the tool results in a user message),
+    /// else they are a placeholder; documents are their text or a placeholder (<see cref="Document"/>); other blocks
+    /// are a placeholder naming them.</summary>
+    private static string ToolResult(JsonElement c, string param, ImageInput images, bool vision, List<ChatPart> toolImages)
+    {
+        if (c.ValueKind != JsonValueKind.Array)
+        {
+            return Text(c, param);
+        }
+        var sb = new StringBuilder();
+        foreach (JsonElement block in c.EnumerateArray())
+        {
+            switch (block.ValueKind == JsonValueKind.Object ? GetString(block, "type") : null)
+            {
+                case "text":
+                    sb.Append(GetString(block, "text"));
+                    break;
+                case "image" when vision:
+                    toolImages.Add(ChatPart.FromImage(Image(block, param, images)));
+                    sb.Append("[image: shown after the tool results]");
+                    break;
+                case "image":
+                    sb.Append("[image: the model cannot see images]");
+                    break;
+                case "document":
+                    sb.Append(Document(block));
+                    break;
+                case "tool_reference":
+                    sb.Append($"[tool: {GetString(block, "tool_name")}]");
+                    break;
+                case "search_result":
+                    sb.Append(GetString(block, "title")).Append('\n');
+                    if (block.TryGetProperty("content", out JsonElement sc))
+                    {
+                        sb.Append(ToolResult(sc, param, images, vision, toolImages));
+                    }
+                    break;
+                case var other:
+                    sb.Append($"[{other ?? "unknown"} block]");
+                    break;
+            }
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>A document block: the text of a plain-text source (<c>{"type": "text", "data"}</c>) or of a
+    /// <c>content</c> source; otherwise (a PDF in base64, a URL, a file id) a placeholder naming it, since the server
+    /// reads no PDFs.</summary>
+    private static string Document(JsonElement block)
+    {
+        string? title = GetString(block, "title");
+        string head = title is null ? "" : $"{title}\n";
+        if (block.TryGetProperty("source", out JsonElement source) && source.ValueKind == JsonValueKind.Object)
+        {
+            switch (GetString(source, "type"))
+            {
+                case "text":
+                    return head + GetString(source, "data");
+                case "content" when source.TryGetProperty("content", out JsonElement content):
+                    return head + (content.ValueKind == JsonValueKind.String ? content.GetString()
+                        : content.ValueKind == JsonValueKind.Array
+                            ? string.Concat(content.EnumerateArray().Where(b => b.ValueKind == JsonValueKind.Object).Select(b => GetString(b, "text")))
+                            : "");
+                case var type:
+                    string what = GetString(source, "media_type") ?? type ?? "unknown";
+                    return $"[document{(title is null ? "" : $" '{title}'")}: {what}, which this server cannot read]";
+            }
+        }
+        return "[document]";
     }
 
     /// <summary>An image block: <c>{"type": "image", "source": {"type": "base64", "media_type", "data"}}</c>, or a
@@ -195,15 +289,22 @@ internal static class MessagesRequest
         };
     }
 
-    /// <summary>Client tools <c>{"name", "description", "input_schema"}</c> in the chat shape; server tools are refused.</summary>
+    /// <summary>Client tools <c>{"name", "description", "input_schema"}</c> in the chat shape. Server tools and
+    /// Anthropic-defined tools (a versioned <c>type</c> such as <c>web_search_20250305</c> or
+    /// <c>text_editor_20250728</c>) are left out: the server cannot run the former and has no schema for the latter.
+    /// The request is answered with the rest, as llama.cpp's server does with the Responses tools it cannot run.</summary>
     private static List<JsonNode> Tools(JsonElement body)
     {
         var list = new List<JsonNode>();
         foreach (JsonElement t in ToolArray(body))
         {
-            if (t.ValueKind != JsonValueKind.Object || GetString(t, "type") is not (null or "custom"))
+            if (t.ValueKind != JsonValueKind.Object)
             {
-                throw ApiException.BadRequest("Only client tools ({\"name\", \"description\", \"input_schema\"}) are supported", "tools");
+                throw ApiException.BadRequest("Each tool must be an object ({\"name\", \"description\", \"input_schema\"})", "tools");
+            }
+            if (GetString(t, "type") is not (null or "custom"))
+            {
+                continue;
             }
             if (GetString(t, "name") is not { Length: > 0 } name)
             {

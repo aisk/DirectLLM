@@ -79,7 +79,7 @@ internal static class ApiTestSupport
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, path) { Content = Json(body) };
         using HttpResponseMessage res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.True(res.StatusCode == HttpStatusCode.OK, $"{res.StatusCode}: {await res.Content.ReadAsStringAsync()}");
         Assert.Equal("text/event-stream", res.Content.Headers.ContentType?.MediaType);
         var events = new List<SseEvent>();
         using var reader = new StreamReader(await res.Content.ReadAsStreamAsync());

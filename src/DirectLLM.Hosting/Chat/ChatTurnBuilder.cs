@@ -48,7 +48,8 @@ public static class ChatTurnBuilder
                      tools.Sum(t => (long)Encoding.UTF8.GetByteCount(t.ToJsonString()));
         if (bytes > maxPromptBytes)
         {
-            throw TooLong(engine.ContextSize);
+            // Refused before tokenizing: the count is an estimate (4 bytes a token), and above the context.
+            throw TooLong(engine.ContextSize, (int)Math.Clamp(bytes / 4, engine.ContextSize + 1L, int.MaxValue));
         }
         (bool thinking, string settled) = Reasoning(turn, defaults, names);
         IChatTemplate template = engine.Template;
@@ -132,8 +133,11 @@ public static class ChatTurnBuilder
         };
     }
 
-    private static ChatTurnException TooLong(int ctx) =>
-        new($"The prompt is longer than the context size ({ctx} tokens)", "messages", "context_length_exceeded");
+    private static ChatTurnException TooLong(int ctx, int estimate) =>
+        new($"The prompt is longer than the context size ({ctx} tokens)", "messages", "context_length_exceeded")
+        {
+            PromptTokens = estimate, ContextSize = ctx,
+        };
 
     /// <summary>Tokenizes a chat with <paramref name="template"/> (<see cref="IChatTemplate.RenderSegments"/>): control
     /// tokens written inside message contents are not parsed (so content cannot inject &lt;|im_end|&gt; /
@@ -189,7 +193,10 @@ public static class ChatTurnBuilder
         int ctx = engine.ContextSize;
         if (prompt.Count >= ctx)
         {
-            throw new ChatTurnException($"The prompt has {prompt.Count} tokens but the context size is {ctx}", "messages", "context_length_exceeded");
+            throw new ChatTurnException($"The prompt has {prompt.Count} tokens but the context size is {ctx}", "messages", "context_length_exceeded")
+            {
+                PromptTokens = prompt.Count, ContextSize = ctx,
+            };
         }
         if (k.Temperature is < 0 or > 2)
         {

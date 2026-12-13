@@ -106,7 +106,10 @@ internal static class OpenAiRequest
         }
         catch (ChatTurnException e)
         {
-            throw ApiException.BadRequest(e.Message, e.Field, e.Code);
+            throw new ApiException(400, e.Message, "invalid_request_error", e.Code, e.Field)
+            {
+                PromptTokens = e.PromptTokens, ContextSize = e.ContextSize,
+            };
         }
     }
 
@@ -435,6 +438,46 @@ internal static class OpenAiRequest
         string? toolCallId = role == "tool" ? GetString(m, "tool_call_id") : null;
         ChatMessage message = WithParts(role, content, parts, param);
         return message with { ReasoningContent = reasoning, ToolCalls = calls, ToolCallId = toolCallId };
+    }
+
+    /// <summary>The conversation with one system message, first, as the templates take it (Qwen3.5's refuses any
+    /// other): the leading system messages joined, and each later one made user text, appended to the user message
+    /// before it or a user message of its own. For the Messages API, which has no system role in its messages but
+    /// gets them from Claude Code, and the Responses API, whose developer messages may stand anywhere (Codex sends two
+    /// at the start).</summary>
+    internal static List<ChatMessage> FoldSystem(List<ChatMessage> messages)
+    {
+        if (!messages.Skip(1).Any(m => m.Role == "system"))
+        {
+            return messages;
+        }
+        var result = new List<ChatMessage>(messages.Count);
+        bool leading = true;
+        foreach (ChatMessage m in messages)
+        {
+            if (m.Role != "system")
+            {
+                leading = false;
+                result.Add(m);
+            }
+            else if (leading && result.Count > 0)
+            {
+                result[0] = result[0] with { Content = result[0].Content + "\n\n" + m.Content };
+            }
+            else if (leading)
+            {
+                result.Add(m);
+            }
+            else if (result[^1] is { Role: "user" } previous)
+            {
+                result[^1] = previous with { Content = previous.Content + "\n\n" + m.Content };
+            }
+            else
+            {
+                result.Add(ChatMessage.User(m.Content));
+            }
+        }
+        return result;
     }
 
     /// <summary>A message of <paramref name="text"/>, or of <paramref name="parts"/> when they hold an image (not in a

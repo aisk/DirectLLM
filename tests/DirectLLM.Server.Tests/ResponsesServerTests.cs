@@ -214,7 +214,7 @@ public class ResponsesServerTests
         foreach (object body in new object[]
                  {
                      new { input = new[] { new { role = "user", content = new[] { new { type = "input_image", image_url = "http://x" } } } } },
-                     new { input = "x", tools = new[] { new { type = "web_search" } } },
+
                      new { input = "x", reasoning = new { effort = "extreme" } },
                      new { input = "x", background = true },
                      new { model = "x" },
