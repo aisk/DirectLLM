@@ -221,7 +221,10 @@
             <TextBlock x:Name="AboutGroup" x:Uid="Settings_AboutGroup" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="8">
-                    <TextBlock Text="{x:Bind Settings.VersionText}" Style="{StaticResource BodyStrongTextBlockStyle}" IsTextSelectionEnabled="True" />
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <Image Source="ms-appx:///Assets/Square44x44Logo.targetsize-256.png" Width="48" Height="48" />
+                        <TextBlock Text="{x:Bind Settings.VersionText}" Style="{StaticResource BodyStrongTextBlockStyle}" IsTextSelectionEnabled="True" VerticalAlignment="Center" />
+                    </StackPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock x:Uid="Settings_LicenseLabel" Style="{StaticResource Label}" />
                         <TextBlock Text="{x:Bind Settings.LicenseText}" VerticalAlignment="Center" TextWrapping="Wrap" IsTextSelectionEnabled="True" />

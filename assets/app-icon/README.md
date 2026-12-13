@@ -1,6 +1,6 @@
 # DirectLLM icon
 
-The app icon and the monochrome tray glyph, as SVG sources with a script that renders every file the app needs. Nothing here is wired into the app yet; "Integration" below lists what to change.
+The app icon and the monochrome tray glyph, as SVG sources with a script that renders every file the app needs. The rendered files are committed in `src/DirectLLM.App/Assets`, so the app builds without the renderer; "Integration" below lists where they are used.
 
 ![The icon at each size, the tray glyph, and a Start and taskbar mock](preview/contact-sheet.png)
 
@@ -23,10 +23,8 @@ It follows the Windows 11 app icon guidance where that agrees with the brief: a 
 | Cream | `#F1E6D0` | star |
 | Glyph black | `#1A1A1A` | tray glyph on a light taskbar |
 | Glyph white | `#FFFFFF` | tray glyph on a dark taskbar |
-| Busy green | `#6FAE7C` | optional coloured tray dot |
-| Error red | `#D0675F` | optional coloured tray dot |
 
-The body, neck and cork are low-saturation mid-tones, so the icon needs no outline on a light or a dark background. The colours are CSS classes at the top of each SVG; the two dot colours and the glyph white are constants at the top of `render/Program.cs`.
+The body, neck and cork are low-saturation mid-tones, so the icon needs no outline on a light or a dark background. The colours are CSS classes at the top of each SVG; the glyph white is a constant at the top of `render/Program.cs`.
 
 ## Files
 
@@ -39,7 +37,7 @@ The body, neck and cork are low-saturation mid-tones, so the icon needs no outli
 | `concepts/round1/` | The first round, kept for reference: five unrelated concepts, and in `layers/` the finished set of the one first chosen (`preview/round1-concepts.png`, `preview/round1-layers.png`) |
 | `render.ps1`, `render/` | The render script: a small .NET program using Svg.Skia |
 | `preview/` | The contact sheet and the concept sheet (committed, rewritten by each render) |
-| `out/` | Render output (not committed) |
+| `out/` | Render output (not committed; the app's copy is in `src/DirectLLM.App/Assets`) |
 
 ## Tray states
 
@@ -52,13 +50,12 @@ The tray glyph is the bottle in one colour. Its states are drawn in the SVGs and
 | Loading or generating | empty bottle with a small solid star | `-busy` |
 | Error | empty bottle with an exclamation mark | `-error` |
 
-A coloured alternative for the last two is rendered as well: the serving glyph with a green or red dot in the lower right corner (`-busy-dot`, `-error-dot`). The dots are drawn by the script. Use one set and drop the other.
-
 ## Rendering
 
 ```powershell
 .\assets\app-icon\render.ps1            # to assets\app-icon\out
 .\assets\app-icon\render.ps1 -Out D:\x  # somewhere else
+.\assets\app-icon\render.ps1 -UpdateApp # and copy the logos and .ico files into src\DirectLLM.App\Assets
 ```
 
 It needs only the .NET SDK. It writes:
@@ -69,7 +66,7 @@ It needs only the .NET SDK. It writes:
 - `out\tray\`: the same glyphs as PNG at 16, 20, 24 and 32.
 - `preview\contact-sheet.png` and `preview\concepts.png`.
 
-After changing a drawing, look at the 600% row of the contact sheet: a soft straight edge there means a shape is off the pixel grid.
+After changing a drawing, look at the 600% row of the contact sheet: a soft straight edge there means a shape is off the pixel grid. Then render with `-UpdateApp` and commit the changed files in `src\DirectLLM.App\Assets` with the drawing; the build uses those copies and never runs the renderer. The output is deterministic: rendering unchanged sources rewrites the same bytes.
 
 ## Variations considered
 
@@ -82,11 +79,10 @@ After changing a drawing, look at the 600% row of the contact sheet: a soft stra
 
 ## Integration
 
-Not done in this change. The files to touch:
+Where the app uses the rendered files:
 
-- `src\DirectLLM.App\Assets\`: delete the five placeholder PNGs and copy in everything from `out\msix\` (67 files). `Package.appxmanifest` needs no change: it names `Assets\Square44x44Logo.png`, `Assets\Square150x150Logo.png`, `Assets\Wide310x150Logo.png`, `Assets\SplashScreen.png` and `Assets\StoreLogo.png`, and the resource index resolves those to the `scale-` and `targetsize-` files. The csproj's `<Content Include="Assets\*.png" />` already picks them up.
-- `src\DirectLLM.App\Assets\DirectLLM.ico` (from `out\ico\`): add `<ApplicationIcon>Assets\DirectLLM.ico</ApplicationIcon>` to `DirectLLM.App.csproj` for the exe, ship the file as content, and call `AppWindow.SetIcon` with it in `MainWindow` so the unpackaged build shows it in the title bar and the taskbar.
-- `src\DirectLLM.App\Assets\tray-dark*.ico` and `tray-light*.ico` (from `out\ico\`), as content.
-- `src\DirectLLM.App\Platform\TrayIcon.cs`: replace `Draw(Color)` with loading one of those files at the small-icon size (`LoadImage` with `GetSystemMetrics(SM_CXSMICON)`, so the 20 and 24 px drawings are used at 125% and 150%). Pick `tray-light` when `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme` is 1, else `tray-dark` (this is the taskbar's theme, not the app's), and reload when it changes (`WM_SETTINGCHANGE` with `ImmersiveColorSet`). Map `TrayIconState`: `NoModel` to `-off`, `Working` to `-busy`, `Error` to `-error` (or the `-dot` files), the rest to the plain glyph.
-- `docs\design-app.md` section 6.1 describes the tray icon as a drawn "D" in four colours; update it with the change.
-- `tools\pack-msix.ps1`: check that the package lists the new asset files.
+- `src\DirectLLM.App\Assets\`: everything from `out\msix\` (67 files) and `out\ico\` (9 files), as content (`Assets\*.png` and `Assets\*.ico` in `DirectLLM.App.csproj`). `Package.appxmanifest` names `Assets\Square44x44Logo.png`, `Assets\Square150x150Logo.png`, `Assets\Wide310x150Logo.png`, `Assets\SplashScreen.png` and `Assets\StoreLogo.png`, and the resource index resolves those to the `scale-` and `targetsize-` files. `tools\pack-msix.ps1` fails if the package lacks any file of the folder.
+- `DirectLLM.ico`: embedded in the exe (`<ApplicationIcon>`, which the unpackaged build's notifications use too) and set on the window with `AppWindow.SetIcon` in `MainWindow` for the taskbar and Alt+Tab.
+- The title bar (`MainWindow`, 16 px) and the About group of Settings (48 px) show `Square44x44Logo.targetsize-N.png`; the title bar picks the pixel-fitted size for the display scale.
+- `tray-dark*.ico` and `tray-light*.ico`: `Platform\TrayIcon.cs` loads one at the small-icon size (`LoadImage` with `GetSystemMetrics(SM_CXSMICON)`, so the 20 and 24 px drawings are used at 125% and 150%). It picks `tray-light` when `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme` is 1, else `tray-dark` (the taskbar's theme, not the app's), and reloads on `WM_SETTINGCHANGE` with `ImmersiveColorSet`. `TrayGlyph` (App.Core) maps `TrayIconState`: `Serving` to the plain glyph, `Off` to `-off`, `Working` to `-busy`, `Error` to `-error`.
+- `docs\design-app.md` 6.1 and 8.1 describe the tray glyph and the logos.

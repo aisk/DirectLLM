@@ -111,6 +111,13 @@ $required = @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'licenses/DirectML-LICENSE.tx
 $missing = @($required | Where-Object { $entries -notcontains $_ })
 if ($missing) { throw "the package lacks: $($missing -join ', ')" }
 "license and notices: $($required.Count) files in the package"
+# The icon (assets/app-icon): the logos the manifest names, resolved by the resource index to their scale- and
+# targetsize- files, the window icon and the tray glyphs. Every file of the app's Assets folder must be packed.
+$assets = @(Get-ChildItem (Join-Path $PSScriptRoot '..\src\DirectLLM.App\Assets') -File | ForEach-Object { "Assets/$($_.Name)" })
+$missing = @($assets | Where-Object { $entries -notcontains $_ })
+if ($missing) { throw "the package lacks: $($missing -join ', ')" }
+if ($entries -notcontains 'resources.pri') { throw 'the package lacks resources.pri' }
+"icon: $($assets.Count) files in the package"
 if ($TestSign) {
     # signtool from the Windows SDK build tools package the packaging targets restored (the newest version).
     $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }

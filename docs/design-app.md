@@ -362,7 +362,9 @@ The VRAM button opens the memory governor's full report: budget, physically free
 
 ### 6.1 Tray icon and menu
 
-The icon is a drawn "D" in four colours: grey (no model), blue (idle), green (loading or generating), red (error). The tooltip has the model and its state, the server status and the last decode speed.
+The icon is the app icon's bottle as a one-colour glyph (`assets/app-icon`), black on a light taskbar and white on a dark one, with four states drawn in the glyph itself rather than in colour: a solid bottle with the star cut out (the server listens with a model), an empty bottle (the server is off, or there is no model), an empty bottle with a small star (loading or generating), and an empty bottle with an exclamation mark (an error). The tooltip has the model and its state, the server status and the last decode speed.
+
+`Platform.TrayIcon` loads `Assets\tray-light*.ico` or `tray-dark*.ico` with `LoadImage` at the small-icon size (`SM_CXSMICON`: 16 px at 100%, 20 at 125%, 24 at 150%; each .ico has the pixel-fitted drawings for those sizes). The taskbar follows the system theme, not the app's, so the choice comes from `SystemUsesLightTheme` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, read again when a `WM_SETTINGCHANGE` names `ImmersiveColorSet` (a hidden top-level window on the UI thread receives the broadcast). `TrayGlyph` in App.Core maps the state and the theme to the file name.
 
 The menu, built by `TrayViewModel`:
 
@@ -635,7 +637,7 @@ This section records what the package does and what Store policy (Store Policies
 
 ### 8.1 Package and manifest
 
-A full-trust (medium integrity) packaged desktop app: WinUI 3 apps packaged as MSIX run at medium integrity, not in an AppContainer. `Package.appxmanifest` declares `runFullTrust`, `TargetDeviceFamily Windows.Desktop` with `MinVersion 10.0.19041.0`, and the `windows.startupTask` extension (8.6). The publisher `CN=DirectLLM Development` is a development identity.
+A full-trust (medium integrity) packaged desktop app: WinUI 3 apps packaged as MSIX run at medium integrity, not in an AppContainer. `Package.appxmanifest` declares `runFullTrust`, `TargetDeviceFamily Windows.Desktop` with `MinVersion 10.0.19041.0`, and the `windows.startupTask` extension (8.6). The publisher `CN=DirectLLM Development` is a development identity. The logos are the app icon rendered by `assets/app-icon/render.ps1` and committed in `src/DirectLLM.App/Assets` (the build does not run the renderer): the manifest names `Square44x44Logo.png` and the others without qualifiers, and the resource index resolves them to the `scale-` files and to `Square44x44Logo.targetsize-N` (with its `altform-unplated` and `altform-lightunplated` copies) for the taskbar, Start and Explorer. The unpackaged build embeds `DirectLLM.ico` in the exe (`ApplicationIcon`, which notifications use as well) and sets it on the window (`AppWindow.SetIcon`).
 
 - **Identity** (`Name`, `Publisher`, `PublisherDisplayName`) must match exactly what Partner Center assigns to the reserved app name.
 - **Version**: the fourth part stays 0 (the Store reserves it). `tools\pack-msix.ps1` writes `VersionPrefix` from `Directory.Build.props` as `a.b.c.0`.

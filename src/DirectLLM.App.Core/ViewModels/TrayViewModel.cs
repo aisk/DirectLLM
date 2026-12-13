@@ -31,12 +31,16 @@ public sealed record TrayItem(string? Text, TrayAction Action = TrayAction.None,
     public bool IsSeparator => Text is null;
 }
 
-/// <summary>The icon's look.</summary>
+/// <summary>The icon's look (<see cref="TrayGlyph"/>).</summary>
 public enum TrayIconState
 {
-    NoModel,
-    Idle,
+    /// <summary>The server is off, or there is no model: the empty bottle.</summary>
+    Off,
+    /// <summary>The server listens with a model (loaded or not): the solid bottle.</summary>
+    Serving,
+    /// <summary>Loading or generating: the empty bottle with a star.</summary>
     Working,
+    /// <summary>The model or the server failed: the empty bottle with an exclamation mark.</summary>
     Error,
 }
 
@@ -155,8 +159,8 @@ public sealed class TrayViewModel
             (_shell.Status.HasSpeed ? $"\n{_shell.Status.SpeedText}" : ""));
         IconState = _shell.Error is not null || _server.Error is not null ? TrayIconState.Error
             : _shell.IsBusy || _shell.State == HostState.Generating ? TrayIconState.Working
-            : _shell.HasModel ? TrayIconState.Idle
-            : TrayIconState.NoModel;
+            : _shell.HasModel && _server.IsRunning ? TrayIconState.Serving
+            : TrayIconState.Off;
         Changed?.Invoke();
     }
 

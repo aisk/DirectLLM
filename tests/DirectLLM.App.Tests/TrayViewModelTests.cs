@@ -42,7 +42,7 @@ public class TrayViewModelTests
         var (tray, _, _, _, _, _) = Make(dir);
         Assert.Equal(["DirectLLM - No model", "Server off", "-", "Open DirectLLM", "Start server", "Copy endpoint URL", "-",
             "More models…", "-", "Start at sign-in (installed app only)", "Quit DirectLLM"], Texts(tray));
-        Assert.Equal(TrayIconState.NoModel, tray.IconState);
+        Assert.Equal(TrayIconState.Off, tray.IconState);
         Assert.False(tray.Menu.Single(i => i.Action == TrayAction.StartAtSignIn).Enabled);
     }
 
@@ -56,13 +56,14 @@ public class TrayViewModelTests
         await shell.UseAsync(a);
         int changes = 0;
         tray.Changed += () => changes++;
+        Assert.Equal(TrayIconState.Off, tray.IconState); // a model, but the server is off
 
         await tray.RunAsync(tray.Menu.Single(i => i.Action == TrayAction.StartServer));
         Assert.True(server.IsRunning);
         Assert.Equal("Listening on 127.0.0.1:3556", tray.Menu[1].Text);
         Assert.Equal("DirectLLM - Qwen3-0.6B-Q8_0 (not loaded)\nListening on 127.0.0.1:3556", tray.ToolTip);
         Assert.Contains(tray.Menu, i => i.Action == TrayAction.StopServer);
-        Assert.Equal(TrayIconState.Idle, tray.IconState);
+        Assert.Equal(TrayIconState.Serving, tray.IconState);
         Assert.True(changes > 0);
 
         await tray.RunAsync(tray.Menu.Single(i => i.Action == TrayAction.LoadNow));
