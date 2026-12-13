@@ -1,15 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <!-- DirectLLM tray glyph, fitted to the 24 px grid (also rendered at 48 px): layers 6 px high on whole pixels. -->
+  <!--
+    DirectLLM tray glyph on the 24 px grid (also rendered at 48 px). One group per state; render.ps1 shows one
+    group at a time and makes a white copy for the dark taskbar by swapping the fill colour.
+      serving  solid bottle, the star cut out of it
+      off      empty bottle (server stopped, or no model)
+      busy     empty bottle with a solid star (loading or generating)
+      error    empty bottle with an exclamation mark
+  -->
   <style>
-    /* Black for a light taskbar; render.ps1 swaps this colour for #FFFFFF to make the dark-taskbar set. */
     .glyph { fill: #1A1A1A; }
   </style>
-  <clipPath id="silhouette">
-    <path d="M4 1H11A11 11 0 0 1 11 23H4A2 2 0 0 1 2 21V3A2 2 0 0 1 4 1Z"/>
-  </clipPath>
-  <g clip-path="url(#silhouette)">
-    <rect class="glyph" x="0" y="1" width="24" height="6"/>
-    <rect class="glyph" x="0" y="9" width="24" height="6"/>
-    <rect class="glyph" x="0" y="17" width="24" height="6"/>
+  <g id="serving">
+    <rect class="glyph" x="8" y="1" width="7" height="3" rx="1"/>
+    <rect class="glyph" x="9" y="4" width="5" height="4"/>
+    <path class="glyph" fill-rule="evenodd" d="M6.5 8H16.5A4.5 4.5 0 0 1 21 12.5V18.5A4.5 4.5 0 0 1 16.5 23H6.5A4.5 4.5 0 0 1 2 18.5V12.5A4.5 4.5 0 0 1 6.5 8ZM11.5 10Q13 14 17 15.5Q13 17 11.5 21Q10 17 6 15.5Q10 14 11.5 10Z"/>
+  </g>
+  <g id="off" display="none">
+    <rect class="glyph" x="8" y="1" width="7" height="3" rx="1"/>
+    <rect class="glyph" x="9" y="4" width="5" height="4"/>
+    <path class="glyph" fill-rule="evenodd" d="M6.5 8H16.5A4.5 4.5 0 0 1 21 12.5V18.5A4.5 4.5 0 0 1 16.5 23H6.5A4.5 4.5 0 0 1 2 18.5V12.5A4.5 4.5 0 0 1 6.5 8ZM6.5 9H16.5A3.5 3.5 0 0 1 20 12.5V18.5A3.5 3.5 0 0 1 16.5 22H6.5A3.5 3.5 0 0 1 3 18.5V12.5A3.5 3.5 0 0 1 6.5 9Z"/>
+  </g>
+  <g id="busy" display="none">
+    <rect class="glyph" x="8" y="1" width="7" height="3" rx="1"/>
+    <rect class="glyph" x="9" y="4" width="5" height="4"/>
+    <path class="glyph" fill-rule="evenodd" d="M6.5 8H16.5A4.5 4.5 0 0 1 21 12.5V18.5A4.5 4.5 0 0 1 16.5 23H6.5A4.5 4.5 0 0 1 2 18.5V12.5A4.5 4.5 0 0 1 6.5 8ZM6.5 9H16.5A3.5 3.5 0 0 1 20 12.5V18.5A3.5 3.5 0 0 1 16.5 22H6.5A3.5 3.5 0 0 1 3 18.5V12.5A3.5 3.5 0 0 1 6.5 9Z"/>
+    <path class="glyph" d="M11.5 11Q12.7 14.3 16 15.5Q12.7 16.7 11.5 20Q10.3 16.7 7 15.5Q10.3 14.3 11.5 11Z"/>
+  </g>
+  <g id="error" display="none">
+    <rect class="glyph" x="8" y="1" width="7" height="3" rx="1"/>
+    <rect class="glyph" x="9" y="4" width="5" height="4"/>
+    <path class="glyph" fill-rule="evenodd" d="M6.5 8H16.5A4.5 4.5 0 0 1 21 12.5V18.5A4.5 4.5 0 0 1 16.5 23H6.5A4.5 4.5 0 0 1 2 18.5V12.5A4.5 4.5 0 0 1 6.5 8ZM6.5 9H16.5A3.5 3.5 0 0 1 20 12.5V18.5A3.5 3.5 0 0 1 16.5 22H6.5A3.5 3.5 0 0 1 3 18.5V12.5A3.5 3.5 0 0 1 6.5 9Z"/>
+    <rect class="glyph" x="11" y="10" width="1" height="9"/>
+    <rect class="glyph" x="11" y="20" width="1" height="1"/>
   </g>
 </svg>

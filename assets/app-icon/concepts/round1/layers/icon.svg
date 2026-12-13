@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!--
+    DirectLLM app icon, master artwork (60 px and larger; icon-16/20/24.svg are the pixel-fitted small sizes).
+    Three flat layers cut by one arc. Geometry sits on an 8-unit grid: layers 64 high, gaps 16.
+    Change the palette here and in icon-16/20/24.svg, then run render.ps1.
+  -->
+  <style>
+    .top    { fill: #4F6E8E; } /* slate */
+    .middle { fill: #7395B0; } /* steel blue */
+    .bottom { fill: #D6B88E; } /* sand */
+  </style>
+  <clipPath id="silhouette">
+    <path d="M48 16H116A112 112 0 0 1 116 240H48A20 20 0 0 1 28 220V36A20 20 0 0 1 48 16Z"/>
+  </clipPath>
+  <g clip-path="url(#silhouette)">
+    <rect class="top"    x="28" y="16"  width="200" height="64"/>
+    <rect class="middle" x="28" y="96"  width="200" height="64"/>
+    <rect class="bottom" x="28" y="176" width="200" height="64"/>
+  </g>
+</svg>

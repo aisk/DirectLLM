@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Variation 6, "wisp": the star stretches upward into the open neck, half way out of the bottle. -->
+  <style>
+    .body  { fill: #4F6E8E; } /* slate */
+    .neck  { fill: #7395B0; } /* steel blue */
+    .cork  { fill: #D6B88E; } /* sand */
+    .star  { fill: #F1E6D0; } /* cream */
+  </style>
+  <rect class="neck" x="92" y="24" width="72" height="88"/>
+  <rect class="body" x="36" y="96" width="184" height="144" rx="40"/>
+  <path class="star" d="M128 40Q134 156 180 164Q134 172 128 220Q122 172 76 164Q122 156 128 40Z"/>
+</svg>

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Variation 5, "flask": a round flask, closer to a potion bottle, with the star inside. -->
+  <style>
+    .body  { fill: #4F6E8E; } /* slate */
+    .neck  { fill: #7395B0; } /* steel blue */
+    .cork  { fill: #D6B88E; } /* sand */
+    .star  { fill: #F1E6D0; } /* cream */
+  </style>
+  <rect class="neck" x="100" y="56" width="56" height="48"/>
+  <circle class="body" cx="128" cy="152" r="88"/>
+  <rect class="cork" x="88" y="16" width="80" height="32" rx="8"/>
+  <path class="star" d="M128 96Q134 146 184 152Q134 158 128 208Q122 158 72 152Q122 146 128 96Z"/>
+</svg>

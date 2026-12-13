@@ -1,16 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
-  <!-- DirectLLM app icon, fitted to the 20 px grid (also rendered at 40 px): layers 5 px high on whole pixels. -->
+  <!-- DirectLLM app icon fitted to the 20 px grid (also rendered at 40 px): every straight edge is on a whole
+       pixel and the star is centred on a pixel, (9.5, 12.5). -->
   <style>
-    .top    { fill: #4F6E8E; } /* slate */
-    .middle { fill: #7395B0; } /* steel blue */
-    .bottom { fill: #D6B88E; } /* sand */
+    .body { fill: #4F6E8E; } /* slate */
+    .neck { fill: #7395B0; } /* steel blue */
+    .cork { fill: #D6B88E; } /* sand */
+    .star { fill: #F1E6D0; } /* cream */
   </style>
-  <clipPath id="silhouette">
-    <path d="M3.5 1H9.5A8.5 8.5 0 0 1 9.5 18H3.5A1.5 1.5 0 0 1 2 16.5V2.5A1.5 1.5 0 0 1 3.5 1Z"/>
-  </clipPath>
-  <g clip-path="url(#silhouette)">
-    <rect class="top" x="0" y="1" width="20" height="5"/>
-    <rect class="middle" x="0" y="7" width="20" height="5"/>
-    <rect class="bottom" x="0" y="13" width="20" height="5"/>
-  </g>
+  <rect class="neck" x="7" y="3" width="5" height="3"/>
+  <path class="body" d="M4.5 6H14.5A3.5 3.5 0 0 1 18 9.5V15.5A3.5 3.5 0 0 1 14.5 19H4.5A3.5 3.5 0 0 1 1 15.5V9.5A3.5 3.5 0 0 1 4.5 6Z"/>
+  <rect class="cork" x="6" y="1" width="7" height="2" rx="0.5"/>
+  <path class="star" d="M9.5 8Q10.7 11.3 14 12.5Q10.7 13.7 9.5 17Q8.3 13.7 5 12.5Q8.3 11.3 9.5 8Z"/>
 </svg>
