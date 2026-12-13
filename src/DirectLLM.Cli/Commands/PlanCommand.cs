@@ -47,8 +47,34 @@ internal static class PlanCommand
             {
                 Console.WriteLine(line);
             }
+            Console.WriteLine(DiskLine(options));
             return 0;
         });
         return cmd;
+    }
+
+    /// <summary>The prefix cache's disk tier as a load would open it (docs/design-prefix-cache-tiers.md 13): budget,
+    /// folder, drive kind and its measured read rate.</summary>
+    internal static string DiskLine(EngineOptions options)
+    {
+        bool explicitDir = options.PrefixCacheDirectory is not null ||
+                           !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DIRECTLLM_PREFIX_CACHE_DIR"));
+        string folder = Runtime.PrefixCache.PrefixDiskCache.Resolve(options.PrefixCacheDirectory);
+        bool? hdd = Runtime.PrefixCache.PrefixDiskCache.IsHardDisk(folder);
+        string drive = hdd switch { true => "hard disk", false => "SSD", _ => "unknown drive" };
+        double? rate = HardwareCalibration.TryLoadSsd(CostModel.VolumeOf(folder))?.Sequential;
+        string where = $"{folder} ({drive}{(rate is { } r ? $", read {r / 1e9:F1} GB/s" : ", read speed not measured: dllm cache bench")})";
+        if (options.PrefixCacheBytes == 0 || options.PrefixCacheDiskBytes == 0 || !options.Tuning.PrefixDisk)
+        {
+            return "Prefix cache on disk: off";
+        }
+        if (hdd == true && !explicitDir)
+        {
+            return $"Prefix cache on disk: off, {where} is the default folder on a hard disk (--prefix-cache-dir chooses another)";
+        }
+        long budget = options.PrefixCacheDiskBytes ?? Runtime.PrefixCache.PrefixDiskCache.AutoBudget(folder);
+        return budget == 0
+            ? $"Prefix cache on disk: off, under 2 GiB free for it in {where}"
+            : $"Prefix cache on disk: up to {budget / (double)(1L << 30):F1} GiB for every model in {where}";
     }
 }

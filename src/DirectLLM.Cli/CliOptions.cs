@@ -92,7 +92,9 @@ internal static class CliOptions
     };
 
     /// <summary>The load options of every command that loads a model (besides the model, context and threads).</summary>
-    public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
+    public static readonly Option<string?> PrefixCacheDisk = new("--prefix-cache-disk") { Description = "Disk for long prompt prefixes (an agent's system prompt and tools, conversations returned to), kept across restarts: auto (min(16G, 10% of the free space), off on a hard disk), off, or a size such as 16G" };
+    public static readonly Option<string?> PrefixCacheDir = new("--prefix-cache-dir") { Description = "The disk prefix cache's folder (default: DIRECTLLM_PREFIX_CACHE_DIR, else %LOCALAPPDATA%\\DirectLLM\\prefix-cache); put it on your fastest drive" };
+    public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, PrefixCacheDisk, PrefixCacheDir, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -111,6 +113,7 @@ internal static class CliOptions
         Check(VramLimit, v => LoadSettings.Default with { VramLimit = v }, nameof(LoadSettings.VramLimit));
         Check(RamLimit, v => LoadSettings.Default with { RamLimit = v }, nameof(LoadSettings.RamLimit));
         Check(PrefixCache, v => LoadSettings.Default with { PrefixCache = v }, nameof(LoadSettings.PrefixCache));
+        Check(PrefixCacheDisk, v => LoadSettings.Default with { PrefixCacheDisk = v }, nameof(LoadSettings.PrefixCacheDisk));
         Check(Debug, v => LoadSettings.Default with { Debug = v ?? [] }, nameof(LoadSettings.Debug));
         Check(ImageMinTokens, v => LoadSettings.Default with { ImageMinTokens = v }, nameof(LoadSettings.ImageMinTokens));
         Check(ImageMaxTokens, v => LoadSettings.Default with { ImageMaxTokens = v }, nameof(LoadSettings.ImageMaxTokens));
@@ -182,6 +185,8 @@ internal static class CliOptions
         VramLimit = r.GetValue(VramLimit),
         RamLimit = r.GetValue(RamLimit),
         PrefixCache = r.GetValue(PrefixCache),
+        PrefixCacheDisk = r.GetValue(PrefixCacheDisk),
+        PrefixCacheDir = r.GetValue(PrefixCacheDir),
         Debug = DebugEntries(r.GetValue(Debug) ?? []),
         Speculative = r.GetValue(Speculative).ToString(),
         SpeculativeDepth = r.GetValue(SpeculativeDepth),

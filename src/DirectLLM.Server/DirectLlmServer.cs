@@ -426,7 +426,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ["busy"] = _queue.Busy,
             ["queued"] = _queue.Waiting,
             ["memory"] = MemoryJson(m?.Engine.MemoryStatus),
-            ["prefix_cache"] = PrefixCacheJson(m?.Engine.PrefixCacheStatus),
+            ["prefix_cache"] = PrefixCacheJson(m?.Engine.PrefixCacheStatus, m?.Engine.PrefixDiskStatus),
             ["context"] = ContextJson(_source.Context),
         };
         if (state == EngineState.Failed)
@@ -461,11 +461,23 @@ public sealed class DirectLlmServer : IAsyncDisposable
     }
 
     /// <summary>The prefix cache of /health: parked conversations, their bytes and the budget (null: off or no model).</summary>
-    internal static JsonObject? PrefixCacheJson(PrefixCacheStatus? p) => p is null ? null : new JsonObject
+    internal static JsonObject? PrefixCacheJson(PrefixCacheStatus? p, Runtime.PrefixCache.PrefixDiskStatus? disk = null) => p is null ? null : new JsonObject
     {
         ["entries"] = p.Entries,
         ["bytes"] = p.Bytes,
         ["budget"] = p.BudgetBytes,
+        ["disk"] = disk is null ? null : new JsonObject
+        {
+            ["path"] = disk.Path,
+            ["files"] = disk.Files,
+            ["bytes"] = disk.Bytes,
+            ["budget"] = disk.BudgetBytes,
+            ["read_bytes_per_second"] = disk.ReadBytesPerSecond,
+            ["hits"] = disk.Hits,
+            ["misses"] = disk.Misses,
+            ["written_today"] = disk.WrittenToday,
+            ["ready"] = disk.Ready,
+        },
     };
 
     /// <summary>The memory report of /health (bytes; null = the signal is not available on this machine).</summary>

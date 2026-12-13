@@ -103,7 +103,7 @@ internal sealed class DiskPrefixStore : IDisposable
     /// folder on a hard disk or a removable or network volume; an automatic budget under 2 GiB; a folder that cannot be
     /// created. The salt is read now; the index is loaded in the background.</summary>
     public static DiskPrefixStore? Open(string? directory, long? budget, SnapshotIdentity identity, DiskTierOptions options,
-        Action<string> log, Action<string> warn, bool background = true)
+        Action<string> log, Action<string> warn, bool background = true, string? modelFile = null)
     {
         if (budget == 0)
         {
@@ -154,7 +154,7 @@ internal sealed class DiskPrefixStore : IDisposable
         {
             salt = OpenCacheJson(root, log);
             Directory.CreateDirectory(Path.Combine(root, identity.Key));
-            WriteIdentityJson(Path.Combine(root, identity.Key, IdentityJson), identity);
+            WriteIdentityJson(Path.Combine(root, identity.Key, IdentityJson), identity, modelFile);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -230,7 +230,7 @@ internal sealed class DiskPrefixStore : IDisposable
         throw new IOException($"{path} cannot be created");
     }
 
-    private static void WriteIdentityJson(string path, SnapshotIdentity id)
+    private static void WriteIdentityJson(string path, SnapshotIdentity id, string? modelFile)
     {
         if (File.Exists(path))
         {
@@ -239,6 +239,7 @@ internal sealed class DiskPrefixStore : IDisposable
         var json = new JsonObject
         {
             ["key"] = id.Key,
+            ["file"] = modelFile,
             ["model"] = id.ModelHash,
             ["content"] = id.ModelContent,
             ["vision"] = id.Vision,
@@ -315,7 +316,7 @@ internal sealed class DiskPrefixStore : IDisposable
     /// <summary>Makes <paramref name="index"/> agree with the files: a file it lacks has its header read and is added
     /// (one use, now); an entry without a file, or whose file has another length, is dropped or re-read; a file whose
     /// header is invalid is deleted.</summary>
-    internal static void Reconcile(DiskIndex index, string folder, DateTimeOffset now, Action<string>? log)
+    internal static void Reconcile(DiskIndex index, string folder, DateTimeOffset now, Action<string>? log, bool repair = true)
     {
         var seen = new HashSet<(DiskNodeKind, UInt128)>();
         foreach ((DiskNodeKind kind, string sub, string ext) in new[] { (DiskNodeKind.Extent, "kv", ".kvx"), (DiskNodeKind.Anchor, "an", ".anc") })
@@ -348,6 +349,10 @@ internal sealed class DiskPrefixStore : IDisposable
                 DiskNode? node = ReadNode(file, kind, name, now, out string? problem);
                 if (node is null)
                 {
+                    if (!repair)
+                    {
+                        continue;
+                    }
                     log?.Invoke($"prefix-cache: deleted {Path.GetFileName(file)} from disk: invalid ({problem})");
                     TryDelete(file);
                     index.Nodes.Remove((kind, name));

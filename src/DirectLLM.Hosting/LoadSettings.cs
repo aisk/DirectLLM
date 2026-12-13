@@ -42,6 +42,18 @@ public sealed record LoadSettings
     /// (<see cref="EngineOptions.PrefixCacheBytes"/>).</summary>
     [JsonPropertyName("prefixCache")] public string? PrefixCache { get; init; }
 
+    /// <summary>The prefix cache's disk tier: "auto", "off" or a size ("16G"); null: auto
+    /// (<see cref="EngineOptions.PrefixCacheDiskBytes"/>).</summary>
+    [JsonPropertyName("prefixCacheDisk")] public string? PrefixCacheDisk { get; init; }
+
+    /// <summary>The disk tier's folder; null: <c>DIRECTLLM_PREFIX_CACHE_DIR</c>, else the default
+    /// (<see cref="EngineOptions.PrefixCacheDirectory"/>).</summary>
+    [JsonPropertyName("prefixCacheDir")] public string? PrefixCacheDir { get; init; }
+
+    /// <summary>What the disk tier keeps: "conversations" (null, the default) or "heads" (system prompts and tools
+    /// only, <see cref="EngineOptions.PrefixCacheDiskScope"/>).</summary>
+    [JsonPropertyName("prefixCacheDiskScope")] public string? PrefixCacheDiskScope { get; init; }
+
     /// <summary>"auto", "on" or "off" (<see cref="SpeculativeMode"/>).</summary>
     [JsonPropertyName("speculative")] public string? Speculative { get; init; }
 
@@ -92,6 +104,8 @@ public sealed record LoadSettings
         Check(nameof(VramLimit), () => ParseSize(VramLimit));
         Check(nameof(RamLimit), () => ParseSize(RamLimit));
         Check(nameof(PrefixCache), () => ParsePrefixCache(PrefixCache));
+        Check(nameof(PrefixCacheDisk), () => ParsePrefixCache(PrefixCacheDisk));
+        Check(nameof(PrefixCacheDiskScope), () => ParseDiskScope(PrefixCacheDiskScope));
         Check(nameof(Speculative), () => ParseSpeculative(Speculative));
         Check(nameof(SpeculativeDepth), () => ParseDepth(SpeculativeDepth));
         Check(nameof(Debug), () => ParseTuning(Debug));
@@ -116,6 +130,9 @@ public sealed record LoadSettings
             VramLimit = ParseSize(VramLimit),
             RamLimit = ParseSize(RamLimit),
             PrefixCacheBytes = ParsePrefixCache(PrefixCache),
+            PrefixCacheDiskBytes = ParsePrefixCache(PrefixCacheDisk),
+            PrefixCacheDirectory = string.IsNullOrWhiteSpace(PrefixCacheDir) ? null : PrefixCacheDir.Trim(),
+            PrefixCacheDiskScope = ParseDiskScope(PrefixCacheDiskScope),
             Tuning = ParseTuning(Debug),
             Speculative = new SpeculativeOptions { Mode = ParseSpeculative(Speculative), Depth = ParseDepth(SpeculativeDepth) },
             Mmproj = string.IsNullOrWhiteSpace(Mmproj) ? null : Mmproj,
@@ -227,6 +244,15 @@ public sealed record LoadSettings
             throw new ArgumentException($"expected auto, off or a size such as 4G, got '{s}'");
         }
     }
+
+    /// <summary>The disk tier's scope: "conversations" (or blank) or "heads".</summary>
+    public static Runtime.PrefixCache.PrefixDiskScope ParseDiskScope(string? s) =>
+        (string.IsNullOrWhiteSpace(s) ? "conversations" : s.Trim().ToLowerInvariant()) switch
+        {
+            "conversations" => Runtime.PrefixCache.PrefixDiskScope.Conversations,
+            "heads" => Runtime.PrefixCache.PrefixDiskScope.Heads,
+            _ => throw new ArgumentException($"expected conversations or heads, got '{s}'"),
+        };
 
     /// <summary>The prefix cache setting as it is stored: "auto", "off" or an upper-case size; throws when it does not
     /// parse.</summary>
