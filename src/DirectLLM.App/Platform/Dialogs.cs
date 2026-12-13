@@ -235,4 +235,98 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
             plan.PropertyChanged -= Changed;
         }
     }
+
+    private static Microsoft.UI.Xaml.Media.Brush Brush(string key) => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[key];
+
+    private static readonly Microsoft.UI.Xaml.Media.FontFamily Mono = new("Cascadia Mono, Consolas");
+
+    public async Task ShowTextAsync(string title, string caption, string text)
+    {
+        var box = new TextBlock { Text = text, FontFamily = Mono, FontSize = 12, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.NoWrap };
+        var scroll = new ScrollViewer
+        {
+            Content = box, MaxHeight = 420, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(10), Background = Brush("CardBackgroundFillColorSecondaryBrush"), CornerRadius = new CornerRadius(4),
+        };
+        var content = new StackPanel
+        {
+            Spacing = 10,
+            Children = { new TextBlock { Text = caption, TextWrapping = TextWrapping.Wrap, Foreground = Brush("TextFillColorSecondaryBrush") }, scroll },
+        };
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = content,
+            PrimaryButtonText = "Copy",
+            CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = 860.0;
+        FitWidth(dialog, content, 760);
+        dialog.PrimaryButtonClick += (_, e) =>
+        {
+            ClipboardService.SetText(text);
+            e.Cancel = true; // stay open: Copy is not Close
+            dialog.PrimaryButtonText = "Copied";
+        };
+        await ShowAsync(dialog);
+    }
+
+    public async Task<ConfigChoice> ShowConfigPreviewAsync(Agents.Config.ConfigPreview preview)
+    {
+        var content = new StackPanel { Spacing = 10 };
+        content.Children.Add(new TextBlock { Text = preview.File, FontFamily = Mono, FontSize = 12, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        if (preview.Refusal is { } refusal)
+        {
+            content.Children.Add(new InfoBar { Severity = InfoBarSeverity.Error, IsOpen = true, IsClosable = false, Message = refusal });
+        }
+        if (preview.Warning is { } warning)
+        {
+            content.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, IsOpen = true, IsClosable = false, Message = warning });
+        }
+        if (preview.Diff.Count > 0)
+        {
+            var lines = new StackPanel();
+            foreach (Agents.Config.DiffLine line in preview.Diff)
+            {
+                lines.Children.Add(new Border
+                {
+                    Background = line.Kind switch
+                    {
+                        '+' => new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(0x40, 0x2E, 0xA0, 0x43)),
+                        '-' => new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(0x40, 0xD1, 0x34, 0x38)),
+                        _ => null,
+                    },
+                    Padding = new Thickness(6, 0, 6, 0),
+                    Child = new TextBlock { Text = $"{line.Kind} {line.Text}", FontFamily = Mono, FontSize = 12, IsTextSelectionEnabled = true },
+                });
+            }
+            content.Children.Add(new ScrollViewer
+            {
+                Content = lines, MaxHeight = 380, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(4, 8, 4, 8), Background = Brush("CardBackgroundFillColorSecondaryBrush"), CornerRadius = new CornerRadius(4),
+            });
+        }
+        if (preview.Sentence.Length > 0)
+        {
+            content.Children.Add(new TextBlock { Text = preview.Sentence, TextWrapping = TextWrapping.Wrap, Foreground = Brush("TextFillColorSecondaryBrush") });
+        }
+        var dialog = new ContentDialog
+        {
+            Title = preview.IsRevert ? $"Remove DirectLLM from {preview.AgentName}'s configuration?" : $"Configure {preview.AgentName} for DirectLLM?",
+            Content = content,
+            PrimaryButtonText = preview.CanApply ? (preview.IsRevert ? "Revert" : "Apply") : "",
+            SecondaryButtonText = preview.IsRevert ? (preview.CanRestoreBackup ? "Restore the backup" : "") : "Show the snippet",
+            CloseButtonText = "Cancel",
+            DefaultButton = preview.CanApply ? ContentDialogButton.Primary : ContentDialogButton.Close,
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = 900.0;
+        FitWidth(dialog, content, 780);
+        return await ShowAsync(dialog) switch
+        {
+            ContentDialogResult.Primary => ConfigChoice.Apply,
+            ContentDialogResult.Secondary => preview.IsRevert ? ConfigChoice.RestoreBackup : ConfigChoice.Snippet,
+            _ => ConfigChoice.Cancel,
+        };
+    }
 }

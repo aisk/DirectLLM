@@ -16,7 +16,7 @@ public sealed record LaunchPlan
     public IReadOnlyList<LaunchFile> Files { get; init; } = [];
 
     /// <summary>The command line the terminal runs ("codex --profile directllm").</summary>
-    public string CommandLine => string.Join(' ', new[] { Command }.Concat(Arguments.Select(Quote)));
+    public string CommandLine => string.Join(' ', new[] { Command }.Concat(Arguments).Select(Quote));
 
     /// <summary>What the card's Details show: the command, the variables (secrets masked with
     /// <paramref name="endpoint"/>) and the files.</summary>

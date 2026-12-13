@@ -121,7 +121,11 @@ public partial class App : Application
         // Kept alive by its subscriptions to the shell, the server and the landing screen.
         _ = new NotificationsViewModel(_services.Shell, _services.ServerView, _services.Landing, _notifier,
             () => _window is { } w && w.AppWindow.IsVisible && w.IsForeground);
-        _services.Tray.OpenRequested += ShowWindow;
+        _services.Tray.OpenRequested += () =>
+        {
+            ShowWindow();
+            _services.Shell.Page = AppPage.Server;
+        };
         _services.Tray.MoreModelsRequested += () =>
         {
             ShowWindow();
@@ -214,6 +218,10 @@ public partial class App : Application
             {
                 await s.ServerView.RestoreAsync();
             }
+            if (s.Arguments.DemoRequests)
+            {
+                s.Shell.Requests.FillDemo(); // after the server's start, which resets the totals
+            }
         }
         finally
         {
@@ -228,6 +236,10 @@ public partial class App : Application
         AppArguments a = s.Arguments;
         await window.WhenLoaded;
         await _started.Task;
+        if (a.Page is { } page)
+        {
+            s.Shell.Page = page;
+        }
         Task survey = s.Landing.RefreshAsync();
         if (a.Catalog)
         {
@@ -247,9 +259,9 @@ public partial class App : Application
         {
             await s.Shell.ChooseModelAsync(a.Plan);
         }
-        if (a.Settings)
+        if (a.About)
         {
-            window.ShowSettings(about: a.About);
+            window.ShowSettings(about: true);
         }
         if (a.Send is not null)
         {

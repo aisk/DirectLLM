@@ -13,6 +13,8 @@ public sealed partial class MainWindow : Window
     private readonly AppServices _app;
     private readonly LandingView _landingView;
     private SettingsView? _settingsView;
+    private ServerView? _serverView;
+    private AgentsView? _agentsView;
     private readonly DispatcherQueueTimer _statusTimer;
 
     public MainWindow(AppServices app)
@@ -22,11 +24,27 @@ public sealed partial class MainWindow : Window
         Sessions = app.Sessions;
         Landing = app.Landing;
         Status = app.Shell.Status;
+        Dashboard = app.Dashboard;
+        Shell.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ShellViewModel.Page))
+            {
+                ShowPage();
+            }
+        };
         Sessions.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(SessionsViewModel.Current))
             {
-                ShowCurrent();
+                // Opening a conversation (Use on the Models page, --send) goes to the Chat page.
+                if (Sessions.Current is not null && Shell.Page != AppPage.Chat)
+                {
+                    Shell.Page = AppPage.Chat;
+                }
+                else if (Shell.Page == AppPage.Chat)
+                {
+                    ShowPage();
+                }
             }
             else if (e.PropertyName == nameof(SessionsViewModel.CurrentItem))
             {
@@ -49,7 +67,7 @@ public sealed partial class MainWindow : Window
             }
         };
         _landingView = new LandingView(Landing);
-        Pane.Content = _landingView;
+        ShowPage();
 
         // The status bar's memory figures: once a second while the window is visible (none in the tray).
         _statusTimer = DispatcherQueue.CreateTimer();
@@ -58,6 +76,8 @@ public sealed partial class MainWindow : Window
         {
             Shell.Refresh();
             Status.TickAsync().Forget("the status bar");
+            Dashboard.Tick();
+            Sessions.Current?.RefreshAgentNotice();
         };
         AppWindow.Changed += (_, e) =>
         {
@@ -115,6 +135,9 @@ public sealed partial class MainWindow : Window
     public bool IsForeground { get; set; }
     public SessionsViewModel Sessions { get; }
     public StatusViewModel Status { get; }
+    public ServerDashboardViewModel Dashboard { get; }
+
+    public Microsoft.UI.Xaml.Media.Brush DotBrush(ServerDot dot) => ServerView.DotBrushOf(dot);
 
     private bool _closed;
 
@@ -138,42 +161,83 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Shows the current conversation, or the models screen.</summary>
-    public void ShowCurrent()
+    /// <summary>Shows <see cref="ShellViewModel.Page"/>: the side pane marks it, the conversations show on the Chat
+    /// page only, and the model menu on the Server and Chat pages.</summary>
+    private void ShowPage()
     {
-        Pane.Content = Sessions.Current is { } chat ? new ChatView(chat) : _landingView;
-        SessionList.SelectedItem = Sessions.CurrentItem;
-    }
-
-    /// <summary>Shows the settings page.</summary>
-    public void ShowSettings(bool about = false)
-    {
-        _app.Settings.Reset();
-        Pane.Content = _settingsView ??= new SettingsView(_app.Settings);
-        SessionList.SelectedItem = null;
-        if (about)
+        AppPage page = Shell.Page;
+        foreach ((Button nav, AppPage p) in new[]
+                 {
+                     (ServerNav, AppPage.Server), (AgentsNav, AppPage.Agents), (ChatNav, AppPage.Chat), (ModelsNav, AppPage.Models),
+                     (SettingsNav, AppPage.Settings),
+                 })
         {
-            _settingsView.ScrollToAbout();
+            nav.Background = p == page
+                ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"]
+                : new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        }
+        ChatPane.Visibility = page == AppPage.Chat ? Visibility.Visible : Visibility.Collapsed;
+        bool modelMenu = page is AppPage.Server or AppPage.Chat;
+        ModelButton.Visibility = ModelState.Visibility = modelMenu ? Visibility.Visible : Visibility.Collapsed;
+        PageTitle.Text = page.ToString();
+        // The Models and Settings pages have titles of their own.
+        Header.Visibility = page is AppPage.Models or AppPage.Settings ? Visibility.Collapsed : Visibility.Visible;
+        switch (page)
+        {
+            case AppPage.Server:
+                Pane.Content = _serverView ??= new ServerView(Dashboard);
+                Dashboard.Tick();
+                break;
+            case AppPage.Agents:
+                Pane.Content = _agentsView ??= new AgentsView(_app.Agents);
+                _app.Agents.EnsureDetectedAsync().Forget("detecting agents");
+                _app.Agents.RefreshCards();
+                break;
+            case AppPage.Chat:
+                // The Chat page with no conversation open starts a new one.
+                ChatViewModel chat = Sessions.Current ?? Sessions.NewChat();
+                if (Pane.Content is not ChatView view || view.Chat != chat)
+                {
+                    Pane.Content = new ChatView(chat);
+                }
+                chat.RefreshAgentNotice();
+                SessionList.SelectedItem = Sessions.CurrentItem;
+                break;
+            case AppPage.Models:
+                Pane.Content = _landingView;
+                break;
+            case AppPage.Settings:
+                _app.Settings.Reset();
+                Pane.Content = _settingsView ??= new SettingsView(_app.Settings);
+                break;
         }
     }
 
-    /// <summary>Shows the models screen (the landing screen).</summary>
-    public void ShowModels()
+    /// <summary>Shows the settings page (scrolled to About).</summary>
+    public void ShowSettings(bool about = false)
     {
-        Sessions.ShowModels();
-        ShowCurrent();
+        Shell.Page = AppPage.Settings;
+        if (about)
+        {
+            _settingsView?.ScrollToAbout();
+        }
     }
 
-    private void NewChat_Click(object sender, RoutedEventArgs e) => Sessions.NewChat();
+    /// <summary>Shows the models screen.</summary>
+    public void ShowModels() => Shell.Page = AppPage.Models;
 
-    private void Models_Click(object sender, RoutedEventArgs e) => ShowModels();
+    private void Nav_Click(object sender, RoutedEventArgs e) => Shell.Page = Enum.Parse<AppPage>((string)((Button)sender).Tag);
 
-    private void Settings_Click(object sender, RoutedEventArgs e) => ShowSettings();
+    private void NewChat_Click(object sender, RoutedEventArgs e)
+    {
+        Sessions.NewChat();
+        ShowPage();
+    }
 
     private void SessionList_ItemClick(object sender, ItemClickEventArgs e)
     {
         Sessions.Open((SessionItemViewModel)e.ClickedItem);
-        ShowCurrent();
+        ShowPage();
     }
 
     private void Notice_Closed(InfoBar sender, InfoBarClosedEventArgs args) => Status.DismissNotice();

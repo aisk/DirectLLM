@@ -98,12 +98,12 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         _server.Started += Requests.ResetTotals;
         if (landing is not null)
         {
-            landing.Picks.CollectionChanged += (_, _) => OnPropertyChanged(nameof(TopPick));
+            landing.Picks.CollectionChanged += (_, _) => PickChanged();
             landing.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName == nameof(LandingViewModel.Starter))
                 {
-                    OnPropertyChanged(nameof(TopPick));
+                    PickChanged();
                 }
             };
         }
@@ -128,6 +128,14 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
     public event Action<AppPage>? NavigateRequested;
 
     private void OnChanged(object? sender, PropertyChangedEventArgs e) => Refresh();
+
+    private void PickChanged()
+    {
+        OnPropertyChanged(nameof(TopPick));
+        OnPropertyChanged(nameof(HasTopPick));
+        OnPropertyChanged(nameof(TopPickText));
+        OnPropertyChanged(nameof(TopPickAction));
+    }
 
     // ---- The server card ----
 
@@ -161,6 +169,16 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
 
     /// <summary>The top recommendation for the Get a model card (the Models page's first pick, else the starter).</summary>
     public PickViewModel? TopPick => Landing?.Picks.FirstOrDefault() ?? Landing?.Starter;
+
+    public bool HasTopPick => TopPick is not null;
+
+    /// <summary>"Qwen3 8B Q4_K_M · 5.0 GB download · about 40 tok/s".</summary>
+    public string TopPickText => TopPick is { } p ? string.Join(" · ", new[] { p.Name, p.Size, p.Speed }.Where(x => x.Length > 0)) : "";
+
+    public string TopPickAction => TopPick?.Action ?? "";
+
+    [RelayCommand]
+    private Task GetTopPickAsync() => TopPick?.GoCommand.ExecuteAsync(null) ?? Task.CompletedTask;
 
     /// <summary>The chat template takes tool definitions (read from the GGUF without loading); null: not known.</summary>
     [ObservableProperty]

@@ -10,6 +10,15 @@
     </Window.SystemBackdrop>
 
     <Grid x:Name="Root">
+        <Grid.Resources>
+            <Style x:Key="NavButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Padding" Value="11,7" />
+            </Style>
+        </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="40" />
             <RowDefinition Height="*" />
@@ -27,58 +36,89 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- New chat, the models screen, and the conversations. -->
-            <Grid x:Name="SidePane" Grid.Column="0" Padding="12,4,12,12" RowSpacing="4">
+            <!-- The pages (Server with its state dot), and on the Chat page the conversations. -->
+            <Grid x:Name="SidePane" Grid.Column="0" Padding="12,4,12,12" RowSpacing="2">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="NewChat_Click"
-                        Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="New chat">
+                <Button x:Name="ServerNav" Tag="Server" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Server">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE968;" FontSize="14" />
+                        <TextBlock Grid.Column="1" Text="Server" />
+                        <Ellipse Grid.Column="2" Width="9" Height="9" VerticalAlignment="Center" Fill="{x:Bind DotBrush(Dashboard.Dot), Mode=OneWay}"
+                                 ToolTipService.ToolTip="{x:Bind Dashboard.ServerState, Mode=OneWay}" />
+                    </Grid>
+                </Button>
+                <Button x:Name="AgentsNav" Grid.Row="1" Tag="Agents" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Agents">
                     <StackPanel Orientation="Horizontal" Spacing="10">
-                        <FontIcon Glyph="&#xE710;" FontSize="14" />
-                        <TextBlock Text="New chat" />
+                        <FontIcon Glyph="&#xE756;" FontSize="14" />
+                        <TextBlock Text="Agents" />
                     </StackPanel>
                 </Button>
-                <Button Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="Models_Click"
-                        Background="Transparent" BorderThickness="0" AutomationProperties.Name="Models">
+                <Button x:Name="ChatNav" Grid.Row="2" Tag="Chat" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Chat">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Glyph="&#xE8BD;" FontSize="14" />
+                        <TextBlock Text="Chat" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="ModelsNav" Grid.Row="3" Tag="Models" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Models">
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <FontIcon Glyph="&#xE950;" FontSize="14" />
                         <TextBlock Text="Models" />
                     </StackPanel>
                 </Button>
-                <ListView x:Name="SessionList" Grid.Row="2" Margin="-12,8,-12,0" ItemsSource="{x:Bind Sessions.Items}"
-                          SelectionMode="Single" IsItemClickEnabled="True" ItemClick="SessionList_ItemClick"
-                          AutomationProperties.Name="Conversations">
-                    <ListView.ItemTemplate>
-                        <DataTemplate x:DataType="vm:SessionItemViewModel">
-                            <StackPanel Padding="0,2">
-                                <TextBlock Text="{x:Bind Group, Mode=OneWay}" Visibility="{x:Bind HasGroup, Mode=OneWay}"
-                                           Style="{StaticResource CaptionTextBlockStyle}" Margin="0,8,0,4"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{x:Bind Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" Padding="0,4" />
-                                <StackPanel.ContextFlyout>
-                                    <MenuFlyout>
-                                        <MenuFlyoutItem Text="Rename" Command="{x:Bind RenameCommand}">
-                                            <MenuFlyoutItem.Icon>
-                                                <FontIcon Glyph="&#xE8AC;" />
-                                            </MenuFlyoutItem.Icon>
-                                        </MenuFlyoutItem>
-                                        <MenuFlyoutItem Text="Delete" Command="{x:Bind DeleteCommand}">
-                                            <MenuFlyoutItem.Icon>
-                                                <FontIcon Glyph="&#xE74D;" />
-                                            </MenuFlyoutItem.Icon>
-                                        </MenuFlyoutItem>
-                                    </MenuFlyout>
-                                </StackPanel.ContextFlyout>
-                            </StackPanel>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
-                <Button Grid.Row="3" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="Settings_Click"
-                        Background="Transparent" BorderThickness="0" AutomationProperties.Name="Settings">
+                <Grid x:Name="ChatPane" Grid.Row="4" RowSpacing="4" Margin="0,10,0,0" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="NewChat_Click"
+                            Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="New chat">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon Glyph="&#xE710;" FontSize="14" />
+                            <TextBlock Text="New chat" />
+                        </StackPanel>
+                    </Button>
+                    <ListView x:Name="SessionList" Grid.Row="1" Margin="-12,4,-12,0" ItemsSource="{x:Bind Sessions.Items}"
+                              SelectionMode="Single" IsItemClickEnabled="True" ItemClick="SessionList_ItemClick"
+                              AutomationProperties.Name="Conversations">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="vm:SessionItemViewModel">
+                                <StackPanel Padding="0,2">
+                                    <TextBlock Text="{x:Bind Group, Mode=OneWay}" Visibility="{x:Bind HasGroup, Mode=OneWay}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" Margin="0,8,0,4"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" Padding="0,4" />
+                                    <StackPanel.ContextFlyout>
+                                        <MenuFlyout>
+                                            <MenuFlyoutItem Text="Rename" Command="{x:Bind RenameCommand}">
+                                                <MenuFlyoutItem.Icon>
+                                                    <FontIcon Glyph="&#xE8AC;" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
+                                            <MenuFlyoutItem Text="Delete" Command="{x:Bind DeleteCommand}">
+                                                <MenuFlyoutItem.Icon>
+                                                    <FontIcon Glyph="&#xE74D;" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
+                                        </MenuFlyout>
+                                    </StackPanel.ContextFlyout>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
+                <Button x:Name="SettingsNav" Grid.Row="5" Tag="Settings" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Settings">
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <FontIcon Glyph="&#xE713;" FontSize="14" />
                         <TextBlock Text="Settings" />
@@ -97,13 +137,15 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <!-- Header: the model in use and its state. -->
-                <Grid ColumnSpacing="12" Padding="16,10,16,6">
+                <!-- Header: the page's title, and on Server and Chat the model in use and its state. -->
+                <Grid x:Name="Header" ColumnSpacing="12" Padding="24,10,16,6">
                     <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" MaxWidth="420" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <DropDownButton x:Name="ModelButton" AutomationProperties.Name="Model in use"
+                    <TextBlock x:Name="PageTitle" Text="Server" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <DropDownButton x:Name="ModelButton" Grid.Column="1" AutomationProperties.Name="Model in use"
                                     ToolTipService.ToolTip="{x:Bind Shell.ModelName, Mode=OneWay}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE950;" FontSize="14" />
@@ -113,7 +155,7 @@
                             <MenuFlyout x:Name="ModelMenu" Placement="BottomEdgeAlignedLeft" Opening="ModelMenu_Opening" />
                         </DropDownButton.Flyout>
                     </DropDownButton>
-                    <TextBlock Grid.Column="1" Text="{x:Bind Shell.StateText, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                    <TextBlock x:Name="ModelState" Grid.Column="2" Text="{x:Bind Shell.StateText, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
 
