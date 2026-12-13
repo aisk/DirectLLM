@@ -56,8 +56,11 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        // The exe embeds the icon too (ApplicationIcon); this sets it on the window for the taskbar and Alt+Tab.
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "DirectLLM.ico"));
         double scale = GetDpiScale();
         SetMinimumSize(scale);
+        ShowTitleIcon(scale);
         (int w, int h) = app.Arguments.Size ?? (1100, 760);
         AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(w * scale), (int)(h * scale)));
         Controls.MarkdownView.OpenLink = async uri =>
@@ -102,7 +105,11 @@ public sealed partial class MainWindow : Window
         Root.Loaded += (_, _) =>
         {
             // The minimum is in physical pixels: follow the window to a monitor of another scale.
-            Root.XamlRoot.Changed += (_, _) => SetMinimumSize(Root.XamlRoot.RasterizationScale);
+            Root.XamlRoot.Changed += (_, _) =>
+            {
+                SetMinimumSize(Root.XamlRoot.RasterizationScale);
+                ShowTitleIcon(Root.XamlRoot.RasterizationScale);
+            };
             _loaded.TrySetResult();
         };
     }
@@ -120,6 +127,21 @@ public sealed partial class MainWindow : Window
             _minimumScale = scale;
             presenter.PreferredMinimumWidth = (int)Math.Ceiling(MinimumWidth * scale);
             presenter.PreferredMinimumHeight = (int)Math.Ceiling(MinimumHeight * scale);
+        }
+    }
+
+    private int _titleIconSize;
+
+    /// <summary>The title bar's 16-pixel icon from the pixel-fitted drawing for the scale (16, 20 or 24 px at 100%,
+    /// 125% and 150%, their doubles above), not a scaled one, which would be soft.</summary>
+    private void ShowTitleIcon(double scale)
+    {
+        int[] sizes = [16, 20, 24, 32, 40, 48];
+        int size = sizes.FirstOrDefault(s => s >= Math.Round(16 * scale), sizes[^1]);
+        if (size != _titleIconSize)
+        {
+            _titleIconSize = size;
+            TitleIcon.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri($"ms-appx:///Assets/Square44x44Logo.targetsize-{size}.png"));
         }
     }
 

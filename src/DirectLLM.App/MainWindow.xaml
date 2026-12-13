@@ -26,8 +26,14 @@
         </Grid.RowDefinitions>
 
         <!-- Title bar: the window's content extends into it. -->
-        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="16,0,0,0">
-            <TextBlock Text="{x:Bind Shell.Title}" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="16,0,0,0" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <!-- The app icon at 16 px; the source is picked for the scale (ShowTitleIcon). -->
+            <Image x:Name="TitleIcon" Width="16" Height="16" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="{x:Bind Shell.Title}" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
         </Grid>
 
         <Grid Grid.Row="1">
