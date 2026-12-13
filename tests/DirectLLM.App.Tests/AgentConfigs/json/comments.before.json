@@ -1,0 +1,8 @@
+// my settings
+{
+  /* the model */
+  "model": "anthropic/claude", // keep this
+  "provider": {
+    // nothing yet
+  }
+}

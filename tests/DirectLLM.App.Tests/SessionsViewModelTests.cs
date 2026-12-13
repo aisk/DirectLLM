@@ -7,6 +7,8 @@ namespace DirectLLM.App.Tests;
 internal sealed class ManualClock(DateTimeOffset now) : IClock
 {
     public DateTimeOffset Now { get; set; } = now;
+
+    public void Advance(TimeSpan by) => Now += by;
 }
 
 public class SessionsViewModelTests

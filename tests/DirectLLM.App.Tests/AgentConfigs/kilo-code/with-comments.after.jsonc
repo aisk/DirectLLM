@@ -1,0 +1,29 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // the default model
+  "model": "anthropic/claude-sonnet-4-5",
+  "provider": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "http://localhost:11434/v1" }
+    },
+    "directllm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "DirectLLM",
+      "options": {
+        "baseURL": "http://127.0.0.1:3556/v1",
+        "apiKey": "directllm"
+      },
+      "models": {
+        "directllm": {
+          "name": "DirectLLM (local model)",
+          "tool_call": true,
+          "limit": {
+            "context": 65536,
+            "output": 8192
+          }
+        }
+      }
+    }
+  }
+}

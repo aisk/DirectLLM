@@ -1,0 +1,22 @@
+{
+  "language_models": {
+    "openai_compatible": {
+      "directllm": {
+        "api_url": "http://127.0.0.1:3556/v1",
+        "available_models": [
+          {
+            "name": "directllm",
+            "display_name": "DirectLLM (local model)",
+            "max_tokens": 65536,
+            "max_output_tokens": 8192,
+            "capabilities": {
+              "tools": true,
+              "images": false,
+              "parallel_tool_calls": false
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+# Grok Build
+[models]
+default = "grok-4"
+
+[model.local]
+base_url = "http://localhost:11434/v1"

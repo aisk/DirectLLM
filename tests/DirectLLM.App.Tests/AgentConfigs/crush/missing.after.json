@@ -1,0 +1,18 @@
+{
+  "providers": {
+    "directllm": {
+      "name": "DirectLLM",
+      "type": "openai-compat",
+      "base_url": "http://127.0.0.1:3556/v1",
+      "api_key": "directllm",
+      "models": [
+        {
+          "id": "directllm",
+          "name": "DirectLLM (local model)",
+          "context_window": 65536,
+          "default_max_tokens": 8192
+        }
+      ]
+    }
+  }
+}

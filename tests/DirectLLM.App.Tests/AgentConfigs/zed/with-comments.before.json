@@ -1,0 +1,7 @@
+// Zed settings
+{
+  "theme": "One Dark",
+  "language_models": {
+    "ollama": { "api_url": "http://localhost:11434" }
+  },
+}
