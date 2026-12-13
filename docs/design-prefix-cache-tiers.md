@@ -1,8 +1,8 @@
 # Prefix cache tiers: VRAM, RAM and disk
 
-An addendum to [design-prefix-cache.md](design-prefix-cache.md). That note parks the conversation a request would replace in host RAM and restores it on a match. It does nothing for a cold start: the first request after a model load reads its whole prompt, and for an agent that is a system prompt of 7K to 20K tokens every time. This note adds a **disk tier** that keeps long prefixes across restarts, an optional **VRAM tier** for prefixes that several conversations share, and one policy that places every cached piece in the tier where it earns the most. Nothing here is built; section 16 is the task list and section 15 is what the RAM tier being built on the `prefix-cache` branch has to provide.
+An addendum to [design-prefix-cache.md](design-prefix-cache.md). That note parks the conversation a request would replace in host RAM and restores it on a match. It does nothing for a cold start: the first request after a model load reads its whole prompt, and for an agent that is a system prompt of 7K to 20K tokens every time. This note adds a **disk tier** that keeps long prefixes across restarts, an optional **VRAM tier** for prefixes that several conversations share, and one policy that places every cached piece in the tier where it earns the most. Phases A to C of section 16 are built (anchors, the disk tier, conversations on disk, the app's settings); section 18 lists where the build departs from the text and what it measured. Phases D and E (a pipelined read, prefetch, the VRAM tier) are not built.
 
-Numbers marked *derived* are computed from model shapes and the rates measured in [design-prefix-cache.md](design-prefix-cache.md) section 8.1; disk rates are typical figures, not measurements of this machine, until the benchmark of section 9.2 runs.
+Numbers marked *derived* are computed from model shapes and the rates measured in [design-prefix-cache.md](design-prefix-cache.md) section 8.1; the disk rates of the table are typical figures. Section 1.1 has what the dev machine measured.
 
 ## 1. What it adds, in numbers
 
@@ -28,6 +28,28 @@ Claude Code's 20.5K-token prefix (80 blocks of 256 tokens), *derived*:
 - On an NVMe drive a cold agent session starts in under half a second instead of 23 to 60 s. A SATA SSD still wins by 15 to 40 times.
 - A hard disk wins on paper, but only for an unfragmented sequential read of a spinning disk; a spin-up costs 5 to 10 s and fragmentation divides the rate. The tier is off on a hard disk unless the user chose the folder (section 9.1), and section 8 decides per request from measured rates, so a slow disk cannot make a request slower than a prefill by more than a bounded amount.
 - The break-even row shows why the decision is safe to automate: every model is two orders of magnitude away from it on an SSD.
+
+### 1.1 Measured (as built)
+
+The dev machine: Ryzen, 32 GB, RX 6800; C: a LITEON S920 SATA SSD, D: a SATA SSD, E: a Hitachi HTS542516K9SA00 2.5" hard disk on USB.
+
+| | C: (SATA SSD) | D: (SATA SSD) | E: (USB hard disk) |
+|---|---|---|---|
+| `dllm cache bench`, sequential unbuffered read of 256 MiB | 547 MB/s | 552 MB/s | not run (no cache files written to E:) |
+| Detected as | SSD (no seek penalty) | SSD (no seek penalty) | hard disk (Windows reports nothing through the USB bridge; the latency probe of 9.1 does) |
+| `auto` budget (10% of free space, at most 16 GiB) | 3.2 GiB | 5.9 GiB | 5.3 GiB, but off when it is the default folder's drive |
+| 20K-token prompt of Qwen3.5-9B: estimated restore / prefill | 1.4 s / 23 s | 1.4 s / 23 s | |
+
+End to end with `dllm serve` on D:, Claude Code 2.1.346's first turn (20446 tokens) and its tool-result turn, max 2 output tokens, the server restarted between two replays:
+
+| | First request, cold | First request after a restart, disk off | First request after a restart, disk on |
+|---|---|---|---|
+| Qwen3.5-9B Q4_K_M, 64K context | 24.0 s | 23.9 s | 5.1 s: 18176 tokens restored (618 MiB read in 1.35 s at 0.5 GB/s, 0.14 s upload), 2270 prefilled |
+| Qwen4-35B-A3B Q4_K_M, 64K context | 49 to 89 s | 60.4 s | 13.0 s: 16384 tokens restored (470 MiB read in 1.03 s, 0.12 s upload), 3964 prefilled |
+
+The 9B writes the stable head (18176 tokens, the prompt up to its first end of turn snapped to 256: 819 MiB in 10 files with its 5 anchors) in 3 to 6 s on the background thread after the first request, and at a graceful stop (Ctrl+C) the live conversation (20550 tokens: 180 MiB more in 3 files, 1.4 s). Qwen4-35B-A3B's first end of turn comes earlier in the same prompt, so its stable head is 16384 tokens (659 MiB in 8 files). The 35B's times vary with what of its experts the page cache holds (a later run under memory pressure took 344 s cold and 30 s restored). A replay after a restart that starts with the first turn again resumes at the stable head, since the conversation written at unload ends past that prompt; one that continues the conversation resumes at its end.
+
+The abc/abcde case on the 9B, end to end: the first turn (abc, 20446 tokens), a side request, the first turn again (so trigger T3 writes abc's tail: 20442 tokens, 122 MiB in 2 files), the tool-result turn (abcde, 20554 tokens), a side request and abcde again (T3 writes abcde's tail: 116 MiB in 3 files). After a restart with one byte of abcde's own extent flipped, the abcde request evicts that file (`invalid (block 0 checksum)`), restores 20442 tokens through abc's tail and anchor (748 MiB, 1.63 s read) and prefills 112: 2.55 s instead of 24 s. Before the fix found by this run, the fallback considered only anchors below the rows already read and resumed at the stable head (5.8 s).
 
 ## 2. Prior art
 
@@ -371,9 +393,9 @@ Any failure (a missing file, a checksum, an identity or shape mismatch, an alloc
 
 - **Default**: `%LOCALAPPDATA%\DirectLLM\prefix-cache`: per user, not roaming, covered by the profile's access control. A packaged app's redirection gives the app its own folder, so the app and the CLI share a cache only when the folder is set explicitly in both.
 - **Choosing it**: `--prefix-cache-dir PATH` on `run` and `serve`, `DirectLlmServerOptions` and `EngineOptions.PrefixCacheDirectory` for the library and server, the environment variable `DIRECTLLM_PREFIX_CACHE_DIR`, and a folder picker in the app's Settings. A user with a fast second drive puts it there.
-- **Hard disks**: `IOCTL_STORAGE_QUERY_PROPERTY` with `StorageDeviceSeekPenaltyProperty` (`dllm env` already queries it) says whether the volume's device incurs a seek penalty. When the default folder is on such a device, `auto` leaves the disk tier off and says so once: `prefix-cache: the disk cache is off: C:\... is on a hard disk; choose a folder on an SSD with --prefix-cache-dir`. A folder the user set is used whatever the device; section 8 guards each request.
+- **Hard disks**: `IOCTL_STORAGE_QUERY_PROPERTY` with `StorageDeviceSeekPenaltyProperty` (`dllm env` already queries it) says whether the volume's device incurs a seek penalty. Many USB bridges do not answer; then a probe reads 32 random 4 KiB pages, unbuffered, of a file of 256 MiB or more already near the folder (else of a 64 MiB file it writes, flushes and deletes) and calls a median over 2 ms a hard disk (the dev machine's USB hard disk: hard disk; its SSDs answer in a tenth of that). When the default folder is on such a device, `auto` leaves the disk tier off and says so once: `prefix-cache: the disk cache is off: C:\... is on a hard disk; choose a folder on an SSD with --prefix-cache-dir`. A folder the user set is used whatever the device; section 8 guards each request.
 - **Network and removable volumes**: accepted only when set explicitly, with a warning; rename and sharing semantics are weaker there.
-- Moving the folder is the user's copy; the app's picker offers to move or to start empty.
+- Moving the folder is the user's copy. As built the app's picker changes the folder only: the new one starts empty and the old one's files stay where they were (Clear deletes them).
 
 ### 9.2 Measured speed
 
@@ -557,3 +579,20 @@ Each phase lands on its own with its tests and its lines in [reference.md](refer
 4. **Encryption at rest**: not planned (section 12).
 5. **VRAM slabs**: designed, gated on phase E's measurement; expected gain is a few tenths of a second per switch.
 6. **Sharing one folder between the packaged app and the CLI**: only when set explicitly; a shared default would need a location outside the package's redirected storage.
+
+## 18. As built
+
+Phases A to C landed on the `prefix-cache-tiers` branch. Defaults, as section 17 proposed: conversations are written too (T1 to T5); the disk budget is min(16 GiB, 10% of the volume's free space), off below 2 GiB; the default folder on a hard disk leaves the tier off with a message, a folder the user chose is used anyway behind the per-request cost model; no encryption at rest (section 12: Clear, the opt-out, `cache_prompt: false` never written); the app and the CLI share a cache only when pointed at the same folder.
+
+Departures from the text above:
+
+- **Template marks** (R6) come from the chat template's end-of-turn tokens in the rendered prompt, not from `RenderSegments`; a raw prompt has none, so it gets the grid anchors only and no stable head (T1).
+- **The content fingerprint** (6.5) is computed at each load (the header and sampled pages of the file, a few MiB read), not cached per file.
+- **The doorkeeper** (7.1) counts divergence points only; T1 needs no second sighting.
+- **The write cap** (2 × budget a day) is counted per process in memory, not in the journal.
+- **Reading** is the simple path of 8.3: the extents are read in order into one assembled snapshot, then restored as the RAM tier restores a parked entry; no read and upload pipeline, no prefetch, no idle preload (phase D). The deadline of 8.2 is checked after each extent: a KV-only model keeps what it read; a hybrid model falls back to the highest anchor at or below the KV it reached, and restores nothing when there is none.
+- **Draft head rows** (the MTP layer's KV) are written with an extent only when the draft covers it; a restore where they are missing rebuilds them as after a RAM restore.
+- **Several processes**: the deterministic test runs two store instances on one folder in one process (two writers of the same extents, a reader during eviction); the end-to-end runs were one server at a time.
+- **No VRAM tier** (phase E) and no RAM entries kept by blocks (phase D).
+- **A KV format field** (`kv_format`, `f16` today) sits in the identity beside the layout version, so a future quantized KV cache files beside the fp16 one instead of emptying the folder; the context size is not in the identity (R4), so a change of `--context` keeps every prefix.
+
