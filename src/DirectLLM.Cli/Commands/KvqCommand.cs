@@ -49,8 +49,12 @@ internal static class KvqCommand
             Console.WriteLine("| Variant | Keys | Top-1 | KL mean | KL median | KL max |");
             Console.WriteLine("|---|---|---|---|---|---|");
             var needles = new List<string>();
-            foreach (string variant in runs)
+            for (int run = 0; run < runs.Length; run++)
             {
+                // The first run is the reference; "off" among the variants loads fp16 again and measures the
+                // run-to-run noise the variants are compared against.
+                string variant = runs[run];
+                bool isReference = run == 0;
                 EngineOptions options = CliOptions.ToEngineOptions(r, ContextSize.Tokens(longest + 64));
                 options = options with
                 {
@@ -60,7 +64,7 @@ internal static class KvqCommand
                 };
                 var sw = Stopwatch.StartNew();
                 using Engine engine = Engine.Load(r.GetValue(CliOptions.Model)!, options);
-                if (variant == "off")
+                if (isReference)
                 {
                     Console.Error.WriteLine($"{engine.Config.Name}: {engine.DeviceSummary}");
                 }
@@ -86,7 +90,7 @@ internal static class KvqCommand
                             LogitsParity.LogSoftmax(logits.AsSpan(i * vocab, vocab), row);
                             lp[i] = row.Select(x => (float)x).ToArray();
                         }
-                        if (variant == "off")
+                        if (isReference)
                         {
                             reference[point] = lp;
                             continue;
@@ -109,7 +113,7 @@ internal static class KvqCommand
                             agree += topP == topQ ? 1 : 0;
                         }
                         Array.Sort(kls);
-                        Console.WriteLine($"| {variant} | {point} | {(double)agree / rows:P1} | {kls.Average():E2} | " +
+                        Console.WriteLine($"| {(variant == "off" ? "off (again)" : variant)} | {point} | {(double)agree / rows:P1} | {kls.Average():E2} | " +
                                           $"{kls[rows / 2]:E2} | {kls[^1]:E2} |");
                     }
                 }
