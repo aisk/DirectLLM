@@ -8,6 +8,7 @@ docs/
   design.md                  the engine's architecture and the reasons for it
   design-app.md              the desktop app's architecture
   design-memory.md           the memory governor: what Windows reports and how the engine adapts
+  design-prefix-cache.md     the prefix cache (not built): parking conversations in host RAM instead of re-reading them
   model-reference.md         GGUF and the supported model families as checked against llama.cpp
   adding-an-architecture.md  how to add a model family
   adding-a-quant-type.md     how to add a GGML quant type
@@ -31,6 +32,7 @@ docs/
 | [`design.md`](design.md) | The engine: goals, module map, block seam, storage tiers, planner, GPU kernels, MoE expert cache, runtime, model families, image input, LoRA, speculative decoding, chat pipeline, server, CLI, testing, measured performance, known limits |
 | [`design-app.md`](design-app.md) | The desktop app: decisions and their reasons, main window, landing screen and recommendations, catalog and downloads, tray mode, packaging, hosting, persistence, Microsoft Store requirements |
 | [`design-memory.md`](design-memory.md) | Adaptive memory: why the DXGI budget is not enough on Windows, the signals, the read probe, how the expert cache and the RAM arena shrink and grow back, residency priorities, the layer rebuild |
+| [`design-prefix-cache.md`](design-prefix-cache.md) | The prefix cache, designed and not built: why one KV prefix is not enough for agents, what llama.cpp does, parked prefixes in host RAM, the park and restore rule, recurrent-state checkpoints, the memory plan, tests and the task list |
 | [`model-reference.md`](model-reference.md) | GGUF format and block layouts, tokenizer and sampling defaults, Qwen3, Qwen3.5 (Gated DeltaNet), Qwen4 (hyper-connections, QSA, n-gram embedding, MTP), the Qwen3-VL vision encoder |
 
 ## Extending DirectLLM

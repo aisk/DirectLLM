@@ -45,8 +45,8 @@ when an item is done, remove it here and describe the result in that document. K
 
 - **q8 KV** (`--kv-type f16|q8`, one scale per token and KV head, own kernels only): halves KV VRAM and decode attention bytes. Gate: KL against fp16 KV and the needle tests.
 - **Qwen4 tiered KV**: the raw indexer keys to host RAM first (10% of its KV VRAM), a cold K/V tier only if consecutive tokens reuse their selected pools.
-- **Session save and restore**, and parking several server conversations in host RAM.
-- **A disk prefix cache** after ds4 (files named by the hash of the rendered prefix, a space budget, eviction by hits). A 32K snapshot of a hybrid 35B model is 700-800 MiB, about 1.5 s to read at 562 MB/s against minutes of prefill.
+- **The prefix cache** (S6 of the app design): parking the conversations a request would evict in host RAM and restoring them on a match. Designed in [`design-prefix-cache.md`](design-prefix-cache.md), with its task list; not built. Session save and restore to a file comes with its disk tier.
+- **A disk prefix cache** after ds4, as the last phase of the prefix cache (files named by the hash of the rendered prefix, a space budget, eviction by hits). A 32K snapshot of a hybrid 35B model is 700-800 MiB, about 1.5 s to read at 562 MB/s against minutes of prefill.
 - **YaRN** for Qwen3 beyond 32K and **context shift** (K re-rotation) for the server's `length` case, both opt-in, with parity against llama.cpp.
 - **Qwen4 at 1M tokens**: profile `qsa_select` and pool scoring (64 MiB of pooled keys per layer) before claiming the context.
 
