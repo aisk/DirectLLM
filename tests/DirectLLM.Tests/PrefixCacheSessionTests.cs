@@ -191,10 +191,10 @@ internal static class PrefixCacheScenarios
 [Trait("Category", "Model")]
 public class PrefixCacheKvTests(ITestOutputHelper output)
 {
-    private static Engine Load(ComputeDevice device, long? prefixCache = null) =>
+    private static Engine Load(ComputeDevice device, long? prefixCache = null, int context = 512) =>
         Engine.Load(TestModels.Require(TestModels.Qwen3_06B), new EngineOptions
         {
-            Context = 512,
+            Context = context,
             Device = device,
             Log = _ => { },
             PrefixCacheBytes = prefixCache,
@@ -259,11 +259,14 @@ public class PrefixCacheKvTests(ITestOutputHelper output)
         Assert.Equal(SnapshotIdentity.CurrentLayout, id.LayoutVersion);
         Assert.Equal(SnapshotIdentity.CurrentNumerics, id.NumericsEpoch);
         Assert.Contains("Q8_0", id.Quant);
-        using Engine again = Load(ComputeDevice.Cpu, prefixCache: 300L << 20);
+        // Another context size gives the same key (R4): a prefix fits any context that holds it.
+        using Engine again = Load(ComputeDevice.Cpu, prefixCache: 300L << 20, context: 1024);
         Assert.Equal(id.Key, again.PrefixStore!.Identity!.Key);
         // The context is not part of the key (a prefix fits any context that holds it, R4); the content is.
         Assert.NotEqual(id.Key, (id with { ModelContent = "other" }).Key);
         Assert.NotEqual(id.Key, (id with { NumericsEpoch = id.NumericsEpoch + 1 }).Key);
+        Assert.Equal("f16", id.KvFormat);
+        Assert.NotEqual(id.Key, (id with { KvFormat = "q8" }).Key);
     }
 
     /// <summary>Parked states survive device loss (their layout is the device's own): after the loss the next request

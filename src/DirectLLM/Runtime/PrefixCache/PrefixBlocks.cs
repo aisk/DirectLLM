@@ -71,12 +71,17 @@ internal static class PrefixBlocks
 /// <summary>What a saved state can only be restored into (docs/design-prefix-cache-tiers.md 6.5, R4): the same model
 /// file (a hash of the GGUF headers: every metadata value and every tensor's name, type, shape and offset, with the file
 /// length; and a fingerprint of its content, so a fine-tune requantized with the same layout differs), the same vision
-/// encoder, the same LoRA adapters (content and scale, in order), the same state layout and the same numerics epoch.
-/// Not the context size: a prefix of p tokens fits any context of at least p. The RAM tier never crosses engines and
+/// encoder, the same LoRA adapters (content and scale, in order), the same state layout, the same KV row format and the
+/// same numerics epoch. Not the context size: a prefix of p tokens fits any context of at least p. The RAM tier never crosses engines and
 /// only stamps entries; the disk tier files states under <see cref="Key"/> and never opens another key's folder.</summary>
 internal sealed record SnapshotIdentity(string ModelHash, string ModelContent, string Vision, string LoraSet,
-    string Quant, string Rope, int LayoutVersion, int NumericsEpoch)
+    string Quant, string Rope, int LayoutVersion, int NumericsEpoch, string KvFormat = SnapshotIdentity.CurrentKvFormat)
 {
+    /// <summary>The format of the attention layers' K and V rows: fp16 today. A quantized KV cache (int8 rows with
+    /// per-head scales, docs/design-agent-context.md) gets its own value, so its states file beside the fp16 ones
+    /// under another key instead of needing a layout bump that would empty the disk cache.</summary>
+    public const string CurrentKvFormat = "f16";
+
     /// <summary>The version of <see cref="Model.KvCacheState"/>'s layout (and of the disk's row formats); raise it when
     /// the layout changes.</summary>
     public const int CurrentLayout = 2;
@@ -86,7 +91,7 @@ internal sealed record SnapshotIdentity(string ModelHash, string ModelContent, s
     public const int CurrentNumerics = 1;
 
     /// <summary>One hash of every field: 32 hex digits, the disk tier's folder name.</summary>
-    public string Key => Hash($"{ModelHash}|{ModelContent}|{Vision}|{LoraSet}|{Quant}|{Rope}|{LayoutVersion}|{NumericsEpoch}");
+    public string Key => Hash($"{ModelHash}|{ModelContent}|{Vision}|{LoraSet}|{Quant}|{Rope}|{LayoutVersion}|{NumericsEpoch}|{KvFormat}");
 
     /// <summary>The identity of <paramref name="file"/> with <paramref name="adapters"/> and the vision encoder at
     /// <paramref name="mmproj"/> (null: none). <paramref name="content"/>: compute the content fingerprints (64 sampled
