@@ -1,0 +1,4 @@
+{
+  "$schema": "https://charm.land/crush.json",
+  "options": { "debug": false }
+}

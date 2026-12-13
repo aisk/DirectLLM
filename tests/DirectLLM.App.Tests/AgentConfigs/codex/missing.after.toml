@@ -1,0 +1,12 @@
+# Written by DirectLLM; Revert config in DirectLLM deletes it. Start Codex with: codex --profile directllm
+model = "directllm"
+model_provider = "directllm"
+model_context_window = 65536
+model_max_output_tokens = 8192
+
+[model_providers.directllm]
+name = "DirectLLM"
+base_url = "http://127.0.0.1:3556/v1"
+wire_api = "responses"
+experimental_bearer_token = "directllm"
+stream_idle_timeout_ms = 600000
