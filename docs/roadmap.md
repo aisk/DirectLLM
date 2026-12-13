@@ -85,6 +85,7 @@ Decisions and evidence: [`decisions.md`](decisions.md#matrix-units-directml-meta
 
 Design: [`design-app.md`](design-app.md). Store items are under [Release](#release).
 
+- **The server-centred window and the agent integration** (Server page with live status and a request log, Agents page with Launch, Apply config and Revert, the server fixes agents need): designed, not built. The phases and tasks are in [`design-app.md`](design-app.md#13-implementation-plan), the decisions it waits for in [section 14](design-app.md#14-decisions-for-the-owner).
 - An AVX2/FMA check at launch with a message (today the load fails with the CPU reason).
 - A download confirmation with size, folder and free space; deleting downloaded models; Show plan and Open folder on library rows; listing paused downloads after a restart.
 - A one-time notice for models that are not from the catalog.
