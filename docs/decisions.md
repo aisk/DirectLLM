@@ -20,6 +20,8 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 
 - [Load options are goals and limits](#load-options-are-goals-and-limits)
 - [Context size from the decode estimate](#context-size-from-the-decode-estimate)
+- [Context for code agents: `auto:N`](#context-for-code-agents-auton)
+- [KV cache as int8: measured, not built yet](#kv-cache-as-int8-measured-not-built-yet)
 - [Attention in the decode estimate](#attention-in-the-decode-estimate)
 - [Decode attention reads each K/V row once per GQA group](#decode-attention-reads-each-kv-row-once-per-gqa-group)
 - [Expert hit rate per family, misses clustered by layer](#expert-hit-rate-per-family-misses-clustered-by-layer)
@@ -276,6 +278,61 @@ Also decided: `--device gpu:N` replaces `--backend` and `--adapter`; the token l
 At these contexts ctxbench decoded within 0-13% of the estimate: Qwen4-35B-A3B 36-41 tok/s from 8K to 127K, Qwen3.5-35B-A3B 51-55 tok/s to 32K and 44.9 at 63K. 131072 is the ceiling because it is the longest context the estimate was checked against. Superseded: the 2026-12-10 rule (10% at half full, ceiling 32768).
 
 **What would change it.** Quantized KV (contexts double), the estimate drifting from ctxbench by more than about 15%, or the estimate checked past 128K.
+
+## Context for code agents: `auto:N`
+**Decision (2026-12-13).** `--context auto:N` is the goal for code agents and `dllm serve`'s default (`auto:64K`); the app's Context setting is Automatic by default (`auto:64K` when the model loads with the server on, `auto` otherwise). It takes every cost that is paid only as the context fills up to N, takes costs paid from the first token only to reach 32K (choosing the variant with the shortest agent turn), refuses plans under 5 tok/s decode with the context full or 50 tok/s prefill of a cold 20K request (both times 0.8) and warns under 10 and 200. Plain `auto`, `run`, `chat` and the library keep the 75% rule. The design and what was built: [design-agent-context.md](design-agent-context.md#37-as-built-phase-2).
+
+**Why.** An agent's first request is 7K to 20K tokens; a context that cannot hold it is useless at any speed, while a slower reply is acceptable. KV grows on demand, so a short chat on an `auto:64K` load decodes as fast as on `auto`: on every model on the dev machine the goal costs nothing up front (section 8.1 of the design).
+
+**Evidence.** `dllm plan` with `-c auto` and `-c auto:64K`, RX 6800 with 13.9 GiB usable, idle, 2026-12-14 (decode in tok/s, estimates; prefill and turn times from the plan's estimate of a cold 20K request and a 2K-in, 400-out turn):
+
+| Model | `auto` | `auto:64K` | Up-front cost | Decode empty / full at `auto:64K` | Prefill est., 20K first request / turn | Fit |
+|---|---|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | 4096 | 40960 | none | 361 / 38.5 | 1300 tok/s, 16 s / 9 s | Ok |
+| Qwen3.5-0.8B Q8_0 | 32768 | 65536 | none | 315 / 194 | 4700 tok/s, 4 s / 3 s | Ok |
+| Qwen3-8B Q4_K_M | 8192 | 40960 | none | 76.1 / 35.7 | 370 tok/s, 53 s / 18 s | Ok |
+| Qwen3.5-9B Q4_K_M | 32768 | 65536 | none | 70.0 / 51.0 | 840 tok/s, 24 s / 11 s | Ok |
+| Qwen3-30B-A3B Q4_K_M | 16384 | 40960 | none (slots lent to KV) | 73.5 / 35.3 | 250 tok/s, 78 s / 22 s | Ok |
+| Qwen3.5-35B-A3B Q4_K_M | 65536 | 65536 | none | 58.6 / 46.7 | 430 tok/s, 47 s / 15 s | Ok |
+| Qwen4-35B-A3B Q4_K_M | 131072 | 131072 | none | 40.3 / 33.7 | 340 tok/s, 58 s / 17 s | Ok |
+
+With `--vram-limit` (the costs stage B takes): 8G Qwen3-8B reaches 32K only with 3 layers and the head on the CPU (27.3 empty, 16.8 full, `Slow`); 6G Qwen3-8B 12 layers on the CPU (8.4 full, `Slow` at the decode warning); 6G Qwen3.5-9B 1 layer and the head (21.5 full, `Slow`); 6G Qwen3-30B-A3B stops at 32768, the largest that costs nothing up front. Measured prefill against the estimate is in section 8.1 of the design.
+
+**What would change it.** Agents that need less (a compaction that keeps their prompt small), q8 KV (more of the goal for free), or users on small cards finding the warn lines too eager.
+
+## KV cache as int8: measured, not built yet
+**Decision (2026-12-13).** The int8 KV cache of [design-agent-context.md](design-agent-context.md#4-quantized-kv-cache) (int8 rows, one fp16 scale per cached position and KV head, Hadamard rotation as llama.cpp's PR #21038) is not built. Phase 0 measured it; neither of its two gates passes for every family, and where speed passes, quality does not.
+
+**Speed** (`tools/GpuBench attnq8`, the grouped decode-attention kernel with a `KV_I8` path; f16 time over q8 time on the RX 6800, results within 2.7e-5 of f16 on the same dequantized data):
+
+| Shape (heads, KV heads, head dim) | 1K | 4K | 16K | 32K | 64K |
+|---|---|---|---|---|---|
+| Qwen3-8B (32, 8, 128), group 4 | 1.03× | 1.50× | 1.68× | 1.69× | 1.70× |
+| Qwen3.5-9B (16, 4, 256), group 4 | 1.06× | 1.54× | 1.62× | 1.70× | 1.82× |
+| Qwen3-30B-A3B (32, 4, 128), group 8 | 0.85× | 0.92× | 0.94× | 0.96× | 0.94× |
+| Qwen3.5-35B-A3B (16, 2, 256), group 8 | 0.98× | 1.00× | 1.02× | 1.04× | 1.01× |
+| Qwen4-35B-A3B sparse cells (1K-4K keys) | 0.96× | 1.03× | | | |
+
+Group-4 shapes are bandwidth-bound and q8 reaches the gate (1.5× at 16K and more, not slower at 1K); group-8 shapes, every MoE family here, already run at about 180 M keys/s (about 2.9 TFLOP/s of score and value math) in f16 and gain nothing from fewer bytes: q8 would buy them memory (expert slots) only.
+
+**Quality** (`dllm dev kvq`: the q8 round trip simulated in place at the KV write on the GPU, so f16 and q8 run the same kernels; 128 scored positions per window of the repository's docs, top-1 agreement and mean KL(f16 ‖ q8); a second fp16 load scores 100% and 0 on every model and window, so the numbers are q8's alone; the needle at 10%, 50% and 90% of the longest window):
+
+| Model | Variant | 4K | 16K | 32K | Needle |
+|---|---|---|---|---|---|
+| Qwen3-8B | K+V rotated | 95.3%, 3.2e-3 | 99.2%, 1.5e-3 | 95.3%, 2.6e-3 | 3/3 at 32K |
+| | K+V plain | 93.8%, 4.8e-3 | 95.3%, 2.3e-3 | 95.3%, 4.3e-3 | 3/3 |
+| | K only, rotated | 94.5%, 3.1e-3 | 96.1%, 1.9e-3 | 96.9%, 2.8e-3 | 3/3 |
+| | V only, rotated | 95.3%, 2.8e-3 | 96.9%, 1.4e-3 | 96.9%, 2.2e-3 | 3/3 |
+| Qwen3.5-9B | K+V rotated | 97.7%, 6.7e-3 | 92.2%, 1.8e-3 | 95.3%, 4.6e-3 | 3/3 at 32K |
+| Qwen3-30B-A3B | K+V rotated | 92.2%, 1.3e-2 | 93.8%, 6.6e-3 | | 3/3 at 16K |
+| Qwen3.5-35B-A3B | K+V rotated | 93.0%, 3.9e-3 | 93.8%, 8.3e-4 | | 3/3 at 16K |
+| Qwen4-35B-A3B | K+V rotated | 89.1%, 1.4e-2 | 89.8%, 1.2e-3 | | 3/3 at 16K |
+
+On Qwen3-0.6B (64 positions) rotation lowered the KL about tenfold (2K: 4.9e-3 rotated, 5.0e-2 plain); on Qwen3-8B less than twofold. The gate of the design (top-1 98-100% and mean KL 2-8e-3, this engine against llama.cpp on the parity prompts) passes on KL for the 8B, the 9B and the 35B at 16K and longer, and on top-1 nowhere: about one position in 20 picks a different top token, one in 10 on Qwen4. Errors of K alone and of V alone are each about the size of both together, so neither half can stay f16 for most of the gain. The needle is found everywhere, and the MTP acceptance was not measured.
+
+**Why not build it anyway for the 8B and the 9B.** They are the only families where q8 is faster, and the ones whose KV the hybrids already make small (the 9B keeps 32 KiB a token): on 16 GB both reach their goal (40,960 and 65,536) with fill-time costs only, so q8 would change their plans only on cards of 8 GB and less, at the quality above.
+
+**What would change it.** A finer scale (one per 32 values, llama.cpp's `q8_0` blocks, at a multiply per 32 values in the inner loop, which section 4.2 of the design weighed against one per head): the first thing to measure with `kv-sim` before any kernel work; users on 8 GB cards asking for Qwen3-8B at 32K; or a gate on agent tasks rather than top-1, which a 5% flip rate may not move.
 
 ## Attention in the decode estimate
 **Decision (2026-12-10).** The decode estimate adds what a token's attention reads (`PlacementSolver.DecodeAttentionBytes`: every cached key in a full-attention layer, none in a DeltaNet layer, at most 2051 selected rows plus the pooled indexer keys in a QSA layer) at the calibrated VRAM bandwidth, or the CPU bandwidth for CPU layers. Plans are estimated half full; `dllm plan` also prints empty and full.
