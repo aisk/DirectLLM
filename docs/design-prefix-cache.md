@@ -1,6 +1,6 @@
 # Prefix cache: design
 
-One session holds one KV cache, so any request that is not the main conversation (an agent's title request, a chat-page turn beside an agent, a sub-agent) replaces the main conversation's prefix, and the next main request reads its whole prompt again. This is gap S6 of [design-app.md](design-app.md#12-what-agents-need-from-the-server). This note designs the fix: **one live KV cache in VRAM, and the prefixes it would otherwise lose parked in host RAM and restored on a match.** Nothing here is built yet; section 13 is the task list.
+One session holds one KV cache, so any request that is not the main conversation (an agent's title request, a chat-page turn beside an agent, a sub-agent) replaces the main conversation's prefix, and the next main request reads its whole prompt again. This is gap S6 of [design-app.md](design-app.md#12-what-agents-need-from-the-server). This note designs the fix: **one live KV cache in VRAM, and the prefixes it would otherwise lose parked in host RAM and restored on a match.** Phases 1 to 3 of section 13 are built; section 14 lists where the build departs from the design and what is left.
 
 Numbers marked *derived* are computed from the model shapes in [model-reference.md](model-reference.md), not measured. Measured numbers are from the dev machine (RX 6800 16 GB, Ryzen 7 5700X, 32 GB RAM).
 
@@ -316,3 +316,50 @@ Each phase lands on its own, with its tests and its lines in [reference.md](refe
 1. A disk tier for evicted entries and for restarts (the roadmap's disk prefix cache: files named by the token log's hash, a space budget).
 2. A VRAM tier: a second KV slot when the plan leaves VRAM unused (dense models that fit with room to spare).
 3. Restoring the main conversation while the queue is idle after a side request.
+
+## 14. As built
+
+Phases 1 to 3 landed as designed, with these differences.
+
+- **Superseding** (5.8). An older entry is dropped when its token log is a prefix of the newer one's and the newer one can resume at least where the older one's next request would: `newer.SettledLength(older.Length) >= min(older.Length, older.PromptLength) - ContinuationSlack`. For KV-only models that is any prefix; for hybrid models it is the case where the newer entry still holds a checkpoint near the end of the older prompt. "Holds no restore point the new one lacks" was stricter than needed and dropped nothing in practice.
+- **The continuation test** (5.4) compares the raw common prefix of the prompt and the live log, not the settled keep length: on a hybrid model the settled length falls back to a checkpoint 4 tokens before the end, which would make every continuation look like a divergence.
+- **Storage** is managed arrays (`GC.AllocateUninitializedArray` for the readbacks), as phase 2 planned. Evictions under pressure run an aggressive full collection so that the large object heap returns the memory at once.
+- **The RAM check before a park** (6.2, `Session.MakeRoom`): commit headroom and available RAM must both stay above `CommitReserve` (4 GiB) after the park, else older entries go first and, failing that, nothing is parked. Our own mapped model pages count as available: on Qwen4-35B-A3B the experts read through the mmap fill the RAM (Windows reports 0.3 to 0.8 GiB available with 19 GiB of the file in our working set), and those clean pages are what the OS takes first. Commit headroom is never relaxed. The working set's shared part comes from `PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize`.
+- **The planner's `auto`** (6.1) counts the mmap's page cache as a host item, and where that leaves less it budgets two conversations of 17K tokens (`PrefixCachePageCacheEntries`) beside the page cache: a parked conversation saves a prefill of 30 s or more, the page cache it displaces costs a few SSD reads of cold experts. On the dev machine: Qwen3.5-9B and Qwen3-8B 4.6 GiB (about 5 and 4 conversations), Qwen4-35B-A3B 1.5 GiB, Qwen3.5-35B-A3B 1.3 GiB, Qwen3-30B-A3B 3.0 GiB (2 conversations each).
+- **The governor** (6.2) calls a `HostCache` hook instead of an `IElasticMemory` item: under RAM pressure it releases parked entries except the newest, then the RAM arena, then the newest. Like the park check, the hook treats our mapped pages as available, so the permanent "low RAM" of an mmap model does not empty the store.
+- **`cache_prompt: false`** no longer clears the session in `ChatRunner`; it is passed down as `GenerationOptions.CachePrompt`, so the state it replaces is parked (rule 4).
+- **Logs** use the source `prefix-cache:` (the engine's event parser now takes hyphenated sources). The request log shows `17.9K restored from RAM` and `evicted from RAM`; `/health` has `prefix_cache`; the Server page's memory line shows the store; the app's Settings has "Conversation cache" (`auto`, `off`, a size).
+- **Not built**: the storage hold (5.7; on Qwen4-35B-A3B a 64K clear and restore gives two expert-cache pages back and takes them again), phase 4 (native segments, delta parks, partial restores, `PrefixStoreMemory`), the CLI's `/clear` dropping covered entries, and the image and growth-fallback round-trip tests of section 12. Phase 5 is out of scope.
+
+### 14.1 End to end
+
+`dllm serve` on the RX 6800, 64K context, the recorded agent requests (`max_tokens` 32, greedy), each sequence on a fresh server, wall time per request:
+
+| Model | Sequence | Request | Prompt | Cached | `--prefix-cache off` | `auto` |
+|---|---|---|---|---|---|---|
+| Qwen3.5-9B | Crush | main request | 12,874 | 0 | 13.7 s | 13.7 s |
+| | | title request | 175 | 0 | 0.7 s | 0.9 s (main state parked: 654 MiB, 0.21 s) |
+| | | main request again | 12,874 | 12,870 | 13.5 s | **0.53 s** (restored, 0.11 s) |
+| | Claude Code + chat | Claude Code turn 1 | 20,446 | 0 | 23.9 s | 23.9 s |
+| | | chat turn | 116 | 0 | 0.5 s | 0.8 s (Claude Code parked: 891 MiB, 0.33 s) |
+| | | Claude Code turn 2 | 20,554 | 20,446 | 24.0 s | **0.93 s** (restored, 0.15 s) |
+| Qwen4-35B-A3B | Crush | main request | 12,771 | 0 | 34.7 s | 37.9 s |
+| | | title request | 187 | 0 | 1.6 s | 5.2 s (main state parked: 633 MiB, 1.84 s) |
+| | | main request again | 12,771 | 12,767 | 32.2 s | **1.07 s** (restored, 0.19 s) |
+| | Claude Code + chat | Claude Code turn 1 | 20,348 | 0 | 49.9 s | 53.8 s |
+| | | chat turn | 128 | 0 | 1.6 s | 2.3 s (Claude Code parked: 821 MiB, 0.52 s) |
+| | | Claude Code turn 2 | 20,450 | 20,348 | 48.8 s | **2.17 s** (restored, 0.15 s) |
+
+- The agent's next request after a side request or a chat turn drops from the full prefill (13 to 49 s) to 0.5 to 2.2 s, on both models. The prompts are the recorded fixtures (12.9K and 20.4K tokens), not phase 0's 17.2K.
+- The side request pays the park: 0.2 to 0.5 s, except the first park on Qwen4-35B-A3B (1.84 s, with the title 3.6 s slower than without): with the RAM full of the mmap's experts the first 633 MiB of fresh pages cost page faults and evicted expert pages the title then read again. The 1.5 GiB budget held both conversations (1.4 GiB).
+- `--prefix-cache off` stands for master (the same build without the cache, no separate master run); the 35B run before the mapped-page fix (`auto` refusing every park for lack of available RAM) gave the same times as `off`.
+- The Launch recipes' background-traffic variables and the Chat page's "slows the agent" line stay until the agents are measured through their own clients ([design-app.md](design-app.md)).
+
+### 14.2 Towards the disk tier
+
+The store is shaped for a disk tier behind it (keys, format, eviction inputs), without one:
+
+- **Prefix-granular keys.** Every snapshot carries `Blocks` (`PrefixBlocks`): a chained FNV-1a hash of tokens [0, p) and their media keys at every 256 tokens, at each restore point, the prompt end and the length, each marked restorable or not. Two logs share a block exactly when they share that prefix, so "abc" stays addressable inside "abcde" (`PrefixBlocks.LongestShared`), and on a hybrid model only the checkpoint blocks are resumable. The RAM tier still matches by comparing token logs, which it holds anyway.
+- **Self-describing entries.** The store stamps each snapshot with a `SnapshotIdentity`: a hash of the GGUF headers (every metadata value and every tensor's name, type, shape and offset), the dominant quant types, the LoRA set (file names, sizes, scales), the context, the RoPE metadata and the layout version (`SnapshotIdentity.CurrentLayout`), with one `Key` over them. `KvCacheState` is already device-independent (token log, M-RoPE positions, media keys, per-layer rows, recurrent states and checkpoints), so the per-entry file is `Identity + KvCacheState (main and draft) + Blocks`; the serializer is not written.
+- **Eviction inputs.** `PrefixEntry` keeps `Restores` (hits), `LastUsedTime` (parked or last restored) and the snapshot's `Bytes`, beside the RAM tier's `LastUsed` counter. The RAM tier keeps its LRU order (with superseding and covered-first) as designed; a weighted score is the disk tier's.
+- **What a block split would add.** An entry is still one snapshot per conversation in RAM. Storing per-block segments (the KV rows of [p_i, p_(i+1)) plus the recurrent state at p_(i+1) when restorable) is phase 4's segmented storage (5.6) and would let a longer entry's eviction keep its shorter prefix in RAM too.
