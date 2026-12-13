@@ -134,7 +134,7 @@ Qwen2.5 and Llama 3 do not think whatever the choice. One control that behaves t
 
 ### 3.7 Settings page
 
-Four groups, then About. Edits apply on **Save** (Cancel reverts); folder changes apply at once. The server's switch, port and key moved to the Server page (3.8), because they are what that page is for.
+Six groups, then About. Edits apply on **Save** (Cancel reverts); folder changes apply at once. The server's switch, port and key moved to the Server page (3.8), because they are what that page is for.
 
 | Group | Settings |
 |---|---|
@@ -142,6 +142,8 @@ Four groups, then About. Edits apply on **Save** (Cancel reverts); folder change
 | Models | Download folder, model folders, Hugging Face endpoint (a mirror), access token, Calibrate this PC |
 | Chat | Allow tools, web fetch |
 | Startup | Start at sign-in (installed app only), keep running in the tray when the window is closed, load the model when the server starts, unload the model after N idle minutes (off by default) |
+| Language | Display language: System default (Windows') or one of the UI languages (7.8); saved at once, applies at the next start |
+| Agents | Remove all agent configurations (before uninstalling) |
 | About | Version, license (BSD-3-Clause), third-party notices, Open logs folder, one privacy sentence: no telemetry; model downloads are the only outbound requests |
 
 The Model group is the CLI's `LoadSettings` (stored as `load` in `settings.json`): the same strings map to `EngineOptions` for `dllm` and the app, so exposing every CLI load option cost nothing and helps bug reports, and a user who never opens Settings gets the CLI's defaults. The values apply at the next load; with a model loaded, Save offers **Reload the model now**.
@@ -604,12 +606,13 @@ src/
                         ViewModels/, Storage/ (ConversationStore, SettingsStore, AppPaths),
                         Markdown/ (MarkdownBlocks), Services/ (interfaces, ModelService, RequestLog),
                         Agents/ (AgentCatalog, AgentDetector, LaunchPlan, AgentEndpoint),
-                        Agents/Config/ (ConfigPatch, JsoncEditor, MarkedBlock, AppliedConfigStore)
+                        Agents/Config/ (ConfigPatch, JsoncEditor, MarkedBlock, AppliedConfigStore),
+                        Localization/ (Loc, ReswStrings, AppLanguages)
   DirectLLM.App/        net10.0-windows10.0.19041.0, WinUI 3; references App.Core and Server
                         App, MainWindow, AppServices, SingleInstance, Views/, Controls/,
                         Platform/ (tray, notifier, dialogs, clipboard, DPAPI, startup, dispatcher,
                         terminal launcher, agent environment),
-                        Package.appxmanifest, Assets/
+                        Strings/<language>/Resources.resw, Package.appxmanifest, Assets/
 tests/
   DirectLLM.App.Tests/  view models over a fake host, the stores, the agents (detection, launch plans,
                         config golden files), the smoke launch
@@ -617,6 +620,15 @@ tests/
 
 `DirectLLM.Models` sits below Hosting so that `dllm pull` and `dllm recommend` need neither ASP.NET nor a UI; it uses the engine only for the GGUF reader, `ModelInventory` and the solver. `PlanSummary` and `LoadSummary` give the plan dialog, the status bar and the CLI the same facts and the same "Loaded …" line. Hosting holds the chat pipeline, so the server, the CLI and the app run every chat turn the same way. `DirectLLM.App` is in `DirectLLM.slnx`.
 
+### 7.8 Localization
+
+The UI is in English (the source), Simplified Chinese (`zh-Hans`), Traditional Chinese (`zh-Hant`, Taiwan usage) and Japanese (`ja`). The strings are in `src/DirectLLM.App/Strings/<language>/Resources.resw`, the Windows App SDK's resource format: the build compiles them into `resources.pri`, XAML elements take theirs through `x:Uid` (`Server_StartButton.Content`, `X.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name`), and code asks `Loc.Get("Key")` or `Loc.Format("Key", args)` (composite format, `{0}`).
+
+`Loc` lives in App.Core, which has no WinUI: it reads an `IStringProvider`. The app sets it at start to one over the Windows App SDK's `ResourceLoader`, so code and `x:Uid` read the same `resources.pri` in the same language. App.Core embeds the English `.resw`, its default provider, and the fallback for a key a provider lacks: view models show English in tests, and the tests assert English text. One set of files for both sides keeps one key namespace and lets one test check every language; a `.resx` per assembly would have split the strings across two formats and two lookups.
+
+The language is the Windows display language (MRT matches `zh-CN` to `zh-Hans`, `zh-TW` to `zh-Hant`, anything without strings to English) unless Settings > Language (`language` in `settings.json`) or `--lang` names one. The app applies it once, before the first window: `ApplicationLanguages.PrimaryLanguageOverride` for MRT and `CultureInfo.CurrentUICulture`; a change applies at the next start, as the setting says. Numbers and dates keep the regional format. Product names, model ids, commands, paths, API paths, environment variables and protocol names stay as they are in every language; messages from the engine (an exception's text inside an app sentence) stay English. Logs and what the app writes into agents' configuration files are not localized. The MSIX manifest's description is `ms-resource:AppDescription` and its languages `x-generate` (one per `Strings` folder).
+
+`LocalizationTests` checks that every language has exactly English's keys, none empty, with the same placeholders, that every key the code (`Loc.Get`/`Loc.Format` literals) and the manifest use exists, that every `x:Uid` has keys, and that no key is unused.
 ## 8. Microsoft Store
 
 This section records what the package does and what Store policy (Store Policies 7.20) asks of it. The submission itself is not done; its open items are on the [roadmap](roadmap.md).

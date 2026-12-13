@@ -162,6 +162,7 @@ Open **Settings** at the bottom left. Change fields, then **Save** (folder chang
 | | Keep running in the tray when the window is closed | While the server is on or a download runs |
 | | Load the model when the server starts | Off by default: the first request loads it |
 | | Unload the model after N idle minutes | Off by default; frees the memory when nothing used the model for N minutes (the next request loads it again) |
+| Language | Display language | The language of the app: System default (the Windows display language), English, 简体中文 (Simplified Chinese), 繁體中文 (Traditional Chinese) or 日本語 (Japanese). Saved at once; applies the next time DirectLLM starts |
 | Agents | Remove all agent configurations | Reverts what Apply config wrote, for every agent |
 
 The server's port, API key and network access are on the [Server page](#the-server-page).
