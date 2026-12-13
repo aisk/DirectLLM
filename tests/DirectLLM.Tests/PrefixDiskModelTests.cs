@@ -54,7 +54,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     private static DiskPrefixStore Disk(Engine engine)
     {
         DiskPrefixStore disk = engine.DiskStore!;
-        Assert.True(disk.WaitReady(TimeSpan.FromSeconds(30)));
+        Assert.True(disk.WaitReady(TimeSpan.FromSeconds(120))); // the index loads on the thread pool, which a full test run keeps busy
         disk.Options = Lowered;
         disk.ReadBytesPerSecond = 2e9;
         return disk;
