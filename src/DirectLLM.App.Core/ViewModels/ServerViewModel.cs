@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.Hosting;
 
@@ -48,7 +49,7 @@ public sealed partial class ServerViewModel : ObservableObject
     [ObservableProperty]
     public partial string? Error { get; private set; }
 
-    public string ToggleText => IsRunning ? "Stop server" : "Start server";
+    public string ToggleText => IsRunning ? Loc.Get("Server_StopServer") : Loc.Get("Server_StartServer");
 
     /// <summary>The port the server uses (bound while running, else the setting).</summary>
     public int Port => _server.IsRunning ? _server.Port : _shell.Settings.Port;
@@ -66,7 +67,7 @@ public sealed partial class ServerViewModel : ObservableObject
     public bool HasApiKey => ApiKey is not null;
 
     /// <summary>The key masked but for its last four characters, or "None".</summary>
-    public string ApiKeyText => ApiKey is { } k ? "••••••••" + k[^Math.Min(4, k.Length)..] : "None";
+    public string ApiKeyText => ApiKey is { } k ? "••••••••" + k[^Math.Min(4, k.Length)..] : Loc.Get("Server_KeyNone");
 
     /// <summary>The server listens on every interface (the setting; applies at the next start).</summary>
     public bool NetworkAccess => _shell.Settings.NetworkAccess;
@@ -87,8 +88,8 @@ public sealed partial class ServerViewModel : ObservableObject
         IsRunning = _server.IsRunning;
         Error = _server.Error;
         StatusText = _server.IsRunning
-            ? NetworkAccess ? $"Listening on every network interface, port {_server.Port}" : $"Listening on {IServerControl.Address}:{_server.Port}"
-            : _server.Error ?? "Server off";
+            ? NetworkAccess ? Loc.Format("Server_ListeningEverywhere", _server.Port) : Loc.Format("Server_ListeningOn", IServerControl.Address, _server.Port)
+            : _server.Error ?? Loc.Get("Server_Off");
         OnPropertyChanged(nameof(Endpoint));
         OnPropertyChanged(nameof(AnthropicEndpoint));
         OnPropertyChanged(nameof(Port));

@@ -1,5 +1,6 @@
 using System.Globalization;
 using DirectLLM.App.Agents;
+using DirectLLM.App.Localization;
 using DirectLLM.Hosting;
 using DirectLLM.Runtime;
 
@@ -12,7 +13,7 @@ public sealed record RequestRow
     public required long Id { get; init; }
     public required DateTimeOffset Time { get; init; }
 
-    /// <summary>The agent the <c>User-Agent</c> maps to, else its first token; "Chat" for the app's chat.</summary>
+    /// <summary>The agent the <c>User-Agent</c> maps to, else its first token; "Chat" (in the UI language) for the app's chat.</summary>
     public required string Client { get; init; }
 
     /// <summary>"/v1/messages", or "chat".</summary>
@@ -197,7 +198,7 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
         {
             _running[id] = new RequestRow
             {
-                Id = id, Time = clock.Now, Client = "Chat", Endpoint = "chat", IsRunning = true, Phase = RequestPhase.Prefill,
+                Id = id, Time = clock.Now, Client = Loc.Get("Requests_ChatClient"), Endpoint = "chat", IsRunning = true, Phase = RequestPhase.Prefill,
             };
         }
         Raise();

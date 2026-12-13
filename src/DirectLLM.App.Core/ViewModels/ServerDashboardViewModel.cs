@@ -4,6 +4,7 @@ using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DirectLLM.App.Agents;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.Hosting;
 
@@ -22,15 +23,15 @@ public sealed class RequestRowViewModel(RequestRow row)
 
     public string Status => Row.IsRunning ? Row.Phase switch
     {
-        RequestPhase.Queued => "waiting",
-        RequestPhase.Loading => "loading",
-        RequestPhase.Prefill => "reading",
-        _ => "writing",
-    } : Row.Endpoint == "chat" ? (Row.Failed ? "failed" : "done") : Row.Status.ToString(CultureInfo.InvariantCulture);
+        RequestPhase.Queued => Loc.Get("Requests_Waiting"),
+        RequestPhase.Loading => Loc.Get("Requests_Loading"),
+        RequestPhase.Prefill => Loc.Get("Requests_Reading"),
+        _ => Loc.Get("Requests_Writing"),
+    } : Row.Endpoint == "chat" ? (Row.Failed ? Loc.Get("Requests_Failed") : Loc.Get("Requests_Done")) : Row.Status.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>"18.4K prompt (17.9K cached)".</summary>
     public string Prompt => Row.PromptTokens == 0 ? "" :
-        Row.CachedTokens > 0 ? $"{Count(Row.PromptTokens)} prompt ({Count(Row.CachedTokens)} cached)" : $"{Count(Row.PromptTokens)} prompt";
+        Row.CachedTokens > 0 ? Loc.Format("Requests_PromptCached", Count(Row.PromptTokens), Count(Row.CachedTokens)) : Loc.Format("Requests_Prompt", Count(Row.PromptTokens));
 
     /// <summary>"412 tok · 47.3 tok/s · 9.8 s · tool_use", or the error code.</summary>
     public string Detail
@@ -149,7 +150,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
 
     public bool HasServerError => _server.Error is not null && !_server.IsRunning;
 
-    public string ToggleText => _server.IsRunning ? "Stop" : "Start";
+    public string ToggleText => _server.IsRunning ? Loc.Get("Dashboard_Stop") : Loc.Get("Dashboard_Start");
 
     // ---- The model card ----
 
@@ -185,9 +186,9 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(ToolsText))]
     public partial bool? TakesTools { get; private set; }
 
-    public string ToolsText => TakesTools switch { true => "tools: yes", false => "tools: no", _ => "tools: ?" };
+    public string ToolsText => TakesTools switch { true => Loc.Get("Dashboard_ToolsYes"), false => Loc.Get("Dashboard_ToolsNo"), _ => Loc.Get("Dashboard_ToolsUnknown") };
 
-    public string ImagesText => _shell.ModelPath is { } p && _shell.Settings.Mmproj.ContainsKey(p) ? "images: yes" : "images: no";
+    public string ImagesText => _shell.ModelPath is { } p && _shell.Settings.Mmproj.ContainsKey(p) ? Loc.Get("Dashboard_ImagesYes") : Loc.Get("Dashboard_ImagesNo");
 
     /// <summary>The loaded model's context, else the plan's for the model in use, or null.</summary>
     [ObservableProperty]
@@ -196,7 +197,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
     /// <summary>"Code agents need a larger context (32K or more)." while the context is below
     /// <see cref="AgentCatalog.WarnContext"/>; null otherwise.</summary>
     public string? ContextWarning => Context is { } c && c < AgentCatalog.WarnContext
-        ? $"This model runs with a {c / 1024}K context. Code agents need a larger one (32K or more)."
+        ? Loc.Format("Dashboard_ContextWarning", c / 1024)
         : null;
 
     public bool HasContextWarning => ContextWarning is not null;
@@ -225,30 +226,30 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
     public string ModelId => AgentCatalog.ModelAlias;
 
     /// <summary>The real model id, for the alias's tooltip.</summary>
-    public string RealModelId => _shell.ModelPath is { } p ? $"Any model name works; {ModelId} is the stable one. The model in use: {Gguf.GgufFile.ModelName(p)}" : "Any model name works";
+    public string RealModelId => _shell.ModelPath is { } p ? Loc.Format("Dashboard_ModelIdTip", ModelId, Gguf.GgufFile.ModelName(p)) : Loc.Get("Dashboard_ModelIdTipNoModel");
 
     [ObservableProperty]
     public partial string? PortError { get; private set; }
 
     private void Refresh()
     {
-        ServerState = _server.IsStarting ? (_server.IsRunning ? "Stopping…" : "Starting…")
-            : _server.IsRunning ? "Server is running"
-            : _server.Error ?? "Server is off";
+        ServerState = _server.IsStarting ? (_server.IsRunning ? Loc.Get("Dashboard_Stopping") : Loc.Get("Dashboard_Starting"))
+            : _server.IsRunning ? Loc.Get("Dashboard_Running")
+            : _server.Error ?? Loc.Get("Dashboard_Off");
         Dot = _server.Error is not null && !_server.IsRunning ? ServerDot.Failed
             : !_server.IsRunning ? ServerDot.Off
             : Requests.Active is not null || _shell.State == HostState.Generating ? ServerDot.Serving
             : ServerDot.Listening;
         OnPropertyChanged(nameof(HasServerError));
         OnPropertyChanged(nameof(ToggleText));
-        ModelLine = _shell.HasModel ? $"{_shell.ModelName} · {_shell.StateText}" : "No model";
-        ModelDetail = ModelMissing ? "File not found: choose another model."
+        ModelLine = _shell.HasModel ? $"{_shell.ModelName} · {_shell.StateText}" : Loc.Get("Dashboard_NoModel");
+        ModelDetail = ModelMissing ? Loc.Get("Dashboard_FileNotFound")
             : _shell.State switch
             {
-                HostState.Ready or HostState.Generating when _shell.Host.Loaded is { } l => $"{l.Placement} · ctx {l.ContextSize}",
-                HostState.Failed => _shell.Error ?? "The load failed",
+                HostState.Ready or HostState.Generating when _shell.Host.Loaded is { } l => Loc.Format("Dashboard_LoadedDetail", l.Placement, l.ContextSize),
+                HostState.Failed => _shell.Error ?? Loc.Get("Dashboard_LoadFailed"),
                 HostState.Loading or HostState.Calibrating => _shell.StatusDetail,
-                HostState.Unloaded => "Loads with the first request" + (Context is { } c ? $" · ctx {c} planned" : ""),
+                HostState.Unloaded => Context is { } c ? Loc.Format("Dashboard_LoadsFirstPlanned", c) : Loc.Get("Dashboard_LoadsFirst"),
                 _ => "",
             };
         OnPropertyChanged(nameof(ShowGetModel));
@@ -344,23 +345,24 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         RequestLog log = Requests;
         RequestRow? active = log.Active;
         int running = log.RunningCount, waiting = log.WaitingCount;
-        var now = new List<string> { $"{running} running", $"{waiting} waiting" };
+        var now = new List<string> { Loc.Format("Dashboard_NowRunning", running), Loc.Format("Dashboard_NowWaiting", waiting) };
         if (active is { Phase: RequestPhase.Decode })
         {
-            now.Add($"{active.Client} is writing ({active.OutputTokens} tokens so far)");
+            now.Add(Loc.Format("Dashboard_NowWriting", active.Client, active.OutputTokens));
         }
         else if (active is not null)
         {
-            now.Add($"{active.Client}: reading {RequestRowViewModel.Count(active.PromptTokens)} prompt tokens");
+            now.Add(Loc.Format("Dashboard_NowReading", active.Client, RequestRowViewModel.Count(active.PromptTokens)));
         }
         if (log.LastDecodeTokensPerSecond > 0)
         {
-            now.Add(string.Create(CultureInfo.InvariantCulture,
-                $"last: {log.LastDecodeTokensPerSecond:F1} tok/s decode, {log.LastPrefillTokensPerSecond:F0} tok/s prefill"));
+            now.Add(Loc.Format("Dashboard_NowLast", log.LastDecodeTokensPerSecond, log.LastPrefillTokensPerSecond));
         }
         NowLine = string.Join(" · ", now);
-        TotalsLine = $"Since start: {log.TotalRequests} requests · {RequestRowViewModel.Count(log.TotalPromptTokens)} prompt · {RequestRowViewModel.Count(log.TotalOutputTokens)} output tokens" +
-            (log.TotalErrors > 0 ? $" · {log.TotalErrors} failed" : "");
+        string promptTotal = RequestRowViewModel.Count(log.TotalPromptTokens), outputTotal = RequestRowViewModel.Count(log.TotalOutputTokens);
+        TotalsLine = log.TotalErrors > 0
+            ? Loc.Format("Dashboard_TotalsFailed", log.TotalRequests, promptTotal, outputTotal, log.TotalErrors)
+            : Loc.Format("Dashboard_Totals", log.TotalRequests, promptTotal, outputTotal);
         OnPropertyChanged(nameof(MemoryLine));
         if (log.Version != _version)
         {
@@ -384,8 +386,8 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         if (_server.IsRunning)
         {
             int busy = Requests.Rows.Count(r => r.IsRunning && r.Endpoint != "chat");
-            if (busy > 0 && !await _dialogs.ConfirmAsync("Stop the server?",
-                    busy == 1 ? "1 request is running. Stopping cancels it." : $"{busy} requests are running. Stopping cancels them.", "Stop anyway"))
+            if (busy > 0 && !await _dialogs.ConfirmAsync(Loc.Get("Dashboard_StopTitle"),
+                    busy == 1 ? Loc.Get("Dashboard_StopOne") : Loc.Format("Dashboard_StopMany", busy), Loc.Get("Dashboard_StopAnyway")))
             {
                 return;
             }
@@ -421,7 +423,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
     {
         if (!int.TryParse(Port.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int port) || port is < 1024 or > 65535)
         {
-            PortError = "A number from 1024 to 65535.";
+            PortError = Loc.Get("Dashboard_PortRange");
             return;
         }
         PortError = null;
@@ -464,10 +466,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         {
             return;
         }
-        if (on && !await _dialogs.ConfirmAsync("Listen on the network?",
-                "Other devices on your network can then use this server with the API key (one is generated if none is set). " +
-                "Windows may ask whether to allow DirectLLM through the firewall: allow it on private networks only. Agents on this PC keep using 127.0.0.1.",
-                "Turn on"))
+        if (on && !await _dialogs.ConfirmAsync(Loc.Get("Dashboard_NetworkTitle"), Loc.Get("Dashboard_NetworkBody"), Loc.Get("Dashboard_NetworkTurnOn")))
         {
             OnPropertyChanged(nameof(NetworkAccess));
             return;

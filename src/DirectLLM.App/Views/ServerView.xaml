@@ -70,23 +70,21 @@
                                 <TextBlock Text="{x:Bind Dashboard.Server.StatusText, Mode=OneWay}" Style="{StaticResource Hint}" />
                             </StackPanel>
                             <Button Grid.Column="2" Content="{x:Bind Dashboard.ToggleText, Mode=OneWay}" Command="{x:Bind Dashboard.ToggleCommand}"
-                                    Style="{StaticResource AccentButtonStyle}" MinWidth="96" VerticalAlignment="Center" AutomationProperties.Name="Start or stop the server" />
+                                    Style="{StaticResource AccentButtonStyle}" MinWidth="96" VerticalAlignment="Center" x:Uid="Server_ToggleButton" />
                         </Grid>
-                        <InfoBar Severity="Error" IsOpen="{x:Bind Dashboard.HasServerError, Mode=OneWay}" IsClosable="False"
-                                 Message="The server did not start. Another program may use the port.">
+                        <InfoBar x:Uid="Server_ErrorBar" Severity="Error" IsOpen="{x:Bind Dashboard.HasServerError, Mode=OneWay}" IsClosable="False">
                             <InfoBar.ActionButton>
-                                <Button Content="Try another port" Command="{x:Bind Dashboard.TryAnotherPortCommand}" />
+                                <Button x:Uid="Server_TryAnotherPort" Command="{x:Bind Dashboard.TryAnotherPortCommand}" />
                             </InfoBar.ActionButton>
                         </InfoBar>
-                        <TextBlock Style="{StaticResource Hint}"
-                                   Text="An OpenAI- and Anthropic-compatible API for code agents and other programs. The chat on the Chat page uses the same model." />
+                        <TextBlock x:Uid="Server_Intro" Style="{StaticResource Hint}" />
                     </StackPanel>
                 </Border>
 
                 <!-- The model in use. -->
                 <Border x:Name="ModelCard" Grid.Row="1" Style="{StaticResource Card}">
                     <StackPanel Spacing="8">
-                        <TextBlock Text="Model" Style="{StaticResource CardTitle}" />
+                        <TextBlock x:Uid="Server_ModelTitle" Style="{StaticResource CardTitle}" />
                         <StackPanel Spacing="6" Visibility="{x:Bind Dashboard.ShowModel, Mode=OneWay}">
                             <TextBlock Text="{x:Bind Dashboard.ModelLine, Mode=OneWay}" TextWrapping="Wrap" />
                             <TextBlock Text="{x:Bind Dashboard.ModelDetail, Mode=OneWay}" Style="{StaticResource Hint}" />
@@ -101,22 +99,22 @@
                             <InfoBar Severity="Warning" IsOpen="{x:Bind Dashboard.HasContextWarning, Mode=OneWay}" IsClosable="False"
                                      Message="{x:Bind Dashboard.ContextWarning, Mode=OneWay}">
                                 <InfoBar.ActionButton>
-                                    <Button Content="Use 64K" Command="{x:Bind Dashboard.UseLargerContextCommand}" />
+                                    <Button x:Uid="Server_UseLargerContext" Command="{x:Bind Dashboard.UseLargerContextCommand}" />
                                 </InfoBar.ActionButton>
                             </InfoBar>
                             <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6">
-                                <Button Content="Load now" Command="{x:Bind Dashboard.Shell.LoadNowCommand}" />
-                                <Button Content="Unload" Command="{x:Bind Dashboard.Shell.UnloadCommand}" />
-                                <Button Content="Change model…" Command="{x:Bind Dashboard.MoreModelsCommand}" />
+                                <Button x:Uid="Server_LoadNow" Command="{x:Bind Dashboard.Shell.LoadNowCommand}" />
+                                <Button x:Uid="Server_Unload" Command="{x:Bind Dashboard.Shell.UnloadCommand}" />
+                                <Button x:Uid="Server_ChangeModel" Command="{x:Bind Dashboard.MoreModelsCommand}" />
                             </controls:WrapPanel>
                         </StackPanel>
                         <StackPanel Spacing="6" Visibility="{x:Bind Dashboard.ShowGetModel, Mode=OneWay}">
-                            <TextBlock Text="No model yet. The server answers once a model is chosen." TextWrapping="Wrap" />
+                            <TextBlock x:Uid="Server_NoModel" TextWrapping="Wrap" />
                             <TextBlock Text="{x:Bind Dashboard.TopPickText, Mode=OneWay}" Style="{StaticResource Hint}" Visibility="{x:Bind Dashboard.HasTopPick, Mode=OneWay}" />
                             <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6">
                                 <Button Content="{x:Bind Dashboard.TopPickAction, Mode=OneWay}" Command="{x:Bind Dashboard.GetTopPickCommand}"
                                         Style="{StaticResource AccentButtonStyle}" Visibility="{x:Bind Dashboard.HasTopPick, Mode=OneWay}" />
-                                <Button Content="More models…" Command="{x:Bind Dashboard.MoreModelsCommand}" />
+                                <Button x:Uid="Server_MoreModels" Command="{x:Bind Dashboard.MoreModelsCommand}" />
                             </controls:WrapPanel>
                         </StackPanel>
                     </StackPanel>
@@ -125,53 +123,50 @@
                 <!-- How to connect. -->
                 <Border x:Name="ConnectCard" Grid.Column="1" Grid.RowSpan="2" Style="{StaticResource Card}">
                     <StackPanel Spacing="8">
-                        <TextBlock Text="Connect" Style="{StaticResource CardTitle}" />
+                        <TextBlock x:Uid="Server_ConnectTitle" Style="{StaticResource CardTitle}" />
                         <controls:WrapPanel HorizontalSpacing="10" VerticalSpacing="4">
-                            <TextBlock Text="OpenAI URL" Style="{StaticResource Label}" />
+                            <TextBlock x:Uid="Server_OpenAiLabel" Style="{StaticResource Label}" />
                             <TextBlock Text="{x:Bind Dashboard.Server.Endpoint, Mode=OneWay}" Style="{StaticResource Value}" />
-                            <Button Content="Copy" Command="{x:Bind Dashboard.Server.CopyEndpointCommand}" Padding="8,2" />
+                            <Button x:Uid="Server_CopyOpenAi" Command="{x:Bind Dashboard.Server.CopyEndpointCommand}" Padding="8,2" />
                         </controls:WrapPanel>
                         <controls:WrapPanel HorizontalSpacing="10" VerticalSpacing="4">
-                            <TextBlock Text="Anthropic URL" Style="{StaticResource Label}" />
+                            <TextBlock x:Uid="Server_AnthropicLabel" Style="{StaticResource Label}" />
                             <TextBlock Text="{x:Bind Dashboard.Server.AnthropicEndpoint, Mode=OneWay}" Style="{StaticResource Value}" />
-                            <Button Content="Copy" Command="{x:Bind Dashboard.Server.CopyAnthropicEndpointCommand}" Padding="8,2" />
+                            <Button x:Uid="Server_CopyAnthropic" Command="{x:Bind Dashboard.Server.CopyAnthropicEndpointCommand}" Padding="8,2" />
                         </controls:WrapPanel>
                         <controls:WrapPanel HorizontalSpacing="10" VerticalSpacing="4">
-                            <TextBlock Text="Model" Style="{StaticResource Label}" />
+                            <TextBlock x:Uid="Server_ModelLabel" Style="{StaticResource Label}" />
                             <TextBlock Text="{x:Bind Dashboard.ModelId}" Style="{StaticResource Value}" ToolTipService.ToolTip="{x:Bind Dashboard.RealModelId, Mode=OneWay}" />
-                            <Button Content="Copy" Command="{x:Bind Dashboard.CopyModelIdCommand}" Padding="8,2" />
+                            <Button x:Uid="Server_CopyModel" Command="{x:Bind Dashboard.CopyModelIdCommand}" Padding="8,2" />
                         </controls:WrapPanel>
                         <controls:WrapPanel HorizontalSpacing="10" VerticalSpacing="4">
-                            <TextBlock Text="API key" Style="{StaticResource Label}" />
+                            <TextBlock x:Uid="Server_KeyLabel" Style="{StaticResource Label}" />
                             <TextBlock Text="{x:Bind Dashboard.Server.ApiKeyText, Mode=OneWay}" Style="{StaticResource Value}" />
-                            <Button Content="Copy" Command="{x:Bind Dashboard.Server.CopyApiKeyCommand}" IsEnabled="{x:Bind Dashboard.Server.HasApiKey, Mode=OneWay}" Padding="8,2" />
-                            <Button Content="Generate" Command="{x:Bind Dashboard.GenerateKeyCommand}" Padding="8,2" />
-                            <Button Content="Clear" Command="{x:Bind Dashboard.ClearKeyCommand}" IsEnabled="{x:Bind Dashboard.Server.HasApiKey, Mode=OneWay}" Padding="8,2" />
+                            <Button x:Uid="Server_CopyKey" Command="{x:Bind Dashboard.Server.CopyApiKeyCommand}" IsEnabled="{x:Bind Dashboard.Server.HasApiKey, Mode=OneWay}" Padding="8,2" />
+                            <Button x:Uid="Server_GenerateKey" Command="{x:Bind Dashboard.GenerateKeyCommand}" Padding="8,2" />
+                            <Button x:Uid="Server_ClearKey" Command="{x:Bind Dashboard.ClearKeyCommand}" IsEnabled="{x:Bind Dashboard.Server.HasApiKey, Mode=OneWay}" Padding="8,2" />
                         </controls:WrapPanel>
                         <controls:WrapPanel HorizontalSpacing="10" VerticalSpacing="4">
-                            <TextBlock Text="Port" Style="{StaticResource Label}" />
-                            <TextBox x:Name="PortBox" Text="{x:Bind Dashboard.Port, Mode=TwoWay}" Width="90" KeyDown="PortBox_KeyDown" LostFocus="PortBox_LostFocus"
-                                     AutomationProperties.Name="Port" />
+                            <TextBlock x:Uid="Server_PortLabel" Style="{StaticResource Label}" />
+                            <TextBox x:Name="PortBox" x:Uid="Server_PortBox" Text="{x:Bind Dashboard.Port, Mode=TwoWay}" Width="90" KeyDown="PortBox_KeyDown" LostFocus="PortBox_LostFocus" />
                             <TextBlock Text="{x:Bind Dashboard.PortError, Mode=OneWay}" Style="{StaticResource Hint}" VerticalAlignment="Center"
                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
                         </controls:WrapPanel>
-                        <ToggleSwitch Header="Network access (listen on ::)" IsOn="{x:Bind Dashboard.NetworkAccess, Mode=TwoWay}"
-                                      OnContent="On: other devices can connect with the key" OffContent="Off: this PC only (127.0.0.1)" />
+                        <ToggleSwitch x:Uid="Server_NetworkSwitch" IsOn="{x:Bind Dashboard.NetworkAccess, Mode=TwoWay}" />
                         <StackPanel Spacing="4" Visibility="{x:Bind Dashboard.Server.NetworkAccess, Mode=OneWay}">
-                            <TextBlock Text="From other devices:" Style="{StaticResource Hint}" />
+                            <TextBlock x:Uid="Server_FromOtherDevices" Style="{StaticResource Hint}" />
                             <TextBlock Text="{x:Bind Dashboard.Server.NetworkEndpointsText, Mode=OneWay}" Style="{StaticResource Value}" />
-                            <TextBlock Style="{StaticResource Hint}"
-                                       Text="Windows may ask to allow DirectLLM through the firewall: allow it on private networks only." />
+                            <TextBlock x:Uid="Server_FirewallHint" Style="{StaticResource Hint}" />
                         </StackPanel>
-                        <TextBlock Style="{StaticResource Hint}" Text="Any model name works; directllm is the stable one. Without a key, any program on this PC can use the server." />
-                        <HyperlinkButton Content="Set up a code agent →" Command="{x:Bind Dashboard.OpenAgentsCommand}" Padding="0" />
+                        <TextBlock x:Uid="Server_ModelNameHint" Style="{StaticResource Hint}" />
+                        <HyperlinkButton x:Uid="Server_SetUpAgent" Command="{x:Bind Dashboard.OpenAgentsCommand}" Padding="0" />
                     </StackPanel>
                 </Border>
 
                 <!-- What is happening now. -->
                 <Border x:Name="NowCard" Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource Card}">
                     <StackPanel Spacing="4">
-                        <TextBlock Text="Now" Style="{StaticResource CardTitle}" />
+                        <TextBlock x:Uid="Server_NowTitle" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{x:Bind Dashboard.NowLine, Mode=OneWay}" TextWrapping="Wrap" />
                         <TextBlock Text="{x:Bind Dashboard.TotalsLine, Mode=OneWay}" Style="{StaticResource Hint}" />
                         <TextBlock Text="{x:Bind Dashboard.MemoryLine, Mode=OneWay}" Style="{StaticResource Hint}" />
@@ -186,12 +181,11 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="Requests" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                <Button Grid.Column="1" Content="Copy" Command="{x:Bind Dashboard.CopyLogCommand}" ToolTipService.ToolTip="Copy the log as tab-separated text" />
-                <Button Grid.Column="2" Content="Clear" Command="{x:Bind Dashboard.ClearLogCommand}" />
+                <TextBlock x:Uid="Server_RequestsTitle" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                <Button Grid.Column="1" x:Uid="Server_CopyLog" Command="{x:Bind Dashboard.CopyLogCommand}" />
+                <Button Grid.Column="2" x:Uid="Server_ClearLog" Command="{x:Bind Dashboard.ClearLogCommand}" />
             </Grid>
-            <TextBlock Text="No requests yet. Requests from agents and other programs show here; the chat's turns too."
-                       Style="{StaticResource Hint}" Visibility="{x:Bind NoRows(Dashboard.HasRows), Mode=OneWay}" />
+            <TextBlock x:Uid="Server_NoRequests" Style="{StaticResource Hint}" Visibility="{x:Bind NoRows(Dashboard.HasRows), Mode=OneWay}" />
             <ItemsControl ItemsSource="{x:Bind Dashboard.Rows}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:RequestRowViewModel">

@@ -21,6 +21,111 @@
   <data name="App_TrayNoticeTitle" xml:space="preserve">
     <value>DirectLLM は通知領域で実行中です</value>
   </data>
+  <data name="Dashboard_ContextWarning" xml:space="preserve">
+    <value>このモデルのコンテキストは {0}K です。コード エージェントにはもっと大きなコンテキスト（32K 以上）が必要です。</value>
+  </data>
+  <data name="Dashboard_FileNotFound" xml:space="preserve">
+    <value>ファイルが見つかりません。別のモデルを選んでください。</value>
+  </data>
+  <data name="Dashboard_ImagesNo" xml:space="preserve">
+    <value>画像：非対応</value>
+  </data>
+  <data name="Dashboard_ImagesYes" xml:space="preserve">
+    <value>画像：対応</value>
+  </data>
+  <data name="Dashboard_LoadFailed" xml:space="preserve">
+    <value>読み込みに失敗しました</value>
+  </data>
+  <data name="Dashboard_LoadedDetail" xml:space="preserve">
+    <value>{0} · コンテキスト {1}</value>
+  </data>
+  <data name="Dashboard_LoadsFirst" xml:space="preserve">
+    <value>最初の要求で読み込みます</value>
+  </data>
+  <data name="Dashboard_LoadsFirstPlanned" xml:space="preserve">
+    <value>最初の要求で読み込みます · 予定コンテキスト {0}</value>
+  </data>
+  <data name="Dashboard_ModelIdTip" xml:space="preserve">
+    <value>どのモデル名でも使えます。{0} は変わらない名前です。使用中のモデル：{1}</value>
+  </data>
+  <data name="Dashboard_ModelIdTipNoModel" xml:space="preserve">
+    <value>どのモデル名でも使えます</value>
+  </data>
+  <data name="Dashboard_NetworkBody" xml:space="preserve">
+    <value>オンにすると、ネットワーク上の他のデバイスが API キーを使ってこのサーバーを利用できます（キーが未設定の場合は自動で生成されます）。Windows から DirectLLM のファイアウォール通過を許可するか確認されることがあります。プライベート ネットワークでのみ許可してください。この PC 上のエージェントは引き続き 127.0.0.1 を使います。</value>
+  </data>
+  <data name="Dashboard_NetworkTitle" xml:space="preserve">
+    <value>ネットワークで待ち受けますか？</value>
+  </data>
+  <data name="Dashboard_NetworkTurnOn" xml:space="preserve">
+    <value>オンにする</value>
+  </data>
+  <data name="Dashboard_NoModel" xml:space="preserve">
+    <value>モデルなし</value>
+  </data>
+  <data name="Dashboard_NowLast" xml:space="preserve">
+    <value>前回：デコード {0:F1} tok/s、プリフィル {1:F0} tok/s</value>
+  </data>
+  <data name="Dashboard_NowReading" xml:space="preserve">
+    <value>{0}：プロンプトの {1} トークンを読み取り中</value>
+  </data>
+  <data name="Dashboard_NowRunning" xml:space="preserve">
+    <value>実行中 {0}</value>
+  </data>
+  <data name="Dashboard_NowWaiting" xml:space="preserve">
+    <value>待機中 {0}</value>
+  </data>
+  <data name="Dashboard_NowWriting" xml:space="preserve">
+    <value>{0} が生成中（これまでに {1} トークン）</value>
+  </data>
+  <data name="Dashboard_Off" xml:space="preserve">
+    <value>サーバーは停止しています</value>
+  </data>
+  <data name="Dashboard_PortRange" xml:space="preserve">
+    <value>1024 から 65535 までの数値を入力してください。</value>
+  </data>
+  <data name="Dashboard_Running" xml:space="preserve">
+    <value>サーバー実行中</value>
+  </data>
+  <data name="Dashboard_Start" xml:space="preserve">
+    <value>起動</value>
+  </data>
+  <data name="Dashboard_Starting" xml:space="preserve">
+    <value>起動しています…</value>
+  </data>
+  <data name="Dashboard_Stop" xml:space="preserve">
+    <value>停止</value>
+  </data>
+  <data name="Dashboard_StopAnyway" xml:space="preserve">
+    <value>停止する</value>
+  </data>
+  <data name="Dashboard_StopMany" xml:space="preserve">
+    <value>{0} 件の要求を実行中です。停止すると取り消されます。</value>
+  </data>
+  <data name="Dashboard_StopOne" xml:space="preserve">
+    <value>1 件の要求を実行中です。停止すると取り消されます。</value>
+  </data>
+  <data name="Dashboard_StopTitle" xml:space="preserve">
+    <value>サーバーを停止しますか？</value>
+  </data>
+  <data name="Dashboard_Stopping" xml:space="preserve">
+    <value>停止しています…</value>
+  </data>
+  <data name="Dashboard_ToolsNo" xml:space="preserve">
+    <value>ツール：非対応</value>
+  </data>
+  <data name="Dashboard_ToolsUnknown" xml:space="preserve">
+    <value>ツール：?</value>
+  </data>
+  <data name="Dashboard_ToolsYes" xml:space="preserve">
+    <value>ツール：対応</value>
+  </data>
+  <data name="Dashboard_Totals" xml:space="preserve">
+    <value>起動以降：要求 {0} 件 · プロンプト {1} · 出力 {2} トークン</value>
+  </data>
+  <data name="Dashboard_TotalsFailed" xml:space="preserve">
+    <value>起動以降：要求 {0} 件 · プロンプト {1} · 出力 {2} トークン · 失敗 {3} 件</value>
+  </data>
   <data name="Dialog_AddModelTitle" xml:space="preserve">
     <value>Hugging Face から追加</value>
   </data>
@@ -206,6 +311,162 @@
   </data>
   <data name="Plan_Use" xml:space="preserve">
     <value>使用</value>
+  </data>
+  <data name="Requests_ChatClient" xml:space="preserve">
+    <value>チャット</value>
+  </data>
+  <data name="Requests_Done" xml:space="preserve">
+    <value>完了</value>
+  </data>
+  <data name="Requests_Failed" xml:space="preserve">
+    <value>失敗</value>
+  </data>
+  <data name="Requests_Loading" xml:space="preserve">
+    <value>読み込み中</value>
+  </data>
+  <data name="Requests_Prompt" xml:space="preserve">
+    <value>プロンプト {0}</value>
+  </data>
+  <data name="Requests_PromptCached" xml:space="preserve">
+    <value>プロンプト {0}（キャッシュ {1}）</value>
+  </data>
+  <data name="Requests_Reading" xml:space="preserve">
+    <value>読み取り中</value>
+  </data>
+  <data name="Requests_Waiting" xml:space="preserve">
+    <value>待機中</value>
+  </data>
+  <data name="Requests_Writing" xml:space="preserve">
+    <value>生成中</value>
+  </data>
+  <data name="Server_AnthropicLabel.Text" xml:space="preserve">
+    <value>Anthropic URL</value>
+  </data>
+  <data name="Server_ChangeModel.Content" xml:space="preserve">
+    <value>モデルを変更…</value>
+  </data>
+  <data name="Server_ClearKey.Content" xml:space="preserve">
+    <value>クリア</value>
+  </data>
+  <data name="Server_ClearLog.Content" xml:space="preserve">
+    <value>クリア</value>
+  </data>
+  <data name="Server_ConnectTitle.Text" xml:space="preserve">
+    <value>接続</value>
+  </data>
+  <data name="Server_CopyAnthropic.Content" xml:space="preserve">
+    <value>コピー</value>
+  </data>
+  <data name="Server_CopyKey.Content" xml:space="preserve">
+    <value>コピー</value>
+  </data>
+  <data name="Server_CopyLog.Content" xml:space="preserve">
+    <value>コピー</value>
+  </data>
+  <data name="Server_CopyLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>ログをタブ区切りのテキストとしてコピー</value>
+  </data>
+  <data name="Server_CopyModel.Content" xml:space="preserve">
+    <value>コピー</value>
+  </data>
+  <data name="Server_CopyOpenAi.Content" xml:space="preserve">
+    <value>コピー</value>
+  </data>
+  <data name="Server_ErrorBar.Message" xml:space="preserve">
+    <value>サーバーを起動できませんでした。ほかのプログラムがポートを使用している可能性があります。</value>
+  </data>
+  <data name="Server_FirewallHint.Text" xml:space="preserve">
+    <value>Windows から DirectLLM のファイアウォール通過の許可を求められることがあります。プライベート ネットワークでのみ許可してください。</value>
+  </data>
+  <data name="Server_FromOtherDevices.Text" xml:space="preserve">
+    <value>他のデバイスからの接続先：</value>
+  </data>
+  <data name="Server_GenerateKey.Content" xml:space="preserve">
+    <value>生成</value>
+  </data>
+  <data name="Server_Intro.Text" xml:space="preserve">
+    <value>コード エージェントやほかのプログラム向けの、OpenAI と Anthropic 互換の API です。[チャット] ページも同じモデルを使います。</value>
+  </data>
+  <data name="Server_KeyLabel.Text" xml:space="preserve">
+    <value>API キー</value>
+  </data>
+  <data name="Server_KeyNone" xml:space="preserve">
+    <value>なし</value>
+  </data>
+  <data name="Server_ListeningEverywhere" xml:space="preserve">
+    <value>すべてのネットワーク インターフェイスで待ち受け中（ポート {0}）</value>
+  </data>
+  <data name="Server_ListeningOn" xml:space="preserve">
+    <value>{0}:{1} で待ち受け中</value>
+  </data>
+  <data name="Server_LoadNow.Content" xml:space="preserve">
+    <value>今すぐ読み込む</value>
+  </data>
+  <data name="Server_ModelLabel.Text" xml:space="preserve">
+    <value>モデル</value>
+  </data>
+  <data name="Server_ModelNameHint.Text" xml:space="preserve">
+    <value>どのモデル名でも使えます。directllm は変わらない名前です。キーがない場合、この PC 上のどのプログラムでもサーバーを利用できます。</value>
+  </data>
+  <data name="Server_ModelTitle.Text" xml:space="preserve">
+    <value>モデル</value>
+  </data>
+  <data name="Server_MoreModels.Content" xml:space="preserve">
+    <value>その他のモデル…</value>
+  </data>
+  <data name="Server_NetworkSwitch.Header" xml:space="preserve">
+    <value>ネットワーク アクセス（:: で待ち受け）</value>
+  </data>
+  <data name="Server_NetworkSwitch.OffContent" xml:space="preserve">
+    <value>オフ：この PC のみ（127.0.0.1）</value>
+  </data>
+  <data name="Server_NetworkSwitch.OnContent" xml:space="preserve">
+    <value>オン：他のデバイスもキーで接続できます</value>
+  </data>
+  <data name="Server_NoModel.Text" xml:space="preserve">
+    <value>モデルがまだありません。モデルを選ぶとサーバーが応答します。</value>
+  </data>
+  <data name="Server_NoRequests.Text" xml:space="preserve">
+    <value>まだ要求はありません。エージェントやほかのプログラムからの要求、チャットの各ターンがここに表示されます。</value>
+  </data>
+  <data name="Server_NowTitle.Text" xml:space="preserve">
+    <value>現在</value>
+  </data>
+  <data name="Server_Off" xml:space="preserve">
+    <value>サーバー停止中</value>
+  </data>
+  <data name="Server_OpenAiLabel.Text" xml:space="preserve">
+    <value>OpenAI URL</value>
+  </data>
+  <data name="Server_PortBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>ポート</value>
+  </data>
+  <data name="Server_PortLabel.Text" xml:space="preserve">
+    <value>ポート</value>
+  </data>
+  <data name="Server_RequestsTitle.Text" xml:space="preserve">
+    <value>要求</value>
+  </data>
+  <data name="Server_SetUpAgent.Content" xml:space="preserve">
+    <value>コード エージェントを設定 →</value>
+  </data>
+  <data name="Server_StartServer" xml:space="preserve">
+    <value>サーバーを起動</value>
+  </data>
+  <data name="Server_StopServer" xml:space="preserve">
+    <value>サーバーを停止</value>
+  </data>
+  <data name="Server_ToggleButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>サーバーの起動または停止</value>
+  </data>
+  <data name="Server_TryAnotherPort.Content" xml:space="preserve">
+    <value>別のポートを試す</value>
+  </data>
+  <data name="Server_Unload.Content" xml:space="preserve">
+    <value>解放</value>
+  </data>
+  <data name="Server_UseLargerContext.Content" xml:space="preserve">
+    <value>64K を使用</value>
   </data>
   <data name="Settings_AboutGroup.Text" xml:space="preserve">
     <value>バージョン情報</value>
