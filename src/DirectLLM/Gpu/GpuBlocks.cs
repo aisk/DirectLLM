@@ -307,8 +307,9 @@ public sealed class GpuKvLayer : IKvLayer
     public KvLayerState Save(int length)
     {
         int bytes = checked(length * _kvDim * 2);
-        var k = new byte[bytes];
-        var v = new byte[bytes];
+        // Uninitialized: the readback overwrites every byte (a zeroing pass would cost a tenth of the copy).
+        byte[] k = GC.AllocateUninitializedArray<byte>(bytes);
+        byte[] v = GC.AllocateUninitializedArray<byte>(bytes);
         _device.Readback(K, k);
         _device.Readback(V, v);
         return new KvLayerState { Length = length, K = k, V = v };

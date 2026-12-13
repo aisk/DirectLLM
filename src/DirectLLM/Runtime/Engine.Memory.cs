@@ -287,7 +287,7 @@ public sealed partial class Engine
         var states = sessions.Select(x => (Session: x, State: x.SaveForRebuild())).ToList();
         long moved = states.Sum(p => p.State?.Bytes ?? 0);
         SwapModel("a layer rebuild", vramCap, previous, inheritMemory: true);
-        foreach ((Session session, Session.RebuildState? state) in states)
+        foreach ((Session session, PrefixCache.SessionSnapshot? state) in states)
         {
             try
             {

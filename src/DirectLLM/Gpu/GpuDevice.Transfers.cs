@@ -170,7 +170,7 @@ public sealed unsafe partial class GpuDevice
 
     public T[] Readback<T>(GpuBuffer source, int count, ulong sourceOffset = 0) where T : unmanaged
     {
-        var result = new T[count];
+        T[] result = GC.AllocateUninitializedArray<T>(count);
         Readback<T>(source, result.AsSpan(), sourceOffset);
         return result;
     }

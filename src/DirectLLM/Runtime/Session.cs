@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using DirectLLM.Model;
 using DirectLLM.Runtime.Constraints;
+using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Runtime;
@@ -99,6 +100,7 @@ public sealed partial class Session : IDisposable
     private float[]? _verifyLogits;
     private MtpSpeculator? _spec;
     private SpeculationController? _adaptive;
+    private int _livePromptLength; // the prompt of the last Sync on the live state (the prefix cache's continuation test)
     private bool _disposed;
 
     /// <summary>The KV cache (replaced after device loss).</summary>
@@ -123,31 +125,28 @@ public sealed partial class Session : IDisposable
         engine.Register(this);
     }
 
-    /// <summary>A session's state on the host while the engine rebuilds its model (<see cref="SaveForRebuild"/>).</summary>
-    internal sealed record RebuildState(KvCacheState Main, KvCacheState? Draft)
-    {
-        public long Bytes => Main.Bytes + (Draft?.Bytes ?? 0);
-    }
-
     /// <summary>Under the gate, before the engine rebuilds its model with layers on other devices: copies the KV cache
     /// (and the MTP layer's) to the host and releases it. Null when the session has nothing to keep (disposed, or
     /// its cache was lost with the device). The draft head's pending feature rows are run first (all but the last
     /// few, whose features the new head does not have: their MTP rows run on zero features, which only costs draft
     /// acceptance). The device must have no recorded work left (<see cref="Transformer.FlushDevices"/>), which the
     /// engine does after <see cref="PrepareForRebuild"/>.</summary>
-    internal RebuildState? SaveForRebuild()
+    internal SessionSnapshot? SaveForRebuild()
     {
         if (_disposed || _generation != _engine.Generation)
         {
             return null;
         }
-        KvCacheState main = _kv.Save();
-        KvCacheState? draft = _spec?.Kv.Save();
+        SessionSnapshot state = Snapshot();
         _spec?.Dispose();
         _spec = null;
         _kv.Dispose();
-        return new RebuildState(main, draft);
+        return state;
     }
+
+    /// <summary>The host copy of the cache and the draft head's cache, after <see cref="PrepareForRebuild"/> and a
+    /// flush of the devices.</summary>
+    private SessionSnapshot Snapshot() => new(_kv.Save(), _spec?.Kv.Save(), _livePromptLength);
 
     /// <summary>Records what must run before <see cref="SaveForRebuild"/> on the old model: the recurrent layers back to
     /// a length they hold, and the draft head's pending rows.</summary>
@@ -167,7 +166,7 @@ public sealed partial class Session : IDisposable
     /// <summary>After the engine rebuilt its model: a new KV cache on the new model's devices holding
     /// <paramref name="state"/> (null: an empty one). If the state cannot be restored (no memory for the cache), the
     /// session starts over as after a device loss.</summary>
-    internal void RestoreAfterRebuild(RebuildState? state)
+    internal void RestoreAfterRebuild(SessionSnapshot? state)
     {
         if (_disposed)
         {
@@ -184,28 +183,62 @@ public sealed partial class Session : IDisposable
         if (state is null)
         {
             _lastLogits = null;
+            _livePromptLength = 0;
             return;
         }
         try
         {
-            _engine.Model.FlushDevices();
-            _kv.Restore(state.Main);
-            if (_spec is not null)
-            {
-                if (state.Draft is { } draft && draft.Layers.Length == _spec.Kv.LayerCount)
-                {
-                    _spec.Kv.Restore(draft);
-                }
-                _spec.Truncate(_kv.Length);
-            }
+            Load(state);
         }
         catch (Exception e) when (e is not Gpu.DeviceRemovedException)
         {
-            _engine.LogWarning($"a session lost its {state.Main.Length} cached tokens in the rebuild ({e.Message})");
-            _lastLogits = null;
-            _kv.Clear();
-            _spec?.Clear();
+            _engine.LogWarning($"a session lost its {state.Length} cached tokens in the rebuild ({e.Message})");
+            ClearLive();
         }
+    }
+
+    /// <summary>Under the gate: a host copy of the session's state that <see cref="Resume"/> can restore later, the live
+    /// state unchanged (the recurrent layers settle on a length they hold and the draft head runs its pending rows,
+    /// which neither changes what the cache holds).</summary>
+    internal SessionSnapshot Park()
+    {
+        PrepareForRebuild();
+        _engine.Model.FlushDevices();
+        return Snapshot();
+    }
+
+    /// <summary>Under the gate: makes the live cache hold <paramref name="state"/> instead of what it holds. On failure
+    /// (no memory to grow the cache) the cache is empty and the exception is rethrown.</summary>
+    internal void Resume(SessionSnapshot state)
+    {
+        try
+        {
+            Load(state);
+        }
+        catch
+        {
+            ClearLive();
+            throw;
+        }
+    }
+
+    /// <summary>Loads <paramref name="state"/> into the current caches.</summary>
+    private void Load(SessionSnapshot state)
+    {
+        _lastLogits = null;
+        _engine.Model.FlushDevices();
+        _kv.Restore(state.Main);
+        _spec?.Restore(state.Draft, _kv.Length);
+        _livePromptLength = state.PromptLength;
+    }
+
+    /// <summary>Empties the live caches (under the gate).</summary>
+    private void ClearLive()
+    {
+        _lastLogits = null;
+        _livePromptLength = 0;
+        _kv.Clear();
+        _spec?.Clear();
     }
 
     /// <summary>The MTP draft head's side of this session when the model has one (it follows every forward pass of
@@ -294,6 +327,7 @@ public sealed partial class Session : IDisposable
             // A recurrent model may keep fewer tokens (it returns to its last checkpoint at or before lcp).
             lcp = _kv.Length;
             reused = lcp;
+            _livePromptLength = tokens.Count;
             int[] rest = new int[tokens.Count - lcp];
             for (int i = 0; i < rest.Length; i++)
             {

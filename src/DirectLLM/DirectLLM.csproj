@@ -20,6 +20,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="DirectLLM.Tests" />
     <InternalsVisibleTo Include="DirectLLM.Server.Tests" />
+    <!-- dllm dev prefix-swap times the session's park and resume. -->
+    <InternalsVisibleTo Include="dllm" />
     <!-- DmlGemm (tools/GpuSpike) records through the device's internal DirectML helpers. -->
     <InternalsVisibleTo Include="GpuSpike" />
     <EmbeddedResource Include="Gpu\Shaders\**\*.hlsl" LogicalName="DirectLLM.Shaders.%(RecursiveDir)%(Filename)%(Extension)" />
