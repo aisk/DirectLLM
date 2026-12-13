@@ -191,7 +191,7 @@ internal static class CliOptions
     /// sizes the context from the reference file).</summary>
     public static LoadSettings ToLoadSettings(ParseResult r, ContextSize? contextSize = null) => new()
     {
-        Context = (contextSize ?? r.GetValue(Ctx)).ToString(),
+        Context = (contextSize ?? ContextOf(r)).ToString(),
         Threads = r.GetValue(Threads),
         Device = r.GetValue(Device),
         VramLimit = r.GetValue(VramLimit),
@@ -213,6 +213,10 @@ internal static class CliOptions
         PresencePenalty = r.GetValue(PresencePenalty),
         Seed = r.GetValue(Seed),
     };
+
+    /// <summary>The command's --context: <c>serve</c>'s own option (default <c>auto:64K</c>) or the shared one.</summary>
+    private static ContextSize ContextOf(ParseResult r) =>
+        r.CommandResult.Command.Options.Contains(ServeCtx) ? r.GetValue(ServeCtx) : r.GetValue(Ctx);
 
     /// <summary>The engine options of a command; <paramref name="contextSize"/> overrides --context.</summary>
     public static EngineOptions ToEngineOptions(ParseResult r, ContextSize? contextSize = null) =>

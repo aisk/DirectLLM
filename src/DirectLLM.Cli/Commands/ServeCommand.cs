@@ -64,7 +64,7 @@ internal static class ServeCommand
             // it), owns it, and runs the requests on its queue.
             await using var engines = new EngineHost(new EngineHostOptions
             {
-                Engine = CliOptions.ToEngineOptions(r, r.GetValue(CliOptions.ServeCtx)),
+                Engine = CliOptions.ToEngineOptions(r),
                 MaxQueue = options.MaxQueue,
                 Log = Console.Error.WriteLine,
             });
