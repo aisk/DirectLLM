@@ -78,10 +78,10 @@ The Agents page shows a card for each agent DirectLLM knows, the ones installed 
 
 | Agent | Launch | Apply config | Notes |
 |---|---|---|---|
-| Claude Code | yes | no (Snippet only) | Unofficial: Anthropic does not support other models in Claude Code. Settings in your `~/.claude/settings.json` that set `ANTHROPIC_*` variables override the launch; the card warns about them |
-| Codex | yes (0.134 or later) | the app-owned file `~/.codex/directllm.config.toml` | Started as `codex --profile directllm` |
-| opencode | yes | `provider.directllm` in `~/.config/opencode/opencode.json` | opencode 2 reads only its configuration: Apply config first |
-| Crush | after Apply config | `providers.directllm` in `~/.config/crush/crush.json` | |
+| Claude Code | yes | no (Snippet only) | Unofficial: Anthropic does not support other models in Claude Code. The launch passes its settings with `--settings`, which rank above your own `~/.claude/settings.json` |
+| Codex | yes | the app-owned file `~/.codex/directllm.config.toml` (Codex 0.134 or later), then start `codex --profile directllm` | The launch configures Codex with `-c` options alone |
+| opencode | yes | `provider.directllm` in `~/.config/opencode/opencode.json` | The launch passes its configuration in `OPENCODE_CONFIG_CONTENT` (with `--standalone` for opencode 2) |
+| Crush | yes | `providers.directllm` in `~/.config/crush/crush.json` | The launch uses an app-owned configuration and data folder, so your own Crush settings are not read for it |
 | Grok (xAI Grok Build) | yes | a `[model.directllm]` table in `~/.grok/config.toml` | |
 | Claude Code for VS Code, Continue, Cline, GitHub Copilot | | | Snippet: the settings to paste |
 | Zed, Kilo Code | | yes | Or the snippet |
@@ -198,7 +198,6 @@ Closing the window hides it to the tray while the server is on or a download run
 | The server does not start | The Server page says why; if the port is in use, click **Try another port** |
 | An agent says the model's context is too small, or its first request fails with `context_length_exceeded` | Click **Use 64K** on the Server page (or set the context size in Settings), and use a model with enough memory for it |
 | An agent cannot call tools | The model in use has no tool calls (the Server page shows "tools: no"); choose another model |
-| Claude Code launched from the app still talks to Anthropic | Your `~/.claude/settings.json` sets `ANTHROPIC_*` variables, which override the launch; the card warns about them. Remove them there, or use the snippet |
 | Other devices cannot connect with Network access on | Allow DirectLLM through Windows Firewall on private networks, use one of the addresses the Server page lists, and send the API key |
 | Apply config refuses a file | The file does not parse (fix it first) or is read-only; the snippet shows what to paste instead |
 | Start at sign-in is greyed out | It works only in the installed (MSIX) app |
