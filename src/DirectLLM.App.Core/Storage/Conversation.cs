@@ -36,6 +36,11 @@ public sealed class StoredMessage
     /// <summary>Why the answer failed, when it did.</summary>
     [JsonPropertyName("error")] public string? Error { get; set; }
 
+    /// <summary>Why a finished answer stopped short, when it did not end by itself ("the context is full").</summary>
+    [JsonPropertyName("notice")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Notice { get; set; }
+
     /// <summary>The model that wrote the answer.</summary>
     [JsonPropertyName("model")] public string? Model { get; set; }
 

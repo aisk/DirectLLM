@@ -83,6 +83,7 @@ public sealed partial class MessageViewModel : ObservableObject
         Reasoning = stored.Reasoning ?? "";
         Stats = stored.Stats;
         Error = stored.Error;
+        Notice = stored.Notice;
         ThoughtSeconds = stored.ThoughtSeconds;
         if (stored.ToolTurns is { Count: > 0 } turns)
         {
@@ -161,6 +162,13 @@ public sealed partial class MessageViewModel : ObservableObject
 
     public bool HasError => Error is not null;
 
+    /// <summary>Why the answer stopped short without failing: "The reply stopped: the context is full (N tokens)…".</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNotice))]
+    public partial string? Notice { get; set; }
+
+    public bool HasNotice => Notice is not null;
+
     /// <summary>The answer failed for want of the model's mmproj: offer to choose one.</summary>
     [ObservableProperty]
     public partial bool CanChooseMmproj { get; set; }
@@ -185,6 +193,7 @@ public sealed partial class MessageViewModel : ObservableObject
         Stored.ThoughtSeconds = ThoughtSeconds;
         Stored.Stats = Stats;
         Stored.Error = Error;
+        Stored.Notice = Notice;
     }
 }
 
@@ -640,7 +649,11 @@ public sealed partial class ChatViewModel : ObservableObject
                     case ChatEvent.Finished f:
                         finished = true;
                         done = f;
-                        answer.Stats = StatsText.Line(f.Stats, f.Stopped, prompt: false, separator: "  ·  ");
+                        answer.Stats = StatsText.Line(f.Stats, f.Stopped, prompt: false, separator: "  ·  ", contextFull: f.Reply?.ContextFull == true);
+                        if (!f.Stopped && f.Reply is { ContextFull: true } full)
+                        {
+                            answer.Notice = Loc.Format("Chat_ContextFull", full.ContextSize);
+                        }
                         _shell.Status.ReportSpeed(f.Stats.DecodeTokensPerSecond, live: false);
                         if (!f.Stopped && _shell.ModelPath is { } path)
                         {
@@ -668,7 +681,8 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         finally
         {
-            _shell.Requests.ChatFinished(logId, done?.Stats, answer.Error, stopped: done?.Stopped ?? answer.Error is null);
+            _shell.Requests.ChatFinished(logId, done?.Stats, answer.Error, stopped: done?.Stopped ?? answer.Error is null,
+                contextFull: done?.Reply is { ContextFull: true } full ? full.ContextSize : 0);
             EndThinking();
             Flush();
             text.Clear();

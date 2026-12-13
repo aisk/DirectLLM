@@ -115,6 +115,8 @@
                                     <TextBlock Grid.Column="1" Text="{x:Bind Stats, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                 </Grid>
+                                <InfoBar Severity="Warning" IsOpen="{x:Bind HasNotice, Mode=OneWay}" IsClosable="False"
+                                         Message="{x:Bind Notice, Mode=OneWay}" />
                                 <InfoBar x:Uid="Chat_AnswerFailedBar" Severity="Error" IsOpen="{x:Bind HasError, Mode=OneWay}" IsClosable="False"
                                          Message="{x:Bind Error, Mode=OneWay}">
                                     <InfoBar.Content>
