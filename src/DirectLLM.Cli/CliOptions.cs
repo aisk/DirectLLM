@@ -64,6 +64,8 @@ internal static class CliOptions
     public static readonly Option<string?> VramLimit = new("--vram-limit") { Description = "VRAM to use at most, e.g. 6G (default: what is free)" };
     public static readonly Option<string?> RamLimit = new("--ram-limit") { Description = "RAM to count on for weights read on the host, e.g. 16G (default: what is free)" };
 
+    public static readonly Option<string?> PrefixCache = new("--prefix-cache") { Description = "RAM for conversations a request replaces in the KV cache, restored when a request continues them: auto (a quarter of the RAM the plan leaves free, at most 8G), off, or a size such as 4G" };
+
     public static readonly Option<string[]> Debug = new("--debug")
     {
         Description = "Force a mechanism the planner chooses: key=value, repeatable (dllm dev keys lists the keys; DLLM_DEBUG=key=value,... sets them too, the flag wins)",
@@ -90,7 +92,7 @@ internal static class CliOptions
     };
 
     /// <summary>The load options of every command that loads a model (besides the model, context and threads).</summary>
-    public static readonly Option[] Load = [Device, VramLimit, RamLimit, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
+    public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -108,6 +110,7 @@ internal static class CliOptions
         Check(Device, v => LoadSettings.Default with { Device = v }, nameof(LoadSettings.Device));
         Check(VramLimit, v => LoadSettings.Default with { VramLimit = v }, nameof(LoadSettings.VramLimit));
         Check(RamLimit, v => LoadSettings.Default with { RamLimit = v }, nameof(LoadSettings.RamLimit));
+        Check(PrefixCache, v => LoadSettings.Default with { PrefixCache = v }, nameof(LoadSettings.PrefixCache));
         Check(Debug, v => LoadSettings.Default with { Debug = v ?? [] }, nameof(LoadSettings.Debug));
         Check(ImageMinTokens, v => LoadSettings.Default with { ImageMinTokens = v }, nameof(LoadSettings.ImageMinTokens));
         Check(ImageMaxTokens, v => LoadSettings.Default with { ImageMaxTokens = v }, nameof(LoadSettings.ImageMaxTokens));
@@ -178,6 +181,7 @@ internal static class CliOptions
         Device = r.GetValue(Device),
         VramLimit = r.GetValue(VramLimit),
         RamLimit = r.GetValue(RamLimit),
+        PrefixCache = r.GetValue(PrefixCache),
         Debug = DebugEntries(r.GetValue(Debug) ?? []),
         Speculative = r.GetValue(Speculative).ToString(),
         SpeculativeDepth = r.GetValue(SpeculativeDepth),
