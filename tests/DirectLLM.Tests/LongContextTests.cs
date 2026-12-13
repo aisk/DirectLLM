@@ -45,12 +45,19 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
     private const string Needle = "Note for the reader: the access code for the blue door is " + Code + ".";
     private const string Question = "What is the access code for the blue door? Answer with the number only.";
 
-    /// <summary>The repository's docs in path order: real prose and tables, several times longer than 32K tokens.</summary>
+    /// <summary>The repository's docs in path order (real prose and tables), repeated until the text is surely longer
+    /// than 128K tokens, so the docs can shrink without the needle tests running out of haystack.</summary>
     private static string Haystack()
     {
         string docs = Path.Combine(TestModels.RepoRoot(), "docs");
-        return string.Concat(Directory.EnumerateFiles(docs, "*.md", SearchOption.AllDirectories)
+        string once = string.Concat(Directory.EnumerateFiles(docs, "*.md", SearchOption.AllDirectories)
             .Order(StringComparer.Ordinal).Select(f => File.ReadAllText(f) + "\n\n"));
+        var text = new System.Text.StringBuilder(once);
+        while (text.Length < 1_200_000)
+        {
+            text.Append(once);
+        }
+        return text.ToString();
     }
 
     [Trait("Category", "Slow")]
