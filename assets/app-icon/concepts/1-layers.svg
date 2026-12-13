@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Concept 1, "layers" (chosen; icon.svg is the finished drawing): three model layers, cut by one arc so the stack reads as a D that points outward. -->
+  <style>
+    .deep { fill: #44607C; }
+    .mid  { fill: #6F92AE; }
+    .warm { fill: #D9BC93; }
+  </style>
+  <clipPath id="d">
+    <path d="M52 16H116A112 112 0 0 1 116 240H52A16 16 0 0 1 36 224V32A16 16 0 0 1 52 16Z"/>
+  </clipPath>
+  <g clip-path="url(#d)">
+    <rect class="deep" x="36" y="16"  width="200" height="68"/>
+    <rect class="mid"  x="36" y="94"  width="200" height="68"/>
+    <rect class="warm" x="36" y="172" width="200" height="68"/>
+  </g>
+</svg>

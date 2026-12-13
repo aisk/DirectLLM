@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- DirectLLM app icon, fitted to the 24 px grid (also rendered at 48 px): layers 6 px high on whole pixels. -->
+  <style>
+    .top    { fill: #4F6E8E; } /* slate */
+    .middle { fill: #7395B0; } /* steel blue */
+    .bottom { fill: #D6B88E; } /* sand */
+  </style>
+  <clipPath id="silhouette">
+    <path d="M4 1H11A11 11 0 0 1 11 23H4A2 2 0 0 1 2 21V3A2 2 0 0 1 4 1Z"/>
+  </clipPath>
+  <g clip-path="url(#silhouette)">
+    <rect class="top" x="0" y="1" width="24" height="6"/>
+    <rect class="middle" x="0" y="9" width="24" height="6"/>
+    <rect class="bottom" x="0" y="17" width="24" height="6"/>
+  </g>
+</svg>
