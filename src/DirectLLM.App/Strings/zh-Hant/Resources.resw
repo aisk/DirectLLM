@@ -115,7 +115,7 @@
     <value>將該表格新增到檔案結尾，然後使用下列命令啟動 Grok：{0}</value>
   </data>
   <data name="Agent_Grok_Note" xml:space="preserve">
-    <value>非官方用法：xAI 的 CLI 仍處於 Alpha 階段，其網頁搜尋與子代理程式可能仍會要求 xAI 模型。</value>
+    <value>非官方用法：xAI 的 CLI 仍處於 Alpha 階段，其網頁搜尋與子 Agent 可能仍會要求 xAI 模型。</value>
   </data>
   <data name="Agent_KiloCode_HowToSelect" xml:space="preserve">
     <value>將其合併到該檔案，然後在 Kilo Code 中選擇模型 {0}。</value>
@@ -133,7 +133,7 @@
     <value>此專案已於 2026 年 5 月封存。</value>
   </data>
   <data name="Agent_Zed_HowToSelect" xml:space="preserve">
-    <value>將其合併到 Zed 的設定，然後在代理程式面板的模型選單中選擇 directllm。</value>
+    <value>將其合併到 Zed 的設定，然後在 Agent 面板的模型選單中選擇 directllm。</value>
   </data>
   <data name="Agent_Zed_Note" xml:space="preserve">
     <value>Zed 會自行詢問 API 金鑰（或讀取 {0}）。</value>
@@ -157,7 +157,7 @@
     <value>變更模型…</value>
   </data>
   <data name="Agents_ChangeModelButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>目前模型不支援工具呼叫，但代理程式需要此功能</value>
+    <value>目前模型不支援工具呼叫，但 Agent 需要此功能</value>
   </data>
   <data name="Agents_ChooseModelButton.Content" xml:space="preserve">
     <value>選擇模型</value>
@@ -187,7 +187,7 @@
     <value>預覽開啟期間 {0} 已變更。未寫入任何內容，請重新開啟預覽。</value>
   </data>
   <data name="Agents_Config_KeyInClear" xml:space="preserve">
-    <value>API 金鑰會以明文寫入檔案，代理程式需要用到它。</value>
+    <value>API 金鑰會以明文寫入檔案，Agent 需要用到它。</value>
   </data>
   <data name="Agents_Config_NothingToWrite" xml:space="preserve">
     <value>沒有可寫入的內容。</value>
@@ -225,13 +225,13 @@
     <value>不會變更您自己的任何設定。此處已遮蔽金鑰。</value>
   </data>
   <data name="Agents_DetailsNoLaunch" xml:space="preserve">
-    <value>此代理程式不支援啟動。</value>
+    <value>此 Agent 不支援啟動。</value>
   </data>
   <data name="Agents_DetailsTitle" xml:space="preserve">
     <value>{0}：啟動時執行的內容</value>
   </data>
   <data name="Agents_Explanation.Text" xml:space="preserve">
-    <value>「啟動」會在新的終端機中開啟代理程式並連線到這部伺服器，不會變更它的任何檔案。「套用設定」會在預覽後將 DirectLLM 的項目寫入代理程式的設定；「還原」則會將其移除。</value>
+    <value>「啟動」會在新的終端機中開啟 Agent 並連線到這部伺服器，不會變更它的任何檔案。「套用設定」會在預覽後將 DirectLLM 的項目寫入 Agent 的設定；「還原」則會將其移除。</value>
   </data>
   <data name="Agents_HowToInstallLink.Content" xml:space="preserve">
     <value>如何安裝</value>
@@ -255,7 +255,7 @@
     <value>使用 64K 上下文</value>
   </data>
   <data name="Agents_LargerContextButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>程式設計代理程式會傳送很長的提示：32K 以上</value>
+    <value>程式設計 Agent 會傳送很長的提示：32K 以上</value>
   </data>
   <data name="Agents_LaunchAnyway" xml:space="preserve">
     <value>仍要啟動</value>
@@ -300,13 +300,13 @@
     <value>重新掃描</value>
   </data>
   <data name="Agents_RescanButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>重新尋找代理程式</value>
+    <value>重新尋找 Agent</value>
   </data>
   <data name="Agents_RescanText.Text" xml:space="preserve">
     <value>重新掃描</value>
   </data>
   <data name="Agents_RevertAll_None" xml:space="preserve">
-    <value>沒有需要移除的代理程式設定。</value>
+    <value>沒有需要移除的 Agent 設定。</value>
   </data>
   <data name="Agents_RevertAll_NotRemoved" xml:space="preserve">
     <value>無法移除：{0}。</value>
@@ -389,7 +389,7 @@
     <value>全部更新</value>
   </data>
   <data name="Agents_UpdateAllTitle" xml:space="preserve">
-    <value>更新代理程式設定？</value>
+    <value>更新 Agent 設定？</value>
   </data>
   <data name="Agents_UpdateAll_One" xml:space="preserve">
     <value>{0} 的設定是依舊的連接埠或金鑰寫入的。要立即更新嗎？</value>
@@ -524,7 +524,7 @@
     <value>使用</value>
   </data>
   <data name="Chat_AgentNotice" xml:space="preserve">
-    <value>有代理程式正在使用此模型。在這裡聊天會讓它的下一個要求變慢。</value>
+    <value>有 Agent 正在使用此模型。在這裡聊天會讓它的下一個要求變慢。</value>
   </data>
   <data name="Chat_AnswerFailedBar.Title" xml:space="preserve">
     <value>回答失敗</value>
@@ -683,7 +683,7 @@
     <value>正在等待 1 個要求</value>
   </data>
   <data name="Dashboard_ContextWarning" xml:space="preserve">
-    <value>此模型的上下文為 {0}K。程式碼代理程式需要更大的上下文（32K 以上）。</value>
+    <value>此模型的上下文為 {0}K。程式碼 Agent 需要更大的上下文（32K 以上）。</value>
   </data>
   <data name="Dashboard_FileNotFound" xml:space="preserve">
     <value>找不到檔案，請選擇其他模型。</value>
@@ -713,7 +713,7 @@
     <value>任何模型名稱皆可使用</value>
   </data>
   <data name="Dashboard_NetworkBody" xml:space="preserve">
-    <value>開啟後，網路上的其他裝置可以憑 API 金鑰使用此伺服器（若尚未設定金鑰，將自動產生一個）。Windows 可能會詢問是否允許 DirectLLM 通過防火牆：請只在私人網路上允許。這台電腦上的代理程式仍使用 127.0.0.1。</value>
+    <value>開啟後，網路上的其他裝置可以憑 API 金鑰使用此伺服器（若尚未設定金鑰，將自動產生一個）。Windows 可能會詢問是否允許 DirectLLM 通過防火牆：請只在私人網路上允許。這台電腦上的 Agent 仍使用 127.0.0.1。</value>
   </data>
   <data name="Dashboard_NetworkTitle" xml:space="preserve">
     <value>要在網路上接聽嗎？</value>
@@ -827,10 +827,10 @@
     <value>確定</value>
   </data>
   <data name="Main_AgentsNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
-    <value>代理程式</value>
+    <value>Agent</value>
   </data>
   <data name="Main_AgentsNavText.Text" xml:space="preserve">
-    <value>代理程式</value>
+    <value>Agent</value>
   </data>
   <data name="Main_ChatNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>聊天</value>
@@ -872,7 +872,7 @@
     <value>開啟此連結？</value>
   </data>
   <data name="Main_PageAgents" xml:space="preserve">
-    <value>代理程式</value>
+    <value>Agent</value>
   </data>
   <data name="Main_PageChat" xml:space="preserve">
     <value>聊天</value>
@@ -1238,7 +1238,7 @@
     <value>產生</value>
   </data>
   <data name="Server_Intro.Text" xml:space="preserve">
-    <value>為程式碼代理程式和其他程式提供相容於 OpenAI 與 Anthropic 的 API。「聊天」頁面使用同一個模型。</value>
+    <value>為程式碼 Agent 和其他程式提供相容於 OpenAI 與 Anthropic 的 API。「聊天」頁面使用同一個模型。</value>
   </data>
   <data name="Server_KeyLabel.Text" xml:space="preserve">
     <value>API 金鑰</value>
@@ -1280,7 +1280,7 @@
     <value>尚未選擇模型。選擇模型後伺服器才會回應。</value>
   </data>
   <data name="Server_NoRequests.Text" xml:space="preserve">
-    <value>還沒有要求。來自代理程式和其他程式的要求會顯示在這裡，聊天的每輪對話也會顯示。</value>
+    <value>還沒有要求。來自 Agent 和其他程式的要求會顯示在這裡，聊天的每輪對話也會顯示。</value>
   </data>
   <data name="Server_NowTitle.Text" xml:space="preserve">
     <value>目前</value>
@@ -1301,7 +1301,7 @@
     <value>要求</value>
   </data>
   <data name="Server_SetUpAgent.Content" xml:space="preserve">
-    <value>設定程式碼代理程式 →</value>
+    <value>設定程式碼 Agent →</value>
   </data>
   <data name="Server_StartServer" xml:space="preserve">
     <value>啟動伺服器</value>
@@ -1358,7 +1358,7 @@
     <value>新增資料夾…</value>
   </data>
   <data name="Settings_AgentsGroup.Text" xml:space="preserve">
-    <value>代理程式</value>
+    <value>Agent</value>
   </data>
   <data name="Settings_AllowTools.Content" xml:space="preserve">
     <value>允許工具：模型回答時可以讀取時鐘、使用計算機</value>
@@ -1577,19 +1577,19 @@
     <value>已使用新設定重新載入。</value>
   </data>
   <data name="Settings_RemoveAgentConfigs.Content" xml:space="preserve">
-    <value>移除所有代理程式設定</value>
+    <value>移除所有 Agent 設定</value>
   </data>
   <data name="Settings_RemoveAgentConfigsButton" xml:space="preserve">
     <value>全部移除</value>
   </data>
   <data name="Settings_RemoveAgentConfigsHint.Text" xml:space="preserve">
-    <value>從代理程式的設定檔中移除 DirectLLM 的項目；請在解除安裝前執行</value>
+    <value>從 Agent 的設定檔中移除 DirectLLM 的項目；請在解除安裝前執行</value>
   </data>
   <data name="Settings_RemoveAgentConfigsMessage" xml:space="preserve">
-    <value>DirectLLM 會移除它寫入代理程式設定檔的項目，這些檔案中的其他內容維持不變。</value>
+    <value>DirectLLM 會移除它寫入 Agent 設定檔的項目，這些檔案中的其他內容維持不變。</value>
   </data>
   <data name="Settings_RemoveAgentConfigsTitle" xml:space="preserve">
-    <value>移除所有代理程式設定？</value>
+    <value>移除所有 Agent 設定？</value>
   </data>
   <data name="Settings_RemoveFolder.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>移除資料夾</value>
