@@ -14,6 +14,13 @@
     <ProjectReference Include="..\DirectLLM.Hosting\DirectLLM.Hosting.csproj" />
   </ItemGroup>
 
+  <!-- The English UI strings (Localization/Loc.cs): the app's own Strings\en-US\*.resw, so view models show English
+       without the app's resources.pri, in tests too. The app reads every language from its resources.pri. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\DirectLLM.App\Strings\en-US\*.resw" Link="Strings\en-US\%(Filename)%(Extension)"
+                      LogicalName="DirectLLM.App.Strings.en-US.%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="DirectLLM.App.Tests" />
   </ItemGroup>

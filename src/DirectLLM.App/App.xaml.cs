@@ -97,6 +97,10 @@ public partial class App : Application
             AppLog.Open(dataDir);
         }
         Log($"DirectLLM {BuildInfo.Version} started");
+        // Before any window or view model reads a string: --lang, else Settings > Language, else Windows'.
+        string? language = Arguments.Language ?? Localization.AppLanguages.Normalize(
+            new Storage.SettingsStore(new Storage.AppPaths(Arguments.DataDir ?? Storage.AppPaths.DefaultDataDir).SettingsFile).Load().Language);
+        Platform.UiLanguage.Apply(language);
         // The packaged app's startup task (Start at sign-in) starts it in the tray; it can pass no arguments.
         if (Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().GetActivatedEventArgs().Kind ==
             Microsoft.Windows.AppLifecycle.ExtendedActivationKind.StartupTask)

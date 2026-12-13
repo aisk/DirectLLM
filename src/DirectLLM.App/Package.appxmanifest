@@ -24,14 +24,15 @@
   </Dependencies>
 
   <Resources>
-    <Resource Language="en-us" />
+    <!-- One per Strings\<language> folder, from the resources.pri (docs/design-app.md 7.8). -->
+    <Resource Language="x-generate" />
   </Resources>
 
   <Applications>
     <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="$targetentrypoint$">
       <uap:VisualElements
         DisplayName="DirectLLM"
-        Description="Runs language models on this PC."
+        Description="ms-resource:AppDescription"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

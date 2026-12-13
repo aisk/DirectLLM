@@ -80,6 +80,10 @@ public sealed class AppSettings
     /// tray's Launch entries).</summary>
     [JsonPropertyName("launchedAgents")] public List<LaunchedAgent> LaunchedAgents { get; set; } = [];
 
+    /// <summary>The UI language's tag (<see cref="Localization.AppLanguages"/>), or null for the Windows display
+    /// language; applies at the next start.</summary>
+    [JsonPropertyName("language")] public string? Language { get; set; }
+
     /// <summary>"Still running in the tray" was shown once.</summary>
     [JsonPropertyName("trayNoticeShown")] public bool TrayNoticeShown { get; set; }
 

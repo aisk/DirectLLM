@@ -188,6 +188,17 @@
                 </StackPanel>
             </Border>
 
+            <!-- Language: the UI language, from the next start (docs/design-app.md 7.8). -->
+            <TextBlock x:Uid="Settings_LanguageGroup" Style="{StaticResource Group}" />
+            <Border Style="{StaticResource Card}">
+                <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                    <TextBlock x:Uid="Settings_LanguageLabel" Style="{StaticResource Label}" />
+                    <ComboBox x:Uid="Settings_LanguageBox" ItemsSource="{x:Bind Settings.LanguageNames}"
+                              SelectedIndex="{x:Bind Settings.LanguageIndex, Mode=TwoWay}" MinWidth="200" />
+                    <TextBlock x:Uid="Settings_LanguageHint" Style="{StaticResource Hint}" />
+                </controls:WrapPanel>
+            </Border>
+
             <!-- Agents: removing what the app wrote, before an uninstall. -->
             <TextBlock Text="Agents" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
