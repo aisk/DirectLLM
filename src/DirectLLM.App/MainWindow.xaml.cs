@@ -1,3 +1,4 @@
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.ViewModels;
 using DirectLLM.App.Views;
@@ -61,7 +62,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(w * scale), (int)(h * scale)));
         Controls.MarkdownView.OpenLink = async uri =>
         {
-            if (await app.Dialogs.ConfirmAsync("Open this link?", uri.ToString(), "Open"))
+            if (await app.Dialogs.ConfirmAsync(Loc.Get("Main_OpenLinkTitle"), uri.ToString(), Loc.Get("Main_OpenLinkButton")))
             {
                 await Windows.System.Launcher.LaunchUriAsync(uri);
             }
@@ -179,7 +180,14 @@ public sealed partial class MainWindow : Window
         ChatPane.Visibility = page == AppPage.Chat ? Visibility.Visible : Visibility.Collapsed;
         bool modelMenu = page is AppPage.Server or AppPage.Chat;
         ModelButton.Visibility = ModelState.Visibility = modelMenu ? Visibility.Visible : Visibility.Collapsed;
-        PageTitle.Text = page.ToString();
+        PageTitle.Text = page switch
+        {
+            AppPage.Server => Loc.Get("Main_PageServer"),
+            AppPage.Agents => Loc.Get("Main_PageAgents"),
+            AppPage.Chat => Loc.Get("Main_PageChat"),
+            AppPage.Models => Loc.Get("Main_PageModels"),
+            _ => Loc.Get("Main_PageSettings"),
+        };
         // The Models and Settings pages have titles of their own.
         Header.Visibility = page is AppPage.Models or AppPage.Settings ? Visibility.Collapsed : Visibility.Visible;
         switch (page)
@@ -264,9 +272,9 @@ public sealed partial class MainWindow : Window
         {
             ModelMenu.Items.Add(new MenuFlyoutSeparator());
         }
-        ModelMenu.Items.Add(new MenuFlyoutItem { Text = "Open a GGUF…", Command = Shell.OpenModelFileCommand, Icon = new FontIcon { Glyph = "" } });
-        ModelMenu.Items.Add(new MenuFlyoutItem { Text = "Load now", Command = Shell.LoadNowCommand, Icon = new FontIcon { Glyph = "" } });
-        ModelMenu.Items.Add(new MenuFlyoutItem { Text = "Unload", Command = Shell.UnloadCommand, Icon = new FontIcon { Glyph = "" } });
+        ModelMenu.Items.Add(new MenuFlyoutItem { Text = Loc.Get("Main_MenuOpenGguf"), Command = Shell.OpenModelFileCommand, Icon = new FontIcon { Glyph = "" } });
+        ModelMenu.Items.Add(new MenuFlyoutItem { Text = Loc.Get("Main_MenuLoadNow"), Command = Shell.LoadNowCommand, Icon = new FontIcon { Glyph = "" } });
+        ModelMenu.Items.Add(new MenuFlyoutItem { Text = Loc.Get("Main_MenuUnload"), Command = Shell.UnloadCommand, Icon = new FontIcon { Glyph = "" } });
     }
 
     private double GetDpiScale()

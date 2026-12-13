@@ -78,7 +78,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public bool HasLora => LoraPath.Length > 0;
 
-    public string LoraText => HasLora ? Path.GetFileName(LoraPath) : "None";
+    public string LoraText => HasLora ? Path.GetFileName(LoraPath) : Loc.Get("Settings_LoraNone");
 
     /// <summary>Picks the LoRA adapter (a GGUF adapter file); saved with Save.</summary>
     [RelayCommand]
@@ -105,7 +105,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(TokenText))]
     public partial bool HasToken { get; private set; }
 
-    public string TokenText => HasToken ? "A token is set" : "None (only needed for gated repositories)";
+    public string TokenText => HasToken ? Loc.Get("Settings_TokenSet") : Loc.Get("Settings_TokenNone");
 
     /// <summary>The build's version (<see cref="BuildInfo.Version"/>), shown in About.</summary>
     public string VersionText => $"DirectLLM {BuildInfo.Version}";
@@ -291,7 +291,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         if (!int.TryParse(IdleMinutes.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int idle) || idle is < 1 or > 1440)
         {
-            Error = "Idle minutes: a number from 1 to 1440.";
+            Error = Loc.Get("Settings_ErrorIdleMinutes");
             return Task.CompletedTask;
         }
         string? endpoint = HuggingFaceEndpoint.Trim().TrimEnd('/');
@@ -301,7 +301,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         else if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("https" or "http"))
         {
-            Error = "Hugging Face endpoint: empty for the default, or a URL such as https://huggingface.co.";
+            Error = Loc.Get("Settings_ErrorEndpoint");
             return Task.CompletedTask;
         }
         Error = null;
@@ -314,8 +314,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         ShowLoad(load);
         bool loaded = _shell.IsLoaded;
         CanReload = modelChanged && loaded;
-        Message = modelChanged && loaded ? "Saved. The loaded model keeps its settings until it loads again."
-            : modelChanged ? "Saved. The model loads with these settings." : "Saved.";
+        Message = modelChanged && loaded ? Loc.Get("Settings_SavedLoaded")
+            : modelChanged ? Loc.Get("Settings_SavedNextLoad") : Loc.Get("Settings_Saved");
         return Task.CompletedTask;
     }
 
@@ -343,7 +343,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             if (!int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n < 1)
             {
-                Error = "CPU threads: empty for the physical cores, or a number such as 8.";
+                Error = Loc.Get("Settings_ErrorThreads");
                 return null;
             }
             threads = n;
@@ -352,7 +352,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (Text(LoraScale) is { } ls &&
             !float.TryParse(ls, NumberStyles.Float, CultureInfo.InvariantCulture, out loraScale))
         {
-            Error = "LoRA scale: a number such as 1 or 0.5.";
+            Error = Loc.Get("Settings_ErrorLoraScale");
             return null;
         }
         var load = Settings.Load with
@@ -372,13 +372,13 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             Error = e.Field switch
             {
-                nameof(LoadSettings.Context) => "Context: auto, max, or a number of tokens such as 8192 or 32K.",
-                nameof(LoadSettings.Device) => "Device: auto, cpu, gpu, or gpu:N for adapter N.",
-                nameof(LoadSettings.VramLimit) => "VRAM limit: empty for none, or a size such as 8G.",
-                nameof(LoadSettings.RamLimit) => "RAM limit: empty for none, or a size such as 16G.",
-                nameof(LoadSettings.Speculative) => "Speculative decoding: auto, on or off.",
-                nameof(LoadSettings.Debug) => $"Debug keys: {e.Message}.",
-                nameof(LoadSettings.Lora) => $"LoRA adapter: {e.Message}.",
+                nameof(LoadSettings.Context) => Loc.Get("Settings_ErrorContext"),
+                nameof(LoadSettings.Device) => Loc.Get("Settings_ErrorDevice"),
+                nameof(LoadSettings.VramLimit) => Loc.Get("Settings_ErrorVramLimit"),
+                nameof(LoadSettings.RamLimit) => Loc.Get("Settings_ErrorRamLimit"),
+                nameof(LoadSettings.Speculative) => Loc.Get("Settings_ErrorSpeculative"),
+                nameof(LoadSettings.Debug) => Loc.Format("Settings_ErrorDebugKeys", e.Message),
+                nameof(LoadSettings.Lora) => Loc.Format("Settings_ErrorLora", e.Message),
                 _ => $"{e.Field}: {e.Message}.",
             };
             return null;
@@ -406,12 +406,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         try
         {
             await host.LoadAsync();
-            Message = "Reloaded with the new settings.";
+            Message = Loc.Get("Settings_Reloaded");
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Message = null;
-            Error = $"The model did not load: {e.Message}";
+            Error = Loc.Format("Settings_ReloadFailed", e.Message);
         }
     }
 
@@ -486,7 +486,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private async Task SetTokenAsync()
     {
-        if (await _dialogs.PromptAsync("Hugging Face access token", "") is { } token && token.Trim().Length > 0)
+        if (await _dialogs.PromptAsync(Loc.Get("Settings_TokenPrompt"), "") is { } token && token.Trim().Length > 0)
         {
             Settings.HuggingFaceToken = _secrets.Protect(token.Trim());
             _shell.Save();
@@ -516,8 +516,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             return;
         }
-        if (!await _dialogs.ConfirmAsync("Remove all agent configurations?",
-                "DirectLLM removes the entries it wrote to agents' configuration files. Everything else in those files stays.", "Remove all"))
+        if (!await _dialogs.ConfirmAsync(Loc.Get("Settings_RemoveAgentConfigsTitle"),
+                Loc.Get("Settings_RemoveAgentConfigsMessage"), Loc.Get("Settings_RemoveAgentConfigsButton")))
         {
             return;
         }
@@ -530,17 +530,17 @@ public sealed partial class SettingsViewModel : ObservableObject
     private async Task CalibrateAsync()
     {
         IsCalibrating = true;
-        Message = "Measuring this PC…";
+        Message = Loc.Get("Settings_Calibrating");
         try
         {
             bool measured = await _shell.Host.CalibrateAsync();
-            Message = measured ? "This PC is calibrated." : "This PC is calibrated already (`dllm calibrate` measures again).";
+            Message = measured ? Loc.Get("Settings_Calibrated") : Loc.Get("Settings_CalibratedAlready");
             FoldersChanged?.Invoke();
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             Message = null;
-            Error = $"Calibration failed: {e.Message}";
+            Error = Loc.Format("Settings_CalibrationFailed", e.Message);
         }
         finally
         {

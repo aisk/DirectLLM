@@ -1,3 +1,4 @@
+using DirectLLM.App.Localization;
 using DirectLLM.App.ViewModels;
 
 namespace DirectLLM.App.Services;
@@ -46,7 +47,7 @@ public interface IStartupRegistration
 public sealed class NoStartupRegistration : IStartupRegistration
 {
     public bool IsAvailable => false;
-    public string? Note => "Available in the installed app";
+    public string? Note => Loc.Get("Startup_InstalledOnly");
     public Task<bool> IsEnabledAsync() => Task.FromResult(false);
     public Task<bool> SetEnabledAsync(bool enabled) => Task.FromResult(false);
 }

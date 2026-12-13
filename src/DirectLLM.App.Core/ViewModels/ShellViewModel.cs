@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
 using DirectLLM.Hosting;
@@ -12,7 +13,7 @@ public sealed record ModelChoice(string Path, bool InUse)
 {
     public string Name => Gguf.GgufFile.ModelName(Path);
     public bool Exists => File.Exists(Path);
-    public string Size => Exists ? Models.Format.Bytes(new FileInfo(Path).Length) : "file not found";
+    public string Size => Exists ? Models.Format.Bytes(new FileInfo(Path).Length) : Loc.Get("Shell_FileNotFound");
 }
 
 /// <summary>The pages of the main window (docs/design-app.md 3.1).</summary>
@@ -140,31 +141,32 @@ public sealed partial class ShellViewModel : ObservableObject
         HostState state = _host.State;
         ModelPath = _host.ModelPath;
         HasModel = ModelPath is not null;
-        ModelName = _host.ModelPath is { } p ? Gguf.GgufFile.ModelName(p) : "No model";
+        ModelName = _host.ModelPath is { } p ? Gguf.GgufFile.ModelName(p) : Loc.Get("Shell_NoModel");
         IsBusy = state is HostState.Calibrating or HostState.Loading;
         LoadPercent = state == HostState.Loading && _host.LoadFraction is { } f ? Math.Round(f * 100, 1) : null;
         IsLoaded = state is HostState.Ready or HostState.Generating;
         Error = state == HostState.Failed ? _host.LoadError : null;
         StateText = state switch
         {
-            HostState.NoModel => "No model",
-            HostState.Unloaded => "Not loaded",
-            HostState.Calibrating => "Measuring this PC…",
-            HostState.Loading => "Loading…",
-            HostState.Ready when _host.Pending > 0 => _host.Pending == 1 ? "Serving a request" : $"Serving, {_host.Pending - 1} waiting",
-            HostState.Ready => "Ready",
-            HostState.Generating => "Generating",
-            HostState.Failed => "Load failed",
+            HostState.NoModel => Loc.Get("Shell_NoModel"),
+            HostState.Unloaded => Loc.Get("Shell_StateNotLoaded"),
+            HostState.Calibrating => Loc.Get("Shell_StateCalibrating"),
+            HostState.Loading => Loc.Get("Shell_StateLoading"),
+            HostState.Ready when _host.Pending > 0 => _host.Pending == 1
+                ? Loc.Get("Shell_StateServingOne") : Loc.Format("Shell_StateServingMany", _host.Pending - 1),
+            HostState.Ready => Loc.Get("Shell_StateReady"),
+            HostState.Generating => Loc.Get("Shell_StateGenerating"),
+            HostState.Failed => Loc.Get("Shell_StateFailed"),
             _ => state.ToString(),
         };
         StatusDetail = state switch
         {
             HostState.Calibrating or HostState.Loading => _host.Status ?? "",
             HostState.Ready or HostState.Generating when _host.Loaded is { } l =>
-                $"{l.Placement} · {l.Memory} · ctx {l.ContextSize} · loaded in {l.LoadTime.TotalSeconds:F1} s",
+                Loc.Format("Shell_DetailLoaded", l.Placement, l.Memory, l.ContextSize, l.LoadTime.TotalSeconds),
             HostState.Failed => _host.LoadError ?? "",
-            HostState.NoModel => "Choose a model to start",
-            _ => "Loads when you send a message",
+            HostState.NoModel => Loc.Get("Shell_DetailNoModel"),
+            _ => Loc.Get("Shell_DetailUnloaded"),
         };
         State = state;
         LoadNowCommand.NotifyCanExecuteChanged();
@@ -277,7 +279,7 @@ public sealed partial class ShellViewModel : ObservableObject
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Error = $"Could not save the settings: {e.Message}";
+            Error = Loc.Format("Shell_SaveFailed", e.Message);
         }
     }
 }

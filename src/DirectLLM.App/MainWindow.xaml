@@ -46,7 +46,7 @@
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <Button x:Name="ServerNav" Tag="Server" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Server">
+                <Button x:Name="ServerNav" Tag="Server" Style="{StaticResource NavButton}" Click="Nav_Click" x:Uid="Main_ServerNav">
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -54,27 +54,27 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <FontIcon Glyph="&#xE968;" FontSize="14" />
-                        <TextBlock Grid.Column="1" Text="Server" />
+                        <TextBlock Grid.Column="1" x:Uid="Main_ServerNavText" />
                         <Ellipse Grid.Column="2" Width="9" Height="9" VerticalAlignment="Center" Fill="{x:Bind DotBrush(Dashboard.Dot), Mode=OneWay}"
                                  ToolTipService.ToolTip="{x:Bind Dashboard.ServerState, Mode=OneWay}" />
                     </Grid>
                 </Button>
-                <Button x:Name="AgentsNav" Grid.Row="1" Tag="Agents" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Agents">
+                <Button x:Name="AgentsNav" Grid.Row="1" Tag="Agents" Style="{StaticResource NavButton}" Click="Nav_Click" x:Uid="Main_AgentsNav">
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <FontIcon Glyph="&#xE756;" FontSize="14" />
-                        <TextBlock Text="Agents" />
+                        <TextBlock x:Uid="Main_AgentsNavText" />
                     </StackPanel>
                 </Button>
-                <Button x:Name="ChatNav" Grid.Row="2" Tag="Chat" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Chat">
+                <Button x:Name="ChatNav" Grid.Row="2" Tag="Chat" Style="{StaticResource NavButton}" Click="Nav_Click" x:Uid="Main_ChatNav">
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <FontIcon Glyph="&#xE8BD;" FontSize="14" />
-                        <TextBlock Text="Chat" />
+                        <TextBlock x:Uid="Main_ChatNavText" />
                     </StackPanel>
                 </Button>
-                <Button x:Name="ModelsNav" Grid.Row="3" Tag="Models" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Models">
+                <Button x:Name="ModelsNav" Grid.Row="3" Tag="Models" Style="{StaticResource NavButton}" Click="Nav_Click" x:Uid="Main_ModelsNav">
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <FontIcon Glyph="&#xE950;" FontSize="14" />
-                        <TextBlock Text="Models" />
+                        <TextBlock x:Uid="Main_ModelsNavText" />
                     </StackPanel>
                 </Button>
                 <Grid x:Name="ChatPane" Grid.Row="4" RowSpacing="4" Margin="0,10,0,0" Visibility="Collapsed">
@@ -83,15 +83,15 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="NewChat_Click"
-                            Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="New chat">
+                            Style="{StaticResource AccentButtonStyle}" x:Uid="Main_NewChat">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <FontIcon Glyph="&#xE710;" FontSize="14" />
-                            <TextBlock Text="New chat" />
+                            <TextBlock x:Uid="Main_NewChatText" />
                         </StackPanel>
                     </Button>
                     <ListView x:Name="SessionList" Grid.Row="1" Margin="-12,4,-12,0" ItemsSource="{x:Bind Sessions.Items}"
                               SelectionMode="Single" IsItemClickEnabled="True" ItemClick="SessionList_ItemClick"
-                              AutomationProperties.Name="Conversations">
+                              x:Uid="Main_SessionList">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="vm:SessionItemViewModel">
                                 <StackPanel Padding="0,2">
@@ -101,12 +101,12 @@
                                     <TextBlock Text="{x:Bind Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" Padding="0,4" />
                                     <StackPanel.ContextFlyout>
                                         <MenuFlyout>
-                                            <MenuFlyoutItem Text="Rename" Command="{x:Bind RenameCommand}">
+                                            <MenuFlyoutItem x:Uid="Main_SessionRename" Command="{x:Bind RenameCommand}">
                                                 <MenuFlyoutItem.Icon>
                                                     <FontIcon Glyph="&#xE8AC;" />
                                                 </MenuFlyoutItem.Icon>
                                             </MenuFlyoutItem>
-                                            <MenuFlyoutItem Text="Delete" Command="{x:Bind DeleteCommand}">
+                                            <MenuFlyoutItem x:Uid="Main_SessionDelete" Command="{x:Bind DeleteCommand}">
                                                 <MenuFlyoutItem.Icon>
                                                     <FontIcon Glyph="&#xE74D;" />
                                                 </MenuFlyoutItem.Icon>
@@ -118,10 +118,10 @@
                         </ListView.ItemTemplate>
                     </ListView>
                 </Grid>
-                <Button x:Name="SettingsNav" Grid.Row="5" Tag="Settings" Style="{StaticResource NavButton}" Click="Nav_Click" AutomationProperties.Name="Settings">
+                <Button x:Name="SettingsNav" Grid.Row="5" Tag="Settings" Style="{StaticResource NavButton}" Click="Nav_Click" x:Uid="Main_SettingsNav">
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <FontIcon Glyph="&#xE713;" FontSize="14" />
-                        <TextBlock Text="Settings" />
+                        <TextBlock x:Uid="Main_SettingsNavText" />
                     </StackPanel>
                 </Button>
             </Grid>
@@ -144,8 +144,8 @@
                         <ColumnDefinition Width="Auto" MaxWidth="420" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="PageTitle" Text="Server" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <DropDownButton x:Name="ModelButton" Grid.Column="1" AutomationProperties.Name="Model in use"
+                    <TextBlock x:Name="PageTitle" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <DropDownButton x:Name="ModelButton" Grid.Column="1" x:Uid="Main_ModelButton"
                                     ToolTipService.ToolTip="{x:Bind Shell.ModelName, Mode=OneWay}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE950;" FontSize="14" />
@@ -183,7 +183,7 @@
                                   Visibility="{x:Bind Shell.ShowsSpinner, Mode=OneWay}" />
                     <ProgressBar Width="90" VerticalAlignment="Center" Minimum="0" Maximum="100"
                                  Value="{x:Bind Shell.LoadPercentValue, Mode=OneWay}" Visibility="{x:Bind Shell.HasLoadPercent, Mode=OneWay}"
-                                 AutomationProperties.Name="Loading progress" />
+                                 x:Uid="Main_LoadProgress" />
                 </Grid>
                 <TextBlock Grid.Column="1" Text="{x:Bind Shell.StateText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
                            TextWrapping="NoWrap" VerticalAlignment="Center" />
@@ -192,7 +192,7 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                            VerticalAlignment="Center" ToolTipService.ToolTip="{x:Bind Shell.StatusDetail, Mode=OneWay}" />
                 <Button Grid.Column="3" Padding="6,0" Background="Transparent" BorderThickness="0" Visibility="{x:Bind Status.HasVram, Mode=OneWay}"
-                                 ToolTipService.ToolTip="Memory details" AutomationProperties.Name="Video memory">
+                                 x:Uid="Main_VramButton">
                     <TextBlock Text="{x:Bind Status.VramText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" />
                     <Button.Flyout>
                         <Flyout>

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.Hosting;
 
@@ -107,34 +108,36 @@ public sealed class TrayViewModel
 
     public void Rebuild()
     {
-        string model = _shell.HasModel ? $"{_shell.ModelName} ({_shell.StateText.ToLowerInvariant()})" : "No model";
+        string model = _shell.HasModel
+            ? Loc.Format("Tray_ModelState", _shell.ModelName, _shell.StateText.ToLowerInvariant()) : Loc.Get("Shell_NoModel");
         var items = new List<TrayItem>
         {
             new("DirectLLM - " + model, Enabled: false),
             new(_server.StatusText, Enabled: false),
             TrayItem.Separator,
-            new("Open DirectLLM", TrayAction.Open),
+            new(Loc.Get("Tray_Open"), TrayAction.Open),
         };
-        items.Add(_server.IsRunning ? new("Stop server", TrayAction.StopServer) : new("Start server", TrayAction.StartServer));
+        items.Add(_server.IsRunning
+            ? new(Loc.Get("Tray_StopServer"), TrayAction.StopServer) : new(Loc.Get("Tray_StartServer"), TrayAction.StartServer));
         if (_shell.IsLoaded)
         {
-            items.Add(new("Unload", TrayAction.Unload));
+            items.Add(new(Loc.Get("Tray_Unload"), TrayAction.Unload));
         }
         else if (_shell.HasModel)
         {
-            items.Add(new("Load now", TrayAction.LoadNow, Enabled: _shell.LoadNowCommand.CanExecute(null)));
+            items.Add(new(Loc.Get("Tray_LoadNow"), TrayAction.LoadNow, Enabled: _shell.LoadNowCommand.CanExecute(null)));
         }
-        items.Add(new("Copy endpoint URL", TrayAction.CopyEndpoint));
+        items.Add(new(Loc.Get("Tray_CopyEndpoint"), TrayAction.CopyEndpoint));
         if (_server.HasApiKey)
         {
-            items.Add(new("Copy API key", TrayAction.CopyApiKey));
+            items.Add(new(Loc.Get("Tray_CopyApiKey"), TrayAction.CopyApiKey));
         }
         items.Add(TrayItem.Separator);
         if (_agents?.TrayAgents is { Count: > 0 } agents)
         {
             foreach ((string id, string name, _) in agents)
             {
-                items.Add(new("Launch " + name, TrayAction.LaunchAgent, id));
+                items.Add(new(Loc.Format("Tray_Launch", name), TrayAction.LaunchAgent, id));
             }
             items.Add(TrayItem.Separator);
         }
@@ -142,11 +145,11 @@ public sealed class TrayViewModel
         {
             items.Add(new(c.Name, TrayAction.UseModel, c.Path, Checked: c.InUse));
         }
-        items.Add(new("More models…", TrayAction.MoreModels));
+        items.Add(new(Loc.Get("Tray_MoreModels"), TrayAction.MoreModels));
         items.Add(TrayItem.Separator);
-        items.Add(new(_startup.IsAvailable ? "Start at sign-in" : "Start at sign-in (installed app only)", TrayAction.StartAtSignIn,
+        items.Add(new(_startup.IsAvailable ? Loc.Get("Tray_StartAtSignIn") : Loc.Get("Tray_StartAtSignInInstalledOnly"), TrayAction.StartAtSignIn,
             Enabled: _startup.IsAvailable, Checked: _startAtSignIn));
-        items.Add(new("Quit DirectLLM", TrayAction.Quit));
+        items.Add(new(Loc.Get("Tray_Quit"), TrayAction.Quit));
         Menu = items;
         ToolTip = Trim($"DirectLLM - {model}\n{_server.StatusText}" +
             (_shell.Status.HasSpeed ? $"\n{_shell.Status.SpeedText}" : ""));

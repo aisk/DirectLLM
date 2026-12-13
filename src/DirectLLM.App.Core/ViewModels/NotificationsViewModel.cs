@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.Hosting;
 using DirectLLM.Models;
@@ -52,11 +53,11 @@ public sealed class NotificationsViewModel
         }
         if (_state is HostState.Ready or HostState.Generating)
         {
-            Show($"{_shell.ModelName} loaded", _shell.StatusDetail);
+            Show(Loc.Format("Notify_Loaded", _shell.ModelName), _shell.StatusDetail);
         }
         else if (_state == HostState.Failed)
         {
-            Show($"Could not load {_shell.ModelName}", _shell.Error ?? "The load failed.");
+            Show(Loc.Format("Notify_LoadFailed", _shell.ModelName), _shell.Error ?? Loc.Get("Notify_LoadFailedMessage"));
         }
     }
 
@@ -70,12 +71,12 @@ public sealed class NotificationsViewModel
         _serverRunning = _server.IsRunning;
         if (!was && _serverRunning)
         {
-            Show("DirectLLM server started", $"{_server.StatusText}. OpenAI-compatible endpoint: {_server.Endpoint}");
+            Show(Loc.Get("Notify_ServerStarted"), Loc.Format("Notify_ServerStartedMessage", _server.StatusText, _server.Endpoint));
         }
     }
 
     private void OnDownloadFinished(DownloadViewModel download) =>
-        Show($"{download.Name} is ready", $"Downloaded and verified, {Format.Bytes(download.Request.TotalBytes)}.");
+        Show(Loc.Format("Notify_DownloadReady", download.Name), Loc.Format("Notify_DownloadReadyMessage", Format.Bytes(download.Request.TotalBytes)));
 
     /// <summary>Shows a notification unless the window is in the foreground or the same one was just shown.</summary>
     public bool Show(string title, string message)

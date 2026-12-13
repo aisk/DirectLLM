@@ -29,72 +29,71 @@
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Padding="32,8,32,32" Spacing="6" MaxWidth="860" HorizontalAlignment="Stretch">
-            <TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
+            <TextBlock x:Uid="Settings_Title" Style="{StaticResource TitleTextBlockStyle}" />
 
             <!-- Model: applies at the next load. -->
-            <TextBlock Text="Model" Style="{StaticResource Group}" />
+            <TextBlock x:Uid="Settings_ModelGroup" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="10">
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Context size" Style="{StaticResource Label}" />
-                        <TextBox Text="{x:Bind Settings.Context, Mode=TwoWay}" Width="160" AutomationProperties.Name="Context size" />
-                        <TextBlock Text="auto, max, or a number of tokens (8192, 32K)" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_ContextLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_ContextBox" Text="{x:Bind Settings.Context, Mode=TwoWay}" Width="160" />
+                        <TextBlock x:Uid="Settings_ContextHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="VRAM limit" Style="{StaticResource Label}" />
-                        <TextBox Text="{x:Bind Settings.VramLimit, Mode=TwoWay}" Width="160" PlaceholderText="None" AutomationProperties.Name="VRAM limit" />
-                        <TextBlock Text="the most video memory a model may use (8G)" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_VramLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_VramBox" Text="{x:Bind Settings.VramLimit, Mode=TwoWay}" Width="160" />
+                        <TextBlock x:Uid="Settings_VramHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="RAM limit" Style="{StaticResource Label}" />
-                        <TextBox Text="{x:Bind Settings.RamLimit, Mode=TwoWay}" Width="160" PlaceholderText="None" AutomationProperties.Name="RAM limit" />
-                        <TextBlock Text="the most RAM a model may count on (16G)" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_RamLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_RamBox" Text="{x:Bind Settings.RamLimit, Mode=TwoWay}" Width="160" />
+                        <TextBlock x:Uid="Settings_RamHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Device" Style="{StaticResource Label}" />
-                        <TextBox Text="{x:Bind Settings.Device, Mode=TwoWay}" Width="160" AutomationProperties.Name="Device" />
-                        <TextBlock Text="auto, cpu, gpu, or gpu:N for adapter N" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_DeviceLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_DeviceBox" Text="{x:Bind Settings.Device, Mode=TwoWay}" Width="160" />
+                        <TextBlock x:Uid="Settings_DeviceHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="CPU threads" Style="{StaticResource Label}" />
-                        <TextBox Text="{x:Bind Settings.Threads, Mode=TwoWay}" Width="160" PlaceholderText="Physical cores" AutomationProperties.Name="CPU threads" />
-                        <TextBlock Text="threads for the layers on the CPU" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_ThreadsLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_ThreadsBox" Text="{x:Bind Settings.Threads, Mode=TwoWay}" Width="160" />
+                        <TextBlock x:Uid="Settings_ThreadsHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Speculative decoding" Style="{StaticResource Label}" />
-                        <ComboBox ItemsSource="{x:Bind Settings.SpeculativeModes}" SelectedItem="{x:Bind Settings.Speculative, Mode=TwoWay}" Width="160"
-                                  AutomationProperties.Name="Speculative decoding" />
-                        <TextBlock Text="draft with the model's multi-token-prediction layer (auto: while it is faster)" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_SpeculativeLabel" Style="{StaticResource Label}" />
+                        <ComboBox x:Uid="Settings_SpeculativeBox" ItemsSource="{x:Bind Settings.SpeculativeModes}" SelectedItem="{x:Bind Settings.Speculative, Mode=TwoWay}" Width="160" />
+                        <TextBlock x:Uid="Settings_SpeculativeHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="LoRA adapter" Style="{StaticResource Label}" />
+                        <TextBlock x:Uid="Settings_LoraLabel" Style="{StaticResource Label}" />
                         <TextBlock Text="{x:Bind Settings.LoraText, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="240"
                                    ToolTipService.ToolTip="{x:Bind Settings.LoraPath, Mode=OneWay}" />
-                        <Button Content="Choose…" Command="{x:Bind Settings.ChooseLoraCommand}" />
-                        <Button Content="Clear" Command="{x:Bind Settings.ClearLoraCommand}" Visibility="{x:Bind Settings.HasLora, Mode=OneWay}" />
-                        <TextBlock Text="Scale" VerticalAlignment="Center" />
-                        <TextBox Text="{x:Bind Settings.LoraScale, Mode=TwoWay}" Width="70" AutomationProperties.Name="LoRA scale" />
-                        <TextBlock Text="a GGUF adapter for this model, applied at the scale (as --lora-scaled)" Style="{StaticResource Hint}" />
+                        <Button x:Uid="Settings_LoraChoose" Command="{x:Bind Settings.ChooseLoraCommand}" />
+                        <Button x:Uid="Settings_LoraClear" Command="{x:Bind Settings.ClearLoraCommand}" Visibility="{x:Bind Settings.HasLora, Mode=OneWay}" />
+                        <TextBlock x:Uid="Settings_LoraScaleLabel" VerticalAlignment="Center" />
+                        <TextBox x:Uid="Settings_LoraScaleBox" Text="{x:Bind Settings.LoraScale, Mode=TwoWay}" Width="70" />
+                        <TextBlock x:Uid="Settings_LoraHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Debug keys" Style="{StaticResource Label}" />
-                        <TextBox Text="{x:Bind Settings.DebugKeys, Mode=TwoWay}" Width="160" PlaceholderText="None" AutomationProperties.Name="Debug keys" />
-                        <TextBlock Text="key=value, separated by commas (dllm dev keys lists them)" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_DebugLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_DebugBox" Text="{x:Bind Settings.DebugKeys, Mode=TwoWay}" Width="160" />
+                        <TextBlock x:Uid="Settings_DebugHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
-                    <TextBlock Text="These apply when the model loads, as dllm's flags of the same names do." Style="{StaticResource Hint}" />
+                    <TextBlock x:Uid="Settings_ModelNote" Style="{StaticResource Hint}" />
                 </StackPanel>
             </Border>
 
             <!-- Models: folders, Hugging Face, calibration. -->
-            <TextBlock Text="Models" Style="{StaticResource Group}" />
+            <TextBlock x:Uid="Settings_ModelsGroup" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="10">
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Download folder" Style="{StaticResource Label}" />
+                        <TextBlock x:Uid="Settings_DownloadFolderLabel" Style="{StaticResource Label}" />
                         <TextBlock Text="{x:Bind Settings.DownloadFolder, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="340"
                                    ToolTipService.ToolTip="{x:Bind Settings.DownloadFolder, Mode=OneWay}" />
-                        <Button Content="Change…" Command="{x:Bind Settings.ChangeDownloadFolderCommand}" />
-                        <Button Content="Open" Command="{x:Bind Settings.OpenDownloadFolderCommand}" />
+                        <Button x:Uid="Settings_DownloadFolderChange" Command="{x:Bind Settings.ChangeDownloadFolderCommand}" />
+                        <Button x:Uid="Settings_DownloadFolderOpen" Command="{x:Bind Settings.OpenDownloadFolderCommand}" />
                     </controls:WrapPanel>
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
@@ -102,8 +101,8 @@
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Text="Model folders" />
-                            <TextBlock Text="Folders with models you already have" Style="{StaticResource Hint}" />
+                            <TextBlock x:Uid="Settings_ModelFoldersLabel" />
+                            <TextBlock x:Uid="Settings_ModelFoldersHint" Style="{StaticResource Hint}" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Spacing="4">
                             <ItemsControl ItemsSource="{x:Bind Settings.ModelFolders}">
@@ -117,8 +116,7 @@
                                             </Grid.ColumnDefinitions>
                                             <FontIcon Glyph="&#xE8B7;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             <TextBlock Grid.Column="1" Text="{x:Bind}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                            <Button Grid.Column="2" Click="RemoveFolder_Click" Tag="{x:Bind}" ToolTipService.ToolTip="Remove from the list"
-                                                    AutomationProperties.Name="Remove folder" Padding="6,4">
+                                            <Button x:Uid="Settings_RemoveFolder" Grid.Column="2" Click="RemoveFolder_Click" Tag="{x:Bind}" Padding="6,4">
                                                 <FontIcon Glyph="&#xE711;" FontSize="12" />
                                             </Button>
                                         </Grid>
@@ -128,62 +126,56 @@
                             <Button Command="{x:Bind Settings.AddModelFolderCommand}">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE710;" FontSize="12" />
-                                    <TextBlock Text="Add a folder…" />
+                                    <TextBlock x:Uid="Settings_AddFolder" />
                                 </StackPanel>
                             </Button>
                         </StackPanel>
                     </Grid>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Hugging Face endpoint" Style="{StaticResource Label}" />
-                        <TextBox Text="{x:Bind Settings.HuggingFaceEndpoint, Mode=TwoWay}" Width="300" PlaceholderText="https://huggingface.co"
-                                 AutomationProperties.Name="Hugging Face endpoint" />
-                        <TextBlock Text="a mirror URL, if you need one" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_EndpointLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_EndpointBox" Text="{x:Bind Settings.HuggingFaceEndpoint, Mode=TwoWay}" Width="300" PlaceholderText="https://huggingface.co" />
+                        <TextBlock x:Uid="Settings_EndpointHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Access token" Style="{StaticResource Label}" />
+                        <TextBlock x:Uid="Settings_TokenLabel" Style="{StaticResource Label}" />
                         <TextBlock Text="{x:Bind Settings.TokenText, Mode=OneWay}" VerticalAlignment="Center" />
-                        <Button Content="Set…" Command="{x:Bind Settings.SetTokenCommand}" />
-                        <Button Content="Clear" Command="{x:Bind Settings.ClearTokenCommand}" />
+                        <Button x:Uid="Settings_TokenSetButton" Command="{x:Bind Settings.SetTokenCommand}" />
+                        <Button x:Uid="Settings_TokenClear" Command="{x:Bind Settings.ClearTokenCommand}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Calibration" Style="{StaticResource Label}" />
-                        <Button Content="Calibrate this PC" Command="{x:Bind Settings.CalibrateCommand}" />
+                        <TextBlock x:Uid="Settings_CalibrationLabel" Style="{StaticResource Label}" />
+                        <Button x:Uid="Settings_CalibrateButton" Command="{x:Bind Settings.CalibrateCommand}" />
                         <ProgressRing Width="16" Height="16" IsActive="{x:Bind Settings.IsCalibrating, Mode=OneWay}"
                                       Visibility="{x:Bind Settings.IsCalibrating, Mode=OneWay}" />
-                        <TextBlock Text="measures the GPU and CPU for the speed estimates" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_CalibrationHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                 </StackPanel>
             </Border>
 
             <!-- Chat: the built-in tools of the app's own chat (agents bring their own). -->
-            <TextBlock Text="Chat" Style="{StaticResource Group}" />
+            <TextBlock x:Uid="Settings_ChatGroup" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="6">
-                    <CheckBox Content="Allow tools: the model may read the clock and use a calculator while it answers"
-                              IsChecked="{x:Bind Settings.AllowTools, Mode=TwoWay}" />
-                    <CheckBox Content="Web fetch: the model may also read web pages (public sites only)" Margin="28,0,0,0"
+                    <CheckBox x:Uid="Settings_AllowTools" IsChecked="{x:Bind Settings.AllowTools, Mode=TwoWay}" />
+                    <CheckBox x:Uid="Settings_AllowWebFetch" Margin="28,0,0,0"
                               IsChecked="{x:Bind Settings.AllowWebFetch, Mode=TwoWay}" IsEnabled="{x:Bind Settings.AllowTools, Mode=OneWay}" />
-                    <TextBlock Text="For the chat on the Chat page only. Only with models whose chat template takes tool calls. Each call shows in the answer."
-                               Style="{StaticResource Hint}" />
+                    <TextBlock x:Uid="Settings_ToolsHint" Style="{StaticResource Hint}" />
                 </StackPanel>
             </Border>
 
             <!-- Startup. -->
-            <TextBlock Text="Startup" Style="{StaticResource Group}" />
+            <TextBlock x:Uid="Settings_StartupGroup" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="6">
-                    <CheckBox Content="Start DirectLLM when I sign in (tray only, server on, nothing loaded)"
+                    <CheckBox x:Uid="Settings_StartAtSignIn"
                               IsChecked="{x:Bind Settings.StartAtSignIn, Mode=TwoWay}" IsEnabled="{x:Bind Settings.CanStartAtSignIn}" />
                     <TextBlock Text="{x:Bind Settings.StartupNote, Mode=OneWay}" Style="{StaticResource Hint}" Margin="28,0,0,0" />
-                    <CheckBox Content="Keep running in the tray when the window is closed (while the server is on or a download runs)"
-                              IsChecked="{x:Bind Settings.KeepInTray, Mode=TwoWay}" />
-                    <CheckBox Content="Load the model when the server starts (otherwise the first request loads it)"
-                              IsChecked="{x:Bind Settings.LoadOnServerStart, Mode=TwoWay}" />
+                    <CheckBox x:Uid="Settings_KeepInTray" IsChecked="{x:Bind Settings.KeepInTray, Mode=TwoWay}" />
+                    <CheckBox x:Uid="Settings_LoadOnServerStart" IsChecked="{x:Bind Settings.LoadOnServerStart, Mode=TwoWay}" />
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <CheckBox Content="Unload the model after" IsChecked="{x:Bind Settings.IdleUnload, Mode=TwoWay}" />
-                        <TextBox Text="{x:Bind Settings.IdleMinutes, Mode=TwoWay}" Width="70" IsEnabled="{x:Bind Settings.IdleUnload, Mode=OneWay}"
-                                 AutomationProperties.Name="Idle minutes" />
-                        <TextBlock Text="idle minutes (applies with Save); frees the memory, the next request loads it again" Style="{StaticResource Hint}" />
+                        <CheckBox x:Uid="Settings_IdleUnload" IsChecked="{x:Bind Settings.IdleUnload, Mode=TwoWay}" />
+                        <TextBox x:Uid="Settings_IdleMinutesBox" Text="{x:Bind Settings.IdleMinutes, Mode=TwoWay}" Width="70" IsEnabled="{x:Bind Settings.IdleUnload, Mode=OneWay}" />
+                        <TextBlock x:Uid="Settings_IdleHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                 </StackPanel>
             </Border>
@@ -200,45 +192,44 @@
             </Border>
 
             <!-- Agents: removing what the app wrote, before an uninstall. -->
-            <TextBlock Text="Agents" Style="{StaticResource Group}" />
+            <TextBlock x:Uid="Settings_AgentsGroup" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                    <Button Content="Remove all agent configurations" Command="{x:Bind Settings.RemoveAllAgentConfigsCommand}" />
-                    <TextBlock Text="removes DirectLLM's entries from agents' configuration files; do this before uninstalling" Style="{StaticResource Hint}" />
+                    <Button x:Uid="Settings_RemoveAgentConfigs" Command="{x:Bind Settings.RemoveAllAgentConfigsCommand}" />
+                    <TextBlock x:Uid="Settings_RemoveAgentConfigsHint" Style="{StaticResource Hint}" />
                 </controls:WrapPanel>
             </Border>
 
             <InfoBar Severity="Error" IsOpen="{x:Bind Settings.HasError, Mode=OneWay}" IsClosable="False" Message="{x:Bind Settings.Error, Mode=OneWay}" Margin="0,12,0,0" />
             <InfoBar Severity="Success" IsOpen="{x:Bind Settings.HasMessage, Mode=OneWay}" IsClosable="False" Message="{x:Bind Settings.Message, Mode=OneWay}">
                 <InfoBar.ActionButton>
-                    <Button Content="Reload the model now" Command="{x:Bind Settings.ReloadCommand}" Visibility="{x:Bind Settings.CanReload, Mode=OneWay}" />
+                    <Button x:Uid="Settings_ReloadNow" Command="{x:Bind Settings.ReloadCommand}" Visibility="{x:Bind Settings.CanReload, Mode=OneWay}" />
                 </InfoBar.ActionButton>
             </InfoBar>
             <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,12,0,0">
-                <Button Content="Save" Command="{x:Bind Settings.SaveCommand}" Style="{StaticResource AccentButtonStyle}" MinWidth="100" />
-                <Button Content="Cancel" Click="Cancel_Click" MinWidth="100" />
+                <Button x:Uid="Settings_Save" Command="{x:Bind Settings.SaveCommand}" Style="{StaticResource AccentButtonStyle}" MinWidth="100" />
+                <Button x:Uid="Settings_Cancel" Click="Cancel_Click" MinWidth="100" />
             </StackPanel>
 
             <!-- About: the version, the license, the notices, privacy and the local logs (nothing is sent anywhere). -->
-            <TextBlock x:Name="AboutGroup" Text="About" Style="{StaticResource Group}" />
+            <TextBlock x:Name="AboutGroup" x:Uid="Settings_AboutGroup" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="8">
                     <TextBlock Text="{x:Bind Settings.VersionText}" Style="{StaticResource BodyStrongTextBlockStyle}" IsTextSelectionEnabled="True" />
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="License" Style="{StaticResource Label}" />
+                        <TextBlock x:Uid="Settings_LicenseLabel" Style="{StaticResource Label}" />
                         <TextBlock Text="{x:Bind Settings.LicenseText}" VerticalAlignment="Center" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Third-party software" Style="{StaticResource Label}" />
-                        <HyperlinkButton Content="Third-party notices" Command="{x:Bind Settings.OpenNoticesCommand}" Padding="0" />
+                        <TextBlock x:Uid="Settings_ThirdPartyLabel" Style="{StaticResource Label}" />
+                        <HyperlinkButton x:Uid="Settings_ThirdPartyNotices" Command="{x:Bind Settings.OpenNoticesCommand}" Padding="0" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Logs" Style="{StaticResource Label}" />
-                        <Button Content="Open logs folder" Command="{x:Bind Settings.OpenLogFolderCommand}" IsEnabled="{x:Bind Settings.HasLogFolder}" />
-                        <TextBlock Text="Errors, model loads and crash records, kept on this PC." Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_LogsLabel" Style="{StaticResource Label}" />
+                        <Button x:Uid="Settings_OpenLogs" Command="{x:Bind Settings.OpenLogFolderCommand}" IsEnabled="{x:Bind Settings.HasLogFolder}" />
+                        <TextBlock x:Uid="Settings_LogsHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
-                    <TextBlock Text="DirectLLM runs models on this PC. Conversations, settings and logs stay on this computer; there is no telemetry, and the only outbound requests are model downloads and, while the web fetch tool is on, the pages the model reads."
-                               Style="{StaticResource Hint}" />
+                    <TextBlock x:Uid="Settings_Privacy" Style="{StaticResource Hint}" />
                 </StackPanel>
             </Border>
         </StackPanel>

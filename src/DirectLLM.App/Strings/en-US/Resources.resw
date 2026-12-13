@@ -16,6 +16,347 @@
     <value>Runs language models on this PC.</value>
     <comment>The MSIX package&apos;s description (Package.appxmanifest).</comment>
   </data>
+  <data name="App_TrayNoticeMessage" xml:space="preserve">
+    <value>The server keeps listening. Quit from the tray icon&apos;s menu.</value>
+  </data>
+  <data name="App_TrayNoticeTitle" xml:space="preserve">
+    <value>DirectLLM is still running in the tray</value>
+    <comment>Notification the first time closing the window hides it to the tray.</comment>
+  </data>
+  <data name="Dialog_AddModelTitle" xml:space="preserve">
+    <value>Add from Hugging Face</value>
+  </data>
+  <data name="Dialog_AllModelsTitle" xml:space="preserve">
+    <value>All models</value>
+  </data>
+  <data name="Dialog_Cancel" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="Dialog_Close" xml:space="preserve">
+    <value>Close</value>
+  </data>
+  <data name="Dialog_ConfigApply" xml:space="preserve">
+    <value>Apply</value>
+  </data>
+  <data name="Dialog_ConfigApplyTitle" xml:space="preserve">
+    <value>Configure {0} for DirectLLM?</value>
+    <comment>{0}: the agent&apos;s name.</comment>
+  </data>
+  <data name="Dialog_ConfigRestoreBackup" xml:space="preserve">
+    <value>Restore the backup</value>
+  </data>
+  <data name="Dialog_ConfigRevert" xml:space="preserve">
+    <value>Revert</value>
+  </data>
+  <data name="Dialog_ConfigRevertTitle" xml:space="preserve">
+    <value>Remove DirectLLM from {0}&apos;s configuration?</value>
+    <comment>{0}: the agent&apos;s name.</comment>
+  </data>
+  <data name="Dialog_ConfigShowSnippet" xml:space="preserve">
+    <value>Show the snippet</value>
+  </data>
+  <data name="Dialog_Copied" xml:space="preserve">
+    <value>Copied</value>
+  </data>
+  <data name="Dialog_Copy" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="Dialog_OK" xml:space="preserve">
+    <value>OK</value>
+  </data>
+  <data name="Main_AgentsNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Agents</value>
+  </data>
+  <data name="Main_AgentsNavText.Text" xml:space="preserve">
+    <value>Agents</value>
+  </data>
+  <data name="Main_ChatNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Chat</value>
+  </data>
+  <data name="Main_ChatNavText.Text" xml:space="preserve">
+    <value>Chat</value>
+  </data>
+  <data name="Main_LoadProgress.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Loading progress</value>
+  </data>
+  <data name="Main_MenuLoadNow" xml:space="preserve">
+    <value>Load now</value>
+  </data>
+  <data name="Main_MenuOpenGguf" xml:space="preserve">
+    <value>Open a GGUF…</value>
+  </data>
+  <data name="Main_MenuUnload" xml:space="preserve">
+    <value>Unload</value>
+  </data>
+  <data name="Main_ModelButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Model in use</value>
+  </data>
+  <data name="Main_ModelsNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Models</value>
+  </data>
+  <data name="Main_ModelsNavText.Text" xml:space="preserve">
+    <value>Models</value>
+  </data>
+  <data name="Main_NewChat.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>New chat</value>
+  </data>
+  <data name="Main_NewChatText.Text" xml:space="preserve">
+    <value>New chat</value>
+  </data>
+  <data name="Main_OpenLinkButton" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="Main_OpenLinkTitle" xml:space="preserve">
+    <value>Open this link?</value>
+  </data>
+  <data name="Main_PageAgents" xml:space="preserve">
+    <value>Agents</value>
+  </data>
+  <data name="Main_PageChat" xml:space="preserve">
+    <value>Chat</value>
+  </data>
+  <data name="Main_PageModels" xml:space="preserve">
+    <value>Models</value>
+  </data>
+  <data name="Main_PageServer" xml:space="preserve">
+    <value>Server</value>
+    <comment>The page title in the window&apos;s header.</comment>
+  </data>
+  <data name="Main_PageSettings" xml:space="preserve">
+    <value>Settings</value>
+  </data>
+  <data name="Main_ServerNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Server</value>
+  </data>
+  <data name="Main_ServerNavText.Text" xml:space="preserve">
+    <value>Server</value>
+  </data>
+  <data name="Main_SessionDelete.Text" xml:space="preserve">
+    <value>Delete</value>
+  </data>
+  <data name="Main_SessionList.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Conversations</value>
+  </data>
+  <data name="Main_SessionRename.Text" xml:space="preserve">
+    <value>Rename</value>
+  </data>
+  <data name="Main_SettingsNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Settings</value>
+  </data>
+  <data name="Main_SettingsNavText.Text" xml:space="preserve">
+    <value>Settings</value>
+  </data>
+  <data name="Main_VramButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Video memory</value>
+  </data>
+  <data name="Main_VramButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Memory details</value>
+  </data>
+  <data name="Notify_DownloadReady" xml:space="preserve">
+    <value>{0} is ready</value>
+    <comment>{0}: the model&apos;s name.</comment>
+  </data>
+  <data name="Notify_DownloadReadyMessage" xml:space="preserve">
+    <value>Downloaded and verified, {0}.</value>
+    <comment>{0}: the download&apos;s size.</comment>
+  </data>
+  <data name="Notify_LoadFailed" xml:space="preserve">
+    <value>Could not load {0}</value>
+  </data>
+  <data name="Notify_LoadFailedMessage" xml:space="preserve">
+    <value>The load failed.</value>
+  </data>
+  <data name="Notify_Loaded" xml:space="preserve">
+    <value>{0} loaded</value>
+    <comment>{0}: the model&apos;s name.</comment>
+  </data>
+  <data name="Notify_ServerStarted" xml:space="preserve">
+    <value>DirectLLM server started</value>
+  </data>
+  <data name="Notify_ServerStartedMessage" xml:space="preserve">
+    <value>{0}. OpenAI-compatible endpoint: {1}</value>
+    <comment>{0}: the server&apos;s status line, {1}: the endpoint URL.</comment>
+  </data>
+  <data name="Plan_CannotUse" xml:space="preserve">
+    <value>This model cannot be used: {0}</value>
+    <comment>{0}: the engine&apos;s reason (English).</comment>
+  </data>
+  <data name="Plan_ContextTokens" xml:space="preserve">
+    <value>{0} tokens</value>
+  </data>
+  <data name="Plan_FileNotFound" xml:space="preserve">
+    <value>The file was not found.</value>
+  </data>
+  <data name="Plan_LabelContext" xml:space="preserve">
+    <value>Context</value>
+  </data>
+  <data name="Plan_LabelDevice" xml:space="preserve">
+    <value>Device</value>
+  </data>
+  <data name="Plan_LabelModel" xml:space="preserve">
+    <value>Model</value>
+  </data>
+  <data name="Plan_LabelPlacement" xml:space="preserve">
+    <value>Placement</value>
+    <comment>Where the model&apos;s layers run (GPU, CPU or both).</comment>
+  </data>
+  <data name="Plan_LabelSpeed" xml:space="preserve">
+    <value>Speed</value>
+  </data>
+  <data name="Plan_LargerThanFreeRam" xml:space="preserve">
+    <value>The file is larger than free RAM: cold parts are read from the SSD on demand.</value>
+  </data>
+  <data name="Plan_LoadNow" xml:space="preserve">
+    <value>Load now</value>
+  </data>
+  <data name="Plan_NotCalibrated" xml:space="preserve">
+    <value>This PC is not calibrated yet: the speed is a rough estimate.</value>
+  </data>
+  <data name="Plan_Title" xml:space="preserve">
+    <value>Use {0}?</value>
+    <comment>{0}: the model&apos;s name.</comment>
+  </data>
+  <data name="Plan_Use" xml:space="preserve">
+    <value>Use</value>
+  </data>
+  <data name="Settings_AboutGroup.Text" xml:space="preserve">
+    <value>About</value>
+  </data>
+  <data name="Settings_AddFolder.Text" xml:space="preserve">
+    <value>Add a folder…</value>
+  </data>
+  <data name="Settings_AgentsGroup.Text" xml:space="preserve">
+    <value>Agents</value>
+  </data>
+  <data name="Settings_AllowTools.Content" xml:space="preserve">
+    <value>Allow tools: the model may read the clock and use a calculator while it answers</value>
+  </data>
+  <data name="Settings_AllowWebFetch.Content" xml:space="preserve">
+    <value>Web fetch: the model may also read web pages (public sites only)</value>
+  </data>
+  <data name="Settings_CalibrateButton.Content" xml:space="preserve">
+    <value>Calibrate this PC</value>
+  </data>
+  <data name="Settings_Calibrated" xml:space="preserve">
+    <value>This PC is calibrated.</value>
+  </data>
+  <data name="Settings_CalibratedAlready" xml:space="preserve">
+    <value>This PC is calibrated already (`dllm calibrate` measures again).</value>
+  </data>
+  <data name="Settings_Calibrating" xml:space="preserve">
+    <value>Measuring this PC…</value>
+  </data>
+  <data name="Settings_CalibrationFailed" xml:space="preserve">
+    <value>Calibration failed: {0}</value>
+  </data>
+  <data name="Settings_CalibrationHint.Text" xml:space="preserve">
+    <value>measures the GPU and CPU for the speed estimates</value>
+  </data>
+  <data name="Settings_CalibrationLabel.Text" xml:space="preserve">
+    <value>Calibration</value>
+  </data>
+  <data name="Settings_Cancel.Content" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="Settings_ChatGroup.Text" xml:space="preserve">
+    <value>Chat</value>
+  </data>
+  <data name="Settings_ContextBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Context size</value>
+  </data>
+  <data name="Settings_ContextHint.Text" xml:space="preserve">
+    <value>auto, max, or a number of tokens (8192, 32K)</value>
+  </data>
+  <data name="Settings_ContextLabel.Text" xml:space="preserve">
+    <value>Context size</value>
+  </data>
+  <data name="Settings_DebugBox.PlaceholderText" xml:space="preserve">
+    <value>None</value>
+  </data>
+  <data name="Settings_DebugBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Debug keys</value>
+  </data>
+  <data name="Settings_DebugHint.Text" xml:space="preserve">
+    <value>key=value, separated by commas (dllm dev keys lists them)</value>
+  </data>
+  <data name="Settings_DebugLabel.Text" xml:space="preserve">
+    <value>Debug keys</value>
+  </data>
+  <data name="Settings_DeviceBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Device</value>
+  </data>
+  <data name="Settings_DeviceHint.Text" xml:space="preserve">
+    <value>auto, cpu, gpu, or gpu:N for adapter N</value>
+  </data>
+  <data name="Settings_DeviceLabel.Text" xml:space="preserve">
+    <value>Device</value>
+  </data>
+  <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
+    <value>Change…</value>
+  </data>
+  <data name="Settings_DownloadFolderLabel.Text" xml:space="preserve">
+    <value>Download folder</value>
+  </data>
+  <data name="Settings_DownloadFolderOpen.Content" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="Settings_EndpointBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Hugging Face endpoint</value>
+  </data>
+  <data name="Settings_EndpointHint.Text" xml:space="preserve">
+    <value>a mirror URL, if you need one</value>
+  </data>
+  <data name="Settings_EndpointLabel.Text" xml:space="preserve">
+    <value>Hugging Face endpoint</value>
+  </data>
+  <data name="Settings_ErrorContext" xml:space="preserve">
+    <value>Context: auto, max, or a number of tokens such as 8192 or 32K.</value>
+  </data>
+  <data name="Settings_ErrorDebugKeys" xml:space="preserve">
+    <value>Debug keys: {0}.</value>
+    <comment>{0}: the parser&apos;s reason (English).</comment>
+  </data>
+  <data name="Settings_ErrorDevice" xml:space="preserve">
+    <value>Device: auto, cpu, gpu, or gpu:N for adapter N.</value>
+  </data>
+  <data name="Settings_ErrorEndpoint" xml:space="preserve">
+    <value>Hugging Face endpoint: empty for the default, or a URL such as https://huggingface.co.</value>
+  </data>
+  <data name="Settings_ErrorIdleMinutes" xml:space="preserve">
+    <value>Idle minutes: a number from 1 to 1440.</value>
+  </data>
+  <data name="Settings_ErrorLora" xml:space="preserve">
+    <value>LoRA adapter: {0}.</value>
+  </data>
+  <data name="Settings_ErrorLoraScale" xml:space="preserve">
+    <value>LoRA scale: a number such as 1 or 0.5.</value>
+  </data>
+  <data name="Settings_ErrorRamLimit" xml:space="preserve">
+    <value>RAM limit: empty for none, or a size such as 16G.</value>
+  </data>
+  <data name="Settings_ErrorSpeculative" xml:space="preserve">
+    <value>Speculative decoding: auto, on or off.</value>
+  </data>
+  <data name="Settings_ErrorThreads" xml:space="preserve">
+    <value>CPU threads: empty for the physical cores, or a number such as 8.</value>
+  </data>
+  <data name="Settings_ErrorVramLimit" xml:space="preserve">
+    <value>VRAM limit: empty for none, or a size such as 8G.</value>
+  </data>
+  <data name="Settings_IdleHint.Text" xml:space="preserve">
+    <value>idle minutes (applies with Save); frees the memory, the next request loads it again</value>
+    <comment>Follows Settings_IdleUnload and the minutes box.</comment>
+  </data>
+  <data name="Settings_IdleMinutesBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Idle minutes</value>
+  </data>
+  <data name="Settings_IdleUnload.Content" xml:space="preserve">
+    <value>Unload the model after</value>
+    <comment>Followed by a box with the minutes and Settings_IdleHint: &apos;[x] Unload the model after [30] idle minutes ...&apos;.</comment>
+  </data>
+  <data name="Settings_KeepInTray.Content" xml:space="preserve">
+    <value>Keep running in the tray when the window is closed (while the server is on or a download runs)</value>
+  </data>
   <data name="Settings_LanguageBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>Display language</value>
   </data>
@@ -31,5 +372,342 @@
   <data name="Settings_LanguageSystem" xml:space="preserve">
     <value>System default</value>
     <comment>The first choice of Settings &gt; Language: follow the Windows display language.</comment>
+  </data>
+  <data name="Settings_LicenseLabel.Text" xml:space="preserve">
+    <value>License</value>
+  </data>
+  <data name="Settings_LoadOnServerStart.Content" xml:space="preserve">
+    <value>Load the model when the server starts (otherwise the first request loads it)</value>
+  </data>
+  <data name="Settings_LogsHint.Text" xml:space="preserve">
+    <value>Errors, model loads and crash records, kept on this PC.</value>
+  </data>
+  <data name="Settings_LogsLabel.Text" xml:space="preserve">
+    <value>Logs</value>
+  </data>
+  <data name="Settings_LoraChoose.Content" xml:space="preserve">
+    <value>Choose…</value>
+  </data>
+  <data name="Settings_LoraClear.Content" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="Settings_LoraHint.Text" xml:space="preserve">
+    <value>a GGUF adapter for this model, applied at the scale (as --lora-scaled)</value>
+  </data>
+  <data name="Settings_LoraLabel.Text" xml:space="preserve">
+    <value>LoRA adapter</value>
+  </data>
+  <data name="Settings_LoraNone" xml:space="preserve">
+    <value>None</value>
+  </data>
+  <data name="Settings_LoraScaleBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>LoRA scale</value>
+  </data>
+  <data name="Settings_LoraScaleLabel.Text" xml:space="preserve">
+    <value>Scale</value>
+  </data>
+  <data name="Settings_ModelFoldersHint.Text" xml:space="preserve">
+    <value>Folders with models you already have</value>
+  </data>
+  <data name="Settings_ModelFoldersLabel.Text" xml:space="preserve">
+    <value>Model folders</value>
+  </data>
+  <data name="Settings_ModelGroup.Text" xml:space="preserve">
+    <value>Model</value>
+  </data>
+  <data name="Settings_ModelNote.Text" xml:space="preserve">
+    <value>These apply when the model loads, as dllm&apos;s flags of the same names do.</value>
+  </data>
+  <data name="Settings_ModelsGroup.Text" xml:space="preserve">
+    <value>Models</value>
+  </data>
+  <data name="Settings_OpenLogs.Content" xml:space="preserve">
+    <value>Open logs folder</value>
+  </data>
+  <data name="Settings_Privacy.Text" xml:space="preserve">
+    <value>DirectLLM runs models on this PC. Conversations, settings and logs stay on this computer; there is no telemetry, and the only outbound requests are model downloads and, while the web fetch tool is on, the pages the model reads.</value>
+  </data>
+  <data name="Settings_RamBox.PlaceholderText" xml:space="preserve">
+    <value>None</value>
+  </data>
+  <data name="Settings_RamBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>RAM limit</value>
+  </data>
+  <data name="Settings_RamHint.Text" xml:space="preserve">
+    <value>the most RAM a model may count on (16G)</value>
+  </data>
+  <data name="Settings_RamLabel.Text" xml:space="preserve">
+    <value>RAM limit</value>
+  </data>
+  <data name="Settings_ReloadFailed" xml:space="preserve">
+    <value>The model did not load: {0}</value>
+  </data>
+  <data name="Settings_ReloadNow.Content" xml:space="preserve">
+    <value>Reload the model now</value>
+  </data>
+  <data name="Settings_Reloaded" xml:space="preserve">
+    <value>Reloaded with the new settings.</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigs.Content" xml:space="preserve">
+    <value>Remove all agent configurations</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigsButton" xml:space="preserve">
+    <value>Remove all</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigsHint.Text" xml:space="preserve">
+    <value>removes DirectLLM&apos;s entries from agents&apos; configuration files; do this before uninstalling</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigsMessage" xml:space="preserve">
+    <value>DirectLLM removes the entries it wrote to agents&apos; configuration files. Everything else in those files stays.</value>
+  </data>
+  <data name="Settings_RemoveAgentConfigsTitle" xml:space="preserve">
+    <value>Remove all agent configurations?</value>
+  </data>
+  <data name="Settings_RemoveFolder.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Remove folder</value>
+  </data>
+  <data name="Settings_RemoveFolder.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Remove from the list</value>
+  </data>
+  <data name="Settings_Save.Content" xml:space="preserve">
+    <value>Save</value>
+  </data>
+  <data name="Settings_Saved" xml:space="preserve">
+    <value>Saved.</value>
+  </data>
+  <data name="Settings_SavedLoaded" xml:space="preserve">
+    <value>Saved. The loaded model keeps its settings until it loads again.</value>
+  </data>
+  <data name="Settings_SavedNextLoad" xml:space="preserve">
+    <value>Saved. The model loads with these settings.</value>
+  </data>
+  <data name="Settings_SpeculativeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Speculative decoding</value>
+  </data>
+  <data name="Settings_SpeculativeHint.Text" xml:space="preserve">
+    <value>draft with the model&apos;s multi-token-prediction layer (auto: while it is faster)</value>
+  </data>
+  <data name="Settings_SpeculativeLabel.Text" xml:space="preserve">
+    <value>Speculative decoding</value>
+  </data>
+  <data name="Settings_StartAtSignIn.Content" xml:space="preserve">
+    <value>Start DirectLLM when I sign in (tray only, server on, nothing loaded)</value>
+  </data>
+  <data name="Settings_StartupGroup.Text" xml:space="preserve">
+    <value>Startup</value>
+  </data>
+  <data name="Settings_ThirdPartyLabel.Text" xml:space="preserve">
+    <value>Third-party software</value>
+  </data>
+  <data name="Settings_ThirdPartyNotices.Content" xml:space="preserve">
+    <value>Third-party notices</value>
+  </data>
+  <data name="Settings_ThreadsBox.PlaceholderText" xml:space="preserve">
+    <value>Physical cores</value>
+  </data>
+  <data name="Settings_ThreadsBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>CPU threads</value>
+  </data>
+  <data name="Settings_ThreadsHint.Text" xml:space="preserve">
+    <value>threads for the layers on the CPU</value>
+  </data>
+  <data name="Settings_ThreadsLabel.Text" xml:space="preserve">
+    <value>CPU threads</value>
+  </data>
+  <data name="Settings_Title.Text" xml:space="preserve">
+    <value>Settings</value>
+  </data>
+  <data name="Settings_TokenClear.Content" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="Settings_TokenLabel.Text" xml:space="preserve">
+    <value>Access token</value>
+  </data>
+  <data name="Settings_TokenNone" xml:space="preserve">
+    <value>None (only needed for gated repositories)</value>
+  </data>
+  <data name="Settings_TokenPrompt" xml:space="preserve">
+    <value>Hugging Face access token</value>
+  </data>
+  <data name="Settings_TokenSet" xml:space="preserve">
+    <value>A token is set</value>
+  </data>
+  <data name="Settings_TokenSetButton.Content" xml:space="preserve">
+    <value>Set…</value>
+  </data>
+  <data name="Settings_ToolsHint.Text" xml:space="preserve">
+    <value>For the chat on the Chat page only. Only with models whose chat template takes tool calls. Each call shows in the answer.</value>
+  </data>
+  <data name="Settings_VramBox.PlaceholderText" xml:space="preserve">
+    <value>None</value>
+  </data>
+  <data name="Settings_VramBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>VRAM limit</value>
+  </data>
+  <data name="Settings_VramHint.Text" xml:space="preserve">
+    <value>the most video memory a model may use (8G)</value>
+  </data>
+  <data name="Settings_VramLabel.Text" xml:space="preserve">
+    <value>VRAM limit</value>
+  </data>
+  <data name="Shell_DetailLoaded" xml:space="preserve">
+    <value>{0} · {1} · ctx {2} · loaded in {3:F1} s</value>
+    <comment>{0}: placement, {1}: memory, {2}: context size in tokens, {3}: load time in seconds.</comment>
+  </data>
+  <data name="Shell_DetailNoModel" xml:space="preserve">
+    <value>Choose a model to start</value>
+  </data>
+  <data name="Shell_DetailUnloaded" xml:space="preserve">
+    <value>Loads when you send a message</value>
+  </data>
+  <data name="Shell_FileNotFound" xml:space="preserve">
+    <value>file not found</value>
+    <comment>In the model menu instead of the file&apos;s size.</comment>
+  </data>
+  <data name="Shell_NoModel" xml:space="preserve">
+    <value>No model</value>
+  </data>
+  <data name="Shell_SaveFailed" xml:space="preserve">
+    <value>Could not save the settings: {0}</value>
+  </data>
+  <data name="Shell_StateCalibrating" xml:space="preserve">
+    <value>Measuring this PC…</value>
+  </data>
+  <data name="Shell_StateFailed" xml:space="preserve">
+    <value>Load failed</value>
+  </data>
+  <data name="Shell_StateGenerating" xml:space="preserve">
+    <value>Generating</value>
+  </data>
+  <data name="Shell_StateLoading" xml:space="preserve">
+    <value>Loading…</value>
+  </data>
+  <data name="Shell_StateNotLoaded" xml:space="preserve">
+    <value>Not loaded</value>
+  </data>
+  <data name="Shell_StateReady" xml:space="preserve">
+    <value>Ready</value>
+  </data>
+  <data name="Shell_StateServingMany" xml:space="preserve">
+    <value>Serving, {0} waiting</value>
+    <comment>{0}: requests waiting behind the one being served.</comment>
+  </data>
+  <data name="Shell_StateServingOne" xml:space="preserve">
+    <value>Serving a request</value>
+  </data>
+  <data name="Startup_DisabledByPolicy" xml:space="preserve">
+    <value>Turned off by a policy on this PC.</value>
+  </data>
+  <data name="Startup_DisabledByUser" xml:space="preserve">
+    <value>Turned off in Task Manager &gt; Startup apps; turn it on there.</value>
+  </data>
+  <data name="Startup_EnabledByPolicy" xml:space="preserve">
+    <value>Turned on by a policy on this PC.</value>
+  </data>
+  <data name="Startup_InstalledOnly" xml:space="preserve">
+    <value>Available in the installed app</value>
+  </data>
+  <data name="Status_GrowFailed" xml:space="preserve">
+    <value>DirectLLM could not take the memory back and will try again later.</value>
+  </data>
+  <data name="Status_GrowFailedTitle" xml:space="preserve">
+    <value>Memory is still short</value>
+  </data>
+  <data name="Status_GrowRam" xml:space="preserve">
+    <value>DirectLLM took back {0} of expert slots.</value>
+  </data>
+  <data name="Status_GrowRamTitle" xml:space="preserve">
+    <value>RAM is free again</value>
+  </data>
+  <data name="Status_GrowRamUnits" xml:space="preserve">
+    <value>DirectLLM took back {0} of expert slots: {1} of {2} in use.</value>
+  </data>
+  <data name="Status_GrowVram" xml:space="preserve">
+    <value>DirectLLM took back {0} of cache pages.</value>
+  </data>
+  <data name="Status_GrowVramTitle" xml:space="preserve">
+    <value>Video memory is free again</value>
+  </data>
+  <data name="Status_GrowVramUnits" xml:space="preserve">
+    <value>DirectLLM took back {0} of cache pages: {1} of {2} in use.</value>
+  </data>
+  <data name="Status_RamFree" xml:space="preserve">
+    <value>RAM {0} GiB free</value>
+    <comment>Status bar; {0}: GiB available.</comment>
+  </data>
+  <data name="Status_RamReport" xml:space="preserve">
+    <value>RAM: {0} of {1} GiB free. No model on the GPU.</value>
+    <comment>{0}: GiB available, {1}: GiB total.</comment>
+  </data>
+  <data name="Status_Rebuild" xml:space="preserve">
+    <value>DirectLLM now runs {0} of {1} layers on the GPU; the conversation was kept.</value>
+    <comment>{0} of {1}: layers on the GPU.</comment>
+  </data>
+  <data name="Status_RebuildTitle" xml:space="preserve">
+    <value>The model was reloaded</value>
+  </data>
+  <data name="Status_ShrinkRam" xml:space="preserve">
+    <value>DirectLLM released {0} of expert slots and reads more from the disk.</value>
+  </data>
+  <data name="Status_ShrinkRamTitle" xml:space="preserve">
+    <value>RAM is short</value>
+  </data>
+  <data name="Status_ShrinkRamUnits" xml:space="preserve">
+    <value>DirectLLM released {0} of expert slots and reads more from the disk: {1} of {2} expert slots left.</value>
+  </data>
+  <data name="Status_ShrinkVram" xml:space="preserve">
+    <value>DirectLLM released {0} of cache pages and is running slower.</value>
+    <comment>{0}: a size.</comment>
+  </data>
+  <data name="Status_ShrinkVramTitle" xml:space="preserve">
+    <value>Another program took video memory</value>
+  </data>
+  <data name="Status_ShrinkVramUnits" xml:space="preserve">
+    <value>DirectLLM released {0} of cache pages and is running slower: {1} of {2} cache pages left.</value>
+    <comment>{0}: a size; {1} of {2}: cache pages left.</comment>
+  </data>
+  <data name="Status_WarningTitle" xml:space="preserve">
+    <value>Memory warning</value>
+  </data>
+  <data name="Tray_CopyApiKey" xml:space="preserve">
+    <value>Copy API key</value>
+  </data>
+  <data name="Tray_CopyEndpoint" xml:space="preserve">
+    <value>Copy endpoint URL</value>
+  </data>
+  <data name="Tray_Launch" xml:space="preserve">
+    <value>Launch {0}</value>
+    <comment>{0}: an agent&apos;s name.</comment>
+  </data>
+  <data name="Tray_LoadNow" xml:space="preserve">
+    <value>Load now</value>
+  </data>
+  <data name="Tray_ModelState" xml:space="preserve">
+    <value>{0} ({1})</value>
+    <comment>{0}: the model, {1}: its state in lower case.</comment>
+  </data>
+  <data name="Tray_MoreModels" xml:space="preserve">
+    <value>More models…</value>
+  </data>
+  <data name="Tray_Open" xml:space="preserve">
+    <value>Open DirectLLM</value>
+  </data>
+  <data name="Tray_Quit" xml:space="preserve">
+    <value>Quit DirectLLM</value>
+  </data>
+  <data name="Tray_StartAtSignIn" xml:space="preserve">
+    <value>Start at sign-in</value>
+  </data>
+  <data name="Tray_StartAtSignInInstalledOnly" xml:space="preserve">
+    <value>Start at sign-in (installed app only)</value>
+  </data>
+  <data name="Tray_StartServer" xml:space="preserve">
+    <value>Start server</value>
+  </data>
+  <data name="Tray_StopServer" xml:space="preserve">
+    <value>Stop server</value>
+  </data>
+  <data name="Tray_Unload" xml:space="preserve">
+    <value>Unload</value>
   </data>
 </root>
