@@ -59,12 +59,16 @@ public static partial class ModelBuilder
         /// <see cref="ContextSize"/>.</summary>
         public bool AutoContext { get; init; }
 
+        /// <summary>With <see cref="AutoContext"/>: the agent target of <c>auto:N</c>
+        /// (<see cref="PlacementSolver.ChooseAgentContext"/>); null for plain auto.</summary>
+        public int? AutoTarget { get; init; }
+
         /// <summary>How the context was chosen (null = as given).</summary>
         public string? ContextNote { get; init; }
 
         /// <summary>These options with the context fixed at <paramref name="tokens"/>.</summary>
         public Options WithContext(int tokens, string? note) =>
-            this with { ContextSize = tokens, AutoContext = false, ContextNote = note };
+            this with { ContextSize = tokens, AutoContext = false, AutoTarget = null, ContextNote = note };
 
         public int MaxBatch { get; init; } = 256;
 
@@ -174,7 +178,7 @@ public static partial class ModelBuilder
                     log?.Invoke($"warning: context {request.Value} is longer than the model's trained {trained} tokens; using {trained}");
                 }
             }
-            return Build(options, context, note, log) with { AutoContext = request.IsAuto };
+            return Build(options, context, note, log) with { AutoContext = request.IsAuto, AutoTarget = request.Target };
         }
 
         private static Options Build(EngineOptions options, int context, string? note, Action<string>? log) => new()

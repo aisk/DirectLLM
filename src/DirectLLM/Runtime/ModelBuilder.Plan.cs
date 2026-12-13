@@ -51,11 +51,7 @@ public static partial class ModelBuilder
             Mtp = options.GpuMtp && options.Tuning.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
             Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: true),
         };
-        if (options.AutoContext)
-        {
-            (int context, string note) = PlacementSolver.ChooseContext(inventory, at, o, options.ContextSize);
-            o = o with { ContextSize = context, ContextNote = note };
-        }
+        o = ChooseContext(inventory, options, at, o);
         if (options.AutoBatch)
         {
             o = o with { MaxBatch = PlacementSolver.ChooseBatch(inventory, at(o.ContextSize), o) };
@@ -89,12 +85,26 @@ public static partial class ModelBuilder
         {
             Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: false),
         };
-        if (options.AutoContext)
-        {
-            (int context, string note) = PlacementSolver.ChooseContext(inventory, _ => hw, o, options.ContextSize);
-            o = o with { ContextSize = context, ContextNote = note };
-        }
+        o = ChooseContext(inventory, options, _ => hw, o);
         return new PlanReport(inventory, hw, o);
+    }
+
+    /// <summary><paramref name="o"/> with the context the plan chooses when the options leave it to the plan: plain
+    /// auto (<see cref="PlacementSolver.ChooseContext"/>) or <c>auto:N</c> (<see cref="PlacementSolver.ChooseAgentContext"/>,
+    /// which may also turn off what it gave up).</summary>
+    private static PlanOptions ChooseContext(ModelInventory inventory, Options options, Func<int, HardwareInfo> at,
+        PlanOptions o)
+    {
+        if (!options.AutoContext)
+        {
+            return o;
+        }
+        if (options.AutoTarget is { } target)
+        {
+            return PlacementSolver.ChooseAgentContext(inventory, at, o, options.ContextSize, target);
+        }
+        (int context, string note) = PlacementSolver.ChooseContext(inventory, at, o, options.ContextSize);
+        return o with { ContextSize = context, ContextNote = note };
     }
 
     /// <summary><paramref name="options"/> with the context of the CPU-only plan when the plan chooses it.</summary>
