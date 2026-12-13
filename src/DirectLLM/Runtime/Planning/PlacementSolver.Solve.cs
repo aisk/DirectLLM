@@ -539,8 +539,25 @@ public static partial class PlacementSolver
                 : inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] + allExperts;
         }
 
+        // The prefix cache's share of the RAM the plan leaves: host items are the dense weights the CPU reads, the
+        // CPU layers' KV, the expert arena, the vision encoder and the LoRA pairs (experts read through the mmap live
+        // in the page cache, which the OS gives back).
+        HostTier hostTier = count > 0 ? tier : cpuTier;
+        ulong hostItems = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes) + inv.VisionBytes + inv.LoraBytes +
+                          (hostTier.Source == ExpertSource.Arena ? (ulong)hostTier.ArenaSlots * hostTier.SlotBytes : 0);
+        for (int i = count; i < layers; i++)
+        {
+            hostItems += inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] +
+                         inv.SessionBytes(i, o.ContextSize) * (ulong)Math.Max(1, o.Sessions);
+        }
+        (ulong prefixBytes, string prefixNote) = PrefixCache(hw, o, hostItems);
+
         return new PlacementPlan
         {
+            PrefixCacheBytes = prefixBytes,
+            PrefixCacheNote = prefixNote,
+            PrefixEntryBytes = inv.SnapshotBytes(Math.Min(PlacementPlan.PrefixCacheExampleTokens, o.ContextSize),
+                o.Speculation is not null || o.Mtp),
             GpuLayers = count,
             LayerCount = layers,
             HeadOnGpu = headOnGpu,

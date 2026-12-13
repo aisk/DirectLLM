@@ -22,10 +22,6 @@ public static class ChatRunner
     public static async Task<ChatReply> RunAsync(ITokenGenerator generator, GenerationRequest req, Func<TextDelta, ValueTask> onDelta,
         CancellationToken ct, bool keepOnCancel = false, Action<bool>? onToken = null)
     {
-        if (!req.CachePrompt)
-        {
-            generator.Clear();
-        }
         ToolCallParser? parser = req.Tools is { } t ? new ToolCallParser(t.Syntax, t.Schemas, t.Parallel) : null;
         var filter = new OutputFilter(req.Stop, req.ParseThinking, req.StartInReasoning, parser);
         var content = new StringBuilder();
@@ -55,7 +51,12 @@ public static class ChatRunner
         // with tools also the tags the call parser reads (Llama 3's python tag).
         IEnumerable<string> tags = req.Tools is { } toolOutput ? ChatTemplate.Tags.Concat(toolOutput.Tags) : ChatTemplate.Tags;
         var render = new HashSet<int>(tags.Select(tag => tok.Find(tag) ?? -1).Where(id => id >= 0));
-        var options = new GenerationOptions { MaxTokens = req.MaxTokens, RenderSpecial = false, RenderTokens = render, Grammar = req.Grammar };
+        // cache_prompt false: the first generation reads the whole prompt (the second step of a forced call reuses it).
+        var options = new GenerationOptions
+        {
+            MaxTokens = req.MaxTokens, RenderSpecial = false, RenderTokens = render, Grammar = req.Grammar,
+            CachePrompt = req.CachePrompt,
+        };
 
         List<int> prompt = req.Prompt;
         string? forced = req.Tools?.Forced;
@@ -118,7 +119,7 @@ public static class ChatRunner
                 ToolOutput tools = req.Tools!;
                 prompt = [.. prompt, .. generated, .. afterThink ? tools.AfterThinkTokens : [], .. tools.ForcedTokens];
                 await Deliver(filter.Push((afterThink ? tools.AfterThink : "") + tools.Forced)).ConfigureAwait(false);
-                options = options with { MaxTokens = Math.Max(1, req.MaxTokens - generated.Count) };
+                options = options with { MaxTokens = Math.Max(1, req.MaxTokens - generated.Count), CachePrompt = true };
             }
 
             await foreach (TokenPiece piece in generator.GenerateAsync(WithMedia(prompt, req), req.Sampling, options, ct).ConfigureAwait(false))

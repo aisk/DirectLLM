@@ -38,6 +38,10 @@ public static partial class ModelBuilder
         /// <summary>Sessions the plan reserves KV for.</summary>
         public int Sessions { get; init; } = 1;
 
+        /// <summary>The prefix cache's RAM budget: null = auto, 0 = off (<see cref="EngineOptions.PrefixCacheBytes"/>
+        /// and the debug key prefix-cache).</summary>
+        public long? PrefixCacheBytes { get; init; }
+
         /// <summary>VRAM the plan may use at most (0 = no limit).</summary>
         public ulong VramLimit { get; init; }
 
@@ -124,6 +128,7 @@ public static partial class ModelBuilder
         public PlanOptions PlanOptions => new()
         {
             Tuning = Tuning, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
+            PrefixCacheBytes = PrefixCacheBytes,
         };
 
         /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
@@ -139,6 +144,7 @@ public static partial class ModelBuilder
             ContextNote = ContextNote,
             MaxBatch = MaxBatch,
             Sessions = Sessions,
+            PrefixCacheBytes = PrefixCacheBytes,
         };
 
         /// <summary>The engine's mapping: the context request (a count clamped to [16, the model's trained length]
@@ -178,6 +184,7 @@ public static partial class ModelBuilder
             Tuning = options.Tuning,
             AdapterIndex = options.AdapterIndex ?? -1,
             Sessions = options.Sessions,
+            PrefixCacheBytes = options.Tuning.PrefixCache ? options.PrefixCacheBytes is { } b ? Math.Max(0, b) : null : 0,
             VramLimit = (ulong)Math.Max(0, options.VramLimit ?? 0),
             RamLimit = (ulong)Math.Max(0, options.RamLimit ?? 0),
             MaxBatch = options.Tuning.PrefillBatch ?? TuningOptions.DefaultPrefillBatch,

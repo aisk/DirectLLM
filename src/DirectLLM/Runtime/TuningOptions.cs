@@ -127,6 +127,9 @@ public sealed record TuningOptions
     /// and with more when memory returns (<see cref="Memory.LayerRebuildMonitor"/>).</summary>
     public bool MemoryRebuild { get; init; }
 
+    /// <summary>The prefix cache (<see cref="EngineOptions.PrefixCacheBytes"/>); off overrides any budget.</summary>
+    public bool PrefixCache { get; init; } = true;
+
     /// <summary>RAM the memory governor leaves to other programs: the RAM expert arena shrinks while less is
     /// available (<see cref="Memory.MemoryPolicy.RamReserve"/>).</summary>
     public long RamReserve { get; init; } = 2L << 30;

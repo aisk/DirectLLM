@@ -24,7 +24,28 @@ public sealed partial class Engine
         {
             m.Event += e => MemoryEvent?.Invoke(e);
             m.Sampled = OnMemorySample;
+            m.HostCache = PrefixStore is null ? null : ReleasePrefixCache;
         }
+    }
+
+    /// <summary>The governor's RAM pressure hook (under the gate): evicts parked conversations, oldest first, until
+    /// <paramref name="bytes"/> are freed, keeping the newest when <paramref name="keepNewest"/>.</summary>
+    private ulong ReleasePrefixCache(ulong bytes, bool keepNewest)
+    {
+        if (PrefixStore is not { Count: > 0 } store)
+        {
+            return 0;
+        }
+        var evicted = new List<PrefixCache.Eviction>();
+        long target = Math.Max(0, store.Bytes - (long)Math.Min(bytes, long.MaxValue));
+        long freed = store.ShrinkTo(target, keepNewest ? store.Newest : null, PrefixCache.EvictionReason.RamPressure, evicted);
+        if (freed > 0)
+        {
+            Session.ReleaseHostMemory();
+            _log($"prefix-cache: evicted {evicted.Count} {(evicted.Count == 1 ? "entry" : "entries")} " +
+                 $"({evicted.Sum(e => e.Tokens)} tokens, {freed >> 20} MiB): RAM pressure");
+        }
+        return (ulong)freed;
     }
 
     // ------------------------------------------------------------------ sessions

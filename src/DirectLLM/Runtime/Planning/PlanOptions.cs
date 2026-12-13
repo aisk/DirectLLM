@@ -34,4 +34,8 @@ internal sealed record PlanOptions
     /// estimate stays the plain one; the plan adds the speculative one beside it
     /// (<see cref="PlacementPlan.Speculation"/>).</summary>
     public SpeculativeMode? Speculation { get; init; }
+
+    /// <summary>The prefix cache's RAM budget (<see cref="EngineOptions.PrefixCacheBytes"/>): null = auto
+    /// (<see cref="PlacementSolver.PrefixCacheAuto"/>), 0 = off, else the bytes.</summary>
+    public long? PrefixCacheBytes { get; init; }
 }

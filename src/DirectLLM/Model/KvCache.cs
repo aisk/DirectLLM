@@ -260,6 +260,12 @@ public sealed class KvCache : IDisposable
 
     public long Bytes => _layers.Sum(l => l?.Bytes ?? 0);
 
+    /// <summary>About the host bytes <see cref="Save"/> takes with <paramref name="length"/> positions: the KV rows of
+    /// that many positions, and per recurrent layer its live state and checkpoints.</summary>
+    public long SaveBytes(int length) => _layers.Sum(l => l.IsRecurrent
+        ? l.Bytes * (1 + CheckpointRing<object>.MaxCheckpoints) / CheckpointRing<object>.StateCopies
+        : l.Bytes * length / Math.Max(1, l.Allocated));
+
     /// <summary>True when some layer keeps a recurrent state (see <see cref="Truncate"/>).</summary>
     public bool IsRecurrent => _layers.Any(l => l?.IsRecurrent == true);
 

@@ -40,6 +40,38 @@ public static partial class PlacementSolver
     /// <summary>RAM left to the OS and other programs when sizing an automatic arena.</summary>
     public const ulong HostReserveBytes = 4UL << 30;
 
+    /// <summary>The largest automatic prefix cache budget (llama.cpp's --cache-ram default).</summary>
+    public const ulong PrefixCacheCap = 8UL << 30;
+
+    /// <summary>An automatic prefix cache budget below this is off.</summary>
+    public const ulong PrefixCacheMin = 512UL << 20;
+
+    /// <summary>The automatic prefix cache budget (docs/design-prefix-cache.md 6.1): a quarter of the RAM left after the
+    /// plan's host items (<paramref name="hostBytes"/>) and <see cref="HostReserveBytes"/>, at most
+    /// <see cref="PrefixCacheCap"/>, 0 below <see cref="PrefixCacheMin"/>; with the reason when 0. A RAM limit
+    /// caps the RAM counted on.</summary>
+    internal static (ulong Bytes, string Note) PrefixCacheAuto(HardwareInfo hw, ulong hostBytes)
+    {
+        ulong ram = hw.RamLimit > 0 && hw.RamAvailable > 0 ? Math.Min(hw.RamAvailable, hw.RamLimit) : hw.RamLimit > 0 ? hw.RamLimit : hw.RamAvailable;
+        if (ram == 0)
+        {
+            return (0, "free RAM unknown");
+        }
+        ulong free = ram > hostBytes + HostReserveBytes ? ram - hostBytes - HostReserveBytes : 0;
+        ulong bytes = Math.Min(PrefixCacheCap, free / 4);
+        return bytes < PrefixCacheMin ? (0, $"less than {PrefixCacheMin >> 20} MiB of RAM to spare after the plan") : (bytes, "auto");
+    }
+
+    /// <summary>The prefix cache budget of a plan with <paramref name="hostBytes"/> of host items: the option's, or
+    /// <see cref="PrefixCacheAuto"/>.</summary>
+    internal static (ulong Bytes, string Note) PrefixCache(HardwareInfo hw, PlanOptions o, ulong hostBytes) =>
+        o.PrefixCacheBytes switch
+        {
+            null => PrefixCacheAuto(hw, hostBytes),
+            0 => (0, "off"),
+            long b => ((ulong)b, "set"),
+        };
+
     /// <summary>RAM the page cache is assumed to leave to others when estimating mmap SSD reads.</summary>
     public const ulong PageCacheReserveBytes = 2UL << 30;
 

@@ -194,6 +194,9 @@ public sealed class MemoryGovernor : IDisposable
         {
             return 0;
         }
+        // Parked conversations go first (one costs a prefill to lose, an arena slot decode speed for the rest of the
+        // session), all but the newest; the newest goes after the arena.
+        released += ReleaseHostCache(bytes, keepNewest: true);
         foreach (IElasticMemory item in _items)
         {
             if (item.Tier != MemoryTier.Ram || released >= bytes)
@@ -212,7 +215,26 @@ public sealed class MemoryGovernor : IDisposable
                     $"{Gib(s.CommitAvailable)}, reserve {Gib(Policy.RamReserve)}); {item.LiveUnits}/{item.Units} {Unit(item)}s");
             }
         }
+        if (released < bytes)
+        {
+            released += ReleaseHostCache(bytes - released, keepNewest: false);
+        }
         return released;
+    }
+
+    /// <summary>The prefix cache's parked conversations in RAM (the engine's): releases at least the bytes asked (or
+    /// all it may), keeping the newest entry when told; returns the bytes released. Null: none.</summary>
+    public Func<ulong, bool, ulong>? HostCache { get; set; }
+
+    private ulong ReleaseHostCache(ulong bytes, bool keepNewest)
+    {
+        ulong r = HostCache?.Invoke(bytes, keepNewest) ?? 0;
+        if (r > 0)
+        {
+            BytesReleased += r;
+            Act(MemoryEventKind.Shrink, null, r, $"released {Gib(r)} of parked conversations (prefix cache; RAM pressure)");
+        }
+        return r;
     }
 
     private static string Unit(IElasticMemory item) => item.Tier == MemoryTier.Vram ? "page" : "slot";
