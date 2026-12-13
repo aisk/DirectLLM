@@ -1,6 +1,8 @@
 # DirectLLM app: user guide
 
-DirectLLM is a Windows app that runs language models on your own PC. You chat with a model in its window, and other programs on the same PC can use the same model through a local server. Nothing you type leaves the computer: there is no account and no telemetry. The app connects to the internet only to download models from Hugging Face (or a mirror you choose).
+DirectLLM is a Windows app that runs language models on your own PC and serves them to code agents (Claude Code, Codex, opencode, Crush, Grok and others) through a local server that speaks the OpenAI and Anthropic APIs. It also has a chat of its own. Nothing you type leaves the computer: there is no account and no telemetry. The app connects to the internet only to download models from Hugging Face (or a mirror you choose).
+
+The window has five pages, on the left: **Server** (the server, the model in use, how to connect and the request log), **Agents** (the code agents on this PC: launch them or configure them for DirectLLM), **Chat**, **Models** and **Settings**. The dot beside Server is grey while the server is off, blue while it listens, green while it answers and red when it failed to start.
 
 You need Windows 10 (version 2004) or later on an x64 CPU with AVX2 and FMA. A Direct3D 12 GPU makes models much faster, but the app also runs on the CPU alone.
 
@@ -8,7 +10,9 @@ For developers: the app's files, arguments and packaging are in [`reference.md`]
 
 ## First run
 
-The app opens on the **Models** screen. It looks at your PC (graphics card and its video memory, RAM, free disk space) and shows the result in one line at the top. If it has not measured this PC yet, it first does so ("Measuring this PC before recommending a model (a few seconds)…"). Until a measurement succeeds, every speed is marked "rough est." and **Calibrate this PC** is offered.
+The app opens on the **Server** page. With no model yet, its Model card offers the top recommendation for this PC (**Download** or **Use**) and **More models…**, which opens the **Models** page. The server does not start by itself: click **Start** when you want agents to use it.
+
+The Models page looks at your PC (graphics card and its video memory, RAM, free disk space) and shows the result in one line at the top. If it has not measured this PC yet, it first does so ("Measuring this PC before recommending a model (a few seconds)…"). Until a measurement succeeds, every speed is marked "rough est." and **Calibrate this PC** is offered.
 
 Then it recommends up to two models from its catalog, each with its download size, estimated speed and how it fits on this PC:
 
@@ -55,9 +59,45 @@ Choosing a model that is not in use opens the **plan** dialog: where the model w
 - Both are stored in `%USERPROFILE%\DirectLLM\models.json`, which the `dllm` command-line tool reads too, so the app and `dllm` see the same models.
 - The environment variable `DLLM_MODEL_PATH` adds more folders, separated by `;`.
 
+## The Server page
+
+![The Server page](images/app-server.png)
+
+- **The server card**: **Start** or **Stop**, and where it listens. Stopping while requests run asks first. If the port is taken, the card says so and offers **Try another port**, which picks a free one nearby and starts on it.
+- **Model**: the model in use and its state (not loaded, loading, ready, writing), where it runs and its context size; whether its chat template takes tools and whether it can see images; **Load now**, **Unload** and **Change model…**. When the context is below 32K tokens, a warning says code agents need more, with **Use 64K**, which shows the plan with a 64K context and saves it (reloading a loaded model).
+- **Connect**: the two base URLs agents ask for (the OpenAI one ends in `/v1`, the Anthropic one does not), the model id `directllm` (any model name works; this one stays the same when you change models), the API key (**Generate**, **Copy**, **Clear**) and the port (type a number and press Enter; a running server restarts on it). After a port or key change, agents configured with the old values are offered **Update all**.
+- **Network access (listen on ::)**: off by default, so only programs on this PC can connect (127.0.0.1). Turned on (after a confirmation), the server listens on every network interface, IPv4 and IPv6, and needs the API key (one is generated if none is set; the key cannot be cleared while network access is on). The card lists the addresses other devices use. Windows may ask whether to let DirectLLM through the firewall: allow it on private networks only. Agents on this PC keep using 127.0.0.1.
+- **Now**: requests running and waiting, what the active one is doing (reading the prompt or writing), the last decode and prefill speeds, totals since the server started, and memory.
+- **Requests**: the last 200 requests, newest first: time, client (Claude Code, Codex, opencode and so on, from the request's User-Agent; Chat for the app's own chat), endpoint, status, prompt tokens and how many came from the cache, output tokens, speed, duration and how it ended (`stop`, `tool_calls`, `length`), or the error. **Copy** copies the log as tab-separated text; **Clear** empties it. The log is not saved.
+
+## Agents
+
+![The Agents page](images/app-agents.png)
+
+The Agents page shows a card for each agent DirectLLM knows, the ones installed on this PC first. The strip at the top shows what agents need from the server (running, a model, context, tools) with a button to fix what is missing. **Rescan** looks for agents again (after you installed one).
+
+| Agent | Launch | Apply config | Notes |
+|---|---|---|---|
+| Claude Code | yes | no (Snippet only) | Unofficial: Anthropic does not support other models in Claude Code. Settings in your `~/.claude/settings.json` that set `ANTHROPIC_*` variables override the launch; the card warns about them |
+| Codex | yes (0.134 or later) | the app-owned file `~/.codex/directllm.config.toml` | Started as `codex --profile directllm` |
+| opencode | yes | `provider.directllm` in `~/.config/opencode/opencode.json` | opencode 2 reads only its configuration: Apply config first |
+| Crush | after Apply config | `providers.directllm` in `~/.config/crush/crush.json` | |
+| Grok (xAI Grok Build) | yes | a `[model.directllm]` table in `~/.grok/config.toml` | |
+| Claude Code for VS Code, Continue, Cline, GitHub Copilot | | | Snippet: the settings to paste |
+| Zed, Kilo Code | | yes | Or the snippet |
+| Gemini CLI, Cursor, Roo Code | | | Not supported (Gemini CLI speaks only Google's API; Cursor's servers call the model, so 127.0.0.1 is out of reach; Roo Code is discontinued) |
+
+- **Launch** opens the agent in a new terminal in a folder you choose (asked the first time, then the last folder; the arrow lists recent folders and **Browse…**), with the server's URL, the model and the key set for that terminal only. It starts the server first if it is off. It changes none of your files. **Details** shows exactly what Launch runs (the key masked).
+- **Apply config…** writes DirectLLM's entry into the agent's own configuration so the agent works when you start it yourself. A preview shows the file, the lines that change, where the backup goes and what Revert will do; nothing is written until you confirm. Comments and everything else in the file are kept. A file that does not parse, or one you changed since the preview, is not touched. The card then says "config applied"; "config out of date" after a port or key change (**Update config…**), and "config edited by you" if you changed DirectLLM's entry.
+- **Revert config…** removes exactly what Apply wrote (and deletes a file the app created). **Restore the backup** puts back the file as it was before, when it still holds exactly what the app wrote. The backups and the record of what was written are in `%LOCALAPPDATA%\DirectLLM\agents`.
+- **Snippet** shows the configuration to paste yourself, for agents the app does not edit.
+- **Settings > Agents > Remove all agent configurations** reverts everything the app wrote. Do it before uninstalling.
+
+Agents send long prompts (system prompt, tool definitions, files): use a model with tools and a context of 32K or more, 64K for comfort. While an agent works, the chat shows a line saying that chatting slows it down: the agent and the chat share the one model and take turns.
+
 ## Chatting
 
-Click **New chat**, type, and press **Enter** to send (**Shift+Enter** starts a new line). The first message loads the model if needed ("Loading …", then "Reading the prompt…"). Answers stream in and are shown as formatted text: code blocks with a Copy button, tables, lists and quotes. Links ask before they open in your browser.
+Click **Chat**, then **New chat** (the Chat page starts one if none is open), type, and press **Enter** to send (**Shift+Enter** starts a new line). The first message loads the model if needed ("Loading …", then "Reading the prompt…"). Answers stream in and are shown as formatted text: code blocks with a Copy button, tables, lists and quotes. Links ask before they open in your browser.
 
 - **Stop** ends the answer and keeps what was written.
 - **Copy** under an answer copies it.
@@ -96,7 +136,7 @@ Tools are offered only to models whose chat template takes tool calls (Qwen3, Qw
 
 ## Conversations
 
-The list on the left keeps your conversations, newest first, under Today, Yesterday and Earlier. A new chat is saved with its first message and named after it. Right-click a conversation to **Rename** or **Delete** it (deleting asks first and cannot be undone). You can switch to another conversation while one is still answering; it keeps going. **Models** returns to the Models screen.
+On the Chat page, the list on the left keeps your conversations, newest first, under Today, Yesterday and Earlier. A new chat is saved with its first message and named after it. Right-click a conversation to **Rename** or **Delete** it (deleting asks first and cannot be undone). You can switch to another conversation while one is still answering; it keeps going.
 
 Conversations are JSON files in `%LOCALAPPDATA%\DirectLLM\conversations`, and their images are in its `images` folder. All conversations share the one loaded model, so switching costs a moment the next time you send, while the model reads the conversation again.
 
@@ -117,10 +157,14 @@ Open **Settings** at the bottom left. Change fields, then **Save** (folder chang
 | | Hugging Face endpoint | A mirror URL, if huggingface.co is slow or blocked where you are |
 | | Access token | Only for gated repositories; stored encrypted for your Windows account |
 | | Calibrate this PC | Measures the GPU and CPU again for the speed estimates |
-| Server | Start / Stop server, Port, Endpoint, API key | See [Server and tray](#server-and-tray) |
-| Tools | Allow tools, Web fetch | On by default; see [Tools](#tools). Applies from the next message |
+| Chat | Allow tools, Web fetch | The app's own chat only; on by default; see [Tools](#tools). Applies from the next message |
 | Startup | Start DirectLLM when I sign in | Starts in the tray with the server on and nothing loaded (installed app only) |
 | | Keep running in the tray when the window is closed | While the server is on or a download runs |
+| | Load the model when the server starts | Off by default: the first request loads it |
+| | Unload the model after N idle minutes | Off by default; frees the memory when nothing used the model for N minutes (the next request loads it again) |
+| Agents | Remove all agent configurations | Reverts what Apply config wrote, for every agent |
+
+The server's port, API key and network access are on the [Server page](#the-server-page).
 
 Model settings apply the next time the model loads; if one is loaded, Save offers **Reload the model now**. The settings are the same as the `dllm` options `--context`, `--vram-limit`, `--ram-limit`, `--device`, `--threads`, `--speculative` and `--debug`. Sampling and thinking are set per conversation, not here.
 
@@ -130,9 +174,9 @@ Model settings apply the next time the model loads; if one is loaded, Save offer
 
 ## Server and tray
 
-**Start server** in Settings makes the model available to other programs at `http://127.0.0.1:8080/v1` (the port is a setting). It speaks the OpenAI chat and completions API, the OpenAI Responses API and the Anthropic Messages API, so editor plugins, agents and scripts that use those APIs work with it: set their base URL to the endpoint. It listens on this PC only; other PCs cannot reach it. Without an API key, any program on this PC can use it; **Generate** creates a key, which clients then send as a bearer token. The server remembers whether it was on. The chat window and the server share one model and take turns, in the order requests arrive; the first request loads the model if needed.
+**Start** on the Server page makes the model available to other programs at `http://127.0.0.1:3556/v1` (the port is on the Server page). It speaks the OpenAI chat and completions API, the OpenAI Responses API and the Anthropic Messages API, so agents, editor plugins and scripts that use those APIs work with it: set their base URL to the endpoint, or use the Agents page. It listens on this PC only unless Network access is on. Without an API key, any program on this PC can use it; **Generate** creates a key, which clients then send as a bearer token (or `x-api-key`). The server remembers whether it was on. The chat window and the server share one model and take turns, in the order requests arrive; the first request loads the model if needed.
 
-The app has an icon in the notification area, a "D": grey with no model, blue when idle, green while loading or answering, red after an error. Its menu shows the model and server state, and has Open DirectLLM (or double-click the icon), Load now or Unload, Start or Stop server, Copy endpoint URL, Copy API key, up to five models to switch to, More models…, Start at sign-in and Quit DirectLLM.
+The app has an icon in the notification area, a "D": grey with no model, blue when idle, green while loading or answering, red after an error. Its menu shows the model and server state, and has Open DirectLLM (or double-click the icon; it opens the Server page), Start or Stop server, Load now or Unload, Copy endpoint URL, Copy API key, Launch for up to three agents you launched from the window (in their last folder), up to five models to switch to, More models…, Start at sign-in and Quit DirectLLM.
 
 Closing the window hides it to the tray while the server is on or a download runs (a notification says so the first time); otherwise closing quits. Use **Quit DirectLLM** in the tray menu to stop it. Starting the app again while it runs shows the running window. Notifications tell you when a download finished, a model loaded or failed, and the server started, unless the window is in front.
 
@@ -151,7 +195,12 @@ Closing the window hides it to the tray while the server is on or a download run
 | The load fails on an older CPU | The engine needs AVX2 and FMA |
 | Image questions fail | Qwen3.5 and Qwen4 need their mmproj next to the model: use the answer's download offer or **Choose the mmproj file…**. Other models are text-only |
 | Downloads fail or are slow | Set a Hugging Face mirror in Settings; gated repositories need an access token |
-| The server does not start | The status next to Start server says why; if the port is in use, change the port |
+| The server does not start | The Server page says why; if the port is in use, click **Try another port** |
+| An agent says the model's context is too small, or its first request fails with `context_length_exceeded` | Click **Use 64K** on the Server page (or set the context size in Settings), and use a model with enough memory for it |
+| An agent cannot call tools | The model in use has no tool calls (the Server page shows "tools: no"); choose another model |
+| Claude Code launched from the app still talks to Anthropic | Your `~/.claude/settings.json` sets `ANTHROPIC_*` variables, which override the launch; the card warns about them. Remove them there, or use the snippet |
+| Other devices cannot connect with Network access on | Allow DirectLLM through Windows Firewall on private networks, use one of the addresses the Server page lists, and send the API key |
+| Apply config refuses a file | The file does not parse (fix it first) or is read-only; the snippet shows what to paste instead |
 | Start at sign-in is greyed out | It works only in the installed (MSIX) app |
 | The window closed but the app is still running | It is in the tray because the server is on or a download runs; use **Quit DirectLLM**, or turn off "Keep running in the tray" |
 | Something else went wrong | Open the logs folder and look at `app.log` and any `crash-*.log` |
