@@ -27,11 +27,10 @@ internal static class PlanCommand
             {
                 AutoCalibration.Ensure(options, path, Console.Error.WriteLine);
             }
-            PlanReport report;
+            PlanSummary summary;
             try
             {
-                report = Engine.Plan(path, options);
-                _ = report.Plan;
+                summary = PlanSummary.Plan(path, options);
             }
             catch (Exception e) when (gpuRequested && e is not ArgumentException and not FileNotFoundException)
             {
@@ -43,7 +42,7 @@ internal static class PlanCommand
             string calibrate = "dllm calibrate" + (r.GetValue(CliOptions.Threads) is int t and > 0 ? $" -t {t}" : "") +
                                (options.AdapterIndex is int a ? $" --device gpu:{a}" : "") +
                                $" -m \"{path}\"";
-            foreach (string line in PlanSummary.From(report, path).Lines(calibrate))
+            foreach (string line in summary.Lines(calibrate))
             {
                 Console.WriteLine(line);
             }

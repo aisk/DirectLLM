@@ -1,6 +1,7 @@
 using DirectLLM.Model;
 using DirectLLM.Models;
 using DirectLLM.Runtime;
+using ContextSize_ = DirectLLM.Runtime.ContextSize;
 
 namespace DirectLLM.Hosting;
 
@@ -58,8 +59,109 @@ public sealed record PlanSummary
     /// <summary>The planner's notes (memory pressure, context caps and the like).</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
 
-    /// <summary>The full plan text (<see cref="PlacementPlan.Describe"/>).</summary>
+    /// <summary>The full plan text (<see cref="PlacementPlan.Describe"/>, with <see cref="AgentLines"/> after its
+    /// context line).</summary>
     public required string PlanText { get; init; }
+
+    /// <summary>The goal the context was chosen by: "auto", "auto:64K", "max" or null when a count was given.</summary>
+    public string? Goal { get; init; }
+
+    /// <summary>What agents are told at this context (<see cref="AgentWindow.For"/>).</summary>
+    public AgentWindow Window => AgentWindow.For(Math.Max(1, ContextSize));
+
+    /// <summary>How well the plan serves code agents (<c>auto:N</c> plans; null otherwise).</summary>
+    public AgentFit? AgentFit { get; init; }
+
+    /// <summary>What an <c>auto:N</c> plan paid from the first token, or why it stayed short.</summary>
+    public string? AgentNote { get; init; }
+
+    /// <summary>The decode estimates of the plan's side with the context empty and full, tok/s.</summary>
+    public double EmptyTokensPerSecond { get; init; }
+    public double FullTokensPerSecond { get; init; }
+
+    /// <summary>The prefill estimate of a cold first request (20,000 tokens from 0), tok/s.</summary>
+    public double ColdPrefillTokensPerSecond { get; init; }
+
+    /// <summary>The cold first request (20,000 tokens from 0) and a steady turn (2,000 in, 400 out), seconds.</summary>
+    public double ColdTurnSeconds { get; init; }
+    public double SteadyTurnSeconds { get; init; }
+
+    /// <summary>The speed warnings of an agent plan (<see cref="PlacementPlan.AgentSpeedWarnings"/>).</summary>
+    public IReadOnlyList<string> AgentWarnings { get; init; } = [];
+
+    /// <summary>For a plain-auto plan under the agent minimum: the context <c>auto:64K</c> would give and its decode
+    /// estimate with the context half full; null otherwise.</summary>
+    public (int Context, double TokensPerSecond)? AgentAlternative { get; init; }
+
+    /// <summary>Models that serve agents on this PC, for an agent plan that is <c>Slow</c>, <c>Short</c> or
+    /// <c>Unfit</c>: "Qwen3.5-9B Q4_K_M (est. 51 tok/s full)".</summary>
+    public IReadOnlyList<string> AgentModels { get; init; } = [];
+
+    /// <summary>The agent lines of <c>dllm plan</c> (docs/design-agent-context.md 6).</summary>
+    public IReadOnlyList<string> AgentLines
+    {
+        get
+        {
+            var lines = new List<string>();
+            string speeds = $"decode {Recommender.Speed(EmptyTokensPerSecond)} tok/s empty, {Recommender.Speed(FullTokensPerSecond)} full";
+            string turn = ColdPrefillTokensPerSecond > 0
+                ? $"; prefill est. {Recommender.Speed(ColdPrefillTokensPerSecond)} tok/s: a {AgentTurn.ColdPromptTokens / 1000}K first request about {Seconds(ColdTurnSeconds)}, " +
+                  $"a turn ({AgentTurn.SteadyPromptTokens / 1000}K in, {AgentTurn.SteadyDecodeTokens} out) about {Seconds(SteadyTurnSeconds)}"
+                : "";
+            string window = $"window {Window.Advertised}, output {Window.Output}";
+            string models = AgentModels.Count > 0 ? $" Models that give agents more here: {string.Join("; ", AgentModels)}" : "";
+            switch (AgentFit)
+            {
+                case Runtime.AgentFit.Short:
+                    lines.Add($"  For agents: short. {ShortText(ContextSize)}{models}");
+                    break;
+                case Runtime.AgentFit.Unfit:
+                    lines.Add($"  For agents: this model cannot serve code agents on this PC ({ContextSize} tokens).{models}");
+                    break;
+                case { } fit:
+                    lines.Add($"  For agents: {window}; {speeds}{turn}");
+                    if (AgentNote is { } paid)
+                    {
+                        lines.Add($"  Gave up: {paid}");
+                    }
+                    if (AgentWarnings.Count > 0)
+                    {
+                        lines.Add($"  Slow for agents: {string.Join("; ", AgentWarnings)}");
+                    }
+                    if (fit == Runtime.AgentFit.Slow && models.Length > 0)
+                    {
+                        lines.Add($" {models}");
+                    }
+                    break;
+                default:
+                    if (AgentAlternative is { } alt)
+                    {
+                        lines.Add($"  For agents: --context auto:{ContextSize_.Short(ContextSize_.AgentTarget)} would give {alt.Context} tokens " +
+                                  $"(est. {Recommender.Speed(alt.TokensPerSecond)} tok/s half full)");
+                    }
+                    else if (Goal is null && AgentWarnings.Count > 0)
+                    {
+                        lines.Add($"  Slow for agents: {string.Join("; ", AgentWarnings)}");
+                    }
+                    break;
+            }
+            return lines;
+        }
+    }
+
+    /// <summary>The sentence of a <c>Short</c> agent plan: which agents' first requests fit the window.</summary>
+    public static string ShortText(int context)
+    {
+        AgentWindow w = AgentWindow.For(context);
+        (string Name, int Tokens)[] agents = [("Claude Code", 20_500), ("Crush", 17_200), ("Codex", 9_100), ("opencode", 6_800)];
+        string[] fit = agents.Where(a => a.Tokens < w.Input).Select(a => a.Name).ToArray();
+        (string Name, int Tokens)[] over = agents.Where(a => a.Tokens >= w.Input).ToArray();
+        string fits = fit.Length == 0 ? "No agent's own prompt fits" : $"{string.Join(" and ", fit)} fit";
+        return over.Length == 0 ? $"This model gives agents {context / 1024}K on this PC. {fits}."
+            : $"This model gives agents {context / 1024}K on this PC. {fits}; {over[0].Name}'s own prompt is {over[0].Tokens / 1000.0:0.#}K.";
+    }
+
+    private static string Seconds(double s) => s >= 120 ? $"{s / 60:F0} min" : $"{s:F0} s";
 
     /// <summary>"est. 210 tok/s" with "(50 with speculation)" when the model speculates, "(CPU only: est. 25)" when
     /// the GPU plan differs, "rough" when uncalibrated.</summary>
@@ -70,8 +172,12 @@ public sealed record PlanSummary
 
     public const string CpuOnly = "CPU only";
 
-    public static PlanSummary From(PlanReport report, string path)
+    /// <summary>The summary of <paramref name="report"/>. <paramref name="goal"/>: the context goal the plan was made
+    /// with (<see cref="ContextSize.ToString"/>). <paramref name="agent"/>: for a plain-auto plan, the plan the agent
+    /// goal (<c>auto:64K</c>) would make, named when it gives more than plain auto under the agent minimum.</summary>
+    public static PlanSummary From(PlanReport report, string path, string? goal = null, PlanReport? agent = null)
     {
+        goal ??= GoalOf(report);
         PlacementPlan plan = report.Plan;
         ModelInventory inventory = report.Inventory;
         ModelConfig c = inventory.Config;
@@ -107,7 +213,68 @@ public sealed record PlanSummary
             LargerThanFreeRam = inventory.FileBytes > hw.RamAvailable,
             Notes = plan.Notes,
             PlanText = plan.Describe(),
+            Goal = goal,
+            AgentFit = plan.AgentFit,
+            AgentNote = plan.AgentNote,
+            EmptyTokensPerSecond = gpu || plan.GpuLayers == 0 ? plan.EstimatedEmptyTokensPerSecond : plan.EstimatedCpuTokensPerSecond,
+            FullTokensPerSecond = gpu || plan.GpuLayers == 0 ? plan.EstimatedFullTokensPerSecond : plan.EstimatedCpuTokensPerSecond,
+            ColdPrefillTokensPerSecond = plan.EstimatedColdPrefillTokensPerSecond,
+            ColdTurnSeconds = plan.ColdTurnSeconds,
+            SteadyTurnSeconds = plan.SteadyTurnSeconds,
+            AgentWarnings = plan.AgentFit is not null || goal is null ? plan.AgentSpeedWarnings : [],
+            AgentAlternative = plan.AgentFit is null && goal == "auto" && plan.ContextSize < ContextSize_.AgentMinimum &&
+                               agent?.Plan is { } a && a.ContextSize > plan.ContextSize
+                ? (a.ContextSize, a.EstimatedTokensPerSecond)
+                : null,
         };
+    }
+
+    /// <summary>The goal of a plan whose options are not at hand: "auto:N" for an agent plan, else null.</summary>
+    private static string? GoalOf(PlanReport report) =>
+        report.Plan.AgentTarget is { } t ? ContextSize_.AutoTarget(t).ToString() : null;
+
+    /// <summary>Plans <paramref name="path"/> with <paramref name="options"/> and, for plain auto under the agent
+    /// minimum, the agent goal beside it (<see cref="AgentAlternative"/>).</summary>
+    public static PlanSummary Plan(string path, EngineOptions options)
+    {
+        PlanReport report = Engine.Plan(path, options);
+        PlanReport? agent = null;
+        if (options.Context.IsAuto && options.Context.Target is null && report.Plan.ContextSize < ContextSize_.AgentMinimum)
+        {
+            try
+            {
+                agent = Engine.Plan(path, options with { Context = ContextSize_.AutoTarget(ContextSize_.AgentTarget) });
+                _ = agent.Plan;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                agent = null;
+            }
+        }
+        string? goal = options.Context.IsAuto || options.Context.IsMax ? options.Context.ToString() : null;
+        return From(report, path, goal, agent);
+    }
+
+    /// <summary>The plan text with the agent lines after its context line.</summary>
+    public string Text
+    {
+        get
+        {
+            IReadOnlyList<string> agent = AgentLines;
+            if (agent.Count == 0)
+            {
+                return PlanText;
+            }
+            var lines = PlanText.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+            int at = lines.FindIndex(l => l.StartsWith("Context:", StringComparison.Ordinal));
+            int after = at + 1;
+            while (after < lines.Count && lines[after].StartsWith("  ", StringComparison.Ordinal))
+            {
+                after++;
+            }
+            lines.InsertRange(at < 0 ? lines.Count : after, agent);
+            return string.Join(Environment.NewLine, lines);
+        }
     }
 
     /// <summary>What <c>dllm plan</c> prints: the model, inventory and hardware lines, the calibration notes
@@ -129,6 +296,6 @@ public sealed record PlanSummary
         {
             yield return "Note: the file is larger than free RAM: cold parts are read from the SSD on demand";
         }
-        yield return PlanText;
+        yield return Text;
     }
 }

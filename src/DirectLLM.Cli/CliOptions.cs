@@ -36,20 +36,32 @@ internal static class CliOptions
         },
     };
     public static readonly Option<int> Threads = new("--threads", "-t") { Description = "CPU threads (default: physical cores)" };
-    public static readonly Option<ContextSize> Ctx = new("--context", "-c")
+    private const string ContextHelp =
+        "auto (the largest from 4096 up to the trained length, at most 131072, that costs no GPU layer and with the " +
+        "context full decodes at 75% or more of the estimate at 4096), auto:N (for code agents: aims at N tokens, e.g. " +
+        "auto:64K, paying speed from the first token only to reach 32K and never below 5 tok/s decode or 50 tok/s " +
+        "prefill), max (the model's trained length) or a token count such as 8192 or 32K";
+
+    public static readonly Option<ContextSize> Ctx = ContextOption(ContextSize.Auto, "Context per session: " + ContextHelp);
+
+    /// <summary><c>serve</c>'s --context: its clients are agents and editors, so the default aims at 64K.</summary>
+    public static readonly Option<ContextSize> ServeCtx = ContextOption(ContextSize.AutoTarget(ContextSize.AgentTarget),
+        "Context per session (default auto:64K): " + ContextHelp);
+
+    private static Option<ContextSize> ContextOption(ContextSize fallback, string description) => new("--context", "-c")
     {
-        Description = "Context per session: auto (the largest from 4096 up to the trained length, at most 131072, that costs no GPU layer and with the context full decodes at 75% or more of the estimate at 4096), max (the model's trained length) or a token count such as 8192 or 32K",
-        DefaultValueFactory = _ => ContextSize.Auto,
+        Description = description,
+        DefaultValueFactory = _ => fallback,
         CustomParser = r =>
         {
             try
             {
-                return LoadSettings.ParseContext(r.Tokens.Count > 0 ? r.Tokens[0].Value : "auto");
+                return r.Tokens.Count > 0 ? LoadSettings.ParseContext(r.Tokens[0].Value) : fallback;
             }
             catch (ArgumentException e)
             {
                 r.AddError($"--context: {e.Message}");
-                return ContextSize.Auto;
+                return fallback;
             }
         },
     };
