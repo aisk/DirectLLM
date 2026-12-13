@@ -1049,7 +1049,7 @@
     <value>从小型入门模型开始</value>
   </data>
   <data name="Models_RecommendedHeader.Text" xml:space="preserve">
-    <value>适合这台电脑的推荐</value>
+    <value>为这台电脑推荐</value>
   </data>
   <data name="Models_Refresh.Content" xml:space="preserve">
     <value>刷新</value>
@@ -1541,13 +1541,13 @@
     <value>模型文件夹</value>
   </data>
   <data name="Settings_ModelGroup.Text" xml:space="preserve">
-    <value>模型</value>
+    <value>模型选项</value>
   </data>
   <data name="Settings_ModelNote.Text" xml:space="preserve">
     <value>这些设置在模型加载时生效，与 dllm 的同名参数相同。</value>
   </data>
   <data name="Settings_ModelsGroup.Text" xml:space="preserve">
-    <value>模型</value>
+    <value>模型与下载</value>
   </data>
   <data name="Settings_OpenLogs.Content" xml:space="preserve">
     <value>打开日志文件夹</value>
