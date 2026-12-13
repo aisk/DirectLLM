@@ -41,7 +41,7 @@ internal static class ServeCommand
         var cmd = new Command("serve", "OpenAI-compatible HTTP server; the sampling and thinking flags are defaults each request can override")
         {
             CliOptions.Model, host, port, alias, apiKey, allowedHost, maxQueue, cors, imageFiles, imageUrls, onDemand, dumpRequests, CliOptions.Threads,
-            CliOptions.Ctx,
+            CliOptions.ServeCtx,
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithLoadOptions(cmd);
@@ -64,7 +64,7 @@ internal static class ServeCommand
             // it), owns it, and runs the requests on its queue.
             await using var engines = new EngineHost(new EngineHostOptions
             {
-                Engine = CliOptions.ToEngineOptions(r),
+                Engine = CliOptions.ToEngineOptions(r, r.GetValue(CliOptions.ServeCtx)),
                 MaxQueue = options.MaxQueue,
                 Log = Console.Error.WriteLine,
             });

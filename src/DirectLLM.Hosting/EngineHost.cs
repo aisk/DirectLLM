@@ -487,7 +487,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
         Task.Run(() =>
         {
             EngineOptions options = EngineOptionsOf(path) with { Log = null };
-            PlanSummary plan = PlanSummary.From(Engine.Plan(path, options), path);
+            PlanSummary plan = PlanSummary.Plan(path, options);
             Remember(path, options.Context.ToString(), plan.ContextSize);
             return plan;
         }, ct);
