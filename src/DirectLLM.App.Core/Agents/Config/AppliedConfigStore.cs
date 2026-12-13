@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
+using DirectLLM.App.Localization;
 
 namespace DirectLLM.App.Agents.Config;
 
@@ -84,7 +85,7 @@ public sealed record ConfigPreview
 
 /// <summary>The file changed on disk while its preview was open: nothing was written.</summary>
 public sealed class ConfigChangedException(string file)
-    : IOException($"{file} changed while the preview was open. Nothing was written; open the preview again.");
+    : IOException(Loc.Format("Agents_Config_ChangedMeanwhile", file));
 
 /// <summary>Writes and reverts agents' configurations (docs/design-app.md 11.4, 11.5): previews first, a backup
 /// before each write (the last five per file), the write through <see cref="AtomicFile"/>, and the manifest that the
@@ -147,7 +148,7 @@ public sealed class AppliedConfigStore(string agentsDir, IClock clock)
         };
         if (readOnly)
         {
-            return preview with { Refusal = $"{patch.File} is read-only. Nothing was written; copy the snippet instead." };
+            return preview with { Refusal = Loc.Format("Agents_Config_ApplyReadOnly", patch.File) };
         }
         string after;
         try
@@ -156,27 +157,31 @@ public sealed class AppliedConfigStore(string agentsDir, IClock clock)
         }
         catch (FormatException e)
         {
-            return preview with { Refusal = $"{patch.File} could not be read as {(patch.Kind == PatchKind.JsonEntry ? "JSON" : "text")}: {e.Message} Nothing was written; copy the snippet instead." };
+            return preview with { Refusal = patch.Kind == PatchKind.JsonEntry
+                ? Loc.Format("Agents_Config_ApplyUnreadableJson", patch.File, e.Message)
+                : Loc.Format("Agents_Config_ApplyUnreadableText", patch.File, e.Message) };
         }
         AppliedConfig? record = Find(agent);
         string? warning = null;
         if (patch.Entry(before) is { } existing && (record is null || (existing != record.Entry && record.File == patch.File)))
         {
             warning = record is null
-                ? $"The file already has {patch.What}, which DirectLLM did not write. Apply replaces it."
-                : $"You edited {patch.What} since DirectLLM wrote it. Apply replaces your edit.";
+                ? Loc.Format("Agents_Config_ApplyForeignEntry", patch.What)
+                : Loc.Format("Agents_Config_ApplyEditedEntry", patch.What);
         }
         if (hasKey)
         {
-            warning = (warning is null ? "" : warning + " ") + "The API key is written in the file in clear; the agent needs it.";
+            string clear = Loc.Get("Agents_Config_KeyInClear");
+            warning = warning is null ? clear : Loc.Format("Agents_TwoSentences", warning, clear);
         }
-        string backup = before is null ? "There is no file yet, so there is no backup." : $"The file is backed up to {BackupsDir} first.";
-        return preview with
+                return preview with
         {
             After = after,
             Diff = LineDiff.Compute(mask(before ?? ""), mask(after)),
             Warning = warning,
-            Sentence = $"{backup} Revert config removes {patch.What} again{(before is null ? " and deletes the file" : "")}; nothing else in the file changes.",
+            Sentence = before is null
+                ? Loc.Format("Agents_Config_ApplySentenceNewFile", patch.What)
+                : Loc.Format("Agents_Config_ApplySentence", BackupsDir, patch.What),
         };
     }
 
@@ -186,7 +191,7 @@ public sealed class AppliedConfigStore(string agentsDir, IClock clock)
     {
         if (!preview.CanApply || preview.After is null)
         {
-            throw new InvalidOperationException(preview.Refusal ?? "Nothing to write.");
+            throw new InvalidOperationException(preview.Refusal ?? Loc.Get("Agents_Config_NothingToWrite"));
         }
         if (Hash(preview.File) != preview.BeforeHash)
         {
@@ -230,11 +235,11 @@ public sealed class AppliedConfigStore(string agentsDir, IClock clock)
         };
         if (before is null)
         {
-            return preview with { Refusal = "The file is gone already; there is nothing to revert." };
+            return preview with { Refusal = Loc.Get("Agents_Config_RevertGone") };
         }
         if (readOnly)
         {
-            return preview with { Refusal = $"{record.File} is read-only. Nothing was changed." };
+            return preview with { Refusal = Loc.Format("Agents_Config_RevertReadOnly", record.File) };
         }
         string? after;
         try
@@ -243,7 +248,7 @@ public sealed class AppliedConfigStore(string agentsDir, IClock clock)
         }
         catch (FormatException e)
         {
-            return preview with { Refusal = $"{record.File} could not be read: {e.Message} Nothing was changed." };
+            return preview with { Refusal = Loc.Format("Agents_Config_RevertUnreadable", record.File, e.Message) };
         }
         bool untouched = preview.BeforeHash == record.HashAfter;
         bool edited = patch.Entry(before) is { } entry && entry != record.Entry;
@@ -251,11 +256,11 @@ public sealed class AppliedConfigStore(string agentsDir, IClock clock)
         {
             After = after,
             Diff = LineDiff.Compute(mask(before), mask(after ?? "")),
-            Warning = edited ? "You edited the entry since DirectLLM wrote it; Revert removes it with your edit." : null,
+            Warning = edited ? Loc.Get("Agents_Config_RevertEdited") : null,
             CanRestoreBackup = untouched && record.Backup is not null && File.Exists(record.Backup),
             Sentence = after is null
-                ? "DirectLLM created this file; Revert deletes it."
-                : $"Revert removes {patch.What}; the rest of the file stays as it is now. The file is backed up to {BackupsDir} first.",
+                ? Loc.Get("Agents_Config_RevertSentenceDelete")
+                : Loc.Format("Agents_Config_RevertSentence", patch.What, BackupsDir),
         };
     }
 

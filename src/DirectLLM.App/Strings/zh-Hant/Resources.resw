@@ -12,6 +12,343 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="Agent_ClaudeCodeVsCode_File" xml:space="preserve">
+    <value>VS Code 使用者設定（settings.json）</value>
+  </data>
+  <data name="Agent_ClaudeCodeVsCode_HowToSelect" xml:space="preserve">
+    <value>將其新增到 VS Code 的使用者設定，然後重新載入視窗。</value>
+  </data>
+  <data name="Agent_ClaudeCode_HowToSelect" xml:space="preserve">
+    <value>將 env 區塊合併到該檔案：之後所有 Claude Code 工作階段都會使用 DirectLLM，直到您將其移除。「啟動」只會為單一終端機進行相同設定。</value>
+  </data>
+  <data name="Agent_Cline_File" xml:space="preserve">
+    <value>Cline 設定：API Provider 選擇「OpenAI Compatible」</value>
+  </data>
+  <data name="Agent_Cline_HowToSelect" xml:space="preserve">
+    <value>在 Cline 的設定中填寫這些欄位。</value>
+  </data>
+  <data name="Agent_Codex_HowToSelect" xml:space="preserve">
+    <value>將其儲存為該檔案，然後使用下列命令啟動 Codex：{0}</value>
+  </data>
+  <data name="Agent_Continue_HowToSelect" xml:space="preserve">
+    <value>將此項目新增到 models 清單，然後在 Continue 中選擇 DirectLLM (local model)。</value>
+  </data>
+  <data name="Agent_Copilot_File" xml:space="preserve">
+    <value>VS Code：chatLanguageModels.json（Manage Models、Custom Endpoint）</value>
+  </data>
+  <data name="Agent_Copilot_HowToSelect" xml:space="preserve">
+    <value>透過聊天模型選擇器中的 Manage Models 新增，然後選擇 DirectLLM (local model)。</value>
+  </data>
+  <data name="Agent_Copilot_Note" xml:space="preserve">
+    <value>VS Code 會將 API 金鑰存放在自己的祕密儲存區，並會提示您輸入。</value>
+  </data>
+  <data name="Agent_Crush_HowToSelect" xml:space="preserve">
+    <value>將其合併到該檔案，然後在 Crush 的模型清單中選擇 DirectLLM (local model)。</value>
+  </data>
+  <data name="Agent_Cursor_SupportNote" xml:space="preserve">
+    <value>它的要求會經過廠商的伺服器，無法連線到 127.0.0.1。</value>
+  </data>
+  <data name="Agent_GeminiCli_SupportNote" xml:space="preserve">
+    <value>它只支援 Gemini API，而 DirectLLM 不提供此 API。</value>
+  </data>
+  <data name="Agent_Grok_HowToSelect" xml:space="preserve">
+    <value>將該表格新增到檔案結尾，然後使用下列命令啟動 Grok：{0}</value>
+  </data>
+  <data name="Agent_Grok_Note" xml:space="preserve">
+    <value>非官方用法：xAI 的 CLI 仍處於 Alpha 階段，其網頁搜尋與子代理程式可能仍會要求 xAI 模型。</value>
+  </data>
+  <data name="Agent_KiloCode_HowToSelect" xml:space="preserve">
+    <value>將其合併到該檔案，然後在 Kilo Code 中選擇模型 {0}。</value>
+  </data>
+  <data name="Agent_Note_AnthropicUnofficial" xml:space="preserve">
+    <value>非官方用法：Anthropic 不支援在 Claude Code 中使用其他模型。</value>
+  </data>
+  <data name="Agent_Note_SharedModel" xml:space="preserve">
+    <value>它的背景要求也會共用這一個模型，要求重疊時會暫停一下。</value>
+  </data>
+  <data name="Agent_Opencode_HowToSelect" xml:space="preserve">
+    <value>將其合併到該檔案，然後在 opencode 中選擇模型 {0}（/models）。</value>
+  </data>
+  <data name="Agent_RooCode_SupportNote" xml:space="preserve">
+    <value>此專案已於 2026 年 5 月封存。</value>
+  </data>
+  <data name="Agent_Zed_HowToSelect" xml:space="preserve">
+    <value>將其合併到 Zed 的設定，然後在代理程式面板的模型選單中選擇 directllm。</value>
+  </data>
+  <data name="Agent_Zed_Note" xml:space="preserve">
+    <value>Zed 會自行詢問 API 金鑰（或讀取 {0}）。</value>
+  </data>
+  <data name="Agents_Api_Other" xml:space="preserve">
+    <value>DirectLLM 未提供此 API</value>
+  </data>
+  <data name="Agents_Api_Several" xml:space="preserve">
+    <value>OpenAI 或 Anthropic API</value>
+  </data>
+  <data name="Agents_Applied" xml:space="preserve">
+    <value>已將 {0} 的設定寫入 {1}。</value>
+  </data>
+  <data name="Agents_ApplyButton.Content" xml:space="preserve">
+    <value>套用設定…</value>
+  </data>
+  <data name="Agents_Browse" xml:space="preserve">
+    <value>瀏覽…</value>
+  </data>
+  <data name="Agents_ChangeModelButton.Content" xml:space="preserve">
+    <value>變更模型…</value>
+  </data>
+  <data name="Agents_ChangeModelButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>目前模型不支援工具呼叫，但代理程式需要此功能</value>
+  </data>
+  <data name="Agents_ChooseModelButton.Content" xml:space="preserve">
+    <value>選擇模型</value>
+  </data>
+  <data name="Agents_Config_ApplyEditedEntry" xml:space="preserve">
+    <value>DirectLLM 寫入後，您修改過 {0}。套用後將會取代您的修改。</value>
+  </data>
+  <data name="Agents_Config_ApplyForeignEntry" xml:space="preserve">
+    <value>檔案中已有 {0}，但並非由 DirectLLM 寫入。套用後將會取代它。</value>
+  </data>
+  <data name="Agents_Config_ApplyReadOnly" xml:space="preserve">
+    <value>{0} 是唯讀檔案。未寫入任何內容，請改為複製程式碼片段。</value>
+  </data>
+  <data name="Agents_Config_ApplySentence" xml:space="preserve">
+    <value>會先將檔案備份到 {0}。「還原設定」會再次移除 {1}；檔案中的其他內容不受影響。</value>
+  </data>
+  <data name="Agents_Config_ApplySentenceNewFile" xml:space="preserve">
+    <value>檔案尚不存在，因此沒有備份。「還原設定」會移除 {0} 並刪除該檔案；檔案中的其他內容不受影響。</value>
+  </data>
+  <data name="Agents_Config_ApplyUnreadableJson" xml:space="preserve">
+    <value>無法將 {0} 讀取為 JSON：{1} 未寫入任何內容，請改為複製程式碼片段。</value>
+  </data>
+  <data name="Agents_Config_ApplyUnreadableText" xml:space="preserve">
+    <value>無法將 {0} 讀取為文字：{1} 未寫入任何內容，請改為複製程式碼片段。</value>
+  </data>
+  <data name="Agents_Config_ChangedMeanwhile" xml:space="preserve">
+    <value>預覽開啟期間 {0} 已變更。未寫入任何內容，請重新開啟預覽。</value>
+  </data>
+  <data name="Agents_Config_KeyInClear" xml:space="preserve">
+    <value>API 金鑰會以明文寫入檔案，代理程式需要用到它。</value>
+  </data>
+  <data name="Agents_Config_NothingToWrite" xml:space="preserve">
+    <value>沒有可寫入的內容。</value>
+  </data>
+  <data name="Agents_Config_RevertEdited" xml:space="preserve">
+    <value>DirectLLM 寫入後，您修改過此項目；還原會將它連同您的修改一併移除。</value>
+  </data>
+  <data name="Agents_Config_RevertGone" xml:space="preserve">
+    <value>檔案已不存在，沒有可還原的內容。</value>
+  </data>
+  <data name="Agents_Config_RevertReadOnly" xml:space="preserve">
+    <value>{0} 是唯讀檔案。未做任何變更。</value>
+  </data>
+  <data name="Agents_Config_RevertSentence" xml:space="preserve">
+    <value>還原會移除 {0}，檔案的其餘部分維持現狀。會先將檔案備份到 {1}。</value>
+  </data>
+  <data name="Agents_Config_RevertSentenceDelete" xml:space="preserve">
+    <value>此檔案由 DirectLLM 建立，還原時會將其刪除。</value>
+  </data>
+  <data name="Agents_Config_RevertUnreadable" xml:space="preserve">
+    <value>無法讀取 {0}：{1} 未做任何變更。</value>
+  </data>
+  <data name="Agents_CopyCommand" xml:space="preserve">
+    <value>複製命令</value>
+  </data>
+  <data name="Agents_DetailsButton.Content" xml:space="preserve">
+    <value>詳細資料</value>
+  </data>
+  <data name="Agents_DetailsFoundAt" xml:space="preserve">
+    <value>位置：{0}
+
+{1}</value>
+  </data>
+  <data name="Agents_DetailsIntro" xml:space="preserve">
+    <value>不會變更您自己的任何設定。此處已遮蔽金鑰。</value>
+  </data>
+  <data name="Agents_DetailsNoLaunch" xml:space="preserve">
+    <value>此代理程式不支援啟動。</value>
+  </data>
+  <data name="Agents_DetailsTitle" xml:space="preserve">
+    <value>{0}：啟動時執行的內容</value>
+  </data>
+  <data name="Agents_Explanation.Text" xml:space="preserve">
+    <value>「啟動」會在新的終端機中開啟代理程式並連線到這部伺服器，不會變更它的任何檔案。「套用設定」會在預覽後將 DirectLLM 的項目寫入代理程式的設定；「還原」則會將其移除。</value>
+  </data>
+  <data name="Agents_HowToInstallLink.Content" xml:space="preserve">
+    <value>如何安裝</value>
+  </data>
+  <data name="Agents_Json_Invalid" xml:space="preserve">
+    <value>檔案不是有效的 JSON。</value>
+  </data>
+  <data name="Agents_Json_InvalidWithReason" xml:space="preserve">
+    <value>檔案不是有效的 JSON：{0}</value>
+  </data>
+  <data name="Agents_Json_MoreThanOne" xml:space="preserve">
+    <value>檔案包含多個 JSON 值。</value>
+  </data>
+  <data name="Agents_Json_NotAnObject" xml:space="preserve">
+    <value>檔案中的「{0}」不是物件。</value>
+  </data>
+  <data name="Agents_Json_TopLevel" xml:space="preserve">
+    <value>檔案的最上層不是 JSON 物件。</value>
+  </data>
+  <data name="Agents_LargerContextButton.Content" xml:space="preserve">
+    <value>使用 64K 上下文</value>
+  </data>
+  <data name="Agents_LargerContextButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>程式設計代理程式會傳送很長的提示：32K 以上</value>
+  </data>
+  <data name="Agents_LaunchAnyway" xml:space="preserve">
+    <value>仍要啟動</value>
+  </data>
+  <data name="Agents_LaunchButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>啟動</value>
+  </data>
+  <data name="Agents_LaunchNeedsConfig" xml:space="preserve">
+    <value>{0} 會從自己的設定讀取 DirectLLM 項目：請先套用設定。</value>
+  </data>
+  <data name="Agents_LaunchText.Text" xml:space="preserve">
+    <value>啟動</value>
+  </data>
+  <data name="Agents_LaunchWarningTitle" xml:space="preserve">
+    <value>啟動 {0}？</value>
+  </data>
+  <data name="Agents_Launched" xml:space="preserve">
+    <value>已在新的終端機中啟動 {0}，工作資料夾：{1}。</value>
+  </data>
+  <data name="Agents_ListSeparator" xml:space="preserve">
+    <value>、</value>
+  </data>
+  <data name="Agents_NeedsTools" xml:space="preserve">
+    <value>需要支援工具呼叫的模型，目前的模型不支援。</value>
+  </data>
+  <data name="Agents_NoLaunch" xml:space="preserve">
+    <value>{0} {1} 不支援啟動，請使用程式碼片段。</value>
+  </data>
+  <data name="Agents_NoLongerInstalled" xml:space="preserve">
+    <value>{0} 已不再安裝。</value>
+  </data>
+  <data name="Agents_Plan_Runs" xml:space="preserve">
+    <value>在新的終端機中執行：{0}</value>
+  </data>
+  <data name="Agents_Plan_Variables" xml:space="preserve">
+    <value>並設定下列變數（僅在該終端機中有效）：</value>
+  </data>
+  <data name="Agents_Plan_WritesFile" xml:space="preserve">
+    <value>寫入應用程式專用的檔案 {0}</value>
+  </data>
+  <data name="Agents_RescanButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>重新掃描</value>
+  </data>
+  <data name="Agents_RescanButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>重新尋找代理程式</value>
+  </data>
+  <data name="Agents_RescanText.Text" xml:space="preserve">
+    <value>重新掃描</value>
+  </data>
+  <data name="Agents_RevertAll_None" xml:space="preserve">
+    <value>沒有需要移除的代理程式設定。</value>
+  </data>
+  <data name="Agents_RevertAll_NotRemoved" xml:space="preserve">
+    <value>無法移除：{0}。</value>
+  </data>
+  <data name="Agents_RevertAll_Removed" xml:space="preserve">
+    <value>已移除：{0}。</value>
+  </data>
+  <data name="Agents_RevertButton.Content" xml:space="preserve">
+    <value>還原設定…</value>
+  </data>
+  <data name="Agents_Reverted" xml:space="preserve">
+    <value>已從 {1} 移除 {0} 的設定。</value>
+  </data>
+  <data name="Agents_ServerDidNotStart" xml:space="preserve">
+    <value>伺服器無法啟動：{0}</value>
+  </data>
+  <data name="Agents_SnippetButton.Content" xml:space="preserve">
+    <value>程式碼片段</value>
+  </data>
+  <data name="Agents_SnippetIntro" xml:space="preserve">
+    <value>適用於 {0}。{1}</value>
+  </data>
+  <data name="Agents_SnippetTitle" xml:space="preserve">
+    <value>{0}：設定程式碼片段</value>
+  </data>
+  <data name="Agents_StartServerButton.Content" xml:space="preserve">
+    <value>啟動伺服器</value>
+  </data>
+  <data name="Agents_Status_ConfigApplied" xml:space="preserve">
+    <value>已套用設定</value>
+  </data>
+  <data name="Agents_Status_ConfigModified" xml:space="preserve">
+    <value>設定已被您修改</value>
+  </data>
+  <data name="Agents_Status_ConfigOutOfDate" xml:space="preserve">
+    <value>設定已過時</value>
+  </data>
+  <data name="Agents_Status_Detecting" xml:space="preserve">
+    <value>正在偵測…</value>
+  </data>
+  <data name="Agents_Status_Discontinued" xml:space="preserve">
+    <value>已停止開發</value>
+  </data>
+  <data name="Agents_Status_Installed" xml:space="preserve">
+    <value>已安裝</value>
+  </data>
+  <data name="Agents_Status_InstalledInVsCode" xml:space="preserve">
+    <value>已安裝於 VS Code</value>
+  </data>
+  <data name="Agents_Status_NotInstalled" xml:space="preserve">
+    <value>未安裝</value>
+  </data>
+  <data name="Agents_Status_NotSupported" xml:space="preserve">
+    <value>不支援</value>
+  </data>
+  <data name="Agents_Strip_Context" xml:space="preserve">
+    <value>上下文 {0}</value>
+  </data>
+  <data name="Agents_Strip_NoModel" xml:space="preserve">
+    <value>沒有模型</value>
+  </data>
+  <data name="Agents_Strip_ServerOff" xml:space="preserve">
+    <value>伺服器已停止</value>
+  </data>
+  <data name="Agents_Strip_ServerRunning" xml:space="preserve">
+    <value>伺服器執行中</value>
+  </data>
+  <data name="Agents_TerminalFailed" xml:space="preserve">
+    <value>{0}
+
+命令：{1}</value>
+  </data>
+  <data name="Agents_TerminalFailedTitle" xml:space="preserve">
+    <value>無法啟動終端機</value>
+  </data>
+  <data name="Agents_TwoSentences" xml:space="preserve">
+    <value>{0}{1}</value>
+  </data>
+  <data name="Agents_UpdateAllButton" xml:space="preserve">
+    <value>全部更新</value>
+  </data>
+  <data name="Agents_UpdateAllTitle" xml:space="preserve">
+    <value>更新代理程式設定？</value>
+  </data>
+  <data name="Agents_UpdateAll_One" xml:space="preserve">
+    <value>{0} 的設定是依舊的連接埠或金鑰寫入的。要立即更新嗎？</value>
+  </data>
+  <data name="Agents_UpdateAll_Other" xml:space="preserve">
+    <value>{0} 的設定是依舊的連接埠或金鑰寫入的。要立即更新嗎？</value>
+  </data>
+  <data name="Agents_UpdateButton.Content" xml:space="preserve">
+    <value>更新設定…</value>
+  </data>
+  <data name="Agents_What_Block" xml:space="preserve">
+    <value>DirectLLM 區塊</value>
+  </data>
+  <data name="Agents_What_Entry" xml:space="preserve">
+    <value>{1} 中的 {0} 項目</value>
+  </data>
+  <data name="Agents_What_File" xml:space="preserve">
+    <value>檔案 {0}</value>
+  </data>
   <data name="AppDescription" xml:space="preserve">
     <value>在這台電腦上執行語言模型。</value>
   </data>

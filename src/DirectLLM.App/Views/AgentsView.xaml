@@ -31,23 +31,20 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="{x:Bind Agents.StripText, Mode=OneWay}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <Button Grid.Column="1" Command="{x:Bind Agents.RescanCommand}" AutomationProperties.Name="Rescan" ToolTipService.ToolTip="Look for agents again">
+                        <Button x:Uid="Agents_RescanButton" Grid.Column="1" Command="{x:Bind Agents.RescanCommand}">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon Glyph="&#xE72C;" FontSize="12" />
-                                <TextBlock Text="Rescan" />
+                                <TextBlock x:Uid="Agents_RescanText" />
                             </StackPanel>
                         </Button>
                     </Grid>
                     <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6" Visibility="{x:Bind Agents.HasStripWarning, Mode=OneWay}">
-                        <Button Content="Start the server" Command="{x:Bind Agents.StartServerCommand}" Visibility="{x:Bind Agents.ServerOff, Mode=OneWay}" />
-                        <Button Content="Choose a model" Command="{x:Bind Agents.ChangeModelCommand}" Visibility="{x:Bind Agents.NoModel, Mode=OneWay}" />
-                        <Button Content="Use 64K context" Command="{x:Bind Agents.UseLargerContextCommand}" Visibility="{x:Bind Agents.ContextLow, Mode=OneWay}"
-                                ToolTipService.ToolTip="Code agents send long prompts: 32K or more" />
-                        <Button Content="Change model…" Command="{x:Bind Agents.ChangeModelCommand}" Visibility="{x:Bind Agents.NoTools, Mode=OneWay}"
-                                ToolTipService.ToolTip="The model in use has no tool calls; agents need them" />
+                        <Button x:Uid="Agents_StartServerButton" Command="{x:Bind Agents.StartServerCommand}" Visibility="{x:Bind Agents.ServerOff, Mode=OneWay}" />
+                        <Button x:Uid="Agents_ChooseModelButton" Command="{x:Bind Agents.ChangeModelCommand}" Visibility="{x:Bind Agents.NoModel, Mode=OneWay}" />
+                        <Button x:Uid="Agents_LargerContextButton" Command="{x:Bind Agents.UseLargerContextCommand}" Visibility="{x:Bind Agents.ContextLow, Mode=OneWay}" />
+                        <Button x:Uid="Agents_ChangeModelButton" Command="{x:Bind Agents.ChangeModelCommand}" Visibility="{x:Bind Agents.NoTools, Mode=OneWay}" />
                     </controls:WrapPanel>
-                    <TextBlock Style="{StaticResource Hint}"
-                               Text="Launch opens the agent in a new terminal pointed at this server and changes none of its files. Apply config writes DirectLLM's entry into the agent's configuration, after a preview; Revert removes it." />
+                    <TextBlock x:Uid="Agents_Explanation" Style="{StaticResource Hint}" />
                 </StackPanel>
             </Border>
 
@@ -76,22 +73,21 @@
                                 <TextBlock Text="{x:Bind NotesText, Mode=OneWay}" Style="{StaticResource Hint}" Visibility="{x:Bind HasNotes, Mode=OneWay}" />
                                 <TextBlock Text="{x:Bind LaunchHint, Mode=OneWay}" Style="{StaticResource Hint}" Visibility="{x:Bind HasLaunchHint, Mode=OneWay}" />
                                 <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6" Visibility="{x:Bind IsSupported}">
-                                    <SplitButton Command="{x:Bind LaunchCommand}" IsEnabled="{x:Bind CanLaunch, Mode=OneWay}" Visibility="{x:Bind HasLaunch, Mode=OneWay}"
-                                                 AutomationProperties.Name="Launch">
+                                    <SplitButton x:Uid="Agents_LaunchButton" Command="{x:Bind LaunchCommand}" IsEnabled="{x:Bind CanLaunch, Mode=OneWay}" Visibility="{x:Bind HasLaunch, Mode=OneWay}">
                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                             <FontIcon Glyph="&#xE756;" FontSize="12" />
-                                            <TextBlock Text="Launch" />
+                                            <TextBlock x:Uid="Agents_LaunchText" />
                                         </StackPanel>
                                         <SplitButton.Flyout>
                                             <MenuFlyout Placement="BottomEdgeAlignedLeft" Opening="LaunchMenu_Opening" />
                                         </SplitButton.Flyout>
                                     </SplitButton>
-                                    <Button Content="Apply config…" Command="{x:Bind ApplyCommand}" Visibility="{x:Bind CanApply, Mode=OneWay}" />
-                                    <Button Content="Update config…" Command="{x:Bind UpdateCommand}" Visibility="{x:Bind CanUpdate, Mode=OneWay}" />
-                                    <Button Content="Revert config…" Command="{x:Bind RevertCommand}" Visibility="{x:Bind CanRevert, Mode=OneWay}" />
-                                    <Button Content="Snippet" Command="{x:Bind SnippetCommand}" Visibility="{x:Bind CanSnippet}" />
-                                    <Button Content="Details" Command="{x:Bind DetailsCommand}" Visibility="{x:Bind HasLaunch, Mode=OneWay}" />
-                                    <HyperlinkButton Content="How to install" Command="{x:Bind HowToInstallCommand}" Visibility="{x:Bind ShowInstall, Mode=OneWay}" />
+                                    <Button x:Uid="Agents_ApplyButton" Command="{x:Bind ApplyCommand}" Visibility="{x:Bind CanApply, Mode=OneWay}" />
+                                    <Button x:Uid="Agents_UpdateButton" Command="{x:Bind UpdateCommand}" Visibility="{x:Bind CanUpdate, Mode=OneWay}" />
+                                    <Button x:Uid="Agents_RevertButton" Command="{x:Bind RevertCommand}" Visibility="{x:Bind CanRevert, Mode=OneWay}" />
+                                    <Button x:Uid="Agents_SnippetButton" Command="{x:Bind SnippetCommand}" Visibility="{x:Bind CanSnippet}" />
+                                    <Button x:Uid="Agents_DetailsButton" Command="{x:Bind DetailsCommand}" Visibility="{x:Bind HasLaunch, Mode=OneWay}" />
+                                    <HyperlinkButton x:Uid="Agents_HowToInstallLink" Command="{x:Bind HowToInstallCommand}" Visibility="{x:Bind ShowInstall, Mode=OneWay}" />
                                 </controls:WrapPanel>
                             </StackPanel>
                         </Border>

@@ -1,4 +1,5 @@
 using System.Text;
+using DirectLLM.App.Localization;
 
 namespace DirectLLM.App.Agents;
 
@@ -23,10 +24,10 @@ public sealed record LaunchPlan
     public string Describe(AgentEndpoint endpoint)
     {
         var text = new StringBuilder();
-        text.AppendLine("Runs in a new terminal: " + CommandLine);
+        text.AppendLine(Loc.Format("Agents_Plan_Runs", CommandLine));
         if (Variables.Count > 0)
         {
-            text.AppendLine("With these variables, in that terminal only:");
+            text.AppendLine(Loc.Get("Agents_Plan_Variables"));
             foreach ((string name, string value) in Variables.OrderBy(v => v.Key, StringComparer.Ordinal))
             {
                 text.AppendLine($"  {name}={endpoint.Mask(value)}");
@@ -34,7 +35,7 @@ public sealed record LaunchPlan
         }
         foreach (LaunchFile f in Files)
         {
-            text.AppendLine("Writes the app-owned file " + f.Path);
+            text.AppendLine(Loc.Format("Agents_Plan_WritesFile", f.Path));
         }
         return text.ToString().TrimEnd();
     }

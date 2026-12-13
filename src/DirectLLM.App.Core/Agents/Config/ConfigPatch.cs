@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DirectLLM.App.Localization;
 
 namespace DirectLLM.App.Agents.Config;
 
@@ -55,7 +56,7 @@ public sealed class OwnedFilePatch(string file, string content) : ConfigPatch(fi
 
     public override string? Entry(string? text) => text;
 
-    public override string What => "the file " + Path.GetFileName(File);
+    public override string What => Loc.Format("Agents_What_File", Path.GetFileName(File));
 }
 
 /// <summary>A <c>directllm</c> property at <paramref name="path"/> of a JSON or JSONC file (<see cref="JsoncEditor"/>).</summary>
@@ -83,7 +84,7 @@ public sealed class JsonEntryPatch(string file, IReadOnlyList<string> path, stri
 
     public override string? Entry(string? text) => JsoncEditor.Get(text, Path, Name);
 
-    public override string What => $"the {Name} entry in {string.Join(".", Path)}";
+    public override string What => Loc.Format("Agents_What_Entry", Name, string.Join(".", Path));
 }
 
 /// <summary>A DirectLLM block in a <c>#</c>-comment text file (<see cref="MarkedBlock"/>): Grok Build's
@@ -104,5 +105,5 @@ public sealed class MarkedBlockPatch(string file, string body) : ConfigPatch(fil
 
     public override string? Entry(string? text) => MarkedBlock.Get(text);
 
-    public override string What => "the DirectLLM block";
+    public override string What => Loc.Get("Agents_What_Block");
 }

@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DirectLLM.App.Agents;
 using DirectLLM.App.Agents.Config;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
 
@@ -75,7 +76,7 @@ public sealed partial class AgentCardViewModel : ObservableObject
     public bool ShowInstall => IsSupported && !IsInstalled && !IsDetecting && Definition.Url is not null;
 
     public string NotesText => string.Join("\n", Definition.Notes.Concat(
-        Definition.NeedsTools && _owner.TakesTools == false ? ["Needs a model with tools: the model in use has none."] : []));
+        Definition.NeedsTools && _owner.TakesTools == false ? [Loc.Get("Agents_NeedsTools")] : []));
 
     public bool HasNotes => NotesText.Length > 0;
 
@@ -100,17 +101,17 @@ public sealed partial class AgentCardViewModel : ObservableObject
         HasLaunch = plan is not null;
         bool needsConfig = Definition.LaunchNeedsConfig(c);
         CanLaunch = HasLaunch && (!needsConfig || Config != ConfigState.None);
-        LaunchHint = HasLaunch && !CanLaunch ? $"{Name} reads DirectLLM's entry from its own configuration: Apply config first." : null;
+        LaunchHint = HasLaunch && !CanLaunch ? Loc.Format("Agents_LaunchNeedsConfig", Name) : null;
         LaunchWarning = HasLaunch ? Definition.LaunchWarning(c) : null;
         CanApply = IsInstalled && patch is not null && Config == ConfigState.None;
         var parts = new List<string>();
         if (IsDetecting)
         {
-            parts.Add("detecting…");
+            parts.Add(Loc.Get("Agents_Status_Detecting"));
         }
         else if (!IsSupported)
         {
-            parts.Add(Definition.Support == AgentSupport.Discontinued ? "discontinued" : "not supported");
+            parts.Add(Definition.Support == AgentSupport.Discontinued ? Loc.Get("Agents_Status_Discontinued") : Loc.Get("Agents_Status_NotSupported"));
         }
         else if (IsInstalled)
         {
@@ -118,17 +119,17 @@ public sealed partial class AgentCardViewModel : ObservableObject
             {
                 parts.Add(v);
             }
-            parts.Add(Detection.FoundAs == "VS Code extension" ? "installed in VS Code" : "installed");
+            parts.Add(Detection.FoundAs == "VS Code extension" ? Loc.Get("Agents_Status_InstalledInVsCode") : Loc.Get("Agents_Status_Installed"));
         }
         else
         {
-            parts.Add("not installed");
+            parts.Add(Loc.Get("Agents_Status_NotInstalled"));
         }
         parts.Add(Config switch
         {
-            ConfigState.Applied => "config applied",
-            ConfigState.OutOfDate => "config out of date",
-            ConfigState.Modified => "config edited by you",
+            ConfigState.Applied => Loc.Get("Agents_Status_ConfigApplied"),
+            ConfigState.OutOfDate => Loc.Get("Agents_Status_ConfigOutOfDate"),
+            ConfigState.Modified => Loc.Get("Agents_Status_ConfigModified"),
             _ => "",
         });
         StatusText = string.Join(" · ", parts.Where(p => p.Length > 0));
@@ -271,12 +272,12 @@ public sealed partial class AgentsViewModel : ObservableObject
     {
         var parts = new List<string>
         {
-            _server.IsRunning ? "Server running" : "Server off",
-            _server.Shell.HasModel ? _server.Shell.ModelName : "no model",
+            _server.IsRunning ? Loc.Get("Agents_Strip_ServerRunning") : Loc.Get("Agents_Strip_ServerOff"),
+            _server.Shell.HasModel ? _server.Shell.ModelName : Loc.Get("Agents_Strip_NoModel"),
         };
         if (_dashboard.Context is { } c)
         {
-            parts.Add($"ctx {c}");
+            parts.Add(Loc.Format("Agents_Strip_Context", c));
         }
         parts.Add(_dashboard.ToolsText);
         StripText = string.Join(" · ", parts);
@@ -295,7 +296,7 @@ public sealed partial class AgentsViewModel : ObservableObject
         ApiKey = _server.ApiKey,
         Context = _dashboard.Context ?? AgentCatalog.SuggestedContext,
         Tools = _dashboard.TakesTools,
-        Images = _dashboard.ImagesText.EndsWith("yes", StringComparison.Ordinal),
+        Images = _server.Shell.ModelPath is { } model && Settings.Mmproj.ContainsKey(model),
     };
 
     internal AgentContext ContextFor(AgentCardViewModel card) => new(Endpoint, _env, card.Detection, _agentsDir);
@@ -396,11 +397,11 @@ public sealed partial class AgentsViewModel : ObservableObject
             card.Detected(await _detect(card.Definition, CancellationToken.None));
             if (!card.IsInstalled)
             {
-                Error = $"{card.Name} is no longer installed.";
+                Error = Loc.Format("Agents_NoLongerInstalled", card.Name);
                 return;
             }
         }
-        if (card.LaunchWarning is { } warning && !await Dialogs.ConfirmAsync($"Launch {card.Name}?", warning, "Launch anyway"))
+        if (card.LaunchWarning is { } warning && !await Dialogs.ConfirmAsync(Loc.Format("Agents_LaunchWarningTitle", card.Name), warning, Loc.Get("Agents_LaunchAnyway")))
         {
             return;
         }
@@ -409,14 +410,14 @@ public sealed partial class AgentsViewModel : ObservableObject
             await _server.StartAsync();
             if (!_server.IsRunning)
             {
-                Error = $"The server did not start: {_server.Error}";
+                Error = Loc.Format("Agents_ServerDidNotStart", _server.Error);
                 return;
             }
         }
         AgentContext c = ContextFor(card);
         if (card.Definition.Launch?.Invoke(c) is not { } plan)
         {
-            Error = $"{card.Name} {card.Detection.Version} has no launch; use the snippet.";
+            Error = Loc.Format("Agents_NoLaunch", card.Name, card.Detection.Version);
             return;
         }
         // The executable detection found: it may be in a known folder that is not on the PATH.
@@ -427,14 +428,14 @@ public sealed partial class AgentsViewModel : ObservableObject
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            if (await Dialogs.ConfirmAsync("The terminal could not start", $"{e.Message}\n\nThe command: {plan.CommandLine}", "Copy the command"))
+            if (await Dialogs.ConfirmAsync(Loc.Get("Agents_TerminalFailedTitle"), Loc.Format("Agents_TerminalFailed", e.Message, plan.CommandLine), Loc.Get("Agents_CopyCommand")))
             {
                 _clipboard.SetText(plan.CommandLine);
             }
             return;
         }
         Remember(card.Id, folder);
-        Message = $"{card.Name} started in a new terminal in {folder}.";
+        Message = Loc.Format("Agents_Launched", card.Name, folder);
         Launched?.Invoke();
     }
 
@@ -506,7 +507,7 @@ public sealed partial class AgentsViewModel : ObservableObject
         try
         {
             Store.Apply(preview, e);
-            Message = $"{card.Name}'s configuration was written to {preview.File}.";
+            Message = Loc.Format("Agents_Applied", card.Name, preview.File);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -534,7 +535,7 @@ public sealed partial class AgentsViewModel : ObservableObject
         try
         {
             Store.Revert(preview, restoreBackup: choice == ConfigChoice.RestoreBackup);
-            Message = $"{card.Name}'s configuration was removed from {preview.File}.";
+            Message = Loc.Format("Agents_Reverted", card.Name, preview.File);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -553,9 +554,10 @@ public sealed partial class AgentsViewModel : ObservableObject
         {
             return;
         }
-        if (await Dialogs.ConfirmAsync("Update agent configurations?",
-                $"{string.Join(", ", stale.Select(c => c.Name))} {(stale.Length == 1 ? "has a configuration" : "have configurations")} written for the old port or key. Update them now?",
-                "Update all"))
+        string names = string.Join(Loc.Get("Agents_ListSeparator"), stale.Select(c => c.Name));
+        if (await Dialogs.ConfirmAsync(Loc.Get("Agents_UpdateAllTitle"),
+                stale.Length == 1 ? Loc.Format("Agents_UpdateAll_One", names) : Loc.Format("Agents_UpdateAll_Other", names),
+                Loc.Get("Agents_UpdateAllButton")))
         {
             foreach (AgentCardViewModel card in stale)
             {
@@ -592,8 +594,13 @@ public sealed partial class AgentsViewModel : ObservableObject
             }
         }
         RefreshCards();
-        return done.Count == 0 && failed.Count == 0 ? "There were no agent configurations to remove."
-            : (done.Count > 0 ? $"Removed: {string.Join(", ", done)}." : "") + (failed.Count > 0 ? $" Not removed: {string.Join(", ", failed)}." : "");
+        string separator = Loc.Get("Agents_ListSeparator");
+        string removed = Loc.Format("Agents_RevertAll_Removed", string.Join(separator, done));
+        string notRemoved = Loc.Format("Agents_RevertAll_NotRemoved", string.Join(separator, failed));
+        return done.Count == 0 && failed.Count == 0 ? Loc.Get("Agents_RevertAll_None")
+            : done.Count == 0 ? notRemoved
+            : failed.Count == 0 ? removed
+            : Loc.Format("Agents_TwoSentences", removed, notRemoved);
     }
 
     // ---- Snippet and Details ----
@@ -605,18 +612,18 @@ public sealed partial class AgentsViewModel : ObservableObject
             return Task.CompletedTask;
         }
         AgentSnippet s = build(ContextFor(card));
-        return Dialogs.ShowTextAsync($"{card.Name}: configuration snippet", $"For {s.File}. {s.HowToSelect}", s.Text);
+        return Dialogs.ShowTextAsync(Loc.Format("Agents_SnippetTitle", card.Name), Loc.Format("Agents_SnippetIntro", s.File, s.HowToSelect), s.Text);
     }
 
     public Task ShowDetailsAsync(AgentCardViewModel card)
     {
         AgentEndpoint e = Endpoint;
-        string text = card.Definition.Launch?.Invoke(ContextFor(card)) is { } plan ? plan.Describe(e) : "No launch for this agent.";
+        string text = card.Definition.Launch?.Invoke(ContextFor(card)) is { } plan ? plan.Describe(e) : Loc.Get("Agents_DetailsNoLaunch");
         if (card.Detection.Executable is { } exe)
         {
-            text = $"Found at {exe}\n\n{text}";
+            text = Loc.Format("Agents_DetailsFoundAt", exe, text);
         }
-        return Dialogs.ShowTextAsync($"{card.Name}: what Launch runs", "Nothing in your own configuration changes. The key is masked here.", text);
+        return Dialogs.ShowTextAsync(Loc.Format("Agents_DetailsTitle", card.Name), Loc.Get("Agents_DetailsIntro"), text);
     }
 
     // ---- The strip's fixes ----

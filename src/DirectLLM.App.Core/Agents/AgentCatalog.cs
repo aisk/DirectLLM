@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DirectLLM.App.Agents.Config;
+using DirectLLM.App.Localization;
 
 namespace DirectLLM.App.Agents;
 
@@ -85,8 +86,8 @@ public static class AgentCatalog
         Url = "https://docs.claude.com/en/docs/claude-code/setup",
         Notes =
         [
-            "Unofficial: Anthropic does not support other models in Claude Code.",
-            "Its background requests share the one model; expect a pause when they overlap.",
+            Loc.Get("Agent_Note_AnthropicUnofficial"),
+            Loc.Get("Agent_Note_SharedModel"),
         ],
         Launch = c =>
         {
@@ -101,7 +102,7 @@ public static class AgentCatalog
         // snippet, never written.
         Snippet = c => new AgentSnippet(ClaudeSettingsFile(c.Environment),
             Json(new JsonObject { ["env"] = new JsonObject(ClaudeVariables(c.Endpoint).Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))) }),
-            "Merge the env block into the file: every Claude Code session then uses DirectLLM until you remove it. Launch does the same for one terminal."),
+            Loc.Get("Agent_ClaudeCode_HowToSelect")),
     };
 
     // ---- Codex ----
@@ -153,7 +154,7 @@ public static class AgentCatalog
         },
         Patch = c => c.Detection.AtLeast(CodexProfiles) ? new OwnedFilePatch(CodexProfileFile(c.Environment), CodexProfile(c.Endpoint)) : null,
         Snippet = c => new AgentSnippet(CodexProfileFile(c.Environment), CodexProfile(c.Endpoint),
-            "Save it as that file, then start Codex with: codex --profile directllm"),
+            Loc.Format("Agent_Codex_HowToSelect", "codex --profile directllm")),
     };
 
     // ---- opencode (and Kilo Code, its fork) ----
@@ -195,7 +196,7 @@ public static class AgentCatalog
         KnownFolders = NpmFolders,
         UserAgents = ["opencode"],
         Url = "https://opencode.ai/docs/",
-        Notes = ["Its background requests share the one model; expect a pause when they overlap."],
+        Notes = [Loc.Get("Agent_Note_SharedModel")],
         // OPENCODE_CONFIG_CONTENT is merged over the user's configuration for that process (phase 0: 2.4.3 takes the
         // v1 provider schema there). --standalone keeps opencode 2 from handing the run to its background service,
         // which does not see the variable. Session titles are off: each is a background model call.
@@ -216,7 +217,7 @@ public static class AgentCatalog
         Patch = c => new JsonEntryPatch(OpencodeFile(c.Environment), [OpencodeProviders(c.Detection)], "directllm", OpencodeProvider(c.Endpoint)),
         Snippet = c => new AgentSnippet(OpencodeFile(c.Environment),
             Json(new JsonObject { [OpencodeProviders(c.Detection)] = new JsonObject { ["directllm"] = OpencodeProvider(c.Endpoint) } }),
-            $"Merge it into the file, then choose the model directllm/{c.Endpoint.Model} in opencode (/models)."),
+            Loc.Format("Agent_Opencode_HowToSelect", $"directllm/{c.Endpoint.Model}")),
     };
 
     public static string KiloFile(IAgentEnvironment env) => Path.Combine(XdgConfig(env), "kilo", "kilo.jsonc");
@@ -234,7 +235,7 @@ public static class AgentCatalog
         Patch = c => new JsonEntryPatch(KiloFile(c.Environment), ["provider"], "directllm", OpencodeProvider(c.Endpoint)),
         Snippet = c => new AgentSnippet(KiloFile(c.Environment),
             Json(new JsonObject { ["provider"] = new JsonObject { ["directllm"] = OpencodeProvider(c.Endpoint) } }),
-            $"Merge it into the file, then choose the model directllm/{c.Endpoint.Model} in Kilo Code."),
+            Loc.Format("Agent_KiloCode_HowToSelect", $"directllm/{c.Endpoint.Model}")),
     };
 
     // ---- Crush ----
@@ -276,7 +277,7 @@ public static class AgentCatalog
         KnownFolders = NpmFolders,
         UserAgents = ["crush", "charm"],
         Url = "https://github.com/charmbracelet/crush",
-        Notes = ["Its background requests share the one model; expect a pause when they overlap."],
+        Notes = [Loc.Get("Agent_Note_SharedModel")],
         // Phase 0 (0.105): an app-owned global configuration and data folder for the launch, so the user's own
         // crush.json is neither read for the provider nor changed.
         Launch = c => new LaunchPlan
@@ -295,7 +296,7 @@ public static class AgentCatalog
         Patch = c => new JsonEntryPatch(CrushFile(c.Environment), ["providers"], "directllm", CrushProvider(c.Endpoint)),
         Snippet = c => new AgentSnippet(CrushFile(c.Environment),
             Json(new JsonObject { ["providers"] = new JsonObject { ["directllm"] = CrushProvider(c.Endpoint) } }),
-            "Merge it into the file, then choose DirectLLM (local model) in Crush's model list."),
+            Loc.Get("Agent_Crush_HowToSelect")),
     };
 
     // ---- Grok Build (xAI) ----
@@ -323,7 +324,7 @@ public static class AgentCatalog
         KnownFolders = env => [Path.Combine(Home(env, "GROK_BIN_DIR", ".grok", "bin")), .. NpmFolders(env)],
         UserAgents = ["grok"],
         Url = "https://docs.grok.com/build/overview",
-        Notes = ["Unofficial: xAI's CLI is in alpha; its web search and subagents may still ask for xAI models."],
+        Notes = [Loc.Get("Agent_Grok_Note")],
         // The custom inference base and the default model by variable; the key as XAI_API_KEY, its last fallback,
         // which also keeps it from starting the browser sign-in.
         Launch = c => new LaunchPlan
@@ -339,7 +340,7 @@ public static class AgentCatalog
         },
         Patch = c => new MarkedBlockPatch(GrokConfigFile(c.Environment), GrokModel(c.Endpoint)),
         Snippet = c => new AgentSnippet(GrokConfigFile(c.Environment), GrokModel(c.Endpoint),
-            "Add the table at the end of the file, then start Grok with: grok -m directllm"),
+            Loc.Format("Agent_Grok_HowToSelect", "grok -m directllm")),
     };
 
     // ---- Editors and extensions: snippets ----
@@ -351,14 +352,14 @@ public static class AgentCatalog
         Api = AgentApi.AnthropicMessages,
         VsCodeExtension = "anthropic.claude-code",
         Url = "https://docs.claude.com/en/docs/claude-code/ide-integrations",
-        Notes = ["Unofficial: Anthropic does not support other models in Claude Code."],
-        Snippet = c => new AgentSnippet("VS Code user settings (settings.json)",
+        Notes = [Loc.Get("Agent_Note_AnthropicUnofficial")],
+        Snippet = c => new AgentSnippet(Loc.Get("Agent_ClaudeCodeVsCode_File"),
             Json(new JsonObject
             {
                 ["claudeCode.environmentVariables"] = new JsonArray([.. ClaudeVariables(c.Endpoint)
                     .Select(kv => (JsonNode)new JsonObject { ["name"] = kv.Key, ["value"] = kv.Value })]),
             }),
-            "Add it to VS Code's user settings and reload the window."),
+            Loc.Get("Agent_ClaudeCodeVsCode_HowToSelect")),
     };
 
     private static AgentDefinition Zed => new()
@@ -368,11 +369,11 @@ public static class AgentCatalog
         Api = AgentApi.OpenAiChat,
         ProgramFiles = env => [Path.Combine(env.LocalAppData, "Programs", "Zed", "Zed.exe")],
         Url = "https://zed.dev/docs/ai/llm-providers",
-        Notes = ["Zed asks for the API key itself (or reads DIRECTLLM_API_KEY)."],
+        Notes = [Loc.Format("Agent_Zed_Note", "DIRECTLLM_API_KEY")],
         Patch = c => new JsonEntryPatch(ZedFile(c.Environment), ["language_models", "openai_compatible"], "directllm", ZedProvider(c.Endpoint)),
         Snippet = c => new AgentSnippet(ZedFile(c.Environment),
             Json(new JsonObject { ["language_models"] = new JsonObject { ["openai_compatible"] = new JsonObject { ["directllm"] = ZedProvider(c.Endpoint) } } }),
-            "Merge it into Zed's settings, then choose directllm in the agent panel's model menu."),
+            Loc.Get("Agent_Zed_HowToSelect")),
     };
 
     public static string ZedFile(IAgentEnvironment env) => Path.Combine(env.RoamingAppData, "Zed", "settings.json");
@@ -408,7 +409,7 @@ public static class AgentCatalog
             $"    apiKey: {c.Endpoint.Key}",
             $"    contextLength: {N(c.Endpoint.Context)}",
             "    capabilities: [tool_use]"),
-            "Add the item to the models list, then choose DirectLLM (local model) in Continue."),
+            Loc.Get("Agent_Continue_HowToSelect")),
     };
 
     private static AgentDefinition Cline => new()
@@ -420,13 +421,13 @@ public static class AgentCatalog
         KnownFolders = NpmFolders,
         VsCodeExtension = "saoudrizwan.claude-dev",
         Url = "https://docs.cline.bot/",
-        Snippet = c => new AgentSnippet("Cline settings: API Provider \"OpenAI Compatible\"", string.Join("\n",
+        Snippet = c => new AgentSnippet(Loc.Get("Agent_Cline_File"), string.Join("\n",
             $"Base URL:        {c.Endpoint.OpenAiBase}",
             $"API Key:         {c.Endpoint.Key}",
             $"Model ID:        {c.Endpoint.Model}",
             $"Context Window:  {N(c.Endpoint.Context)}",
             $"Max Output:      {N(c.Endpoint.OutputLimit)}"),
-            "Enter these fields in Cline's settings."),
+            Loc.Get("Agent_Cline_HowToSelect")),
     };
 
     private static AgentDefinition Copilot => new()
@@ -438,8 +439,8 @@ public static class AgentCatalog
         KnownFolders = env => [Path.Combine(env.LocalAppData, "Programs", "Microsoft VS Code", "bin")],
         UserAgents = ["GitHubCopilotChat"],
         Url = "https://code.visualstudio.com/docs/copilot/customization/language-models",
-        Notes = ["VS Code keeps the API key in its own secret storage; it asks for it."],
-        Snippet = c => new AgentSnippet("VS Code: chatLanguageModels.json (Manage Models, Custom Endpoint)",
+        Notes = [Loc.Get("Agent_Copilot_Note")],
+        Snippet = c => new AgentSnippet(Loc.Get("Agent_Copilot_File"),
             Json(new JsonArray(new JsonObject
             {
                 ["name"] = "DirectLLM",
@@ -455,7 +456,7 @@ public static class AgentCatalog
                     ["maxOutputTokens"] = c.Endpoint.OutputLimit,
                 }),
             })),
-            "Add it through Manage Models in the chat's model picker, then pick DirectLLM (local model)."),
+            Loc.Get("Agent_Copilot_HowToSelect")),
     };
 
     // ---- Not supported ----
@@ -463,21 +464,21 @@ public static class AgentCatalog
     private static AgentDefinition GeminiCli => new()
     {
         Id = "gemini-cli", Name = "Gemini CLI", Api = AgentApi.Other, Support = AgentSupport.NotSupported,
-        SupportNote = "It speaks only the Gemini API, which DirectLLM does not serve.",
+        SupportNote = Loc.Get("Agent_GeminiCli_SupportNote"),
         Url = "https://github.com/google-gemini/gemini-cli",
     };
 
     private static AgentDefinition Cursor => new()
     {
         Id = "cursor", Name = "Cursor", Api = AgentApi.Other, Support = AgentSupport.NotSupported,
-        SupportNote = "Its requests go through the vendor's servers, which cannot reach 127.0.0.1.",
+        SupportNote = Loc.Get("Agent_Cursor_SupportNote"),
         Url = "https://cursor.com",
     };
 
     private static AgentDefinition RooCode => new()
     {
         Id = "roo-code", Name = "Roo Code", Api = AgentApi.Other, Support = AgentSupport.Discontinued,
-        SupportNote = "The project was archived in May 2026.",
+        SupportNote = Loc.Get("Agent_RooCode_SupportNote"),
     };
 
     /// <summary>Every agent, tier 1 first.</summary>
