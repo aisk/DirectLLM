@@ -304,7 +304,7 @@ Each phase lands on its own, with its tests and its lines in [reference.md](refe
 **Phase 3: server and app.**
 1. The agent-fixture tests; `MemoryReading` and the memory JSON.
 2. The request log's column and the Server page's memory card; the app's setting.
-3. Remove the Chat page's "makes its next request slower" line and the "accepted" note on conversation switching in [design-app.md](design-app.md) once the manual check confirms the numbers; mark S6 fixed there and in the roadmap.
+3. Remove the Chat page's "makes its next request slower" line and the "accepted" note on conversation switching in [design-app.md](design-app.md) once the manual check confirms the numbers; mark S6 fixed there and in the roadmap. Done (branch `agent-background`).
 
 **Phase 4: cheaper and safer.**
 1. Native segmented storage for parked rows; delta park, partial restore, covered eviction (5.6).
@@ -353,7 +353,7 @@ Phases 1 to 3 landed as designed, with these differences.
 - The agent's next request after a side request or a chat turn drops from the full prefill (13 to 49 s) to 0.5 to 2.2 s, on both models. The prompts are the recorded fixtures (12.9K and 20.4K tokens), not phase 0's 17.2K.
 - The side request pays the park: 0.2 to 0.5 s, except the first park on Qwen4-35B-A3B (1.84 s, with the title 3.6 s slower than without): with the RAM full of the mmap's experts the first 633 MiB of fresh pages cost page faults and evicted expert pages the title then read again. The 1.5 GiB budget held both conversations (1.4 GiB).
 - `--prefix-cache off` stands for master (the same build without the cache, no separate master run); the 35B run before the mapped-page fix (`auto` refusing every park for lack of available RAM) gave the same times as `off`.
-- The Launch recipes' background-traffic variables and the Chat page's "slows the agent" line stay until the agents are measured through their own clients ([design-app.md](design-app.md)).
+- The Claude Code launch's background-traffic variables and the Chat page's "slows the agent" line are removed, after Claude Code and opencode were run through their own clients against the prefix cache ([design-app.md](design-app.md#12-what-agents-need-from-the-server), S6). opencode's title stays off: it costs thinking, not an eviction.
 
 ### 14.2 Towards the disk tier
 

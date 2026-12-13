@@ -78,9 +78,9 @@ The Agents page shows a card for each agent DirectLLM knows, the ones installed 
 
 | Agent | Launch | Apply config | Notes |
 |---|---|---|---|
-| Claude Code | yes | no (Snippet only) | Unofficial: Anthropic does not support other models in Claude Code. The launch passes its settings with `--settings`, which rank above your own `~/.claude/settings.json` |
+| Claude Code | yes | no (Snippet only) | Unofficial: Anthropic does not support other models in Claude Code. The launch passes its settings with `--settings`, which rank above your own `~/.claude/settings.json`. Claude Code's own background requests (session titles, the auto-mode safety check) stay on: the conversation cache brings the main conversation back after them |
 | Codex | yes | the app-owned file `~/.codex/directllm.config.toml` (Codex 0.134 or later), then start `codex --profile directllm` | The launch configures Codex with `-c` options alone |
-| opencode | yes | `provider.directllm` in `~/.config/opencode/opencode.json` | The launch passes its configuration in `OPENCODE_CONFIG_CONTENT` (with `--standalone` for opencode 2) |
+| opencode | yes | `provider.directllm` in `~/.config/opencode/opencode.json` | The launch passes its configuration in `OPENCODE_CONFIG_CONTENT` (with `--standalone` for opencode 2). It turns opencode's session titles off: the title request sets no output limit, and a thinking model thinks about it for minutes before your first request runs |
 | Crush | yes | `providers.directllm` in `~/.config/crush/crush.json` | The launch uses an app-owned configuration and data folder, so your own Crush settings are not read for it |
 | Grok (xAI Grok Build) | yes | a `[model.directllm]` table in `~/.grok/config.toml` | |
 | Claude Code for VS Code, Continue, Cline, GitHub Copilot | | | Snippet: the settings to paste |
