@@ -243,7 +243,7 @@ public sealed partial class CodeBlockView : UserControl
     public CodeBlockView(string code, string? language)
     {
         Code = code;
-        var copyText = new TextBlock { Text = "Copy" };
+        var copyText = new TextBlock { Text = Localization.Loc.Get("Chat_CodeCopy") };
         var copy = new Button
         {
             Padding = new Thickness(8, 2, 8, 2),
@@ -255,20 +255,20 @@ public sealed partial class CodeBlockView : UserControl
                 Children = { new FontIcon { Glyph = "", FontSize = 12 }, copyText },
             },
         };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copy, "Copy code");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copy, Localization.Loc.Get("Chat_CodeCopyName"));
         copy.Click += async (_, _) =>
         {
             Platform.ClipboardService.SetText(Code);
-            copyText.Text = "Copied";
+            copyText.Text = Localization.Loc.Get("Chat_CodeCopied");
             await Task.Delay(1500);
-            copyText.Text = "Copy";
+            copyText.Text = Localization.Loc.Get("Chat_CodeCopy");
         };
         var header = new Grid { Padding = new Thickness(12, 2, 4, 2) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(new TextBlock
         {
-            Text = language ?? "code", VerticalAlignment = VerticalAlignment.Center,
+            Text = language ?? Localization.Loc.Get("Chat_CodeLanguageNone"), VerticalAlignment = VerticalAlignment.Center,
             Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
         });

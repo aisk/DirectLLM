@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
 using DirectLLM.Hosting;
@@ -80,7 +81,7 @@ public sealed partial class SessionsViewModel : ObservableObject
             Items.Add(new SessionItemViewModel(this, c));
         }
         Error = _store.Skipped.Count > 0
-            ? $"{_store.Skipped.Count} conversation file(s) could not be read and were skipped."
+            ? Loc.Format("Sessions_Skipped", _store.Skipped.Count)
             : null;
         Regroup();
     }
@@ -124,7 +125,7 @@ public sealed partial class SessionsViewModel : ObservableObject
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Error = $"Could not save the conversation: {e.Message}";
+            Error = Loc.Format("Sessions_SaveFailed", e.Message);
             return;
         }
         SessionItemViewModel? item = Items.FirstOrDefault(i => i.Id == c.Id);
@@ -149,7 +150,7 @@ public sealed partial class SessionsViewModel : ObservableObject
 
     internal async Task RenameAsync(SessionItemViewModel item)
     {
-        string? title = await _dialogs.PromptAsync("Rename conversation", item.Title);
+        string? title = await _dialogs.PromptAsync(Loc.Get("Sessions_RenameTitle"), item.Title);
         if (string.IsNullOrWhiteSpace(title))
         {
             return;
@@ -163,13 +164,13 @@ public sealed partial class SessionsViewModel : ObservableObject
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Error = $"Could not save the conversation: {e.Message}";
+            Error = Loc.Format("Sessions_SaveFailed", e.Message);
         }
     }
 
     internal async Task DeleteAsync(SessionItemViewModel item)
     {
-        if (!await _dialogs.ConfirmAsync("Delete this conversation?", $"\"{item.Title}\" will be deleted from this PC.", "Delete"))
+        if (!await _dialogs.ConfirmAsync(Loc.Get("Sessions_DeleteTitle"), Loc.Format("Sessions_DeleteMessage", item.Title), Loc.Get("Sessions_DeleteButton")))
         {
             return;
         }
@@ -187,7 +188,7 @@ public sealed partial class SessionsViewModel : ObservableObject
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Error = $"Could not delete the conversation: {e.Message}";
+            Error = Loc.Format("Sessions_DeleteFailed", e.Message);
             return;
         }
         Items.Remove(item);
@@ -210,7 +211,7 @@ public sealed partial class SessionsViewModel : ObservableObject
         foreach (SessionItemViewModel item in Items)
         {
             DateTime day = item.Conversation.Updated.LocalDateTime.Date;
-            string group = day >= today ? "Today" : day == today.AddDays(-1) ? "Yesterday" : "Earlier";
+            string group = day >= today ? Loc.Get("Sessions_Today") : day == today.AddDays(-1) ? Loc.Get("Sessions_Yesterday") : Loc.Get("Sessions_Earlier");
             item.Group = group == last ? null : group;
             last = group;
         }

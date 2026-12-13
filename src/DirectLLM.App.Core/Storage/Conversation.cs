@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using DirectLLM.App.Localization;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.App.Storage;
@@ -99,7 +100,7 @@ public sealed class Conversation
 
     [JsonPropertyName("id")] public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
-    [JsonPropertyName("title")] public string Title { get; set; } = "New chat";
+    [JsonPropertyName("title")] public string Title { get; set; } = Loc.Get("Chat_NewChat");
 
     /// <summary>The title was typed by the user (else it comes from the first message).</summary>
     [JsonPropertyName("titleSet")] public bool TitleSet { get; set; }
@@ -119,7 +120,7 @@ public sealed class Conversation
         string line = text.Trim().Split('\n', 2)[0].Trim();
         if (line.Length == 0)
         {
-            return "New chat";
+            return Loc.Get("Chat_NewChat");
         }
         if (line.Length <= 48)
         {

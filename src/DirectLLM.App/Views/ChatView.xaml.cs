@@ -115,7 +115,7 @@ public sealed partial class ChatView : UserControl
             }
             catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or IOException)
             {
-                Chat.AttachError = "Cannot read the pasted image: " + ex.Message;
+                Chat.AttachError = Localization.Loc.Format("Chat_CannotReadPasted", ex.Message);
             }
         }
         else if (content.Contains(StandardDataFormats.StorageItems))
@@ -132,7 +132,7 @@ public sealed partial class ChatView : UserControl
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        Chat.AttachError = $"Cannot read {file.Name}: {ex.Message}";
+                        Chat.AttachError = Localization.Loc.Format("Chat_CannotRead", file.Name, ex.Message);
                     }
                 }
             }

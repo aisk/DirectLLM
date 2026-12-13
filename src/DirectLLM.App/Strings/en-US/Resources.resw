@@ -580,6 +580,178 @@ The command: {1}</value>
   <data name="Catalog_Use" xml:space="preserve">
     <value>Use</value>
   </data>
+  <data name="Chat_AgentNotice" xml:space="preserve">
+    <value>An agent is using the model. Chatting here makes its next request slower.</value>
+  </data>
+  <data name="Chat_AnswerFailedBar.Title" xml:space="preserve">
+    <value>The answer failed</value>
+  </data>
+  <data name="Chat_AttachButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Attach an image</value>
+  </data>
+  <data name="Chat_AttachButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Attach an image (or paste one)</value>
+  </data>
+  <data name="Chat_CannotRead" xml:space="preserve">
+    <value>Cannot read {0}: {1}</value>
+    <comment>{0} is a file name, {1} the system&apos;s reason.</comment>
+  </data>
+  <data name="Chat_CannotReadPasted" xml:space="preserve">
+    <value>Cannot read the pasted image: {0}</value>
+  </data>
+  <data name="Chat_CannotStoreImage" xml:space="preserve">
+    <value>Cannot store the image: {0}</value>
+  </data>
+  <data name="Chat_ChooseMmprojButton.Content" xml:space="preserve">
+    <value>Choose the mmproj file…</value>
+  </data>
+  <data name="Chat_CodeCopied" xml:space="preserve">
+    <value>Copied</value>
+  </data>
+  <data name="Chat_CodeCopy" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="Chat_CodeCopyName" xml:space="preserve">
+    <value>Copy code</value>
+  </data>
+  <data name="Chat_CodeLanguageNone" xml:space="preserve">
+    <value>code</value>
+    <comment>The header of a code block without a language.</comment>
+  </data>
+  <data name="Chat_CopyAnswerButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Copy the answer</value>
+  </data>
+  <data name="Chat_CopyAnswerButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Copy the answer</value>
+  </data>
+  <data name="Chat_EffortBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Reasoning effort</value>
+  </data>
+  <data name="Chat_EffortDefault" xml:space="preserve">
+    <value>Think</value>
+  </data>
+  <data name="Chat_EffortHigh" xml:space="preserve">
+    <value>Think hard</value>
+  </data>
+  <data name="Chat_EffortOff" xml:space="preserve">
+    <value>Don&apos;t think</value>
+  </data>
+  <data name="Chat_ImageTitle" xml:space="preserve">
+    <value>Image</value>
+    <comment>The title of a conversation whose first message is only an image.</comment>
+  </data>
+  <data name="Chat_InputBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Message</value>
+  </data>
+  <data name="Chat_Loading" xml:space="preserve">
+    <value>Loading {0}…</value>
+    <comment>{0} is the model&apos;s name.</comment>
+  </data>
+  <data name="Chat_MarkdownImage" xml:space="preserve">
+    <value>image</value>
+    <comment>The link text of an image without alt text in an answer.</comment>
+  </data>
+  <data name="Chat_MmprojDownload" xml:space="preserve">
+    <value>Download it ({0})</value>
+    <comment>A button; {0} is a size (111 MiB).</comment>
+  </data>
+  <data name="Chat_MmprojDownloadFailed" xml:space="preserve">
+    <value>The mmproj download failed: {0}</value>
+  </data>
+  <data name="Chat_MmprojDownloading" xml:space="preserve">
+    <value>Downloading the mmproj…</value>
+  </data>
+  <data name="Chat_MmprojDownloadingPercent" xml:space="preserve">
+    <value>Downloading the mmproj… {0}%</value>
+  </data>
+  <data name="Chat_MmprojMissingChoose" xml:space="preserve">
+    <value>{0} Choose the mmproj file for it (from the model&apos;s Hugging Face repository: mmproj-*.gguf).</value>
+    <comment>{0} is the engine&apos;s (English) error.</comment>
+  </data>
+  <data name="Chat_MmprojMissingDownload" xml:space="preserve">
+    <value>{0} Download it from the model&apos;s catalog repository, or choose the file.</value>
+    <comment>{0} is the engine&apos;s (English) error.</comment>
+  </data>
+  <data name="Chat_NewChat" xml:space="preserve">
+    <value>New chat</value>
+    <comment>The title of a conversation before its first message.</comment>
+  </data>
+  <data name="Chat_NotAnImage" xml:space="preserve">
+    <value>Not an image DirectLLM can read: {0}</value>
+  </data>
+  <data name="Chat_PlaceholderModel" xml:space="preserve">
+    <value>Message {0}</value>
+    <comment>The input box&apos;s placeholder; {0} is the model&apos;s name.</comment>
+  </data>
+  <data name="Chat_PlaceholderNoModel" xml:space="preserve">
+    <value>Choose a model to start</value>
+  </data>
+  <data name="Chat_ReadingPrompt" xml:space="preserve">
+    <value>Reading the prompt…</value>
+  </data>
+  <data name="Chat_RegenerateButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Regenerate</value>
+  </data>
+  <data name="Chat_RegenerateText.Text" xml:space="preserve">
+    <value>Regenerate</value>
+  </data>
+  <data name="Chat_RemoveImageButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Remove the image</value>
+  </data>
+  <data name="Chat_RemoveImageButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="Chat_SendButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Send</value>
+  </data>
+  <data name="Chat_SendButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Send (Enter)</value>
+  </data>
+  <data name="Chat_Starting" xml:space="preserve">
+    <value>Starting…</value>
+  </data>
+  <data name="Chat_StopButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Stop</value>
+  </data>
+  <data name="Chat_StopButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Stop</value>
+  </data>
+  <data name="Chat_Stopped" xml:space="preserve">
+    <value>stopped</value>
+    <comment>Shown where an answer&apos;s statistics go when it was stopped before finishing.</comment>
+  </data>
+  <data name="Chat_Thinking" xml:space="preserve">
+    <value>Thinking…</value>
+  </data>
+  <data name="Chat_ThoughtFor" xml:space="preserve">
+    <value>Thought for {0} s</value>
+  </data>
+  <data name="Chat_TooManyImages" xml:space="preserve">
+    <value>A message takes at most {0} images.</value>
+  </data>
+  <data name="Chat_ToolArguments" xml:space="preserve">
+    <value>Arguments: {0}</value>
+  </data>
+  <data name="Chat_ToolArgumentsResult" xml:space="preserve">
+    <value>Arguments: {0}
+
+Result:
+{1}</value>
+  </data>
+  <data name="Chat_ToolUsed" xml:space="preserve">
+    <value>Used {0}</value>
+    <comment>A finished tool call; {0} is the host&apos;s &quot;&lt;tool&gt;: &lt;what&gt;&quot;.</comment>
+  </data>
+  <data name="Chat_ToolUsing" xml:space="preserve">
+    <value>Using {0}…</value>
+    <comment>A running tool call; {0} is the host&apos;s &quot;&lt;tool&gt;: &lt;what&gt;&quot; (fetch_url: example.com).</comment>
+  </data>
+  <data name="Chat_WaitingMany" xml:space="preserve">
+    <value>Waiting for {0} requests</value>
+  </data>
+  <data name="Chat_WaitingOne" xml:space="preserve">
+    <value>Waiting for 1 request</value>
+  </data>
   <data name="Dashboard_ContextWarning" xml:space="preserve">
     <value>This model runs with a {0}K context. Code agents need a larger one (32K or more).</value>
     <comment>{0}: the context in K tokens.</comment>
@@ -1262,6 +1434,37 @@ The command: {1}</value>
   </data>
   <data name="Server_UseLargerContext.Content" xml:space="preserve">
     <value>Use 64K</value>
+  </data>
+  <data name="Sessions_DeleteButton" xml:space="preserve">
+    <value>Delete</value>
+  </data>
+  <data name="Sessions_DeleteFailed" xml:space="preserve">
+    <value>Could not delete the conversation: {0}</value>
+  </data>
+  <data name="Sessions_DeleteMessage" xml:space="preserve">
+    <value>&quot;{0}&quot; will be deleted from this PC.</value>
+    <comment>{0} is the conversation&apos;s title.</comment>
+  </data>
+  <data name="Sessions_DeleteTitle" xml:space="preserve">
+    <value>Delete this conversation?</value>
+  </data>
+  <data name="Sessions_Earlier" xml:space="preserve">
+    <value>Earlier</value>
+  </data>
+  <data name="Sessions_RenameTitle" xml:space="preserve">
+    <value>Rename conversation</value>
+  </data>
+  <data name="Sessions_SaveFailed" xml:space="preserve">
+    <value>Could not save the conversation: {0}</value>
+  </data>
+  <data name="Sessions_Skipped" xml:space="preserve">
+    <value>{0} conversation file(s) could not be read and were skipped.</value>
+  </data>
+  <data name="Sessions_Today" xml:space="preserve">
+    <value>Today</value>
+  </data>
+  <data name="Sessions_Yesterday" xml:space="preserve">
+    <value>Yesterday</value>
   </data>
   <data name="Settings_AboutGroup.Text" xml:space="preserve">
     <value>About</value>
