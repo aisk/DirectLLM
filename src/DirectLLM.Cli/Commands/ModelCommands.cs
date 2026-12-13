@@ -267,6 +267,7 @@ internal static class ModelCommands
         IEnumerable<(string Title, Estimate? Pick)> picks = rec.Same
             ? [("Recommended", rec.MostCapable)]
             : [("Most capable", rec.MostCapable), ("Best experience", rec.BestExperience)];
+        picks = picks.Append(("Best for agents", rec.BestForAgents));
         foreach ((string title, Estimate? pick) in picks)
         {
             if (pick is null)
@@ -276,7 +277,9 @@ internal static class ModelCommands
             CatalogEntry e = pick.Entry;
             yield return $"{title + ":",-17}{e.Name} {e.Quant}  ({e.Id}){(pick.Installed ? "  installed" : "")}";
             string size = pick.Installed ? $"{Format.GiB(e.Size)} on disk" : $"{Format.GiB(e.Size)} download";
-            yield return $"{"",-17}{size}, {est} {pick.SpeedText}; {pick.FitText}";
+            yield return title == "Best for agents" && pick.AgentPlan is not null
+                ? $"{"",-17}{size}, for agents {pick.AgentText} (dllm serve's default --context auto:64K)"
+                : $"{"",-17}{size}, {est} {pick.SpeedText}; {pick.FitText}";
             if (pick.Installed && installed?.GetValueOrDefault(e.Id) is { } path)
             {
                 yield return $"{"",-17}{path}";

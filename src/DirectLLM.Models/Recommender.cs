@@ -139,6 +139,18 @@ public sealed record Estimate
 
     /// <summary>The short fit label of a table row.</summary>
     public string FitLabel => Recommender.FitLabel(Fit);
+
+    /// <summary>The plan for code agents (<c>--context auto:64K</c>, what <c>dllm serve</c> loads); null when it
+    /// cannot be planned.</summary>
+    public PlacementPlan? AgentPlan { get; init; }
+
+    /// <summary>How well the model serves code agents on this PC (<see cref="AgentPlan"/>); null without one.</summary>
+    public AgentFit? AgentFit => AgentPlan?.AgentFit;
+
+    /// <summary>"64K, est. 18 tok/s full" for the agent plan; empty without one.</summary>
+    public string AgentText => AgentPlan is { } p
+        ? $"{p.ContextSize / 1024}K, est. {Recommender.Speed(p.EstimatedFullTokensPerSecond)} tok/s full"
+        : "";
 }
 
 /// <summary>A model on this PC that is not in the catalog, planned from its own header.</summary>
@@ -163,6 +175,11 @@ public sealed record Recommendation
     /// <summary>The highest-ranked entry whose counted speed reaches <see cref="Recommender.ComfortTokensPerSecond"/>
     /// without disk reads per token; null when none does.</summary>
     public Estimate? BestExperience { get; init; }
+
+    /// <summary>The most capable model whose agent plan is <see cref="AgentFit.Ok"/> (else <see cref="AgentFit.Slow"/>):
+    /// the one to serve code agents with (docs/design-agent-context.md 3.6); null when none reaches the agent
+    /// minimum at a usable speed.</summary>
+    public Estimate? BestForAgents { get; init; }
 
     /// <summary>Every entry, catalog order (best rank first).</summary>
     public required IReadOnlyList<Estimate> All { get; init; }
@@ -217,27 +234,30 @@ public static class Recommender
     /// GPU and the CPU (a MoE model runs on the CPU when that is estimated faster), its decode estimate and fit.</summary>
     public static Estimate Plan(CatalogEntry entry, HardwareInfo hardware)
     {
-        (PlacementPlan? plan, string? error) = PlanModel(entry.OpenHeader, hardware);
-        return plan is null
-            ? new Estimate { Entry = entry, Error = error, Fit = FitKind.Cpu }
-            : new Estimate { Entry = entry, Plan = plan, TokensPerSecond = plan.EstimatedTokensPerSecond, Fit = FitOf(plan) };
+        (PlacementPlan? plan, string? error) = PlanModel(entry.OpenHeader, hardware, ContextSize.Auto);
+        if (plan is null)
+        {
+            return new Estimate { Entry = entry, Error = error, Fit = FitKind.Cpu };
+        }
+        PlacementPlan? agent = PlanModel(entry.OpenHeader, hardware, ContextSize.AutoTarget(ContextSize.AgentTarget)).Plan;
+        return new Estimate { Entry = entry, Plan = plan, TokensPerSecond = plan.EstimatedTokensPerSecond, Fit = FitOf(plan), AgentPlan = agent };
     }
 
     /// <summary>The plan of a model on this PC that is not in the catalog, from its own header.</summary>
     public static LocalEstimate Plan(LocalModel model, HardwareInfo hardware)
     {
-        (PlacementPlan? plan, string? error) = PlanModel(() => GgufFile.Open(model.Path), hardware);
+        (PlacementPlan? plan, string? error) = PlanModel(() => GgufFile.Open(model.Path), hardware, ContextSize.Auto);
         return plan is null
             ? new LocalEstimate { Model = model, Error = error, Fit = FitKind.Cpu }
             : new LocalEstimate { Model = model, Plan = plan, TokensPerSecond = plan.EstimatedTokensPerSecond, Fit = FitOf(plan) };
     }
 
-    private static (PlacementPlan? Plan, string? Error) PlanModel(Func<GgufFile> open, HardwareInfo hardware)
+    private static (PlacementPlan? Plan, string? Error) PlanModel(Func<GgufFile> open, HardwareInfo hardware, ContextSize context)
     {
         try
         {
             using GgufFile header = open();
-            var options = new EngineOptions();
+            var options = new EngineOptions { Context = context };
             PlacementPlan plan = Engine.Plan(header, hardware, options).Plan;
             if (hardware.GpuAvailable && (plan.GpuLayers == 0 || plan.IsMoe && !plan.GpuBeatsCpu))
             {
@@ -309,6 +329,9 @@ public static class Recommender
                 : all.FirstOrDefault(e => e.Installed && e.Entry.Name == pick.Entry.Name && qualifies(e)) ?? pick;
         Estimate? capable = PreferInstalled(all.FirstOrDefault(Capable), Capable);
         Estimate? comfortable = PreferInstalled(all.FirstOrDefault(Comfortable), Comfortable);
+        bool AgentOk(Estimate e) => Eligible(e) && e.AgentFit == AgentFit.Ok;
+        bool AgentSlow(Estimate e) => Eligible(e) && e.AgentFit == AgentFit.Slow;
+        Estimate? agents = PreferInstalled(all.FirstOrDefault(AgentOk), AgentOk) ?? PreferInstalled(all.FirstOrDefault(AgentSlow), AgentSlow);
         var notes = new List<string>();
         if (capable is null)
         {
@@ -323,6 +346,7 @@ public static class Recommender
         {
             MostCapable = capable,
             BestExperience = comfortable,
+            BestForAgents = agents,
             All = all,
             Untracked = (untracked ?? []).Select(m => Plan(m, survey.Hardware)).ToArray(),
             Rough = !survey.Calibrated,
