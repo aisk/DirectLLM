@@ -83,6 +83,9 @@ public sealed record DirectLlmServerOptions
 
     /// <summary>One line per finished request; null disables.</summary>
     public Action<string>? Log { get; init; } = s => Console.Error.WriteLine(s);
+
+    /// <summary>Structured request events (the app's dashboard and request log); null: none.</summary>
+    public IRequestObserver? Observer { get; init; }
 }
 
 /// <summary>OpenAI- and Anthropic-compatible HTTP server over one model (<see cref="IEngineSource"/>, loaded already or
@@ -202,6 +205,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
         {
             app.UseCors();
         }
+        if (Options.Observer is { } observer)
+        {
+            app.Use((ctx, next) => RequestObservation.Run(observer, ctx, next));
+        }
         app.Use(ErrorsAndChecks);
 
         app.MapGet("/health", Health);
@@ -283,6 +290,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
         catch (ApiException e) when (!ctx.Response.HasStarted)
         {
+            RequestObservation.Of(ctx)?.Fail(e);
             await WriteError(ctx, e.Status, IsAnthropic(ctx) ? e.ToAnthropicJson() : e.ToJson());
             Dump?.Line(ctx, e.Message);
         }
@@ -293,6 +301,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
         catch (Exception e) when (!ctx.Response.HasStarted)
         {
             Options.Log?.Invoke($"error: {ctx.Request.Method} {ctx.Request.Path}: {e}");
+            RequestObservation.Of(ctx)?.Fail(500, "server_error", e.Message);
             await WriteError(ctx, 500, IsAnthropic(ctx) ? ApiException.AnthropicBody(500, e.Message) : ApiException.Body(e.Message, "server_error"));
         }
     }
@@ -722,12 +731,17 @@ public sealed class DirectLlmServer : IAsyncDisposable
         var sw = Stopwatch.StartNew();
         // A streaming job starts generating once the request thread has finished writing headers and keep-alives;
         // it says when it is about to (after loading the model and parsing, if it had to).
+        RequestObservation? observed = RequestObservation.Of(ctx);
         var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<IEngineSource, CancellationToken, Task> work = async (_, jct) =>
         {
             // The model parsed against may have been replaced by a job ahead of this one (the app changed the model in
             // use): then the request is parsed again against the one loaded now.
+            if (_source.Current is null)
+            {
+                observed?.Phase(RequestPhase.Loading);
+            }
             LoadedModel m = loaded is not null && ReferenceEquals(_source.Current, loaded) ? loaded : await Model(jct);
             if (req is null || !ReferenceEquals(m, loaded))
             {
@@ -737,17 +751,18 @@ public sealed class DirectLlmServer : IAsyncDisposable
             {
                 begin.TrySetResult();
                 await ready.Task.WaitAsync(jct);
-                result = await RecoverOnDeviceLoss(m.Engine, Stream(Generator(m), req.Generation, writer!, jct));
+                result = await RecoverOnDeviceLoss(m.Engine, Stream(Observed(m, observed), req.Generation, writer!, jct));
             }
             else
             {
-                result = await RecoverOnDeviceLoss(m.Engine, ChatRunner.RunAsync(Generator(m), req.Generation, OnDelta(_ => ValueTask.CompletedTask), jct));
+                result = await RecoverOnDeviceLoss(m.Engine, ChatRunner.RunAsync(Observed(m, observed), req.Generation, OnDelta(_ => ValueTask.CompletedTask), jct));
             }
         };
         if (!_queue.TryEnqueue(work, ct, out Task done, out _))
         {
             throw Busy(ctx);
         }
+        observed?.Phase(RequestPhase.Queued, req?.Generation.Prompt.Count ?? 0);
 
         try
         {
@@ -784,6 +799,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
                 throw error;
             }
             // The stream has started: the error becomes an SSE event. The connection may already be unusable.
+            observed?.Fail(error);
             try
             {
                 if (writer is not null)
@@ -806,6 +822,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             return;
         }
 
+        observed?.Done(result!);
         GenerationStats s = result!.Stats;
         Options.Log?.Invoke($"{ctx.Request.Path}: {StatsText.Line(s, separator: ", ")}, finish {result.FinishReason}, " +
             string.Create(System.Globalization.CultureInfo.InvariantCulture, $"prefill {s.PrefillTokensPerSecond:F0} tok/s, {sw.Elapsed.TotalSeconds:F1}s"));
@@ -814,6 +831,9 @@ public sealed class DirectLlmServer : IAsyncDisposable
             await WriteJson(ctx, writer!.Response(result));
         }
     }
+
+    private ITokenGenerator Observed(LoadedModel m, RequestObservation? observed) =>
+        observed is null ? Generator(m) : observed.Observe(Generator(m));
 
     private Func<TextDelta, ValueTask> OnDelta(Func<TextDelta, ValueTask> inner) => TestDeltaHook is { } hook
         ? d =>

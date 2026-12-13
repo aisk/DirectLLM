@@ -7,7 +7,7 @@ namespace DirectLLM.Server;
 /// <summary>The app's HTTP server (docs/design-app.md 6.4): the OpenAI-compatible endpoint over
 /// <see cref="EngineHost"/>, sharing its queue with the chat window, bound to 127.0.0.1. It listens before any model
 /// is loaded; the first request that needs the model loads it. Start and stop do not touch the engine.</summary>
-public sealed class HostedServer(EngineHost host) : IServerControl, IAsyncDisposable
+public sealed class HostedServer(EngineHost host, IRequestObserver? observer = null) : IServerControl, IAsyncDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private DirectLlmServer? _server;
@@ -38,6 +38,7 @@ public sealed class HostedServer(EngineHost host) : IServerControl, IAsyncDispos
             var server = new DirectLlmServer(host, host.Queue, new DirectLlmServerOptions
             {
                 Host = IServerControl.Address, Port = port, ApiKey = string.IsNullOrEmpty(apiKey) ? null : apiKey, Log = log,
+                Observer = observer,
             });
             WebApplication app = server.Build();
             try
@@ -50,7 +51,7 @@ public sealed class HostedServer(EngineHost host) : IServerControl, IAsyncDispos
                 await server.DisposeAsync().ConfigureAwait(false);
                 Error = e is IOException { InnerException: System.Net.Sockets.SocketException } or System.Net.Sockets.SocketException ||
                         e.Message.Contains("address already in use", StringComparison.OrdinalIgnoreCase)
-                    ? $"Port {port} is in use. Choose another in Settings."
+                    ? $"Port {port} is in use."
                     : $"The server could not start: {e.Message}";
                 return false;
             }
