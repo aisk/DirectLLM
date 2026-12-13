@@ -4,6 +4,10 @@
     <ProjectReference Include="..\..\src\DirectLLM\DirectLLM.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Shaders\*.hlsl" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
