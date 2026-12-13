@@ -47,9 +47,9 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         FreeSpaceFloor = 0,
     };
 
-    private Engine Load(string model, ComputeDevice device) =>
+    private Engine Load(string model, ComputeDevice device, DiskTriggers triggers = DiskTriggers.StableHead) =>
         PrefixAnchorTests.Load(model, device, diskDir: _dir, diskBytes: 1L << 30,
-            tuning: new TuningOptions { PrefillBatch = 64, GemmInt8 = false, PrefixDiskWrite = DiskTriggers.StableHead });
+            tuning: new TuningOptions { PrefillBatch = 64, GemmInt8 = false, PrefixDiskWrite = triggers });
 
     private static DiskPrefixStore Disk(Engine engine)
     {
@@ -107,5 +107,51 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         _ = s.Generate(prompt, new SamplingOptions { Temperature = 0 }, new GenerationOptions { MaxTokens = 1, CachePrompt = false }).ToList();
         Assert.True(disk.Drain(TimeSpan.FromSeconds(30), now: true));
         Assert.Empty(disk.Nodes);
+    }
+
+    /// <summary>T5: the live conversation is written at unload and restored, up to the checkpoint before its
+    /// generation prompt, by the next engine.</summary>
+    [SkippableFact]
+    public void TheLiveConversationIsWrittenAtUnload()
+    {
+        int[] prompt, next;
+        using (Engine first = Load(nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, DiskTriggers.Unload))
+        {
+            PrefixAnchorTests.SmallThresholds(first);
+            Disk(first);
+            prompt = [.. LongPrompts.SystemBlock(first, 1, 1500), .. LongPrompts.Random(first, 2, 900)];
+            next = [.. prompt[..^2], .. LongPrompts.Random(first, 3, 50)];
+            using Session s = first.CreateSession();
+            _ = s.Generate(prompt, new SamplingOptions { Temperature = 0 }, new GenerationOptions { MaxTokens = 1 }).ToList();
+            Assert.Empty(first.DiskStore!.Nodes); // nothing before the unload
+            first.Dispose();
+        }
+        using Engine again = Load(nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, DiskTriggers.Unload);
+        PrefixAnchorTests.SmallThresholds(again);
+        Disk(again);
+        using Session x = again.CreateSession();
+        x.Sync(next, out int reused);
+        Assert.Equal(PrefixSource.Disk, x.LastPrefixSource);
+        Assert.Equal(prompt.Length - Session.RecurrentCheckpointTail, reused);
+    }
+
+    /// <summary>T3: a parked conversation restored from RAM is written after the delay.</summary>
+    [SkippableFact]
+    public void AConversationReturnedToIsWritten()
+    {
+        using Engine engine = Load(nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, DiskTriggers.ReturnedTo);
+        PrefixAnchorTests.SmallThresholds(engine);
+        DiskPrefixStore disk = Disk(engine);
+        disk.Options = disk.Options with { ParkWriteDelaySeconds = 0 };
+        int[] a = [.. LongPrompts.SystemBlock(engine, 1, 1500), .. LongPrompts.Random(engine, 2, 900)];
+        int[] b = LongPrompts.Random(engine, 4, 700);
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        Assert.Empty(disk.Nodes);
+        s.Sync([.. a, 7, 8], out _);
+        Assert.Equal(PrefixSource.Restored, s.LastPrefixSource);
+        Assert.True(disk.Drain(TimeSpan.FromSeconds(30), now: true));
+        Assert.Contains(disk.Nodes, n => n.Kind == DiskNodeKind.Anchor && n.First == a.Length - Session.RecurrentCheckpointTail);
     }
 }
