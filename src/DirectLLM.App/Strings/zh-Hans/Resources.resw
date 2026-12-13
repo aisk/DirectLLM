@@ -12,6 +12,66 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="AddModel_AlreadyHere" xml:space="preserve">
+    <value>{0} 已在这台电脑上。</value>
+  </data>
+  <data name="AddModel_BadInput" xml:space="preserve">
+    <value>请输入仓库（owner/name，可加 :QUANT）或 huggingface.co、hf.co 链接。</value>
+  </data>
+  <data name="AddModel_CannotPlan" xml:space="preserve">
+    <value>无法在这台电脑上规划：{0}</value>
+  </data>
+  <data name="AddModel_DownloadSize" xml:space="preserve">
+    <value>下载（{0}）</value>
+  </data>
+  <data name="AddModel_FileSize" xml:space="preserve">
+    <value>{0}，{1}。</value>
+  </data>
+  <data name="AddModel_InCatalog" xml:space="preserve">
+    <value>在 DirectLLM 目录中（{0}）：固定到某个提交，并按目录中的 SHA-256 校验。</value>
+  </data>
+  <data name="AddModel_InputBox.PlaceholderText" xml:space="preserve">
+    <value>owner/name、owner/name:Q4_K_M 或 huggingface.co 链接</value>
+  </data>
+  <data name="AddModel_ListButton.Content" xml:space="preserve">
+    <value>列出文件</value>
+  </data>
+  <data name="AddModel_ListFailed" xml:space="preserve">
+    <value>无法列出 {0}：{1}</value>
+  </data>
+  <data name="AddModel_ListedOne" xml:space="preserve">
+    <value>{0}（{1}）：{2} 个 GGUF 模型。选择一个进行检查。</value>
+  </data>
+  <data name="AddModel_ListedOther" xml:space="preserve">
+    <value>{0}（{1}）：{2} 个 GGUF 模型。选择一个进行检查。</value>
+  </data>
+  <data name="AddModel_Listing" xml:space="preserve">
+    <value>正在列出 {0}…</value>
+  </data>
+  <data name="AddModel_NoGguf" xml:space="preserve">
+    <value>{0} 中没有 GGUF 模型文件。</value>
+  </data>
+  <data name="AddModel_NotInCatalog" xml:space="preserve">
+    <value>不在 DirectLLM 目录中：按 Hugging Face 提供的 SHA-256 校验。</value>
+  </data>
+  <data name="AddModel_Prompt" xml:space="preserve">
+    <value>粘贴仓库名（例如 Qwen/Qwen3-8B-GGUF），或仓库、GGUF 文件的链接。</value>
+  </data>
+  <data name="AddModel_ReadFailed" xml:space="preserve">
+    <value>无法读取 {0}：{1}</value>
+  </data>
+  <data name="AddModel_Reading" xml:space="preserve">
+    <value>正在读取 {0} 的文件头（几 MiB）…</value>
+  </data>
+  <data name="AddModel_SizeInFiles" xml:space="preserve">
+    <value>{0}，共 {1} 个文件</value>
+  </data>
+  <data name="AddModel_Supported" xml:space="preserve">
+    <value>架构 {0}：此版本支持</value>
+  </data>
+  <data name="AddModel_Unsupported" xml:space="preserve">
+    <value>无法在此运行：{0}</value>
+  </data>
   <data name="Agent_ClaudeCodeVsCode_File" xml:space="preserve">
     <value>VS Code 用户设置（settings.json）</value>
   </data>
@@ -358,6 +418,111 @@
   <data name="App_TrayNoticeTitle" xml:space="preserve">
     <value>DirectLLM 仍在托盘中运行</value>
   </data>
+  <data name="Catalog_AllFamilies" xml:space="preserve">
+    <value>全部系列</value>
+  </data>
+  <data name="Catalog_CannotPlan" xml:space="preserve">
+    <value>无法规划</value>
+  </data>
+  <data name="Catalog_CountOne" xml:space="preserve">
+    <value>1 个模型</value>
+  </data>
+  <data name="Catalog_CountOther" xml:space="preserve">
+    <value>{0} 个模型</value>
+  </data>
+  <data name="Catalog_Download" xml:space="preserve">
+    <value>下载</value>
+  </data>
+  <data name="Catalog_Downloading" xml:space="preserve">
+    <value>正在下载…</value>
+  </data>
+  <data name="Catalog_Everything.Content" xml:space="preserve">
+    <value>全部（包括在此运行过慢的模型）</value>
+  </data>
+  <data name="Catalog_FamilyBox.Header" xml:space="preserve">
+    <value>系列</value>
+  </data>
+  <data name="Catalog_FitTooltip" xml:space="preserve">
+    <value>{0}。按较短上下文估计；长对话会更慢。</value>
+  </data>
+  <data name="Catalog_HeadFit.Text" xml:space="preserve">
+    <value>放置位置</value>
+  </data>
+  <data name="Catalog_HeadModel.Text" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="Catalog_HeadQuant.Text" xml:space="preserve">
+    <value>量化</value>
+  </data>
+  <data name="Catalog_HeadSize.Text" xml:space="preserve">
+    <value>大小</value>
+  </data>
+  <data name="Catalog_HeadSpeed.Text" xml:space="preserve">
+    <value>预计速度</value>
+  </data>
+  <data name="Catalog_NoDisk" xml:space="preserve">
+    <value>磁盘空间不足</value>
+  </data>
+  <data name="Catalog_Resume" xml:space="preserve">
+    <value>继续</value>
+  </data>
+  <data name="Catalog_Retry" xml:space="preserve">
+    <value>重试</value>
+  </data>
+  <data name="Catalog_Size10To25" xml:space="preserve">
+    <value>10–25 GiB</value>
+  </data>
+  <data name="Catalog_Size2To10" xml:space="preserve">
+    <value>2–10 GiB</value>
+  </data>
+  <data name="Catalog_SizeAny" xml:space="preserve">
+    <value>任意大小</value>
+  </data>
+  <data name="Catalog_SizeBox.Header" xml:space="preserve">
+    <value>下载大小</value>
+  </data>
+  <data name="Catalog_SizeOver25" xml:space="preserve">
+    <value>25 GiB 以上</value>
+  </data>
+  <data name="Catalog_SizeUpTo2" xml:space="preserve">
+    <value>2 GiB 以内</value>
+  </data>
+  <data name="Catalog_Speed" xml:space="preserve">
+    <value>{0} tok/s</value>
+  </data>
+  <data name="Catalog_SpeedNote" xml:space="preserve">
+    <value>速度是针对这台电脑和较短上下文的估计值，并非实测。长对话会更慢。</value>
+  </data>
+  <data name="Catalog_SpeedNoteRough" xml:space="preserve">
+    <value>速度为粗略估计：这台电脑尚未校准。长对话会更慢。</value>
+  </data>
+  <data name="Catalog_SpeedRough" xml:space="preserve">
+    <value>约 {0} tok/s</value>
+  </data>
+  <data name="Catalog_StatusDownloading" xml:space="preserve">
+    <value>正在下载</value>
+  </data>
+  <data name="Catalog_StatusFailed" xml:space="preserve">
+    <value>失败</value>
+  </data>
+  <data name="Catalog_StatusOnPc" xml:space="preserve">
+    <value>已在这台电脑上</value>
+  </data>
+  <data name="Catalog_StatusPaused" xml:space="preserve">
+    <value>已暂停</value>
+  </data>
+  <data name="Catalog_StatusVerifying" xml:space="preserve">
+    <value>正在校验</value>
+  </data>
+  <data name="Catalog_SummaryHidden" xml:space="preserve">
+    <value>{0}  ·  另有 {1} 个模型在此无法以可用速度运行（勾选“全部”即可显示）</value>
+  </data>
+  <data name="Catalog_TooSlow" xml:space="preserve">
+    <value>在此运行过慢</value>
+  </data>
+  <data name="Catalog_Use" xml:space="preserve">
+    <value>使用</value>
+  </data>
   <data name="Dashboard_ContextWarning" xml:space="preserve">
     <value>此模型的上下文为 {0}K。代码智能体需要更大的上下文（32K 或以上）。</value>
   </data>
@@ -588,6 +753,198 @@
   </data>
   <data name="Main_VramButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>内存详情</value>
+  </data>
+  <data name="Models_AddFolderLink.Content" xml:space="preserve">
+    <value>添加文件夹…</value>
+  </data>
+  <data name="Models_AddFromHub.Text" xml:space="preserve">
+    <value>从 Hugging Face 添加…</value>
+  </data>
+  <data name="Models_BrowseAll.Text" xml:space="preserve">
+    <value>浏览全部模型</value>
+  </data>
+  <data name="Models_CalibrateFailed" xml:space="preserve">
+    <value>无法测量这台电脑：{0}</value>
+  </data>
+  <data name="Models_CalibrateLink.Content" xml:space="preserve">
+    <value>校准这台电脑</value>
+  </data>
+  <data name="Models_Calibrating" xml:space="preserve">
+    <value>正在测量这台电脑的性能，以便推荐模型（需要几秒钟）…</value>
+  </data>
+  <data name="Models_CancelDownload.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="Models_CancelDownload.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>取消并删除</value>
+  </data>
+  <data name="Models_Download" xml:space="preserve">
+    <value>下载</value>
+  </data>
+  <data name="Models_DownloadDone" xml:space="preserve">
+    <value>已下载并校验，{0}</value>
+  </data>
+  <data name="Models_DownloadLeft" xml:space="preserve">
+    <value>剩余 {0}</value>
+  </data>
+  <data name="Models_DownloadPausedAt" xml:space="preserve">
+    <value>已暂停，已下载 {0} / {1}</value>
+  </data>
+  <data name="Models_DownloadProgress" xml:space="preserve">
+    <value>{0} / {1}</value>
+  </data>
+  <data name="Models_DownloadRate" xml:space="preserve">
+    <value>{0}/s</value>
+  </data>
+  <data name="Models_DownloadResuming" xml:space="preserve">
+    <value>正在继续，还剩 {0}</value>
+  </data>
+  <data name="Models_DownloadStarting" xml:space="preserve">
+    <value>正在开始</value>
+  </data>
+  <data name="Models_DownloadsHeader.Text" xml:space="preserve">
+    <value>下载</value>
+  </data>
+  <data name="Models_Estimate" xml:space="preserve">
+    <value>预计 {0}  ·  {1}</value>
+  </data>
+  <data name="Models_EstimateRough" xml:space="preserve">
+    <value>粗略估计 {0}  ·  {1}</value>
+  </data>
+  <data name="Models_FolderOffer.Message" xml:space="preserve">
+    <value>添加存放现有 GGUF 文件的文件夹：其中的模型会显示在“这台电脑上”，推荐的模型如果已在其中，就无需再下载。</value>
+  </data>
+  <data name="Models_FolderOffer.Title" xml:space="preserve">
+    <value>已经有模型了？</value>
+  </data>
+  <data name="Models_FolderOfferAdd.Content" xml:space="preserve">
+    <value>添加文件夹…</value>
+  </data>
+  <data name="Models_FoldersMany" xml:space="preserve">
+    <value>来自 {0} 和 {1} 的模型</value>
+  </data>
+  <data name="Models_FoldersOne" xml:space="preserve">
+    <value>来自 {0} 的模型</value>
+  </data>
+  <data name="Models_HubNote" xml:space="preserve">
+    <value>来自 {0}；不在 DirectLLM 目录中</value>
+  </data>
+  <data name="Models_InUse" xml:space="preserve">
+    <value>使用中</value>
+  </data>
+  <data name="Models_LibraryHeader.Text" xml:space="preserve">
+    <value>这台电脑上</value>
+  </data>
+  <data name="Models_ListSeparator" xml:space="preserve">
+    <value>、</value>
+  </data>
+  <data name="Models_MmprojCannotRead" xml:space="preserve">
+    <value>无法读取 {0}：{1}</value>
+  </data>
+  <data name="Models_MmprojNotVision" xml:space="preserve">
+    <value>{0} 不是视觉文件（mmproj GGUF）。</value>
+  </data>
+  <data name="Models_MmprojOtherModel" xml:space="preserve">
+    <value>{0} 属于其他模型：它的投影维度为 {1}，而 {2} 为 {3}。</value>
+  </data>
+  <data name="Models_NoModels.Text" xml:space="preserve">
+    <value>还没有模型。请在上方下载一个，或打开你已有的 GGUF 文件。</value>
+  </data>
+  <data name="Models_OpenGguf.Text" xml:space="preserve">
+    <value>打开 GGUF 文件…</value>
+  </data>
+  <data name="Models_Pause.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>暂停</value>
+  </data>
+  <data name="Models_Pause.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>暂停</value>
+  </data>
+  <data name="Models_PickBestExperience" xml:space="preserve">
+    <value>最佳体验</value>
+  </data>
+  <data name="Models_PickBestExperienceReason" xml:space="preserve">
+    <value>回复迅速；保持流畅的最强模型</value>
+  </data>
+  <data name="Models_PickMostCapable" xml:space="preserve">
+    <value>能力最强</value>
+  </data>
+  <data name="Models_PickMostCapableReason" xml:space="preserve">
+    <value>在这里能以可用速度运行的最强模型</value>
+  </data>
+  <data name="Models_PickRecommended" xml:space="preserve">
+    <value>推荐</value>
+  </data>
+  <data name="Models_PickRecommendedReason" xml:space="preserve">
+    <value>在这里能力最强的模型，而且运行流畅</value>
+  </data>
+  <data name="Models_PickSizeDownload" xml:space="preserve">
+    <value>需下载 {0}</value>
+  </data>
+  <data name="Models_PickSizeOnDisk" xml:space="preserve">
+    <value>已在磁盘上，{0}</value>
+  </data>
+  <data name="Models_PickStarter" xml:space="preserve">
+    <value>初次使用？</value>
+  </data>
+  <data name="Models_PickStarterReason" xml:space="preserve">
+    <value>从小型入门模型开始</value>
+  </data>
+  <data name="Models_RecommendedHeader.Text" xml:space="preserve">
+    <value>适合这台电脑的推荐</value>
+  </data>
+  <data name="Models_Refresh.Content" xml:space="preserve">
+    <value>刷新</value>
+  </data>
+  <data name="Models_Resume.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>继续</value>
+  </data>
+  <data name="Models_Resume.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>继续</value>
+  </data>
+  <data name="Models_RoughNote" xml:space="preserve">
+    <value>以下为粗略估计：这台电脑尚未校准。校准只需几秒钟。</value>
+  </data>
+  <data name="Models_StarterDownload.Content" xml:space="preserve">
+    <value>下载</value>
+  </data>
+  <data name="Models_StarterText" xml:space="preserve">
+    <value>初次使用？可以从小型模型 {0} 开始（{1}）。</value>
+  </data>
+  <data name="Models_Subtitle.Text" xml:space="preserve">
+    <value>在这台电脑上运行的语言模型。你输入的内容不会离开这台电脑。</value>
+  </data>
+  <data name="Models_SurveyCalibrated" xml:space="preserve">
+    <value>{0}  ·  已校准</value>
+  </data>
+  <data name="Models_SurveyFailed" xml:space="preserve">
+    <value>无法检查这台电脑：{0}</value>
+  </data>
+  <data name="Models_SurveyGpu" xml:space="preserve">
+    <value>{0}，{1} 显存</value>
+  </data>
+  <data name="Models_SurveyLine" xml:space="preserve">
+    <value>{0}  ·  {1} 内存  ·  {3} 可用 {2}</value>
+  </data>
+  <data name="Models_SurveyNoGpu" xml:space="preserve">
+    <value>无 GPU</value>
+  </data>
+  <data name="Models_SurveyNotCalibrated" xml:space="preserve">
+    <value>{0}  ·  未校准</value>
+  </data>
+  <data name="Models_Surveying" xml:space="preserve">
+    <value>正在检查这台电脑…</value>
+  </data>
+  <data name="Models_Title.Text" xml:space="preserve">
+    <value>欢迎使用 DirectLLM</value>
+  </data>
+  <data name="Models_Use" xml:space="preserve">
+    <value>使用</value>
+  </data>
+  <data name="Models_UseDownload.Content" xml:space="preserve">
+    <value>使用</value>
+  </data>
+  <data name="Models_Verifying" xml:space="preserve">
+    <value>正在校验</value>
   </data>
   <data name="Notify_DownloadReady" xml:space="preserve">
     <value>{0} 已就绪</value>

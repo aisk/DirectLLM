@@ -12,6 +12,66 @@
   <resheader name="writer">
     <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
   </resheader>
+  <data name="AddModel_AlreadyHere" xml:space="preserve">
+    <value>{0} はすでにこの PC 上にあります。</value>
+  </data>
+  <data name="AddModel_BadInput" xml:space="preserve">
+    <value>リポジトリ（owner/name、必要なら :QUANT を付加）か、huggingface.co または hf.co のリンクを入力してください。</value>
+  </data>
+  <data name="AddModel_CannotPlan" xml:space="preserve">
+    <value>この PC では計画できません：{0}</value>
+  </data>
+  <data name="AddModel_DownloadSize" xml:space="preserve">
+    <value>ダウンロード（{0}）</value>
+  </data>
+  <data name="AddModel_FileSize" xml:space="preserve">
+    <value>{0}（{1}）</value>
+  </data>
+  <data name="AddModel_InCatalog" xml:space="preserve">
+    <value>DirectLLM カタログに掲載（{0}）：コミットに固定され、カタログの SHA-256 で検証されます。</value>
+  </data>
+  <data name="AddModel_InputBox.PlaceholderText" xml:space="preserve">
+    <value>owner/name、owner/name:Q4_K_M、または huggingface.co のリンク</value>
+  </data>
+  <data name="AddModel_ListButton.Content" xml:space="preserve">
+    <value>ファイル一覧</value>
+  </data>
+  <data name="AddModel_ListFailed" xml:space="preserve">
+    <value>{0} の一覧を取得できませんでした：{1}</value>
+  </data>
+  <data name="AddModel_ListedOne" xml:space="preserve">
+    <value>{0}（{1}）：GGUF モデル {2} 個。確認するモデルを選んでください。</value>
+  </data>
+  <data name="AddModel_ListedOther" xml:space="preserve">
+    <value>{0}（{1}）：GGUF モデル {2} 個。確認するモデルを選んでください。</value>
+  </data>
+  <data name="AddModel_Listing" xml:space="preserve">
+    <value>{0} の一覧を取得しています…</value>
+  </data>
+  <data name="AddModel_NoGguf" xml:space="preserve">
+    <value>{0} に GGUF モデル ファイルはありません。</value>
+  </data>
+  <data name="AddModel_NotInCatalog" xml:space="preserve">
+    <value>DirectLLM カタログ外：Hugging Face が示す SHA-256 で検証されます。</value>
+  </data>
+  <data name="AddModel_Prompt" xml:space="preserve">
+    <value>Qwen/Qwen3-8B-GGUF のようなリポジトリ名か、リポジトリまたは GGUF ファイルへのリンクを貼り付けてください。</value>
+  </data>
+  <data name="AddModel_ReadFailed" xml:space="preserve">
+    <value>{0} を読み取れませんでした：{1}</value>
+  </data>
+  <data name="AddModel_Reading" xml:space="preserve">
+    <value>{0} のヘッダーを読み取っています（数 MiB）…</value>
+  </data>
+  <data name="AddModel_SizeInFiles" xml:space="preserve">
+    <value>{0}（{1} ファイル）</value>
+  </data>
+  <data name="AddModel_Supported" xml:space="preserve">
+    <value>アーキテクチャ {0}：このビルドで対応しています</value>
+  </data>
+  <data name="AddModel_Unsupported" xml:space="preserve">
+    <value>この PC では実行できません：{0}</value>
+  </data>
   <data name="Agent_ClaudeCodeVsCode_File" xml:space="preserve">
     <value>VS Code のユーザー設定（settings.json）</value>
   </data>
@@ -358,6 +418,111 @@
   <data name="App_TrayNoticeTitle" xml:space="preserve">
     <value>DirectLLM は通知領域で実行中です</value>
   </data>
+  <data name="Catalog_AllFamilies" xml:space="preserve">
+    <value>すべてのファミリー</value>
+  </data>
+  <data name="Catalog_CannotPlan" xml:space="preserve">
+    <value>計画できません</value>
+  </data>
+  <data name="Catalog_CountOne" xml:space="preserve">
+    <value>1 個のモデル</value>
+  </data>
+  <data name="Catalog_CountOther" xml:space="preserve">
+    <value>{0} 個のモデル</value>
+  </data>
+  <data name="Catalog_Download" xml:space="preserve">
+    <value>ダウンロード</value>
+  </data>
+  <data name="Catalog_Downloading" xml:space="preserve">
+    <value>ダウンロード中…</value>
+  </data>
+  <data name="Catalog_Everything.Content" xml:space="preserve">
+    <value>すべて（この PC では遅すぎるモデルも含む）</value>
+  </data>
+  <data name="Catalog_FamilyBox.Header" xml:space="preserve">
+    <value>ファミリー</value>
+  </data>
+  <data name="Catalog_FitTooltip" xml:space="preserve">
+    <value>{0}。短いコンテキストでの推定値です。長い会話では遅くなります。</value>
+  </data>
+  <data name="Catalog_HeadFit.Text" xml:space="preserve">
+    <value>配置</value>
+  </data>
+  <data name="Catalog_HeadModel.Text" xml:space="preserve">
+    <value>モデル</value>
+  </data>
+  <data name="Catalog_HeadQuant.Text" xml:space="preserve">
+    <value>量子化</value>
+  </data>
+  <data name="Catalog_HeadSize.Text" xml:space="preserve">
+    <value>サイズ</value>
+  </data>
+  <data name="Catalog_HeadSpeed.Text" xml:space="preserve">
+    <value>推定速度</value>
+  </data>
+  <data name="Catalog_NoDisk" xml:space="preserve">
+    <value>ディスク容量が不足しています</value>
+  </data>
+  <data name="Catalog_Resume" xml:space="preserve">
+    <value>再開</value>
+  </data>
+  <data name="Catalog_Retry" xml:space="preserve">
+    <value>再試行</value>
+  </data>
+  <data name="Catalog_Size10To25" xml:space="preserve">
+    <value>10～25 GiB</value>
+  </data>
+  <data name="Catalog_Size2To10" xml:space="preserve">
+    <value>2～10 GiB</value>
+  </data>
+  <data name="Catalog_SizeAny" xml:space="preserve">
+    <value>すべてのサイズ</value>
+  </data>
+  <data name="Catalog_SizeBox.Header" xml:space="preserve">
+    <value>ダウンロード サイズ</value>
+  </data>
+  <data name="Catalog_SizeOver25" xml:space="preserve">
+    <value>25 GiB 超</value>
+  </data>
+  <data name="Catalog_SizeUpTo2" xml:space="preserve">
+    <value>2 GiB 以下</value>
+  </data>
+  <data name="Catalog_Speed" xml:space="preserve">
+    <value>{0} tok/s</value>
+  </data>
+  <data name="Catalog_SpeedNote" xml:space="preserve">
+    <value>速度はこの PC と短いコンテキストでの推定値で、実測値ではありません。長い会話では遅くなります。</value>
+  </data>
+  <data name="Catalog_SpeedNoteRough" xml:space="preserve">
+    <value>速度は概算値です（この PC はまだ測定されていません）。長い会話では遅くなります。</value>
+  </data>
+  <data name="Catalog_SpeedRough" xml:space="preserve">
+    <value>約 {0} tok/s</value>
+  </data>
+  <data name="Catalog_StatusDownloading" xml:space="preserve">
+    <value>ダウンロード中</value>
+  </data>
+  <data name="Catalog_StatusFailed" xml:space="preserve">
+    <value>失敗</value>
+  </data>
+  <data name="Catalog_StatusOnPc" xml:space="preserve">
+    <value>この PC 上にあります</value>
+  </data>
+  <data name="Catalog_StatusPaused" xml:space="preserve">
+    <value>一時停止中</value>
+  </data>
+  <data name="Catalog_StatusVerifying" xml:space="preserve">
+    <value>検証中</value>
+  </data>
+  <data name="Catalog_SummaryHidden" xml:space="preserve">
+    <value>{0}  ·  ほかに {1} 個のモデルはこの PC で実用的な速度で動きません（「すべて」をオンにすると表示）</value>
+  </data>
+  <data name="Catalog_TooSlow" xml:space="preserve">
+    <value>この PC では遅すぎます</value>
+  </data>
+  <data name="Catalog_Use" xml:space="preserve">
+    <value>使用</value>
+  </data>
   <data name="Dashboard_ContextWarning" xml:space="preserve">
     <value>このモデルのコンテキストは {0}K です。コード エージェントにはもっと大きなコンテキスト（32K 以上）が必要です。</value>
   </data>
@@ -588,6 +753,198 @@
   </data>
   <data name="Main_VramButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>メモリの詳細</value>
+  </data>
+  <data name="Models_AddFolderLink.Content" xml:space="preserve">
+    <value>フォルダーを追加…</value>
+  </data>
+  <data name="Models_AddFromHub.Text" xml:space="preserve">
+    <value>Hugging Face から追加…</value>
+  </data>
+  <data name="Models_BrowseAll.Text" xml:space="preserve">
+    <value>すべてのモデルを表示</value>
+  </data>
+  <data name="Models_CalibrateFailed" xml:space="preserve">
+    <value>この PC を測定できませんでした：{0}</value>
+  </data>
+  <data name="Models_CalibrateLink.Content" xml:space="preserve">
+    <value>この PC を測定</value>
+  </data>
+  <data name="Models_Calibrating" xml:space="preserve">
+    <value>モデルを推奨する前にこの PC を測定しています（数秒かかります）…</value>
+  </data>
+  <data name="Models_CancelDownload.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>キャンセル</value>
+  </data>
+  <data name="Models_CancelDownload.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>キャンセルして削除</value>
+  </data>
+  <data name="Models_Download" xml:space="preserve">
+    <value>ダウンロード</value>
+  </data>
+  <data name="Models_DownloadDone" xml:space="preserve">
+    <value>ダウンロードと検証が完了しました（{0}）</value>
+  </data>
+  <data name="Models_DownloadLeft" xml:space="preserve">
+    <value>残り {0}</value>
+  </data>
+  <data name="Models_DownloadPausedAt" xml:space="preserve">
+    <value>一時停止中（{0} / {1}）</value>
+  </data>
+  <data name="Models_DownloadProgress" xml:space="preserve">
+    <value>{0} / {1}</value>
+  </data>
+  <data name="Models_DownloadRate" xml:space="preserve">
+    <value>{0}/s</value>
+  </data>
+  <data name="Models_DownloadResuming" xml:space="preserve">
+    <value>再開中、残り {0}</value>
+  </data>
+  <data name="Models_DownloadStarting" xml:space="preserve">
+    <value>開始しています</value>
+  </data>
+  <data name="Models_DownloadsHeader.Text" xml:space="preserve">
+    <value>ダウンロード</value>
+  </data>
+  <data name="Models_Estimate" xml:space="preserve">
+    <value>推定 {0}  ·  {1}</value>
+  </data>
+  <data name="Models_EstimateRough" xml:space="preserve">
+    <value>概算 {0}  ·  {1}</value>
+  </data>
+  <data name="Models_FolderOffer.Message" xml:space="preserve">
+    <value>お持ちの GGUF ファイルがあるフォルダーを追加してください。モデルは「この PC 上」に表示され、推奨モデルがその中にあればダウンロードは不要です。</value>
+  </data>
+  <data name="Models_FolderOffer.Title" xml:space="preserve">
+    <value>モデルをお持ちですか？</value>
+  </data>
+  <data name="Models_FolderOfferAdd.Content" xml:space="preserve">
+    <value>フォルダーを追加…</value>
+  </data>
+  <data name="Models_FoldersMany" xml:space="preserve">
+    <value>{0} と {1} のモデル</value>
+  </data>
+  <data name="Models_FoldersOne" xml:space="preserve">
+    <value>{0} のモデル</value>
+  </data>
+  <data name="Models_HubNote" xml:space="preserve">
+    <value>{0} から取得（DirectLLM カタログ外）</value>
+  </data>
+  <data name="Models_InUse" xml:space="preserve">
+    <value>使用中</value>
+  </data>
+  <data name="Models_LibraryHeader.Text" xml:space="preserve">
+    <value>この PC 上</value>
+  </data>
+  <data name="Models_ListSeparator" xml:space="preserve">
+    <value>、</value>
+  </data>
+  <data name="Models_MmprojCannotRead" xml:space="preserve">
+    <value>{0} を読み取れません：{1}</value>
+  </data>
+  <data name="Models_MmprojNotVision" xml:space="preserve">
+    <value>{0} は視覚ファイル（mmproj GGUF）ではありません。</value>
+  </data>
+  <data name="Models_MmprojOtherModel" xml:space="preserve">
+    <value>{0} は別のモデル用です。投影次元は {1} ですが、{2} は {3} です。</value>
+  </data>
+  <data name="Models_NoModels.Text" xml:space="preserve">
+    <value>モデルはまだありません。上からダウンロードするか、お持ちの GGUF ファイルを開いてください。</value>
+  </data>
+  <data name="Models_OpenGguf.Text" xml:space="preserve">
+    <value>GGUF を開く…</value>
+  </data>
+  <data name="Models_Pause.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>一時停止</value>
+  </data>
+  <data name="Models_Pause.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>一時停止</value>
+  </data>
+  <data name="Models_PickBestExperience" xml:space="preserve">
+    <value>最適な使い心地</value>
+  </data>
+  <data name="Models_PickBestExperienceReason" xml:space="preserve">
+    <value>応答が速く、快適さを保てる中で最も高性能なモデル</value>
+  </data>
+  <data name="Models_PickMostCapable" xml:space="preserve">
+    <value>最高性能</value>
+  </data>
+  <data name="Models_PickMostCapableReason" xml:space="preserve">
+    <value>この PC で実用的な速度で動く最も高性能なモデル</value>
+  </data>
+  <data name="Models_PickRecommended" xml:space="preserve">
+    <value>推奨</value>
+  </data>
+  <data name="Models_PickRecommendedReason" xml:space="preserve">
+    <value>この PC で最も高性能で、快適に動くモデル</value>
+  </data>
+  <data name="Models_PickSizeDownload" xml:space="preserve">
+    <value>ダウンロード {0}</value>
+  </data>
+  <data name="Models_PickSizeOnDisk" xml:space="preserve">
+    <value>ディスク上 {0}</value>
+  </data>
+  <data name="Models_PickStarter" xml:space="preserve">
+    <value>初めてですか？</value>
+  </data>
+  <data name="Models_PickStarterReason" xml:space="preserve">
+    <value>小さな入門用モデルから始めましょう</value>
+  </data>
+  <data name="Models_RecommendedHeader.Text" xml:space="preserve">
+    <value>この PC での推奨</value>
+  </data>
+  <data name="Models_Refresh.Content" xml:space="preserve">
+    <value>最新の情報に更新</value>
+  </data>
+  <data name="Models_Resume.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>再開</value>
+  </data>
+  <data name="Models_Resume.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>再開</value>
+  </data>
+  <data name="Models_RoughNote" xml:space="preserve">
+    <value>概算値です。この PC はまだ測定されていません。測定は数秒で終わります。</value>
+  </data>
+  <data name="Models_StarterDownload.Content" xml:space="preserve">
+    <value>ダウンロード</value>
+  </data>
+  <data name="Models_StarterText" xml:space="preserve">
+    <value>初めてですか？小さなモデル {0}（{1}）から始めましょう。</value>
+  </data>
+  <data name="Models_Subtitle.Text" xml:space="preserve">
+    <value>この PC で動く言語モデルです。入力した内容がこのコンピューターの外に送られることはありません。</value>
+  </data>
+  <data name="Models_SurveyCalibrated" xml:space="preserve">
+    <value>{0}  ·  測定済み</value>
+  </data>
+  <data name="Models_SurveyFailed" xml:space="preserve">
+    <value>この PC を調べられませんでした：{0}</value>
+  </data>
+  <data name="Models_SurveyGpu" xml:space="preserve">
+    <value>{0}、VRAM {1}</value>
+  </data>
+  <data name="Models_SurveyLine" xml:space="preserve">
+    <value>{0}  ·  RAM {1}  ·  {3} の空き {2}</value>
+  </data>
+  <data name="Models_SurveyNoGpu" xml:space="preserve">
+    <value>GPU なし</value>
+  </data>
+  <data name="Models_SurveyNotCalibrated" xml:space="preserve">
+    <value>{0}  ·  未測定</value>
+  </data>
+  <data name="Models_Surveying" xml:space="preserve">
+    <value>この PC を確認しています…</value>
+  </data>
+  <data name="Models_Title.Text" xml:space="preserve">
+    <value>DirectLLM へようこそ</value>
+  </data>
+  <data name="Models_Use" xml:space="preserve">
+    <value>使用</value>
+  </data>
+  <data name="Models_UseDownload.Content" xml:space="preserve">
+    <value>使用</value>
+  </data>
+  <data name="Models_Verifying" xml:space="preserve">
+    <value>検証中</value>
   </data>
   <data name="Notify_DownloadReady" xml:space="preserve">
     <value>{0} の準備ができました</value>

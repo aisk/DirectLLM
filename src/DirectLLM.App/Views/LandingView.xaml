@@ -21,8 +21,8 @@
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Padding="32,8,32,32" Spacing="8" MaxWidth="920" HorizontalAlignment="Stretch">
-            <TextBlock Text="Welcome to DirectLLM" Style="{StaticResource TitleTextBlockStyle}" />
-            <TextBlock Text="Language models that run on this PC. Nothing you type leaves this computer."
+            <TextBlock x:Uid="Models_Title" Style="{StaticResource TitleTextBlockStyle}" />
+            <TextBlock x:Uid="Models_Subtitle"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 
             <!-- This PC. -->
@@ -38,7 +38,7 @@
                               Visibility="{x:Bind Landing.IsCalibrating, Mode=OneWay}" />
                 <TextBlock Text="{x:Bind Landing.CalibrationNote, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                <HyperlinkButton Content="Calibrate this PC" Command="{x:Bind Landing.CalibrateCommand}" Padding="4,0"
+                <HyperlinkButton x:Uid="Models_CalibrateLink" Command="{x:Bind Landing.CalibrateCommand}" Padding="4,0"
                                  Visibility="{x:Bind Landing.CanCalibrate, Mode=OneWay}" />
             </controls:WrapPanel>
             <TextBlock Text="{x:Bind Landing.Shell.StatusDetail, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
@@ -47,18 +47,17 @@
 
             <!-- First run: models the user already has. -->
             <InfoBar IsOpen="{x:Bind Landing.ShowFolderOffer, Mode=OneWay}" Severity="Informational" IsClosable="True"
-                     Title="Already have models?" CloseButtonCommand="{x:Bind Landing.DismissFolderOfferCommand}"
-                     Message="Add a folder with GGUF files you already have: they show under On this PC, and a recommended model found there needs no download."
+                     x:Uid="Models_FolderOffer" CloseButtonCommand="{x:Bind Landing.DismissFolderOfferCommand}"
                      Margin="0,8,0,0">
                 <InfoBar.ActionButton>
-                    <Button Content="Add a folder…" Command="{x:Bind Landing.AddFolderCommand}" />
+                    <Button x:Uid="Models_FolderOfferAdd" Command="{x:Bind Landing.AddFolderCommand}" />
                 </InfoBar.ActionButton>
             </InfoBar>
             <InfoBar Severity="Error" IsOpen="{x:Bind Landing.HasError, Mode=OneWay}" IsClosable="False"
                      Message="{x:Bind Landing.Error, Mode=OneWay}" />
 
             <!-- The recommendations. -->
-            <TextBlock Text="Recommended for this PC" Style="{StaticResource SectionHeader}" />
+            <TextBlock x:Uid="Models_RecommendedHeader" Style="{StaticResource SectionHeader}" />
             <ItemsControl ItemsSource="{x:Bind Landing.Picks}" Visibility="{x:Bind Landing.ShowPicks, Mode=OneWay}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
@@ -100,12 +99,12 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="{x:Bind Landing.StarterText, Mode=OneWay}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                    <Button Grid.Column="1" Content="Download" Click="Starter_Click" />
+                    <Button Grid.Column="1" x:Uid="Models_StarterDownload" Click="Starter_Click" />
                 </Grid>
             </Border>
 
             <!-- Downloads. -->
-            <TextBlock Text="Downloads" Style="{StaticResource SectionHeader}" Visibility="{x:Bind Landing.HasDownloads, Mode=OneWay}" />
+            <TextBlock x:Uid="Models_DownloadsHeader" Style="{StaticResource SectionHeader}" Visibility="{x:Bind Landing.HasDownloads, Mode=OneWay}" />
             <ItemsControl ItemsSource="{x:Bind Landing.Downloads}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:DownloadViewModel">
@@ -131,18 +130,17 @@
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                 <StackPanel Grid.Column="1" Grid.RowSpan="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                     <Button Command="{x:Bind PauseCommand}" Visibility="{x:Bind CanPause, Mode=OneWay}"
-                                            ToolTipService.ToolTip="Pause" AutomationProperties.Name="Pause">
+                                            x:Uid="Models_Pause">
                                         <FontIcon Glyph="&#xE769;" FontSize="14" />
                                     </Button>
                                     <Button Command="{x:Bind ResumeCommand}" Visibility="{x:Bind IsPaused, Mode=OneWay}"
-                                            ToolTipService.ToolTip="Resume" AutomationProperties.Name="Resume">
+                                            x:Uid="Models_Resume">
                                         <FontIcon Glyph="&#xE768;" FontSize="14" />
                                     </Button>
-                                    <Button Command="{x:Bind CancelCommand}" ToolTipService.ToolTip="Cancel and delete"
-                                            AutomationProperties.Name="Cancel" Visibility="{x:Bind IsActiveOrPaused, Mode=OneWay}">
+                                    <Button Command="{x:Bind CancelCommand}" x:Uid="Models_CancelDownload" Visibility="{x:Bind IsActiveOrPaused, Mode=OneWay}">
                                         <FontIcon Glyph="&#xE711;" FontSize="14" />
                                     </Button>
-                                    <Button Content="Use" Command="{x:Bind UseCommand}" Visibility="{x:Bind IsDone, Mode=OneWay}"
+                                    <Button x:Uid="Models_UseDownload" Command="{x:Bind UseCommand}" Visibility="{x:Bind IsDone, Mode=OneWay}"
                                             Style="{StaticResource AccentButtonStyle}" />
                                 </StackPanel>
                             </Grid>
@@ -155,32 +153,32 @@
                 <Button Command="{x:Bind Landing.BrowseCatalogCommand}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE8FD;" FontSize="14" />
-                        <TextBlock Text="Browse all models" />
+                        <TextBlock x:Uid="Models_BrowseAll" />
                     </StackPanel>
                 </Button>
                 <Button Command="{x:Bind Landing.AddFromHubCommand}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE896;" FontSize="14" />
-                        <TextBlock Text="Add from Hugging Face…" />
+                        <TextBlock x:Uid="Models_AddFromHub" />
                     </StackPanel>
                 </Button>
                 <Button Command="{x:Bind Landing.Shell.OpenModelFileCommand}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE8E5;" FontSize="14" />
-                        <TextBlock Text="Open a GGUF…" />
+                        <TextBlock x:Uid="Models_OpenGguf" />
                     </StackPanel>
                 </Button>
-                <Button Content="Refresh" Command="{x:Bind Landing.RefreshCommand}" />
+                <Button x:Uid="Models_Refresh" Command="{x:Bind Landing.RefreshCommand}" />
             </controls:WrapPanel>
 
             <!-- The library. -->
-            <TextBlock Text="On this PC" Style="{StaticResource SectionHeader}" />
+            <TextBlock x:Uid="Models_LibraryHeader" Style="{StaticResource SectionHeader}" />
             <controls:WrapPanel HorizontalSpacing="4">
                 <TextBlock Text="{x:Bind Landing.FoldersText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                <HyperlinkButton Content="Add a folder…" Command="{x:Bind Landing.AddFolderCommand}" Padding="6,0" FontSize="12" />
+                <HyperlinkButton x:Uid="Models_AddFolderLink" Command="{x:Bind Landing.AddFolderCommand}" Padding="6,0" FontSize="12" />
             </controls:WrapPanel>
-            <TextBlock Text="No models yet. Download one above, or open a GGUF file you already have."
+            <TextBlock x:Uid="Models_NoModels"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
                        Visibility="{x:Bind Landing.HasNoLibrary, Mode=OneWay}" />
             <ItemsControl ItemsSource="{x:Bind Landing.Library}">

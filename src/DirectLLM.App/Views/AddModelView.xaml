@@ -12,8 +12,8 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox x:Name="InputBox" Text="{x:Bind Add.Input, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                     PlaceholderText="owner/name, owner/name:Q4_K_M, or a huggingface.co link" KeyDown="InputBox_KeyDown" />
-            <Button Grid.Column="1" Content="List files" Command="{x:Bind Add.ListCommand}" />
+                     x:Uid="AddModel_InputBox" KeyDown="InputBox_KeyDown" />
+            <Button Grid.Column="1" x:Uid="AddModel_ListButton" Command="{x:Bind Add.ListCommand}" />
         </Grid>
 
         <StackPanel Orientation="Horizontal" Spacing="8">
