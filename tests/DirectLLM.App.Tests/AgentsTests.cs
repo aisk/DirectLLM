@@ -129,7 +129,9 @@ public class AgentsTests
         Assert.Equal($"claude --settings {LaunchPlan.Quote(settings.Path)}", p.CommandLine);
         Assert.EndsWith("claude-settings.json", settings.Path);
         Assert.Contains("\"ANTHROPIC_BASE_URL\": \"http://127.0.0.1:3556\"", settings.Content); // ranks above the user's settings.json
-        Assert.Equal("1", p.Variables["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"]);
+        // Background requests stay on (the prefix cache restores the main conversation after them).
+        Assert.False(p.Variables.ContainsKey("CLAUDE_CODE_DISABLE_TERMINAL_TITLE"));
+        Assert.False(p.Variables.ContainsKey("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"));
         Assert.Equal("http://127.0.0.1:3556", p.Variables["ANTHROPIC_BASE_URL"]);
         Assert.Equal(key ?? "directllm", p.Variables["ANTHROPIC_AUTH_TOKEN"]);
         Assert.False(p.Variables.ContainsKey("ANTHROPIC_API_KEY"));

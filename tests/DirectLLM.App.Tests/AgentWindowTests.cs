@@ -104,7 +104,7 @@ public class AgentWindowTests
         Assert.Contains($"CLAUDE_CODE_MAX_OUTPUT_TOKENS={w.Output}", Of("claude-code"));
         Assert.Contains($"model_context_window={w.Advertised}", Of("codex"));
         Assert.Contains($"model_context_window = {w.Advertised}", Of("codex"));
-        Assert.Contains($"model_max_output_tokens = {w.Output}", Of("codex"));
+        Assert.DoesNotContain("max_output_tokens", Of("codex")); // not a Codex key: it sends no output limit
         Assert.Contains($"\"context_window\": {w.Advertised}", Of("crush"));
         Assert.Contains($"\"default_max_tokens\": {w.Output}", Of("crush"));
         Assert.Contains($"\"context\":{w.Advertised},\"output\":{w.Output}", Of("opencode"));
