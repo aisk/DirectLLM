@@ -540,8 +540,8 @@ public static partial class PlacementSolver
         }
 
         // The prefix cache's share of the RAM the plan leaves: host items are the dense weights the CPU reads, the
-        // CPU layers' KV, the expert arena, the vision encoder and the LoRA pairs (experts read through the mmap live
-        // in the page cache, which the OS gives back).
+        // CPU layers' KV, the expert arena, the vision encoder and the LoRA pairs; experts read through the mmap live in
+        // the page cache, which a parked conversation may displace (PrefixCacheAuto).
         HostTier hostTier = count > 0 ? tier : cpuTier;
         ulong hostItems = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes) + inv.VisionBytes + inv.LoraBytes +
                           (hostTier.Source == ExpertSource.Arena ? (ulong)hostTier.ArenaSlots * hostTier.SlotBytes : 0);
@@ -550,14 +550,18 @@ public static partial class PlacementSolver
             hostItems += inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] +
                          inv.SessionBytes(i, o.ContextSize) * (ulong)Math.Max(1, o.Sessions);
         }
-        (ulong prefixBytes, string prefixNote) = PrefixCache(hw, o, hostItems);
+        ulong entryBytes = inv.SnapshotBytes(Math.Min(PlacementPlan.PrefixCacheExampleTokens, o.ContextSize),
+            o.Speculation is not null || o.Mtp);
+        // The page cache the mmap's experts would fill: at most the RAM it has (RamExpertBytes), 0 for a dense model.
+        ulong pageCache = hostTier.Source == ExpertSource.Mmap
+            ? (ulong)Math.Min((double)hostTier.HostExpertBytes, hostTier.RamExpertBytes) : 0;
+        (ulong prefixBytes, string prefixNote) = PrefixCache(hw, o, hostItems, pageCache, entryBytes);
 
         return new PlacementPlan
         {
             PrefixCacheBytes = prefixBytes,
             PrefixCacheNote = prefixNote,
-            PrefixEntryBytes = inv.SnapshotBytes(Math.Min(PlacementPlan.PrefixCacheExampleTokens, o.ContextSize),
-                o.Speculation is not null || o.Mtp),
+            PrefixEntryBytes = entryBytes,
             GpuLayers = count,
             LayerCount = layers,
             HeadOnGpu = headOnGpu,

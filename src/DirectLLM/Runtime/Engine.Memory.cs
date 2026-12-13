@@ -1,5 +1,6 @@
 using DirectLLM.Gpu;
 using DirectLLM.Model;
+using DirectLLM.Runtime.Memory;
 
 namespace DirectLLM.Runtime;
 
@@ -33,6 +34,14 @@ public sealed partial class Engine
     private ulong ReleasePrefixCache(ulong bytes, bool keepNewest)
     {
         if (PrefixStore is not { Count: > 0 } store)
+        {
+            return 0;
+        }
+        // RAM that is low only because our mapped model pages fill it is not pressure the parked conversations should
+        // give way to: the OS reclaims those pages first. Commit headroom is never reclaimed that way.
+        SystemMemory.Info ram = SystemMemory.Query();
+        if (ram.Total > 0 && ram.CommitAvailable >= store.Options.CommitReserve &&
+            ram.Available + ram.SharedWorkingSet >= store.Options.CommitReserve)
         {
             return 0;
         }

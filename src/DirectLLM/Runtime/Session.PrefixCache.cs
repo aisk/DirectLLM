@@ -145,7 +145,9 @@ public sealed partial class Session
         {
             return null; // unknown (not Windows): the budget is the only bound
         }
-        bool Fits(SystemMemory.Info m) => m.CommitAvailable >= need && m.Available >= need;
+        // Commit headroom is the hard limit. Our mapped model pages count as available RAM: they are clean, and the OS
+        // takes them back first (the cost is a few SSD reads of cold experts against a prefill).
+        bool Fits(SystemMemory.Info m) => m.CommitAvailable >= need && m.Available + m.SharedWorkingSet >= need;
         int before = evicted.Count;
         while (!Fits(ram) && store.Entries.Any(e => e != keep))
         {
@@ -155,7 +157,7 @@ public sealed partial class Session
             ram = SystemMemory.Query();
         }
         return Fits(ram) ? null
-            : $"{Gib((long)ram.CommitAvailable)} of commit headroom and {Gib((long)ram.Available)} of RAM available, " +
+            : $"{Gib((long)ram.CommitAvailable)} of commit headroom and {Gib((long)(ram.Available + ram.SharedWorkingSet))} of RAM available, " +
               $"{Gib(bytes)} needed above the {Gib((long)store.Options.CommitReserve)} reserve";
     }
 

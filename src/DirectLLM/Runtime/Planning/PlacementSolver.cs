@@ -46,28 +46,47 @@ public static partial class PlacementSolver
     /// <summary>An automatic prefix cache budget below this is off.</summary>
     public const ulong PrefixCacheMin = 512UL << 20;
 
+    /// <summary>Conversations the automatic budget keeps when the mmap's page cache takes the RAM
+    /// (<see cref="PrefixCacheAuto"/>).</summary>
+    public const int PrefixCachePageCacheEntries = 2;
+
     /// <summary>The automatic prefix cache budget (docs/design-prefix-cache.md 6.1): a quarter of the RAM left after the
-    /// plan's host items (<paramref name="hostBytes"/>) and <see cref="HostReserveBytes"/>, at most
-    /// <see cref="PrefixCacheCap"/>, 0 below <see cref="PrefixCacheMin"/>; with the reason when 0. A RAM limit
-    /// caps the RAM counted on.</summary>
-    internal static (ulong Bytes, string Note) PrefixCacheAuto(HardwareInfo hw, ulong hostBytes)
+    /// plan's host items (<paramref name="hostBytes"/>, <paramref name="pageCacheBytes"/> of experts read through the
+    /// mmap) and <see cref="HostReserveBytes"/>, at most <see cref="PrefixCacheCap"/>, 0 below
+    /// <see cref="PrefixCacheMin"/>; with the reason when 0. When the page cache leaves less, the budget is
+    /// <see cref="PrefixCachePageCacheEntries"/> conversations of <paramref name="entryBytes"/> (at least the
+    /// minimum): a parked conversation saves a prefill of seconds to minutes, the page cache it displaces costs a few
+    /// SSD reads. A RAM limit caps the RAM counted on.</summary>
+    internal static (ulong Bytes, string Note) PrefixCacheAuto(HardwareInfo hw, ulong hostBytes, ulong pageCacheBytes = 0,
+        ulong entryBytes = 0)
     {
         ulong ram = hw.RamLimit > 0 && hw.RamAvailable > 0 ? Math.Min(hw.RamAvailable, hw.RamLimit) : hw.RamLimit > 0 ? hw.RamLimit : hw.RamAvailable;
         if (ram == 0)
         {
             return (0, "free RAM unknown");
         }
-        ulong free = ram > hostBytes + HostReserveBytes ? ram - hostBytes - HostReserveBytes : 0;
+        ulong host = hostBytes + pageCacheBytes;
+        ulong free = ram > host + HostReserveBytes ? ram - host - HostReserveBytes : 0;
         ulong bytes = Math.Min(PrefixCacheCap, free / 4);
-        return bytes < PrefixCacheMin ? (0, $"less than {PrefixCacheMin >> 20} MiB of RAM to spare after the plan") : (bytes, "auto");
+        if (pageCacheBytes > 0 && ram > hostBytes + HostReserveBytes)
+        {
+            ulong entries = Math.Min(Math.Max(PrefixCacheMin, PrefixCachePageCacheEntries * entryBytes),
+                (ram - hostBytes - HostReserveBytes) / 4);
+            if (entries > bytes && entries >= PrefixCacheMin)
+            {
+                return (Math.Min(PrefixCacheCap, entries), "auto, beside the mmap's page cache");
+            }
+        }
+        return bytes >= PrefixCacheMin ? (bytes, "auto") : (0, $"less than {PrefixCacheMin >> 20} MiB of RAM to spare after the plan");
     }
 
     /// <summary>The prefix cache budget of a plan with <paramref name="hostBytes"/> of host items: the option's, or
     /// <see cref="PrefixCacheAuto"/>.</summary>
-    internal static (ulong Bytes, string Note) PrefixCache(HardwareInfo hw, PlanOptions o, ulong hostBytes) =>
+    internal static (ulong Bytes, string Note) PrefixCache(HardwareInfo hw, PlanOptions o, ulong hostBytes,
+        ulong pageCacheBytes = 0, ulong entryBytes = 0) =>
         o.PrefixCacheBytes switch
         {
-            null => PrefixCacheAuto(hw, hostBytes),
+            null => PrefixCacheAuto(hw, hostBytes, pageCacheBytes, entryBytes),
             0 => (0, "off"),
             long b => ((ulong)b, "set"),
         };
