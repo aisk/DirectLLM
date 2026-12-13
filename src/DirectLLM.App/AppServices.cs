@@ -1,3 +1,5 @@
+using DirectLLM.App.Agents;
+using DirectLLM.App.Agents.Config;
 using DirectLLM.App.Platform;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
@@ -21,22 +23,44 @@ public sealed class AppServices : IAsyncDisposable
         Ui = new UiDispatcher(queue);
         Dialogs = new Dialogs(window);
         Host = new EngineHost(new EngineHostOptions { Log = App.Log });
-        Server = new HostedServer(Host);
         Secrets = new DpapiSecrets();
         Startup = StartupRegistration.Create();
         // The model folders live in the file dllm shares; a separate data folder (tests, screenshots) keeps its own.
         string foldersFile = args.DataDir is null ? ModelLocations.DefaultConfigFile : Path.Combine(Paths.DataDir, "models.json");
         Shell = new ShellViewModel(Host, Ui, Dialogs, new SettingsStore(Paths.SettingsFile, foldersFile));
+        // The request log watches the server's requests (docs/design-app.md 3.8).
+        Server = new HostedServer(Host, Shell.Requests);
         Models = new ModelService(() => Locations, () => Shell.Settings.HuggingFaceEndpoint,
             () => Shell.Settings.HuggingFaceToken is { } t ? Secrets.Unprotect(t) : null, Paths.CatalogOverride);
         Sessions = new SessionsViewModel(new ConversationStore(Paths.ConversationsDir), Host, Shell, Dialogs, models: Models);
         Sessions.Load();
         ServerView = new ServerViewModel(Server, Shell, Secrets, ClipboardService.Instance, Ui);
         Landing = new LandingViewModel(Models, Shell, Ui, Dialogs, calibrateFirst: !args.Smoke);
-        Settings = new SettingsViewModel(Shell, ServerView, Secrets, Dialogs, Startup);
+        Dashboard = new ServerDashboardViewModel(ServerView, Dialogs, ClipboardService.Instance, Ui, Landing);
+        Dashboard.NavigateRequested += page => Shell.Page = page;
+        var detector = new AgentDetector(AgentEnvironment.Instance);
+        Agents = new AgentsViewModel((agent, ct) =>
+            {
+                if (args.DemoAgents && DemoDetections.TryGetValue(agent.Id, out AgentDetection? demo))
+                {
+                    return Task.FromResult(demo);
+                }
+                return args.DemoAgents ? Task.FromResult(AgentDetection.None) : detector.DetectAsync(agent, ct);
+            },
+            AgentEnvironment.Instance, new TerminalLauncher(), new AppliedConfigStore(Path.Combine(Paths.DataDir, "agents"), SystemClock.Instance), Dashboard, Dialogs,
+            ClipboardService.Instance, Ui, Path.Combine(Paths.DataDir, "agents"))
+        {
+            Packaged = StartupRegistration.IsPackaged,
+        };
+        Agents.NavigateRequested += page => Shell.Page = page;
+        Dashboard.EndpointChanged = Agents.OfferUpdateAllAsync;
+        Settings = new SettingsViewModel(Shell, ServerView, Secrets, Dialogs, Startup) { RemoveAgentConfigs = Agents.RevertAllAsync };
         Settings.FoldersChanged += () => Landing.RefreshAsync().Forget("surveying the models");
         Landing.FoldersChanged += Settings.Reset;
-        Tray = new TrayViewModel(Shell, ServerView, Startup);
+        Tray = new TrayViewModel(Shell, ServerView, Startup) { Agents = Agents };
+        // Unloads an idle model (Settings > Startup; off by default), in the tray too.
+        IdleUnloader idle = new(Host, () => Shell.Settings.IdleUnloadMinutes, SystemClock.Instance);
+        _idleTimer = new Timer(_ => Ui.Post(() => idle.Check()), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
     }
 
     public AppArguments Arguments { get; }
@@ -54,6 +78,19 @@ public sealed class AppServices : IAsyncDisposable
     public LandingViewModel Landing { get; }
     public SettingsViewModel Settings { get; }
     public TrayViewModel Tray { get; }
+    public ServerDashboardViewModel Dashboard { get; }
+    public AgentsViewModel Agents { get; }
+
+    private readonly Timer _idleTimer;
+
+    /// <summary>What <c>--demo-agents</c> shows (screenshots): a few agents found, the rest not, nothing run.</summary>
+    private static readonly Dictionary<string, AgentDetection> DemoDetections = new()
+    {
+        ["claude-code"] = new(true, null, "2.1.346", "demo"),
+        ["codex"] = new(true, null, "0.174.0", "demo"),
+        ["opencode"] = new(true, null, "1.4.2", "demo"),
+        ["claude-code-vscode"] = new(true, null, "2.1.346", "VS Code extension"),
+    };
 
     /// <summary>A download is running (closing the window then hides it to the tray).</summary>
     public bool Downloading => Landing.Downloads.Any(d => d.State == DownloadState.Downloading);
@@ -71,6 +108,7 @@ public sealed class AppServices : IAsyncDisposable
             return;
         }
         _disposed = true;
+        await _idleTimer.DisposeAsync();
         await Server.DisposeAsync();
         await Host.DisposeAsync();
     }

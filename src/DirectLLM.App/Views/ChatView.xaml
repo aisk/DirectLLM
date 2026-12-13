@@ -152,6 +152,8 @@
                               ItemTemplate="{StaticResource Thumbnail}" ItemsPanel="{StaticResource ThumbnailPanel}" />
                 <InfoBar Severity="Warning" IsOpen="{x:Bind Chat.HasAttachError, Mode=OneWay}" IsClosable="False"
                          Message="{x:Bind Chat.AttachError, Mode=OneWay}" />
+                <InfoBar Severity="Informational" IsOpen="{x:Bind Chat.HasAgentNotice, Mode=OneWay}" IsClosable="False"
+                         Message="{x:Bind Chat.AgentNotice, Mode=OneWay, FallbackValue=''}" />
             </StackPanel>
             <Button Grid.Row="1" Command="{x:Bind Chat.AttachCommand}" Visibility="{x:Bind Chat.CanAttach}" Height="44" Width="44"
                     VerticalAlignment="Bottom" ToolTipService.ToolTip="Attach an image (or paste one)" AutomationProperties.Name="Attach an image">

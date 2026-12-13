@@ -57,7 +57,10 @@ public sealed partial class AgentCardViewModel : ObservableObject
 
     /// <summary>Why Launch is not available yet, or null.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasLaunchHint))]
     public partial string? LaunchHint { get; private set; }
+
+    public bool HasLaunchHint => LaunchHint is not null;
 
     /// <summary>A warning before launching (the user's settings override the launch), or null.</summary>
     [ObservableProperty]
@@ -416,9 +419,11 @@ public sealed partial class AgentsViewModel : ObservableObject
             Error = $"{card.Name} {card.Detection.Version} has no launch; use the snippet.";
             return;
         }
+        // The executable detection found: it may be in a known folder that is not on the PATH.
+        LaunchPlan run = card.Detection is { FoundAs: "command", Executable: { } exe2 } ? plan with { Command = exe2 } : plan;
         try
         {
-            await _launcher.LaunchAsync(plan, folder);
+            await _launcher.LaunchAsync(run, folder);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

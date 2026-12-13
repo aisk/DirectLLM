@@ -155,46 +155,15 @@
                 </StackPanel>
             </Border>
 
-            <!-- Server. -->
-            <TextBlock Text="Server" Style="{StaticResource Group}" />
-            <Border Style="{StaticResource Card}">
-                <StackPanel Spacing="10">
-                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="OpenAI-compatible server" Style="{StaticResource Label}" />
-                        <Button Content="{x:Bind Settings.Server.ToggleText, Mode=OneWay}" Command="{x:Bind Settings.Server.ToggleCommand}" MinWidth="110" />
-                        <TextBlock Text="{x:Bind Settings.Server.StatusText, Mode=OneWay}" VerticalAlignment="Center" />
-                    </controls:WrapPanel>
-                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Port" Style="{StaticResource Label}" />
-                        <TextBox Text="{x:Bind Settings.Port, Mode=TwoWay}" Width="100" AutomationProperties.Name="Port" />
-                        <TextBlock Text="on 127.0.0.1 only: other PCs cannot reach it" Style="{StaticResource Hint}" />
-                    </controls:WrapPanel>
-                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="Endpoint" Style="{StaticResource Label}" />
-                        <TextBlock Text="{x:Bind Settings.Server.Endpoint, Mode=OneWay}" VerticalAlignment="Center" IsTextSelectionEnabled="True" />
-                        <Button Content="Copy" Command="{x:Bind Settings.Server.CopyEndpointCommand}" />
-                    </controls:WrapPanel>
-                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
-                        <TextBlock Text="API key" Style="{StaticResource Label}" />
-                        <TextBlock Text="{x:Bind ApiKeyText, Mode=OneWay}" VerticalAlignment="Center" />
-                        <Button Content="Generate" Command="{x:Bind Settings.GenerateApiKeyCommand}" />
-                        <Button Content="Copy" Command="{x:Bind Settings.Server.CopyApiKeyCommand}" IsEnabled="{x:Bind Settings.Server.HasApiKey, Mode=OneWay}" />
-                        <Button Content="Clear" Command="{x:Bind Settings.ClearApiKeyCommand}" IsEnabled="{x:Bind Settings.Server.HasApiKey, Mode=OneWay}" />
-                    </controls:WrapPanel>
-                    <TextBlock Text="Without a key, any program on this PC can use the server. With one, requests need it as a bearer token."
-                               Style="{StaticResource Hint}" />
-                </StackPanel>
-            </Border>
-
-            <!-- Tools. -->
-            <TextBlock Text="Tools" Style="{StaticResource Group}" />
+            <!-- Chat: the built-in tools of the app's own chat (agents bring their own). -->
+            <TextBlock Text="Chat" Style="{StaticResource Group}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel Spacing="6">
                     <CheckBox Content="Allow tools: the model may read the clock and use a calculator while it answers"
                               IsChecked="{x:Bind Settings.AllowTools, Mode=TwoWay}" />
                     <CheckBox Content="Web fetch: the model may also read web pages (public sites only)" Margin="28,0,0,0"
                               IsChecked="{x:Bind Settings.AllowWebFetch, Mode=TwoWay}" IsEnabled="{x:Bind Settings.AllowTools, Mode=OneWay}" />
-                    <TextBlock Text="Only with models whose chat template takes tool calls. Each call shows in the answer."
+                    <TextBlock Text="For the chat on the Chat page only. Only with models whose chat template takes tool calls. Each call shows in the answer."
                                Style="{StaticResource Hint}" />
                 </StackPanel>
             </Border>
@@ -208,7 +177,24 @@
                     <TextBlock Text="{x:Bind Settings.StartupNote, Mode=OneWay}" Style="{StaticResource Hint}" Margin="28,0,0,0" />
                     <CheckBox Content="Keep running in the tray when the window is closed (while the server is on or a download runs)"
                               IsChecked="{x:Bind Settings.KeepInTray, Mode=TwoWay}" />
+                    <CheckBox Content="Load the model when the server starts (otherwise the first request loads it)"
+                              IsChecked="{x:Bind Settings.LoadOnServerStart, Mode=TwoWay}" />
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                        <CheckBox Content="Unload the model after" IsChecked="{x:Bind Settings.IdleUnload, Mode=TwoWay}" />
+                        <TextBox Text="{x:Bind Settings.IdleMinutes, Mode=TwoWay}" Width="70" IsEnabled="{x:Bind Settings.IdleUnload, Mode=OneWay}"
+                                 AutomationProperties.Name="Idle minutes" />
+                        <TextBlock Text="idle minutes (applies with Save); frees the memory, the next request loads it again" Style="{StaticResource Hint}" />
+                    </controls:WrapPanel>
                 </StackPanel>
+            </Border>
+
+            <!-- Agents: removing what the app wrote, before an uninstall. -->
+            <TextBlock Text="Agents" Style="{StaticResource Group}" />
+            <Border Style="{StaticResource Card}">
+                <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                    <Button Content="Remove all agent configurations" Command="{x:Bind Settings.RemoveAllAgentConfigsCommand}" />
+                    <TextBlock Text="removes DirectLLM's entries from agents' configuration files; do this before uninstalling" Style="{StaticResource Hint}" />
+                </controls:WrapPanel>
             </Border>
 
             <InfoBar Severity="Error" IsOpen="{x:Bind Settings.HasError, Mode=OneWay}" IsClosable="False" Message="{x:Bind Settings.Error, Mode=OneWay}" Margin="0,12,0,0" />
