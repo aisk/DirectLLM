@@ -1049,7 +1049,7 @@
     <value>小さな入門用モデルから始めましょう</value>
   </data>
   <data name="Models_RecommendedHeader.Text" xml:space="preserve">
-    <value>この PC での推奨</value>
+    <value>この PC に推奨するモデル</value>
   </data>
   <data name="Models_Refresh.Content" xml:space="preserve">
     <value>最新の情報に更新</value>
@@ -1541,13 +1541,13 @@
     <value>モデル フォルダー</value>
   </data>
   <data name="Settings_ModelGroup.Text" xml:space="preserve">
-    <value>モデル</value>
+    <value>モデルのオプション</value>
   </data>
   <data name="Settings_ModelNote.Text" xml:space="preserve">
     <value>これらはモデルの読み込み時に適用されます（dllm の同名のオプションと同じ）。</value>
   </data>
   <data name="Settings_ModelsGroup.Text" xml:space="preserve">
-    <value>モデル</value>
+    <value>モデルとダウンロード</value>
   </data>
   <data name="Settings_OpenLogs.Content" xml:space="preserve">
     <value>ログ フォルダーを開く</value>
