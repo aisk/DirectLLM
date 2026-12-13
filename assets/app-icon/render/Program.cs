@@ -17,7 +17,7 @@ var art = new Artwork(source);
 RenderMsix(Path.Combine(output, "msix"));
 RenderIcons(Path.Combine(output, "ico"));
 RenderTrayPngs(Path.Combine(output, "tray"));
-RenderConceptSheet(Path.Combine(source, "preview", "concepts.png"));
+RenderConceptSheet(Path.Combine(source, "concepts", "bottle"), Path.Combine(source, "preview", "concepts.png"));
 RenderContactSheet(Path.Combine(source, "preview", "contact-sheet.png"));
 Console.WriteLine($"Rendered to {output} and {Path.Combine(source, "preview")}");
 
@@ -94,45 +94,50 @@ static IEnumerable<(string Theme, TrayState State, string Label)> TrayVariants()
 {
     foreach (string theme in new[] { "dark", "light" })
     {
-        yield return (theme, TrayState.Normal, "serving");
+        yield return (theme, TrayState.Serving, "serving");
         yield return (theme, TrayState.Off, "stopped");
         yield return (theme, TrayState.Busy, "working");
         yield return (theme, TrayState.Error, "error");
+        yield return (theme, TrayState.BusyDot, "working (dot)");
+        yield return (theme, TrayState.ErrorDot, "error (dot)");
     }
 }
 
 static string TrayName(string theme, TrayState state) =>
-    state == TrayState.Normal ? $"tray-{theme}" : $"tray-{theme}-{state.ToString().ToLowerInvariant()}";
+    state switch
+    {
+        TrayState.Serving => $"tray-{theme}",
+        TrayState.BusyDot => $"tray-{theme}-busy-dot",
+        TrayState.ErrorDot => $"tray-{theme}-error-dot",
+        _ => $"tray-{theme}-{state.ToString().ToLowerInvariant()}",
+    };
 
-// The tray glyph at one pixel size. Off is the glyph at 45% opacity; Busy and Error cut a hole in the lower right
-// corner and put a dot in it (green when busy, red on error).
+// The tray glyph at one pixel size. Serving, Off, Busy and Error are drawn in the SVG, in one colour. BusyDot and
+// ErrorDot are the coloured alternative: the serving glyph with a hole in the lower right corner and a dot in it.
 SKBitmap Tray(string theme, TrayState state, int size)
 {
     SKBitmap bitmap = NewBitmap(size, size);
     using var canvas = new SKCanvas(bitmap);
-    using (var layer = new SKPaint { Color = SKColors.White.WithAlpha(state == TrayState.Off ? (byte)115 : (byte)255) })
-    {
-        canvas.SaveLayer(layer);
-        art.DrawTray(canvas, 0, 0, size, theme == "dark" ? GlyphWhite : GlyphBlack);
-        canvas.Restore();
-    }
-    if (state is TrayState.Busy or TrayState.Error)
+    bool dot = state is TrayState.BusyDot or TrayState.ErrorDot;
+    string group = dot ? "serving" : state.ToString().ToLowerInvariant();
+    art.DrawTray(canvas, 0, 0, size, group, theme == "dark" ? GlyphWhite : GlyphBlack);
+    if (dot)
     {
         float unit = size / 16f;
         float cx = size - 3.5f * unit, cy = size - 3.5f * unit;
         using var clear = new SKPaint { BlendMode = SKBlendMode.Clear, IsAntialias = true };
         canvas.DrawCircle(cx, cy, 4.5f * unit, clear);
-        using var dot = new SKPaint { Color = state == TrayState.Error ? errorDot : busyDot, IsAntialias = true };
-        canvas.DrawCircle(cx, cy, 3.5f * unit, dot);
+        using var fill = new SKPaint { Color = state == TrayState.ErrorDot ? errorDot : busyDot, IsAntialias = true };
+        canvas.DrawCircle(cx, cy, 3.5f * unit, fill);
     }
     return bitmap;
 }
 
 // ---- Preview sheets ----
 
-void RenderConceptSheet(string path)
+void RenderConceptSheet(string folder, string path)
 {
-    string[] files = [.. Directory.GetFiles(Path.Combine(source, "concepts"), "*.svg").Order()];
+    string[] files = [.. Directory.GetFiles(folder, "*.svg").Order()];
     int[] sizes = [192, 64, 48, 32, 24, 16];
     const int rowHeight = 232, pad = 24;
     int half = pad + sizes.Sum(s => s + pad);
@@ -187,7 +192,7 @@ void RenderContactSheet(string path)
         {
             using SKBitmap icon = art.Icon(size);
             Magnify(canvas, icon, x, 388, 6, theme.Panel);
-            using SKBitmap glyph = Tray(tray, TrayState.Normal, size);
+            using SKBitmap glyph = Tray(tray, TrayState.Serving, size);
             Magnify(canvas, glyph, x, 388 + 24 * 6 + 12, 6, theme.Panel);
             x += size * 6 + 12;
         }
@@ -202,7 +207,7 @@ void RenderContactSheet(string path)
             {
                 continue;
             }
-            int y = 392 + row * 44;
+            int y = 392 + row * 46;
             Fill(canvas, sx, y, 280, 40, theme.Taskbar);
             int gx = sx + 12;
             foreach (int size in new[] { 16, 20, 24, 32 })
@@ -268,7 +273,7 @@ void RenderContactSheet(string path)
             canvas.DrawCircle(tx + 60, barY + 24, 6.5f, stroke);
             canvas.DrawRoundRect(tx + 80, barY + 18, 16, 12, 2, 2, stroke);
         }
-        using (SKBitmap glyph = Tray(tray, TrayState.Normal, 16))
+        using (SKBitmap glyph = Tray(tray, TrayState.Serving, 16))
         {
             canvas.DrawBitmap(glyph, tx + 24, barY + 16);
         }
@@ -367,7 +372,7 @@ static void WriteIco(string path, int[] sizes, Func<int, SKBitmap> render)
     }
 }
 
-enum TrayState { Normal, Off, Busy, Error }
+enum TrayState { Serving, Off, Busy, Error, BusyDot, ErrorDot }
 
 sealed record Theme(SKColor Back, SKColor Panel, SKColor Taskbar, SKColor Text, SKColor Dim)
 {
@@ -399,10 +404,12 @@ sealed class Artwork(string source)
 
     public void DrawIcon(SKCanvas canvas, int x, int y, int size) => DrawSvg(canvas, Fitted(_small, size) ?? _master, x, y, size);
 
-    // The tray glyph in the given colour.
-    public void DrawTray(SKCanvas canvas, int x, int y, int size, string color)
+    // One state group of the tray drawing ("serving", "off", "busy", "error") in the given colour.
+    public void DrawTray(SKCanvas canvas, int x, int y, int size, string group, string color)
     {
         string svg = Fitted(_tray, size) ?? _tray[24];
+        svg = svg.Replace("<g id=\"serving\">", "<g id=\"serving\" display=\"none\">");
+        svg = svg.Replace($"<g id=\"{group}\" display=\"none\">", $"<g id=\"{group}\">");
         DrawSvg(canvas, svg.Replace("fill: #1A1A1A", $"fill: {color}", StringComparison.OrdinalIgnoreCase), x, y, size);
     }
 

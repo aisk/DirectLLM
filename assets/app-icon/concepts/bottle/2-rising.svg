@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Variation 2, "rising": the bottle is open and the star has just left the neck. -->
+  <style>
+    .body  { fill: #4F6E8E; } /* slate */
+    .neck  { fill: #7395B0; } /* steel blue */
+    .cork  { fill: #D6B88E; } /* sand */
+    .star  { fill: #F1E6D0; } /* cream */
+  </style>
+  <rect class="neck" x="96" y="120" width="64" height="40"/>
+  <rect class="body" x="44" y="144" width="168" height="96" rx="36"/>
+  <path class="cork" d="M128 8Q134 58 184 64Q134 70 128 120Q122 70 72 64Q122 58 128 8Z"/>
+</svg>

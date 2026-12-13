@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Variation 3, "cutout": one-colour bottle, the star is a hole in it. -->
+  <style>
+    .body  { fill: #4F6E8E; } /* slate */
+    .neck  { fill: #7395B0; } /* steel blue */
+    .cork  { fill: #D6B88E; } /* sand */
+    .star  { fill: #F1E6D0; } /* cream */
+  </style>
+  <rect class="cork" x="84" y="16" width="88" height="32" rx="8"/>
+  <path class="body" fill-rule="evenodd" d="M96 56H160V96H180A40 40 0 0 1 220 136V200A40 40 0 0 1 180 240H76A40 40 0 0 1 36 200V136A40 40 0 0 1 76 96H96ZM128 112Q134 162 184 168Q134 174 128 224Q122 174 72 168Q122 162 128 112Z"/>
+</svg>

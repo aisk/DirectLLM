@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Variation 1, "corked": a stoppered bottle with the spirit, a four-point star, resting inside. -->
+  <style>
+    .body  { fill: #4F6E8E; } /* slate */
+    .neck  { fill: #7395B0; } /* steel blue */
+    .cork  { fill: #D6B88E; } /* sand */
+    .star  { fill: #F1E6D0; } /* cream */
+  </style>
+  <rect class="neck" x="96" y="56" width="64" height="56"/>
+  <rect class="body" x="36" y="96" width="184" height="144" rx="40"/>
+  <rect class="cork" x="84" y="16" width="88" height="32" rx="8"/>
+  <path class="star" d="M128 112Q134 162 184 168Q134 174 128 224Q122 174 72 168Q122 162 128 112Z"/>
+</svg>

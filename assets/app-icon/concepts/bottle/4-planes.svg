@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Variation 4, "planes": the bottle as two flat planes, glass above and a darker fill below, with a small star above the fill. -->
+  <style>
+    .body  { fill: #4F6E8E; } /* slate */
+    .neck  { fill: #7395B0; } /* steel blue */
+    .cork  { fill: #D6B88E; } /* sand */
+    .star  { fill: #F1E6D0; } /* cream */
+  </style>
+  <clipPath id="bottle"><path d="M96 56H160V96H180A40 40 0 0 1 220 136V200A40 40 0 0 1 180 240H76A40 40 0 0 1 36 200V136A40 40 0 0 1 76 96H96Z"/></clipPath>
+  <g clip-path="url(#bottle)">
+    <rect class="neck" x="0" y="0" width="256" height="176"/>
+    <rect class="body" x="0" y="176" width="256" height="80"/>
+  </g>
+  <rect class="cork" x="84" y="16" width="88" height="32" rx="8"/>
+  <path class="star" d="M128 96Q132 128 164 132Q132 136 128 168Q124 136 92 132Q124 128 128 96Z"/>
+</svg>
