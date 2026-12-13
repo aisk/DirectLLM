@@ -262,6 +262,9 @@
   <data name="Agents_DetailsTitle" xml:space="preserve">
     <value>{0}: what Launch runs</value>
   </data>
+  <data name="Agents_DismissStaleButton.Content" xml:space="preserve">
+    <value>Dismiss</value>
+  </data>
   <data name="Agents_Explanation.Text" xml:space="preserve">
     <value>Launch opens the agent in a new terminal pointed at this server and changes none of its files. Apply config writes DirectLLM&apos;s entry into the agent&apos;s configuration, after a preview; Revert removes it.</value>
   </data>
@@ -314,6 +317,9 @@
     <value>, </value>
     <comment>Between agent names in a list.</comment>
   </data>
+  <data name="Agents_NeedsModel" xml:space="preserve">
+    <value>Choose a model first: an agent is told the context of the model in use.</value>
+  </data>
   <data name="Agents_NeedsTools" xml:space="preserve">
     <value>Needs a model with tools: the model in use has none.</value>
   </data>
@@ -323,6 +329,9 @@
   </data>
   <data name="Agents_NoLongerInstalled" xml:space="preserve">
     <value>{0} is no longer installed.</value>
+  </data>
+  <data name="Agents_PlanFailed" xml:space="preserve">
+    <value>The context of {0} is not known: planning it failed ({1}). Launch, Apply config and Snippet need it.</value>
   </data>
   <data name="Agents_Plan_Runs" xml:space="preserve">
     <value>Runs in a new terminal: {0}</value>
@@ -376,6 +385,9 @@
   <data name="Agents_SnippetTitle" xml:space="preserve">
     <value>{0}: configuration snippet</value>
   </data>
+  <data name="Agents_Stale_Launched" xml:space="preserve">
+    <value>{0} (started {1}) was told a window of {2} tokens; the model now gives agents {3}. Restart it.</value>
+  </data>
   <data name="Agents_StartServerButton.Content" xml:space="preserve">
     <value>Start the server</value>
   </data>
@@ -406,18 +418,23 @@
   <data name="Agents_Status_NotSupported" xml:space="preserve">
     <value>not supported</value>
   </data>
-  <data name="Agents_Strip_Context" xml:space="preserve">
-    <value>ctx {0}</value>
-    <comment>{0}: the context size in tokens.</comment>
+  <data name="Agents_Status_RestartNeeded" xml:space="preserve">
+    <value>restart needed</value>
   </data>
   <data name="Agents_Strip_NoModel" xml:space="preserve">
     <value>no model</value>
+  </data>
+  <data name="Agents_Strip_Planning" xml:space="preserve">
+    <value>planning the context…</value>
   </data>
   <data name="Agents_Strip_ServerOff" xml:space="preserve">
     <value>Server off</value>
   </data>
   <data name="Agents_Strip_ServerRunning" xml:space="preserve">
     <value>Server running</value>
+  </data>
+  <data name="Agents_Strip_Window" xml:space="preserve">
+    <value>window {0} of {1} · output {2}</value>
   </data>
   <data name="Agents_TerminalFailed" xml:space="preserve">
     <value>{0}
@@ -770,15 +787,18 @@ Result:
     <value>The load failed</value>
   </data>
   <data name="Dashboard_LoadedDetail" xml:space="preserve">
-    <value>{0} · ctx {1}</value>
-    <comment>{0}: where the model runs (engine text such as &apos;GPU&apos;), {1}: the context size in tokens.</comment>
+    <value>{0} · ctx {1} (agents: {2})</value>
+    <comment>{0}: where the model runs (engine text such as &apos;GPU&apos;), {1}: the context size in tokens, {2}: the window agents are told.</comment>
   </data>
   <data name="Dashboard_LoadsFirst" xml:space="preserve">
     <value>Loads with the first request</value>
   </data>
   <data name="Dashboard_LoadsFirstPlanned" xml:space="preserve">
-    <value>Loads with the first request · ctx {0} planned</value>
-    <comment>{0}: the planned context size in tokens.</comment>
+    <value>Loads with the first request · ctx {0} planned (agents: {1})</value>
+    <comment>{0}: the planned context size in tokens, {1}: the window agents are told.</comment>
+  </data>
+  <data name="Dashboard_LoadsFirstPromised" xml:space="preserve">
+    <value>Loads with the first request · ctx {0} promised to agents (window {1})</value>
   </data>
   <data name="Dashboard_ModelIdTip" xml:space="preserve">
     <value>Any model name works; {0} is the stable one. The model in use: {1}</value>
@@ -1943,6 +1963,9 @@ Result:
   </data>
   <data name="Status_WarningTitle" xml:space="preserve">
     <value>Memory warning</value>
+  </data>
+  <data name="Tray_AgentStale" xml:space="preserve">
+    <value>{0} needs a restart: the context is smaller</value>
   </data>
   <data name="Tray_CopyApiKey" xml:space="preserve">
     <value>Copy API key</value>

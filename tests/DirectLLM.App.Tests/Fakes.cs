@@ -44,6 +44,22 @@ internal sealed class FakeEngineHost : IEngineHost
 
     public PlanSummary? Plan { get; set; }
 
+    /// <summary>The context a load gets when the options ask for a goal (auto or max).</summary>
+    public int LoadContext { get; set; } = 4096;
+
+    /// <summary>The model's trained length: a fixed context above it is clamped, as the planner does.</summary>
+    public int TrainedContext { get; set; } = int.MaxValue;
+
+    /// <summary>What <see cref="PlanAsync"/> waits for before it answers (null: answers at once).</summary>
+    public TaskCompletionSource? PlanGate { get; set; }
+
+    public int Plans { get; private set; }
+
+    /// <summary>The options' fixed context (the settings' or a promise's), clamped to <see cref="TrainedContext"/>, or
+    /// null for a goal.</summary>
+    public int? FixedContext(string path) =>
+        OptionsFor?.Invoke(path).Context.Value is { } n ? Math.Min(n, TrainedContext) : null;
+
     public void Raise() => Changed?.Invoke();
 
     public Func<string, EngineOptions>? OptionsFor { get; set; }
@@ -106,7 +122,7 @@ internal sealed class FakeEngineHost : IEngineHost
         State = HostState.Ready;
         Loaded = new LoadSummary
         {
-            Model = "Fake", ContextSize = 4096, LoadTime = TimeSpan.FromSeconds(1.5), Placement = "GPU 28/28 layers",
+            Model = "Fake", ContextSize = FixedContext(ModelPath) ?? LoadContext, LoadTime = TimeSpan.FromSeconds(1.5), Placement = "GPU 28/28 layers",
             Where = "gpu: 28/28 layers on Fake GPU", Memory = "VRAM 0.8 GiB, RAM 0.8 GiB",
         };
         Raise();
@@ -121,8 +137,16 @@ internal sealed class FakeEngineHost : IEngineHost
         return Task.CompletedTask;
     }
 
-    public Task<PlanSummary> PlanAsync(string path, CancellationToken ct = default) =>
-        Plan is null ? Task.FromException<PlanSummary>(new InvalidDataException("not a GGUF file")) : Task.FromResult(Plan);
+    public async Task<PlanSummary> PlanAsync(string path, CancellationToken ct = default)
+    {
+        Plans++;
+        if (PlanGate is { } gate)
+        {
+            await gate.Task;
+        }
+        return Plan is null ? throw new InvalidDataException("not a GGUF file")
+            : FixedContext(path) is { } n ? Plan with { ContextSize = n } : Plan;
+    }
 
     public async IAsyncEnumerable<ChatEvent> ChatAsync(ChatTurnRequest request, [EnumeratorCancellation] CancellationToken ct = default)
     {

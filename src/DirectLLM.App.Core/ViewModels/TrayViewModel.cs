@@ -46,7 +46,7 @@ public enum TrayIconState
 
 /// <summary>The tray icon and its menu (docs/design-app.md 6.1): the model and server state, Open (the Server
 /// page), Start or Stop server, Load now or Unload, Copy endpoint and API key, the agents launched from the window (up
-/// to 3, in their last folder), the models on this PC (up to 5), Start at sign-in and Quit. The menu is rebuilt whenever the shell or the server changes; the app turns it into the native menu.</summary>
+/// to 3, in their last folder, and a line for each that needs a restart because the model's window shrank), the models on this PC (up to 5), Start at sign-in and Quit. The menu is rebuilt whenever the shell or the server changes; the app turns it into the native menu.</summary>
 public sealed class TrayViewModel
 {
     /// <summary>The most models the menu lists.</summary>
@@ -79,6 +79,7 @@ public sealed class TrayViewModel
             if (value is not null)
             {
                 value.Launched += Rebuild;
+                value.StaleChanged += Rebuild;
             }
             Rebuild();
         }
@@ -137,12 +138,21 @@ public sealed class TrayViewModel
             items.Add(new(Loc.Get("Tray_CopyApiKey"), TrayAction.CopyApiKey));
         }
         items.Add(TrayItem.Separator);
+        // Agents launched with a larger window than the model now gives (docs/design-agent-context.md 5.4).
+        IReadOnlyList<AgentLaunch> staleAgents = _agents?.StaleLaunches ?? [];
+        foreach (AgentLaunch stale in staleAgents)
+        {
+            items.Add(new(Loc.Format("Tray_AgentStale", stale.Name), Enabled: false));
+        }
         if (_agents?.TrayAgents is { Count: > 0 } agents)
         {
             foreach ((string id, string name, _) in agents)
             {
                 items.Add(new(Loc.Format("Tray_Launch", name), TrayAction.LaunchAgent, id));
             }
+        }
+        if (staleAgents.Count > 0 || _agents?.TrayAgents is { Count: > 0 })
+        {
             items.Add(TrayItem.Separator);
         }
         foreach (ModelChoice c in _shell.Choices.Where(c => c.Exists).Take(MaxModels))

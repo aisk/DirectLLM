@@ -5,6 +5,6 @@ name = "DirectLLM (local model)"
 base_url = "http://127.0.0.1:3556/v1"
 api_backend = "chat_completions"
 api_key = "directllm"
-context_window = 65536
+context_window = 61440
 max_completion_tokens = 8192
 # <<< DirectLLM <<<

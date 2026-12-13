@@ -1,7 +1,7 @@
 # Written by DirectLLM; Revert config in DirectLLM deletes it. Start Codex with: codex --profile directllm
 model = "directllm"
 model_provider = "directllm"
-model_context_window = 65536
+model_context_window = 61440
 model_max_output_tokens = 8192
 
 [model_providers.directllm]

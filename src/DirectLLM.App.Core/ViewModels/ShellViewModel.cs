@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Agents;
 using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
@@ -44,7 +45,7 @@ public sealed partial class ShellViewModel : ObservableObject
         _settingsStore = settings;
         Settings = settings.Load();
         Status = new StatusViewModel(host, ui);
-        _host.OptionsFor = Settings.EngineOptionsFor;
+        _host.OptionsFor = OptionsFor;
         _host.Changed += () => _ui.Post(Refresh);
         Refresh();
     }
@@ -133,12 +134,49 @@ public sealed partial class ShellViewModel : ObservableObject
         RefreshChoices();
     }
 
+    /// <summary>The context last handed to agents for the model in use (docs/design-agent-context.md 5.3), or
+    /// null.</summary>
+    [ObservableProperty]
+    public partial ContextPromise? Promise { get; private set; }
+
+    /// <summary>The promise that applies to the next load of the model in use: not broken, same model, same load
+    /// settings.</summary>
+    public ContextPromise? ActivePromise => Promise is { } p && p.Holds(_host.ModelPath, Settings.Load) ? p : null;
+
+    /// <summary>Records that agents were told the model in use has <paramref name="context"/> tokens: its next load
+    /// asks for that context.</summary>
+    public void PromiseContext(int context)
+    {
+        if (_host.ModelPath is { } model && ActivePromise?.Context != context)
+        {
+            Promise = new ContextPromise(model, ContextPromise.Fingerprint(Settings.Load), context);
+        }
+    }
+
+    /// <summary>The load options the host reads at each load and plan: the settings', with the promised context in
+    /// place of a goal (auto or max) while the promise holds.</summary>
+    private Runtime.EngineOptions OptionsFor(string path)
+    {
+        Runtime.EngineOptions options = Settings.EngineOptionsFor(path);
+        return Promise is { } p && p.Holds(path, Settings.Load) && options.Context.Value is null
+            ? options with { Context = Runtime.ContextSize.Tokens(p.Context) }
+            : options;
+    }
+
+    private HostState _lastState;
+
     /// <summary>Reads the host's state again (the window's timer calls it: HTTP requests in the queue raise no
     /// event).</summary>
     public void Refresh()
     {
         // State is set last, so a listener to it sees the other properties of the same state.
         HostState state = _host.State;
+        if (state == HostState.Failed && _lastState != HostState.Failed && ActivePromise is { } promise)
+        {
+            // The load with the promised context failed: the next one goes by the settings' goal.
+            Promise = promise with { Broken = true };
+        }
+        _lastState = state;
         ModelPath = _host.ModelPath;
         HasModel = ModelPath is not null;
         ModelName = _host.ModelPath is { } p ? Gguf.GgufFile.ModelName(p) : Loc.Get("Shell_NoModel");
@@ -271,6 +309,8 @@ public sealed partial class ShellViewModel : ObservableObject
         }
     }
 
+    /// <summary>Writes the settings, and tells listeners they may have changed (the Server page plans the model again
+    /// when its load settings did).</summary>
     public void Save()
     {
         try
@@ -281,5 +321,6 @@ public sealed partial class ShellViewModel : ObservableObject
         {
             Error = Loc.Format("Shell_SaveFailed", e.Message);
         }
+        OnPropertyChanged(nameof(Settings));
     }
 }

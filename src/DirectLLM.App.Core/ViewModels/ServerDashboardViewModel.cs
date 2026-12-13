@@ -196,9 +196,18 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
 
     public string ImagesText => _shell.ModelPath is { } p && _shell.Settings.Mmproj.ContainsKey(p) ? Loc.Get("Dashboard_ImagesYes") : Loc.Get("Dashboard_ImagesNo");
 
-    /// <summary>The loaded model's context, else the plan's for the model in use, or null.</summary>
+    /// <summary>The loaded model's context, else the plan's for the model in use (with the current load settings and
+    /// the context promised to agents), or null while it is planned or when the plan failed.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Window))]
     public partial int? Context { get; private set; }
+
+    /// <summary>What agents are told about <see cref="Context"/>, or null.</summary>
+    public AgentWindow? Window => Context is { } c ? AgentWindow.For(c) : null;
+
+    /// <summary>Why the model in use could not be planned (no context to tell agents), or null.</summary>
+    [ObservableProperty]
+    public partial string? PlanError { get; private set; }
 
     /// <summary>"Code agents need a larger context (32K or more)." while the context is below
     /// <see cref="AgentCatalog.WarnContext"/>; null otherwise.</summary>
@@ -253,10 +262,13 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         ModelDetail = ModelMissing ? Loc.Get("Dashboard_FileNotFound")
             : _shell.State switch
             {
-                HostState.Ready or HostState.Generating when _shell.Host.Loaded is { } l => Loc.Format("Dashboard_LoadedDetail", l.Placement, l.ContextSize),
+                HostState.Ready or HostState.Generating when _shell.Host.Loaded is { } l =>
+                    Loc.Format("Dashboard_LoadedDetail", l.Placement, l.ContextSize, AgentWindow.For(l.ContextSize).Advertised),
                 HostState.Failed => _shell.Error ?? Loc.Get("Dashboard_LoadFailed"),
                 HostState.Loading or HostState.Calibrating => _shell.StatusDetail,
-                HostState.Unloaded => Context is { } c ? Loc.Format("Dashboard_LoadsFirstPlanned", c) : Loc.Get("Dashboard_LoadsFirst"),
+                HostState.Unloaded => Context is not { } c ? Loc.Get("Dashboard_LoadsFirst")
+                    : _shell.ActivePromise?.Context == c ? Loc.Format("Dashboard_LoadsFirstPromised", c, AgentWindow.For(c).Advertised)
+                    : Loc.Format("Dashboard_LoadsFirstPlanned", c, AgentWindow.For(c).Advertised),
                 _ => "",
             };
         OnPropertyChanged(nameof(ShowGetModel));
@@ -267,11 +279,15 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         if (_shell.Host.Loaded is { } loaded)
         {
             Context = loaded.ContextSize;
+            PlanError = null;
+            _plannedFor = null;
         }
-        else if (_shell.ModelPath != _plannedFor)
+        else if (PlanKey() != _plannedFor)
         {
-            _plannedFor = _shell.ModelPath;
+            // A plan is taken again whenever what it depends on changed: the model, its load settings, the promise.
+            _plannedFor = PlanKey();
             Context = null;
+            PlanError = null;
             PlanContextAsync(_shell.ModelPath).Forget("planning the context");
         }
         if (_shell.ModelPath != _capabilitiesFor)
@@ -290,18 +306,29 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         OnPropertyChanged(nameof(HasContextWarning));
     }
 
+    /// <summary>What the plan of an unloaded model depends on: the model, its load settings and the promise.</summary>
+    private string? PlanKey() => _shell.ModelPath is { } path
+        ? string.Join("|", path, Agents.ContextPromise.Fingerprint(_shell.Settings.Load), _shell.ActivePromise?.Context)
+        : null;
+
     private async Task PlanContextAsync(string? path)
     {
-        if (path is null || !File.Exists(path))
+        if (path is null)
         {
             return;
         }
+        if (!File.Exists(path))
+        {
+            PlanError = Loc.Get("Dashboard_FileNotFound");
+            return;
+        }
+        string? key = _plannedFor;
         try
         {
             PlanSummary plan = await _shell.Host.PlanAsync(path);
             _ui.Post(() =>
             {
-                if (_shell.ModelPath == path && _shell.Host.Loaded is null)
+                if (_plannedFor == key && _shell.Host.Loaded is null)
                 {
                     Context = plan.ContextSize;
                     Refresh();
@@ -310,7 +337,51 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            // No plan: the context stays unknown and no warning shows.
+            // No plan: the context stays unknown, no warning shows, and agents are not told a number.
+            _ui.Post(() =>
+            {
+                if (_plannedFor == key && _shell.Host.Loaded is null)
+                {
+                    PlanError = e.Message;
+                }
+            });
+        }
+    }
+
+    /// <summary>The context to tell agents now (docs/design-agent-context.md 5.3): the loaded model's, else a fresh
+    /// plan of the model in use with the current load settings (which holds the context already promised), or null
+    /// with <see cref="PlanError"/> set when there is no model or the plan fails. Never a guess.</summary>
+    public async Task<int?> ContextForAgentsAsync(CancellationToken ct = default)
+    {
+        if (_shell.Host.Loaded is { } loaded)
+        {
+            return loaded.ContextSize;
+        }
+        if (_shell.Host.ModelPath is not { } path)
+        {
+            return null;
+        }
+        try
+        {
+            PlanSummary plan = await _shell.Host.PlanAsync(path, ct);
+            if (_shell.Host.Loaded is { } now)
+            {
+                return now.ContextSize; // loaded meanwhile: the load's context is the one that counts
+            }
+            if (_shell.Host.ModelPath != path)
+            {
+                return null;
+            }
+            _plannedFor = PlanKey();
+            PlanError = null;
+            Context = plan.ContextSize;
+            Refresh();
+            return plan.ContextSize;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            PlanError = e.Message;
+            return null;
         }
     }
 
@@ -545,8 +616,21 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
                 // The model card shows the failure.
             }
         }
-        _plannedFor = null;
-        Context = AgentCatalog.SuggestedContext;
+        // The context is the load's, or the plan's for the new settings (the planner clamps to the trained length:
+        // Qwen3 gives 40,960 for 64K), never the number asked for.
+        if (_shell.Host.Loaded is { } loaded)
+        {
+            Context = loaded.ContextSize;
+        }
+        else if (plan.Summary is { } planned)
+        {
+            _plannedFor = PlanKey(); // the dialog's plan was taken with the new settings
+            Context = planned.ContextSize;
+        }
+        else
+        {
+            _plannedFor = null;
+        }
         _shell.Refresh();
         Refresh();
     }

@@ -230,6 +230,9 @@
   <data name="Agents_DetailsTitle" xml:space="preserve">
     <value>{0}：啟動時執行的內容</value>
   </data>
+  <data name="Agents_DismissStaleButton.Content" xml:space="preserve">
+    <value>忽略</value>
+  </data>
   <data name="Agents_Explanation.Text" xml:space="preserve">
     <value>「啟動」會在新的終端機中開啟 Agent 並連線到這部伺服器，不會變更它的任何檔案。「套用設定」會在預覽後將 DirectLLM 的項目寫入 Agent 的設定；「還原」則會將其移除。</value>
   </data>
@@ -278,6 +281,9 @@
   <data name="Agents_ListSeparator" xml:space="preserve">
     <value>、</value>
   </data>
+  <data name="Agents_NeedsModel" xml:space="preserve">
+    <value>請先選擇模型：Agent 需要知道目前模型的上下文大小。</value>
+  </data>
   <data name="Agents_NeedsTools" xml:space="preserve">
     <value>需要支援工具呼叫的模型，目前的模型不支援。</value>
   </data>
@@ -286,6 +292,9 @@
   </data>
   <data name="Agents_NoLongerInstalled" xml:space="preserve">
     <value>{0} 已不再安裝。</value>
+  </data>
+  <data name="Agents_PlanFailed" xml:space="preserve">
+    <value>無法確定 {0} 的上下文：規劃失敗（{1}）。「啟動」、「套用設定」和「程式碼片段」都需要它。</value>
   </data>
   <data name="Agents_Plan_Runs" xml:space="preserve">
     <value>在新的終端機中執行：{0}</value>
@@ -332,6 +341,9 @@
   <data name="Agents_SnippetTitle" xml:space="preserve">
     <value>{0}：設定程式碼片段</value>
   </data>
+  <data name="Agents_Stale_Launched" xml:space="preserve">
+    <value>{0}（{1} 啟動）得知的可用上下文為 {2} 個 token，但模型現在只能提供 {3}。請重新啟動它。</value>
+  </data>
   <data name="Agents_StartServerButton.Content" xml:space="preserve">
     <value>啟動伺服器</value>
   </data>
@@ -362,17 +374,23 @@
   <data name="Agents_Status_NotSupported" xml:space="preserve">
     <value>不支援</value>
   </data>
-  <data name="Agents_Strip_Context" xml:space="preserve">
-    <value>上下文 {0}</value>
+  <data name="Agents_Status_RestartNeeded" xml:space="preserve">
+    <value>需要重新啟動</value>
   </data>
   <data name="Agents_Strip_NoModel" xml:space="preserve">
     <value>沒有模型</value>
+  </data>
+  <data name="Agents_Strip_Planning" xml:space="preserve">
+    <value>正在規劃上下文…</value>
   </data>
   <data name="Agents_Strip_ServerOff" xml:space="preserve">
     <value>伺服器已停止</value>
   </data>
   <data name="Agents_Strip_ServerRunning" xml:space="preserve">
     <value>伺服器執行中</value>
+  </data>
+  <data name="Agents_Strip_Window" xml:space="preserve">
+    <value>Agent 可用上下文 {0} / {1} · 輸出 {2}</value>
   </data>
   <data name="Agents_TerminalFailed" xml:space="preserve">
     <value>{0}
@@ -698,13 +716,16 @@
     <value>載入失敗</value>
   </data>
   <data name="Dashboard_LoadedDetail" xml:space="preserve">
-    <value>{0} · 上下文 {1}</value>
+    <value>{0} · 上下文 {1}（Agent：{2}）</value>
   </data>
   <data name="Dashboard_LoadsFirst" xml:space="preserve">
     <value>收到第一個要求時載入</value>
   </data>
   <data name="Dashboard_LoadsFirstPlanned" xml:space="preserve">
-    <value>收到第一個要求時載入 · 預計上下文 {0}</value>
+    <value>收到第一個要求時載入 · 預計上下文 {0}（Agent：{1}）</value>
+  </data>
+  <data name="Dashboard_LoadsFirstPromised" xml:space="preserve">
+    <value>收到第一個要求時載入 · 已向 Agent 承諾上下文 {0}（可用 {1}）</value>
   </data>
   <data name="Dashboard_ModelIdTip" xml:space="preserve">
     <value>任何模型名稱皆可使用，{0} 是固定不變的名稱。目前模型：{1}</value>
@@ -1812,6 +1833,9 @@
   </data>
   <data name="Status_WarningTitle" xml:space="preserve">
     <value>記憶體警告</value>
+  </data>
+  <data name="Tray_AgentStale" xml:space="preserve">
+    <value>{0} 需要重新啟動：上下文已變小</value>
   </data>
   <data name="Tray_CopyApiKey" xml:space="preserve">
     <value>複製 API 金鑰</value>

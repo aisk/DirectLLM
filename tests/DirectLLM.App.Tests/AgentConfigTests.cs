@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using DirectLLM.App.Agents;
+using DirectLLM.Hosting;
 using DirectLLM.App.Agents.Config;
 
 namespace DirectLLM.App.Tests;
@@ -12,7 +13,7 @@ namespace DirectLLM.App.Tests;
 /// after files (then read the diff).</summary>
 public class AgentConfigTests
 {
-    private static readonly AgentEndpoint Endpoint = new() { Port = 3556, Context = 65_536, Tools = true };
+    private static readonly AgentEndpoint Endpoint = new() { Port = 3556, Window = AgentWindow.For(65_536), Tools = true };
 
     private static string GoldenDir()
     {
