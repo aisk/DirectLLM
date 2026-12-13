@@ -14,6 +14,30 @@ public sealed partial class GpuKernels
     /// variant: without QK norm <paramref name="norms"/> is not read; with
     /// biases <paramref name="bias"/> holds the q bias [q_dim] and the k | v
     /// bias [2][kv_dim]; interleaved RoPE; the query scale.</summary>
+    /// <summary>Simulated int8 KV rows (debug key kv-sim): after each K/V write, the rows written are replaced by
+    /// what an int8 cache with one fp16 scale per row and KV head gives back (kv_quant_sim.hlsl).</summary>
+    public KvSimulation KvSimulation { get; set; }
+
+    /// <summary>Applies <see cref="KvSimulation"/> to rows [pos0, pos0 + n) of the caches.</summary>
+    private void SimulateKv(GpuBufferRange kCache, GpuBufferRange vCache, int n, int pos0, int nKv, int hd)
+    {
+        if (KvSimulation == KvSimulation.None || hd is not (64 or 128 or 256))
+        {
+            return;
+        }
+        bool rotate = KvSimulation.HasFlag(KvSimulation.Rotate);
+        ComputeKernel kernel = _gpu.GetKernel("kv_quant_sim.hlsl", Defines(("HD", hd)));
+        foreach ((KvSimulation part, GpuBufferRange cache, int rot) in
+                 new[] { (KvSimulation.K, kCache, hd), (KvSimulation.V, vCache, 64) })
+        {
+            if (KvSimulation.HasFlag(part))
+            {
+                _gpu.Dispatch(kernel, (uint)nKv, (uint)n, 1, [(uint)(nKv * hd), (uint)pos0, rotate ? (uint)rot : 0u],
+                    [], [cache]);
+            }
+        }
+    }
+
     public void QkNormRope(GpuBufferRange q, GpuBufferRange k, GpuBufferRange v, GpuBufferRange norms,
         GpuBufferRange rope, GpuBufferRange kCache, GpuBufferRange vCache, int n, int pos0, int nHead, int nKv,
         int hd, float eps, bool roundQ, GpuBufferRange? qIn = null, AttentionStyle? style = null,
@@ -70,6 +94,7 @@ public sealed partial class GpuKernels
                 _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope], [q, kCache, vCache]);
                 break;
         }
+        SimulateKv(kCache, vCache, n, pos0, nKv, hd);
     }
 
     /// <summary>qk_norm_rope variant flags (the kernel key's second field).</summary>
@@ -257,4 +282,15 @@ public sealed partial class GpuKernels
         _gpu.Dispatch(Kernel(KernelId.AttnCombine, hd), (uint)nHead, (uint)n, 1,
             [(uint)nHead, (uint)chunks, (uint)qDim], [part], [output]);
     }
+}
+
+/// <summary>Which KV rows <see cref="GpuKernels.KvSimulation"/> replaces by their int8 round trip.</summary>
+[Flags]
+public enum KvSimulation
+{
+    None = 0,
+    K = 1,
+    V = 2,
+    /// <summary>Rotate by the Walsh-Hadamard matrix before quantizing (K over the head, V over blocks of 64).</summary>
+    Rotate = 4,
 }

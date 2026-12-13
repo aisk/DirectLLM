@@ -138,6 +138,7 @@ public sealed partial class GpuKernels
             [(uint)nHead, (uint)nKv, (uint)pos0, BitConverter.SingleToUInt32Bits(eps), roundQ ? 1u : 0u,
                 (uint)qDim, (uint)kvDim],
             [qg, k, v, norms, rope], [q, kCache, vCache]);
+        SimulateKv(kCache, vCache, n, pos0, nKv, hd);
     }
 
     /// <summary>A[t, h * hd + j] *= sigmoid(QG[t, h * 2 hd + hd + j]) for <paramref name="n"/> tokens.</summary>

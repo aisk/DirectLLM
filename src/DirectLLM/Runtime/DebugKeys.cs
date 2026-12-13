@@ -78,6 +78,8 @@ public static class DebugKeys
             { Apply = (t, v) => t with { Profile = Flag(v) is { } on ? (on ? ProfileMode.All : ProfileMode.Off) : Choice(v, ("cpu", ProfileMode.Cpu), ("all", ProfileMode.All)) }, IsFlag = true },
         new("trace", "on / off", "off", "dllm run: print the hidden-state checksums of every block")
             { Apply = (t, v) => t with { Trace = Bool(v) }, IsFlag = true },
+        new("kv-sim", "off / k / v / kv / k-rot / v-rot / kv-rot", "off", "simulate an int8 KV cache on the GPU: the K and/or V rows a step writes are replaced by what int8 with one fp16 scale per row and KV head gives back, -rot after a Walsh-Hadamard rotation (K over the head, V over blocks of 64); to measure its quality against fp16 (dllm dev kvq)")
+            { Apply = (t, v) => t with { KvSimulation = Choice(v, ("off", KvSimulation.None), ("k", KvSimulation.K), ("v", KvSimulation.V), ("kv", KvSimulation.K | KvSimulation.V), ("k-rot", KvSimulation.K | KvSimulation.Rotate), ("v-rot", KvSimulation.V | KvSimulation.Rotate), ("kv-rot", KvSimulation.K | KvSimulation.V | KvSimulation.Rotate)) } },
         new("show-top", "N", "0", "dllm run -p: print the top N candidates after the prompt")
             { Apply = (t, v) => t with { ShowTop = Int(v, 0) } },
         new("memory-governor", "on / off", "on", "the memory governor's actions at step boundaries (drops expert-cache pages found in system memory and grows them back once VRAM is free; shrinks and grows the RAM expert arena with free RAM); reporting stays on")
