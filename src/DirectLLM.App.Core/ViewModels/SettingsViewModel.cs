@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
 using DirectLLM.Hosting;
@@ -122,6 +123,26 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private void OpenNotices() => _dialogs.OpenFile(File.Exists(NoticesPath) ? NoticesPath : NoticesUrl);
 
+    /// <summary>The choices of Settings &gt; Language: the Windows display language, then each of
+    /// <see cref="AppLanguages.Supported"/> in its own language.</summary>
+    public IReadOnlyList<string> LanguageNames { get; } =
+        [Loc.Get("Settings_LanguageSystem"), .. AppLanguages.Supported.Select(l => l.Name)];
+
+    /// <summary>The index in <see cref="LanguageNames"/>: 0 for the Windows display language. Saved at once; the
+    /// app shows it from the next start.</summary>
+    [ObservableProperty]
+    public partial int LanguageIndex { get; set; }
+
+    partial void OnLanguageIndexChanged(int value)
+    {
+        string? tag = value > 0 && value <= AppLanguages.Supported.Count ? AppLanguages.Supported[value - 1].Tag : null;
+        if (value >= 0 && Settings.Language != tag)
+        {
+            Settings.Language = tag;
+            _shell.Save();
+        }
+    }
+
     [ObservableProperty]
     public partial bool KeepInTray { get; set; }
 
@@ -240,6 +261,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         HasToken = Settings.HuggingFaceToken is not null;
         KeepInTray = Settings.KeepInTray;
+        LanguageIndex = AppLanguages.Normalize(Settings.Language) is { } language
+            ? 1 + AppLanguages.Supported.ToList().FindIndex(l => l.Tag == language) : 0;
         AllowTools = Settings.ToolsEnabled;
         AllowWebFetch = Settings.WebFetchEnabled;
         Error = null;

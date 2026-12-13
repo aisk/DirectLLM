@@ -19,7 +19,8 @@
     <RootNamespace>DirectLLM.App</RootNamespace>
     <AssemblyName>DirectLLM.App</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <!-- The one language of v1; stops the XAML toolchain from copying satellite folders for every locale. -->
+    <!-- The UI's languages are in Strings\<language>\Resources.resw (resources.pri, docs/design-app.md 7.8); no
+         assembly here has satellite resources of its own, so none are copied for every locale. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <DefaultLanguage>en-US</DefaultLanguage>
     <!-- LICENSE, THIRD-PARTY-NOTICES.md and licenses\ in the output and the package (Directory.Build.targets). -->

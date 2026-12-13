@@ -95,6 +95,22 @@ public class SettingsViewModelTests
     }
 
     [Fact]
+    public void TheLanguageIsSavedAtOnceAndReadBack()
+    {
+        using var dir = new TempDir();
+        var (settings, _, _, _, _, _, store) = Make(dir);
+        Assert.Equal(["System default", "English", "简体中文", "繁體中文", "日本語"], settings.LanguageNames);
+        Assert.Equal(0, settings.LanguageIndex);
+        settings.LanguageIndex = 4;
+        Assert.Equal("ja", store.Load().Language);
+        settings.LanguageIndex = 0;
+        Assert.Null(store.Load().Language);
+        settings.LanguageIndex = 3;
+        var (again, _, _, _, _, _, _) = Make(dir);
+        Assert.Equal(3, again.LanguageIndex);
+    }
+
+    [Fact]
     public async Task PortZeroShowsTheBoundPort()
     {
         using var dir = new TempDir();

@@ -62,6 +62,10 @@ public sealed record AppArguments
     /// show one coherent state.</summary>
     public bool Demo => (DemoRequests || DemoAgents) && !Smoke;
 
+    /// <summary>The UI language (<c>--lang en|zh-Hans|zh-Hant|ja</c>) instead of the settings' or the Windows display
+    /// language (screenshots, tests).</summary>
+    public string? Language { get; init; }
+
     /// <summary>Window size in device-independent pixels (screenshots).</summary>
     public (int Width, int Height)? Size { get; init; }
 
@@ -133,6 +137,14 @@ public sealed record AppArguments
                     break;
                 case "--send":
                     a = a with { Send = Next(), Page = ViewModels.AppPage.Chat };
+                    break;
+                case "--lang":
+                    string lang = Next();
+                    a = a with
+                    {
+                        Language = Localization.AppLanguages.Normalize(lang) ??
+                            throw new ArgumentException($"--lang takes en, zh-Hans, zh-Hant or ja, not {lang}"),
+                    };
                     break;
                 case "--size":
                     string[] parts = Next().Split('x');
