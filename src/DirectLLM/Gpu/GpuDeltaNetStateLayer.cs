@@ -221,6 +221,17 @@ public sealed class GpuDeltaNetStateLayer : IKvLayer
         _ring.DropAfter(length);
     }
 
+    public KvRowLayout Layout => new(KvLayerKind.Recurrent, StateFloats: (long)(_bytes / 4));
+
+    public float[]? SaveRecurrent(int length)
+    {
+        if (length != Position || _liveLost)
+        {
+            throw new InvalidOperationException($"Recurrent state at {Position} read as {length} (truncate first)");
+        }
+        return _b.Device.Readback<float>(_live, (int)(_bytes / 4));
+    }
+
     public KvLayerState Save(int length)
     {
         if (length != Position || _liveLost)

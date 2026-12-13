@@ -364,14 +364,16 @@ public sealed class KvCache : IDisposable
     }
 
     /// <summary>Makes this (new, empty) cache hold <paramref name="state"/>: the token log, the M-RoPE positions and
-    /// every layer's state, whatever device each layer was on when it was saved and is on now. GPU layers upload: the
-    /// caller submits the open list first (a new recurrent layer records the zeroing of its state there).</summary>
-    public void Restore(KvCacheState state)
+    /// every layer's state, whatever device each layer was on when it was saved and is on now, and whatever context the
+    /// state was saved with as long as its positions fit this one (R9). A state without M-RoPE positions (one assembled
+    /// from disk) gets them from <paramref name="media"/>, the prompt it is a prefix of (null: text only). GPU layers
+    /// upload: the caller submits the open list first (a new recurrent layer records the zeroing of its state there).</summary>
+    public void Restore(KvCacheState state, PromptMedia? media = null)
     {
-        if (state.Capacity != Capacity || state.FirstLayer != FirstLayer || state.Layers.Length != _layers.Length)
+        if (state.Length > Capacity || state.FirstLayer != FirstLayer || state.Layers.Length != _layers.Length)
         {
             throw new InvalidOperationException(
-                $"A cache of {state.Layers.Length} layers from {state.FirstLayer}, {state.Capacity} positions does not " +
+                $"A cache of {state.Layers.Length} layers from {state.FirstLayer}, {state.Length} positions does not " +
                 $"fit one of {_layers.Length} layers from {FirstLayer}, {Capacity} positions");
         }
         // Not Clear(): a GPU layer would record the zeroing of its state in the open list, before which no upload may
@@ -382,12 +384,82 @@ public sealed class KvCache : IDisposable
         {
             _layers[i].Load(state.Layers[i]);
         }
-        state.Log.CopyTo(_log, 0);
-        _rope = (int[]?)state.Rope?.Clone();
-        _next = (int[]?)state.Next?.Clone();
-        _keys = (ulong[]?)state.Keys?.Clone();
+        state.Log.AsSpan(0, state.Length).CopyTo(_log);
+        _rope = Resized(state.Rope, 3 * state.Length, 3 * Capacity);
+        _next = Resized(state.Next, state.Length, Capacity);
+        _keys = Resized(state.Keys, state.Length, Capacity);
         Speculating = state.Speculating;
+        if (state.Rope is null && media is not null)
+        {
+            // Positions [0, Length) staged from the prompt, which holds the same tokens and images there.
+            StagePositions(state.Length, media, 0);
+        }
         Length = state.Length;
+    }
+
+    private static T[]? Resized<T>(T[]? source, int count, int capacity)
+    {
+        if (source is null)
+        {
+            return null;
+        }
+        var result = new T[capacity];
+        source.AsSpan(0, Math.Min(count, source.Length)).CopyTo(result);
+        return result;
+    }
+
+    /// <summary>What each layer saves per position (R13), in layer order.</summary>
+    public KvRowLayout[] Layouts => _layers.Select(l => l.Layout).ToArray();
+
+    /// <summary>Every recurrent layer's live state at <see cref="Length"/> (null for the other layers): an anchor
+    /// (docs/design-prefix-cache-tiers.md 4.3). The layers must hold <see cref="Length"/>
+    /// (<see cref="HoldsLength"/>); GPU layers read back submitted work, so the caller submits the open list first.</summary>
+    public float[]?[] SaveRecurrent() => _layers.Select(l => l.IsRecurrent ? l.SaveRecurrent(Length) : null).ToArray();
+
+    /// <summary>The rows of positions [0, <paramref name="length"/>) (at most <see cref="Length"/>) of the layers that
+    /// have rows, without the recurrent states (their layers save an empty state of that length; an anchor supplies
+    /// them): the head of a prompt for the disk tier. GPU layers read back submitted work.</summary>
+    public KvCacheState SavePrefix(int length)
+    {
+        length = Math.Clamp(length, 0, Length);
+        return new KvCacheState
+        {
+            Length = length,
+            Capacity = Capacity,
+            FirstLayer = FirstLayer,
+            Log = _log.AsSpan(0, length).ToArray(),
+            Rope = _rope is null ? null : _rope.AsSpan(0, 3 * length).ToArray(),
+            Next = _next is null ? null : _next.AsSpan(0, length).ToArray(),
+            Keys = _keys is null ? null : _keys.AsSpan(0, length).ToArray(),
+            Layers = _layers.Select(l => l.IsRecurrent ? new KvLayerState { Length = length } : l.Save(length)).ToArray(),
+        };
+    }
+
+    /// <summary>Drops positions from <paramref name="length"/> on (at most <see cref="Length"/>) and puts the recurrent
+    /// layers in <paramref name="recurrent"/> (per layer its state at <paramref name="length"/>, null for the other
+    /// layers), whatever positions they hold: an anchor taken on this prefix resumes the cache there (R7). Attention
+    /// layers keep their rows below <paramref name="length"/>. GPU layers upload: the caller submits the open list
+    /// first.</summary>
+    public void Truncate(int length, IReadOnlyList<float[]?> recurrent)
+    {
+        if (length > Length || recurrent.Count != _layers.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(length), $"{length} of {Length} positions, {recurrent.Count} states");
+        }
+        for (int i = 0; i < _layers.Length; i++)
+        {
+            IKvLayer l = _layers[i];
+            if (l.IsRecurrent)
+            {
+                float[] state = recurrent[i] ?? throw new ArgumentException($"no state for recurrent layer {i}", nameof(recurrent));
+                l.Load(new KvLayerState { Length = length, State = state });
+            }
+            else
+            {
+                l.Truncate(length);
+            }
+        }
+        Length = length;
     }
 
     public void Clear()

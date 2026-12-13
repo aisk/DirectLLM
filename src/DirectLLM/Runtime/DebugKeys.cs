@@ -86,6 +86,12 @@ public static class DebugKeys
             { Apply = (t, v) => t with { MemoryRebuild = Bool(v) }, IsFlag = true },
         new("prefix-cache", "on / off", "on", "the prefix cache: a conversation a request would replace in the KV cache is parked in RAM and restored when a request continues it (its budget: --prefix-cache); off turns it off whatever the budget")
             { Apply = (t, v) => t with { PrefixCache = Bool(v) }, IsFlag = true },
+        new("prefix-anchors", "on / off", "on", "the prefix cache's anchors: copies of a hybrid model's recurrent states at the end of the system block, every 4096 tokens and where a divergence was seen, so another conversation on the same prefix resumes there instead of at 0")
+            { Apply = (t, v) => t with { PrefixAnchors = Bool(v) }, IsFlag = true },
+        new("prefix-disk", "on / off", "on", "the prefix cache's disk tier: long prefixes kept on disk across restarts (its budget: --prefix-cache-disk, its folder: --prefix-cache-dir); off reads and writes nothing whatever the budget")
+            { Apply = (t, v) => t with { PrefixDisk = Bool(v) }, IsFlag = true },
+        new("prefix-disk-write", "T1+T2+T3+T4+T5", "all", "the disk tier's write triggers, joined by +: T1 a system prompt, T2 a prefix seen twice, T3 a parked conversation that was restored, T4 one evicted from RAM, T5 the conversations at unload")
+            { Apply = (t, v) => t with { PrefixDiskWrite = PrefixCache.DiskTriggersParser.Parse(v) } },
         new("ram-reserve", "size", $"{Gib(Policy.RamReserve)}G", $"RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with {Gib(Policy.RamGrowMargin)} GiB more free")
             { Apply = (t, v) => t with { RamReserve = Size(v) } },
         new("kmt", "on / off", "on", "read D3DKMTQueryStatistics (undocumented; used only after its layout check passes)")

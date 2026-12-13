@@ -195,7 +195,37 @@ public interface IKvLayer : IDisposable
     /// <summary>Replaces this (new) layer's state with <paramref name="state"/>, which a layer of the same kind and
     /// shape saved on either device. A GPU layer uploads it: the caller submits the open list first.</summary>
     void Load(KvLayerState state);
+
+    /// <summary>What a saved row of this layer holds (R13): the layout a disk extent's layer table records, so a reader
+    /// that expects other shapes rejects a file instead of misreading it.</summary>
+    KvRowLayout Layout => default;
+
+    /// <summary>A recurrent layer's live state at <paramref name="length"/> (its position) without its checkpoints: an
+    /// anchor of the prefix cache (docs/design-prefix-cache-tiers.md 4.3). Null for a layer without recurrent state.
+    /// A GPU layer reads back submitted work: the caller submits the open list first.</summary>
+    float[]? SaveRecurrent(int length) => null;
 }
+
+/// <summary>The kind of a cache layer's saved rows.</summary>
+public enum KvLayerKind
+{
+    /// <summary>Not described (a test's fake layer).</summary>
+    Unknown,
+
+    /// <summary>K and V rows (fp16).</summary>
+    Kv,
+
+    /// <summary>K and V rows and the QSA indexer's raw and pooled keys (fp16).</summary>
+    Qsa,
+
+    /// <summary>A recurrent state (fp32), no rows.</summary>
+    Recurrent,
+}
+
+/// <summary>What a cache layer saves per position (<see cref="IKvLayer.Layout"/>): bytes of a K row and a V row,
+/// fp16 elements of an indexer key row and the positions a pooled key covers (QSA), and floats of a recurrent state.</summary>
+public readonly record struct KvRowLayout(KvLayerKind Kind, int KRowBytes = 0, int VRowBytes = 0, int IndexRowElements = 0,
+    int PoolRatio = 0, long StateFloats = 0);
 
 /// <summary>Shared state of a model (e.g. a device backend) that must be told when a forward pass ends with an
 /// exception or cancellation part-way, so recorded-but-unsubmitted work does not leak into the next pass.</summary>

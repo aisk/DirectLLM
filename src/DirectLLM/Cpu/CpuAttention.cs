@@ -28,6 +28,8 @@ public sealed unsafe class CpuKvLayer : IKvLayer
     public ushort* K => (ushort*)_k.Pointer;
     public ushort* V => (ushort*)_v.Pointer;
 
+    public KvRowLayout Layout => new(KvLayerKind.Kv, KvDim * 2, KvDim * 2);
+
     public KvLayerState Save(int length)
     {
         int bytes = checked(length * KvDim * 2);
