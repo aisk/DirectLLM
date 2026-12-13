@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.App.Storage;
 using DirectLLM.Hosting;
@@ -60,9 +61,12 @@ public sealed partial class ToolLineViewModel : ObservableObject
     /// <summary>Shows the result (null: the call is running).</summary>
     public void Update(string? result)
     {
-        Header = result is null ? string.Concat("Using", _line.AsSpan(4), "…") : _line;
+        // The line is the host's English "Used <tool>: <what>"; the verb is the UI's.
+        string? what = _line.StartsWith("Used ", StringComparison.Ordinal) ? _line[5..] : null;
+        Header = what is null ? (result is null ? string.Concat("Using", _line.AsSpan(4), "…") : _line)
+            : result is null ? Loc.Format("Chat_ToolUsing", what) : Loc.Format("Chat_ToolUsed", what);
         string shown = result is null ? "" : result.Length <= MaxShown ? result : result[..MaxShown] + "…";
-        Detail = result is null ? "Arguments: " + _arguments : $"Arguments: {_arguments}\n\nResult:\n{shown}";
+        Detail = result is null ? Loc.Format("Chat_ToolArguments", _arguments) : Loc.Format("Chat_ToolArgumentsResult", _arguments, shown);
     }
 }
 
@@ -135,8 +139,8 @@ public sealed partial class MessageViewModel : ObservableObject
 
     /// <summary>"Thinking…" while it thinks, then "Thought for 4 s".</summary>
     public string ReasoningHeader => IsThinking || ThoughtSeconds is null
-        ? "Thinking…"
-        : $"Thought for {Math.Max(1, Math.Round(ThoughtSeconds.Value)).ToString(CultureInfo.InvariantCulture)} s";
+        ? Loc.Get("Chat_Thinking")
+        : Loc.Format("Chat_ThoughtFor", Math.Max(1, Math.Round(ThoughtSeconds.Value)).ToString(CultureInfo.InvariantCulture));
 
     /// <summary>"Waiting for 1 request", "Loading Qwen3-0.6B-Q8_0…", "Reading the prompt…" before the first token.</summary>
     [ObservableProperty]
@@ -168,7 +172,7 @@ public sealed partial class MessageViewModel : ObservableObject
 
     public bool CanDownloadMmproj => MmprojDownload is not null;
 
-    public string MmprojDownloadText => MmprojDownload is { } d ? $"Download it ({Models.Format.Bytes(d.TotalBytes)})" : "";
+    public string MmprojDownloadText => MmprojDownload is { } d ? Loc.Format("Chat_MmprojDownload", Models.Format.Bytes(d.TotalBytes)) : "";
 
     [ObservableProperty]
     public partial bool IsStreaming { get; set; }
@@ -189,9 +193,9 @@ public sealed record EffortChoice(ReasoningEffort Effort, string Label)
 {
     public static IReadOnlyList<EffortChoice> All { get; } =
     [
-        new(ReasoningEffort.Default, "Think"),
-        new(ReasoningEffort.Off, "Don't think"),
-        new(ReasoningEffort.High, "Think hard"),
+        new(ReasoningEffort.Default, Loc.Get("Chat_EffortDefault")),
+        new(ReasoningEffort.Off, Loc.Get("Chat_EffortOff")),
+        new(ReasoningEffort.High, Loc.Get("Chat_EffortHigh")),
     ];
 
     public static EffortChoice From(string? stored) =>
@@ -297,7 +301,7 @@ public sealed partial class ChatViewModel : ObservableObject
 
     public bool IsIdle => !IsBusy;
 
-    public string Placeholder => _shell.HasModel ? "Message " + _shell.ModelName : "Choose a model to start";
+    public string Placeholder => _shell.HasModel ? Loc.Format("Chat_PlaceholderModel", _shell.ModelName) : Loc.Get("Chat_PlaceholderNoModel");
 
     public string Title => Conversation.Title;
 
@@ -315,7 +319,7 @@ public sealed partial class ChatViewModel : ObservableObject
     /// <summary>Reads the request log again (the window's timer).</summary>
     public void RefreshAgentNotice() =>
         AgentNotice = _shell.Requests.LastAgentActivity is { } t && _clock.Now - t < AgentActiveWindow
-            ? "An agent is using the model. Chatting here makes its next request slower."
+            ? Loc.Get("Chat_AgentNotice")
             : null;
 
     private string ImagePath(string name) => _store?.ImagePath(name) ?? name;
@@ -352,7 +356,7 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            AttachError = $"Cannot read {System.IO.Path.GetFileName(path)}: {e.Message}";
+            AttachError = Loc.Format("Chat_CannotRead", System.IO.Path.GetFileName(path), e.Message);
             return;
         }
         AddImage(bytes, System.IO.Path.GetExtension(path));
@@ -368,7 +372,7 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         if (Attachments.Count >= MaxImages)
         {
-            AttachError = $"A message takes at most {MaxImages} images.";
+            AttachError = Loc.Format("Chat_TooManyImages", MaxImages);
             return false;
         }
         try
@@ -377,7 +381,7 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException or ArgumentException)
         {
-            AttachError = $"Not an image DirectLLM can read: {e.Message}";
+            AttachError = Loc.Format("Chat_NotAnImage", e.Message);
             return false;
         }
         string name;
@@ -387,7 +391,7 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            AttachError = $"Cannot store the image: {e.Message}";
+            AttachError = Loc.Format("Chat_CannotStoreImage", e.Message);
             return false;
         }
         AttachError = null;
@@ -410,7 +414,7 @@ public sealed partial class ChatViewModel : ObservableObject
         Messages.Add(new MessageViewModel(user, ImagePath));
         if (!Conversation.TitleSet && Conversation.Messages.Count(m => m.Role == "user") == 1)
         {
-            Conversation.Title = Conversation.TitleFrom(text.Length > 0 ? text : "Image");
+            Conversation.Title = Conversation.TitleFrom(text.Length > 0 ? text : Loc.Get("Chat_ImageTitle"));
             OnPropertyChanged(nameof(Title));
         }
         Touch();
@@ -469,18 +473,18 @@ public sealed partial class ChatViewModel : ObservableObject
         failed.CanChooseMmproj = false;
         failed.MmprojDownload = null;
         failed.Error = null;
-        failed.Progress = "Downloading the mmproj…";
+        failed.Progress = Loc.Get("Chat_MmprojDownloading");
         string? path = null;
         try
         {
             var progress = new Progress<Models.DownloadProgress>(p => failed.Progress = p.BytesTotal > 0
-                ? string.Create(CultureInfo.InvariantCulture, $"Downloading the mmproj… {100.0 * p.BytesDone / p.BytesTotal:F0}%")
-                : "Downloading the mmproj…");
+                ? Loc.Format("Chat_MmprojDownloadingPercent", (100.0 * p.BytesDone / p.BytesTotal).ToString("F0", CultureInfo.InvariantCulture))
+                : Loc.Get("Chat_MmprojDownloading"));
             path = (await _models.DownloadAsync(request, progress, CancellationToken.None))[0];
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            failed.Error = "The mmproj download failed: " + e.Message;
+            failed.Error = Loc.Format("Chat_MmprojDownloadFailed", e.Message);
             failed.MmprojDownload = request;
             failed.CanChooseMmproj = _dialogs is not null;
         }
@@ -522,7 +526,7 @@ public sealed partial class ChatViewModel : ObservableObject
             Role = "assistant", Time = _clock.Now,
             Model = _shell.ModelPath is { } p ? Gguf.GgufFile.ModelName(p) : null,
         };
-        var answer = new MessageViewModel(stored) { IsStreaming = true, Progress = "Starting…" };
+        var answer = new MessageViewModel(stored) { IsStreaming = true, Progress = Loc.Get("Chat_Starting") };
         Messages.Add(answer);
         IsBusy = true;
         _turn = new CancellationTokenSource();
@@ -569,13 +573,13 @@ public sealed partial class ChatViewModel : ObservableObject
                 switch (e)
                 {
                     case ChatEvent.Waiting w:
-                        answer.Progress = w.Ahead == 1 ? "Waiting for 1 request" : $"Waiting for {w.Ahead} requests";
+                        answer.Progress = w.Ahead == 1 ? Loc.Get("Chat_WaitingOne") : Loc.Format("Chat_WaitingMany", w.Ahead);
                         break;
                     case ChatEvent.Loading l:
-                        answer.Progress = $"Loading {l.Model}…";
+                        answer.Progress = Loc.Format("Chat_Loading", l.Model);
                         break;
                     case ChatEvent.Started:
-                        answer.Progress = "Reading the prompt…";
+                        answer.Progress = Loc.Get("Chat_ReadingPrompt");
                         break;
                     case ChatEvent.Piece piece:
                         answer.Progress = null;
@@ -648,14 +652,14 @@ public sealed partial class ChatViewModel : ObservableObject
         }
         catch (OperationCanceledException) when (_turn.IsCancellationRequested)
         {
-            answer.Stats ??= "stopped";
+            answer.Stats ??= Loc.Get("Chat_Stopped");
         }
         catch (ImageInputException ex)
         {
             answer.MmprojDownload = ex.NeedsMmproj && ex.ModelPath is { } m ? _models?.MmprojRequest(m) : null;
             answer.Error = !ex.NeedsMmproj ? ex.Message
-                : answer.MmprojDownload is not null ? ex.Message + " Download it from the model's catalog repository, or choose the file."
-                : ex.Message + " Choose the mmproj file for it (from the model's Hugging Face repository: mmproj-*.gguf).";
+                : answer.MmprojDownload is not null ? Loc.Format("Chat_MmprojMissingDownload", ex.Message)
+                : Loc.Format("Chat_MmprojMissingChoose", ex.Message);
             answer.CanChooseMmproj = ex.NeedsMmproj && _dialogs is not null;
         }
         catch (Exception ex)

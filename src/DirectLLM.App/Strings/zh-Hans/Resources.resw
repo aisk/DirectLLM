@@ -523,6 +523,165 @@
   <data name="Catalog_Use" xml:space="preserve">
     <value>使用</value>
   </data>
+  <data name="Chat_AgentNotice" xml:space="preserve">
+    <value>有智能体正在使用该模型。在这里聊天会使它的下一个请求变慢。</value>
+  </data>
+  <data name="Chat_AnswerFailedBar.Title" xml:space="preserve">
+    <value>回答失败</value>
+  </data>
+  <data name="Chat_AttachButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>附加图片</value>
+  </data>
+  <data name="Chat_AttachButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>附加图片（也可直接粘贴）</value>
+  </data>
+  <data name="Chat_CannotRead" xml:space="preserve">
+    <value>无法读取 {0}：{1}</value>
+  </data>
+  <data name="Chat_CannotReadPasted" xml:space="preserve">
+    <value>无法读取粘贴的图片：{0}</value>
+  </data>
+  <data name="Chat_CannotStoreImage" xml:space="preserve">
+    <value>无法保存图片：{0}</value>
+  </data>
+  <data name="Chat_ChooseMmprojButton.Content" xml:space="preserve">
+    <value>选择 mmproj 文件…</value>
+  </data>
+  <data name="Chat_CodeCopied" xml:space="preserve">
+    <value>已复制</value>
+  </data>
+  <data name="Chat_CodeCopy" xml:space="preserve">
+    <value>复制</value>
+  </data>
+  <data name="Chat_CodeCopyName" xml:space="preserve">
+    <value>复制代码</value>
+  </data>
+  <data name="Chat_CodeLanguageNone" xml:space="preserve">
+    <value>代码</value>
+  </data>
+  <data name="Chat_CopyAnswerButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>复制回答</value>
+  </data>
+  <data name="Chat_CopyAnswerButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>复制回答</value>
+  </data>
+  <data name="Chat_EffortBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>思考强度</value>
+  </data>
+  <data name="Chat_EffortDefault" xml:space="preserve">
+    <value>思考</value>
+  </data>
+  <data name="Chat_EffortHigh" xml:space="preserve">
+    <value>深度思考</value>
+  </data>
+  <data name="Chat_EffortOff" xml:space="preserve">
+    <value>不思考</value>
+  </data>
+  <data name="Chat_ImageTitle" xml:space="preserve">
+    <value>图片</value>
+  </data>
+  <data name="Chat_InputBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>消息</value>
+  </data>
+  <data name="Chat_Loading" xml:space="preserve">
+    <value>正在加载 {0}…</value>
+  </data>
+  <data name="Chat_MarkdownImage" xml:space="preserve">
+    <value>图片</value>
+  </data>
+  <data name="Chat_MmprojDownload" xml:space="preserve">
+    <value>下载（{0}）</value>
+  </data>
+  <data name="Chat_MmprojDownloadFailed" xml:space="preserve">
+    <value>mmproj 下载失败：{0}</value>
+  </data>
+  <data name="Chat_MmprojDownloading" xml:space="preserve">
+    <value>正在下载 mmproj…</value>
+  </data>
+  <data name="Chat_MmprojDownloadingPercent" xml:space="preserve">
+    <value>正在下载 mmproj… {0}%</value>
+  </data>
+  <data name="Chat_MmprojMissingChoose" xml:space="preserve">
+    <value>{0} 请为它选择 mmproj 文件（位于该模型的 Hugging Face 仓库中：mmproj-*.gguf）。</value>
+  </data>
+  <data name="Chat_MmprojMissingDownload" xml:space="preserve">
+    <value>{0} 可从该模型的目录仓库下载，或选择文件。</value>
+  </data>
+  <data name="Chat_NewChat" xml:space="preserve">
+    <value>新聊天</value>
+  </data>
+  <data name="Chat_NotAnImage" xml:space="preserve">
+    <value>DirectLLM 无法读取此图片：{0}</value>
+  </data>
+  <data name="Chat_PlaceholderModel" xml:space="preserve">
+    <value>给 {0} 发消息</value>
+  </data>
+  <data name="Chat_PlaceholderNoModel" xml:space="preserve">
+    <value>选择一个模型以开始</value>
+  </data>
+  <data name="Chat_ReadingPrompt" xml:space="preserve">
+    <value>正在读取提示词…</value>
+  </data>
+  <data name="Chat_RegenerateButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>重新生成</value>
+  </data>
+  <data name="Chat_RegenerateText.Text" xml:space="preserve">
+    <value>重新生成</value>
+  </data>
+  <data name="Chat_RemoveImageButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>移除图片</value>
+  </data>
+  <data name="Chat_RemoveImageButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>移除</value>
+  </data>
+  <data name="Chat_SendButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>发送</value>
+  </data>
+  <data name="Chat_SendButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>发送（Enter）</value>
+  </data>
+  <data name="Chat_Starting" xml:space="preserve">
+    <value>正在准备…</value>
+  </data>
+  <data name="Chat_StopButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>停止</value>
+  </data>
+  <data name="Chat_StopButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>停止</value>
+  </data>
+  <data name="Chat_Stopped" xml:space="preserve">
+    <value>已停止</value>
+  </data>
+  <data name="Chat_Thinking" xml:space="preserve">
+    <value>正在思考…</value>
+  </data>
+  <data name="Chat_ThoughtFor" xml:space="preserve">
+    <value>已思考 {0} 秒</value>
+  </data>
+  <data name="Chat_TooManyImages" xml:space="preserve">
+    <value>每条消息最多附加 {0} 张图片。</value>
+  </data>
+  <data name="Chat_ToolArguments" xml:space="preserve">
+    <value>参数：{0}</value>
+  </data>
+  <data name="Chat_ToolArgumentsResult" xml:space="preserve">
+    <value>参数：{0}
+
+结果：
+{1}</value>
+  </data>
+  <data name="Chat_ToolUsed" xml:space="preserve">
+    <value>已使用 {0}</value>
+  </data>
+  <data name="Chat_ToolUsing" xml:space="preserve">
+    <value>正在使用 {0}…</value>
+  </data>
+  <data name="Chat_WaitingMany" xml:space="preserve">
+    <value>正在等待 {0} 个请求</value>
+  </data>
+  <data name="Chat_WaitingOne" xml:space="preserve">
+    <value>正在等待 1 个请求</value>
+  </data>
   <data name="Dashboard_ContextWarning" xml:space="preserve">
     <value>此模型的上下文为 {0}K。代码智能体需要更大的上下文（32K 或以上）。</value>
   </data>
@@ -1161,6 +1320,36 @@
   </data>
   <data name="Server_UseLargerContext.Content" xml:space="preserve">
     <value>使用 64K</value>
+  </data>
+  <data name="Sessions_DeleteButton" xml:space="preserve">
+    <value>删除</value>
+  </data>
+  <data name="Sessions_DeleteFailed" xml:space="preserve">
+    <value>无法删除对话：{0}</value>
+  </data>
+  <data name="Sessions_DeleteMessage" xml:space="preserve">
+    <value>将从这台电脑上删除“{0}”。</value>
+  </data>
+  <data name="Sessions_DeleteTitle" xml:space="preserve">
+    <value>删除此对话？</value>
+  </data>
+  <data name="Sessions_Earlier" xml:space="preserve">
+    <value>更早</value>
+  </data>
+  <data name="Sessions_RenameTitle" xml:space="preserve">
+    <value>重命名对话</value>
+  </data>
+  <data name="Sessions_SaveFailed" xml:space="preserve">
+    <value>无法保存对话：{0}</value>
+  </data>
+  <data name="Sessions_Skipped" xml:space="preserve">
+    <value>有 {0} 个对话文件无法读取，已跳过。</value>
+  </data>
+  <data name="Sessions_Today" xml:space="preserve">
+    <value>今天</value>
+  </data>
+  <data name="Sessions_Yesterday" xml:space="preserve">
+    <value>昨天</value>
   </data>
   <data name="Settings_AboutGroup.Text" xml:space="preserve">
     <value>关于</value>

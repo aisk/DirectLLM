@@ -523,6 +523,165 @@
   <data name="Catalog_Use" xml:space="preserve">
     <value>使用</value>
   </data>
+  <data name="Chat_AgentNotice" xml:space="preserve">
+    <value>エージェントがこのモデルを使用中です。ここでチャットすると、エージェントの次の要求が遅くなります。</value>
+  </data>
+  <data name="Chat_AnswerFailedBar.Title" xml:space="preserve">
+    <value>回答に失敗しました</value>
+  </data>
+  <data name="Chat_AttachButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>画像を添付</value>
+  </data>
+  <data name="Chat_AttachButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>画像を添付（貼り付けも可）</value>
+  </data>
+  <data name="Chat_CannotRead" xml:space="preserve">
+    <value>{0} を読み取れません：{1}</value>
+  </data>
+  <data name="Chat_CannotReadPasted" xml:space="preserve">
+    <value>貼り付けた画像を読み取れません：{0}</value>
+  </data>
+  <data name="Chat_CannotStoreImage" xml:space="preserve">
+    <value>画像を保存できません：{0}</value>
+  </data>
+  <data name="Chat_ChooseMmprojButton.Content" xml:space="preserve">
+    <value>mmproj ファイルを選択…</value>
+  </data>
+  <data name="Chat_CodeCopied" xml:space="preserve">
+    <value>コピーしました</value>
+  </data>
+  <data name="Chat_CodeCopy" xml:space="preserve">
+    <value>コピー</value>
+  </data>
+  <data name="Chat_CodeCopyName" xml:space="preserve">
+    <value>コードをコピー</value>
+  </data>
+  <data name="Chat_CodeLanguageNone" xml:space="preserve">
+    <value>コード</value>
+  </data>
+  <data name="Chat_CopyAnswerButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>回答をコピー</value>
+  </data>
+  <data name="Chat_CopyAnswerButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>回答をコピー</value>
+  </data>
+  <data name="Chat_EffortBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>思考の深さ</value>
+  </data>
+  <data name="Chat_EffortDefault" xml:space="preserve">
+    <value>思考する</value>
+  </data>
+  <data name="Chat_EffortHigh" xml:space="preserve">
+    <value>深く思考する</value>
+  </data>
+  <data name="Chat_EffortOff" xml:space="preserve">
+    <value>思考しない</value>
+  </data>
+  <data name="Chat_ImageTitle" xml:space="preserve">
+    <value>画像</value>
+  </data>
+  <data name="Chat_InputBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>メッセージ</value>
+  </data>
+  <data name="Chat_Loading" xml:space="preserve">
+    <value>{0} を読み込み中…</value>
+  </data>
+  <data name="Chat_MarkdownImage" xml:space="preserve">
+    <value>画像</value>
+  </data>
+  <data name="Chat_MmprojDownload" xml:space="preserve">
+    <value>ダウンロード（{0}）</value>
+  </data>
+  <data name="Chat_MmprojDownloadFailed" xml:space="preserve">
+    <value>mmproj のダウンロードに失敗しました：{0}</value>
+  </data>
+  <data name="Chat_MmprojDownloading" xml:space="preserve">
+    <value>mmproj をダウンロード中…</value>
+  </data>
+  <data name="Chat_MmprojDownloadingPercent" xml:space="preserve">
+    <value>mmproj をダウンロード中… {0}%</value>
+  </data>
+  <data name="Chat_MmprojMissingChoose" xml:space="preserve">
+    <value>{0} このモデル用の mmproj ファイルを選択してください（モデルの Hugging Face リポジトリにある mmproj-*.gguf）。</value>
+  </data>
+  <data name="Chat_MmprojMissingDownload" xml:space="preserve">
+    <value>{0} モデルのカタログ リポジトリからダウンロードするか、ファイルを選択してください。</value>
+  </data>
+  <data name="Chat_NewChat" xml:space="preserve">
+    <value>新しいチャット</value>
+  </data>
+  <data name="Chat_NotAnImage" xml:space="preserve">
+    <value>DirectLLM で読み取れる画像ではありません：{0}</value>
+  </data>
+  <data name="Chat_PlaceholderModel" xml:space="preserve">
+    <value>{0} にメッセージを送信</value>
+  </data>
+  <data name="Chat_PlaceholderNoModel" xml:space="preserve">
+    <value>モデルを選択して開始</value>
+  </data>
+  <data name="Chat_ReadingPrompt" xml:space="preserve">
+    <value>プロンプトを読み込み中…</value>
+  </data>
+  <data name="Chat_RegenerateButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>再生成</value>
+  </data>
+  <data name="Chat_RegenerateText.Text" xml:space="preserve">
+    <value>再生成</value>
+  </data>
+  <data name="Chat_RemoveImageButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>画像を削除</value>
+  </data>
+  <data name="Chat_RemoveImageButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="Chat_SendButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>送信</value>
+  </data>
+  <data name="Chat_SendButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>送信（Enter）</value>
+  </data>
+  <data name="Chat_Starting" xml:space="preserve">
+    <value>準備中…</value>
+  </data>
+  <data name="Chat_StopButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>停止</value>
+  </data>
+  <data name="Chat_StopButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>停止</value>
+  </data>
+  <data name="Chat_Stopped" xml:space="preserve">
+    <value>停止しました</value>
+  </data>
+  <data name="Chat_Thinking" xml:space="preserve">
+    <value>思考中…</value>
+  </data>
+  <data name="Chat_ThoughtFor" xml:space="preserve">
+    <value>{0} 秒間思考しました</value>
+  </data>
+  <data name="Chat_TooManyImages" xml:space="preserve">
+    <value>1 つのメッセージに添付できる画像は {0} 枚までです。</value>
+  </data>
+  <data name="Chat_ToolArguments" xml:space="preserve">
+    <value>引数：{0}</value>
+  </data>
+  <data name="Chat_ToolArgumentsResult" xml:space="preserve">
+    <value>引数：{0}
+
+結果：
+{1}</value>
+  </data>
+  <data name="Chat_ToolUsed" xml:space="preserve">
+    <value>{0} を使用しました</value>
+  </data>
+  <data name="Chat_ToolUsing" xml:space="preserve">
+    <value>{0} を使用中…</value>
+  </data>
+  <data name="Chat_WaitingMany" xml:space="preserve">
+    <value>{0} 件の要求を待機中</value>
+  </data>
+  <data name="Chat_WaitingOne" xml:space="preserve">
+    <value>1 件の要求を待機中</value>
+  </data>
   <data name="Dashboard_ContextWarning" xml:space="preserve">
     <value>このモデルのコンテキストは {0}K です。コード エージェントにはもっと大きなコンテキスト（32K 以上）が必要です。</value>
   </data>
@@ -1161,6 +1320,36 @@
   </data>
   <data name="Server_UseLargerContext.Content" xml:space="preserve">
     <value>64K を使用</value>
+  </data>
+  <data name="Sessions_DeleteButton" xml:space="preserve">
+    <value>削除</value>
+  </data>
+  <data name="Sessions_DeleteFailed" xml:space="preserve">
+    <value>会話を削除できませんでした：{0}</value>
+  </data>
+  <data name="Sessions_DeleteMessage" xml:space="preserve">
+    <value>「{0}」をこの PC から削除します。</value>
+  </data>
+  <data name="Sessions_DeleteTitle" xml:space="preserve">
+    <value>この会話を削除しますか？</value>
+  </data>
+  <data name="Sessions_Earlier" xml:space="preserve">
+    <value>それ以前</value>
+  </data>
+  <data name="Sessions_RenameTitle" xml:space="preserve">
+    <value>会話の名前を変更</value>
+  </data>
+  <data name="Sessions_SaveFailed" xml:space="preserve">
+    <value>会話を保存できませんでした：{0}</value>
+  </data>
+  <data name="Sessions_Skipped" xml:space="preserve">
+    <value>{0} 個の会話ファイルを読み取れなかったため、スキップしました。</value>
+  </data>
+  <data name="Sessions_Today" xml:space="preserve">
+    <value>今日</value>
+  </data>
+  <data name="Sessions_Yesterday" xml:space="preserve">
+    <value>昨日</value>
   </data>
   <data name="Settings_AboutGroup.Text" xml:space="preserve">
     <value>バージョン情報</value>

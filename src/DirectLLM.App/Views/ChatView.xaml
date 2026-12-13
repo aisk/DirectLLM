@@ -18,9 +18,8 @@
                         </Image.Source>
                     </Image>
                 </Border>
-                <Button Visibility="{x:Bind CanRemove}" Command="{x:Bind RemoveCommand}" HorizontalAlignment="Right"
-                        VerticalAlignment="Top" Margin="2" Padding="3" CornerRadius="10" ToolTipService.ToolTip="Remove"
-                        AutomationProperties.Name="Remove the image">
+                <Button x:Uid="Chat_RemoveImageButton" Visibility="{x:Bind CanRemove}" Command="{x:Bind RemoveCommand}" HorizontalAlignment="Right"
+                        VerticalAlignment="Top" Margin="2" Padding="3" CornerRadius="10">
                     <FontIcon Glyph="&#xE711;" FontSize="10" />
                 </Button>
             </Grid>
@@ -110,20 +109,19 @@
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <Button Click="CopyAnswer_Click" Tag="{x:Bind}" Padding="6,2" Background="Transparent" BorderThickness="0"
-                                            ToolTipService.ToolTip="Copy the answer" AutomationProperties.Name="Copy the answer">
+                                    <Button x:Uid="Chat_CopyAnswerButton" Click="CopyAnswer_Click" Tag="{x:Bind}" Padding="6,2" Background="Transparent" BorderThickness="0">
                                         <FontIcon Glyph="&#xE8C8;" FontSize="12" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                     </Button>
                                     <TextBlock Grid.Column="1" Text="{x:Bind Stats, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"
                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                 </Grid>
-                                <InfoBar Severity="Error" IsOpen="{x:Bind HasError, Mode=OneWay}" IsClosable="False"
-                                         Title="The answer failed" Message="{x:Bind Error, Mode=OneWay}">
+                                <InfoBar x:Uid="Chat_AnswerFailedBar" Severity="Error" IsOpen="{x:Bind HasError, Mode=OneWay}" IsClosable="False"
+                                         Message="{x:Bind Error, Mode=OneWay}">
                                     <InfoBar.Content>
                                         <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8" Margin="0,0,0,12">
                                             <Button Content="{x:Bind MmprojDownloadText, Mode=OneWay}" Click="DownloadMmproj_Click" Tag="{x:Bind}"
                                                     Style="{StaticResource AccentButtonStyle}" Visibility="{x:Bind CanDownloadMmproj, Mode=OneWay}" />
-                                            <Button Content="Choose the mmproj file…" Click="ChooseMmproj_Click" Tag="{x:Bind}"
+                                            <Button x:Uid="Chat_ChooseMmprojButton" Click="ChooseMmproj_Click" Tag="{x:Bind}"
                                                     Visibility="{x:Bind CanChooseMmproj, Mode=OneWay}" />
                                         </controls:WrapPanel>
                                     </InfoBar.Content>
@@ -155,31 +153,29 @@
                 <InfoBar Severity="Informational" IsOpen="{x:Bind Chat.HasAgentNotice, Mode=OneWay}" IsClosable="False"
                          Message="{x:Bind Chat.AgentNotice, Mode=OneWay, FallbackValue=''}" />
             </StackPanel>
-            <Button Grid.Row="1" Command="{x:Bind Chat.AttachCommand}" Visibility="{x:Bind Chat.CanAttach}" Height="44" Width="44"
-                    VerticalAlignment="Bottom" ToolTipService.ToolTip="Attach an image (or paste one)" AutomationProperties.Name="Attach an image">
+            <Button x:Uid="Chat_AttachButton" Grid.Row="1" Command="{x:Bind Chat.AttachCommand}" Visibility="{x:Bind Chat.CanAttach}" Height="44" Width="44"
+                    VerticalAlignment="Bottom">
                 <FontIcon Glyph="&#xE723;" FontSize="16" />
             </Button>
-            <TextBox Grid.Row="1" Grid.Column="1" x:Name="InputBox" Text="{x:Bind Chat.Input, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+            <TextBox x:Uid="Chat_InputBox" Grid.Row="1" Grid.Column="1" x:Name="InputBox" Text="{x:Bind Chat.Input, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                      PlaceholderText="{x:Bind Chat.Placeholder, Mode=OneWay}" AcceptsReturn="True" TextWrapping="Wrap"
-                     MaxHeight="200" MinHeight="44" PreviewKeyDown="InputBox_PreviewKeyDown" Paste="InputBox_Paste" VerticalContentAlignment="Center"
-                     AutomationProperties.Name="Message" />
+                     MaxHeight="200" MinHeight="44" PreviewKeyDown="InputBox_PreviewKeyDown" Paste="InputBox_Paste" VerticalContentAlignment="Center" />
             <Grid Grid.Row="1" Grid.Column="2" VerticalAlignment="Bottom">
-                <Button Command="{x:Bind Chat.SendCommand}" Visibility="{x:Bind Chat.IsIdle, Mode=OneWay}" Height="44" Width="44"
-                        Style="{StaticResource AccentButtonStyle}" ToolTipService.ToolTip="Send (Enter)" AutomationProperties.Name="Send">
+                <Button x:Uid="Chat_SendButton" Command="{x:Bind Chat.SendCommand}" Visibility="{x:Bind Chat.IsIdle, Mode=OneWay}" Height="44" Width="44"
+                        Style="{StaticResource AccentButtonStyle}">
                     <FontIcon Glyph="&#xE724;" FontSize="16" />
                 </Button>
-                <Button Command="{x:Bind Chat.StopCommand}" Visibility="{x:Bind Chat.IsBusy, Mode=OneWay}" Height="44" Width="44"
-                        ToolTipService.ToolTip="Stop" AutomationProperties.Name="Stop">
+                <Button x:Uid="Chat_StopButton" Command="{x:Bind Chat.StopCommand}" Visibility="{x:Bind Chat.IsBusy, Mode=OneWay}" Height="44" Width="44">
                     <FontIcon Glyph="&#xE71A;" FontSize="16" />
                 </Button>
             </Grid>
             <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="8">
-                <ComboBox ItemsSource="{x:Bind Chat.Efforts}" SelectedIndex="{x:Bind Chat.EffortIndex, Mode=TwoWay}"
-                          AutomationProperties.Name="Reasoning effort" MinWidth="130" />
-                <Button Command="{x:Bind Chat.RegenerateCommand}" AutomationProperties.Name="Regenerate">
+                <ComboBox x:Uid="Chat_EffortBox" ItemsSource="{x:Bind Chat.Efforts}" SelectedIndex="{x:Bind Chat.EffortIndex, Mode=TwoWay}"
+                          MinWidth="130" />
+                <Button x:Uid="Chat_RegenerateButton" Command="{x:Bind Chat.RegenerateCommand}">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE72C;" FontSize="14" />
-                        <TextBlock Text="Regenerate" />
+                        <TextBlock x:Uid="Chat_RegenerateText" />
                     </StackPanel>
                 </Button>
             </StackPanel>

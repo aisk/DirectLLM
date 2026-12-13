@@ -246,7 +246,7 @@ public static class MarkdownBlocks
                     if (link.IsImage)
                     {
                         // No images in v1: the alt text, linked to the image.
-                        label = label.Length > 0 ? label : "image";
+                        label = label.Length > 0 ? label : Localization.Loc.Get("Chat_MarkdownImage");
                     }
                     list.Add(new MdInline(MdInlineKind.Link, label.Length > 0 ? label : link.Url ?? "", style, link.Url));
                     break;
