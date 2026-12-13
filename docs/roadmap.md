@@ -85,7 +85,7 @@ Decisions and evidence: [`decisions.md`](decisions.md#matrix-units-directml-meta
 
 Design: [`design-app.md`](design-app.md). Store items are under [Release](#release).
 
-- **The server-centred window and the agent integration**: the Server page (live status, request log, Network access) and the Agents page (detection, Launch, Snippet, Apply config and Revert) are built ([`design-app.md`](design-app.md#15-as-built)). Left: running the agents against the server (phase 0) and verifying the opencode 2, Crush, Kilo Code and Grok schemas there; the packaged app's breakaway launch (task 6.2); the server fixes agents need (phase 5).
+- **The server-centred window and the agent integration**: the Server page (live status, request log, Network access) and the Agents page (detection, Launch, Snippet, Apply config and Revert) are built ([`design-app.md`](design-app.md#15-as-built)). Left: running Grok and the persistent configurations (opencode 2, Crush, Kilo Code, Grok) against the server; the packaged app's breakaway launch (task 6.2).
 - An AVX2/FMA check at launch with a message (today the load fails with the CPU reason).
 - A download confirmation with size, folder and free space; deleting downloaded models; Show plan and Open folder on library rows; listing paused downloads after a restart.
 - A one-time notice for models that are not from the catalog.
