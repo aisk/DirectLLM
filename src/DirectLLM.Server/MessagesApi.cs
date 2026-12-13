@@ -339,12 +339,14 @@ internal static class MessagesRequest
     }
 
     /// <summary><c>thinking</c>: enabled (with budget_tokens: under 4096 low, under 16384 high, else xhigh; only Qwen4
-    /// has levels), disabled (off), adaptive or absent (the server's default).</summary>
+    /// has levels), disabled or absent (off, as on Anthropic's API), adaptive (the server's default). Claude Code
+    /// sends <c>adaptive</c> on its main requests and nothing on its background ones (the session title, the auto-mode
+    /// classifier), which a thinking model would otherwise think about for thousands of tokens.</summary>
     private static (bool? Thinking, string? Effort) Thinking(JsonElement body)
     {
         if (!body.TryGetProperty("thinking", out JsonElement t) || t.ValueKind == JsonValueKind.Null)
         {
-            return (null, null);
+            return (false, null);
         }
         if (t.ValueKind != JsonValueKind.Object)
         {
