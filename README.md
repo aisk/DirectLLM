@@ -102,7 +102,7 @@ set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 %DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
 %DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
 %DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
-%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 8080       # OpenAI and Anthropic API server
+%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 3556       # OpenAI and Anthropic API server
 ```
 
 `dllm recommend` picks two models for this PC: the most capable one that still runs at 5 tok/s or more, and the best experience, at 25 tok/s or more without reading the disk while it writes. `dllm pull` saves models under `%USERPROFILE%\DirectLLM\models` (`--models-dir` for another folder; Ctrl+C pauses and the same command resumes), where `-m` finds them. Split GGUFs (`-00001-of-00003.gguf`) load from any shard.
@@ -110,7 +110,7 @@ set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
 The server works with the official OpenAI clients:
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+client = OpenAI(base_url="http://127.0.0.1:3556/v1", api_key="none")
 print(client.chat.completions.create(model="x", messages=[{"role": "user", "content": "hi"}]).choices[0].message.content)
 ```
 
