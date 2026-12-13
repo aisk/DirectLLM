@@ -28,6 +28,8 @@ public sealed partial class ServerViewModel : ObservableObject
         _secrets = secrets;
         _clipboard = clipboard;
         _ui = ui;
+        // Automatic context aims at agents while the server is on.
+        _shell.ServerOn = () => _server.IsRunning;
         _server.Changed += () => _ui.Post(Refresh);
         Refresh();
     }

@@ -7,6 +7,7 @@ using DirectLLM.App.Agents;
 using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.Hosting;
+using DirectLLM.Models;
 using DirectLLM.Runtime;
 
 namespace DirectLLM.App.ViewModels;
@@ -211,13 +212,31 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
     [ObservableProperty]
     public partial string? PlanError { get; private set; }
 
-    /// <summary>"Code agents need a larger context (32K or more)." while the context is below
+    /// <summary>How well the load or plan of the model in use serves code agents (docs/design-agent-context.md 3.6):
+    /// set for an agent goal (<c>auto:N</c>), null for a chat goal or while unknown.</summary>
+    [ObservableProperty]
+    public partial AgentFit? Fit { get; private set; }
+
+    /// <summary>The decode estimate with the context full of the load or plan, tok/s.</summary>
+    [ObservableProperty]
+    public partial double FullSpeed { get; private set; }
+
+    /// <summary>The line under the model card (docs/design-agent-context.md 7.2): for an agent goal that is
+    /// <c>Slow</c>, <c>Short</c> or <c>Unfit</c>, what agents get; for a chat goal, a context below
     /// <see cref="AgentCatalog.WarnContext"/>; null otherwise.</summary>
-    public string? ContextWarning => Context is { } c && c < AgentCatalog.WarnContext
-        ? Loc.Format("Dashboard_ContextWarning", c / 1024)
-        : null;
+    public string? ContextWarning => Context is not { } c ? null : Fit switch
+    {
+        AgentFit.Slow => Loc.Format("Dashboard_AgentsSlow", Recommender.Speed(FullSpeed)),
+        AgentFit.Short => Loc.Format("Dashboard_AgentsShort", c / 1024),
+        AgentFit.Unfit => Loc.Get("Dashboard_AgentsUnfit"),
+        null when c < AgentCatalog.WarnContext => Loc.Format("Dashboard_ContextWarning", c / 1024),
+        _ => null,
+    };
 
     public bool HasContextWarning => ContextWarning is not null;
+
+    /// <summary>Reload for agents is offered: the context goal was for chat and the context is short.</summary>
+    public bool CanReloadForAgents => Fit is null && Context is { } c && c < AgentCatalog.WarnContext;
 
     // ---- The Now card ----
 
@@ -281,6 +300,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         if (_shell.Host.Loaded is { } loaded)
         {
             Context = loaded.ContextSize;
+            TakeFit(loaded.AgentFit, loaded.FullTokensPerSecond);
             PlanError = null;
             _plannedFor = null;
         }
@@ -289,6 +309,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
             // A plan is taken again whenever what it depends on changed: the model, its load settings, the promise.
             _plannedFor = PlanKey();
             Context = null;
+            TakeFit(null, 0);
             PlanError = null;
             PlanContextAsync(_shell.ModelPath).Forget("planning the context");
         }
@@ -302,15 +323,28 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         OnPropertyChanged(nameof(HasContextWarning));
     }
 
-    partial void OnContextChanged(int? value)
+    partial void OnContextChanged(int? value) => OnFitChanged(Fit);
+
+    partial void OnFitChanged(AgentFit? value)
     {
         OnPropertyChanged(nameof(ContextWarning));
         OnPropertyChanged(nameof(HasContextWarning));
+        OnPropertyChanged(nameof(CanReloadForAgents));
+    }
+
+    partial void OnFullSpeedChanged(double value) => OnFitChanged(Fit);
+
+    /// <summary>Takes the agent fit and speed of a plan or load.</summary>
+    private void TakeFit(AgentFit? fit, double full)
+    {
+        FullSpeed = full;
+        Fit = fit;
     }
 
     /// <summary>What the plan of an unloaded model depends on: the model, its load settings and the promise.</summary>
     private string? PlanKey() => _shell.ModelPath is { } path
-        ? string.Join("|", path, Agents.ContextPromise.Fingerprint(_shell.Settings.Load), _shell.ActivePromise?.Context)
+        ? string.Join("|", path, Agents.ContextPromise.Fingerprint(_shell.Settings.Load), _shell.ActivePromise?.Context,
+            _shell.AutomaticForAgents)
         : null;
 
     private async Task PlanContextAsync(string? path)
@@ -333,6 +367,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
                 if (_plannedFor == key && _shell.Host.Loaded is null)
                 {
                     Context = plan.ContextSize;
+                    TakeFit(plan.AgentFit, plan.FullTokensPerSecond);
                     Refresh();
                 }
             });
@@ -377,6 +412,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
             _plannedFor = PlanKey();
             PlanError = null;
             Context = plan.ContextSize;
+            TakeFit(plan.AgentFit, plan.FullTokensPerSecond);
             Refresh();
             return plan.ContextSize;
         }
@@ -585,17 +621,28 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
     [RelayCommand]
     private void MoreModels() => NavigateRequested?.Invoke(AppPage.Models);
 
-    /// <summary>Use 64K: shows the plan with the larger context; Use or Load now saves it (and reloads a loaded
-    /// model with it).</summary>
+    /// <summary>Models for agents…: the Models page, whose picks include Best for agents.</summary>
     [RelayCommand]
-    public async Task UseLargerContextAsync()
+    private void ModelsForAgents() => NavigateRequested?.Invoke(AppPage.Models);
+
+    /// <summary>Reload for agents: shows the plan with the agent goal (Automatic context with the server on needs
+    /// no change; otherwise Context becomes For code agents); Use or Load now saves it (and reloads a loaded model
+    /// with it).</summary>
+    [RelayCommand]
+    public async Task ReloadForAgentsAsync()
     {
         if (_shell.ModelPath is not { } path)
         {
             return;
         }
         string? old = _shell.Settings.Load.Context;
-        _shell.Settings.Load = _shell.Settings.Load with { Context = AgentCatalog.SuggestedContext.ToString(CultureInfo.InvariantCulture) };
+        if (!_shell.AutomaticForAgents)
+        {
+            _shell.Settings.Load = _shell.Settings.Load with
+            {
+                Context = ContextSize.AutoTarget(ContextSize.AgentTarget).ToString(),
+            };
+        }
         var plan = new PlanViewModel(path);
         Task planning = plan.LoadAsync(_shell.Host);
         PlanChoice choice = await _dialogs.ShowPlanAsync(plan);
@@ -623,11 +670,13 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         if (_shell.Host.Loaded is { } loaded)
         {
             Context = loaded.ContextSize;
+            TakeFit(loaded.AgentFit, loaded.FullTokensPerSecond);
         }
         else if (plan.Summary is { } planned)
         {
             _plannedFor = PlanKey(); // the dialog's plan was taken with the new settings
             Context = planned.ContextSize;
+            TakeFit(planned.AgentFit, planned.FullTokensPerSecond);
         }
         else
         {

@@ -76,6 +76,7 @@ public static class AgentCatalog
     {
         Id = "claude-code",
         Name = "Claude Code",
+        BasePromptTokens = 20500,
         Api = AgentApi.AnthropicMessages,
         Executables = ["claude"],
         KnownFolders = NpmFolders,
@@ -130,6 +131,7 @@ public static class AgentCatalog
     {
         Id = "codex",
         Name = "Codex",
+        BasePromptTokens = 9100,
         Api = AgentApi.OpenAiResponses,
         Executables = ["codex"],
         KnownFolders = env => [.. NpmFolders(env), Path.Combine(env.LocalAppData, "Programs", "OpenAI", "Codex", "bin")],
@@ -188,6 +190,7 @@ public static class AgentCatalog
     {
         Id = "opencode",
         Name = "opencode",
+        BasePromptTokens = 6800,
         Api = AgentApi.OpenAiChat,
         Executables = ["opencode"],
         KnownFolders = NpmFolders,
@@ -269,6 +272,7 @@ public static class AgentCatalog
     {
         Id = "crush",
         Name = "Crush",
+        BasePromptTokens = 17200,
         Api = AgentApi.OpenAiChat,
         Executables = ["crush"],
         KnownFolders = NpmFolders,
@@ -346,6 +350,7 @@ public static class AgentCatalog
     {
         Id = "claude-code-vscode",
         Name = "Claude Code for VS Code",
+        BasePromptTokens = 20500,
         Api = AgentApi.AnthropicMessages,
         VsCodeExtension = "anthropic.claude-code",
         Url = "https://docs.claude.com/en/docs/claude-code/ide-integrations",

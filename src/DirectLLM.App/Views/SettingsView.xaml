@@ -38,7 +38,8 @@
                 <StackPanel Spacing="10">
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock x:Uid="Settings_ContextLabel" Style="{StaticResource Label}" />
-                        <TextBox x:Uid="Settings_ContextBox" Text="{x:Bind Settings.Context, Mode=TwoWay}" Width="160" />
+                        <ComboBox x:Uid="Settings_ContextModeBox" ItemsSource="{x:Bind Settings.ContextModes}" SelectedIndex="{x:Bind Settings.ContextModeIndex, Mode=TwoWay}" MinWidth="160" />
+                        <TextBox x:Uid="Settings_ContextBox" Text="{x:Bind Settings.Context, Mode=TwoWay}" Visibility="{x:Bind Settings.IsContextCustom, Mode=OneWay}" Width="120" />
                         <TextBlock x:Uid="Settings_ContextHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">

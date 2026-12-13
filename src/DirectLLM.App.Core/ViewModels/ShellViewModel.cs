@@ -153,11 +153,23 @@ public sealed partial class ShellViewModel : ObservableObject
         }
     }
 
-    /// <summary>The load options the host reads at each load and plan: the settings', with the promised context in
-    /// place of a goal (auto or max) while the promise holds.</summary>
+    /// <summary>Whether the server is on (the app sets it to the server's switch): the sign Automatic context reads
+    /// (docs/design-agent-context.md 7.1).</summary>
+    public Func<bool> ServerOn { get; set; } = static () => false;
+
+    /// <summary>The context is Automatic (unset) and the server is on: loads and plans aim at
+    /// <c>auto:64K</c>.</summary>
+    public bool AutomaticForAgents => string.IsNullOrWhiteSpace(Settings.Load.Context) && ServerOn();
+
+    /// <summary>The load options the host reads at each load and plan: the settings' (Automatic context resolved by
+    /// the server switch), with the promised context in place of a goal (auto or max) while the promise holds.</summary>
     private Runtime.EngineOptions OptionsFor(string path)
     {
         Runtime.EngineOptions options = Settings.EngineOptionsFor(path);
+        if (AutomaticForAgents)
+        {
+            options = options with { Context = Runtime.ContextSize.AutoTarget(Runtime.ContextSize.AgentTarget) };
+        }
         return Promise is { } p && p.Holds(path, Settings.Load) && options.Context.Value is null
             ? options with { Context = Runtime.ContextSize.Tokens(p.Context) }
             : options;

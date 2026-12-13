@@ -41,7 +41,8 @@
                     <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6" Visibility="{x:Bind Agents.HasStripWarning, Mode=OneWay}">
                         <Button x:Uid="Agents_StartServerButton" Command="{x:Bind Agents.StartServerCommand}" Visibility="{x:Bind Agents.ServerOff, Mode=OneWay}" />
                         <Button x:Uid="Agents_ChooseModelButton" Command="{x:Bind Agents.ChangeModelCommand}" Visibility="{x:Bind Agents.NoModel, Mode=OneWay}" />
-                        <Button x:Uid="Agents_LargerContextButton" Command="{x:Bind Agents.UseLargerContextCommand}" Visibility="{x:Bind Agents.ContextLow, Mode=OneWay}" />
+                        <Button x:Uid="Agents_ReloadForAgentsButton" Command="{x:Bind Agents.ReloadForAgentsCommand}" Visibility="{x:Bind Agents.CanReloadForAgents, Mode=OneWay}" />
+                        <Button x:Uid="Agents_ModelsForAgentsButton" Command="{x:Bind Agents.ChangeModelCommand}" Visibility="{x:Bind Agents.ContextLow, Mode=OneWay}" />
                         <Button x:Uid="Agents_ChangeModelButton" Command="{x:Bind Agents.ChangeModelCommand}" Visibility="{x:Bind Agents.NoTools, Mode=OneWay}" />
                     </controls:WrapPanel>
                     <TextBlock Text="{x:Bind Agents.PlanProblem, Mode=OneWay}" TextWrapping="Wrap" Visibility="{x:Bind Agents.HasPlanProblem, Mode=OneWay}"

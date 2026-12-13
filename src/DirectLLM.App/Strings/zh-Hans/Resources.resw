@@ -254,12 +254,6 @@
   <data name="Agents_Json_TopLevel" xml:space="preserve">
     <value>文件的顶层不是 JSON 对象。</value>
   </data>
-  <data name="Agents_LargerContextButton.Content" xml:space="preserve">
-    <value>使用 64K 上下文</value>
-  </data>
-  <data name="Agents_LargerContextButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>编程 Agent 发送的提示词很长：32K 或更多</value>
-  </data>
   <data name="Agents_LaunchAnyway" xml:space="preserve">
     <value>仍然启动</value>
   </data>
@@ -1354,9 +1348,6 @@
   <data name="Server_Unload.Content" xml:space="preserve">
     <value>卸载</value>
   </data>
-  <data name="Server_UseLargerContext.Content" xml:space="preserve">
-    <value>使用 64K</value>
-  </data>
   <data name="Sessions_DeleteButton" xml:space="preserve">
     <value>删除</value>
   </data>
@@ -1431,9 +1422,6 @@
   </data>
   <data name="Settings_ContextBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>上下文大小</value>
-  </data>
-  <data name="Settings_ContextHint.Text" xml:space="preserve">
-    <value>auto、max 或 token 数（8192、32K）</value>
   </data>
   <data name="Settings_ContextLabel.Text" xml:space="preserve">
     <value>上下文大小</value>
@@ -1986,5 +1974,80 @@
   </data>
   <data name="Tray_Unload" xml:space="preserve">
     <value>卸载模型</value>
+  </data>
+  <data name="Settings_ContextAutomatic" xml:space="preserve">
+    <value>自动</value>
+  </data>
+  <data name="Settings_ContextAgents" xml:space="preserve">
+    <value>适合编程 Agent（长上下文，可能较慢）</value>
+  </data>
+  <data name="Settings_ContextChat" xml:space="preserve">
+    <value>适合聊天（最快）</value>
+  </data>
+  <data name="Settings_ContextMax" xml:space="preserve">
+    <value>最大（模型训练时的长度）</value>
+  </data>
+  <data name="Settings_ContextCustom" xml:space="preserve">
+    <value>自定义</value>
+  </data>
+  <data name="Settings_ContextModeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>上下文大小</value>
+  </data>
+  <data name="Settings_ContextHint.Text" xml:space="preserve">
+    <value>自动：服务器开启时适合编程 Agent，否则适合聊天。自定义：auto、max、auto:64K 或 token 数（8192、32K）</value>
+  </data>
+  <data name="Dashboard_AgentsSlow" xml:space="preserve">
+    <value>对编程 Agent 来说较慢：上下文满时估计 {0} tok/s。</value>
+  </data>
+  <data name="Dashboard_AgentsShort" xml:space="preserve">
+    <value>此处编程 Agent 只有 {0}K 上下文；Claude Code 自身的提示就有 20.5K。</value>
+  </data>
+  <data name="Dashboard_AgentsUnfit" xml:space="preserve">
+    <value>此模型在这台电脑上无法为编程 Agent 服务。</value>
+  </data>
+  <data name="Server_ReloadForAgents.Content" xml:space="preserve">
+    <value>为 Agent 重新加载</value>
+  </data>
+  <data name="Server_ModelsForAgents.Content" xml:space="preserve">
+    <value>适合 Agent 的模型…</value>
+  </data>
+  <data name="Agents_ReloadForAgentsButton.Content" xml:space="preserve">
+    <value>为 Agent 重新加载</value>
+  </data>
+  <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>以适合编程 Agent 的长上下文加载模型（放得下时为 64K）</value>
+  </data>
+  <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
+    <value>适合 Agent 的模型…</value>
+  </data>
+  <data name="Agents_Room" xml:space="preserve">
+    <value>除去其自身 {1}K 的提示，约有 {0}K token 的对话空间</value>
+  </data>
+  <data name="Agents_WindowTooSmall" xml:space="preserve">
+    <value>可用上下文（{0} token）放不下 {1} 自身 {2}K 的提示</value>
+  </data>
+  <data name="Plan_LabelAgents" xml:space="preserve">
+    <value>用于 Agent</value>
+  </data>
+  <data name="Plan_Agents" xml:space="preserve">
+    <value>可用上下文 {0}，输出 {1} · 上下文满时估计 {2} tok/s · 20K 的首个请求约 {3} 秒</value>
+  </data>
+  <data name="Plan_AgentsWindow" xml:space="preserve">
+    <value>可用上下文 {0}，输出 {1}</value>
+  </data>
+  <data name="Plan_AgentsHint" xml:space="preserve">
+    <value>可用上下文 {0}，输出 {1}。上下文选“适合编程 Agent”可得 {2} 个 token（半满时估计 {3} tok/s）</value>
+  </data>
+  <data name="Plan_AgentsGaveUp" xml:space="preserve">
+    <value>为该上下文从第一个 token 起付出的代价：{0}</value>
+  </data>
+  <data name="Plan_AgentsSlow" xml:space="preserve">
+    <value>对 Agent 来说较慢：{0}</value>
+  </data>
+  <data name="Plan_AgentsShort" xml:space="preserve">
+    <value>偏短：这台电脑上只有 {0}K；Claude Code 自身的提示就有 20.5K</value>
+  </data>
+  <data name="Plan_AgentsUnfit" xml:space="preserve">
+    <value>此模型在这台电脑上无法为编程 Agent 服务</value>
   </data>
 </root>
