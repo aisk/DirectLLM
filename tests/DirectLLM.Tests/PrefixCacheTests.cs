@@ -1,4 +1,5 @@
 using DirectLLM.Model;
+using DirectLLM.Runtime;
 using DirectLLM.Runtime.PrefixCache;
 
 namespace DirectLLM.Tests;
@@ -93,6 +94,38 @@ public class PrefixCachePolicyTests
 }
 
 /// <summary>The store's superseding, eviction order and budget on synthetic snapshots.</summary>
+/// <summary>The planner's automatic prefix cache budget (<see cref="PlacementSolver.PrefixCacheAuto"/>).</summary>
+public class PrefixCacheBudgetTests
+{
+    private const ulong G = 1UL << 30;
+
+    [Fact]
+    public void AQuarterOfTheRamLeftCappedAndOffBelowTheMinimum()
+    {
+        var hw = new HardwareInfo { RamAvailable = 24 * G };
+        Assert.Equal((5 * G, "auto"), PlacementSolver.PrefixCacheAuto(hw, 0)); // (24 - 4) / 4
+        Assert.Equal(4 * G, PlacementSolver.PrefixCacheAuto(hw, 4 * G).Bytes);
+        Assert.Equal(PlacementSolver.PrefixCacheCap, PlacementSolver.PrefixCacheAuto(new HardwareInfo { RamAvailable = 64 * G }, 0).Bytes);
+        Assert.Equal(0UL, PlacementSolver.PrefixCacheAuto(hw, 19 * G).Bytes);
+        Assert.Equal(0UL, PlacementSolver.PrefixCacheAuto(new HardwareInfo(), 0).Bytes);
+        Assert.Equal(2 * G, PlacementSolver.PrefixCacheAuto(hw with { RamLimit = 12 * G }, 0).Bytes);
+    }
+
+    [Fact]
+    public void BesideTheMmapsPageCacheTwoConversations()
+    {
+        // Qwen4-35B-A3B on 32 GB: the experts' page cache takes the free RAM; two 17K conversations still fit.
+        var hw = new HardwareInfo { RamAvailable = 24 * G };
+        (ulong bytes, string note) = PlacementSolver.PrefixCacheAuto(hw, G, pageCacheBytes: 18 * G, entryBytes: 3 * G / 4);
+        Assert.Equal(3 * G / 2, bytes);
+        Assert.Contains("page cache", note);
+        // A smaller page cache leaves the quarter, when that is more.
+        Assert.Equal((4 * G, "auto"), PlacementSolver.PrefixCacheAuto(hw, 0, pageCacheBytes: 4 * G, entryBytes: G));
+        // Nothing to spare even without the page cache: off.
+        Assert.Equal(0UL, PlacementSolver.PrefixCacheAuto(hw, 21 * G, pageCacheBytes: 2 * G, entryBytes: G).Bytes);
+    }
+}
+
 public class PrefixStoreTests
 {
     private const int Mib = 1 << 20;
