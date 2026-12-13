@@ -169,6 +169,17 @@ public sealed unsafe class DeltaNetStateLayer : IKvLayer
         _ring.DropAfter(length);
     }
 
+    public KvRowLayout Layout => new(KvLayerKind.Recurrent, StateFloats: _bytes / sizeof(float));
+
+    public float[]? SaveRecurrent(int length)
+    {
+        if (length != Position)
+        {
+            throw new InvalidOperationException($"Recurrent state at {Position} read as {length} (truncate first)");
+        }
+        return new ReadOnlySpan<float>(_live.Floats, (int)(_bytes / sizeof(float))).ToArray();
+    }
+
     public KvLayerState Save(int length)
     {
         if (length != Position)

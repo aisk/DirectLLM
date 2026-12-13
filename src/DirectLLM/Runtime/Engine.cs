@@ -63,6 +63,21 @@ public sealed record EngineOptions
     /// else the most bytes it holds.</summary>
     public long? PrefixCacheBytes { get; init; }
 
+    /// <summary>Disk for the prefix cache (docs/design-prefix-cache-tiers.md): long prefixes (an agent's system prompt
+    /// and tools, conversations that were returned to) are kept in <see cref="PrefixCacheDirectory"/> across restarts
+    /// and restored instead of read again. Null = auto (min(16 GiB, 10% of the volume's free space), off below 2 GiB
+    /// and off when the default folder is on a hard disk), 0 = off, else the most bytes the folder holds for every
+    /// model together. Needs the RAM tier (<see cref="PrefixCacheBytes"/> not 0).</summary>
+    public long? PrefixCacheDiskBytes { get; init; }
+
+    /// <summary>The disk tier's folder; null: <c>DIRECTLLM_PREFIX_CACHE_DIR</c>, else
+    /// <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c>. A folder set here or by the variable is used on any drive (the
+    /// cost model guards each restore); the default one is not used on a hard disk.</summary>
+    public string? PrefixCacheDirectory { get; init; }
+
+    /// <summary>What the disk tier keeps: system prompts and tools only, or conversations too (the default).</summary>
+    public PrefixCache.PrefixDiskScope PrefixCacheDiskScope { get; init; } = PrefixCache.PrefixDiskScope.Conversations;
+
     /// <summary>After the GPU device is lost (driver reset, TDR), rebuild it on the next forward pass (or session
     /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
     public bool AutoRecoverDevice { get; init; } = true;
@@ -243,6 +258,8 @@ public sealed partial class Engine : IDisposable
             {
                 Tokenizer.AddEog(stop);
             }
+            TurnEndTokens = Template.StopTags.Select(t => Tokenizer.Encode(t, parseSpecial: true, addBos: false))
+                .Where(ids => ids.Count == 1).Select(ids => ids[0]).ToHashSet();
             step = LoadStep.Cpu;
             CpuCapabilities.EnsureSupported();
             _log = log;
@@ -267,7 +284,7 @@ public sealed partial class Engine : IDisposable
             {
                 PrefixStore = new PrefixStore((long)budget, new PrefixCacheOptions())
                 {
-                    Identity = SnapshotIdentity.Of(File, options.Adapters, _build.ContextSize),
+                    Identity = SnapshotIdentity.Of(File, options.Adapters, mmproj),
                 };
             }
             WatchMemory();
@@ -342,6 +359,28 @@ public sealed partial class Engine : IDisposable
             _ => UnsupportedModelReason.Feature,
         }),
     };
+
+    /// <summary>The token ids that end a turn of the chat template (its stop tags): the template marks of a prompt
+    /// (R6, <see cref="TemplateMarks"/>).</summary>
+    internal IReadOnlySet<int> TurnEndTokens { get; } = new HashSet<int>();
+
+    private double _prefillRate;
+
+    /// <summary>The prefix cache's rates: this model's prefill rate (a moving average of prefills of 1024 tokens or
+    /// more; the plan's estimate before), the upload rate, and the disk's (<see cref="PrefixRates"/>).</summary>
+    internal PrefixRates PrefixRates => new(
+        _prefillRate > 0 ? _prefillRate : (Placement is null ? 100 : PrefixRates.Default.PrefillTokensPerSecond),
+        PrefixRates.Default.UploadBytesPerSecond);
+
+    /// <summary>Records a prefill of <paramref name="tokens"/> evaluated tokens in <paramref name="seconds"/>.</summary>
+    internal void RecordPrefill(int tokens, double seconds)
+    {
+        if (tokens >= 1024 && seconds > 0)
+        {
+            double rate = tokens / seconds;
+            _prefillRate = _prefillRate <= 0 ? rate : 0.7 * _prefillRate + 0.3 * rate;
+        }
+    }
 
     /// <summary>The prefix cache's budget the first build planned (null before it).</summary>
     private ulong? _plannedPrefixCache;

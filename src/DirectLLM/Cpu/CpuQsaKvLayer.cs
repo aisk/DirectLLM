@@ -33,6 +33,8 @@ public sealed unsafe class CpuQsaKvLayer : IKvLayer
     /// partial one is rebuilt by the batch that completes it).</summary>
     internal static int PoolsOf(int length, int ratio, int pools) => Math.Min(pools, length / ratio + 1);
 
+    public KvRowLayout Layout => new(KvLayerKind.Qsa, Kv.KvDim * 2, Kv.KvDim * 2, _dim, _ratio);
+
     public KvLayerState Save(int length)
     {
         KvLayerState kv = Kv.Save(length);

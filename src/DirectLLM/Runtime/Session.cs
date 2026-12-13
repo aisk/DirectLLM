@@ -194,7 +194,11 @@ public sealed partial class Session : IDisposable
 
     /// <summary>The host copy of the cache and the draft head's cache, after <see cref="PrepareForRebuild"/> and a
     /// flush of the devices.</summary>
-    private SessionSnapshot Snapshot() => new(_kv.Save(), _spec?.Kv.Save(), _livePromptLength);
+    private SessionSnapshot Snapshot()
+    {
+        KvCacheState main = _kv.Save();
+        return new(main, _spec?.Kv.Save(), _livePromptLength, LiveAnchorsUpTo(main.Length), _kv.Layouts);
+    }
 
     /// <summary>Records what must run before <see cref="SaveForRebuild"/> on the old model: the recurrent layers back to
     /// a length they hold, and the draft head's pending rows.</summary>
@@ -275,9 +279,10 @@ public sealed partial class Session : IDisposable
     {
         _lastLogits = null;
         _engine.Model.FlushDevices();
-        _kv.Restore(state.Main);
+        _kv.Restore(state.Main, _restoreMedia);
         _spec?.Restore(state.Draft, _kv.Length);
         _livePromptLength = state.PromptLength;
+        SetLiveAnchors(state.Anchors);
     }
 
     /// <summary>Empties the live caches (under the gate).</summary>
@@ -285,6 +290,7 @@ public sealed partial class Session : IDisposable
     {
         _lastLogits = null;
         _livePromptLength = 0;
+        SetLiveAnchors([]);
         _kv.Clear();
         _spec?.Clear();
     }
@@ -358,6 +364,7 @@ public sealed partial class Session : IDisposable
             _lastPrefix = default;
             // Before comparing with the history: a recovered device means an empty cache.
             BeginForward(turnStart: true);
+            _prompt = _engine.PrefixStore is { } s0 ? new PromptChain(tokens, media, s0.Chain) : null;
             int lcp = LiveCommonPrefix(tokens, media);
             if (cachePrompt && lcp == tokens.Count && lcp == _kv.Length && _lastLogits != null)
             {
@@ -400,8 +407,24 @@ public sealed partial class Session : IDisposable
                 // prompt's think block, so it shares the prefix up to about here (llama.cpp's server checkpoints 4
                 // tokens before the end of a prompt for the same reason).
                 int head = rest.Length - RecurrentCheckpointTail;
-                Eval(rest.AsSpan(0, head), ct, media, lcp);
-                return Eval(rest.AsSpan(head), ct, media, lcp + head);
+                // Batches also end at the anchor positions, where the recurrent states are copied out
+                // (docs/design-prefix-cache-tiers.md 4.3, R8).
+                int at = 0;
+                try
+                {
+                    foreach (Cut cut in AnchorCuts(lcp, lcp + head))
+                    {
+                        Eval(rest.AsSpan(at, cut.Position - lcp - at), ct, media, lcp + at);
+                        at = cut.Position - lcp;
+                        CaptureAnchor(cut);
+                    }
+                    Eval(rest.AsSpan(at, head - at), ct, media, lcp + at);
+                    return Eval(rest.AsSpan(head), ct, media, lcp + head);
+                }
+                finally
+                {
+                    FinishAnchors();
+                }
             }
             return Eval(rest, ct, media, lcp);
         }
@@ -491,6 +514,7 @@ public sealed partial class Session : IDisposable
             _spec = CreateSpeculator();
             _generation = _engine.Generation;
             _livePromptLength = 0;
+            SetLiveAnchors([]);
         }
         else if (_kv.IsRecurrent && !_kv.HoldsLength)
         {
@@ -544,11 +568,21 @@ public sealed partial class Session : IDisposable
 
     private void Truncate(int length)
     {
-        // The cache may keep fewer tokens than asked (a recurrent layer returns to a checkpoint); its token log
-        // follows.
-        _kv.Truncate(length);
+        // The cache may keep fewer tokens than asked (a recurrent layer returns to a checkpoint, or to an anchor of
+        // the prefix cache on this prefix); its token log follows.
+        if (_kv.IsRecurrent && AnchorFor(length) is { } anchor && anchor.States is { } states)
+        {
+            _engine.Model.FlushDevices();
+            _kv.Truncate(anchor.Position, states);
+            _engine.PrefixStore?.UseAnchor(anchor);
+        }
+        else
+        {
+            _kv.Truncate(length);
+        }
         _spec?.Truncate(_kv.Length);
         _lastLogits = null;
+        DropLiveAnchorsAbove(_kv.Length);
     }
 
     /// <summary>Generates from a prompt (token ids), streaming text pieces. Synchronous; see <see cref="GenerateAsync"/>.
@@ -667,6 +701,7 @@ public sealed partial class Session : IDisposable
         Model.ExpertStatsSnapshot? before = _engine.ExpertStats;
         float[] logits = Sync(prompt, (prompt as Prompt)?.Media, cachePrompt, out int reused, ct);
         PrefixEvent p = _lastPrefix;
+        _engine.RecordPrefill(prompt.Count - reused, sw.Elapsed.TotalSeconds - p.SwapSeconds);
         stats.ReusedTokens = reused;
         stats.PrefixSource = reused > 0 ? p.Source : PrefixSource.None;
         stats.RestoredTokens = p.RestoredTokens;

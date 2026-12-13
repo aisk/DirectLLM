@@ -18,11 +18,25 @@ internal readonly record struct PrefixEvent
     public long EvictedTokens { get; init; }
     public int LostTokens { get; init; }
     public double SwapSeconds { get; init; }
+    public int AnchorTokens { get; init; }
+    public double DiskReadSeconds { get; init; }
+    public long WrittenBytes { get; init; }
 }
 
-// Session: the prefix cache's decision at the start of a turn (docs/design-prefix-cache.md 5.3).
+// Session: the prefix cache's decision at the start of a turn (docs/design-prefix-cache.md 5.3) and its anchors
+// (docs/design-prefix-cache-tiers.md 4.3).
 public sealed partial class Session
 {
+    /// <summary>The prompt of the running <see cref="Sync"/> with its chain hashes (null without a prefix cache).</summary>
+    private PromptChain? _prompt;
+
+    /// <summary>Media of the prompt a state assembled from disk is restored for (its M-RoPE positions come from it).</summary>
+    private PromptMedia? _restoreMedia;
+
+    /// <summary>Anchors on the live cache's prefix (positions up to its length), ascending: resume points beside the
+    /// recurrent checkpoints, held in the store's anchor set.</summary>
+    private readonly List<PrefixAnchor> _anchors = new();
+
     /// <summary>Under the gate, in <see cref="Sync"/> before the truncation: parks the live state when the prompt
     /// would throw away a conversation worth keeping, and restores an entry that keeps more of the prompt than the
     /// live state (<see cref="PrefixCachePolicy.Decide"/>). Returns the common prefix of the prompt and the live
@@ -31,18 +45,24 @@ public sealed partial class Session
         bool cachePrompt)
     {
         PrefixCacheOptions o = store.Options;
+        _restoreMedia = null;
         int n = tokens.Count;
         ReadOnlySpan<int> prompt = AsSpan(tokens, out int[]? copy);
         int common = Math.Min(lcp, n - 1);
         var entries = new List<EntryView>(store.Count);
+        int bestCommon = common;
         foreach (PrefixEntry e in store.Entries)
         {
             int c = Math.Min(CommonPrefix(e.Snapshot, prompt, media), n - 1);
+            bestCommon = Math.Max(bestCommon, c);
             entries.Add(new EntryView(e.Id, e.Snapshot.SettledLength(c)));
         }
         long bytes = _kv.Length == 0 ? 0 : _kv.SaveBytes(_kv.Length) + (_spec?.Kv.SaveBytes(_spec.Kv.Length) ?? 0);
-        bool covered = _kv.Length > 0 && store.Entries.Any(e => CoversLive(e.Snapshot, o.ContinuationSlack));
-        var live = new LiveView(_kv.Length, _kv.SettledLength(common), common, _livePromptLength, bytes, covered);
+        List<PrefixEntry> covering = _kv.Length > 0
+            ? store.Entries.Where(e => CoversLive(e.Snapshot, o.ContinuationSlack)).ToList()
+            : [];
+        int liveKeep = Math.Max(_kv.SettledLength(common), LiveAnchorAt(common)?.Position ?? 0);
+        var live = new LiveView(_kv.Length, liveKeep, common, _livePromptLength, bytes, covering.Count > 0);
         PrefixDecision d = PrefixCachePolicy.Decide(live, entries, cachePrompt, store.BudgetBytes, o);
         PrefixEntry? target = d.RestoreEntryId == 0 ? null : store.Entries.First(e => e.Id == d.RestoreEntryId);
         var evicted = new List<Eviction>();
@@ -74,6 +94,18 @@ public sealed partial class Session
             _restoreSeconds = sw.Elapsed.TotalSeconds - t0;
             _restoreLength = target.Snapshot.Length;
         }
+        else if (cachePrompt && liveKeep > 0)
+        {
+            // The request reuses the live state: a use of the entries that hold it (R3).
+            foreach (PrefixEntry e in covering)
+            {
+                store.Use(e);
+            }
+        }
+        if (cachePrompt && _kv.IsRecurrent)
+        {
+            WantAnchor(store, bestCommon, Math.Max(liveKeep, target is null ? 0 : entries.First(e => e.Id == target.Id).Keep));
+        }
         ev = ev with
         {
             SwapSeconds = sw.Elapsed.TotalSeconds,
@@ -84,7 +116,7 @@ public sealed partial class Session
         int result = cachePrompt ? LiveCommonPrefix(tokens, media) : 0;
         if (result < PrefixStore.EvictedPrefix && cachePrompt)
         {
-            ev = ev with { LostTokens = store.WasEvicted(tokens) };
+            ev = ev with { LostTokens = store.WasEvicted(tokens, media is null ? null : media.KeyAt) };
             if (ev.LostTokens > 0)
             {
                 _engine.Log($"prefix-cache: lost {ev.LostTokens} tokens: this prompt continues a conversation that was parked and evicted");
@@ -93,6 +125,20 @@ public sealed partial class Session
         _lastPrefix = ev;
         GC.KeepAlive(copy);
         return result;
+    }
+
+    /// <summary>When the KV rows of the prompt reach <paramref name="kvReach"/> but the state can only resume at
+    /// <paramref name="resume"/>, far below: remembers the block boundary at or below the reach as wanted, so the
+    /// prefill that follows (which passes through it) takes an anchor there and the next divergence there costs
+    /// nothing (docs/design-prefix-cache-tiers.md 4.3, wanted positions).</summary>
+    private void WantAnchor(PrefixStore store, int kvReach, int resume)
+    {
+        int q = kvReach / PrefixChain.BlockTokens * PrefixChain.BlockTokens;
+        if (_prompt is null || q < PrefixAnchor.MinPosition || q - resume < store.Options.MinRestoreGain)
+        {
+            return;
+        }
+        store.Want(_prompt.HashAt(q));
     }
 
     /// <summary>Where the last <see cref="Sync"/>'s reused tokens came from (tests).</summary>
@@ -148,7 +194,6 @@ public sealed partial class Session
         // Commit headroom is the hard limit. Our mapped model pages count as available RAM: they are clean, and the OS
         // takes them back first (the cost is a few SSD reads of cold experts against a prefill).
         bool Fits(SystemMemory.Info m) => m.CommitAvailable >= need && m.Available + m.SharedWorkingSet >= need;
-        int before = evicted.Count;
         while (!Fits(ram) && store.Entries.Any(e => e != keep))
         {
             PrefixEntry victim = store.Entries.Where(e => e != keep).MinBy(e => e.LastUsed)!;
@@ -249,4 +294,212 @@ public sealed partial class Session
     }
 
     private static string Gib(long bytes) => $"{bytes / (double)(1L << 30):F1} GiB";
+
+    // ------------------------------------------------------------------ anchors
+
+    /// <summary>A position where the prefill ends a batch to take an anchor.</summary>
+    private readonly record struct Cut(int Position, AnchorKind Kind);
+
+    /// <summary>The anchor positions in (<paramref name="from"/>, <paramref name="until"/>) of the running prompt
+    /// (docs/design-prefix-cache-tiers.md 4.3): its template marks and the grid snapped down to block boundaries, and
+    /// the block boundaries the store wants; none below <see cref="PrefixAnchor.MinPosition"/>, none without a prefix
+    /// cache or with anchors off.</summary>
+    private List<Cut> AnchorCuts(int from, int until)
+    {
+        var cuts = new SortedDictionary<int, AnchorKind>();
+        if (_prompt is not { } prompt || _engine.PrefixStore is not { } store || !_engine.Options.Tuning.PrefixAnchors)
+        {
+            return [];
+        }
+        bool Wanted(int q) => q > from && q < until && q >= PrefixAnchor.MinPosition;
+        foreach (int mark in TemplateMarks.AnchorMarks(TemplateMarks.Find(prompt.Tokens, _engine.TurnEndTokens)))
+        {
+            int q = mark / PrefixChain.BlockTokens * PrefixChain.BlockTokens;
+            if (Wanted(q))
+            {
+                cuts[q] = AnchorKind.Mark;
+            }
+        }
+        for (int q = PrefixAnchor.GridTokens; q < until; q += PrefixAnchor.GridTokens)
+        {
+            if (Wanted(q))
+            {
+                cuts.TryAdd(q, AnchorKind.Grid);
+            }
+        }
+        for (int q = PrefixChain.BlockTokens; q < until; q += PrefixChain.BlockTokens)
+        {
+            if (Wanted(q) && store.IsWanted(prompt.HashAt(q)))
+            {
+                cuts[q] = AnchorKind.Wanted;
+            }
+        }
+        return cuts.Select(c => new Cut(c.Key, c.Value)).ToList();
+    }
+
+    /// <summary>After the prefill batch that ends at <paramref name="cut"/>: copies every recurrent state out as an
+    /// anchor (one readback of 50 to 63 MiB on the hybrid models) unless the store holds one of that name, and adds it
+    /// to the live anchors.</summary>
+    private void CaptureAnchor(Cut cut)
+    {
+        if (_prompt is not { } prompt || _engine.PrefixStore is not { } store || _kv.Length != cut.Position)
+        {
+            return;
+        }
+        UInt128 hash = prompt.HashAt(cut.Position);
+        PrefixAnchor? anchor = store.FindAnchor(hash);
+        if (anchor is null)
+        {
+            _engine.Model.FlushDevices();
+            anchor = store.AddAnchor(new PrefixAnchor(cut.Position, hash, _kv.SaveRecurrent(), cut.Kind)
+            {
+                Created = store.Time.GetUtcNow(),
+            });
+            _anchoredTokens.Add(cut.Position);
+        }
+        store.Unwant(hash);
+        AddLiveAnchor(anchor);
+    }
+
+    /// <summary>Positions anchored by the running prefill (for its log line).</summary>
+    private readonly List<int> _anchoredTokens = new();
+
+    /// <summary>The live anchor at the highest position not above <paramref name="length"/>, or null.</summary>
+    private PrefixAnchor? LiveAnchorAt(int length)
+    {
+        PrefixAnchor? best = null;
+        foreach (PrefixAnchor a in _anchors)
+        {
+            if (a.Position <= length && a.IsAlive && (best is null || a.Position > best.Position))
+            {
+                best = a;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>The live anchor a truncation to <paramref name="length"/> resumes at: one above the length the
+    /// recurrent layers settle on by themselves, else null.</summary>
+    private PrefixAnchor? AnchorFor(int length)
+    {
+        if (_anchors.Count == 0 || length > _kv.Length)
+        {
+            return null;
+        }
+        PrefixAnchor? a = LiveAnchorAt(length);
+        return a is not null && a.Position > _kv.SettledLength(length) ? a : null;
+    }
+
+    /// <summary>The live anchors at or below <paramref name="length"/>.</summary>
+    private PrefixAnchor[] LiveAnchorsUpTo(int length) => _anchors.Where(a => a.Position <= length && a.IsAlive).ToArray();
+
+    /// <summary>Makes <paramref name="anchors"/> the live anchors (a restored state's, or none).</summary>
+    private void SetLiveAnchors(IEnumerable<PrefixAnchor> anchors)
+    {
+        PrefixStore? store = _engine.PrefixStore;
+        foreach (PrefixAnchor a in _anchors)
+        {
+            store?.ReleaseLive(a);
+        }
+        _anchors.Clear();
+        foreach (PrefixAnchor a in anchors)
+        {
+            if (a.IsAlive && a.Position <= _kv.Length)
+            {
+                _anchors.Add(a);
+                store?.HoldLive(a);
+            }
+        }
+        _anchors.Sort((x, y) => x.Position.CompareTo(y.Position));
+    }
+
+    /// <summary>Forgets the live anchors past <paramref name="length"/> (their prefix is gone from the live cache).</summary>
+    private void DropLiveAnchorsAbove(int length)
+    {
+        for (int i = _anchors.Count - 1; i >= 0; i--)
+        {
+            if (_anchors[i].Position > length || !_anchors[i].IsAlive)
+            {
+                _engine.PrefixStore?.ReleaseLive(_anchors[i]);
+                _anchors.RemoveAt(i);
+            }
+        }
+    }
+
+    /// <summary>Adds <paramref name="anchor"/> to the live anchors; past <see cref="PrefixAnchor.MaxSessionAnchors"/>
+    /// one goes: a grid anchor before a wanted one before a mark, the one whose neighbours are closest together (the
+    /// spacing stays even).</summary>
+    private void AddLiveAnchor(PrefixAnchor anchor)
+    {
+        if (_anchors.Contains(anchor))
+        {
+            return;
+        }
+        _anchors.Add(anchor);
+        _anchors.Sort((x, y) => x.Position.CompareTo(y.Position));
+        _engine.PrefixStore?.HoldLive(anchor);
+        while (_anchors.Count > PrefixAnchor.MaxSessionAnchors)
+        {
+            int victim = -1;
+            int bestRank = int.MaxValue, bestGap = int.MaxValue;
+            for (int i = 0; i < _anchors.Count; i++)
+            {
+                if (ReferenceEquals(_anchors[i], anchor))
+                {
+                    continue;
+                }
+                int rank = _anchors[i].Kind switch { AnchorKind.Grid => 0, AnchorKind.Wanted => 1, AnchorKind.Tail => 2, _ => 3 };
+                int before = i == 0 ? 0 : _anchors[i - 1].Position;
+                int after = i == _anchors.Count - 1 ? _kv.Length : _anchors[i + 1].Position;
+                int gap = after - before;
+                if (rank < bestRank || (rank == bestRank && gap < bestGap))
+                {
+                    (victim, bestRank, bestGap) = (i, rank, gap);
+                }
+            }
+            _engine.PrefixStore?.ReleaseLive(_anchors[victim]);
+            _anchors.RemoveAt(victim);
+        }
+    }
+
+    /// <summary>After a prefill: logs the anchors it took and keeps the store within its budget (anchors count against
+    /// it).</summary>
+    private void FinishAnchors()
+    {
+        if (_anchoredTokens.Count == 0 || _engine.PrefixStore is not { } store)
+        {
+            _anchoredTokens.Clear();
+            return;
+        }
+        long bytes = _anchors.Where(a => _anchoredTokens.Contains(a.Position)).Sum(a => a.Bytes);
+        _engine.Log($"prefix-cache: anchored {_kv.Length} tokens at {string.Join(", ", _anchoredTokens)} " +
+                    $"({_anchoredTokens.Count} {(_anchoredTokens.Count == 1 ? "anchor" : "anchors")}, {bytes >> 20} MiB)");
+        _lastPrefix = _lastPrefix with { AnchorTokens = _anchoredTokens.Count };
+        _anchoredTokens.Clear();
+        if (store.Bytes > store.BudgetBytes)
+        {
+            var evicted = new List<Eviction>();
+            store.ShrinkTo(store.BudgetBytes, null, EvictionReason.OverBudget, evicted);
+            LogEvictions(evicted);
+        }
+    }
+
+    /// <summary>A prompt with its chain hashes, computed on first use: the boundary hashes once, a position that is not
+    /// a boundary one step more.</summary>
+    private sealed class PromptChain(IReadOnlyList<int> tokens, PromptMedia? media, PrefixChain chain)
+    {
+        private UInt128[]? _boundaries;
+
+        public int[] Tokens { get; } = tokens as int[] ?? tokens.ToArray();
+
+        public PromptMedia? Media { get; } = media;
+
+        public PrefixChain Chain { get; } = chain;
+
+        public Func<int, ulong>? Key => Media is null ? null : Media.KeyAt;
+
+        public UInt128[] Boundaries => _boundaries ??= Chain.Boundaries(Tokens, Key);
+
+        public UInt128 HashAt(int position) => Chain.At(Boundaries, Tokens, Key, position);
+    }
 }

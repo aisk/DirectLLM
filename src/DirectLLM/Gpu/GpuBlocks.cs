@@ -304,6 +304,8 @@ public sealed class GpuKvLayer : IKvLayer
 
     public static ulong BytesFor(int capacity, int kvDim) => 2UL * (ulong)capacity * (ulong)kvDim * 2;
 
+    public KvRowLayout Layout => new(KvLayerKind.Kv, _kvDim * 2, _kvDim * 2);
+
     public KvLayerState Save(int length)
     {
         int bytes = checked(length * _kvDim * 2);

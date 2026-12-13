@@ -130,6 +130,17 @@ public sealed record TuningOptions
     /// <summary>The prefix cache (<see cref="EngineOptions.PrefixCacheBytes"/>); off overrides any budget.</summary>
     public bool PrefixCache { get; init; } = true;
 
+    /// <summary>The prefix cache's anchors: copies of the recurrent states at template marks, every 4096 tokens and at
+    /// wanted positions, so a hybrid model resumes a shared prefix (docs/design-prefix-cache-tiers.md 4.3).</summary>
+    public bool PrefixAnchors { get; init; } = true;
+
+    /// <summary>The prefix cache's disk tier (<see cref="EngineOptions.PrefixCacheDiskBytes"/>); off overrides any
+    /// budget.</summary>
+    public bool PrefixDisk { get; init; } = true;
+
+    /// <summary>The disk tier's write triggers (docs/design-prefix-cache-tiers.md 7.1), null: as the scope says.</summary>
+    public PrefixCache.DiskTriggers? PrefixDiskWrite { get; init; }
+
     /// <summary>RAM the memory governor leaves to other programs: the RAM expert arena shrinks while less is
     /// available (<see cref="Memory.MemoryPolicy.RamReserve"/>).</summary>
     public long RamReserve { get; init; } = 2L << 30;

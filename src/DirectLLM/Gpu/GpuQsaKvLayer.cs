@@ -109,6 +109,8 @@ public sealed class GpuQsaKvLayer : IKvLayer
             : kv + (ulong)capacity * (ulong)q.IndexerDim * 2 + PooledBytes(c, capacity);
     }
 
+    public KvRowLayout Layout => Kv.Layout with { Kind = KvLayerKind.Qsa, IndexRowElements = _dim, PoolRatio = _ratio };
+
     public KvLayerState Save(int length)
     {
         KvLayerState kv = Kv.Save(length);

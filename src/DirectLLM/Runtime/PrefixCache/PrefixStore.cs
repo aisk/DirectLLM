@@ -1,20 +1,32 @@
 namespace DirectLLM.Runtime.PrefixCache;
 
-/// <summary>A parked session state and its bookkeeping.</summary>
-internal sealed class PrefixEntry(long id, SessionSnapshot snapshot)
+/// <summary>A parked session state and its bookkeeping (R2): hits, uses as a decayed count with wall-clock times from
+/// the store's clock, creation time; the snapshot carries its token count, prompt length, bytes and restore points.</summary>
+internal sealed class PrefixEntry(long id, SessionSnapshot snapshot, DateTimeOffset now)
 {
     public long Id { get; } = id;
     public SessionSnapshot Snapshot { get; } = snapshot;
 
-    /// <summary>A counter, not a clock: the RAM tier's LRU order, so tests stay deterministic.</summary>
+    /// <summary>A logical counter (ties and tests); the order is the score's (<see cref="PrefixStore"/>).</summary>
     public long LastUsed { get; set; }
 
     /// <summary>Times the entry was restored (its hit count).</summary>
     public int Restores { get; set; }
 
-    /// <summary>When the entry was parked or last restored (for a disk tier's eviction score, which weighs recency,
-    /// hits and size).</summary>
-    public DateTimeOffset LastUsedTime { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>Whether the entry was restored at least once (R3; the disk tier's trigger T3).</summary>
+    public bool WasRestored => Restores > 0;
+
+    /// <summary>When it was parked.</summary>
+    public DateTimeOffset Created { get; } = now;
+
+    /// <summary>Uses in the RAM tier: the park, each restore, and each request that reused the live state it covers.</summary>
+    public UseCount Uses { get; set; } = UseCount.First(now);
+
+    /// <summary>When the entry was parked or last used.</summary>
+    public DateTimeOffset LastUsedTime => Uses.Last;
+
+    /// <summary>Whether the disk tier holds the entry's prefix up to its resume point (it is cheap to lose).</summary>
+    public bool OnDisk { get; set; }
 }
 
 /// <summary>Why an entry left the store.</summary>
@@ -33,13 +45,18 @@ internal enum EvictionReason
 /// <summary>Entries that left the store, for the log and the request statistics.</summary>
 internal readonly record struct Eviction(int Entries, long Tokens, long Bytes, EvictionReason Reason);
 
-/// <summary>The parked session states of one engine (docs/design-prefix-cache.md 5.2, 5.8): immutable snapshots in host
-/// memory, bounded by <see cref="BudgetBytes"/> and <see cref="PrefixCacheOptions.MaxEntries"/>. Not thread-safe: used
-/// under the engine gate (<see cref="Bytes"/> and <see cref="Count"/> may be read from any thread).</summary>
+/// <summary>The parked session states of one engine (docs/design-prefix-cache.md 5.2, 5.8) and the anchors captured on
+/// prefixes (docs/design-prefix-cache-tiers.md 4.3): immutable host copies bounded together by
+/// <see cref="BudgetBytes"/> (and the entries by <see cref="PrefixCacheOptions.MaxEntries"/>). Over the budget the
+/// lowest score goes first (<see cref="PrefixScore"/>, R10): entries the live state covers save nothing and go first,
+/// then by use count, recency, the prefill they save and their bytes. Not thread-safe: used under the engine gate
+/// (<see cref="Bytes"/> and <see cref="Count"/> may be read from any thread).</summary>
 internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 {
     private readonly List<PrefixEntry> _entries = new();
-    private readonly Queue<(ulong Hash, int Length)> _evicted = new();
+    private readonly Dictionary<UInt128, PrefixAnchor> _anchors = new();
+    private readonly Queue<(UInt128 Hash, int Length)> _evicted = new();
+    private readonly LinkedList<UInt128> _wanted = new();
     private long _nextId = 1;
     private long _clock;
     private long _bytes;
@@ -47,40 +64,69 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 
     public PrefixCacheOptions Options { get; } = options;
 
-    /// <summary>The most bytes the entries may hold (a ceiling, not a reservation). Lowering it does not evict;
-    /// <see cref="ShrinkTo"/> does.</summary>
+    /// <summary>The most bytes the entries and anchors may hold (a ceiling, not a reservation). Lowering it does not
+    /// evict; <see cref="ShrinkTo"/> does.</summary>
     public long BudgetBytes { get; set; } = budgetBytes;
 
+    /// <summary>Bytes of the entries and the anchors.</summary>
     public long Bytes => Interlocked.Read(ref _bytes);
 
     public int Count => Volatile.Read(ref _count);
 
     public IReadOnlyList<PrefixEntry> Entries => _entries;
 
+    /// <summary>The anchors held in RAM, by chain hash.</summary>
+    public IReadOnlyCollection<PrefixAnchor> Anchors => _anchors.Values;
+
+    /// <summary>Bytes of the anchors.</summary>
+    public long AnchorBytes { get; private set; }
+
+    /// <summary>The clock of the use statistics (tests inject one).</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>The chain the store's names are hashed with (the disk folder's when a disk tier is on).</summary>
+    public PrefixChain Chain { get; set; } = PrefixChain.Process;
+
+    /// <summary>The measured rates (the score's <c>saved</c>).</summary>
+    public Func<PrefixRates> Rates { get; set; } = () => PrefixRates.Default;
+
+    /// <summary>Called with an entry evicted by the budget before its memory is released (R12; the disk tier's trigger
+    /// T4); not for evictions under RAM pressure or by superseding.</summary>
+    public Action<PrefixEntry>? OnBudgetEviction { get; set; }
+
     /// <summary>Tokens compared to tell an evicted conversation's prompt (<see cref="WasEvicted"/>).</summary>
-    public const int EvictedPrefix = 256;
+    public const int EvictedPrefix = PrefixChain.BlockTokens;
 
     /// <summary>Evicted conversations remembered for <see cref="WasEvicted"/>.</summary>
     private const int EvictedKept = 16;
 
-    /// <summary>Whether <paramref name="snapshot"/> could be parked on its own (it fits the budget).</summary>
+    /// <summary>Wanted positions remembered (<see cref="Want"/>).</summary>
+    private const int WantedKept = 64;
+
+    private DateTimeOffset Now => Time.GetUtcNow();
+
+    /// <summary>Whether <paramref name="bytes"/> could be parked on its own (it fits the budget).</summary>
     public bool Fits(long bytes) => bytes <= BudgetBytes;
 
     /// <summary>Adds a parked state as the newest entry. First the entries it supersedes go (their tokens are a prefix
     /// of its tokens and it can resume where their conversation continues, <see cref="Supersedes"/>), then, while
-    /// over the budget or the entry count, the entries <paramref name="coveredByLive"/> says the live state holds,
-    /// then the least recently used. The new entry is never evicted by its own add, nor is
-    /// <paramref name="protect"/> (an entry about to be restored).</summary>
+    /// over the budget or the entry count, the lowest scores (<see cref="Trim"/>). The new entry is never evicted by its
+    /// own add, nor is <paramref name="protect"/> (an entry about to be restored).</summary>
     public PrefixEntry Add(SessionSnapshot snapshot, Func<SessionSnapshot, bool>? coveredByLive, List<Eviction> evicted,
         PrefixEntry? protect = null)
     {
         snapshot.Identity ??= Identity;
-        var entry = new PrefixEntry(_nextId++, snapshot) { LastUsed = ++_clock };
+        snapshot.Chain = Chain;
+        var entry = new PrefixEntry(_nextId++, snapshot, Now) { LastUsed = ++_clock };
         RemoveWhere(e => e != protect && Supersedes(snapshot, e.Snapshot, Options.ContinuationSlack),
             EvictionReason.Superseded, evicted);
         _entries.Add(entry);
-        _bytes += snapshot.Bytes;
+        Interlocked.Add(ref _bytes, snapshot.Bytes);
         _count = _entries.Count;
+        foreach (PrefixAnchor a in snapshot.Anchors)
+        {
+            AddAnchor(a);
+        }
         Trim(BudgetBytes, Options.MaxEntries, entry, protect, coveredByLive, EvictionReason.OverBudget, evicted);
         return entry;
     }
@@ -90,8 +136,12 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     {
         entry.LastUsed = ++_clock;
         entry.Restores++;
-        entry.LastUsedTime = DateTimeOffset.UtcNow;
+        entry.Uses = PrefixScore.Use(entry.Uses, Now, PrefixScore.RamHalfLife);
     }
+
+    /// <summary>Records a use of <paramref name="entry"/> without a restore: a request reused the live state it covers
+    /// (R3).</summary>
+    public void Use(PrefixEntry entry) => entry.Uses = PrefixScore.Use(entry.Uses, Now, PrefixScore.RamHalfLife);
 
     /// <summary>What every entry of this store can only be restored into (null in tests): parked states are stamped
     /// with it.</summary>
@@ -101,37 +151,141 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     {
         if (_entries.Remove(entry))
         {
-            _bytes -= entry.Snapshot.Bytes;
+            Interlocked.Add(ref _bytes, -entry.Snapshot.Bytes);
             _count = _entries.Count;
         }
     }
 
-    /// <summary>Evicts entries until they hold at most <paramref name="bytes"/>: covered ones first, then the least
-    /// recently used, keeping <paramref name="keep"/> (null: none). Returns the bytes freed.</summary>
+    // ------------------------------------------------------------------ anchors
+
+    /// <summary>Holds <paramref name="anchor"/> in the anchor set (a second anchor of the same hash is not added: the
+    /// held one is returned).</summary>
+    public PrefixAnchor AddAnchor(PrefixAnchor anchor)
+    {
+        if (_anchors.TryGetValue(anchor.Hash, out PrefixAnchor? held))
+        {
+            if (held.IsAlive)
+            {
+                return held;
+            }
+            _anchors.Remove(held.Hash);
+        }
+        if (!anchor.IsAlive)
+        {
+            return anchor;
+        }
+        if (anchor.Uses == default)
+        {
+            anchor.Uses = UseCount.First(Now);
+        }
+        _anchors[anchor.Hash] = anchor;
+        AnchorBytes += anchor.Bytes;
+        Interlocked.Add(ref _bytes, anchor.Bytes);
+        return anchor;
+    }
+
+    /// <summary>The live anchor held under <paramref name="hash"/>, or null.</summary>
+    public PrefixAnchor? FindAnchor(UInt128 hash) =>
+        _anchors.TryGetValue(hash, out PrefixAnchor? a) && a.IsAlive ? a : null;
+
+    /// <summary>Records a resume at <paramref name="anchor"/>.</summary>
+    public void UseAnchor(PrefixAnchor anchor) => anchor.Uses = PrefixScore.Use(anchor.Uses, Now, PrefixScore.RamHalfLife);
+
+    /// <summary>Releases <paramref name="anchor"/> and drops it from the set.</summary>
+    public void DropAnchor(PrefixAnchor anchor)
+    {
+        if (_anchors.TryGetValue(anchor.Hash, out PrefixAnchor? held) && ReferenceEquals(held, anchor))
+        {
+            _anchors.Remove(anchor.Hash);
+            AnchorBytes -= anchor.Bytes;
+            Interlocked.Add(ref _bytes, -anchor.Bytes);
+        }
+        anchor.Release();
+    }
+
+    private readonly Dictionary<PrefixAnchor, int> _live = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>A live conversation holds <paramref name="anchor"/> (each session keeps its own list; the store only
+    /// needs to know that it is in use).</summary>
+    public void HoldLive(PrefixAnchor anchor) => _live[anchor] = _live.GetValueOrDefault(anchor) + 1;
+
+    /// <summary>A live conversation no longer holds <paramref name="anchor"/>.</summary>
+    public void ReleaseLive(PrefixAnchor anchor)
+    {
+        if (_live.TryGetValue(anchor, out int n))
+        {
+            if (n <= 1)
+            {
+                _live.Remove(anchor);
+            }
+            else
+            {
+                _live[anchor] = n - 1;
+            }
+        }
+    }
+
+    /// <summary>Whether a live conversation holds <paramref name="anchor"/>.</summary>
+    public bool IsLive(PrefixAnchor anchor) => _live.ContainsKey(anchor);
+
+    /// <summary>Remembers that a lookup found KV up to the prefix named <paramref name="hash"/> but no anchor near it:
+    /// the next prefill that passes through it takes one (<see cref="AnchorKind.Wanted"/>).</summary>
+    public void Want(UInt128 hash)
+    {
+        if (_wanted.Contains(hash))
+        {
+            return;
+        }
+        _wanted.AddLast(hash);
+        while (_wanted.Count > WantedKept)
+        {
+            _wanted.RemoveFirst();
+        }
+    }
+
+    /// <summary>Whether <paramref name="hash"/> is a wanted position.</summary>
+    public bool IsWanted(UInt128 hash) => _wanted.Contains(hash);
+
+    /// <summary>Forgets a wanted position (an anchor was taken there).</summary>
+    public void Unwant(UInt128 hash) => _wanted.Remove(hash);
+
+    // ------------------------------------------------------------------ eviction
+
+    /// <summary>Evicts entries and anchors until they hold at most <paramref name="bytes"/>, the lowest score first,
+    /// keeping <paramref name="keep"/> (null: none). Returns the bytes freed.</summary>
     public long ShrinkTo(long bytes, PrefixEntry? keep, EvictionReason reason, List<Eviction> evicted,
         Func<SessionSnapshot, bool>? coveredByLive = null)
     {
-        long before = _bytes;
+        long before = Bytes;
         Trim(bytes, Options.MaxEntries, keep, null, coveredByLive, reason, evicted);
-        return before - _bytes;
+        return before - Bytes;
     }
 
     /// <summary>The newest entry (the most recently parked or restored), or null.</summary>
     public PrefixEntry? Newest => _entries.Count == 0 ? null : _entries.MaxBy(e => e.LastUsed);
 
-    /// <summary>Drops every entry.</summary>
-    public void Clear(EvictionReason reason, List<Eviction> evicted) => RemoveWhere(_ => true, reason, evicted);
+    /// <summary>Drops every entry and anchor.</summary>
+    public void Clear(EvictionReason reason, List<Eviction> evicted)
+    {
+        RemoveWhere(_ => true, reason, evicted);
+        foreach (PrefixAnchor a in _anchors.Values.ToList())
+        {
+            DropAnchor(a);
+        }
+    }
 
-    /// <summary>Whether a conversation evicted from the store started with the first <see cref="EvictedPrefix"/>
-    /// tokens of <paramref name="prompt"/> (so the request lost a prefix it would have matched); its length, else 0.</summary>
-    public int WasEvicted(IReadOnlyList<int> prompt)
+    /// <summary>Whether a conversation evicted from the store had the same first block as <paramref name="prompt"/>
+    /// (named by the chain hash at <see cref="EvictedPrefix"/>, R11), so the request lost a prefix it would have
+    /// matched; its length, else 0.</summary>
+    public int WasEvicted(IReadOnlyList<int> prompt, Func<int, ulong>? mediaKey = null)
     {
         if (prompt.Count < EvictedPrefix || _evicted.Count == 0)
         {
             return 0;
         }
-        ulong hash = Hash(prompt);
-        foreach ((ulong h, int length) in _evicted)
+        int[] head = prompt.Take(EvictedPrefix).ToArray();
+        UInt128 hash = Chain.At(head, mediaKey, [EvictedPrefix])[0];
+        foreach ((UInt128 h, int length) in _evicted)
         {
             if (h == hash)
             {
@@ -162,16 +316,85 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         return newer.SettledLength(older.Length) >= need;
     }
 
+    /// <summary>Seconds the RAM tier saves by holding <paramref name="e"/>: its prefill (or, when the disk holds it,
+    /// the disk read) minus the upload; nearly 0 for an entry the live state covers.</summary>
+    private static double Saved(PrefixEntry e, bool covered, PrefixRates r)
+    {
+        if (covered)
+        {
+            return 1e-9;
+        }
+        SessionSnapshot s = e.Snapshot;
+        double without = e.OnDisk && r.DiskBytesPerSecond is { } disk
+            ? PrefixScore.Transfer(s.Bytes, Math.Min(disk, r.UploadBytesPerSecond), r.DiskLatencySeconds)
+            : PrefixScore.Prefill(s.SettledLength(s.Length), r.PrefillTokensPerSecond);
+        // Never below a small positive figure, and above any covered entry's.
+        return Math.Max(1e-6, without - PrefixScore.Transfer(s.Bytes, r.UploadBytesPerSecond));
+    }
+
+    /// <summary>Seconds the RAM tier saves by holding anchor <paramref name="a"/>: the prefill from the previous resume
+    /// point (at most a grid step) or, when the disk holds it, the disk read; minus the upload.</summary>
+    private static double Saved(PrefixAnchor a, PrefixRates r)
+    {
+        double without = a.OnDisk && r.DiskBytesPerSecond is { } disk
+            ? PrefixScore.Transfer(a.Bytes, Math.Min(disk, r.UploadBytesPerSecond), r.DiskLatencySeconds)
+            : PrefixScore.Prefill(Math.Min(a.Position, PrefixAnchor.GridTokens), r.PrefillTokensPerSecond);
+        return Math.Max(1e-6, without - PrefixScore.Transfer(a.Bytes, r.UploadBytesPerSecond));
+    }
+
+    /// <summary>Whether some entry or live conversation can use <paramref name="a"/> (its KV rows are there), or the
+    /// disk holds it.</summary>
+    private bool Reachable(PrefixAnchor a) =>
+        a.OnDisk || _live.ContainsKey(a) || _entries.Any(e => e.Snapshot.Anchors.Contains(a));
+
     private void Trim(long bytes, int maxEntries, PrefixEntry? keep, PrefixEntry? keep2,
         Func<SessionSnapshot, bool>? covered, EvictionReason reason, List<Eviction> evicted)
     {
-        while ((_bytes > bytes || _entries.Count > maxEntries) && _entries.Any(e => e != keep && e != keep2))
+        DropUnreachableAnchors();
+        if (Bytes <= bytes && _entries.Count <= maxEntries)
         {
-            PrefixEntry victim = _entries.Where(e => e != keep && e != keep2)
-                .OrderByDescending(e => covered?.Invoke(e.Snapshot) == true)
-                .ThenBy(e => e.LastUsed)
-                .First();
-            Evict(victim, reason, evicted);
+            return;
+        }
+        PrefixRates rates = Rates();
+        DateTimeOffset now = Now;
+        var entries = _entries.ToList();
+        var anchors = _anchors.Values.ToList();
+        var views = new List<ScoreView>(entries.Count + anchors.Count);
+        foreach (PrefixEntry e in entries)
+        {
+            views.Add(new ScoreView(e.Uses, Saved(e, covered?.Invoke(e.Snapshot) == true, rates), e.Snapshot.Bytes,
+                Pinned: e == keep || e == keep2));
+        }
+        foreach (PrefixAnchor a in anchors)
+        {
+            // The anchors of a pinned entry stay with it.
+            bool pinned = (keep?.Snapshot.Anchors.Contains(a) ?? false) || (keep2?.Snapshot.Anchors.Contains(a) ?? false);
+            views.Add(new ScoreView(a.Uses, Saved(a, rates), a.Bytes, Pinned: pinned));
+        }
+        foreach (int i in PrefixScore.EvictionOrder(views, now, PrefixScore.RamHalfLife))
+        {
+            if (Bytes <= bytes && _entries.Count <= maxEntries)
+            {
+                break;
+            }
+            if (i < entries.Count)
+            {
+                Evict(entries[i], reason, evicted);
+            }
+            else if (Bytes > bytes)
+            {
+                DropAnchor(anchors[i - entries.Count]);
+            }
+        }
+        DropUnreachableAnchors();
+    }
+
+    /// <summary>Drops the anchors nothing can use any more (no entry, live conversation or disk holds their KV).</summary>
+    public void DropUnreachableAnchors()
+    {
+        foreach (PrefixAnchor a in _anchors.Values.Where(a => !Reachable(a)).ToList())
+        {
+            DropAnchor(a);
         }
     }
 
@@ -185,25 +408,21 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 
     private void Evict(PrefixEntry e, EvictionReason reason, List<Eviction> evicted)
     {
+        if (reason == EvictionReason.OverBudget)
+        {
+            OnBudgetEviction?.Invoke(e);
+        }
         Remove(e);
         evicted.Add(new Eviction(1, e.Snapshot.Length, e.Snapshot.Bytes, reason));
         if (reason != EvictionReason.Superseded && e.Snapshot.Length >= EvictedPrefix)
         {
-            _evicted.Enqueue((Hash(e.Snapshot.Main.Log), e.Snapshot.Length));
+            UInt128 hash = Chain.At(e.Snapshot.Tokens[..EvictedPrefix],
+                e.Snapshot.Main.Keys is null ? null : e.Snapshot.MediaKey, [EvictedPrefix])[0];
+            _evicted.Enqueue((hash, e.Snapshot.Length));
             while (_evicted.Count > EvictedKept)
             {
                 _evicted.Dequeue();
             }
         }
-    }
-
-    private static ulong Hash(IReadOnlyList<int> tokens)
-    {
-        ulong h = 14695981039346656037UL; // FNV-1a over the first EvictedPrefix tokens
-        for (int i = 0; i < EvictedPrefix; i++)
-        {
-            h = (h ^ (uint)tokens[i]) * 1099511628211UL;
-        }
-        return h;
     }
 }
