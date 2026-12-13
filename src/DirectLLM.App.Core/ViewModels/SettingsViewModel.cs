@@ -8,6 +8,7 @@ using DirectLLM.App.Storage;
 using DirectLLM.Hosting;
 using DirectLLM.Models;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.PrefixCache;
 
 namespace DirectLLM.App.ViewModels;
 
@@ -22,14 +23,18 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly ISecrets _secrets;
     private readonly IDialogs _dialogs;
     private readonly IStartupRegistration _startup;
+    private readonly IPrefixDiskFolders _disk;
 
-    public SettingsViewModel(ShellViewModel shell, ServerViewModel server, ISecrets secrets, IDialogs dialogs, IStartupRegistration startup)
+    /// <param name="disk">The prefix cache's disk folders; null: <see cref="PrefixDiskFolders"/> with no engine.</param>
+    public SettingsViewModel(ShellViewModel shell, ServerViewModel server, ISecrets secrets, IDialogs dialogs, IStartupRegistration startup,
+        IPrefixDiskFolders? disk = null)
     {
         _shell = shell;
         Server = server;
         _secrets = secrets;
         _dialogs = dialogs;
         _startup = startup;
+        _disk = disk ?? new PrefixDiskFolders(() => null);
         Reset();
     }
 
@@ -60,6 +65,308 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>The prefix cache's RAM: auto, off or a size (<see cref="LoadSettings.PrefixCache"/>).</summary>
     [ObservableProperty]
     public partial string PrefixCache { get; set; } = "auto";
+
+    // Conversation cache on disk (docs/design-prefix-cache-tiers.md 9, 12, 13).
+
+    internal const int DiskModeOff = 0, DiskModeHeads = 1, DiskModeConversations = 2;
+
+    /// <summary>The choices of "Keep on disk": off, system prompts and tools only, conversations too.</summary>
+    public IReadOnlyList<string> DiskModes { get; } =
+        [Loc.Get("Settings_DiskOff"), Loc.Get("Settings_DiskHeads"), Loc.Get("Settings_DiskConversations")];
+
+    /// <summary>The index in <see cref="DiskModes"/>: off is <see cref="LoadSettings.PrefixCacheDisk"/> "off", the others
+    /// are <see cref="LoadSettings.PrefixCacheDiskScope"/> "heads" and "conversations".</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDiskOn))]
+    public partial int DiskModeIndex { get; set; } = DiskModeConversations;
+
+    public bool IsDiskOn => DiskModeIndex != DiskModeOff;
+
+    /// <summary>The disk tier's size: auto or a size (<see cref="LoadSettings.PrefixCacheDisk"/>).</summary>
+    [ObservableProperty]
+    public partial string PrefixCacheDisk { get; set; } = "auto";
+
+    /// <summary>The disk tier's folder; empty for the default (<see cref="LoadSettings.PrefixCacheDir"/>).</summary>
+    [ObservableProperty]
+    public partial string PrefixCacheDir { get; set; } = "";
+
+    /// <summary>The folder an empty <see cref="PrefixCacheDir"/> means, shown as its placeholder.</summary>
+    public string DefaultPrefixCacheDir => _disk.Resolve(null);
+
+    /// <summary>"1.2 GiB of 16.0 GiB in use": the folder's size and the budget.</summary>
+    [ObservableProperty]
+    public partial string DiskUseText { get; private set; } = "";
+
+    /// <summary>"Read speed: 3.1 GB/s (SSD)", or not measured.</summary>
+    [ObservableProperty]
+    public partial string DiskSpeedText { get; private set; } = "";
+
+    /// <summary>"Restoring a 20K-token prompt here takes about 0.3 s", or empty before a measurement.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDiskEstimate))]
+    public partial string DiskEstimateText { get; private set; } = "";
+
+    public bool HasDiskEstimate => DiskEstimateText.Length > 0;
+
+    /// <summary>The folder is on a hard disk: an SSD is recommended.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDiskWarning))]
+    public partial string DiskWarning { get; private set; } = "";
+
+    public bool HasDiskWarning => DiskWarning.Length > 0;
+
+    /// <summary>The folder is outside the user's profile: no special protection.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDiskOutsideProfile))]
+    public partial string DiskOutsideProfileText { get; private set; } = "";
+
+    public bool HasDiskOutsideProfile => DiskOutsideProfileText.Length > 0;
+
+    /// <summary>The bytes of cached prompts in the folder (what Clear frees).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DiskClearText), nameof(CanClearDisk))]
+    [NotifyCanExecuteChangedFor(nameof(ClearPrefixDiskCommand))]
+    public partial long DiskBytes { get; private set; }
+
+    /// <summary>"Clear (1.2 GiB)".</summary>
+    public string DiskClearText => Loc.Format("Settings_DiskClear", Models.Format.Bytes(DiskBytes));
+
+    public bool CanClearDisk => DiskBytes > 0 && !IsDiskBusy;
+
+    /// <summary>Measuring or clearing the folder.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanClearDisk), nameof(CanMeasureDisk))]
+    [NotifyCanExecuteChangedFor(nameof(ClearPrefixDiskCommand), nameof(MeasurePrefixDiskCommand))]
+    public partial bool IsDiskBusy { get; private set; }
+
+    public bool CanMeasureDisk => !IsDiskBusy;
+
+    /// <summary>The tokens of the prompt the restore estimate is for.</summary>
+    internal const int EstimateTokens = 20480;
+
+    /// <summary>A restore's bytes per token when no model is loaded (Qwen3.5-9B).</summary>
+    internal const long EstimateBytesPerToken = 36L << 10;
+
+    /// <summary>Measured read speeds by resolved folder (bytes per second).</summary>
+    private readonly Dictionary<string, double> _diskSpeeds = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The look at the folder the page started last (when it opened or saved).</summary>
+    internal Task DiskRefresh { get; private set; } = Task.CompletedTask;
+
+    private bool? _diskHard;
+    private int _diskGeneration;
+
+    /// <summary>The folder the cache uses for <paramref name="dir"/>; the text itself when it is not a valid path.</summary>
+    private string ResolveDisk(string? dir)
+    {
+        try
+        {
+            return _disk.Resolve(dir);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return dir ?? "";
+        }
+    }
+
+    /// <summary>The folder field as the cache would use it.</summary>
+    private string? DiskDirectory => PrefixCacheDir.Trim().Length == 0 ? null : PrefixCacheDir.Trim();
+
+    /// <summary>Picks the folder; saved with Save. Its read speed is measured (the volume's cached rate when there is
+    /// one).</summary>
+    [RelayCommand]
+    private async Task BrowsePrefixCacheDirAsync()
+    {
+        if (await _dialogs.PickFolderAsync() is not { } folder)
+        {
+            return;
+        }
+        PrefixCacheDir = folder;
+        await RefreshDiskAsync();
+        await MeasureDiskAsync(useCache: true);
+    }
+
+    /// <summary>Measures the folder's volume again.</summary>
+    [RelayCommand(CanExecute = nameof(CanMeasureDisk))]
+    private Task MeasurePrefixDiskAsync() => MeasureDiskAsync(useCache: false);
+
+    private async Task MeasureDiskAsync(bool useCache)
+    {
+        if (IsDiskBusy)
+        {
+            return;
+        }
+        string? dir = DiskDirectory;
+        string resolved = ResolveDisk(dir);
+        IsDiskBusy = true;
+        DiskSpeedText = Loc.Get("Settings_DiskMeasuring");
+        try
+        {
+            double speed = await Task.Run(() => _disk.MeasureReadSpeed(dir, useCache));
+            if (speed > 0)
+            {
+                _diskSpeeds[resolved] = speed;
+            }
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Error = Loc.Format("Settings_DiskMeasureFailed", e.Message);
+        }
+        finally
+        {
+            IsDiskBusy = false;
+        }
+        ShowDiskSpeed();
+    }
+
+    /// <summary>Deletes the cached prompts in the folder, after asking.</summary>
+    [RelayCommand(CanExecute = nameof(CanClearDisk))]
+    private async Task ClearPrefixDiskAsync()
+    {
+        string? dir = DiskDirectory;
+        string resolved = ResolveDisk(dir);
+        if (IsDiskBusy || !await _dialogs.ConfirmAsync(Loc.Get("Settings_DiskClearTitle"),
+                Loc.Format("Settings_DiskClearMessage", Models.Format.Bytes(DiskBytes), resolved), Loc.Get("Settings_DiskClearButton")))
+        {
+            return;
+        }
+        IsDiskBusy = true;
+        try
+        {
+            long freed = await Task.Run(() => _disk.Clear(dir));
+            Error = null;
+            Message = Loc.Format("Settings_DiskCleared", Models.Format.Bytes(freed));
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Error = Loc.Format("Settings_DiskClearFailed", e.Message);
+        }
+        finally
+        {
+            IsDiskBusy = false;
+        }
+        await RefreshDiskAsync();
+    }
+
+    /// <summary>Reads what the folder of <see cref="PrefixCacheDir"/> holds, its volume's kind and the engine's disk
+    /// tier, off the UI thread, and shows them.</summary>
+    public async Task RefreshDiskAsync()
+    {
+        int generation = ++_diskGeneration;
+        string? dir = DiskDirectory;
+        string resolved = ResolveDisk(dir);
+        string size = PrefixCacheDisk;
+        (PrefixDiskFolder? folder, PrefixDiskStatus? engine, long autoBudget) = await Task.Run(() =>
+        {
+            PrefixDiskFolder? f = null;
+            long auto = 0;
+            try
+            {
+                f = _disk.Stat(dir);
+                auto = _disk.AutoBudget(dir);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+            }
+            return (f, _disk.EngineStatus, auto);
+        });
+        if (generation != _diskGeneration)
+        {
+            return;
+        }
+        PrefixDiskStatus? same = engine is not null && SamePath(engine.Path, resolved) ? engine : null;
+        if (same?.ReadBytesPerSecond is > 0 and double rate && !_diskSpeeds.ContainsKey(resolved))
+        {
+            _diskSpeeds[resolved] = rate;
+        }
+        long bytes = folder?.Bytes ?? same?.Bytes ?? 0;
+        long budget = same is { BudgetBytes: > 0 } ? same.BudgetBytes
+            : ParseDiskSize(size) is { } b ? b
+            : autoBudget;
+        DiskBytes = bytes;
+        DiskUseText = budget > 0
+            ? Loc.Format("Settings_DiskUseOf", Models.Format.Bytes(bytes), Models.Format.Bytes(budget))
+            : Loc.Format("Settings_DiskUse", Models.Format.Bytes(bytes));
+        _diskHard = folder?.HardDisk;
+        DiskWarning = _diskHard == true
+            ? Loc.Get("Settings_DiskHardDisk") + (dir is null ? " " + Loc.Get("Settings_DiskHardDiskDefault") : "")
+            : "";
+        DiskOutsideProfileText = IsInside(resolved, _disk.UserProfile) ? "" : Loc.Get("Settings_DiskOutsideProfile");
+        ShowDiskSpeed();
+    }
+
+    /// <summary>Shows the read speed of the folder and the restore estimate it gives.</summary>
+    private void ShowDiskSpeed()
+    {
+        if (!_diskSpeeds.TryGetValue(ResolveDisk(DiskDirectory), out double speed))
+        {
+            DiskSpeedText = Loc.Get("Settings_DiskSpeedNone");
+            DiskEstimateText = "";
+            return;
+        }
+        string rate = Rate(speed);
+        DiskSpeedText = _diskHard switch
+        {
+            true => Loc.Format("Settings_DiskSpeed", rate, Loc.Get("Settings_DiskKindHdd")),
+            false => Loc.Format("Settings_DiskSpeed", rate, Loc.Get("Settings_DiskKindSsd")),
+            null => Loc.Format("Settings_DiskSpeedPlain", rate),
+        };
+        long bytes = _disk.RestoreBytes(EstimateTokens) ?? EstimateTokens * EstimateBytesPerToken;
+        double seconds = PrefixDiskCache.RestoreSeconds(bytes, speed);
+        DiskEstimateText = Loc.Format("Settings_DiskRestoreEstimate",
+            seconds.ToString(seconds >= 10 ? "F0" : "F1", CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>"3.1 GB/s", "142 MB/s": decimal units, as drives are rated.</summary>
+    internal static string Rate(double bytesPerSecond) => bytesPerSecond >= 1e9
+        ? (bytesPerSecond / 1e9).ToString("F1", CultureInfo.InvariantCulture) + " GB/s"
+        : (bytesPerSecond / 1e6).ToString("F0", CultureInfo.InvariantCulture) + " MB/s";
+
+    /// <summary>A disk size above 0, or null for auto, off or text that does not parse.</summary>
+    private static long? ParseDiskSize(string s)
+    {
+        try
+        {
+            return LoadSettings.ParsePrefixCache(s) is > 0 and long b ? b : null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static string Full(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    private static bool SamePath(string a, string b)
+    {
+        try
+        {
+            return string.Equals(Full(a), Full(b), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether <paramref name="path"/> is <paramref name="folder"/> or inside it.</summary>
+    internal static bool IsInside(string path, string folder)
+    {
+        if (folder.Length == 0)
+        {
+            return true;
+        }
+        try
+        {
+            string p = Full(path), f = Full(folder);
+            return string.Equals(p, f, StringComparison.OrdinalIgnoreCase) ||
+                   p.StartsWith(f + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return true;
+        }
+    }
 
     /// <summary>auto, on or off (<see cref="SpeculativeModes"/>).</summary>
     [ObservableProperty]
@@ -274,6 +581,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         CanReload = false;
         StartupNote = _startup.Note;
         LoadStartupAsync().Forget("reading the startup task");
+        DiskRefresh = RefreshDiskAsync();
+        DiskRefresh.Forget("reading the prefix cache's folder");
     }
 
     private async Task LoadStartupAsync()
@@ -316,6 +625,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         _shell.Save();
         IdleMinutes = idle.ToString(CultureInfo.InvariantCulture);
         ShowLoad(load);
+        DiskRefresh = RefreshDiskAsync();
+        DiskRefresh.Forget("reading the prefix cache's folder");
         bool loaded = _shell.IsLoaded;
         CanReload = modelChanged && loaded;
         Message = modelChanged && loaded ? Loc.Get("Settings_SavedLoaded")
@@ -332,6 +643,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         VramLimit = load.VramLimit ?? "";
         RamLimit = load.RamLimit ?? "";
         PrefixCache = load.PrefixCache ?? "auto";
+        bool diskOff = load.PrefixCacheDisk?.Trim().ToLowerInvariant() is "off" or "0";
+        DiskModeIndex = diskOff ? DiskModeOff
+            : load.PrefixCacheDiskScope?.Trim().ToLowerInvariant() == "heads" ? DiskModeHeads : DiskModeConversations;
+        PrefixCacheDisk = diskOff ? "auto" : load.PrefixCacheDisk ?? "auto";
+        PrefixCacheDir = load.PrefixCacheDir ?? "";
         Speculative = load.Speculative ?? "auto";
         DebugKeys = string.Join(", ", load.Debug);
         LoraPath = load.Lora.FirstOrDefault()?.Path ?? "";
@@ -368,6 +684,9 @@ public sealed partial class SettingsViewModel : ObservableObject
             VramLimit = Text(VramLimit),
             RamLimit = Text(RamLimit),
             PrefixCache = Text(PrefixCache),
+            PrefixCacheDisk = DiskModeIndex == DiskModeOff ? "off" : Text(PrefixCacheDisk),
+            PrefixCacheDiskScope = DiskModeIndex == DiskModeHeads ? "heads" : null,
+            PrefixCacheDir = Text(PrefixCacheDir),
             Speculative = (Text(Speculative) ?? "auto").ToLowerInvariant(),
             Debug = Runtime.DebugKeys.Split(DebugKeys).ToArray(),
             Lora = Text(LoraPath) is { } lora
@@ -383,6 +702,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 nameof(LoadSettings.VramLimit) => Loc.Get("Settings_ErrorVramLimit"),
                 nameof(LoadSettings.RamLimit) => Loc.Get("Settings_ErrorRamLimit"),
                 nameof(LoadSettings.PrefixCache) => Loc.Get("Settings_ErrorPrefixCache"),
+                nameof(LoadSettings.PrefixCacheDisk) => Loc.Get("Settings_ErrorPrefixCacheDisk"),
                 nameof(LoadSettings.Speculative) => Loc.Get("Settings_ErrorSpeculative"),
                 nameof(LoadSettings.Debug) => Loc.Format("Settings_ErrorDebugKeys", e.Message),
                 nameof(LoadSettings.Lora) => Loc.Format("Settings_ErrorLora", e.Message),
@@ -397,6 +717,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             RamLimit = LoadSettings.NormalizeSize(load.RamLimit),
             // auto is the default: stored as no value, so an untouched field does not count as a change.
             PrefixCache = LoadSettings.NormalizePrefixCache(load.PrefixCache) is var pc && pc == "auto" ? null : pc,
+            PrefixCacheDisk = LoadSettings.NormalizePrefixCache(load.PrefixCacheDisk) is var pd && pd == "auto" ? null : pd,
         };
     }
 

@@ -54,7 +54,7 @@ public sealed class AppServices : IAsyncDisposable
         };
         Agents.NavigateRequested += page => Shell.Page = page;
         Dashboard.EndpointChanged = Agents.OfferUpdateAllAsync;
-        Settings = new SettingsViewModel(Shell, ServerView, Secrets, Dialogs, Startup) { RemoveAgentConfigs = Agents.RevertAllAsync };
+        Settings = new SettingsViewModel(Shell, ServerView, Secrets, Dialogs, Startup, new PrefixDiskFolders(() => Host.Current?.Engine)) { RemoveAgentConfigs = Agents.RevertAllAsync };
         Settings.FoldersChanged += () => Landing.RefreshAsync().Forget("surveying the models");
         Landing.FoldersChanged += Settings.Reset;
         Tray = new TrayViewModel(Shell, ServerView, Startup) { Agents = Agents };

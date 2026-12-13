@@ -1216,6 +1216,9 @@
   <data name="Requests_PromptCached" xml:space="preserve">
     <value>提示 {0}（快取 {1}）</value>
   </data>
+  <data name="Requests_PromptRestoredDisk" xml:space="preserve">
+    <value>提示 {0}（從磁碟還原 {1}）</value>
+  </data>
   <data name="Requests_Reading" xml:space="preserve">
     <value>讀取中</value>
   </data>
@@ -1456,6 +1459,105 @@
   <data name="Settings_DeviceLabel.Text" xml:space="preserve">
     <value>裝置</value>
   </data>
+  <data name="Settings_DiskBrowse.Content" xml:space="preserve">
+    <value>瀏覽…</value>
+  </data>
+  <data name="Settings_DiskClear" xml:space="preserve">
+    <value>清除（{0}）</value>
+  </data>
+  <data name="Settings_DiskClearButton" xml:space="preserve">
+    <value>清除</value>
+  </data>
+  <data name="Settings_DiskClearFailed" xml:space="preserve">
+    <value>無法清除該資料夾：{0}</value>
+  </data>
+  <data name="Settings_DiskClearMessage" xml:space="preserve">
+    <value>將刪除 {1} 中 {0} 的快取提示。對話下次將從頭讀取。</value>
+  </data>
+  <data name="Settings_DiskClearTitle" xml:space="preserve">
+    <value>清除磁碟上的對話快取？</value>
+  </data>
+  <data name="Settings_DiskCleared" xml:space="preserve">
+    <value>已從磁碟上的對話快取中清除 {0}。</value>
+  </data>
+  <data name="Settings_DiskConversations" xml:space="preserve">
+    <value>包括對話</value>
+  </data>
+  <data name="Settings_DiskFolderBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>對話快取資料夾</value>
+  </data>
+  <data name="Settings_DiskFolderLabel.Text" xml:space="preserve">
+    <value>資料夾</value>
+  </data>
+  <data name="Settings_DiskHardDisk" xml:space="preserve">
+    <value>該資料夾位於傳統硬碟上，還原較慢：建議使用 SSD。</value>
+  </data>
+  <data name="Settings_DiskHardDiskDefault" xml:space="preserve">
+    <value>預設資料夾位於傳統硬碟時，磁碟快取保持關閉；如仍要使用，請在此選擇資料夾。</value>
+  </data>
+  <data name="Settings_DiskHeads" xml:space="preserve">
+    <value>僅系統提示和工具</value>
+  </data>
+  <data name="Settings_DiskKindHdd" xml:space="preserve">
+    <value>傳統硬碟</value>
+  </data>
+  <data name="Settings_DiskKindSsd" xml:space="preserve">
+    <value>SSD</value>
+  </data>
+  <data name="Settings_DiskMeasure.Content" xml:space="preserve">
+    <value>測量</value>
+  </data>
+  <data name="Settings_DiskMeasureFailed" xml:space="preserve">
+    <value>無法測量該資料夾：{0}</value>
+  </data>
+  <data name="Settings_DiskMeasuring" xml:space="preserve">
+    <value>正在測量讀取速度…</value>
+  </data>
+  <data name="Settings_DiskModeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>將對話快取保存到磁碟</value>
+  </data>
+  <data name="Settings_DiskModeHint.Text" xml:space="preserve">
+    <value>快取的提示也保存到磁碟，重新載入或重新啟動後仍可使用</value>
+  </data>
+  <data name="Settings_DiskModeLabel.Text" xml:space="preserve">
+    <value>保存到磁碟</value>
+  </data>
+  <data name="Settings_DiskNote.Text" xml:space="preserve">
+    <value>該資料夾保存您快取的提示。它們未加密，擁有這些檔案和模型的人可以從中還原出提示，因此請像對待您的對話檔案一樣對待該資料夾。cache_prompt 為 false 的請求從不寫入。</value>
+  </data>
+  <data name="Settings_DiskOff" xml:space="preserve">
+    <value>關閉</value>
+  </data>
+  <data name="Settings_DiskOutsideProfile" xml:space="preserve">
+    <value>該資料夾不在您的使用者設定檔中，因此不會受到針對本機其他使用者的特殊保護。</value>
+  </data>
+  <data name="Settings_DiskRestoreEstimate" xml:space="preserve">
+    <value>從這裡還原 20K token 的提示約需 {0} 秒</value>
+  </data>
+  <data name="Settings_DiskSizeBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_DiskSizeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>磁碟上的對話快取大小</value>
+  </data>
+  <data name="Settings_DiskSizeLabel.Text" xml:space="preserve">
+    <value>磁碟大小</value>
+  </data>
+  <data name="Settings_DiskSpeed" xml:space="preserve">
+    <value>讀取速度：{0}（{1}）</value>
+  </data>
+  <data name="Settings_DiskSpeedNone" xml:space="preserve">
+    <value>讀取速度：尚未測量</value>
+  </data>
+  <data name="Settings_DiskSpeedPlain" xml:space="preserve">
+    <value>讀取速度：{0}</value>
+  </data>
+  <data name="Settings_DiskUse" xml:space="preserve">
+    <value>已用 {0}</value>
+  </data>
+  <data name="Settings_DiskUseOf" xml:space="preserve">
+    <value>已用 {0}，共 {1}</value>
+  </data>
   <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
     <value>變更…</value>
   </data>
@@ -1497,6 +1599,9 @@
   </data>
   <data name="Settings_ErrorPrefixCache" xml:space="preserve">
     <value>對話快取：auto、off，或 4G 這樣的大小。</value>
+  </data>
+  <data name="Settings_ErrorPrefixCacheDisk" xml:space="preserve">
+    <value>磁碟大小：auto、off，或 16G 這樣的大小。</value>
   </data>
   <data name="Settings_ErrorRamLimit" xml:space="preserve">
     <value>RAM 上限：留空表示不限制，或輸入大小，例如 16G。</value>

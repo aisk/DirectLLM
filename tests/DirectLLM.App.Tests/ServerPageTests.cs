@@ -315,7 +315,8 @@ public class ServerPageTests
     {
         var log = new RequestLog(new ManualClock(T0));
         IRequestObserver o = log;
-        (int Reused, PrefixSource Source, int Lost)[] cases = [(17_934, PrefixSource.Live, 0), (17_934, PrefixSource.Restored, 0), (0, PrefixSource.None, 17_200)];
+        (int Reused, PrefixSource Source, int Lost)[] cases = [(17_934, PrefixSource.Live, 0), (17_934, PrefixSource.Restored, 0), (17_934, PrefixSource.Disk, 0),
+            (0, PrefixSource.None, 17_200)];
         for (int i = 0; i < cases.Length; i++)
         {
             o.Started(new RequestStart(i + 1, T0, "POST", "/v1/messages", "claude-cli/2.1.346"));
@@ -329,10 +330,11 @@ public class ServerPageTests
             });
         }
         string[] prompts = log.Rows.Reverse().Select(r => new RequestRowViewModel(r).Prompt).ToArray();
-        Assert.Equal(["18.4K prompt (17.9K cached)", "18.4K prompt (17.9K restored from RAM)", "18.4K prompt (evicted from RAM)"], prompts);
+        Assert.Equal(["18.4K prompt (17.9K cached)", "18.4K prompt (17.9K restored from RAM)", "18.4K prompt (17.9K restored from disk)",
+            "18.4K prompt (evicted from RAM)"], prompts);
         string[] tsv = RequestLog.ToTsv(log.Rows.Reverse()).Trim().Split(Environment.NewLine);
         Assert.Equal(6, Array.IndexOf(tsv[0].Split('\t'), "prefix"));
-        Assert.Equal(["live", "restored", "evicted"], tsv.Skip(1).Select(l => l.Split('\t')[6]));
+        Assert.Equal(["live", "restored", "disk", "evicted"], tsv.Skip(1).Select(l => l.Split('\t')[6]));
     }
 
     [Fact]

@@ -1328,6 +1328,10 @@ Result:
     <value>{0} prompt ({1} cached)</value>
     <comment>{0}: prompt tokens, {1}: cached tokens (counts such as 18.4K).</comment>
   </data>
+  <data name="Requests_PromptRestoredDisk" xml:space="preserve">
+    <value>{0} prompt ({1} restored from disk)</value>
+    <comment>{0}: prompt tokens, {1}: tokens the prefix cache brought back from its folder on disk (counts such as 18.4K).</comment>
+  </data>
   <data name="Requests_Reading" xml:space="preserve">
     <value>reading</value>
     <comment>Request status: the prompt is processed (prefill).</comment>
@@ -1574,6 +1578,113 @@ Result:
   <data name="Settings_DeviceLabel.Text" xml:space="preserve">
     <value>Device</value>
   </data>
+  <data name="Settings_DiskBrowse.Content" xml:space="preserve">
+    <value>Browse…</value>
+  </data>
+  <data name="Settings_DiskClear" xml:space="preserve">
+    <value>Clear ({0})</value>
+    <comment>{0}: the size it frees, such as 1.2 GiB.</comment>
+  </data>
+  <data name="Settings_DiskClearButton" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="Settings_DiskClearFailed" xml:space="preserve">
+    <value>Could not clear the folder: {0}</value>
+  </data>
+  <data name="Settings_DiskClearMessage" xml:space="preserve">
+    <value>This deletes {0} of cached prompts in {1}. Conversations are read from the start the next time.</value>
+    <comment>{0}: a size such as 1.2 GiB, {1}: the folder.</comment>
+  </data>
+  <data name="Settings_DiskClearTitle" xml:space="preserve">
+    <value>Clear the conversation cache on disk?</value>
+  </data>
+  <data name="Settings_DiskCleared" xml:space="preserve">
+    <value>Cleared {0} from the conversation cache on disk.</value>
+  </data>
+  <data name="Settings_DiskConversations" xml:space="preserve">
+    <value>Conversations too</value>
+  </data>
+  <data name="Settings_DiskFolderBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Conversation cache folder</value>
+  </data>
+  <data name="Settings_DiskFolderLabel.Text" xml:space="preserve">
+    <value>Folder</value>
+  </data>
+  <data name="Settings_DiskHardDisk" xml:space="preserve">
+    <value>This folder is on a hard disk, where restores are slow: an SSD is recommended.</value>
+  </data>
+  <data name="Settings_DiskHardDiskDefault" xml:space="preserve">
+    <value>On a hard disk the default folder leaves the disk cache off; choose a folder here to use it anyway.</value>
+  </data>
+  <data name="Settings_DiskHeads" xml:space="preserve">
+    <value>System prompts and tools only</value>
+  </data>
+  <data name="Settings_DiskKindHdd" xml:space="preserve">
+    <value>hard disk</value>
+  </data>
+  <data name="Settings_DiskKindSsd" xml:space="preserve">
+    <value>SSD</value>
+  </data>
+  <data name="Settings_DiskMeasure.Content" xml:space="preserve">
+    <value>Measure</value>
+  </data>
+  <data name="Settings_DiskMeasureFailed" xml:space="preserve">
+    <value>Could not measure the folder: {0}</value>
+  </data>
+  <data name="Settings_DiskMeasuring" xml:space="preserve">
+    <value>Measuring the read speed…</value>
+  </data>
+  <data name="Settings_DiskModeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Keep the conversation cache on disk</value>
+  </data>
+  <data name="Settings_DiskModeHint.Text" xml:space="preserve">
+    <value>keeps cached prompts on disk too, so they outlast a reload or a restart</value>
+  </data>
+  <data name="Settings_DiskModeLabel.Text" xml:space="preserve">
+    <value>Keep on disk</value>
+    <comment>The prefix cache's disk tier (--prefix-cache-disk): what it keeps.</comment>
+  </data>
+  <data name="Settings_DiskNote.Text" xml:space="preserve">
+    <value>The folder holds your cached prompts. They are not encrypted, and someone with these files and the model can reconstruct the prompts from them, so treat the folder like your conversation files. Requests sent with cache_prompt false are never written.</value>
+  </data>
+  <data name="Settings_DiskOff" xml:space="preserve">
+    <value>Off</value>
+  </data>
+  <data name="Settings_DiskOutsideProfile" xml:space="preserve">
+    <value>This folder is outside your user profile, so it gets no special protection from other users of this PC.</value>
+  </data>
+  <data name="Settings_DiskRestoreEstimate" xml:space="preserve">
+    <value>Restoring a 20K-token prompt here takes about {0} s</value>
+    <comment>{0}: seconds such as 0.3.</comment>
+  </data>
+  <data name="Settings_DiskSizeBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_DiskSizeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Conversation cache size on disk</value>
+  </data>
+  <data name="Settings_DiskSizeLabel.Text" xml:space="preserve">
+    <value>Disk size</value>
+  </data>
+  <data name="Settings_DiskSpeed" xml:space="preserve">
+    <value>Read speed: {0} ({1})</value>
+    <comment>{0}: a rate such as 3.1 GB/s, {1}: the drive's kind (SSD or hard disk).</comment>
+  </data>
+  <data name="Settings_DiskSpeedNone" xml:space="preserve">
+    <value>Read speed: not measured yet</value>
+  </data>
+  <data name="Settings_DiskSpeedPlain" xml:space="preserve">
+    <value>Read speed: {0}</value>
+    <comment>{0}: a rate such as 3.1 GB/s.</comment>
+  </data>
+  <data name="Settings_DiskUse" xml:space="preserve">
+    <value>{0} in use</value>
+    <comment>{0}: the size of the cache folder (such as 1.2 GiB).</comment>
+  </data>
+  <data name="Settings_DiskUseOf" xml:space="preserve">
+    <value>{0} of {1} in use</value>
+    <comment>{0}: the size of the cache folder, {1}: its budget (sizes such as 1.2 GiB).</comment>
+  </data>
   <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
     <value>Change…</value>
   </data>
@@ -1616,6 +1727,9 @@ Result:
   </data>
   <data name="Settings_ErrorPrefixCache" xml:space="preserve">
     <value>Conversation cache: auto, off, or a size such as 4G.</value>
+  </data>
+  <data name="Settings_ErrorPrefixCacheDisk" xml:space="preserve">
+    <value>Disk size: auto, off, or a size such as 16G.</value>
   </data>
   <data name="Settings_ErrorRamLimit" xml:space="preserve">
     <value>RAM limit: empty for none, or a size such as 16G.</value>
