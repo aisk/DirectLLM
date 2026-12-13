@@ -1,6 +1,5 @@
 [models]
 default = "grok-4"
-
 # >>> DirectLLM >>>
 [model.directllm]
 model = "directllm"
