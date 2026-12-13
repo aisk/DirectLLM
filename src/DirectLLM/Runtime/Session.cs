@@ -178,6 +178,7 @@ public sealed partial class Session : IDisposable
         _engine = engine;
         _generation = engine.Generation;
         _kv = engine.Model.CreateKvCache(engine.ContextSize);
+        engine.RecordPrefixLayouts(_kv.Layouts);
         _spec = CreateSpeculator();
         engine.Register(this);
     }

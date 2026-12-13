@@ -34,6 +34,7 @@ public static class Program
         root.Subcommands.Add(PlanCommand.Create());
         root.Subcommands.Add(InspectCommand.Create());
         root.Subcommands.Add(CalibrateCommand.Create());
+        root.Subcommands.Add(CacheCommand.Create());
         root.Subcommands.Add(ModelCommands.Pull());
         root.Subcommands.Add(ModelCommands.List());
         root.Subcommands.Add(ModelCommands.Folders());

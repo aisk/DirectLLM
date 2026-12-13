@@ -378,6 +378,22 @@ public sealed partial class Engine : IDisposable
     /// <summary>The prefix cache's disk tier (docs/design-prefix-cache-tiers.md); null when it is off.</summary>
     internal DiskPrefixStore? DiskStore { get; private set; }
 
+    private long _kvBytesPerToken, _anchorBytes;
+
+    /// <summary>Records what a prefix of this model takes on disk (from the first session's cache layouts).</summary>
+    internal void RecordPrefixLayouts(KvRowLayout[] layouts)
+    {
+        if (_kvBytesPerToken == 0)
+        {
+            _kvBytesPerToken = Math.Max(1, DiskFormat.BlockBytes(layouts, null) / PrefixChain.BlockTokens);
+            _anchorBytes = layouts.Where(l => l.Kind == KvLayerKind.Recurrent).Sum(l => 4 * l.StateFloats);
+        }
+    }
+
+    /// <summary>Bytes a prefix of <paramref name="tokens"/> reads from disk on this model (its KV rows and one anchor
+    /// on a hybrid model); null before a session exists.</summary>
+    public long? PrefixRestoreBytes(int tokens) => _kvBytesPerToken == 0 ? null : tokens * _kvBytesPerToken + _anchorBytes;
+
     /// <summary>The disk tier's figures; null when it is off. Readable from any thread.</summary>
     public PrefixDiskStatus? PrefixDiskStatus => DiskStore?.Status;
 
@@ -401,7 +417,8 @@ public sealed partial class Engine : IDisposable
             LogWarning($"prefix-cache: the disk cache is off: the model's content fingerprint failed ({e.Message})");
             return;
         }
-        DiskStore = DiskPrefixStore.Open(dir, options.PrefixCacheDiskBytes, identity, new DiskTierOptions(), Log, LogWarning);
+        DiskStore = DiskPrefixStore.Open(dir, options.PrefixCacheDiskBytes, identity, new DiskTierOptions(), Log, LogWarning,
+            modelFile: System.IO.Path.GetFileName(File.Path));
         if (DiskStore is not { } disk)
         {
             return;
