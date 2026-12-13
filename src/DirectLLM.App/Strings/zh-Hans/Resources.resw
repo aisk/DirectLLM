@@ -115,7 +115,7 @@
     <value>将该表添加到文件末尾，然后用以下命令启动 Grok：{0}</value>
   </data>
   <data name="Agent_Grok_Note" xml:space="preserve">
-    <value>非官方用法：xAI 的 CLI 仍处于 Alpha 阶段，其网页搜索和子智能体可能仍会请求 xAI 模型。</value>
+    <value>非官方用法：xAI 的 CLI 仍处于 Alpha 阶段，其网页搜索和子 Agent 可能仍会请求 xAI 模型。</value>
   </data>
   <data name="Agent_KiloCode_HowToSelect" xml:space="preserve">
     <value>将其合并到该文件中，然后在 Kilo Code 中选择模型 {0}。</value>
@@ -133,7 +133,7 @@
     <value>该项目已于 2026 年 5 月归档。</value>
   </data>
   <data name="Agent_Zed_HowToSelect" xml:space="preserve">
-    <value>将其合并到 Zed 的设置中，然后在智能体面板的模型菜单中选择 directllm。</value>
+    <value>将其合并到 Zed 的设置中，然后在 Agent 面板的模型菜单中选择 directllm。</value>
   </data>
   <data name="Agent_Zed_Note" xml:space="preserve">
     <value>Zed 会自行询问 API 密钥（或读取 {0}）。</value>
@@ -157,7 +157,7 @@
     <value>更换模型…</value>
   </data>
   <data name="Agents_ChangeModelButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>当前模型不支持工具调用，而智能体需要它</value>
+    <value>当前模型不支持工具调用，而 Agent 需要它</value>
   </data>
   <data name="Agents_ChooseModelButton.Content" xml:space="preserve">
     <value>选择模型</value>
@@ -187,7 +187,7 @@
     <value>预览打开期间 {0} 发生了变化。未写入任何内容，请重新打开预览。</value>
   </data>
   <data name="Agents_Config_KeyInClear" xml:space="preserve">
-    <value>API 密钥将以明文写入文件，智能体需要用到它。</value>
+    <value>API 密钥将以明文写入文件，Agent 需要用到它。</value>
   </data>
   <data name="Agents_Config_NothingToWrite" xml:space="preserve">
     <value>没有可写入的内容。</value>
@@ -225,13 +225,13 @@
     <value>不会更改你自己的任何配置。此处已隐藏密钥。</value>
   </data>
   <data name="Agents_DetailsNoLaunch" xml:space="preserve">
-    <value>此智能体不支持启动。</value>
+    <value>此 Agent 不支持启动。</value>
   </data>
   <data name="Agents_DetailsTitle" xml:space="preserve">
     <value>{0}：启动时运行的内容</value>
   </data>
   <data name="Agents_Explanation.Text" xml:space="preserve">
-    <value>“启动”会在新终端中打开智能体并连接到此服务器，不会改动它的任何文件。“应用配置”会在预览后把 DirectLLM 的条目写入智能体的配置；“还原”则将其移除。</value>
+    <value>“启动”会在新终端中打开 Agent 并连接到此服务器，不会改动它的任何文件。“应用配置”会在预览后把 DirectLLM 的条目写入 Agent 的配置；“还原”则将其移除。</value>
   </data>
   <data name="Agents_HowToInstallLink.Content" xml:space="preserve">
     <value>如何安装</value>
@@ -255,7 +255,7 @@
     <value>使用 64K 上下文</value>
   </data>
   <data name="Agents_LargerContextButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>编程智能体发送的提示词很长：32K 或更多</value>
+    <value>编程 Agent 发送的提示词很长：32K 或更多</value>
   </data>
   <data name="Agents_LaunchAnyway" xml:space="preserve">
     <value>仍然启动</value>
@@ -300,13 +300,13 @@
     <value>重新扫描</value>
   </data>
   <data name="Agents_RescanButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>重新查找智能体</value>
+    <value>重新检测 Agent</value>
   </data>
   <data name="Agents_RescanText.Text" xml:space="preserve">
     <value>重新扫描</value>
   </data>
   <data name="Agents_RevertAll_None" xml:space="preserve">
-    <value>没有需要移除的智能体配置。</value>
+    <value>没有需要移除的 Agent 配置。</value>
   </data>
   <data name="Agents_RevertAll_NotRemoved" xml:space="preserve">
     <value>未能移除：{0}。</value>
@@ -389,7 +389,7 @@
     <value>全部更新</value>
   </data>
   <data name="Agents_UpdateAllTitle" xml:space="preserve">
-    <value>更新智能体配置？</value>
+    <value>更新 Agent 配置？</value>
   </data>
   <data name="Agents_UpdateAll_One" xml:space="preserve">
     <value>{0} 的配置是按旧的端口或密钥写入的。现在更新吗？</value>
@@ -524,7 +524,7 @@
     <value>使用</value>
   </data>
   <data name="Chat_AgentNotice" xml:space="preserve">
-    <value>有智能体正在使用该模型。在这里聊天会使它的下一个请求变慢。</value>
+    <value>有 Agent 正在使用该模型。在这里聊天会使它的下一个请求变慢。</value>
   </data>
   <data name="Chat_AnswerFailedBar.Title" xml:space="preserve">
     <value>回答失败</value>
@@ -683,7 +683,7 @@
     <value>正在等待 1 个请求</value>
   </data>
   <data name="Dashboard_ContextWarning" xml:space="preserve">
-    <value>此模型的上下文为 {0}K。代码智能体需要更大的上下文（32K 或以上）。</value>
+    <value>此模型的上下文为 {0}K。编程 Agent 需要更大的上下文（32K 或以上）。</value>
   </data>
   <data name="Dashboard_FileNotFound" xml:space="preserve">
     <value>找不到文件，请选择其他模型。</value>
@@ -713,7 +713,7 @@
     <value>任何模型名称都可以使用</value>
   </data>
   <data name="Dashboard_NetworkBody" xml:space="preserve">
-    <value>开启后，网络中的其他设备可以凭 API 密钥使用此服务器（如果尚未设置密钥，将自动生成一个）。Windows 可能会询问是否允许 DirectLLM 通过防火墙：请仅在专用网络上允许。这台电脑上的智能体仍使用 127.0.0.1。</value>
+    <value>开启后，网络中的其他设备可以凭 API 密钥使用此服务器（如果尚未设置密钥，将自动生成一个）。Windows 可能会询问是否允许 DirectLLM 通过防火墙：请仅在专用网络上允许。这台电脑上的 Agent 仍使用 127.0.0.1。</value>
   </data>
   <data name="Dashboard_NetworkTitle" xml:space="preserve">
     <value>要在网络上监听吗？</value>
@@ -827,10 +827,10 @@
     <value>确定</value>
   </data>
   <data name="Main_AgentsNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
-    <value>智能体</value>
+    <value>Agent</value>
   </data>
   <data name="Main_AgentsNavText.Text" xml:space="preserve">
-    <value>智能体</value>
+    <value>Agent</value>
   </data>
   <data name="Main_ChatNav.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>聊天</value>
@@ -872,7 +872,7 @@
     <value>打开此链接？</value>
   </data>
   <data name="Main_PageAgents" xml:space="preserve">
-    <value>智能体</value>
+    <value>Agent</value>
   </data>
   <data name="Main_PageChat" xml:space="preserve">
     <value>聊天</value>
@@ -1238,7 +1238,7 @@
     <value>生成</value>
   </data>
   <data name="Server_Intro.Text" xml:space="preserve">
-    <value>为代码智能体和其他程序提供兼容 OpenAI 与 Anthropic 的 API。“聊天”页面使用同一个模型。</value>
+    <value>为编程 Agent 和其他程序提供兼容 OpenAI 与 Anthropic 的 API。“聊天”页面使用同一个模型。</value>
   </data>
   <data name="Server_KeyLabel.Text" xml:space="preserve">
     <value>API 密钥</value>
@@ -1280,7 +1280,7 @@
     <value>尚未选择模型。选择模型后服务器才会响应。</value>
   </data>
   <data name="Server_NoRequests.Text" xml:space="preserve">
-    <value>还没有请求。来自智能体和其他程序的请求会显示在这里，聊天的每轮对话也会显示。</value>
+    <value>还没有请求。来自 Agent 和其他程序的请求会显示在这里，聊天的每轮对话也会显示。</value>
   </data>
   <data name="Server_NowTitle.Text" xml:space="preserve">
     <value>当前</value>
@@ -1301,7 +1301,7 @@
     <value>请求</value>
   </data>
   <data name="Server_SetUpAgent.Content" xml:space="preserve">
-    <value>设置代码智能体 →</value>
+    <value>设置编程 Agent →</value>
   </data>
   <data name="Server_StartServer" xml:space="preserve">
     <value>启动服务器</value>
@@ -1358,7 +1358,7 @@
     <value>添加文件夹…</value>
   </data>
   <data name="Settings_AgentsGroup.Text" xml:space="preserve">
-    <value>智能体</value>
+    <value>Agent</value>
   </data>
   <data name="Settings_AllowTools.Content" xml:space="preserve">
     <value>允许工具：模型回答时可以读取时钟、使用计算器</value>
@@ -1577,19 +1577,19 @@
     <value>已使用新设置重新加载。</value>
   </data>
   <data name="Settings_RemoveAgentConfigs.Content" xml:space="preserve">
-    <value>移除所有智能体配置</value>
+    <value>移除所有 Agent 配置</value>
   </data>
   <data name="Settings_RemoveAgentConfigsButton" xml:space="preserve">
     <value>全部移除</value>
   </data>
   <data name="Settings_RemoveAgentConfigsHint.Text" xml:space="preserve">
-    <value>从智能体的配置文件中移除 DirectLLM 的条目；请在卸载前执行</value>
+    <value>从 Agent 的配置文件中移除 DirectLLM 的条目；请在卸载前执行</value>
   </data>
   <data name="Settings_RemoveAgentConfigsMessage" xml:space="preserve">
-    <value>DirectLLM 将移除它写入智能体配置文件的条目，这些文件中的其他内容保持不变。</value>
+    <value>DirectLLM 将移除它写入 Agent 配置文件的条目，这些文件中的其他内容保持不变。</value>
   </data>
   <data name="Settings_RemoveAgentConfigsTitle" xml:space="preserve">
-    <value>移除所有智能体配置？</value>
+    <value>移除所有 Agent 配置？</value>
   </data>
   <data name="Settings_RemoveFolder.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>移除文件夹</value>
