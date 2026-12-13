@@ -27,6 +27,12 @@ public sealed record LoadSummary
     /// <summary>"VRAM 0.8 GiB, RAM 0.8 GiB".</summary>
     public required string Memory { get; init; }
 
+    /// <summary>How well the load serves code agents (an <c>auto:N</c> load's plan; null otherwise).</summary>
+    public AgentFit? AgentFit { get; init; }
+
+    /// <summary>The plan's decode estimate with the context full, tok/s (0 for a CPU-only load).</summary>
+    public double FullTokensPerSecond { get; init; }
+
     public static LoadSummary From(Engine engine, TimeSpan loadTime)
     {
         ModelConfig c = engine.Config;
@@ -46,6 +52,8 @@ public sealed record LoadSummary
             Placement = engine.Placement is { } q ? $"GPU {q.GpuLayers}/{q.LayerCount} layers" : $"CPU, {engine.Threads} threads",
             Where = where,
             Memory = MemoryLine(engine),
+            AgentFit = engine.Placement?.AgentFit,
+            FullTokensPerSecond = engine.Placement?.EstimatedFullTokensPerSecond ?? 0,
         };
     }
 
