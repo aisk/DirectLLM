@@ -314,23 +314,6 @@ public sealed partial class ChatViewModel : ObservableObject
 
     public string Title => Conversation.Title;
 
-    /// <summary>How long after an agent's last request the chat warns that chatting slows the agent down.</summary>
-    public static readonly TimeSpan AgentActiveWindow = TimeSpan.FromMinutes(5);
-
-    /// <summary>"An agent is using the model…" while the last HTTP request is less than five minutes old
-    /// (docs/design-app.md 6.8): a chat turn replaces the agent's cached prompt.</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasAgentNotice))]
-    public partial string? AgentNotice { get; private set; }
-
-    public bool HasAgentNotice => AgentNotice is not null;
-
-    /// <summary>Reads the request log again (the window's timer).</summary>
-    public void RefreshAgentNotice() =>
-        AgentNotice = _shell.Requests.LastAgentActivity is { } t && _clock.Now - t < AgentActiveWindow
-            ? Loc.Get("Chat_AgentNotice")
-            : null;
-
     private string ImagePath(string name) => _store?.ImagePath(name) ?? name;
 
     /// <summary>Images attached to the next message.</summary>

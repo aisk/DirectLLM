@@ -81,7 +81,6 @@ public sealed partial class MainWindow : Window
             Shell.Refresh();
             Status.TickAsync().Forget("the status bar");
             Dashboard.Tick();
-            Sessions.Current?.RefreshAgentNotice();
         };
         AppWindow.Changed += (_, e) =>
         {
@@ -230,7 +229,6 @@ public sealed partial class MainWindow : Window
                 {
                     Pane.Content = new ChatView(chat);
                 }
-                chat.RefreshAgentNotice();
                 SessionList.SelectedItem = Sessions.CurrentItem;
                 break;
             case AppPage.Models:

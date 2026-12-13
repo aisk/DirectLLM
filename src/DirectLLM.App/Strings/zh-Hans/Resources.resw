@@ -535,9 +535,6 @@
   <data name="Catalog_Use" xml:space="preserve">
     <value>使用</value>
   </data>
-  <data name="Chat_AgentNotice" xml:space="preserve">
-    <value>有 Agent 正在使用该模型。在这里聊天会使它的下一个请求变慢。</value>
-  </data>
   <data name="Chat_AnswerFailedBar.Title" xml:space="preserve">
     <value>回答失败</value>
   </data>

@@ -138,39 +138,27 @@ public class ServerPageTests
         o.Finished(new RequestRecord { Id = 1, Status = 200, Duration = TimeSpan.FromSeconds(1) });
         Assert.Equal(3, raised); // a finished request is always raised
         Assert.Null(log.Active);
-        Assert.Equal(T0.AddMilliseconds(300), log.LastAgentActivity);
     }
 
     [Fact]
-    public void ChatTurnsAreLoggedButAreNotAgentActivity()
+    public void ChatTurnsAreLogged()
     {
         var log = new RequestLog(new ManualClock(T0));
         long id = log.ChatStarted();
         Assert.Equal("Chat", log.Active!.Client);
         log.ChatFinished(id, new GenerationStats { PromptTokens = 20, GeneratedTokens = 5 });
         Assert.Equal("chat", log.Rows.Single().Endpoint);
-        Assert.Null(log.LastAgentActivity);
         string tsv = RequestLog.ToTsv(log.Rows);
         Assert.StartsWith("time\tclient", tsv);
         Assert.Contains("\tChat\tchat\t200\t20\t", tsv);
     }
 
     [Fact]
-    public async Task TheChatWarnsWhileAnAgentUsesTheModel()
+    public async Task TheChatsOwnTurnIsARowOfTheLog()
     {
         using var s = new Setup();
         await s.Shell.UseAsync(s.Dir.File("m.gguf"));
         var chat = new ChatViewModel(new Conversation(), s.Host, s.Shell, s.Clock);
-        chat.RefreshAgentNotice();
-        Assert.False(chat.HasAgentNotice);
-        Request(s.Observer, 1, "claude-cli/2.1.346");
-        chat.RefreshAgentNotice();
-        Assert.True(chat.HasAgentNotice);
-        s.Clock.Advance(TimeSpan.FromMinutes(6));
-        chat.RefreshAgentNotice();
-        Assert.False(chat.HasAgentNotice);
-
-        // The chat's own turn is a row of the log.
         chat.Input = "hi";
         await chat.SendCommand.ExecuteAsync(null);
         Assert.Contains(s.Shell.Requests.Rows, r => r.Client == "Chat" && r.Status == 200);
