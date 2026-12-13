@@ -23,6 +23,122 @@
     <value>DirectLLM is still running in the tray</value>
     <comment>Notification the first time closing the window hides it to the tray.</comment>
   </data>
+  <data name="Dashboard_ContextWarning" xml:space="preserve">
+    <value>This model runs with a {0}K context. Code agents need a larger one (32K or more).</value>
+    <comment>{0}: the context in K tokens.</comment>
+  </data>
+  <data name="Dashboard_FileNotFound" xml:space="preserve">
+    <value>File not found: choose another model.</value>
+  </data>
+  <data name="Dashboard_ImagesNo" xml:space="preserve">
+    <value>images: no</value>
+  </data>
+  <data name="Dashboard_ImagesYes" xml:space="preserve">
+    <value>images: yes</value>
+    <comment>Badge: the model has a vision tower.</comment>
+  </data>
+  <data name="Dashboard_LoadFailed" xml:space="preserve">
+    <value>The load failed</value>
+  </data>
+  <data name="Dashboard_LoadedDetail" xml:space="preserve">
+    <value>{0} · ctx {1}</value>
+    <comment>{0}: where the model runs (engine text such as &apos;GPU&apos;), {1}: the context size in tokens.</comment>
+  </data>
+  <data name="Dashboard_LoadsFirst" xml:space="preserve">
+    <value>Loads with the first request</value>
+  </data>
+  <data name="Dashboard_LoadsFirstPlanned" xml:space="preserve">
+    <value>Loads with the first request · ctx {0} planned</value>
+    <comment>{0}: the planned context size in tokens.</comment>
+  </data>
+  <data name="Dashboard_ModelIdTip" xml:space="preserve">
+    <value>Any model name works; {0} is the stable one. The model in use: {1}</value>
+    <comment>{0}: the model alias (directllm), {1}: the real model name.</comment>
+  </data>
+  <data name="Dashboard_ModelIdTipNoModel" xml:space="preserve">
+    <value>Any model name works</value>
+  </data>
+  <data name="Dashboard_NetworkBody" xml:space="preserve">
+    <value>Other devices on your network can then use this server with the API key (one is generated if none is set). Windows may ask whether to allow DirectLLM through the firewall: allow it on private networks only. Agents on this PC keep using 127.0.0.1.</value>
+  </data>
+  <data name="Dashboard_NetworkTitle" xml:space="preserve">
+    <value>Listen on the network?</value>
+  </data>
+  <data name="Dashboard_NetworkTurnOn" xml:space="preserve">
+    <value>Turn on</value>
+  </data>
+  <data name="Dashboard_NoModel" xml:space="preserve">
+    <value>No model</value>
+  </data>
+  <data name="Dashboard_NowLast" xml:space="preserve">
+    <value>last: {0:F1} tok/s decode, {1:F0} tok/s prefill</value>
+    <comment>The last generation&apos;s decode and prefill speeds.</comment>
+  </data>
+  <data name="Dashboard_NowReading" xml:space="preserve">
+    <value>{0}: reading {1} prompt tokens</value>
+    <comment>{0}: the client, {1}: prompt tokens (such as 18.4K).</comment>
+  </data>
+  <data name="Dashboard_NowRunning" xml:space="preserve">
+    <value>{0} running</value>
+  </data>
+  <data name="Dashboard_NowWaiting" xml:space="preserve">
+    <value>{0} waiting</value>
+  </data>
+  <data name="Dashboard_NowWriting" xml:space="preserve">
+    <value>{0} is writing ({1} tokens so far)</value>
+    <comment>{0}: the client (an agent name), {1}: tokens generated so far.</comment>
+  </data>
+  <data name="Dashboard_Off" xml:space="preserve">
+    <value>Server is off</value>
+  </data>
+  <data name="Dashboard_PortRange" xml:space="preserve">
+    <value>A number from 1024 to 65535.</value>
+  </data>
+  <data name="Dashboard_Running" xml:space="preserve">
+    <value>Server is running</value>
+  </data>
+  <data name="Dashboard_Start" xml:space="preserve">
+    <value>Start</value>
+  </data>
+  <data name="Dashboard_Starting" xml:space="preserve">
+    <value>Starting…</value>
+  </data>
+  <data name="Dashboard_Stop" xml:space="preserve">
+    <value>Stop</value>
+  </data>
+  <data name="Dashboard_StopAnyway" xml:space="preserve">
+    <value>Stop anyway</value>
+  </data>
+  <data name="Dashboard_StopMany" xml:space="preserve">
+    <value>{0} requests are running. Stopping cancels them.</value>
+  </data>
+  <data name="Dashboard_StopOne" xml:space="preserve">
+    <value>1 request is running. Stopping cancels it.</value>
+  </data>
+  <data name="Dashboard_StopTitle" xml:space="preserve">
+    <value>Stop the server?</value>
+  </data>
+  <data name="Dashboard_Stopping" xml:space="preserve">
+    <value>Stopping…</value>
+  </data>
+  <data name="Dashboard_ToolsNo" xml:space="preserve">
+    <value>tools: no</value>
+  </data>
+  <data name="Dashboard_ToolsUnknown" xml:space="preserve">
+    <value>tools: ?</value>
+  </data>
+  <data name="Dashboard_ToolsYes" xml:space="preserve">
+    <value>tools: yes</value>
+    <comment>Badge: the model&apos;s chat template takes tool calls.</comment>
+  </data>
+  <data name="Dashboard_Totals" xml:space="preserve">
+    <value>Since start: {0} requests · {1} prompt · {2} output tokens</value>
+    <comment>{0}: requests, {1}: prompt tokens, {2}: output tokens (counts such as 18.4K).</comment>
+  </data>
+  <data name="Dashboard_TotalsFailed" xml:space="preserve">
+    <value>Since start: {0} requests · {1} prompt · {2} output tokens · {3} failed</value>
+    <comment>As Dashboard_Totals, {3}: failed requests.</comment>
+  </data>
   <data name="Dialog_AddModelTitle" xml:space="preserve">
     <value>Add from Hugging Face</value>
   </data>
@@ -218,6 +334,171 @@
   </data>
   <data name="Plan_Use" xml:space="preserve">
     <value>Use</value>
+  </data>
+  <data name="Requests_ChatClient" xml:space="preserve">
+    <value>Chat</value>
+    <comment>The client name of the app&apos;s own chat in the request log.</comment>
+  </data>
+  <data name="Requests_Done" xml:space="preserve">
+    <value>done</value>
+  </data>
+  <data name="Requests_Failed" xml:space="preserve">
+    <value>failed</value>
+  </data>
+  <data name="Requests_Loading" xml:space="preserve">
+    <value>loading</value>
+    <comment>Request status: the model loads.</comment>
+  </data>
+  <data name="Requests_Prompt" xml:space="preserve">
+    <value>{0} prompt</value>
+    <comment>{0}: a token count such as 18.4K.</comment>
+  </data>
+  <data name="Requests_PromptCached" xml:space="preserve">
+    <value>{0} prompt ({1} cached)</value>
+    <comment>{0}: prompt tokens, {1}: cached tokens (counts such as 18.4K).</comment>
+  </data>
+  <data name="Requests_Reading" xml:space="preserve">
+    <value>reading</value>
+    <comment>Request status: the prompt is processed (prefill).</comment>
+  </data>
+  <data name="Requests_Waiting" xml:space="preserve">
+    <value>waiting</value>
+    <comment>Request status: queued.</comment>
+  </data>
+  <data name="Requests_Writing" xml:space="preserve">
+    <value>writing</value>
+    <comment>Request status: the answer is generated (decode).</comment>
+  </data>
+  <data name="Server_AnthropicLabel.Text" xml:space="preserve">
+    <value>Anthropic URL</value>
+  </data>
+  <data name="Server_ChangeModel.Content" xml:space="preserve">
+    <value>Change model…</value>
+  </data>
+  <data name="Server_ClearKey.Content" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="Server_ClearLog.Content" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="Server_ConnectTitle.Text" xml:space="preserve">
+    <value>Connect</value>
+  </data>
+  <data name="Server_CopyAnthropic.Content" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="Server_CopyKey.Content" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="Server_CopyLog.Content" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="Server_CopyLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>Copy the log as tab-separated text</value>
+  </data>
+  <data name="Server_CopyModel.Content" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="Server_CopyOpenAi.Content" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="Server_ErrorBar.Message" xml:space="preserve">
+    <value>The server did not start. Another program may use the port.</value>
+  </data>
+  <data name="Server_FirewallHint.Text" xml:space="preserve">
+    <value>Windows may ask to allow DirectLLM through the firewall: allow it on private networks only.</value>
+  </data>
+  <data name="Server_FromOtherDevices.Text" xml:space="preserve">
+    <value>From other devices:</value>
+  </data>
+  <data name="Server_GenerateKey.Content" xml:space="preserve">
+    <value>Generate</value>
+  </data>
+  <data name="Server_Intro.Text" xml:space="preserve">
+    <value>An OpenAI- and Anthropic-compatible API for code agents and other programs. The chat on the Chat page uses the same model.</value>
+  </data>
+  <data name="Server_KeyLabel.Text" xml:space="preserve">
+    <value>API key</value>
+  </data>
+  <data name="Server_KeyNone" xml:space="preserve">
+    <value>None</value>
+    <comment>The API key field when no key is set.</comment>
+  </data>
+  <data name="Server_ListeningEverywhere" xml:space="preserve">
+    <value>Listening on every network interface, port {0}</value>
+  </data>
+  <data name="Server_ListeningOn" xml:space="preserve">
+    <value>Listening on {0}:{1}</value>
+    <comment>{0} is the address, {1} the port.</comment>
+  </data>
+  <data name="Server_LoadNow.Content" xml:space="preserve">
+    <value>Load now</value>
+  </data>
+  <data name="Server_ModelLabel.Text" xml:space="preserve">
+    <value>Model</value>
+  </data>
+  <data name="Server_ModelNameHint.Text" xml:space="preserve">
+    <value>Any model name works; directllm is the stable one. Without a key, any program on this PC can use the server.</value>
+  </data>
+  <data name="Server_ModelTitle.Text" xml:space="preserve">
+    <value>Model</value>
+  </data>
+  <data name="Server_MoreModels.Content" xml:space="preserve">
+    <value>More models…</value>
+  </data>
+  <data name="Server_NetworkSwitch.Header" xml:space="preserve">
+    <value>Network access (listen on ::)</value>
+  </data>
+  <data name="Server_NetworkSwitch.OffContent" xml:space="preserve">
+    <value>Off: this PC only (127.0.0.1)</value>
+  </data>
+  <data name="Server_NetworkSwitch.OnContent" xml:space="preserve">
+    <value>On: other devices can connect with the key</value>
+  </data>
+  <data name="Server_NoModel.Text" xml:space="preserve">
+    <value>No model yet. The server answers once a model is chosen.</value>
+  </data>
+  <data name="Server_NoRequests.Text" xml:space="preserve">
+    <value>No requests yet. Requests from agents and other programs show here; the chat&apos;s turns too.</value>
+  </data>
+  <data name="Server_NowTitle.Text" xml:space="preserve">
+    <value>Now</value>
+  </data>
+  <data name="Server_Off" xml:space="preserve">
+    <value>Server off</value>
+  </data>
+  <data name="Server_OpenAiLabel.Text" xml:space="preserve">
+    <value>OpenAI URL</value>
+  </data>
+  <data name="Server_PortBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Port</value>
+  </data>
+  <data name="Server_PortLabel.Text" xml:space="preserve">
+    <value>Port</value>
+  </data>
+  <data name="Server_RequestsTitle.Text" xml:space="preserve">
+    <value>Requests</value>
+  </data>
+  <data name="Server_SetUpAgent.Content" xml:space="preserve">
+    <value>Set up a code agent →</value>
+  </data>
+  <data name="Server_StartServer" xml:space="preserve">
+    <value>Start server</value>
+  </data>
+  <data name="Server_StopServer" xml:space="preserve">
+    <value>Stop server</value>
+  </data>
+  <data name="Server_ToggleButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Start or stop the server</value>
+  </data>
+  <data name="Server_TryAnotherPort.Content" xml:space="preserve">
+    <value>Try another port</value>
+  </data>
+  <data name="Server_Unload.Content" xml:space="preserve">
+    <value>Unload</value>
+  </data>
+  <data name="Server_UseLargerContext.Content" xml:space="preserve">
+    <value>Use 64K</value>
   </data>
   <data name="Settings_AboutGroup.Text" xml:space="preserve">
     <value>About</value>

@@ -21,6 +21,111 @@
   <data name="App_TrayNoticeTitle" xml:space="preserve">
     <value>DirectLLM 仍在托盘中运行</value>
   </data>
+  <data name="Dashboard_ContextWarning" xml:space="preserve">
+    <value>此模型的上下文为 {0}K。代码智能体需要更大的上下文（32K 或以上）。</value>
+  </data>
+  <data name="Dashboard_FileNotFound" xml:space="preserve">
+    <value>找不到文件，请选择其他模型。</value>
+  </data>
+  <data name="Dashboard_ImagesNo" xml:space="preserve">
+    <value>图片：不支持</value>
+  </data>
+  <data name="Dashboard_ImagesYes" xml:space="preserve">
+    <value>图片：支持</value>
+  </data>
+  <data name="Dashboard_LoadFailed" xml:space="preserve">
+    <value>加载失败</value>
+  </data>
+  <data name="Dashboard_LoadedDetail" xml:space="preserve">
+    <value>{0} · 上下文 {1}</value>
+  </data>
+  <data name="Dashboard_LoadsFirst" xml:space="preserve">
+    <value>收到第一个请求时加载</value>
+  </data>
+  <data name="Dashboard_LoadsFirstPlanned" xml:space="preserve">
+    <value>收到第一个请求时加载 · 计划上下文 {0}</value>
+  </data>
+  <data name="Dashboard_ModelIdTip" xml:space="preserve">
+    <value>任何模型名称都可以使用，{0} 是固定不变的名称。当前模型：{1}</value>
+  </data>
+  <data name="Dashboard_ModelIdTipNoModel" xml:space="preserve">
+    <value>任何模型名称都可以使用</value>
+  </data>
+  <data name="Dashboard_NetworkBody" xml:space="preserve">
+    <value>开启后，网络中的其他设备可以凭 API 密钥使用此服务器（如果尚未设置密钥，将自动生成一个）。Windows 可能会询问是否允许 DirectLLM 通过防火墙：请仅在专用网络上允许。这台电脑上的智能体仍使用 127.0.0.1。</value>
+  </data>
+  <data name="Dashboard_NetworkTitle" xml:space="preserve">
+    <value>要在网络上监听吗？</value>
+  </data>
+  <data name="Dashboard_NetworkTurnOn" xml:space="preserve">
+    <value>开启</value>
+  </data>
+  <data name="Dashboard_NoModel" xml:space="preserve">
+    <value>无模型</value>
+  </data>
+  <data name="Dashboard_NowLast" xml:space="preserve">
+    <value>上次：解码 {0:F1} tok/s，预填充 {1:F0} tok/s</value>
+  </data>
+  <data name="Dashboard_NowReading" xml:space="preserve">
+    <value>{0}：正在读取 {1} 个提示 token</value>
+  </data>
+  <data name="Dashboard_NowRunning" xml:space="preserve">
+    <value>{0} 个运行中</value>
+  </data>
+  <data name="Dashboard_NowWaiting" xml:space="preserve">
+    <value>{0} 个等待中</value>
+  </data>
+  <data name="Dashboard_NowWriting" xml:space="preserve">
+    <value>{0} 正在生成（已生成 {1} 个 token）</value>
+  </data>
+  <data name="Dashboard_Off" xml:space="preserve">
+    <value>服务器已关闭</value>
+  </data>
+  <data name="Dashboard_PortRange" xml:space="preserve">
+    <value>请输入 1024 到 65535 之间的数字。</value>
+  </data>
+  <data name="Dashboard_Running" xml:space="preserve">
+    <value>服务器正在运行</value>
+  </data>
+  <data name="Dashboard_Start" xml:space="preserve">
+    <value>启动</value>
+  </data>
+  <data name="Dashboard_Starting" xml:space="preserve">
+    <value>正在启动…</value>
+  </data>
+  <data name="Dashboard_Stop" xml:space="preserve">
+    <value>停止</value>
+  </data>
+  <data name="Dashboard_StopAnyway" xml:space="preserve">
+    <value>仍然停止</value>
+  </data>
+  <data name="Dashboard_StopMany" xml:space="preserve">
+    <value>有 {0} 个请求正在运行。停止服务器会取消这些请求。</value>
+  </data>
+  <data name="Dashboard_StopOne" xml:space="preserve">
+    <value>有 1 个请求正在运行。停止服务器会取消该请求。</value>
+  </data>
+  <data name="Dashboard_StopTitle" xml:space="preserve">
+    <value>要停止服务器吗？</value>
+  </data>
+  <data name="Dashboard_Stopping" xml:space="preserve">
+    <value>正在停止…</value>
+  </data>
+  <data name="Dashboard_ToolsNo" xml:space="preserve">
+    <value>工具：不支持</value>
+  </data>
+  <data name="Dashboard_ToolsUnknown" xml:space="preserve">
+    <value>工具：？</value>
+  </data>
+  <data name="Dashboard_ToolsYes" xml:space="preserve">
+    <value>工具：支持</value>
+  </data>
+  <data name="Dashboard_Totals" xml:space="preserve">
+    <value>启动以来：{0} 个请求 · 提示 {1} · 输出 {2} 个 token</value>
+  </data>
+  <data name="Dashboard_TotalsFailed" xml:space="preserve">
+    <value>启动以来：{0} 个请求 · 提示 {1} · 输出 {2} 个 token · {3} 个失败</value>
+  </data>
   <data name="Dialog_AddModelTitle" xml:space="preserve">
     <value>从 Hugging Face 添加</value>
   </data>
@@ -206,6 +311,162 @@
   </data>
   <data name="Plan_Use" xml:space="preserve">
     <value>使用</value>
+  </data>
+  <data name="Requests_ChatClient" xml:space="preserve">
+    <value>聊天</value>
+  </data>
+  <data name="Requests_Done" xml:space="preserve">
+    <value>完成</value>
+  </data>
+  <data name="Requests_Failed" xml:space="preserve">
+    <value>失败</value>
+  </data>
+  <data name="Requests_Loading" xml:space="preserve">
+    <value>加载中</value>
+  </data>
+  <data name="Requests_Prompt" xml:space="preserve">
+    <value>提示 {0}</value>
+  </data>
+  <data name="Requests_PromptCached" xml:space="preserve">
+    <value>提示 {0}（缓存 {1}）</value>
+  </data>
+  <data name="Requests_Reading" xml:space="preserve">
+    <value>读取中</value>
+  </data>
+  <data name="Requests_Waiting" xml:space="preserve">
+    <value>等待中</value>
+  </data>
+  <data name="Requests_Writing" xml:space="preserve">
+    <value>生成中</value>
+  </data>
+  <data name="Server_AnthropicLabel.Text" xml:space="preserve">
+    <value>Anthropic URL</value>
+  </data>
+  <data name="Server_ChangeModel.Content" xml:space="preserve">
+    <value>更换模型…</value>
+  </data>
+  <data name="Server_ClearKey.Content" xml:space="preserve">
+    <value>清除</value>
+  </data>
+  <data name="Server_ClearLog.Content" xml:space="preserve">
+    <value>清除</value>
+  </data>
+  <data name="Server_ConnectTitle.Text" xml:space="preserve">
+    <value>连接</value>
+  </data>
+  <data name="Server_CopyAnthropic.Content" xml:space="preserve">
+    <value>复制</value>
+  </data>
+  <data name="Server_CopyKey.Content" xml:space="preserve">
+    <value>复制</value>
+  </data>
+  <data name="Server_CopyLog.Content" xml:space="preserve">
+    <value>复制</value>
+  </data>
+  <data name="Server_CopyLog.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
+    <value>将日志复制为制表符分隔的文本</value>
+  </data>
+  <data name="Server_CopyModel.Content" xml:space="preserve">
+    <value>复制</value>
+  </data>
+  <data name="Server_CopyOpenAi.Content" xml:space="preserve">
+    <value>复制</value>
+  </data>
+  <data name="Server_ErrorBar.Message" xml:space="preserve">
+    <value>服务器未能启动。端口可能已被其他程序占用。</value>
+  </data>
+  <data name="Server_FirewallHint.Text" xml:space="preserve">
+    <value>Windows 可能会询问是否允许 DirectLLM 通过防火墙：请仅在专用网络上允许。</value>
+  </data>
+  <data name="Server_FromOtherDevices.Text" xml:space="preserve">
+    <value>从其他设备访问：</value>
+  </data>
+  <data name="Server_GenerateKey.Content" xml:space="preserve">
+    <value>生成</value>
+  </data>
+  <data name="Server_Intro.Text" xml:space="preserve">
+    <value>为代码智能体和其他程序提供兼容 OpenAI 与 Anthropic 的 API。“聊天”页面使用同一个模型。</value>
+  </data>
+  <data name="Server_KeyLabel.Text" xml:space="preserve">
+    <value>API 密钥</value>
+  </data>
+  <data name="Server_KeyNone" xml:space="preserve">
+    <value>无</value>
+  </data>
+  <data name="Server_ListeningEverywhere" xml:space="preserve">
+    <value>正在所有网络接口上监听，端口 {0}</value>
+  </data>
+  <data name="Server_ListeningOn" xml:space="preserve">
+    <value>正在监听 {0}:{1}</value>
+  </data>
+  <data name="Server_LoadNow.Content" xml:space="preserve">
+    <value>立即加载</value>
+  </data>
+  <data name="Server_ModelLabel.Text" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="Server_ModelNameHint.Text" xml:space="preserve">
+    <value>任何模型名称都可以使用，directllm 是固定不变的名称。未设置密钥时，这台电脑上的任何程序都能使用此服务器。</value>
+  </data>
+  <data name="Server_ModelTitle.Text" xml:space="preserve">
+    <value>模型</value>
+  </data>
+  <data name="Server_MoreModels.Content" xml:space="preserve">
+    <value>更多模型…</value>
+  </data>
+  <data name="Server_NetworkSwitch.Header" xml:space="preserve">
+    <value>网络访问（在 :: 上监听）</value>
+  </data>
+  <data name="Server_NetworkSwitch.OffContent" xml:space="preserve">
+    <value>关：仅限这台电脑 (127.0.0.1)</value>
+  </data>
+  <data name="Server_NetworkSwitch.OnContent" xml:space="preserve">
+    <value>开：其他设备可凭密钥连接</value>
+  </data>
+  <data name="Server_NoModel.Text" xml:space="preserve">
+    <value>尚未选择模型。选择模型后服务器才会响应。</value>
+  </data>
+  <data name="Server_NoRequests.Text" xml:space="preserve">
+    <value>还没有请求。来自智能体和其他程序的请求会显示在这里，聊天的每轮对话也会显示。</value>
+  </data>
+  <data name="Server_NowTitle.Text" xml:space="preserve">
+    <value>当前</value>
+  </data>
+  <data name="Server_Off" xml:space="preserve">
+    <value>服务器已关闭</value>
+  </data>
+  <data name="Server_OpenAiLabel.Text" xml:space="preserve">
+    <value>OpenAI URL</value>
+  </data>
+  <data name="Server_PortBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>端口</value>
+  </data>
+  <data name="Server_PortLabel.Text" xml:space="preserve">
+    <value>端口</value>
+  </data>
+  <data name="Server_RequestsTitle.Text" xml:space="preserve">
+    <value>请求</value>
+  </data>
+  <data name="Server_SetUpAgent.Content" xml:space="preserve">
+    <value>设置代码智能体 →</value>
+  </data>
+  <data name="Server_StartServer" xml:space="preserve">
+    <value>启动服务器</value>
+  </data>
+  <data name="Server_StopServer" xml:space="preserve">
+    <value>停止服务器</value>
+  </data>
+  <data name="Server_ToggleButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>启动或停止服务器</value>
+  </data>
+  <data name="Server_TryAnotherPort.Content" xml:space="preserve">
+    <value>换个端口试试</value>
+  </data>
+  <data name="Server_Unload.Content" xml:space="preserve">
+    <value>卸载</value>
+  </data>
+  <data name="Server_UseLargerContext.Content" xml:space="preserve">
+    <value>使用 64K</value>
   </data>
   <data name="Settings_AboutGroup.Text" xml:space="preserve">
     <value>关于</value>
