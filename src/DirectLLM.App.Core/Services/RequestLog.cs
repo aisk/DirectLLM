@@ -91,9 +91,6 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
 
     public double LastPrefillTokensPerSecond { get; private set; }
 
-    /// <summary>When the last request from a client other than the chat started or ended, or null.</summary>
-    public DateTimeOffset? LastAgentActivity { get; private set; }
-
     /// <summary>The running requests and the finished ones, newest first.</summary>
     public IReadOnlyList<RequestRow> Rows
     {
@@ -172,7 +169,6 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
             {
                 Id = start.Id, Time = start.Time, Client = client, Endpoint = start.Path, IsRunning = true, Phase = RequestPhase.Queued,
             };
-            LastAgentActivity = clock.Now;
         }
         Raise();
     }
@@ -202,7 +198,6 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
                 return;
             }
             Finish(row, record);
-            LastAgentActivity = clock.Now;
         }
         Raise(force: true);
     }
