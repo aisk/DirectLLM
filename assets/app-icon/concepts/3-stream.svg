@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Concept 3, "stream": tokens leaving the local block, each one smaller as it travels. -->
+  <style>
+    .deep { fill: #44607C; }
+    .mid  { fill: #6F92AE; }
+    .warm { fill: #D9BC93; }
+  </style>
+  <rect class="deep" x="16"  y="112" width="128" height="128" rx="24"/>
+  <rect class="mid"  x="152" y="40"  width="64"  height="64"  rx="14"/>
+  <rect class="warm" x="216" y="8"   width="32"  height="32"  rx="8"/>
+</svg>

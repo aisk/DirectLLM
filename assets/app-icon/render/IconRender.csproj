@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Renders the icon SVGs in assets/app-icon to PNG and ICO. Run through ../render.ps1; not part of DirectLLM.slnx. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>IconRender</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Svg.Skia" Version="3.0.6" />
+  </ItemGroup>
+</Project>

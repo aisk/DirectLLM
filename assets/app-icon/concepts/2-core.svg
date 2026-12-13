@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Concept 2, "core": a local core block inside an arc that opens toward it and sweeps outward. -->
+  <style>
+    .deep { fill: #44607C; }
+    .mid  { fill: #6F92AE; }
+    .warm { fill: #D9BC93; }
+  </style>
+  <path class="deep" d="M48 16H124A112 112 0 0 1 236 128H188A64 64 0 0 0 124 64H36V28A12 12 0 0 1 48 16Z"/>
+  <path class="mid"  d="M236 128A112 112 0 0 1 124 240H48A12 12 0 0 1 36 228V192H124A64 64 0 0 0 188 128Z"/>
+  <rect class="warm" x="36" y="88" width="84" height="80" rx="12"/>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- DirectLLM tray glyph, fitted to the 24 px grid (also rendered at 48 px): layers 6 px high on whole pixels. -->
+  <style>
+    /* Black for a light taskbar; render.ps1 swaps this colour for #FFFFFF to make the dark-taskbar set. */
+    .glyph { fill: #1A1A1A; }
+  </style>
+  <clipPath id="silhouette">
+    <path d="M4 1H11A11 11 0 0 1 11 23H4A2 2 0 0 1 2 21V3A2 2 0 0 1 4 1Z"/>
+  </clipPath>
+  <g clip-path="url(#silhouette)">
+    <rect class="glyph" x="0" y="1" width="24" height="6"/>
+    <rect class="glyph" x="0" y="9" width="24" height="6"/>
+    <rect class="glyph" x="0" y="17" width="24" height="6"/>
+  </g>
+</svg>

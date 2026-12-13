@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Concept 4, "planes": three planes stacked front to back, the layers of a model held in memory. -->
+  <style>
+    .deep { fill: #44607C; }
+    .mid  { fill: #6F92AE; }
+    .warm { fill: #D9BC93; }
+  </style>
+  <rect class="deep" x="96" y="20" width="140" height="140" rx="24"/>
+  <rect class="mid"  x="58" y="58" width="140" height="140" rx="24"/>
+  <rect class="warm" x="20" y="96" width="140" height="140" rx="24"/>
+</svg>
