@@ -148,6 +148,11 @@ public sealed partial class Session : IDisposable
 
     /// <summary>The KV cache (replaced after device loss).</summary>
     public KvCache Kv => _kv;
+
+    /// <summary>Test hook: a decode step that would bring the cache to this many tokens fails as a KV cache that cannot
+    /// grow does (null: off).</summary>
+    internal int? FailKvGrowthAtForTest { get; set; }
+
     /// <summary>The tokens in the cache (a live view of its token log).</summary>
     public IReadOnlyList<int> Tokens => _kv.Tokens;
     public GenerationStats LastStats { get; private set; } = new();
@@ -621,15 +626,22 @@ public sealed partial class Session : IDisposable
                 }
                 try
                 {
+                    if (FailKvGrowthAtForTest is int failAt && keep >= failAt)
+                    {
+                        throw new ContextOverflowException($"The KV cache cannot grow past {keep - 1} tokens ({keep} needed): " +
+                            "no video memory is left for it (a failure injected by a test).");
+                    }
                     logits = decoder.Step(token, sampler, stats, ct) ?? logits;
                 }
                 catch (ContextOverflowException e)
                 {
-                    // The KV cache could not grow (no VRAM left to take back): the reply ends at the length reached,
-                    // and the cache holds everything before this token (a growth fails before anything is recorded).
+                    // The KV cache could not grow (no VRAM left to take back) before the end of the context, which the
+                    // check above handles: an error, never a length stop that would pass a cut reply off as a limit
+                    // reached. The cache keeps everything before this token (a growth fails before anything is recorded).
                     _engine.LogWarning(e.Message);
-                    stats.FinishReason = FinishReason.Length;
-                    break;
+                    throw new ContextOverflowException(
+                        $"The reply stopped after {stats.GeneratedTokens} tokens, with the conversation at {keep - 1} of " +
+                        $"{_kv.Capacity} tokens: {e.Message}");
                 }
                 RecordDecodeStep(stats, sw, experts);
             }
