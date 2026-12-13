@@ -82,6 +82,38 @@ public class MessagesServerTests
         Assert.Equal(Runtime.SamplingOptions.Qwen3Thinking, call.Sampling);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("adaptive")]
+    public async Task NoThinkingFieldMeansNoThinkingAsOnAnthropicsApi(string? type)
+    {
+        // Claude Code's background requests (the session title, the auto-mode classifier) send no thinking field;
+        // its main requests send adaptive, which keeps the server's default (thinking on for Qwen3).
+        await using FakeServer fx = await FakeServer.StartAsync();
+        fx.Generator.Reply = _ => "Hello file";
+        var body = new JsonObject
+        {
+            ["model"] = "x", ["max_tokens"] = 100,
+            ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Name this session." }),
+        };
+        if (type is not null)
+        {
+            body["thinking"] = new JsonObject { ["type"] = type };
+        }
+        await PostOk(fx.Client, "/v1/messages", body);
+        GenerateCall call = Assert.Single(fx.Generator.Calls);
+        if (type is null)
+        {
+            Assert.EndsWith("<|im_start|>assistant\n<think>\n\n</think>\n\n", call.PromptText);
+            Assert.Equal(Runtime.SamplingOptions.Qwen3NoThinking, call.Sampling);
+        }
+        else
+        {
+            Assert.EndsWith("<|im_start|>assistant\n", call.PromptText);
+            Assert.Equal(Runtime.SamplingOptions.Qwen3Thinking, call.Sampling);
+        }
+    }
+
     [Fact]
     public async Task StreamingEventsComeInOrder()
     {
