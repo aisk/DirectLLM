@@ -57,7 +57,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU est=18.375405893
 1G vision-mtp: 14/24 head=False experts=on CPU est=26.804532640193663 #0887964B862E06F1
 1G batch: 128
 1G context: 4096 (auto: est. decode 26.8 tok/s at 4096; 8192 would cost GPU layers (11/24, head on CPU))
-1G agent: 32768 Slow mtp=False 4/24 head=False experts=on CPU est=16.44828504594908 #3DB100D2499AD959 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (11/24, head on CPU)))
+1G agent: 32768 Slow mtp=False 4/24 head=False experts=on CPU est=16.44828504594908 #36A026CA353AD9AE (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (11/24, head on CPU)))
 2G ctx4k: 24/24 head=True experts=on CPU (prefill: 94 VRAM slots) est=41.11364341642172 #9B85375A87B8F0E0
 2G mtp: 24/24 head=True experts=on CPU (prefill: 94 VRAM slots) est=41.11364341642172 #9B85375A87B8F0E0
 2G ctx32k-b512: 16/24 head=False experts=on CPU est=22.629797372629717 #BBD8CF24F53D8904
@@ -87,7 +87,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU est=18.375405893
 2G vision-mtp: 24/24 head=True experts=on CPU (prefill: 94 VRAM slots) est=41.11364341642172 #69629D39E825AB60
 2G batch: 512
 2G context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 41.1 tok/s at 4096, 41.5 empty and 39.9 (97%) with 8192 full; 16384 would cost GPU layers (23/24, head on CPU))
-2G agent: 32768 Slow mtp=False 16/24 head=False experts=on CPU est=22.629797372629717 #FA76494AE57927A7 (auto:64K: 32768 for agents, paid up front (16384 would cost GPU layers (23/24, head on CPU)))
+2G agent: 32768 Slow mtp=False 16/24 head=False experts=on CPU est=22.629797372629717 #2729E9AAFCB1C74C (auto:64K: 32768 for agents, paid up front (16384 would cost GPU layers (23/24, head on CPU)))
 4G ctx4k: 24/24 head=True experts=cached (691 slots) est=52.41069396583379 #F756DE8889D935D0
 4G mtp: 24/24 head=True experts=cached (691 slots) est=52.41069396583379 #F756DE8889D935D0
 4G ctx32k-b512: 24/24 head=True experts=cached (667 slots) est=40.107259471958436 #E67E48E94C8125C6

@@ -57,7 +57,7 @@ cpu agent: 32768 Slow mtp=False 0/28 head=False experts=on CPU est=13.5317966272
 1G vision-mtp: 13/28 head=False experts=on CPU est=56.77285308404887 #8284819AE1DF0423
 1G batch: 256
 1G context: 4096 (auto: est. decode 56.8 tok/s at 4096; 8192 would cost GPU layers (8/28, head on CPU))
-1G agent: 32768 Slow mtp=False 2/28 head=False experts=on CPU est=14.31341826359659 #16B862E56EDCB7E4 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (8/28, head on CPU)))
+1G agent: 32768 Slow mtp=False 2/28 head=False experts=on CPU est=14.31341826359659 #C4EF14F6C650BC24 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (8/28, head on CPU)))
 2G ctx4k: 28/28 head=True experts=on CPU est=253.79208742595742 #841491F3C8B50519
 2G mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #841491F3C8B50519
 2G ctx32k-b512: 9/28 head=False experts=on CPU est=18.01842372378758 #FE4504AA3DC10E3B
@@ -87,7 +87,7 @@ cpu agent: 32768 Slow mtp=False 0/28 head=False experts=on CPU est=13.5317966272
 2G vision-mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #64F9B4C1494A4B02
 2G batch: 512
 2G context: 4096 (auto: est. decode 253.8 tok/s at 4096; 8192 would cost GPU layers (27/28, head on CPU))
-2G agent: 32768 Slow mtp=False 9/28 head=False experts=on CPU est=18.01842372378758 #61FD6A45436B83F0 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (27/28, head on CPU)))
+2G agent: 32768 Slow mtp=False 9/28 head=False experts=on CPU est=18.01842372378758 #334126E48CD4E4CF (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (27/28, head on CPU)))
 4G ctx4k: 28/28 head=True experts=on CPU est=253.79208742595742 #7D341F5E919120B9
 4G mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #7D341F5E919120B9
 4G ctx32k-b512: 24/28 head=False experts=on CPU est=40.46130302875035 #24747CF6BF2DF5B9
@@ -117,7 +117,7 @@ cpu agent: 32768 Slow mtp=False 0/28 head=False experts=on CPU est=13.5317966272
 4G vision-mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #34A101FBE4176295
 4G batch: 512
 4G context: 4096 (auto: est. decode 253.8 tok/s at 4096; 134.8 (53%) with 8192 full)
-4G agent: 32768 Slow mtp=False 24/28 head=False experts=on CPU est=40.46130302875035 #AD2ACCBAE26A3C6D (auto:64K: 32768 for agents, paid up front (32768 would cost GPU layers (24/28, head on CPU)))
+4G agent: 32768 Slow mtp=False 24/28 head=False experts=on CPU est=40.46130302875035 #E0FA4F6A6A12BE90 (auto:64K: 32768 for agents, paid up front (32768 would cost GPU layers (24/28, head on CPU)))
 6G ctx4k: 28/28 head=True experts=on CPU est=253.79208742595742 #B7EC75426F56D8A1
 6G mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #B7EC75426F56D8A1
 6G ctx32k-b512: 28/28 head=True experts=on CPU est=82.92164667186762 #354882E6A832B6D2
@@ -417,7 +417,7 @@ cpu agent: 32768 Slow mtp=False 0/28 head=False experts=on CPU est=13.5317966272
 4G-default-cost vision-mtp: 28/28 head=True experts=on CPU est=293.9164915999271 #D7BA28FAE184B247
 4G-default-cost batch: 512
 4G-default-cost context: 4096 (auto: est. decode 293.9 tok/s at 4096; 134.6 (46%) with 8192 full)
-4G-default-cost agent: 32768 Slow mtp=False 24/28 head=False experts=on CPU est=32.652431348998235 #B2290150F970E1FF (auto:64K: 32768 for agents, paid up front (32768 would cost GPU layers (24/28, head on CPU)))
+4G-default-cost agent: 32768 Slow mtp=False 24/28 head=False experts=on CPU est=32.652431348998235 #3F377E746DDD57DA (auto:64K: 32768 for agents, paid up front (32768 would cost GPU layers (24/28, head on CPU)))
 10G-sata ctx4k: 28/28 head=True experts=on CPU est=253.79208742595742 #3563D095D6694C82
 10G-sata mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #3563D095D6694C82
 10G-sata ctx32k-b512: 28/28 head=True experts=on CPU est=82.92164667186762 #EE95B1C66E978881
