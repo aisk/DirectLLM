@@ -70,6 +70,11 @@ public class ServerPageTests
         Assert.Throws<ArgumentException>(() => AppArguments.Parse(["--page", "1"]));
         Assert.Null(AppArguments.Parse([]).Page);
         Assert.True(AppArguments.Parse(["--demo-agents", "--demo-requests"]) is { DemoAgents: true, DemoRequests: true });
+        // A demo starts the server and loads the model, except in the smoke run.
+        Assert.True(AppArguments.Parse(["--demo-requests"]).Demo);
+        Assert.True(AppArguments.Parse(["--demo-agents"]).Demo);
+        Assert.False(AppArguments.Parse(["--smoke", "--demo-agents"]).Demo);
+        Assert.False(AppArguments.Parse([]).Demo);
     }
 
     // ---- The request log ----

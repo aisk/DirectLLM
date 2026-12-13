@@ -57,6 +57,11 @@ public sealed record AppArguments
     /// <summary>A fixed agent detection result instead of probing this PC (screenshots, the smoke run).</summary>
     public bool DemoAgents { get; init; }
 
+    /// <summary>A demo for screenshots (<see cref="DemoRequests"/> or <see cref="DemoAgents"/>), outside the smoke run:
+    /// the server starts, and the model in use loads with a 64K context unless the settings name one, so the pictures
+    /// show one coherent state.</summary>
+    public bool Demo => (DemoRequests || DemoAgents) && !Smoke;
+
     /// <summary>Window size in device-independent pixels (screenshots).</summary>
     public (int Width, int Height)? Size { get; init; }
 
