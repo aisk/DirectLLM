@@ -6,10 +6,15 @@ internal sealed class PrefixEntry(long id, SessionSnapshot snapshot)
     public long Id { get; } = id;
     public SessionSnapshot Snapshot { get; } = snapshot;
 
-    /// <summary>A counter, not a clock: tests stay deterministic.</summary>
+    /// <summary>A counter, not a clock: the RAM tier's LRU order, so tests stay deterministic.</summary>
     public long LastUsed { get; set; }
 
+    /// <summary>Times the entry was restored (its hit count).</summary>
     public int Restores { get; set; }
+
+    /// <summary>When the entry was parked or last restored (for a disk tier's eviction score, which weighs recency,
+    /// hits and size).</summary>
+    public DateTimeOffset LastUsedTime { get; set; } = DateTimeOffset.UtcNow;
 }
 
 /// <summary>Why an entry left the store.</summary>
@@ -69,6 +74,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     public PrefixEntry Add(SessionSnapshot snapshot, Func<SessionSnapshot, bool>? coveredByLive, List<Eviction> evicted,
         PrefixEntry? protect = null)
     {
+        snapshot.Identity ??= Identity;
         var entry = new PrefixEntry(_nextId++, snapshot) { LastUsed = ++_clock };
         RemoveWhere(e => e != protect && Supersedes(snapshot, e.Snapshot, Options.ContinuationSlack),
             EvictionReason.Superseded, evicted);
@@ -84,7 +90,12 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     {
         entry.LastUsed = ++_clock;
         entry.Restores++;
+        entry.LastUsedTime = DateTimeOffset.UtcNow;
     }
+
+    /// <summary>What every entry of this store can only be restored into (null in tests): parked states are stamped
+    /// with it.</summary>
+    public SnapshotIdentity? Identity { get; init; }
 
     public void Remove(PrefixEntry entry)
     {

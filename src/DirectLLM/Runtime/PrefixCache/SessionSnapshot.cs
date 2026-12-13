@@ -16,7 +16,17 @@ internal sealed class SessionSnapshot
         Bytes = main.Bytes + (draft?.Bytes ?? 0) + 4L * main.Log.Length + 4L * (main.Rope?.Length ?? 0) +
                 4L * (main.Next?.Length ?? 0) + 8L * (main.Keys?.Length ?? 0);
         RestorePoints = RestorePointsOf(main);
+        Blocks = PrefixBlocks.Of(main.Log.AsSpan(0, main.Length), main.Keys is null ? null : MediaKey,
+            [.. RestorePoints ?? [], PromptLength, main.Length], p => SettledLength(p) == p);
     }
+
+    /// <summary>The state's prefixes by chained hash (<see cref="PrefixBlocks"/>): every 256 tokens, at its restore
+    /// points, its prompt end and its length, each marked restorable or not. Prefix-granular names for a disk tier:
+    /// a shorter prefix of a longer entry stays addressable on its own.</summary>
+    public PrefixBlock[] Blocks { get; }
+
+    /// <summary>What the state can only be restored into; set by the store it is parked in.</summary>
+    public SnapshotIdentity? Identity { get; internal set; }
 
     /// <summary>The session's KV cache.</summary>
     public KvCacheState Main { get; }

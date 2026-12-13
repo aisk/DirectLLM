@@ -265,7 +265,10 @@ public sealed partial class Engine : IDisposable
             }
             if (_plannedPrefixCache is > 0 and var budget)
             {
-                PrefixStore = new PrefixStore((long)budget, new PrefixCacheOptions());
+                PrefixStore = new PrefixStore((long)budget, new PrefixCacheOptions())
+                {
+                    Identity = SnapshotIdentity.Of(File, options.Adapters, _build.ContextSize),
+                };
             }
             WatchMemory();
             ContextSize = _build.ContextSize;
