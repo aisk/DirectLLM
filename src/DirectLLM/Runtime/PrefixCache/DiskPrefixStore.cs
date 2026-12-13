@@ -768,67 +768,91 @@ internal sealed class DiskPrefixStore : IDisposable
         {
             states = ReadAnchor(target.Anchor!, layouts, buffer, result);
         }
-        int reached = 0;
         bool stop = recurrent && states is null && fallbacks.Count == 0;
         bool draftOk = result.Draft is not null;
         var used = new List<DiskNode>();
-        foreach ((DiskNode extent, int blocks) in target.Pieces)
+        var failed = new HashSet<DiskNode>();
+
+        // Reads the rows [from, to) of the pieces (rows below from were read already and are skipped by whole blocks);
+        // returns the end of the rows read contiguously from 0, from when nothing more arrived.
+        int ReadPieces(IReadOnlyList<(DiskNode Extent, int Blocks)> pieces, int from, int to)
         {
-            if (stop)
+            int reached = from;
+            foreach ((DiskNode extent, int blocks) in pieces)
             {
-                break;
-            }
-            try
-            {
-                using SafeFileHandle h = DiskFiles.OpenRead(Path.Combine(Folder, extent.RelativePath));
-                long length = RandomAccess.GetLength(h);
-                ExtentHeader x = ExtentHeader.Decode(ReadHeader(h, buffer, DiskNodeKind.Extent, length), length);
-                if (x.Identity != IdentityBits || x.First != extent.First || x.EndHash != extent.Name)
+                if (stop)
                 {
-                    throw new InvalidDataException("identity or name");
+                    break;
                 }
-                if (!x.Layers.SequenceEqual(layouts))
+                int pieceEnd = Math.Min(extent.First + blocks * DiskFormat.BlockTokens, extent.End);
+                if (pieceEnd <= from)
                 {
-                    throw new InvalidDataException("another layer layout");
+                    continue;
                 }
-                draftOk &= x.DraftLayers is not null && draftLayouts is not null && x.DraftLayers.SequenceEqual(draftLayouts);
-                long mainBytes = DiskFormat.BlockBytes(x.Layers, null);
-                for (int i = 0; i < blocks; i++)
+                if (failed.Contains(extent))
                 {
-                    int start = x.First + i * DiskFormat.BlockTokens;
-                    int rows = Math.Min(x.TokensOf(i), target.Position - start);
-                    if (rows <= 0)
-                    {
-                        break;
-                    }
-                    Span<byte> block = buffer.Get(x.PaddedBlockBytes);
-                    DiskFiles.ReadExactly(h, block, x.OffsetOf(i));
-                    result.Bytes += block.Length;
-                    if (DiskFormat.Checksum(block[..(int)x.BlockBytes]) != x.BlockChecksums[i])
-                    {
-                        throw new InvalidDataException($"block {i} checksum");
-                    }
-                    DiskFormat.UnpackBlock(block[..(int)mainBytes], x.Layers, result.Main, start, rows);
-                    if (draftOk)
-                    {
-                        DiskFormat.UnpackBlock(block[(int)mainBytes..(int)x.BlockBytes], x.DraftLayers!, result.Draft!, start, rows);
-                    }
-                    reached = start + rows;
-                    if (sw.Elapsed.TotalSeconds > deadlineSeconds && reached < target.Position)
-                    {
-                        result.Deadline = true;
-                        stop = true;
-                        break;
-                    }
+                    break;
                 }
-                used.Add(extent);
+                try
+                {
+                    using SafeFileHandle h = DiskFiles.OpenRead(Path.Combine(Folder, extent.RelativePath));
+                    long length = RandomAccess.GetLength(h);
+                    ExtentHeader x = ExtentHeader.Decode(ReadHeader(h, buffer, DiskNodeKind.Extent, length), length);
+                    if (x.Identity != IdentityBits || x.First != extent.First || x.EndHash != extent.Name)
+                    {
+                        throw new InvalidDataException("identity or name");
+                    }
+                    if (!x.Layers.SequenceEqual(layouts))
+                    {
+                        throw new InvalidDataException("another layer layout");
+                    }
+                    draftOk &= x.DraftLayers is not null && draftLayouts is not null && x.DraftLayers.SequenceEqual(draftLayouts);
+                    long mainBytes = DiskFormat.BlockBytes(x.Layers, null);
+                    for (int i = 0; i < blocks; i++)
+                    {
+                        int start = x.First + i * DiskFormat.BlockTokens;
+                        int rows = Math.Min(x.TokensOf(i), to - start);
+                        if (rows <= 0)
+                        {
+                            break;
+                        }
+                        if (start + rows <= from)
+                        {
+                            continue;
+                        }
+                        Span<byte> block = buffer.Get(x.PaddedBlockBytes);
+                        DiskFiles.ReadExactly(h, block, x.OffsetOf(i));
+                        result.Bytes += block.Length;
+                        if (DiskFormat.Checksum(block[..(int)x.BlockBytes]) != x.BlockChecksums[i])
+                        {
+                            throw new InvalidDataException($"block {i} checksum");
+                        }
+                        DiskFormat.UnpackBlock(block[..(int)mainBytes], x.Layers, result.Main, start, rows);
+                        if (draftOk)
+                        {
+                            DiskFormat.UnpackBlock(block[(int)mainBytes..(int)x.BlockBytes], x.DraftLayers!, result.Draft!, start, rows);
+                        }
+                        reached = start + rows;
+                        if (sw.Elapsed.TotalSeconds > deadlineSeconds && reached < to)
+                        {
+                            result.Deadline = true;
+                            stop = true;
+                            break;
+                        }
+                    }
+                    used.Add(extent);
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or EndOfStreamException or UnauthorizedAccessException)
+                {
+                    failed.Add(extent);
+                    Invalid(extent, e is FileNotFoundException or DirectoryNotFoundException ? "missing" : e.Message, result);
+                    break;
+                }
             }
-            catch (Exception e) when (e is IOException or InvalidDataException or EndOfStreamException or UnauthorizedAccessException)
-            {
-                Invalid(extent, e is FileNotFoundException or DirectoryNotFoundException ? "missing" : e.Message, result);
-                break;
-            }
+            return reached;
         }
+
+        int reached = ReadPieces(target.Pieces, 0, target.Position);
         result.Seconds = sw.Elapsed.TotalSeconds;
         if (!recurrent)
         {
@@ -840,8 +864,22 @@ internal sealed class DiskPrefixStore : IDisposable
         }
         else if (!result.Deadline || sw.Elapsed.TotalSeconds <= deadlineSeconds * 1.5)
         {
-            foreach (DiskCandidate f in fallbacks.Where(f => f.Position <= reached).OrderByDescending(f => f.Position))
+            // A lower anchor: one the rows read cover, or one past them whose own pieces (another branch of the
+            // prefix tree, such as a shorter conversation's tail) supply the missing rows within the deadline.
+            foreach (DiskCandidate f in fallbacks.OrderByDescending(f => f.Position))
             {
+                if (f.Position > reached)
+                {
+                    if (result.Deadline)
+                    {
+                        continue;
+                    }
+                    reached = Math.Max(reached, ReadPieces(f.Pieces, reached, f.Position));
+                    if (reached < f.Position)
+                    {
+                        continue;
+                    }
+                }
                 if (ReadAnchor(f.Anchor!, layouts, buffer, result) is { } s)
                 {
                     (result.Position, result.States, result.Anchor) = (f.Position, s, f.Anchor);
