@@ -51,8 +51,8 @@
                 </StackPanel>
             </Border>
 
-            <InfoBar Severity="Error" IsOpen="{x:Bind Agents.HasError, Mode=OneWay}" IsClosable="False" Message="{x:Bind Agents.Error, Mode=OneWay, FallbackValue=''}" />
-            <InfoBar Severity="Success" IsOpen="{x:Bind Agents.HasMessage, Mode=OneWay}" IsClosable="False" Message="{x:Bind Agents.Message, Mode=OneWay, FallbackValue=''}" />
+            <InfoBar Severity="Error" IsOpen="{x:Bind Agents.HasError, Mode=OneWay}" Visibility="{x:Bind Agents.HasError, Mode=OneWay}" IsClosable="False" Message="{x:Bind Agents.Error, Mode=OneWay, FallbackValue=''}" />
+            <InfoBar Severity="Success" IsOpen="{x:Bind Agents.HasMessage, Mode=OneWay}" Visibility="{x:Bind Agents.HasMessage, Mode=OneWay}" IsClosable="False" Message="{x:Bind Agents.Message, Mode=OneWay, FallbackValue=''}" />
 
             <ItemsControl ItemsSource="{x:Bind Agents.Cards}">
                 <ItemsControl.ItemsPanel>
