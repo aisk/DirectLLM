@@ -1180,6 +1180,12 @@
   <data name="Requests_Prompt" xml:space="preserve">
     <value>プロンプト {0}</value>
   </data>
+  <data name="Requests_PromptRestored" xml:space="preserve">
+    <value>プロンプト {0}（RAM から復元 {1}）</value>
+  </data>
+  <data name="Requests_PromptEvicted" xml:space="preserve">
+    <value>プロンプト {0}（RAM から追い出し済み）</value>
+  </data>
   <data name="Requests_PromptCached" xml:space="preserve">
     <value>プロンプト {0}（キャッシュ {1}）</value>
   </data>
@@ -1462,6 +1468,9 @@
   <data name="Settings_ErrorLoraScale" xml:space="preserve">
     <value>LoRA スケール：1 や 0.5 のような数値を入力してください。</value>
   </data>
+  <data name="Settings_ErrorPrefixCache" xml:space="preserve">
+    <value>会話キャッシュ: auto、off、または 4G のようなサイズ。</value>
+  </data>
   <data name="Settings_ErrorRamLimit" xml:space="preserve">
     <value>RAM 上限：制限しない場合は空欄、または 16G のようなサイズを入力してください。</value>
   </data>
@@ -1554,6 +1563,18 @@
   </data>
   <data name="Settings_Privacy.Text" xml:space="preserve">
     <value>DirectLLM はこの PC 上でモデルを実行します。会話、設定、ログはこのコンピューターに保存され、テレメトリはありません。外部への通信は、モデルのダウンロードと、Web 取得ツールがオンの間にモデルが読む Web ページだけです。</value>
+  </data>
+  <data name="Settings_PrefixCacheBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_PrefixCacheBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>RAM の会話キャッシュ</value>
+  </data>
+  <data name="Settings_PrefixCacheHint.Text" xml:space="preserve">
+    <value>エージェントの補助リクエストやチャットで追い出される会話を保持し、次のリクエストで読み直さない（auto、off、4G）</value>
+  </data>
+  <data name="Settings_PrefixCacheLabel.Text" xml:space="preserve">
+    <value>会話キャッシュ</value>
   </data>
   <data name="Settings_RamBox.PlaceholderText" xml:space="preserve">
     <value>なし</value>
@@ -1755,6 +1776,9 @@
   </data>
   <data name="Status_GrowVramUnits" xml:space="preserve">
     <value>DirectLLM は {0} のキャッシュ ページを取り戻しました（{1}/{2} を使用中）。</value>
+  </data>
+  <data name="Status_PrefixCache" xml:space="preserve">
+    <value>プレフィックスキャッシュ {0} · {1}/{2} GiB</value>
   </data>
   <data name="Status_RamFree" xml:space="preserve">
     <value>RAM 空き {0} GiB</value>

@@ -424,6 +424,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ["busy"] = _queue.Busy,
             ["queued"] = _queue.Waiting,
             ["memory"] = MemoryJson(m?.Engine.MemoryStatus),
+            ["prefix_cache"] = PrefixCacheJson(m?.Engine.PrefixCacheStatus),
         };
         if (state == EngineState.Failed)
         {
@@ -431,6 +432,14 @@ public sealed class DirectLlmServer : IAsyncDisposable
         }
         return WriteJson(ctx, health);
     }
+
+    /// <summary>The prefix cache of /health: parked conversations, their bytes and the budget (null: off or no model).</summary>
+    internal static JsonObject? PrefixCacheJson(PrefixCacheStatus? p) => p is null ? null : new JsonObject
+    {
+        ["entries"] = p.Entries,
+        ["bytes"] = p.Bytes,
+        ["budget"] = p.BudgetBytes,
+    };
 
     /// <summary>The memory report of /health (bytes; null = the signal is not available on this machine).</summary>
     internal static JsonObject? MemoryJson(MemoryStatus? m)

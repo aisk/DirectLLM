@@ -57,6 +57,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string RamLimit { get; set; } = "";
 
+    /// <summary>The prefix cache's RAM: auto, off or a size (<see cref="LoadSettings.PrefixCache"/>).</summary>
+    [ObservableProperty]
+    public partial string PrefixCache { get; set; } = "auto";
+
     /// <summary>auto, on or off (<see cref="SpeculativeModes"/>).</summary>
     [ObservableProperty]
     public partial string Speculative { get; set; } = "auto";
@@ -327,6 +331,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         Threads = load.Threads is > 0 and int t ? t.ToString(CultureInfo.InvariantCulture) : "";
         VramLimit = load.VramLimit ?? "";
         RamLimit = load.RamLimit ?? "";
+        PrefixCache = load.PrefixCache ?? "auto";
         Speculative = load.Speculative ?? "auto";
         DebugKeys = string.Join(", ", load.Debug);
         LoraPath = load.Lora.FirstOrDefault()?.Path ?? "";
@@ -362,6 +367,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             Threads = threads,
             VramLimit = Text(VramLimit),
             RamLimit = Text(RamLimit),
+            PrefixCache = Text(PrefixCache),
             Speculative = (Text(Speculative) ?? "auto").ToLowerInvariant(),
             Debug = Runtime.DebugKeys.Split(DebugKeys).ToArray(),
             Lora = Text(LoraPath) is { } lora
@@ -376,6 +382,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 nameof(LoadSettings.Device) => Loc.Get("Settings_ErrorDevice"),
                 nameof(LoadSettings.VramLimit) => Loc.Get("Settings_ErrorVramLimit"),
                 nameof(LoadSettings.RamLimit) => Loc.Get("Settings_ErrorRamLimit"),
+                nameof(LoadSettings.PrefixCache) => Loc.Get("Settings_ErrorPrefixCache"),
                 nameof(LoadSettings.Speculative) => Loc.Get("Settings_ErrorSpeculative"),
                 nameof(LoadSettings.Debug) => Loc.Format("Settings_ErrorDebugKeys", e.Message),
                 nameof(LoadSettings.Lora) => Loc.Format("Settings_ErrorLora", e.Message),
@@ -388,6 +395,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             Context = LoadSettings.ParseContext(load.Context).ToString(),
             VramLimit = LoadSettings.NormalizeSize(load.VramLimit),
             RamLimit = LoadSettings.NormalizeSize(load.RamLimit),
+            // auto is the default: stored as no value, so an untouched field does not count as a change.
+            PrefixCache = LoadSettings.NormalizePrefixCache(load.PrefixCache) is var pc && pc == "auto" ? null : pc,
         };
     }
 

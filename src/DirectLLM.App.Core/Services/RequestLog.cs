@@ -27,6 +27,15 @@ public sealed record RequestRow
 
     public int PromptTokens { get; init; }
     public int CachedTokens { get; init; }
+
+    /// <summary>Where the cached tokens came from: the live KV cache, or a conversation the prefix cache restored from
+    /// RAM.</summary>
+    public PrefixSource Prefix { get; init; }
+
+    /// <summary>The length of a conversation the prefix cache had parked and then evicted, which this prompt would
+    /// have continued (0: none).</summary>
+    public int EvictedTokens { get; init; }
+
     public int OutputTokens { get; init; }
     public double DecodeTokensPerSecond { get; init; }
     public double PrefillTokensPerSecond { get; init; }
@@ -233,6 +242,8 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
             Status = record.Status,
             PromptTokens = s?.PromptTokens ?? row.PromptTokens,
             CachedTokens = s?.ReusedTokens ?? row.CachedTokens,
+            Prefix = s?.PrefixSource ?? PrefixSource.None,
+            EvictedTokens = s?.LostTokens ?? 0,
             OutputTokens = s?.GeneratedTokens ?? row.OutputTokens,
             DecodeTokensPerSecond = s?.DecodeTokensPerSecond ?? 0,
             PrefillTokensPerSecond = s?.PrefillTokensPerSecond ?? 0,
@@ -278,20 +289,29 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
     /// <summary>The log as tab-separated text (Copy, for bug reports): a header line, then one line per row.</summary>
     public static string ToTsv(IEnumerable<RequestRow> rows)
     {
-        var lines = new List<string> { "time\tclient\tendpoint\tstatus\tprompt\tcached\toutput\tdecode tok/s\tseconds\tfinish or error" };
+        var lines = new List<string> { "time\tclient\tendpoint\tstatus\tprompt\tcached\tprefix\toutput\tdecode tok/s\tseconds\tfinish or error" };
         foreach (RequestRow r in rows)
         {
             lines.Add(string.Join('\t',
                 r.Time.ToString("HH:mm:ss", CultureInfo.InvariantCulture), r.Client, r.Endpoint,
                 r.IsRunning ? "running" : r.Status.ToString(CultureInfo.InvariantCulture),
                 r.PromptTokens.ToString(CultureInfo.InvariantCulture), r.CachedTokens.ToString(CultureInfo.InvariantCulture),
-                r.OutputTokens.ToString(CultureInfo.InvariantCulture),
+                PrefixText(r), r.OutputTokens.ToString(CultureInfo.InvariantCulture),
                 r.DecodeTokensPerSecond.ToString("F1", CultureInfo.InvariantCulture),
                 r.Duration.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture),
                 r.ErrorCode is { } code ? $"{code}: {r.ErrorMessage}" : r.FinishReason ?? ""));
         }
         return string.Join(Environment.NewLine, lines) + Environment.NewLine;
     }
+
+    /// <summary>The copied log's prefix column: "live" (the KV cache), "restored" (from RAM), "evicted" (the prefix
+    /// cache had dropped the conversation this prompt continues), or empty.</summary>
+    private static string PrefixText(RequestRow r) => r.Prefix switch
+    {
+        PrefixSource.Restored => "restored",
+        PrefixSource.Live => "live",
+        _ => r.EvictedTokens > 0 ? "evicted" : "",
+    };
 
     /// <summary>Fills the log with a fixed set of requests (<c>--demo-requests</c>, for screenshots).</summary>
     public void FillDemo()

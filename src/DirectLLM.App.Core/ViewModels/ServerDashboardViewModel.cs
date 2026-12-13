@@ -7,6 +7,7 @@ using DirectLLM.App.Agents;
 using DirectLLM.App.Localization;
 using DirectLLM.App.Services;
 using DirectLLM.Hosting;
+using DirectLLM.Runtime;
 
 namespace DirectLLM.App.ViewModels;
 
@@ -29,9 +30,14 @@ public sealed class RequestRowViewModel(RequestRow row)
         _ => Loc.Get("Requests_Writing"),
     } : Row.Endpoint == "chat" ? (Row.Failed ? Loc.Get("Requests_Failed") : Loc.Get("Requests_Done")) : Row.Status.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>"18.4K prompt (17.9K cached)".</summary>
-    public string Prompt => Row.PromptTokens == 0 ? "" :
-        Row.CachedTokens > 0 ? Loc.Format("Requests_PromptCached", Count(Row.PromptTokens), Count(Row.CachedTokens)) : Loc.Format("Requests_Prompt", Count(Row.PromptTokens));
+    /// <summary>"18.4K prompt (17.9K cached)", "(17.9K restored from RAM)" when the prefix cache brought the conversation
+    /// back, "(evicted from RAM)" when it had dropped it.</summary>
+    public string Prompt => Row.PromptTokens == 0 ? ""
+        : Row.CachedTokens > 0 && Row.Prefix == PrefixSource.Restored
+            ? Loc.Format("Requests_PromptRestored", Count(Row.PromptTokens), Count(Row.CachedTokens))
+        : Row.CachedTokens > 0 ? Loc.Format("Requests_PromptCached", Count(Row.PromptTokens), Count(Row.CachedTokens))
+        : Row.EvictedTokens > 0 ? Loc.Format("Requests_PromptEvicted", Count(Row.PromptTokens))
+        : Loc.Format("Requests_Prompt", Count(Row.PromptTokens));
 
     /// <summary>"412 tok · 47.3 tok/s · 9.8 s · tool_use", or the error code.</summary>
     public string Detail
@@ -210,7 +216,8 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
     [ObservableProperty]
     public partial string TotalsLine { get; private set; } = "";
 
-    public string MemoryLine => string.Join(" · ", new[] { _shell.Status.VramText, _shell.Status.RamText }.Where(s => s.Length > 0));
+    public string MemoryLine => string.Join(" · ",
+        new[] { _shell.Status.VramText, _shell.Status.RamText, _shell.Status.PrefixCacheText }.Where(s => s.Length > 0));
 
     // ---- The request log ----
 

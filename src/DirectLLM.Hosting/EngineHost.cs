@@ -95,7 +95,8 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
 
     public int Pending => Queue.Waiting + (Queue.Busy ? 1 : 0);
 
-    public MemoryReading ReadMemory() => MemoryReading.From(Current?.Engine.MemoryStatus);
+    public MemoryReading ReadMemory() =>
+        Current?.Engine is { } e ? MemoryReading.From(e.MemoryStatus, e.PrefixCacheStatus) : MemoryReading.From(null);
 
     public Task<bool> CalibrateAsync(CancellationToken ct = default)
     {

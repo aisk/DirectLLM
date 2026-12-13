@@ -24,16 +24,30 @@ public sealed record MemoryReading
 
     public int? Pages { get; init; }
 
-    /// <summary>The governor's report (<see cref="MemoryStatus.Describe"/>), one line per item; null without one.</summary>
+    /// <summary>The governor's report (<see cref="MemoryStatus.Describe"/>), one line per item, and the prefix
+    /// cache's line; null without either.</summary>
     public string? Report { get; init; }
 
-    /// <summary>A reading from the loaded model's <paramref name="status"/> (null: none) and the system's RAM.</summary>
-    public static MemoryReading From(MemoryStatus? status)
+    /// <summary>The prefix cache's parked conversations, their bytes and its budget; null when it is off.</summary>
+    public Runtime.PrefixCacheStatus? PrefixCache { get; init; }
+
+    /// <summary>"prefix cache: 2 conversations, 1.6 of 8.0 GiB of RAM".</summary>
+    public static string Describe(Runtime.PrefixCacheStatus p) =>
+        $"prefix cache: {p.Entries} parked {(p.Entries == 1 ? "conversation" : "conversations")}, " +
+        $"{Models.Format.GiBNumber((ulong)p.Bytes)} of {Models.Format.GiBNumber((ulong)p.BudgetBytes)} GiB of RAM";
+
+    /// <summary>A reading from the loaded model's <paramref name="status"/> (null: none), its prefix cache
+    /// (<paramref name="prefixCache"/>, null: off) and the system's RAM.</summary>
+    public static MemoryReading From(MemoryStatus? status, Runtime.PrefixCacheStatus? prefixCache = null)
     {
         SystemMemory.Info ram = SystemMemory.Query();
         if (status is null)
         {
-            return new MemoryReading { RamAvailable = ram.Available, RamTotal = ram.Total };
+            return new MemoryReading
+            {
+                RamAvailable = ram.Available, RamTotal = ram.Total, PrefixCache = prefixCache,
+                Report = prefixCache is null ? null : Describe(prefixCache),
+            };
         }
         MemorySnapshot s = status.Snapshot;
         ElasticStatus? pages = status.Items.FirstOrDefault(i => i.Tier == MemoryTier.Vram);
@@ -46,7 +60,8 @@ public sealed record MemoryReading
             Demoted = status.Demoted,
             PagesLive = pages?.LiveUnits,
             Pages = pages?.Units,
-            Report = status.Describe(),
+            Report = status.Describe() + (prefixCache is null ? "" : Environment.NewLine + Describe(prefixCache)),
+            PrefixCache = prefixCache,
         };
     }
 }
