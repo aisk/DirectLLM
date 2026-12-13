@@ -129,7 +129,11 @@ public class AgentsTests
     {
         AgentEndpoint e = Endpoint with { ApiKey = key, Context = context };
         LaunchPlan p = Plan("claude-code", e);
-        Assert.Equal("claude", p.CommandLine);
+        LaunchFile settings = Assert.Single(p.Files);
+        Assert.Equal($"claude --settings {LaunchPlan.Quote(settings.Path)}", p.CommandLine);
+        Assert.EndsWith("claude-settings.json", settings.Path);
+        Assert.Contains("\"ANTHROPIC_BASE_URL\": \"http://127.0.0.1:3556\"", settings.Content); // ranks above the user's settings.json
+        Assert.Equal("1", p.Variables["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"]);
         Assert.Equal("http://127.0.0.1:3556", p.Variables["ANTHROPIC_BASE_URL"]);
         Assert.Equal(key ?? "directllm", p.Variables["ANTHROPIC_AUTH_TOKEN"]);
         Assert.False(p.Variables.ContainsKey("ANTHROPIC_API_KEY"));
@@ -144,41 +148,24 @@ public class AgentsTests
         }
     }
 
-    [Fact]
-    public void ClaudeCodeWarnsWhenTheUsersSettingsOverrideTheLaunch()
-    {
-        using var env = new FakeAgentEnvironment();
-        AgentDefinition claude = AgentCatalog.Find("claude-code")!;
-        var c = new AgentContext(Endpoint, env, new AgentDetection(true), env.Root);
-        Assert.Null(claude.LaunchWarning(c));
-        env.Touch(Path.Combine(env.UserProfile, ".claude", "settings.json"),
-            "{ // mine\n \"env\": { \"ANTHROPIC_BASE_URL\": \"https://proxy\", \"FOO\": \"1\" } }");
-        Assert.Equal("Your Claude Code settings set ANTHROPIC_BASE_URL; this launch will use that instead.", claude.LaunchWarning(c));
-        env.Variables["CLAUDE_CONFIG_DIR"] = Path.Combine(env.Root, "elsewhere");
-        Assert.Null(claude.LaunchWarning(c));
-    }
-
     [Theory]
     [InlineData(null)]
     [InlineData("k3y-abcdef")]
-    public void CodexRunsItsProfileFile(string? key)
+    public void CodexIsConfiguredByOverridesAlone(string? key)
     {
         AgentEndpoint e = Endpoint with { ApiKey = key };
         LaunchPlan p = Plan("codex", e, "0.174.0");
-        Assert.Equal("codex --profile directllm", p.CommandLine);
-        LaunchFile f = Assert.Single(p.Files);
-        Assert.EndsWith(Path.Combine(".codex", "directllm.config.toml"), f.Path);
-        Assert.Contains("base_url = \"http://127.0.0.1:3556/v1\"", f.Content);
-        Assert.Contains("wire_api = \"responses\"", f.Content);
-        Assert.Contains($"experimental_bearer_token = \"{key ?? "directllm"}\"", f.Content);
-        if (key is not null)
-        {
-            Assert.DoesNotContain(key, p.CommandLine);
-        }
-        // Before profile files, Codex gets the snippet only.
+        Assert.Equal("codex -m directllm -c model_provider='directllm' " +
+            "-c model_providers.directllm={name='DirectLLM',base_url='http://127.0.0.1:3556/v1',wire_api='responses',env_key='DIRECTLLM_API_KEY'} " +
+            "-c model_context_window=65536", p.CommandLine);
+        Assert.Empty(p.Files);
+        Assert.Equal(key ?? "directllm", p.Variables["DIRECTLLM_API_KEY"]);
+        // The profile file is the persistent form (Apply config), from Codex 0.134.
         using var env = new FakeAgentEnvironment();
+        var c = new AgentContext(e, env, new AgentDetection(true, "x", "0.174.0"), env.Root);
+        Assert.Contains($"experimental_bearer_token = \"{key ?? "directllm"}\"", AgentCatalog.CodexProfile(e));
+        Assert.NotNull(AgentCatalog.Find("codex")!.Patch!(c));
         var old = new AgentContext(e, env, new AgentDetection(true, "x", "0.120.0"), env.Root);
-        Assert.Null(AgentCatalog.Find("codex")!.Launch!(old));
         Assert.Null(AgentCatalog.Find("codex")!.Patch!(old));
     }
 
@@ -191,25 +178,30 @@ public class AgentsTests
     }
 
     [Fact]
-    public void OpencodeOneGetsItsConfigurationInAVariableAndTwoNeedsTheAppliedOne()
+    public void OpencodeGetsItsConfigurationInAVariable()
     {
         LaunchPlan v1 = Plan("opencode", Endpoint, "1.14.0");
         Assert.Equal("opencode", v1.CommandLine);
         Assert.Contains("\"baseURL\":\"http://127.0.0.1:3556/v1\"", v1.Variables["OPENCODE_CONFIG_CONTENT"]);
         Assert.Contains("\"model\":\"directllm/directllm\"", v1.Variables["OPENCODE_CONFIG_CONTENT"]);
+        Assert.Contains("\"agent\":{\"title\":{\"disable\":true}}", v1.Variables["OPENCODE_CONFIG_CONTENT"]);
         LaunchPlan v2 = Plan("opencode", Endpoint, "2.4.3");
-        Assert.Equal("opencode --model directllm/directllm", v2.CommandLine);
-        Assert.Empty(v2.Variables);
+        Assert.Equal("opencode --standalone", v2.CommandLine); // not through opencode 2's background service
+        Assert.Equal(v1.Variables["OPENCODE_CONFIG_CONTENT"], v2.Variables["OPENCODE_CONFIG_CONTENT"]);
         using var env = new FakeAgentEnvironment();
-        AgentDefinition opencode = AgentCatalog.Find("opencode")!;
-        Assert.True(opencode.LaunchNeedsConfig(new AgentContext(Endpoint, env, new AgentDetection(true, "x", "2.4.3"), env.Root)));
-        Assert.False(opencode.LaunchNeedsConfig(new AgentContext(Endpoint, env, new AgentDetection(true, "x", "1.14.0"), env.Root)));
+        Assert.False(AgentCatalog.Find("opencode")!.LaunchNeedsConfig(new AgentContext(Endpoint, env, new AgentDetection(true, "x", "2.4.3"), env.Root)));
     }
 
     [Fact]
     public void CrushAndGrok()
     {
-        Assert.Equal("crush", Plan("crush", Endpoint).CommandLine);
+        LaunchPlan crush = Plan("crush", Endpoint);
+        Assert.Equal("crush -m directllm/directllm", crush.CommandLine);
+        LaunchFile config = Assert.Single(crush.Files);
+        Assert.Equal(Path.Combine(crush.Variables["CRUSH_GLOBAL_CONFIG"], "crush.json"), config.Path);
+        Assert.EndsWith("crush-data", crush.Variables["CRUSH_GLOBAL_DATA"]);
+        Assert.Contains("\"large\"", config.Content);
+        Assert.Contains("\"type\": \"openai-compat\"", config.Content);
         LaunchPlan grok = Plan("grok", Endpoint with { ApiKey = "k3y" });
         Assert.Equal("grok --model directllm", grok.CommandLine);
         Assert.Equal("http://127.0.0.1:3556/v1", grok.Variables["GROK_MODELS_BASE_URL"]);

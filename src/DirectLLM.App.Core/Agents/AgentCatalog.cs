@@ -62,32 +62,17 @@ public static class AgentCatalog
         ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = N(e.OutputLimit),
         ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1",
         ["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1",
+        ["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] = "1",
         ["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "0",
     };
 
-    public static string ClaudeSettingsFile(IAgentEnvironment env) => Path.Combine(Home(env, "CLAUDE_CONFIG_DIR", ".claude"), "settings.json");
+    /// <summary>The app-owned settings file a Claude Code launch passes with <c>--settings</c>: the same variables in
+    /// an <c>env</c> block, which ranks above the user's <c>settings.json</c> (phase 0), so the user's own
+    /// <c>ANTHROPIC_*</c> settings cannot send the launch elsewhere.</summary>
+    public static string ClaudeLaunchSettings(AgentEndpoint e) =>
+        Json(new JsonObject { ["env"] = new JsonObject(ClaudeVariables(e).Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))) });
 
-    /// <summary>The launch variables the user's own Claude Code settings override (their <c>env</c> block ranks above
-    /// the process environment), read-only.</summary>
-    public static IReadOnlyList<string> ClaudeOverrides(IAgentEnvironment env, AgentEndpoint e)
-    {
-        if (env.ReadText(ClaudeSettingsFile(env)) is not { } text)
-        {
-            return [];
-        }
-        try
-        {
-            JsonNode? root = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-            if (root?["env"] is JsonObject block)
-            {
-                return [.. ClaudeVariables(e).Keys.Where(block.ContainsKey).Order(StringComparer.Ordinal)];
-            }
-        }
-        catch (JsonException)
-        {
-        }
-        return [];
-    }
+    public static string ClaudeSettingsFile(IAgentEnvironment env) => Path.Combine(Home(env, "CLAUDE_CONFIG_DIR", ".claude"), "settings.json");
 
     private static AgentDefinition ClaudeCode => new()
     {
@@ -103,10 +88,15 @@ public static class AgentCatalog
             "Unofficial: Anthropic does not support other models in Claude Code.",
             "Its background requests share the one model; expect a pause when they overlap.",
         ],
-        Launch = c => new LaunchPlan { Command = "claude", Variables = ClaudeVariables(c.Endpoint) },
-        LaunchWarning = c => ClaudeOverrides(c.Environment, c.Endpoint) is { Count: > 0 } keys
-            ? $"Your Claude Code settings set {string.Join(", ", keys)}; this launch will use that instead."
-            : null,
+        Launch = c =>
+        {
+            string settings = Path.Combine(c.AppAgentsDir, "claude-settings.json");
+            return new LaunchPlan
+            {
+                Command = "claude", Arguments = ["--settings", settings], Variables = ClaudeVariables(c.Endpoint),
+                Files = [new LaunchFile(settings, ClaudeLaunchSettings(c.Endpoint))],
+            };
+        },
         // Decision D2: the env block of settings.json redirects every Claude Code session on the PC, so it is a
         // snippet, never written.
         Snippet = c => new AgentSnippet(ClaudeSettingsFile(c.Environment),
@@ -147,13 +137,20 @@ public static class AgentCatalog
         KnownFolders = env => [.. NpmFolders(env), Path.Combine(env.LocalAppData, "Programs", "OpenAI", "Codex", "bin")],
         UserAgents = ["codex"],
         Url = "https://developers.openai.com/codex/cli",
-        Launch = c => c.Detection.AtLeast(CodexProfiles)
-            ? new LaunchPlan
-            {
-                Command = "codex", Arguments = ["--profile", "directllm"],
-                Files = [new LaunchFile(CodexProfileFile(c.Environment), CodexProfile(c.Endpoint))],
-            }
-            : null,
+        // Phase 0 (0.174): -c overrides alone configure the provider, with no file. TOML literal strings ('...') keep
+        // double quotes out of the command line.
+        Launch = c => new LaunchPlan
+        {
+            Command = "codex",
+            Arguments =
+            [
+                "-m", c.Endpoint.Model,
+                "-c", "model_provider='directllm'",
+                "-c", $"model_providers.directllm={{name='DirectLLM',base_url='{c.Endpoint.OpenAiBase}',wire_api='responses',env_key='DIRECTLLM_API_KEY'}}",
+                "-c", $"model_context_window={N(c.Endpoint.Context)}",
+            ],
+            Variables = new Dictionary<string, string> { ["DIRECTLLM_API_KEY"] = c.Endpoint.Key },
+        },
         Patch = c => c.Detection.AtLeast(CodexProfiles) ? new OwnedFilePatch(CodexProfileFile(c.Environment), CodexProfile(c.Endpoint)) : null,
         Snippet = c => new AgentSnippet(CodexProfileFile(c.Environment), CodexProfile(c.Endpoint),
             "Save it as that file, then start Codex with: codex --profile directllm"),
@@ -199,23 +196,23 @@ public static class AgentCatalog
         UserAgents = ["opencode"],
         Url = "https://opencode.ai/docs/",
         Notes = ["Its background requests share the one model; expect a pause when they overlap."],
-        // opencode 1 merges OPENCODE_CONFIG_CONTENT over the user's configuration for that process; opencode 2 needs
-        // the applied configuration and selects the model with its model flag.
-        Launch = c => c.Detection.Major is >= 2
-            ? new LaunchPlan { Command = "opencode", Arguments = ["--model", $"directllm/{c.Endpoint.Model}"] }
-            : new LaunchPlan
+        // OPENCODE_CONFIG_CONTENT is merged over the user's configuration for that process (phase 0: 2.4.3 takes the
+        // v1 provider schema there). --standalone keeps opencode 2 from handing the run to its background service,
+        // which does not see the variable. Session titles are off: each is a background model call.
+        Launch = c => new LaunchPlan
+        {
+            Command = "opencode",
+            Arguments = c.Detection.Major is >= 2 ? ["--standalone"] : [],
+            Variables = new Dictionary<string, string>
             {
-                Command = "opencode",
-                Variables = new Dictionary<string, string>
+                ["OPENCODE_CONFIG_CONTENT"] = new JsonObject
                 {
-                    ["OPENCODE_CONFIG_CONTENT"] = new JsonObject
-                    {
-                        ["provider"] = new JsonObject { ["directllm"] = OpencodeProvider(c.Endpoint) },
-                        ["model"] = $"directllm/{c.Endpoint.Model}",
-                    }.ToJsonString(),
-                },
+                    ["provider"] = new JsonObject { ["directllm"] = OpencodeProvider(c.Endpoint) },
+                    ["model"] = $"directllm/{c.Endpoint.Model}",
+                    ["agent"] = new JsonObject { ["title"] = new JsonObject { ["disable"] = true } },
+                }.ToJsonString(),
             },
-        LaunchNeedsConfig = c => c.Detection.Major is >= 2,
+        },
         Patch = c => new JsonEntryPatch(OpencodeFile(c.Environment), [OpencodeProviders(c.Detection)], "directllm", OpencodeProvider(c.Endpoint)),
         Snippet = c => new AgentSnippet(OpencodeFile(c.Environment),
             Json(new JsonObject { [OpencodeProviders(c.Detection)] = new JsonObject { ["directllm"] = OpencodeProvider(c.Endpoint) } }),
@@ -259,6 +256,17 @@ public static class AgentCatalog
         }),
     };
 
+    /// <summary>The app-owned <c>crush.json</c> of a launch: the provider and both model slots.</summary>
+    public static string CrushLaunchConfig(AgentEndpoint e)
+    {
+        JsonObject Slot() => new() { ["model"] = e.Model, ["provider"] = "directllm" };
+        return Json(new JsonObject
+        {
+            ["providers"] = new JsonObject { ["directllm"] = CrushProvider(e) },
+            ["models"] = new JsonObject { ["large"] = Slot(), ["small"] = Slot() },
+        });
+    }
+
     private static AgentDefinition Crush => new()
     {
         Id = "crush",
@@ -269,8 +277,21 @@ public static class AgentCatalog
         UserAgents = ["crush", "charm"],
         Url = "https://github.com/charmbracelet/crush",
         Notes = ["Its background requests share the one model; expect a pause when they overlap."],
-        Launch = _ => new LaunchPlan { Command = "crush" },
-        LaunchNeedsConfig = _ => true,
+        // Phase 0 (0.105): an app-owned global configuration and data folder for the launch, so the user's own
+        // crush.json is neither read for the provider nor changed.
+        Launch = c => new LaunchPlan
+        {
+            Command = "crush",
+            Arguments = ["-m", $"directllm/{c.Endpoint.Model}"],
+            Variables = new Dictionary<string, string>
+            {
+                ["CRUSH_GLOBAL_CONFIG"] = Path.Combine(c.AppAgentsDir, "crush"),
+                ["CRUSH_GLOBAL_DATA"] = Path.Combine(c.AppAgentsDir, "crush-data"),
+                ["CRUSH_DISABLE_METRICS"] = "1",
+                ["CRUSH_DISABLE_PROVIDER_AUTO_UPDATE"] = "1",
+            },
+            Files = [new LaunchFile(Path.Combine(c.AppAgentsDir, "crush", "crush.json"), CrushLaunchConfig(c.Endpoint))],
+        },
         Patch = c => new JsonEntryPatch(CrushFile(c.Environment), ["providers"], "directllm", CrushProvider(c.Endpoint)),
         Snippet = c => new AgentSnippet(CrushFile(c.Environment),
             Json(new JsonObject { ["providers"] = new JsonObject { ["directllm"] = CrushProvider(c.Endpoint) } }),

@@ -420,7 +420,7 @@ public class ServerPageTests
         string folder = Directory.CreateDirectory(Path.Combine(a.S.Dir.Path, "p")).FullName;
         a.Launcher.Fail = new System.ComponentModel.Win32Exception("The system cannot find the file specified");
         await a.Card("codex").LaunchInCommand.ExecuteAsync(folder);
-        Assert.Equal("codex --profile directllm", a.S.Clipboard.Text);
+        Assert.StartsWith("codex -m directllm -c ", a.S.Clipboard.Text);
         Assert.Empty(a.S.Shell.Settings.AgentFolders);
 
         a.Launcher.Fail = null;
@@ -432,15 +432,14 @@ public class ServerPageTests
     }
 
     [Fact]
-    public async Task CrushLaunchesOnlyAfterApplyAndRevertUndoesIt()
+    public async Task CrushApplyUpdateAndRevert()
     {
         using var a = new AgentsSetup();
         a.Found["crush"] = new AgentDetection(true, a.Env.Touch(Path.Combine(a.Env.Bin, "crush.exe")), "0.105.0", "command");
         await a.Agents.EnsureDetectedAsync();
         AgentCardViewModel crush = a.Card("crush");
-        Assert.True(crush.HasLaunch);
-        Assert.False(crush.CanLaunch);
-        Assert.NotNull(crush.LaunchHint);
+        Assert.True(crush.CanLaunch); // the launch brings its own app-owned configuration
+        Assert.Null(crush.LaunchHint);
 
         a.S.Dialogs.ConfigChoice = ConfigChoice.Cancel;
         await crush.ApplyCommand.ExecuteAsync(null);
@@ -450,7 +449,6 @@ public class ServerPageTests
         await crush.ApplyCommand.ExecuteAsync(null);
         Assert.True(File.Exists(file));
         Assert.Equal(ConfigState.Applied, crush.Config);
-        Assert.True(crush.CanLaunch);
         Assert.Equal("0.105.0 · installed · config applied", crush.StatusText);
 
         // A port change makes it out of date; Update all writes it again.
@@ -465,7 +463,6 @@ public class ServerPageTests
         await crush.RevertCommand.ExecuteAsync(null);
         Assert.False(File.Exists(file)); // the app created it, so Revert deletes it
         Assert.Equal(ConfigState.None, crush.Config);
-        Assert.False(crush.CanLaunch);
     }
 
     [Fact]
