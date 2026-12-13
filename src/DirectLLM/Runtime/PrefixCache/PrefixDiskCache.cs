@@ -122,8 +122,9 @@ public static class PrefixDiskCache
     public static double MeasureReadSpeed(string? directory, bool useCache = true) =>
         DiskPrefixStore.Measure(Resolve(directory), useCache);
 
-    /// <summary>Whether the folder's volume is a hard disk (null: unknown).</summary>
-    public static bool? IsHardDisk(string? directory) => VolumeProbe.SeekPenalty(Resolve(directory));
+    /// <summary>Whether the folder's volume is a hard disk (null: unknown); may write and delete an 8 MiB probe file
+    /// there when Windows does not say (<see cref="VolumeProbe.IsHardDisk"/>).</summary>
+    public static bool? IsHardDisk(string? directory) => VolumeProbe.IsHardDisk(Resolve(directory));
 
     /// <summary>The automatic budget for the folder: min(16 GiB, 10% of its volume's free space), 0 below 2 GiB.</summary>
     public static long AutoBudget(string? directory)
