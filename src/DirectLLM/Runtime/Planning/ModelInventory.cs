@@ -22,6 +22,10 @@ public sealed record ModelInventory
     /// <summary>Bytes of one routed expert (gate + up + down) per layer, in the file.</summary>
     public required ulong[] ExpertBytes { get; init; }
 
+    /// <summary>Weights each token multiplies in layer <paramref name="i"/> outside the routed experts (the elements of
+    /// its matrices), from the GGUF's tensor shapes; null for inventories without them (estimated from the bytes).</summary>
+    public long[]? LayerParams { get; init; }
+
     /// <summary>VRAM slot stride of one expert per layer (<see cref="ExpertSlotLayout.SlotBytes"/>).</summary>
     public required ulong[] ExpertSlotBytes { get; init; }
 
@@ -225,9 +229,18 @@ public sealed record ModelInventory
         var slot = new ulong[n];
         var supported = new bool[n];
         var stream = new ulong[n];
+        var parameters = new long[n];
         for (int i = 0; i < n; i++)
         {
             LayerManifest l = m.Layers[i];
+            foreach (WeightSpec w in l.Weights.Where(w => w.Form == WeightForm.Matrix))
+            {
+                foreach (string t in w.Tensors)
+                {
+                    GgufTensor tensor = f.GetTensor(t);
+                    parameters[i] += tensor.Ne(0) * tensor.Ne(1) * tensor.Ne(2);
+                }
+            }
             foreach (WeightSpec w in l.Weights.Where(w => w.InArena))
             {
                 ulong bytes = GpuArena.Footprint(w.ArenaBytes);
@@ -263,6 +276,7 @@ public sealed record ModelInventory
             FfnBytes = ffn,
             MoeSharedBytes = moe,
             ExpertBytes = expert,
+            LayerParams = parameters,
             ExpertSlotBytes = slot,
             ExpertGpuSupported = supported,
             HeadTensorBytes = (ulong)head.ByteSize,

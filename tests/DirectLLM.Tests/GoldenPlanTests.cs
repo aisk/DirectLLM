@@ -147,6 +147,13 @@ public class GoldenPlanTests
                     Math.Min(inv.Config.ContextLength, ContextSize.AutoCeiling));
                 return $"{ctx} ({note})";
             })).Append('\n');
+            s.Append($"{machine} agent: ").Append(Run(() =>
+            {
+                PlanOptions a = PlacementSolver.ChooseAgentContext(inv, _ => hw, Ctx4K,
+                    Math.Min(inv.Config.ContextLength, ContextSize.AutoCeiling), ContextSize.AgentTarget);
+                PlacementPlan p = PlacementSolver.Solve(inv, hw, a);
+                return $"{a.ContextSize} {a.AgentFit} mtp={a.Mtp} {Run(() => p)} ({a.ContextNote})";
+            })).Append('\n');
         }
         return s.ToString();
     }
@@ -190,7 +197,7 @@ public class GoldenPlanTests
     private static void Append(StringBuilder s, string prefix, object o)
     {
         foreach (PropertyInfo prop in o.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                     .Where(p => p.GetIndexParameters().Length == 0 && p.PropertyType != typeof(DecodeEstimator))
+                     .Where(p => p.GetIndexParameters().Length == 0 && p.PropertyType != typeof(DecodeEstimator) && p.PropertyType != typeof(PrefillEstimator))
                      .OrderBy(p => p.Name, StringComparer.Ordinal))
         {
             object? v = prop.GetValue(o);

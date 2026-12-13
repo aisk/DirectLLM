@@ -19,6 +19,12 @@ internal sealed record PlanOptions
     /// <summary>How <see cref="ContextSize"/> was chosen (null = it was given); copied into the plan.</summary>
     public string? ContextNote { get; init; }
 
+    /// <summary>The target of <c>auto:N</c> the context was chosen for, its agent fit and what it paid up front (null
+    /// for other goals); copied into the plan.</summary>
+    public int? AgentTarget { get; init; }
+    public AgentFit? AgentFit { get; init; }
+    public string? AgentNote { get; init; }
+
     /// <summary>Tokens per forward step during prefill.</summary>
     public int MaxBatch { get; init; } = 256;
 

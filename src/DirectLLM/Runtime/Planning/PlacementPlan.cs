@@ -241,6 +241,82 @@ public sealed record PlacementPlan
     /// <summary>How the context was chosen (null = it was given).</summary>
     public string? ContextNote { get; init; }
 
+    /// <summary>The target of <c>--context auto:N</c> the context was chosen for; null for any other goal.</summary>
+    public int? AgentTarget { get; init; }
+
+    /// <summary>How well the plan serves code agents: set for <c>auto:N</c> plans (<see cref="AgentTarget"/>),
+    /// null otherwise.</summary>
+    public AgentFit? AgentFit { get; init; }
+
+    /// <summary>What an <c>auto:N</c> plan paid from the first token to reach the agent minimum, or why it stayed
+    /// below it; null when it paid nothing.</summary>
+    public string? AgentNote { get; init; }
+
+    /// <summary>The prefill estimate of the plan's side (null for plans built without one).</summary>
+    public PrefillEstimator? Prefill { get; init; }
+
+    /// <summary>Estimated prefill tok/s of <paramref name="tokens"/> new prompt tokens from
+    /// <paramref name="position"/> (0 without an estimate).</summary>
+    public double EstimatedPrefillTokensPerSecond(int tokens, int position) =>
+        Prefill?.TokensPerSecond(Math.Min(tokens, ContextSize), Math.Clamp(position, 0, ContextSize - Math.Min(tokens, ContextSize))) ?? 0;
+
+    /// <summary>Estimated prefill tok/s of a steady agent turn: <see cref="AgentTurn.SteadyPromptTokens"/> with the
+    /// context half full.</summary>
+    public double EstimatedSteadyPrefillTokensPerSecond =>
+        EstimatedPrefillTokensPerSecond(AgentTurn.SteadyPromptTokens, ContextSize / 2);
+
+    /// <summary>Estimated prefill tok/s of a cold first request: <see cref="AgentTurn.ColdPromptTokens"/> (at most
+    /// the context) from position 0. The speed floors apply to it: it is the wait an agent's request timeout
+    /// meets.</summary>
+    public double EstimatedColdPrefillTokensPerSecond =>
+        EstimatedPrefillTokensPerSecond(Math.Min(AgentTurn.ColdPromptTokens, ContextSize - 1), 0);
+
+    /// <summary>The decode estimate of the plan's side with the context half full.</summary>
+    private double SideTokensPerSecond => GpuLayers > 0 ? EstimatedTokensPerSecond : EstimatedCpuTokensPerSecond;
+
+    /// <summary>Estimated seconds of a cold first request (<see cref="AgentTurn.ColdPromptTokens"/> from position
+    /// 0, at most the context) before the first token.</summary>
+    public double ColdTurnSeconds => Prefill?.Seconds(Math.Min(AgentTurn.ColdPromptTokens, ContextSize - 1), 0) ?? 0;
+
+    /// <summary>Estimated seconds of a steady agent turn: <see cref="AgentTurn.SteadyPromptTokens"/> prefilled and
+    /// <see cref="AgentTurn.SteadyDecodeTokens"/> decoded with the context half full.</summary>
+    public double SteadyTurnSeconds
+    {
+        get
+        {
+            double prefill = EstimatedSteadyPrefillTokensPerSecond, decode = SideTokensPerSecond;
+            return prefill <= 0 || decode <= 0 ? double.PositiveInfinity
+                : Math.Min(AgentTurn.SteadyPromptTokens, ContextSize) / prefill + AgentTurn.SteadyDecodeTokens / decode;
+        }
+    }
+
+    /// <summary>The speed warnings of an agent plan (docs/design-agent-context.md 3.5): decode with the context
+    /// full under <see cref="ContextSize.AgentDecodeWarn"/> or the cold first request's prefill under
+    /// <see cref="ContextSize.AgentPrefillWarn"/>, both counted (times <see cref="ContextSize.AgentSafetyFactor"/>).</summary>
+    public IReadOnlyList<string> AgentSpeedWarnings
+    {
+        get
+        {
+            var list = new List<string>();
+            double full = EstimatedFullTokensPerSecond, prefill = EstimatedColdPrefillTokensPerSecond;
+            if (full > 0 && full * Runtime.ContextSize.AgentSafetyFactor < Runtime.ContextSize.AgentDecodeWarn)
+            {
+                list.Add($"decode with the context full est. {full:F1} tok/s");
+            }
+            if (prefill > 0 && prefill * Runtime.ContextSize.AgentSafetyFactor < Runtime.ContextSize.AgentPrefillWarn)
+            {
+                list.Add($"prefill est. {prefill:F0} tok/s: a {AgentTurn.ColdPromptTokens / 1000}K first request about {ColdTurnSeconds:F0} s");
+            }
+            return list;
+        }
+    }
+
+    /// <summary>Whether <see cref="ContextSize.AutoTarget"/> refuses the plan: counted decode with the context full
+    /// under <see cref="Runtime.ContextSize.AgentDecodeRefuse"/> or prefill under <see cref="Runtime.ContextSize.AgentPrefillRefuse"/>.</summary>
+    public bool BelowAgentFloors =>
+        EstimatedFullTokensPerSecond * Runtime.ContextSize.AgentSafetyFactor < Runtime.ContextSize.AgentDecodeRefuse ||
+        (Prefill is not null && EstimatedColdPrefillTokensPerSecond * Runtime.ContextSize.AgentSafetyFactor < Runtime.ContextSize.AgentPrefillRefuse);
+
     /// <summary>Batch sizes whose stream decision <see cref="Describe"/> lists.</summary>
     public static readonly int[] StreamDecisionBatches = [16, 32, 64, 256];
 
