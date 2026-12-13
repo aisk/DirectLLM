@@ -66,6 +66,50 @@ public static partial class ModelBuilder
         /// <summary>How the context was chosen (null = as given).</summary>
         public string? ContextNote { get; init; }
 
+        /// <summary>What an <c>auto:N</c> plan chose for agents (target, fit, what it paid), kept when the context is
+        /// fixed so every later plan of the build reports it.</summary>
+        public int? AgentTarget { get; init; }
+        public AgentFit? AgentFit { get; init; }
+        public string? AgentNote { get; init; }
+
+        /// <summary>These options with what <paramref name="plan"/> chose: its context, the agent goal's outcome,
+        /// and the levers an <c>auto:N</c> plan gave up up front (the MTP head, DirectML attention), so the build
+        /// is the plan that was chosen.</summary>
+        public Options WithPlan(PlanOptions plan, bool gpu = true)
+        {
+            Options o = WithContext(plan.ContextSize, plan.ContextNote) with
+            {
+                AgentTarget = plan.AgentTarget ?? AgentTarget,
+                AgentFit = plan.AgentFit ?? AgentFit,
+                AgentNote = plan.AgentNote ?? AgentNote,
+            };
+            if (gpu && plan.AgentTarget is not null)
+            {
+                if (!plan.Mtp && GpuMtp)
+                {
+                    o = o with { GpuMtp = false };
+                }
+                if (plan.Tuning.DmlAttention == DmlAttentionMode.Off && Tuning.DmlAttention != DmlAttentionMode.Off)
+                {
+                    o = o with { Tuning = Tuning with { DmlAttention = DmlAttentionMode.Off } };
+                }
+            }
+            return o;
+        }
+
+        /// <summary><see cref="WithPlan(PlanOptions, bool)"/> from a solved plan: an agent plan without the MTP head or
+        /// DirectML attention keeps them off.</summary>
+        public Options WithPlan(PlacementPlan plan) => WithPlan(new PlanOptions
+        {
+            ContextSize = plan.ContextSize,
+            ContextNote = plan.ContextNote,
+            AgentTarget = plan.AgentTarget,
+            AgentFit = plan.AgentFit,
+            AgentNote = plan.AgentNote,
+            Mtp = plan.MtpOnGpu,
+            Tuning = Tuning with { DmlAttention = plan.DmlAttention ? Tuning.DmlAttention : DmlAttentionMode.Off },
+        }, plan.GpuLayers > 0);
+
         /// <summary>These options with the context fixed at <paramref name="tokens"/>.</summary>
         public Options WithContext(int tokens, string? note) =>
             this with { ContextSize = tokens, AutoContext = false, AutoTarget = null, ContextNote = note };
@@ -132,7 +176,7 @@ public static partial class ModelBuilder
         public PlanOptions PlanOptions => new()
         {
             Tuning = Tuning, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
-            PrefixCacheBytes = PrefixCacheBytes,
+            PrefixCacheBytes = PrefixCacheBytes, AgentTarget = AgentTarget, AgentFit = AgentFit, AgentNote = AgentNote,
         };
 
         /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
@@ -149,6 +193,9 @@ public static partial class ModelBuilder
             MaxBatch = MaxBatch,
             Sessions = Sessions,
             PrefixCacheBytes = PrefixCacheBytes,
+            AgentTarget = AgentTarget,
+            AgentFit = AgentFit,
+            AgentNote = AgentNote,
         };
 
         /// <summary>The engine's mapping: the context request (a count clamped to [16, the model's trained length]

@@ -570,7 +570,7 @@ public sealed partial class Engine : IDisposable
                 model = ModelBuilder.CreateGpu(File, Config, _build, out PlacementPlan plan, onlyIfFaster);
                 if (model is not null)
                 {
-                    _build = _build.WithContext(plan.ContextSize, plan.ContextNote);
+                    _build = _build.WithPlan(plan);
                     placement = plan.GpuLayers > 0 ? plan : null;
                     _plannedPrefixCache ??= plan.PrefixCacheBytes;
                 }
@@ -589,7 +589,7 @@ public sealed partial class Engine : IDisposable
                 : null;
             if (_build.AutoContext)
             {
-                _build = _build.WithContext(cpu!.Options.ContextSize, cpu.Options.ContextNote);
+                _build = _build.WithPlan(cpu!.Options, gpu: false);
             }
             _plannedPrefixCache ??= _build.PrefixCacheBytes is { } set ? (ulong)set : cpu!.Plan.PrefixCacheBytes;
             model = ModelBuilder.CreateCpu(File, Config, _build);

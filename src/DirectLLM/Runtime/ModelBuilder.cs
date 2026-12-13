@@ -41,7 +41,7 @@ public static partial class ModelBuilder
             catch (BuildOutOfMemoryException e)
             {
                 // The context the first plan chose stays: a smaller build gives up memory, not context.
-                current = current.WithContext(e.Plan.ContextSize, e.Plan.ContextNote);
+                current = current.WithPlan(e.Plan);
                 (Options Options, string What)? next = retry < MaxLoadRetries ? BackOff(e.Plan, current, config) : null;
                 if (next is null)
                 {
@@ -118,7 +118,7 @@ public static partial class ModelBuilder
             PlanReport report = build.Plan(options);
             ct.ThrowIfCancellationRequested();
             placement = report.Plan;
-            options = options.WithContext(placement.ContextSize, placement.ContextNote) with { MaxBatch = placement.MaxBatch };
+            options = options.WithPlan(report.Options) with { MaxBatch = placement.MaxBatch };
             if (!GpuWanted(placement, onlyIfFaster, log))
             {
                 build.Dispose();

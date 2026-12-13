@@ -114,8 +114,7 @@ public static partial class ModelBuilder
         {
             return options;
         }
-        PlanOptions o = PlanCpu(file, options).Options;
-        return options.WithContext(o.ContextSize, o.ContextNote);
+        return options.WithPlan(PlanCpu(file, options).Options, gpu: false);
     }
 
     /// <summary>Whether a build with <paramref name="options"/> loads the MTP draft head: the model has an MTP layer,
