@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
 DirectLLM is a local LLM inference engine for Windows, written in C#. It loads GGUF models and runs them on any D3D12 GPU, on the CPU, or split between the two. Models larger than the GPU's memory still run on small cards. It comes as a .NET library, a command-line tool (`dllm`), an HTTP server that speaks the OpenAI and Anthropic APIs, and a Windows app that can keep serving from the tray.
 
-![The DirectLLM app: a chat with Qwen3-8B running on the GPU](docs/images/app-chat.png)
+![The DirectLLM app: the local server that code agents connect to](docs/images/app-server.png)
 
 ## What it supports
 

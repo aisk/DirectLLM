@@ -34,7 +34,7 @@ Using the app: [`app.md`](app.md). Its arguments, files and packaging commands: 
 
 **The agent user** (the main case) has a code agent installed (Claude Code, Codex, opencode, ...) and wants it to run on a local model: opens the app, clicks Start, opens Agents, clicks **Launch** on the agent's card and picks a project folder. A terminal opens with the agent talking to the local model; nothing in the agent's own configuration changed. Later they turn on Start at sign-in, and the endpoint is there whenever an agent asks for it. They watch the Server page to see what the agent sends, how fast the model answers and why a request failed.
 
-**The developer** wants `http://127.0.0.1:8080/v1` for an editor plugin or a script: copies the endpoint and the key from the Server page or the tray menu, or copies a ready configuration snippet from the Agents page.
+**The developer** wants `http://127.0.0.1:3556/v1` for an editor plugin or a script: copies the endpoint and the key from the Server page or the tray menu, or copies a ready configuration snippet from the Agents page.
 
 **The chatting user** wants to talk to a local model: downloads the recommended model, opens Chat, types, reads a streamed answer, and finds yesterday's conversations the next day. Chat loses no feature in this design; it loses the first screen.
 
@@ -153,16 +153,16 @@ The home page. Four cards, top to bottom; the page scrolls, the request log take
 ```
 +------------------------------------------------------------------+
 | (o) Server is running        [ Stop ]        Qwen4-35B-A3B  v    |
-|     http://127.0.0.1:8080/v1  [Copy]                             |
+|     http://127.0.0.1:3556/v1  [Copy]                             |
 +------------------------------------------------------------------+
 | Model   Qwen4-35B-A3B Q4_K_M · Ready · GPU 36/36 layers · ctx 65536
 |         [Unload]  [Change...]      tools: yes  images: yes        |
 +------------------------------------------------------------------+
-| Connect   OpenAI base URL     http://127.0.0.1:8080/v1    [Copy] |
-|           Anthropic base URL  http://127.0.0.1:8080       [Copy] |
+| Connect   OpenAI base URL     http://127.0.0.1:3556/v1    [Copy] |
+|           Anthropic base URL  http://127.0.0.1:3556       [Copy] |
 |           Model id            directllm                   [Copy] |
 |           API key             none   [Generate] [Copy] [Clear]   |
-|           Port  [8080]        [Open Agents ->]                   |
+|           Port  [3556]        [Open Agents ->]                   |
 +------------------------------------------------------------------+
 | Now    1 running · 0 waiting · 48.2 tok/s decode · 410 prefill   |
 |        VRAM 13.1 / 15.2 GiB · RAM free 9.8 GiB                   |
@@ -176,7 +176,7 @@ The home page. Four cards, top to bottom; the page scrolls, the request log take
 +------------------------------------------------------------------+
 ```
 
-**Server card.** One large switch with the state in words: "Server is off", "Starting…", "Server is running", or the failure ("Port 8080 is in use") with **Change port** beside it. Start and Stop are `ServerViewModel.StartAsync` and `StopAsync` as built; the choice is remembered (`serverOn`), so the server is back after a restart or a sign-in start. Stopping while requests run asks first ("2 requests are running. Stop anyway?"); stopping cancels them (as `HostedServer.StopCoreAsync` does).
+**Server card.** One large switch with the state in words: "Server is off", "Starting…", "Server is running", or the failure ("Port 3556 is in use") with **Change port** beside it. Start and Stop are `ServerViewModel.StartAsync` and `StopAsync` as built; the choice is remembered (`serverOn`), so the server is back after a restart or a sign-in start. Stopping while requests run asks first ("2 requests are running. Stop anyway?"); stopping cancels them (as `HostedServer.StopCoreAsync` does).
 
 **Model card.** The model in use with its state, the placement line and the context from `LoadSummary` once loaded, Load now or Unload, and Change… (the model menu of 3.5, then the plan dialog). Two capability badges, read from the GGUF without loading (`tools`: the chat template takes tool definitions; `images`: an mmproj is known for the model), because agents need the first. While loading, the bar and the load's last line show here as well as in the status bar.
 
@@ -366,7 +366,7 @@ The menu, built by `TrayViewModel`:
 
 ```
 DirectLLM - Qwen3.5-9B (not loaded)    disabled: model and state, or "No model"
-Listening on 127.0.0.1:8080            disabled status line
+Listening on 127.0.0.1:3556            disabled status line
 -----------------------------------
 Open DirectLLM                         also a double-click on the icon; opens the Server page
 Stop server                            or Start server
@@ -415,7 +415,7 @@ Windows app notifications through `AppNotificationManager`, which works packaged
                  +---------------------- DirectLLM.App.exe ----------------------+
  MainWindow ---> | ChatViewModel --+                                             |
  Tray icon ----> | TrayViewModel --+--> EngineHost                               |
- 127.0.0.1:8080->| HostedServer ---+      state (NoModel, Unloaded, ...)         |
+ 127.0.0.1:3556->| HostedServer ---+      state (NoModel, Unloaded, ...)         |
  (other apps)    |  (Kestrel)             model in use (a path)                  |
                  |                        Engine (none or one), Session (one)    |
                  |                        job queue (FIFO, bounded)              |
@@ -786,7 +786,7 @@ The first six are tier 1: they get Launch, and they are the release's test matri
 
 Launch builds a `LaunchPlan` (executable, arguments, variables, working folder, app-owned files to write first) from the agent's definition and an `AgentEndpoint`, and hands it to `ITerminalLauncher`.
 
-**`AgentEndpoint`** is what every builder reads: the OpenAI base (`http://127.0.0.1:8080/v1`), the Anthropic base (`http://127.0.0.1:8080`), the API key (the literal `directllm` when none is set, because most agents refuse an empty key), the model alias (11.3), the context (the loaded model's; else the plan's for the model in use), the output limit, and whether the model takes tools and images.
+**`AgentEndpoint`** is what every builder reads: the OpenAI base (`http://127.0.0.1:3556/v1`), the Anthropic base (`http://127.0.0.1:3556`), the API key (the literal `directllm` when none is set, because most agents refuse an empty key), the model alias (11.3), the context (the loaded model's; else the plan's for the model in use), the output limit, and whether the model takes tools and images.
 
 **The terminal.** The launcher starts `cmd.exe /d /k <agent command>` as a child process with the plan's variables in its environment block and the folder as its working directory. A console child of a window app gets a new console window, which Windows opens in the user's default terminal (Windows Terminal where it is the default); `/k` keeps the window after the agent exits, so a start-up error stays readable, and `cmd` runs the `.cmd` shims npm installs. The variables travel in the environment block of that one process, not on a command line and not in a script file, and nothing is set for the user or the machine. `wt.exe` is not used to start it: a `wt` invocation hands the tab to the running Windows Terminal process, whose environment the tab then inherits instead of ours. In the packaged app the child leaves the package context (8.9).
 
@@ -967,8 +967,23 @@ Defaults are chosen; each line says what changes if the answer is different.
 
 | # | Question | Default taken here |
 |---|---|---|
-| D1 | Which agents are tier 1 (Launch, tested each release)? | Claude Code, Codex, opencode, Crush (installed on the development machine), then Qwen Code and Aider. Others get Apply config or Snippet |
+| D1 | Which agents are tier 1 (Launch, tested each release)? | **Decided:** Claude Code, Codex, opencode, Crush and Grok (xAI Grok Build). Qwen Code and Aider are dropped from the catalog. Others get Apply config or Snippet |
 | D2 | May the app write Claude Code's global `settings.json` `env` block? It sends every Claude Code session on the PC, the VS Code extension included, to the local model until reverted | No: Launch and Snippet only. Yes would add an `env` patch behind a stronger warning |
-| D3 | Serving beyond loopback (agents in WSL 2 without mirrored networking, another PC)? | No: 127.0.0.1 only, as built (6.6). Yes would add a "Network access" switch that requires an API key, a firewall prompt, and a Host-header allow list |
-| D4 | Is the server on from the first launch? | No: off until the first click on Start or Launch, then remembered. Yes would make a fresh install listen on 8080 at once |
-| D5 | The default port stays 8080? llama.cpp's server and many dev tools use it too, and applied configurations record the port | Yes, 8080, with Try another port. A distinctive default would cut collisions for new installs |
+| D3 | Serving beyond loopback (agents in WSL 2 without mirrored networking, another PC)? | **Decided:** a "Network access (listen on ::)" switch on the Server page, off by default (127.0.0.1). On, the server binds `::` (dual stack), an API key is required (generated if none is set, and it cannot be cleared while the switch is on), the page lists the LAN URLs and warns about the firewall prompt. Agents on this PC keep 127.0.0.1 |
+| D4 | Is the server on from the first launch? | No: off until the first click on Start or Launch, then remembered. Yes would make a fresh install listen on 3556 at once |
+| D5 | The default port stays 8080? llama.cpp's server and many dev tools use it too, and applied configurations record the port | **Decided:** 3556 for the app (with Try another port); `dllm serve`'s default follows in the server work |
+
+## 15. As built
+
+Phases 1 to 4 and 6.1, 6.3 are implemented; this section records where the build differs from the text above.
+
+- **Agents.** Qwen Code and Aider are not in the catalog (D1). Grok Build (xAI's `grok` CLI) is tier 1: Launch runs `grok --model directllm` with `GROK_MODELS_BASE_URL`, `GROK_DEFAULT_MODEL` and `XAI_API_KEY`; Apply config writes a `[model.directllm]` table (`base_url`, `api_backend = "chat_completions"`, the key, the context and output limits) between DirectLLM's markers in `GROK_HOME` or `~/.grok/config.toml`. Codex's app-owned profile file carries the key as `experimental_bearer_token` rather than through `env_key`, so a Codex started by hand works without the variable. Crush is configured in `crush.json` only (not `.crushrc`). The schemas of opencode 2, Crush, Kilo Code and Grok are from their documentation and have not been run against yet (phase 0 checks them).
+- **The request observer** (6.7): `IRequestObserver`, `RequestStart`, `RequestRecord` and `RequestPhase` live in `DirectLLM.Hosting` (App.Core references Hosting, not Server); the server side is one middleware (`Server/RequestObservation.cs`) plus a handful of calls in `DirectLlmServer.cs`. Health and model-list polls and CORS preflights are not reported. A client that disconnects before an answer is recorded as 499 `client_closed`.
+- **Chat turns in the log** are reported by `ChatViewModel` (start and finish of each turn) rather than by `EngineHost`, so Hosting gains no activity event.
+- **Network access** is plumbed as an optional `address` argument of `IServerControl.StartAsync` (null: 127.0.0.1; `IServerControl.AnyAddress` is `::`); `HostedServer` passes it to `DirectLlmServerOptions.Host`. There is no Host-header allow list.
+- **Idle unload** (6.1) is `App.Core/Services/IdleUnloader.cs`, checked once a minute by a timer `AppServices` owns (so it runs in the tray too), not a timer inside `EngineHost`.
+- **The preview dialog** is built in code in `Platform/Dialogs.cs` (`ShowConfigPreviewAsync`, `ShowTextAsync`) instead of a separate `ConfigPreviewView.xaml`. Its buttons: Apply (or Revert), Show the snippet (or Restore the backup), Cancel.
+- **Launch** runs `cmd.exe /d /k <command>` with `UseShellExecute = false`, the plan's variables in that process's environment and the agent's folder as the working folder; the command uses the executable detection found (so an agent in a known folder that is not on the PATH starts too). The packaged app's breakaway (8.9, task 6.2) is not done: the MSIX build is untested for Launch, and in it agents whose files are under `AppData` get the snippet instead of Apply config.
+- **Known limits of the text edits:** reverting a marked block from a file that had no final newline leaves one (Restore the backup gives the exact bytes back); reverting into a JSON object written as `{ }` gives `{}`.
+- **Settings:** the Server group moved to the Server page; Tools is now Chat; Startup gained "Load the model when the server starts" and "Unload the model after N idle minutes"; a new Agents group has Remove all agent configurations.
+- **Arguments:** `--page NAME`, `--demo-requests` and `--demo-agents` (a fixed detection result; nothing is probed or launched). `--settings`, `--about`, `--catalog`, `--add-model` and `--send` select their page.
