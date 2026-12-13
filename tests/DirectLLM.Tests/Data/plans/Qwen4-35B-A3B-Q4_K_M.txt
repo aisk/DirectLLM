@@ -57,7 +57,7 @@ cpu agent: 131072 Slow mtp=False 0/40 head=False experts=on CPU est=9.8100825267
 1G vision-mtp: 4/40 head=False experts=on CPU est=10.498958345257634 #D541F89A3AFD1F2B
 1G batch: 128
 1G context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 10.5 tok/s at 4096, 10.6 empty and 10.5 (100%) with 16384 full; 32768 would cost GPU layers (3/40, head on CPU))
-1G agent: 32768 Slow mtp=False 3/40 head=False experts=on CPU est=10.333034919148936 #D21EBFEE709BC151 (auto:64K: 32768 for agents, paid up front (8192 would decode at 10.5 tok/s full))
+1G agent: 32768 Slow mtp=False 3/40 head=False experts=on CPU est=10.333034919148936 #4366D01B1E52D7BD (auto:64K: 32768 for agents, paid up front (8192 would decode at 10.5 tok/s full))
 2G ctx4k: 21/40 head=False experts=on CPU est=13.460821999275213 #AC041BA7C54F8DF0
 2G mtp: 21/40 head=False experts=on CPU est=13.460821999275213 #6DD42E943D9C52B6
 2G ctx32k-b512: 15/40 head=False experts=on CPU est=12.209851584155759 #7146D138B7B87501
@@ -87,7 +87,7 @@ cpu agent: 131072 Slow mtp=False 0/40 head=False experts=on CPU est=9.8100825267
 2G vision-mtp: 21/40 head=False experts=on CPU est=13.460821999275213 #E54ECD4EB26F0410
 2G batch: 128
 2G context: 4096 (auto: est. decode 13.5 tok/s at 4096; 8192 would cost GPU layers (20/40, head on CPU))
-2G agent: 32768 Slow mtp=False 16/40 head=False experts=on CPU est=12.398729009475272 #2FB1647225607770 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (20/40, head on CPU)))
+2G agent: 32768 Slow mtp=False 16/40 head=False experts=on CPU est=12.398729009475272 #F0BEC27B325C0293 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (20/40, head on CPU)))
 4G ctx4k: 40/40 head=True experts=on CPU est=27.51828993520132 #1E0905077D28D358
 4G mtp: 40/40 head=True experts=on CPU est=27.51828993520132 #07040ADB2454EF29
 4G ctx32k-b512: 39/40 head=False experts=on CPU est=19.175729140024817 #E8E9138564021188
@@ -117,7 +117,7 @@ cpu agent: 131072 Slow mtp=False 0/40 head=False experts=on CPU est=9.8100825267
 4G vision-mtp: 40/40 head=True experts=on CPU est=27.51828993520132 #2612EA82A1A9A336
 4G batch: 512
 4G context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 27.5 tok/s at 4096, 27.6 empty and 27.5 (100%) with 8192 full; 16384 would cost GPU layers (39/40, head on CPU))
-4G agent: 32768 Slow mtp=False 39/40 head=False experts=on CPU est=19.175729140024817 #4FA0CE046E612867 (auto:64K: 32768 for agents, paid up front (16384 would cost GPU layers (39/40, head on CPU)))
+4G agent: 32768 Slow mtp=False 39/40 head=False experts=on CPU est=19.175729140024817 #30522FAEB859736C (auto:64K: 32768 for agents, paid up front (16384 would cost GPU layers (39/40, head on CPU)))
 6G ctx4k: 40/40 head=True experts=on CPU (prefill: 527 VRAM slots) est=27.51828993520132 #640C499B7A625C16
 6G mtp: 40/40 head=True experts=on CPU (prefill: 351 VRAM slots) est=27.51828993520132 #F8BF84D538C5324C
 6G ctx32k-b512: 40/40 head=True experts=on CPU (prefill: 264 VRAM slots) est=27.498583234569615 #AA7D16485241B40C
@@ -417,7 +417,7 @@ cpu agent: 131072 Slow mtp=False 0/40 head=False experts=on CPU est=9.8100825267
 4G-default-cost vision-mtp: 40/40 head=True experts=on CPU est=21.705262201541952 #C2C9368D1CED971E
 4G-default-cost batch: 512
 4G-default-cost context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 21.7 tok/s at 4096, 21.8 empty and 21.7 (100%) with 8192 full; 16384 would cost GPU layers (39/40, head on CPU))
-4G-default-cost agent: 32768 Slow mtp=False 39/40 head=False experts=on CPU est=14.743004753257958 #EC469E26F623128A (auto:64K: 32768 for agents, paid up front (16384 would cost GPU layers (39/40, head on CPU)))
+4G-default-cost agent: 32768 Slow mtp=False 39/40 head=False experts=on CPU est=14.743004753257958 #DC1FA89FF2CB65EF (auto:64K: 32768 for agents, paid up front (16384 would cost GPU layers (39/40, head on CPU)))
 10G-sata ctx4k: 40/40 head=True experts=cached (1792 slots) est=26.439108462167958 #8B35FEB6AE65FDD1
 10G-sata mtp: 40/40 head=True experts=cached (1792 slots) est=26.439108462167958 #96A0298381B35636
 10G-sata ctx32k-b512: 40/40 head=True experts=cached (1747 slots) est=24.192157302739457 #24DF0A010E631F00

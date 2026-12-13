@@ -117,7 +117,7 @@ cpu agent: 32768 Slow mtp=False 0/32 head=False experts=on CPU est=6.03438403952
 4G vision-mtp: 23/32 head=False experts=on CPU est=14.337074562742043 #00ADB594418141CA
 4G batch: 512
 4G context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 14.3 tok/s at 4096, 14.5 empty and 13.8 (96%) with 8192 full; 16384 would cost GPU layers (21/32, head on CPU))
-4G agent: 32768 Slow mtp=False 19/32 head=False experts=on CPU est=10.958495628798966 #0E1D6462AD10E51A (auto:64K: 32768 for agents, paid up front (16384 would cost GPU layers (21/32, head on CPU)))
+4G agent: 32768 Slow mtp=False 19/32 head=False experts=on CPU est=10.958495628798966 #5EFA9A621B6545D5 (auto:64K: 32768 for agents, paid up front (16384 would cost GPU layers (21/32, head on CPU)))
 6G ctx4k: 31/32 head=False experts=on CPU est=24.602206281298766 #2AE803BC1AD8BED6
 6G mtp: 31/32 head=False experts=on CPU est=24.602206281298766 #2AE803BC1AD8BED6
 6G ctx32k-b512: 31/32 head=False experts=on CPU est=23.047451375166364 #95D1B7F73F7B2B36
@@ -417,7 +417,7 @@ cpu agent: 32768 Slow mtp=False 0/32 head=False experts=on CPU est=6.03438403952
 4G-default-cost vision-mtp: 23/32 head=False experts=on CPU est=10.88680189457845 #80ED0B327265CBA5
 4G-default-cost batch: 512
 4G-default-cost context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 10.9 tok/s at 4096, 11.0 empty and 10.5 (96%) with 8192 full; 16384 would cost GPU layers (21/32, head on CPU))
-4G-default-cost agent: 32768 Slow mtp=False 19/32 head=False experts=on CPU est=8.22920880013735 #5FA4D27EDC85AE04 (auto:64K: 32768 for agents, paid up front (8192 would decode at 10.5 tok/s full))
+4G-default-cost agent: 32768 Slow mtp=False 19/32 head=False experts=on CPU est=8.22920880013735 #3BFD621B70A4FF06 (auto:64K: 32768 for agents, paid up front (8192 would decode at 10.5 tok/s full))
 10G-sata ctx4k: 32/32 head=True experts=on CPU est=69.13746508976254 #5C815DECE2575A6A
 10G-sata mtp: 32/32 head=True experts=on CPU est=69.13746508976254 #5C815DECE2575A6A
 10G-sata ctx32k-b512: 32/32 head=True experts=on CPU est=64.0047346385132 #DA2D3D40DB2FC14A

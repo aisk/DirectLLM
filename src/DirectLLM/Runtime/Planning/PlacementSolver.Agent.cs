@@ -158,7 +158,7 @@ public static partial class PlacementSolver
         : $"the largest that costs nothing up front";
 
     /// <summary>What <paramref name="p"/> pays from the first token against the plan of plain auto
-    /// (<paramref name="auto"/>): "3 layers and the output head on the CPU: est. 20.8 tok/s full instead of 68.0";
+    /// (<paramref name="auto"/>): "3 layers and the output head on the CPU: est. 27.3 tok/s for a short chat instead of 76.1 (16.8 with the context full)";
     /// null when it pays nothing.</summary>
     private static string? Paid(PlacementPlan p, PlacementPlan auto)
     {
@@ -190,7 +190,8 @@ public static partial class PlacementSolver
             other.Add("no DirectML prefill attention");
         }
         return other.Count == 0 ? null
-            : $"{string.Join(", ", other)}: est. {p.EstimatedFullTokensPerSecond.ToString("F1", CultureInfo.InvariantCulture)} tok/s full " +
-              $"instead of {auto.EstimatedTokensPerSecond.ToString("F1", CultureInfo.InvariantCulture)}";
+            : string.Create(CultureInfo.InvariantCulture,
+                $"{string.Join(", ", other)}: est. {p.EstimatedEmptyTokensPerSecond:F1} tok/s for a short chat instead of " +
+                $"{auto.EstimatedEmptyTokensPerSecond:F1} ({p.EstimatedFullTokensPerSecond:F1} with the context full)");
     }
 }

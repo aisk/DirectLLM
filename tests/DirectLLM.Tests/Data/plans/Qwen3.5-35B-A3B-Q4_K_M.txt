@@ -57,7 +57,7 @@ cpu agent: 32768 Slow mtp=False 0/40 head=False experts=on CPU est=11.2013397329
 1G vision-mtp: 6/40 head=False experts=on CPU est=13.362653381770233 #6EA1C091D3DC55C9
 1G batch: 128
 1G context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 13.4 tok/s at 4096, 13.6 empty and 12.1 (91%) with 16384 full; 32768 would cost GPU layers (5/40, head on CPU))
-1G agent: 32768 Slow mtp=False 5/40 head=False experts=on CPU est=11.951660051496438 #3E579FB2A792D8B0 (auto:64K: 32768 for agents, paid up front (16384 would decode at 12.1 tok/s full))
+1G agent: 32768 Slow mtp=False 5/40 head=False experts=on CPU est=11.951660051496438 #98621BF473501805 (auto:64K: 32768 for agents, paid up front (16384 would decode at 12.1 tok/s full))
 2G ctx4k: 26/40 head=False experts=on CPU est=18.058475385108594 #01C030D642EA4AF6
 2G mtp: 26/40 head=False experts=on CPU est=18.058475385108594 #01C030D642EA4AF6
 2G ctx32k-b512: 19/40 head=False experts=on CPU est=14.784131573509677 #B088943F5E50831E
@@ -87,7 +87,7 @@ cpu agent: 32768 Slow mtp=False 0/40 head=False experts=on CPU est=11.2013397329
 2G vision-mtp: 26/40 head=False experts=on CPU est=18.058475385108594 #4D3B662F10B2B34B
 2G batch: 128
 2G context: 4096 (auto: est. decode 18.1 tok/s at 4096; 8192 would cost GPU layers (25/40, head on CPU))
-2G agent: 32768 Slow mtp=False 21/40 head=False experts=on CPU est=15.399207183279108 #AD74AFD95E177938 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (25/40, head on CPU)))
+2G agent: 32768 Slow mtp=False 21/40 head=False experts=on CPU est=15.399207183279108 #78EB21B24799F1BA (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (25/40, head on CPU)))
 4G ctx4k: 40/40 head=True experts=on CPU (prefill: 259 VRAM slots) est=32.72605788000239 #D873E49F312E207D
 4G mtp: 40/40 head=True experts=on CPU (prefill: 259 VRAM slots) est=32.72605788000239 #D873E49F312E207D
 4G ctx32k-b512: 40/40 head=True experts=on CPU est=31.96764233997997 #826C312225143AA4
@@ -147,7 +147,7 @@ cpu agent: 32768 Slow mtp=False 0/40 head=False experts=on CPU est=11.2013397329
 6G vision-mtp: 40/40 head=True experts=on CPU (prefill: 1026 VRAM slots) est=32.72605788000239 #59B7A8E26FF9389C
 6G batch: 512
 6G context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 33.7 tok/s at 4096, 33.8 empty and 32.2 (96%) with 16384 full; 32768 would change the expert mode (on CPU (prefill: 934 VRAM slots)))
-6G agent: 32768 Slow mtp=False 40/40 head=True experts=on CPU (prefill: 934 VRAM slots) est=31.96764233997997 #F17CCD3176CBD82E (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU (prefill: 934 VRAM slots))))
+6G agent: 32768 Slow mtp=False 40/40 head=True experts=on CPU (prefill: 934 VRAM slots) est=31.96764233997997 #40277DB8F6FF50E3 (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU (prefill: 934 VRAM slots))))
 10G ctx4k: 40/40 head=True experts=cached (3302 slots) est=45.296941845791764 #EE2BA347D01BF37B
 10G mtp: 40/40 head=True experts=cached (3302 slots) est=45.296941845791764 #EE2BA347D01BF37B
 10G ctx32k-b512: 40/40 head=True experts=cached (3260 slots) est=41.944658893694935 #3D5F1EF504544AEE
@@ -327,7 +327,7 @@ cpu agent: 32768 Slow mtp=False 0/40 head=False experts=on CPU est=11.2013397329
 6G-uma vision-mtp: 40/40 head=True experts=on CPU (prefill: 1026 VRAM slots) est=32.72605788000239 #59B7A8E26FF9389C
 6G-uma batch: 512
 6G-uma context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 33.7 tok/s at 4096, 33.8 empty and 32.2 (96%) with 16384 full; 32768 would change the expert mode (on CPU (prefill: 934 VRAM slots)))
-6G-uma agent: 32768 Slow mtp=False 40/40 head=True experts=on CPU (prefill: 934 VRAM slots) est=31.96764233997997 #F17CCD3176CBD82E (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU (prefill: 934 VRAM slots))))
+6G-uma agent: 32768 Slow mtp=False 40/40 head=True experts=on CPU (prefill: 934 VRAM slots) est=31.96764233997997 #40277DB8F6FF50E3 (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU (prefill: 934 VRAM slots))))
 14G-dml-unprobed ctx4k: 40/40 head=True experts=cached (5381 slots) est=56.80878091900833 #0DE8FB6099BA8AD9
 14G-dml-unprobed mtp: 40/40 head=True experts=cached (5381 slots) est=56.80878091900833 #0DE8FB6099BA8AD9
 14G-dml-unprobed ctx32k-b512: 40/40 head=True experts=cached (5338 slots) est=52.854671050391325 #9D44AA012B245680
