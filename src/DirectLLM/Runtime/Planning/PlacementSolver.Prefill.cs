@@ -7,9 +7,14 @@ namespace DirectLLM.Runtime;
 public static partial class PlacementSolver
 {
     /// <summary>Share of the calibrated GEMM rate the prefill attention reaches (Q.K and P.V over the cached keys):
-    /// fitted to Qwen3-8B's ctxbench averages from 0 to 2K and to 32K (687 and 228 tok/s, RX 6800), the attention
-    /// running about 3.1 TFLOP/s beside 8.9 for the GEMMs.</summary>
+    /// about 3.1 TFLOP/s beside a calibrated 8.9 on the RX 6800, fitted to the growth of Qwen3-8B's ctxbench segment
+    /// rates from 8K to 32K keys (649, 324 and 180 tok/s).</summary>
     public const double PrefillAttentionShare = 0.35;
+
+    /// <summary>The rate of a layer's prefill matmuls against the calibrated GEMM (one Q4_K matmul of 256 tokens):
+    /// the model's own batches and weight types run about twice as fast, fitted to the 0-8K ctxbench segments of
+    /// Qwen3-8B and Qwen3.5-9B (649 and 1051 tok/s, RX 6800), where the plain calibrated rate gave 429 and 580.</summary>
+    public const double PrefillGemmScale = 2.0;
 
     /// <summary>Bits per weight assumed for a layer without known element counts (synthetic inventories): Q4_K.</summary>
     private const double AssumedBitsPerWeight = 4.5;
@@ -34,7 +39,8 @@ public static partial class PlacementSolver
     }
 
     /// <summary>The prefill estimate of a placement: per batch of the plan's size, each GPU layer's matmuls at the
-    /// calibrated GEMM rate and its attention at <see cref="PrefillAttentionShare"/> of it; the routed experts of a
+    /// calibrated GEMM rate times <see cref="PrefillGemmScale"/> and its attention at
+    /// <see cref="PrefillAttentionShare"/> of the calibrated rate; the routed experts of a
     /// GPU layer not resident in VRAM uploaded once per batch (the distinct experts its tokens pick, missing the
     /// cache's share; Upload policy), or computed on the CPU without prefill slots; each CPU layer streamed through
     /// the GPU or computed on the CPU as the stream model decides (reading its weights and the experts its tokens
@@ -43,8 +49,8 @@ public static partial class PlacementSolver
         bool headOnGpu, ExpertMode mode, int slots, int prefillSlots, StreamCostModel? stream)
     {
         ModelConfig c = inv.Config;
-        double gemm = m.GpuGemmFlops > 0 ? m.GpuGemmFlops : CostModel.DefaultGpuGemmFlops;
-        double attention = gemm * PrefillAttentionShare;
+        double calibrated = m.GpuGemmFlops > 0 ? m.GpuGemmFlops : CostModel.DefaultGpuGemmFlops;
+        double gemm = calibrated * PrefillGemmScale, attention = calibrated * PrefillAttentionShare;
         double cpuFlops = m.CpuPrefillFlops > 0 ? m.CpuPrefillFlops : CostModel.DefaultCpuPrefillFlops;
         int maxBatch = Math.Max(1, o.MaxBatch);
         int layers = c.LayerCount, k = Math.Max(1, c.ExpertUsedCount), experts = Math.Max(1, c.ExpertCount);
