@@ -38,6 +38,10 @@ public sealed record LoadSettings
     /// <summary>The most RAM a load may count on ("16G"); null: what is free.</summary>
     [JsonPropertyName("ramLimit")] public string? RamLimit { get; init; }
 
+    /// <summary>The prefix cache's RAM: "auto", "off" or a size ("4G"); null: auto
+    /// (<see cref="EngineOptions.PrefixCacheBytes"/>).</summary>
+    [JsonPropertyName("prefixCache")] public string? PrefixCache { get; init; }
+
     /// <summary>"auto", "on" or "off" (<see cref="SpeculativeMode"/>).</summary>
     [JsonPropertyName("speculative")] public string? Speculative { get; init; }
 
@@ -87,6 +91,7 @@ public sealed record LoadSettings
         Check(nameof(Device), () => ParseDevice(Device));
         Check(nameof(VramLimit), () => ParseSize(VramLimit));
         Check(nameof(RamLimit), () => ParseSize(RamLimit));
+        Check(nameof(PrefixCache), () => ParsePrefixCache(PrefixCache));
         Check(nameof(Speculative), () => ParseSpeculative(Speculative));
         Check(nameof(SpeculativeDepth), () => ParseDepth(SpeculativeDepth));
         Check(nameof(Debug), () => ParseTuning(Debug));
@@ -110,6 +115,7 @@ public sealed record LoadSettings
             AdapterIndex = adapter,
             VramLimit = ParseSize(VramLimit),
             RamLimit = ParseSize(RamLimit),
+            PrefixCacheBytes = ParsePrefixCache(PrefixCache),
             Tuning = ParseTuning(Debug),
             Speculative = new SpeculativeOptions { Mode = ParseSpeculative(Speculative), Depth = ParseDepth(SpeculativeDepth) },
             Mmproj = string.IsNullOrWhiteSpace(Mmproj) ? null : Mmproj,
@@ -199,6 +205,37 @@ public sealed record LoadSettings
         long v = ByteSize.Parse(s);
         return v > 0 ? v : throw new ArgumentException($"expected a size above 0 such as 8G, got '{s}'");
     }
+
+    /// <summary>The prefix cache's budget: null for auto (or blank), 0 for off, else a size above 0 ("4G").</summary>
+    public static long? ParsePrefixCache(string? s)
+    {
+        string v = string.IsNullOrWhiteSpace(s) ? "auto" : s.Trim().ToLowerInvariant();
+        if (v == "auto")
+        {
+            return null;
+        }
+        if (v is "off" or "0")
+        {
+            return 0;
+        }
+        try
+        {
+            return ParseSize(v);
+        }
+        catch (ArgumentException)
+        {
+            throw new ArgumentException($"expected auto, off or a size such as 4G, got '{s}'");
+        }
+    }
+
+    /// <summary>The prefix cache setting as it is stored: "auto", "off" or an upper-case size; throws when it does not
+    /// parse.</summary>
+    public static string NormalizePrefixCache(string? s) => ParsePrefixCache(s) switch
+    {
+        null => "auto",
+        0 => "off",
+        _ => s!.Trim().ToUpperInvariant(),
+    };
 
     /// <summary>A size limit as it is stored: trimmed and upper case ("8g" is "8G"), null when blank. Throws when it
     /// does not parse.</summary>
