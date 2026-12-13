@@ -1216,6 +1216,9 @@
   <data name="Requests_PromptCached" xml:space="preserve">
     <value>提示 {0}（缓存 {1}）</value>
   </data>
+  <data name="Requests_PromptRestoredDisk" xml:space="preserve">
+    <value>提示 {0}（从磁盘恢复 {1}）</value>
+  </data>
   <data name="Requests_Reading" xml:space="preserve">
     <value>读取中</value>
   </data>
@@ -1456,6 +1459,105 @@
   <data name="Settings_DeviceLabel.Text" xml:space="preserve">
     <value>设备</value>
   </data>
+  <data name="Settings_DiskBrowse.Content" xml:space="preserve">
+    <value>浏览…</value>
+  </data>
+  <data name="Settings_DiskClear" xml:space="preserve">
+    <value>清除（{0}）</value>
+  </data>
+  <data name="Settings_DiskClearButton" xml:space="preserve">
+    <value>清除</value>
+  </data>
+  <data name="Settings_DiskClearFailed" xml:space="preserve">
+    <value>无法清除该文件夹：{0}</value>
+  </data>
+  <data name="Settings_DiskClearMessage" xml:space="preserve">
+    <value>将删除 {1} 中 {0} 的缓存提示。会话下次将从头读取。</value>
+  </data>
+  <data name="Settings_DiskClearTitle" xml:space="preserve">
+    <value>清除磁盘上的会话缓存？</value>
+  </data>
+  <data name="Settings_DiskCleared" xml:space="preserve">
+    <value>已从磁盘上的会话缓存中清除 {0}。</value>
+  </data>
+  <data name="Settings_DiskConversations" xml:space="preserve">
+    <value>包括会话</value>
+  </data>
+  <data name="Settings_DiskFolderBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>会话缓存文件夹</value>
+  </data>
+  <data name="Settings_DiskFolderLabel.Text" xml:space="preserve">
+    <value>文件夹</value>
+  </data>
+  <data name="Settings_DiskHardDisk" xml:space="preserve">
+    <value>该文件夹位于机械硬盘上，恢复较慢：建议使用 SSD。</value>
+  </data>
+  <data name="Settings_DiskHardDiskDefault" xml:space="preserve">
+    <value>默认文件夹位于机械硬盘时，磁盘缓存保持关闭；如仍要使用，请在此选择文件夹。</value>
+  </data>
+  <data name="Settings_DiskHeads" xml:space="preserve">
+    <value>仅系统提示和工具</value>
+  </data>
+  <data name="Settings_DiskKindHdd" xml:space="preserve">
+    <value>机械硬盘</value>
+  </data>
+  <data name="Settings_DiskKindSsd" xml:space="preserve">
+    <value>SSD</value>
+  </data>
+  <data name="Settings_DiskMeasure.Content" xml:space="preserve">
+    <value>测量</value>
+  </data>
+  <data name="Settings_DiskMeasureFailed" xml:space="preserve">
+    <value>无法测量该文件夹：{0}</value>
+  </data>
+  <data name="Settings_DiskMeasuring" xml:space="preserve">
+    <value>正在测量读取速度…</value>
+  </data>
+  <data name="Settings_DiskModeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>将会话缓存保存到磁盘</value>
+  </data>
+  <data name="Settings_DiskModeHint.Text" xml:space="preserve">
+    <value>缓存的提示也保存到磁盘，重新加载或重启后仍可使用</value>
+  </data>
+  <data name="Settings_DiskModeLabel.Text" xml:space="preserve">
+    <value>保存到磁盘</value>
+  </data>
+  <data name="Settings_DiskNote.Text" xml:space="preserve">
+    <value>该文件夹保存你缓存的提示。它们未加密，拥有这些文件和模型的人可以从中还原出提示，因此请像对待你的会话文件一样对待该文件夹。cache_prompt 为 false 的请求从不写入。</value>
+  </data>
+  <data name="Settings_DiskOff" xml:space="preserve">
+    <value>关闭</value>
+  </data>
+  <data name="Settings_DiskOutsideProfile" xml:space="preserve">
+    <value>该文件夹不在你的用户配置文件中，因此不会受到针对本机其他用户的特殊保护。</value>
+  </data>
+  <data name="Settings_DiskRestoreEstimate" xml:space="preserve">
+    <value>从这里恢复 20K token 的提示约需 {0} 秒</value>
+  </data>
+  <data name="Settings_DiskSizeBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_DiskSizeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>磁盘上的会话缓存大小</value>
+  </data>
+  <data name="Settings_DiskSizeLabel.Text" xml:space="preserve">
+    <value>磁盘大小</value>
+  </data>
+  <data name="Settings_DiskSpeed" xml:space="preserve">
+    <value>读取速度：{0}（{1}）</value>
+  </data>
+  <data name="Settings_DiskSpeedNone" xml:space="preserve">
+    <value>读取速度：尚未测量</value>
+  </data>
+  <data name="Settings_DiskSpeedPlain" xml:space="preserve">
+    <value>读取速度：{0}</value>
+  </data>
+  <data name="Settings_DiskUse" xml:space="preserve">
+    <value>已用 {0}</value>
+  </data>
+  <data name="Settings_DiskUseOf" xml:space="preserve">
+    <value>已用 {0}，共 {1}</value>
+  </data>
   <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
     <value>更改…</value>
   </data>
@@ -1497,6 +1599,9 @@
   </data>
   <data name="Settings_ErrorPrefixCache" xml:space="preserve">
     <value>会话缓存：auto、off，或 4G 这样的大小。</value>
+  </data>
+  <data name="Settings_ErrorPrefixCacheDisk" xml:space="preserve">
+    <value>磁盘大小：auto、off，或 16G 这样的大小。</value>
   </data>
   <data name="Settings_ErrorRamLimit" xml:space="preserve">
     <value>RAM 上限：留空表示不限，或输入大小，例如 16G。</value>

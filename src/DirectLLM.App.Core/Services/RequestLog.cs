@@ -29,7 +29,7 @@ public sealed record RequestRow
     public int CachedTokens { get; init; }
 
     /// <summary>Where the cached tokens came from: the live KV cache, or a conversation the prefix cache restored from
-    /// RAM.</summary>
+    /// RAM or from disk.</summary>
     public PrefixSource Prefix { get; init; }
 
     /// <summary>The length of a conversation the prefix cache had parked and then evicted, which this prompt would
@@ -318,11 +318,12 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
         return string.Join(Environment.NewLine, lines) + Environment.NewLine;
     }
 
-    /// <summary>The copied log's prefix column: "live" (the KV cache), "restored" (from RAM), "evicted" (the prefix
-    /// cache had dropped the conversation this prompt continues), or empty.</summary>
+    /// <summary>The copied log's prefix column: "live" (the KV cache), "restored" (from RAM), "disk" (from
+    /// the disk tier), "evicted" (the prefix cache had dropped the conversation this prompt continues), or empty.</summary>
     private static string PrefixText(RequestRow r) => r.Prefix switch
     {
         PrefixSource.Restored => "restored",
+        PrefixSource.Disk => "disk",
         PrefixSource.Live => "live",
         _ => r.EvictedTokens > 0 ? "evicted" : "",
     };

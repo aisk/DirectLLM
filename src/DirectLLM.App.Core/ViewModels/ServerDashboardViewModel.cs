@@ -30,11 +30,13 @@ public sealed class RequestRowViewModel(RequestRow row)
         _ => Loc.Get("Requests_Writing"),
     } : Row.Endpoint == "chat" ? (Row.Failed ? Loc.Get("Requests_Failed") : Loc.Get("Requests_Done")) : Row.Status.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>"18.4K prompt (17.9K cached)", "(17.9K restored from RAM)" when the prefix cache brought the conversation
-    /// back, "(evicted from RAM)" when it had dropped it.</summary>
+    /// <summary>"18.4K prompt (17.9K cached)", "(17.9K restored from RAM)" or "(17.9K restored from disk)" when the prefix
+    /// cache brought the conversation back, "(evicted from RAM)" when it had dropped it.</summary>
     public string Prompt => Row.PromptTokens == 0 ? ""
         : Row.CachedTokens > 0 && Row.Prefix == PrefixSource.Restored
             ? Loc.Format("Requests_PromptRestored", Count(Row.PromptTokens), Count(Row.CachedTokens))
+        : Row.CachedTokens > 0 && Row.Prefix == PrefixSource.Disk
+            ? Loc.Format("Requests_PromptRestoredDisk", Count(Row.PromptTokens), Count(Row.CachedTokens))
         : Row.CachedTokens > 0 ? Loc.Format("Requests_PromptCached", Count(Row.PromptTokens), Count(Row.CachedTokens))
         : Row.EvictedTokens > 0 ? Loc.Format("Requests_PromptEvicted", Count(Row.PromptTokens))
         : Loc.Format("Requests_Prompt", Count(Row.PromptTokens));

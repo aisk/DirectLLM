@@ -1216,6 +1216,9 @@
   <data name="Requests_PromptCached" xml:space="preserve">
     <value>プロンプト {0}（キャッシュ {1}）</value>
   </data>
+  <data name="Requests_PromptRestoredDisk" xml:space="preserve">
+    <value>プロンプト {0}（ディスクから復元 {1}）</value>
+  </data>
   <data name="Requests_Reading" xml:space="preserve">
     <value>読み取り中</value>
   </data>
@@ -1456,6 +1459,105 @@
   <data name="Settings_DeviceLabel.Text" xml:space="preserve">
     <value>デバイス</value>
   </data>
+  <data name="Settings_DiskBrowse.Content" xml:space="preserve">
+    <value>参照…</value>
+  </data>
+  <data name="Settings_DiskClear" xml:space="preserve">
+    <value>消去（{0}）</value>
+  </data>
+  <data name="Settings_DiskClearButton" xml:space="preserve">
+    <value>消去</value>
+  </data>
+  <data name="Settings_DiskClearFailed" xml:space="preserve">
+    <value>フォルダーを消去できませんでした：{0}</value>
+  </data>
+  <data name="Settings_DiskClearMessage" xml:space="preserve">
+    <value>{1} にあるキャッシュ済みプロンプト {0} を削除します。会話は次回、最初から読み込まれます。</value>
+  </data>
+  <data name="Settings_DiskClearTitle" xml:space="preserve">
+    <value>ディスク上の会話キャッシュを消去しますか？</value>
+  </data>
+  <data name="Settings_DiskCleared" xml:space="preserve">
+    <value>ディスク上の会話キャッシュから {0} を消去しました。</value>
+  </data>
+  <data name="Settings_DiskConversations" xml:space="preserve">
+    <value>会話も含める</value>
+  </data>
+  <data name="Settings_DiskFolderBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>会話キャッシュのフォルダー</value>
+  </data>
+  <data name="Settings_DiskFolderLabel.Text" xml:space="preserve">
+    <value>フォルダー</value>
+  </data>
+  <data name="Settings_DiskHardDisk" xml:space="preserve">
+    <value>このフォルダーは HDD 上にあり、復元が遅くなります。SSD をお勧めします。</value>
+  </data>
+  <data name="Settings_DiskHardDiskDefault" xml:space="preserve">
+    <value>既定のフォルダーが HDD 上にあるとディスクキャッシュはオフのままです。それでも使うには、ここでフォルダーを選んでください。</value>
+  </data>
+  <data name="Settings_DiskHeads" xml:space="preserve">
+    <value>システムプロンプトとツールのみ</value>
+  </data>
+  <data name="Settings_DiskKindHdd" xml:space="preserve">
+    <value>HDD</value>
+  </data>
+  <data name="Settings_DiskKindSsd" xml:space="preserve">
+    <value>SSD</value>
+  </data>
+  <data name="Settings_DiskMeasure.Content" xml:space="preserve">
+    <value>測定</value>
+  </data>
+  <data name="Settings_DiskMeasureFailed" xml:space="preserve">
+    <value>フォルダーを測定できませんでした：{0}</value>
+  </data>
+  <data name="Settings_DiskMeasuring" xml:space="preserve">
+    <value>読み取り速度を測定しています…</value>
+  </data>
+  <data name="Settings_DiskModeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>会話キャッシュをディスクに保存</value>
+  </data>
+  <data name="Settings_DiskModeHint.Text" xml:space="preserve">
+    <value>キャッシュしたプロンプトをディスクにも保存し、再読み込みや再起動の後も使えるようにする</value>
+  </data>
+  <data name="Settings_DiskModeLabel.Text" xml:space="preserve">
+    <value>ディスクに保存</value>
+  </data>
+  <data name="Settings_DiskNote.Text" xml:space="preserve">
+    <value>このフォルダーにはキャッシュしたプロンプトが保存されます。暗号化されておらず、これらのファイルとモデルを持つ人はプロンプトを復元できるため、会話ファイルと同じように扱ってください。cache_prompt が false のリクエストは書き込まれません。</value>
+  </data>
+  <data name="Settings_DiskOff" xml:space="preserve">
+    <value>オフ</value>
+  </data>
+  <data name="Settings_DiskOutsideProfile" xml:space="preserve">
+    <value>このフォルダーはユーザープロファイルの外にあるため、この PC の他のユーザーから特に保護されません。</value>
+  </data>
+  <data name="Settings_DiskRestoreEstimate" xml:space="preserve">
+    <value>ここから 20K トークンのプロンプトを復元するには約 {0} 秒かかります</value>
+  </data>
+  <data name="Settings_DiskSizeBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_DiskSizeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>ディスク上の会話キャッシュの容量</value>
+  </data>
+  <data name="Settings_DiskSizeLabel.Text" xml:space="preserve">
+    <value>ディスク容量</value>
+  </data>
+  <data name="Settings_DiskSpeed" xml:space="preserve">
+    <value>読み取り速度: {0}（{1}）</value>
+  </data>
+  <data name="Settings_DiskSpeedNone" xml:space="preserve">
+    <value>読み取り速度: 未測定</value>
+  </data>
+  <data name="Settings_DiskSpeedPlain" xml:space="preserve">
+    <value>読み取り速度: {0}</value>
+  </data>
+  <data name="Settings_DiskUse" xml:space="preserve">
+    <value>{0} 使用中</value>
+  </data>
+  <data name="Settings_DiskUseOf" xml:space="preserve">
+    <value>{1} 中 {0} 使用中</value>
+  </data>
   <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
     <value>変更…</value>
   </data>
@@ -1497,6 +1599,9 @@
   </data>
   <data name="Settings_ErrorPrefixCache" xml:space="preserve">
     <value>会話キャッシュ: auto、off、または 4G のようなサイズ。</value>
+  </data>
+  <data name="Settings_ErrorPrefixCacheDisk" xml:space="preserve">
+    <value>ディスク容量: auto、off、または 16G のようなサイズ。</value>
   </data>
   <data name="Settings_ErrorRamLimit" xml:space="preserve">
     <value>RAM 上限：制限しない場合は空欄、または 16G のようなサイズを入力してください。</value>

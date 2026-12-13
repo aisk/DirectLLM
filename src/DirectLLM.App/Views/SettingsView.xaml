@@ -56,6 +56,43 @@
                         <TextBox x:Uid="Settings_PrefixCacheBox" Text="{x:Bind Settings.PrefixCache, Mode=TwoWay}" Width="160" />
                         <TextBlock x:Uid="Settings_PrefixCacheHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
+                    <!-- The conversation cache on disk (docs/design-prefix-cache-tiers.md 9, 12, 13). -->
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                        <TextBlock x:Uid="Settings_DiskModeLabel" Style="{StaticResource Label}" />
+                        <ComboBox x:Uid="Settings_DiskModeBox" ItemsSource="{x:Bind Settings.DiskModes}" SelectedIndex="{x:Bind Settings.DiskModeIndex, Mode=TwoWay}" MinWidth="160" />
+                        <TextBlock x:Uid="Settings_DiskModeHint" Style="{StaticResource Hint}" />
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                        <TextBlock x:Uid="Settings_DiskSizeLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_DiskSizeBox" Text="{x:Bind Settings.PrefixCacheDisk, Mode=TwoWay}" IsEnabled="{x:Bind Settings.IsDiskOn, Mode=OneWay}" Width="160" />
+                        <TextBlock Text="{x:Bind Settings.DiskUseText, Mode=OneWay}" Style="{StaticResource Hint}" />
+                    </controls:WrapPanel>
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="170" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Uid="Settings_DiskFolderLabel" VerticalAlignment="Top" Margin="0,6,0,0" />
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6">
+                                <TextBox x:Uid="Settings_DiskFolderBox" Text="{x:Bind Settings.PrefixCacheDir, Mode=TwoWay}"
+                                         PlaceholderText="{x:Bind Settings.DefaultPrefixCacheDir}" Width="340" />
+                                <Button x:Uid="Settings_DiskBrowse" Command="{x:Bind Settings.BrowsePrefixCacheDirCommand}" />
+                                <Button Content="{x:Bind Settings.DiskClearText, Mode=OneWay}" Command="{x:Bind Settings.ClearPrefixDiskCommand}" />
+                            </controls:WrapPanel>
+                            <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6">
+                                <TextBlock Text="{x:Bind Settings.DiskSpeedText, Mode=OneWay}" VerticalAlignment="Center" />
+                                <Button x:Uid="Settings_DiskMeasure" Command="{x:Bind Settings.MeasurePrefixDiskCommand}" />
+                            </controls:WrapPanel>
+                            <TextBlock Text="{x:Bind Settings.DiskEstimateText, Mode=OneWay}" Style="{StaticResource Hint}"
+                                       Visibility="{x:Bind Settings.HasDiskEstimate, Mode=OneWay}" />
+                            <InfoBar Severity="Warning" IsOpen="{x:Bind Settings.HasDiskWarning, Mode=OneWay}" Visibility="{x:Bind Settings.HasDiskWarning, Mode=OneWay}" IsClosable="False"
+                                     Message="{x:Bind Settings.DiskWarning, Mode=OneWay}" />
+                            <TextBlock Text="{x:Bind Settings.DiskOutsideProfileText, Mode=OneWay}" Style="{StaticResource Hint}"
+                                       Visibility="{x:Bind Settings.HasDiskOutsideProfile, Mode=OneWay}" />
+                            <TextBlock x:Uid="Settings_DiskNote" Style="{StaticResource Hint}" />
+                        </StackPanel>
+                    </Grid>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock x:Uid="Settings_DeviceLabel" Style="{StaticResource Label}" />
                         <TextBox x:Uid="Settings_DeviceBox" Text="{x:Bind Settings.Device, Mode=TwoWay}" Width="160" />
