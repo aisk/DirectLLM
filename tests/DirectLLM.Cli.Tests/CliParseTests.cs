@@ -162,8 +162,21 @@ public class CliParseTests
         Assert.Empty(Parse("dev parity -m model.gguf --kl-base logits.bin").Errors);
         RootCommand root = Program.BuildRoot();
         Assert.True(root.Subcommands.Single(c => c.Name == "dev").Hidden);
-        Assert.Equal(["run", "serve", "plan", "inspect", "calibrate", "pull", "list", "folders", "recommend"], root.Subcommands.Where(c => !c.Hidden).Select(c => c.Name));
+        Assert.Equal(["run", "serve", "plan", "inspect", "calibrate", "cache", "pull", "list", "folders", "recommend"], root.Subcommands.Where(c => !c.Hidden).Select(c => c.Name));
         Assert.Empty(Parse("dev catalog sources.json --out catalog.json").Errors);
+    }
+
+    [Fact]
+    public void CacheCommandsParse()
+    {
+        Assert.Empty(Parse("cache stat").Errors);
+        Assert.Empty(Parse("cache stat --prefix-cache-dir d:\\cache").Errors);
+        Assert.Empty(Parse("cache clear -m model.gguf --prefix-cache-dir d:\\cache").Errors);
+        Assert.Empty(Parse("cache bench --prefill-rate 900").Errors);
+        Assert.NotEmpty(Parse("cache").Errors);
+        Assert.Empty(Parse("serve -m model.gguf --prefix-cache-disk 8G --prefix-cache-dir d:\\cache").Errors);
+        Assert.Equal(TimeSpan.FromSeconds(10), Program.TerminationTimeout(Parse("serve -m model.gguf")));
+        Assert.Equal(TimeSpan.FromSeconds(2), Program.TerminationTimeout(Parse("plan -m model.gguf")));
     }
 
     [Fact]
