@@ -1,3 +1,4 @@
+using DirectLLM.App.Agents;
 using DirectLLM.App.Services;
 using DirectLLM.App.ViewModels;
 using Microsoft.UI.Dispatching;
@@ -213,8 +214,20 @@ public partial class App : Application
         AppServices s = _services!;
         try
         {
+            if (s.Arguments.Demo && s.Shell.Settings.Load.Context is null)
+            {
+                // What a code agent needs, so the demo shows no context warning.
+                s.Shell.Settings.Load = s.Shell.Settings.Load with
+                {
+                    Context = AgentCatalog.SuggestedContext.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                };
+            }
             await s.Shell.StartAsync(s.Arguments.Use);
-            if (!s.Arguments.Smoke)
+            if (s.Arguments.Demo && !s.ServerView.IsRunning)
+            {
+                await s.ServerView.StartAsync();
+            }
+            else if (!s.Arguments.Smoke)
             {
                 await s.ServerView.RestoreAsync();
             }
@@ -251,7 +264,7 @@ public partial class App : Application
             await survey; // the check says Use for a model the survey found on this PC
             s.Landing.OpenAddModelAsync(a.AddModel).Forget("opening Add model");
         }
-        if (a.Load)
+        if (a.Load || (a.Demo && s.Shell.HasModel))
         {
             await s.Shell.LoadNowCommand.ExecuteAsync(null);
         }

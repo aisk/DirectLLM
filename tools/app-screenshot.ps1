@@ -10,6 +10,7 @@ display off, WinUI content is not composed and the window captures as a white re
 
 .EXAMPLE
 & tools\app-screenshot.ps1 -Out docs\images\app-landing.png
+& tools\app-screenshot.ps1 -Out docs\images\app-server.png -Wait 30 -AppArgs '--use','D:\downloads\Qwen4-35B-A3B-Q4_K_M.gguf','--page','server','--demo-requests','--demo-agents','--size','1180x800'
 & tools\app-screenshot.ps1 -Out chat.png -Wait 30 -AppArgs '--use','D:\downloads\Qwen3-0.6B-Q8_0.gguf','--send','Hello'
 #>
 param(
@@ -28,6 +29,12 @@ if (-not (Test-Path $shot)) {
     if ($LASTEXITCODE -ne 0) { throw 'Building tools/AppShot failed' }
 }
 if (-not (Test-Path $Exe)) { throw "Not built: $Exe (dotnet build -c Release)" }
+# A demo starts the server on the settings' port, the default 3556 in a fresh data folder: the pictures in docs show
+# it, so a busy port (another DirectLLM, dllm serve) is an error rather than a picture of "Port 3556 is in use".
+if (($AppArgs -contains '--demo-requests' -or $AppArgs -contains '--demo-agents') -and
+    (Get-NetTCPConnection -State Listen -LocalPort 3556 -ErrorAction SilentlyContinue)) {
+    throw 'Port 3556 is in use; a demo screenshot needs it free (stop the server that holds it)'
+}
 New-Item -ItemType Directory -Force $DataDir | Out-Null
 $allArgs = @('--data-dir', $DataDir) + $AppArgs
 $p = Start-Process -FilePath $Exe -ArgumentList ($allArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -PassThru
