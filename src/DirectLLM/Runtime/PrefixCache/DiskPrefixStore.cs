@@ -120,7 +120,7 @@ internal sealed class DiskPrefixStore : IDisposable
             warn($"prefix-cache: the disk cache is off: {directory} is not a folder ({e.Message})");
             return null;
         }
-        if (!explicitDir && VolumeProbe.SeekPenalty(root) == true)
+        if (!explicitDir && VolumeProbe.IsHardDisk(root) == true)
         {
             log($"prefix-cache: the disk cache is off: {root} is on a hard disk; choose a folder on an SSD with --prefix-cache-dir");
             return null;
