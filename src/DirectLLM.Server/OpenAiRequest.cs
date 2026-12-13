@@ -108,7 +108,7 @@ internal static class OpenAiRequest
         {
             throw new ApiException(400, e.Message, "invalid_request_error", e.Code, e.Field)
             {
-                PromptTokens = e.PromptTokens, ContextSize = e.ContextSize,
+                PromptTokens = e.PromptTokens, ContextSize = e.ContextSize, OutputTokens = e.OutputTokens, MaxPromptTokens = e.MaxPromptTokens,
             };
         }
     }
@@ -227,7 +227,7 @@ internal static class OpenAiRequest
         }
         if (p.ValueKind == JsonValueKind.String && Encoding.UTF8.GetByteCount(p.GetString()!) > maxPromptBytes)
         {
-            throw TooLong(engine.ContextSize);
+            throw TooLong(engine.ContextSize, Encoding.UTF8.GetByteCount(p.GetString()!) / 4);
         }
         if (!IsEmpty(body, "tools"))
         {
@@ -239,8 +239,19 @@ internal static class OpenAiRequest
         return new ApiRequest(req, ReadStream(body), ReadIncludeUsage(body));
     }
 
-    private static ApiException TooLong(int ctx) =>
-        ApiException.BadRequest($"The prompt is longer than the context size ({ctx} tokens)", "messages", "context_length_exceeded");
+    /// <summary>A text prompt refused by its size before tokenizing: its tokens estimated at 4 bytes each, and at
+    /// least one more than the context.</summary>
+    private static ApiException TooLong(int ctx, long bytesOver4)
+    {
+        int estimate = (int)Math.Clamp(bytesOver4, ctx + 1L, int.MaxValue);
+        int max = ctx - ChatTurnBuilder.OutputFloor(null, ctx);
+        return new ApiException(400, $"This model's maximum context length is {ctx} tokens. However, the prompt has about {estimate} " +
+            $"tokens (estimated from its size), and the prompt may have at most {max}. Please reduce the length of the prompt.",
+            "invalid_request_error", "context_length_exceeded", "prompt")
+        {
+            PromptTokens = estimate, ContextSize = ctx, MaxPromptTokens = max,
+        };
+    }
 
     private static List<int> ParsePrompt(JsonElement p, BpeTokenizer tok)
     {
@@ -295,6 +306,9 @@ internal static class OpenAiRequest
         RepeatLastN = GetInt(body, "repeat_last_n"),
         Seed = GetInt(body, "seed"),
         MaxTokens = GetInt(body, "max_completion_tokens") ?? GetInt(body, "max_tokens"),
+        // OpenAI refuses a request whose prompt and token limit exceed the context ("This model's maximum context
+        // length is ..."), rather than cut the reply to fit.
+        RefuseOutputBeyondContext = true,
         Stop = ParseStop(body, "stop"),
         CachePrompt = GetBool(body, "cache_prompt") ?? true,
         Grammar = ParseResponseFormat(body),

@@ -114,12 +114,22 @@ public static class ChatRunner
                 if (!inject)
                 {
                     // The reply ended, hit the token limit or started a call by itself before a call could be forced.
-                    return await Finish(filter, Deliver, content, reasoning, first, null).ConfigureAwait(false);
+                    return await Finish(filter, Deliver, content, reasoning, first, null, req).ConfigureAwait(false);
                 }
                 ToolOutput tools = req.Tools!;
                 prompt = [.. prompt, .. generated, .. afterThink ? tools.AfterThinkTokens : [], .. tools.ForcedTokens];
+                int left = req.MaxTokens - generated.Count;
+                if (req.ContextSize > 0)
+                {
+                    left = Math.Min(left, req.ContextSize - prompt.Count);
+                }
+                if (left < 1)
+                {
+                    // The thinking used the room the forced call needed: a length stop, not a call the context cannot hold.
+                    return await Finish(filter, Deliver, content, reasoning, first, null, req, forceLength: true).ConfigureAwait(false);
+                }
                 await Deliver(filter.Push((afterThink ? tools.AfterThink : "") + tools.Forced)).ConfigureAwait(false);
-                options = options with { MaxTokens = Math.Max(1, req.MaxTokens - generated.Count), CachePrompt = true };
+                options = options with { MaxTokens = left, CachePrompt = true };
             }
 
             await foreach (TokenPiece piece in generator.GenerateAsync(WithMedia(prompt, req), req.Sampling, options, ct).ConfigureAwait(false))
@@ -133,22 +143,31 @@ public static class ChatRunner
         }
         catch (OperationCanceledException) when (keepOnCancel && ct.IsCancellationRequested)
         {
-            ChatReply stopped = await Finish(filter, Deliver, content, reasoning, generator.LastStats, first).ConfigureAwait(false);
-            return stopped with { Cancelled = true };
+            ChatReply stopped = await Finish(filter, Deliver, content, reasoning, generator.LastStats, first, req).ConfigureAwait(false);
+            return stopped with { Cancelled = true, ContextFull = false };
         }
-        return await Finish(filter, Deliver, content, reasoning, generator.LastStats, first).ConfigureAwait(false);
+        return await Finish(filter, Deliver, content, reasoning, generator.LastStats, first, req).ConfigureAwait(false);
     }
 
+    /// <param name="forceLength">The reply ends for want of room although the generation stopped by itself (the
+    /// first step of a forced call used the room the call needed).</param>
     private static async Task<ChatReply> Finish(OutputFilter filter, Func<List<TextDelta>, ValueTask> deliver, StringBuilder content,
-        StringBuilder reasoning, GenerationStats last, GenerationStats? first)
+        StringBuilder reasoning, GenerationStats last, GenerationStats? first, GenerationRequest req, bool forceLength = false)
     {
         await deliver(filter.Flush()).ConfigureAwait(false);
         GenerationStats stats = first is null || ReferenceEquals(first, last) ? last : Merge(first, last);
         IReadOnlyList<ParsedToolCall> calls = filter.Tools?.Calls ?? [];
         bool cut = filter.Tools?.Truncated == true;
-        string finish = calls.Count > 0 && !cut ? "tool_calls"
+        string finish = forceLength ? "length"
+            : calls.Count > 0 && !cut ? "tool_calls"
             : filter.Stopped || stats.FinishReason == FinishReason.Stop ? "stop" : "length";
-        return new ChatReply(content.ToString(), reasoning.ToString(), finish, stats) { ToolCalls = calls, StopSequence = filter.MatchedStop };
+        return new ChatReply(content.ToString(), reasoning.ToString(), finish, stats)
+        {
+            ToolCalls = calls, StopSequence = filter.MatchedStop,
+            // A length stop at the room the prompt left (not at a smaller limit of the caller's) is a full context.
+            ContextFull = finish == "length" && req.LimitedByContext && req.ContextSize > 0,
+            ContextSize = req.ContextSize,
+        };
     }
 
     /// <summary>The prompt with the request's images (tokens appended after them keep their places).</summary>

@@ -892,4 +892,34 @@ internal sealed class ResponsesWriter(HttpContext ctx, string model, ResponsesRe
         response["error"] = new JsonObject { ["code"] = error.Code ?? error.Type, ["message"] = error.Message };
         await Event("response.failed", new JsonObject { ["response"] = response }, CancellationToken.None);
     }
+
+    /// <summary>The events of <see cref="StreamErrorAsync"/> for a stream that failed before its request could be read
+    /// (the model did not load, or the body was refused after the stream started): an error event, then
+    /// <c>response.failed</c> with a response that has no output.</summary>
+    public static string FailedWithoutRequest(string model, ApiException error)
+    {
+        var options = new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        var errorEvent = new JsonObject
+        {
+            ["type"] = "error", ["sequence_number"] = 0, ["code"] = error.Code ?? error.Type, ["message"] = error.Message, ["param"] = error.Param,
+        };
+        var failed = new JsonObject
+        {
+            ["type"] = "response.failed",
+            ["sequence_number"] = 1,
+            ["response"] = new JsonObject
+            {
+                ["id"] = "resp_" + Ids.Random(),
+                ["object"] = "response",
+                ["created_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                ["status"] = "failed",
+                ["error"] = new JsonObject { ["code"] = error.Code ?? error.Type, ["message"] = error.Message },
+                ["incomplete_details"] = null,
+                ["model"] = model,
+                ["output"] = new JsonArray(),
+                ["usage"] = null,
+            },
+        };
+        return $"event: error\ndata: {errorEvent.ToJsonString(options)}\n\nevent: response.failed\ndata: {failed.ToJsonString(options)}\n\n";
+    }
 }

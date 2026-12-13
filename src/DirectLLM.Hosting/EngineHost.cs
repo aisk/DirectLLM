@@ -451,6 +451,7 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
                     _model = model;
                     _modelPath = path;
                     _summary = summary;
+                    _lastContext = (path, options.Context.ToString(), engine.ContextSize);
                 }
                 else
                 {
@@ -483,7 +484,47 @@ public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
     }
 
     public Task<PlanSummary> PlanAsync(string path, CancellationToken ct = default) =>
-        Task.Run(() => PlanSummary.From(Engine.Plan(path, EngineOptionsOf(path) with { Log = null }), path), ct);
+        Task.Run(() =>
+        {
+            EngineOptions options = EngineOptionsOf(path) with { Log = null };
+            PlanSummary plan = PlanSummary.From(Engine.Plan(path, options), path);
+            Remember(path, options.Context.ToString(), plan.ContextSize);
+            return plan;
+        }, ct);
+
+    /// <summary>The last context a plan or a load gave: the path, the goal it was chosen by and the token count.</summary>
+    private (string Path, string Goal, int Size)? _lastContext;
+
+    private void Remember(string path, string goal, int size)
+    {
+        lock (_lock)
+        {
+            _lastContext = (path, goal, size);
+        }
+    }
+
+    /// <summary>The loaded model's context, else the last plan's or load's for the model in use while its goal is still
+    /// the one the load options give (<see cref="ServerContext.Planned"/>).</summary>
+    public ServerContext? Context
+    {
+        get
+        {
+            string? path = ModelPath;
+            if (path is null)
+            {
+                return null;
+            }
+            string goal = EngineOptionsOf(path).Context.ToString();
+            if (Current is { } m)
+            {
+                return new ServerContext(m.Engine.ContextSize, goal, Planned: false);
+            }
+            lock (_lock)
+            {
+                return _lastContext is { } last && last.Path == path && last.Goal == goal ? new ServerContext(last.Size, goal, Planned: true) : null;
+            }
+        }
+    }
 
     public async IAsyncEnumerable<ChatEvent> ChatAsync(ChatTurnRequest request, [EnumeratorCancellation] CancellationToken ct = default)
     {

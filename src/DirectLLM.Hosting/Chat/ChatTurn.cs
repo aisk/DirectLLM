@@ -37,6 +37,13 @@ public sealed record GenerationKnobs
 
     /// <summary>Most tokens to generate (null: until the end of the reply or a full context).</summary>
     public int? MaxTokens { get; init; }
+
+    /// <summary>What a <see cref="MaxTokens"/> beyond the room the prompt leaves in the context means. True (OpenAI chat
+    /// and text completions, as OpenAI answers it): the request is refused with <c>context_length_exceeded</c>. False
+    /// (Anthropic Messages and Responses, as their APIs document it; the CLI and the app): the reply may use the room
+    /// there is, and one that fills it ends with <see cref="ChatReply.ContextFull"/>. Either way a prompt that leaves
+    /// less than <see cref="ChatTurnBuilder.OutputFloor"/> tokens is refused.</summary>
+    public bool RefuseOutputBeyondContext { get; init; }
     public IReadOnlyList<string> Stop { get; init; } = [];
 
     /// <summary>Reuse the KV cache prefix of earlier turns (llama.cpp's cache_prompt); false starts from an empty cache.</summary>
@@ -104,6 +111,16 @@ public sealed class ChatTurnException(string message, string field, string? code
     /// tokenizing) and the context size, for hosts that report them (the server's Anthropic wording).</summary>
     public int? PromptTokens { get; init; }
     public int? ContextSize { get; init; }
+
+    /// <summary>For context_length_exceeded: the output the check counted (the request's token limit, or the
+    /// <see cref="ChatTurnBuilder.OutputFloor"/> it must leave room for).</summary>
+    public int? OutputTokens { get; init; }
+
+    /// <summary>For a prompt that is too long: the most prompt tokens the request could have had (the context less
+    /// the output floor), the maximum of Anthropic's <c>prompt is too long: N tokens &gt; M maximum</c>. Null when the
+    /// prompt would have fitted and the token limit is what does not (OpenAI's refusal of a too large
+    /// <c>max_tokens</c>).</summary>
+    public int? MaxPromptTokens { get; init; }
 }
 
 /// <summary>A chat turn or text completion ready for <see cref="ChatRunner"/>: the prompt, the sampling, the limits,
@@ -119,6 +136,13 @@ public sealed record GenerationRequest
     public IReadOnlyList<int> PromptWithMedia => Media is null ? Prompt : new Prompt(Prompt, Media);
     public required SamplingOptions Sampling { get; init; }
     public required int MaxTokens { get; init; }
+
+    /// <summary>The context the request was built for (0: not known, as for a request built by hand).</summary>
+    public int ContextSize { get; init; }
+
+    /// <summary>True when <see cref="MaxTokens"/> is the room the prompt leaves in the context rather than a smaller
+    /// limit of the caller's: a reply that reaches it has filled the context (<see cref="ChatReply.ContextFull"/>).</summary>
+    public bool LimitedByContext { get; init; }
     public IReadOnlyList<string> Stop { get; init; } = [];
 
     /// <summary>Reuse the KV cache prefix of earlier requests (llama.cpp's cache_prompt); false starts from an empty cache.</summary>
@@ -175,6 +199,14 @@ public sealed record ChatReply(string Content, string Reasoning, string FinishRe
 
     /// <summary>The stop string that ended the reply, if one did.</summary>
     public string? StopSequence { get; init; }
+
+    /// <summary>The reply ended (<see cref="FinishReason"/> "length") because the conversation filled the context, not
+    /// at a smaller token limit of the caller's. A standard length stop for the APIs (Anthropic's
+    /// <c>model_context_window_exceeded</c>), and a notice for the CLI and the app.</summary>
+    public bool ContextFull { get; init; }
+
+    /// <summary>The context the reply ran in (0: not known).</summary>
+    public int ContextSize { get; init; }
 
     /// <summary>The turn was cancelled part-way (<see cref="ChatRunner.RunAsync"/> with <c>keepOnCancel</c>): the reply
     /// is what came before.</summary>

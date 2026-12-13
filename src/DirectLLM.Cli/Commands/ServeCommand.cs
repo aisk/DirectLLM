@@ -68,12 +68,33 @@ internal static class ServeCommand
                 MaxQueue = options.MaxQueue,
                 Log = Console.Error.WriteLine,
             });
-            await engines.UseAsync(r.GetValue(CliOptions.Model)!);
+            string model = r.GetValue(CliOptions.Model)!;
+            await engines.UseAsync(model);
             if (!r.GetValue(onDemand))
             {
                 // A failed load ends the command with an "error:" line (CommandSupport.Run).
                 await engines.LoadAsync(ct);
                 CommandSupport.PrintMemory(engines.Current!.Engine);
+                Console.Error.WriteLine(engines.Context?.Line());
+            }
+            else
+            {
+                // The server listens at once; the plan says, meanwhile, what the context will be.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await engines.PlanAsync(engines.ModelPath ?? model, ct);
+                        if (engines.Context is { } planned)
+                        {
+                            Console.Error.WriteLine(planned.Line());
+                        }
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        Console.Error.WriteLine($"Context: not known until the model loads (planning failed: {e.Message})");
+                    }
+                }, CancellationToken.None);
             }
             await using var server = new DirectLlmServer(engines, engines.Queue, options);
             await server.RunAsync(ct);

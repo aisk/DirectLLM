@@ -78,6 +78,27 @@ public interface IEngineSource
     /// does not cancel the load. Throws <see cref="ModelUnavailableException"/> when there is no model or the load
     /// fails.</summary>
     ValueTask<LoadedModel> GetAsync(CancellationToken ct);
+
+    /// <summary>The context of the model in use, for <c>/health</c> and the <c>dllm serve</c> start line: the loaded
+    /// model's, else the one a plan or an earlier load gave for the same model and goal (<see cref="ServerContext.Planned"/>),
+    /// else null. Never loads or plans.</summary>
+    ServerContext? Context => Current is { } m ? new ServerContext(m.Engine.ContextSize, null, Planned: false) : null;
+}
+
+/// <summary>The context a server has, or will have once its model loads (<see cref="Planned"/>), and the goal it was
+/// chosen by (<c>auto</c>, <c>max</c>, a token count; null when not known). <see cref="Window"/> is what agents are
+/// told of it.</summary>
+public sealed record ServerContext(int Size, string? Goal, bool Planned)
+{
+    public AgentWindow Window => AgentWindow.For(Size);
+
+    /// <summary>The line <c>dllm serve</c> prints at start: "Context 40960 (auto); agents: window 38400, output 8192",
+    /// with "planned" before the goal for a model not loaded yet.</summary>
+    public string Line()
+    {
+        string how = (Planned ? "planned" : "") + (Planned && Goal is not null ? ", " : "") + (Goal ?? "");
+        return $"Context {Size}{(how.Length > 0 ? $" ({how})" : "")}; agents: window {Window.Advertised}, output {Window.Output}";
+    }
 }
 
 /// <summary>No model in use, or its load failed: <see cref="Code"/> is <c>no_model</c> or <c>model_load_failed</c>.</summary>

@@ -120,6 +120,8 @@ internal sealed class RequestObservation
             ErrorCode = aborted ? "client_closed" : _code,
             ErrorMessage = aborted ? "The client closed the connection" : _message,
             FinishReason = _reply?.FinishReason,
+            ContextFull = _reply?.ContextFull == true,
+            ContextSize = _reply?.ContextSize ?? 0,
             Stats = stats,
             Duration = _clock.Elapsed,
         }));

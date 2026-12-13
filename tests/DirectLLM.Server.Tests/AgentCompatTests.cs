@@ -219,7 +219,8 @@ public class AgentCompatTests
         Assert.Equal(HttpStatusCode.BadRequest, status);
         Assert.Equal("invalid_request_error", (string?)error["error"]!["type"]);
         // Claude Code matches this text to compact the conversation and retry.
-        Assert.Matches(@"^prompt is too long: \d+ tokens > 2048 maximum$", (string?)error["error"]!["message"]);
+        // The maximum is the context less the output the request needs room for (its max_tokens, 10, under the floor).
+        Assert.Matches($@"^prompt is too long: \d+ tokens > {TinyModel.Context - 10} maximum$", (string?)error["error"]!["message"]);
         int tokens = int.Parse(Regex.Match((string)error["error"]!["message"]!, @"(\d+) tokens").Groups[1].Value);
         Assert.True(tokens > TinyModel.Context);
 
