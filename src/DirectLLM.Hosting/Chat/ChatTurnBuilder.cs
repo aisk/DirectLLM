@@ -49,7 +49,7 @@ public static class ChatTurnBuilder
         if (bytes > maxPromptBytes)
         {
             // Refused before tokenizing: the count is an estimate (4 bytes a token), and above the context.
-            throw TooLong(engine.ContextSize, (int)Math.Clamp(bytes / 4, engine.ContextSize + 1L, int.MaxValue));
+            throw TooLong(engine.ContextSize, (int)Math.Clamp(bytes / 4, engine.ContextSize + 1L, int.MaxValue), names.Messages);
         }
         (bool thinking, string settled) = Reasoning(turn, defaults, names);
         IChatTemplate template = engine.Template;
@@ -133,11 +133,37 @@ public static class ChatTurnBuilder
         };
     }
 
-    private static ChatTurnException TooLong(int ctx, int estimate) =>
-        new($"The prompt is longer than the context size ({ctx} tokens)", "messages", "context_length_exceeded")
+    /// <summary>The most a request's output floor asks for: a prompt must leave this many tokens of the context for
+    /// the reply (docs/design-agent-context.md 5.2).</summary>
+    public const int MaxOutputFloor = 1024;
+
+    /// <summary>The output a prompt must leave room for: <see cref="MaxOutputFloor"/>, or the request's own smaller
+    /// token limit, and at most a quarter of the context (so a tiny explicit context still takes a prompt; from 4096
+    /// up, the smallest context <c>auto</c> picks, the quarter never binds).</summary>
+    public static int OutputFloor(int? maxTokens, int context) =>
+        Math.Max(1, Math.Min(Math.Min(maxTokens ?? MaxOutputFloor, MaxOutputFloor), context / 4));
+
+    /// <summary>A prompt of <paramref name="prompt"/> tokens that leaves less than <paramref name="floor"/> tokens of
+    /// the context for the reply.</summary>
+    private static ChatTurnException PromptTooLong(int prompt, int floor, int ctx, string field) =>
+        new($"This model's maximum context length is {ctx} tokens. However, the prompt has {prompt} tokens and at least " +
+            $"{floor} must be left for the reply, so the prompt may have at most {ctx - floor} tokens. Please reduce the " +
+            "length of the messages.", field, "context_length_exceeded")
         {
-            PromptTokens = estimate, ContextSize = ctx,
+            PromptTokens = prompt, ContextSize = ctx, OutputTokens = floor, MaxPromptTokens = ctx - floor,
         };
+
+    /// <summary>A prompt that fits, with a token limit that does not (OpenAI's refusal, in its words).</summary>
+    private static ChatTurnException OutputTooLong(int prompt, int maxTokens, int ctx, string field) =>
+        new($"This model's maximum context length is {ctx} tokens. However, you requested {(long)prompt + maxTokens} tokens " +
+            $"({prompt} in the messages, {maxTokens} in the completion). Please reduce the length of the messages or completion.",
+            field, "context_length_exceeded")
+        {
+            PromptTokens = prompt, ContextSize = ctx, OutputTokens = maxTokens,
+        };
+
+    private static ChatTurnException TooLong(int ctx, int estimate, string field) =>
+        PromptTooLong(estimate, OutputFloor(null, ctx), ctx, field);
 
     /// <summary>Tokenizes a chat with <paramref name="template"/> (<see cref="IChatTemplate.RenderSegments"/>): control
     /// tokens written inside message contents are not parsed (so content cannot inject &lt;|im_end|&gt; /
@@ -190,13 +216,22 @@ public static class ChatTurnBuilder
         {
             throw new ChatTurnException("The prompt is empty", "prompt");
         }
-        int ctx = engine.ContextSize;
-        if (prompt.Count >= ctx)
+        if (k.MaxTokens is < 1)
         {
-            throw new ChatTurnException($"The prompt has {prompt.Count} tokens but the context size is {ctx}", "messages", "context_length_exceeded")
-            {
-                PromptTokens = prompt.Count, ContextSize = ctx,
-            };
+            throw new ChatTurnException($"'{names.MaxTokens}' must be at least 1", names.MaxTokens);
+        }
+        int ctx = engine.ContextSize;
+        // Never a cut reply in place of an error: a prompt that leaves less than the output floor is refused, and so,
+        // where the API refuses it (OpenAI), is a token limit beyond the room left.
+        int floor = OutputFloor(k.MaxTokens, ctx);
+        if ((long)prompt.Count + floor > ctx)
+        {
+            throw PromptTooLong(prompt.Count, floor, ctx, names.Messages);
+        }
+        int room = ctx - prompt.Count;
+        if (k.MaxTokens > room && k.RefuseOutputBeyondContext)
+        {
+            throw OutputTooLong(prompt.Count, k.MaxTokens.Value, ctx, names.Messages);
         }
         if (k.Temperature is < 0 or > 2)
         {
@@ -222,10 +257,6 @@ public static class ChatTurnBuilder
         {
             throw new ChatTurnException("'repeat_last_n' must be -1 (whole context), 0 (off) or positive", "repeat_last_n");
         }
-        if (k.MaxTokens is < 1)
-        {
-            throw new ChatTurnException($"'{names.MaxTokens}' must be at least 1", names.MaxTokens);
-        }
         // llama.cpp convention: a negative seed (-1) asks for a random one.
         bool randomSeed = k.Seed is < 0;
 
@@ -249,12 +280,13 @@ public static class ChatTurnBuilder
             sampling = sampling with { Seed = null };
         }
 
-        int room = ctx - prompt.Count;
         return new GenerationRequest
         {
             Prompt = prompt,
             Sampling = sampling,
             MaxTokens = Math.Min(k.MaxTokens ?? room, room),
+            ContextSize = ctx,
+            LimitedByContext = (k.MaxTokens ?? room) >= room,
             Stop = k.Stop,
             CachePrompt = k.CachePrompt,
             Grammar = k.Grammar,

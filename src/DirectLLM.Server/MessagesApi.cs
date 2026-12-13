@@ -388,8 +388,12 @@ internal sealed class MessagesWriter(HttpContext ctx, string model, int promptTo
         }
     }
 
+    /// <summary>The stop reason. A reply that filled the context before its <c>max_tokens</c> ends with
+    /// <c>model_context_window_exceeded</c>: Anthropic accepts a prompt plus <c>max_tokens</c> beyond the context window
+    /// (Claude 4.5 and later) and says so when the generation reaches the window's end.</summary>
     private static string StopReason(ChatReply r) =>
         r.FinishReason == "tool_calls" ? "tool_use"
+        : r.FinishReason == "length" && r.ContextFull ? "model_context_window_exceeded"
         : r.FinishReason == "length" ? "max_tokens"
         : r.StopSequence is not null ? "stop_sequence"
         : "end_turn";

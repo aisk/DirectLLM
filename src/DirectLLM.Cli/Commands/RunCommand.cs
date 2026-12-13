@@ -163,6 +163,10 @@ internal static class RunCommand
         });
     }
 
+    /// <summary>What <c>dllm run</c> and the chat print when a reply stopped because the conversation filled the
+    /// context: a length stop, but not the token limit the user set.</summary>
+    internal static string ContextFullLine(int context) => $"The reply stopped: the context is full ({context} tokens).";
+
     private static async Task<int> OneShot(ParseResult r, Engine engine, Session session, string prompt, List<ImageData> images, Grammar? grammar,
         CancellationToken ct)
     {
@@ -205,7 +209,7 @@ internal static class RunCommand
                 CpuProfiler.Reset();
             }
         }
-        bool interrupted = false;
+        bool interrupted = false, contextFull = false;
         GenerationStats stats;
         if (req is null)
         {
@@ -232,6 +236,7 @@ internal static class RunCommand
             }
             Console.WriteLine();
             stats = session.LastStats;
+            contextFull = !interrupted && stats.FinishReason == FinishReason.Length && stats.PromptTokens + stats.GeneratedTokens >= engine.ContextSize;
         }
         else
         {
@@ -241,8 +246,13 @@ internal static class RunCommand
             interrupted = reply.Cancelled;
             renderer.EndReply(interrupted);
             stats = reply.Stats;
+            contextFull = reply.ContextFull;
         }
         CommandSupport.PrintStats(stats, r.GetValue(Json));
+        if (contextFull)
+        {
+            Console.Error.WriteLine(ContextFullLine(engine.ContextSize) + " A larger --context gives the reply more room.");
+        }
         if (r.GetValue(Verbose))
         {
             if (engine.ExpertStats is { } total)
@@ -431,7 +441,11 @@ internal static class RunCommand
             {
                 _history.Add(reply.ToMessage());
             }
-            _renderer.WriteStats(reply.Stats);
+            _renderer.WriteStats(reply.Stats, reply.ContextFull);
+            if (reply.ContextFull)
+            {
+                _renderer.Error(ContextFullLine(reply.ContextSize) + " /clear starts a new conversation.");
+            }
         }
 
         /// <summary>Runs a chat command; false to quit.</summary>

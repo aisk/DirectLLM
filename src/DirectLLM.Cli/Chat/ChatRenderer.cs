@@ -96,8 +96,8 @@ internal sealed class ChatRenderer(TextWriter output, bool colour, ThinkingDispl
     }
 
     /// <summary>The line after a reply: prompt and generated tokens, decode speed, and why it stopped early.</summary>
-    public void WriteStats(GenerationStats s)
-        => Note(StatsText.Line(s));
+    public void WriteStats(GenerationStats s, bool contextFull = false)
+        => Note(StatsText.Line(s, contextFull: contextFull));
 
     /// <summary>A grey line (command output, hints).</summary>
     public void Note(string text)

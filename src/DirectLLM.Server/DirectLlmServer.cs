@@ -309,6 +309,8 @@ public sealed class DirectLlmServer : IAsyncDisposable
     /// <summary>Requests of the Anthropic Messages API get its error shape.</summary>
     private static bool IsAnthropic(HttpContext ctx) => ctx.Request.Path.StartsWithSegments("/v1/messages", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsResponses(HttpContext ctx) => ctx.Request.Path.StartsWithSegments("/v1/responses", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Host allow-list (DNS rebinding), API key, and Content-Type (CSRF: a JSON body forces a CORS preflight).</summary>
     private void CheckRequest(HttpContext ctx)
     {
@@ -425,12 +427,37 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ["queued"] = _queue.Waiting,
             ["memory"] = MemoryJson(m?.Engine.MemoryStatus),
             ["prefix_cache"] = PrefixCacheJson(m?.Engine.PrefixCacheStatus),
+            ["context"] = ContextJson(_source.Context),
         };
         if (state == EngineState.Failed)
         {
             health["error"] = _source.LoadError;
         }
         return WriteJson(ctx, health);
+    }
+
+    /// <summary>The context of /health (docs/design-agent-context.md 5.2): its size, what agents are told of it
+    /// (<see cref="AgentWindow"/>), the least output a prompt must leave room for, the KV cache's type, the goal it was
+    /// chosen by, and whether it is a plan (the model is not loaded). Null when not known.</summary>
+    internal static JsonObject? ContextJson(ServerContext? c)
+    {
+        if (c is null)
+        {
+            return null;
+        }
+        AgentWindow w = c.Window;
+        return new JsonObject
+        {
+            ["size"] = c.Size,
+            ["advertised"] = w.Advertised,
+            ["headroom"] = w.Headroom,
+            ["output"] = w.Output,
+            ["input"] = w.Input,
+            ["output_floor"] = ChatTurnBuilder.OutputFloor(null, c.Size),
+            ["kv"] = "f16",
+            ["goal"] = c.Goal,
+            ["planned"] = c.Planned,
+        };
     }
 
     /// <summary>The prefix cache of /health: parked conversations, their bytes and the budget (null: off or no model).</summary>
@@ -625,6 +652,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
         return new ApiException((int)HttpStatusCode.ServiceUnavailable, $"The server is busy ({why}); retry later", "server_busy", "queue_full");
     }
 
+    /// <summary>The KV cache could not grow to hold the conversation (no video memory left) before the context's
+    /// end: 503 <c>kv_cache_exhausted</c>, with the engine's account of where it stopped.</summary>
+    private static ApiException KvCacheExhausted(string message) => new(503, message, "server_error", "kv_cache_exhausted");
+
     private static ApiException DeviceLost() => new(503,
         "The GPU device was lost during this request; the server is reloading the model. Retry the request.",
         "server_error", "device_lost");
@@ -795,7 +826,10 @@ public sealed class DirectLlmServer : IAsyncDisposable
             {
                 ApiException a => a,
                 OperationCanceledException when _shutdown.IsCancellationRequested => ShuttingDown(),
-                ContextOverflowException => ApiException.BadRequest(e.Message, "messages", "context_length_exceeded"),
+                // The request was checked against the context before it ran, so an overflow now is the KV cache
+                // failing to grow (no video memory left) short of the planned context: the server's failure, not the
+                // client's limit, and never passed off as a length stop.
+                ContextOverflowException => KvCacheExhausted(e.Message),
                 DeviceRemovedException => DeviceLost(),
                 _ => new ApiException(500, e.Message, "server_error"),
             };
@@ -820,6 +854,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
                     // The model could not be loaded, or the body not parsed, after the stream started.
                     string text = IsAnthropic(ctx)
                         ? "event: error\ndata: " + error.ToAnthropicJson().ToJsonString(Json) + "\n\n"
+                        : IsResponses(ctx) ? ResponsesWriter.FailedWithoutRequest(ModelId, error)
                         : "data: " + error.ToJson().ToJsonString(Json) + "\n\n";
                     await ctx.Response.WriteAsync(text, CancellationToken.None);
                     await ctx.Response.Body.FlushAsync(CancellationToken.None);
@@ -833,7 +868,8 @@ public sealed class DirectLlmServer : IAsyncDisposable
 
         observed?.Done(result!);
         GenerationStats s = result!.Stats;
-        Options.Log?.Invoke($"{ctx.Request.Path}: {StatsText.Line(s, separator: ", ")}, finish {result.FinishReason}, " +
+        string finish = result.ContextFull ? $"{result.FinishReason} (the context is full: {result.ContextSize} tokens)" : result.FinishReason;
+        Options.Log?.Invoke($"{ctx.Request.Path}: {StatsText.Line(s, separator: ", ")}, finish {finish}, " +
             string.Create(System.Globalization.CultureInfo.InvariantCulture, $"prefill {s.PrefillTokensPerSecond:F0} tok/s, {sw.Elapsed.TotalSeconds:F1}s"));
         if (!stream)
         {

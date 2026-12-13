@@ -8,8 +8,9 @@ namespace DirectLLM.Hosting;
 public static class StatsText
 {
     /// <summary>"18 prompt tokens (4 cached) · 97 generated · 255.1 tok/s", then "stopped" for a reply the user
-    /// stopped or "stopped at the token limit". Without <paramref name="prompt"/>: "97 tokens · 255.1 tok/s".</summary>
-    public static string Line(GenerationStats s, bool stopped = false, bool prompt = true, string separator = " · ")
+    /// stopped, "stopped: the context is full" for one that filled the context (<paramref name="contextFull"/>), or
+    /// "stopped at the token limit". Without <paramref name="prompt"/>: "97 tokens · 255.1 tok/s".</summary>
+    public static string Line(GenerationStats s, bool stopped = false, bool prompt = true, string separator = " · ", bool contextFull = false)
     {
         var parts = new List<string>();
         if (prompt)
@@ -21,6 +22,10 @@ public static class StatsText
         if (stopped)
         {
             parts.Add("stopped");
+        }
+        else if (contextFull)
+        {
+            parts.Add("stopped: the context is full");
         }
         else if (s.FinishReason == FinishReason.Length)
         {

@@ -291,15 +291,16 @@ public class ServerTests
         Assert.Empty(fx.Generator.Calls);
     }
 
-    /// <summary>A failure while generating, before anything was streamed: context overflow is a 400, device loss a
-    /// 503 (and a recovery job), anything else a 500 that is logged.</summary>
+    /// <summary>A failure while generating, before anything was streamed: a KV cache that cannot grow (the request was
+    /// checked against the context before it ran) and device loss are 503s (the latter with a recovery job), anything
+    /// else a 500; all are logged.</summary>
     [Fact]
     public async Task GenerationErrorsMapToStatuses()
     {
         await using FakeServer fx = await FakeServer.StartAsync();
-        fx.Generator.Fail = new ContextOverflowException("the context is full");
-        await AssertError(await fx.Client.PostAsync("/v1/chat/completions", Json(Chat("hi", think: false))), HttpStatusCode.BadRequest,
-            code: "context_length_exceeded");
+        fx.Generator.Fail = new ContextOverflowException("The KV cache cannot grow past 100 tokens");
+        await AssertError(await fx.Client.PostAsync("/v1/chat/completions", Json(Chat("hi", think: false))), HttpStatusCode.ServiceUnavailable,
+            code: "kv_cache_exhausted");
 
         fx.Generator.Fail = new DeviceRemovedException("lost");
         JsonNode lost = await AssertError(await fx.Client.PostAsync("/v1/chat/completions", Json(Chat("hi", think: false))),

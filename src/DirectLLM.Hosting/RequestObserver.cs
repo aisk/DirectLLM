@@ -31,6 +31,11 @@ public sealed record RequestRecord
     public string? ErrorCode { get; init; }
     public string? ErrorMessage { get; init; }
     public string? FinishReason { get; init; }
+
+    /// <summary>The reply stopped because the conversation filled the context (a <see cref="FinishReason"/> of
+    /// "length" that was not the client's own limit); <see cref="ContextSize"/> is that context.</summary>
+    public bool ContextFull { get; init; }
+    public int ContextSize { get; init; }
     public GenerationStats? Stats { get; init; }
     public TimeSpan Duration { get; init; }
 }
