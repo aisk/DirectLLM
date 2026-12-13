@@ -2,6 +2,7 @@ using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
+using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Storage;
 using DirectLLM.Tokenizer;
 
@@ -56,6 +57,12 @@ public sealed record EngineOptions
     /// <see cref="OutOfVideoMemoryException"/>.</summary>
     public int Sessions { get; init; } = 1;
 
+    /// <summary>Host RAM for the prefix cache (docs/design-prefix-cache.md): a request that would replace a
+    /// conversation in the KV cache parks it in RAM first, and a later request that continues it restores it instead
+    /// of reading its prompt again. Null = auto (a quarter of the RAM the plan leaves free, at most 8 GiB), 0 = off,
+    /// else the most bytes it holds.</summary>
+    public long? PrefixCacheBytes { get; init; }
+
     /// <summary>After the GPU device is lost (driver reset, TDR), rebuild it on the next forward pass (or session
     /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
     public bool AutoRecoverDevice { get; init; } = true;
@@ -109,6 +116,10 @@ public sealed record EngineOptions
     /// for another architecture or other shapes fails the load with <see cref="Adapters.LoraAdapterException"/>.</summary>
     public IReadOnlyList<Adapters.LoraSpec> Adapters { get; init; } = [];
 }
+
+/// <summary>The prefix cache's state (<see cref="Engine.PrefixCacheStatus"/>): parked conversations, their host bytes and the
+/// budget.</summary>
+public sealed record PrefixCacheStatus(int Entries, long Bytes, long BudgetBytes);
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
 /// Sessions (each with its own KV cache) are created from it.
@@ -252,6 +263,10 @@ public sealed partial class Engine : IDisposable
             {
                 _rebuild = new Memory.LayerRebuildMonitor(governor.Policy);
             }
+            if (_plannedPrefixCache is > 0 and var budget)
+            {
+                PrefixStore = new PrefixStore((long)budget, new PrefixCacheOptions());
+            }
             WatchMemory();
             ContextSize = _build.ContextSize;
             Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
@@ -325,6 +340,16 @@ public sealed partial class Engine : IDisposable
         }),
     };
 
+    /// <summary>The prefix cache's budget the first build planned (null before it).</summary>
+    private ulong? _plannedPrefixCache;
+
+    /// <summary>The parked conversations (docs/design-prefix-cache.md); null when the prefix cache is off. Used under
+    /// <see cref="Gate"/>; it outlives device loss and layer rebuilds (its states fit any build of this model).</summary>
+    internal PrefixStore? PrefixStore { get; set; }
+
+    /// <summary>The prefix cache's entries, bytes and budget; null when it is off. Readable from any thread.</summary>
+    public PrefixCacheStatus? PrefixCacheStatus => PrefixStore is { } p ? new PrefixCacheStatus(p.Count, p.Bytes, p.BudgetBytes) : null;
+
     /// <summary>The resolved build options (threads resolved; the context fixed by the first build).</summary>
     private ModelBuilder.Options _build;
 
@@ -374,6 +399,7 @@ public sealed partial class Engine : IDisposable
                 {
                     _build = _build.WithContext(plan.ContextSize, plan.ContextNote);
                     placement = plan.GpuLayers > 0 ? plan : null;
+                    _plannedPrefixCache ??= plan.PrefixCacheBytes;
                 }
             }
             catch (Exception e) when (fallbackToCpu && e is not OperationCanceledException and not ArgumentException)
@@ -384,7 +410,15 @@ public sealed partial class Engine : IDisposable
         }
         if (model is null)
         {
-            _build = ModelBuilder.ResolveCpuContext(File, _build);
+            // The CPU-only plan picks an automatic context, and at the first build the prefix cache's budget.
+            PlanReport? cpu = _build.AutoContext || (_plannedPrefixCache is null && _build.PrefixCacheBytes is null)
+                ? ModelBuilder.PlanCpu(File, _build)
+                : null;
+            if (_build.AutoContext)
+            {
+                _build = _build.WithContext(cpu!.Options.ContextSize, cpu.Options.ContextNote);
+            }
+            _plannedPrefixCache ??= _build.PrefixCacheBytes is { } set ? (ulong)set : cpu!.Plan.PrefixCacheBytes;
             model = ModelBuilder.CreateCpu(File, Config, _build);
         }
         return (model, placement);
@@ -428,6 +462,8 @@ public sealed partial class Engine : IDisposable
     }
 
     internal void LogWarning(string message) => _log("warning: " + message);
+
+    internal void Log(string line) => _log(line);
 
     public Session CreateSession()
     {

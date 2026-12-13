@@ -1,0 +1,249 @@
+using DirectLLM.Model;
+using DirectLLM.Runtime.PrefixCache;
+
+namespace DirectLLM.Tests;
+
+/// <summary>The prefix cache's decision (<see cref="PrefixCachePolicy"/>) and store (<see cref="PrefixStore"/>) on
+/// numbers and synthetic snapshots, no model (docs/design-prefix-cache.md 12).</summary>
+public class PrefixCachePolicyTests
+{
+    private static readonly PrefixCacheOptions O = new();
+    private const long Budget = 4L << 30;
+
+    private static LiveView Live(int length, int keep, int promptLength, long bytes = 100 << 20, bool covered = false,
+        int? common = null) =>
+        new(length, keep, common ?? keep, promptLength, bytes, covered);
+
+    [Fact]
+    public void AContinuationIsNotParked()
+    {
+        // Main request 1 left 17.2K prompt + 300 reply; request 2 keeps the prompt and re-renders the reply.
+        PrefixDecision d = PrefixCachePolicy.Decide(Live(17_500, 17_190, 17_200), [], true, Budget, O);
+        Assert.False(d.ParkLive);
+        Assert.Equal(0, d.RestoreEntryId);
+        // A long reply dropped by the next turn (a think block) is still a continuation.
+        d = PrefixCachePolicy.Decide(Live(25_000, 17_200, 17_200), [], true, Budget, O);
+        Assert.False(d.ParkLive);
+        Assert.Equal("continuation", d.NotParked);
+    }
+
+    [Fact]
+    public void ADivergenceInsideThePromptParks()
+    {
+        // A title request shares only the template's first tokens.
+        PrefixDecision d = PrefixCachePolicy.Decide(Live(17_500, 3, 17_200), [], true, Budget, O);
+        Assert.True(d.ParkLive);
+        Assert.Equal(0, d.RestoreEntryId);
+    }
+
+    [Fact]
+    public void TwoConversationsOnOneLongSystemPromptParkEachOther()
+    {
+        // They share 12K of a 17K prompt: more than half, which llama.cpp's rule would let the other destroy.
+        PrefixDecision d = PrefixCachePolicy.Decide(Live(17_500, 12_000, 17_200), [], true, Budget, O);
+        Assert.True(d.ParkLive);
+        // The parked one comes back for its next turn: it keeps 17.2K, the live one 12K.
+        d = PrefixCachePolicy.Decide(Live(17_300, 12_000, 17_100), [new EntryView(1, 17_200)], true, Budget, O);
+        Assert.True(d.ParkLive);
+        Assert.Equal(1, d.RestoreEntryId);
+    }
+
+    [Fact]
+    public void ASideRequestUnderTheThresholdIsDropped()
+    {
+        // The title request's 215 tokens are replaced by the restored main conversation.
+        PrefixDecision d = PrefixCachePolicy.Decide(Live(215, 3, 175), [new EntryView(7, 17_200)], true, Budget, O);
+        Assert.False(d.ParkLive);
+        Assert.Equal(7, d.RestoreEntryId);
+    }
+
+    [Fact]
+    public void RestoreNeedsTheGain()
+    {
+        EntryView[] entries = [new EntryView(1, 1_000 + O.MinRestoreGain - 1), new EntryView(2, 900)];
+        Assert.Equal(0, PrefixCachePolicy.Decide(Live(5_000, 1_000, 4_000), entries, true, Budget, O).RestoreEntryId);
+        entries[0] = new EntryView(1, 1_000 + O.MinRestoreGain);
+        Assert.Equal(1, PrefixCachePolicy.Decide(Live(5_000, 1_000, 4_000), entries, true, Budget, O).RestoreEntryId);
+    }
+
+    [Fact]
+    public void CachePromptFalseRestoresNothingButStillParks()
+    {
+        PrefixDecision d = PrefixCachePolicy.Decide(Live(17_500, 17_190, 17_200), [new EntryView(1, 17_300)], false,
+            Budget, O);
+        Assert.True(d.ParkLive); // it would be cleared, though the request continues it
+        Assert.Equal(0, d.RestoreEntryId);
+    }
+
+    [Fact]
+    public void ACoveredStateIsNotParkedAgain()
+    {
+        PrefixDecision d = PrefixCachePolicy.Decide(Live(17_500, 3, 17_200, covered: true), [], true, Budget, O);
+        Assert.False(d.ParkLive);
+        Assert.Equal("covered", d.NotParked);
+    }
+
+    [Fact]
+    public void AStateLargerThanTheBudgetIsNotParked()
+    {
+        PrefixDecision d = PrefixCachePolicy.Decide(Live(60_000, 3, 59_000, bytes: 3L << 30), [], true, 2L << 30, O);
+        Assert.False(d.ParkLive);
+        Assert.Equal("over budget", d.NotParked);
+    }
+}
+
+/// <summary>The store's superseding, eviction order and budget on synthetic snapshots.</summary>
+public class PrefixStoreTests
+{
+    private const int Mib = 1 << 20;
+
+    /// <summary>A snapshot of <paramref name="tokens"/> with one KV layer of <paramref name="mib"/> MiB and, when
+    /// <paramref name="points"/> is given, one recurrent layer that can resume at its length and those positions.</summary>
+    private static SessionSnapshot Snap(int[] tokens, int mib, int promptLength = 0, int[]? points = null)
+    {
+        var layers = new List<KvLayerState>
+        {
+            new() { Length = tokens.Length, K = new byte[mib * Mib / 2], V = new byte[mib * Mib / 2] },
+        };
+        if (points is not null)
+        {
+            layers.Add(new KvLayerState
+            {
+                Length = tokens.Length,
+                State = new float[1],
+                Checkpoints = points.Select(p => (p, new float[1])).ToArray(),
+            });
+        }
+        var state = new KvCacheState
+        {
+            Length = tokens.Length,
+            Capacity = 1 << 16,
+            FirstLayer = 0,
+            Log = tokens,
+            Layers = layers.ToArray(),
+        };
+        return new SessionSnapshot(state, null, promptLength);
+    }
+
+    private static int[] Tokens(int start, int count) => Enumerable.Range(start, count).ToArray();
+
+    private static PrefixStore Store(long budgetMib, int maxEntries = 16) =>
+        new(budgetMib * Mib, new PrefixCacheOptions { MaxEntries = maxEntries });
+
+    [Fact]
+    public void ALongerStateOfTheSameConversationSupersedesTheOlder()
+    {
+        var store = Store(1024);
+        var evicted = new List<Eviction>();
+        store.Add(Snap(Tokens(0, 1000), 10), null, evicted);
+        store.Add(Snap(Tokens(5000, 800), 10), null, evicted);
+        store.Add(Snap(Tokens(0, 2000), 20), null, evicted);
+        Assert.Equal([800, 2000], store.Entries.Select(e => e.Snapshot.Length));
+        Assert.Equal(EvictionReason.Superseded, Assert.Single(evicted).Reason);
+        Assert.Equal(30L * Mib + 4 * 2800, store.Bytes); // the KV bytes and the token logs
+    }
+
+    [Fact]
+    public void ARecurrentStateSupersedesOnlyWhenItResumesAtTheOldersPrompt()
+    {
+        // The older: prompt 1000, reply to 1100, checkpoints 996 and 1000.
+        SessionSnapshot older = Snap(Tokens(0, 1100), 1, promptLength: 1000, points: [996, 1000]);
+        // A newer state that kept only checkpoints past the older's prompt cannot resume there.
+        SessionSnapshot far = Snap(Tokens(0, 3000), 1, promptLength: 2900, points: [2000, 2896, 2900]);
+        Assert.False(PrefixStore.Supersedes(far, older, slack: 64));
+        // One that resumes at the older's prompt (its own checkpoint at 1000) does.
+        SessionSnapshot near = Snap(Tokens(0, 3000), 1, promptLength: 2900, points: [1000, 2896, 2900]);
+        Assert.True(PrefixStore.Supersedes(near, older, slack: 64));
+        // Another conversation never does.
+        Assert.False(PrefixStore.Supersedes(Snap(Tokens(1, 3000), 1, points: [1000]), older, slack: 64));
+    }
+
+    [Fact]
+    public void OverTheBudgetTheLeastRecentlyUsedGoesFirstButNeverTheNewEntry()
+    {
+        var store = Store(100);
+        var evicted = new List<Eviction>();
+        PrefixEntry a = store.Add(Snap(Tokens(0, 600), 40), null, evicted);
+        store.Add(Snap(Tokens(10_000, 600), 40), null, evicted);
+        store.Touch(a); // a restored: b is now the least recently used
+        store.Add(Snap(Tokens(20_000, 600), 40), null, evicted);
+        Assert.Equal([0, 20_000], store.Entries.Select(e => e.Snapshot.Tokens[0]));
+        Assert.Equal(EvictionReason.OverBudget, Assert.Single(evicted).Reason);
+        // A state larger than the budget evicts everything else but stays (the caller checks Fits first).
+        store.Add(Snap(Tokens(30_000, 600), 150), null, evicted);
+        Assert.Single(store.Entries);
+        Assert.False(store.Fits(150L * Mib));
+    }
+
+    [Fact]
+    public void TheEntryAboutToBeRestoredIsNotEvicted()
+    {
+        var store = Store(100);
+        var evicted = new List<Eviction>();
+        PrefixEntry a = store.Add(Snap(Tokens(0, 600), 40), null, evicted);
+        store.Add(Snap(Tokens(10_000, 600), 40), null, evicted);
+        store.Add(Snap(Tokens(20_000, 600), 40), null, evicted, protect: a);
+        Assert.Contains(a, store.Entries);
+        Assert.DoesNotContain(store.Entries, e => e.Snapshot.Tokens[0] == 10_000);
+    }
+
+    [Fact]
+    public void EntriesTheLiveStateCoversGoFirst()
+    {
+        var store = Store(100);
+        var evicted = new List<Eviction>();
+        store.Add(Snap(Tokens(0, 600), 40), null, evicted);
+        store.Add(Snap(Tokens(10_000, 600), 40), null, evicted);
+        store.Add(Snap(Tokens(20_000, 600), 40), s => s.Tokens[0] == 10_000, evicted);
+        Assert.Equal([0, 20_000], store.Entries.Select(e => e.Snapshot.Tokens[0]));
+    }
+
+    [Fact]
+    public void TheEntryCountIsBounded()
+    {
+        var store = Store(1024, maxEntries: 2);
+        var evicted = new List<Eviction>();
+        for (int i = 0; i < 4; i++)
+        {
+            store.Add(Snap(Tokens(i * 10_000, 600), 1), null, evicted);
+        }
+        Assert.Equal(2, store.Count);
+        Assert.Equal([20_000, 30_000], store.Entries.Select(e => e.Snapshot.Tokens[0]));
+    }
+
+    [Fact]
+    public void ShrinkToKeepsTheNewest()
+    {
+        var store = Store(1024);
+        var evicted = new List<Eviction>();
+        store.Add(Snap(Tokens(0, 600), 40), null, evicted);
+        store.Add(Snap(Tokens(10_000, 600), 40), null, evicted);
+        PrefixEntry newest = store.Add(Snap(Tokens(20_000, 600), 40), null, evicted);
+        long freed = store.ShrinkTo(0, store.Newest, EvictionReason.RamPressure, evicted);
+        Assert.Equal(newest, Assert.Single(store.Entries));
+        Assert.True(freed >= 80L * Mib);
+        Assert.All(evicted, e => Assert.Equal(EvictionReason.RamPressure, e.Reason));
+    }
+
+    [Fact]
+    public void AnEvictedConversationIsRecognizedByItsPrompt()
+    {
+        var store = Store(50);
+        var evicted = new List<Eviction>();
+        store.Add(Snap(Tokens(0, 600), 40), null, evicted);
+        store.Add(Snap(Tokens(10_000, 600), 40), null, evicted); // evicts the first: over budget
+        Assert.Equal(600, store.WasEvicted(Tokens(0, 700)));
+        Assert.Equal(0, store.WasEvicted(Tokens(1, 700)));
+        Assert.Equal(0, store.WasEvicted(Tokens(0, 100))); // too short to tell
+    }
+
+    [Fact]
+    public void RestorePointsAreTheOnesEveryRecurrentLayerHolds()
+    {
+        SessionSnapshot s = Snap(Tokens(0, 1100), 1, promptLength: 1000, points: [64, 996, 1000]);
+        Assert.Equal([64, 996, 1000, 1100], s.RestorePoints!);
+        Assert.Equal(1000, s.SettledLength(1050));
+        Assert.Equal(0, s.SettledLength(63));
+        Assert.Equal(1050, Snap(Tokens(0, 1100), 1).SettledLength(1050)); // KV only: anywhere
+    }
+}

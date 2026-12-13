@@ -121,6 +121,27 @@ public sealed record ModelInventory
         return sum * (ulong)Math.Max(1, sessions);
     }
 
+    /// <summary>Host bytes of one session's state parked by the prefix cache at <paramref name="tokens"/> positions
+    /// (<see cref="PrefixCache.SessionSnapshot"/>): the KV rows of every attention layer (and of the MTP layer when
+    /// <paramref name="mtp"/>), and per recurrent layer its live state and checkpoints (a recurrent layer's session
+    /// bytes do not depend on the context and count every state copy).</summary>
+    public ulong SnapshotBytes(int tokens, bool mtp)
+    {
+        ulong sum = 0;
+        for (int i = 0; i < Layers; i++)
+        {
+            ulong at = SessionBytes(i, tokens);
+            sum += at == SessionBytes(i, tokens + Model.KvCache.InitialPositions)
+                ? at * (1 + Model.CheckpointRing<object>.MaxCheckpoints) / Model.CheckpointRing<object>.StateCopies
+                : at;
+        }
+        if (mtp && Manifest?.Mtp is { } head)
+        {
+            sum += head.Layer.SessionBytes(tokens);
+        }
+        return sum;
+    }
+
     /// <summary>Arena requests of the GPU MTP draft head (<see cref="MtpManifest.ArenaRequests"/>), uploaded after the
     /// head; null when the model has none or the GPU kernels do not cover it.</summary>
     public ulong[]? MtpArenaRequests { get; init; }

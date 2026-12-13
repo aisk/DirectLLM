@@ -201,6 +201,37 @@ public sealed record PlacementPlan
     /// <summary>Why the stream is reserved (spare VRAM, or the gain that pays for the GPU layers it costs).</summary>
     public string? StreamReason { get; init; }
 
+    /// <summary>The prefix cache's RAM budget (docs/design-prefix-cache.md 6.1): conversations a request would
+    /// replace are parked in RAM up to this many bytes (a ceiling, not a reservation); 0 = off.</summary>
+    public ulong PrefixCacheBytes { get; init; }
+
+    /// <summary>How <see cref="PrefixCacheBytes"/> was chosen: "auto", "off", "set" (given), or why auto is 0.</summary>
+    public string PrefixCacheNote { get; init; } = "off";
+
+    /// <summary>Host bytes of one parked conversation of <see cref="PrefixCacheExampleTokens"/> tokens.</summary>
+    public ulong PrefixEntryBytes { get; init; }
+
+    /// <summary>The conversation length the plan's prefix cache line counts in (an agent's first prompt).</summary>
+    public const int PrefixCacheExampleTokens = 17 * 1024;
+
+    /// <summary>"up to 4.0 GiB of RAM (about 5 conversations of 17K tokens)", or "off (...)".</summary>
+    public string PrefixCacheText
+    {
+        get
+        {
+            static string G(ulong b) => $"{b / (double)(1UL << 30):F1} GiB";
+            if (PrefixCacheBytes == 0)
+            {
+                return PrefixCacheNote == "off" ? "off" : $"off ({PrefixCacheNote})";
+            }
+            string count = PrefixEntryBytes == 0 ? ""
+                : PrefixCacheBytes >= PrefixEntryBytes
+                    ? $" (about {PrefixCacheBytes / PrefixEntryBytes} conversations of {PrefixCacheExampleTokens / 1024}K tokens)"
+                    : $" (a conversation of {PrefixCacheExampleTokens / 1024}K tokens takes {G(PrefixEntryBytes)})";
+            return $"up to {G(PrefixCacheBytes)} of RAM{count}" + (PrefixCacheNote == "auto" ? "" : $", {PrefixCacheNote}");
+        }
+    }
+
     /// <summary>Prefill batch size the plan was made for.</summary>
     public int MaxBatch { get; init; } = 256;
 
@@ -334,6 +365,7 @@ public sealed record PlacementPlan
                          $"= {SsdReadPerToken / CostModel.SsdRandomBandwidth * 1e3:F1} ms" +
                          (ExpertSource == ExpertSource.Arena ? " (unbuffered reads)" : ""));
         }
+        s.AppendLine($"Prefix cache: {PrefixCacheText}");
         foreach (string note in Notes)
         {
             s.AppendLine("Note: " + note);

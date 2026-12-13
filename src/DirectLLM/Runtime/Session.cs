@@ -42,6 +42,10 @@ public sealed record GenerationOptions
     /// leaves that open) is free, and the grammar starts after &lt;/think&gt;. The reply can end only where the grammar's
     /// sentence is complete. A constrained generation does not speculate.</summary>
     public Grammar? Grammar { get; init; }
+
+    /// <summary>Reuse the cached prefix of earlier requests (llama.cpp's cache_prompt); false reads the whole prompt
+    /// from an empty cache (the prefix cache still parks the conversation it replaces).</summary>
+    public bool CachePrompt { get; init; } = true;
 }
 
 public sealed record GenerationStats
@@ -54,6 +58,32 @@ public sealed record GenerationStats
     public FinishReason? FinishReason { get; set; }
 
     public double PrefillTokensPerSecond => PrefillSeconds > 0 ? (PromptTokens - ReusedTokens) / PrefillSeconds : 0;
+
+    /// <summary>Where the <see cref="ReusedTokens"/> came from: the live cache, or a conversation the prefix cache
+    /// restored from RAM (docs/design-prefix-cache.md).</summary>
+    public PrefixSource PrefixSource { get; set; }
+
+    /// <summary>Tokens of the restored conversation the prompt kept (<see cref="ReusedTokens"/> when restored) and
+    /// the bytes uploaded.</summary>
+    public int RestoredTokens { get; set; }
+    public long RestoredBytes { get; set; }
+
+    /// <summary>Tokens and bytes of the live state parked in RAM before this request replaced it.</summary>
+    public int ParkedTokens { get; set; }
+    public long ParkedBytes { get; set; }
+
+    /// <summary>Entries the prefix cache evicted for this request (over its budget or under RAM pressure; not the
+    /// ones a newer state of the same conversation replaced), and their tokens.</summary>
+    public int EvictedEntries { get; set; }
+    public long EvictedTokens { get; set; }
+
+    /// <summary>The length of an evicted conversation this prompt starts like, when nothing reusable was left of it
+    /// (the request lost a prefix the prefix cache had held); 0 otherwise.</summary>
+    public int LostTokens { get; set; }
+
+    /// <summary>Seconds of parking and restoring (not in <see cref="PrefillSeconds"/>, so the prefill rate stays a
+    /// rate).</summary>
+    public double SwapSeconds { get; set; }
 
     /// <summary>Decode speed: forward passes after the first sampled token over their time.</summary>
     public double DecodeTokensPerSecond => DecodeSeconds > 0 ? DecodeEvals / DecodeSeconds : 0;
@@ -81,6 +111,19 @@ public sealed record GenerationStats
     public Model.ExpertStatsSnapshot? PrefillExperts { get; set; }
 
     public Model.ExpertStatsSnapshot? DecodeExperts { get; set; }
+}
+
+/// <summary>Where a request's reused prompt tokens came from.</summary>
+public enum PrefixSource
+{
+    /// <summary>Nothing was reused.</summary>
+    None,
+
+    /// <summary>The live KV cache.</summary>
+    Live,
+
+    /// <summary>A conversation the prefix cache had parked in RAM, restored for this request.</summary>
+    Restored,
 }
 
 /// <summary>A conversation state: the tokens in the KV cache and the cache itself.
@@ -274,9 +317,7 @@ public sealed partial class Session : IDisposable
     {
         using (_engine.Gate.Enter())
         {
-            _kv.Clear();
-            _spec?.Clear();
-            _lastLogits = null;
+            ClearLive();
         }
     }
 
@@ -284,14 +325,20 @@ public sealed partial class Session : IDisposable
     /// returns the logits of the last token. Returns the number of reused tokens via <paramref name="reused"/>.
     /// A <see cref="Prompt"/> passed as a plain list keeps its images (<see cref="Sync(Prompt, out int, CancellationToken)"/>).</summary>
     public float[] Sync(IReadOnlyList<int> tokens, out int reused, CancellationToken ct = default) =>
-        tokens is Prompt prompt ? Sync(prompt, out reused, ct) : Sync(tokens, null, out reused, ct);
+        tokens is Prompt prompt ? Sync(prompt, out reused, ct) : Sync(tokens, null, true, out reused, ct);
 
     /// <summary><see cref="Sync(IReadOnlyList{int}, out int, CancellationToken)"/> for a prompt with images: a cached
     /// image placeholder counts as common prefix only when it holds the same image.</summary>
     public float[] Sync(Prompt prompt, out int reused, CancellationToken ct = default) =>
-        Sync(prompt, prompt.Media, out reused, ct);
+        Sync(prompt, prompt.Media, true, out reused, ct);
 
-    private float[] Sync(IReadOnlyList<int> tokens, PromptMedia? media, out int reused, CancellationToken ct)
+    /// <summary>What the prefix cache did in the last <see cref="Sync"/> (copied into the generation's statistics).</summary>
+    private PrefixEvent _lastPrefix;
+
+    /// <param name="cachePrompt">False: reuse nothing (llama.cpp's cache_prompt false), the cache is refilled from
+    /// the first token; the prefix cache still parks the state it replaces.</param>
+    private float[] Sync(IReadOnlyList<int> tokens, PromptMedia? media, bool cachePrompt, out int reused,
+        CancellationToken ct)
     {
         if (tokens.Count == 0)
         {
@@ -303,20 +350,23 @@ public sealed partial class Session : IDisposable
         }
         using (_engine.Gate.Enter())
         {
+            _lastPrefix = default;
             // Before comparing with the history: a recovered device means an empty cache.
             BeginForward(turnStart: true);
-            int lcp = 0;
-            ReadOnlySpan<int> cached = _kv.History(_kv.Length);
-            int max = Math.Min(cached.Length, tokens.Count);
-            // Image placeholders share one token id: a cached one matches only with the same image (media key).
-            while (lcp < max && cached[lcp] == tokens[lcp] && _kv.MediaKey(lcp) == (media?.KeyAt(lcp) ?? 0))
-            {
-                lcp++;
-            }
-            if (lcp == tokens.Count && lcp == cached.Length && _lastLogits != null)
+            int lcp = LiveCommonPrefix(tokens, media);
+            if (cachePrompt && lcp == tokens.Count && lcp == _kv.Length && _lastLogits != null)
             {
                 reused = lcp;
+                _lastPrefix = new PrefixEvent { Source = PrefixSource.Live };
                 return _lastLogitsShared ? (float[])_lastLogits.Clone() : _lastLogits;
+            }
+            if (_engine.PrefixStore is { } store)
+            {
+                lcp = ConsultPrefixCache(store, tokens, media, lcp, cachePrompt);
+            }
+            else if (!cachePrompt)
+            {
+                lcp = 0;
             }
             // At least one token must be evaluated to get logits.
             if (lcp == tokens.Count)
@@ -328,6 +378,11 @@ public sealed partial class Session : IDisposable
             lcp = _kv.Length;
             reused = lcp;
             _livePromptLength = tokens.Count;
+            LogRestore(lcp);
+            if (lcp > 0 && _lastPrefix.Source == PrefixSource.None)
+            {
+                _lastPrefix = _lastPrefix with { Source = PrefixSource.Live };
+            }
             int[] rest = new int[tokens.Count - lcp];
             for (int i = 0; i < rest.Length; i++)
             {
@@ -345,6 +400,20 @@ public sealed partial class Session : IDisposable
             }
             return Eval(rest, ct, media, lcp);
         }
+    }
+
+    /// <summary>The common prefix of the live cache and <paramref name="tokens"/>: token ids, and for image
+    /// placeholders (which share one id) the media key.</summary>
+    private int LiveCommonPrefix(IReadOnlyList<int> tokens, PromptMedia? media)
+    {
+        ReadOnlySpan<int> cached = _kv.History(_kv.Length);
+        int max = Math.Min(cached.Length, tokens.Count);
+        int lcp = 0;
+        while (lcp < max && cached[lcp] == tokens[lcp] && _kv.MediaKey(lcp) == (media?.KeyAt(lcp) ?? 0))
+        {
+            lcp++;
+        }
+        return lcp;
     }
 
     /// <summary>Prompt tokens evaluated separately at the end of a <see cref="Sync"/> on a recurrent model (see there).</summary>
@@ -416,6 +485,7 @@ public sealed partial class Session : IDisposable
             _kv = _engine.Model.CreateKvCache(_engine.ContextSize);
             _spec = CreateSpeculator();
             _generation = _engine.Generation;
+            _livePromptLength = 0;
         }
         else if (_kv.IsRecurrent && !_kv.HoldsLength)
         {
@@ -494,7 +564,7 @@ public sealed partial class Session : IDisposable
         }
         var reply = new ReplyTracker(tok, _engine.Template, prompt, options);
 
-        float[] logits = Prefill(prompt, stats, ct, out Model.ExpertStatsSnapshot? experts);
+        float[] logits = Prefill(prompt, options.CachePrompt, stats, ct, out Model.ExpertStatsSnapshot? experts);
         LastConstraint = reply.Constraint;
         if (reply.Constraint is { } constraint)
         {
@@ -578,14 +648,24 @@ public sealed partial class Session : IDisposable
     /// <summary>Makes the cache hold <paramref name="prompt"/> (<see cref="Sync(IReadOnlyList{int}, out int, CancellationToken)"/>)
     /// and records the prefill's statistics; <paramref name="experts"/> is the expert statistics after it, from which
     /// the decode's are counted.</summary>
-    private float[] Prefill(IReadOnlyList<int> prompt, GenerationStats stats, CancellationToken ct,
+    private float[] Prefill(IReadOnlyList<int> prompt, bool cachePrompt, GenerationStats stats, CancellationToken ct,
         out Model.ExpertStatsSnapshot? experts)
     {
         var sw = Stopwatch.StartNew();
         Model.ExpertStatsSnapshot? before = _engine.ExpertStats;
-        float[] logits = Sync(prompt, out int reused, ct);
+        float[] logits = Sync(prompt, (prompt as Prompt)?.Media, cachePrompt, out int reused, ct);
+        PrefixEvent p = _lastPrefix;
         stats.ReusedTokens = reused;
-        stats.PrefillSeconds = sw.Elapsed.TotalSeconds;
+        stats.PrefixSource = reused > 0 ? p.Source : PrefixSource.None;
+        stats.RestoredTokens = p.RestoredTokens;
+        stats.RestoredBytes = p.RestoredBytes;
+        stats.ParkedTokens = p.ParkedTokens;
+        stats.ParkedBytes = p.ParkedBytes;
+        stats.EvictedEntries = p.EvictedEntries;
+        stats.EvictedTokens = p.EvictedTokens;
+        stats.LostTokens = p.LostTokens;
+        stats.SwapSeconds = p.SwapSeconds;
+        stats.PrefillSeconds = Math.Max(0, sw.Elapsed.TotalSeconds - p.SwapSeconds);
         experts = _engine.ExpertStats;
         if (before is { } e0 && experts is { } e1)
         {

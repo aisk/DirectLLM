@@ -580,6 +580,55 @@ public class MemoryGovernorTests
         Assert.Contains("3/8 slots", g.Status().Describe());
     }
 
+    /// <summary>Under RAM pressure the parked conversations of the prefix cache go first, all but the newest; the
+    /// arena next; the newest parked conversation last (docs/design-prefix-cache.md 6.2).</summary>
+    [Fact]
+    public void RamPressureReleasesParkedConversationsBeforeTheArenaAndTheNewestLast()
+    {
+        var probe = new FakeProbe { Next = Ram(12) };
+        var clock = new Clock();
+        var log = new List<string>();
+        var g = new MemoryGovernor(probe, new MemoryPolicy(), log.Add, () => clock.Now);
+        var arena = new FakeArena(8);
+        g.Register(arena);
+        // Three parked conversations of 1 GiB; the newest is the last.
+        var entries = new List<ulong> { GiB, GiB, GiB };
+        var calls = new List<(ulong Bytes, bool KeepNewest)>();
+        g.HostCache = (bytes, keepNewest) =>
+        {
+            calls.Add((bytes, keepNewest));
+            ulong freed = 0;
+            while (freed < bytes && entries.Count > (keepNewest ? 1 : 0))
+            {
+                freed += entries[0];
+                entries.RemoveAt(0);
+            }
+            return freed;
+        };
+        // 2.5 GiB to release: two older entries (2 GiB), then one arena slot.
+        probe.Next = Ram(1.5);
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        clock.Advance(1);
+        g.OnStepBoundary();
+        Assert.Single(entries);
+        Assert.Equal(7, arena.Live);
+        Assert.Equal((ulong)(2.5 * GiB), calls[0].Bytes);
+        Assert.True(calls[0].KeepNewest);
+        Assert.Contains(log, l => l.Contains("of parked conversations", StringComparison.Ordinal));
+        // The arena gives what it can; once it is at its floor the newest entry goes too.
+        probe.Next = Ram(0.1);
+        clock.Advance(1);
+        g.OnStepBoundary();
+        Assert.Equal(3, arena.Live);
+        Assert.Single(entries);
+        clock.Advance(1);
+        g.OnStepBoundary();
+        Assert.Equal(2, arena.Live);
+        Assert.Empty(entries);
+        Assert.False(calls[^1].KeepNewest);
+    }
+
     // ------------------------------------------------------------------ events
 
     [Fact]

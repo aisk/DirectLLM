@@ -59,6 +59,10 @@ internal sealed class ScriptedGenerator(BpeTokenizer tokenizer) : ITokenGenerato
     public async IAsyncEnumerable<TokenPiece> GenerateAsync(IReadOnlyList<int> prompt, SamplingOptions sampling, GenerationOptions options,
         [EnumeratorCancellation] CancellationToken ct)
     {
+        if (!options.CachePrompt)
+        {
+            Clear();
+        }
         var call = new GenerateCall([.. prompt], tokenizer.Decode(prompt), sampling, options);
         Calls.Enqueue(call);
         string reply = Reply(call);

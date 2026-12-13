@@ -705,6 +705,31 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         Output.WriteLine(text);
         Assert.Contains("Paris", text);
     }
+
+    /// <summary>The prefix cache: a conversation replaced by another prompt is parked and restored for its next turn,
+    /// bit for bit (<see cref="PrefixCacheScenarios"/>).</summary>
+    [SkippableFact]
+    public void PrefixCacheRestoresAConversationBitForBit()
+    {
+        Engine engine = Fixture.Require();
+        PrefixCacheScenarios.RestoresAConversationBitForBit(engine, Output);
+    }
+
+    /// <summary>The prefix cache resumes a recurrent state at a checkpoint below the parked length.</summary>
+    [SkippableFact]
+    public void PrefixCacheRestoresBelowTheEntrysLength()
+    {
+        Engine engine = Fixture.Require();
+        PrefixCacheScenarios.RestoresBelowTheEntrysLength(engine, Output);
+    }
+
+    [SkippableFact]
+    public void PrefixCacheRotatesThreeConversations()
+    {
+        Engine engine = Fixture.Require();
+        PrefixCacheScenarios.RotatesThreeConversationsUnderABudgetOfTwo(engine, Output);
+        PrefixCacheScenarios.CachePromptFalseStillParks(engine);
+    }
 }
 
 /// <summary>The tiny Qwen4 (<see cref="TestModels.Qwen4Tiny"/>) on the CPU.</summary>

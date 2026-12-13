@@ -18,8 +18,8 @@ public readonly record struct EngineEvent(EngineLogLevel Level, string Source, s
     public const string DefaultSource = "engine";
 
     /// <summary>Splits a log line into level, source and message. A leading <c>warning: </c> or <c>error: </c> sets
-    /// the level (otherwise <see cref="EngineLogLevel.Info"/>); a following single lowercase word and colon
-    /// (<c>memory: </c>) is the source.</summary>
+    /// the level (otherwise <see cref="EngineLogLevel.Info"/>); a following single lowercase word (hyphens allowed)
+    /// and colon (<c>memory: </c>, <c>prefix-cache: </c>) is the source.</summary>
     public static EngineEvent Parse(string line)
     {
         ArgumentNullException.ThrowIfNull(line);
@@ -47,7 +47,7 @@ public readonly record struct EngineEvent(EngineLogLevel Level, string Source, s
     {
         foreach (char c in word)
         {
-            if (c is not (>= 'a' and <= 'z'))
+            if (c is not (>= 'a' and <= 'z' or '-'))
             {
                 return false;
             }
