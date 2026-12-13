@@ -1,0 +1,456 @@
+using DirectLLM.Model;
+using DirectLLM.Runtime.PrefixCache;
+
+namespace DirectLLM.Tests;
+
+/// <summary>The disk tier without a model (docs/design-prefix-cache-tiers.md 6 to 8, 14): file formats, the plan, reads
+/// and their failures, the index and journals, eviction and the cost model, on synthetic states in a temporary folder.</summary>
+public sealed class PrefixDiskTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "dllm-tests", "prefix-disk-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly List<string> _log = new();
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+    }
+
+    private static readonly SnapshotIdentity Id = new("model", "content", "", "", "Q8_0", "rope", SnapshotIdentity.CurrentLayout,
+        SnapshotIdentity.CurrentNumerics);
+
+    // One KV layer (8 + 8 bytes a row), one QSA layer (pools of 4), one recurrent layer (6 floats).
+    private static readonly KvRowLayout[] Layouts =
+    [
+        new(KvLayerKind.Kv, 8, 8, 0, 0, 0),
+        new(KvLayerKind.Qsa, 4, 4, 2, 4, 0),
+        new(KvLayerKind.Recurrent, 0, 0, 0, 0, 6),
+    ];
+
+    private static readonly KvRowLayout[] KvOnly = [Layouts[0], Layouts[1]];
+
+    private DiskPrefixStore Open(long budget = 64L << 20, SnapshotIdentity? id = null)
+    {
+        DiskPrefixStore s = DiskPrefixStore.Open(_root, budget, id ?? Id, Options, _log.Add, _log.Add, background: false)!;
+        s.ReadBytesPerSecond = 2e9;
+        return s;
+    }
+
+    private static readonly DiskTierOptions Options = new()
+    {
+        MinDiskTokens = 256,
+        MinDiskGainSeconds = 0,
+        MinDiskRestoreSeconds = 0,
+        FreeSpaceFloor = 0,
+    };
+
+    private static readonly PrefixChain Chain0 = new(new byte[16]);
+
+    private static int[] Tokens(int seed, int count) => Enumerable.Range(0, count).Select(i => seed * 100_000 + i).ToArray();
+
+    /// <summary>A host state of <paramref name="tokens"/> whose every row byte is a function of its layer and position.</summary>
+    private static KvCacheState State(int[] tokens, KvRowLayout[] layouts)
+    {
+        int n = tokens.Length;
+        var layers = layouts.Select((l, li) => l.Kind switch
+        {
+            KvLayerKind.Kv or KvLayerKind.Qsa => new KvLayerState
+            {
+                Length = n,
+                K = Fill(n * l.KRowBytes, li, tokens, l.KRowBytes),
+                V = Fill(n * l.VRowBytes, li + 10, tokens, l.VRowBytes),
+                IndexRaw = l.Kind == KvLayerKind.Qsa ? Enumerable.Range(0, n * l.IndexRowElements).Select(i => (ushort)(tokens[i / l.IndexRowElements] * 7 + i)).ToArray() : null,
+                IndexPooled = l.Kind == KvLayerKind.Qsa ? Enumerable.Range(0, (n / l.PoolRatio + 1) * l.IndexRowElements).Select(i => (ushort)(i * 3 + 1)).ToArray() : null,
+            },
+            _ => new KvLayerState { Length = n, State = new float[l.StateFloats] },
+        }).ToArray();
+        return new KvCacheState { Length = n, Capacity = n, FirstLayer = 0, Log = tokens, Layers = layers };
+    }
+
+    private static byte[] Fill(int bytes, int layer, int[] tokens, int rowBytes)
+    {
+        var b = new byte[bytes];
+        for (int i = 0; i < bytes; i++)
+        {
+            b[i] = (byte)(tokens[i / rowBytes] * 31 + layer * 17 + i % rowBytes);
+        }
+        return b;
+    }
+
+    private static float[]?[] States(int position, KvRowLayout[] layouts) =>
+        layouts.Select(l => l.Kind == KvLayerKind.Recurrent ? Enumerable.Range(0, (int)l.StateFloats).Select(i => position + i * 0.5f).ToArray() : null).ToArray();
+
+    private static DiskWriteJob Job(DiskPrefixStore s, int[] tokens, int length, KvRowLayout[] layouts, params int[] anchors)
+    {
+        UInt128[] b = s.Chain.Boundaries(tokens, null);
+        return new DiskWriteJob
+        {
+            Main = State(tokens, layouts),
+            Layouts = layouts,
+            Length = length,
+            Root = s.Chain.Root,
+            Boundaries = b,
+            EndHash = s.Chain.At(b, tokens, null, length),
+            Anchors = anchors.Select(p => (p, s.Chain.At(b, tokens, null, p), States(p, layouts))).ToList(),
+            Trigger = DiskTriggers.StableHead,
+            PrefillTokensPerSecond = 100,
+        };
+    }
+
+    private static Func<int, UInt128> HashOf(DiskPrefixStore s, int[] prompt)
+    {
+        UInt128[] b = s.Chain.Boundaries(prompt, null);
+        return p => s.Chain.At(b, prompt, null, p);
+    }
+
+    private static DiskReadResult ReadBest(DiskPrefixStore s, int[] prompt, KvRowLayout[] layouts, double deadline = 100)
+    {
+        bool recurrent = layouts.Any(l => l.Kind == KvLayerKind.Recurrent);
+        DiskPlan plan = s.Plan(HashOf(s, prompt), prompt.Length - 1, recurrent);
+        Assert.False(plan.Empty);
+        DiskCandidate c = plan.Candidates[^1];
+        return s.Read(c, plan.Candidates.Where(x => x.Position < c.Position).ToList(), layouts, null, deadline);
+    }
+
+    private static void AssertRows(KvCacheState expected, DiskReadResult r, KvRowLayout[] layouts)
+    {
+        KvLayerState[] got = r.Main.States(r.Position, r.States);
+        for (int i = 0; i < layouts.Length; i++)
+        {
+            KvRowLayout l = layouts[i];
+            if (l.Kind is KvLayerKind.Kv or KvLayerKind.Qsa)
+            {
+                Assert.Equal(expected.Layers[i].K.AsSpan(0, r.Position * l.KRowBytes).ToArray(), got[i].K);
+                Assert.Equal(expected.Layers[i].V.AsSpan(0, r.Position * l.VRowBytes).ToArray(), got[i].V);
+            }
+            if (l.Kind == KvLayerKind.Qsa)
+            {
+                Assert.Equal(expected.Layers[i].IndexRaw.AsSpan(0, r.Position * l.IndexRowElements).ToArray(), got[i].IndexRaw);
+                int complete = r.Position / l.PoolRatio * l.IndexRowElements;
+                Assert.Equal(expected.Layers[i].IndexPooled.AsSpan(0, complete).ToArray(), got[i].IndexPooled.AsSpan(0, complete).ToArray());
+            }
+        }
+    }
+
+    [Fact]
+    public void AKvOnlyPrefixRoundTripsAndAShorterPromptReadsItsBlocks()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(1, 1000);
+        DiskWriteJob job = Job(s, tokens, 1000, KvOnly);
+        Assert.True(s.Write(job) > 0);
+        Assert.Equal(0, s.Write(job)); // the same prefix again: nothing new
+        int[] prompt = [.. tokens, 5, 6];
+        DiskReadResult r = ReadBest(s, prompt, KvOnly);
+        Assert.Equal(1000, r.Position); // the tail block too
+        AssertRows(job.Main, r, KvOnly);
+        // A prompt that diverges at 700 reads blocks up to 512.
+        int[] other = [.. tokens[..700], .. Tokens(9, 100)];
+        DiskPlan plan = s.Plan(HashOf(s, other), other.Length - 1, recurrent: false);
+        Assert.Equal([256, 512], plan.Candidates.Select(c => c.Position));
+    }
+
+    [Fact]
+    public void AHybridRestoresAtAnAnchorAndAGrownConversationWritesOnlyItsNewBlocks()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(2, 3000);
+        Assert.True(s.Write(Job(s, tokens, 1100, Layouts, 1024, 1100)) > 0);
+        int extents = s.Nodes.Count(n => n.Kind == DiskNodeKind.Extent);
+        // The conversation grew: blocks from 1024 (the last whole one on disk) on, and the new anchor.
+        Assert.True(s.Write(Job(s, tokens, 2600, Layouts, 1100, 2600)) > 0);
+        List<DiskNode> nodes = s.Nodes;
+        Assert.Equal(extents + 1, nodes.Count(n => n.Kind == DiskNodeKind.Extent));
+        Assert.Equal(1024, nodes.Where(n => n.Kind == DiskNodeKind.Extent).Max(n => n.First));
+        Assert.Equal([1024, 1100, 2600], nodes.Where(n => n.Kind == DiskNodeKind.Anchor).Select(n => n.First).Order());
+        DiskReadResult r = ReadBest(s, [.. tokens[..2600], 1, 2], Layouts);
+        Assert.Equal(2600, r.Position);
+        Assert.Equal(States(2600, Layouts)[2], r.States![2]);
+        AssertRows(State(tokens, Layouts), r, Layouts);
+    }
+
+    [Fact]
+    public void WhenTheLongerPrefixIsInvalidTheShorterOneIsRestored()
+    {
+        // "abc" and "abcde": the longer one's own extent is corrupted; the shared head and abc's anchor still restore.
+        using DiskPrefixStore s = Open();
+        int[] abcde = Tokens(3, 3000);
+        s.Write(Job(s, abcde, 1100, Layouts, 1100));
+        s.Write(Job(s, abcde, 2600, Layouts, 2600));
+        DiskNode longer = s.Nodes.Where(n => n.Kind == DiskNodeKind.Extent).MaxBy(n => n.End)!;
+        Flip(Path.Combine(s.Folder, longer.RelativePath), longer.Bytes - longer.BlockBytes + 10); // its last block
+        DiskReadResult r = ReadBest(s, [.. abcde[..2600], 1, 2], Layouts);
+        Assert.Equal(1100, r.Position);
+        Assert.Equal(States(1100, Layouts)[2], r.States![2]);
+        Assert.Contains("checksum", r.Problem);
+        Assert.False(File.Exists(Path.Combine(s.Folder, longer.RelativePath)));
+        // The anchor of abcde is unreachable now; the next plan stops at abc.
+        Assert.Equal(1100, s.Plan(HashOf(s, [.. abcde[..2600], 1]), 2600, recurrent: true).Candidates[^1].Position);
+    }
+
+    [Fact]
+    public void AFlippedByteShortensAKvOnlyRestoreToTheBlocksBeforeIt()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(4, 1024);
+        s.Write(Job(s, tokens, 1024, KvOnly));
+        DiskNode e = Assert.Single(s.Nodes);
+        // Into block 2 (positions 512..768).
+        Flip(Path.Combine(s.Folder, e.RelativePath), e.Bytes - e.BlockBytes * 2 + 10);
+        DiskReadResult r = ReadBest(s, [.. tokens, 1], KvOnly);
+        Assert.Equal(512, r.Position);
+        AssertRows(State(tokens, KvOnly), r, KvOnly);
+        Assert.Empty(s.Nodes);
+    }
+
+    [Fact]
+    public void AMissingMiddleExtentEndsThePlanBeforeIt()
+    {
+        using (DiskPrefixStore s = Open())
+        {
+            int[] tokens = Tokens(5, 9000);
+            s.Write(Job(s, tokens, 9000, KvOnly)); // three extents: [0, 4096), [4096, 8192), [8192, 9000)
+            Assert.Equal(3, s.Nodes.Count);
+            DiskNode middle = s.Nodes.Single(n => n.First == 4096);
+            File.Delete(Path.Combine(s.Folder, middle.RelativePath));
+            // Without reopening: the read finds it missing and stops at 4096.
+            DiskReadResult r = ReadBest(s, [.. tokens, 1], KvOnly);
+            Assert.Equal(4096, r.Position);
+        }
+        using DiskPrefixStore again = Open();
+        Assert.Equal(2, again.Nodes.Count);
+        Assert.Equal(4096, again.Plan(HashOf(again, [.. Tokens(5, 9000), 1]), 9000, false).Candidates[^1].Position);
+    }
+
+    [Fact]
+    public void ATruncatedFileALeftoverTemporaryAndATornJournalAreHandledAtOpen()
+    {
+        string tmp;
+        string truncated;
+        using (DiskPrefixStore s = Open())
+        {
+            s.Write(Job(s, Tokens(6, 600), 600, KvOnly));
+            s.Write(Job(s, Tokens(7, 600), 600, KvOnly));
+            DiskNode victim = s.Nodes.First();
+            truncated = Path.Combine(s.Folder, victim.RelativePath);
+            using (var f = new FileStream(truncated, FileMode.Open))
+            {
+                f.SetLength(victim.Bytes - 4096);
+            }
+            tmp = truncated + ".123-abc.tmp";
+            File.WriteAllBytes(tmp, new byte[100]);
+            File.SetLastWriteTimeUtc(tmp, DateTime.UtcNow.AddHours(-1));
+            s.Seen(42);
+            s.Seen(42);
+        }
+        // A torn record at the end of a journal: the records before it count.
+        string journal = Directory.EnumerateFiles(Path.Combine(_root, Id.Key), "journal-*.log").FirstOrDefault()
+                         ?? WriteJournal();
+        File.AppendAllBytes(journal, [40, 0, 0, 0, 1, 2, 3]);
+        using DiskPrefixStore again = Open();
+        Assert.Single(again.Nodes);
+        Assert.False(File.Exists(truncated));
+        Assert.False(File.Exists(tmp));
+        Assert.Contains(_log, l => l.Contains("invalid", StringComparison.Ordinal));
+        Assert.True(again.Seen(42) > 2.5); // the two sightings survived the restart
+
+        string WriteJournal()
+        {
+            string p = Path.Combine(_root, Id.Key, "journal-1-dead.log");
+            File.WriteAllBytes(p, DiskIndex.EncodeSeen(43, UseCount.First(DateTimeOffset.UtcNow)));
+            return p;
+        }
+    }
+
+    [Fact]
+    public void ACorruptIndexIsRebuiltFromTheFiles()
+    {
+        using (DiskPrefixStore s = Open())
+        {
+            s.Write(Job(s, Tokens(8, 600), 600, KvOnly));
+        }
+        string index = Path.Combine(_root, Id.Key, DiskIndex.IndexFile);
+        Assert.True(File.Exists(index));
+        Flip(index, 20);
+        using DiskPrefixStore again = Open();
+        Assert.Single(again.Nodes);
+        Assert.Contains(_log, l => l.Contains("corrupt index", StringComparison.Ordinal));
+        Assert.Equal(600, ReadBest(again, [.. Tokens(8, 600), 1], KvOnly).Position);
+    }
+
+    [Fact]
+    public void AFileOfAnotherIdentityIsRejected()
+    {
+        string copied;
+        using (DiskPrefixStore s = Open())
+        {
+            s.Write(Job(s, Tokens(9, 600), 600, KvOnly));
+            DiskNode n = Assert.Single(s.Nodes);
+            SnapshotIdentity other = Id with { NumericsEpoch = Id.NumericsEpoch + 1 };
+            copied = Path.Combine(_root, other.Key, n.RelativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(copied)!);
+            File.Copy(Path.Combine(s.Folder, n.RelativePath), copied);
+        }
+        using DiskPrefixStore wrong = Open(id: Id with { NumericsEpoch = Id.NumericsEpoch + 1 });
+        // The index lists it (its header is valid), the read checks the identity and deletes it.
+        DiskPlan plan = wrong.Plan(HashOf(wrong, [.. Tokens(9, 600), 1]), 600, false);
+        DiskReadResult r = wrong.Read(plan.Candidates[^1], [], KvOnly, null, 100);
+        Assert.Equal(0, r.Position);
+        Assert.False(File.Exists(copied));
+    }
+
+    [Fact]
+    public void ARestoreReadsTheLayoutItWasWrittenWith()
+    {
+        using DiskPrefixStore s = Open();
+        s.Write(Job(s, Tokens(10, 600), 600, KvOnly));
+        KvRowLayout[] wider = [new(KvLayerKind.Kv, 16, 16, 0, 0, 0), Layouts[1]];
+        DiskPlan plan = s.Plan(HashOf(s, [.. Tokens(10, 600), 1]), 600, false);
+        Assert.Equal(0, s.Read(plan.Candidates[^1], [], wider, null, 100).Position);
+    }
+
+    [Fact]
+    public void TheDeadlineStopsAKvOnlyReadAtTheBlocksThatArrived()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(11, 2048);
+        s.Write(Job(s, tokens, 2048, KvOnly));
+        DiskReadResult r = ReadBest(s, [.. tokens, 1], KvOnly, deadline: 0);
+        Assert.True(r.Deadline);
+        Assert.Equal(256, r.Position); // one block, then the deadline
+    }
+
+    [Fact]
+    public void OverTheBudgetTheLowestScoreLeavesFirstAndTailsBeforeHeads()
+    {
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+        using DiskPrefixStore s = Open(budget: 150_000);
+        s.Time = clock;
+        // Each 2048-token KV-only prefix is 68 KiB (8 blocks of 8 KiB and a header): two fit.
+        for (int i = 0; i < 4; i++)
+        {
+            s.Write(Job(s, Tokens(20 + i, 2048), 2048, KvOnly));
+            clock.Advance(TimeSpan.FromDays(1));
+        }
+        long bytes = s.Nodes.Sum(n => n.Bytes);
+        Assert.True(bytes <= 150_000, $"{bytes}");
+        Assert.Equal(2, s.Nodes.Count);
+        Assert.DoesNotContain(s.Nodes, n => n.Name == s.Chain.At(Tokens(20, 2048), null, [2048])[0]);
+        Assert.Contains(_log, l => l.Contains("over budget", StringComparison.Ordinal));
+        // Unused for MaxAgeDays: gone at the next write.
+        clock.Advance(TimeSpan.FromDays(40));
+        s.Write(Job(s, Tokens(30, 600), 600, KvOnly));
+        Assert.Single(s.Nodes);
+        Assert.Contains(_log, l => l.Contains("unused for 30 days", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TwoWritersOnOneFolderNeitherCorruptNorLoseEachOthersFiles()
+    {
+        // Two stores on one folder stand for two processes (each with its own journal and handles; sharing modes act
+        // per handle): the same prefix and different ones, written at once.
+        using DiskPrefixStore a = Open(budget: 256L << 20), b = Open(budget: 256L << 20);
+        int[] shared = Tokens(40, 3000);
+        var tasks = new List<Task>();
+        for (int i = 0; i < 4; i++)
+        {
+            int k = i;
+            tasks.Add(Task.Run(() => a.Write(Job(a, k % 2 == 0 ? shared : Tokens(41 + k, 3000), 3000, KvOnly))));
+            tasks.Add(Task.Run(() => b.Write(Job(b, k % 2 == 0 ? shared : Tokens(51 + k, 3000), 3000, KvOnly))));
+        }
+        await Task.WhenAll(tasks);
+        Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp", SearchOption.AllDirectories));
+        a.Dispose();
+        b.Dispose();
+        using DiskPrefixStore c = Open(budget: 256L << 20);
+        foreach (int[] t in new[] { shared, Tokens(42, 3000), Tokens(52, 3000) })
+        {
+            DiskReadResult r = ReadBest(c, [.. t, 1], KvOnly);
+            Assert.Equal(3000, r.Position);
+            AssertRows(State(t, KvOnly), r, KvOnly);
+        }
+    }
+
+    [Fact]
+    public void ClearDeletesTheModelsFiles()
+    {
+        using DiskPrefixStore s = Open();
+        s.Write(Job(s, Tokens(60, 600), 600, KvOnly));
+        s.Clear();
+        Assert.Empty(s.Nodes);
+        Assert.Empty(Directory.EnumerateFiles(s.Folder, "*.kvx", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void TheSaltIsTheFoldersAndSurvivesARestart()
+    {
+        UInt128 root;
+        using (DiskPrefixStore s = Open())
+        {
+            root = s.Chain.Root;
+        }
+        using DiskPrefixStore again = Open();
+        Assert.Equal(root, again.Chain.Root);
+        Assert.NotEqual(Chain0.Root, root);
+    }
+
+    // ------------------------------------------------------------------ policy
+
+    [Fact]
+    public void TheCostModelRefusesASlowDiskAndPicksTheLargestGain()
+    {
+        var plan = new DiskPlan();
+        plan.Candidates.Add(new DiskCandidate(4096, 144L << 20, 1, null));
+        plan.Candidates.Add(new DiskCandidate(20480, 720L << 20, 5, null));
+        var o = new DiskTierOptions();
+        // The 9B: 900 tokens/s; an NVMe at 3 GB/s restores 20K in 0.3 s against a 23 s prefill.
+        DiskCandidate? c = DiskRestorePolicy.Choose(plan, 0, 512, new PrefixRates(900, 5e9, 3e9), o, out double cost, out double prefill, out _);
+        Assert.Equal(20480, c!.Value.Position);
+        Assert.InRange(cost, 0.2, 0.3);
+        Assert.InRange(prefill, 22, 23);
+        // A hard disk at 150 MB/s: 5 s against 23 s passes; at 40 MB/s (19 s) it is refused.
+        Assert.NotNull(DiskRestorePolicy.Choose(plan, 0, 512, new PrefixRates(900, 5e9, 150e6), o, out _, out _, out _));
+        Assert.Null(DiskRestorePolicy.Choose(plan, 0, 512, new PrefixRates(900, 5e9, 40e6), o, out _, out _, out string? why));
+        Assert.Contains("against", why);
+        // What the live state keeps already: nothing to gain.
+        Assert.Null(DiskRestorePolicy.Choose(plan, 20000, 512, new PrefixRates(900, 5e9, 3e9), o, out _, out _, out _));
+    }
+
+    [Fact]
+    public void WritesNeedLengthAndAGain()
+    {
+        var o = new DiskTierOptions();
+        Assert.False(DiskPrefixStore.Admits(1500, 50L << 20, 900, 3e9, o, out string? why));
+        Assert.Contains("2048", why);
+        Assert.True(DiskPrefixStore.Admits(20480, 720L << 20, 900, 3e9, o, out _));
+        // A fast prefill (a small model on the GPU) gains too little.
+        Assert.False(DiskPrefixStore.Admits(4096, 100L << 20, 20000, 3e9, o, out _));
+    }
+
+    [Fact]
+    public void TheFormatRejectsWhatItDidNotWrite()
+    {
+        var h = new ExtentHeader(1, 0, 2, 100, 0, 0, KvOnly, null, [1, 2], [3, 4], false);
+        byte[] bytes = h.Encode();
+        ExtentHeader back = ExtentHeader.Decode(bytes, h.FileBytes);
+        Assert.Equal(356, back.End);
+        Assert.Equal(KvOnly, back.Layers);
+        Assert.Throws<InvalidDataException>(() => ExtentHeader.Decode(bytes, h.FileBytes - 1));
+        bytes[200] ^= 1;
+        Assert.Throws<InvalidDataException>(() => ExtentHeader.Decode(bytes, h.FileBytes));
+    }
+
+    private static void Flip(string path, long offset)
+    {
+        using var f = new FileStream(path, FileMode.Open, FileAccess.ReadWrite);
+        f.Position = offset;
+        int b = f.ReadByte();
+        f.Position = offset;
+        f.WriteByte((byte)(b ^ 0x5A));
+    }
+}
