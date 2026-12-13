@@ -51,6 +51,10 @@ public sealed class LoadedModel : IDisposable
 
     public void Dispose()
     {
+        if (_ownsEngine)
+        {
+            Engine.QueueUnloadWrites(); // while the session still holds its conversation
+        }
         Session.Dispose();
         if (_ownsEngine)
         {

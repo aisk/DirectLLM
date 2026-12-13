@@ -438,15 +438,20 @@ public sealed partial class Engine : IDisposable
         };
     }
 
-    /// <summary>T5 (docs/design-prefix-cache-tiers.md 7.1): the live conversations and the RAM entries not on disk,
-    /// best score first, written for at most <see cref="DiskTierOptions.UnloadWriteSeconds"/>; then the tier closes.</summary>
-    private void CloseDiskTier()
+    private System.Diagnostics.Stopwatch? _unloadWrites;
+
+    /// <summary>Trigger T5 (docs/design-prefix-cache-tiers.md 7.1): queues the live conversations of the open sessions and
+    /// the parked ones for the disk prefix cache, to be written within <see cref="DiskTierOptions.UnloadWriteSeconds"/>
+    /// by <see cref="Dispose"/>. A host that disposes its sessions before the engine calls this first; Dispose calls it
+    /// when nobody did. Does nothing without a disk tier, or the second time.</summary>
+    public void QueueUnloadWrites()
     {
-        if (DiskStore is not { } disk)
+        if (DiskStore is not { } disk || _unloadWrites is not null)
         {
             return;
         }
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        _unloadWrites = sw;
         TimeSpan budget = TimeSpan.FromSeconds(disk.Options.UnloadWriteSeconds);
         try
         {
@@ -483,7 +488,18 @@ public sealed partial class Engine : IDisposable
         {
             LogWarning($"prefix-cache: writing at unload failed ({e.Message})");
         }
-        TimeSpan left = budget - sw.Elapsed;
+    }
+
+    /// <summary>T5 at dispose: the unload writes (queued now unless a host queued them), then the writer drains for what
+    /// is left of the unload budget.</summary>
+    private void CloseDiskTier()
+    {
+        if (DiskStore is not { } disk)
+        {
+            return;
+        }
+        QueueUnloadWrites();
+        TimeSpan left = TimeSpan.FromSeconds(disk.Options.UnloadWriteSeconds) - _unloadWrites!.Elapsed;
         disk.Close(left > TimeSpan.Zero ? left : TimeSpan.Zero);
     }
 
