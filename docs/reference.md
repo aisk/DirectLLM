@@ -291,6 +291,9 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `memory-governor` | on / off | on | the memory governor's actions at step boundaries (drops expert-cache pages found in system memory and grows them back once VRAM is free; shrinks and grows the RAM expert arena with free RAM); reporting stays on |
 | `memory-rebuild` | on / off | off | when the expert cache cannot absorb VRAM pressure (dense weights or KV in system memory for 3 samples), rebuild the model with fewer GPU layers at the next turn, moving every session's KV and recurrent state; rebuild with more once VRAM has been free for 5 minutes (2 GiB dead band) |
 | `prefix-cache` | on / off | on | the prefix cache: a conversation a request would replace in the KV cache is parked in RAM and restored when a request continues it (its budget: --prefix-cache); off turns it off whatever the budget |
+| `prefix-anchors` | on / off | on | the prefix cache's anchors: copies of a hybrid model's recurrent states at the end of the system block, every 4096 tokens and where a divergence was seen, so another conversation on the same prefix resumes there instead of at 0 |
+| `prefix-disk` | on / off | on | the prefix cache's disk tier: long prefixes kept on disk across restarts (its budget: --prefix-cache-disk, its folder: --prefix-cache-dir); off reads and writes nothing whatever the budget |
+| `prefix-disk-write` | T1+T2+T3+T4+T5 | all | the disk tier's write triggers, joined by +: T1 a system prompt, T2 a prefix seen twice, T3 a parked conversation that was restored, T4 one evicted from RAM, T5 the conversations at unload |
 | `ram-reserve` | size | 2G | RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with 4 GiB more free |
 | `kmt` | on / off | on | read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
 
