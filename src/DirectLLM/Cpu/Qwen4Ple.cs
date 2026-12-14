@@ -19,7 +19,7 @@ namespace DirectLLM.Cpu;
 /// first tokens come from the KV cache's token log (<see cref="BlockContext.History"/>); the session state (in the
 /// layer's <see cref="DeltaNetStateLayer.Extra"/>, checkpointed with it) is only the conv history
 /// [(K - 1) x ngram_size inputs x hc x n_embd].</summary>
-public sealed unsafe class CpuPle
+internal sealed unsafe class CpuPle
 {
     private readonly CpuBackend _b;
     private readonly Qwen4Config _q;

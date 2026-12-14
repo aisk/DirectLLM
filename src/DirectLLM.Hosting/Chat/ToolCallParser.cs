@@ -107,7 +107,7 @@ public sealed class ToolCallParser
 
     /// <param name="parallel">False: the reply ends after its first call (<see cref="Done"/>).</param>
     /// <param name="newId">Call ids; default "call_" and 24 random characters.</param>
-    public ToolCallParser(ToolCallSyntax syntax, ToolSchemas? schemas = null, bool parallel = true, Func<string>? newId = null)
+    internal ToolCallParser(ToolCallSyntax syntax, ToolSchemas? schemas = null, bool parallel = true, Func<string>? newId = null)
     {
         _syntax = syntax;
         _schemas = schemas ?? ToolSchemas.Empty;

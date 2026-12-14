@@ -1,12 +1,19 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\DirectLLM\DirectLLM.csproj" />
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="DirectLLM.Hosting" />
+    <InternalsVisibleTo Include="DirectLLM.Server" />
+    <InternalsVisibleTo Include="dllm" />
+    <InternalsVisibleTo Include="DirectLLM.App.Core" />
+    <InternalsVisibleTo Include="DirectLLM.App" />
     <InternalsVisibleTo Include="DirectLLM.Tests" />
+    <InternalsVisibleTo Include="DirectLLM.Server.Tests" />
     <InternalsVisibleTo Include="DirectLLM.Cli.Tests" />
+    <InternalsVisibleTo Include="DirectLLM.App.Tests" />
     <EmbeddedResource Include="catalog.json" LogicalName="DirectLLM.Models.catalog.json" />
   </ItemGroup>
 

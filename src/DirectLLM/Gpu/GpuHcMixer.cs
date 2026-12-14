@@ -12,7 +12,7 @@ namespace DirectLLM.Gpu;
 /// Fused (<see cref="CanFuse"/>, decode-sized batches): <see cref="MixFused"/> runs the same math in two dispatches,
 /// hc_pre.hlsl (norm + down + inject) and hc_mixf.hlsl (lo + up + mix), and can apply a combine a previous block left
 /// pending (<see cref="HcPendingCombine"/>) on the way.</summary>
-public sealed class GpuHcMixer
+internal sealed class GpuHcMixer
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _gamma;

@@ -4,15 +4,15 @@ namespace DirectLLM.Gpu;
 
 // GpuKernels: attention: the QK norm + RoPE prologue with the KV-cache store, and causal GQA attention (per head or
 // per GQA group, chunked over the keys, sliced by tokens).
-public sealed partial class GpuKernels
+internal sealed partial class GpuKernels
 {
     /// <summary>Per-head QK RMSNorm + NEOX RoPE for Q (in place, optionally
     /// rounded to fp16) and K, and the fp16 KV-cache store of K and V at slots
-    /// [pos0, pos0 + n). <paramref name="norms"/> holds q_norm then k_norm
-    /// (head_dim floats each); <paramref name="rope"/> is the [slot][head_dim]
-    /// cos/sin table. <paramref name="style"/> (default Qwen3's) picks the
-    /// variant: without QK norm <paramref name="norms"/> is not read; with
-    /// biases <paramref name="bias"/> holds the q bias [q_dim] and the k | v
+    /// [pos0, pos0 + n). <c>norms</c> holds q_norm then k_norm
+    /// (head_dim floats each); <c>rope</c> is the [slot][head_dim]
+    /// cos/sin table. <c>style</c> (default Qwen3's) picks the
+    /// variant: without QK norm <c>norms</c> is not read; with
+    /// biases <c>bias</c> holds the q bias [q_dim] and the k | v
     /// bias [2][kv_dim]; interleaved RoPE; the query scale.</summary>
     /// <summary>Simulated int8 KV rows (debug key kv-sim): after each K/V write, the rows written are replaced by
     /// what an int8 cache with one fp16 scale per row and KV head gives back (kv_quant_sim.hlsl).</summary>
@@ -286,7 +286,7 @@ public sealed partial class GpuKernels
 
 /// <summary>Which KV rows <see cref="GpuKernels.KvSimulation"/> replaces by their int8 round trip.</summary>
 [Flags]
-public enum KvSimulation
+internal enum KvSimulation
 {
     None = 0,
     K = 1,

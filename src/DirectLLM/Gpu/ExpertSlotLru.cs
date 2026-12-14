@@ -9,7 +9,7 @@ namespace DirectLLM.Gpu;
 /// which takes a free slot or evicts the least recently used unpinned one, and pins it. Pinned slots are never
 /// evicted within the batch, so the hits a batch relies on stay valid while its misses are uploaded. Pinned slots
 /// always sit at the MRU end, so eviction takes the tail in O(1).</summary>
-public sealed class ExpertSlotLru
+internal sealed class ExpertSlotLru
 {
     private readonly int[] _slotOfKey;
     private readonly int[] _keyOfSlot;

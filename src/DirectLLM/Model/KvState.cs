@@ -6,7 +6,7 @@ namespace DirectLLM.Model;
 /// docs/design-memory.md 5). The CPU and GPU layers of each kind share their layouts, so the copy is
 /// byte for byte; only the QSA indexer keys change type (fp16 here, as in VRAM; the CPU keeps them as fp32 holding
 /// fp16 values).</summary>
-public sealed class KvLayerState
+internal sealed class KvLayerState
 {
     /// <summary>Valid positions: rows of K and V, or the tokens a recurrent state has consumed.</summary>
     public required int Length { get; init; }
@@ -48,7 +48,7 @@ public sealed class KvLayerState
 
 /// <summary>A session's KV cache in host memory (<see cref="KvCache.Save"/>): the token log, the M-RoPE positions and
 /// media keys, the speculation flag and every layer's <see cref="KvLayerState"/>.</summary>
-public sealed class KvCacheState
+internal sealed class KvCacheState
 {
     public required int Length { get; init; }
     public required int Capacity { get; init; }

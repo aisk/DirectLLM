@@ -6,7 +6,7 @@ namespace DirectLLM.Gpu;
 /// shapes and the byte ranges the kernel will touch, picks its variant and
 /// dispatch geometry, and records it into the device's open list. Weights stay
 /// in the GGUF block layout. All activations are fp32, the KV cache fp16.</summary>
-public sealed partial class GpuKernels
+internal sealed partial class GpuKernels
 {
     /// <summary>Bytes some kernels read past the last quant block (dword loads of
     /// 2-byte aligned Q8_0/Q6_K blocks): weight ranges must include them.</summary>
@@ -179,4 +179,4 @@ public sealed partial class GpuKernels
 }
 
 /// <summary>GEMM dispatch shape: BM x BN output tile per thread group and the split-K factor (1 = none).</summary>
-public readonly record struct GemmTile(int Bm, int Bn, int SplitK = 1);
+internal readonly record struct GemmTile(int Bm, int Bn, int SplitK = 1);

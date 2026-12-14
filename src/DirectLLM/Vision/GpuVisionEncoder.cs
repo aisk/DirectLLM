@@ -14,7 +14,7 @@ namespace DirectLLM.Vision;
 ///
 /// A feed-forward width that is not a multiple of the down matrix's block (Qwen4's 4304) is padded with zero rows of
 /// the up matrix and zero columns of the down matrix, so the GEMM sees whole blocks and the padding adds nothing.</summary>
-public sealed unsafe class GpuVisionEncoder : IDisposable
+internal sealed unsafe class GpuVisionEncoder : IDisposable
 {
     private readonly VisionModel _m;
     private readonly GpuDevice _gpu;

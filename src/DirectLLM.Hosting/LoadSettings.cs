@@ -166,7 +166,7 @@ public sealed record LoadSettings
     }
 
     /// <summary>The sampling fields given; the others stay null and keep the preset's values.</summary>
-    public SamplingOverrides ToSampling() => new()
+    internal SamplingOverrides ToSampling() => new()
     {
         Temperature = Temperature,
         TopK = TopK,
@@ -283,7 +283,7 @@ public sealed record LoadSettings
 
     /// <summary>The mechanism overrides of <paramref name="entries"/> (each <c>key=value</c> or a comma-separated
     /// list of them), applied in order.</summary>
-    public static TuningOptions ParseTuning(IEnumerable<string>? entries) =>
+    internal static TuningOptions ParseTuning(IEnumerable<string>? entries) =>
         DebugKeys.Apply((entries ?? []).SelectMany(DebugKeys.Split));
 
     public static ReasoningEffort ParseEffort(string? s) =>

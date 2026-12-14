@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace DirectLLM.Runtime;
 
-public static class ByteSize
+internal static class ByteSize
 {
     /// <summary>Parses a byte size: a number with a K/M/G/T suffix (powers of 1024, "B"/"iB" allowed), or 0. Null or
     /// blank is 0.</summary>

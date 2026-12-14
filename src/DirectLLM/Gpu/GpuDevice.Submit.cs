@@ -6,7 +6,7 @@ using Vortice.Direct3D12;
 namespace DirectLLM.Gpu;
 
 // GpuDevice: Submission: frames in flight (command allocators), fences, waits, discarding recorded work.
-public sealed unsafe partial class GpuDevice
+internal sealed unsafe partial class GpuDevice
 {
     private ulong _lastSubmitted;
     private ulong _submissions;

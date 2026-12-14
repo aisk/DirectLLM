@@ -5,7 +5,7 @@ namespace DirectLLM.App.Services;
 /// <summary>Unloads the model after N idle minutes (docs/design-app.md 6.2, off by default): idle means loaded,
 /// with no job running or waiting in the queue (HTTP requests, chat turns, loads). The app calls <see cref="Check"/>
 /// from a timer that runs in the tray too; tests call it with a manual clock.</summary>
-public sealed class IdleUnloader(IEngineHost host, Func<int> minutes, IClock clock)
+internal sealed class IdleUnloader(IEngineHost host, Func<int> minutes, IClock clock)
 {
     private DateTimeOffset _lastBusy = clock.Now;
     private Task _unloading = Task.CompletedTask;

@@ -1,7 +1,7 @@
 namespace DirectLLM.Gpu;
 
 /// <summary>How to open a <see cref="GpuDevice"/>.</summary>
-public sealed record GpuDeviceOptions
+internal sealed record GpuDeviceOptions
 {
     /// <summary>Index in DXGI high-performance order (see
     /// <see cref="GpuDevice.EnumerateAdapters"/>); -1 picks the first hardware
@@ -51,4 +51,4 @@ public sealed record GpuDeviceOptions
     public string? ShaderSourceDirectory { get; init; }
 }
 
-public readonly record struct GpuAdapterInfo(int Index, string Name, ulong DedicatedVideoMemory, bool Software);
+internal readonly record struct GpuAdapterInfo(int Index, string Name, ulong DedicatedVideoMemory, bool Software);

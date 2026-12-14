@@ -215,7 +215,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
     /// <summary>How well the load or plan of the model in use serves code agents (docs/design-agent-context.md 3.6):
     /// set for an agent goal (<c>auto:N</c>), null for a chat goal or while unknown.</summary>
     [ObservableProperty]
-    public partial AgentFit? Fit { get; private set; }
+    internal partial AgentFit? Fit { get; private set; }
 
     /// <summary>The decode estimate with the context full of the load or plan, tok/s.</summary>
     [ObservableProperty]

@@ -1,7 +1,7 @@
 namespace DirectLLM.Gpu;
 
 // GpuKernels: LoRA terms (lora.hlsl): a matmul's, and the routed experts' per (token, expert) pair.
-public sealed partial class GpuKernels
+internal sealed partial class GpuKernels
 {
     /// <summary>Outputs per thread group of lora.hlsl (its CHUNK).</summary>
     private const int LoraChunk = 2048;

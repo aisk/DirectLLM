@@ -10,7 +10,7 @@ namespace DirectLLM.Runtime;
 /// go through it (the flag wins), <c>dllm dev keys</c> prints it, and docs/reference.md copies it. A key forces a
 /// mechanism the planner or a measured default otherwise chooses; users state goals with the load options instead.
 /// A boolean key given without a value means on.</summary>
-public static class DebugKeys
+internal static class DebugKeys
 {
     /// <summary>One key: its values as text, its default, what it does, and how it sets <see cref="TuningOptions"/>.</summary>
     public sealed record Key(string Name, string Values, string Default, string Effect)

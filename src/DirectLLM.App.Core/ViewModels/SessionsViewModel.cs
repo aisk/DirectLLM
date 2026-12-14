@@ -45,7 +45,7 @@ public sealed partial class SessionsViewModel : ObservableObject
     private readonly IModelService? _models;
     private readonly Dictionary<string, ChatViewModel> _chats = [];
 
-    public SessionsViewModel(ConversationStore store, IEngineHost host, ShellViewModel shell, IDialogs dialogs, IClock? clock = null,
+    internal SessionsViewModel(ConversationStore store, IEngineHost host, ShellViewModel shell, IDialogs dialogs, IClock? clock = null,
         IModelService? models = null)
     {
         _models = models;

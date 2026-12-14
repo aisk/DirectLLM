@@ -6,7 +6,7 @@ using DirectLLM.Storage;
 namespace DirectLLM.Runtime;
 
 /// <summary>The pure placement solver: inventory + hardware + options -> plan. No device access, unit-testable.</summary>
-public static partial class PlacementSolver
+internal static partial class PlacementSolver
 {
     public const double BudgetFraction = 0.92;
     public const ulong ReserveBytes = 512UL << 20;

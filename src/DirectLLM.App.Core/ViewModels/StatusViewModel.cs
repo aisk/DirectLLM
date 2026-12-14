@@ -11,7 +11,7 @@ namespace DirectLLM.App.ViewModels;
 public sealed record MemoryNotice(string Title, string Message, bool Warning);
 
 /// <summary>Words for the memory governor's events (docs/design-app.md 5).</summary>
-public static class MemoryEventText
+internal static class MemoryEventText
 {
     public static MemoryNotice Format(MemoryEvent e)
     {
@@ -51,7 +51,7 @@ public sealed partial class StatusViewModel : ObservableObject
     private DateTimeOffset _eventUntil;
     private int _refreshing;
 
-    public StatusViewModel(IEngineHost host, IUiDispatcher ui, IClock? clock = null)
+    internal StatusViewModel(IEngineHost host, IUiDispatcher ui, IClock? clock = null)
     {
         _host = host;
         _ui = ui;

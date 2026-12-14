@@ -5,7 +5,7 @@ namespace DirectLLM.Model;
 /// <summary>Qwen3 MoE routing, shared by every device: softmax over all experts, top-k, renormalized weights.
 /// Pair p = t * k + j is the j-th selected expert of token t (selection order: descending probability, lowest
 /// expert id first on ties).</summary>
-public static unsafe class MoeRouting
+internal static unsafe class MoeRouting
 {
     /// <summary>Smallest renormalization denominator (llama.cpp clamps the weight sum to 2^-14).</summary>
     public const float MinWeightSum = 6.103515625e-5f;
@@ -59,7 +59,7 @@ public static unsafe class MoeRouting
 
 /// <summary>The MoE router produced a NaN or infinite logit: the activations diverged (or the weights are broken),
 /// so the forward pass is stopped instead of routing every token to arbitrary experts.</summary>
-public sealed class NonFiniteRouterLogitsException(int layer, int token, float value) : InvalidOperationException(
+internal sealed class NonFiniteRouterLogitsException(int layer, int token, float value) : InvalidOperationException(
     $"{(layer >= 0 ? $"blk.{layer}" : "MoE layer")}: the expert router produced a non-finite logit" +
     $"{(token >= 0 ? $" ({value} for token {token} of the batch)" : "")}; the activations diverged, the forward pass " +
     "was stopped")
@@ -70,7 +70,7 @@ public sealed class NonFiniteRouterLogitsException(int layer, int token, float v
 /// <summary>The per-layer execution plan of a routed batch: the distinct experts that were selected and, per
 /// expert, the pairs (token, slot) that use it, so each expert's weights are read once per batch (prefill dedupe).
 /// Buffers are reused across calls; <see cref="Build"/> allocates only when the batch grows.</summary>
-public sealed class MoePlan
+internal sealed class MoePlan
 {
     private int[] _pairExpert = [];
     private int[] _start = [];
@@ -170,7 +170,7 @@ public sealed class MoePlan
 }
 
 /// <summary>Where one expert's three matrices live (GGUF layout).</summary>
-public readonly record struct ExpertWeights(WeightRef Gate, WeightRef Up, WeightRef Down)
+internal readonly record struct ExpertWeights(WeightRef Gate, WeightRef Up, WeightRef Down)
 {
     public long Bytes => Gate.ByteSize + Up.ByteSize + Down.ByteSize;
 }
@@ -182,7 +182,7 @@ public readonly record struct ExpertWeights(WeightRef Gate, WeightRef Up, Weight
 /// Protocol: <see cref="Acquire"/> the experts a step uses (the arena reads the missing ones, several in flight, and
 /// pins them), <see cref="Get"/> their pointers, <see cref="Release"/> them all at the end of the step.
 /// <see cref="Hold"/> pins one expert independently (e.g. for a background upload that outlives the step).</summary>
-public interface IExpertWeightProvider
+internal interface IExpertWeightProvider
 {
     int Layer { get; }
 
@@ -212,7 +212,7 @@ public interface IExpertWeightProvider
 }
 
 /// <summary>Expert weights straight from the memory-mapped GGUF (zero copy).</summary>
-public sealed unsafe class MmapExpertWeights : IExpertWeightProvider
+internal sealed unsafe class MmapExpertWeights : IExpertWeightProvider
 {
     private readonly byte* _gate, _up, _down;
     private readonly long _gateStride, _upStride, _downStride;
@@ -285,7 +285,7 @@ public sealed unsafe class MmapExpertWeights : IExpertWeightProvider
 /// <summary>Cumulative counters of the routed-expert machinery (all MoE layers of a model). Counted per routed
 /// (token, expert) pair would overstate prefill reuse, so hits and misses count distinct experts per layer and
 /// batch: a hit is an expert already in VRAM, a miss one that had to be uploaded or computed on the CPU.</summary>
-public sealed class ExpertStats
+internal sealed class ExpertStats
 {
     public long Hits;
     public long Misses;
@@ -342,7 +342,7 @@ public sealed class ExpertStats
     };
 }
 
-public readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long UploadedBytes, long CpuExperts,
+internal readonly record struct ExpertStatsSnapshot(long Hits, long Misses, long UploadedBytes, long CpuExperts,
     long Syncs, long Tokens)
 {
     public long ArenaHits { get; init; }

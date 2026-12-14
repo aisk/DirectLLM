@@ -8,7 +8,7 @@ namespace DirectLLM.Cpu;
 /// recurrent layers and <see cref="CpuGatedAttention"/> (dense) for the others. The FFN is the dense
 /// <see cref="CpuFfnBlock"/> or the pre-norm MoE (<see cref="CpuPreNormBlock.Moe"/>); its norm is
 /// post_attention_norm.</summary>
-public static class Qwen35Blocks
+internal static class Qwen35Blocks
 {
     public static IAttentionBlock CreateCpu(CpuBackend backend, GgufFile f, int layer) =>
         new CpuPreNormAttention(backend, f, layer, backend.Config.Linear!.IsRecurrent(layer)

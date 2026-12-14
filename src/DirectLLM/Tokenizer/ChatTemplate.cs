@@ -66,7 +66,7 @@ public sealed record ChatPart
 /// <summary>The chat formats DirectLLM renders, by name: each is an <see cref="IChatTemplate"/> class
 /// (<see cref="ChatTemplate.For"/>) that renders as its GGUF's Jinja template does (tests/DirectLLM.Tests/Data holds the
 /// templates and renders of them).</summary>
-public enum ChatTemplateKind
+internal enum ChatTemplateKind
 {
     /// <summary><see cref="Qwen3ChatTemplate"/>.</summary>
     Qwen3,
@@ -88,7 +88,7 @@ public enum ChatTemplateKind
 }
 
 /// <summary>How to render a conversation.</summary>
-public sealed record ChatTemplateOptions
+internal sealed record ChatTemplateOptions
 {
     /// <summary>The template the static <see cref="ChatTemplate"/> methods render with; an <see cref="IChatTemplate"/>
     /// renders as itself and ignores it.</summary>
@@ -117,7 +117,7 @@ public sealed record ChatTemplateOptions
 /// which the tokenizer must read as its special token. Text holds message data and template text alike: the
 /// tokenizer matches no special token in it, control or tag-shaped user-defined (<see cref="BpeTokenizer.EncodeText"/>),
 /// so message contents and tool results cannot inject a tag.</summary>
-public readonly record struct ChatSegment(string Text, bool IsTag)
+internal readonly record struct ChatSegment(string Text, bool IsTag)
 {
     /// <summary>The image this segment stands for (its text is the <c>&lt;|image_pad|&gt;</c> tag, which the prompt
     /// repeats once per image token: <see cref="Runtime.Engine.TokenizePrompt"/>), or null.</summary>
@@ -127,7 +127,7 @@ public readonly record struct ChatSegment(string Text, bool IsTag)
 /// <summary>The chat templates (<see cref="All"/>, one <see cref="IChatTemplate"/> class each) and what they share: the
 /// tags, image parts, tokenizing a render. The static render methods pick the template by
 /// <see cref="ChatTemplateOptions.Kind"/>; the engine renders with its own (<see cref="Runtime.Engine.Template"/>).</summary>
-public static class ChatTemplate
+internal static class ChatTemplate
 {
     /// <summary>Every template DirectLLM renders.</summary>
     public static IReadOnlyList<IChatTemplate> All { get; } =

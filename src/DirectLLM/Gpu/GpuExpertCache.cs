@@ -7,7 +7,7 @@ namespace DirectLLM.Gpu;
 /// (<see cref="AddPage"/>, its grow): their slots are
 /// retired in the LRU, so no (layer, expert) maps to them again, and their kernel binding points at a small
 /// placeholder no slot table refers to. The slot numbers of the other pages do not move.</summary>
-public sealed class GpuExpertCache : IDisposable
+internal sealed class GpuExpertCache : IDisposable
 {
     private readonly GpuBuffer?[] _pages;
     private readonly GpuBuffer _placeholder;

@@ -4,7 +4,7 @@ namespace DirectLLM.Vision;
 
 /// <summary>The hyperparameters of a Qwen3-VL vision tower (llama.cpp's <c>qwen3vl_merger</c> projector, which the
 /// Qwen3.5 and Qwen4 mmproj GGUFs use), read from the mmproj's <c>clip.*</c> keys.</summary>
-public sealed record VisionConfig
+internal sealed record VisionConfig
 {
     public const string ProjectorType = "qwen3vl_merger";
 

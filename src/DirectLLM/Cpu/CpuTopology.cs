@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace DirectLLM.Cpu;
 
 /// <summary>Core and cache topology from the OS.</summary>
-public static unsafe class CpuTopology
+internal static unsafe class CpuTopology
 {
     /// <summary>Physical cores of the highest efficiency class (the P-cores on hybrid CPUs, every core otherwise),
     /// or null when the OS does not report it.</summary>

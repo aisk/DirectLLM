@@ -38,7 +38,7 @@ public sealed record EngineHostOptions
 ///
 /// Changing the model in use takes effect at once for new jobs; the old model is released by a job of its own, so a
 /// generation that is running keeps it until it ends.</summary>
-public sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
+internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
 {
     private readonly EngineHostOptions _options;
     private readonly Lock _lock = new();

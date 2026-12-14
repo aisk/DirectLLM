@@ -8,7 +8,7 @@ namespace DirectLLM.Cpu;
 /// does to its residual before the router, or a cheap approximation of it. The lookahead applies the layer's router to
 /// the result and ranks the experts; only the ranking is used, so the scale of the input does not matter. A wrong
 /// prediction costs idle bandwidth only. The model's architecture supplies it (<c>IModelArchitecture</c>).</summary>
-public unsafe interface IRouterInput
+internal unsafe interface IRouterInput
 {
     /// <summary>Floats per token of the residual <see cref="Predict"/> reads (the width of the hidden state).</summary>
     int Width { get; }
@@ -26,7 +26,7 @@ public unsafe interface IRouterInput
 }
 
 /// <summary>Qwen3 and Qwen3.5: the router reads the layer's FFN norm (RMSNorm) of the residual.</summary>
-public sealed unsafe class FfnNormRouterInput : IRouterInput
+internal sealed unsafe class FfnNormRouterInput : IRouterInput
 {
     private readonly ModelConfig _c;
     private readonly nint[] _norms;
@@ -60,7 +60,7 @@ public sealed unsafe class FfnNormRouterInput : IRouterInput
 /// scale the ranking ignores). On Qwen4-35B-A3B decode it covered 66% of the next layer's top-8 in its own top-8 (82%
 /// in its top-16), against 59% for the current layer's mixed input, 37% for stream 0 alone and 75% for the full mixer,
 /// whose 4.3 MB of low-rank projections per layer cost more CPU time than the better guesses saved.</summary>
-public sealed unsafe class HcStreamMeanRouterInput : IRouterInput
+internal sealed unsafe class HcStreamMeanRouterInput : IRouterInput
 {
     private readonly ModelConfig _c;
     private readonly nint[] _gammas;

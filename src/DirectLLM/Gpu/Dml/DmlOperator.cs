@@ -10,7 +10,7 @@ namespace DirectLLM.Gpu;
 /// serialized by the UAV barriers the device inserts); the persistent resource is initialized once. With
 /// <c>sharedTemporary</c> the caller provides the execution temporary (<see cref="BindTemporary"/>), so many
 /// operators that never run concurrently can share one scratch buffer.</summary>
-public sealed class DmlOperator : IDisposable
+internal sealed class DmlOperator : IDisposable
 {
     private readonly GpuDevice _device;
     private readonly IDMLCompiledOperator _compiled;

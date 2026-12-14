@@ -31,7 +31,7 @@ public readonly record struct ContextSize
     /// the expert mode) only to reach <see cref="AgentMinimum"/>, and none below the speed floors
     /// (<see cref="AgentDecodeRefuse"/>, <see cref="AgentPrefillRefuse"/>). Never less than <see cref="Auto"/>
     /// picks.</summary>
-    public static ContextSize AutoTarget(int tokens) => tokens >= AutoFloor
+    internal static ContextSize AutoTarget(int tokens) => tokens >= AutoFloor
         ? new(0, tokens)
         : throw new ArgumentOutOfRangeException(nameof(tokens), tokens, $"an auto target needs at least {AutoFloor} tokens");
 
@@ -45,51 +45,51 @@ public readonly record struct ContextSize
     public static implicit operator ContextSize(int tokens) => Tokens(tokens);
 
     /// <summary>Smallest context <see cref="Auto"/> picks (unless the model is trained for less).</summary>
-    public const int AutoFloor = 4096;
+    internal const int AutoFloor = 4096;
 
     /// <summary>Largest context <see cref="Auto"/> picks, the longest one the decode estimate was checked against
     /// (<c>dllm dev ctxbench</c> to 128K on Qwen4-35B-A3B); <see cref="Max"/> or a token count go beyond it.</summary>
-    public const int AutoCeiling = 131072;
+    internal const int AutoCeiling = 131072;
 
     /// <summary>Share of the estimated decode speed at <see cref="AutoFloor"/> that <see cref="Auto"/>'s context must
     /// keep with the cache full: a full context decodes at most a quarter slower than a short chat, about an eighth
     /// on average over a conversation that fills it.</summary>
-    public const double AutoFullDecodeShare = 0.75;
+    internal const double AutoFullDecodeShare = 0.75;
 
     /// <summary>The goal of <c>dllm serve</c> and of the app's Automatic choice with the server on: 64K for code
     /// agents.</summary>
-    public const int AgentTarget = 65536;
+    internal const int AgentTarget = 65536;
 
     /// <summary>The context <see cref="AutoTarget"/> takes costs paid from the first token to reach (or the target
     /// when smaller): Codex and opencode fit with room; Claude Code's own first request is 20.5K.</summary>
-    public const int AgentMinimum = 32768;
+    internal const int AgentMinimum = 32768;
 
     /// <summary>Below this an agent plan is unfit: no agent's first request fits with room for work.</summary>
-    public const int AgentShortFloor = 16384;
+    internal const int AgentShortFloor = 16384;
 
     /// <summary>Share of the empty-context decode estimate of the plan at <see cref="AutoFloor"/> a context of
     /// <see cref="AutoTarget"/> must keep without paying up front (catches scratch and reservations that grow with
     /// the context).</summary>
-    public const double AgentEmptyShare = 0.95;
+    internal const double AgentEmptyShare = 0.95;
 
     /// <summary>Counted decode tok/s with the context full under which an agent plan warns (and stage A of
     /// <see cref="AutoTarget"/> stops).</summary>
-    public const double AgentDecodeWarn = 10;
+    internal const double AgentDecodeWarn = 10;
 
     /// <summary>Counted decode tok/s with the context full under which <see cref="AutoTarget"/> refuses a plan.</summary>
-    public const double AgentDecodeRefuse = 5;
+    internal const double AgentDecodeRefuse = 5;
 
     /// <summary>Counted prefill tok/s of a cold first request (20,000 tokens from position 0) under which an agent
     /// plan warns: it takes over 100 s.</summary>
-    public const double AgentPrefillWarn = 200;
+    internal const double AgentPrefillWarn = 200;
 
     /// <summary>Counted prefill tok/s under which <see cref="AutoTarget"/> refuses a plan: a cold first request near
     /// 7 minutes, in the range of agents' request timeouts.</summary>
-    public const double AgentPrefillRefuse = 50;
+    internal const double AgentPrefillRefuse = 50;
 
     /// <summary>Applied to the planner's estimates before the speed floors, as the recommendation does
     /// (<c>Recommender.SafetyFactor</c>).</summary>
-    public const double AgentSafetyFactor = 0.8;
+    internal const double AgentSafetyFactor = 0.8;
 
     /// <summary>The planner picks the context (<see cref="Auto"/> or <see cref="AutoTarget"/>).</summary>
     public bool IsAuto => _tokens == 0;
@@ -142,7 +142,7 @@ public readonly record struct ContextSize
     }
 
     /// <summary>A count as written in options: "64K" when a multiple of 1024, else the number.</summary>
-    public static string Short(int tokens) => tokens % 1024 == 0
+    internal static string Short(int tokens) => tokens % 1024 == 0
         ? (tokens / 1024).ToString(CultureInfo.InvariantCulture) + "K"
         : tokens.ToString(CultureInfo.InvariantCulture);
 

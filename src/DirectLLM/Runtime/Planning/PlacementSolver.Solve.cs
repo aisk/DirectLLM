@@ -4,7 +4,7 @@ using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
 
-public static partial class PlacementSolver
+internal static partial class PlacementSolver
 {
     /// <summary>The plan for <paramref name="inv"/> on <paramref name="hw"/>: each step below decides one part of it
     /// on a shared <see cref="PlanDraft"/>, in the order the parts claim VRAM. Weights come first (layers, with a

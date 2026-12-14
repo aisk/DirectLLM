@@ -2,7 +2,7 @@ namespace DirectLLM.Runtime.Memory;
 
 /// <summary>One reading of the memory signals (docs/design-memory.md 2.2 and 2.4). A null field is a
 /// signal this machine or probe does not provide.</summary>
-public readonly record struct MemorySnapshot
+internal readonly record struct MemorySnapshot
 {
     /// <summary>DXGI, this process: local (VRAM) budget and usage, non-local (system memory) budget and usage.
     /// Accounting, not placement: a demoted buffer may still count as local.</summary>
@@ -90,7 +90,7 @@ public readonly record struct MemorySnapshot
 
 /// <summary>A source of <see cref="MemorySnapshot"/>s. <see cref="WindowsMemoryProbe"/> reads the machine; tests
 /// script one.</summary>
-public interface IMemoryProbe : IDisposable
+internal interface IMemoryProbe : IDisposable
 {
     MemorySnapshot Sample();
 

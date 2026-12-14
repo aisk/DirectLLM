@@ -15,7 +15,7 @@ namespace DirectLLM.Models;
 /// checks it). The reduction empties the strings of string arrays (the tokenizer's vocabulary and merges: their
 /// lengths stay, the vocabulary size is read from them) and long strings (the chat template); every number, the
 /// tensor table and the shard keys are kept. Gzip shrinks the result to a few KiB per file.</summary>
-public static class GgufHeader
+internal static class GgufHeader
 {
     /// <summary>Strings longer than this are emptied in the reduced header.</summary>
     public const int MaxStringLength = 256;

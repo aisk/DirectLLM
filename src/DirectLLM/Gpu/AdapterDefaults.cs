@@ -5,7 +5,7 @@ namespace DirectLLM.Gpu;
 /// "RX 6800 XT" is not read as "RX 6800"), or a PCI id: "pci:vvvv:dddd" (vendor:device, for names that are
 /// ambiguous such as laptop variants) or "pci:vvvv" (every adapter of a vendor), hexadecimal as in
 /// <see cref="GpuDevice.AdapterId"/>. Null values leave the key to a less specific row.</summary>
-public sealed record AdapterRow(string Match)
+internal sealed record AdapterRow(string Match)
 {
     /// <summary>Compute units the GEMM tile choice assumes (AMD CUs, NVIDIA SMs, Intel Xe cores): the public
     /// specification, never a tuned value. Debug key gpu-compute-units.</summary>
@@ -30,14 +30,14 @@ public sealed record AdapterRow(string Match)
 }
 
 /// <summary>The values of the hardware-dependent keys for one adapter, every one set.</summary>
-public sealed record AdapterValues(int ComputeUnits, int GpuFrames, long FrameSpinMicroseconds, int LayersPerSubmit,
+internal sealed record AdapterValues(int ComputeUnits, int GpuFrames, long FrameSpinMicroseconds, int LayersPerSubmit,
     int DmlAttentionMinKeys);
 
 /// <summary>The per-hardware-class defaults: the one table a tuning pull request changes
 /// (.agents/skills/tune-for-my-hardware/TUNING-SPACE.md). Each key is resolved on its own, from the most specific
 /// row that sets it: a vendor:device id, then the longest adapter-name model, then a vendor id, then
 /// <see cref="Fallback"/>. A debug key given by the user wins over the table.</summary>
-public static class AdapterDefaults
+internal static class AdapterDefaults
 {
     /// <summary>The values of an adapter no row sets a key for: those fitted on the RX 6800 the kernels are tuned on.
     /// Every adapter not named in <see cref="Rows"/> gets exactly these.</summary>

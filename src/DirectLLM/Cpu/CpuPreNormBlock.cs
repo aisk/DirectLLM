@@ -6,7 +6,7 @@ namespace DirectLLM.Cpu;
 
 /// <summary>The Qwen3 MoE / Qwen3.5 wrapper around a CPU body (as <see cref="Gpu.GpuPreNormBlock"/> on the GPU):
 /// x += body(rms_norm(x)). The body adds its output into the hidden state, which it also reads as the residual.</summary>
-public unsafe class CpuPreNormBlock : IBlockExecutor
+internal unsafe class CpuPreNormBlock : IBlockExecutor
 {
     private readonly CpuBackend _b;
     private readonly float* _norm;
@@ -58,7 +58,7 @@ public unsafe class CpuPreNormBlock : IBlockExecutor
 
 /// <summary>A pre-norm token mixer (Qwen3.5's gated attention and Gated DeltaNet): the layer's attn_norm, then the
 /// body, which also creates the layer's session state.</summary>
-public sealed class CpuPreNormAttention(CpuBackend backend, GgufFile f, int layer, ICpuAttentionBody body)
+internal sealed class CpuPreNormAttention(CpuBackend backend, GgufFile f, int layer, ICpuAttentionBody body)
     : CpuPreNormBlock(backend, f, layer, BlockKind.Attention, $"blk.{layer}.attn_norm.weight", body), IAttentionBlock
 {
     public IKvLayer CreateKvLayer(int capacity) => ((ICpuAttentionBody)Body).CreateKvLayer(capacity);

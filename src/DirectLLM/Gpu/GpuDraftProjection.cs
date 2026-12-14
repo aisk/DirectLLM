@@ -5,7 +5,7 @@ namespace DirectLLM.Gpu;
 /// <summary>The MTP draft projection on the GPU, over the output head's matrix in VRAM (<see cref="GpuOutputHead.Weight"/>):
 /// the normalized row is uploaded, the first <see cref="Rows"/> logits computed and read back, the argmax taken on the
 /// CPU. Its own buffers: the row and the logits (<see cref="VramBytes"/>).</summary>
-public sealed unsafe class GpuDraftProjection : IDraftProjection
+internal sealed unsafe class GpuDraftProjection : IDraftProjection
 {
     private readonly GpuBackend _b;
     private readonly GpuWeight _w;

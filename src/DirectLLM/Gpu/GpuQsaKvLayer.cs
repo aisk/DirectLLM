@@ -7,7 +7,7 @@ namespace DirectLLM.Gpu;
 /// indexer keys [capacity x dim] and the pooled keys [capacity / ratio + 1 x dim], both fp16. Pools are fixed relative
 /// to position 0, so a truncation leaves stale pools past the new end, which the next batch that completes them
 /// rebuilds.</summary>
-public sealed class GpuQsaKvLayer : IKvLayer
+internal sealed class GpuQsaKvLayer : IKvLayer
 {
     private readonly GpuDevice _device;
     private readonly ModelConfig _c;

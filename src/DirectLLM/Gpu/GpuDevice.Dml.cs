@@ -6,7 +6,7 @@ namespace DirectLLM.Gpu;
 
 // GpuDevice: DirectML (off unless GpuDeviceOptions.EnableDirectML): the DML device and recorder, the shared
 // descriptor heap of its binding tables, DML dispatches. The engine uses it for prefill attention (DmlAttention).
-public sealed unsafe partial class GpuDevice
+internal sealed unsafe partial class GpuDevice
 {
     // DirectML.
     private readonly IDMLDevice1? _dml;

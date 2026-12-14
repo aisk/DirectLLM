@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace DirectLLM.Gguf;
 
-public enum GgufValueType
+internal enum GgufValueType
 {
     UInt8 = 0,
     Int8 = 1,
@@ -23,13 +23,13 @@ public enum GgufValueType
 
 /// <summary>One metadata value. Scalars are boxed as their .NET type; arrays are typed .NET arrays
 /// (string[], int[], float[], ...).</summary>
-public sealed record GgufValue(GgufValueType Type, object Value, GgufValueType ElementType = GgufValueType.UInt8)
+internal sealed record GgufValue(GgufValueType Type, object Value, GgufValueType ElementType = GgufValueType.UInt8)
 {
     public bool IsArray => Type == GgufValueType.Array;
 }
 
 /// <summary>One tensor of the model. <see cref="Dims"/> is ggml order: Dims[0] is the contiguous dimension.</summary>
-public sealed class GgufTensor
+internal sealed class GgufTensor
 {
     public required string Name { get; init; }
     public required GgmlType Type { get; init; }
@@ -67,7 +67,7 @@ public sealed class GgufTensor
 
 /// <summary>One file of a model: the whole model, or one shard of a model split with llama.cpp's gguf-split
 /// (<c>name-00001-of-00003.gguf</c>).</summary>
-public sealed record GgufShard(string Path, long Length, long DataOffset);
+internal sealed record GgufShard(string Path, long Length, long DataOffset);
 
 /// <summary>A memory-mapped GGUF model: metadata, the tensor table and zero-copy pointers to tensor data.
 /// The mapping is the RAM / SSD tier: pages are read from the file on first touch.
@@ -77,7 +77,7 @@ public sealed record GgufShard(string Path, long Length, long DataOffset);
 /// metadata comes from the first shard, the tensor table is the union of every shard's, and each tensor records the
 /// shard holding its data (<see cref="GgufTensor.Shard"/>). A header-only instance (<see cref="FromHeaders"/>, no
 /// mapping) serves the planner for files that are not on disk.</summary>
-public sealed unsafe partial class GgufFile : IDisposable
+internal sealed unsafe partial class GgufFile : IDisposable
 {
     /// <summary>Shard metadata keys written by llama.cpp's gguf-split (split.no counts from 0).</summary>
     public const string SplitNoKey = "split.no", SplitCountKey = "split.count", SplitTensorsKey = "split.tensors.count";

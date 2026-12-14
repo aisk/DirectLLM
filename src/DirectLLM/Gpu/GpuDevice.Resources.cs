@@ -5,7 +5,7 @@ namespace DirectLLM.Gpu;
 
 // GpuDevice: Buffers (creation, deferred release, residency priority) and open-list recording: per-list buffer
 // state, automatic transitions and UAV barriers, copies.
-public sealed unsafe partial class GpuDevice
+internal sealed unsafe partial class GpuDevice
 {
     private readonly ID3D12Pageable[] _residencyObject = new ID3D12Pageable[1];
     private readonly ResidencyPriority[] _residencyPriority = new ResidencyPriority[1];

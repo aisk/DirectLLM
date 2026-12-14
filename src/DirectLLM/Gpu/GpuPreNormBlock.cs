@@ -6,7 +6,7 @@ namespace DirectLLM.Gpu;
 /// <summary>The Qwen3 / Qwen3.5 wrapper around a GPU body: x += body(rms_norm(x)). The norm of
 /// <see cref="GpuBackend.Hidden"/> goes to <see cref="GpuBackend.Norm"/>, the body's input; the body adds its output
 /// into the hidden state. An FFN or MoE block ends the layer (<see cref="GpuBackend.EndLayer"/> may submit).</summary>
-public class GpuPreNormBlock : IBlockExecutor
+internal class GpuPreNormBlock : IBlockExecutor
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _norm;
@@ -78,7 +78,7 @@ public class GpuPreNormBlock : IBlockExecutor
 
 /// <summary>A pre-norm token mixer (Qwen3.5's gated attention and Gated DeltaNet): the layer's attn_norm, then the
 /// body, which also creates the layer's session state.</summary>
-public sealed class GpuPreNormAttention(GpuBackend backend, GgufFile f, int layer, Func<IGpuAttentionBody> body)
+internal sealed class GpuPreNormAttention(GpuBackend backend, GgufFile f, int layer, Func<IGpuAttentionBody> body)
     : GpuPreNormBlock(backend, f, layer, BlockKind.Attention, AttentionNorm(layer), body), IAttentionBlock
 {
     public IKvLayer CreateKvLayer(int capacity) => ((IGpuAttentionBody)Body).CreateKvLayer(capacity);

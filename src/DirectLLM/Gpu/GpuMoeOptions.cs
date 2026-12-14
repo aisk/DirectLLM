@@ -1,7 +1,7 @@
 namespace DirectLLM.Gpu;
 
 /// <summary>Where the routed experts of GPU layers run.</summary>
-public enum ExpertMode
+internal enum ExpertMode
 {
     /// <summary>On the CPU from the mmap (attention, norms and router of the layer stay on the GPU).</summary>
     Cpu,
@@ -14,7 +14,7 @@ public enum ExpertMode
 }
 
 /// <summary>What the slot cache does with a miss.</summary>
-public enum ExpertMissPolicy
+internal enum ExpertMissPolicy
 {
     /// <summary>Upload the expert into a slot (evicting the LRU one) and compute it on the GPU.</summary>
     Upload,
@@ -24,7 +24,7 @@ public enum ExpertMissPolicy
     Cpu,
 }
 
-public sealed record GpuMoeOptions
+internal sealed record GpuMoeOptions
 {
     public ExpertMode Mode { get; init; } = ExpertMode.Cache;
 

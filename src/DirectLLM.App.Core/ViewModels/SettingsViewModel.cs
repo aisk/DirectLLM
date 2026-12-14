@@ -26,7 +26,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly IPrefixDiskFolders _disk;
 
     /// <param name="disk">The prefix cache's disk folders; null: <see cref="PrefixDiskFolders"/> with no engine.</param>
-    public SettingsViewModel(ShellViewModel shell, ServerViewModel server, ISecrets secrets, IDialogs dialogs, IStartupRegistration startup,
+    internal SettingsViewModel(ShellViewModel shell, ServerViewModel server, ISecrets secrets, IDialogs dialogs, IStartupRegistration startup,
         IPrefixDiskFolders? disk = null)
     {
         _shell = shell;

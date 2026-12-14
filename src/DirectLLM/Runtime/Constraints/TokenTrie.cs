@@ -7,7 +7,7 @@ namespace DirectLLM.Runtime.Constraints;
 /// every common prefix and drops a whole subtree at the first byte the grammar refuses. Built once per tokenizer
 /// (<see cref="For"/>). Only normal and byte tokens are in it; control, user-defined and unused tokens never match a
 /// grammar.</summary>
-public sealed class TokenTrie
+internal sealed class TokenTrie
 {
     private static readonly ConditionalWeakTable<BpeTokenizer, TokenTrie> Cache = new();
 

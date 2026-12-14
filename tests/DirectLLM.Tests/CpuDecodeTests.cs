@@ -30,8 +30,11 @@ public unsafe class CpuDecodeTests
     [InlineData(3, GgmlType.Q4_K, GgmlType.Q4_K, GgmlType.Q4_K)]
     [InlineData(8, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q8_0)]
     [InlineData(5, GgmlType.Q6_K, GgmlType.Q8_0, GgmlType.Q6_K)]
-    public void GateUpSiluMatchesSeparateSteps(int threads, GgmlType gateType, GgmlType upType, GgmlType downType)
+    public void GateUpSiluMatchesSeparateSteps(int threads, Enum gateTypeArg, Enum upTypeArg, Enum downTypeArg)
     {
+        GgmlType gateType = (GgmlType)gateTypeArg;
+        GgmlType upType = (GgmlType)upTypeArg;
+        GgmlType downType = (GgmlType)downTypeArg;
         const int nEmbd = 512, nFf = 1536;
         var rng = new Random(threads);
         byte[] g = QuantRandom.Weights(gateType, nEmbd, nFf, rng), u = QuantRandom.Weights(upType, nEmbd, nFf, rng);

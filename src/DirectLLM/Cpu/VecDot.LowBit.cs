@@ -9,7 +9,7 @@ namespace DirectLLM.Cpu;
 /// <summary>Dot products of the low-bit types: Q2_K and Q3_K, the IQ codebook and non-linear types against Q8_K, and
 /// IQ4_NL and MXFP4 against Q8_0. The AVX2 paths follow ggml-cpu/arch/x86/quants.c; the scalar ones its generic
 /// kernels (integer sums per group, one float scale per block).</summary>
-public static unsafe partial class VecDot
+internal static unsafe partial class VecDot
 {
     // ------------------------------------------------------------------ helpers
 
@@ -371,7 +371,7 @@ public static unsafe partial class VecDot
 
     // ------------------------------------------------------------------ IQ2 x Q8_K
 
-    /// <summary>32 IQ2 grid magnitudes (4 entries of 8) dotted with 32 activations signed by <paramref name="signs"/>
+    /// <summary>32 IQ2 grid magnitudes (4 entries of 8) dotted with 32 activations signed by <c>signs</c>
     /// (4 x 8 bytes of +-1): 16 int16 pair sums, entries 0-1 in the low lane, 2-3 in the high lane.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector256<short> Grid32(ulong g0, ulong g1, ulong g2, ulong g3, ulong s0, ulong s1, ulong s2, ulong s3,
@@ -449,7 +449,7 @@ public static unsafe partial class VecDot
         return s;
     }
 
-    /// <summary>The two 4-bit scales of group <paramref name="ib"/> of an IQ2_XS / IQ2_S block as 2s + 1, the first for
+    /// <summary>The two 4-bit scales of group <c>ib</c> of an IQ2_XS / IQ2_S block as 2s + 1, the first for
     /// its low 16 elements (low lane), the second for the high 16.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector256<short> Scales2(int sc) =>

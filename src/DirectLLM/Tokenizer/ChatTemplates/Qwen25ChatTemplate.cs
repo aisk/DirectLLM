@@ -6,7 +6,7 @@ namespace DirectLLM.Tokenizer;
 /// Alibaba Cloud. You are a helpful assistant.") when the conversation has none; contents as given; tools and calls as
 /// Qwen3's (calls <c>&lt;tool_call&gt;\n{"name": ..., "arguments": ...}\n&lt;/tool_call&gt;</c>, each after a
 /// newline); no thinking.</summary>
-public sealed class Qwen25ChatTemplate : ChatTemplateBase
+internal sealed class Qwen25ChatTemplate : ChatTemplateBase
 {
     public static Qwen25ChatTemplate Instance { get; } = new();
 

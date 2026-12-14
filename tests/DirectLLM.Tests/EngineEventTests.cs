@@ -13,8 +13,9 @@ public class EngineEventTests
     [InlineData("vision: mmproj.gguf (27 blocks of 1152)", EngineLogLevel.Info, "vision", "mmproj.gguf (27 blocks of 1152)")]
     [InlineData("recovered from device loss: now GPU", EngineLogLevel.Info, "engine", "recovered from device loss: now GPU")]
     [InlineData("loaded", EngineLogLevel.Info, "engine", "loaded")]
-    public void ParsesLevelAndSource(string line, EngineLogLevel level, string source, string message)
+    public void ParsesLevelAndSource(string line, Enum levelArg, string source, string message)
     {
+        EngineLogLevel level = (EngineLogLevel)levelArg;
         EngineEvent e = EngineEvent.Parse(line);
         Assert.Equal(new EngineEvent(level, source, message), e);
         Assert.Equal(line, e.ToString());

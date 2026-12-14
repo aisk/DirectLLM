@@ -3,7 +3,7 @@ using DirectLLM.Gguf;
 namespace DirectLLM.Gpu;
 
 // GpuKernels: dense matrix products: matvec (one to a few rows), GEMM (tiles, split-K) and the choice between them.
-public sealed partial class GpuKernels
+internal sealed partial class GpuKernels
 {
     /// <summary>Weight types with GPU matvec/GEMM kernels.</summary>
     public static bool SupportsMatMul(GgmlType type) =>

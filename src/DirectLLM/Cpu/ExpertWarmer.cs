@@ -14,7 +14,7 @@ namespace DirectLLM.Cpu;
 /// then down, at most half the last-level cache; <see cref="CpuThreadPool.QueuePrefetch"/>). The prediction misses
 /// the updates in between (attention, and on Qwen4 the MoE output too), so it gets most experts, not all; a wrong one
 /// costs idle bandwidth only.</summary>
-public sealed unsafe class ExpertWarmer : IDisposable
+internal sealed unsafe class ExpertWarmer : IDisposable
 {
     private readonly CpuBackend _b;
     private readonly IRouterInput _input;

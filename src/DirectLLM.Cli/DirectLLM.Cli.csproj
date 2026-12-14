@@ -23,6 +23,7 @@
   <!-- dotnet tool package: dotnet pack gives dllm.<version>.nupkg, which only names its runtime, and
        dllm.win-x64.<version>.nupkg with the framework-dependent build (DirectML.dll is x64 only). -->
   <PropertyGroup>
+    <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>dllm</ToolCommandName>
     <PackageId>dllm</PackageId>

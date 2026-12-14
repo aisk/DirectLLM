@@ -16,7 +16,7 @@ namespace DirectLLM.Cpu;
 ///
 /// The per-call state lives in fields read by delegates created once, so a call allocates nothing once the
 /// buffers have grown to the batch size (it runs once per layer and token).</summary>
-public sealed unsafe class CpuExpertCompute
+internal sealed unsafe class CpuExpertCompute
 {
     private const int UnitRows = 64;
 
@@ -563,7 +563,7 @@ public sealed unsafe class CpuExpertCompute
 /// (<see cref="IExpertWeightProvider"/>: the mmap or the store) and compute (<see cref="CpuExpertCompute"/>). Wrapped
 /// by <see cref="CpuPreNormBlock.Moe"/> (Qwen3 MoE, Qwen3.5 MoE) or <see cref="CpuHyperConnectionBlock"/> (Qwen4),
 /// with the shared expert around it when the model has one (<see cref="CpuSharedExpertBody"/>).</summary>
-public sealed unsafe class CpuMoeBody : ICpuBody
+internal sealed unsafe class CpuMoeBody : ICpuBody
 {
     private readonly CpuBackend _b;
     private readonly WeightRef _router;

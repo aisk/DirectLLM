@@ -22,7 +22,7 @@ namespace DirectLLM.Gpu;
 /// than fit, the rows of the layers so far are written into the host caches mid-batch (one wait) and the buffer is
 /// reused. Rows past the committed KV length are not read before they are rewritten, so an abort after such a flush
 /// leaves the cache consistent.</summary>
-public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
+internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
 {
     /// <summary>Smallest batch streamed without a cost model (<see cref="Cost"/> null, tests): a Qwen3-8B layer
     /// costs ~20 ms on the GPU with its weight copy and ~1 ms per token on the CPU.</summary>
@@ -533,7 +533,7 @@ public sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
 
 /// <summary>A CPU attention block whose prefill batches run on the GPU through a <see cref="GpuLayerStream"/>. The KV
 /// cache stays in host memory (decode reads it on the CPU).</summary>
-public sealed class StreamedAttnBlock : IAttentionBlock
+internal sealed class StreamedAttnBlock : IAttentionBlock
 {
     private readonly IAttentionBlock _cpu;
     private readonly GpuLayerStream _stream;
@@ -566,7 +566,7 @@ public sealed class StreamedAttnBlock : IAttentionBlock
 }
 
 /// <summary>A CPU FFN block whose prefill batches run on the GPU through a <see cref="GpuLayerStream"/>.</summary>
-public sealed class StreamedFfnBlock : IBlockExecutor
+internal sealed class StreamedFfnBlock : IBlockExecutor
 {
     private readonly IBlockExecutor _cpu;
     private readonly GpuLayerStream _stream;

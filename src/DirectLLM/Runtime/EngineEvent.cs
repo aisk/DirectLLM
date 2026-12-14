@@ -1,7 +1,7 @@
 namespace DirectLLM.Runtime;
 
 /// <summary>How much an <see cref="EngineEvent"/> matters.</summary>
-public enum EngineLogLevel
+internal enum EngineLogLevel
 {
     Info,
     Warning,
@@ -12,7 +12,7 @@ public enum EngineLogLevel
 /// "memory", "vision", ...) and the text. The engine writes lines as <c>"[warning: |error: ][source: ]message"</c>
 /// (<see cref="EngineOptions.Log"/> receives them as they are); <see cref="EngineOptions.Events"/> receives them
 /// parsed into this form.</summary>
-public readonly record struct EngineEvent(EngineLogLevel Level, string Source, string Message)
+internal readonly record struct EngineEvent(EngineLogLevel Level, string Source, string Message)
 {
     /// <summary>The source of a line that names none.</summary>
     public const string DefaultSource = "engine";

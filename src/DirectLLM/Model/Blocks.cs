@@ -1,6 +1,6 @@
 namespace DirectLLM.Model;
 
-public enum BlockKind
+internal enum BlockKind
 {
     Attention,
     Ffn,
@@ -8,7 +8,7 @@ public enum BlockKind
 }
 
 /// <summary>A device that can hold the authoritative copy of a <see cref="HiddenState"/>.</summary>
-public interface IHiddenStateDevice
+internal interface IHiddenStateDevice
 {
     /// <summary>Device name, matching <see cref="IBlockExecutor.Device"/> of its blocks.</summary>
     string Device { get; }
@@ -25,7 +25,7 @@ public interface IHiddenStateDevice
 /// each one: it marks the state with <see cref="MarkOnDevice"/>, and every host accessor (<see cref="Data"/>,
 /// <see cref="Row"/>, <see cref="Span"/>, <see cref="Pointer"/>) first downloads it (<see cref="SyncToHost"/>).
 /// CPU executors therefore need no changes; a GPU->CPU boundary costs one download.</summary>
-public sealed class HiddenState
+internal sealed class HiddenState
 {
     private float[] _data;
     private IHiddenStateDevice? _device;
@@ -94,7 +94,7 @@ public sealed class HiddenState
 /// <paramref name="Decode"/>: a generation step (one token, see <see cref="Transformer.ForwardInto"/>). A recurrent
 /// layer snapshots its state after every other batch (<see cref="Checkpoint"/>), whatever its size; decode-only
 /// work (the CPU expert warmer) runs only in decode steps.</summary>
-public readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationToken Cancellation, bool Decode = false)
+internal readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationToken Cancellation, bool Decode = false)
 {
     /// <summary>The token ids of the batch (Qwen4's n-gram embedding hashes them), staged in the cache's token log;
     /// empty when the caller has none.</summary>
@@ -117,7 +117,7 @@ public readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationTok
 
 /// <summary>One block of one layer on one device. The seam between devices: a block reads and updates the
 /// hidden state in place (including its residual add); everything else is the implementation's business.</summary>
-public interface IBlockExecutor : IDisposable
+internal interface IBlockExecutor : IDisposable
 {
     int Layer { get; }
     BlockKind Kind { get; }
@@ -129,14 +129,14 @@ public interface IBlockExecutor : IDisposable
 }
 
 /// <summary>An attention block also creates the KV storage of its layer, on its own device.</summary>
-public interface IAttentionBlock : IBlockExecutor
+internal interface IAttentionBlock : IBlockExecutor
 {
     IKvLayer CreateKvLayer(int capacity);
 }
 
 /// <summary>KV storage of one layer, owned by the device the layer runs on. Slot i holds position i; the valid
 /// length is kept by <see cref="KvCache"/>, so storage needs no bookkeeping by default.</summary>
-public interface IKvLayer : IDisposable
+internal interface IKvLayer : IDisposable
 {
     int Capacity { get; }
     string Device { get; }
@@ -207,7 +207,7 @@ public interface IKvLayer : IDisposable
 }
 
 /// <summary>The kind of a cache layer's saved rows.</summary>
-public enum KvLayerKind
+internal enum KvLayerKind
 {
     /// <summary>Not described (a test's fake layer).</summary>
     Unknown,
@@ -224,12 +224,12 @@ public enum KvLayerKind
 
 /// <summary>What a cache layer saves per position (<see cref="IKvLayer.Layout"/>): bytes of a K row and a V row,
 /// fp16 elements of an indexer key row and the positions a pooled key covers (QSA), and floats of a recurrent state.</summary>
-public readonly record struct KvRowLayout(KvLayerKind Kind, int KRowBytes = 0, int VRowBytes = 0, int IndexRowElements = 0,
+internal readonly record struct KvRowLayout(KvLayerKind Kind, int KRowBytes = 0, int VRowBytes = 0, int IndexRowElements = 0,
     int PoolRatio = 0, long StateFloats = 0);
 
 /// <summary>Shared state of a model (e.g. a device backend) that must be told when a forward pass ends with an
 /// exception or cancellation part-way, so recorded-but-unsubmitted work does not leak into the next pass.</summary>
-public interface IForwardParticipant
+internal interface IForwardParticipant
 {
     /// <summary>Cleans up after a failed forward. Must not throw.</summary>
     void AbortForward();
@@ -242,7 +242,7 @@ public interface IForwardParticipant
 }
 
 /// <summary>Token embedding lookup (get_rows) into the hidden state.</summary>
-public interface IEmbedding
+internal interface IEmbedding
 {
     void Lookup(ReadOnlySpan<int> tokens, HiddenState hidden);
 }
@@ -250,7 +250,7 @@ public interface IEmbedding
 /// <summary>Receives the trunk's final hidden state (after the last layer, before the head's norm) of each forward
 /// chunk (<see cref="Transformer.ForwardInto"/>): what a multi-token-prediction head reads (its input is
 /// eh_proj · [enorm(embedding); hnorm(hidden)]). Without a sink nothing is copied.</summary>
-public interface IHiddenSink
+internal interface IHiddenSink
 {
     /// <summary>Called once per chunk with <paramref name="hidden"/> holding the rows of positions
     /// [<paramref name="pos0"/>, pos0 + hidden.NTokens), [n x HiddenWidth] (hc x n_embd for Qwen4's streams). The
@@ -268,7 +268,7 @@ public interface IHiddenSink
 }
 
 /// <summary>Final norm and output projection.</summary>
-public interface IOutputHead : IDisposable
+internal interface IOutputHead : IDisposable
 {
     /// <summary>Writes logits [rows.Length x vocab] for the given hidden rows.</summary>
     void Logits(HiddenState hidden, ReadOnlySpan<int> rows, Span<float> logits);

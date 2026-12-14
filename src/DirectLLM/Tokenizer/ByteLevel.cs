@@ -4,7 +4,7 @@ namespace DirectLLM.Tokenizer;
 
 /// <summary>GPT-2 byte-level mapping: each byte to a printable code point and back.
 /// Bytes 0x21-0x7E, 0xA1-0xAC, 0xAE-0xFF map to themselves; the rest map to 256 + n in ascending order.</summary>
-public static class ByteLevel
+internal static class ByteLevel
 {
     private static readonly char[] ByteToChar = new char[256];
     private static readonly Dictionary<char, byte> CharToByte = new(256);

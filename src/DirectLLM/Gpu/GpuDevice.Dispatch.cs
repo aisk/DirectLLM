@@ -4,7 +4,7 @@ using Vortice.Direct3D12;
 namespace DirectLLM.Gpu;
 
 // GpuDevice: Kernel dispatch, the device-owned kernel cache and the shared compute root signature.
-public sealed unsafe partial class GpuDevice
+internal sealed unsafe partial class GpuDevice
 {
     private readonly ID3D12RootSignature _rootSignature;
     private bool _rootSignatureBound;
@@ -228,7 +228,7 @@ public sealed unsafe partial class GpuDevice
 /// HLSL side: <c>cbuffer Constants : register(b0)</c> with at most
 /// <see cref="MaxConstants"/> dwords, <c>ByteAddressBuffer</c> at t0.. and
 /// <c>RWByteAddressBuffer</c> at u0.. (see Shaders/common.hlsl).</summary>
-public static class ComputeBinding
+internal static class ComputeBinding
 {
     public const int MaxConstants = 16;
     // 16 expert pages + X + slot table (ExpertPages.MaxPages + 2); the root signature is

@@ -8,7 +8,7 @@ namespace DirectLLM.Cpu;
 /// pre-norm), the body writes its output Y, and the combine adds Y into every stream with its own weight. On the n-gram
 /// embedding layer, <see cref="CpuPle"/> first adds into R (it keeps its history in the layer's recurrent
 /// state).</summary>
-public unsafe class CpuHyperConnectionBlock : IBlockExecutor
+internal unsafe class CpuHyperConnectionBlock : IBlockExecutor
 {
     private readonly CpuBackend _b;
     private readonly CpuHcMixer _mix;
@@ -55,7 +55,7 @@ public unsafe class CpuHyperConnectionBlock : IBlockExecutor
 
 /// <summary>A hyper-connection token mixer (Qwen4's Gated DeltaNet and QSA attention): the body also creates the
 /// layer's session state.</summary>
-public sealed class CpuHyperConnectionAttention(CpuBackend backend, GgufFile f, int layer, ICpuAttentionBody body,
+internal sealed class CpuHyperConnectionAttention(CpuBackend backend, GgufFile f, int layer, ICpuAttentionBody body,
     CpuPle? ple = null)
     : CpuHyperConnectionBlock(backend, f, layer, BlockKind.Attention, $"blk.{layer}.hc_attn_", body, ple),
         IAttentionBlock

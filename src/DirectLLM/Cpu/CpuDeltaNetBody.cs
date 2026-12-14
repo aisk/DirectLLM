@@ -9,7 +9,7 @@ namespace DirectLLM.Cpu;
 /// beta = sigmoid(b), g = softplus(a + dt_bias) * ssm_a (ssm_a = -exp(A_log)) come from ssm_beta_alpha (or ssm_beta +
 /// ssm_alpha). The session's state is a <see cref="DeltaNetStateLayer"/>. Qwen3.5 wraps it in
 /// <see cref="CpuPreNormAttention"/>, Qwen4 (sigmoid output gate) in <see cref="CpuHyperConnectionAttention"/>.</summary>
-public sealed unsafe class CpuDeltaNetBody : ICpuAttentionBody
+internal sealed unsafe class CpuDeltaNetBody : ICpuAttentionBody
 {
     private readonly CpuBackend _b;
     private readonly LinearAttentionConfig _lc;

@@ -56,6 +56,6 @@ public static class ChatTools
 {
     /// <summary>True when the template knows how its model writes tool calls (one of the syntaxes the reply parser
     /// reads), so a call can be read back.</summary>
-    public static bool Supports(IChatTemplate template) =>
+    internal static bool Supports(IChatTemplate template) =>
         template.ToolCallSyntax is ToolCallSyntax.Json or ToolCallSyntax.Xml or ToolCallSyntax.BareJson;
 }

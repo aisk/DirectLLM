@@ -11,7 +11,7 @@ namespace DirectLLM.Runtime;
 /// <see cref="Lease.Run{T}"/>. The current lease is thread-local on purpose: it must not flow into tasks started
 /// while holding the gate (those wait their turn). Do not await while holding the gate through
 /// <see cref="Enter"/>.</summary>
-public sealed class EngineGate
+internal sealed class EngineGate
 {
     private readonly object _sync = new();
     private readonly LinkedList<TaskCompletionSource<Lease>> _queue = new();

@@ -20,7 +20,7 @@ namespace DirectLLM.Runtime.Memory;
 /// through the policy's
 /// <see cref="MemoryPolicy.PhysicalFreeFloor"/> and the planner's <see cref="HardwareInfo"/>; the governor itself
 /// only reacts to what the machine reports.</summary>
-public sealed class MemoryGovernor : IDisposable
+internal sealed class MemoryGovernor : IDisposable
 {
     private readonly IMemoryProbe _probe;
     private readonly Action<string> _log;
@@ -518,11 +518,11 @@ public sealed class MemoryGovernor : IDisposable
 
 /// <summary>One elastic item in <see cref="MemoryStatus"/>: live and built bytes and units, the last probe's
 /// bandwidth per unit (bytes/s; null = never probed).</summary>
-public sealed record ElasticStatus(string Name, MemoryTier Tier, ulong Bytes, ulong MaxBytes, int LiveUnits, int Units,
+internal sealed record ElasticStatus(string Name, MemoryTier Tier, ulong Bytes, ulong MaxBytes, int LiveUnits, int Units,
     IReadOnlyList<double>? LastBandwidth);
 
 /// <summary>What the memory governor knows: the last snapshot, the elastic items and what it did.</summary>
-public sealed record MemoryStatus
+internal sealed record MemoryStatus
 {
     public required MemorySnapshot Snapshot { get; init; }
     public required string Sources { get; init; }

@@ -5,7 +5,7 @@ namespace DirectLLM.Hosting.Chat;
 
 /// <summary>Where a chat turn's tokens come from: the model's session (<see cref="SessionGenerator"/>), or a test's
 /// script (the server tests' <c>ScriptedGenerator</c>).</summary>
-public interface ITokenGenerator
+internal interface ITokenGenerator
 {
     BpeTokenizer Tokenizer { get; }
 
@@ -20,7 +20,7 @@ public interface ITokenGenerator
 }
 
 /// <summary>Generation on a session: the loaded model's (the server and the app), or the CLI's.</summary>
-public sealed class SessionGenerator(Session session) : ITokenGenerator
+internal sealed class SessionGenerator(Session session) : ITokenGenerator
 {
     public BpeTokenizer Tokenizer => session.Engine.Tokenizer;
     public GenerationStats LastStats => session.LastStats;

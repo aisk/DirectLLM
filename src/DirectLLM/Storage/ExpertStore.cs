@@ -25,7 +25,7 @@ namespace DirectLLM.Storage;
 /// <see cref="Acquire"/>, <see cref="Lookahead"/>, <see cref="IssuePrefetch"/>, <see cref="Prefetch"/> and the
 /// <c>_loading</c> / <c>_prefetched</c> tables; debug builds assert that no two threads are inside them at once);
 /// reader threads only publish finished reads and background uploads only release their holds.</summary>
-public sealed unsafe class ExpertStore : IDisposable
+internal sealed unsafe class ExpertStore : IDisposable
 {
     private readonly ExpertStoreOptions _o;
     private readonly ModelConfig _c;

@@ -3,7 +3,7 @@ namespace DirectLLM.Model;
 /// <summary>The output projection of a draft head (<see cref="IMtpHead"/>): the trunk head's matrix, shared on
 /// the device the head runs on, restricted to its first <see cref="Rows"/> rows. A draft only needs the most likely
 /// token, so it returns the argmax instead of the logits.</summary>
-public unsafe interface IDraftProjection : IDisposable
+internal unsafe interface IDraftProjection : IDisposable
 {
     /// <summary>Vocabulary rows the drafts are picked from by default: the first ones of the head matrix (byte-level
     /// BPE gives the frequent tokens the low ids), or the whole vocabulary.</summary>

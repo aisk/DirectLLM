@@ -10,7 +10,7 @@ namespace DirectLLM.Gpu;
 /// complete (qsa_pool.hlsl). Below position (top / ratio + 1) x ratio - 1 every pool is kept, so the layer runs the
 /// dense attention (own kernel or DirectML). From there each token scores the pools it sees (qsa_query, qsa_score) and
 /// selects its top pools plus its incomplete one (qsa_select.hlsl); the body then attends to exactly those cells.</summary>
-public sealed class GpuQsaIndexer
+internal sealed class GpuQsaIndexer
 {
     private readonly GpuBackend _b;
     private readonly Qwen4Config _q;

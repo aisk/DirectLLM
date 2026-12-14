@@ -7,7 +7,7 @@ using Vortice.Dxc;
 namespace DirectLLM.Gpu;
 
 /// <summary>DXIL bytecode plus the binding layout the kernel declares.</summary>
-public sealed record CompiledShader(string File, byte[] Bytecode, bool FromCache, string? CachePath,
+internal sealed record CompiledShader(string File, byte[] Bytecode, bool FromCache, string? CachePath,
     int ConstantCount, int SrvCount, int UavCount);
 
 /// <summary>Compiles the embedded HLSL (resources named
@@ -18,7 +18,7 @@ public sealed record CompiledShader(string File, byte[] Bytecode, bool FromCache
 /// loaded dxcompiler.dll), so editing a shader, a define or upgrading the
 /// compiler all miss the cache. Cache entries are validated (DXIL container
 /// header and size) on load; a bad entry is deleted and recompiled. Thread-safe.</summary>
-public sealed partial class ShaderCompiler
+internal sealed partial class ShaderCompiler
 {
     private const string ResourcePrefix = "DirectLLM.Shaders.";
     private static readonly object CompileLock = new();

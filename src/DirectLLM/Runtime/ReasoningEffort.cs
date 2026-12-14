@@ -13,7 +13,7 @@ public enum ReasoningEffort
     XHigh,
 }
 
-public static class ReasoningEfforts
+internal static class ReasoningEfforts
 {
     /// <summary>The names <see cref="Parse"/> accepts (the OpenAI and Qwen4 spellings).</summary>
     public static IReadOnlyList<string> Names { get; } = ["off", "low", "high", "xhigh"];

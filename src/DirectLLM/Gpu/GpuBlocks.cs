@@ -10,7 +10,7 @@ namespace DirectLLM.Gpu;
 ///
 /// <see cref="Lora"/>: the LoRA adapters' pairs of the matrix (or of the matrices of a stack), which
 /// <see cref="MatMul"/> adds after the product (llama.cpp's build_lora_mm).</summary>
-public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int Cols, int Rows, GpuBufferRange Range)
+internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int Cols, int Rows, GpuBufferRange Range)
 {
     /// <summary>The adapters' pairs, each at the row of the stack its matrix starts at; null without any.</summary>
     public GpuLoraPart[]? Lora { get; init; }
@@ -236,7 +236,7 @@ public readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int C
 /// <see cref="KvCache.InitialPositions"/> (or the capacity when that is smaller) and grows as the context fills
 /// (<see cref="Resize"/>: new buffers, the valid rows copied on the GPU, the old ones released after the GPU is done
 /// with them), so a long context costs its VRAM only once a conversation uses it.</summary>
-public sealed class GpuKvLayer : IKvLayer
+internal sealed class GpuKvLayer : IKvLayer
 {
     private readonly GpuDevice _device;
     private readonly int _kvDim, _layer;
@@ -346,7 +346,7 @@ public sealed class GpuKvLayer : IKvLayer
 /// <summary>x += Wo · attention(rope(qk_norm(Wq,Wk,Wv · rms(x)))) on the GPU, with the layer's KV cache in VRAM.
 /// Records only; the hidden state stays on the GPU. The config's <see cref="AttentionStyle"/> picks the variant of
 /// the prologue (qk_norm_rope's defines).</summary>
-public sealed class GpuAttnBlock : IAttentionBlock
+internal sealed class GpuAttnBlock : IAttentionBlock
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _attnNorm, _qkNorm;
@@ -549,7 +549,7 @@ public sealed class GpuAttnBlock : IAttentionBlock
 
 /// <summary>x += W_down · (silu(W_gate · h) * (W_up · h)), h = rms(x) on the GPU. Ends a GPU layer
 /// (<see cref="GpuBackend.EndLayer"/> may submit).</summary>
-public sealed class GpuFfnBlock : IBlockExecutor
+internal sealed class GpuFfnBlock : IBlockExecutor
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _norm;

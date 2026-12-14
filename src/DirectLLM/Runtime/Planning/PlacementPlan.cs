@@ -8,7 +8,7 @@ namespace DirectLLM.Runtime;
 /// a given expert-cache hit rate instead of the estimated one (to tell the hit-rate model from the rest of the cost
 /// model). Not part of the plan's identity: two plans with the same decisions estimate the same, so any two
 /// estimators compare equal.</summary>
-public sealed class DecodeEstimator(Func<int, double?, double> estimate)
+internal sealed class DecodeEstimator(Func<int, double?, double> estimate)
 {
     public double At(int keys, double? cacheHitRate = null) => estimate(keys, cacheHitRate);
 
@@ -23,7 +23,7 @@ public sealed class DecodeEstimator(Func<int, double?, double> estimate)
 /// stands beside the plain estimate and decides nothing (the context, the picks and the placement use the plain
 /// one). <see cref="Adaptive"/>: <c>--speculative auto</c>, which decodes plainly where drafts lose, so it is never
 /// below the plain estimate.</summary>
-public sealed record SpeculationEstimate(double TokensPerSecond, double LowTokensPerSecond, double HighTokensPerSecond,
+internal sealed record SpeculationEstimate(double TokensPerSecond, double LowTokensPerSecond, double HighTokensPerSecond,
     double DraftSeconds, bool Adaptive)
 {
     public override string ToString() =>
@@ -36,7 +36,7 @@ public sealed record SpeculationEstimate(double TokensPerSecond, double LowToken
 /// <summary>The solver's decision. Dense: the first <see cref="GpuLayers"/> layers on the GPU (like -ngl), the head
 /// too when all are. MoE: GPU layers keep attention, norms and router resident; their routed experts are resident,
 /// cached in <see cref="ExpertSlots"/> VRAM slots, or computed on the CPU (<see cref="ExpertMode"/>).</summary>
-public sealed record PlacementPlan
+internal sealed record PlacementPlan
 {
     public required int GpuLayers { get; init; }
     public required int LayerCount { get; init; }

@@ -7,7 +7,7 @@ namespace DirectLLM.Tokenizer;
 /// has some or is the last message; tools are JSON lines in the system turn and calls are
 /// <c>&lt;tool_call&gt;\n{"name": ..., "arguments": ...}\n&lt;/tool_call&gt;</c>; tool results become user turns of
 /// &lt;tool_response&gt; blocks; thinking is on unless the generation prompt adds an empty think block.</summary>
-public sealed class Qwen3ChatTemplate : ChatTemplateBase
+internal sealed class Qwen3ChatTemplate : ChatTemplateBase
 {
     public static Qwen3ChatTemplate Instance { get; } = new();
 

@@ -17,7 +17,7 @@ namespace DirectLLM.Gpu;
 /// model) and every <see cref="DecodeLayersPerSubmit"/> layers for small
 /// batches, so no single submission runs long (TDR, desktop smoothness) and
 /// the CPU waits only for logits or at a GPU->CPU boundary.</summary>
-public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant, IDisposable
+internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant, IDisposable
 {
     private readonly IDisposable? _hog;
     private readonly Action<IReadOnlyList<GpuTiming>>? _timingsHandler;
@@ -504,7 +504,7 @@ public sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant,
 
     /// <summary>Throws <see cref="OutOfVideoMemoryException"/> when <paramref name="bytes"/> more (one layer of a
     /// new session's KV cache) would push video memory usage over the budget: the plan reserves KV for
-    /// <see cref="GpuModel.Options.Sessions"/> sessions, and Windows would silently move resources to system
+    /// <c>Sessions</c> sessions, and Windows would silently move resources to system
     /// memory beyond the budget.</summary>
     public void CheckKvBudget(ulong bytes)
     {

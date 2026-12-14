@@ -31,7 +31,7 @@ public sealed record GenerationOptions
 
     /// <summary>Tokens rendered as text even without <see cref="RenderSpecial"/> (e.g. Qwen4's &lt;think&gt; and
     /// &lt;tool_call&gt;, control tokens a parser needs to see); null for none. EOG tokens are never rendered.</summary>
-    public IReadOnlySet<int>? RenderTokens { get; init; }
+    internal IReadOnlySet<int>? RenderTokens { get; init; }
 
     /// <summary>Drafts per speculative decode step, when the engine loaded the model's MTP draft head: null = the
     /// engine's (<see cref="Engine.SpeculativeDepth"/>), 0 = decode plainly, at most the engine's.</summary>
@@ -45,78 +45,78 @@ public sealed record GenerationOptions
 
     /// <summary>Reuse the cached prefix of earlier requests (llama.cpp's cache_prompt); false reads the whole prompt
     /// from an empty cache (the prefix cache still parks the conversation it replaces).</summary>
-    public bool CachePrompt { get; init; } = true;
+    internal bool CachePrompt { get; init; } = true;
 }
 
 public sealed record GenerationStats
 {
-    public int PromptTokens { get; set; }
-    public int ReusedTokens { get; set; }
-    public double PrefillSeconds { get; set; }
-    public int GeneratedTokens { get; set; }
-    public double DecodeSeconds { get; set; }
-    public FinishReason? FinishReason { get; set; }
+    public int PromptTokens { get; internal set; }
+    public int ReusedTokens { get; internal set; }
+    public double PrefillSeconds { get; internal set; }
+    public int GeneratedTokens { get; internal set; }
+    public double DecodeSeconds { get; internal set; }
+    public FinishReason? FinishReason { get; internal set; }
 
     public double PrefillTokensPerSecond => PrefillSeconds > 0 ? (PromptTokens - ReusedTokens) / PrefillSeconds : 0;
 
     /// <summary>Where the <see cref="ReusedTokens"/> came from: the live cache, or a conversation the prefix cache
     /// restored from RAM (docs/design-prefix-cache.md).</summary>
-    public PrefixSource PrefixSource { get; set; }
+    public PrefixSource PrefixSource { get; internal set; }
 
     /// <summary>Tokens of the restored conversation the prompt kept (<see cref="ReusedTokens"/> when restored) and
     /// the bytes uploaded.</summary>
-    public int RestoredTokens { get; set; }
-    public long RestoredBytes { get; set; }
+    internal int RestoredTokens { get; set; }
+    internal long RestoredBytes { get; set; }
 
     /// <summary>Tokens and bytes of the live state parked in RAM before this request replaced it.</summary>
-    public int ParkedTokens { get; set; }
-    public long ParkedBytes { get; set; }
+    internal int ParkedTokens { get; set; }
+    internal long ParkedBytes { get; set; }
 
     /// <summary>Entries the prefix cache evicted for this request (over its budget or under RAM pressure; not the
     /// ones a newer state of the same conversation replaced), and their tokens.</summary>
-    public int EvictedEntries { get; set; }
-    public long EvictedTokens { get; set; }
+    internal int EvictedEntries { get; set; }
+    internal long EvictedTokens { get; set; }
 
     /// <summary>The length of an evicted conversation this prompt starts like, when nothing reusable was left of it
     /// (the request lost a prefix the prefix cache had held); 0 otherwise.</summary>
-    public int LostTokens { get; set; }
+    internal int LostTokens { get; set; }
 
     /// <summary>Seconds of parking and restoring (not in <see cref="PrefillSeconds"/>, so the prefill rate stays a
     /// rate).</summary>
-    public double SwapSeconds { get; set; }
+    internal double SwapSeconds { get; set; }
 
     /// <summary>Seconds of the disk read when the prefix came from disk (within <see cref="SwapSeconds"/>).</summary>
-    public double DiskReadSeconds { get; set; }
+    internal double DiskReadSeconds { get; set; }
 
     /// <summary>Host bytes this request queued for the disk writer (a stable head or a shared prefix, T1 and T2).</summary>
-    public long DiskQueuedBytes { get; set; }
+    internal long DiskQueuedBytes { get; set; }
 
     /// <summary>Decode speed: forward passes after the first sampled token over their time.</summary>
     public double DecodeTokensPerSecond => DecodeSeconds > 0 ? DecodeEvals / DecodeSeconds : 0;
 
     /// <summary>Tokens the decode steps advanced (one per plain step; the accepted drafts and one more per
     /// speculative step).</summary>
-    public int DecodeEvals { get; set; }
+    internal int DecodeEvals { get; set; }
 
     /// <summary>Speculative decode steps (a draft and its verify pass).</summary>
-    public int SpeculativeSteps { get; set; }
+    internal int SpeculativeSteps { get; set; }
 
     /// <summary>Plain decode steps of a generation that could speculate (<see cref="SpeculativeMode.Auto"/> chose
     /// plain decoding for them).</summary>
-    public int PlainSteps => DecodeEvals - AcceptedDrafts - SpeculativeSteps;
+    internal int PlainSteps => DecodeEvals - AcceptedDrafts - SpeculativeSteps;
 
     /// <summary>Tokens the MTP draft head proposed, and how many of them the model accepted.</summary>
-    public int DraftedTokens { get; set; }
+    public int DraftedTokens { get; internal set; }
 
-    public int AcceptedDrafts { get; set; }
+    public int AcceptedDrafts { get; internal set; }
 
     /// <summary>Accepted drafts over drafted ones (0 without speculation).</summary>
     public double AcceptanceRate => DraftedTokens > 0 ? (double)AcceptedDrafts / DraftedTokens : 0;
 
     /// <summary>Routed-expert statistics of the prompt and of the generated tokens (null unless MoE runs on the GPU).</summary>
-    public Model.ExpertStatsSnapshot? PrefillExperts { get; set; }
+    internal Model.ExpertStatsSnapshot? PrefillExperts { get; set; }
 
-    public Model.ExpertStatsSnapshot? DecodeExperts { get; set; }
+    internal Model.ExpertStatsSnapshot? DecodeExperts { get; set; }
 }
 
 /// <summary>Where a request's reused prompt tokens came from.</summary>
@@ -156,7 +156,7 @@ public sealed partial class Session : IDisposable
     private bool _disposed;
 
     /// <summary>The KV cache (replaced after device loss).</summary>
-    public KvCache Kv => _kv;
+    internal KvCache Kv => _kv;
 
     /// <summary>Test hook: a decode step that would bring the cache to this many tokens fails as a KV cache that cannot
     /// grow does (null: off).</summary>
@@ -167,7 +167,7 @@ public sealed partial class Session : IDisposable
     public GenerationStats LastStats { get; private set; } = new();
 
     /// <summary>The grammar constraint of the last generation (its statistics), or null if it had none.</summary>
-    public TokenConstraint? LastConstraint { get; private set; }
+    internal TokenConstraint? LastConstraint { get; private set; }
     public int ContextSize => _kv.Capacity;
 
     /// <summary>The engine this session runs on.</summary>
@@ -349,12 +349,12 @@ public sealed partial class Session : IDisposable
     /// <summary>Makes the cache hold <paramref name="tokens"/>: keeps the common prefix, evaluates the rest and
     /// returns the logits of the last token. Returns the number of reused tokens via <paramref name="reused"/>.
     /// A <see cref="Prompt"/> passed as a plain list keeps its images (<see cref="Sync(Prompt, out int, CancellationToken)"/>).</summary>
-    public float[] Sync(IReadOnlyList<int> tokens, out int reused, CancellationToken ct = default) =>
+    internal float[] Sync(IReadOnlyList<int> tokens, out int reused, CancellationToken ct = default) =>
         tokens is Prompt prompt ? Sync(prompt, out reused, ct) : Sync(tokens, null, true, out reused, ct);
 
     /// <summary><see cref="Sync(IReadOnlyList{int}, out int, CancellationToken)"/> for a prompt with images: a cached
     /// image placeholder counts as common prefix only when it holds the same image.</summary>
-    public float[] Sync(Prompt prompt, out int reused, CancellationToken ct = default) =>
+    internal float[] Sync(Prompt prompt, out int reused, CancellationToken ct = default) =>
         Sync(prompt, prompt.Media, true, out reused, ct);
 
     /// <summary>What the prefix cache did in the last <see cref="Sync"/> (copied into the generation's statistics).</summary>
@@ -464,7 +464,7 @@ public sealed partial class Session : IDisposable
 
     /// <summary>Appends tokens to the cache and returns the logits of the last one. After device loss the history
     /// is gone and the tokens start a new sequence (use <see cref="Sync"/> to re-prefill a whole prompt).</summary>
-    public float[] Eval(ReadOnlySpan<int> tokens, CancellationToken ct = default) => Eval(tokens, ct, null, 0);
+    internal float[] Eval(ReadOnlySpan<int> tokens, CancellationToken ct = default) => Eval(tokens, ct, null, 0);
 
     /// <summary><see cref="Eval(ReadOnlySpan{int}, CancellationToken)"/> for sequence indexes
     /// [<paramref name="mediaIndex"/>, mediaIndex + n) of a prompt with <paramref name="media"/>.</summary>
@@ -498,7 +498,7 @@ public sealed partial class Session : IDisposable
     }
 
     /// <summary>Evaluates tokens and returns logits for every position [n x vocab] (for parity testing).</summary>
-    public float[] EvalAll(ReadOnlySpan<int> tokens, CancellationToken ct = default)
+    internal float[] EvalAll(ReadOnlySpan<int> tokens, CancellationToken ct = default)
     {
         int vocab = _engine.Config.VocabSize;
         float[] logits = new float[tokens.Length * (long)vocab];

@@ -32,7 +32,7 @@ public enum HostState
 /// preset for the thinking mode (null: the preset). <see cref="EngineHost"/> runs it through the chat pipeline
 /// (<see cref="Chat.ChatTurnBuilder"/>, <see cref="Chat.ChatRunner"/>) as the server and the CLI do, in the tool loop
 /// (<see cref="Chat.Tools.ToolLoop"/>) when <paramref name="Tools"/> are given.</summary>
-public sealed record ChatTurnRequest(IReadOnlyList<ChatMessage> Messages, ReasoningEffort ReasoningEffort = ReasoningEffort.Default,
+internal sealed record ChatTurnRequest(IReadOnlyList<ChatMessage> Messages, ReasoningEffort ReasoningEffort = ReasoningEffort.Default,
     SamplingOverrides? Sampling = null, IReadOnlyList<Chat.Tools.ChatTool>? Tools = null);
 
 /// <summary>What a chat turn reports while it runs, in order: <see cref="Waiting"/> (when jobs are ahead),
@@ -71,7 +71,7 @@ public abstract record ChatEvent
 /// <summary>What the app's view models see of the engine: the model in use, loading on demand, and chat turns run
 /// through the one job queue that the HTTP server shares. <see cref="EngineHost"/> implements it; view-model tests
 /// fake it.</summary>
-public interface IEngineHost
+internal interface IEngineHost
 {
     /// <summary>The GGUF in use (not necessarily loaded), or null.</summary>
     string? ModelPath { get; }

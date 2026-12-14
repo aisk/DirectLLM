@@ -8,7 +8,7 @@ namespace DirectLLM.TestSupport;
 public readonly record struct ParityBounds(double MinTop1, double MaxMeanKl = double.PositiveInfinity,
     double MaxMedianKl = double.PositiveInfinity)
 {
-    public void Check(ParityReport r)
+    internal void Check(ParityReport r)
     {
         Assert.True(r.Top1Agreement >= MinTop1, $"top-1 below {MinTop1}: {r}");
         Assert.True(r.MeanKl < MaxMeanKl, $"mean KL above {MaxMeanKl}: {r}");

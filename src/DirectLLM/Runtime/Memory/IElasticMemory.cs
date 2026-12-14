@@ -1,7 +1,7 @@
 namespace DirectLLM.Runtime.Memory;
 
 /// <summary>Where an elastic item lives: VRAM (the expert cache's pages) or RAM (the host expert arena).</summary>
-public enum MemoryTier
+internal enum MemoryTier
 {
     Vram,
     Ram,
@@ -10,7 +10,7 @@ public enum MemoryTier
 /// <summary>Memory the governor may shrink and grow back: a cache of file data whose loss costs speed, never state
 /// (the VRAM expert cache, the RAM expert arena). Every member is called on the forward thread under the engine gate,
 /// between steps.</summary>
-public interface IElasticMemory
+internal interface IElasticMemory
 {
     string Name { get; }
 
@@ -47,7 +47,7 @@ public interface IElasticMemory
 
 /// <summary>The result of <see cref="IElasticMemory.DropDemoted"/>: the read bandwidth of each probed unit
 /// (bytes/s, by unit index; NaN = not probed), the units released and their bytes.</summary>
-public sealed record ElasticCheck(IReadOnlyList<double> Bandwidth, IReadOnlyList<int> Released, ulong ReleasedBytes,
+internal sealed record ElasticCheck(IReadOnlyList<double> Bandwidth, IReadOnlyList<int> Released, ulong ReleasedBytes,
     double Milliseconds)
 {
     public static readonly ElasticCheck None = new([], [], 0, 0);
@@ -55,7 +55,7 @@ public sealed record ElasticCheck(IReadOnlyList<double> Bandwidth, IReadOnlyList
 
 /// <summary>The result of <see cref="IElasticMemory.Grow"/>: the units added (first index and count; Count 0 = none),
 /// their bytes (0 = the grow failed: no memory, or it did not stay in VRAM), and why it failed.</summary>
-public sealed record ElasticGrow(int First, int Count, ulong Bytes, string? Failure = null)
+internal sealed record ElasticGrow(int First, int Count, ulong Bytes, string? Failure = null)
 {
     public static ElasticGrow Failed(string why) => new(-1, 0, 0, why);
 }

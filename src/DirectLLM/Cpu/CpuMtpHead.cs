@@ -17,7 +17,7 @@ namespace DirectLLM.Cpu;
 /// </list>
 /// Every part reads the mmap (the MTP layer's experts too), so the head costs no VRAM; only the projection runs where
 /// the trunk's head does (<see cref="IDraftProjection"/>). The feature store is host memory.</summary>
-public sealed unsafe class CpuMtpHead : IMtpHead
+internal sealed unsafe class CpuMtpHead : IMtpHead
 {
     private readonly CpuBackend _b;
     private readonly ModelConfig _c;
@@ -223,7 +223,7 @@ public sealed unsafe class CpuMtpHead : IMtpHead
 }
 
 /// <summary>The draft projection on the CPU: the head matrix's first rows over one row.</summary>
-public sealed unsafe class CpuDraftProjection : IDraftProjection
+internal sealed unsafe class CpuDraftProjection : IDraftProjection
 {
     private readonly CpuBackend _b;
     private readonly WeightRef _w;

@@ -7,7 +7,7 @@ namespace DirectLLM.Tokenizer;
 /// a reply (the think tags, the tool call syntax, the tags that end a turn). The architecture picks it
 /// (<see cref="IModelArchitecture.ChatTemplate"/>); callers ask it instead of testing the family. Derive from
 /// <see cref="ChatTemplateBase"/> and list the instance in <see cref="ChatTemplate.All"/>.</summary>
-public interface IChatTemplate
+internal interface IChatTemplate
 {
     /// <summary>The template's name, for messages and for picking it by name (<see cref="ChatTemplate.For"/>).</summary>
     ChatTemplateKind Kind { get; }
@@ -62,7 +62,7 @@ public interface IChatTemplate
 }
 
 /// <summary>How a model writes its tool calls.</summary>
-public enum ToolCallSyntax
+internal enum ToolCallSyntax
 {
     /// <summary>Qwen3 and Qwen2.5 (Hermes): <c>&lt;tool_call&gt;\n{"name": "f", "arguments": {...}}\n&lt;/tool_call&gt;</c>.</summary>
     Json,

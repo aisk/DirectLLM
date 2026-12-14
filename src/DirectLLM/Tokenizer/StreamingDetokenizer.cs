@@ -4,7 +4,7 @@ namespace DirectLLM.Tokenizer;
 
 /// <summary>Turns a token stream into text pieces, holding back incomplete UTF-8 sequences until they complete
 /// (a single emoji or CJK character often spans several byte-level tokens).</summary>
-public sealed class StreamingDetokenizer
+internal sealed class StreamingDetokenizer
 {
     private readonly BpeTokenizer _tokenizer;
     private readonly Decoder _decoder = new UTF8Encoding(false, false).GetDecoder();

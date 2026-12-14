@@ -3,7 +3,7 @@
 namespace DirectLLM.Cpu;
 
 /// <summary>Coarse wall-clock accounting of CPU kernel sections, enabled with the debug key profile.</summary>
-public static class CpuProfiler
+internal static class CpuProfiler
 {
     public static bool Enabled { get; set; }
 

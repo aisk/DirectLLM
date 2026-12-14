@@ -9,7 +9,7 @@ namespace DirectLLM.Gpu;
 /// delta rule over the session's VRAM state (gdn_recurrent.hlsl), the gated RMSNorm (gdn_norm_gate.hlsl) and ssm_out
 /// into the output. Qwen3.5 wraps it in <see cref="GpuPreNormAttention"/>, Qwen4 (sigmoid output gate) in
 /// <see cref="GpuHyperConnectionAttention"/>.</summary>
-public sealed class GpuDeltaNetBody : IGpuAttentionBody
+internal sealed class GpuDeltaNetBody : IGpuAttentionBody
 {
     private readonly GpuBackend _b;
     private readonly LinearAttentionConfig _lc;

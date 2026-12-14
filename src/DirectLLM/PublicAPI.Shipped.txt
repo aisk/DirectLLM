@@ -1,0 +1,389 @@
+#nullable enable
+const DirectLLM.Runtime.EngineOptions.NoMmproj = "none" -> string!
+const DirectLLM.Runtime.SpeculativeOptions.MaxDepth = 3 -> int
+const DirectLLM.Vision.ImageData.MaxSide = 65536 -> int
+DirectLLM.Adapters.LoraSpec
+DirectLLM.Adapters.LoraSpec.<Clone>$() -> DirectLLM.Adapters.LoraSpec!
+DirectLLM.Adapters.LoraSpec.Deconstruct(out string! Path, out float Scale) -> void
+DirectLLM.Adapters.LoraSpec.Equals(DirectLLM.Adapters.LoraSpec? other) -> bool
+DirectLLM.Adapters.LoraSpec.LoraSpec(string! Path, float Scale = 1) -> void
+DirectLLM.Adapters.LoraSpec.Path.get -> string!
+DirectLLM.Adapters.LoraSpec.Path.init -> void
+DirectLLM.Adapters.LoraSpec.Scale.get -> float
+DirectLLM.Adapters.LoraSpec.Scale.init -> void
+DirectLLM.Model.Prompt
+DirectLLM.Model.Prompt.Count.get -> int
+DirectLLM.Model.Prompt.GetEnumerator() -> System.Collections.Generic.IEnumerator<int>!
+DirectLLM.Model.Prompt.Span.get -> System.ReadOnlySpan<int>
+DirectLLM.Model.Prompt.this[int index].get -> int
+DirectLLM.Runtime.ComputeDevice
+DirectLLM.Runtime.ComputeDevice.Auto = 0 -> DirectLLM.Runtime.ComputeDevice
+DirectLLM.Runtime.ComputeDevice.Cpu = 1 -> DirectLLM.Runtime.ComputeDevice
+DirectLLM.Runtime.ComputeDevice.Gpu = 2 -> DirectLLM.Runtime.ComputeDevice
+DirectLLM.Runtime.Constraints.Grammar
+DirectLLM.Runtime.Constraints.Grammar.Matches(string! text) -> bool
+DirectLLM.Runtime.Constraints.Grammar.RuleCount.get -> int
+DirectLLM.Runtime.Constraints.JsonSchemaException
+DirectLLM.Runtime.Constraints.JsonSchemaException.JsonSchemaException(string! message) -> void
+DirectLLM.Runtime.ContextOverflowException
+DirectLLM.Runtime.ContextOverflowException.ContextOverflowException(string! message) -> void
+DirectLLM.Runtime.ContextSize
+DirectLLM.Runtime.ContextSize.ContextSize() -> void
+DirectLLM.Runtime.ContextSize.Equals(DirectLLM.Runtime.ContextSize other) -> bool
+DirectLLM.Runtime.ContextSize.IsAuto.get -> bool
+DirectLLM.Runtime.ContextSize.IsMax.get -> bool
+DirectLLM.Runtime.ContextSize.Target.get -> int?
+DirectLLM.Runtime.ContextSize.Value.get -> int?
+DirectLLM.Runtime.Engine
+DirectLLM.Runtime.Engine.Backend.get -> DirectLLM.Runtime.ComputeDevice
+DirectLLM.Runtime.Engine.ContextSize.get -> int
+DirectLLM.Runtime.Engine.CreateSession() -> DirectLLM.Runtime.Session!
+DirectLLM.Runtime.Engine.DefaultSampling(bool thinking) -> DirectLLM.Runtime.SamplingOptions!
+DirectLLM.Runtime.Engine.Detokenize(System.Collections.Generic.IEnumerable<int>! tokens, bool special = true) -> string!
+DirectLLM.Runtime.Engine.DeviceSummary.get -> string!
+DirectLLM.Runtime.Engine.Dispose() -> void
+DirectLLM.Runtime.Engine.ImageTokens.get -> DirectLLM.Vision.ImageTokenLimits!
+DirectLLM.Runtime.Engine.IsDeviceLost.get -> bool
+DirectLLM.Runtime.Engine.IsFaulted.get -> bool
+DirectLLM.Runtime.Engine.MmprojPath.get -> string?
+DirectLLM.Runtime.Engine.Options.get -> DirectLLM.Runtime.EngineOptions!
+DirectLLM.Runtime.Engine.SpeculativeDepth.get -> int
+DirectLLM.Runtime.Engine.Threads.get -> int
+DirectLLM.Runtime.Engine.Tokenize(string! text, bool parseSpecial = true, bool addBos = true) -> System.Collections.Generic.IReadOnlyList<int>!
+DirectLLM.Runtime.Engine.VisionDevice.get -> DirectLLM.Runtime.ComputeDevice
+DirectLLM.Runtime.EngineFaultedException
+DirectLLM.Runtime.EngineFaultedException.EngineFaultedException(string! message, System.Exception? inner = null) -> void
+DirectLLM.Runtime.EngineOptions
+DirectLLM.Runtime.EngineOptions.<Clone>$() -> DirectLLM.Runtime.EngineOptions!
+DirectLLM.Runtime.EngineOptions.AdapterIndex.get -> int?
+DirectLLM.Runtime.EngineOptions.AdapterIndex.init -> void
+DirectLLM.Runtime.EngineOptions.Adapters.get -> System.Collections.Generic.IReadOnlyList<DirectLLM.Adapters.LoraSpec!>!
+DirectLLM.Runtime.EngineOptions.Adapters.init -> void
+DirectLLM.Runtime.EngineOptions.AutoRecoverDevice.get -> bool
+DirectLLM.Runtime.EngineOptions.AutoRecoverDevice.init -> void
+DirectLLM.Runtime.EngineOptions.Context.get -> DirectLLM.Runtime.ContextSize
+DirectLLM.Runtime.EngineOptions.Context.init -> void
+DirectLLM.Runtime.EngineOptions.Device.get -> DirectLLM.Runtime.ComputeDevice
+DirectLLM.Runtime.EngineOptions.Device.init -> void
+DirectLLM.Runtime.EngineOptions.EngineOptions() -> void
+DirectLLM.Runtime.EngineOptions.Equals(DirectLLM.Runtime.EngineOptions? other) -> bool
+DirectLLM.Runtime.EngineOptions.ImageTokens.get -> DirectLLM.Vision.ImageTokenLimits!
+DirectLLM.Runtime.EngineOptions.ImageTokens.init -> void
+DirectLLM.Runtime.EngineOptions.LoadProgress.get -> System.IProgress<DirectLLM.Runtime.LoadProgress!>?
+DirectLLM.Runtime.EngineOptions.LoadProgress.init -> void
+DirectLLM.Runtime.EngineOptions.Log.get -> System.Action<string!>?
+DirectLLM.Runtime.EngineOptions.Log.init -> void
+DirectLLM.Runtime.EngineOptions.Mmproj.get -> string?
+DirectLLM.Runtime.EngineOptions.Mmproj.init -> void
+DirectLLM.Runtime.EngineOptions.PrefixCacheBytes.get -> long?
+DirectLLM.Runtime.EngineOptions.PrefixCacheBytes.init -> void
+DirectLLM.Runtime.EngineOptions.PrefixCacheDirectory.get -> string?
+DirectLLM.Runtime.EngineOptions.PrefixCacheDirectory.init -> void
+DirectLLM.Runtime.EngineOptions.PrefixCacheDiskBytes.get -> long?
+DirectLLM.Runtime.EngineOptions.PrefixCacheDiskBytes.init -> void
+DirectLLM.Runtime.EngineOptions.PrefixCacheDiskScope.get -> DirectLLM.Runtime.PrefixCache.PrefixDiskScope
+DirectLLM.Runtime.EngineOptions.PrefixCacheDiskScope.init -> void
+DirectLLM.Runtime.EngineOptions.RamLimit.get -> long?
+DirectLLM.Runtime.EngineOptions.RamLimit.init -> void
+DirectLLM.Runtime.EngineOptions.Sessions.get -> int
+DirectLLM.Runtime.EngineOptions.Sessions.init -> void
+DirectLLM.Runtime.EngineOptions.Speculative.get -> DirectLLM.Runtime.SpeculativeOptions!
+DirectLLM.Runtime.EngineOptions.Speculative.init -> void
+DirectLLM.Runtime.EngineOptions.Threads.get -> int
+DirectLLM.Runtime.EngineOptions.Threads.init -> void
+DirectLLM.Runtime.EngineOptions.VramLimit.get -> long?
+DirectLLM.Runtime.EngineOptions.VramLimit.init -> void
+DirectLLM.Runtime.FinishReason
+DirectLLM.Runtime.FinishReason.Length = 1 -> DirectLLM.Runtime.FinishReason
+DirectLLM.Runtime.FinishReason.Stop = 0 -> DirectLLM.Runtime.FinishReason
+DirectLLM.Runtime.GenerationOptions
+DirectLLM.Runtime.GenerationOptions.<Clone>$() -> DirectLLM.Runtime.GenerationOptions!
+DirectLLM.Runtime.GenerationOptions.Equals(DirectLLM.Runtime.GenerationOptions? other) -> bool
+DirectLLM.Runtime.GenerationOptions.GenerationOptions() -> void
+DirectLLM.Runtime.GenerationOptions.Grammar.get -> DirectLLM.Runtime.Constraints.Grammar?
+DirectLLM.Runtime.GenerationOptions.Grammar.init -> void
+DirectLLM.Runtime.GenerationOptions.MaxTokens.get -> int?
+DirectLLM.Runtime.GenerationOptions.MaxTokens.init -> void
+DirectLLM.Runtime.GenerationOptions.RenderSpecial.get -> bool
+DirectLLM.Runtime.GenerationOptions.RenderSpecial.init -> void
+DirectLLM.Runtime.GenerationOptions.SpeculativeDepth.get -> int?
+DirectLLM.Runtime.GenerationOptions.SpeculativeDepth.init -> void
+DirectLLM.Runtime.GenerationOptions.StopStrings.get -> System.Collections.Generic.IReadOnlyList<string!>!
+DirectLLM.Runtime.GenerationOptions.StopStrings.init -> void
+DirectLLM.Runtime.GenerationStats
+DirectLLM.Runtime.GenerationStats.<Clone>$() -> DirectLLM.Runtime.GenerationStats!
+DirectLLM.Runtime.GenerationStats.AcceptanceRate.get -> double
+DirectLLM.Runtime.GenerationStats.AcceptedDrafts.get -> int
+DirectLLM.Runtime.GenerationStats.DecodeSeconds.get -> double
+DirectLLM.Runtime.GenerationStats.DecodeTokensPerSecond.get -> double
+DirectLLM.Runtime.GenerationStats.DraftedTokens.get -> int
+DirectLLM.Runtime.GenerationStats.Equals(DirectLLM.Runtime.GenerationStats? other) -> bool
+DirectLLM.Runtime.GenerationStats.FinishReason.get -> DirectLLM.Runtime.FinishReason?
+DirectLLM.Runtime.GenerationStats.GeneratedTokens.get -> int
+DirectLLM.Runtime.GenerationStats.GenerationStats() -> void
+DirectLLM.Runtime.GenerationStats.PrefillSeconds.get -> double
+DirectLLM.Runtime.GenerationStats.PrefillTokensPerSecond.get -> double
+DirectLLM.Runtime.GenerationStats.PrefixSource.get -> DirectLLM.Runtime.PrefixSource
+DirectLLM.Runtime.GenerationStats.PromptTokens.get -> int
+DirectLLM.Runtime.GenerationStats.ReusedTokens.get -> int
+DirectLLM.Runtime.LoadProgress
+DirectLLM.Runtime.LoadProgress.<Clone>$() -> DirectLLM.Runtime.LoadProgress!
+DirectLLM.Runtime.LoadProgress.Deconstruct(out DirectLLM.Runtime.LoadStage Stage, out double Fraction, out string! Text) -> void
+DirectLLM.Runtime.LoadProgress.Equals(DirectLLM.Runtime.LoadProgress? other) -> bool
+DirectLLM.Runtime.LoadProgress.Fraction.get -> double
+DirectLLM.Runtime.LoadProgress.Fraction.init -> void
+DirectLLM.Runtime.LoadProgress.LoadProgress(DirectLLM.Runtime.LoadStage Stage, double Fraction, string! Text) -> void
+DirectLLM.Runtime.LoadProgress.Stage.get -> DirectLLM.Runtime.LoadStage
+DirectLLM.Runtime.LoadProgress.Stage.init -> void
+DirectLLM.Runtime.LoadProgress.Text.get -> string!
+DirectLLM.Runtime.LoadProgress.Text.init -> void
+DirectLLM.Runtime.LoadStage
+DirectLLM.Runtime.LoadStage.Done = 4 -> DirectLLM.Runtime.LoadStage
+DirectLLM.Runtime.LoadStage.Layers = 1 -> DirectLLM.Runtime.LoadStage
+DirectLLM.Runtime.LoadStage.Planning = 0 -> DirectLLM.Runtime.LoadStage
+DirectLLM.Runtime.LoadStage.Uploading = 2 -> DirectLLM.Runtime.LoadStage
+DirectLLM.Runtime.LoadStage.Vision = 3 -> DirectLLM.Runtime.LoadStage
+DirectLLM.Runtime.MemoryKind
+DirectLLM.Runtime.MemoryKind.System = 1 -> DirectLLM.Runtime.MemoryKind
+DirectLLM.Runtime.MemoryKind.Video = 0 -> DirectLLM.Runtime.MemoryKind
+DirectLLM.Runtime.ModelOutOfMemoryException
+DirectLLM.Runtime.ModelOutOfMemoryException.Memory.get -> DirectLLM.Runtime.MemoryKind
+DirectLLM.Runtime.ModelOutOfMemoryException.ModelOutOfMemoryException(DirectLLM.Runtime.MemoryKind memory, string! message, System.Exception? inner = null) -> void
+DirectLLM.Runtime.PrefixCache.PrefixDiskScope
+DirectLLM.Runtime.PrefixCache.PrefixDiskScope.Conversations = 1 -> DirectLLM.Runtime.PrefixCache.PrefixDiskScope
+DirectLLM.Runtime.PrefixCache.PrefixDiskScope.Heads = 0 -> DirectLLM.Runtime.PrefixCache.PrefixDiskScope
+DirectLLM.Runtime.PrefixSource
+DirectLLM.Runtime.PrefixSource.Disk = 3 -> DirectLLM.Runtime.PrefixSource
+DirectLLM.Runtime.PrefixSource.Live = 1 -> DirectLLM.Runtime.PrefixSource
+DirectLLM.Runtime.PrefixSource.None = 0 -> DirectLLM.Runtime.PrefixSource
+DirectLLM.Runtime.PrefixSource.Restored = 2 -> DirectLLM.Runtime.PrefixSource
+DirectLLM.Runtime.ReasoningEffort
+DirectLLM.Runtime.ReasoningEffort.Default = 0 -> DirectLLM.Runtime.ReasoningEffort
+DirectLLM.Runtime.ReasoningEffort.High = 3 -> DirectLLM.Runtime.ReasoningEffort
+DirectLLM.Runtime.ReasoningEffort.Low = 2 -> DirectLLM.Runtime.ReasoningEffort
+DirectLLM.Runtime.ReasoningEffort.Off = 1 -> DirectLLM.Runtime.ReasoningEffort
+DirectLLM.Runtime.ReasoningEffort.XHigh = 4 -> DirectLLM.Runtime.ReasoningEffort
+DirectLLM.Runtime.SamplingOptions
+DirectLLM.Runtime.SamplingOptions.<Clone>$() -> DirectLLM.Runtime.SamplingOptions!
+DirectLLM.Runtime.SamplingOptions.Equals(DirectLLM.Runtime.SamplingOptions? other) -> bool
+DirectLLM.Runtime.SamplingOptions.FrequencyPenalty.get -> float
+DirectLLM.Runtime.SamplingOptions.FrequencyPenalty.init -> void
+DirectLLM.Runtime.SamplingOptions.MinP.get -> float
+DirectLLM.Runtime.SamplingOptions.MinP.init -> void
+DirectLLM.Runtime.SamplingOptions.PenaltyLastN.get -> int
+DirectLLM.Runtime.SamplingOptions.PenaltyLastN.init -> void
+DirectLLM.Runtime.SamplingOptions.PresencePenalty.get -> float
+DirectLLM.Runtime.SamplingOptions.PresencePenalty.init -> void
+DirectLLM.Runtime.SamplingOptions.RepeatPenalty.get -> float
+DirectLLM.Runtime.SamplingOptions.RepeatPenalty.init -> void
+DirectLLM.Runtime.SamplingOptions.SamplingOptions() -> void
+DirectLLM.Runtime.SamplingOptions.Seed.get -> int?
+DirectLLM.Runtime.SamplingOptions.Seed.init -> void
+DirectLLM.Runtime.SamplingOptions.Temperature.get -> float
+DirectLLM.Runtime.SamplingOptions.Temperature.init -> void
+DirectLLM.Runtime.SamplingOptions.TopK.get -> int
+DirectLLM.Runtime.SamplingOptions.TopK.init -> void
+DirectLLM.Runtime.SamplingOptions.TopP.get -> float
+DirectLLM.Runtime.SamplingOptions.TopP.init -> void
+DirectLLM.Runtime.Session
+DirectLLM.Runtime.Session.BuildChatPrompt(System.Collections.Generic.IEnumerable<DirectLLM.Tokenizer.ChatMessage!>! messages, DirectLLM.Runtime.ReasoningEffort reasoningEffort = DirectLLM.Runtime.ReasoningEffort.Default) -> DirectLLM.Model.Prompt!
+DirectLLM.Runtime.Session.Clear() -> void
+DirectLLM.Runtime.Session.ContextSize.get -> int
+DirectLLM.Runtime.Session.Dispose() -> void
+DirectLLM.Runtime.Session.Engine.get -> DirectLLM.Runtime.Engine!
+DirectLLM.Runtime.Session.Generate(System.Collections.Generic.IReadOnlyList<int>! prompt, DirectLLM.Runtime.SamplingOptions! sampling, DirectLLM.Runtime.GenerationOptions? options = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IEnumerable<DirectLLM.Runtime.TokenPiece>!
+DirectLLM.Runtime.Session.GenerateAsync(System.Collections.Generic.IReadOnlyList<int>! prompt, DirectLLM.Runtime.SamplingOptions! sampling, DirectLLM.Runtime.GenerationOptions? options = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<DirectLLM.Runtime.TokenPiece>!
+DirectLLM.Runtime.Session.LastStats.get -> DirectLLM.Runtime.GenerationStats!
+DirectLLM.Runtime.Session.Speculates.get -> bool
+DirectLLM.Runtime.Session.Tokens.get -> System.Collections.Generic.IReadOnlyList<int>!
+DirectLLM.Runtime.SpeculativeMode
+DirectLLM.Runtime.SpeculativeMode.Auto = 0 -> DirectLLM.Runtime.SpeculativeMode
+DirectLLM.Runtime.SpeculativeMode.Off = 2 -> DirectLLM.Runtime.SpeculativeMode
+DirectLLM.Runtime.SpeculativeMode.On = 1 -> DirectLLM.Runtime.SpeculativeMode
+DirectLLM.Runtime.SpeculativeOptions
+DirectLLM.Runtime.SpeculativeOptions.<Clone>$() -> DirectLLM.Runtime.SpeculativeOptions!
+DirectLLM.Runtime.SpeculativeOptions.Depth.get -> int
+DirectLLM.Runtime.SpeculativeOptions.Depth.init -> void
+DirectLLM.Runtime.SpeculativeOptions.DraftVocabulary.get -> int
+DirectLLM.Runtime.SpeculativeOptions.DraftVocabulary.init -> void
+DirectLLM.Runtime.SpeculativeOptions.Equals(DirectLLM.Runtime.SpeculativeOptions? other) -> bool
+DirectLLM.Runtime.SpeculativeOptions.Mode.get -> DirectLLM.Runtime.SpeculativeMode
+DirectLLM.Runtime.SpeculativeOptions.Mode.init -> void
+DirectLLM.Runtime.SpeculativeOptions.SpeculativeOptions() -> void
+DirectLLM.Runtime.TokenPiece
+DirectLLM.Runtime.TokenPiece.Deconstruct(out int Token, out string! Text, out bool IsReasoning) -> void
+DirectLLM.Runtime.TokenPiece.Equals(DirectLLM.Runtime.TokenPiece other) -> bool
+DirectLLM.Runtime.TokenPiece.IsReasoning.get -> bool
+DirectLLM.Runtime.TokenPiece.IsReasoning.init -> void
+DirectLLM.Runtime.TokenPiece.Text.get -> string!
+DirectLLM.Runtime.TokenPiece.Text.init -> void
+DirectLLM.Runtime.TokenPiece.Token.get -> int
+DirectLLM.Runtime.TokenPiece.Token.init -> void
+DirectLLM.Runtime.TokenPiece.TokenPiece() -> void
+DirectLLM.Runtime.TokenPiece.TokenPiece(int Token, string! Text, bool IsReasoning) -> void
+DirectLLM.Runtime.UnsupportedModelException
+DirectLLM.Runtime.UnsupportedModelException.Device.get -> DirectLLM.Runtime.ComputeDevice?
+DirectLLM.Runtime.UnsupportedModelException.Device.init -> void
+DirectLLM.Runtime.UnsupportedModelException.Reason.get -> DirectLLM.Runtime.UnsupportedModelReason
+DirectLLM.Runtime.UnsupportedModelException.UnsupportedModelException(DirectLLM.Runtime.UnsupportedModelReason reason, string! message, System.Exception? inner = null) -> void
+DirectLLM.Runtime.UnsupportedModelReason
+DirectLLM.Runtime.UnsupportedModelReason.Architecture = 1 -> DirectLLM.Runtime.UnsupportedModelReason
+DirectLLM.Runtime.UnsupportedModelReason.Cpu = 5 -> DirectLLM.Runtime.UnsupportedModelReason
+DirectLLM.Runtime.UnsupportedModelReason.Feature = 4 -> DirectLLM.Runtime.UnsupportedModelReason
+DirectLLM.Runtime.UnsupportedModelReason.File = 0 -> DirectLLM.Runtime.UnsupportedModelReason
+DirectLLM.Runtime.UnsupportedModelReason.QuantType = 3 -> DirectLLM.Runtime.UnsupportedModelReason
+DirectLLM.Runtime.UnsupportedModelReason.Tokenizer = 2 -> DirectLLM.Runtime.UnsupportedModelReason
+DirectLLM.Runtime.VisionUnavailableException
+DirectLLM.Runtime.VisionUnavailableException.NeedsMmproj.get -> bool
+DirectLLM.Runtime.VisionUnavailableException.Reason.get -> DirectLLM.Runtime.VisionUnavailableReason
+DirectLLM.Runtime.VisionUnavailableException.VisionUnavailableException(DirectLLM.Runtime.VisionUnavailableReason reason, string! message, System.Exception? inner = null) -> void
+DirectLLM.Runtime.VisionUnavailableReason
+DirectLLM.Runtime.VisionUnavailableReason.InvalidMmproj = 2 -> DirectLLM.Runtime.VisionUnavailableReason
+DirectLLM.Runtime.VisionUnavailableReason.NeedsMmproj = 0 -> DirectLLM.Runtime.VisionUnavailableReason
+DirectLLM.Runtime.VisionUnavailableReason.TextOnlyModel = 1 -> DirectLLM.Runtime.VisionUnavailableReason
+DirectLLM.Tokenizer.ChatMessage
+DirectLLM.Tokenizer.ChatMessage.<Clone>$() -> DirectLLM.Tokenizer.ChatMessage!
+DirectLLM.Tokenizer.ChatMessage.ChatMessage(string! Role, string! Content, string? ReasoningContent = null) -> void
+DirectLLM.Tokenizer.ChatMessage.Content.get -> string!
+DirectLLM.Tokenizer.ChatMessage.Content.init -> void
+DirectLLM.Tokenizer.ChatMessage.Deconstruct(out string! Role, out string! Content, out string? ReasoningContent) -> void
+DirectLLM.Tokenizer.ChatMessage.Equals(DirectLLM.Tokenizer.ChatMessage? other) -> bool
+DirectLLM.Tokenizer.ChatMessage.Images.get -> System.Collections.Generic.IReadOnlyList<DirectLLM.Vision.ImageData!>!
+DirectLLM.Tokenizer.ChatMessage.Images.init -> void
+DirectLLM.Tokenizer.ChatMessage.ReasoningContent.get -> string?
+DirectLLM.Tokenizer.ChatMessage.ReasoningContent.init -> void
+DirectLLM.Tokenizer.ChatMessage.Role.get -> string!
+DirectLLM.Tokenizer.ChatMessage.Role.init -> void
+DirectLLM.Tokenizer.ChatMessage.ToolCallId.get -> string?
+DirectLLM.Tokenizer.ChatMessage.ToolCallId.init -> void
+DirectLLM.Tokenizer.ChatMessage.ToolCalls.get -> System.Collections.Generic.IReadOnlyList<DirectLLM.Tokenizer.ToolCall!>!
+DirectLLM.Tokenizer.ChatMessage.ToolCalls.init -> void
+DirectLLM.Tokenizer.ChatPart
+DirectLLM.Tokenizer.ChatPart.<Clone>$() -> DirectLLM.Tokenizer.ChatPart!
+DirectLLM.Tokenizer.ChatPart.ChatPart() -> void
+DirectLLM.Tokenizer.ChatPart.Equals(DirectLLM.Tokenizer.ChatPart? other) -> bool
+DirectLLM.Tokenizer.ChatPart.Image.get -> DirectLLM.Vision.ImageData?
+DirectLLM.Tokenizer.ChatPart.Text.get -> string?
+DirectLLM.Tokenizer.ToolCall
+DirectLLM.Tokenizer.ToolCall.<Clone>$() -> DirectLLM.Tokenizer.ToolCall!
+DirectLLM.Tokenizer.ToolCall.Arguments.get -> string!
+DirectLLM.Tokenizer.ToolCall.Arguments.init -> void
+DirectLLM.Tokenizer.ToolCall.Deconstruct(out string! Name, out string! Arguments, out string? Id) -> void
+DirectLLM.Tokenizer.ToolCall.Equals(DirectLLM.Tokenizer.ToolCall? other) -> bool
+DirectLLM.Tokenizer.ToolCall.Id.get -> string?
+DirectLLM.Tokenizer.ToolCall.Id.init -> void
+DirectLLM.Tokenizer.ToolCall.Name.get -> string!
+DirectLLM.Tokenizer.ToolCall.Name.init -> void
+DirectLLM.Tokenizer.ToolCall.ToolCall(string! Name, string! Arguments, string? Id = null) -> void
+DirectLLM.Vision.ImageData
+DirectLLM.Vision.ImageData.EncodeJpeg() -> byte[]!
+DirectLLM.Vision.ImageData.EncodePng() -> byte[]!
+DirectLLM.Vision.ImageData.Hash.get -> ulong
+DirectLLM.Vision.ImageData.Height.get -> int
+DirectLLM.Vision.ImageData.Rgb.get -> byte[]!
+DirectLLM.Vision.ImageData.Width.get -> int
+DirectLLM.Vision.ImageTokenLimits
+DirectLLM.Vision.ImageTokenLimits.<Clone>$() -> DirectLLM.Vision.ImageTokenLimits!
+DirectLLM.Vision.ImageTokenLimits.Equals(DirectLLM.Vision.ImageTokenLimits? other) -> bool
+DirectLLM.Vision.ImageTokenLimits.ImageTokenLimits() -> void
+DirectLLM.Vision.ImageTokenLimits.MaxTokens.get -> int
+DirectLLM.Vision.ImageTokenLimits.MaxTokens.init -> void
+DirectLLM.Vision.ImageTokenLimits.MinTokens.get -> int
+DirectLLM.Vision.ImageTokenLimits.MinTokens.init -> void
+override DirectLLM.Adapters.LoraSpec.Equals(object? obj) -> bool
+override DirectLLM.Adapters.LoraSpec.GetHashCode() -> int
+override DirectLLM.Adapters.LoraSpec.ToString() -> string!
+override DirectLLM.Runtime.ContextSize.GetHashCode() -> int
+override DirectLLM.Runtime.ContextSize.ToString() -> string!
+override DirectLLM.Runtime.EngineOptions.Equals(object? obj) -> bool
+override DirectLLM.Runtime.EngineOptions.GetHashCode() -> int
+override DirectLLM.Runtime.EngineOptions.ToString() -> string!
+override DirectLLM.Runtime.GenerationOptions.Equals(object? obj) -> bool
+override DirectLLM.Runtime.GenerationOptions.GetHashCode() -> int
+override DirectLLM.Runtime.GenerationOptions.ToString() -> string!
+override DirectLLM.Runtime.GenerationStats.Equals(object? obj) -> bool
+override DirectLLM.Runtime.GenerationStats.GetHashCode() -> int
+override DirectLLM.Runtime.GenerationStats.ToString() -> string!
+override DirectLLM.Runtime.LoadProgress.Equals(object? obj) -> bool
+override DirectLLM.Runtime.LoadProgress.GetHashCode() -> int
+override DirectLLM.Runtime.LoadProgress.ToString() -> string!
+override DirectLLM.Runtime.SamplingOptions.Equals(object? obj) -> bool
+override DirectLLM.Runtime.SamplingOptions.GetHashCode() -> int
+override DirectLLM.Runtime.SamplingOptions.ToString() -> string!
+override DirectLLM.Runtime.SpeculativeOptions.Equals(object? obj) -> bool
+override DirectLLM.Runtime.SpeculativeOptions.GetHashCode() -> int
+override DirectLLM.Runtime.SpeculativeOptions.ToString() -> string!
+override DirectLLM.Runtime.TokenPiece.GetHashCode() -> int
+override DirectLLM.Tokenizer.ChatMessage.Equals(object? obj) -> bool
+override DirectLLM.Tokenizer.ChatMessage.GetHashCode() -> int
+override DirectLLM.Tokenizer.ChatMessage.ToString() -> string!
+override DirectLLM.Tokenizer.ChatPart.Equals(object? obj) -> bool
+override DirectLLM.Tokenizer.ChatPart.GetHashCode() -> int
+override DirectLLM.Tokenizer.ChatPart.ToString() -> string!
+override DirectLLM.Tokenizer.ToolCall.Equals(object? obj) -> bool
+override DirectLLM.Tokenizer.ToolCall.GetHashCode() -> int
+override DirectLLM.Tokenizer.ToolCall.ToString() -> string!
+override DirectLLM.Vision.ImageTokenLimits.Equals(object? obj) -> bool
+override DirectLLM.Vision.ImageTokenLimits.GetHashCode() -> int
+override DirectLLM.Vision.ImageTokenLimits.ToString() -> string!
+static DirectLLM.Adapters.LoraSpec.operator !=(DirectLLM.Adapters.LoraSpec? left, DirectLLM.Adapters.LoraSpec? right) -> bool
+static DirectLLM.Adapters.LoraSpec.operator ==(DirectLLM.Adapters.LoraSpec? left, DirectLLM.Adapters.LoraSpec? right) -> bool
+static DirectLLM.Runtime.Constraints.Grammar.FromJsonSchema(string! schema) -> DirectLLM.Runtime.Constraints.Grammar!
+static DirectLLM.Runtime.Constraints.Grammar.FromJsonSchema(System.Text.Json.JsonElement schema) -> DirectLLM.Runtime.Constraints.Grammar!
+static DirectLLM.Runtime.Constraints.Grammar.JsonObject.get -> DirectLLM.Runtime.Constraints.Grammar!
+static DirectLLM.Runtime.ContextSize.Auto.get -> DirectLLM.Runtime.ContextSize
+static DirectLLM.Runtime.ContextSize.implicit operator DirectLLM.Runtime.ContextSize(int tokens) -> DirectLLM.Runtime.ContextSize
+static DirectLLM.Runtime.ContextSize.Max.get -> DirectLLM.Runtime.ContextSize
+static DirectLLM.Runtime.ContextSize.operator !=(DirectLLM.Runtime.ContextSize left, DirectLLM.Runtime.ContextSize right) -> bool
+static DirectLLM.Runtime.ContextSize.operator ==(DirectLLM.Runtime.ContextSize left, DirectLLM.Runtime.ContextSize right) -> bool
+static DirectLLM.Runtime.ContextSize.Parse(string! s) -> DirectLLM.Runtime.ContextSize
+static DirectLLM.Runtime.ContextSize.Tokens(int tokens) -> DirectLLM.Runtime.ContextSize
+static DirectLLM.Runtime.Engine.Load(string! path, DirectLLM.Runtime.EngineOptions? options = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> DirectLLM.Runtime.Engine!
+static DirectLLM.Runtime.EngineOptions.operator !=(DirectLLM.Runtime.EngineOptions? left, DirectLLM.Runtime.EngineOptions? right) -> bool
+static DirectLLM.Runtime.EngineOptions.operator ==(DirectLLM.Runtime.EngineOptions? left, DirectLLM.Runtime.EngineOptions? right) -> bool
+static DirectLLM.Runtime.GenerationOptions.operator !=(DirectLLM.Runtime.GenerationOptions? left, DirectLLM.Runtime.GenerationOptions? right) -> bool
+static DirectLLM.Runtime.GenerationOptions.operator ==(DirectLLM.Runtime.GenerationOptions? left, DirectLLM.Runtime.GenerationOptions? right) -> bool
+static DirectLLM.Runtime.GenerationStats.operator !=(DirectLLM.Runtime.GenerationStats? left, DirectLLM.Runtime.GenerationStats? right) -> bool
+static DirectLLM.Runtime.GenerationStats.operator ==(DirectLLM.Runtime.GenerationStats? left, DirectLLM.Runtime.GenerationStats? right) -> bool
+static DirectLLM.Runtime.LoadProgress.operator !=(DirectLLM.Runtime.LoadProgress? left, DirectLLM.Runtime.LoadProgress? right) -> bool
+static DirectLLM.Runtime.LoadProgress.operator ==(DirectLLM.Runtime.LoadProgress? left, DirectLLM.Runtime.LoadProgress? right) -> bool
+static DirectLLM.Runtime.SamplingOptions.Granite.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SamplingOptions.Greedy.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SamplingOptions.Llama3.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SamplingOptions.operator !=(DirectLLM.Runtime.SamplingOptions? left, DirectLLM.Runtime.SamplingOptions? right) -> bool
+static DirectLLM.Runtime.SamplingOptions.operator ==(DirectLLM.Runtime.SamplingOptions? left, DirectLLM.Runtime.SamplingOptions? right) -> bool
+static DirectLLM.Runtime.SamplingOptions.Qwen25.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SamplingOptions.Qwen35NoThinking.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SamplingOptions.Qwen35Thinking.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SamplingOptions.Qwen3NoThinking.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SamplingOptions.Qwen3Thinking.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SamplingOptions.Qwen4NoThinking.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SamplingOptions.Qwen4Thinking.get -> DirectLLM.Runtime.SamplingOptions!
+static DirectLLM.Runtime.SpeculativeOptions.operator !=(DirectLLM.Runtime.SpeculativeOptions? left, DirectLLM.Runtime.SpeculativeOptions? right) -> bool
+static DirectLLM.Runtime.SpeculativeOptions.operator ==(DirectLLM.Runtime.SpeculativeOptions? left, DirectLLM.Runtime.SpeculativeOptions? right) -> bool
+static DirectLLM.Runtime.TokenPiece.operator !=(DirectLLM.Runtime.TokenPiece left, DirectLLM.Runtime.TokenPiece right) -> bool
+static DirectLLM.Runtime.TokenPiece.operator ==(DirectLLM.Runtime.TokenPiece left, DirectLLM.Runtime.TokenPiece right) -> bool
+static DirectLLM.Tokenizer.ChatMessage.Assistant(string! content) -> DirectLLM.Tokenizer.ChatMessage!
+static DirectLLM.Tokenizer.ChatMessage.FromParts(string! role, System.Collections.Generic.IEnumerable<DirectLLM.Tokenizer.ChatPart!>! parts) -> DirectLLM.Tokenizer.ChatMessage!
+static DirectLLM.Tokenizer.ChatMessage.operator !=(DirectLLM.Tokenizer.ChatMessage? left, DirectLLM.Tokenizer.ChatMessage? right) -> bool
+static DirectLLM.Tokenizer.ChatMessage.operator ==(DirectLLM.Tokenizer.ChatMessage? left, DirectLLM.Tokenizer.ChatMessage? right) -> bool
+static DirectLLM.Tokenizer.ChatMessage.System(string! content) -> DirectLLM.Tokenizer.ChatMessage!
+static DirectLLM.Tokenizer.ChatMessage.Tool(string! content, string? toolCallId = null) -> DirectLLM.Tokenizer.ChatMessage!
+static DirectLLM.Tokenizer.ChatMessage.User(params System.Collections.Generic.IEnumerable<DirectLLM.Tokenizer.ChatPart!>! parts) -> DirectLLM.Tokenizer.ChatMessage!
+static DirectLLM.Tokenizer.ChatMessage.User(string! content) -> DirectLLM.Tokenizer.ChatMessage!
+static DirectLLM.Tokenizer.ChatPart.FromImage(DirectLLM.Vision.ImageData! image) -> DirectLLM.Tokenizer.ChatPart!
+static DirectLLM.Tokenizer.ChatPart.FromText(string! text) -> DirectLLM.Tokenizer.ChatPart!
+static DirectLLM.Tokenizer.ChatPart.implicit operator DirectLLM.Tokenizer.ChatPart!(DirectLLM.Vision.ImageData! image) -> DirectLLM.Tokenizer.ChatPart!
+static DirectLLM.Tokenizer.ChatPart.implicit operator DirectLLM.Tokenizer.ChatPart!(string! text) -> DirectLLM.Tokenizer.ChatPart!
+static DirectLLM.Tokenizer.ChatPart.operator !=(DirectLLM.Tokenizer.ChatPart? left, DirectLLM.Tokenizer.ChatPart? right) -> bool
+static DirectLLM.Tokenizer.ChatPart.operator ==(DirectLLM.Tokenizer.ChatPart? left, DirectLLM.Tokenizer.ChatPart? right) -> bool
+static DirectLLM.Tokenizer.ToolCall.operator !=(DirectLLM.Tokenizer.ToolCall? left, DirectLLM.Tokenizer.ToolCall? right) -> bool
+static DirectLLM.Tokenizer.ToolCall.operator ==(DirectLLM.Tokenizer.ToolCall? left, DirectLLM.Tokenizer.ToolCall? right) -> bool
+static DirectLLM.Vision.ImageData.Decode(byte[]! encoded) -> DirectLLM.Vision.ImageData!
+static DirectLLM.Vision.ImageData.FromRgb(int width, int height, System.ReadOnlySpan<byte> rgb) -> DirectLLM.Vision.ImageData!
+static DirectLLM.Vision.ImageData.Load(string! path) -> DirectLLM.Vision.ImageData!
+static DirectLLM.Vision.ImageTokenLimits.operator !=(DirectLLM.Vision.ImageTokenLimits? left, DirectLLM.Vision.ImageTokenLimits? right) -> bool
+static DirectLLM.Vision.ImageTokenLimits.operator ==(DirectLLM.Vision.ImageTokenLimits? left, DirectLLM.Vision.ImageTokenLimits? right) -> bool
+~override DirectLLM.Runtime.ContextSize.Equals(object obj) -> bool
+~override DirectLLM.Runtime.TokenPiece.Equals(object obj) -> bool
+~override DirectLLM.Runtime.TokenPiece.ToString() -> string

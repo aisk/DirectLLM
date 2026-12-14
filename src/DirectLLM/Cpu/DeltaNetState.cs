@@ -16,7 +16,7 @@ namespace DirectLLM.Cpu;
 /// without replay. <see cref="KvCache.Truncate"/> asks every layer for a length it can restore
 /// (<see cref="RestorableLength"/>) and re-evaluation starts there (llama.cpp's server does the same with its context
 /// checkpoints).</summary>
-public sealed unsafe class DeltaNetStateLayer : IKvLayer
+internal sealed unsafe class DeltaNetStateLayer : IKvLayer
 {
     /// <summary>Prompt checkpoints kept per layer; the oldest positions are dropped first.</summary>
     public const int MaxCheckpoints = CheckpointRing<NativeBuffer>.MaxCheckpoints;

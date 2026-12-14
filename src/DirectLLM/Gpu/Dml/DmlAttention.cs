@@ -6,7 +6,7 @@ using Vortice.DirectML;
 namespace DirectLLM.Gpu;
 
 /// <summary>Settings of a <see cref="DmlAttention"/>, chosen by the planner (<c>PlacementPlan</c>).</summary>
-public sealed record DmlAttentionOptions
+internal sealed record DmlAttentionOptions
 {
     /// <summary>Smallest pos0 + n (keys of the last query) of a batch that goes through DirectML.</summary>
     public int MinKeys { get; init; } = AdapterDefaults.Fallback.DmlAttentionMinKeys;
@@ -64,7 +64,7 @@ public sealed record DmlAttentionOptions
 /// DirectML failures (operator creation, compile, initialize, descriptors) surface as
 /// <see cref="DmlAttentionException"/>; the caller disables the instance with one warning and the own kernel runs
 /// from then on. Device loss and running out of video memory propagate.</summary>
-public sealed class DmlAttention : IDisposable
+internal sealed class DmlAttention : IDisposable
 {
     /// <summary>Fewest queries of a batch that uses DirectML: at 32 rows DirectML loses at every key count.</summary>
     public const int MinQueries = 64;
@@ -607,4 +607,4 @@ public sealed class DmlAttention : IDisposable
 
 /// <summary>A DirectML failure of <see cref="DmlAttention"/> (operator creation, compile, initialization,
 /// descriptors): the caller falls back to the own attention kernel.</summary>
-public sealed class DmlAttentionException(Exception inner) : Exception(inner.Message, inner);
+internal sealed class DmlAttentionException(Exception inner) : Exception(inner.Message, inner);

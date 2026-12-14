@@ -12,7 +12,7 @@ namespace DirectLLM.Cpu;
 /// <see cref="CpuHyperConnectionAttention"/> with QSA as its key selector (<see cref="CpuQsaIndexer"/>): the same
 /// projections and gate, the indexer's keys stored next to K/V, and past the dense range each token attends only to the
 /// cells it selected.</summary>
-public sealed unsafe class CpuGatedAttention : ICpuAttentionBody
+internal sealed unsafe class CpuGatedAttention : ICpuAttentionBody
 {
     private readonly CpuBackend _b;
     private readonly WeightRef _wq, _wk, _wv, _wo;

@@ -4,7 +4,7 @@ namespace DirectLLM.Runtime;
 /// exp(-<see cref="Scale"/> f^<see cref="Exponent"/>). Routing is skewed and consecutive tokens share experts, so hits
 /// beat the uniform estimate f; how much depends on the family's router (Qwen3's 128 experts concentrate more than
 /// Qwen3.5's 256), so each architecture has its own fit (<see cref="IModelArchitecture.ExpertHitCurve"/>).</summary>
-public sealed record ExpertHitCurve(double Scale, double Exponent, double Clustering = ExpertHitCurve.DefaultClustering)
+internal sealed record ExpertHitCurve(double Scale, double Exponent, double Clustering = ExpertHitCurve.DefaultClustering)
 {
     /// <summary>Measured on Qwen3-30B-A3B and Qwen3.5-35B-A3B (top-8): the share of MoE layers with a miss is that of
     /// independent misses over 0.6 k experts (91% hits: 34% of the layers, not 1 - 0.91^8 = 53%).</summary>

@@ -5,20 +5,20 @@ namespace DirectLLM.Runtime.PrefixCache;
 
 /// <summary>A prefix stored on disk as <see cref="PrefixDiskCache.Stat"/> lists it: an extent of KV rows
 /// [<see cref="First"/>, <see cref="End"/>) or an anchor at <see cref="First"/>; no content.</summary>
-public sealed record PrefixDiskEntry(string Kind, int First, int End, long Bytes, int Hits, DateTimeOffset LastUse,
+internal sealed record PrefixDiskEntry(string Kind, int First, int End, long Bytes, int Hits, DateTimeOffset LastUse,
     double Uses, double SavedSeconds);
 
 /// <summary>One model's identity folder: its key, the model file it was written for, its files.</summary>
-public sealed record PrefixDiskModel(string Key, string? ModelFile, string? Quant, long Bytes,
+internal sealed record PrefixDiskModel(string Key, string? ModelFile, string? Quant, long Bytes,
     IReadOnlyList<PrefixDiskEntry> Entries);
 
 /// <summary>The cache folder: its path, its size, the volume's free space and kind, and per model what it holds.</summary>
-public sealed record PrefixDiskFolder(string Path, bool Exists, long Bytes, long FreeBytes, bool? HardDisk,
+internal sealed record PrefixDiskFolder(string Path, bool Exists, long Bytes, long FreeBytes, bool? HardDisk,
     IReadOnlyList<PrefixDiskModel> Models);
 
 /// <summary>The disk tier's folder for the CLI and the app (docs/design-prefix-cache-tiers.md 9, 12, 13): where it is,
 /// what it holds, clearing it, and how fast its volume reads.</summary>
-public static class PrefixDiskCache
+internal static class PrefixDiskCache
 {
     /// <summary>The default folder: <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c>.</summary>
     public static string DefaultDirectory => DiskPrefixStore.DefaultDirectory;

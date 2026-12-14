@@ -11,7 +11,6 @@ when an item is done, remove it here and describe the result in that document. K
 | U2 | Store identity: publisher name and account, package name, privacy-policy URL, content-report address | The Store submission ([Release](#release)) |
 | U3 | Distribution besides the Store: a signed MSIX (certificate or signing service), a zip of the unpackaged build, or winget; and how the CLI ships (zip or `dotnet tool`) | The same |
 | U4 | Keep bundling `DirectML.dll` for the prefill-attention fallback, or drop it from the package | The package contents and notices |
-| U6 | Is the engine a public library for v0.1 (NuGet, stable API) or internal to the CLI and the app? | [Public API](#engine) |
 | U7 | `memory-rebuild`: what evidence makes it the default, or whether to remove it | [Memory](#memory) |
 
 ## Release
@@ -22,7 +21,6 @@ when an item is done, remove it here and describe the result in that document. K
 
 ## Engine
 
-- **Public API** (U6): about 300 public top-level types in `src/DirectLLM` and no API baseline. If the engine stays internal, `Cpu/`, `Gpu/`, `Storage/` and the block-level `Model/` types become internal, the tools get `InternalsVisibleTo`, and a public-API baseline is checked in. It touches most files, so it runs alone.
 - **`CpuProfiler.Enabled`** is still a process-wide static.
 - **Expert hit curves** are fitted to one model per family, on one text and one machine: refit on a second text, card and model ([`decisions.md`](decisions.md#expert-hit-rate-per-family-misses-clustered-by-layer)).
 - **A full-prompt prefill estimate** in `dllm plan` (the GEMM rate plus the attention term of the chosen kernel), and the never-run sweep of the prefill batch (128-1024 on Qwen3-8B, Qwen3-30B-A3B and Qwen4: prompt speed and VRAM).

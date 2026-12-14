@@ -13,7 +13,7 @@ namespace DirectLLM.Runtime;
 /// the scratch), and picks its chat template and sampling defaults. <see cref="ModelBuilder"/>, the planner
 /// (<see cref="ModelInventory"/>) and the GPU support check (<see cref="GpuModel"/>) ask it instead of testing the
 /// family.</summary>
-public interface IModelArchitecture
+internal interface IModelArchitecture
 {
     /// <summary>Short family name, e.g. "Qwen3.5".</summary>
     string Name { get; }
@@ -42,7 +42,7 @@ public interface IModelArchitecture
     ExpertHitCurve ExpertHitCurve { get; }
 
     /// <summary>Decode time per MoE layer that runs the CPU expert path beyond the calibrated call
-    /// (<see cref="Planning.CostModel.CpuCallSeconds"/>) and the expert bytes, fitted to the family like
+    /// (<c>CpuCallSeconds</c>) and the expert bytes, fitted to the family like
     /// <see cref="ExpertHitCurve"/>; 0 where the calibrated cost already matches.</summary>
     double CpuExpertLayerSeconds { get; }
 
@@ -131,7 +131,7 @@ public interface IModelArchitecture
 /// <summary>What an architecture builds blocks from: the file and config, the CPU backend, and for GPU blocks the GPU
 /// backend and the GPU MoE state. <see cref="Store"/>: the host expert arena MoE blocks read their experts through
 /// (null = the mmap).</summary>
-public sealed class BlockBuild
+internal sealed class BlockBuild
 {
     public required GgufFile File { get; init; }
     public required ModelConfig Config { get; init; }
@@ -151,7 +151,7 @@ public sealed class BlockBuild
 /// <summary>A model's weight manifest, read from GGUF headers only: per layer and for the head, the weights the GPU
 /// build uploads in order (<see cref="LayerManifest"/>, <see cref="BlockManifest"/>), and the weights that stay in the
 /// mmap. The inventory's byte classes, the arena simulation and the GPU support check all read it.</summary>
-public sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockManifest Head,
+internal sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockManifest Head,
     IReadOnlyList<WeightSpec> Globals)
 {
     public static ModelManifest Read(GgufFile f, IModelArchitecture arch, ModelConfig c) => new(
@@ -238,7 +238,7 @@ public sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockMan
 }
 
 /// <summary>The supported architectures and the lookup from <c>general.architecture</c>.</summary>
-public static class ModelArchitectures
+internal static class ModelArchitectures
 {
     public static IReadOnlyList<IModelArchitecture> All { get; } =
         [new Qwen3Architecture(), new Qwen35Architecture(), new Qwen4Architecture(), new Qwen2Architecture(),

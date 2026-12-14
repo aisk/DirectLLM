@@ -1,7 +1,7 @@
 namespace DirectLLM.Runtime.PrefixCache;
 
 /// <summary>The thresholds of the prefix cache's decision (docs/design-prefix-cache.md 5.4).</summary>
-public sealed record PrefixCacheOptions
+internal sealed record PrefixCacheOptions
 {
     /// <summary>An entry is restored only when it keeps at least this many more tokens than the live state: what the
     /// upload has to beat.</summary>

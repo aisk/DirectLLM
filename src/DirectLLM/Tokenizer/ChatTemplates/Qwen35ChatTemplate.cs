@@ -8,7 +8,7 @@ namespace DirectLLM.Tokenizer;
 /// (<c>&lt;think&gt;\n</c>) with thinking on, an empty one without. Invalid conversations throw
 /// <see cref="ArgumentException"/> where the template raises (a system message after the first, an unknown role, no
 /// user query); an empty list renders only the generation prompt. Renders images.</summary>
-public sealed class Qwen35ChatTemplate : ChatTemplateBase
+internal sealed class Qwen35ChatTemplate : ChatTemplateBase
 {
     public static Qwen35ChatTemplate Instance { get; } = new();
 

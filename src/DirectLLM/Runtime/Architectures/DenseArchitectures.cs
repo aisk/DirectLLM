@@ -10,7 +10,7 @@ namespace DirectLLM.Runtime;
 /// the dense FFN, RMSNorm head), with the family's <see cref="AttentionStyle"/>: what Qwen2, Llama 3 and Granite differ
 /// in from Qwen3. Dense only; the prefill stream (<see cref="GpuLayerStream"/>) records Qwen3's prologue, so their CPU
 /// layers prefill on the CPU.</summary>
-public abstract class DenseArchitecture : QwenArchitecture
+internal abstract class DenseArchitecture : QwenArchitecture
 {
     /// <summary>The family's attention prologue, from the file and the common config.</summary>
     protected abstract AttentionStyle Style(GgufFile f, ModelConfig common);
@@ -61,7 +61,7 @@ public abstract class DenseArchitecture : QwenArchitecture
 }
 
 /// <summary>Qwen2 and Qwen2.5 (<c>qwen2</c>): Qwen3's dense graph with q/k/v biases and no QK norm.</summary>
-public sealed class Qwen2Architecture : DenseArchitecture
+internal sealed class Qwen2Architecture : DenseArchitecture
 {
     public override string Name => "Qwen2";
     public override IReadOnlyList<string> GgufNames { get; } = ["qwen2"];
@@ -78,7 +78,7 @@ public sealed class Qwen2Architecture : DenseArchitecture
 
 /// <summary>Llama 3.x (<c>llama</c>): no QK norm, interleaved RoPE with Llama 3's frequency factors, tied or separate
 /// output head.</summary>
-public sealed class LlamaArchitecture : DenseArchitecture
+internal sealed class LlamaArchitecture : DenseArchitecture
 {
     public override string Name => "Llama";
     public override IReadOnlyList<string> GgufNames { get; } = ["llama"];
@@ -95,7 +95,7 @@ public sealed class LlamaArchitecture : DenseArchitecture
 /// <summary>Granite (<c>granite</c>, IBM's dense Granite 4.x): Llama's graph with its own attention scale
 /// (<c>attention.scale</c>, folded into Q). The embedding, residual and logit multipliers of Granite 3.x are not
 /// supported; Granite 4.x sets them to 1.</summary>
-public sealed class GraniteArchitecture : DenseArchitecture
+internal sealed class GraniteArchitecture : DenseArchitecture
 {
     public override string Name => "Granite";
     public override IReadOnlyList<string> GgufNames { get; } = ["granite"];

@@ -94,7 +94,7 @@ public sealed partial class PlanViewModel : ObservableObject
     public bool HasNotes => Notes.Count > 0;
 
     /// <summary>Plans the model through <paramref name="host"/>; the dialog shows the result or the error.</summary>
-    public async Task LoadAsync(IEngineHost host, CancellationToken ct = default)
+    internal async Task LoadAsync(IEngineHost host, CancellationToken ct = default)
     {
         IsBusy = true;
         try

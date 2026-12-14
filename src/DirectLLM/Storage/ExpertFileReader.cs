@@ -6,12 +6,12 @@ namespace DirectLLM.Storage;
 
 /// <summary>Copy bytes [<see cref="Offset"/>, <see cref="Offset"/> + <see cref="Length"/>) of the reader's file
 /// <see cref="File"/> (a shard index of a split model; 0 otherwise) to <see cref="Destination"/>.</summary>
-public readonly record struct FileExtent(long Offset, long Length, nint Destination, int File = 0);
+internal readonly record struct FileExtent(long Offset, long Length, nint Destination, int File = 0);
 
 /// <summary>One read the reader issues: <see cref="Length"/> bytes at the sector-aligned <see cref="Offset"/> of file
 /// <see cref="File"/>, which cover the pieces <see cref="FirstPiece"/> .. + <see cref="PieceCount"/> of the plan
 /// (adjacent extents merged).</summary>
-public readonly record struct FileReadOp(long Offset, long Length, int FirstPiece, int PieceCount, int File = 0);
+internal readonly record struct FileReadOp(long Offset, long Length, int FirstPiece, int PieceCount, int File = 0);
 
 /// <summary>Reads byte ranges of a file (or of the shards of a split model: each extent names its file) into
 /// memory, several reads in flight, bypassing the OS page cache when it can
@@ -28,7 +28,7 @@ public readonly record struct FileReadOp(long Offset, long Length, int FirstPiec
 /// <see cref="Dispose"/> fails queued reads and waits for the ones in flight; reads that do not finish within
 /// <see cref="DisposeGrace"/> are cancelled (CancelIoEx), and lanes still stuck after that are abandoned: their
 /// groups fail and they never write to a destination again.</summary>
-public sealed unsafe class ExpertFileReader : IDisposable
+internal sealed unsafe class ExpertFileReader : IDisposable
 {
     /// <summary>Smallest alignment of offsets, lengths and buffers for unbuffered reads (covers 512-byte, 512e and
     /// 4K-native sectors; larger sectors raise it).</summary>
@@ -605,7 +605,7 @@ public sealed unsafe class ExpertFileReader : IDisposable
 }
 
 /// <summary>A set of reads submitted together; complete when every read finished or one failed.</summary>
-public sealed class ReadGroup
+internal sealed class ReadGroup
 {
     private readonly Action<ReadGroup>? _onComplete;
     private readonly object _sync = new();

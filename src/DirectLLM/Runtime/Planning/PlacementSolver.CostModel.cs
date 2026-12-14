@@ -4,7 +4,7 @@ using DirectLLM.Model;
 namespace DirectLLM.Runtime;
 
 /// <summary>The decode cost model of the solver: expert cache and host-tier hit rates and the per-token estimate.</summary>
-public static partial class PlacementSolver
+internal static partial class PlacementSolver
 {
     // The cost model's inputs come from HardwareInfo.Cost: measured by HardwareCalibration, or CostModel.Default
     // (the constants fitted on the dev machine, RX 6800 / Ryzen 7 5700X).

@@ -3,14 +3,14 @@ using DirectLLM.Gpu;
 
 namespace DirectLLM.Runtime.Memory;
 
-/// <summary>Reads the machine's memory signals: DXGI through <paramref name="device"/> (both segment groups), the
+/// <summary>Reads the machine's memory signals: DXGI through <c>device</c> (both segment groups), the
 /// PDH GPU memory counters of its adapter (adapter-wide and this process), D3DKMTQueryStatistics when its layout check
 /// passes, and RAM from kernel32. Without a device only RAM is read.
 ///
 /// DXGI, D3DKMT and RAM are read at each <see cref="Sample"/> (microseconds; any thread: DXGI is free-threaded and
 /// the probe does not touch the command list). PDH values come from a background collection once a second
 /// (<see cref="PdhGpuCounters"/>), so they lag by up to a second.</summary>
-public sealed class WindowsMemoryProbe : IMemoryProbe
+internal sealed class WindowsMemoryProbe : IMemoryProbe
 {
     private readonly GpuDevice? _device;
     private readonly PdhGpuCounters? _pdh;

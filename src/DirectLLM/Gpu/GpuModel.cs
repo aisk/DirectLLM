@@ -6,7 +6,7 @@ namespace DirectLLM.Gpu;
 /// <summary>GPU-specific checks of a model build (the build itself is <c>Runtime.ModelBuilder</c>, the support check
 /// before it reads the weight manifest, <c>ModelManifest.CheckGpu</c>): the warnings after the weights are
 /// uploaded.</summary>
-public static class GpuModel
+internal static class GpuModel
 {
     /// <summary>Checks after loading: the arena allocations <paramref name="made"/> against the manifest's requests
     /// <paramref name="planned"/>, the arena's <paramref name="reserved"/> bytes against the plan's simulation, and

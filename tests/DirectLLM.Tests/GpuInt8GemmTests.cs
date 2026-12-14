@@ -15,7 +15,7 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Gpu")]
 public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
 {
-    public static TheoryData<GgmlType> Types => new()
+    public static TheoryData<Enum> Types => new()
     {
         GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.IQ4_NL,
     };
@@ -66,8 +66,9 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
     /// <summary>Every tile and split-K factor on odd shapes, plain and accumulating, against the exact product.</summary>
     [SkippableTheory]
     [MemberData(nameof(Types))]
-    public void Int8GemmTilesMatchCpuOnGridActivations(GgmlType type)
+    public void Int8GemmTilesMatchCpuOnGridActivations(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         GpuDevice gpu = Require();
         using GpuBuffer scratch = gpu.CreateBuffer(8UL << 20, GpuBufferKind.Device, "gemm-scratch");
         using GpuBuffer quant = gpu.CreateBuffer(4UL << 20, GpuBufferKind.Device, "gemm-q8");
@@ -117,8 +118,9 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
     /// <summary>On random activations the int8 GEMM stays within int8 rounding of the fp32 dequant GEMM.</summary>
     [SkippableTheory]
     [MemberData(nameof(Types))]
-    public void Int8GemmIsCloseToFp32Gemm(GgmlType type)
+    public void Int8GemmIsCloseToFp32Gemm(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         GpuDevice gpu = Require();
         using GpuBuffer scratch = gpu.CreateBuffer(16UL << 20, GpuBufferKind.Device, "gemm-scratch");
         using GpuBuffer quant = gpu.CreateBuffer(4UL << 20, GpuBufferKind.Device, "gemm-q8");
@@ -202,7 +204,7 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.True(err < 2e-2, $"after Y over X: rms rel err {err} against the fp32 GEMM of the new X");
     }
 
-    public static TheoryData<GgmlType> ExpertTypes => new()
+    public static TheoryData<Enum> ExpertTypes => new()
     {
         GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.IQ4_NL,
     };
@@ -210,8 +212,9 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
     /// <summary>The grouped expert GEMM over a tile table, on grid activations, against the exact product.</summary>
     [SkippableTheory]
     [MemberData(nameof(ExpertTypes))]
-    public void Int8ExpertGemmMatchesReference(GgmlType type)
+    public void Int8ExpertGemmMatchesReference(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         GpuDevice gpu = Require();
         const int nIn = 512, nOut = 72, experts = 3, pairs = 6;
         var rng = new Random(51 + (int)type);

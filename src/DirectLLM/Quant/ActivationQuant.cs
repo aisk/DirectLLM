@@ -8,7 +8,7 @@ namespace DirectLLM.Quant;
 /// <summary>Quantization of fp32 activations for integer dot products, matching ggml-cpu:
 /// Q8_0 (fp16 scale, 32 per block) for Q8_0/Q4_0/Q5_0 weights and Q8_K (fp32 scale, 256 per block, 16 partial sums)
 /// for K-quant weights.</summary>
-public static unsafe class ActivationQuant
+internal static unsafe class ActivationQuant
 {
     public const int Q8_0BlockBytes = 34;
     public const int Q8_KBlockBytes = 292;

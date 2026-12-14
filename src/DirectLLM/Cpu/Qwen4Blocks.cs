@@ -10,7 +10,7 @@ namespace DirectLLM.Cpu;
 /// Qwen3.5 uses under its pre-norm: Gated DeltaNet with a sigmoid output gate, gated attention with QSA as its key
 /// selector, MoE with the shared expert. The head's mixer replaces output_norm
 /// (<see cref="CpuOutputHead.HyperConnection"/>).</summary>
-public static class Qwen4Blocks
+internal static class Qwen4Blocks
 {
     public static IAttentionBlock CreateAttention(CpuBackend backend, GgufFile f, int layer)
     {

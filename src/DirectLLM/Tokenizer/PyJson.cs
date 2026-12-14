@@ -8,7 +8,7 @@ namespace DirectLLM.Tokenizer;
 /// <summary>JSON text as the chat templates print it: Python's <c>json.dumps(x, ensure_ascii=False)</c> (the
 /// <c>tojson</c> filter of transformers and llama.cpp), with ", " and ": " separators, keys in their given order, and
 /// only quotes, backslashes and control characters escaped. Numbers keep their JSON text.</summary>
-public static class PyJson
+internal static class PyJson
 {
     public static string Dumps(JsonNode? node)
     {

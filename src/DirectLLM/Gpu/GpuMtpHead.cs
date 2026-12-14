@@ -20,7 +20,7 @@ namespace DirectLLM.Gpu;
 /// last layer and its head (a prompt chunk's MTP rows). The input projection eh_proj · [e; h_s] is split into its
 /// two column halves: W_h · hnorm(h) over the n x hc stream rows, plus W_e · enorm(e) over the embedding repeated per
 /// stream.</summary>
-public sealed unsafe class GpuMtpHead : IMtpHead
+internal sealed unsafe class GpuMtpHead : IMtpHead
 {
     /// <summary>Most rows per <see cref="Run"/>: a draft step needs at most <see cref="MtpHeads.DeferredRows"/> + 1;
     /// a prompt chunk's rows run in batches of this many.</summary>

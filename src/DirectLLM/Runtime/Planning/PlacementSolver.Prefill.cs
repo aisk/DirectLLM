@@ -4,7 +4,7 @@ using DirectLLM.Model;
 namespace DirectLLM.Runtime;
 
 /// <summary>The prefill estimate of a plan (docs/design-agent-context.md 3.4).</summary>
-public static partial class PlacementSolver
+internal static partial class PlacementSolver
 {
     /// <summary>Share of the calibrated GEMM rate the prefill attention reaches (Q.K and P.V over the cached keys):
     /// about 3.1 TFLOP/s beside a calibrated 8.9 on the RX 6800, fitted to the growth of Qwen3-8B's ctxbench segment

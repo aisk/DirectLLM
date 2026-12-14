@@ -5,7 +5,7 @@ using DirectLLM.Quant;
 namespace DirectLLM.Cpu;
 
 /// <summary>Qwen4 embedding: the token_embd row, copied into every hyper-connection stream.</summary>
-public sealed unsafe class CpuQwen4Embedding : IEmbedding
+internal sealed unsafe class CpuQwen4Embedding : IEmbedding
 {
     private readonly WeightRef _w;
     private readonly int _hc;

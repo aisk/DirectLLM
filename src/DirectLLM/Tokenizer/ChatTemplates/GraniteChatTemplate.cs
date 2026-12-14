@@ -8,7 +8,7 @@ namespace DirectLLM.Tokenizer;
 /// message) with the tools after it in Qwen3.5's format; assistant turns carry a think block
 /// (<c>&lt;think&gt;&lt;/think&gt;</c> when empty), truncated to the answer before the last user message; calls as
 /// Qwen3-Coder XML; the generation prompt opens a think block, or closes an empty one without thinking.</summary>
-public sealed class GraniteChatTemplate : ChatTemplateBase
+internal sealed class GraniteChatTemplate : ChatTemplateBase
 {
     public static GraniteChatTemplate Instance { get; } = new();
 

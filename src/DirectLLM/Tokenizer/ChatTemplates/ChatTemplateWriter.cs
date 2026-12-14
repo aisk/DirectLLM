@@ -4,7 +4,7 @@ namespace DirectLLM.Tokenizer;
 
 /// <summary>Collects a rendered prompt: template text is split at <see cref="ChatTemplate.Tags"/>, data is kept whole;
 /// adjacent text merges into one segment.</summary>
-public sealed class ChatTemplateWriter
+internal sealed class ChatTemplateWriter
 {
     private readonly List<ChatSegment> _segments = [];
     private readonly StringBuilder _text = new();

@@ -3,7 +3,7 @@ using System.Text;
 namespace DirectLLM.Gguf;
 
 // GgufFile: the header parser (one file's metadata and tensor table, read and validated against its length).
-public sealed unsafe partial class GgufFile
+internal sealed unsafe partial class GgufFile
 {
     /// <summary>One file's header: metadata and tensor table, validated against the file length.</summary>
     private sealed class Header

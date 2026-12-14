@@ -4,7 +4,7 @@ namespace DirectLLM.Runtime.Memory;
 
 /// <summary>A rebuild the engine should consider at its next turn boundary: to fewer GPU layers (pressure the expert
 /// cache could not absorb) or to more (memory came back).</summary>
-public sealed record RebuildRequest(bool More, string Reason);
+internal sealed record RebuildRequest(bool More, string Reason);
 
 /// <summary>Decides when the engine rebuilds its model with another number of GPU layers (docs/design-memory.md
 /// 5). Owned by the engine, so its state outlives the models it rebuilds; fed by the governor's
@@ -18,7 +18,7 @@ public sealed record RebuildRequest(bool More, string Reason);
 /// <see cref="MemoryPolicy.GrowSurvival"/>), at most every <see cref="MemoryPolicy.RebuildRetry"/>, while the model
 /// has CPU layers, nothing of ours is demoted and physically free VRAM is at least the dead band
 /// (<see cref="MemoryPolicy.RebuildMargin"/>).</summary>
-public sealed class LayerRebuildMonitor
+internal sealed class LayerRebuildMonitor
 {
     private readonly Func<long> _clock;
     private int _streak;

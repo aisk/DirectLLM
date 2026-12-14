@@ -34,7 +34,7 @@ public enum DiskKind
 
 /// <summary>What the recommendation is computed from: the steady hardware figures (<see cref="Recommender.Steady"/>),
 /// whether the cost model was calibrated on this machine, and the download volume.</summary>
-public sealed record MachineSurvey
+internal sealed record MachineSurvey
 {
     public required HardwareInfo Hardware { get; init; }
     public required bool Calibrated { get; init; }
@@ -97,7 +97,7 @@ public sealed record Estimate
     public required CatalogEntry Entry { get; init; }
 
     /// <summary>The plan the estimate comes from (null when planning failed: <see cref="Error"/>).</summary>
-    public PlacementPlan? Plan { get; init; }
+    internal PlacementPlan? Plan { get; init; }
 
     /// <summary>The cost model's decode estimate (tok/s), short context.</summary>
     public double TokensPerSecond { get; init; }
@@ -142,10 +142,10 @@ public sealed record Estimate
 
     /// <summary>The plan for code agents (<c>--context auto:64K</c>, what <c>dllm serve</c> loads); null when it
     /// cannot be planned.</summary>
-    public PlacementPlan? AgentPlan { get; init; }
+    internal PlacementPlan? AgentPlan { get; init; }
 
     /// <summary>How well the model serves code agents on this PC (<see cref="AgentPlan"/>); null without one.</summary>
-    public AgentFit? AgentFit => AgentPlan?.AgentFit;
+    internal AgentFit? AgentFit => AgentPlan?.AgentFit;
 
     /// <summary>"64K, est. 18 tok/s full" for the agent plan; empty without one.</summary>
     public string AgentText => AgentPlan is { } p
@@ -157,7 +157,7 @@ public sealed record Estimate
 public sealed record LocalEstimate
 {
     public required LocalModel Model { get; init; }
-    public PlacementPlan? Plan { get; init; }
+    internal PlacementPlan? Plan { get; init; }
     public double TokensPerSecond { get; init; }
     public double SpeculativeTokensPerSecond => Plan?.Speculation?.TokensPerSecond ?? 0;
     public FitKind Fit { get; init; }
@@ -222,7 +222,7 @@ public static class Recommender
     /// <summary>Figures that do not move with what else runs: the adapter's dedicated VRAM as the budget, nothing in
     /// use (the planner's margin still applies), and total RAM minus <see cref="RamReserve"/> as available. A
     /// recommendation should not change because a browser happens to be open.</summary>
-    public static HardwareInfo Steady(HardwareInfo live) => live with
+    internal static HardwareInfo Steady(HardwareInfo live) => live with
     {
         VramBudget = live.GpuAvailable ? live.DedicatedVram : 0,
         VramUsage = 0,
@@ -232,7 +232,7 @@ public static class Recommender
 
     /// <summary>The plan of <paramref name="entry"/> on <paramref name="hardware"/>: the engine's choice between the
     /// GPU and the CPU (a MoE model runs on the CPU when that is estimated faster), its decode estimate and fit.</summary>
-    public static Estimate Plan(CatalogEntry entry, HardwareInfo hardware)
+    internal static Estimate Plan(CatalogEntry entry, HardwareInfo hardware)
     {
         (PlacementPlan? plan, string? error) = PlanModel(entry.OpenHeader, hardware, ContextSize.Auto);
         if (plan is null)
@@ -244,7 +244,7 @@ public static class Recommender
     }
 
     /// <summary>The plan of a model on this PC that is not in the catalog, from its own header.</summary>
-    public static LocalEstimate Plan(LocalModel model, HardwareInfo hardware)
+    internal static LocalEstimate Plan(LocalModel model, HardwareInfo hardware)
     {
         (PlacementPlan? plan, string? error) = PlanModel(() => GgufFile.Open(model.Path), hardware, ContextSize.Auto);
         return plan is null
@@ -283,7 +283,7 @@ public static class Recommender
         _ => "CPU",
     };
 
-    public static FitKind FitOf(PlacementPlan p)
+    internal static FitKind FitOf(PlacementPlan p)
     {
         if (p.GpuLayers == 0)
         {
@@ -304,7 +304,7 @@ public static class Recommender
     /// same model that qualifies for the same pick) the installed entry is picked over one still to download.
     /// <paramref name="untracked"/> are models on this PC outside the catalog: planned and listed, never picked.
     /// <paramref name="plan"/> replaces the planner (tests).</summary>
-    public static Recommendation Recommend(IReadOnlyList<CatalogEntry> catalog, MachineSurvey survey,
+    internal static Recommendation Recommend(IReadOnlyList<CatalogEntry> catalog, MachineSurvey survey,
         Func<CatalogEntry, bool>? installed = null, Func<CatalogEntry, HardwareInfo, Estimate>? plan = null,
         IReadOnlyList<LocalModel>? untracked = null)
     {

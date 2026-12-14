@@ -9,7 +9,7 @@ namespace DirectLLM.Runtime;
 /// f32 scale, f32 min_log_prob, u16 q[n_vocab] where log_prob = min_log_prob + scale*q (q = 0 means "at or below min").
 /// The records stay in the file and are read one position at a time (0.5 MB each at a 248K vocabulary, 760 MB for
 /// one 3072-token chunk).</summary>
-public sealed class LlamaLogitsFile
+internal sealed class LlamaLogitsFile
 {
     public int NCtx { get; }
     public int NVocab { get; }
@@ -136,7 +136,7 @@ public sealed class LlamaLogitsFile
     }
 }
 
-public sealed record ParityReport(int Positions, double MaxAbsLogProbError, double MeanAbsLogProbError, double Top1Agreement,
+internal sealed record ParityReport(int Positions, double MaxAbsLogProbError, double MeanAbsLogProbError, double Top1Agreement,
     double MeanKl, double MedianKl, double MaxKl)
 {
     public override string ToString() =>
@@ -144,7 +144,7 @@ public sealed record ParityReport(int Positions, double MaxAbsLogProbError, doub
         $"top-1 agreement {Top1Agreement:P2}, KL mean {MeanKl:E3} median {MedianKl:E3} max {MaxKl:E3}";
 }
 
-public static class LogitsParity
+internal static class LogitsParity
 {
     /// <summary>Most bytes of logits one evaluation call of <see cref="Compare"/> returns.</summary>
     public const long LogitsBudget = 512L << 20;

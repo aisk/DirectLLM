@@ -10,7 +10,7 @@ namespace DirectLLM.Runtime.Constraints;
 ///
 /// The constraint applies only while <see cref="Active"/>: the generation turns it off inside a think block, so the
 /// reasoning is free and only the answer follows the grammar.</summary>
-public sealed class TokenConstraint
+internal sealed class TokenConstraint
 {
     private const int MaskCacheSize = 128;
 

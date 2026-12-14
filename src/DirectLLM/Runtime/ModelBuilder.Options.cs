@@ -6,7 +6,7 @@ using DirectLLM.Model;
 namespace DirectLLM.Runtime;
 
 // ModelBuilder: the options of one build and the backend they resolve to.
-public static partial class ModelBuilder
+internal static partial class ModelBuilder
 {
     /// <summary>Options of one build, resolved from <see cref="EngineOptions"/> (<see cref="From"/>).</summary>
     internal sealed record Options

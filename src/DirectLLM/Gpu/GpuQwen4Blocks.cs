@@ -9,7 +9,7 @@ namespace DirectLLM.Gpu;
 /// the hyper-connection wrapper (<see cref="GpuHyperConnectionBlock"/>) around the body Qwen3.5 uses under its
 /// pre-norm: Gated DeltaNet with a sigmoid gate, gated attention with QSA as its key selector, MoE with the shared
 /// expert.</summary>
-public static class GpuQwen4Blocks
+internal static class GpuQwen4Blocks
 {
     /// <param name="pool">The CPU pool the n-gram embedding gathers its table rows on.</param>
     public static IAttentionBlock CreateAttention(GpuBackend backend, GgufFile f, int layer, CpuThreadPool pool)

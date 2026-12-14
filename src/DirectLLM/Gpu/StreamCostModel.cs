@@ -14,7 +14,7 @@ namespace DirectLLM.Gpu;
 /// </list>
 /// FLOPs per token are the layer's matmuls plus its attention over pos0 + n/2 keys. A batch streams when the GPU time
 /// times <see cref="Margin"/> is below the CPU time.</summary>
-public sealed record StreamCostModel
+internal sealed record StreamCostModel
 {
     /// <summary>Host -> VRAM rate of the staging path (bytes/s).</summary>
     public required double UploadBandwidth { get; init; }

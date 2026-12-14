@@ -65,7 +65,7 @@ public sealed record DirectLlmServerOptions
     /// <summary>Sampling defaults (dllm serve's flags), field by field. Each request starts from the model's preset for
     /// its thinking mode (text completions: thinking off), these fields replace the preset's, and the request's own
     /// fields replace both.</summary>
-    public SamplingOverrides Sampling { get; init; } = new();
+    internal SamplingOverrides Sampling { get; init; } = new();
 
     /// <summary><see cref="ReasoningEffort"/> and <see cref="Sampling"/> as the chat pipeline's defaults.</summary>
     internal ChatDefaults ChatDefaults => new() { ReasoningEffort = ReasoningEffort, Sampling = Sampling };
