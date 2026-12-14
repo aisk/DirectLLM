@@ -7,7 +7,9 @@
   <ItemGroup>
     <PackageReference Include="Vortice.Direct3D12" Version="$(VorticeVersion)" />
     <PackageReference Include="Vortice.DXGI" Version="$(VorticeVersion)" />
-    <PackageReference Include="Vortice.DirectML" Version="$(VorticeVersion)" />
+    <!-- Its build files copy its own DirectML.dll and DirectML.Debug.dll to the output; the engine ships the
+         Microsoft.AI.DirectML one (below) only. -->
+    <PackageReference Include="Vortice.DirectML" Version="$(VorticeVersion)" ExcludeAssets="build;buildMultiTargeting" />
     <PackageReference Include="Vortice.Dxc" Version="$(VorticeVersion)" />
     <!-- Only DirectML.dll is taken from it (below); its build files would copy nothing for AnyCPU anyway. -->
     <PackageReference Include="Microsoft.AI.DirectML" Version="$(DirectMLVersion)" IncludeAssets="none" PrivateAssets="all" GeneratePathProperty="true" />

@@ -17,7 +17,7 @@ are not listed.
 | [Markdig](https://github.com/xoofx/markdig) | 1.6.0 | app | BSD-2-Clause, [text below](#bsd-2-clause-markdig) |
 | [H.NotifyIcon](https://github.com/HavenDV/H.NotifyIcon), H.GeneratedIcons.System.Drawing | 2.4.1 | app | MIT, [text below](#mit-license) |
 | [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet) | 8.4.2 | app | MIT, [text below](#mit-license) |
-| [Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows) (Vortice.Direct3D12, .DXGI, .DirectX, .Dxc, .DirectML), packed from upstream `0d16289` into `packages/` | 3.8.4-dllm.0d16289 | app, dllm, server | MIT, [text below](#mit-license) |
+| [Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows) (Vortice.Direct3D12, .DXGI, .DirectX, .Dxc, .DirectML) | 3.9.0 | app, dllm, server | MIT, [text below](#mit-license) |
 | [Vortice.Mathematics](https://github.com/amerkoleci/Vortice.Mathematics) | 2.1.0 | app, dllm, server | MIT, [text below](#mit-license) |
 | [SharpGen.Runtime, SharpGen.Runtime.COM](https://github.com/SharpGenTools/SharpGenTools) | 2.4.2-beta | app, dllm, server | MIT, [text below](#mit-license) |
 | [System.CommandLine](https://github.com/dotnet/command-line-api) | 3.0.0 | dllm | MIT, [text below](#mit-license) |
