@@ -1,6 +1,6 @@
 # DirectLLM
 
-[![CI](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml)
+[![CI](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml) [![NuGet: dllm](https://img.shields.io/nuget/v/dllm?label=dllm)](https://www.nuget.org/packages/dllm) [![NuGet: DirectLLM](https://img.shields.io/nuget/v/DirectLLM?label=DirectLLM)](https://www.nuget.org/packages/DirectLLM)
 
 English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
@@ -89,20 +89,19 @@ More setups, the exact conditions and llama.cpp numbers for comparison are in [`
 
 ## Quick start
 
-You need the .NET 10 SDK. The other dependencies come from NuGet when you build.
+Install the command-line tool from NuGet (Windows 10/11 x64, with the .NET 10 runtime):
 
 ```
-dotnet build -c Release
-set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
+dotnet tool install -g dllm
 
-%DLLM% recommend                                            # which catalog models suit this PC, with estimated speed
-%DLLM% pull qwen3-30b-a3b-q4_k_m                            # download one (resumable, SHA-256 checked)
-%DLLM% run  -m qwen3-30b-a3b-q4_k_m                         # run it by catalog id, repository or file path
-%DLLM% pull unsloth/Qwen3.5-9B-GGUF:Q8_0                    # any supported GGUF repository on Hugging Face
-%DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
-%DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
-%DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
-%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 3556       # OpenAI and Anthropic API server
+dllm recommend                                            # which catalog models suit this PC, with estimated speed
+dllm pull qwen3-30b-a3b-q4_k_m                            # download one (resumable, SHA-256 checked)
+dllm run  -m qwen3-30b-a3b-q4_k_m                         # run it by catalog id, repository or file path
+dllm pull unsloth/Qwen3.5-9B-GGUF:Q8_0                    # any supported GGUF repository on Hugging Face
+dllm plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
+dllm run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
+dllm run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
+dllm serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 3556       # OpenAI and Anthropic API server
 ```
 
 `dllm recommend` picks two models for this PC: the most capable one that still runs at 5 tok/s or more, and the best experience, at 25 tok/s or more without reading the disk while it writes. `dllm pull` saves models under `%USERPROFILE%\DirectLLM\models` (`--models-dir` for another folder; Ctrl+C pauses and the same command resumes), where `-m` finds them. Split GGUFs (`-00001-of-00003.gguf`) load from any shard.
@@ -114,7 +113,7 @@ client = OpenAI(base_url="http://127.0.0.1:3556/v1", api_key="none")
 print(client.chat.completions.create(model="x", messages=[{"role": "user", "content": "hi"}]).choices[0].message.content)
 ```
 
-And from .NET:
+And from .NET, with the [`DirectLLM`](https://www.nuget.org/packages/DirectLLM) package (`dotnet add package DirectLLM`):
 ```csharp
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
@@ -122,12 +121,14 @@ using DirectLLM.Tokenizer;
 using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { Context = 8192 });
 using var session = engine.CreateSession();
 ChatMessage[] messages = [ChatMessage.User("Hello")];
-await foreach (var piece in session.GenerateAsync(session.BuildChatPrompt(messages, ReasoningEffort.Off), SamplingOptions.Qwen3NoThinking,
+await foreach (var piece in session.GenerateAsync(session.BuildChatPrompt(messages, ReasoningEffort.Off), engine.DefaultSampling(thinking: false),
                    new GenerationOptions { RenderSpecial = false }))
     Console.Write(piece.Text);
 ```
 
-The Windows app builds with the rest; `dotnet run --project src/DirectLLM.App -c Release` starts it. Without a model it shows the recommended models for this PC and downloads one.
+`EngineOptions` also takes an `ILogger` (`Logger`; nothing is logged without one), the folder of the prefix cache on disk (`PrefixCacheDirectory`; no disk cache without one) and the folder of the shader and calibration caches (`CacheDirectory`).
+
+To build from source you need the .NET 10 SDK: `dotnet build -c Release` puts `dllm.exe` in `src\DirectLLM.Cli\bin\Release\net10.0`. The Windows app builds with the rest; `dotnet run --project src/DirectLLM.App -c Release` starts it. Without a model it shows the recommended models for this PC and downloads one.
 
 ## Documentation
 

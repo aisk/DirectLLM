@@ -1,6 +1,6 @@
 # DirectLLM
 
-[![CI](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml)
+[![CI](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/aisk/DirectLLM/actions/workflows/ci.yml) [![NuGet: dllm](https://img.shields.io/nuget/v/dllm?label=dllm)](https://www.nuget.org/packages/dllm) [![NuGet: DirectLLM](https://img.shields.io/nuget/v/DirectLLM?label=DirectLLM)](https://www.nuget.org/packages/DirectLLM)
 
 [English](README.md) | 简体中文 | [日本語](README.ja.md)
 
@@ -89,20 +89,19 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 
 ## 快速上手
 
-需要 .NET 10 SDK。其他依赖在构建时从 NuGet 获取。
+从 NuGet 安装命令行工具（Windows 10/11 x64，需要 .NET 10 运行时）：
 
 ```
-dotnet build -c Release
-set DLLM=src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe
+dotnet tool install -g dllm
 
-%DLLM% recommend                                            # which catalog models suit this PC, with estimated speed
-%DLLM% pull qwen3-30b-a3b-q4_k_m                            # download one (resumable, SHA-256 checked)
-%DLLM% run  -m qwen3-30b-a3b-q4_k_m                         # run it by catalog id, repository or file path
-%DLLM% pull unsloth/Qwen3.5-9B-GGUF:Q8_0                    # any supported GGUF repository on Hugging Face
-%DLLM% plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
-%DLLM% run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
-%DLLM% run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
-%DLLM% serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 3556       # OpenAI and Anthropic API server
+dllm recommend                                            # which catalog models suit this PC, with estimated speed
+dllm pull qwen3-30b-a3b-q4_k_m                            # download one (resumable, SHA-256 checked)
+dllm run  -m qwen3-30b-a3b-q4_k_m                         # run it by catalog id, repository or file path
+dllm pull unsloth/Qwen3.5-9B-GGUF:Q8_0                    # any supported GGUF repository on Hugging Face
+dllm plan -m Qwen4-35B-A3B-Q4_K_M.gguf                    # where each part will live, and the estimated speed
+dllm run  -m Qwen4-35B-A3B-Q4_K_M.gguf                    # interactive chat (/help lists its commands)
+dllm run  -m Qwen3-8B-Q4_K_M.gguf -p "Hello" --reasoning-effort off   # one prompt
+dllm serve -m Qwen3-30B-A3B-Q4_K_M.gguf --port 3556       # OpenAI and Anthropic API server
 ```
 
 `dllm recommend` 会按这台电脑的配置给出两个推荐：一个是能力最强、仍能跑到 5 tok/s 以上的模型；另一个是体验最好、能到 25 tok/s 以上且生成时不读硬盘的模型。`dllm pull` 默认把模型存到 `%USERPROFILE%\DirectLLM\models`（用 `--models-dir` 换目录）；按 Ctrl+C 可以暂停，再运行同一条命令就能断点续传。之后 `-m` 直接写模型目录里的 id 或仓库名即可。分卷 GGUF（`-00001-of-00003.gguf`）指定其中任意一卷都能加载。
@@ -114,7 +113,7 @@ client = OpenAI(base_url="http://127.0.0.1:3556/v1", api_key="none")
 print(client.chat.completions.create(model="x", messages=[{"role": "user", "content": "hi"}]).choices[0].message.content)
 ```
 
-在 .NET 中使用：
+在 .NET 中使用 [`DirectLLM`](https://www.nuget.org/packages/DirectLLM) 包（`dotnet add package DirectLLM`）：
 ```csharp
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
@@ -122,12 +121,14 @@ using DirectLLM.Tokenizer;
 using var engine = Engine.Load(@"Qwen3-8B-Q4_K_M.gguf", new EngineOptions { Context = 8192 });
 using var session = engine.CreateSession();
 ChatMessage[] messages = [ChatMessage.User("Hello")];
-await foreach (var piece in session.GenerateAsync(session.BuildChatPrompt(messages, ReasoningEffort.Off), SamplingOptions.Qwen3NoThinking,
+await foreach (var piece in session.GenerateAsync(session.BuildChatPrompt(messages, ReasoningEffort.Off), engine.DefaultSampling(thinking: false),
                    new GenerationOptions { RenderSpecial = false }))
     Console.Write(piece.Text);
 ```
 
-Windows 应用会随其他项目一起构建，用 `dotnet run --project src/DirectLLM.App -c Release` 启动。还没有模型时，它会列出适合这台电脑的推荐模型并帮你下载。
+`EngineOptions` 还可以传入 `ILogger`（`Logger`，不传则不输出日志）、磁盘前缀缓存的目录（`PrefixCacheDirectory`，不传则不启用磁盘缓存），以及着色器和校准缓存的目录（`CacheDirectory`）。
+
+从源码构建需要 .NET 10 SDK：`dotnet build -c Release` 会把 `dllm.exe` 生成到 `src\DirectLLM.Cli\bin\Release\net10.0`。Windows 应用会随其他项目一起构建，用 `dotnet run --project src/DirectLLM.App -c Release` 启动。还没有模型时，它会列出适合这台电脑的推荐模型并帮你下载。
 
 ## 文档
 
