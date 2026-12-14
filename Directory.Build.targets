@@ -25,7 +25,7 @@
     <_Notice Include="$(_NoticePackages)microsoft.web.webview2\1.0.3719.77\NOTICE.txt" Link="licenses\WebView2-NOTICE.txt" />
   </ItemGroup>
   <ItemGroup Condition="'$(ShipNotices)' == 'true'">
-    <Content Include="@(_Notice)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <Content Include="@(_Notice)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" Pack="false" />
   </ItemGroup>
 
   <Target Name="CheckNotices" BeforeTargets="Build" Condition="'$(ShipNotices)' == 'true'">

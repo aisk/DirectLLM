@@ -14,6 +14,14 @@ dotnet test -c Release
 ```
 The CLI ends up at `src\DirectLLM.Cli\bin\Release\net10.0\dllm.exe`.
 
+**dotnet tool.** The CLI packs as the .NET tool `dllm` (`PackAsTool` in `src/DirectLLM.Cli/DirectLLM.Cli.csproj`), a RID-specific tool for `win-x64` only, since the engine's `DirectML.dll` is x64:
+```
+dotnet pack src\DirectLLM.Cli -c Release -o artifacts                        # 0.1.0-dev
+dotnet pack src\DirectLLM.Cli -c Release -o artifacts -p:VersionSuffix=      # 0.1.0
+dotnet tool install -g dllm --add-source artifacts --prerelease               # try it before pushing
+```
+That gives two packages, both to push: `dllm.<version>.nupkg` (about 40 KB, names the runtime packages) and `dllm.win-x64.<version>.nupkg` (about 20 MB: the framework-dependent build with `DirectML.dll`, `dxcompiler.dll`, `dxil.dll`, `LICENSE`, `THIRD-PARTY-NOTICES.md` and `licenses\`). It needs the .NET 10 runtime and installs as a `dllm.cmd` shim. The package's readme is `src/DirectLLM.Cli/README.md`, its icon the app's 256 px logo. The notice files are `Pack="false"` (`Directory.Build.targets`), so they ship in the tool folder only, not as content files.
+
 Warnings fail the build (`TreatWarningsAsErrors` in `Directory.Build.props`, for this repository's projects only; NuGet audit advisories stay warnings). `.editorconfig` holds the formatting conventions.
 
 **Version.** `Directory.Build.props` holds the one version: `VersionPrefix` (`0.1.0`) and `VersionSuffix` (`dev`; a release build passes `-p:VersionSuffix=`), so every assembly is `0.1.0-dev`. `DirectLLM.BuildInfo.Version` reads it (without the `+commit` build metadata the SDK appends); `dllm --version` prints it with the commit, the server's `/health` has it as `version`, the app shows it at the bottom of Settings, the Hugging Face requests send it as `User-Agent: DirectLLM/<version>`, the catalog hides entries whose `minAppVersion` is newer than its numeric part, and `tools\pack-msix.ps1` writes `<VersionPrefix>.0` into the MSIX manifest.

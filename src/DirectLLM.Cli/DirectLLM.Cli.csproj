@@ -20,6 +20,25 @@
     <ShipNotices>true</ShipNotices>
   </PropertyGroup>
 
+  <!-- dotnet tool package: dotnet pack gives dllm.<version>.nupkg, which only names its runtime, and
+       dllm.win-x64.<version>.nupkg with the framework-dependent build (DirectML.dll is x64 only). -->
+  <PropertyGroup>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>dllm</ToolCommandName>
+    <PackageId>dllm</PackageId>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <Description>DirectLLM's command-line tool: runs GGUF models (Qwen3, Qwen3.5, Qwen4, Llama 3, Granite) on any Direct3D 12 GPU, the CPU or both, chats, downloads models and serves the OpenAI and Anthropic APIs. Windows 10/11 x64.</Description>
+    <PackageTags>llm;gguf;inference;directx;d3d12;directml;qwen;llama;openai;anthropic</PackageTags>
+    <PackageProjectUrl>https://github.com/aisk/DirectLLM</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="..\DirectLLM.App\Assets\Square44x44Logo.targetsize-256.png" Pack="true" PackagePath="icon.png" Visible="false" />
+  </ItemGroup>
+
   <!-- The commit this binary is built from, for dllm dev env (hardware reports). Without git it stays empty. -->
   <Target Name="EmbedSourceCommits" BeforeTargets="GetAssemblyAttributes">
     <Exec Command="git rev-parse --short=12 HEAD" WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true"
