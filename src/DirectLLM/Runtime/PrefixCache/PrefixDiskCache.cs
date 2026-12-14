@@ -23,11 +23,26 @@ internal static class PrefixDiskCache
     /// <summary>The default folder: <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c>.</summary>
     public static string DefaultDirectory => DiskPrefixStore.DefaultDirectory;
 
-    /// <summary><paramref name="directory"/>, else <c>DIRECTLLM_PREFIX_CACHE_DIR</c>, else the default folder.</summary>
-    public static string Resolve(string? directory) => Path.GetFullPath(
-        !string.IsNullOrWhiteSpace(directory) ? directory
-        : Environment.GetEnvironmentVariable(DiskPrefixStore.DirectoryVariable) is { Length: > 0 } env ? env
-        : DefaultDirectory);
+    /// <summary>The folder a host gives the engine (<see cref="EngineOptions.PrefixCacheDirectory"/>):
+    /// <paramref name="directory"/>, else <c>DIRECTLLM_PREFIX_CACHE_DIR</c>, else the default folder
+    /// (<paramref name="isDefault"/>: the engine leaves it off on a hard disk or a removable or network volume).</summary>
+    public static string Choose(string? directory, out bool isDefault)
+    {
+        isDefault = false;
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            return directory.Trim();
+        }
+        if (Environment.GetEnvironmentVariable(DiskPrefixStore.DirectoryVariable) is { Length: > 0 } env)
+        {
+            return env;
+        }
+        isDefault = true;
+        return DefaultDirectory;
+    }
+
+    /// <summary>The full path of the folder <see cref="Choose"/> picks for <paramref name="directory"/>.</summary>
+    public static string Resolve(string? directory) => Path.GetFullPath(Choose(directory, out _));
 
     /// <summary>What the folder holds, per model (nothing is changed: invalid files are listed as they are).</summary>
     public static PrefixDiskFolder Stat(string? directory)

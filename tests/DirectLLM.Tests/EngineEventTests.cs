@@ -1,4 +1,5 @@
 using DirectLLM.Runtime;
+using Microsoft.Extensions.Logging;
 
 namespace DirectLLM.Tests;
 
@@ -32,5 +33,35 @@ public class EngineEventTests
         Assert.Equal(["warning: memory: low"], lines);
         Assert.Equal([new EngineEvent(EngineLogLevel.Warning, "memory", "low")], events);
         Assert.Null(new EngineOptions().LogSink);
+    }
+    [Fact]
+    public void LoggerGetsTheLevelAndTheSourceAsTheEventName()
+    {
+        var logger = new ListLogger();
+        Action<string> sink = new EngineOptions { Logger = logger }.LogSink!;
+        sink("warning: memory: low");
+        sink("error: the device is gone");
+        sink("loaded");
+        Assert.Equal([(LogLevel.Warning, "memory", "low"), (LogLevel.Error, "engine", "the device is gone"),
+            (LogLevel.Information, "engine", "loaded")], logger.Entries);
+    }
+
+    [Fact]
+    public void CacheDirectoryHoldsTheShaderAndCalibrationCaches()
+    {
+        var options = new EngineOptions { CacheDirectory = @"D:\cache" };
+        Assert.Equal(@"D:\cache\shaders", options.ShaderCacheDirectory);
+        Assert.Equal(@"D:\cache\calibration", options.CalibrationDirectory);
+        Assert.Null(new EngineOptions().CalibrationDirectory);
+        Assert.EndsWith(@"DirectLLM\shaders", new EngineOptions().ShaderCacheDirectory);
+    }
+
+    private sealed class ListLogger : ILogger
+    {
+        public List<(LogLevel, string?, string)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Entries.Add((logLevel, eventId.Name, formatter(state, exception)));
     }
 }

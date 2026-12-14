@@ -56,9 +56,12 @@ internal static class PlanCommand
     /// folder, drive kind and its measured read rate.</summary>
     internal static string DiskLine(EngineOptions options)
     {
-        bool explicitDir = options.PrefixCacheDirectory is not null ||
-                           !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DIRECTLLM_PREFIX_CACHE_DIR"));
-        string folder = Runtime.PrefixCache.PrefixDiskCache.Resolve(options.PrefixCacheDirectory);
+        if (options.PrefixCacheDirectory is null)
+        {
+            return "Prefix cache on disk: off";
+        }
+        bool explicitDir = !options.PrefixCacheDefaultFolder;
+        string folder = Path.GetFullPath(options.PrefixCacheDirectory);
         bool? hdd = Runtime.PrefixCache.PrefixDiskCache.IsHardDisk(folder);
         string drive = hdd switch { true => "hard disk", false => "SSD", _ => "unknown drive" };
         double? rate = HardwareCalibration.TryLoadSsd(CostModel.VolumeOf(folder))?.Sequential;

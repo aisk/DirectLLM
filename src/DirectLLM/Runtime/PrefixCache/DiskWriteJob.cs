@@ -5,6 +5,10 @@ namespace DirectLLM.Runtime.PrefixCache;
 /// <summary>The disk tier's thresholds (docs/design-prefix-cache-tiers.md 7, 8). Tests lower them.</summary>
 internal sealed record DiskTierOptions
 {
+    /// <summary>Where the volume's read rate is cached (<see cref="HardwareCalibration"/>); null: the process
+    /// default.</summary>
+    public string? CalibrationDirectory { get; init; }
+
     /// <summary>Shorter prefixes are not written.</summary>
     public int MinDiskTokens { get; init; } = 2048;
 

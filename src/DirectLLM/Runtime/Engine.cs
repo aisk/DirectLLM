@@ -5,6 +5,7 @@ using DirectLLM.Model;
 using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Storage;
 using DirectLLM.Tokenizer;
+using Microsoft.Extensions.Logging;
 
 namespace DirectLLM.Runtime;
 
@@ -65,15 +66,33 @@ public sealed record EngineOptions
 
     /// <summary>Disk for the prefix cache (docs/design-prefix-cache-tiers.md): long prefixes (an agent's system prompt
     /// and tools, conversations that were returned to) are kept in <see cref="PrefixCacheDirectory"/> across restarts
-    /// and restored instead of read again. Null = auto (min(16 GiB, 10% of the volume's free space), off below 2 GiB
-    /// and off when the default folder is on a hard disk), 0 = off, else the most bytes the folder holds for every
-    /// model together. Needs the RAM tier (<see cref="PrefixCacheBytes"/> not 0).</summary>
+    /// and restored instead of read again. Null = auto (min(16 GiB, 10% of the volume's free space), off below
+    /// 2 GiB), 0 = off, else the most bytes the folder holds for every model together. Needs the RAM tier
+    /// (<see cref="PrefixCacheBytes"/> not 0) and <see cref="PrefixCacheDirectory"/>.</summary>
     public long? PrefixCacheDiskBytes { get; init; }
 
-    /// <summary>The disk tier's folder; null: <c>DIRECTLLM_PREFIX_CACHE_DIR</c>, else
-    /// <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c>. A folder set here or by the variable is used on any drive (the
-    /// cost model guards each restore); the default one is not used on a hard disk.</summary>
+    /// <summary>The disk tier's folder, on any drive (the cost model guards each restore); null leaves the disk tier
+    /// off. Several engines and processes may share one folder.</summary>
     public string? PrefixCacheDirectory { get; init; }
+
+    /// <summary><see cref="PrefixCacheDirectory"/> is the host's default folder rather than one the user chose: the
+    /// disk tier stays off when it is on a hard disk or a removable or network volume.</summary>
+    internal bool PrefixCacheDefaultFolder { get; init; }
+
+    /// <summary>The folder of the engine's small caches: compiled shaders (<c>shaders</c>) and the hardware
+    /// calibration the planner reads (<c>calibration</c>). Null: <c>%LOCALAPPDATA%\DirectLLM</c>.</summary>
+    public string? CacheDirectory { get; init; }
+
+    /// <summary>Where the GPU device caches compiled shaders (<see cref="CacheDirectory"/>\shaders).</summary>
+    internal string ShaderCacheDirectory => Path.Combine(CacheRoot, "shaders");
+
+    /// <summary>Where the planner reads, and the disk tier writes, the hardware calibration
+    /// (<see cref="CacheDirectory"/>\calibration); null when <see cref="CacheDirectory"/> is not set, so the process's
+    /// <see cref="HardwareCalibration.Directory"/> applies.</summary>
+    internal string? CalibrationDirectory => CacheDirectory is { } c ? Path.Combine(c, "calibration") : null;
+
+    private string CacheRoot => CacheDirectory ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM");
 
     /// <summary>What the disk tier keeps: system prompts and tools only, or conversations too (the default).</summary>
     public PrefixCache.PrefixDiskScope PrefixCacheDiskScope { get; init; } = PrefixCache.PrefixDiskScope.Conversations;
@@ -82,20 +101,36 @@ public sealed record EngineOptions
     /// creation) instead of failing every call; see <see cref="Engine.RecoverDevice"/>.</summary>
     public bool AutoRecoverDevice { get; init; } = true;
 
-    /// <summary>Receives the log lines (warnings such as a chat template that does not look like ChatML, memory and
-    /// vision lines) as text. Without it and <see cref="Events"/> the lines go to stderr.</summary>
-    public Action<string>? Log { get; init; }
+    /// <summary>Receives the engine's log: the plan and load (information), warnings such as a chat template that does
+    /// not look like ChatML, memory and vision lines. The event id's name is the part of the engine that wrote the
+    /// entry (<c>engine</c>, <c>memory</c>, <c>prefix-cache</c>, ...). Null logs nothing.</summary>
+    public ILogger? Logger { get; init; }
+
+    /// <summary>Receives the log lines as text (<c>"[warning: |error: ][source: ]message"</c>), for this repository's
+    /// hosts.</summary>
+    internal Action<string>? Log { get; init; }
 
     /// <summary>Receives the same lines as <see cref="Log"/>, typed (<see cref="EngineEvent.Parse"/>).</summary>
     internal Action<EngineEvent>? Events { get; init; }
 
-    /// <summary><see cref="Log"/> and <see cref="Events"/> as one sink, or null when neither is set.</summary>
+    /// <summary><see cref="Logger"/>, <see cref="Log"/> and <see cref="Events"/> as one sink, or null when none is
+    /// set.</summary>
     internal Action<string>? LogSink
     {
         get
         {
             Action<string>? log = Log;
             Action<EngineEvent>? events = Events;
+            if (Logger is { } logger)
+            {
+                Action<EngineEvent> toLogger = e => logger.Log(e.Level switch
+                {
+                    EngineLogLevel.Warning => LogLevel.Warning,
+                    EngineLogLevel.Error => LogLevel.Error,
+                    _ => LogLevel.Information,
+                }, new EventId(0, e.Source), e.Message, null, static (m, _) => m);
+                events = events is null ? toLogger : events + toLogger;
+            }
             return events is null ? log
                 : log is null ? line => events(EngineEvent.Parse(line))
                 : line =>
@@ -252,7 +287,7 @@ public sealed partial class Engine : IDisposable
     {
         ct.ThrowIfCancellationRequested();
         Options = options;
-        Action<string> log = options.LogSink ?? (s => Console.Error.WriteLine(s));
+        Action<string> log = options.LogSink ?? (_ => { });
         File = OpenModel(path);
         LoadStep step = LoadStep.Config;
         try
@@ -418,8 +453,10 @@ public sealed partial class Engine : IDisposable
         {
             return;
         }
-        string? dir = options.PrefixCacheDirectory ??
-                      (Environment.GetEnvironmentVariable(DiskPrefixStore.DirectoryVariable) is { Length: > 0 } env ? env : null);
+        if (options.PrefixCacheDirectory is not { } dir)
+        {
+            return;
+        }
         SnapshotIdentity identity;
         try
         {
@@ -430,8 +467,9 @@ public sealed partial class Engine : IDisposable
             LogWarning($"prefix-cache: the disk cache is off: the model's content fingerprint failed ({e.Message})");
             return;
         }
-        DiskStore = DiskPrefixStore.Open(dir, options.PrefixCacheDiskBytes, identity, new DiskTierOptions(), Log, LogWarning,
-            modelFile: System.IO.Path.GetFileName(File.Path));
+        DiskStore = DiskPrefixStore.Open(dir, options.PrefixCacheDiskBytes, identity,
+            new DiskTierOptions { CalibrationDirectory = options.CalibrationDirectory }, Log, LogWarning,
+            modelFile: System.IO.Path.GetFileName(File.Path), defaultFolder: options.PrefixCacheDefaultFolder);
         if (DiskStore is not { } disk)
         {
             return;

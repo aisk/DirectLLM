@@ -140,11 +140,20 @@ internal static partial class ModelBuilder
         /// that ran out of video memory gives it up first (<see cref="BackOff"/>).</summary>
         public bool GpuMtp { get; init; } = true;
 
+        /// <summary>Where the device caches compiled shaders (<see cref="EngineOptions.CacheDirectory"/>); null: the
+        /// default folder.</summary>
+        public string? ShaderCacheDirectory { get; init; }
+
+        /// <summary>Where the plan reads the hardware calibration (<see cref="EngineOptions.CacheDirectory"/>); null:
+        /// <see cref="HardwareCalibration.Directory"/>.</summary>
+        public string? CalibrationDirectory { get; init; }
+
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
         /// runs) unless DirectML attention is off, with descriptors for its binding sets.</summary>
         public GpuDeviceOptions DeviceOptions(ModelConfig config) => new()
         {
             AdapterIndex = AdapterIndex,
+            ShaderCacheDirectory = ShaderCacheDirectory,
             FramesInFlight = Tuning.GpuFrames,
             FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
             EnableDirectML = Tuning.DmlAttention != DmlAttentionMode.Off,
@@ -243,6 +252,8 @@ internal static partial class ModelBuilder
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
             Log = log,
             Speculative = options.Speculative,
+            ShaderCacheDirectory = options.ShaderCacheDirectory,
+            CalibrationDirectory = options.CalibrationDirectory,
         };
     }
 

@@ -103,13 +103,13 @@ internal sealed class DiskPrefixStore : IDisposable
     /// folder on a hard disk or a removable or network volume; an automatic budget under 2 GiB; a folder that cannot be
     /// created. The salt is read now; the index is loaded in the background.</summary>
     public static DiskPrefixStore? Open(string? directory, long? budget, SnapshotIdentity identity, DiskTierOptions options,
-        Action<string> log, Action<string> warn, bool background = true, string? modelFile = null)
+        Action<string> log, Action<string> warn, bool background = true, string? modelFile = null, bool defaultFolder = false)
     {
         if (budget == 0)
         {
             return null;
         }
-        bool explicitDir = directory is not null;
+        bool explicitDir = directory is not null && !defaultFolder;
         string root;
         try
         {
@@ -162,7 +162,7 @@ internal sealed class DiskPrefixStore : IDisposable
             return null;
         }
         var store = new DiskPrefixStore(root, identity.Key, salt, resolved, explicitDir, options, log, warn);
-        store.ReadBytesPerSecond = HardwareCalibration.TryLoadSsd(CostModel.VolumeOf(root))?.Sequential;
+        store.ReadBytesPerSecond = HardwareCalibration.TryLoadSsd(CostModel.VolumeOf(root), options.CalibrationDirectory)?.Sequential;
         if (background)
         {
             Task.Run(store.Load);
@@ -1550,7 +1550,7 @@ internal sealed class DiskPrefixStore : IDisposable
         {
             try
             {
-                double rate = Measure(Root);
+                double rate = Measure(Root, calibrationDirectory: Options.CalibrationDirectory);
                 if (rate > 0 && ReadBytesPerSecond is null)
                 {
                     ReadBytesPerSecond = rate;
@@ -1565,10 +1565,10 @@ internal sealed class DiskPrefixStore : IDisposable
     /// <summary>The sequential read rate of the volume holding <paramref name="root"/>: the per-volume calibration when
     /// cached, else <see cref="HardwareCalibration.MeasureSsd"/> on the largest data file of 64 MiB or more, else on a 256 MiB
     /// scratch file written there and deleted. Cached per volume.</summary>
-    public static double Measure(string root, bool useCache = true)
+    public static double Measure(string root, bool useCache = true, string? calibrationDirectory = null)
     {
         string volume = CostModel.VolumeOf(root);
-        if (useCache && HardwareCalibration.TryLoadSsd(volume) is { } cached)
+        if (useCache && HardwareCalibration.TryLoadSsd(volume, calibrationDirectory) is { } cached)
         {
             return cached.Sequential;
         }
@@ -1587,7 +1587,7 @@ internal sealed class DiskPrefixStore : IDisposable
             if (double.IsFinite(seq) && seq > 1e6 && unbuffered)
             {
                 HardwareCalibration.SaveSsd(new SsdCalibration(volume, CostModel.VolumeRoot(root), seq,
-                    double.IsFinite(rnd) ? rnd : seq, unbuffered, DateTime.UtcNow));
+                    double.IsFinite(rnd) ? rnd : seq, unbuffered, DateTime.UtcNow), calibrationDirectory);
             }
             return seq;
         }

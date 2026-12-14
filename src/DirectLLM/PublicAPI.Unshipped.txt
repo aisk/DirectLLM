@@ -1,1 +1,7 @@
 #nullable enable
+DirectLLM.Runtime.EngineOptions.CacheDirectory.get -> string?
+DirectLLM.Runtime.EngineOptions.CacheDirectory.init -> void
+DirectLLM.Runtime.EngineOptions.Logger.get -> Microsoft.Extensions.Logging.ILogger?
+DirectLLM.Runtime.EngineOptions.Logger.init -> void
+*REMOVED*DirectLLM.Runtime.EngineOptions.Log.get -> System.Action<string!>?
+*REMOVED*DirectLLM.Runtime.EngineOptions.Log.init -> void
