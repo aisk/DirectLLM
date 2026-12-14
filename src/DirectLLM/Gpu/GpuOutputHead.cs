@@ -6,7 +6,7 @@ namespace DirectLLM.Gpu;
 /// <summary>How the output head normalizes the rows it projects: the final RMSNorm (<see cref="GpuRmsHeadNorm"/>,
 /// Qwen3/3.5) or Qwen4's final hyper-connection mixer (<see cref="GpuHcHeadNorm"/>). The head's wrapper, as a block's
 /// is <see cref="GpuPreNormBlock"/> or <see cref="GpuHyperConnectionBlock"/>.</summary>
-public interface IGpuHeadNorm
+internal interface IGpuHeadNorm
 {
     /// <summary>Normalizes <paramref name="count"/> consecutive rows of <paramref name="hidden"/> from
     /// <paramref name="row"/> on into rows [<paramref name="dst"/>, dst + count) of the pass.</summary>
@@ -18,7 +18,7 @@ public interface IGpuHeadNorm
 }
 
 /// <summary>output_norm: RMSNorm of each row straight into the head's input.</summary>
-public sealed class GpuRmsHeadNorm : IGpuHeadNorm
+internal sealed class GpuRmsHeadNorm : IGpuHeadNorm
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _norm;
@@ -44,7 +44,7 @@ public sealed class GpuRmsHeadNorm : IGpuHeadNorm
 
 /// <summary>Qwen4's output_hc_ mixer (no inject): the rows' streams are normalized into the backend's HcXn, then
 /// mixed into the head's input. <paramref name="prefix"/>: output_hc_, or the MTP head's blk.N.nextn.hc_head_.</summary>
-public sealed class GpuHcHeadNorm(GpuBackend backend, GgufFile f, string prefix = "output_hc_") : IGpuHeadNorm
+internal sealed class GpuHcHeadNorm(GpuBackend backend, GgufFile f, string prefix = "output_hc_") : IGpuHeadNorm
 {
     private readonly GpuHcMixer _mix = new(backend, f, prefix, inject: false);
 
@@ -57,7 +57,7 @@ public sealed class GpuHcHeadNorm(GpuBackend backend, GgufFile f, string prefix 
 /// <summary>The output head on the GPU: the head norm (<see cref="IGpuHeadNorm"/>) and the output projection, only for
 /// the requested rows (the last token during prefill), in passes of <see cref="RowsPerPass"/>. Uses token_embd when
 /// output.weight is absent (tied). Waits for the logits.</summary>
-public sealed unsafe class GpuOutputHead : IOutputHead
+internal sealed unsafe class GpuOutputHead : IOutputHead
 {
     /// <summary>Rows normalized and projected per pass (the planner sizes the head's buffers with it).</summary>
     public const int RowsPerPass = 32;

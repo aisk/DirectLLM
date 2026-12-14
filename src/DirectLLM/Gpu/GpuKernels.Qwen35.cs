@@ -2,7 +2,7 @@ namespace DirectLLM.Gpu;
 
 // GpuKernels: Qwen3.5 (qwen35) kernels: the Gated DeltaNet layer (conv, prologue, delta rule, gated norm) and the
 // gated full-attention prologue and output gate.
-public sealed partial class GpuKernels
+internal sealed partial class GpuKernels
 {
     /// <summary>Threads per state column of the recurrent delta-rule kernel (gdn_recurrent.hlsl LANES).</summary>
     public int GdnLanes { get; set; } = 4;

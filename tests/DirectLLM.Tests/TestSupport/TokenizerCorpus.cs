@@ -4,7 +4,7 @@ using DirectLLM.Tokenizer;
 namespace DirectLLM.TestSupport;
 
 /// <summary>The tokenizer corpora of Data/gen_tokenizer_data.py: texts and the ids llama-tokenize gave them.</summary>
-public static class TokenizerCorpus
+internal static class TokenizerCorpus
 {
     public sealed record Case(string Text, int[] Ids);
 

@@ -13,7 +13,7 @@ namespace DirectLLM.Gpu;
 /// <see cref="GpuHyperConnectionAttention"/> with QSA as its key selector (<see cref="GpuQsaIndexer"/>): the same
 /// projections and gate, the indexer's keys stored next to K/V, and past the dense range each token attends only to the
 /// cells it selected (attn.hlsl SPARSE).</summary>
-public sealed class GpuGatedAttention : IGpuAttentionBody
+internal sealed class GpuGatedAttention : IGpuAttentionBody
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _qkNorm;
@@ -28,7 +28,7 @@ public sealed class GpuGatedAttention : IGpuAttentionBody
     public int Layer { get; }
 
     /// <summary>Uploads the projections, then creates the key selector (<paramref name="qsa"/>; null: dense
-    /// attention over a <see cref="GpuKvLayer"/>), in the order of <see cref="ArenaRequests"/>.</summary>
+    /// attention over a <see cref="GpuKvLayer"/>), in the order of <c>ArenaRequests</c>.</summary>
     public GpuGatedAttention(GpuBackend backend, GgufFile f, int layer, Func<GpuQsaIndexer>? qsa = null)
     {
         _b = backend;

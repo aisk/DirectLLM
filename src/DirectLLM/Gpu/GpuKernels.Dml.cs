@@ -1,7 +1,7 @@
 namespace DirectLLM.Gpu;
 
 // GpuKernels: the DirectML prefill attention path (DmlAttention) next to the own attention kernel.
-public sealed partial class GpuKernels
+internal sealed partial class GpuKernels
 {
     /// <summary>Prefill attention batches that <see cref="Gpu.DmlAttention.Applies"/> to go through DirectML
     /// MultiheadAttention instead of the own split-K kernel (null = own kernel only). Set by the model builder when

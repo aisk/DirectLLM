@@ -8,7 +8,7 @@ namespace DirectLLM.Gpu;
 /// buffer shows too), once per round in one submission, and the median of the rounds is kept: another process's GPU
 /// work can stretch a dispatch, and a timestamp region can come out short (docs/decisions.md, "Timing"). The windows
 /// move each round, so the 128 MiB last-level cache of the RX 6800 does not serve a repeat.</summary>
-public sealed class ResidencyProbe : IDisposable
+internal sealed class ResidencyProbe : IDisposable
 {
     /// <summary>Bytes read per window; two windows per range.</summary>
     public const ulong WindowBytes = 16UL << 20;

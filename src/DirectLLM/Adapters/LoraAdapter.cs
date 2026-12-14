@@ -12,7 +12,7 @@ public sealed record LoraSpec(string Path, float Scale = 1f)
     /// <summary>Parses <c>FILE</c> or <c>FILE:SCALE</c>. The scale is after the last colon, so a Windows path with a
     /// drive letter works (<c>D:\a.gguf:1.8</c>); a last part that is not a number is part of the path when
     /// <paramref name="scaled"/> is false, and an error when it is true.</summary>
-    public static LoraSpec Parse(string text, bool scaled)
+    internal static LoraSpec Parse(string text, bool scaled)
     {
         string s = text.Trim();
         if (s.Length == 0)
@@ -39,7 +39,7 @@ public sealed record LoraSpec(string Path, float Scale = 1f)
 }
 
 /// <summary>Why an adapter cannot be applied (<see cref="LoraAdapterException.Reason"/>).</summary>
-public enum LoraAdapterError
+internal enum LoraAdapterError
 {
     /// <summary>The file does not exist or is not a GGUF file the reader accepts.</summary>
     File,
@@ -67,7 +67,7 @@ public enum LoraAdapterError
 /// <summary>A LoRA adapter that cannot be applied to the model being loaded: <see cref="Reason"/> says why, the
 /// message names the file and, for a tensor, the tensor. <see cref="Runtime.Engine.Load"/> throws it before any
 /// weight is uploaded.</summary>
-public sealed class LoraAdapterException(LoraAdapterError reason, string path, string message, Exception? inner = null)
+internal sealed class LoraAdapterException(LoraAdapterError reason, string path, string message, Exception? inner = null)
     : Exception($"LoRA adapter {System.IO.Path.GetFileName(path)}: {message}", inner)
 {
     public LoraAdapterError Reason { get; } = reason;
@@ -86,7 +86,7 @@ public sealed class LoraAdapterException(LoraAdapterError reason, string path, s
 /// ne = {rank, n_vocab}) and B [n_embd][rank] (lora_b, ne = {rank, n_embd}); row t of the lookup gains
 /// Scale · B · A[t].</item>
 /// </list></summary>
-public sealed unsafe class LoraTensor : IDisposable
+internal sealed unsafe class LoraTensor : IDisposable
 {
     private float* _a, _b;
 
@@ -153,7 +153,7 @@ public sealed unsafe class LoraTensor : IDisposable
 /// user_scale · alpha / rank, rank = lora_b's ne[0]; tensors <c>NAME.lora_a</c> / <c>NAME.lora_b</c> pair up by
 /// NAME, which must be a model tensor of matching shape; <c>*_norm.weight</c> tensors are skipped and any other name is
 /// an error.</summary>
-public sealed class LoraAdapter : IDisposable
+internal sealed class LoraAdapter : IDisposable
 {
     /// <summary>Largest rank the GPU kernels take (lora.hlsl keeps a partial sum per rank and wave).</summary>
     public const int MaxGpuRank = 256;
@@ -379,7 +379,7 @@ public sealed class LoraAdapter : IDisposable
 /// <summary>The adapters a model is loaded with, in the order they were given (several adapters on one tensor add
 /// their terms in that order, as llama.cpp adds them). <see cref="Find"/> gives a tensor's pairs. Owned by the
 /// engine; the CPU and GPU backends read it.</summary>
-public sealed class LoraSet : IDisposable
+internal sealed class LoraSet : IDisposable
 {
     private readonly Dictionary<string, LoraTensor[]> _byTarget = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LoraTensor[]> _matmul = new(StringComparer.Ordinal);
@@ -478,7 +478,7 @@ public sealed class LoraSet : IDisposable
 /// <summary>The adapters' pairs of one layer's routed experts (gate, up and down stacks; each may be empty): every
 /// (token, expert) pair gains scale · B_e (A_e x) on the matrices they target, before SwiGLU (gate, up) and before the
 /// weighted combine (down), as llama.cpp's build_lora_mm_id adds them.</summary>
-public sealed record LoraExperts(LoraTensor[] Gate, LoraTensor[] Up, LoraTensor[] Down)
+internal sealed record LoraExperts(LoraTensor[] Gate, LoraTensor[] Up, LoraTensor[] Down)
 {
     /// <summary>Whether gate or up have pairs (they change the SwiGLU input).</summary>
     public bool GateUp => Gate.Length > 0 || Up.Length > 0;

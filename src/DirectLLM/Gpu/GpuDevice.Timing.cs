@@ -3,10 +3,10 @@ using Vortice.Direct3D12;
 namespace DirectLLM.Gpu;
 
 /// <summary>GPU time of one region of a submission.</summary>
-public readonly record struct GpuTiming(string Name, double Milliseconds);
+internal readonly record struct GpuTiming(string Name, double Milliseconds);
 
 // GpuDevice: Timestamp regions and their collection per submission.
-public sealed unsafe partial class GpuDevice
+internal sealed unsafe partial class GpuDevice
 {
     // Timestamps: one query range and readback range per frame.
     private readonly ID3D12QueryHeap _queryHeap;

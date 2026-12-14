@@ -11,13 +11,13 @@ public sealed partial class Engine
     /// <summary>The memory signals and what the memory governor did (<see cref="Memory.MemoryGovernor"/>), with a
     /// fresh sample; null when the model has no governor, the engine is disposed or faulted. Does not wait for the
     /// gate (the server's /health reads it while a request runs).</summary>
-    public Memory.MemoryStatus? MemoryStatus => _disposed || _fault is not null ? null : Model.Memory?.Status();
+    internal Memory.MemoryStatus? MemoryStatus => _disposed || _fault is not null ? null : Model.Memory?.Status();
 
     /// <summary>Raised for each action of the memory governor (<see cref="Memory.MemoryEvent"/>: pages dropped or
     /// added, arena slots released under RAM pressure, warnings), on the thread that runs the forward pass while it
     /// holds the gate; a handler must not block or call into the engine. Survives device-loss rebuilds. The last
     /// events are also in <see cref="MemoryStatus"/>.</summary>
-    public event Action<Memory.MemoryEvent>? MemoryEvent;
+    internal event Action<Memory.MemoryEvent>? MemoryEvent;
 
     private void WatchMemory()
     {
@@ -210,7 +210,7 @@ public sealed partial class Engine
     internal Memory.LayerRebuildMonitor? LayerRebuild => _rebuild;
 
     /// <summary>Rebuilds of the model with another number of GPU layers under memory pressure or after it.</summary>
-    public int LayerRebuilds => (_rebuild?.Fewer ?? 0) + (_rebuild?.More ?? 0);
+    internal int LayerRebuilds => (_rebuild?.Fewer ?? 0) + (_rebuild?.More ?? 0);
 
     /// <summary>The decode speed of a finished reply: the layer rebuild's guard.</summary>
     internal void RecordDecode(GenerationStats stats)
@@ -368,7 +368,7 @@ public sealed partial class Engine
     /// on the GPU afterwards. Does nothing (returns the current state) if the device is not lost, unless
     /// <paramref name="force"/> or the engine is faulted (<see cref="IsFaulted"/>: this tries to build a model
     /// again). Throws <see cref="EngineFaultedException"/> when no build succeeds.</summary>
-    public bool RecoverDevice(bool force = false)
+    internal bool RecoverDevice(bool force = false)
     {
         using (Gate.Enter())
         {

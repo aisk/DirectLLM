@@ -26,8 +26,9 @@ public class SyntheticModelTests(ITestOutputHelper output)
     [InlineData("qwen3-grouped", "Qwen3", ChatTemplateKind.Qwen3)]
     [InlineData("qwen3moe", "Qwen3", ChatTemplateKind.Qwen3)]
     [InlineData("qwen35moe", "Qwen3.5", ChatTemplateKind.Qwen35)]
-    public void ResolvesTheFamily(string model, string family, ChatTemplateKind kind)
+    public void ResolvesTheFamily(string model, string family, Enum kindArg)
     {
+        ChatTemplateKind kind = (ChatTemplateKind)kindArg;
         using GgufFile f = GgufFile.Open(SyntheticModels.All[model]());
         (IModelArchitecture arch, ModelConfig c) = ModelArchitectures.Resolve(f);
         Assert.Equal(family, arch.Name);

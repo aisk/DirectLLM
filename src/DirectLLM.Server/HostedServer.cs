@@ -7,7 +7,7 @@ namespace DirectLLM.Server;
 /// <summary>The app's HTTP server (docs/design-app.md 6.4): the OpenAI-compatible endpoint over
 /// <see cref="EngineHost"/>, sharing its queue with the chat window, bound to 127.0.0.1. It listens before any model
 /// is loaded; the first request that needs the model loads it. Start and stop do not touch the engine.</summary>
-public sealed class HostedServer(EngineHost host, IRequestObserver? observer = null) : IServerControl, IAsyncDisposable
+internal sealed class HostedServer(EngineHost host, IRequestObserver? observer = null) : IServerControl, IAsyncDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private DirectLlmServer? _server;

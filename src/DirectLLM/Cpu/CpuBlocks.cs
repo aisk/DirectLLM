@@ -102,7 +102,7 @@ internal static unsafe class CpuBlockUtil
 /// <summary>x += Wo · attention(rope(qk_norm(Wq,Wk,Wv · rms(x)))) on the CPU, with the layer's KV cache in host memory.
 /// The config's <see cref="AttentionStyle"/> picks the variant: QK norm or none, projection biases, NEOX or
 /// interleaved RoPE, a query scale.</summary>
-public sealed unsafe class CpuAttnBlock : IAttentionBlock
+internal sealed unsafe class CpuAttnBlock : IAttentionBlock
 {
     private readonly CpuBackend _b;
     private readonly WeightRef _wq, _wk, _wv, _wo;
@@ -245,7 +245,7 @@ public sealed unsafe class CpuAttnBlock : IAttentionBlock
 }
 
 /// <summary>x += W_down · (silu(W_gate · h) * (W_up · h)), h = rms(x) on the CPU.</summary>
-public sealed unsafe class CpuFfnBlock : IBlockExecutor
+internal sealed unsafe class CpuFfnBlock : IBlockExecutor
 {
     private readonly CpuBackend _b;
     private readonly WeightRef _gate, _up, _down;
@@ -325,7 +325,7 @@ public sealed unsafe class CpuFfnBlock : IBlockExecutor
 }
 
 /// <summary>Embedding lookup from the memory-mapped token_embd (dequantizes one row per token).</summary>
-public sealed unsafe class CpuEmbedding : IEmbedding
+internal sealed unsafe class CpuEmbedding : IEmbedding
 {
     private readonly WeightRef _w;
     private readonly Adapters.LoraTensor[] _lora;

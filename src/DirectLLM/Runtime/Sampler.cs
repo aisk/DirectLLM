@@ -61,7 +61,7 @@ public sealed record SamplingOptions
 /// <summary>Sampling fields set by the user (CLI flags, <c>dllm serve</c> defaults); null fields keep the value of the
 /// preset they are applied to (<see cref="Apply"/>), so a preset chosen later (e.g. per request by thinking mode) still
 /// supplies the rest.</summary>
-public sealed record SamplingOverrides
+internal sealed record SamplingOverrides
 {
     public float? Temperature { get; init; }
     public int? TopK { get; init; }
@@ -88,7 +88,7 @@ public sealed record SamplingOverrides
 
 /// <summary>Token sampler in llama.cpp's order: penalties, top-k, top-p, min-p, temperature, then a random draw
 /// (or argmax when the temperature is &lt;= 0).</summary>
-public sealed class Sampler
+internal sealed class Sampler
 {
     private readonly SamplingOptions _o;
     private readonly Random _rng;

@@ -1,7 +1,7 @@
 namespace DirectLLM.Runtime;
 
 /// <summary>A placement plan with the inputs it is solved from (see <see cref="Engine.Plan"/>).</summary>
-public sealed class PlanReport
+internal sealed class PlanReport
 {
     internal PlanReport(ModelInventory inventory, HardwareInfo hardware, PlanOptions options)
     {

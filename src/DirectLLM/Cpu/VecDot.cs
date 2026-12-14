@@ -9,7 +9,7 @@ namespace DirectLLM.Cpu;
 /// <summary>Dot products of one weight row with one (quantized) activation row.
 /// AVX2 paths port ggml-cpu/arch/x86/quants.c; every type keeps a scalar fallback.
 /// <c>nb</c> counts weight blocks.</summary>
-public static unsafe partial class VecDot
+internal static unsafe partial class VecDot
 {
     public static bool UseAvx2 { get; set; } = Avx2.IsSupported && Fma.IsSupported;
 

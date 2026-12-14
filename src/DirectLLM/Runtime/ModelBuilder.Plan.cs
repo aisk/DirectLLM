@@ -6,7 +6,7 @@ using DirectLLM.Model;
 namespace DirectLLM.Runtime;
 
 // ModelBuilder: planning (the one path loading and dllm plan share) and the speculation choices it plans for.
-public static partial class ModelBuilder
+internal static partial class ModelBuilder
 {
     /// <summary>Probes and plans without loading weights, the way a build with these options would: on the GPU (a
     /// device of the configured adapter, after the VRAM hog) when <paramref name="gpu"/>, else the CPU-only plan. The

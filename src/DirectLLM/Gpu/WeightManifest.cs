@@ -5,7 +5,7 @@ using DirectLLM.Runtime;
 namespace DirectLLM.Gpu;
 
 /// <summary>What a weight is for: the planner's byte classes.</summary>
-public enum WeightRole
+internal enum WeightRole
 {
     /// <summary>A token mixer's weights (attention, Gated DeltaNet, QSA indexer, the layer's n-gram embedding) and
     /// its norm or mixer.</summary>
@@ -32,7 +32,7 @@ public enum WeightRole
 }
 
 /// <summary>How a GPU part stores a weight: its type requirements and its weight-arena bytes.</summary>
-public enum WeightForm
+internal enum WeightForm
 {
     /// <summary>A matrix for the GPU matmul kernels (F32, F16, BF16, Q8_0, the K-quants, the low-bit types); its row
     /// length a multiple of the type's block (<see cref="GpuWeight.Upload"/>).</summary>
@@ -56,7 +56,7 @@ public enum WeightForm
 /// <summary>One weight of a manifest: one arena allocation of a GPU part (one tensor, or <see cref="WeightForm.Vectors"/>
 /// packed), or a tensor that stays out of the arena. <see cref="ArenaBytes"/> is the raw request
 /// (<see cref="GpuArena.Simulate"/>), 0 outside the arena.</summary>
-public sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Tensors, int Length, ulong ArenaBytes)
+internal sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Tensors, int Length, ulong ArenaBytes)
 {
     /// <summary>Whether it is uploaded to the weight arena (when its layer runs on the GPU).</summary>
     public bool InArena => Form is WeightForm.Matrix or WeightForm.Vectors or WeightForm.WidenedF32;
@@ -125,7 +125,7 @@ public sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Tenso
 /// the dependent kernels it dispatches per decoded token (the planner's launch cost), and the checks of its shapes
 /// against the GPU kernels, which throw <see cref="NotSupportedException"/>. The routed experts of a MoE block count
 /// their kernels by expert mode (<see cref="GpuMoeBody.DecodeKernels"/>), not here.</summary>
-public sealed record BlockManifest(IReadOnlyList<WeightSpec> Weights, int DecodeKernels, IReadOnlyList<Action> ShapeChecks)
+internal sealed record BlockManifest(IReadOnlyList<WeightSpec> Weights, int DecodeKernels, IReadOnlyList<Action> ShapeChecks)
 {
     public static BlockManifest Empty { get; } = new([], 0, []);
 
@@ -174,7 +174,7 @@ public sealed record BlockManifest(IReadOnlyList<WeightSpec> Weights, int Decode
 /// <summary>One layer of the manifest: its attention (token mixer) block and its FFN block, the VRAM of one session's
 /// state at a context (KV cache, recurrent state with checkpoints, indexer keys), and the prefill stream's buffer for
 /// the layer (0: it cannot be streamed).</summary>
-public sealed record LayerManifest(int Layer, BlockManifest Attention, BlockManifest Ffn, Func<int, ulong> SessionBytes,
+internal sealed record LayerManifest(int Layer, BlockManifest Attention, BlockManifest Ffn, Func<int, ulong> SessionBytes,
     ulong StreamBytes = 0)
 {
     public IEnumerable<WeightSpec> Weights => Attention.Weights.Concat(Ffn.Weights);
@@ -188,7 +188,7 @@ public sealed record LayerManifest(int Layer, BlockManifest Attention, BlockMani
 /// <summary>What the GPU draft head (<see cref="GpuMtpHead"/>) takes: the MTP layer's blocks and session state
 /// (<see cref="Layer"/>), the head's own weights (<see cref="Head"/>, uploaded after the layer's), and its routed
 /// experts, resident in a buffer of their own (<see cref="ExpertBytes"/>; 0 for a dense layer).</summary>
-public sealed record MtpManifest(LayerManifest Layer, BlockManifest Head, ulong ExpertBytes, string? ExpertProblem)
+internal sealed record MtpManifest(LayerManifest Layer, BlockManifest Head, ulong ExpertBytes, string? ExpertProblem)
 {
     public static MtpManifest Of(GgufFile f, ModelConfig c, LayerManifest layer, BlockManifest head)
     {

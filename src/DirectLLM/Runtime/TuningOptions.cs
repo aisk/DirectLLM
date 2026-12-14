@@ -6,12 +6,12 @@ using DirectLLM.Storage;
 namespace DirectLLM.Runtime;
 
 /// <summary>Whether prefill attention over long contexts runs through DirectML (<see cref="DmlAttention"/>).</summary>
-public enum DmlAttentionMode
+internal enum DmlAttentionMode
 {
     /// <summary>For attention shapes the own grouped kernel (attn_group.hlsl) does not cover, when the device supports
     /// it and the plan has VRAM to spare for its temporary (weights first). Where the grouped kernel runs it prefills
     /// as fast or faster on the RX 6800 (RDNA2) at 2K-32K keys, so DirectML's reservation would only cost expert
-    /// slots (<see cref="Planning.HardwareInfo.DmlAttentionBeatsGroupedKernel"/>).</summary>
+    /// slots (<c>DmlAttentionBeatsGroupedKernel</c>).</summary>
     Auto,
 
     /// <summary>Whenever the device supports it; its VRAM is reserved like weights (may cost GPU layers).</summary>
@@ -24,7 +24,7 @@ public enum DmlAttentionMode
 /// <summary>Mechanism overrides: what the planner and the defaults decide unless a value here forces it. Users reach
 /// them through the debug keys (<c>--debug key=value</c>, <c>DLLM_DEBUG</c>); the goal options (context, device,
 /// limits) live on <see cref="EngineOptions"/>. Null and zero members leave the decision to the planner.</summary>
-public sealed record TuningOptions
+internal sealed record TuningOptions
 {
     /// <summary>Layers placed on the GPU, counted from the first (null = all that fit). The output head runs on the
     /// GPU only when every layer does. 0 runs everything on the CPU.</summary>
@@ -160,7 +160,7 @@ public sealed record TuningOptions
 }
 
 /// <summary>What <see cref="TuningOptions.Profile"/> times.</summary>
-public enum ProfileMode
+internal enum ProfileMode
 {
     Off,
 
@@ -172,7 +172,7 @@ public enum ProfileMode
 }
 
 /// <summary>Whether prefill batches of a partial offload's CPU layers stream those layers' weights to the GPU.</summary>
-public enum PrefillStreamMode
+internal enum PrefillStreamMode
 {
     /// <summary>Dense models with CPU layers, discrete GPUs: VRAM for the largest part of a layer and a KV buffer is
     /// reserved when it fits next to the layers, or when it costs GPU layers but the cost model says a typical turn

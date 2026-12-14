@@ -24,8 +24,10 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(ExpertMode.Cache, ExpertMissPolicy.Upload, 16)]
     [InlineData(ExpertMode.Cache, ExpertMissPolicy.Cpu, 3)] // fewer slots than GPU layers: no per-layer partitions
     [InlineData(ExpertMode.Cpu, ExpertMissPolicy.Upload, 0)]
-    public void MoeBlockMatchesCpu(ExpertMode mode, ExpertMissPolicy policy, int slots)
+    public void MoeBlockMatchesCpu(Enum modeArg, Enum policyArg, int slots)
     {
+        ExpertMode mode = (ExpertMode)modeArg;
+        ExpertMissPolicy policy = (ExpertMissPolicy)policyArg;
         GpuDevice device = fixture.Require();
         using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
@@ -137,8 +139,9 @@ public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output)
     [SkippableTheory]
     [InlineData(ExpertMode.Cpu, 0)]
     [InlineData(ExpertMode.Cache, 64)]
-    public void Qwen35MoeBlockMatchesCpuAndWarmsOnlyInDecode(ExpertMode mode, int slots)
+    public void Qwen35MoeBlockMatchesCpuAndWarmsOnlyInDecode(Enum modeArg, int slots)
     {
+        ExpertMode mode = (ExpertMode)modeArg;
         GpuDevice device = fixture.Require();
         using GgufFile f = GgufFile.Open(SyntheticModels.Qwen35Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);
@@ -258,8 +261,9 @@ public class GpuMoeParityTests(GpuFixture gpu, ITestOutputHelper output)
     [InlineData(null, 0, -1)]
     [InlineData(ExpertMode.Cache, 200, -1)]
     [InlineData(ExpertMode.Resident, 0, 20)]
-    public void Qwen3_30B_A3B_TeacherForcedLogits(ExpertMode? mode, int maxSlots, int gpuLayers)
+    public void Qwen3_30B_A3B_TeacherForcedLogits(Enum? modeArg, int maxSlots, int gpuLayers)
     {
+        ExpertMode? mode = (ExpertMode?)modeArg;
         Slow.Require();
         gpu.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen3_30B_A3B, 256, 1, ComputeDevice.Gpu, gpuLayers,

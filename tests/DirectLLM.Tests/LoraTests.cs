@@ -202,7 +202,7 @@ public class LoraTests(ITestOutputHelper output)
     [InlineData("")]
     public void RejectsBadScaledSpecs(string text) => Assert.Throws<ArgumentException>(() => LoraSpec.Parse(text, scaled: true));
 
-    public static TheoryData<string, LoraAdapterError> Rejections => new()
+    public static TheoryData<string, Enum> Rejections => new()
     {
         { "architecture", LoraAdapterError.Architecture },
         { "missing-target", LoraAdapterError.MissingTarget },
@@ -216,8 +216,9 @@ public class LoraTests(ITestOutputHelper output)
 
     [Theory]
     [MemberData(nameof(Rejections))]
-    public void RejectsAdaptersOfAnotherModel(string kind, LoraAdapterError reason)
+    public void RejectsAdaptersOfAnotherModel(string kind, Enum reasonArg)
     {
+        LoraAdapterError reason = (LoraAdapterError)reasonArg;
         string model = SyntheticModels.Qwen3;
         string[] one = ["blk.0.attn_q.weight"];
         string adapter = kind switch

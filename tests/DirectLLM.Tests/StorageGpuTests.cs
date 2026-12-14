@@ -17,8 +17,9 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(ExpertMissPolicy.Cpu, 16)]
     [InlineData(ExpertMissPolicy.Upload, 16)]
     [InlineData(ExpertMissPolicy.Upload, 64)]
-    public void GpuMoeFromArenaMatchesCpu(ExpertMissPolicy policy, int slots)
+    public void GpuMoeFromArenaMatchesCpu(Enum policyArg, int slots)
     {
+        ExpertMissPolicy policy = (ExpertMissPolicy)policyArg;
         GpuDevice device = fixture.Require();
         using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(f);

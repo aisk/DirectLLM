@@ -8,7 +8,7 @@ namespace DirectLLM.Gpu;
 /// <summary>State shared by the GPU MoE blocks of one model: scratch sized for the largest batch, the host-visible
 /// tables the CPU writes for the kernels, the readback of routed ids, the uploader, the cache (Cache mode), the CPU
 /// fallback for misses, and the statistics.</summary>
-public sealed unsafe class GpuMoeShared : IDisposable
+internal sealed unsafe class GpuMoeShared : IDisposable
 {
     /// <summary><paramref name="store"/>: the host expert arena the CPU misses and uploads read from (null = the
     /// mmap); its statistics become <see cref="Stats"/>. <paramref name="routerInput"/>: the family's router-input

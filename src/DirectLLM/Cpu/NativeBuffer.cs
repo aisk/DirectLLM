@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace DirectLLM.Cpu;
 
 /// <summary>A 64-byte aligned native buffer that can grow. Not thread-safe.</summary>
-public sealed unsafe class NativeBuffer : IDisposable
+internal sealed unsafe class NativeBuffer : IDisposable
 {
     private void* _ptr;
 

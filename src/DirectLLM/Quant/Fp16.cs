@@ -4,7 +4,7 @@ using System.Runtime.Intrinsics;
 namespace DirectLLM.Quant;
 
 /// <summary>IEEE half and bfloat16 conversions, scalar and 8-wide.</summary>
-public static class Fp16
+internal static class Fp16
 {
     private static readonly float[] Table = BuildTable();
 

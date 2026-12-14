@@ -8,7 +8,7 @@ namespace DirectLLM.Tokenizer;
 /// <c>&lt;think&gt;</c> block, calls in <c>&lt;tool_call&gt;</c> tags, no images and no reasoning effort. A template
 /// writes its text through a <see cref="ChatTemplateWriter"/> (<see cref="Render"/>); image parts are split out
 /// after.</summary>
-public abstract class ChatTemplateBase : IChatTemplate
+internal abstract class ChatTemplateBase : IChatTemplate
 {
     public abstract ChatTemplateKind Kind { get; }
     public abstract ToolCallSyntax ToolCallSyntax { get; }

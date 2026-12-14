@@ -2,7 +2,7 @@ namespace DirectLLM.Runtime.PrefixCache;
 
 /// <summary>When the disk tier writes a prefix (docs/design-prefix-cache-tiers.md 7.1).</summary>
 [Flags]
-public enum DiskTriggers
+internal enum DiskTriggers
 {
     None = 0,
 
@@ -41,7 +41,7 @@ public enum PrefixDiskScope
 
 /// <summary>Parses the <c>prefix-disk-write</c> debug key: <c>all</c>, <c>none</c>, or triggers <c>T1</c> to
 /// <c>T5</c> separated by <c>+</c> or <c>,</c>.</summary>
-public static class DiskTriggersParser
+internal static class DiskTriggersParser
 {
     public static DiskTriggers Parse(string value)
     {

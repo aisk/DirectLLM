@@ -87,7 +87,7 @@ public sealed record EngineOptions
     public Action<string>? Log { get; init; }
 
     /// <summary>Receives the same lines as <see cref="Log"/>, typed (<see cref="EngineEvent.Parse"/>).</summary>
-    public Action<EngineEvent>? Events { get; init; }
+    internal Action<EngineEvent>? Events { get; init; }
 
     /// <summary><see cref="Log"/> and <see cref="Events"/> as one sink, or null when neither is set.</summary>
     internal Action<string>? LogSink
@@ -114,7 +114,7 @@ public sealed record EngineOptions
     public SpeculativeOptions Speculative { get; init; } = new();
 
     /// <summary>Mechanism overrides (the debug keys); the defaults leave every decision to the planner.</summary>
-    public TuningOptions Tuning { get; init; } = new();
+    internal TuningOptions Tuning { get; init; } = new();
 
     /// <summary>The vision tower (an mmproj GGUF) for image input: a path, null to use the one
     /// <c>mmproj*.gguf</c> next to the model that fits it, or <see cref="NoMmproj"/> for none.</summary>
@@ -134,7 +134,7 @@ public sealed record EngineOptions
 
 /// <summary>The prefix cache's state (<see cref="Engine.PrefixCacheStatus"/>): parked conversations, their host bytes and the
 /// budget.</summary>
-public sealed record PrefixCacheStatus(int Entries, long Bytes, long BudgetBytes);
+internal sealed record PrefixCacheStatus(int Entries, long Bytes, long BudgetBytes);
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
 /// Sessions (each with its own KV cache) are created from it.
@@ -153,32 +153,45 @@ public sealed record PrefixCacheStatus(int Entries, long Bytes, long BudgetBytes
 /// back to the CPU when that fails.</summary>
 public sealed partial class Engine : IDisposable
 {
-    public GgufFile File { get; }
-    public ModelConfig Config { get; }
+    internal GgufFile File { get; }
+    internal ModelConfig Config { get; }
 
     /// <summary>The model family: its blocks, chat template and sampling defaults.</summary>
-    public IModelArchitecture Architecture { get; }
-    public BpeTokenizer Tokenizer { get; }
+    internal IModelArchitecture Architecture { get; }
+    internal BpeTokenizer Tokenizer { get; }
 
     /// <summary>The forward driver. Replaced by <see cref="RecoverDevice"/>; read it under <see cref="Gate"/>.</summary>
-    public Transformer Model { get; private set; }
+    internal Transformer Model { get; private set; }
     public EngineOptions Options { get; }
-    public string? ChatTemplateSource { get; }
-    public bool ChatTemplateIsChatMl { get; }
+    internal string? ChatTemplateSource { get; }
+    internal bool ChatTemplateIsChatMl { get; }
 
     /// <summary>The chat template prompts are rendered and replies parsed with (picked by <see cref="Architecture"/>).</summary>
-    public IChatTemplate Template { get; }
+    internal IChatTemplate Template { get; }
 
     /// <summary>The name of <see cref="Template"/>.</summary>
-    public ChatTemplateKind ChatTemplateKind => Template.Kind;
+    internal ChatTemplateKind ChatTemplateKind => Template.Kind;
     public int ContextSize { get; }
     public int Threads { get; }
+
+    /// <summary>The model's recommended sampling settings with thinking on or off.</summary>
+    public SamplingOptions DefaultSampling(bool thinking) => Architecture.DefaultSampling(thinking);
+
+    /// <summary>Tokenizes <paramref name="text"/> for <see cref="Session.Generate"/>. With
+    /// <paramref name="parseSpecial"/>, control tokens written in the text (such as &lt;|im_start|&gt;) become their
+    /// ids; with <paramref name="addBos"/>, the BOS token leads when the model expects one.</summary>
+    public IReadOnlyList<int> Tokenize(string text, bool parseSpecial = true, bool addBos = true) =>
+        Tokenizer.Encode(text, parseSpecial, addBos && Tokenizer.AddBos);
+
+    /// <summary>The text of <paramref name="tokens"/>; with <paramref name="special"/>, control tokens are written
+    /// out.</summary>
+    public string Detokenize(IEnumerable<int> tokens, bool special = true) => Tokenizer.Decode(tokens, special);
 
     /// <summary>The backend actually used (never Auto). May change to Cpu after device loss.</summary>
     public ComputeDevice Backend { get; private set; }
 
     /// <summary>GPU placement when any layer runs on the GPU, else null.</summary>
-    public PlacementPlan? Placement { get; private set; }
+    internal PlacementPlan? Placement { get; private set; }
 
     /// <summary>Drafts per decode step when generation speculates with the model's MTP draft head (the model was
     /// built with one, <see cref="Transformer.Mtp"/>), else 0.</summary>
@@ -203,13 +216,13 @@ public sealed partial class Engine : IDisposable
     public bool IsDeviceLost => _deviceLost;
 
     /// <summary>Number of completed device recoveries.</summary>
-    public int Recoveries { get; private set; }
+    internal int Recoveries { get; private set; }
 
     /// <summary>Engine-wide FIFO gate around forward passes and KV allocation (see the class summary).</summary>
-    public EngineGate Gate { get; } = new();
+    internal EngineGate Gate { get; } = new();
 
     /// <summary>Cumulative routed-expert statistics (expert cache hits/misses, uploads), when MoE runs on the GPU.</summary>
-    public ExpertStatsSnapshot? ExpertStats
+    internal ExpertStatsSnapshot? ExpertStats
     {
         get
         {
@@ -225,7 +238,7 @@ public sealed partial class Engine : IDisposable
         : (Placement is { } p ? $"gpu ({p})" : $"cpu ({Threads} threads)") + (ArenaSummary is { } a ? $", {a}" : "");
 
     /// <summary>The host expert arena, when the experts are read through one.</summary>
-    public string? ArenaSummary
+    internal string? ArenaSummary
     {
         get
         {
@@ -392,10 +405,10 @@ public sealed partial class Engine : IDisposable
 
     /// <summary>Bytes a prefix of <paramref name="tokens"/> reads from disk on this model (its KV rows and one anchor
     /// on a hybrid model); null before a session exists.</summary>
-    public long? PrefixRestoreBytes(int tokens) => _kvBytesPerToken == 0 ? null : tokens * _kvBytesPerToken + _anchorBytes;
+    internal long? PrefixRestoreBytes(int tokens) => _kvBytesPerToken == 0 ? null : tokens * _kvBytesPerToken + _anchorBytes;
 
     /// <summary>The disk tier's figures; null when it is off. Readable from any thread.</summary>
-    public PrefixDiskStatus? PrefixDiskStatus => DiskStore?.Status;
+    internal PrefixDiskStatus? PrefixDiskStatus => DiskStore?.Status;
 
     /// <summary>Opens the disk tier beside the RAM tier: its folder's salt names every prefix from now on, and RAM
     /// entries evicted by the budget are handed to its writer (T4).</summary>
@@ -444,7 +457,7 @@ public sealed partial class Engine : IDisposable
     /// the parked ones for the disk prefix cache, to be written within <see cref="DiskTierOptions.UnloadWriteSeconds"/>
     /// by <see cref="Dispose"/>. A host that disposes its sessions before the engine calls this first; Dispose calls it
     /// when nobody did. Does nothing without a disk tier, or the second time.</summary>
-    public void QueueUnloadWrites()
+    internal void QueueUnloadWrites()
     {
         if (DiskStore is not { } disk || _unloadWrites is not null)
         {
@@ -521,7 +534,7 @@ public sealed partial class Engine : IDisposable
     internal PrefixStore? PrefixStore { get; set; }
 
     /// <summary>The prefix cache's entries, bytes and budget; null when it is off. Readable from any thread.</summary>
-    public PrefixCacheStatus? PrefixCacheStatus => PrefixStore is { } p ? new PrefixCacheStatus(p.Count, p.Bytes, p.BudgetBytes) : null;
+    internal PrefixCacheStatus? PrefixCacheStatus => PrefixStore is { } p ? new PrefixCacheStatus(p.Count, p.Bytes, p.BudgetBytes) : null;
 
     /// <summary>The resolved build options (threads resolved; the context fixed by the first build).</summary>
     private ModelBuilder.Options _build;
@@ -607,7 +620,7 @@ public sealed partial class Engine : IDisposable
     /// <summary>The placement <see cref="Load"/> would use, without loading weights: the same option mapping, backend
     /// choice, device probe (after the VRAM hog) and solver call. With GPU layers this is the GPU plan (whose
     /// estimates also say whether Auto would run a MoE model on the CPU instead); otherwise the CPU-only plan.</summary>
-    public static PlanReport Plan(string path, EngineOptions? options = null)
+    internal static PlanReport Plan(string path, EngineOptions? options = null)
     {
         options ??= new EngineOptions();
         using GgufFile file = GgufFile.Open(path);
@@ -626,7 +639,7 @@ public sealed partial class Engine : IDisposable
     /// (<see cref="GgufFile.FromHeaders"/>). The option mapping, context and batch choice are those of
     /// <see cref="Plan(string, EngineOptions?)"/>; DirectML attention is not probed (the plan leaves it off). A
     /// hardware without a GPU (<see cref="HardwareInfo.GpuAvailable"/> false) gets the CPU-only plan.</summary>
-    public static PlanReport Plan(GgufFile file, HardwareInfo hardware, EngineOptions? options = null)
+    internal static PlanReport Plan(GgufFile file, HardwareInfo hardware, EngineOptions? options = null)
     {
         options ??= new EngineOptions();
         ModelConfig config = ModelArchitectures.ReadConfig(file);

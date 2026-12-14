@@ -8,7 +8,7 @@ namespace DirectLLM.Model;
 /// history, and blocks that look back at earlier tokens (Qwen4's n-gram embedding) read <see cref="History"/>
 /// instead of keeping ids of their own. It is truncated, cleared and advanced with <see cref="Length"/>, so it
 /// follows every rewind without a copy per checkpoint.</summary>
-public sealed class KvCache : IDisposable
+internal sealed class KvCache : IDisposable
 {
     private readonly IKvLayer[] _layers;
     private readonly int[] _log;
@@ -513,7 +513,7 @@ public sealed class KvCache : IDisposable
 }
 
 /// <summary>The VRAM a growing <see cref="KvCache"/> borrows from the elastic memory (the expert cache) and returns.</summary>
-public interface IKvReclaim
+internal interface IKvReclaim
 {
     /// <summary>Frees at least <paramref name="bytes"/> of elastic VRAM (or all there is); returns the bytes freed, 0
     /// when nothing is left.</summary>

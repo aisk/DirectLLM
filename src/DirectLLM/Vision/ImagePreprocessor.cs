@@ -20,7 +20,7 @@ public sealed record ImageTokenLimits
 /// <param name="Height">Resized height in pixels.</param>
 /// <param name="Patches">[patch][3 * p * p] normalized values (channel, row, column), patches in merge order: token
 /// (ty, tx) then its 2 x 2 patches (dy, dx), i.e. patch (2ty + dy, 2tx + dx).</param>
-public sealed record PreprocessedImage(int Width, int Height, float[] Patches, int PatchSize)
+internal sealed record PreprocessedImage(int Width, int Height, float[] Patches, int PatchSize)
 {
     public int PatchesX => Width / PatchSize;
     public int PatchesY => Height / PatchSize;
@@ -35,7 +35,7 @@ public sealed record PreprocessedImage(int Width, int Height, float[] Patches, i
 /// <summary>Qwen3-VL image preprocessing as llama.cpp's mtmd does it (<c>mtmd_image_preprocessor_qwen3vl</c>):
 /// <see cref="TargetSize"/> (transformers' smart_resize, in double), Pillow's bicubic resampling (<see cref="Resize"/>), then
 /// normalization and patchify (<see cref="Preprocess"/>).</summary>
-public static class ImagePreprocessor
+internal static class ImagePreprocessor
 {
     /// <summary>The resized size: each side rounded to a multiple of <paramref name="factor"/> (half to even, as
     /// Python's round), then scaled down to at most <paramref name="maxPixels"/> or up to at least

@@ -12,7 +12,7 @@ public static class AutoCalibration
     /// <summary>Measures and caches the cost model the load with <paramref name="options"/> will look up, unless the
     /// cache has it. <paramref name="measure"/> replaces the measurement (tests). Returns whether it measured. A
     /// failed measurement is a warning: the plan then uses the defaults.</summary>
-    public static bool Ensure(EngineOptions options, string? modelPath, Action<string> log,
+    internal static bool Ensure(EngineOptions options, string? modelPath, Action<string> log,
         Func<GpuDevice?, int, string?, CostModel>? measure = null)
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;

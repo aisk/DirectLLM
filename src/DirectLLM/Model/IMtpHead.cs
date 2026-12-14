@@ -11,7 +11,7 @@ namespace DirectLLM.Model;
 ///
 /// Features live in the head's own store, on its device, and are addressed by slot (<see cref="FeatureSlots"/>), so
 /// the trunk's hidden state reaches a GPU head without a readback.</summary>
-public interface IMtpHead : IDisposable
+internal interface IMtpHead : IDisposable
 {
     /// <summary>The MTP layer's number (n_layer).</summary>
     int Layer { get; }
@@ -56,7 +56,7 @@ public interface IMtpHead : IDisposable
 }
 
 /// <summary>Sizes shared by the draft heads and <see cref="Runtime.MtpSpeculator"/>.</summary>
-public static class MtpHeads
+internal static class MtpHeads
 {
     /// <summary>Trunk rows of a chunk up to this many are kept for the next draft step (a decode or verify step);
     /// larger chunks (prompt chunks) run their MTP rows at once.</summary>

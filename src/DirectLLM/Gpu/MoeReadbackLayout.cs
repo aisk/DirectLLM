@@ -4,7 +4,7 @@ namespace DirectLLM.Gpu;
 /// through: [ids | weights | normalized input | GPU slot table | status words | residual]. Ids, weights and the
 /// table hold up to MaxPairs entries, the normalized input up to the largest batch, the residual one decode token's
 /// lookahead input.</summary>
-public readonly record struct MoeReadbackLayout(ulong Ids, ulong Weights, ulong Norm, ulong Table, ulong Status,
+internal readonly record struct MoeReadbackLayout(ulong Ids, ulong Weights, ulong Norm, ulong Table, ulong Status,
     ulong Hidden, ulong Size)
 {
     /// <param name="maxPairs">Largest batch times the experts used per token.</param>

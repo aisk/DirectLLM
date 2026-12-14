@@ -1,7 +1,7 @@
 namespace DirectLLM.Model;
 
 /// <summary>Numeric conventions both devices' attention follow, so CPU and GPU layers produce the same numbers.</summary>
-public static class AttentionNumerics
+internal static class AttentionNumerics
 {
     /// <summary>Batches of fewer tokens round their rotated queries to fp16 (when rounding is on,
     /// <see cref="AttentionTuning.RoundQueryToF16"/>): llama.cpp's CPU flash attention converts Q to fp16 below its
@@ -14,7 +14,7 @@ public static class AttentionNumerics
 
 /// <summary>Attention switches an engine's CPU and GPU backends share (one instance per engine, so two engines in a
 /// process and tests that compare variants do not see each other's).</summary>
-public sealed record AttentionTuning
+internal sealed record AttentionTuning
 {
     public static AttentionTuning Default { get; } = new();
 

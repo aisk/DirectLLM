@@ -9,7 +9,7 @@ namespace DirectLLM.Cpu;
 /// <summary>One weight row against four activation rows at once (prefill). The weight blocks are unpacked once and
 /// reused for all four tokens, which roughly halves the instruction count per product compared with four
 /// <see cref="VecDot.Dot"/> calls. Integer math is identical to the single-row kernels.</summary>
-public static unsafe class VecDotX4
+internal static unsafe class VecDotX4
 {
     public static bool Supports(GgmlType type) => VecDot.UseAvx2 && type is GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K
         or GgmlType.Q4_0 or GgmlType.Q5_0;

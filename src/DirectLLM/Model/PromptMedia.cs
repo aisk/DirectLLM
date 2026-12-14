@@ -4,7 +4,7 @@ namespace DirectLLM.Model;
 /// <see cref="Start"/> whose embedding rows the vision encoder's output replaces. The tokens form a
 /// <see cref="GridWidth"/> x <see cref="GridHeight"/> grid in row-major order, which is what M-RoPE positions
 /// (<see cref="KvCache.NextPosition"/>) follow.</summary>
-public sealed class MediaSpan
+internal sealed class MediaSpan
 {
     private readonly Lazy<float[]> _embeddings;
 
@@ -52,7 +52,7 @@ public sealed class MediaSpan
 }
 
 /// <summary>The images of a token sequence, sorted and not overlapping.</summary>
-public sealed class PromptMedia
+internal sealed class PromptMedia
 {
     private readonly MediaSpan[] _spans;
 
@@ -104,7 +104,7 @@ public sealed class Prompt : IReadOnlyList<int>
 {
     private readonly int[] _tokens;
 
-    public Prompt(IEnumerable<int> tokens, PromptMedia? media = null)
+    internal Prompt(IEnumerable<int> tokens, PromptMedia? media = null)
     {
         _tokens = tokens.ToArray();
         Media = media is { Spans.Count: > 0 } ? media : null;
@@ -115,7 +115,7 @@ public sealed class Prompt : IReadOnlyList<int>
     }
 
     /// <summary>The images, or null for a text-only prompt.</summary>
-    public PromptMedia? Media { get; }
+    internal PromptMedia? Media { get; }
 
     public ReadOnlySpan<int> Span => _tokens;
 

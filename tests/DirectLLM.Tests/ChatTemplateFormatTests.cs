@@ -24,8 +24,8 @@ public class ChatTemplateFormatTests
     [InlineData(ChatTemplateKind.Qwen4, ToolCallSyntax.Xml)]
     [InlineData(ChatTemplateKind.Granite, ToolCallSyntax.Xml)]
     [InlineData(ChatTemplateKind.Llama3, ToolCallSyntax.BareJson)]
-    public void SyntaxPerTemplate(ChatTemplateKind kind, ToolCallSyntax syntax) =>
-        Assert.Equal(syntax, ChatTemplate.For(kind).ToolCallSyntax);
+    public void SyntaxPerTemplate(Enum kindArg, Enum syntaxArg) =>
+        Assert.Equal((ToolCallSyntax)syntaxArg, ChatTemplate.For((ChatTemplateKind)kindArg).ToolCallSyntax);
 
     [Theory]
     [InlineData(ChatTemplateKind.Qwen3, null, "<tool_call>", "\n")]
@@ -33,8 +33,9 @@ public class ChatTemplateFormatTests
     [InlineData(ChatTemplateKind.Qwen4, "f", "<tool_call>", "\n<function=f>\n")]
     [InlineData(ChatTemplateKind.Llama3, null, null, "{\"name\": \"")]
     [InlineData(ChatTemplateKind.Llama3, "f<|eot_id|>", null, "{\"name\": \"f<|eot_id|>\", \"parameters\": ")]
-    public void ForcedCallOpensTheSyntax(ChatTemplateKind kind, string? name, string? tag, string text)
+    public void ForcedCallOpensTheSyntax(Enum kindArg, string? name, string? tag, string text)
     {
+        ChatTemplateKind kind = (ChatTemplateKind)kindArg;
         List<ChatSegment> segments = ChatTemplate.For(kind).ForcedToolCall(name);
         Assert.Equal(tag is null ? [new ChatSegment(text, false)] : [new ChatSegment(tag, true), new ChatSegment(text, false)], segments);
     }

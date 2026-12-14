@@ -4,7 +4,7 @@ using System.Globalization;
 namespace DirectLLM.Runtime;
 
 /// <summary>The context of <c>--context auto:N</c> (docs/design-agent-context.md 3.2).</summary>
-public static partial class PlacementSolver
+internal static partial class PlacementSolver
 {
     /// <summary>The options of an <c>auto:N</c> plan: the context, its note, the agent fit and what it paid up front,
     /// and the variant of the options it was solved with (stage B may turn the MTP draft head or DirectML attention

@@ -19,7 +19,7 @@ namespace DirectLLM.Gpu;
 /// Besides its input, the body reads back one decode token of <see cref="GpuBackend.Hidden"/> (the residual, as wide
 /// as <see cref="GpuMoeShared.RouterInput"/> reads it) for the expert lookahead and warmer, which predict the next
 /// layer's experts from it with the family's router-input predictor (<see cref="IRouterInput"/>).</summary>
-public sealed unsafe class GpuMoeBody : IGpuBody
+internal sealed unsafe class GpuMoeBody : IGpuBody
 {
     private readonly GpuBackend _b;
     private readonly GpuMoeShared _m;

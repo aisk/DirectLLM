@@ -7,7 +7,7 @@ namespace DirectLLM.TestSupport;
 /// the first shard, <c>split.no</c> (from 0), <c>split.count</c> and <c>split.tensors.count</c> in every shard, the
 /// tensors in file order, named <c>prefix-0000N-of-0000M.gguf</c>. Later shards keep the default alignment (32), as
 /// gguf-split's do.</summary>
-public static unsafe class GgufSplitter
+internal static unsafe class GgufSplitter
 {
     /// <summary>Splits <paramref name="source"/> into <paramref name="shards"/> files of about the same tensor count
     /// in <paramref name="directory"/>; returns their paths in order.</summary>

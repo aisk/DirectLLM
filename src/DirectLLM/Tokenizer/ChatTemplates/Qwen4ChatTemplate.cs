@@ -12,7 +12,7 @@ namespace DirectLLM.Tokenizer;
 /// deviation: an assistant content holding a think block (a reply stored as generated, "reasoning&lt;/think&gt;answer")
 /// has it split off into the reasoning, where the template would keep it in the content, so the turn re-renders as it
 /// was generated. Renders images; takes a reasoning effort (<see cref="Efforts"/>).</summary>
-public sealed class Qwen4ChatTemplate : ChatTemplateBase
+internal sealed class Qwen4ChatTemplate : ChatTemplateBase
 {
     public static Qwen4ChatTemplate Instance { get; } = new();
 

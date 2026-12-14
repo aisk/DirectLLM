@@ -16,7 +16,7 @@ namespace DirectLLM.Gpu;
 /// Each body declares its weights (a static <c>Manifest</c>, in upload order: the weight manifest the planner and
 /// the support check read) and its scratch (a static <c>Scratch</c>; it takes the buffers from
 /// <see cref="GpuBackend.Scratch"/> by name).</summary>
-public interface IGpuBody : IDisposable
+internal interface IGpuBody : IDisposable
 {
     int Layer { get; }
 
@@ -38,7 +38,7 @@ public interface IGpuBody : IDisposable
 }
 
 /// <summary>A token-mixer body (attention, Gated DeltaNet): also creates its layer's session state.</summary>
-public interface IGpuAttentionBody : IGpuBody
+internal interface IGpuAttentionBody : IGpuBody
 {
     IKvLayer CreateKvLayer(int capacity);
 }
@@ -48,7 +48,7 @@ public interface IGpuAttentionBody : IGpuBody
 /// body's last kernel, the weighted expert combine, goes through <see cref="AddExperts"/>, which a fused wrapper can
 /// override to fold its own combine into it (e.g. MoE combine + hyper-connection combine in one kernel) without
 /// changing the body. A wrapper creates its output once, so recording allocates nothing.</summary>
-public class GpuBodyOutput(GpuBufferRange range)
+internal class GpuBodyOutput(GpuBufferRange range)
 {
     public GpuBufferRange Range { get; } = range;
 

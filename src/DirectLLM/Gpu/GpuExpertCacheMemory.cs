@@ -6,7 +6,7 @@ namespace DirectLLM.Gpu;
 /// read probe finds in system memory is dropped (<see cref="GpuMoeShared.DropCachePage"/>); its experts fall back to
 /// the CPU miss path or are uploaded into the remaining pages. Below <paramref name="minSlots"/> live slots the rest is
 /// dropped too (a cache that small does not pay for its bookkeeping; <c>PlacementSolver.MinSlots</c>).</summary>
-public sealed class GpuExpertCacheMemory(GpuMoeShared moe, int minSlots, double vramBandwidth, Action<string>? log = null)
+internal sealed class GpuExpertCacheMemory(GpuMoeShared moe, int minSlots, double vramBandwidth, Action<string>? log = null)
     : IElasticMemory, IDisposable
 {
     private readonly GpuExpertCache _cache = moe.Cache ?? throw new ArgumentException("no expert cache", nameof(moe));

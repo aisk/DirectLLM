@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace DirectLLM.Gguf;
 
 // GgufFile: small float tensors (norms, conv taps) read as F32 whatever their float type.
-public sealed unsafe partial class GgufFile
+internal sealed unsafe partial class GgufFile
 {
     private readonly Dictionary<string, nint> _widened = [];
 

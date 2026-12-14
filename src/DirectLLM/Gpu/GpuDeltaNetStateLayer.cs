@@ -14,7 +14,7 @@ namespace DirectLLM.Gpu;
 /// (<see cref="GpuDevice.WorkDiscarded"/>) never ran: snapshots recorded in that list are dropped, and if the live
 /// state was written in it, the layer can only return to an older snapshot or 0 (<see cref="RestorableLength"/>);
 /// the session truncates to such a length before its next forward pass.</summary>
-public sealed class GpuDeltaNetStateLayer : IKvLayer
+internal sealed class GpuDeltaNetStateLayer : IKvLayer
 {
     private readonly GpuBackend _b;
     private readonly GpuBuffer _live;

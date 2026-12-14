@@ -8,7 +8,7 @@ using DirectLLM.Model;
 namespace DirectLLM.Runtime;
 
 // HardwareCalibration: the measurements (SSD, CPU, GPU) behind Measure.
-public static unsafe partial class HardwareCalibration
+internal static unsafe partial class HardwareCalibration
 {
     /// <summary>Measures this machine (GPU parts only with a device; the SSD only with <paramref name="modelPath"/>,
     /// read-only, else the SSD rates of the cached calibration are kept) and caches the result. Values that fail a

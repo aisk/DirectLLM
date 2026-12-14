@@ -7,7 +7,7 @@ using DirectLLM.Quant;
 namespace DirectLLM.Cpu;
 
 /// <summary>KV storage of one layer in host memory: K and V as fp16, [capacity x n_kv_head x head_dim] each.</summary>
-public sealed unsafe class CpuKvLayer : IKvLayer
+internal sealed unsafe class CpuKvLayer : IKvLayer
 {
     private readonly NativeBuffer _k;
     private readonly NativeBuffer _v;
@@ -61,7 +61,7 @@ public sealed unsafe class CpuKvLayer : IKvLayer
 }
 
 /// <summary>Causal grouped-query attention over an fp16 KV cache.</summary>
-public static unsafe class CpuAttention
+internal static unsafe class CpuAttention
 {
     /// <summary>q: [n x nHead x hd] (rotated), out: [n x nHead x hd]. Token t sits at position pos0 + t and attends
     /// to cache slots [0, pos0 + t]. <paramref name="scores"/> is [workers x <see cref="ScratchPerWorker"/>] scratch.
@@ -116,7 +116,7 @@ public static unsafe class CpuAttention
     public static long ScratchPerWorker(int capacity, int nHead, int nHeadKv) =>
         (long)capacity * Math.Max(1, nHead / nHeadKv) + 2L * GroupTile * 128;
 
-    /// <summary>The <paramref name="scores"/> scratch of <see cref="Run"/> on a pool of <paramref name="workers"/>.</summary>
+    /// <summary>The <c>scores</c> scratch of <see cref="Run"/> on a pool of <paramref name="workers"/>.</summary>
     public static long ScratchFloats(int workers, int capacity, int nHead, int nHeadKv) =>
         workers * ScratchPerWorker(capacity, nHead, nHeadKv);
 

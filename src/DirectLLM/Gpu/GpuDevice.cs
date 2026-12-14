@@ -37,7 +37,7 @@ namespace DirectLLM.Gpu;
 ///
 /// After device removal every entry point throws <see cref="DeviceRemovedException"/>.
 /// Not thread-safe: use one device (and its buffers) from one thread at a time.</summary>
-public sealed unsafe partial class GpuDevice : IDisposable
+internal sealed unsafe partial class GpuDevice : IDisposable
 {
     private readonly ID3D12Device _device;
     private readonly ID3D12Device1? _device1;

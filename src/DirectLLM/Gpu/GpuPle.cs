@@ -12,7 +12,7 @@ namespace DirectLLM.Gpu;
 /// the per-stream gate (ple_gate.hlsl) and the dilated conv with the residual add (ple_conv.hlsl). The conv history
 /// lives in VRAM after the layer's DeltaNet state (<see cref="GpuDeltaNetStateLayer.Extra"/>), so it follows its
 /// checkpoints.</summary>
-public sealed unsafe class GpuPle : IDisposable
+internal sealed unsafe class GpuPle : IDisposable
 {
     private readonly GpuBackend _b;
     private readonly Qwen4Config _q;

@@ -187,8 +187,9 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     [SkippableTheory]
     [InlineData(ExpertMissPolicy.Upload)]
     [InlineData(ExpertMissPolicy.Cpu)]
-    public void MultiPageCacheMatchesCpu(ExpertMissPolicy policy)
+    public void MultiPageCacheMatchesCpu(Enum policyArg)
     {
+        ExpertMissPolicy policy = (ExpertMissPolicy)policyArg;
         GpuDevice device = fixture.Require();
         using GgufFile probe = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(probe);
@@ -225,8 +226,9 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(ExpertMissPolicy.Upload, false)]
     [InlineData(ExpertMissPolicy.Cpu, false)]
     [InlineData(ExpertMissPolicy.Cpu, true)]
-    public void DroppedPagesMatchCpu(ExpertMissPolicy policy, bool perLayer)
+    public void DroppedPagesMatchCpu(Enum policyArg, bool perLayer)
     {
+        ExpertMissPolicy policy = (ExpertMissPolicy)policyArg;
         GpuDevice device = fixture.Require();
         using GgufFile probe = GgufFile.Open(SyntheticModels.Qwen3Moe);
         ModelConfig c = ModelArchitectures.ReadConfig(probe);
@@ -347,8 +349,9 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(ExpertMode.Cache, 20)]
     [InlineData(ExpertMode.Resident, 1)]
     [InlineData(ExpertMode.Cpu, 1)]
-    public void NonFiniteRouterLogitsFailTheForward(ExpertMode mode, int n)
+    public void NonFiniteRouterLogitsFailTheForward(Enum modeArg, int n)
     {
+        ExpertMode mode = (ExpertMode)modeArg;
         using Setup s = Create(new GpuMoeOptions { Mode = mode, CacheSlots = 64 }, gpuLayers: 2);
         using var block = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
         using var kv = new KvCache([], 0);
@@ -456,8 +459,9 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(GgmlType.IQ2_XS)]
     [InlineData(GgmlType.IQ2_S)]
     [InlineData(GgmlType.MXFP4)]
-    public unsafe void ExpertKernelsMatchReference(GgmlType type)
+    public unsafe void ExpertKernelsMatchReference(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         GpuDevice gpu = fixture.Require();
         Assert.True(GpuKernels.SupportsExperts(type));
         const int nIn = 512, nOut = 72, experts = 3, pairs = 6;

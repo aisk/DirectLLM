@@ -5,7 +5,7 @@ namespace DirectLLM.Gpu;
 /// <summary>A hyper-connection combine R[t][s] += Y[t] * 2 sigmoid(INJ[t * InjStride + InjOffset + s] / hc) that a
 /// block of layer <see cref="Layer"/> left for the next fused mixer (<see cref="GpuKernels.HcPre"/>,
 /// <see cref="GpuKernels.HcMixFused"/>) instead of running <see cref="GpuKernels.HcCombine"/> on its own.</summary>
-public sealed record HcPendingCombine(GpuBufferRange Y, GpuBufferRange Inject, int InjStride, int InjOffset, int Layer,
+internal sealed record HcPendingCombine(GpuBufferRange Y, GpuBufferRange Inject, int InjStride, int InjOffset, int Layer,
     int Tokens) : IPendingResidual
 {
     /// <summary>Runs the combine on its own (<see cref="GpuKernels.HcCombine"/>) into the backend's residual.</summary>
@@ -26,7 +26,7 @@ public sealed record HcPendingCombine(GpuBufferRange Y, GpuBufferRange Inject, i
 
 // GpuKernels: Qwen4 (qwen4exp) kernels: the hyper-connection mixer and combine, the QSA indexer (raw keys, pooled keys,
 // queries, scores, selection) and sparse attention, and the PLE n-gram embedding's gate and dilated conv.
-public sealed partial class GpuKernels
+internal sealed partial class GpuKernels
 {
     private ComputeKernel BuildQwen4(KernelKey k) => k.Id switch
     {

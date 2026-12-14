@@ -1,7 +1,7 @@
 namespace DirectLLM.Runtime;
 
 /// <summary>How well a plan serves code agents (docs/design-agent-context.md 3.6).</summary>
-public enum AgentFit
+internal enum AgentFit
 {
     /// <summary>The context reaches the agent minimum with costs paid only as it fills, and no speed warning.</summary>
     Ok,
@@ -19,7 +19,7 @@ public enum AgentFit
 
 /// <summary>The reference turns of an agent (docs/design-agent-context.md 3.4): the cold first request and a
 /// steady turn (a tool result in, a reply out).</summary>
-public static class AgentTurn
+internal static class AgentTurn
 {
     /// <summary>A cold first request: Claude Code's own prompt, from position 0.</summary>
     public const int ColdPromptTokens = 20_000;
@@ -34,7 +34,7 @@ public static class AgentTurn
 /// <summary>The prefill estimate of a plan's side (seconds for <c>tokens</c> new prompt tokens from
 /// <c>position</c>), built by the solver with the same placement. Not part of the plan's identity, like
 /// <see cref="DecodeEstimator"/>.</summary>
-public sealed class PrefillEstimator(Func<int, int, double> seconds)
+internal sealed class PrefillEstimator(Func<int, int, double> seconds)
 {
     public double Seconds(int tokens, int position) => tokens <= 0 ? 0 : seconds(tokens, position);
 

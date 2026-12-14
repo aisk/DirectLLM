@@ -3,7 +3,7 @@ namespace DirectLLM.Model;
 /// <summary>The forward driver: embedding, then per layer an attention block and an FFN (or MoE) block, then the head.
 /// Each block is an <see cref="IBlockExecutor"/> that may live on any device; the hidden state between blocks is fp32
 /// host memory. A planner can hand this class any mix of per-layer executors.</summary>
-public sealed class Transformer : IDisposable
+internal sealed class Transformer : IDisposable
 {
     private readonly HiddenState _hidden;
     private readonly IDisposable[] _owned;

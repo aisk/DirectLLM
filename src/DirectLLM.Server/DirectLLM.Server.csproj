@@ -9,7 +9,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="dllm" />
+    <InternalsVisibleTo Include="DirectLLM.App.Core" />
+    <InternalsVisibleTo Include="DirectLLM.App" />
     <InternalsVisibleTo Include="DirectLLM.Server.Tests" />
+    <InternalsVisibleTo Include="DirectLLM.Cli.Tests" />
+    <InternalsVisibleTo Include="DirectLLM.App.Tests" />
   </ItemGroup>
 
 </Project>

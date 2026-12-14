@@ -13,7 +13,7 @@ namespace DirectLLM.Cpu;
 /// the CPU caches in small chunks while they wait: workers between jobs, and the caller while it waits for the
 /// workers. Decode is bound by DRAM bandwidth, which is otherwise unused at the end of each job (workers that are
 /// done wait for the last one) and during work that reads little memory.</summary>
-public sealed unsafe class CpuThreadPool : IDisposable
+internal sealed unsafe class CpuThreadPool : IDisposable
 {
     /// <summary>A job: (worker index, worker count).</summary>
     public delegate void Job(int worker, int workers);

@@ -3,7 +3,7 @@ using Vortice.Direct3D12;
 namespace DirectLLM.Gpu;
 
 /// <summary>Where a buffer lives and who can touch it.</summary>
-public enum GpuBufferKind
+internal enum GpuBufferKind
 {
     /// <summary>Video memory (default heap), UAV-capable. Weights, activations, KV.</summary>
     Device,
@@ -31,7 +31,7 @@ public enum GpuBufferKind
 /// ExecuteCommandLists and are implicitly promoted from COMMON on first use,
 /// so the tracked state only lives for one command list (see
 /// <see cref="GpuDevice"/>). Not thread-safe, like the device.</summary>
-public sealed unsafe class GpuBuffer : IDisposable
+internal sealed unsafe class GpuBuffer : IDisposable
 {
     /// <summary>Largest buffer the engine creates (exclusive). Shader addressing is
     /// relative to the bound range, so this only bounds a single allocation.</summary>
@@ -150,7 +150,7 @@ public sealed unsafe class GpuBuffer : IDisposable
 /// copy reads or writes. Ranges always carry their length, so every binding can
 /// be checked against what the kernel will touch. Offsets of shader bindings
 /// must be multiples of 4 (raw buffer addressing).</summary>
-public readonly struct GpuBufferRange : IEquatable<GpuBufferRange>
+internal readonly struct GpuBufferRange : IEquatable<GpuBufferRange>
 {
     public GpuBufferRange(GpuBuffer buffer, ulong offset, ulong length)
     {
@@ -219,7 +219,7 @@ public readonly struct GpuBufferRange : IEquatable<GpuBufferRange>
 /// unused bytes after it inside its range, because some kernels read a few
 /// bytes past the last quant block (2-byte aligned Q8_0/Q6_K blocks read with
 /// dword loads).</summary>
-public sealed class GpuArena : IDisposable
+internal sealed class GpuArena : IDisposable
 {
     public const ulong Alignment = 256;
     public const ulong TailPadding = 16;

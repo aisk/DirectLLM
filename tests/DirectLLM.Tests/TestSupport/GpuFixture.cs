@@ -5,7 +5,7 @@ namespace DirectLLM.TestSupport;
 /// <summary>One GPU device shared by the GPU tests; null (tests skip) without a hardware D3D12 adapter.</summary>
 public sealed class GpuFixture : IDisposable
 {
-    public GpuDevice? Device { get; }
+    internal GpuDevice? Device { get; }
     public string? Error { get; }
 
     public GpuFixture()
@@ -25,7 +25,7 @@ public sealed class GpuFixture : IDisposable
         }
     }
 
-    public GpuDevice Require()
+    internal GpuDevice Require()
     {
         Skip.If(Device is null, $"no D3D12 GPU: {Error}");
         return Device!;

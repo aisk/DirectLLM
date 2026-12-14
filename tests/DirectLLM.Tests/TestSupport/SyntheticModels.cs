@@ -16,7 +16,7 @@ namespace DirectLLM.TestSupport;
 /// byte-level vocabulary of the 256 GPT-2 byte tokens and the chat templates' special tokens (no merges: text
 /// encodes byte by byte), and weights from <see cref="QuantRandom.Weights"/>: valid blocks of every type, fixed
 /// seeds, so a file is the same on every machine. The outputs are meaningless text.</summary>
-public static class SyntheticModels
+internal static class SyntheticModels
 {
     public const int Embd = 256;
     public const int HeadDim = 64;

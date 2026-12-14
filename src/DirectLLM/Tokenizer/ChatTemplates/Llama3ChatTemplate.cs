@@ -9,7 +9,7 @@ namespace DirectLLM.Tokenizer;
 /// whole content, <c>{"name": ..., "parameters": ...}</c> (one per message), and the model may open it with
 /// <c>&lt;|python_tag|&gt;</c> and end it with <c>&lt;|eom_id|&gt;</c>; tool results (<c>tool</c> or <c>ipython</c>
 /// messages) in <c>ipython</c> turns, JSON-quoted as the template's <c>tojson</c> does. No thinking.</summary>
-public sealed class Llama3ChatTemplate : ChatTemplateBase
+internal sealed class Llama3ChatTemplate : ChatTemplateBase
 {
     public static Llama3ChatTemplate Instance { get; } = new();
 

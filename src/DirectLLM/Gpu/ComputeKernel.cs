@@ -8,7 +8,7 @@ namespace DirectLLM.Gpu;
 /// enforces exactly. Get shared instances from <see cref="GpuDevice.GetKernel"/>
 /// (cached per file, entry point and defines, owned by the device) or create
 /// private ones with <see cref="Create"/>.</summary>
-public sealed class ComputeKernel : IDisposable
+internal sealed class ComputeKernel : IDisposable
 {
     private readonly GpuDevice _device;
     private readonly bool _shared;

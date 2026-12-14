@@ -12,7 +12,7 @@ namespace DirectLLM.Model;
 /// Each entry carries a tag for the owner (the GPU layer's submission epoch, to forget snapshots whose copy was
 /// discarded). Buffers are allocated through the owner's factory (the GPU layer allocates all of them up front, the
 /// CPU one on first use) and kept for reuse until the owner disposes <see cref="Buffers"/>.</summary>
-public sealed class CheckpointRing<TBuffer> where TBuffer : class
+internal sealed class CheckpointRing<TBuffer> where TBuffer : class
 {
     /// <summary>Prompt checkpoints kept per layer; the oldest positions are dropped first.</summary>
     public const int MaxCheckpoints = 4;

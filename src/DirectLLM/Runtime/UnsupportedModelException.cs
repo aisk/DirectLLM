@@ -47,7 +47,7 @@ public sealed class UnsupportedModelException : NotSupportedException
     /// engine runs: <see cref="NotSupportedException"/> (this type included), <see cref="InvalidDataException"/> (a
     /// header or tensor that is not what the reader expects) or <see cref="KeyNotFoundException"/> (a missing key or
     /// tensor).</summary>
-    public static bool Describes(Exception e) => e is NotSupportedException or InvalidDataException or KeyNotFoundException;
+    internal static bool Describes(Exception e) => e is NotSupportedException or InvalidDataException or KeyNotFoundException;
 
     /// <summary><paramref name="e"/> (one that <see cref="Describes"/> a model) as this type: itself when it is one,
     /// else <paramref name="reason"/> for a <see cref="NotSupportedException"/> and <see cref="UnsupportedModelReason.File"/>

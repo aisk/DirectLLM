@@ -7,7 +7,7 @@ namespace DirectLLM.Cpu;
 /// added): the matmul term (<see cref="AddMatmul"/>), the routed experts' term per (token, expert) pair
 /// (<see cref="AddExpert"/>) and the token embedding's (<see cref="AddLookup"/>). Small terms run on the calling
 /// thread; large ones (prefill, the output head) on the pool.</summary>
-public static unsafe class CpuLora
+internal static unsafe class CpuLora
 {
     /// <summary>Multiply-adds below which a term runs on the calling thread.</summary>
     private const long ParallelWork = 1 << 18;

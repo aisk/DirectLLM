@@ -8,7 +8,7 @@ namespace DirectLLM.App.Services;
 /// <see cref="PrefixDiskFolders"/>; tests fake it (a measurement may write and read a 256 MiB file).
 /// Every member but <see cref="Resolve"/> and <see cref="UserProfile"/> may touch the disk: call them off the UI
 /// thread.</summary>
-public interface IPrefixDiskFolders
+internal interface IPrefixDiskFolders
 {
     /// <summary>The folder the cache uses for <paramref name="directory"/> (null: the environment's or the default).</summary>
     string Resolve(string? directory);
@@ -38,7 +38,7 @@ public interface IPrefixDiskFolders
 }
 
 /// <summary><see cref="IPrefixDiskFolders"/> on <see cref="PrefixDiskCache"/> and the loaded engine.</summary>
-public sealed class PrefixDiskFolders(Func<Engine?> engine) : IPrefixDiskFolders
+internal sealed class PrefixDiskFolders(Func<Engine?> engine) : IPrefixDiskFolders
 {
     public string Resolve(string? directory) => PrefixDiskCache.Resolve(directory);
 

@@ -9,7 +9,7 @@ namespace DirectLLM.Runtime;
 
 /// <summary>Measured SSD read rates of one volume (cached per volume, see
 /// <see cref="HardwareCalibration.SaveSsd"/>).</summary>
-public sealed record SsdCalibration(string Volume, string Name, double Sequential, double Random, bool Unbuffered,
+internal sealed record SsdCalibration(string Volume, string Name, double Sequential, double Random, bool Unbuffered,
     DateTime MeasuredUtc);
 
 /// <summary>Quick hardware calibration for the planner (about a second or two): GPU matvec bandwidth, CPU dot
@@ -19,7 +19,7 @@ public sealed record SsdCalibration(string Volume, string Name, double Sequentia
 /// <see cref="TryLoad"/>; SSD rates are cached per volume); missing or unreadable caches fall back to
 /// <see cref="CostModel.Default"/>.
 /// GPU work is split into short submissions (the GPU drives the desktop).</summary>
-public static unsafe partial class HardwareCalibration
+internal static unsafe partial class HardwareCalibration
 {
     /// <summary>Cache directory (null = %LOCALAPPDATA%\DirectLLM\calibration). Tests point it elsewhere.</summary>
     public static string? Directory { get; set; }

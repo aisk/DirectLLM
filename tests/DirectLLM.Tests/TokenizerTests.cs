@@ -15,7 +15,7 @@ public sealed class TokenizerFixture
         return BpeTokenizer.FromGguf(f);
     });
 
-    public BpeTokenizer Require()
+    internal BpeTokenizer Require()
     {
         TestModels.Require(TestModels.Qwen3_06B);
         return _tokenizer.Value;

@@ -7,7 +7,7 @@ namespace DirectLLM.Runtime.Memory;
 /// exactly the demoted page at the next sample, PDH's shared usage of our process one second later, and DXGI's budget
 /// fell below our usage; DXGI's non-local usage did not move (it stays 0: demoted buffers remain charged to the local
 /// group). The read probe then put that page at 13 GB/s and the others at 300-500 GB/s.</summary>
-public sealed record MemoryPolicy
+internal sealed record MemoryPolicy
 {
     /// <summary>How often a step boundary samples the signals (cheap: DXGI and D3DKMT are microseconds, PDH is read
     /// from the background collection).</summary>

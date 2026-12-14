@@ -22,6 +22,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="DirectLLM.App" />
     <InternalsVisibleTo Include="DirectLLM.App.Tests" />
   </ItemGroup>
 

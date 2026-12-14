@@ -1,6 +1,6 @@
 namespace DirectLLM.Storage;
 
-public sealed record ExpertStoreOptions
+internal sealed record ExpertStoreOptions
 {
     /// <summary>Arena slots (one expert each).</summary>
     public required int Slots { get; init; }

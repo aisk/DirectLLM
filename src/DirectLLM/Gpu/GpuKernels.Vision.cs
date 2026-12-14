@@ -2,7 +2,7 @@ namespace DirectLLM.Gpu;
 
 // GpuKernels: the vision encoder's own kernels (GpuVisionEncoder): LayerNorm with a bias, the bias add with an optional
 // GELU, and the full attention over the patches with the 2D RoPE applied on the way in. Its matrices use Gemm.
-public sealed partial class GpuKernels
+internal sealed partial class GpuKernels
 {
     private ComputeKernel BuildVision(KernelKey k) => k.Id switch
     {

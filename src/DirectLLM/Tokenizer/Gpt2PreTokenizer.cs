@@ -6,7 +6,7 @@ namespace DirectLLM.Tokenizer;
 /// <c>'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)</c>, which llama.cpp uses for the
 /// <c>granite-docling</c> pre-tokenizer (Granite 4). Unlike qwen2's, the contractions are case-sensitive and a run of
 /// digits is one word. Code point classes come from llama.cpp's tables (<see cref="UnicodeFlags"/>).</summary>
-public static class Gpt2PreTokenizer
+internal static class Gpt2PreTokenizer
 {
     private const byte Letter = UnicodeFlags.Letter, Number = UnicodeFlags.Number, Whitespace = UnicodeFlags.Whitespace;
 

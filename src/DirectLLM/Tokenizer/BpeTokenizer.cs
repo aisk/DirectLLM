@@ -5,7 +5,7 @@ using DirectLLM.Gguf;
 namespace DirectLLM.Tokenizer;
 
 /// <summary>llama.cpp token types (tokenizer.ggml.token_type).</summary>
-public enum TokenType
+internal enum TokenType
 {
     Undefined = 0,
     Normal = 1,
@@ -18,7 +18,7 @@ public enum TokenType
 
 /// <summary>GPT-2 style byte-level BPE read from GGUF (tokenizer.ggml.*), with the qwen2 (or qwen35) pre-tokenizer and
 /// llama.cpp's special-token partitioning.</summary>
-public sealed class BpeTokenizer
+internal sealed class BpeTokenizer
 {
     private readonly string[] _tokens;
     private readonly TokenType[] _types;

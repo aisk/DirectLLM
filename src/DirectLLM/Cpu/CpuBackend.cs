@@ -3,7 +3,7 @@ using DirectLLM.Model;
 namespace DirectLLM.Cpu;
 
 /// <summary>The weight-reading steps of a CPU layer in forward order (<see cref="CpuBackend.PrefetchNext"/>).</summary>
-public enum CpuStep
+internal enum CpuStep
 {
     /// <summary>Attention q, k, v.</summary>
     AttnIn,
@@ -20,7 +20,7 @@ public enum CpuStep
 
 /// <summary>State shared by the CPU blocks of one model: the worker pool, the matmul activation buffer and scratch.
 /// Blocks run one at a time, so one set of scratch buffers serves every layer.</summary>
-public sealed unsafe class CpuBackend : IDisposable
+internal sealed unsafe class CpuBackend : IDisposable
 {
     public ModelConfig Config { get; }
     public CpuThreadPool Pool { get; }

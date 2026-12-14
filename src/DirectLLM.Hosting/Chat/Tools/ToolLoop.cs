@@ -15,7 +15,7 @@ public sealed record ToolLoopResult(ChatReply Reply, IReadOnlyList<ChatMessage> 
 /// tools, so the model answers with what it has. A call identical to an earlier one of the turn is not run again: it is
 /// answered with a note and the model answers without tools. A reply cut by the token limit or by cancellation runs none
 /// of its calls. Each result is cut to <see cref="ResultBudget"/> tokens.</summary>
-public static class ToolLoop
+internal static class ToolLoop
 {
     /// <summary>The most replies with tool calls per user message.</summary>
     public const int MaxSteps = 5;

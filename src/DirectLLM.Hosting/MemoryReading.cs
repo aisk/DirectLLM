@@ -29,16 +29,16 @@ public sealed record MemoryReading
     public string? Report { get; init; }
 
     /// <summary>The prefix cache's parked conversations, their bytes and its budget; null when it is off.</summary>
-    public Runtime.PrefixCacheStatus? PrefixCache { get; init; }
+    internal Runtime.PrefixCacheStatus? PrefixCache { get; init; }
 
     /// <summary>"prefix cache: 2 conversations, 1.6 of 8.0 GiB of RAM".</summary>
-    public static string Describe(Runtime.PrefixCacheStatus p) =>
+    internal static string Describe(Runtime.PrefixCacheStatus p) =>
         $"prefix cache: {p.Entries} parked {(p.Entries == 1 ? "conversation" : "conversations")}, " +
         $"{Models.Format.GiBNumber((ulong)p.Bytes)} of {Models.Format.GiBNumber((ulong)p.BudgetBytes)} GiB of RAM";
 
     /// <summary>A reading from the loaded model's <paramref name="status"/> (null: none), its prefix cache
     /// (<paramref name="prefixCache"/>, null: off) and the system's RAM.</summary>
-    public static MemoryReading From(MemoryStatus? status, Runtime.PrefixCacheStatus? prefixCache = null)
+    internal static MemoryReading From(MemoryStatus? status, Runtime.PrefixCacheStatus? prefixCache = null)
     {
         SystemMemory.Info ram = SystemMemory.Query();
         if (status is null)

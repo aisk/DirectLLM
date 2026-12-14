@@ -6,7 +6,7 @@ namespace DirectLLM.Cpu;
 /// pooled keys (one per complete pool of <see cref="Qwen4Config.CompressRatio"/> positions), both rounded to fp16 like
 /// llama.cpp's f16 indexer cache. Pools are fixed relative to position 0, so a truncation only leaves stale pools past
 /// the new end, which are rebuilt when a later batch completes them again.</summary>
-public sealed unsafe class CpuQsaKvLayer : IKvLayer
+internal sealed unsafe class CpuQsaKvLayer : IKvLayer
 {
     private readonly NativeBuffer _raw, _pooled;
     private readonly int _dim, _pools;

@@ -4,7 +4,7 @@ namespace DirectLLM.Model;
 
 /// <summary>Hyperparameters of a Qwen3 dense, Qwen3 MoE, Qwen3.5 dense or Qwen3.5 MoE (hybrid) or Qwen4 (qwen4exp) model,
 /// read from GGUF metadata.</summary>
-public sealed record ModelConfig
+internal sealed record ModelConfig
 {
     public required string Architecture { get; init; }
     public required string Name { get; init; }
@@ -151,7 +151,7 @@ public sealed record ModelConfig
 /// <see cref="Interleaved"/>: RoPE turns adjacent pairs (2i, 2i+1), ggml's NORM mode (Llama, Granite), instead of
 /// NEOX's (i, i + d/2). <see cref="QueryScale"/>: Q is multiplied by it after RoPE, so the 1/sqrt(head_dim) the
 /// attention kernels apply becomes the family's own scale (Granite's attention.scale).</summary>
-public sealed record AttentionStyle(bool QkNorm, bool Bias, bool Interleaved, float QueryScale = 1f)
+internal sealed record AttentionStyle(bool QkNorm, bool Bias, bool Interleaved, float QueryScale = 1f)
 {
     public static AttentionStyle Qwen3 { get; } = new(QkNorm: true, Bias: false, Interleaved: false);
 

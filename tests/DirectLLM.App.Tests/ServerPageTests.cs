@@ -700,8 +700,9 @@ public class ServerPageTests
     [InlineData(AgentFit.Slow, "Slow for code agents: est. 30 tok/s with the context full.")]
     [InlineData(AgentFit.Short, "Code agents get only 40K here; Claude Code's own prompt is 20.5K.")]
     [InlineData(AgentFit.Unfit, "This model cannot serve code agents on this PC.")]
-    public async Task TheModelCardSaysWhatAgentsGet(AgentFit fit, string line)
+    public async Task TheModelCardSaysWhatAgentsGet(Enum fitArg, string line)
     {
+        AgentFit fit = (AgentFit)fitArg;
         using var a = new AgentsSetup(planned: null);
         a.S.Host.Plan = PlanWith(8192);
         a.S.Host.TrainedContext = 40_960;

@@ -81,7 +81,7 @@ public sealed record ChatTurn
 public sealed record ChatDefaults
 {
     public ReasoningEffort ReasoningEffort { get; init; }
-    public SamplingOverrides Sampling { get; init; } = new();
+    internal SamplingOverrides Sampling { get; init; } = new();
 }
 
 /// <summary>The request fields a <see cref="ChatTurnException"/> names, in the API the turn came from.</summary>
@@ -130,7 +130,7 @@ public sealed record GenerationRequest
     public required List<int> Prompt { get; init; }
 
     /// <summary>The images of <see cref="Prompt"/>, or null.</summary>
-    public PromptMedia? Media { get; init; }
+    internal PromptMedia? Media { get; init; }
 
     /// <summary><see cref="Prompt"/> with its images, as a session reads it.</summary>
     public IReadOnlyList<int> PromptWithMedia => Media is null ? Prompt : new Prompt(Prompt, Media);
@@ -162,7 +162,7 @@ public sealed record GenerationRequest
     public string ThinkClose { get; init; } = "</think>";
 
     /// <summary>Tool call parsing and forcing (a chat with tools and a tool choice other than none), or null.</summary>
-    public ToolOutput? Tools { get; init; }
+    internal ToolOutput? Tools { get; init; }
 
     /// <summary>The grammar of the answer (not the reasoning), or null.</summary>
     public Grammar? Grammar { get; init; }
@@ -171,7 +171,7 @@ public sealed record GenerationRequest
 /// <summary>What a turn's tools need from the output side: the call syntax, the schemas for typing XML values,
 /// whether several calls may come, and a forced call (tool choice required or named): the text that opens it, as text
 /// and as tokens, written when the answer starts (right away without thinking, after the think block with it).</summary>
-public sealed record ToolOutput
+internal sealed record ToolOutput
 {
     public required ToolCallSyntax Syntax { get; init; }
 

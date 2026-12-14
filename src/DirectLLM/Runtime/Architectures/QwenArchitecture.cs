@@ -9,7 +9,7 @@ namespace DirectLLM.Runtime;
 /// <summary>What the Qwen families share unless they override it: the pre-norm FFN (dense, MoE, or MoE with a shared
 /// expert, by the config's shape), the plain token embedding and RMSNorm output head, and Qwen3's sampling
 /// presets.</summary>
-public abstract class QwenArchitecture : IModelArchitecture
+internal abstract class QwenArchitecture : IModelArchitecture
 {
     public abstract string Name { get; }
     public abstract IReadOnlyList<string> GgufNames { get; }
@@ -145,7 +145,7 @@ public abstract class QwenArchitecture : IModelArchitecture
 }
 
 /// <summary>Qwen3 dense and MoE (<c>qwen3</c>, <c>qwen3moe</c>): pre-norm attention with QK norm and full RoPE.</summary>
-public sealed class Qwen3Architecture : QwenArchitecture
+internal sealed class Qwen3Architecture : QwenArchitecture
 {
     public override string Name => "Qwen3";
     public override IReadOnlyList<string> GgufNames { get; } = ["qwen3", "qwen3moe"];
@@ -173,7 +173,7 @@ public sealed class Qwen3Architecture : QwenArchitecture
 
 /// <summary>Qwen3.5 dense and MoE (<c>qwen35</c>, <c>qwen35moe</c>): Gated DeltaNet layers between gated
 /// full-attention layers (partial RoPE), post_attention_norm before the FFN, MoE with a shared expert.</summary>
-public sealed class Qwen35Architecture : QwenArchitecture
+internal sealed class Qwen35Architecture : QwenArchitecture
 {
     public override string Name => "Qwen3.5";
     public override IReadOnlyList<string> GgufNames { get; } = ["qwen35", "qwen35moe"];
@@ -213,7 +213,7 @@ public sealed class Qwen35Architecture : QwenArchitecture
 
 /// <summary>Qwen4 (<c>qwen4exp</c>): the Qwen3.5 hybrid under hyper-connections (a multi-stream residual mixed into
 /// each block's input and the head's), QSA sparse attention and the PLE n-gram embedding. MoE only.</summary>
-public sealed class Qwen4Architecture : QwenArchitecture
+internal sealed class Qwen4Architecture : QwenArchitecture
 {
     public override string Name => "Qwen4";
     public override IReadOnlyList<string> GgufNames { get; } = ["qwen4exp"];

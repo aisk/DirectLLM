@@ -67,8 +67,8 @@ public sealed class AppServices : IAsyncDisposable
     public AppPaths Paths { get; }
     public UiDispatcher Ui { get; }
     public Dialogs Dialogs { get; }
-    public EngineHost Host { get; }
-    public HostedServer Server { get; }
+    internal EngineHost Host { get; }
+    internal HostedServer Server { get; }
     public ISecrets Secrets { get; }
     public IStartupRegistration Startup { get; }
     public ShellViewModel Shell { get; }

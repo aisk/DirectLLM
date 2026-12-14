@@ -4,7 +4,7 @@ namespace DirectLLM.Model;
 
 /// <summary>A 2-D weight matrix in GGUF layout: <see cref="Rows"/> rows (outputs) of <see cref="Cols"/> elements (inputs),
 /// each row a contiguous run of quant blocks. Points into the memory-mapped file (zero copy).</summary>
-public readonly unsafe struct WeightRef
+internal readonly unsafe struct WeightRef
 {
     public string Name { get; }
     public GgmlType Type { get; }

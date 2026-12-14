@@ -5,7 +5,7 @@ namespace DirectLLM.Gpu;
 
 /// <summary>One adapter pair in VRAM: A [experts][rank][n_in] and B [experts][n_out][rank] as fp32 (see
 /// <see cref="LoraTensor"/>) with its effective scale.</summary>
-public sealed record GpuLoraPair(LoraTensor Host, GpuBufferRange A, GpuBufferRange B)
+internal sealed record GpuLoraPair(LoraTensor Host, GpuBufferRange A, GpuBufferRange B)
 {
     public int Rank => Host.Rank;
     public int NIn => Host.NIn;
@@ -15,10 +15,10 @@ public sealed record GpuLoraPair(LoraTensor Host, GpuBufferRange A, GpuBufferRan
 
 /// <summary>A pair of a matrix stacked by rows with others (<see cref="GpuWeight.UploadRows"/>): its outputs start at
 /// row <paramref name="RowStart"/> of the stack.</summary>
-public readonly record struct GpuLoraPart(int RowStart, GpuLoraPair Pair);
+internal readonly record struct GpuLoraPart(int RowStart, GpuLoraPair Pair);
 
 /// <summary>The pairs of one layer's routed experts in VRAM (see <see cref="LoraExperts"/>).</summary>
-public sealed record GpuLoraExperts(GpuLoraPair[] Gate, GpuLoraPair[] Up, GpuLoraPair[] Down)
+internal sealed record GpuLoraExperts(GpuLoraPair[] Gate, GpuLoraPair[] Up, GpuLoraPair[] Down)
 {
     public bool GateUp => Gate.Length > 0 || Up.Length > 0;
 }
@@ -26,7 +26,7 @@ public sealed record GpuLoraExperts(GpuLoraPair[] Gate, GpuLoraPair[] Up, GpuLor
 /// <summary>The adapters' pairs on the GPU: uploaded on first use, when a GPU layer's weight that one targets is
 /// uploaded, into an arena of their own next to the weights (small adapters stay resident; the planner reserves
 /// their bytes, <see cref="PlanBytes"/>). Owned by the <see cref="GpuBackend"/>.</summary>
-public sealed unsafe class GpuLoraSet : IDisposable
+internal sealed unsafe class GpuLoraSet : IDisposable
 {
     private readonly GpuDevice _device;
     private readonly GpuArena _arena;

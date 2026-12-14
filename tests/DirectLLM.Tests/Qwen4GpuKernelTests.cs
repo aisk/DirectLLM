@@ -154,8 +154,9 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
     [InlineData(1, GgmlType.Q8_0, 256, false)]
     [InlineData(1, GgmlType.Q8_0, 256, true)]
     [InlineData(4, GgmlType.Q8_0, 64, true)]
-    public void FusedMixerMatchesTheReference(int n, GgmlType type, int lr, bool pending)
+    public void FusedMixerMatchesTheReference(int n, Enum typeArg, int lr, bool pending)
     {
+        GgmlType type = (GgmlType)typeArg;
         GpuDevice gpu = fixture.Require();
         var kernels = new GpuKernels(gpu);
         var rng = new Random(n * 31 + lr + (pending ? 1 : 0) + (int)type);

@@ -4,7 +4,7 @@ using DirectLLM.Runtime.Memory;
 namespace DirectLLM.Runtime;
 
 /// <summary>What the planner knows about the machine.</summary>
-public sealed record HardwareInfo
+internal sealed record HardwareInfo
 {
     public string Adapter { get; init; } = "none";
 
@@ -196,7 +196,7 @@ public sealed record HardwareInfo
 }
 
 /// <summary>What limits the planner's VRAM (<see cref="HardwareInfo.VramBoundBy"/>).</summary>
-public enum VramBound
+internal enum VramBound
 {
     /// <summary>DXGI's budget for this process (<see cref="HardwareInfo.BudgetBound"/>).</summary>
     Budget,

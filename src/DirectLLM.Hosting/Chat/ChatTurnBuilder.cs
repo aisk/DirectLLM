@@ -10,7 +10,7 @@ namespace DirectLLM.Hosting.Chat;
 /// and thinking settled by the template's rules, the tools checked and rendered, the prompt tokenized (images
 /// included), the sampling knobs applied over the host's defaults and the family's preset. Problems are
 /// <see cref="ChatTurnException"/>s.</summary>
-public static class ChatTurnBuilder
+internal static class ChatTurnBuilder
 {
     /// <summary>The request for <paramref name="turn"/> on <paramref name="engine"/>.</summary>
     /// <param name="names">The field names errors report (null: OpenAI chat completions').</param>

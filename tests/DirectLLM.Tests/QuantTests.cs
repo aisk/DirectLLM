@@ -307,7 +307,7 @@ public unsafe class QuantTests
         return b;
     }
 
-    public static TheoryData<GgmlType> DotTypes => new()
+    public static TheoryData<Enum> DotTypes => new()
     {
         GgmlType.F32, GgmlType.F16, GgmlType.BF16, GgmlType.Q8_0, GgmlType.Q4_0, GgmlType.Q4_1, GgmlType.Q5_0, GgmlType.Q5_1,
         GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K,
@@ -316,8 +316,9 @@ public unsafe class QuantTests
     /// <summary>Fused dot product vs dequantize-then-dot against the dequantized quantized activations.</summary>
     [Theory]
     [MemberData(nameof(DotTypes))]
-    public void DotMatchesDequantReference(GgmlType type)
+    public void DotMatchesDequantReference(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         const int n = 1024;
         var rnd = new Random((int)type + 7);
         byte[] w = RandomBlocks(type, n, rnd);
@@ -391,7 +392,7 @@ public unsafe class QuantTests
         _ => throw new NotSupportedException(type.ToString()),
     };
 
-    public static TheoryData<GgmlType> QuantDotTypes => new()
+    public static TheoryData<Enum> QuantDotTypes => new()
     {
         GgmlType.Q8_0, GgmlType.Q4_0, GgmlType.Q4_1, GgmlType.Q5_0, GgmlType.Q5_1, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K,
     };
@@ -401,8 +402,9 @@ public unsafe class QuantTests
     /// random quants against extreme activations.</summary>
     [Theory]
     [MemberData(nameof(QuantDotTypes))]
-    public void Avx2IsExactOnEdgeBlocks(GgmlType type)
+    public void Avx2IsExactOnEdgeBlocks(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         Skip.IfNot(VecDot.UseAvx2, "no AVX2");
         const int n = 256;
         GgmlType vdt = ActivationQuant.VecDotType(type);
@@ -525,8 +527,9 @@ public unsafe class QuantTests
 
     [Theory]
     [MemberData(nameof(QuantDotTypes))]
-    public void Avx2MatchesScalarAndX4MatchesSingle(GgmlType type)
+    public void Avx2MatchesScalarAndX4MatchesSingle(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         Skip.IfNot(VecDot.UseAvx2, "no AVX2");
         const int n = 2048;
         var rnd = new Random(11);

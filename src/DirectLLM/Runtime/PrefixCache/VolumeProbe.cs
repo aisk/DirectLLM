@@ -6,7 +6,7 @@ namespace DirectLLM.Runtime.PrefixCache;
 /// <summary>What the disk tier asks of the volume holding its folder (docs/design-prefix-cache-tiers.md 9.1): whether
 /// its device has a seek penalty (a hard disk), whether it is removable or remote, and its free space. Storage queries
 /// need no administrator rights.</summary>
-public static partial class VolumeProbe
+internal static partial class VolumeProbe
 {
     /// <summary>True for a hard disk, false for an SSD, null when Windows does not say (or not Windows).</summary>
     public static unsafe bool? SeekPenalty(string folder)

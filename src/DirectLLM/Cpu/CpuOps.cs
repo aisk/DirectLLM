@@ -5,7 +5,7 @@ using System.Runtime.Intrinsics;
 namespace DirectLLM.Cpu;
 
 /// <summary>Element-wise and normalization kernels on fp32 rows.</summary>
-public static unsafe class CpuOps
+internal static unsafe class CpuOps
 {
     /// <summary>y = x / sqrt(mean(x^2) + eps) * w for one row (in place allowed). Sum in double like ggml (ggml_float).</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

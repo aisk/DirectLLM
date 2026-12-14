@@ -27,7 +27,7 @@ public sealed class JsonSchemaException(string message) : ArgumentException(mess
 /// The output is bounded where a model could otherwise run on forever: whitespace between tokens (at most 32
 /// characters), integer digits (16) and fraction digits (16). Numbers are written in JSON syntax; enum and const
 /// values compactly, as <c>System.Text.Json</c> writes them.</summary>
-public static class JsonSchemaGrammar
+internal static class JsonSchemaGrammar
 {
     private const int MaxWhitespace = 32;
     private const int MaxIntDigits = 16;

@@ -5,7 +5,7 @@ namespace DirectLLM.Gpu;
 /// same name (the gated attention's [q | gate] and the DeltaNet q|k|v|z projection, both "qkvz") get one buffer of the
 /// larger size. A buffer that <see cref="GrowsWithContext"/> is allocated when the first session needs it and grown
 /// for larger ones (<see cref="GpuScratchPool.Grow"/>); the others are allocated with the pool.</summary>
-public sealed record ScratchBuffer(string Name, Func<int, int, ulong> Bytes, bool GrowsWithContext = false)
+internal sealed record ScratchBuffer(string Name, Func<int, int, ulong> Bytes, bool GrowsWithContext = false)
 {
     /// <summary><paramref name="floats"/> fp32 values per token of the batch.</summary>
     public static ScratchBuffer PerToken(string name, long floats) =>
@@ -37,7 +37,7 @@ public sealed record ScratchBuffer(string Name, Func<int, int, ulong> Bytes, boo
 }
 
 /// <summary>Names of the scratch buffers more than one part shares (the rest are named where they are declared).</summary>
-public static class ScratchNames
+internal static class ScratchNames
 {
     public const string Hidden = "hidden", Norm = "norm";
     public const string Q = "q", K = "k", V = "v", Att = "att", Partials = "attn-partials", Rope = "rope", GemmQ8 = "gemm-q8";
@@ -52,13 +52,13 @@ public static class ScratchNames
 /// (<see cref="ScratchBuffer.TotalBytes"/>) and the allocation come from the same list.</summary>
 /// <summary>One buffer of <see cref="GpuScratchPool"/>: the current buffer (null until a buffer that grows with the
 /// context is first sized) and the context it was sized for.</summary>
-public class ScratchSlot
+internal class ScratchSlot
 {
     public GpuBuffer? Buffer { get; internal set; }
     public int Context { get; internal set; }
 }
 
-public sealed class GpuScratchPool : IDisposable
+internal sealed class GpuScratchPool : IDisposable
 {
     private readonly GpuDevice _device;
     private readonly int _maxBatch;

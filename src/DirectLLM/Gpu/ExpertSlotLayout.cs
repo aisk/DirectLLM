@@ -5,7 +5,7 @@ namespace DirectLLM.Gpu;
 
 /// <summary>Byte layout of one expert in a VRAM slot: [gate | up | down] in GGUF layout. When gate and up have the
 /// same type they form one [2 nff x n_embd] matrix (one kernel); otherwise they run as two.</summary>
-public readonly record struct ExpertSlotLayout(GgmlType GateType, GgmlType UpType, GgmlType DownType, ulong GateBytes,
+internal readonly record struct ExpertSlotLayout(GgmlType GateType, GgmlType UpType, GgmlType DownType, ulong GateBytes,
     ulong UpBytes, ulong DownBytes)
 {
     /// <summary>Gate and up share a type: one fused matrix.</summary>

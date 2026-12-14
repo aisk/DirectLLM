@@ -32,7 +32,7 @@ public unsafe class QuantGoldenTests
         return all;
     }
 
-    public static TheoryData<GgmlType> Types => new()
+    public static TheoryData<Enum> Types => new()
     {
         GgmlType.Q4_0, GgmlType.Q4_1, GgmlType.Q5_0, GgmlType.Q5_1, GgmlType.Q8_0, GgmlType.Q2_K, GgmlType.Q3_K,
         GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S,
@@ -41,8 +41,9 @@ public unsafe class QuantGoldenTests
 
     [Theory]
     [MemberData(nameof(Types))]
-    public void DequantIsBitExact(GgmlType type)
+    public void DequantIsBitExact(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         Golden g = s_golden.Value[type];
         Assert.Equal(GgmlTypeInfo.RowSize(type, g.N), g.Blocks.Length);
         Assert.True(Dequant.IsSupported(type));
@@ -85,8 +86,9 @@ public unsafe class QuantGoldenTests
 
     [Theory]
     [MemberData(nameof(Types))]
-    public void DotMatchesGgml(GgmlType type)
+    public void DotMatchesGgml(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         Golden g = s_golden.Value[type];
         Assert.True(VecDot.HasDirect(type));
         float[] x = Activations(g);

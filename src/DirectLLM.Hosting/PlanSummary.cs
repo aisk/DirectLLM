@@ -70,7 +70,7 @@ public sealed record PlanSummary
     public AgentWindow Window => AgentWindow.For(Math.Max(1, ContextSize));
 
     /// <summary>How well the plan serves code agents (<c>auto:N</c> plans; null otherwise).</summary>
-    public AgentFit? AgentFit { get; init; }
+    internal AgentFit? AgentFit { get; init; }
 
     /// <summary>What an <c>auto:N</c> plan paid from the first token, or why it stayed short.</summary>
     public string? AgentNote { get; init; }
@@ -175,7 +175,7 @@ public sealed record PlanSummary
     /// <summary>The summary of <paramref name="report"/>. <paramref name="goal"/>: the context goal the plan was made
     /// with (<see cref="ContextSize.ToString"/>). <paramref name="agent"/>: for a plain-auto plan, the plan the agent
     /// goal (<c>auto:64K</c>) would make, named when it gives more than plain auto under the agent minimum.</summary>
-    public static PlanSummary From(PlanReport report, string path, string? goal = null, PlanReport? agent = null)
+    internal static PlanSummary From(PlanReport report, string path, string? goal = null, PlanReport? agent = null)
     {
         goal ??= GoalOf(report);
         PlacementPlan plan = report.Plan;

@@ -8,7 +8,7 @@ namespace DirectLLM.Cpu;
 /// <summary>y[t, o] = sum_i W[o, i] x[t, i] with the dequantization fused into the dot product.
 /// Activations are quantized once (Q8_0 or Q8_K, like ggml-cpu) and reused for every weight row; work is split
 /// over output rows, contiguous per worker. Prefill walks small blocks of weight rows (kept in L1/L2) against all tokens.</summary>
-public sealed unsafe class CpuMatMul : IDisposable
+internal sealed unsafe class CpuMatMul : IDisposable
 {
     private const int RowBlock = 16;
 

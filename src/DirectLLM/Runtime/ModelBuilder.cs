@@ -13,9 +13,9 @@ namespace DirectLLM.Runtime;
 /// into VRAM arenas; MoE layers on the GPU keep their routed experts resident, in a slot cache, or on the CPU, as
 /// planned; the host copy of the experts is the mmap or the host expert arena (<see cref="ExpertStore"/>).
 ///
-/// Planning has one path (<see cref="Plan(GgufFile, Options)"/>), used by loading and by <see cref="Engine.Plan"/>
+/// Planning has one path (<c>Plan</c>), used by loading and by <see cref="Engine.Plan"/>
 /// (<c>dllm plan</c>), so the printed plan is the one loading builds.</summary>
-public static partial class ModelBuilder
+internal static partial class ModelBuilder
 {
     /// <summary>Builds attempted after the first one ran out of video memory (<see cref="BackOff"/>).</summary>
     public const int MaxLoadRetries = 8;

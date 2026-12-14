@@ -28,7 +28,7 @@ public sealed record LoadSummary
     public required string Memory { get; init; }
 
     /// <summary>How well the load serves code agents (an <c>auto:N</c> load's plan; null otherwise).</summary>
-    public AgentFit? AgentFit { get; init; }
+    internal AgentFit? AgentFit { get; init; }
 
     /// <summary>The plan's decode estimate with the context full, tok/s (0 for a CPU-only load).</summary>
     public double FullTokensPerSecond { get; init; }

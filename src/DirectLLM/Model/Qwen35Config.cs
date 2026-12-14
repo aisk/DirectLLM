@@ -9,7 +9,7 @@ namespace DirectLLM.Model;
 /// <see cref="ValueHeads"/> heads of <see cref="HeadDim"/>; value head h reads key head h % KeyHeads (the GGUF stores
 /// the value heads in that tiled order). The causal conv1d runs over the q|k|v channels with a window of
 /// <see cref="ConvKernel"/>; the recurrent state is [ValueHeads x HeadDim x HeadDim] fp32.</summary>
-public sealed record LinearAttentionConfig
+internal sealed record LinearAttentionConfig
 {
     /// <summary>ssm.conv_kernel: taps of the causal depthwise conv1d (4).</summary>
     public required int ConvKernel { get; init; }

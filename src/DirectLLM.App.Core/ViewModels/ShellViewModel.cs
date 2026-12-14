@@ -36,7 +36,7 @@ public sealed partial class ShellViewModel : ObservableObject
     private readonly IDialogs _dialogs;
     private readonly SettingsStore _settingsStore;
 
-    public ShellViewModel(IEngineHost host, IUiDispatcher ui, IDialogs dialogs, SettingsStore settings, IClock? clock = null)
+    internal ShellViewModel(IEngineHost host, IUiDispatcher ui, IDialogs dialogs, SettingsStore settings, IClock? clock = null)
     {
         Requests = new RequestLog(clock ?? SystemClock.Instance);
         _host = host;
@@ -68,7 +68,7 @@ public sealed partial class ShellViewModel : ObservableObject
     public StatusViewModel Status { get; }
 
     /// <summary>The host (the settings page reloads the model through it).</summary>
-    public IEngineHost Host => _host;
+    internal IEngineHost Host => _host;
 
     /// <summary>The models the picker lists: opened files first, then other downloaded ones (filled by the landing
     /// screen's library).</summary>

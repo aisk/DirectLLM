@@ -9,7 +9,7 @@ namespace DirectLLM.Vision;
 /// <summary>Runs a <see cref="VisionModel"/> on the CPU (the reference the GPU encoder is checked against): patch
 /// embedding, the ViT blocks (LayerNorm, fused QKV, 2D RoPE, full attention, GELU MLP) and the 2 x 2 merger, on the
 /// engine's thread pool and the CPU matmul kernels (activations quantized to Q8 for Q8_0 weights, as ggml does).</summary>
-public sealed unsafe class CpuVisionEncoder : IDisposable
+internal sealed unsafe class CpuVisionEncoder : IDisposable
 {
     private readonly VisionModel _m;
     private readonly NativeBuffer _x = new(), _h = new(), _qkv = new(), _att = new(), _ffn = new(), _rope = new();

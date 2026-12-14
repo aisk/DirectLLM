@@ -3,7 +3,7 @@ using System.Reflection;
 namespace DirectLLM;
 
 /// <summary>The version of this build, from <c>Directory.Build.props</c> (every project shares it).</summary>
-public static class BuildInfo
+internal static class BuildInfo
 {
     /// <summary>The version without build metadata, e.g. <c>0.1.0-dev</c> (a release build has no suffix).</summary>
     public static string Version { get; } =

@@ -6,7 +6,7 @@ namespace DirectLLM.Storage;
 /// units are slots, released from the high end under RAM pressure (<see cref="HostExpertArena.Shrink"/>, never below
 /// <see cref="ExpertStore.MinSlots"/>) and committed again <see cref="StepBytes"/> at a time when RAM is free and the
 /// arena misses. A retired slot only costs speed: its expert is read from the SSD again when needed.</summary>
-public sealed class ExpertArenaMemory(ExpertStore store, int minSlots) : IElasticMemory
+internal sealed class ExpertArenaMemory(ExpertStore store, int minSlots) : IElasticMemory
 {
     /// <summary>Bytes one grow commits (rounded to slots).</summary>
     public const ulong StepBytes = 1UL << 30;

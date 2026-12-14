@@ -15,7 +15,7 @@ namespace DirectLLM.Gpu;
 ///   overrides <see cref="GpuBodyOutput.AddExperts"/>), so the block has no combine of its own;
 /// - a fused token mixer leaves its combine pending (<see cref="GpuBackend.PendingResidual"/>) and the FFN mixer of
 ///   the same layer applies it inside its fused kernels; anything else that reads R first records it alone.</summary>
-public class GpuHyperConnectionBlock : IBlockExecutor
+internal class GpuHyperConnectionBlock : IBlockExecutor
 {
     private readonly GpuBackend _b;
     private readonly GpuHcMixer _mix;
@@ -133,7 +133,7 @@ public class GpuHyperConnectionBlock : IBlockExecutor
 
 /// <summary>A hyper-connection token mixer (Qwen4's Gated DeltaNet and QSA attention): the body also creates the
 /// layer's session state.</summary>
-public sealed class GpuHyperConnectionAttention(GpuBackend backend, GgufFile f, int layer, Func<IGpuAttentionBody> body,
+internal sealed class GpuHyperConnectionAttention(GpuBackend backend, GgufFile f, int layer, Func<IGpuAttentionBody> body,
     Func<GpuPle>? ple = null)
     : GpuHyperConnectionBlock(backend, f, layer, BlockKind.Attention, $"blk.{layer}.hc_attn_", body, ple),
         IAttentionBlock

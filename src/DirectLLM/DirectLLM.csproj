@@ -4,6 +4,30 @@
     <RootNamespace>DirectLLM</RootNamespace>
   </PropertyGroup>
 
+  <!-- NuGet package DirectLLM (docs/reference.md, "Library"). Windows x64 only: DirectML.dll is the x64 build. -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>DirectLLM</PackageId>
+    <Description>Local LLM inference engine for Windows: runs GGUF models (Qwen3, Qwen3.5, Qwen4, Llama 3, Granite) on any Direct3D 12 GPU, the CPU or both, with chat templates, image input, structured output, LoRA adapters and speculative decoding. Windows 10/11 x64.</Description>
+    <PackageTags>llm;gguf;inference;directx;d3d12;directml;qwen;llama</PackageTags>
+    <PackageProjectUrl>https://github.com/aisk/DirectLLM</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Internal members carry most of the doc comments, often for some parameters only (CS1573) or naming an
+         overload group (CS0419); a public member without one is caught by the API review,
+         not by the compiler. -->
+    <NoWarn>$(NoWarn);CS1591;CS1573;CS0419</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="..\DirectLLM.App\Assets\Square44x44Logo.targetsize-256.png" Pack="true" PackagePath="icon.png" Visible="false" />
+    <None Include="..\..\THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(PkgMicrosoft_AI_DirectML)\LICENSE.txt" Pack="true" PackagePath="licenses\DirectML-LICENSE.txt" Visible="false" />
+    <None Include="$(PkgMicrosoft_AI_DirectML)\ThirdPartyNotices.txt" Pack="true" PackagePath="licenses\DirectML-NOTICE.txt" Visible="false" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Vortice.Direct3D12" Version="$(VorticeVersion)" />
     <PackageReference Include="Vortice.DXGI" Version="$(VorticeVersion)" />
@@ -16,24 +40,39 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The public API is listed in PublicAPI.Shipped.txt / PublicAPI.Unshipped.txt; a change to it fails the build
+         until the list is updated (RS0016, RS0017). -->
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
     <PackageReference Include="System.IO.Hashing" Version="9.0.0" />
     <PackageReference Include="System.Numerics.Tensors" Version="9.0.0" />
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The engine's public API is what a NuGet consumer sees (PublicAPI.Shipped.txt); this repository's own
+         projects, which ship together with it, also use its internals. -->
+    <InternalsVisibleTo Include="DirectLLM.Models" />
+    <InternalsVisibleTo Include="DirectLLM.Hosting" />
+    <InternalsVisibleTo Include="DirectLLM.Server" />
+    <InternalsVisibleTo Include="dllm" />
+    <InternalsVisibleTo Include="DirectLLM.App.Core" />
+    <InternalsVisibleTo Include="DirectLLM.App" />
     <InternalsVisibleTo Include="DirectLLM.Tests" />
     <InternalsVisibleTo Include="DirectLLM.Server.Tests" />
-    <!-- dllm dev prefix-swap times the session's park and resume. -->
-    <InternalsVisibleTo Include="dllm" />
-    <!-- DmlGemm (tools/GpuSpike) records through the device's internal DirectML helpers. -->
+    <InternalsVisibleTo Include="DirectLLM.Cli.Tests" />
+    <InternalsVisibleTo Include="DirectLLM.App.Tests" />
     <InternalsVisibleTo Include="GpuSpike" />
+    <InternalsVisibleTo Include="GpuBench" />
+    <InternalsVisibleTo Include="CpuBench" />
     <EmbeddedResource Include="Gpu\Shaders\**\*.hlsl" LogicalName="DirectLLM.Shaders.%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
-  <!-- One DirectML.dll at the output root, which flows to every project that references this one. -->
+  <!-- One DirectML.dll at the output root, which flows to every project that references this one. The package
+       carries it as a win-x64 native asset instead, which a consumer's deps.json resolves. -->
   <ItemGroup>
-    <Content Include="$(PkgMicrosoft_AI_DirectML)\bin\x64-win\DirectML.dll"
-             Link="DirectML.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <Content Include="$(PkgMicrosoft_AI_DirectML)\bin\x64-win\DirectML.dll" Link="DirectML.dll"
+             CopyToOutputDirectory="PreserveNewest" Visible="false" Pack="true" PackagePath="runtimes\win-x64\native\DirectML.dll" />
   </ItemGroup>
 
 </Project>

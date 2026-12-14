@@ -1,7 +1,7 @@
 namespace DirectLLM.Storage;
 
 /// <summary>Advisory read-ahead of the next layer's experts.</summary>
-public enum PrefetchMode
+internal enum PrefetchMode
 {
     /// <summary>On in decode when the SSD is fast (<see cref="ExpertStoreOptions.PrefetchMinSsdBandwidth"/>) and the
     /// measured demand volume is high enough to be worth hiding. On a bandwidth-bound SSD prefetch only adds reads

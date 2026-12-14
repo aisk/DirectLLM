@@ -6,7 +6,7 @@ using DirectLLM.Model;
 namespace DirectLLM.Vision;
 
 /// <summary>One ViT block's weights.</summary>
-public sealed unsafe class VisionLayer
+internal sealed unsafe class VisionLayer
 {
     public required float* Ln1W, Ln1B, Ln2W, Ln2B;
     public required WeightRef Qkv, Out, Up, Down;
@@ -16,7 +16,7 @@ public sealed unsafe class VisionLayer
 /// <summary>A loaded mmproj GGUF (Qwen3-VL vision tower, see <see cref="VisionConfig"/>): the memory-mapped file and
 /// the weights, which the CPU encoder reads in place and the GPU encoder uploads. The two temporal halves of the
 /// patch kernel are summed once here (a still image feeds both).</summary>
-public sealed unsafe class VisionModel : IDisposable
+internal sealed unsafe class VisionModel : IDisposable
 {
     public GgufFile File { get; }
     public VisionConfig Config { get; }

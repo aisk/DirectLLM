@@ -40,7 +40,7 @@ internal sealed class KmtStatistics
     }
 
     /// <summary>The statistics of adapter <paramref name="luid"/> when the call works and its local group agrees
-    /// with DXGI's <paramref name="dxgiBudget"/> and <paramref name="dxgiUsage"/> (sampled just before); else null
+    /// with DXGI's <c>dxgiBudget</c> and <c>dxgiUsage</c> (sampled just before); else null
     /// with the reason.</summary>
     public static KmtStatistics? TryCreate((uint Low, int High) luid, Func<(ulong Budget, ulong Usage)> dxgi,
         out string? why)

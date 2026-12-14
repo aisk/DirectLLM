@@ -6,7 +6,7 @@ namespace DirectLLM.Runtime;
 
 /// <summary>Bytes per tensor class, read from GGUF headers only (no weights are touched). GPU sizes include the
 /// weight arena's padding (<see cref="GpuArena.Footprint"/>), so they match what the GPU blocks allocate.</summary>
-public sealed record ModelInventory
+internal sealed record ModelInventory
 {
     public required ModelConfig Config { get; init; }
 
@@ -22,7 +22,7 @@ public sealed record ModelInventory
     /// <summary>Bytes of one routed expert (gate + up + down) per layer, in the file.</summary>
     public required ulong[] ExpertBytes { get; init; }
 
-    /// <summary>Weights each token multiplies in layer <paramref name="i"/> outside the routed experts (the elements of
+    /// <summary>Weights each token multiplies in layer <c>i</c> outside the routed experts (the elements of
     /// its matrices), from the GGUF's tensor shapes; null for inventories without them (estimated from the bytes).</summary>
     public long[]? LayerParams { get; init; }
 
@@ -93,7 +93,7 @@ public sealed record ModelInventory
     public int PleRowsPerToken { get; init; }
 
     /// <summary>The family's decode time per CPU-path MoE layer beyond the calibrated call
-    /// (<see cref="Architectures.IModelArchitecture.CpuExpertLayerSeconds"/>).</summary>
+    /// (<c>CpuExpertLayerSeconds</c>).</summary>
     public double CpuExpertLayerSeconds { get; init; }
 
     /// <summary>Host memory of the vision encoder (<see cref="Vision.VisionModel.PlanBytes"/>): the mmproj weights

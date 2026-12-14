@@ -67,7 +67,7 @@ public sealed record CatalogEntry
 
     /// <summary>The header-only model of this entry (for <see cref="Engine.Plan(GgufFile, HardwareInfo, EngineOptions?)"/>);
     /// the caller disposes it.</summary>
-    public GgufFile OpenHeader() => GgufHeader.Open(GgufFile.ModelName(Files[0].Path),
+    internal GgufFile OpenHeader() => GgufHeader.Open(GgufFile.ModelName(Files[0].Path),
         Files.Select(f => Convert.FromBase64String(f.Header)).ToArray(), Files.Select(f => f.Size).ToArray());
 }
 

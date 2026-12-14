@@ -12,7 +12,7 @@ namespace DirectLLM.Tokenizer;
 /// With <c>marks</c> it is the qwen35 matcher (unicode_regex_split_custom_qwen35): letter runs also take combining
 /// marks, <c>[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+</c>, and the punctuation run excludes them,
 /// <c> ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*</c>.</summary>
-public static class Qwen2PreTokenizer
+internal static class Qwen2PreTokenizer
 {
     [Flags]
     private enum CpFlags : byte

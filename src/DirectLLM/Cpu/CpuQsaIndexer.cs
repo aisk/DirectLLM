@@ -15,7 +15,7 @@ namespace DirectLLM.Cpu;
 /// <see cref="Qwen4Config.SparseFrom"/>, 2051 for Qwen4-35B-A3B) every pool is kept and this is dense causal attention,
 /// which the body runs through <see cref="CpuAttention.Run"/>. Equal scores keep the lower pool (as ds4 does;
 /// llama.cpp's ggml_top_k leaves ties to std::partial_sort).</summary>
-public sealed unsafe class CpuQsaIndexer
+internal sealed unsafe class CpuQsaIndexer
 {
     private readonly CpuBackend _b;
     private readonly Qwen4Config _q;

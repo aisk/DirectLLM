@@ -12,7 +12,7 @@ namespace DirectLLM.Cpu;
 /// gives). It does not write <c>residual</c>, the layer's hidden state, which only the MoE body reads (the expert
 /// lookahead predicts the next layer from it); a pre-norm wrapper passes the hidden state as both output and
 /// residual. A recurrent body checks its session state and advances it.</summary>
-public unsafe interface ICpuBody : IDisposable
+internal unsafe interface ICpuBody : IDisposable
 {
     int Layer { get; }
 
@@ -20,7 +20,7 @@ public unsafe interface ICpuBody : IDisposable
 }
 
 /// <summary>A token-mixer body (attention, Gated DeltaNet): also creates its layer's session state.</summary>
-public interface ICpuAttentionBody : ICpuBody
+internal interface ICpuAttentionBody : ICpuBody
 {
     IKvLayer CreateKvLayer(int capacity);
 }

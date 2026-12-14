@@ -8,7 +8,7 @@ namespace DirectLLM.Cpu;
 /// shared expert, a SwiGLU FFN gated per token by sigmoid(ffn_gate_inp_shexp . x):
 /// moe(x) + sigmoid(w . x) * down(silu(gate(x)) * up(x)). Accumulating, the routed experts are added first and the
 /// shared expert after them.</summary>
-public sealed unsafe class CpuSharedExpertBody : ICpuBody
+internal sealed unsafe class CpuSharedExpertBody : ICpuBody
 {
     private readonly CpuBackend _b;
     private readonly CpuMoeBody _moe;

@@ -4,7 +4,7 @@ namespace DirectLLM.Gpu;
 
 // GpuKernels: routed experts: router top-k, the pair map, the expert matvec and GEMM over paged slots, SwiGLU and
 // the weighted combine.
-public sealed partial class GpuKernels
+internal sealed partial class GpuKernels
 {
     /// <summary>Weight types with routed-expert kernels (matvec_expert / gemm_expert). Q4_0 has only these (Qwen4's
     /// MTP layer); its dense matrices are widened to Q8_0 on upload (<see cref="GpuWeight.Upload"/>).</summary>
@@ -196,7 +196,7 @@ public sealed partial class GpuKernels
 /// <summary>Where routed experts live in VRAM for the expert kernels: up to <see cref="MaxPages"/> page buffers of
 /// fixed-size slots; slot s is page s / <see cref="SlotsPerPage"/> at byte (s % SlotsPerPage) * SlotStride. Unused
 /// page bindings repeat the last page.</summary>
-public readonly record struct ExpertPages
+internal readonly record struct ExpertPages
 {
     /// <summary>Page bindings of the expert kernels (t0..t15). Pages stay small (<see cref="GpuMoeOptions.MaxPageBytes"/>)
     /// because Windows places each buffer whole: large ones may not find room in VRAM another process fragments, and

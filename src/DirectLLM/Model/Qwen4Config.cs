@@ -12,7 +12,7 @@ namespace DirectLLM.Model;
 /// is kept, so it equals dense attention.</item>
 /// <item>PLE: an n-gram hash embedding added to the residual before one recurrent layer (<see cref="PleLayer"/>).</item>
 /// </list></summary>
-public sealed record Qwen4Config
+internal sealed record Qwen4Config
 {
     /// <summary>hyper_connection.count: residual streams (4).</summary>
     public required int HcCount { get; init; }

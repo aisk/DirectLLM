@@ -1715,7 +1715,7 @@ internal sealed class DiskReadResult
 
 /// <summary>The disk tier's figures: folder, files and bytes of this model, budget (all models), read rate, hits and
 /// misses of this process, bytes written today, whether its index is loaded.</summary>
-public sealed record PrefixDiskStatus(string Path, int Files, long Bytes, long BudgetBytes, double? ReadBytesPerSecond,
+internal sealed record PrefixDiskStatus(string Path, int Files, long Bytes, long BudgetBytes, double? ReadBytesPerSecond,
     long Hits, long Misses, long WrittenToday, bool Ready);
 
 /// <summary><c>gc.lock</c>: a file opened without sharing, held while evicting, compacting or clearing.</summary>

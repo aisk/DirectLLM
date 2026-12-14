@@ -9,7 +9,7 @@ namespace DirectLLM.Gpu;
 /// use) and is scaled by the gate. Its down projection is added after the routed experts into an accumulated output
 /// (Qwen3.5: the hidden state), and written before them into a written one (Qwen4: Y, which the routed experts then
 /// add to).</summary>
-public sealed class GpuSharedExpertBody : IGpuBody
+internal sealed class GpuSharedExpertBody : IGpuBody
 {
     private readonly GpuBackend _b;
     private readonly GpuBufferRange _gateInp;

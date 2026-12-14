@@ -6,7 +6,7 @@ namespace DirectLLM.Gpu;
 /// <summary>Copies experts from the mmap into VRAM through a ring of write-combined staging buffers: the CPU fills
 /// one (in parallel, which also overlaps page faults on a cold page cache) while the GPU copies the previous ones;
 /// copies are recorded into the open command list, and every few experts the list is submitted.</summary>
-public sealed unsafe class ExpertUploader : IDisposable
+internal sealed unsafe class ExpertUploader : IDisposable
 {
     private readonly GpuBackend _b;
     private readonly CpuThreadPool _pool;

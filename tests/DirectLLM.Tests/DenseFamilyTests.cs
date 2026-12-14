@@ -111,8 +111,9 @@ public class DenseFamilyTests(ITestOutputHelper output)
     [InlineData("qwen25", "Qwen2", ChatTemplateKind.Qwen25)]
     [InlineData("llama32", "Llama", ChatTemplateKind.Llama3)]
     [InlineData("granite42", "Granite", ChatTemplateKind.Granite)]
-    public void ResolvesTheFamily(string model, string name, ChatTemplateKind kind)
+    public void ResolvesTheFamily(string model, string name, Enum kindArg)
     {
+        ChatTemplateKind kind = (ChatTemplateKind)kindArg;
         string path = TestModels.Require(Path(model));
         using var f = Gguf.GgufFile.Open(path);
         (IModelArchitecture arch, Model.ModelConfig c) = ModelArchitectures.Resolve(f);

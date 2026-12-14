@@ -235,7 +235,7 @@ public sealed partial class ChatViewModel : ObservableObject
     /// <summary>The image files Attach offers.</summary>
     public static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"];
 
-    public ChatViewModel(Conversation conversation, IEngineHost host, ShellViewModel shell, IClock? clock = null,
+    internal ChatViewModel(Conversation conversation, IEngineHost host, ShellViewModel shell, IClock? clock = null,
         ConversationStore? store = null, IDialogs? dialogs = null, IModelService? models = null)
     {
         _models = models;

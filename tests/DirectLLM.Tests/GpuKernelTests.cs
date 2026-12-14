@@ -12,7 +12,7 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Gpu")]
 public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
 {
-    public static TheoryData<GgmlType> MatTypes => new()
+    public static TheoryData<Enum> MatTypes => new()
     {
         GgmlType.F32, GgmlType.F16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.Q4_1, GgmlType.Q5_0,
         GgmlType.Q5_1, GgmlType.Q2_K, GgmlType.Q3_K, GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.IQ3_XXS, GgmlType.IQ3_S,
@@ -21,8 +21,9 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
 
     [SkippableTheory]
     [MemberData(nameof(MatTypes))]
-    public void MatVecMatchesCpu(GgmlType type)
+    public void MatVecMatchesCpu(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         GpuDevice gpu = fixture.Require();
         var kernels = new GpuKernels(gpu);
         var rng = new Random(1 + (int)type);
@@ -62,8 +63,9 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
 
     [SkippableTheory]
     [MemberData(nameof(MatTypes))]
-    public void GemmMatchesCpu(GgmlType type)
+    public void GemmMatchesCpu(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         GpuDevice gpu = fixture.Require();
         var kernels = new GpuKernels(gpu);
         var rng = new Random(7 + (int)type);
@@ -98,7 +100,7 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 
-    public static TheoryData<GgmlType> GemmTileTypes => new()
+    public static TheoryData<Enum> GemmTileTypes => new()
     {
         GgmlType.F32, GgmlType.F16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.Q2_K, GgmlType.Q3_K,
         GgmlType.IQ2_XXS, GgmlType.MXFP4,
@@ -108,8 +110,9 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
     /// split lengths that don't divide n_in), plain and accumulating.</summary>
     [SkippableTheory]
     [MemberData(nameof(GemmTileTypes))]
-    public void GemmTilesAndSplitKMatchCpu(GgmlType type)
+    public void GemmTilesAndSplitKMatchCpu(Enum typeArg)
     {
+        GgmlType type = (GgmlType)typeArg;
         GpuDevice gpu = fixture.Require();
         using GpuBuffer scratch = gpu.CreateBuffer(4UL << 20, GpuBufferKind.Device, "gemm-scratch");
         var kernels = new GpuKernels(gpu) { GemmScratch = scratch };

@@ -1,7 +1,7 @@
 namespace DirectLLM.Gguf;
 
 /// <summary>ggml tensor element types, numbered as in ggml.h.</summary>
-public enum GgmlType
+internal enum GgmlType
 {
     F32 = 0,
     F16 = 1,
@@ -36,7 +36,7 @@ public enum GgmlType
 }
 
 /// <summary>Block geometry of the ggml types: elements per block and bytes per block.</summary>
-public static class GgmlTypeInfo
+internal static class GgmlTypeInfo
 {
     public const int QK_K = 256;
 

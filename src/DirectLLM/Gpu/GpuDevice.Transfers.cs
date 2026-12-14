@@ -4,7 +4,7 @@ using Vortice.Direct3D12;
 namespace DirectLLM.Gpu;
 
 // GpuDevice: Uploads, readbacks and isolated lists on small transfer command lists.
-public sealed unsafe partial class GpuDevice
+internal sealed unsafe partial class GpuDevice
 {
     // Transfers: small command lists with their own staging buffers.
     private sealed class TransferSlot

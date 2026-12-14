@@ -28,7 +28,7 @@ public sealed class RemoteModel : IDisposable
     public string? License { get; }
 
     /// <summary>The header-only model (every shard's tensor table).</summary>
-    public GgufFile Header { get; }
+    internal GgufFile Header { get; }
 
     /// <summary>The architecture from the header.</summary>
     public string Architecture => Header.GetStringOrDefault("general.architecture") ?? "?";

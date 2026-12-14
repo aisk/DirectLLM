@@ -6,7 +6,7 @@ namespace DirectLLM.Cpu;
 /// <summary>Instruction-set requirements of the CPU kernels. VecDot.F32, CpuAttention, Fp16.Load8 and the horizontal
 /// sums use AVX2/FMA without a scalar fallback, so a CPU without them must be rejected up front instead of
 /// failing with an obscure error mid-inference.</summary>
-public static class CpuCapabilities
+internal static class CpuCapabilities
 {
     /// <summary>True when the CPU kernels can run here.</summary>
     public static bool IsSupported => Avx2.IsSupported && Fma.IsSupported && Avx.IsSupported;

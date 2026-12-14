@@ -4,7 +4,7 @@ using DirectLLM.Gguf;
 namespace DirectLLM.Quant;
 
 /// <summary>Scalar reference dequantization (ggml-quants.c), one row at a time.</summary>
-public static unsafe class Dequant
+internal static unsafe class Dequant
 {
     public static bool IsSupported(GgmlType type) => type is GgmlType.F32 or GgmlType.F16 or GgmlType.BF16
         or GgmlType.Q8_0 or GgmlType.Q4_0 or GgmlType.Q4_1 or GgmlType.Q5_0 or GgmlType.Q5_1

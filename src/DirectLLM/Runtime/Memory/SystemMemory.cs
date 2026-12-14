@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace DirectLLM.Runtime.Memory;
 
 /// <summary>RAM signals from kernel32: available physical memory, commit headroom and this process's working set.</summary>
-public static class SystemMemory
+internal static class SystemMemory
 {
     /// <summary>One reading. Zero when not on Windows or the call failed.</summary>
     public readonly record struct Info(ulong Available, ulong Total, ulong CommitAvailable, ulong CommitLimit,

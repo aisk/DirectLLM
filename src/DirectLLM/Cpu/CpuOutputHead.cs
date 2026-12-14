@@ -6,7 +6,7 @@ namespace DirectLLM.Cpu;
 /// <summary>How the CPU output head normalizes the rows it projects: the final RMSNorm (<see cref="CpuRmsHeadNorm"/>,
 /// Qwen3/3.5) or Qwen4's final hyper-connection mixer (<see cref="CpuHcHeadNorm"/>), as <see cref="Gpu.IGpuHeadNorm"/>
 /// on the GPU.</summary>
-public unsafe interface ICpuHeadNorm
+internal unsafe interface ICpuHeadNorm
 {
     /// <summary>Normalizes rows <paramref name="rows"/> of <paramref name="hidden"/> (rows of <paramref name="width"/>
     /// floats) into <paramref name="normed"/> [rows.Length x n_embd].</summary>
@@ -14,7 +14,7 @@ public unsafe interface ICpuHeadNorm
 }
 
 /// <summary>output_norm: RMSNorm of each requested row.</summary>
-public sealed unsafe class CpuRmsHeadNorm : ICpuHeadNorm
+internal sealed unsafe class CpuRmsHeadNorm : ICpuHeadNorm
 {
     private readonly ModelConfig _c;
     private readonly float* _norm;
@@ -38,7 +38,7 @@ public sealed unsafe class CpuRmsHeadNorm : ICpuHeadNorm
 
 /// <summary>Qwen4's output_hc_ mixer (no inject, in place of output_norm): the requested rows' streams are gathered,
 /// then mixed into one row each.</summary>
-public sealed unsafe class CpuHcHeadNorm : ICpuHeadNorm
+internal sealed unsafe class CpuHcHeadNorm : ICpuHeadNorm
 {
     private readonly CpuBackend _b;
     private readonly CpuHcMixer _mix;
@@ -65,7 +65,7 @@ public sealed unsafe class CpuHcHeadNorm : ICpuHeadNorm
 
 /// <summary>The output head on the CPU: the head norm (<see cref="ICpuHeadNorm"/>), then the output projection, only
 /// for the requested rows. Uses token_embd when output.weight is absent (tied).</summary>
-public sealed unsafe class CpuOutputHead : IOutputHead
+internal sealed unsafe class CpuOutputHead : IOutputHead
 {
     private readonly CpuBackend _b;
     private readonly ICpuHeadNorm _headNorm;

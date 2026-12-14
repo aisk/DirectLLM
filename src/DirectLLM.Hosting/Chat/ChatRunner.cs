@@ -12,7 +12,7 @@ namespace DirectLLM.Hosting.Chat;
 ///
 /// A forced tool call (tool choice required or named) runs in two steps: the reply up to the end of its think block,
 /// then, from the same tokens plus the forced opening of a call (the cached prefix is reused), the rest.</summary>
-public static class ChatRunner
+internal static class ChatRunner
 {
     /// <param name="onDelta">Each piece of reasoning, answer or tool call, as soon as the filters release it.</param>
     /// <param name="keepOnCancel">On cancellation, end the reply where it is and return it (<see cref="ChatReply.Cancelled"/>)

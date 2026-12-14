@@ -63,7 +63,7 @@ public sealed class Grammar
 
 /// <summary>Builds a <see cref="Grammar"/>: rules are created first (so they can refer to each other) and given
 /// alternatives of <see cref="Sym"/>s.</summary>
-public sealed class GrammarBuilder
+internal sealed class GrammarBuilder
 {
     /// <summary>One element of an alternative: a byte class or a rule reference.</summary>
     public readonly record struct Sym(bool IsRule, int Index);
@@ -229,7 +229,7 @@ public sealed class GrammarBuilder
 /// stacks and states are interned, so equal states have equal ids, and each state's transitions are memoized (the
 /// token mask walk revisits the same states over and over: inside a JSON string, every character leads back to the
 /// same state). Not thread-safe.</summary>
-public sealed class GrammarMatcher
+internal sealed class GrammarMatcher
 {
     private readonly Grammar _g;
 

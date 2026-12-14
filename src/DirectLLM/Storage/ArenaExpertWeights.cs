@@ -5,7 +5,7 @@ namespace DirectLLM.Storage;
 
 /// <summary>The experts of one MoE layer served from the host arena (see <see cref="IExpertWeightProvider"/>).
 /// Pointers from <see cref="Get"/> stay valid while the expert is acquired.</summary>
-public sealed unsafe class ArenaExpertWeights : IExpertWeightProvider
+internal sealed unsafe class ArenaExpertWeights : IExpertWeightProvider
 {
     private readonly ExpertStore _store;
     private readonly int[] _slotOf;

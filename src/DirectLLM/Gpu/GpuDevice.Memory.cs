@@ -5,7 +5,7 @@ using Vortice.DXGI;
 namespace DirectLLM.Gpu;
 
 // GpuDevice: Video memory queries and the VRAM hog (simulates a smaller card).
-public sealed unsafe partial class GpuDevice
+internal sealed unsafe partial class GpuDevice
 {
     // ---------------------------------------------------------------- memory
 
@@ -188,5 +188,5 @@ public sealed unsafe partial class GpuDevice
 }
 
 /// <summary>DXGI budget and usage of one process (<see cref="GpuDevice.QueryVideoMemory"/>).</summary>
-public readonly record struct VideoMemoryInfo(ulong LocalBudget, ulong LocalUsage, ulong NonLocalBudget,
+internal readonly record struct VideoMemoryInfo(ulong LocalBudget, ulong LocalUsage, ulong NonLocalBudget,
     ulong NonLocalUsage);

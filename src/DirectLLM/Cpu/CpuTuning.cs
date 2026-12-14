@@ -4,7 +4,7 @@ namespace DirectLLM.Cpu;
 /// reference paths are switched where tests compare them bit for bit (<see cref="CpuAttention.Run"/>'s
 /// groupedDecode, <see cref="CpuExpertCompute.UseDecodePath"/>). ISA gates (<see cref="VecDot.UseAvx2"/>) stay
 /// process-wide.</summary>
-public sealed record CpuTuning
+internal sealed record CpuTuning
 {
     public static CpuTuning Default { get; } = new();
 

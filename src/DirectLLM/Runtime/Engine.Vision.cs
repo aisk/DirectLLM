@@ -21,7 +21,7 @@ public sealed partial class Engine
     private const int ImageCacheEntries = 8;
 
     /// <summary>The vision tower (<see cref="EngineOptions.Mmproj"/>), or null when the engine takes no images.</summary>
-    public VisionModel? Vision => _vision;
+    internal VisionModel? Vision => _vision;
 
     /// <summary>The mmproj file in use, or null.</summary>
     public string? MmprojPath => _vision?.File.Path;
@@ -164,7 +164,7 @@ public sealed partial class Engine
     /// <summary>Tokenizes a rendered conversation (<see cref="ChatTemplate.RenderSegments"/>) like
     /// <see cref="ChatTemplate.Tokenize"/>, except that each image becomes its <c>&lt;|image_pad|&gt;</c> tokens, one
     /// per merged 32 x 32 patch of the resized image, with a <see cref="MediaSpan"/> that encodes it on first use.</summary>
-    public Prompt TokenizePrompt(IEnumerable<ChatSegment> segments)
+    internal Prompt TokenizePrompt(IEnumerable<ChatSegment> segments)
     {
         var ids = new List<int>();
         var spans = new List<MediaSpan>();

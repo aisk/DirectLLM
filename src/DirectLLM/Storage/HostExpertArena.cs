@@ -19,7 +19,7 @@ namespace DirectLLM.Storage;
 /// decommits them; <see cref="Grow"/> commits them again (the memory governor, docs/design-memory.md 4.6).</item>
 /// </list>
 /// Thread safe (one lock): reader threads publish while the forward thread pins.</summary>
-public sealed unsafe class HostExpertArena : IDisposable
+internal sealed unsafe class HostExpertArena : IDisposable
 {
     private enum State : byte
     {

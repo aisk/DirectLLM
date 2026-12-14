@@ -9,7 +9,7 @@ namespace DirectLLM.Cpu;
 /// tokens before it (the KV cache's token log), and gathered from the memory-mapped file on the CPU pool. A token
 /// touches (ngram_size - 1) x heads_per_ngram rows of a table that can be far larger than RAM, so only those pages are
 /// ever read.</summary>
-public sealed unsafe class PleTable
+internal sealed unsafe class PleTable
 {
     private readonly Qwen4Config _q;
     private readonly GgmlType _type;

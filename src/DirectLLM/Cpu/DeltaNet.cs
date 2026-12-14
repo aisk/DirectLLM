@@ -17,7 +17,7 @@ namespace DirectLLM.Cpu;
 /// </code>
 /// Prefill runs the same recurrence token by token, as llama.cpp's CPU op does; the chunked form (for GPUs, see
 /// docs/model-reference.md, "Chunked form") is in the tests' DeltaNetReference.</summary>
-public static unsafe class DeltaNet
+internal static unsafe class DeltaNet
 {
     /// <summary>Causal depthwise conv1d over the inputs and a rolling history, then SiLU (ggml_ssm_conv +
     /// ggml_silu), for channels [<paramref name="c0"/>, <paramref name="c1"/>) so callers can split the work.
