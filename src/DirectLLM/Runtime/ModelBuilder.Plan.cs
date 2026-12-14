@@ -28,7 +28,7 @@ internal static partial class ModelBuilder
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         var inventory = options.Inventory(file);
-        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt);
+        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt, options.CalibrationDirectory);
         if (ProbeForTest.Value is { } fix)
         {
             hw = fix(hw);
@@ -75,7 +75,7 @@ internal static partial class ModelBuilder
     /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
     internal static PlanReport PlanCpu(GgufFile file, Options options)
     {
-        HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path));
+        HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path, calibrationDirectory: options.CalibrationDirectory));
         return PlanCpu(options.Inventory(file), options, hw);
     }
 

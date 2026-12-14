@@ -82,6 +82,15 @@ public class EngineErrorTests(GpuFixture gpu)
         Assert.Throws<ContextOverflowException>(() => s.Eval(Enumerable.Repeat(1, 8).ToArray()));
     }
 
+    /// <summary>A library load writes no prefix cache to disk unless it names the folder.</summary>
+    [Fact]
+    public void WithoutAFolderThereIsNoDiskTier()
+    {
+        using Engine engine = Engine.Load(SyntheticModels.Qwen3, Cpu with { PrefixCacheBytes = 64L << 20 });
+        Assert.NotNull(engine.PrefixCacheStatus);
+        Assert.Null(engine.PrefixDiskStatus);
+    }
+
     /// <summary>A forced placement that cannot fit the VRAM limit: the plan's out-of-memory error, typed.</summary>
     [Trait("Category", "Gpu")]
     [SkippableFact]

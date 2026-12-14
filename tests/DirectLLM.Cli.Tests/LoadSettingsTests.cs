@@ -75,7 +75,14 @@ public class LoadSettingsTests
     public void DefaultsAreTheEngines()
     {
         EngineOptions o = LoadSettings.Default.ToEngineOptions();
-        Assert.Equal(new EngineOptions() with { Tuning = o.Tuning, Speculative = o.Speculative, ImageTokens = o.ImageTokens }, o);
+        // The one difference: the hosts give the engine the prefix cache's folder (the engine opens no disk tier
+        // without one).
+        Assert.Equal(new EngineOptions() with
+        {
+            Tuning = o.Tuning, Speculative = o.Speculative, ImageTokens = o.ImageTokens,
+            PrefixCacheDirectory = o.PrefixCacheDirectory, PrefixCacheDefaultFolder = o.PrefixCacheDefaultFolder,
+        }, o);
+        Assert.NotNull(o.PrefixCacheDirectory);
         Assert.Equal(new TuningOptions(), o.Tuning);
         Assert.Equal(new SpeculativeOptions(), o.Speculative);
         Assert.Equal(new Vision.ImageTokenLimits(), o.ImageTokens);

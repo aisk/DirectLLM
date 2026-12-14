@@ -113,7 +113,7 @@ internal static class CommandSupport
     {
         AutoCalibration.Ensure(CliOptions.ToEngineOptions(r), r.GetValue(CliOptions.Model), Console.Error.WriteLine);
         var sw = Stopwatch.StartNew();
-        var engine = Engine.Load(r.GetValue(CliOptions.Model)!, CliOptions.ToEngineOptions(r));
+        var engine = Engine.Load(r.GetValue(CliOptions.Model)!, CliOptions.ToEngineOptions(r) with { Log = Console.Error.WriteLine });
         foreach (string line in LoadSummary.From(engine, sw.Elapsed).Lines())
         {
             Console.Error.WriteLine(line);

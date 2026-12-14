@@ -29,6 +29,21 @@ public class PrefixDiskSettingsTests
         return (settings, disk, dialogs, store);
     }
 
+    /// <summary>The hosts, not the engine, pick the default folder, and mark it so the engine keeps it off a hard
+    /// disk; a folder the user names is not marked.</summary>
+    [Fact]
+    public void TheHostGivesTheEngineTheDefaultFolder()
+    {
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DIRECTLLM_PREFIX_CACHE_DIR")))
+        {
+            return;
+        }
+        EngineOptions byDefault = new LoadSettings().ToEngineOptions();
+        Assert.Equal((PrefixDiskCache.DefaultDirectory, true), (byDefault.PrefixCacheDirectory, byDefault.PrefixCacheDefaultFolder));
+        EngineOptions chosen = new LoadSettings { PrefixCacheDir = @" D:\cache " }.ToEngineOptions();
+        Assert.Equal((@"D:\cache", false), (chosen.PrefixCacheDirectory, chosen.PrefixCacheDefaultFolder));
+    }
+
     [Fact]
     public async Task TheDiskSettingsAreSavedAndReadBack()
     {

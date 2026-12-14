@@ -46,8 +46,9 @@ public sealed record LoadSettings
     /// (<see cref="EngineOptions.PrefixCacheDiskBytes"/>).</summary>
     [JsonPropertyName("prefixCacheDisk")] public string? PrefixCacheDisk { get; init; }
 
-    /// <summary>The disk tier's folder; null: <c>DIRECTLLM_PREFIX_CACHE_DIR</c>, else the default
-    /// (<see cref="EngineOptions.PrefixCacheDirectory"/>).</summary>
+    /// <summary>The disk tier's folder; null: <c>DIRECTLLM_PREFIX_CACHE_DIR</c>, else
+    /// <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c> (<see cref="Runtime.PrefixCache.PrefixDiskCache.Choose"/>; the
+    /// engine itself opens no disk tier without a folder).</summary>
     [JsonPropertyName("prefixCacheDir")] public string? PrefixCacheDir { get; init; }
 
     /// <summary>What the disk tier keeps: "conversations" (null, the default) or "heads" (system prompts and tools
@@ -121,6 +122,7 @@ public sealed record LoadSettings
     public EngineOptions ToEngineOptions()
     {
         (ComputeDevice device, int? adapter) = ParseDevice(Device);
+        string prefixFolder = Runtime.PrefixCache.PrefixDiskCache.Choose(PrefixCacheDir, out bool defaultFolder);
         return new EngineOptions
         {
             Context = ParseContext(Context),
@@ -131,7 +133,8 @@ public sealed record LoadSettings
             RamLimit = ParseSize(RamLimit),
             PrefixCacheBytes = ParsePrefixCache(PrefixCache),
             PrefixCacheDiskBytes = ParsePrefixCache(PrefixCacheDisk),
-            PrefixCacheDirectory = string.IsNullOrWhiteSpace(PrefixCacheDir) ? null : PrefixCacheDir.Trim(),
+            PrefixCacheDirectory = prefixFolder,
+            PrefixCacheDefaultFolder = defaultFolder,
             PrefixCacheDiskScope = ParseDiskScope(PrefixCacheDiskScope),
             Tuning = ParseTuning(Debug),
             Speculative = new SpeculativeOptions { Mode = ParseSpeculative(Speculative), Depth = ParseDepth(SpeculativeDepth) },

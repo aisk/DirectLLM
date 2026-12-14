@@ -21,10 +21,12 @@ internal sealed record SsdCalibration(string Volume, string Name, double Sequent
 /// GPU work is split into short submissions (the GPU drives the desktop).</summary>
 internal static unsafe partial class HardwareCalibration
 {
-    /// <summary>Cache directory (null = %LOCALAPPDATA%\DirectLLM\calibration). Tests point it elsewhere.</summary>
+    /// <summary>The process's cache directory (null = %LOCALAPPDATA%\DirectLLM\calibration), for the methods called
+    /// without one: the hosts' calibration commands. An engine passes <see cref="EngineOptions.CalibrationDirectory"/>
+    /// when its options set <see cref="EngineOptions.CacheDirectory"/>. Tests point it elsewhere.</summary>
     public static string? Directory { get; set; }
 
-    private static string CacheDirectory => Directory ??
+    private static string CacheDirectory(string? directory) => directory ?? Directory ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM", "calibration");
 
     /// <summary>The key of a machine configuration: adapter + driver + CPU + threads.</summary>
@@ -32,10 +34,10 @@ internal static unsafe partial class HardwareCalibration
         $"{(device is null ? "no-gpu" : $"{device.AdapterName} [{device.AdapterId}] driver {device.DriverVersion}")} | " +
         CpuKeyFor(threads);
 
-    private static string PathFor(string key)
+    private static string PathFor(string key, string? directory)
     {
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
-        return Path.Combine(CacheDirectory, Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".json");
+        return Path.Combine(CacheDirectory(directory), Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".json");
     }
 
     /// <summary>The CPU part of a key (CPU + threads): what a CPU-only configuration depends on.</summary>
@@ -45,29 +47,30 @@ internal static unsafe partial class HardwareCalibration
     /// loading) every calibration of this CPU and thread count qualifies, the most recent first: the no-GPU key, or a
     /// GPU key written by <c>dllm calibrate</c> on a machine with a GPU (its CPU and SSD rates were measured on
     /// this machine; its GPU rates are not used without GPU layers).</summary>
-    public static CostModel? TryLoad(GpuDevice? device, int threads)
+    public static CostModel? TryLoad(GpuDevice? device, int threads, string? directory = null)
     {
         string key = KeyFor(device, threads);
         if (device is not null)
         {
-            return Read(PathFor(key), key);
+            return Read(PathFor(key, directory), key);
         }
         string cpuKey = " | " + CpuKeyFor(threads);
-        CostModel? best = Read(PathFor(key), key);
+        CostModel? best = Read(PathFor(key, directory), key);
+        string dir = CacheDirectory(directory);
         try
         {
-            if (!System.IO.Directory.Exists(CacheDirectory))
+            if (!System.IO.Directory.Exists(dir))
             {
                 return best;
             }
-            foreach (string path in System.IO.Directory.EnumerateFiles(CacheDirectory, "*.json"))
+            foreach (string path in System.IO.Directory.EnumerateFiles(dir, "*.json"))
             {
                 if (Path.GetFileName(path).StartsWith("ssd-", StringComparison.Ordinal))
                 {
                     continue;
                 }
                 if (Read(path, null) is { } m && m.Key.EndsWith(cpuKey, StringComparison.Ordinal) &&
-                    PathFor(m.Key) == path && (best is null || m.MeasuredUtc > best.MeasuredUtc))
+                    PathFor(m.Key, directory) == path && (best is null || m.MeasuredUtc > best.MeasuredUtc))
                 {
                     best = m;
                 }
@@ -99,14 +102,15 @@ internal static unsafe partial class HardwareCalibration
     }
 
     /// <summary>The cached calibration, or the fitted defaults (never measures: loading a model stays fast).</summary>
-    public static CostModel LoadOrDefault(GpuDevice? device, int threads) => TryLoad(device, threads) ?? CostModel.Default;
+    public static CostModel LoadOrDefault(GpuDevice? device, int threads, string? directory = null) =>
+        TryLoad(device, threads, directory) ?? CostModel.Default;
 
-    public static void Save(CostModel model)
+    public static void Save(CostModel model, string? directory = null)
     {
         try
         {
-            System.IO.Directory.CreateDirectory(CacheDirectory);
-            File.WriteAllText(PathFor(model.Key), JsonSerializer.Serialize(model,
+            System.IO.Directory.CreateDirectory(CacheDirectory(directory));
+            File.WriteAllText(PathFor(model.Key, directory), JsonSerializer.Serialize(model,
                 new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -115,20 +119,20 @@ internal static unsafe partial class HardwareCalibration
         }
     }
 
-    private static string SsdPathFor(string volume)
+    private static string SsdPathFor(string volume, string? directory)
     {
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes("ssd | " + volume.ToUpperInvariant()));
-        return Path.Combine(CacheDirectory, "ssd-" + Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".json");
+        return Path.Combine(CacheDirectory(directory), "ssd-" + Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".json");
     }
 
     /// <summary>Caches SSD rates for their volume, independently of the adapter / CPU / threads key, so every
     /// configuration (including the CPU-only probe) finds them.</summary>
-    public static void SaveSsd(SsdCalibration ssd)
+    public static void SaveSsd(SsdCalibration ssd, string? directory = null)
     {
         try
         {
-            System.IO.Directory.CreateDirectory(CacheDirectory);
-            File.WriteAllText(SsdPathFor(ssd.Volume), JsonSerializer.Serialize(ssd,
+            System.IO.Directory.CreateDirectory(CacheDirectory(directory));
+            File.WriteAllText(SsdPathFor(ssd.Volume, directory), JsonSerializer.Serialize(ssd,
                 new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -138,11 +142,11 @@ internal static unsafe partial class HardwareCalibration
     }
 
     /// <summary>The cached SSD rates of <paramref name="volume"/> (<see cref="CostModel.VolumeOf"/>), or null.</summary>
-    public static SsdCalibration? TryLoadSsd(string volume)
+    public static SsdCalibration? TryLoadSsd(string volume, string? directory = null)
     {
         try
         {
-            string path = SsdPathFor(volume);
+            string path = SsdPathFor(volume, directory);
             if (!File.Exists(path))
             {
                 return null;
@@ -160,13 +164,13 @@ internal static unsafe partial class HardwareCalibration
     /// <summary><paramref name="model"/> with the SSD rates of the volume holding <paramref name="path"/>: the
     /// per-volume cache first, then the rates stored in the model when they belong to that volume, else the
     /// defaults (<see cref="CostModel.SsdCalibrated"/> false).</summary>
-    public static CostModel WithSsdOf(CostModel model, string? path)
+    public static CostModel WithSsdOf(CostModel model, string? path, string? directory = null)
     {
         if (path is null)
         {
             return model;
         }
-        if (TryLoadSsd(CostModel.VolumeOf(path)) is { } ssd)
+        if (TryLoadSsd(CostModel.VolumeOf(path), directory) is { } ssd)
         {
             return model with
             {
