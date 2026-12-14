@@ -11,7 +11,6 @@ when an item is done, remove it here and describe the result in that document. K
 | U2 | Store identity: publisher name and account, package name, privacy-policy URL, content-report address | The Store submission ([Release](#release)) |
 | U3 | Distribution besides the Store: a signed MSIX (certificate or signing service), a zip of the unpackaged build, or winget; and how the CLI ships (zip or `dotnet tool`) | The same |
 | U4 | Keep bundling `DirectML.dll` for the prefill-attention fallback, or drop it from the package | The package contents and notices |
-| U5 | Vortice: stay on the local feed packed from an upstream commit ([`reference.md`](reference.md#vortice)) until a nuget.org release has the DirectML operators, or pin another way | Back to nuget.org packages |
 | U6 | Is the engine a public library for v0.1 (NuGet, stable API) or internal to the CLI and the app? | [Public API](#engine) |
 | U7 | `memory-rebuild`: what evidence makes it the default, or whether to remove it | [Memory](#memory) |
 

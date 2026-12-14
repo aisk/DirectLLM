@@ -9,7 +9,7 @@ This document describes the architecture. The desktop app and the memory governo
 - **Low VRAM must work.** Being slower is acceptable. Weights live in three tiers: VRAM, host RAM and SSD (the GGUF file itself). Layers that don't fit run on the CPU, and MoE experts that don't fit are cached.
 - **Correctness reference: llama.cpp.** Teacher-forced per-position logits are compared with `llama-perplexity --kl-divergence-base`. Greedy text equality is only a smoke test, because llama.cpp quantizes activations to Q8 for its dot products.
 - **Dev machine.** AMD Radeon RX 6800 16 GB (RDNA2), Ryzen 7 5700X (8C/16T, AVX2/FMA), 32 GB RAM, a SATA SSD (Samsung 850 PRO), Windows 11, .NET 10. Smaller cards are simulated with `--debug hog-vram=N` (occupy VRAM first) or planned for with `--vram-limit`, and smaller RAM with `--ram-limit` or `--debug expert-arena=N`.
-- **Dependencies.** Vortice.Windows packages (D3D12, DXGI, DirectML, Vortice.Dxc), packed from an upstream commit into the local feed `packages\` until a nuget.org release has the DirectML operators the engine uses, and `DirectML.dll` from `Microsoft.AI.DirectML` ([reference](reference.md#vortice)).
+- **Dependencies.** Vortice.Windows packages (D3D12, DXGI, DirectML, Vortice.Dxc), from nuget.org (3.9.0, the first release with the DirectML operators the engine uses), and `DirectML.dll` from `Microsoft.AI.DirectML` ([reference](reference.md#vortice)).
 
 ## Why D3D12 compute, with DirectML optional
 DirectML compiles operators per shape. Its only weight quantization is an int8 Dequantize into a temporary fp16 buffer. That fits an autoregressive LLM badly:

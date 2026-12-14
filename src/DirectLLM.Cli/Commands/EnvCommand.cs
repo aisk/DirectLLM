@@ -454,8 +454,8 @@ internal static partial class EnvCommand
     private static string? Metadata(string key) => typeof(EnvCommand).Assembly
         .GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == key)?.Value is { Length: > 0 } v ? v : null;
 
-    /// <summary>The Vortice package version the binary runs with (a local-feed build names the upstream commit:
-    /// <c>3.8.4-dllm.0d16289</c>), without the <c>+commit</c> build metadata.</summary>
+    /// <summary>The Vortice package version the binary runs with (<c>3.9.0</c>), without the <c>+commit</c> build
+    /// metadata.</summary>
     private static string? VorticeVersion() =>
         typeof(Vortice.DirectML.IDMLDevice).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
             .InformationalVersion.Split('+')[0];
