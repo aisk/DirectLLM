@@ -217,10 +217,14 @@ internal sealed record ModelInventory
 
     public ulong TotalExpertBytes => (ulong)Config.ExpertCount * ExpertBytes.Aggregate(0UL, (s, b) => s + b);
 
-    public static ModelInventory FromGguf(GgufFile f)
+    public static ModelInventory FromGguf(GgufFile f, bool q4Planar = false)
     {
         (IModelArchitecture arch, ModelConfig c) = ModelArchitectures.Resolve(f);
         ModelManifest m = ModelManifest.Read(f, arch, c);
+        if (q4Planar)
+        {
+            m = m.WithQ4Planar(f);
+        }
         int n = c.LayerCount;
         var attn = new ulong[n];
         var ffn = new ulong[n];

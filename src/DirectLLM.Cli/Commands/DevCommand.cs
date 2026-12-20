@@ -86,7 +86,7 @@ internal static class DevCommand
                 Console.Error.WriteLine("error: no GPU to check (--device gpu:N or warp)");
                 return 1;
             }
-            using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = adapter ?? -1 });
+            using var device = new GpuDevice(KernelCalibration.DeviceOptions(adapter ?? -1));
             Console.WriteLine($"{device.AdapterName}: {device.Caps.Describe()}");
             int failed = 0;
             foreach ((IKernelSelector s, string c, CheckResult? result, string? gated) in

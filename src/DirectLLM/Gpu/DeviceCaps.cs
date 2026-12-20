@@ -90,6 +90,15 @@ internal sealed record DeviceCaps
     /// created without DirectML.</summary>
     public string? DirectMLFeatureLevel { get; init; }
 
+    /// <summary>The names of the metacommands the driver offers (ID3D12Device5::EnumerateMetaCommands), comma
+    /// separated, or null when not probed: the vendor-optimized operators DirectML may run, e.g. a GEMM on matrix
+    /// units. Which of them a DirectML GEMM uses shows in the <c>dml-gemm</c> kernel paths' timings with and without
+    /// metacommands (the candidates dml and dml-nometa).</summary>
+    public string? MetaCommands { get; init; }
+
+    /// <summary>How many metacommands <see cref="MetaCommands"/> names.</summary>
+    public int MetaCommandCount => string.IsNullOrEmpty(MetaCommands) ? 0 : MetaCommands.Split(", ").Length;
+
     /// <summary>The shader model <c>[WaveSize]</c> needs.</summary>
     public const ShaderModel WaveSizeShaderModel = ShaderModel.Model6_6;
 
@@ -165,6 +174,10 @@ internal sealed record DeviceCaps
         parts.Add($"heap tier {ResourceHeapTier}");
         parts.Add(DirectMLFeatureLevel is { } level ? $"DirectML {DirectMLVersion ?? "?"} (feature level {level})"
             : $"DirectML {DirectMLVersion ?? "none"}");
+        if (MetaCommands is not null)
+        {
+            parts.Add($"{MetaCommandCount} metacommands");
+        }
         return string.Join(", ", parts);
     }
 

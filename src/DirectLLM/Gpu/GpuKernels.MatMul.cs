@@ -195,7 +195,10 @@ internal sealed partial class GpuKernels
 
     private static readonly string[] MatVecFiles =
         ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl", "matvec_q5_k.hlsl",
-            "matvec_wtype.hlsl", "matvec_bf16.hlsl"];
+            "matvec_wtype.hlsl", "matvec_bf16.hlsl", "matvec_q4_0p.hlsl"];
+
+    /// <summary>The matvec file of planar Q4_0 weights (<see cref="MatVecQ4Planar"/>).</summary>
+    private const int Q4PlanarMatVecFile = 8;
 
     /// <summary>The matvec file of the types without their own: its WTYPE define picks the row code.</summary>
     private const int GenericMatVecFile = 6;
@@ -300,6 +303,16 @@ internal sealed partial class GpuKernels
         }
         x.Require((ulong)m * (ulong)nIn * 4, "gemm X");
         y.Require((ulong)m * (ulong)nOut * 4, "gemm Y");
+        int dml = TryDenseDmlGemm(type, w, nIn, nOut, x, m, y, accumulate);
+        if (dml > 0)
+        {
+            if (dml < m)
+            {
+                // DirectML failed after some chunks: the own GEMM takes the rest.
+                Gemm(type, w, nIn, nOut, RowsFrom(x, dml, nIn), m - dml, RowsFrom(y, dml, nOut), accumulate);
+            }
+            return;
+        }
         (_, _, int wtype) = MatVecInfo(type);
         GpuBufferRange xq = default;
         uint dsOff = 0;

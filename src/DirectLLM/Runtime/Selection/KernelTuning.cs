@@ -88,6 +88,21 @@ internal sealed record KernelTuning
     /// <summary>Threads per state column of the Gated DeltaNet recurrence, or null (the kernel's default).</summary>
     public int? GdnLanes => Candidate(GdnLanesSelector.SelectorId) is { } c ? GdnLanesSelector.ToLanes(c) : null;
 
+    /// <summary>The prefill GEMMs of F16 and F32 weights (<see cref="DmlGemmSelector.Dense"/>); own when unresolved.</summary>
+    public DmlGemmPath DenseGemmPath =>
+        Candidate(DmlGemmSelector.DenseId) is { } c ? DmlGemmSelector.ToPath(c) : DmlGemmPath.Own;
+
+    /// <summary>The GEMMs of Q4_0 weights (<see cref="DmlGemmSelector.Q4"/>); own when unresolved. DirectML stores Q4_0
+    /// matrices planar (<see cref="Q4Planar"/>).</summary>
+    public DmlGemmPath Q4GemmPath =>
+        Candidate(DmlGemmSelector.Q4Id) is { } c ? DmlGemmSelector.ToPath(c) : DmlGemmPath.Own;
+
+    /// <summary>Whether a load stores its Q4_0 matrices planar for DirectML (<see cref="GpuBackend.Q4Planar"/>).</summary>
+    public bool Q4Planar => Q4GemmPath != DmlGemmPath.Own;
+
+    /// <summary>Whether any GEMM path runs through DirectML.</summary>
+    public bool UsesDmlGemm => DenseGemmPath != DmlGemmPath.Own || Q4Planar;
+
     /// <summary>The weight classes whose prefill GEMMs run on int8 dot products (the <see cref="Int8GemmSelector"/>s
     /// that chose int8, or did not resolve); <see cref="Int8GemmClass.All"/> when none resolved.</summary>
     public Int8GemmClass Int8GemmClasses => Int8GemmSelector.All

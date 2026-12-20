@@ -211,6 +211,11 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
     /// <summary>Whether the weights are filled in place (<see cref="WeightKind"/> is CPU-visible).</summary>
     public bool DirectWeights => WeightBuffers.CpuVisible(WeightKind);
 
+    /// <summary>Q4_0 matrices are stored planar for DirectML (<see cref="GpuWeight.Planar"/>) instead of widened to
+    /// Q8_0: set by the load before the uploads when the <c>dml-gemm-q4</c> kernel path chose DirectML and the device
+    /// runs it; the plan sizes the weights the same way (<see cref="GpuWeight.UploadBytes(Gguf.GgufTensor, bool)"/>).</summary>
+    public bool Q4Planar { get; set; }
+
     /// <summary>A weight buffer of <see cref="WeightKind"/> (resident experts).</summary>
     public GpuBuffer CreateWeightBuffer(ulong size, string name) => Device.CreateWeightBuffer(size, WeightKind, name);
 
@@ -588,6 +593,7 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
         }
         Scratch?.Dispose();
         Kernels.DmlAttention?.Dispose();
+        Kernels.DmlGemm?.Dispose();
         foreach (GpuBuffer? s in _staging)
         {
             s?.Dispose();

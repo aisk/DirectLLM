@@ -23,8 +23,8 @@ internal static partial class ModelBuilder
         public Adapters.LoraSet? Lora { get; init; }
 
         /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
-        public ModelInventory Inventory(GgufFile file) =>
-            ModelInventory.FromGguf(file) with
+        public ModelInventory Inventory(GgufFile file, bool q4Planar = false) =>
+            ModelInventory.FromGguf(file, q4Planar) with
             {
                 VisionBytes = VisionBytes,
                 VisionVramBytes = VisionVramBytes,
@@ -149,19 +149,26 @@ internal static partial class ModelBuilder
         public string? CalibrationDirectory { get; init; }
 
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
-        /// runs) unless DirectML attention is off, with descriptors for its binding sets.</summary>
-        public GpuDeviceOptions DeviceOptions(ModelConfig config) => new()
+        /// runs) unless DirectML attention is off and no <c>kernel=</c> key forces a DirectML GEMM, with descriptors
+        /// for the binding sets of DirectML attention and of the DirectML GEMMs (<see cref="Gpu.DmlGemm"/>, used where
+        /// the <c>dml-gemm</c> kernel paths choose it).</summary>
+        public GpuDeviceOptions DeviceOptions(ModelConfig config)
         {
-            AdapterIndex = AdapterIndex,
-            ShaderCacheDirectory = ShaderCacheDirectory,
-            FramesInFlight = Tuning.GpuFrames,
-            FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
-            EnableDirectML = Tuning.DmlAttention != DmlAttentionMode.Off,
-            DirectMLOptional = true,
-            DmlDescriptorCapacity = Tuning.DmlAttention != DmlAttentionMode.Off
-                ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity
-                : 4096,
-        };
+            bool attention = Tuning.DmlAttention != DmlAttentionMode.Off;
+            bool gemm = Tuning.Kernels.Any(k => k.Selector is Selection.DmlGemmSelector.DenseId or Selection.DmlGemmSelector.Q4Id &&
+                                                k.Candidate != Selection.DmlGemmSelector.Own);
+            return new GpuDeviceOptions
+            {
+                AdapterIndex = AdapterIndex,
+                ShaderCacheDirectory = ShaderCacheDirectory,
+                FramesInFlight = Tuning.GpuFrames,
+                FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
+                EnableDirectML = attention || gemm,
+                DirectMLOptional = true,
+                DmlDescriptorCapacity = (attention ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity : 4096) +
+                                        (attention || gemm ? Gpu.DmlGemm.DescriptorCapacity : 0),
+            };
+        }
 
         /// <summary>DirectML attention settings for <paramref name="gpuLayers"/> GPU layers (a binding set per layer,
         /// query offset of a batch and planned session).</summary>

@@ -99,6 +99,10 @@ internal sealed record HardwareInfo
         return this with { DmlAttentionUnsupported = null, DmlAttentionBytes = bytes };
     }
 
+    /// <summary>VRAM the DirectML GEMMs take (<see cref="DmlGemm"/>: output scratch and graph temporaries), when a
+    /// <c>dml-gemm</c> kernel path chose DirectML; 0 otherwise. Taken off <see cref="UsableVram"/>.</summary>
+    public ulong DmlGemmBytes { get; init; }
+
     /// <summary>The bound on VRAM that DXGI's budget gives: min(92% of the free budget, free - 512 MiB). Filling the
     /// budget makes Windows demote resources to system memory (measured: 6 vs 10 tok/s), a cliff rather than an error.</summary>
     public ulong BudgetBound
@@ -132,7 +136,7 @@ internal sealed record HardwareInfo
 
     /// <summary>VRAM the planner may fill: the smallest of <see cref="BudgetBound"/>, <see cref="PhysicalBound"/> and
     /// <see cref="VramLimit"/> (minus what this process already uses); <see cref="VramBoundBy"/> names it.</summary>
-    public ulong UsableVram => Bounds().Min(b => b.Bytes);
+    public ulong UsableVram => Bounds().Min(b => b.Bytes) is var usable && usable > DmlGemmBytes ? usable - DmlGemmBytes : 0;
 
     /// <summary>Which bound limits <see cref="UsableVram"/>.</summary>
     public VramBound VramBoundBy => Bounds().MinBy(b => b.Bytes).Bound;
@@ -163,7 +167,8 @@ internal sealed record HardwareInfo
             VramBound.Limit => $"the VRAM limit of {VramLimit / (double)(1UL << 30):F2} GiB",
             _ => "the DXGI budget",
         };
-        return $"VRAM budget {G(VramBudget)} (used {G(VramUsage)}){physical}; usable {G(UsableVram)}, bound by {bound}";
+        string dml = DmlGemmBytes > 0 ? $" after {DmlGemmBytes >> 20} MiB for DirectML GEMMs" : "";
+        return $"VRAM budget {G(VramBudget)} (used {G(VramUsage)}){physical}; usable {G(UsableVram)}{dml}, bound by {bound}";
     }
 
     /// <summary>Probes RAM, and VRAM through <paramref name="device"/> (after any hog it holds), and loads the cached

@@ -161,6 +161,27 @@ internal sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockM
         Mtp = ReadMtp(f, arch, c),
     };
 
+    /// <summary>This manifest with every Q4_0 matrix that <see cref="GpuWeight.Upload"/> takes whole sized as it is
+    /// stored planar for DirectML (<see cref="GpuBackend.Q4Planar"/>, the <c>dml-gemm-q4</c> kernel path) instead of
+    /// widened to Q8_0. Parts of a matrix (the MTP layer's column halves) stay Q8_0, as the upload keeps them.</summary>
+    public ModelManifest WithQ4Planar(GgufFile f)
+    {
+        WeightSpec Map(WeightSpec w) =>
+            w.Form == WeightForm.Matrix && w.Tensors.Length == 1 && f.FindTensor(w.Name) is { Type: GgmlType.Q4_0 } t &&
+            w.ArenaBytes == GpuWeight.UploadBytes(t)
+                ? w with { ArenaBytes = GpuWeight.UploadBytes(t, q4Planar: true) }
+                : w;
+        BlockManifest Block(BlockManifest b) => b with { Weights = b.Weights.Select(Map).ToArray() };
+        LayerManifest Layer(LayerManifest l) => l with { Attention = Block(l.Attention), Ffn = Block(l.Ffn) };
+        return this with
+        {
+            Layers = Layers.Select(Layer).ToArray(),
+            Head = Block(Head),
+            Globals = Globals.Select(Map).ToArray(),
+            Mtp = Mtp is { } m ? m with { Layer = Layer(m.Layer), Head = Block(m.Head) } : null,
+        };
+    }
+
     /// <summary>The GPU draft head's manifest (<see cref="IModelArchitecture.DescribeMtp"/>), or null without an MTP
     /// layer or when its tensors are not what the head reads.</summary>
     public MtpManifest? Mtp { get; init; }

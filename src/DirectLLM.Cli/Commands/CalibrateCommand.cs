@@ -29,7 +29,7 @@ internal static class CalibrateCommand
             bool asJson = r.GetValue(json);
             TextWriter output = asJson ? Console.Error : Console.Out;
             using GpuDevice? device = where != ComputeDevice.Cpu && (adapter is not null || GpuDevice.IsHardwareAvailable())
-                ? new GpuDevice(new GpuDeviceOptions { AdapterIndex = adapter ?? -1 })
+                ? new GpuDevice(KernelCalibration.DeviceOptions(adapter ?? -1))
                 : null;
             string? only = r.GetValue(selector);
             var sw = Stopwatch.StartNew();

@@ -33,11 +33,8 @@ public static class AutoCalibration
             {
                 try
                 {
-                    device = new GpuDevice(new GpuDeviceOptions
-                    {
-                        AdapterIndex = options.AdapterIndex ?? -1,
-                        ShaderCacheDirectory = options.ShaderCacheDirectory,
-                    });
+                    device = new GpuDevice(KernelCalibration.DeviceOptions(options.AdapterIndex ?? -1,
+                        options.ShaderCacheDirectory));
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {

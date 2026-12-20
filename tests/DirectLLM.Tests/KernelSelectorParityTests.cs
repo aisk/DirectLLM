@@ -97,13 +97,16 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
         // comes from the selector alone), every other selector's with both on the fp32 path.
         bool gemmSelector = Int8GemmSelector.All.Any(s => s.Id == selector);
         bool int8 = candidate == Int8GemmSelector.Int8;
-        // A model whose forward pass takes the selector's kernels.
+        // A model whose forward pass takes the selector's kernels (the quant mix has F16, F32 and Q4_0 matrices).
         string model = selector switch
         {
             GdnLanesSelector.SelectorId => SyntheticModels.Qwen35Moe,
-            Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId => SyntheticModels.Qwen3QuantMix,
+            Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId or DmlGemmSelector.DenseId or DmlGemmSelector.Q4Id =>
+                SyntheticModels.Qwen3QuantMix,
             _ => SyntheticModels.Qwen3Grouped,
         };
+        // DirectML's GEMMs run in fp16 (the fp16-level error decisions.md allows, 2e-3 per product).
+        double bound = candidate is DmlGemmSelector.Dml or DmlGemmSelector.DmlNoMeta ? 5e-3 : 1e-4;
         float[] Run(TuningOptions tuning, bool gemmInt8)
         {
             using Engine engine = Engine.Load(model, new EngineOptions
@@ -126,7 +129,7 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
         float[] forced = Run(new TuningOptions { Kernels = [new KernelForce(selector, candidate)] }, gemmSelector);
         double err = QuantRandom.RmsRelError(forced, reference);
         output.WriteLine($"{selector}:{candidate} vs kernel=default: rms rel err {err:E2}");
-        Assert.True(err < 1e-4, $"rms rel err {err}");
+        Assert.True(err < bound, $"rms rel err {err}");
     }
 }
 

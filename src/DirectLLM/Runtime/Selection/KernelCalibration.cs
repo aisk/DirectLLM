@@ -77,6 +77,17 @@ internal static class KernelCalibration
     /// <summary>Raised when the device is removed during a candidate (the candidate is blacklisted first).</summary>
     internal sealed class DeviceLostException(string message, Exception inner) : Exception(message, inner);
 
+    /// <summary>The options of a device that calibrates kernel paths: with DirectML (optional, so a machine without it
+    /// still calibrates the rest), so the DirectML GEMM candidates are checked and timed on the adapter.</summary>
+    public static GpuDeviceOptions DeviceOptions(int adapterIndex = -1, string? shaderCacheDirectory = null) => new()
+    {
+        AdapterIndex = adapterIndex,
+        ShaderCacheDirectory = shaderCacheDirectory,
+        EnableDirectML = true,
+        DirectMLOptional = true,
+        DmlDescriptorCapacity = DmlGemm.DescriptorCapacity,
+    };
+
     /// <summary>The device's slowness for <see cref="Request.Slowness"/> from its cost model.</summary>
     public static double SlownessOf(CostModel? cost) =>
         cost is { Calibrated: true, VramBandwidth: > 0 } ? Math.Max(1, CostModel.Default.VramBandwidth / cost.VramBandwidth) : 1;
@@ -260,6 +271,14 @@ internal static class KernelCalibration
                 string ratio = r.Ratio is double x ? string.Create(CultureInfo.InvariantCulture, $"{x:F2}x") : "-";
                 string error = r.Error is double e ? string.Create(CultureInfo.InvariantCulture, $"{e:E1}") : "-";
                 yield return $"  {c,-10} {r.Status.ToString().ToLowerInvariant(),-12} {time,10} {ratio,9} {error,9}  {r.Reason}";
+            }
+            foreach ((string id, double with, double without, double speedup) in DmlGemmSelector.MetaCommandAB(file))
+            {
+                if (id == s.Id)
+                {
+                    yield return string.Create(CultureInfo.InvariantCulture,
+                        $"  metacommands: {with * 1e6:F1} us with, {without * 1e6:F1} us without ({speedup:F2}x; {file.Caps?.MetaCommandCount ?? 0} offered by the driver)");
+                }
             }
         }
     }

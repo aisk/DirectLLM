@@ -27,12 +27,17 @@ internal static partial class ModelBuilder
     internal static PlanReport Plan(GgufFile file, Options options, GpuDevice device)
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-        var inventory = options.Inventory(file);
         HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt, options.CalibrationDirectory);
         Selection.KernelTuning kernels = ResolveKernels(device, options);
+        // Q4_0 matrices are sized as the load stores them: planar where DirectML runs their GEMMs.
+        var inventory = options.Inventory(file, kernels.Q4Planar && device.HasDml);
         // The prefill GEMM rate of the path this load runs (gemm-int8=off runs the fp32 GEMMs).
         double pathScale = options.Tuning.GemmInt8 ? kernels.GemmPathScale : 1 / Selection.KernelTuning.Rx6800Int8Speedup;
-        hw = hw with { Kernels = kernels, Cost = hw.Cost with { GpuGemmPathScale = pathScale } };
+        hw = hw with
+        {
+            Kernels = kernels, Cost = hw.Cost with { GpuGemmPathScale = pathScale },
+            DmlGemmBytes = device.HasDml ? DmlGemmBytes(inventory.Config, kernels) : 0,
+        };
         if (ProbeForTest.Value is { } fix)
         {
             hw = fix(hw);
@@ -44,6 +49,19 @@ internal static partial class ModelBuilder
             : probed.TryGetValue(context, out HardwareInfo? h) ? h
             : probed[context] = hw.WithDmlAttention(device, inventory.Config, context);
         return PlanGpu(inventory, options, At);
+    }
+
+    /// <summary>VRAM the DirectML GEMMs of a load reserve (<see cref="Gpu.DmlGemm.EstimateBytes"/>) for the largest
+    /// matrix of a layer (the FFN's, or the attention's), 0 when no GEMM path chose DirectML.</summary>
+    internal static ulong DmlGemmBytes(ModelConfig c, Selection.KernelTuning kernels)
+    {
+        if (!kernels.UsesDmlGemm)
+        {
+            return 0;
+        }
+        int width = Math.Max(Math.Max(c.EmbeddingLength, c.QDim), c.FeedForwardLength);
+        long elements = (long)Math.Max(c.EmbeddingLength, c.QDim) * Math.Max(c.FeedForwardLength, c.QDim);
+        return Gpu.DmlGemm.EstimateBytes(width, elements, kernels.Q4Planar);
     }
 
     /// <summary>The kernel paths of a load on <paramref name="device"/>: the debug keys, then the adapter's cached

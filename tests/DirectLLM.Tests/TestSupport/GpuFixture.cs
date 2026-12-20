@@ -27,7 +27,8 @@ public abstract class DeviceFixture : IDisposable
         }
         try
         {
-            Device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = adapterIndex ?? -1 });
+            // With DirectML (optional), as a calibrating device has it: the DirectML GEMM candidates run too.
+            Device = new GpuDevice(Runtime.Selection.KernelCalibration.DeviceOptions(adapterIndex ?? -1));
         }
         catch (Exception e)
         {

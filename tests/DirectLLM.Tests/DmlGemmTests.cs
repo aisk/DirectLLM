@@ -1,0 +1,339 @@
+using DirectLLM.Gguf;
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Quant;
+using DirectLLM.Runtime;
+using DirectLLM.Runtime.Selection;
+using Vortice.Direct3D12;
+using DirectLLM.TestSupport;
+using Xunit.Abstractions;
+
+namespace DirectLLM.Tests;
+
+/// <summary>The DirectML GEMM path without a device: the row passes and chunks, the planar Q4_0 layout, the
+/// <c>dml-gemm</c> selectors' gates and resolution, the device options and the plan's weight sizes.</summary>
+public class DmlGemmTests
+{
+    private static readonly DeviceCaps Rx6800 = new()
+    {
+        AdapterName = "AMD Radeon RX 6800",
+        VendorId = DeviceCaps.Amd,
+        WaveOps = true,
+        WaveLaneCountMin = 32,
+        WaveLaneCountMax = 64,
+        TotalLaneCount = 3840,
+        ShaderModel = ShaderModel.Model6_8,
+        DirectMLFeatureLevel = "6.4",
+    };
+
+    [Theory]
+    [InlineData(8, new[] { 0, 8 })]
+    [InlineData(9, new[] { 0, 8, 1, 8 })]
+    [InlineData(96, new[] { 0, 64, 64, 32 })]
+    [InlineData(300, new[] { 0, 256, 236, 64 })]
+    [InlineData(512, new[] { 0, 512 })]
+    public void PassesAreAtMostTwoRungsEndingAtTheLastRow(int m, int[] expected)
+    {
+        int[] flat = DmlGemm.PassPlan(m).SelectMany(p => new[] { p.Row0, p.Rows }).ToArray();
+        Assert.Equal(expected, flat);
+    }
+
+    [Fact]
+    public void PassesCoverEveryRowWithRungs()
+    {
+        for (int m = DmlGemm.MinRows; m <= DmlGemm.MaxRows; m++)
+        {
+            IReadOnlyList<(int Row0, int Rows)> passes = DmlGemm.PassPlan(m);
+            Assert.InRange(passes.Count, 1, 2);
+            var covered = new bool[m];
+            foreach ((int row0, int rows) in passes)
+            {
+                Assert.Contains(rows, DmlGemm.RowLadder);
+                Assert.True(row0 >= 0 && row0 + rows <= m, $"m {m}: pass ({row0}, {rows})");
+                for (int r = row0; r < row0 + rows; r++)
+                {
+                    covered[r] = true;
+                }
+            }
+            Assert.All(covered, Assert.True);
+        }
+    }
+
+    [Theory]
+    [InlineData(8, new[] { 0, 8 })]
+    [InlineData(512, new[] { 0, 512 })]
+    [InlineData(515, new[] { 0, 256, 256, 259 })]
+    [InlineData(1024, new[] { 0, 512, 512, 512 })]
+    [InlineData(1030, new[] { 0, 512, 512, 256, 768, 262 })]
+    public void ChunksSplitWithoutOverlapIntoPassableSizes(int m, int[] expected)
+    {
+        IReadOnlyList<(int Row0, int Rows)> chunks = DmlGemm.Chunks(m);
+        Assert.Equal(expected, chunks.SelectMany(c => new[] { c.Row0, c.Rows }).ToArray());
+        Assert.All(chunks, c => Assert.InRange(c.Rows, DmlGemm.MinRows, DmlGemm.MaxRows));
+        Assert.Equal(m, chunks.Sum(c => c.Rows));
+    }
+
+    [Fact]
+    public unsafe void PlanarQ4_0HoldsExactlyTheBlocksValues()
+    {
+        const int nIn = 96, nOut = 7;
+        byte[] q = Int8GemmSelector.Weights(GgmlType.Q4_0, nIn, nOut, new Random(5));
+        var planar = new byte[GpuKernels.Q4PlanarBytes(nIn, nOut)];
+        var expected = new float[nIn * nOut];
+        fixed (byte* src = q)
+        fixed (byte* dst = planar)
+        fixed (float* e = expected)
+        {
+            GpuKernels.Q4_0ToPlanar(src, dst, nIn, nOut, 0, nOut);
+            for (int r = 0; r < nOut; r++)
+            {
+                Dequant.Row(GgmlType.Q4_0, src + r * GgmlTypeInfo.RowSize(GgmlType.Q4_0, nIn), e + r * nIn, nIn);
+            }
+        }
+        ulong scales = GpuKernels.Q4PlanarScaleOffset(nIn, nOut);
+        Assert.Equal(0UL, scales % 256);
+        for (int r = 0; r < nOut; r++)
+        {
+            for (int c = 0; c < nIn; c++)
+            {
+                int i = r * nIn + c;
+                int nibble = (planar[i / 2] >> (i % 2 * 4)) & 0xF;
+                int block = r * (nIn / 32) + c / 32;
+                float d = (float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(planar, (int)scales + block * 2));
+                Assert.Equal(expected[i], (nibble - 8) * d);
+            }
+        }
+    }
+
+    [Fact]
+    public void PlanarQ4_0IsTheSizeOfItsBlocksNotOfQ8_0()
+    {
+        // 9/16 byte per element (rounded up to 256 between the planes), against 17/16 for the widened Q8_0.
+        Assert.Equal(4096UL * 4096 * 9 / 16, GpuKernels.Q4PlanarBytes(4096, 4096));
+        Assert.True(GpuKernels.Q4PlanarBytes(4096, 12288) < (ulong)GgmlTypeInfo.RowSize(GgmlType.Q8_0, 4096) * 12288 * 6 / 10);
+    }
+
+    [Fact]
+    public void DirectMLCandidatesNeedADirectMLDeviceAndTheFormatsFeatureLevel()
+    {
+        foreach (DmlGemmSelector s in DmlGemmSelector.All)
+        {
+            Assert.Null(s.Gate(Rx6800, DmlGemmSelector.Own));
+            Assert.Null(s.Gate(Rx6800, DmlGemmSelector.Dml));
+            Assert.Null(s.Gate(Rx6800, DmlGemmSelector.DmlNoMeta));
+            Assert.Contains("no DirectML device", s.Gate(Rx6800 with { DirectMLFeatureLevel = null }, DmlGemmSelector.Dml));
+            Assert.Equal(DmlGemmSelector.Own, s.Prior(Rx6800));
+            Assert.Equal(DmlGemmSelector.Own, s.Default(Rx6800));
+            Assert.Equal(DmlGemmSelector.Own, s.Safe);
+            Assert.Equal(1.3, s.Margin);
+        }
+        // Dequantize and uint4 are feature level 6.3; a plain GEMM is 1.0.
+        DeviceCaps old = Rx6800 with { DirectMLFeatureLevel = "6.2" };
+        Assert.Null(DmlGemmSelector.Dense.Gate(old, DmlGemmSelector.Dml));
+        Assert.Contains("6.3", DmlGemmSelector.Q4.Gate(old, DmlGemmSelector.Dml));
+        Assert.Null(DmlGemmSelector.Q4.Gate(Rx6800 with { DirectMLFeatureLevel = "10.0" }, DmlGemmSelector.Dml));
+    }
+
+    private static KernelTuning Resolve(TuningOptions tuning, DeviceCaps? caps = null) =>
+        KernelTuning.Resolve(caps ?? Rx6800, Rx6800.AdapterName, "1002:73bf", tuning, null, s => "stamp",
+            DmlGemmSelector.All);
+
+    [Fact]
+    public void WithoutAMeasurementEveryGemmStaysOwnAndQ4_0IsWidened()
+    {
+        KernelTuning t = Resolve(new TuningOptions());
+        Assert.Equal(DmlGemmPath.Own, t.DenseGemmPath);
+        Assert.Equal(DmlGemmPath.Own, t.Q4GemmPath);
+        Assert.False(t.Q4Planar);
+        Assert.False(t.UsesDmlGemm);
+        Assert.All(t.Choices, c => Assert.Equal(ChoiceSource.Prior, c.Source));
+        // Unresolved (no GPU): own.
+        Assert.Equal(DmlGemmPath.Own, KernelTuning.None.DenseGemmPath);
+        Assert.False(KernelTuning.None.Q4Planar);
+    }
+
+    [Fact]
+    public void AForcedCandidateSetsThePath()
+    {
+        KernelTuning t = Resolve(new TuningOptions
+        {
+            Kernels = [new KernelForce(DmlGemmSelector.Q4Id, DmlGemmSelector.Dml),
+                new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.DmlNoMeta)],
+        });
+        Assert.Equal(DmlGemmPath.Dml, t.Q4GemmPath);
+        Assert.Equal(DmlGemmPath.DmlNoMetaCommands, t.DenseGemmPath);
+        Assert.True(t.Q4Planar);
+        Assert.True(t.UsesDmlGemm);
+        // Forcing DirectML on a device without it names what is missing.
+        var e = Assert.Throws<ArgumentException>(() => Resolve(new TuningOptions
+        {
+            Kernels = [new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Dml)],
+        }, Rx6800 with { DirectMLFeatureLevel = null }));
+        Assert.Contains("DirectML", e.Message);
+        Assert.Equal(new KernelForce("dml-gemm-q4", "dml-nometa"), KernelSelectors.Parse("dml-gemm-q4:dml-nometa"));
+    }
+
+    [Fact]
+    public void ALoadCreatesADirectMLDeviceForAForcedDirectMLGemmEvenWithDirectMLAttentionOff()
+    {
+        ModelConfig config = PlannerInputs.Dense8B().Config;
+        var off = new ModelBuilder.Options { Tuning = new TuningOptions { DmlAttention = DmlAttentionMode.Off } };
+        Assert.False(off.DeviceOptions(config).EnableDirectML);
+        var forced = off with
+        {
+            Tuning = off.Tuning with { Kernels = [new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Dml)] },
+        };
+        GpuDeviceOptions o = forced.DeviceOptions(config);
+        Assert.True(o.EnableDirectML);
+        Assert.True(o.DirectMLOptional);
+        Assert.True(o.DmlDescriptorCapacity >= DmlGemm.DescriptorCapacity);
+        Assert.True(new ModelBuilder.Options().DeviceOptions(config).DmlDescriptorCapacity >= DmlGemm.DescriptorCapacity);
+    }
+
+    [Fact]
+    public void ThePlanSizesQ4_0MatricesPlanarWhereDirectMLRunsThem()
+    {
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3QuantMix);
+        ModelInventory widened = ModelInventory.FromGguf(f), planar = ModelInventory.FromGguf(f, q4Planar: true);
+        ulong saved = 0;
+        foreach (GgufTensor t in f.Tensors.Where(t => t.Type == GgmlType.Q4_0 && t.Dims.Length == 2))
+        {
+            saved += GpuArena.Footprint(GpuWeight.UploadBytes(t)) - GpuArena.Footprint(GpuWeight.UploadBytes(t, q4Planar: true));
+        }
+        Assert.True(saved > 0, "the quant mix has Q4_0 matrices");
+        ulong Total(ModelInventory i) => i.AttentionBytes.Concat(i.FfnBytes).Aggregate(0UL, (s, b) => s + b);
+        Assert.Equal(Total(widened) - saved, Total(planar));
+        Assert.Equal(GpuWeight.UploadBytes(f.Tensors.First(t => t.Type == GgmlType.F16)),
+            GpuWeight.UploadBytes(f.Tensors.First(t => t.Type == GgmlType.F16), q4Planar: true));
+    }
+
+    [Fact]
+    public void TheDirectMLGemmReservationComesOffTheUsableVram()
+    {
+        var hw = new HardwareInfo { GpuAvailable = true, VramBudget = 16UL << 30, DedicatedVram = 16UL << 30 };
+        ulong reserve = DmlGemm.EstimateBytes(12288, 4096L * 12288, dequantize: true);
+        Assert.Equal(hw.UsableVram - reserve, (hw with { DmlGemmBytes = reserve }).UsableVram);
+        Assert.Contains("DirectML GEMMs", (hw with { DmlGemmBytes = reserve }).DescribeVram());
+        // Without a DirectML GEMM path nothing is reserved.
+        Assert.Equal(0UL, ModelBuilder.DmlGemmBytes(PlannerInputs.Dense8B().Config, KernelTuning.None));
+    }
+}
+
+/// <summary>The planar Q4_0 kernels and the DirectML GEMM path on a device: the planar matvec against the widened
+/// Q8_0 one, the matvec fallback of planar GEMMs without DirectML, and DirectML GEMMs of every format against the own
+/// GEMM (the selectors' known-answer checks run in <see cref="KernelSelectorParityTests"/>).</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
+{
+    private static unsafe (GpuBuffer Planar, GpuBuffer Q8, float[] X) Case(GpuDevice d, int nIn, int nOut, int m, int seed)
+    {
+        var rng = new Random(seed);
+        byte[] q = Int8GemmSelector.Weights(GgmlType.Q4_0, nIn, nOut, rng);
+        var planar = new byte[GpuKernels.Q4PlanarBytes(nIn, nOut) + 16];
+        var q8 = new byte[GgmlTypeInfo.RowSize(GgmlType.Q8_0, nIn) * nOut + 16];
+        fixed (byte* src = q)
+        fixed (byte* p = planar)
+        fixed (byte* w8 = q8)
+        {
+            GpuKernels.Q4_0ToPlanar(src, p, nIn, nOut, 0, nOut);
+            GpuWeight.Q4_0ToQ8_0(src, w8, nOut * (nIn / 32));
+        }
+        float[] x = CheckData.Floats(m * nIn, rng);
+        return (CheckData.Buffer<byte>(d, planar, "planar"), CheckData.Buffer<byte>(d, q8, "q8"), x);
+    }
+
+    [SkippableTheory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(37)]
+    public void PlanarQ4_0MatchesTheWidenedQ8_0(int m)
+    {
+        GpuDevice d = gpu.Require();
+        const int nIn = 4096, nOut = 301;
+        (GpuBuffer planar, GpuBuffer q8, float[] x) = Case(d, nIn, nOut, m, 7 + m);
+        using (planar)
+        using (q8)
+        using (GpuBuffer xb = CheckData.Buffer<float>(d, x, "x"))
+        using (GpuBuffer y1 = d.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y1"))
+        using (GpuBuffer y2 = d.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y2"))
+        {
+            var k = new GpuKernels(d) { Int8Gemm = false };
+            // Without DirectML a planar GEMM runs as matvecs over every row.
+            k.MatMulQ4Planar(planar, nIn, nOut, xb, m, y1);
+            Assert.False(k.LastGemmUsedDml);
+            k.MatVec(GgmlType.Q8_0, q8, nIn, nOut, xb, y2, m: m);
+            float[] a = CheckData.Read(d, y1, m * nOut), b = CheckData.Read(d, y2, m * nOut);
+            double err = QuantRandom.RmsRelError(a, b);
+            output.WriteLine($"m {m}: planar vs Q8_0 rms rel err {err:E2}");
+            Assert.True(err < 1e-5, $"rms rel err {err}");
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(64, false)]
+    [InlineData(300, true)]
+    [InlineData(600, true)]
+    public void DirectMLQ4_0GemmMatchesTheOwnGemm(int m, bool accumulate)
+    {
+        GpuDevice d = gpu.Require();
+        string? why = DmlGemm.Unsupported(d.Caps, DmlWeightFormat.Uint4Block32);
+        Skip.If(why is not null, why);
+        const int nIn = 2048, nOut = 1024;
+        (GpuBuffer planar, GpuBuffer q8, float[] x) = Case(d, nIn, nOut, m, 11 + m);
+        float[] y0 = CheckData.Floats(m * nOut, new Random(3));
+        using var dml = new DmlGemm(d, output.WriteLine);
+        using (planar)
+        using (q8)
+        using (GpuBuffer xb = CheckData.Buffer<float>(d, x, "x"))
+        using (GpuBuffer y1 = CheckData.Buffer<float>(d, y0, "y1"))
+        using (GpuBuffer y2 = CheckData.Buffer<float>(d, y0, "y2"))
+        using (GpuBuffer scratch = d.CreateBuffer(32UL << 20, GpuBufferKind.Device, "scratch"))
+        {
+            var k = new GpuKernels(d) { Int8Gemm = false, GemmScratch = scratch, DmlGemm = dml, Q4GemmPath = DmlGemmPath.Dml };
+            k.MatMulQ4Planar(planar, nIn, nOut, xb, m, y1, accumulate);
+            Assert.True(k.LastGemmUsedDml, dml.DisabledReason);
+            k.Gemm(GgmlType.Q8_0, q8, nIn, nOut, xb, m, y2, accumulate);
+            float[] a = CheckData.Read(d, y1, m * nOut), b = CheckData.Read(d, y2, m * nOut);
+            double err = QuantRandom.RmsRelError(a, b);
+            output.WriteLine($"m {m}: DirectML Q4_0 vs own Q8_0 rms rel err {err:E2} ({dml.ShapesBuilt} shapes, {dml.Passes} passes)");
+            Assert.True(err < 2e-3, $"rms rel err {err}");
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData("F16", 64)]
+    [InlineData("F16", 257)]
+    [InlineData("F32", 128)]
+    public void DirectMLDenseGemmMatchesTheOwnGemm(string typeName, int m)
+    {
+        GgmlType type = Enum.Parse<GgmlType>(typeName);
+        GpuDevice d = gpu.Require();
+        string? why = DmlGemm.Unsupported(d.Caps, DmlWeightFormat.F16);
+        Skip.If(why is not null, why);
+        const int nIn = 1024, nOut = 768;
+        var rng = new Random(13);
+        float[] wf = CheckData.Floats(nIn * nOut, rng, 0.05f);
+        float[] x = CheckData.Floats(m * nIn, rng);
+        GpuBuffer w = type == GgmlType.F32
+            ? CheckData.Buffer<float>(d, wf, "w")
+            : CheckData.Buffer<Half>(d, wf.Select(v => (Half)v).ToArray(), "w");
+        using var dml = new DmlGemm(d, output.WriteLine);
+        using (w)
+        using (GpuBuffer xb = CheckData.Buffer<float>(d, x, "x"))
+        using (GpuBuffer y1 = d.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y1"))
+        using (GpuBuffer y2 = d.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y2"))
+        using (GpuBuffer scratch = d.CreateBuffer(32UL << 20, GpuBufferKind.Device, "scratch"))
+        {
+            var own = new GpuKernels(d) { GemmScratch = scratch };
+            var viaDml = new GpuKernels(d) { GemmScratch = scratch, DmlGemm = dml, DenseGemmPath = DmlGemmPath.Dml };
+            viaDml.Gemm(type, w, nIn, nOut, xb, m, y1);
+            Assert.True(viaDml.LastGemmUsedDml, dml.DisabledReason);
+            own.Gemm(type, w, nIn, nOut, xb, m, y2);
+            float[] a = CheckData.Read(d, y1, m * nOut), b = CheckData.Read(d, y2, m * nOut);
+            double err = QuantRandom.RmsRelError(a, b);
+            output.WriteLine($"{type} m {m}: DirectML vs own rms rel err {err:E2}");
+            Assert.True(err < 2e-3, $"rms rel err {err}");
+        }
+    }
+}

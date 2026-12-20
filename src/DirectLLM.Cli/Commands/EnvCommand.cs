@@ -604,9 +604,24 @@ internal static partial class EnvCommand
         {
             tuning["Error"] = e.Message;
         }
+        var ab = new JsonObject();
+        if (cached is not null)
+        {
+            foreach ((string id, double with, double without, double speedup) in DmlGemmSelector.MetaCommandAB(cached))
+            {
+                ab[id] = new JsonObject
+                {
+                    ["WithMetaCommandsSeconds"] = with,
+                    ["WithoutMetaCommandsSeconds"] = without,
+                    ["Speedup"] = speedup,
+                };
+            }
+        }
         return new JsonObject
         {
             ["Choices"] = tuning,
+            // The DirectML GEMMs timed with and without the driver's metacommands (dml against dml-nometa).
+            ["MetaCommandAB"] = ab,
             ["Calibration"] = cached is null ? null : JsonNode.Parse(Runtime.Selection.KernelStore.ToJson(cached)),
         };
     }
@@ -678,9 +693,13 @@ internal static partial class EnvCommand
         if (env["GpuCaps"] is { } caps)
         {
             int metas = caps["MetaCommands"]?.AsArray().Count ?? 0;
+            string ab = caps["KernelPaths"]?["MetaCommandAB"] is JsonObject a && a.Count > 0
+                ? " (A/B: " + string.Join(", ", a.Select(p => string.Create(CultureInfo.InvariantCulture,
+                    $"{p.Key} {(double?)p.Value?["Speedup"] ?? double.NaN:F2}x"))) + ")"
+                : "";
             yield return $"| GPU features | {caps["Class"]}, SM {caps["ShaderModel"]}, lanes {Num(caps["WaveLaneCountMin"])}..{Num(caps["WaveLaneCountMax"])} " +
                          $"({Num(caps["TotalLaneCount"])} in all), UMA {Num(caps["Uma"])}, GPU upload heap {Num(caps["GpuUploadHeap"])}, " +
-                         $"DirectML feature level {Num(caps["DirectMLFeatureLevel"])}, {metas} metacommands |";
+                         $"DirectML feature level {Num(caps["DirectMLFeatureLevel"])}, {metas} metacommands{ab} |";
         }
         yield return cal is null
             ? "| Calibration | none yet: run `dllm calibrate -m <model>` and collect again |"

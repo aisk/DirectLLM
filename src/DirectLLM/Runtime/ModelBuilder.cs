@@ -260,6 +260,19 @@ internal static partial class ModelBuilder
             _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
             _gpu.Kernels.Int8Gemm = po.GemmInt8 && device.SupportsInt8Dot;
             _gpu.Kernels.Int8GemmClasses = kernels.Int8GemmClasses;
+            if (kernels.UsesDmlGemm && device.HasDml)
+            {
+                // Before the uploads: Q4_0 matrices are stored planar where DirectML runs their GEMMs.
+                _gpu.Kernels.DmlGemm = new DmlGemm(device, log);
+                _gpu.Kernels.DenseGemmPath = kernels.DenseGemmPath;
+                _gpu.Kernels.Q4GemmPath = kernels.Q4GemmPath;
+                _gpu.Q4Planar = kernels.Q4Planar;
+            }
+            else
+            {
+                _gpu.Kernels.DenseGemmPath = DmlGemmPath.Own;
+                _gpu.Kernels.Q4GemmPath = DmlGemmPath.Own;
+            }
             if (kernels.GdnLanes is { } lanes)
             {
                 _gpu.Kernels.GdnLanes = lanes;

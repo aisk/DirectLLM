@@ -294,6 +294,7 @@ internal sealed unsafe partial class GpuDevice : IDisposable
             {
                 Caps = Caps with { DirectMLFeatureLevel = DmlFeatureLevel(_dml) };
             }
+            Caps = Caps with { MetaCommands = string.Join(", ", MetaCommands()) };
         }
         catch
         {

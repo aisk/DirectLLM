@@ -15,6 +15,11 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
     /// <summary>The adapters' pairs, each at the row of the stack its matrix starts at; null without any.</summary>
     public GpuLoraPart[]? Lora { get; init; }
 
+    /// <summary>A Q4_0 matrix stored planar (<see cref="GpuKernels.Q4PlanarBytes"/>) for DirectML's Dequantize + GEMM
+    /// instead of widened to Q8_0: where the <c>dml-gemm-q4</c> kernel path chose DirectML
+    /// (<see cref="GpuBackend.Q4Planar"/>). <see cref="MatMul"/> runs it through <see cref="GpuKernels.MatMulQ4Planar"/>.</summary>
+    public bool Planar { get; init; }
+
     public static GpuWeight Upload(GpuBackend b, GgufFile f, string name, int cols, int rows)
     {
         GgufTensor t = f.GetTensor(name);
@@ -25,6 +30,7 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
         CheckSupported(t, cols);
         GpuWeight w = t.Type switch
         {
+            GgmlType.Q4_0 when b.Q4Planar => UploadPlanar(b, f, t, cols, rows),
             GgmlType.Q4_0 => UploadColumns(b, f, name, 0, cols, rows),
             _ => new GpuWeight(name, t.Type, cols, rows, b.UploadTensor(f, t)),
         };
@@ -77,6 +83,30 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
             return new GpuWeight(label, stored, cols, rows, range);
         }
     }
+
+    /// <summary>A Q4_0 matrix in the planar layout (<see cref="GpuKernels.Q4PlanarBytes"/>), converted on the CPU.</summary>
+    private static GpuWeight UploadPlanar(GpuBackend b, GgufFile f, GgufTensor t, int cols, int rows)
+    {
+        if (cols % 32 != 0)
+        {
+            throw new NotSupportedException($"{t.Name}: row length {cols} is not a multiple of 32");
+        }
+        var data = new byte[GpuKernels.Q4PlanarBytes(cols, rows)];
+        fixed (byte* dst = data)
+        {
+            GpuKernels.Q4_0ToPlanar(f.TensorData(t), dst, cols, rows, 0, rows);
+            GpuBufferRange range = b.Weights.Allocate((ulong)data.Length, t.Name);
+            b.Device.Upload(range, dst, (ulong)data.Length);
+            return new GpuWeight(t.Name, GgmlType.Q4_0, cols, rows, range) { Planar = true };
+        }
+    }
+
+    /// <summary>Arena bytes of <paramref name="t"/> as <see cref="Upload"/> stores it with <paramref name="q4Planar"/>
+    /// (<see cref="GpuBackend.Q4Planar"/>): a Q4_0 matrix planar, else <see cref="UploadBytes(GgufTensor)"/>.</summary>
+    public static ulong UploadBytes(GgufTensor t, bool q4Planar) =>
+        q4Planar && t.Type == GgmlType.Q4_0 && t.Dims.Length <= 2 && t.Ne(0) % 32 == 0
+            ? GpuKernels.Q4PlanarBytes(checked((int)t.Ne(0)), checked((int)t.Ne(1)))
+            : UploadBytes(t);
 
     /// <summary>Whether the matrices <paramref name="names"/> (each <paramref name="cols"/> wide) can be uploaded as
     /// one by <see cref="UploadRows"/>: all present, 2-D, of one type the GPU keeps as it is.</summary>
@@ -135,7 +165,7 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
 
     /// <summary>Q4_0 blocks {half d; uint8 qs[16]} to Q8_0 blocks {half d; int8 qs[32]}: the same d, element j the
     /// nibble minus 8 (exact).</summary>
-    private static void Q4_0ToQ8_0(byte* src, byte* dst, int blocks)
+    internal static void Q4_0ToQ8_0(byte* src, byte* dst, int blocks)
     {
         for (int i = 0; i < blocks; i++, src += 18, dst += 34)
         {
@@ -196,6 +226,10 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
     /// may read a few bytes past the last row (the arena's tail padding), which the rows after it provide.</summary>
     public GpuWeight RowRange(int start, int count)
     {
+        if (Planar)
+        {
+            throw new NotSupportedException($"{Name}: rows of a planar Q4_0 matrix are not one range");
+        }
         ulong row = (ulong)GgmlTypeInfo.RowSize(Type, Cols);
         ulong offset = (ulong)start * row;
         if (start < 0 || count <= 0 || start + count > Rows)
@@ -221,7 +255,14 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
     /// <summary>Y (+)= X W^T for <paramref name="n"/> rows of X, then the adapters' terms (<see cref="Lora"/>) added.</summary>
     public void MatMul(GpuKernels k, GpuBufferRange x, int n, GpuBufferRange y, bool accumulate = false)
     {
-        k.MatMul(Type, Range, Cols, Rows, x, n, y, accumulate);
+        if (Planar)
+        {
+            k.MatMulQ4Planar(Range, Cols, Rows, x, n, y, accumulate);
+        }
+        else
+        {
+            k.MatMul(Type, Range, Cols, Rows, x, n, y, accumulate);
+        }
         if (Lora is { } parts)
         {
             foreach (GpuLoraPart p in parts)
