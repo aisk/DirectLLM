@@ -56,7 +56,22 @@ internal static unsafe partial class HardwareCalibration
         if (device is not null)
         {
             var kernels = new GpuKernels(device);
-            vram = Take(nameof(CostModel.VramBandwidth), MeasureMatVec(device, kernels), d.VramBandwidth);
+            double matvec = MeasureMatVec(device, kernels);
+            if (!device.Caps.Software && Positive(matvec) && matvec < cpu)
+            {
+                // A hardware GPU reading weights slower than the CPU is more likely a disturbed measurement (another
+                // program on the GPU, a clock ramp) than the truth; it would move dense models to the CPU, so measure
+                // once more and keep the better one, and say so.
+                double again = MeasureMatVec(device, kernels);
+                matvec = Positive(again) ? Math.Max(matvec, again) : matvec;
+                if (matvec < cpu)
+                {
+                    log?.Invoke($"warning: {device.AdapterName} measured {matvec / 1e9:F1} GB/s matvec bandwidth, below " +
+                                $"the CPU's {cpu / 1e9:F1} GB/s, twice; Auto will prefer the CPU. If the GPU was busy, " +
+                                "run `dllm calibrate` again");
+                }
+            }
+            vram = Take(nameof(CostModel.VramBandwidth), matvec, d.VramBandwidth);
             gemm = Take(nameof(CostModel.GpuGemmFlops), MeasureGemm(device, kernels), 0);
             log?.Invoke($"GPU matvec bandwidth: {vram / 1e9:F1} GB/s, prefill GEMM {gemm / 1e12:F2} TFLOP/s");
             double measuredCopy;
@@ -522,7 +537,9 @@ internal static unsafe partial class HardwareCalibration
     {
         using GpuBuffer a = device.CreateBuffer(1024, GpuBufferKind.Device, "calib-a");
         using GpuBuffer b = device.CreateBuffer(1024, GpuBufferKind.Device, "calib-b");
-        double best = double.MaxValue, bestSubmit = double.NaN;
+        // Every call's (seconds per round trip, Submit share), so the Submit share comes from the pass whose time
+        // is the result (not from the warm-up or the sizing repetition).
+        var calls = new List<(double PerTrip, double Submit)>();
         double seconds = AdaptiveTiming.SecondsPerRep(n =>
         {
             long t0 = Stopwatch.GetTimestamp();
@@ -541,14 +558,10 @@ internal static unsafe partial class HardwareCalibration
                 device.Wait(f);
             }
             double t = Stopwatch.GetElapsedTime(t0).TotalSeconds;
-            if (t / n < best)
-            {
-                best = t / n;
-                bestSubmit = (double)ticks / Stopwatch.Frequency / n;
-            }
+            calls.Add((t / n, (double)ticks / Stopwatch.Frequency / n));
             return t;
         }, 300, 3, AdaptiveTiming.Statistic.Best);
-        submitSeconds = bestSubmit;
+        submitSeconds = calls.Count > 0 ? calls.MinBy(c => Math.Abs(c.PerTrip - seconds)).Submit : double.NaN;
         return seconds;
     }
 

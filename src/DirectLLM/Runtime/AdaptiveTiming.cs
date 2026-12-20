@@ -8,9 +8,11 @@ namespace DirectLLM.Runtime;
 /// software rasterizer at about 3 GB/s and 10 GFLOP/s, spent about 100 s of a 105 s load in the old fixed-count
 /// calibration), so the count follows the first measurement instead:
 /// <list type="number">
-/// <item>Unit 0 runs once (this also creates its pipelines). If it took more than <see cref="SlowSeconds"/>, its time
-/// scaled to a full pass is the result: recorded as it is, not repeated.</item>
-/// <item>Otherwise a full pass runs. If it took more than <see cref="SlowSeconds"/>, it is the result.</item>
+/// <item>Unit 0 runs once (this also creates its pipelines: shader compiles and PSO creation land here). If it took
+/// more than <see cref="SlowSeconds"/>, it runs once more, warm, and the faster of the two, scaled to a full pass, is
+/// the result: a cold first run alone (a shader cache miss, a driver compiling on first use) is never stored.</item>
+/// <item>Otherwise a full pass runs. If it took more than <see cref="SlowSeconds"/>, it runs once more and the faster
+/// of the two is the result.</item>
 /// <item>Otherwise full passes repeat until <see cref="SliceSeconds"/> of wall clock is used and at least
 /// <see cref="MinSamples"/> were taken, capped by the caller's sample count; the result is their median or minimum.</item>
 /// </list>
@@ -48,7 +50,7 @@ internal static class AdaptiveTiming
         double first = time(0, 1);
         if (first > SlowSeconds)
         {
-            return first / firstUnitShare;
+            return Faster(first, time(0, 1)) / firstUnitShare;
         }
         var samples = new List<double>();
         long start = Stopwatch.GetTimestamp();
@@ -57,7 +59,7 @@ internal static class AdaptiveTiming
             double pass = time(0, units);
             if (pass > SlowSeconds)
             {
-                return pass;
+                return Faster(pass, time(0, units));
             }
             if (!warmUp)
             {
@@ -88,16 +90,18 @@ internal static class AdaptiveTiming
         return statistic == Statistic.Best ? samples[0] : samples[(samples.Count - 1) / 2];
     }
 
-    /// <summary>Seconds of one repetition of a homogeneous workload: one repetition first (the warm-up, and the
-    /// result when it is slow), then passes of as many repetitions as fit a slice in <see cref="MinSamples"/> passes,
-    /// at most <paramref name="maxReps"/> (the fixed count a fast device runs). <paramref name="time"/>(count) runs
-    /// count repetitions and returns their seconds.</summary>
+    /// <summary>Seconds of one repetition of a homogeneous workload: one repetition to warm up (discarded: it holds
+    /// the first use's shader compiles and pipeline creation), a second one that sizes the passes (and is the result
+    /// when it is slow), then passes of as many repetitions as fit a slice in <see cref="MinSamples"/> passes, at most
+    /// <paramref name="maxReps"/> (the fixed count a fast device runs). <paramref name="time"/>(count) runs count
+    /// repetitions and returns their seconds.</summary>
     public static double SecondsPerRep(Func<int, double> time, int maxReps, int maxSamples, Statistic statistic)
     {
+        double cold = time(1);
         double one = time(1);
         if (one > SlowSeconds)
         {
-            return one;
+            return Faster(cold, one);
         }
         int reps = one > 0 ? (int)Math.Clamp(SliceSeconds / MinSamples / one, 1, maxReps) : maxReps;
         return SecondsPerPass((_, _) => time(reps), 1, 1, maxSamples, statistic, warmUp: false) / reps;
@@ -124,6 +128,13 @@ internal static class AdaptiveTiming
         long t0 = Stopwatch.GetTimestamp();
         run();
         return Stopwatch.GetElapsedTime(t0).TotalSeconds;
+    }
+
+    /// <summary>The smaller of two times that are positive and finite (NaN when neither is).</summary>
+    private static double Faster(double a, double b)
+    {
+        bool okA = double.IsFinite(a) && a > 0, okB = double.IsFinite(b) && b > 0;
+        return okA && okB ? Math.Min(a, b) : okA ? a : okB ? b : double.NaN;
     }
 
     private static void Add(List<double> samples, double seconds)
