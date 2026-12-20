@@ -29,6 +29,7 @@ internal static partial class ModelBuilder
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         var inventory = options.Inventory(file);
         HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt, options.CalibrationDirectory);
+        hw = hw with { Kernels = ResolveKernels(device, options) };
         if (ProbeForTest.Value is { } fix)
         {
             hw = fix(hw);
@@ -41,6 +42,13 @@ internal static partial class ModelBuilder
             : probed[context] = hw.WithDmlAttention(device, inventory.Config, context);
         return PlanGpu(inventory, options, At);
     }
+
+    /// <summary>The kernel paths of a load on <paramref name="device"/>: the debug keys, then the adapter's cached
+    /// kernel calibration, the <see cref="AdapterDefaults"/> row and the priors (<see cref="Selection.KernelTuning.Resolve"/>).</summary>
+    internal static Selection.KernelTuning ResolveKernels(GpuDevice device, Options options) =>
+        Selection.KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId, options.Tuning,
+            Selection.KernelStore.Read(Selection.KernelStore.KeyFor(device), options.CalibrationDirectory),
+            Selection.KernelSelectors.StampsOf(device));
 
     /// <summary>The GPU plan of <paramref name="inventory"/> on the hardware <paramref name="at"/> gives for a context
     /// size: the MTP choice, then the context and batch when the options leave them to the plan.</summary>

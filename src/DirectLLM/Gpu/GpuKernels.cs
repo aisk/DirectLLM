@@ -29,7 +29,7 @@ internal sealed partial class GpuKernels
 
     /// <summary>How hc_pre, lora and attn_group reduce across a group (<see cref="WaveReduction"/>); defaults to
     /// <see cref="WaveReductions.Prior"/> for the device. Setting a variant the device cannot run throws
-    /// <see cref="NotSupportedException"/>. Debug key gpu-wave.</summary>
+    /// <see cref="NotSupportedException"/>. Selector wave-reduction (Runtime.Selection.WaveReductionSelector).</summary>
     public WaveReduction WaveReduction
     {
         get => _waveReduction;

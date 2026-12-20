@@ -14,6 +14,10 @@ internal sealed record HardwareInfo
     /// <summary>What the adapter reports about itself (<see cref="GpuDevice.Caps"/>); null without a GPU.</summary>
     public DeviceCaps? Caps { get; init; }
 
+    /// <summary>The kernel paths a load on this device uses (<see cref="Selection.KernelTuning.Resolve"/>);
+    /// <see cref="Selection.KernelTuning.None"/> without a GPU.</summary>
+    public Selection.KernelTuning Kernels { get; init; } = Selection.KernelTuning.None;
+
     /// <summary>The adapter's hardware-dependent defaults.</summary>
     public AdapterValues Defaults => AdapterDefaults.For(GpuAvailable ? Adapter : null, AdapterId);
     public bool GpuAvailable { get; init; }

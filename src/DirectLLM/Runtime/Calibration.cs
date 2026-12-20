@@ -27,7 +27,7 @@ internal static unsafe partial class HardwareCalibration
     /// when its options set <see cref="EngineOptions.CacheDirectory"/>. Tests point it elsewhere.</summary>
     public static string? Directory { get; set; }
 
-    private static string CacheDirectory(string? directory) => directory ?? Directory ??
+    internal static string CacheDirectory(string? directory) => directory ?? Directory ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM", "calibration");
 
     /// <summary>The version of what <see cref="Measure"/> measures and stores. Raise it when a measurement's
@@ -76,7 +76,8 @@ internal static unsafe partial class HardwareCalibration
             }
             foreach (string path in System.IO.Directory.EnumerateFiles(dir, "*.json"))
             {
-                if (Path.GetFileName(path).StartsWith("ssd-", StringComparison.Ordinal))
+                if (Path.GetFileName(path).StartsWith("ssd-", StringComparison.Ordinal) ||
+                    Path.GetFileName(path).StartsWith(Selection.KernelStore.FilePrefix, StringComparison.Ordinal))
                 {
                     continue;
                 }

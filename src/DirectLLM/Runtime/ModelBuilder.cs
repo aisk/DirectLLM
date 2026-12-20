@@ -134,7 +134,7 @@ internal static partial class ModelBuilder
                 FailBuildsForTest.Value--;
                 throw new OutOfVideoMemoryException("allocation failure injected by a test");
             }
-            build.CreateBackends(options, placement);
+            build.CreateBackends(options, placement, report.Hardware.Kernels);
             build.CreateMoeState(placement, options.Tuning);
             ArenaExpectation arena = build.ExpectArena(manifest, placement);
             GpuLayers layers = build.CreateBlocks(options, placement);
@@ -209,13 +209,18 @@ internal static partial class ModelBuilder
                 _hog = device.HoldVideoMemory((ulong)options.Tuning.VramHog);
             }
             PlanReport report = ModelBuilder.Plan(file, options, device);
+            if (report.Hardware.Kernels.Unusable is { } why)
+            {
+                throw new InvalidOperationException($"the GPU failed the calibration's correctness check: {why}");
+            }
             log($"GPU: {report.Plan}");
             log($"GPU: {report.Hardware.DescribeVram()}");
             return report;
         }
 
-        /// <summary>The GPU backend (which takes over the hog), its DirectML attention, and the CPU backend.</summary>
-        public void CreateBackends(Options options, PlacementPlan placement)
+        /// <summary>The GPU backend (which takes over the hog) with the resolved kernel paths, its DirectML attention,
+        /// and the CPU backend.</summary>
+        public void CreateBackends(Options options, PlacementPlan placement, Selection.KernelTuning kernels)
         {
             TuningOptions po = options.Tuning;
             _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog)
@@ -227,11 +232,13 @@ internal static partial class ModelBuilder
             _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
             _gpu.Kernels.Int8Gemm = po.GemmInt8 && device.SupportsInt8Dot;
             _gpu.Kernels.Log = log;
-            if (po.GpuWave is { } wave)
+            if (kernels.WaveReduction is { } wave)
             {
-                _gpu.Kernels.WaveReduction = wave; // throws, naming the feature, when the device cannot pin it
+                _gpu.Kernels.WaveReduction = wave; // resolved against the device's caps
             }
-            log($"GPU: {device.Caps.Describe()}; wave reductions {_gpu.Kernels.WaveReduction}");
+            log($"GPU: {device.Caps.Describe()}");
+            log("GPU: kernel paths: " + (kernels.Choices.Count == 0 ? "built-in"
+                : string.Join("; ", kernels.Choices.Select(c => $"{c.Selector} {c.Candidate} ({c.SourceText})"))));
             _gpu.Kernels.KvSimulation = po.KvSimulation;
             _hog = null; // owned by the backend now
             if (options.Lora is { } lora)

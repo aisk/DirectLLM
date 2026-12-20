@@ -1,0 +1,129 @@
+using DirectLLM.Gpu;
+using DirectLLM.Runtime;
+using DirectLLM.Runtime.Selection;
+using Xunit.Abstractions;
+
+namespace DirectLLM.Tests;
+
+/// <summary>The parity theory over kernel-path candidates: on a device, every (selector, candidate) the device runs
+/// passes its known-answer check, a full calibration rejects nothing and picks a runnable candidate, and a load with
+/// each candidate forced (<c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>) gives the logits of <c>kernel=default</c>
+/// on the synthetic model of the grouped-attention shape. Run on the hardware GPU (the RX 6800: the driver's wave
+/// choice, pinned 32 and pinned 64 are the wave-reduction candidates) and on WARP (4 lanes, UMA: only tree).</summary>
+public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHelper output)
+{
+    public static TheoryData<string, string> Candidates()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (IKernelSelector s in KernelSelectors.All)
+        {
+            foreach (string c in s.Candidates)
+            {
+                data.Add(s.Id, c);
+            }
+        }
+        return data;
+    }
+
+    private IKernelSelector Runnable(GpuDevice device, string selector, string candidate)
+    {
+        IKernelSelector s = KernelSelectors.Find(selector)!;
+        string? gate = s.Gate(device.Caps, candidate);
+        Skip.If(gate is not null, gate);
+        return s;
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(Candidates))]
+    public void EveryRunnableCandidatePassesItsKnownAnswerCheck(string selector, string candidate)
+    {
+        GpuDevice device = fixture.Require();
+        IKernelSelector s = Runnable(device, selector, candidate);
+        CheckResult r = s.Check(new CalibrationContext(device), candidate);
+        output.WriteLine($"{selector}:{candidate} on {device.AdapterName}: error {r.Error:E2} {r.Reason}");
+        Assert.True(r.Passed, r.Reason);
+    }
+
+    [SkippableFact]
+    public void AFullCalibrationRejectsNothingAndChoosesARunnableCandidate()
+    {
+        GpuDevice device = fixture.Require();
+        string dir = Path.Combine(Path.GetTempPath(), "dllm-kparity-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string key = KernelStore.KeyFor(device);
+            GpuCalibration f = KernelCalibration.Run(new CalibrationContext(device), device.Caps, key,
+                new KernelCalibration.Request { Mode = CalibrationMode.Full }, dir, output.WriteLine,
+                KernelSelectors.StampsOf(device));
+            foreach (string line in KernelCalibration.Table(f))
+            {
+                output.WriteLine(line);
+            }
+            Assert.Null(f.Unusable);
+            foreach (IKernelSelector s in KernelSelectors.All)
+            {
+                SelectorRecord rec = f.Selector(s.Id)!;
+                Assert.Equal(SelectorState.Measured, rec.State);
+                Assert.DoesNotContain(rec.Candidates, c => c.Status is CandidateStatus.Rejected or CandidateStatus.Blacklisted);
+                Assert.Null(s.Gate(device.Caps, rec.Chosen!));
+            }
+            KernelTuning t = KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId, new TuningOptions(),
+                KernelStore.Read(key, dir), KernelSelectors.StampsOf(device));
+            Assert.All(t.Choices, c => Assert.True(c.Source is ChoiceSource.Measured or ChoiceSource.OnlyCandidate, c.SourceText));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(Candidates))]
+    public void AForcedCandidateGivesTheLogitsOfTheDefaults(string selector, string candidate)
+    {
+        GpuDevice device = fixture.Require();
+        Runnable(device, selector, candidate);
+        var rng = new Random(77);
+        int[] tokens = Enumerable.Range(0, 300).Select(_ => rng.Next(256)).ToArray();
+        float[] Run(TuningOptions tuning)
+        {
+            using Engine engine = Engine.Load(SyntheticModels.Qwen3Grouped, new EngineOptions
+            {
+                Context = 512,
+                Device = ComputeDevice.Gpu,
+                AdapterIndex = fixture.AdapterIndex,
+                Log = _ => { },
+                Tuning = tuning with { PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = false },
+            });
+            using Session s = engine.CreateSession();
+            var logits = new List<float>(s.EvalAll(tokens.AsSpan(0, 280)));
+            for (int i = 280; i < tokens.Length; i++)
+            {
+                logits.AddRange(s.Eval(tokens.AsSpan(i, 1)));
+            }
+            return [.. logits];
+        }
+        float[] reference = Run(new TuningOptions { KernelDefaults = true });
+        float[] forced = Run(new TuningOptions { Kernels = [new KernelForce(selector, candidate)] });
+        double err = QuantRandom.RmsRelError(forced, reference);
+        output.WriteLine($"{selector}:{candidate} vs kernel=default: rms rel err {err:E2}");
+        Assert.True(err < 1e-4, $"rms rel err {err}");
+    }
+}
+
+/// <summary><see cref="KernelSelectorChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class KernelSelectorParityTests(GpuFixture gpu, ITestOutputHelper output) : KernelSelectorChecks(gpu, output);
+
+/// <summary><see cref="KernelSelectorChecks"/> on WARP (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class KernelSelectorParityWarpTests(WarpFixture gpu, ITestOutputHelper output) : KernelSelectorChecks(gpu, output);

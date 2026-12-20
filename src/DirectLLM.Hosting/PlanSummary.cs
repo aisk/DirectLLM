@@ -26,6 +26,10 @@ public sealed record PlanSummary
     /// <summary>What the adapter reports about itself (class, shader model, lanes, UMA, DirectML); null without a GPU.</summary>
     public string? GpuCapsLine { get; init; }
 
+    /// <summary>The kernel paths of a GPU plan, one line per selector: the choice and where it came from (measured,
+    /// prior, forced, only candidate); empty without a GPU.</summary>
+    public IReadOnlyList<string> KernelLines { get; init; } = [];
+
     /// <summary>The adapter's name, or "CPU only" when the plan has no GPU.</summary>
     public required string Device { get; init; }
 
@@ -202,6 +206,7 @@ public sealed record PlanSummary
                             $", embeddings {G(inventory.EmbeddingBytes)}, head {G(inventory.HeadTensorBytes)}",
             HardwareLine = hw.GpuAvailable ? $"{hw.Adapter}, {hw.DescribeVram()}; {hw.DescribeRam()}" : $"no GPU, {hw.DescribeRam()}",
             GpuCapsLine = hw.Caps?.Describe(),
+            KernelLines = hw.Kernels.Lines().ToArray(),
             Device = gpu ? hw.Adapter : CpuOnly,
             Placement = placement,
             Vram = gpu ? $"{Format.GiB(plan.TotalBytes)} of {Format.GiB(plan.AvailableBytes)} usable" : "none",
@@ -291,6 +296,14 @@ public sealed record PlanSummary
         if (GpuCapsLine is not null)
         {
             yield return "GPU features: " + GpuCapsLine;
+        }
+        if (KernelLines.Count > 0)
+        {
+            yield return "Kernel paths:";
+            foreach (string line in KernelLines)
+            {
+                yield return line;
+            }
         }
         if (!Calibrated)
         {

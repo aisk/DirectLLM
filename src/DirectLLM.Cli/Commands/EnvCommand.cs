@@ -13,6 +13,7 @@ using DirectLLM.Cpu;
 using DirectLLM.Gpu;
 using DirectLLM.Models;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Selection;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
@@ -577,8 +578,33 @@ internal static partial class EnvCommand
             ["WaveMmaTier"] = c.WaveMmaTier,
             ["DirectMLVersion"] = c.DirectMLVersion,
             ["DirectMLFeatureLevel"] = c.DirectMLFeatureLevel,
-            ["WaveReductionPrior"] = WaveReductions.Prior(c).ToString(),
+            ["KernelPaths"] = KernelPaths(device),
             ["MetaCommands"] = new JsonArray(device.MetaCommands().Select(m => (JsonNode?)m).ToArray()),
+        };
+    }
+
+    /// <summary>The kernel paths a default load would use (choice and source per selector) and the adapter's cached
+    /// kernel calibration (every candidate's status and time), for the tune-for-my-hardware report.</summary>
+    private static JsonObject KernelPaths(GpuDevice device)
+    {
+        GpuCalibration? cached = Runtime.Selection.KernelStore.Read(Runtime.Selection.KernelStore.KeyFor(device), null);
+        var tuning = new JsonObject();
+        try
+        {
+            foreach (KernelChoice choice in KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId,
+                         new TuningOptions(), cached, KernelSelectors.StampsOf(device)).Choices)
+            {
+                tuning[choice.Selector] = new JsonObject { ["Candidate"] = choice.Candidate, ["Source"] = choice.SourceText };
+            }
+        }
+        catch (ArgumentException e)
+        {
+            tuning["Error"] = e.Message;
+        }
+        return new JsonObject
+        {
+            ["Choices"] = tuning,
+            ["Calibration"] = cached is null ? null : JsonNode.Parse(Runtime.Selection.KernelStore.ToJson(cached)),
         };
     }
 

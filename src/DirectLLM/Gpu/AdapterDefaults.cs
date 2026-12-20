@@ -24,6 +24,10 @@ internal sealed record AdapterRow(string Match)
     /// dml-attention-min-keys).</summary>
     public int? DmlAttentionMinKeys { get; init; }
 
+    /// <summary>Kernel-path choices by selector id (<see cref="Runtime.Selection.IKernelSelector"/>): what a hardware
+    /// report measured, used until this machine's calibration measures the selector itself.</summary>
+    public IReadOnlyDictionary<string, string>? Kernels { get; init; }
+
     internal const string PciPrefix = "pci:";
 
     internal bool IsPciId => Match.StartsWith(PciPrefix, StringComparison.OrdinalIgnoreCase);
@@ -81,16 +85,7 @@ internal static class AdapterDefaults
     /// <paramref name="rows"/> (default <see cref="Rows"/>).</summary>
     public static AdapterValues For(string? adapterName, string? adapterId = null, IReadOnlyList<AdapterRow>? rows = null)
     {
-        rows ??= Rows;
-        string name = Normalize(adapterName);
-        string id = (adapterId ?? "").ToLowerInvariant();
-        // Most specific first: vendor:device, then adapter-name models by length, then vendor.
-        AdapterRow[] matching = rows
-            .Select(r => (Row: r, Rank: Specificity(r, name, id)))
-            .Where(x => x.Rank > 0)
-            .OrderByDescending(x => x.Rank)
-            .Select(x => x.Row)
-            .ToArray();
+        AdapterRow[] matching = Matching(adapterName, adapterId, rows ?? Rows);
         T Pick<T>(Func<AdapterRow, T?> key, T fallback) where T : struct =>
             matching.Select(key).FirstOrDefault(v => v.HasValue) ?? fallback;
         return new AdapterValues(
@@ -99,6 +94,27 @@ internal static class AdapterDefaults
             Pick(r => r.FrameSpinMicroseconds, Fallback.FrameSpinMicroseconds),
             Pick(r => r.LayersPerSubmit, Fallback.LayersPerSubmit),
             Pick(r => r.DmlAttentionMinKeys, Fallback.DmlAttentionMinKeys));
+    }
+
+    /// <summary>The kernel-path choice of selector <paramref name="selector"/> in the most specific row that sets one
+    /// for this adapter, or null.</summary>
+    public static string? KernelFor(string selector, string? adapterName, string? adapterId = null,
+        IReadOnlyList<AdapterRow>? rows = null) =>
+        Matching(adapterName, adapterId, rows ?? Rows)
+            .Select(r => r.Kernels?.GetValueOrDefault(selector))
+            .FirstOrDefault(v => v is not null);
+
+    /// <summary>The rows that apply, most specific first: vendor:device, then adapter-name models by length, then vendor.</summary>
+    private static AdapterRow[] Matching(string? adapterName, string? adapterId, IReadOnlyList<AdapterRow> rows)
+    {
+        string name = Normalize(adapterName);
+        string id = (adapterId ?? "").ToLowerInvariant();
+        return rows
+            .Select(r => (Row: r, Rank: Specificity(r, name, id)))
+            .Where(x => x.Rank > 0)
+            .OrderByDescending(x => x.Rank)
+            .Select(x => x.Row)
+            .ToArray();
     }
 
     /// <summary>0: the row does not apply; vendor 1; a name model 2 + its length; vendor:device 10000.</summary>

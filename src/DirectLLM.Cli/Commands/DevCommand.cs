@@ -5,6 +5,7 @@ using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Memory;
+using DirectLLM.Runtime.Selection;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Cli.Commands;
@@ -14,8 +15,9 @@ internal static class DevCommand
 {
     public static Command Create()
     {
-        var cmd = new Command("dev", "Developer tools (keys, tokenize, parity, memory, hog, catalog, ctxbench, prefix-swap, kvq, env)") { Hidden = true };
+        var cmd = new Command("dev", "Developer tools (keys, variants, tokenize, parity, memory, hog, catalog, ctxbench, prefix-swap, kvq, env)") { Hidden = true };
         cmd.Subcommands.Add(Keys());
+        cmd.Subcommands.Add(Variants());
         cmd.Subcommands.Add(Tokenize());
         cmd.Subcommands.Add(Parity());
         cmd.Subcommands.Add(Memory());
@@ -59,6 +61,48 @@ internal static class DevCommand
                 Console.WriteLine($"  {k.Name,-26} {k.Values,-30} default {k.Default}");
                 Console.WriteLine($"  {"",-26} {k.Effect}");
             }
+            Console.WriteLine();
+            Console.WriteLine("Kernel-path selectors (kernel=<selector>:<candidate>):");
+            foreach (IKernelSelector s in KernelSelectors.All)
+            {
+                Console.WriteLine($"  {s.Id,-26} {string.Join(" / ", s.Candidates),-30} safe {s.Safe}");
+                Console.WriteLine($"  {"",-26} {s.Description}");
+            }
+        });
+        return cmd;
+    }
+
+    /// <summary><c>dllm dev variants</c>: every kernel-path candidate's known-answer check on a device, pass or fail,
+    /// without reading or writing the calibration cache (for WARP and for hardware nobody here has).</summary>
+    private static Command Variants()
+    {
+        var cmd = new Command("variants", "Run every kernel-path candidate's known-answer check on the device and print pass / fail (--device gpu:N, warp)")
+            { CliOptions.Device };
+        cmd.SetAction(r =>
+        {
+            (ComputeDevice where, int? adapter) = CliOptions.ParseDevice(r.GetValue(CliOptions.Device));
+            if (where == ComputeDevice.Cpu || (adapter is null && !GpuDevice.IsHardwareAvailable()))
+            {
+                Console.Error.WriteLine("error: no GPU to check (--device gpu:N or warp)");
+                return 1;
+            }
+            using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = adapter ?? -1 });
+            Console.WriteLine($"{device.AdapterName}: {device.Caps.Describe()}");
+            int failed = 0;
+            foreach ((IKernelSelector s, string c, CheckResult? result, string? gated) in
+                     KernelCalibration.CheckAll(new CalibrationContext(device), device.Caps))
+            {
+                string verdict = gated is not null ? $"gated   {gated}"
+                    : result!.Value.Passed ? $"pass    error {result.Value.Error:E1}"
+                    : $"FAIL    {result.Value.Reason}";
+                if (result is { Passed: false })
+                {
+                    failed++;
+                }
+                Console.WriteLine($"  {s.Id,-16} {c,-10} {verdict}");
+            }
+            Console.WriteLine(failed == 0 ? "All runnable candidates pass." : $"{failed} candidate(s) failed.");
+            return failed == 0 ? 0 : 2;
         });
         return cmd;
     }

@@ -113,9 +113,13 @@ public class WaveVariantTests
     [Fact]
     public void DebugKeySetsTheWaveReduction()
     {
-        Assert.Null(DebugKeys.Apply(new TuningOptions(), "gpu-wave=auto").GpuWave);
-        Assert.Equal(WaveReduction.Tree, DebugKeys.Apply(new TuningOptions(), "gpu-wave=tree").GpuWave);
-        Assert.Equal(WaveReduction.Wave64, DebugKeys.Apply(new TuningOptions(), "gpu-wave=64").GpuWave);
-        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new TuningOptions(), "gpu-wave=16"));
+        Assert.Empty(new TuningOptions().Kernels);
+        Assert.Equal([new Runtime.Selection.KernelForce("wave-reduction", "tree")],
+            DebugKeys.Apply(new TuningOptions(), "kernel=wave-reduction:tree").Kernels);
+        Assert.Equal("wave64", DebugKeys.Apply(["kernel=wave-reduction:tree", "kernel=wave-reduction:wave64"]).Kernels[^1].Candidate);
+        Assert.True(DebugKeys.Apply(new TuningOptions(), "kernel=default").KernelDefaults);
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new TuningOptions(), "kernel=wave-reduction:wave16"));
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new TuningOptions(), "kernel=no-such:tree"));
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new TuningOptions(), "kernel=tree"));
     }
 }

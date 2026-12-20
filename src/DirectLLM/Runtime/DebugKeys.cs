@@ -72,8 +72,12 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { GpuLayersPerSubmit = Auto(v) ? null : Int(v, 1) } },
         new("gpu-compute-units", "auto / N", "auto", $"compute units (AMD CUs, NVIDIA SMs, Intel Xe cores) the GEMM tile choice assumes; auto: {PerAdapter(AdapterDefaults.Fallback.ComputeUnits)}")
             { Apply = (t, v) => t with { GpuComputeUnits = Auto(v) ? null : Int(v, 1) } },
-        new("gpu-wave", "auto / tree / 32 / 64", "auto", "how hc_pre, lora and attn_group reduce across a thread group: tree = groupshared memory only (any wave size; WARP, devices below shader model 6.6), 32 or 64 = wave intrinsics with the wave size pinned by [WaveSize] (attn_group takes its groupshared path at 64); auto: 32 on AMD RDNA and NVIDIA, 64 on AMD GCN, tree elsewhere (Intel, other vendors, WARP, below shader model 6.6). A size the device cannot pin is an error; one its driver rejects falls back to tree")
-            { Apply = (t, v) => t with { GpuWave = WaveReductions.Parse(v) } },
+        new("kernel", "selector:candidate / default", "measured", $"force a kernel path (repeatable, one per selector; a candidate the device cannot run is an error naming the feature), or default: the choices made before measured selection (today's RX 6800 choices) for every selector not forced. Otherwise each selector takes the calibration's measured choice, then the adapter's AdapterDefaults row, then the hardware class's prior. Selectors: {Selection.KernelSelectors.Listing()}")
+            { Apply = (t, v) => v == "default" ? t with { KernelDefaults = true } : t with { Kernels = [.. t.Kernels, Selection.KernelSelectors.Parse(v)] } },
+        new("calibration", "auto / off / quick / full", "auto", "first-use calibration before a load of dllm run, serve and plan and the app: auto measures the cost model, checks the safe and prior kernel candidates against CPU references and times the others within calibration-budget (what does not fit continues at the next load); quick stops after the checks; full times every selector without a budget; off measures nothing (cached results are still used)")
+            { Apply = (t, v) => t with { Calibration = Choice(v, ("auto", Selection.CalibrationMode.Auto), ("off", Selection.CalibrationMode.Off), ("quick", Selection.CalibrationMode.Quick), ("full", Selection.CalibrationMode.Full)) } },
+        new("calibration-budget", "seconds", Selection.KernelCalibration.DefaultBudgetSeconds.ToString(CultureInfo.InvariantCulture), "wall clock the calibration's timed kernel comparisons may take per load (0: none, the priors stay until a load with budget or dllm calibrate)")
+            { Apply = (t, v) => t with { CalibrationBudget = Seconds(v) } },
         new("gemm-int8", "on / off", "on", "prefill GEMMs of Q4_0, Q8_0, Q4_K, Q5_K, Q6_K and IQ4_NL weights over activations quantized to int8 as llama.cpp's CPU path does (Q8_0, Q8_K for the K-quants), with packed int8 dot products (where the GPU runs shader model 6.4); off: the fp32 dequant GEMMs")
             { Apply = (t, v) => t with { GemmInt8 = Bool(v) }, IsFlag = true },
         new("profile", "off / cpu / all", "off", "dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU)")
@@ -166,6 +170,11 @@ internal static class DebugKeys
         int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n >= min
             ? n
             : throw new FormatException($"'{v}' is not a whole number of at least {min}");
+
+    private static double Seconds(string v) =>
+        double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double s) && s >= 0 && double.IsFinite(s)
+            ? s
+            : throw new FormatException($"'{v}' is not a number of seconds (0 or more)");
 
     private static long Size(string v)
     {

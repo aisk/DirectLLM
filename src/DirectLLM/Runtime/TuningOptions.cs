@@ -106,9 +106,20 @@ internal sealed record TuningOptions
     /// <summary>Compute units the GEMM tile choice assumes (null = the adapter's, from <see cref="AdapterDefaults"/>).</summary>
     public int? GpuComputeUnits { get; init; }
 
-    /// <summary>How hc_pre, lora and attn_group reduce across a group (<see cref="Gpu.GpuKernels.WaveReduction"/>;
-    /// null = <see cref="WaveReductions.Prior"/> for the device).</summary>
-    public WaveReduction? GpuWave { get; init; }
+    /// <summary>Kernel-path candidates forced per selector (debug key <c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>,
+    /// repeatable; the last one of a selector wins), see <see cref="Selection.KernelTuning.Resolve"/>.</summary>
+    public IReadOnlyList<Selection.KernelForce> Kernels { get; init; } = [];
+
+    /// <summary>Every selector not forced by <see cref="Kernels"/> takes its default, the choice made before
+    /// selection existed (debug key <c>kernel=default</c>, for A/B runs and bug reports).</summary>
+    public bool KernelDefaults { get; init; }
+
+    /// <summary>What the first-use calibration of a host's load measures (debug key <c>calibration</c>).</summary>
+    public Selection.CalibrationMode Calibration { get; init; } = Selection.CalibrationMode.Auto;
+
+    /// <summary>Wall-clock seconds the first-use calibration's variant stage may take per load (debug key
+    /// <c>calibration-budget</c>; 0 skips the stage). Selectors that do not fit stay pending for the next load.</summary>
+    public double CalibrationBudget { get; init; } = Selection.KernelCalibration.DefaultBudgetSeconds;
 
     /// <summary>Int8 prefill GEMMs where the device runs SM 6.4 (<see cref="Gpu.GpuKernels.Int8Gemm"/>); false keeps
     /// the fp32 dequant GEMMs.</summary>

@@ -1,0 +1,88 @@
+using DirectLLM.Gpu;
+
+namespace DirectLLM.Runtime.Selection;
+
+/// <summary>The result of a candidate's known-answer check: whether it reproduced the CPU reference, its relative
+/// error, and why it failed.</summary>
+internal readonly record struct CheckResult(bool Passed, double Error, string? Reason)
+{
+    /// <summary>Passed when <paramref name="error"/> is finite and at most <paramref name="tolerance"/>.</summary>
+    public static CheckResult Within(double error, double tolerance, string what) =>
+        double.IsFinite(error) && error <= tolerance
+            ? new CheckResult(true, error, null)
+            : new CheckResult(false, error, $"wrong result: {what} relative error {error:E2} (tolerance {tolerance:E0})");
+
+    /// <summary>The worse of two checks (the first failure wins).</summary>
+    public CheckResult And(CheckResult other) =>
+        !Passed ? this : !other.Passed ? other : new CheckResult(true, Math.Max(Error, other.Error), null);
+}
+
+/// <summary>What a selector's check and measurement run on: the device of the calibration. Selectors make their own
+/// <see cref="GpuKernels"/> (the variant they set is state of that object).</summary>
+internal sealed class CalibrationContext(GpuDevice? device, CancellationToken cancellation = default)
+{
+    /// <summary>The device; null only in tests whose selectors run nothing on a GPU.</summary>
+    public GpuDevice Device => device ?? throw new InvalidOperationException("this calibration has no device");
+
+    public GpuDevice? DeviceOrNull => device;
+
+    public CancellationToken Cancellation { get; } = cancellation;
+}
+
+/// <summary>A named hardware-dependent decision between kernel variants or paths (docs/design.md, "Kernel paths"): a
+/// default candidate (the choice made before selection existed), other candidates, a feature gate per candidate, a
+/// known-answer check against a CPU reference, and a timed workload. The calibration checks and times the candidates
+/// a device runs and stores the winner; <see cref="KernelTuning.Resolve"/> turns that into the choice a load uses.
+///
+/// A candidate is chosen on a device only after it reproduced the reference there, and a candidate other than the
+/// prior only when it is faster by <see cref="Margin"/>. A bad guess therefore costs nothing but calibration time.</summary>
+internal interface IKernelSelector
+{
+    /// <summary>"wave-reduction": the name of the debug key <c>kernel=&lt;id&gt;:&lt;candidate&gt;</c> and of the cache entry.</summary>
+    string Id { get; }
+
+    /// <summary>One line for <c>dllm dev keys</c> and <c>dllm calibrate</c>.</summary>
+    string Description { get; }
+
+    /// <summary>Raised when the check, the workload or a candidate's meaning changes (part of the source stamp).</summary>
+    string Version { get; }
+
+    /// <summary>Every candidate, gated or not, in display order.</summary>
+    IReadOnlyList<string> Candidates { get; }
+
+    /// <summary>The candidate that assumes nothing about the hardware (the safe set). Checked first: when it fails,
+    /// the GPU is reported unusable.</summary>
+    string Safe { get; }
+
+    /// <summary>The shader files the candidates compile: their sources are part of the source stamp, so editing a
+    /// kernel measures this selector again.</summary>
+    IReadOnlyList<string> ShaderFiles { get; }
+
+    /// <summary>How much faster than the prior another candidate must be to be chosen (1.05 = 5%).</summary>
+    double Margin { get; }
+
+    /// <summary>Seconds one candidate's check and measurement take on a discrete card (the stage budget scales it by
+    /// the device's measured slowness).</summary>
+    double EstimatedSeconds { get; }
+
+    /// <summary>Why <paramref name="caps"/> cannot run <paramref name="candidate"/>, naming the feature; null when it can.</summary>
+    string? Gate(DeviceCaps caps, string candidate);
+
+    /// <summary>The choice the engine made before this selector existed (<c>kernel=default</c>), always runnable on
+    /// <paramref name="caps"/>.</summary>
+    string Default(DeviceCaps caps);
+
+    /// <summary>The candidate used on this hardware class until a measurement says otherwise, runnable on
+    /// <paramref name="caps"/>.</summary>
+    string Prior(DeviceCaps caps);
+
+    /// <summary>The kernels <paramref name="candidate"/>'s check and measurement compile (compiled ahead on several
+    /// threads, <see cref="ShaderCompiler.Precompile"/>).</summary>
+    IEnumerable<KernelSpec> Kernels(DeviceCaps caps, string candidate);
+
+    /// <summary>Runs the candidate on small shapes and compares with a CPU reference (fp64 accumulation).</summary>
+    CheckResult Check(CalibrationContext context, string candidate);
+
+    /// <summary>Seconds of the candidate's fixed workload (<see cref="AdaptiveTiming"/>: the median of passes).</summary>
+    double Measure(CalibrationContext context, string candidate);
+}
