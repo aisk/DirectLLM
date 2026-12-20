@@ -139,7 +139,7 @@ internal sealed partial class ShaderCompiler
                 {
                     cached = File.ReadAllBytes(cachePath);
                 }
-                catch (IOException)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                 }
                 if (cached is not null && LooksLikeDxil(cached))
@@ -169,19 +169,23 @@ internal sealed partial class ShaderCompiler
 
             if (cachePath is not null)
             {
+                string temporary = cachePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
                     Directory.CreateDirectory(CacheDirectory);
-                    string temporary = cachePath + "." + Environment.ProcessId + ".tmp";
                     File.WriteAllBytes(temporary, bytecode);
                     File.Move(temporary, cachePath, overwrite: true);
                 }
-                catch (IOException)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                     // A cache that cannot be written only costs a recompile next time.
-                }
-                catch (UnauthorizedAccessException)
-                {
+                    try
+                    {
+                        File.Delete(temporary);
+                    }
+                    catch (Exception d) when (d is IOException or UnauthorizedAccessException)
+                    {
+                    }
                 }
             }
             return new CompiledShader(file, bytecode, false, cachePath, constants, srvs, uavs);
