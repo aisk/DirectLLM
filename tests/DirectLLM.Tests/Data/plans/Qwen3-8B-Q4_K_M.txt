@@ -298,36 +298,36 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU est=6.44450419687
 14G-ramlimit6 batch: 512
 14G-ramlimit6 context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 72.0 tok/s at 4096, 76.1 empty and 62.0 (86%) with 8192 full; 52.3 (73%) with 16384 full)
 14G-ramlimit6 agent: 40960 Ok mtp=False 36/36 head=True experts=on CPU est=48.54337945268896 #433B7BC371E78AE0 (auto:64K: the model's trained length)
-6G-uma ctx4k: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma mtp: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma ctx32k-b512: 22/36 head=False experts=on CPU est=9.847416663180402 #E63E53E47D143B16
-6G-uma sessions3: 34/36 head=False experts=on CPU est=28.89597581792396 #D5AA6C5EF7CA4EDD
-6G-uma half-layers: 18/36 head=False experts=on CPU est=11.445300175187315 #1ABCA1387E8D4F8E
-6G-uma all-layers: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma experts-cache: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma experts-cpu: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma experts-resident: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma slots64: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma slots3: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma dml-on-16k: 27/36 head=False experts=on CPU est=15.01647660314949 #E6C119D7C15DB6CB
-6G-uma dml-auto-16k: 31/36 head=False experts=on CPU est=19.727725567450985 #F8A3927CE3C6BCDC
-6G-uma dml-off-16k: 31/36 head=False experts=on CPU est=19.727725567450985 #FFD3D654D5E451A9
-6G-uma stream-on: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma stream-on-half: 18/36 head=False experts=on CPU est=11.445300175187315 #FC9123888A242B5A
-6G-uma stream-off: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma arena-2g: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma source-mmap: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma prefill-miss-cpu: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma experts-cpu-miss-cpu: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma decode-miss-upload: 36/36 head=True experts=on CPU est=71.99815346815791 #708B89999C08C774
-6G-uma speculate-auto: 36/36 head=True experts=on CPU est=71.99815346815791 #C1B5A8151566EE42
-6G-uma speculate-on-mtp: 36/36 head=True experts=on CPU est=71.99815346815791 #BABE4F5688F1ECBD
-6G-uma mtp-dml-on-16k: 27/36 head=False experts=on CPU est=15.01647660314949 #E6C119D7C15DB6CB
-6G-uma vision: 36/36 head=True experts=on CPU est=71.99815346815791 #B25744B008189358
-6G-uma vision-mtp: 36/36 head=True experts=on CPU est=71.99815346815791 #B25744B008189358
+6G-uma ctx4k: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma mtp: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma ctx32k-b512: 22/36 head=False experts=on CPU est=9.847416663180402 #48C02D9569D41268
+6G-uma sessions3: 34/36 head=False experts=on CPU est=28.89597581792396 #445A986EC8D103B8
+6G-uma half-layers: 18/36 head=False experts=on CPU est=11.445300175187315 #2072A1A0FD2F2685
+6G-uma all-layers: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma experts-cache: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma experts-cpu: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma experts-resident: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma slots64: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma slots3: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma dml-on-16k: 27/36 head=False experts=on CPU est=15.01647660314949 #64239774F70FAC68
+6G-uma dml-auto-16k: 31/36 head=False experts=on CPU est=19.727725567450985 #34A7538DEC12FEFD
+6G-uma dml-off-16k: 31/36 head=False experts=on CPU est=19.727725567450985 #C6950F313B23640A
+6G-uma stream-on: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma stream-on-half: 18/36 head=False experts=on CPU est=11.445300175187315 #13417807AA4F6FCE
+6G-uma stream-off: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma arena-2g: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma source-mmap: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma prefill-miss-cpu: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma experts-cpu-miss-cpu: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma decode-miss-upload: 36/36 head=True experts=on CPU est=71.99815346815791 #4C8177C3E3BDBEF0
+6G-uma speculate-auto: 36/36 head=True experts=on CPU est=71.99815346815791 #8ADEB423DCAB9B8C
+6G-uma speculate-on-mtp: 36/36 head=True experts=on CPU est=71.99815346815791 #9832A134738E0283
+6G-uma mtp-dml-on-16k: 27/36 head=False experts=on CPU est=15.01647660314949 #64239774F70FAC68
+6G-uma vision: 36/36 head=True experts=on CPU est=71.99815346815791 #31081E1494B0F308
+6G-uma vision-mtp: 36/36 head=True experts=on CPU est=71.99815346815791 #31081E1494B0F308
 6G-uma batch: 512
 6G-uma context: 4096 (auto: est. decode 72.0 tok/s at 4096; 8192 would cost GPU layers (35/36, head on CPU))
-6G-uma agent: 16384 Short mtp=False 31/36 head=False experts=on CPU est=19.727725567450985 #84FB62CE130C36D9 (auto:64K: 32768 for agents is not reachable at a usable speed: best 23/36 layers, head on CPU, est. 7.9 tok/s full, prefill 57 tok/s)
+6G-uma agent: 16384 Short mtp=False 31/36 head=False experts=on CPU est=19.727725567450985 #E7E578110883C60E (auto:64K: 32768 for agents is not reachable at a usable speed: best 23/36 layers, head on CPU, est. 7.9 tok/s full, prefill 57 tok/s)
 14G-dml-unprobed ctx4k: 36/36 head=True experts=on CPU est=71.99815346815791 #588B2793EA7F6D56
 14G-dml-unprobed mtp: 36/36 head=True experts=on CPU est=71.99815346815791 #588B2793EA7F6D56
 14G-dml-unprobed ctx32k-b512: 36/36 head=True experts=on CPU est=52.33184580126253 #598D24322B1A8E12

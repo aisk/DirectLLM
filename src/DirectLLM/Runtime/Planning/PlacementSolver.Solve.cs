@@ -37,7 +37,13 @@ internal static partial class PlacementSolver
         public int MaxBatch { get; } = Math.Max(1, o.MaxBatch);
         public ulong Scratch { get; } = ScratchBytes(inv.Config, Math.Max(1, o.MaxBatch), o.ContextSize);
         public ulong HeadBuffers { get; } = inv.HeadBufferBytes(Math.Max(1, o.MaxBatch));
-        public ulong Available { get; } = hw.GpuAvailable ? hw.UsableVram : 0;
+        /// <summary>What the GPU's buffers may take: the usable VRAM, and on a UMA adapter at most the RAM pool
+        /// (<see cref="UmaPool"/>), which the host side then sees reduced by what the GPU holds (<see cref="HostView"/>).</summary>
+        public ulong Available { get; } = !hw.GpuAvailable ? 0
+            : UmaPool(hw) is { } pool ? Math.Min(hw.UsableVram, pool) : hw.UsableVram;
+
+        /// <summary>The hardware as the host tier sees it next to <paramref name="gpuBytes"/> on the GPU.</summary>
+        public HardwareInfo HostHw(ulong gpuBytes) => HostView(Hw, gpuBytes);
 
         // DirectML attention: rows per pass (0 = none), its VRAM and why it is off.
         public int DmlRows;
@@ -258,7 +264,7 @@ internal static partial class PlacementSolver
                 $"tokens' worth of top-{c.ExpertUsedCount} experts); use 0 (as many as fit), at least {MinSlots(c)}, " +
                 "or experts=cpu to compute the experts on the CPU");
         }
-        d.Experts = Experts(d.Inv, o, d.Count, d.Available, d.Used);
+        d.Experts = Experts(d.Inv, o, d.Count, d.Available, d.Used, d.Hw.Uma);
     }
 
     /// <summary>The MTP draft head next to the experts, before the DirectML reservation (decode speed first).</summary>
@@ -272,7 +278,7 @@ internal static partial class PlacementSolver
     /// <summary>The vision encoder next to the experts: on the GPU when the trunk starts there and it fits.</summary>
     private static void PlanVision(PlanDraft d)
     {
-        (d.VisionBytes, d.VisionNote, d.Experts) = PlanVision(d.Inv, d.O, d.Count, d.Available, d.Used, d.Experts);
+        (d.VisionBytes, d.VisionNote, d.Experts) = PlanVision(d.Inv, d.O, d.Count, d.Available, d.Used, d.Experts, d.Hw.Uma);
         d.Used += d.VisionBytes;
     }
 
@@ -308,7 +314,7 @@ internal static partial class PlacementSolver
             ExpertChoice with;
             try
             {
-                with = Experts(d.Inv, o, d.Count, d.Available, d.Used + reserve);
+                with = Experts(d.Inv, o, d.Count, d.Available, d.Used + reserve, hw.Uma);
             }
             catch (OutOfVideoMemoryException)
             {
@@ -363,13 +369,30 @@ internal static partial class PlacementSolver
         d.ExpertVram = experts.VramBytes;
         d.PrefillSlots = 0;
 
-        d.Tier = PlanHostTier(inv, hw, o, count, headOnGpu, d.Mode, d.Mode == ExpertMode.Cache ? d.ExpertVram : 0);
+        d.Tier = PlanHostTier(inv, d.HostHw(d.Used + d.ExpertVram), o, count, headOnGpu, d.Mode,
+            d.Mode == ExpertMode.Cache ? d.ExpertVram : 0);
         CostModel cost = hw.Cost;
         d.Est = Estimate(inv, cost, count, headOnGpu, d.Mode, d.Slots, o.Tuning.DecodeMissPolicy, null,
             d.Tier.RamExpertBytes, o.DecodeKeys);
-        if (d.Mode == ExpertMode.Cache && o.Tuning.ExpertMode is null)
+        if (hw.Uma && d.Mode == ExpertMode.Resident && o.Tuning.ExpertMode is null)
         {
-            HostTier cpuHost = PlanHostTier(inv, hw, o, count, headOnGpu, ExpertMode.Cpu);
+            // UMA: resident experts and CPU experts read the same RAM, through the GPU or the CPU cores; the cost
+            // model's bandwidths decide, and CPU experts leave their bytes to the page cache or the arena.
+            HostTier cpuHost = PlanHostTier(inv, d.HostHw(d.Used), o, count, headOnGpu, ExpertMode.Cpu);
+            DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy,
+                null, cpuHost.RamExpertBytes, o.DecodeKeys);
+            if (cpuExperts.Seconds < d.Est.Seconds)
+            {
+                d.Tier = cpuHost;
+                d.Mode = ExpertMode.Cpu;
+                d.Slots = 0;
+                d.ExpertVram = 0;
+                d.Est = cpuExperts;
+            }
+        }
+        else if (d.Mode == ExpertMode.Cache && o.Tuning.ExpertMode is null)
+        {
+            HostTier cpuHost = PlanHostTier(inv, d.HostHw(d.Used), o, count, headOnGpu, ExpertMode.Cpu);
             DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy,
                 null, cpuHost.RamExpertBytes, o.DecodeKeys);
             if (cpuExperts.Seconds < d.Est.Seconds)
@@ -384,11 +407,12 @@ internal static partial class PlacementSolver
                 d.Est = cpuExperts;
             }
         }
-        else if (d.Mode == ExpertMode.Cpu && o.Tuning.ExpertMode is ExpertMode.Cpu && count > 0 &&
+        else if (d.Mode == ExpertMode.Cpu && o.Tuning.ExpertMode is ExpertMode.Cpu && count > 0 && !hw.Uma &&
                  o.Tuning.PrefillMissPolicy == ExpertMissPolicy.Upload && experts.FitSlots >= MinSlots(d.C))
         {
             // experts=cpu: decode computes the experts on the CPU as asked, and prefill gets the VRAM that is
-            // left as slots like the automatic Cpu choice above (prefill-miss=cpu keeps prefill on the CPU too).
+            // left as slots like the automatic Cpu choice above (prefill-miss=cpu keeps prefill on the CPU too). Not on
+            // a UMA adapter, which has no cache tier.
             d.PrefillSlots = experts.FitSlots;
             d.ExpertVram = (ulong)d.PrefillSlots * d.SlotBytes;
         }
@@ -452,6 +476,13 @@ internal static partial class PlacementSolver
         }
         return Math.Max(smallest, maxPerPage);
     }
+
+    /// <summary>The note of a UMA plan with <paramref name="gpuBytes"/> on the GPU: they come out of the free RAM.</summary>
+    private static string? UmaNote(HardwareInfo hw, ulong gpuBytes) =>
+        hw.Uma
+            ? $"UMA adapter: the GPU's {gpuBytes >> 20} MiB are system RAM, counted against the {hw.RamAvailable >> 20} MiB " +
+              "free next to the host weights, the page cache and the prefix cache (no expert cache tier)"
+            : null;
 
     private static PlacementPlan BuildPlan(PlanDraft d)
     {
@@ -555,7 +586,8 @@ internal static partial class PlacementSolver
         // The page cache the mmap's experts would fill: at most the RAM it has (RamExpertBytes), 0 for a dense model.
         ulong pageCache = hostTier.Source == ExpertSource.Mmap
             ? (ulong)Math.Min((double)hostTier.HostExpertBytes, hostTier.RamExpertBytes) : 0;
-        (ulong prefixBytes, string prefixNote) = PrefixCache(hw, o, hostItems, pageCache, entryBytes);
+        (ulong prefixBytes, string prefixNote) = PrefixCache(count > 0 ? d.HostHw(total) : hw, o, hostItems, pageCache,
+            entryBytes);
 
         return new PlacementPlan
         {
@@ -605,7 +637,8 @@ internal static partial class PlacementSolver
             HostExpertBytes = count > 0 ? tier.HostExpertBytes : cpuTier.HostExpertBytes,
             EstimatedRamHitRate = count > 0 ? est.RamHitRate : cpuOnly.RamHitRate,
             SsdReadPerToken = count > 0 ? est.SsdRead : cpuOnly.SsdRead,
-            Notes = new[] { count > 0 ? tier.Note : cpuTier.Note, d.StreamNote, RamLimitNote(inv, hw, count, headOnGpu) }
+            Notes = new[] { count > 0 ? tier.Note : cpuTier.Note, d.StreamNote, RamLimitNote(inv, hw, count, headOnGpu),
+                    count > 0 ? UmaNote(hw, total) : null }
                 .OfType<string>().ToArray(),
             DmlAttentionRows = d.DmlRows,
             DmlAttentionBytes = d.DmlBytes,

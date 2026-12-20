@@ -94,6 +94,20 @@ internal static partial class PlacementSolver
     /// <summary>RAM the page cache is assumed to leave to others when estimating mmap SSD reads.</summary>
     public const ulong PageCacheReserveBytes = 2UL << 30;
 
+    /// <summary>On a UMA adapter (integrated GPU) the GPU's buffers are system RAM: the most the plan may put there is
+    /// the free RAM minus <see cref="HostReserveBytes"/> (null: not UMA, or the free RAM is unknown). The planner takes
+    /// the smaller of this and the DXGI bound (<see cref="HardwareInfo.UsableVram"/>).</summary>
+    internal static ulong? UmaPool(HardwareInfo hw) =>
+        hw.Uma && hw.RamAvailable > 0 ? (hw.RamAvailable > HostReserveBytes ? hw.RamAvailable - HostReserveBytes : 0) : null;
+
+    /// <summary>What the host side of a plan sees of <paramref name="hw"/> once the GPU holds
+    /// <paramref name="gpuBytes"/>: on a UMA adapter those bytes come out of the free RAM (one pool for the GPU's
+    /// buffers, the host-read weights, the page cache and the prefix cache); elsewhere <paramref name="hw"/>.</summary>
+    internal static HardwareInfo HostView(HardwareInfo hw, ulong gpuBytes) =>
+        hw.Uma && hw.RamAvailable > 0
+            ? hw with { RamAvailable = hw.RamAvailable > gpuBytes ? hw.RamAvailable - gpuBytes : 0 }
+            : hw;
+
     /// <summary>The host side of the experts: which source backs them and how much RAM it has for them.</summary>
     public readonly record struct HostTier(ExpertSource Source, int ArenaSlots, ulong SlotBytes, ulong HostExpertBytes,
         double RamExpertBytes, string? Note);
@@ -226,7 +240,7 @@ internal static partial class PlacementSolver
         ExpertChoice with;
         try
         {
-            with = Experts(inv, o, count, available, used + bytes);
+            with = Experts(inv, o, count, available, used + bytes, hw.Uma);
         }
         catch (OutOfVideoMemoryException)
         {
@@ -259,7 +273,7 @@ internal static partial class PlacementSolver
     /// milliseconds on the GPU and in seconds on the CPU, so a few cache slots are worth it. Returns the expert
     /// choice next to it.</summary>
     private static (ulong Bytes, string? Note, ExpertChoice Experts) PlanVision(ModelInventory inv, PlanOptions o,
-        int count, ulong available, ulong used, ExpertChoice experts)
+        int count, ulong available, ulong used, ExpertChoice experts, bool uma)
     {
         ulong bytes = inv.VisionVramBytes;
         if (inv.VisionBytes == 0)
@@ -282,7 +296,7 @@ internal static partial class PlacementSolver
         ExpertChoice with;
         try
         {
-            with = Experts(inv, o, count, available, used + bytes);
+            with = Experts(inv, o, count, available, used + bytes, uma);
         }
         catch (OutOfVideoMemoryException)
         {
@@ -700,8 +714,11 @@ internal static partial class PlacementSolver
 
     /// <summary>Experts of the first <paramref name="count"/> layers: resident if they all fit next to
     /// <paramref name="used"/> bytes, else a slot cache, else the CPU (or the forced mode; throws
-    /// <see cref="OutOfVideoMemoryException"/> when that does not fit).</summary>
-    internal static ExpertChoice Experts(ModelInventory inv, PlanOptions o, int count, ulong available, ulong used)
+    /// <see cref="OutOfVideoMemoryException"/> when that does not fit). On a UMA adapter (<paramref name="uma"/>) there
+    /// is no cache tier unless it is forced: a slot is a copy of RAM in RAM, so the experts are resident or on the
+    /// CPU.</summary>
+    internal static ExpertChoice Experts(ModelInventory inv, PlanOptions o, int count, ulong available, ulong used,
+        bool uma = false)
     {
         ModelConfig c = inv.Config;
         ExpertMode mode = ExpertMode.Cpu;
@@ -753,7 +770,7 @@ internal static partial class PlacementSolver
                 mode = ExpertMode.Resident;
                 expertVram = resident;
             }
-            else if (forced is ExpertMode.Cache || (forced is null && fitSlots >= MinSlots(c)))
+            else if (forced is ExpertMode.Cache || (forced is null && !uma && fitSlots >= MinSlots(c)))
             {
                 mode = ExpertMode.Cache;
                 slots = (int)fitSlots;
