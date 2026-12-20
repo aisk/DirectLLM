@@ -428,6 +428,16 @@ public class PlannerTests
         Assert.False(slow.AutoUsesGpu);
         Assert.Contains("-> CPU", slow.Describe());
 
+        // A GPU that decodes slower but prefills faster than the CPU (an integrated GPU on the same RAM) stays.
+        PlacementPlan igpu = PlacementSolver.Solve(inv, Machine(15.2, 32, slowGpu with { GpuGemmFlops = 2e12 }), Ctx4K);
+        Assert.False(igpu.GpuBeatsCpu);
+        Assert.True(igpu.AutoUsesGpu);
+
+        // A near tie in decode does not move it either: the CPU must win by DenseCpuMargin.
+        PlacementPlan tie = PlacementSolver.Solve(inv, Machine(15.2, 32, Measured with { VramBandwidth = 30e9, CpuBandwidth = 30e9 }), Ctx4K);
+        Assert.True(tie.EstimatedCpuTokensPerSecond < PlacementPlan.DenseCpuMargin * tie.EstimatedTokensPerSecond);
+        Assert.True(tie.AutoUsesGpu);
+
         // The same comparison on the uncalibrated defaults keeps a dense model on the GPU: the defaults are the
         // RX 6800's and say nothing about this GPU.
         PlacementPlan uncalibrated = PlacementSolver.Solve(inv, Machine(15.2, 32, slowGpu with { Calibrated = false }), Ctx4K);

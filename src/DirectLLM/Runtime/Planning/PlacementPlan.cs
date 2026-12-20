@@ -339,11 +339,33 @@ internal sealed record PlacementPlan
 
     public bool GpuBeatsCpu => GpuLayers > 0 && EstimatedTokensPerSecond > EstimatedCpuTokensPerSecond;
 
-    /// <summary>Whether <see cref="ComputeDevice.Auto"/> builds this plan on the GPU: it has GPU layers and beats the
-    /// CPU estimate. A dense model on an uncalibrated cost model keeps the GPU: the defaults are the RX 6800's, so the
-    /// comparison would say nothing about this GPU (a MoE plan is compared either way, its CPU path is often
-    /// faster). With measured rates a slow GPU (WARP at 3 GB/s, a small integrated GPU) loses to the CPU.</summary>
-    public bool AutoUsesGpu => GpuLayers > 0 && (GpuBeatsCpu || !IsMoe && !CostModel.Calibrated);
+    /// <summary>Whether <see cref="ComputeDevice.Auto"/> builds this plan on the GPU. A MoE plan needs the GPU estimate
+    /// to beat the CPU's (its CPU path is often faster). A dense plan stays on the GPU unless the CPU clearly wins on
+    /// measured rates (<see cref="CpuClearlyBeatsGpu"/>): on the uncalibrated defaults (the RX 6800's, which say
+    /// nothing about this GPU) it always stays, and a near tie (an integrated GPU on the same RAM as the CPU) must not
+    /// flip with calibration noise.</summary>
+    public bool AutoUsesGpu => GpuLayers > 0 && (IsMoe ? GpuBeatsCpu : !CpuClearlyBeatsGpu);
+
+    /// <summary>How much faster the CPU's decode estimate must be before Auto moves a dense model off the GPU.</summary>
+    public const double DenseCpuMargin = 1.3;
+
+    /// <summary>A dense plan on measured rates where the CPU decodes at least <see cref="DenseCpuMargin"/> times faster
+    /// than the plan and also prefills at least as fast (GEMM rate against the CPU's batched matmul; an unmeasured
+    /// rate counts as its default). WARP (3 GB/s, 10 GFLOP/s) qualifies; an integrated GPU that decodes a little
+    /// slower but prefills several times faster does not.</summary>
+    public bool CpuClearlyBeatsGpu
+    {
+        get
+        {
+            if (!CostModel.Calibrated || EstimatedCpuTokensPerSecond < DenseCpuMargin * EstimatedTokensPerSecond)
+            {
+                return false;
+            }
+            double gpuGemm = CostModel.GpuGemmFlops > 0 ? CostModel.GpuGemmFlops : CostModel.DefaultGpuGemmFlops;
+            double cpuGemm = CostModel.CpuPrefillFlops > 0 ? CostModel.CpuPrefillFlops : CostModel.DefaultCpuPrefillFlops;
+            return cpuGemm >= gpuGemm;
+        }
+    }
 
     public ulong TotalBytes =>
         WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes + DmlAttentionBytes + StreamBytes + MtpBytes +
