@@ -54,6 +54,9 @@ public class EngineEventTests
         Assert.Equal(@"D:\cache\calibration", options.CalibrationDirectory);
         Assert.Null(new EngineOptions().CalibrationDirectory);
         Assert.EndsWith(@"DirectLLM\shaders", new EngineOptions().ShaderCacheDirectory);
+        // A host's default folder keeps the process's calibration (the same folder unless a test moved it).
+        Assert.Null((options with { CacheDefaultFolder = true }).CalibrationDirectory);
+        Assert.Equal(@"D:\cache\shaders", (options with { CacheDefaultFolder = true }).ShaderCacheDirectory);
     }
 
     private sealed class ListLogger : ILogger

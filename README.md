@@ -126,7 +126,7 @@ await foreach (var piece in session.GenerateAsync(session.BuildChatPrompt(messag
     Console.Write(piece.Text);
 ```
 
-`EngineOptions` also takes an `ILogger` (`Logger`; nothing is logged without one), the folder of the prefix cache on disk (`PrefixCacheDirectory`; no disk cache without one) and the folder of the shader and calibration caches (`CacheDirectory`).
+`EngineOptions` also takes an `ILogger` (`Logger`; nothing is logged without one), the folder of the prefix cache on disk (`PrefixCacheDirectory`; no disk cache without one) and the folder of the shader, calibration and hot-expert caches (`CacheDirectory`; with it, a MoE model uploads the experts its VRAM cache held last time while idle after a load, `PreloadHotExperts`).
 
 To build from source you need the .NET 10 SDK: `dotnet build -c Release` puts `dllm.exe` in `src\DirectLLM.Cli\bin\Release\net10.0`. The Windows app builds with the rest; `dotnet run --project src/DirectLLM.App -c Release` starts it. Without a model it shows the recommended models for this PC and downloads one.
 

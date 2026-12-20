@@ -159,6 +159,7 @@ public sealed partial class Engine
         Interlocked.Increment(ref _generation);
         Memory.MemoryGovernor? governor = inheritMemory && _fault is null ? Model.Memory : null;
         DisposeGpuVision();
+        StopHotExperts(save: true);
         if (_fault is null)
         {
             try
@@ -180,6 +181,7 @@ public sealed partial class Engine
         WatchMemory();
         Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
         BuildGpuVision();
+        StartHotExperts();
     }
 
     /// <summary>The builds of <see cref="SwapModel"/>, in order, until one succeeds.</summary>

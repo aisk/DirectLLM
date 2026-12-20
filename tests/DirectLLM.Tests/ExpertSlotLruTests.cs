@@ -33,6 +33,32 @@ public class ExpertSlotLruTests
     }
 
     [Fact]
+    public void ColdAllocationsTakeOnlyFreeSlotsAtTheLeastRecentlyUsedEnd()
+    {
+        var lru = new ExpertSlotLru(4, 10);
+        lru.BeginBatch();
+        lru.Allocate(0, out _);
+        // The preload adds its experts most recent first: each goes behind the ones before it.
+        Assert.Equal(1, lru.AllocateCold(5));
+        Assert.Equal(2, lru.AllocateCold(6));
+        Assert.Equal(-1, lru.AllocateCold(5)); // cached already
+        Assert.Equal([0, 5, 6], lru.MruOrder().Select(lru.KeyAt).ToArray());
+        Assert.Equal([6, 5, 0], lru.LruOrder().Select(lru.KeyAt).ToArray());
+        Assert.Equal(1, lru.Free);
+        Assert.Equal(1, lru.Misses); // a preload is no miss
+        Assert.Equal(3, lru.AllocateCold(7));
+        Assert.Equal(-1, lru.AllocateCold(8)); // full: a cold allocation never evicts
+        Assert.Equal(0, lru.Evictions);
+        Assert.Equal(3, lru.Find(7));
+        // A forward pass evicts the coldest preloaded expert first, and a hit makes one the most recent.
+        lru.BeginBatch();
+        Assert.True(lru.TryHit(6, out _));
+        Assert.Equal(3, lru.Allocate(9, out int evicted));
+        Assert.Equal(7, evicted);
+        Assert.Equal([9, 6, 0, 5], lru.MruOrder().Select(lru.KeyAt).ToArray());
+    }
+
+    [Fact]
     public void LruNeverEvictsPinnedHits()
     {
         var lru = new ExpertSlotLru(2, 10);

@@ -109,6 +109,9 @@ internal sealed unsafe class ExpertUploader : IDisposable
         return false;
     }
 
+    /// <summary>Background uploads started and not yet taken (<see cref="TryTakeCompleted"/>).</summary>
+    public int AsyncInFlight => _asyncCopy.Count(t => t is not null);
+
     /// <summary>Whether a background upload of (layer, expert) is in flight.</summary>
     public bool AsyncPending(int layer, int expert)
     {
@@ -123,13 +126,16 @@ internal sealed unsafe class ExpertUploader : IDisposable
     }
 
     /// <summary>Takes one finished background upload (waiting for one if <paramref name="wait"/> and any is in
-    /// flight): the caller records the copy from <paramref name="staging"/> into its slot. Rethrows a failed copy.</summary>
-    public bool TryTakeCompleted(bool wait, out int layer, out int expert, out GpuBufferRange staging)
+    /// flight, and <paramref name="waitFor"/>, when given, accepts its (layer, expert)): the caller records the copy
+    /// from <paramref name="staging"/> into its slot. Rethrows a failed copy.</summary>
+    public bool TryTakeCompleted(bool wait, out int layer, out int expert, out GpuBufferRange staging,
+        Func<int, int, bool>? waitFor = null)
     {
         for (int i = 0; i < _async.Length; i++)
         {
             Task? t = _asyncCopy[i];
-            if (t is null || (!wait && !t.IsCompleted))
+            if (t is null || (!t.IsCompleted &&
+                    (!wait || (waitFor is not null && !waitFor(_asyncWhat[i].Layer, _asyncWhat[i].Expert)))))
             {
                 continue;
             }
@@ -141,6 +147,37 @@ internal sealed unsafe class ExpertUploader : IDisposable
         }
         (layer, expert, staging) = (-1, -1, default);
         return false;
+    }
+
+    /// <summary>A task that completes when every background memcpy started so far has finished (their GPU copies are
+    /// still to be recorded, <see cref="TryTakeCompleted"/>). Read it under the caller's lock; await it outside.</summary>
+    public Task WhenCopied()
+    {
+        Task[] running = _asyncCopy.Where(t => t is not null).ToArray()!;
+        return running.Length == 0 ? Task.CompletedTask : Task.WhenAll(running);
+    }
+
+    /// <summary>Waits until the GPU has finished reading every idle background staging buffer (their copies were
+    /// submitted), so <see cref="TryBeginAsync"/> finds them free. Returns false, waiting for nothing, when one is
+    /// still in the open command list.</summary>
+    public bool WaitForAsyncStaging()
+    {
+        GpuDevice device = _b.Device;
+        for (int i = 0; i < _async.Length; i++)
+        {
+            if (_asyncCopy[i] is null && _async[i].Epoch == device.OpenEpoch)
+            {
+                return false;
+            }
+        }
+        for (int i = 0; i < _async.Length; i++)
+        {
+            if (_asyncCopy[i] is null && !device.IsComplete(_async[i].LastUseFence))
+            {
+                device.Wait(_async[i].LastUseFence);
+            }
+        }
+        return true;
     }
 
     /// <summary>Experts <see cref="Upload(GpuBufferRange[], ExpertWeights[], int)"/> copies at most at once (half

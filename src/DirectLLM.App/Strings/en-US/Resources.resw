@@ -1728,6 +1728,19 @@ Result:
   <data name="Settings_ErrorVramLimit" xml:space="preserve">
     <value>VRAM limit: empty for none, or a size such as 8G.</value>
   </data>
+  <data name="Settings_HotExpertsHint.Text" xml:space="preserve">
+    <value>MoE models: after a load, upload the experts the GPU cache held last time while the app is idle, so the first reply decodes as fast as later ones</value>
+  </data>
+  <data name="Settings_HotExpertsLabel.Text" xml:space="preserve">
+    <value>Warm expert cache</value>
+    <comment>The hot-expert preload (--hot-experts): the GPU expert cache refilled after a load from the list the last run kept.</comment>
+  </data>
+  <data name="Settings_HotExpertsSwitch.OffContent" xml:space="preserve">
+    <value>Off</value>
+  </data>
+  <data name="Settings_HotExpertsSwitch.OnContent" xml:space="preserve">
+    <value>On</value>
+  </data>
   <data name="Settings_IdleHint.Text" xml:space="preserve">
     <value>idle minutes (applies with Save); frees the memory, the next request loads it again</value>
     <comment>Follows Settings_IdleUnload and the minutes box.</comment>

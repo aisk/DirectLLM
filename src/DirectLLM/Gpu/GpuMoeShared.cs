@@ -19,6 +19,8 @@ internal sealed unsafe class GpuMoeShared : IDisposable
     {
         Gpu = gpu;
         Cpu = cpu;
+        _file = file;
+        _waitForUpload = (layer, expert) => !IsPreloading(layer, expert);
         Options = options;
         Store = store;
         Stats = store?.Stats ?? new ExpertStats();
@@ -364,28 +366,42 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         Cache?.DropPage(page, (layer, expert) => MapSet(layer, expert, ExpertPages.Skip)) ?? 0;
 
     /// <summary>Records the GPU copies of finished background uploads and enters them into the cache (a later
-    /// layer or token may hit them). <paramref name="wait"/> also waits for the ones in flight.</summary>
-    public void CommitUploads(bool wait)
+    /// layer or token may hit them). <paramref name="wait"/> also waits for the ones in flight, except the hot-expert
+    /// preload's (<see cref="PreloadStep"/>: its memcpy may still read the SSD, and a forward pass never waits for
+    /// it). Returns the copies recorded.</summary>
+    public int CommitUploads(bool wait)
     {
         if (Cache is null || Uploader is null)
         {
-            return;
+            return 0;
         }
-        while (Uploader.TryTakeCompleted(wait, out int layer, out int expert, out GpuBufferRange staging))
+        int recorded = 0;
+        Func<int, int, bool>? waitFor = _preloading is null ? null : _waitForUpload;
+        while (Uploader.TryTakeCompleted(wait, out int layer, out int expert, out GpuBufferRange staging, waitFor))
         {
+            bool preload = TakePreloading(layer, expert);
             ExpertSlotLru lru = Cache.LruFor(layer, out _, out int keyBase);
             if (lru.Find(keyBase + expert) >= 0)
             {
                 continue; // uploaded meanwhile by a synchronous miss
             }
-            // Called between layer batches: the pins of the last batch protected work that is recorded already
-            // (the copy is ordered after it), so they no longer matter. Without this, a per-layer partition with
-            // fewer slots than k (all pinned by the layer's last token) dropped every background upload.
-            lru.BeginBatch();
-            int slot = AllocateSlot(layer, expert);
+            int slot;
+            if (preload)
+            {
+                // Into a free slot at the LRU end, never evicting what a forward pass used.
+                slot = AllocateColdSlot(layer, expert);
+            }
+            else
+            {
+                // Called between layer batches: the pins of the last batch protected work that is recorded already
+                // (the copy is ordered after it), so they no longer matter. Without this, a per-layer partition
+                // with fewer slots than k (all pinned by the layer's last token) dropped every background upload.
+                lru.BeginBatch();
+                slot = AllocateSlot(layer, expert);
+            }
             if (slot < 0)
             {
-                continue; // cannot happen after BeginBatch
+                continue; // a preload with no free slot left (an ordinary upload cannot fail after BeginBatch)
             }
             try
             {
@@ -396,9 +412,213 @@ internal sealed unsafe class GpuMoeShared : IDisposable
                 InvalidateSlot(layer, expert);
                 throw;
             }
-            Stats.UploadedBytes += (long)staging.Length;
+            recorded++;
+            if (preload)
+            {
+                PreloadedExperts++;
+                PreloadedBytes += (long)staging.Length;
+            }
+            else
+            {
+                Stats.UploadedBytes += (long)staging.Length;
+            }
+        }
+        return recorded;
+    }
+
+    /// <summary>Takes a free slot for (layer, expert) at the LRU end (<see cref="ExpertSlotLru.AllocateCold"/>) and
+    /// maps it. Returns the global slot, or -1 when the layer's LRU has no free slot.</summary>
+    private int AllocateColdSlot(int layer, int expert)
+    {
+        ExpertSlotLru lru = Cache!.LruFor(layer, out int slotBase, out int keyBase);
+        int slot = lru.AllocateCold(keyBase + expert);
+        if (slot < 0)
+        {
+            return -1;
+        }
+        MapSet(layer, expert, (uint)(slotBase + slot));
+        return slotBase + slot;
+    }
+
+    // ------------------------------------------------------------------ hot-expert preload
+
+    private readonly GgufFile _file;
+
+    // The preload's background uploads in flight, by layer * experts + expert (null before the first preload).
+    private bool[]? _preloading;
+    private int _preloadInFlight;
+    private readonly Func<int, int, bool> _waitForUpload;
+    private MmapExpertWeights[] _preloadSources = [];
+
+    /// <summary>Whether the cache serves decode (Cache mode), so the experts it holds are worth keeping across loads
+    /// (<see cref="HotExperts"/>, <see cref="PreloadStep"/>).</summary>
+    public bool KeepsHotExperts => Options.Mode == ExpertMode.Cache && Cache is not null && Uploader is not null;
+
+    /// <summary>Experts the hot-expert preload has put into the cache, and their bytes.</summary>
+    public int PreloadedExperts { get; private set; }
+    public long PreloadedBytes { get; private set; }
+
+    private bool IsPreloading(int layer, int expert) =>
+        _preloading is { } p && p[layer * Gpu.Config.ExpertCount + expert];
+
+    private bool TakePreloading(int layer, int expert)
+    {
+        if (!IsPreloading(layer, expert))
+        {
+            return false;
+        }
+        _preloading![layer * Gpu.Config.ExpertCount + expert] = false;
+        _preloadInFlight--;
+        return true;
+    }
+
+    /// <summary>The experts the cache holds for the GPU layers, most recently used first. With per-layer partitions,
+    /// whose recencies are not comparable, the layers take turns: every layer's most recent, then every layer's
+    /// second, and so on.</summary>
+    public List<HotExpert> HotExperts()
+    {
+        var hot = new List<HotExpert>();
+        if (Cache is not { } cache)
+        {
+            return hot;
+        }
+        if (!cache.PerLayer)
+        {
+            ExpertSlotLru lru = cache.LruFor(0, out _, out _);
+            foreach (int slot in lru.MruOrder())
+            {
+                (int layer, int expert) = cache.KeyOwner(0, lru.KeyAt(slot));
+                hot.Add(new HotExpert(layer, expert));
+            }
+            return hot;
+        }
+        var lists = new List<int>[GpuLayers];
+        for (int l = 0; l < GpuLayers; l++)
+        {
+            ExpertSlotLru lru = cache.LruFor(l, out _, out _);
+            lists[l] = lru.MruOrder().Select(lru.KeyAt).ToList();
+        }
+        for (int rank = 0; hot.Count < lists.Sum(x => x.Count); rank++)
+        {
+            for (int l = 0; l < GpuLayers; l++)
+            {
+                if (rank < lists[l].Count)
+                {
+                    hot.Add(new HotExpert(l, lists[l][rank]));
+                }
+            }
+        }
+        return hot;
+    }
+
+    /// <summary>One step of the hot-expert preload, between forward passes (under the engine's gate): records the
+    /// copies of the preload's finished background uploads (into free slots at the LRU end), then starts background
+    /// uploads (<see cref="ExpertUploader.TryBeginAsync"/>, from the mmap) for the next experts of
+    /// <paramref name="experts"/> from <paramref name="next"/> on, skipping the ones cached already and those of a
+    /// layer without a free slot, while a staging buffer is free. Returns false when the preload is over: every
+    /// entry passed or no free slot left, and nothing in flight.</summary>
+    public bool PreloadStep(IReadOnlyList<HotExpert> experts, ref int next)
+    {
+        GpuExpertCache cache = Cache!;
+        ExpertUploader uploader = Uploader!;
+        ModelConfig c = Gpu.Config;
+        _preloading ??= new bool[c.LayerCount * c.ExpertCount];
+        if (_preloadSources.Length == 0)
+        {
+            _preloadSources = Enumerable.Range(0, GpuLayers).Select(l => new MmapExpertWeights(_file, l,
+                c.EmbeddingLength, c.ExpertFeedForwardLength, c.ExpertCount)).ToArray();
+        }
+        EnsureMapValid();
+        if (CommitUploads(wait: false) > 0)
+        {
+            Gpu.Submit("expert preload");
+        }
+        if (uploader.AsyncInFlight == 0 && _preloadInFlight != 0)
+        {
+            // A failed copy was taken without being entered: nothing of the preload is in flight any more.
+            Array.Clear(_preloading);
+            _preloadInFlight = 0;
+        }
+        if (!uploader.WaitForAsyncStaging())
+        {
+            Gpu.Submit("expert preload");
+            uploader.WaitForAsyncStaging();
+        }
+        bool anyFree = false;
+        for (int l = 0; l < (cache.PerLayer ? GpuLayers : 1); l++)
+        {
+            anyFree |= cache.LruFor(l, out _, out _).Free > (cache.PerLayer ? 0 : _preloadInFlight);
+        }
+        if (!anyFree)
+        {
+            next = experts.Count;
+        }
+        while (next < experts.Count && uploader.CanBeginAsync)
+        {
+            (int layer, int expert) = experts[next];
+            if (layer >= GpuLayers || expert >= c.ExpertCount)
+            {
+                next++;
+                continue;
+            }
+            ExpertSlotLru lru = cache.LruFor(layer, out _, out int keyBase);
+            int free = lru.Free - (cache.PerLayer ? 0 : _preloadInFlight);
+            if (free <= 0 || lru.Find(keyBase + expert) >= 0 || IsPreloading(layer, expert) ||
+                uploader.AsyncPending(layer, expert))
+            {
+                next++;
+                continue;
+            }
+            if (!uploader.TryBeginAsync(layer, expert, _preloadSources[layer].Get(expert)))
+            {
+                break;
+            }
+            _preloading[layer * c.ExpertCount + expert] = true;
+            _preloadInFlight++;
+            next++;
+        }
+        return next < experts.Count || _preloadInFlight > 0;
+    }
+
+    /// <summary>Asks the OS to read the pages of <paramref name="experts"/> [from, from + count) of the mapped file
+    /// ahead of their memcpy (one <c>PrefetchVirtualMemory</c> call, best effort), so the preload reads the SSD in
+    /// large requests instead of page faults. Call it after a <see cref="PreloadStep"/>, from any thread.</summary>
+    public void PrefetchPreload(IReadOnlyList<HotExpert> experts, int from, int count)
+    {
+        MmapExpertWeights[] sources = _preloadSources;
+        var ranges = new MemoryRange[Math.Max(0, Math.Min(count, experts.Count - from)) * 3];
+        int n = 0;
+        for (int i = from; i < from + count && i < experts.Count; i++)
+        {
+            (int layer, int expert) = experts[i];
+            if (layer >= sources.Length || expert >= sources[layer].ExpertCount)
+            {
+                continue;
+            }
+            ExpertWeights w = sources[layer].Get(expert);
+            ranges[n++] = new MemoryRange { Address = (nint)w.Gate.Data, Bytes = (nuint)w.Gate.ByteSize };
+            ranges[n++] = new MemoryRange { Address = (nint)w.Up.Data, Bytes = (nuint)w.Up.ByteSize };
+            ranges[n++] = new MemoryRange { Address = (nint)w.Down.Data, Bytes = (nuint)w.Down.ByteSize };
+        }
+        if (n == 0 || !OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        fixed (MemoryRange* r = ranges)
+        {
+            PrefetchVirtualMemory(-1, (nuint)n, r, 0); // a failure only means the memcpy faults the pages in
         }
     }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MemoryRange
+    {
+        public nint Address;
+        public nuint Bytes;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PrefetchVirtualMemory(nint process, nuint entries, MemoryRange* ranges, uint flags);
 
     public void Dispose()
     {

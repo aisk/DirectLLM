@@ -1600,6 +1600,18 @@
   <data name="Settings_ErrorVramLimit" xml:space="preserve">
     <value>VRAM 上限：制限しない場合は空欄、または 8G のようなサイズを入力してください。</value>
   </data>
+  <data name="Settings_HotExpertsHint.Text" xml:space="preserve">
+    <value>MoE モデル：読み込み後、前回 GPU キャッシュにあったエキスパートをアイドル中にアップロードし、最初の応答から後の応答と同じ速さで生成します</value>
+  </data>
+  <data name="Settings_HotExpertsLabel.Text" xml:space="preserve">
+    <value>エキスパートキャッシュの事前読み込み</value>
+  </data>
+  <data name="Settings_HotExpertsSwitch.OffContent" xml:space="preserve">
+    <value>オフ</value>
+  </data>
+  <data name="Settings_HotExpertsSwitch.OnContent" xml:space="preserve">
+    <value>オン</value>
+  </data>
   <data name="Settings_IdleHint.Text" xml:space="preserve">
     <value>分続いたらモデルを解放（[保存] で適用）。メモリを空け、次の要求で再び読み込みます</value>
   </data>

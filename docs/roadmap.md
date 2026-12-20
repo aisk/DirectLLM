@@ -35,7 +35,8 @@ when an item is done, remove it here and describe the result in that document. K
 - **Prefill stream for hybrid models**: the CPU layers of a Qwen3.5 or Qwen4 partial offload prefill on the CPU (the stream took Qwen3-8B at `hog-vram=12G` from 51 to 411 tok/s).
 - **Route readback**: one sync per Cache-mode MoE layer, and resident prefill reads the ids back to build per-expert token lists.
 - **The 128K needle test** prefills at 335-356 tok/s while one 127K `ctxbench` call prefills 411 (Qwen4-35B-A3B, RX 6800): find out why.
-- **Prefetch on a fast NVMe SSD** is unmeasured, and there is no hot-expert preload.
+- **Prefetch on a fast NVMe SSD** is unmeasured.
+- **Hot-expert preload** (`--hot-experts`, on by default): built; its gate (a fresh process, a 29-token prompt after 20 s idle: decode at 0.9 x warm or more on Qwen3-30B-A3B and Qwen4, the time to the first token not longer) is still to be run on the device.
 
 ## Long context and sessions
 

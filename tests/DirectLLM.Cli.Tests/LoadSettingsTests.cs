@@ -75,19 +75,40 @@ public class LoadSettingsTests
     public void DefaultsAreTheEngines()
     {
         EngineOptions o = LoadSettings.Default.ToEngineOptions();
-        // The one difference: the hosts give the engine the prefix cache's folder (the engine opens no disk tier
-        // without one).
+        // The differences: the hosts give the engine the prefix cache's folder (the engine opens no disk tier
+        // without one) and their cache folder (no hot-expert lists without one), both marked as their defaults.
         Assert.Equal(new EngineOptions() with
         {
             Tuning = o.Tuning, Speculative = o.Speculative, ImageTokens = o.ImageTokens,
             PrefixCacheDirectory = o.PrefixCacheDirectory, PrefixCacheDefaultFolder = o.PrefixCacheDefaultFolder,
+            CacheDirectory = o.CacheDirectory, CacheDefaultFolder = o.CacheDefaultFolder,
         }, o);
         Assert.NotNull(o.PrefixCacheDirectory);
+        Assert.Equal(LoadSettings.DefaultCacheDirectory, o.CacheDirectory);
+        Assert.True(o.CacheDefaultFolder);
+        Assert.True(o.PreloadHotExperts);
+        // The default folder is where the engine puts the shaders anyway, and the calibration stays the process's.
+        Assert.Null(o.CalibrationDirectory);
+        Assert.Equal(new EngineOptions().ShaderCacheDirectory, o.ShaderCacheDirectory);
         Assert.Equal(new TuningOptions(), o.Tuning);
         Assert.Equal(new SpeculativeOptions(), o.Speculative);
         Assert.Equal(new Vision.ImageTokenLimits(), o.ImageTokens);
         Assert.Equal(ReasoningEffort.Default, LoadSettings.Default.Effort());
         Assert.Equal(new SamplingOverrides(), LoadSettings.Default.ToSampling());
+    }
+
+    [Fact]
+    public void TheHotExpertPreloadMapsFromTheFlagAndTheSettings()
+    {
+        Assert.False(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("run -m model.gguf -p hi --hot-experts off")).PreloadHotExperts);
+        Assert.True(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("run -m model.gguf -p hi --hot-experts on")).PreloadHotExperts);
+        Assert.Null(CliOptions.ToLoadSettings(Program.BuildRoot().Parse("run -m model.gguf -p hi")).HotExperts);
+        Assert.NotEmpty(Program.BuildRoot().Parse("run -m model.gguf -p hi --hot-experts maybe").Errors);
+        Assert.Empty(Program.BuildRoot().Parse("serve -m model.gguf --hot-experts off").Errors);
+        var app = JsonSerializer.Deserialize<LoadSettings>("""{ "hotExperts": false }""")!;
+        Assert.False(app.ToEngineOptions().PreloadHotExperts);
+        Assert.Contains("\"hotExperts\":false", JsonSerializer.Serialize(app));
+        Assert.Throws<ArgumentException>(() => LoadSettings.ParseSwitch("yes"));
     }
 
     [Fact]

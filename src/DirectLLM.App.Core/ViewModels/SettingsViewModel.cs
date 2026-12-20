@@ -151,6 +151,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string PrefixCacheDisk { get; set; } = "auto";
 
+    /// <summary>The hot-expert preload after a load (<see cref="LoadSettings.HotExperts"/>).</summary>
+    [ObservableProperty]
+    public partial bool HotExperts { get; set; } = true;
+
     /// <summary>The disk tier's folder; empty for the default (<see cref="LoadSettings.PrefixCacheDir"/>).</summary>
     [ObservableProperty]
     public partial string PrefixCacheDir { get; set; } = "";
@@ -717,6 +721,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             : load.PrefixCacheDiskScope?.Trim().ToLowerInvariant() == "heads" ? DiskModeHeads : DiskModeConversations;
         PrefixCacheDisk = diskOff ? "auto" : load.PrefixCacheDisk ?? "auto";
         PrefixCacheDir = load.PrefixCacheDir ?? "";
+        HotExperts = load.HotExperts ?? true;
         Speculative = load.Speculative ?? "auto";
         DebugKeys = string.Join(", ", load.Debug);
         LoraPath = load.Lora.FirstOrDefault()?.Path ?? "";
@@ -756,6 +761,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             PrefixCacheDisk = DiskModeIndex == DiskModeOff ? "off" : Text(PrefixCacheDisk),
             PrefixCacheDiskScope = DiskModeIndex == DiskModeHeads ? "heads" : null,
             PrefixCacheDir = Text(PrefixCacheDir),
+            HotExperts = HotExperts ? null : false, // on is the default: stored as no value
             Speculative = (Text(Speculative) ?? "auto").ToLowerInvariant(),
             Debug = Runtime.DebugKeys.Split(DebugKeys).ToArray(),
             Lora = Text(LoraPath) is { } lora

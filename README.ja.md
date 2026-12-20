@@ -126,7 +126,7 @@ await foreach (var piece in session.GenerateAsync(session.BuildChatPrompt(messag
     Console.Write(piece.Text);
 ```
 
-`EngineOptions` には `ILogger`（`Logger`。指定しなければログは出ません）、ディスク上のプレフィックスキャッシュのフォルダー（`PrefixCacheDirectory`。指定しなければディスクキャッシュは使いません）、シェーダーとキャリブレーションのキャッシュのフォルダー（`CacheDirectory`）も渡せます。
+`EngineOptions` には `ILogger`（`Logger`。指定しなければログは出ません）、ディスク上のプレフィックスキャッシュのフォルダー（`PrefixCacheDirectory`。指定しなければディスクキャッシュは使いません）、シェーダー、キャリブレーション、ホットエキスパートのキャッシュのフォルダー（`CacheDirectory`。指定すると、MoE モデルは読み込み後のアイドル中に前回 VRAM キャッシュにあったエキスパートをアップロードします。`PreloadHotExperts`）も渡せます。
 
 ソースからビルドするには .NET 10 SDK が必要です。`dotnet build -c Release` で `dllm.exe` が `src\DirectLLM.Cli\bin\Release\net10.0` にできます。Windows アプリは他のプロジェクトと一緒にビルドされ、`dotnet run --project src/DirectLLM.App -c Release` で起動します。モデルがまだなければ、この PC に合う推薦モデルを示し、取得まで行います。
 

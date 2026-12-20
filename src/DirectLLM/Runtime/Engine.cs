@@ -79,17 +79,34 @@ public sealed record EngineOptions
     /// disk tier stays off when it is on a hard disk or a removable or network volume.</summary>
     internal bool PrefixCacheDefaultFolder { get; init; }
 
-    /// <summary>The folder of the engine's small caches: compiled shaders (<c>shaders</c>) and the hardware
-    /// calibration the planner reads (<c>calibration</c>). Null: <c>%LOCALAPPDATA%\DirectLLM</c>.</summary>
+    /// <summary>The folder of the engine's small caches: compiled shaders (<c>shaders</c>), the hardware
+    /// calibration the planner reads (<c>calibration</c>) and the hot-expert lists (<c>hot-experts</c>,
+    /// <see cref="PreloadHotExperts"/>). Null: <c>%LOCALAPPDATA%\DirectLLM</c> for the shaders and the calibration,
+    /// and no hot-expert lists.</summary>
     public string? CacheDirectory { get; init; }
+
+    /// <summary><see cref="CacheDirectory"/> is the host's default folder (<c>%LOCALAPPDATA%\DirectLLM</c>) rather
+    /// than one the user chose: the calibration is the process's (<see cref="HardwareCalibration.Directory"/>, the
+    /// same folder unless a test points it elsewhere), as with no <see cref="CacheDirectory"/>.</summary>
+    internal bool CacheDefaultFolder { get; init; }
+
+    /// <summary>Keeps the VRAM expert cache warm across loads, for a MoE model whose decode caches experts on the
+    /// GPU: the experts the cache holds, most recently used first, are written to <see cref="CacheDirectory"/>
+    /// (<c>hot-experts</c>, one small file per model) at unload and every few minutes of use, and after the next
+    /// load they are uploaded while the engine is idle (before the first request and between requests; a forward
+    /// pass never waits for them), so the first turn decodes near the warm speed instead of filling the cache
+    /// through CPU misses. On by default; off without <see cref="CacheDirectory"/>.</summary>
+    public bool PreloadHotExperts { get; init; } = true;
 
     /// <summary>Where the GPU device caches compiled shaders (<see cref="CacheDirectory"/>\shaders).</summary>
     internal string ShaderCacheDirectory => Path.Combine(CacheRoot, "shaders");
 
     /// <summary>Where the planner reads, and the disk tier writes, the hardware calibration
-    /// (<see cref="CacheDirectory"/>\calibration); null when <see cref="CacheDirectory"/> is not set, so the process's
+    /// (<see cref="CacheDirectory"/>\calibration); null when <see cref="CacheDirectory"/> is not set or is the host's
+    /// default (<see cref="CacheDefaultFolder"/>), so the process's
     /// <see cref="HardwareCalibration.Directory"/> applies.</summary>
-    internal string? CalibrationDirectory => CacheDirectory is { } c ? Path.Combine(c, "calibration") : null;
+    internal string? CalibrationDirectory =>
+        CacheDirectory is { } c && !CacheDefaultFolder ? Path.Combine(c, "calibration") : null;
 
     private string CacheRoot => CacheDirectory ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM");
@@ -349,6 +366,7 @@ public sealed partial class Engine : IDisposable
             // may touch the device without the gate.
             WatchMemory();
             progress.Report(LoadStage.Done, 1, "Loaded");
+            StartHotExperts();
         }
         catch (Exception e)
         {
@@ -711,6 +729,7 @@ public sealed partial class Engine : IDisposable
     internal void EnsureReady(bool turnStart = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        OnForwardStarting();
         if (_fault is not null)
         {
             throw new EngineFaultedException(_fault.Message, _fault.InnerException);
@@ -745,6 +764,7 @@ public sealed partial class Engine : IDisposable
                 return;
             }
             CloseDiskTier();
+            StopHotExperts(save: true);
             _disposed = true;
             DisposeGpuVision();
             if (_fault is null)

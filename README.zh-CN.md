@@ -126,7 +126,7 @@ await foreach (var piece in session.GenerateAsync(session.BuildChatPrompt(messag
     Console.Write(piece.Text);
 ```
 
-`EngineOptions` 还可以传入 `ILogger`（`Logger`，不传则不输出日志）、磁盘前缀缓存的目录（`PrefixCacheDirectory`，不传则不启用磁盘缓存），以及着色器和校准缓存的目录（`CacheDirectory`）。
+`EngineOptions` 还可以传入 `ILogger`（`Logger`，不传则不输出日志）、磁盘前缀缓存的目录（`PrefixCacheDirectory`，不传则不启用磁盘缓存），以及着色器、校准和热专家缓存的目录（`CacheDirectory`；指定后，MoE 模型加载完成后会在空闲时上传上次 VRAM 缓存中的专家，`PreloadHotExperts`）。
 
 从源码构建需要 .NET 10 SDK：`dotnet build -c Release` 会把 `dllm.exe` 生成到 `src\DirectLLM.Cli\bin\Release\net10.0`。Windows 应用会随其他项目一起构建，用 `dotnet run --project src/DirectLLM.App -c Release` 启动。还没有模型时，它会列出适合这台电脑的推荐模型并帮你下载。
 

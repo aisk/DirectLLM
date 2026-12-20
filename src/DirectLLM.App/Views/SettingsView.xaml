@@ -95,6 +95,11 @@
                         </StackPanel>
                     </Grid>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                        <TextBlock x:Uid="Settings_HotExpertsLabel" Style="{StaticResource Label}" />
+                        <ToggleSwitch x:Uid="Settings_HotExpertsSwitch" IsOn="{x:Bind Settings.HotExperts, Mode=TwoWay}" MinWidth="160" />
+                        <TextBlock x:Uid="Settings_HotExpertsHint" Style="{StaticResource Hint}" />
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock x:Uid="Settings_DeviceLabel" Style="{StaticResource Label}" />
                         <TextBox x:Uid="Settings_DeviceBox" Text="{x:Bind Settings.Device, Mode=TwoWay}" Width="160" />
                         <TextBlock x:Uid="Settings_DeviceHint" Style="{StaticResource Hint}" />

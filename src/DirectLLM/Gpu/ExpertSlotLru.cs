@@ -185,6 +185,38 @@ internal sealed class ExpertSlotLru
         return slot;
     }
 
+    /// <summary>Takes a free slot for a missing <paramref name="key"/> at the least recently used end, evicting nothing
+    /// and pinning nothing (the hot-expert preload: experts added while the engine is idle, most recent first, so
+    /// each is older than the ones before it and than anything a forward pass touched). Returns -1 when no slot is
+    /// free or the key is cached already. Counts no miss.</summary>
+    public int AllocateCold(int key)
+    {
+        if (_slotOfKey[key] >= 0 || _freeCount == 0)
+        {
+            return -1;
+        }
+        int slot = _free[--_freeCount];
+        _keyOfSlot[slot] = key;
+        _slotOfKey[key] = slot;
+        PushBack(slot);
+        return slot;
+    }
+
+    /// <summary>Slots that are free (not used and not retired).</summary>
+    public int Free => _freeCount;
+
+    /// <summary>The key held by <paramref name="slot"/>, or -1.</summary>
+    public int KeyAt(int slot) => _keyOfSlot[slot];
+
+    /// <summary>Used slots from most to least recently used.</summary>
+    public IEnumerable<int> MruOrder()
+    {
+        for (int s = _head; s >= 0; s = _next[s])
+        {
+            yield return s;
+        }
+    }
+
     /// <summary>Forgets <paramref name="key"/> (e.g. its upload failed): its slot becomes free.</summary>
     public void Invalidate(int key)
     {

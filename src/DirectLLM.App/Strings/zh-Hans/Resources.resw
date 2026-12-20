@@ -1600,6 +1600,18 @@
   <data name="Settings_ErrorVramLimit" xml:space="preserve">
     <value>VRAM 上限：留空表示不限，或输入大小，例如 8G。</value>
   </data>
+  <data name="Settings_HotExpertsHint.Text" xml:space="preserve">
+    <value>MoE 模型：加载后在空闲时上传上次 GPU 缓存中的专家，让第一次回复和之后一样快</value>
+  </data>
+  <data name="Settings_HotExpertsLabel.Text" xml:space="preserve">
+    <value>预热专家缓存</value>
+  </data>
+  <data name="Settings_HotExpertsSwitch.OffContent" xml:space="preserve">
+    <value>关</value>
+  </data>
+  <data name="Settings_HotExpertsSwitch.OnContent" xml:space="preserve">
+    <value>开</value>
+  </data>
   <data name="Settings_IdleHint.Text" xml:space="preserve">
     <value>分钟后卸载模型（点“保存”后生效）；释放内存，下一个请求会重新加载</value>
   </data>

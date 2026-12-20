@@ -93,6 +93,26 @@ public class PrefixDiskSettingsTests
         Assert.Equal((null, null, null), (load.PrefixCacheDisk, load.PrefixCacheDir, load.PrefixCacheDiskScope));
     }
 
+    /// <summary>The hot-expert preload's switch sits beside the cache settings: on by default (stored as no value),
+    /// off stored as false and given to the engine.</summary>
+    [Fact]
+    public async Task TheHotExpertSwitchIsSavedAndReadBack()
+    {
+        using var dir = new TempDir();
+        var (settings, _, _, store) = await MakeAsync(dir);
+        Assert.True(settings.HotExperts);
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.Null(store.Load().Load.HotExperts);
+        Assert.True(store.Load().EngineOptionsFor("m.gguf").PreloadHotExperts);
+
+        settings.HotExperts = false;
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.False(store.Load().Load.HotExperts);
+        Assert.False(store.Load().EngineOptionsFor("m.gguf").PreloadHotExperts);
+        var (again, _, _, _) = await MakeAsync(dir);
+        Assert.False(again.HotExperts);
+    }
+
     [Fact]
     public async Task TheDiskSizeIsValidated()
     {

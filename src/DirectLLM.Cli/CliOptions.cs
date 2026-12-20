@@ -106,7 +106,8 @@ internal static class CliOptions
     /// <summary>The load options of every command that loads a model (besides the model, context and threads).</summary>
     public static readonly Option<string?> PrefixCacheDisk = new("--prefix-cache-disk") { Description = "Disk for long prompt prefixes (an agent's system prompt and tools, conversations returned to), kept across restarts: auto (min(16G, 10% of the free space), off on a hard disk), off, or a size such as 16G" };
     public static readonly Option<string?> PrefixCacheDir = new("--prefix-cache-dir") { Description = "The disk prefix cache's folder (default: DIRECTLLM_PREFIX_CACHE_DIR, else %LOCALAPPDATA%\\DirectLLM\\prefix-cache); put it on your fastest drive" };
-    public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, PrefixCacheDisk, PrefixCacheDir, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
+    public static readonly Option<string?> HotExperts = new("--hot-experts") { Description = "on (default) or off: after a load, upload the experts a MoE model's VRAM cache held last time while the engine is idle, so the first reply decodes at the warm speed (the lists are kept in %LOCALAPPDATA%\\DirectLLM\\hot-experts)" };
+    public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, PrefixCacheDisk, PrefixCacheDir, HotExperts, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -119,6 +120,7 @@ internal static class CliOptions
     static CliOptions()
     {
         ReasoningEffort.AcceptOnlyFromAmong([.. ReasoningEfforts.Names]);
+        HotExperts.AcceptOnlyFromAmong("on", "off");
         Check(Threads, v => LoadSettings.Default with { Threads = v }, nameof(LoadSettings.Threads));
         Check(SpeculativeDepth,v => LoadSettings.Default with { SpeculativeDepth = v }, nameof(LoadSettings.SpeculativeDepth));
         Check(Device, v => LoadSettings.Default with { Device = v }, nameof(LoadSettings.Device));
@@ -199,6 +201,7 @@ internal static class CliOptions
         PrefixCache = r.GetValue(PrefixCache),
         PrefixCacheDisk = r.GetValue(PrefixCacheDisk),
         PrefixCacheDir = r.GetValue(PrefixCacheDir),
+        HotExperts = r.GetValue(HotExperts) is { } hot ? LoadSettings.ParseSwitch(hot) : null,
         Debug = DebugEntries(r.GetValue(Debug) ?? []),
         Speculative = r.GetValue(Speculative).ToString(),
         SpeculativeDepth = r.GetValue(SpeculativeDepth),

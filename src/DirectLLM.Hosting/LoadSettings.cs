@@ -55,6 +55,11 @@ public sealed record LoadSettings
     /// only, <see cref="EngineOptions.PrefixCacheDiskScope"/>).</summary>
     [JsonPropertyName("prefixCacheDiskScope")] public string? PrefixCacheDiskScope { get; init; }
 
+    /// <summary>Whether a load uploads the experts the VRAM expert cache held last time while the engine is idle
+    /// (<see cref="EngineOptions.PreloadHotExperts"/>; the lists are kept in <see cref="DefaultCacheDirectory"/>);
+    /// null: on.</summary>
+    [JsonPropertyName("hotExperts")] public bool? HotExperts { get; init; }
+
     /// <summary>"auto", "on" or "off" (<see cref="SpeculativeMode"/>).</summary>
     [JsonPropertyName("speculative")] public string? Speculative { get; init; }
 
@@ -136,6 +141,9 @@ public sealed record LoadSettings
             PrefixCacheDirectory = prefixFolder,
             PrefixCacheDefaultFolder = defaultFolder,
             PrefixCacheDiskScope = ParseDiskScope(PrefixCacheDiskScope),
+            CacheDirectory = DefaultCacheDirectory,
+            CacheDefaultFolder = true,
+            PreloadHotExperts = HotExperts ?? true,
             Tuning = ParseTuning(Debug),
             Speculative = new SpeculativeOptions { Mode = ParseSpeculative(Speculative), Depth = ParseDepth(SpeculativeDepth) },
             Mmproj = string.IsNullOrWhiteSpace(Mmproj) ? null : Mmproj,
@@ -143,6 +151,20 @@ public sealed record LoadSettings
             Adapters = ParseLora(Lora),
         };
     }
+
+    /// <summary>The engine's cache folder the hosts pass (<see cref="EngineOptions.CacheDirectory"/>):
+    /// <c>%LOCALAPPDATA%\DirectLLM</c>, where the shaders and the calibration go without one.</summary>
+    public static string DefaultCacheDirectory =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM");
+
+    /// <summary>"on" (or blank) or "off": a switch as the CLI writes it.</summary>
+    public static bool ParseSwitch(string? s) =>
+        (string.IsNullOrWhiteSpace(s) ? "on" : s.Trim().ToLowerInvariant()) switch
+        {
+            "on" => true,
+            "off" => false,
+            _ => throw new ArgumentException($"expected on or off, got '{s}'"),
+        };
 
     /// <summary>The adapters of <paramref name="lora"/>: a path each, and a finite scale.</summary>
     public static IReadOnlyList<Adapters.LoraSpec> ParseLora(IEnumerable<LoraSetting>? lora)
