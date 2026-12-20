@@ -36,13 +36,18 @@ internal static class WaveReductions
         : $"{caps.AdapterName} cannot pin {(int)reduction}-lane waves (shader model {DeviceCaps.ShaderModelText(caps.ShaderModel)}, " +
           $"lanes {caps.WaveLaneCountMin}..{caps.WaveLaneCountMax}; [WaveSize] needs 6.6 and a lane range that contains it)";
 
-    /// <summary>The variant used until calibration times them: 32 lanes where the device can pin them (NVIDIA's only
-    /// size, RDNA's native one, Intel's widest, and the size the kernels took on NVIDIA before they were pinned),
-    /// else 64, else <see cref="WaveReduction.Tree"/> (WARP, devices below shader model 6.6).</summary>
-    public static WaveReduction Prior(DeviceCaps caps) =>
-        Supports(caps, WaveReduction.Wave32) ? WaveReduction.Wave32
-        : Supports(caps, WaveReduction.Wave64) ? WaveReduction.Wave64
-        : WaveReduction.Tree;
+    /// <summary>The variant used until calibration checks and times them: 32 lanes on AMD RDNA and NVIDIA where the
+    /// device can pin them (NVIDIA's only size, RDNA's native one, and the size the kernels took there before they
+    /// were pinned), 64 on AMD GCN; everything else takes <see cref="WaveReduction.Tree"/>: Intel (whose drivers pick
+    /// 8, 16 or 32 per shader and whose pinned compiles are unverified), unknown vendors, WARP, devices below shader
+    /// model 6.6. Until a known-answer check admits a pinned variant on a device, only the classes whose wave layout is
+    /// known pin one.</summary>
+    public static WaveReduction Prior(DeviceCaps caps) => caps.Class switch
+    {
+        GpuClass.AmdRdna or GpuClass.Nvidia when Supports(caps, WaveReduction.Wave32) => WaveReduction.Wave32,
+        GpuClass.AmdGcn when Supports(caps, WaveReduction.Wave64) => WaveReduction.Wave64,
+        _ => WaveReduction.Tree,
+    };
 
     /// <summary>The WAVE define of attn_group.hlsl: 32 with <see cref="WaveReduction.Wave32"/>, else 0 (its
     /// groupshared path).</summary>

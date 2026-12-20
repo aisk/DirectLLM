@@ -64,7 +64,7 @@ public class WaveVariantTests
     };
 
     [Fact]
-    public void PriorPinsThirtyTwoLanesWhereTheDeviceCanElseFallsBack()
+    public void PriorPinsWavesOnlyOnAmdAndNvidia()
     {
         DeviceCaps rx6800 = Caps(DeviceCaps.Amd, 32, 64, total: 3840);
         DeviceCaps warp = Caps(DeviceCaps.Microsoft, 4, 4, total: 64, software: true);
@@ -78,7 +78,9 @@ public class WaveVariantTests
         Assert.Equal(WaveReduction.Tree, WaveReductions.Prior(warp));
         Assert.Equal(WaveReduction.Wave32, WaveReductions.Prior(nvidia));
         Assert.Equal(WaveReduction.Wave64, WaveReductions.Prior(gcn));
-        Assert.Equal(WaveReduction.Wave32, WaveReductions.Prior(arc));
+        Assert.Equal(WaveReduction.Tree, WaveReductions.Prior(arc)); // pinned compiles on Intel are unverified
+        Assert.True(WaveReductions.Supports(arc, WaveReduction.Wave32));
+        Assert.Equal(WaveReduction.Tree, WaveReductions.Prior(Caps(0x1234, 32, 32))); // unknown vendor
         Assert.Equal(WaveReduction.Tree, WaveReductions.Prior(xe16));
         Assert.Equal(WaveReduction.Tree, WaveReductions.Prior(sm65)); // [WaveSize] needs 6.6
 

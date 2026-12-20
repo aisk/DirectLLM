@@ -44,16 +44,35 @@ internal sealed partial class GpuKernels
     }
 
     /// <summary><paramref name="file"/> compiled for the wave size <paramref name="wave"/> (0: unpinned, the
-    /// file's groupshared variant; else WAVE = wave with <c>[WaveSize]</c> under <see cref="WaveReductions.Profile"/>).</summary>
+    /// file's groupshared variant; else WAVE = wave with <c>[WaveSize]</c> under <see cref="WaveReductions.Profile"/>).
+    /// A driver that reports shader model 6.6 but rejects the pinned variant (its DXIL or the pipeline) does not fail
+    /// the forward pass: this kernel and every later one fall back to <see cref="WaveReduction.Tree"/>, with a line in
+    /// <see cref="Log"/>.</summary>
     private ComputeKernel WaveKernel(string file, Dictionary<string, string> defines, int wave)
     {
         if (wave == 0)
         {
             return _gpu.GetKernel(file, defines);
         }
-        defines["WAVE"] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return _gpu.GetKernel(file, defines, profile: WaveReductions.Profile);
+        var pinned = new Dictionary<string, string>(defines)
+        {
+            ["WAVE"] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
+        try
+        {
+            return _gpu.GetKernel(file, pinned, profile: WaveReductions.Profile);
+        }
+        catch (Exception e) when (e is not DeviceRemovedException && !_gpu.IsLost)
+        {
+            Log?.Invoke($"warning: {_gpu.AdapterName} cannot run {file} with [WaveSize({wave})] " +
+                        $"({e.Message.Split('\n')[0].Trim()}); using the groupshared reductions");
+            _waveReduction = WaveReduction.Tree;
+            return _gpu.GetKernel(file, defines);
+        }
     }
+
+    /// <summary>Receives the kernels' warnings (a wave variant the driver rejected); null drops them.</summary>
+    public Action<string>? Log { get; set; }
 
     public GpuDevice Device => _gpu;
 
