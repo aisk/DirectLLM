@@ -27,7 +27,7 @@ when an item is done, remove it here and describe the result in that document. K
 
 ## Performance
 
-- **Prefill attention**: an LDS-tiled Q·K with causal tile skipping; a grouped kernel for GQA groups of 2, which would retire DirectML attention on Qwen3-0.6B (its 32K needle test takes 8.5 minutes on the per-head kernel, 2.5 with DirectML; RX 6800).
+- **Prefill attention**: the tiled kernel (`attn_tile.hlsl`, `attn-tile=on`) is written and checked against the per-head kernel in the kernel tests; next its device runs: the tests on the GPU and WARP, the tile shapes timed (`GpuBench attntile`, `dmlsweep`), the gates (2x the grouped kernel at 8K keys, ctxbench +30% at 32K on Qwen3-8B), then `auto` as the default, a selector over its tile shapes, and DirectML attention off for Qwen3-0.6B (its 32K needle test takes 8.5 minutes on the per-head kernel, 2.5 with DirectML; RX 6800).
 - **Long sparse prefill of Qwen4**: share the selection across the tokens of a batch whose selections overlap (strata groups them); fuse the prefill mixers.
 - **MoE prefill in Cache mode**: the uploads overlap the GEMMs, so the expert memcpy is what is left. About a third of the experts a 512-token batch uploads (Qwen4-35B-A3B) serve 4 tokens or fewer; the CPU could compute those from RAM in parallel, at the price of CPU numerics in prefill. A copy queue for the uploads gained 2% at 32K and is not used.
 - **Prefill GEMM**: the int8 kernels reach a third of the int8 peak on the RX 6800 (register pressure caps the 128x128 tile at one group per CU). Left to try: double-buffered LDS, a repacked layout, the activation quantization fused into the RMSNorm.
