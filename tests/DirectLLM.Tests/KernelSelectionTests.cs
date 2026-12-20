@@ -495,13 +495,14 @@ public class KernelSelectionTests : IDisposable
     }
 
     [Fact]
-    public void TheGemmPathScaleFollowsTheMeasuredSpeedUp()
+    public void TheGemmPathScaleDependsOnlyOnTheChosenPath()
     {
         KernelTuning Measured(string candidate, double? speedup) => new()
         {
             Choices = [new KernelChoice("gemm-q4k", candidate, ChoiceSource.Measured, "") { SpeedOverSafe = speedup }],
         };
-        Assert.Equal(2 / KernelTuning.Rx6800Int8Speedup, Measured("int8", 2).GemmPathScale, 9);
+        // A measured int8 speed-up does not move the plan (the same before and after the calibration).
+        Assert.Equal(1, Measured("int8", 2).GemmPathScale);
         Assert.Equal(1, Measured("int8", null).GemmPathScale);
         Assert.Equal(1 / KernelTuning.Rx6800Int8Speedup, Measured("fp32", 1).GemmPathScale, 9);
         var m = new CostModel { GpuGemmFlops = 8e12, GpuGemmPathScale = 0.5 };
@@ -513,11 +514,16 @@ public class KernelSelectionTests : IDisposable
     [Fact]
     public void AMeasuredChoiceCarriesItsSpeedOverTheSafeCandidate()
     {
-        var s = new Fake("s", ["a", "b"]) { TimeFn = c => c == "a" ? 3e-3 : 1e-3 };
+        int safeRuns = 0;
+        var s = new Fake("s", ["a", "b"]) { TimeFn = c => c == "a" ? ++safeRuns == 1 ? 3.5e-3 : 3e-3 : 1e-3 };
         Run(new KernelCalibration.Request(), s);
+        Assert.Equal(2, safeRuns); // the safe candidate is timed twice too, its faster run kept
         KernelChoice c = Resolve(new TuningOptions(), null, s).Choices.Single();
         Assert.Equal("b", c.Candidate);
         Assert.Equal(3, c.SpeedOverSafe!.Value, 6);
+        var wild = new Fake("w", ["a", "b"]) { TimeFn = c => c == "a" ? 100e-3 : 1e-3 };
+        Run(new KernelCalibration.Request(), wild);
+        Assert.Equal(KernelChoice.MaxSpeedOverSafe, Resolve(new TuningOptions(), null, wild).Choices.Single().SpeedOverSafe);
         Assert.Null(Resolve(new TuningOptions { Kernels = [new("s", "b")] }, null, s).Choices.Single().SpeedOverSafe);
     }
 

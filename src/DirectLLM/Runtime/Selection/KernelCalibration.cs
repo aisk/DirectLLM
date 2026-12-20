@@ -494,6 +494,14 @@ internal static class KernelCalibration
                 seconds[prior] = Math.Min(p1, p2);
                 rec.Get(prior).Seconds = seconds[prior];
             }
+            // The safe candidate too, when it is not the prior: its time is the baseline of the choice's speed-up
+            // (KernelChoice.SpeedOverSafe).
+            if (s.Safe != prior && seconds.TryGetValue(s.Safe, out double s1) && Time(s.Safe) is var s2 &&
+                double.IsFinite(s2))
+            {
+                seconds[s.Safe] = Math.Min(s1, s2);
+                rec.Get(s.Safe).Seconds = seconds[s.Safe];
+            }
             if (!priorTimed && rec.Get(prior).Status != CandidateStatus.Rejected)
             {
                 log($"Kernel paths: {s.Id}: the prior {prior} could not be timed; the next load measures again");

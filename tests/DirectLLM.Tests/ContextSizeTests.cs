@@ -264,8 +264,15 @@ public class ContextSizeTests
         // Qwen3-8B's ~125 MB layers: 4 per submission on the RX 6800 (0.3 ms each), 1 at 20 GB/s (6 ms each).
         Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800));
         Assert.Equal(2, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 60e9 }));
+        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 300e9 }));
         Assert.Equal(1, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 20e9 }));
         Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, new CostModel { VramBandwidth = 20e9 }));
+        // A partial offload of a large dense model on the RX 6800 (600 MB layers): still the table's 4.
+        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 600e6, rx6800 with { VramBandwidth = 405e9 }));
+        // Software adapters keep the defaults.
+        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 20e9 }, software: true));
+        Assert.Equal(GpuKernels.DefaultAttentionWorkBudget,
+            WorkBudgets.AttentionPairs(rx6800 with { GpuGemmFlops = 1e9 }, software: true));
         Assert.Equal(int.MaxValue, WorkBudgets.MaxPrefillBatch(1e9, new CostModel()));
     }
 

@@ -232,9 +232,11 @@ internal static partial class ModelBuilder
                 Attention = po.Attention,
                 // Fewer layers per submission where one would read too long (a slow GPU): WorkBudgets.
                 DecodeLayersPerSubmit = po.GpuLayersPerSubmit ?? WorkBudgets.LayersPerSubmit(device.Defaults.LayersPerSubmit,
-                    placement.GpuLayers > 0 ? (double)placement.VramReadPerToken / placement.GpuLayers : 0, placement.CostModel),
+                    placement.GpuLayers > 0 ? (double)placement.VramReadPerToken / placement.GpuLayers : 0, placement.CostModel,
+                    device.Caps.Software),
             };
-            _gpu.Kernels.AttentionWorkBudget = po.GpuAttentionBudget ?? WorkBudgets.AttentionPairs(placement.CostModel);
+            _gpu.Kernels.AttentionWorkBudget = po.GpuAttentionBudget ?? WorkBudgets.AttentionPairs(placement.CostModel,
+                device.Caps.Software);
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
             if (_gpu.Kernels.Profile && !placement.CostModel.SingleDispatchTimestamps)
             {

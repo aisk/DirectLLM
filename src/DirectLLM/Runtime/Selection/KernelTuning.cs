@@ -34,8 +34,12 @@ internal enum ChoiceSource
 /// <summary>One selector's resolved choice.</summary>
 internal sealed record KernelChoice(string Selector, string Candidate, ChoiceSource Source, string Detail)
 {
+    /// <summary>Bounds of <see cref="SpeedOverSafe"/> (a ratio outside them is a disturbed measurement).</summary>
+    public const double MinSpeedOverSafe = 0.5, MaxSpeedOverSafe = 4;
+
     /// <summary>How much faster the choice ran than the selector's safe candidate (the safe one's seconds over the
-    /// choice's) in the calibration, when both were timed under the current source stamp; else null.</summary>
+    /// choice's) in the calibration, when both were timed under the current source stamp, within
+    /// [<see cref="MinSpeedOverSafe"/>, <see cref="MaxSpeedOverSafe"/>]; else null.</summary>
     public double? SpeedOverSafe { get; init; }
 
     /// <summary>"measured 1.23x over tree", "prior, not measured yet", "forced", "only candidate".</summary>
@@ -87,17 +91,16 @@ internal sealed record KernelTuning
         .Where(s => Candidate(s.Id) is not Int8GemmSelector.Fp32)
         .Aggregate(Int8GemmClass.None, (a, s) => a | s.Class);
 
-    /// <summary>How much faster the K-quant prefill GEMMs (the bulk of a Q4_K_M model) of this load run than the
-    /// RX 6800's int8 path relative to its fp32 path, as a factor on the cost model's GEMM rate
-    /// (<see cref="CostModel.GpuGemmFlops"/>, timed on the fp32 kernel; the planner's prefill fit,
-    /// <see cref="PlacementSolver.PrefillGemmScale"/>, was made with the int8 path on the RX 6800): the measured
-    /// speed-up of the chosen path over fp32 divided by <see cref="Rx6800Int8Speedup"/>. 1 while the choice is int8
-    /// and not timed (the RX 6800's case, assumed), 1 / <see cref="Rx6800Int8Speedup"/> for fp32.</summary>
-    public double GemmPathScale => Choices.FirstOrDefault(c => c.Selector == Int8GemmSelector.KQuantId) is not { } c
-        ? 1
-        : c.Candidate == Int8GemmSelector.Fp32 ? 1 / Rx6800Int8Speedup
-        : c.SpeedOverSafe is double speedup ? speedup / Rx6800Int8Speedup
-        : 1;
+    /// <summary>The factor on the cost model's GEMM rate (<see cref="CostModel.GpuGemmFlops"/>, timed on the fp32
+    /// kernel) for the K-quant prefill GEMMs (the bulk of a Q4_K_M model) of this load. The planner's prefill fit
+    /// (<see cref="PlacementSolver.PrefillGemmScale"/>) was made on the RX 6800 running int8, so int8 is 1 and fp32
+    /// 1 / <see cref="Rx6800Int8Speedup"/>. The measured speed-up (<see cref="KernelChoice.SpeedOverSafe"/>) is not
+    /// used yet: until hardware reports show how it relates to prefill elsewhere, a plan must not change between a
+    /// load before and one after the calibration.</summary>
+    public double GemmPathScale =>
+        Choices.FirstOrDefault(c => c.Selector == Int8GemmSelector.KQuantId)?.Candidate == Int8GemmSelector.Fp32
+            ? 1 / Rx6800Int8Speedup
+            : 1;
 
     /// <summary>The gemm-q4k workload's int8 speed-up over fp32 on the RX 6800, which the planner's prefill fit holds.
     /// Estimated from the prefill rates (Qwen3-8B 1082 tok/s int8 against 691 fp32, attention included) until a
@@ -166,7 +169,7 @@ internal sealed record KernelTuning
             return new KernelChoice(s.Id, chosen, ChoiceSource.Measured, MeasuredDetail(rec, chosen))
             {
                 SpeedOverSafe = rec.Candidate(s.Safe)?.Seconds is double safe && rec.Candidate(chosen)?.Seconds is double t &&
-                                t > 0 ? safe / t : null,
+                                t > 0 ? Math.Clamp(safe / t, KernelChoice.MinSpeedOverSafe, KernelChoice.MaxSpeedOverSafe) : null,
             };
         }
         string pending = !current ? "not measured yet"

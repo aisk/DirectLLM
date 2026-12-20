@@ -16,11 +16,11 @@ internal static class WorkBudgets
     /// <summary><see cref="Gpu.GpuKernels.AttentionWorkBudget"/> for a device of cost model <paramref name="m"/>:
     /// the default (about 20 ms on the RX 6800) scaled by the measured GEMM rate against
     /// <see cref="ReferenceGemmFlops"/>, never above the default. Attention's own rate is not calibrated yet; the
-    /// GEMM rate stands in for it (both are the fp32 FMA rate of the same tiles).</summary>
-    public static long AttentionPairs(CostModel m)
+    /// GEMM rate stands in for it (both are the fp32 FMA rate of the same tiles). Not on a software adapter.</summary>
+    public static long AttentionPairs(CostModel m, bool software = false)
     {
         long full = Gpu.GpuKernels.DefaultAttentionWorkBudget;
-        if (!m.Calibrated || !(m.GpuGemmFlops > 0))
+        if (software || !m.Calibrated || !(m.GpuGemmFlops > 0))
         {
             return full;
         }
@@ -47,12 +47,18 @@ internal static class WorkBudgets
     /// <summary>Most seconds of decode work one submission of several layers may hold.</summary>
     public const double DecodeSubmissionSeconds = 5e-3;
 
-    /// <summary>Layers per decode submission: <paramref name="table"/> (the adapter's value, 4 on the RX 6800), lowered
-    /// so that one submission's weight reads (<paramref name="bytesPerLayer"/> at the measured VRAM bandwidth) stay
-    /// within <see cref="DecodeSubmissionSeconds"/>; at least 1.</summary>
-    public static int LayersPerSubmit(int table, double bytesPerLayer, CostModel m)
+    /// <summary>The VRAM bandwidth (<see cref="CostModel.VramBandwidth"/>) at or above which the layers per decode
+    /// submission are the table's: below what the RX 6800's calibration measures (350-450 GB/s).</summary>
+    public const double ReferenceVramBandwidth = 300e9;
+
+    /// <summary>Layers per decode submission: <paramref name="table"/> (the adapter's value, 4 on the RX 6800); on a
+    /// GPU slower than <see cref="ReferenceVramBandwidth"/>, lowered so that one submission's weight reads
+    /// (<paramref name="bytesPerLayer"/> at the measured VRAM bandwidth) stay within
+    /// <see cref="DecodeSubmissionSeconds"/>; at least 1. Not on a software adapter.</summary>
+    public static int LayersPerSubmit(int table, double bytesPerLayer, CostModel m, bool software = false)
     {
-        if (!m.Calibrated || !(m.VramBandwidth > 0) || !(bytesPerLayer > 0))
+        if (software || !m.Calibrated || !(m.VramBandwidth > 0) || m.VramBandwidth >= ReferenceVramBandwidth ||
+            !(bytesPerLayer > 0))
         {
             return table;
         }
