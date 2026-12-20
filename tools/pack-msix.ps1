@@ -9,15 +9,15 @@ user turns on Start at sign-in). Unsigned by default; -CertificateThumbprint sig
 current user's store (a test certificate must be trusted in TrustedPeople to install the package).
 
 -TestSign signs it with a self-signed test certificate whose subject is the manifest's publisher
-(CN=DirectLLM Development). The first run creates the certificate and keeps it next to the package as
+(the Store-assigned CN=818DF042-...). The first run creates the certificate and keeps it next to the package as
 DirectLLM-TestSign.pfx (the key, with the password in -CertificatePassword) and DirectLLM-TestSign.cer (the public
-certificate); later runs reuse it. The certificate is created in the current user's personal store only long enough
+certificate); later runs reuse it while its subject still equals the publisher, and create a new one otherwise. The certificate is created in the current user's personal store only long enough
 to export it, then removed from there: the script trusts nothing and installs nothing. To install the package, an
 administrator trusts the .cer once (docs/reference.md, "MSIX package"):
     Import-Certificate -FilePath artifacts\msix\DirectLLM-TestSign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 
 -Register registers the package layout instead (developer mode, no signature needed) for a local test; remove it
-afterwards with: Get-AppxPackage DirectLLM.App | Remove-AppxPackage
+afterwards with: Get-AppxPackage 63575stdlib.DirectLLM | Remove-AppxPackage
 
 The package version is the VersionPrefix of Directory.Build.props with a fourth part 0 (the Store requires it):
 the script writes it into Package.appxmanifest for the build and puts the file back afterwards.
@@ -51,6 +51,7 @@ $manifestPath = Join-Path $PSScriptRoot '..\src\DirectLLM.App\Package.appxmanife
 $manifestText = [IO.File]::ReadAllText($manifestPath)
 $manifest = [xml]$manifestText
 $publisher = $manifest.Package.Identity.Publisher
+$packageName = $manifest.Package.Identity.Name
 
 # The one version source: Directory.Build.props (major.minor.patch), plus the fourth part 0.
 $versionPrefix = (dotnet msbuild $project -getProperty:VersionPrefix).Trim()
@@ -59,11 +60,16 @@ $packageVersion = "$versionPrefix.0"
 "package version: $packageVersion"
 
 $publishArgs = @('publish', $project, '-c', 'Release', '-p:WindowsPackageType=MSIX', '-p:GenerateAppxPackageOnBuild=true',
-    '-p:AppxBundle=Never', '-p:AppxSymbolPackageEnabled=false', "-p:AppxPackageDir=$out")
+    '-p:AppxBundle=Never', '-p:VersionSuffix=', '-p:AppxSymbolPackageEnabled=false', "-p:AppxPackageDir=$out")
 if ($TestSign) {
     $pfx = Join-Path $out 'DirectLLM-TestSign.pfx'
     $cer = Join-Path $out 'DirectLLM-TestSign.cer'
     $password = ConvertTo-SecureString $CertificatePassword -AsPlainText -Force
+    if (Test-Path $pfx) {
+        # A certificate made for an earlier publisher cannot sign this package: make a new one.
+        $old = [Security.Cryptography.X509Certificates.X509Certificate2]::new($cer)
+        if ($old.Subject -ne $publisher) { Remove-Item $pfx, $cer; "the test certificate was for $($old.Subject): creating a new one" }
+    }
     if (-not (Test-Path $pfx)) {
         # Code signing (1.3.6.1.5.5.7.3.3), not a CA (basic constraints empty), as MSIX signing requires.
         $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
@@ -137,6 +143,6 @@ if ($TestSign) {
 if ($Register) {
     $layout = Join-Path $PSScriptRoot '..\src\DirectLLM.App\bin\Release\net10.0-windows10.0.19041.0\win-x64\AppxManifest.xml'
     Add-AppxPackage -Register (Resolve-Path $layout)
-    $pkg = Get-AppxPackage DirectLLM.App
+    $pkg = Get-AppxPackage $packageName
     "registered $($pkg.PackageFullName); start it with: explorer shell:AppsFolder\$($pkg.PackageFamilyName)!App"
 }

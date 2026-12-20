@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   The MSIX package of DirectLLM.App (docs/design-app.md 7.1, docs/reference.md "MSIX package"): a full-trust
-  desktop app (runFullTrust) with a startup task that is off until the user turns on "Start at sign-in". The publisher
-  is a development placeholder; the Store assigns the real identity at submission.
+  desktop app (runFullTrust) with a startup task that is off until the user turns on "Start at sign-in". The identity
+  (Name, Publisher, PublisherDisplayName) is the one Partner Center assigned to Store ID 9NBG99WDNF59.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -11,11 +11,11 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap5 rescap">
 
-  <Identity Name="DirectLLM.App" Publisher="CN=DirectLLM Development" Version="0.1.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="63575stdlib.DirectLLM" Publisher="CN=818DF042-6AA0-4023-9048-18A87D80B6D3" Version="0.1.0.0" ProcessorArchitecture="x64" />
 
   <Properties>
     <DisplayName>DirectLLM</DisplayName>
-    <PublisherDisplayName>DirectLLM</PublisherDisplayName>
+    <PublisherDisplayName>stdlib</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 

@@ -8,14 +8,14 @@ when an item is done, remove it here and describe the result in that document. K
 
 | # | Question | Blocks |
 |---|---|---|
-| U2 | Store identity: publisher name and account, package name, privacy-policy URL, content-report address | The Store submission ([Release](#release)) |
+| U2 | Store content-report address (the identity is assigned and the privacy policy is a text in Partner Center) | The Store submission ([Release](#release)) |
 | U3 | Distribution besides the Store: a signed MSIX (certificate or signing service), a zip of the unpackaged build, or winget; and how the CLI ships (zip or `dotnet tool`) | The same |
 | U4 | Keep bundling `DirectML.dll` for the prefill-attention fallback, or drop it from the package | The package contents and notices |
 | U7 | `memory-rebuild`: what evidence makes it the default, or whether to remove it | [Memory](#memory) |
 
 ## Release
 
-- **Microsoft Store submission** ([`design-app.md`](design-app.md#8-microsoft-store)): the publisher identity and package name from Partner Center replace the manifest's placeholder; a hosted privacy policy (the app's only outbound traffic is Hugging Face downloads and the opt-in web fetch tool; no telemetry); the generative-AI disclosure and a **Report content** action in the app; a justification for the restricted `runFullTrust` capability; the Store listing, a WACK run and the IARC questionnaire; a `.msixupload` with symbols, which the dotnet CLI build does not produce.
+- **Microsoft Store submission** ([`design-app.md`](design-app.md#8-microsoft-store)): Partner Center reserved the name (Store ID 9NBG99WDNF59) and its identity is in the manifest; the privacy policy is a text in the submission's Properties (the app's only outbound traffic is Hugging Face downloads and the opt-in web fetch tool; no telemetry) and the generative-AI disclosure is ticked there. Left: a **Report content** action in the app; a justification for the restricted `runFullTrust` capability; the Store listing, a WACK run and the IARC questionnaire; a `.msixupload` with symbols, which the dotnet CLI build does not produce.
 - **Notification activation in the packaged app**: the manifest has no notification activation entry, so check that clicking a notification opens the window when the app runs from the MSIX.
 - **Precompiled shaders**: the app ships `dxcompiler.dll` and `dxil.dll` so that the shaders compile on first use. Compiling them at build time would remove both DLLs and the first-run delay; variants chosen per adapter may make it impractical. Investigate before committing to it.
 
