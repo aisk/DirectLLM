@@ -67,8 +67,10 @@ internal sealed class EngineGate
     }
 
     /// <summary>Takes the gate only if nobody holds it or waits for it (never blocks, never jumps the queue); the
-    /// caller then holds it until <paramref name="releaser"/> is disposed. Reentrant like <see cref="Enter"/>.</summary>
-    public bool TryEnter(out Releaser releaser)
+    /// caller then holds it until <paramref name="releaser"/> is disposed. Reentrant like <see cref="Enter"/>.
+    /// <paramref name="background"/>: the lease is <see cref="Lease.Background"/> (housekeeping that yields to
+    /// everything else, such as the memory governor's idle check).</summary>
+    public bool TryEnter(out Releaser releaser, bool background = false)
     {
         releaser = default;
         if (IsHeldByCurrentContext)
@@ -82,7 +84,7 @@ internal sealed class EngineGate
             {
                 return false;
             }
-            _owner = lease = new Lease(this);
+            _owner = lease = new Lease(this) { Background = background };
         }
         Lease? previous = t_current;
         t_current = lease;

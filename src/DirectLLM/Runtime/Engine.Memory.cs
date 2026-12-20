@@ -36,7 +36,7 @@ public sealed partial class Engine
     /// check, then acts on a pending layer rebuild when no session is inside a reply, as the next turn would.</summary>
     private void OnMemoryIdle(Memory.MemoryGovernor governor)
     {
-        if (_disposed || !Gate.TryEnter(out EngineGate.Releaser held))
+        if (_disposed || !Gate.TryEnter(out EngineGate.Releaser held, background: true))
         {
             return;
         }
