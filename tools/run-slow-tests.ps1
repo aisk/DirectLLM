@@ -7,7 +7,8 @@ Each chunk is one `dotnet test` with a trait filter, so its test host exits (and
 before the next chunk starts. The chunks, in order:
 
   fast         Category!=Slow on the whole solution: the usual suite
-  slow         Category=Slow&Category!=Huge: 8B/9B parity, long context, the 3072-token tiny Qwen4 parity
+  slow         Category=Slow&Category!=Huge&Category!=Warp: 8B/9B parity, long context, the 3072-token tiny Qwen4 parity
+  warp         Category=Warp: kernel and small-model tests on WARP (4-lane waves, UMA); takes every CPU core
   huge-qwen3   Category=Huge, Qwen3-30B-A3B (expert cache, device loss, governor)
   huge-qwen35  Category=Huge, Qwen3.5-35B-A3B
   huge-qwen4   Category=Huge, Qwen4-35B-A3B
@@ -51,7 +52,8 @@ $EngineTests = Join-Path $RepoRoot 'tests\DirectLLM.Tests'
 
 $Chunks = @(
     [pscustomobject]@{ Name = 'fast'; Target = $Solution; Filter = 'Category!=Slow' }
-    [pscustomobject]@{ Name = 'slow'; Target = $EngineTests; Filter = 'Category=Slow&Category!=Huge' }
+    [pscustomobject]@{ Name = 'slow'; Target = $EngineTests; Filter = 'Category=Slow&Category!=Huge&Category!=Warp' }
+    [pscustomobject]@{ Name = 'warp'; Target = $EngineTests; Filter = 'Category=Warp' }
     [pscustomobject]@{ Name = 'huge-qwen3'; Target = $EngineTests; Filter = 'Category=Huge&FullyQualifiedName!~Qwen35&FullyQualifiedName!~Qwen4' }
     [pscustomobject]@{ Name = 'huge-qwen35'; Target = $EngineTests; Filter = 'Category=Huge&FullyQualifiedName~Qwen35' }
     [pscustomobject]@{ Name = 'huge-qwen4'; Target = $EngineTests; Filter = 'Category=Huge&FullyQualifiedName~Qwen4' }

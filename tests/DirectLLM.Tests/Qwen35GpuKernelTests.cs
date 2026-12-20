@@ -9,9 +9,7 @@ namespace DirectLLM.Tests;
 /// <summary>The Qwen3.5 GPU kernels (Gated DeltaNet conv, prologue, delta rule, chunked delta rule, gated norm;
 /// gated attention prologue and output gate) against the CPU kernels and the double-precision references, on random
 /// data, with the recurrent state carried across batches.</summary>
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public unsafe class Qwen35GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
+public abstract unsafe class Qwen35GpuKernelChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     /// <summary>Conv output rows [n x channels] of hk q heads, hk k heads (each L2-normalized) and hv v heads, and
     /// GB = [n x hv] g, then [n x hv] beta, shaped like a real layer's.</summary>
@@ -373,3 +371,14 @@ public unsafe class Qwen35GpuKernelTests(GpuFixture fixture, ITestOutputHelper o
         Assert.Equal(want.Select(BitConverter.SingleToInt32Bits), got.Select(BitConverter.SingleToInt32Bits));
     }
 }
+
+/// <summary><see cref="Qwen35GpuKernelChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class Qwen35GpuKernelTests(GpuFixture fixture, ITestOutputHelper output) : Qwen35GpuKernelChecks(fixture, output);
+
+/// <summary><see cref="Qwen35GpuKernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class Qwen35KernelWarpTests(WarpFixture fixture, ITestOutputHelper output) : Qwen35GpuKernelChecks(fixture, output);

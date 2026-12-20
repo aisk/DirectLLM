@@ -17,9 +17,7 @@ namespace DirectLLM.Tests;
 /// of the Gated DeltaNet output. Tolerances are relative to the largest reference value and follow from fp32
 /// accumulation: about 1e-6 for element-wise math, 1e-5 for sums of up to a thousand products; fp16 results allow
 /// one fp16 ulp.</summary>
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
+public abstract unsafe class Qwen4GpuKernelChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     private const float Eps = 1e-6f;
 
@@ -144,6 +142,18 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
         }
     }
 
+    /// <summary>hc_pre.hlsl with every wave reduction the device runs (tree, pinned 32, pinned 64): 36 sums per group
+    /// (4 streams, 8 rows), so the tree's last pass is partial.</summary>
+    [SkippableTheory]
+    [InlineData(0)]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void FusedMixerMatchesTheReferenceWithEveryWaveReduction(int wave)
+    {
+        FusedMixerMatchesTheReference(1, GgmlType.F32, 32, false, wave);
+        FusedMixerMatchesTheReference(4, GgmlType.Q8_0, 64, true, wave);
+    }
+
     /// <summary>The fused mixer (hc_pre.hlsl + hc_mixf.hlsl) with F32 and Q8_0 matrices, a low rank split over one
     /// thread per up row (32) and over eight (256, as Qwen4-35B-A3B), and with a pending combine of the previous
     /// block applied on the way (stored back into R): the mixed input, the inject rows and the residual against the
@@ -154,11 +164,11 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
     [InlineData(1, GgmlType.Q8_0, 256, false)]
     [InlineData(1, GgmlType.Q8_0, 256, true)]
     [InlineData(4, GgmlType.Q8_0, 64, true)]
-    public void FusedMixerMatchesTheReference(int n, Enum typeArg, int lr, bool pending)
+    public void FusedMixerMatchesTheReference(int n, Enum typeArg, int lr, bool pending, int wave = -1)
     {
         GgmlType type = (GgmlType)typeArg;
         GpuDevice gpu = fixture.Require();
-        var kernels = new GpuKernels(gpu);
+        GpuKernels kernels = Kernels(gpu, wave);
         var rng = new Random(n * 31 + lr + (pending ? 1 : 0) + (int)type);
         const int hc = 4, nEmbd = 256, hcDim = hc * nEmbd;
         int rows = lr + hc;
@@ -484,16 +494,28 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
         { 64, 4, 300, 20, false, false, 16, 4, 256, false },
     };
 
+    /// <summary>attn_group.hlsl SPARSE with every wave reduction the device runs (tree, pinned 32, pinned 64).</summary>
+    [SkippableTheory]
+    [InlineData(0)]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void SparseAttentionMatchesTheReferenceWithEveryWaveReduction(int wave)
+    {
+        SparseAttentionMatchesTheReference(512, 4, 2030, 40, false, false, 16, 2, 256, false, wave);
+        SparseAttentionMatchesTheReference(64, 4, 300, 1, false, false, 8, 2, 128, false, wave);
+    }
+
     /// <summary>Selection (qsa_select) then attention over the selected cells (attn_group.hlsl SPARSE where the
     /// shape allows, else attn.hlsl SPARSE), against softmax attention over the CPU rule's cells
     /// in double precision.</summary>
     [SkippableTheory]
     [MemberData(nameof(SparseCases))]
     public void SparseAttentionMatchesTheReference(int top, int ratio, int pos0, int n, bool ties, bool sliced,
-        int nHead, int nKv, int hd, bool perHead)
+        int nHead, int nKv, int hd, bool perHead, int wave = -1)
     {
         GpuDevice gpu = fixture.Require();
-        var kernels = new GpuKernels(gpu) { SparseGroupAttention = !perHead };
+        GpuKernels kernels = Kernels(gpu, wave);
+        kernels.SparseGroupAttention = !perHead;
         var rng = new Random(top + pos0 * 3 + n);
         int qDim = nHead * hd, kvDim = nKv * hd;
         int capacity = pos0 + n, stride = capacity / ratio + 1, selStride = GpuKernels.QsaSelectionStride(top, ratio);
@@ -712,3 +734,14 @@ public unsafe class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper ou
         Check(sigmoid ? "sigmoid gate" : "silu gate", got, want, 1e-6);
     }
 }
+
+/// <summary><see cref="Qwen4GpuKernelChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper output) : Qwen4GpuKernelChecks(fixture, output);
+
+/// <summary><see cref="Qwen4GpuKernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class Qwen4KernelWarpTests(WarpFixture fixture, ITestOutputHelper output) : Qwen4GpuKernelChecks(fixture, output);

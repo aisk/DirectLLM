@@ -255,3 +255,44 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Assert.Equal(ComputeDevice.Cpu, auto.Backend);
     }
 }
+
+/// <summary>The GPU-sized tiny Qwen4 on WARP (4-lane waves): a prefill batch, then decode steps, which run the fused
+/// mixer (hc_pre.hlsl, whose reduction assumed 16 lanes or more before it got a groupshared variant) and the grouped
+/// sparse-capable attention kernel, against the CPU path on F32 weights.</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+[Trait("Category", "Model")]
+public class Qwen4WarpTests(WarpFixture warp, ITestOutputHelper output)
+{
+    [SkippableFact]
+    public void PrefillAndFusedMixerDecodeMatchTheCpuPath()
+    {
+        warp.Require();
+        TestModels.Require(TestModels.Qwen4WideF32);
+        EngineOptions Options(ComputeDevice device) => new()
+        {
+            Context = 256,
+            Device = device,
+            AdapterIndex = device == ComputeDevice.Gpu ? warp.AdapterIndex : null,
+            Log = _ => { },
+            Tuning = new TuningOptions { PrefillBatch = 64 },
+        };
+        using Engine gpu = Engine.Load(TestModels.Qwen4WideF32, Options(ComputeDevice.Gpu));
+        using Engine cpu = Engine.Load(TestModels.Qwen4WideF32, Options(ComputeDevice.Cpu));
+        Assert.Equal(gpu.Config.LayerCount, gpu.Placement!.GpuLayers);
+        var rng = new Random(4);
+        int[] tokens = Enumerable.Range(0, 40).Select(_ => rng.Next(gpu.Config.VocabSize)).ToArray();
+        int vocab = gpu.Config.VocabSize;
+        using Session g = gpu.CreateSession(), c = cpu.CreateSession();
+        var diff = new LogitsDiff(vocab);
+        // One prefill batch of 32 (GEMMs, the unfused mixer), then 8 decode steps (the fused mixer).
+        diff.AddAll(c.EvalAll(tokens[..32]), g.EvalAll(tokens[..32]));
+        for (int i = 32; i < tokens.Length; i++)
+        {
+            diff.Add(c.Eval(tokens.AsSpan(i, 1)), g.Eval(tokens.AsSpan(i, 1)));
+        }
+        output.WriteLine($"WARP against the CPU: {diff}");
+        Assert.True(diff.MeanKl < 1e-7 && diff.Top1 >= 0.99, diff.ToString());
+    }
+}

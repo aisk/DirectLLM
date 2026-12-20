@@ -8,9 +8,7 @@ using static DirectLLM.TestSupport.GpuTestData;
 
 namespace DirectLLM.Tests;
 
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
+public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     public static TheoryData<Enum> MatTypes => new()
     {
@@ -416,6 +414,19 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.True(err < 1e-5, $"rel err {err}");
     }
 
+    /// <summary>attn_group.hlsl with every wave reduction the device runs (tree, pinned 32, pinned 64: its softmax's
+    /// WaveActiveMax needs a wave to be one head's 32 consecutive cells), decode and a causal batch, both group sizes.</summary>
+    [SkippableTheory]
+    [InlineData(0)]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void GroupedAttentionMatchesPerHeadWithEveryWaveReduction(int wave)
+    {
+        GroupedAttentionMatchesPerHead(16, 2, 256, 1, 2049, wave);
+        GroupedAttentionMatchesPerHead(32, 8, 128, 70, 300, wave);
+        GroupedAttentionMatchesPerHead(32, 4, 128, 3, 600, wave);
+    }
+
     /// <summary>The per-GQA-group kernel (attn_group.hlsl) against the per-head one (attn.hlsl) on the same fp16
     /// cache: decode at key counts around its 32-key tiles and chunks up to a long context, and causal batches, for
     /// the group sizes and head dims of the Qwen3 and Qwen3.5 models. The summation order differs, so the outputs
@@ -434,10 +445,10 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
     [InlineData(32, 8, 128, 3, 600)]     // speculative verify batch
     [InlineData(32, 8, 128, 70, 300)]    // causal batch
     [InlineData(16, 2, 256, 40, 1000)]
-    public void GroupedAttentionMatchesPerHead(int nHead, int nKv, int hd, int n, int pos0)
+    public void GroupedAttentionMatchesPerHead(int nHead, int nKv, int hd, int n, int pos0, int wave = -1)
     {
         GpuDevice gpu = fixture.Require();
-        var kernels = new GpuKernels(gpu);
+        GpuKernels kernels = Kernels(gpu, wave);
         Assert.True(kernels.UsesGroupedAttention(nHead, nKv, hd));
         var rng = new Random(nHead * 7 + nKv * 131 + hd + n * 1000 + pos0);
         int qDim = nHead * hd, kvDim = nKv * hd, slots = pos0 + n;
@@ -538,3 +549,14 @@ public unsafe class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output)
         gpu.Flush();
     }
 }
+
+/// <summary><see cref="GpuKernelChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output) : GpuKernelChecks(fixture, output);
+
+/// <summary><see cref="GpuKernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class GpuKernelWarpTests(WarpFixture fixture, ITestOutputHelper output) : GpuKernelChecks(fixture, output);

@@ -8,16 +8,15 @@ namespace DirectLLM.Tests;
 /// its shape (<see cref="SyntheticModels.Qwen3Grouped"/>; the small downloaded models all take the per-head kernel):
 /// prefill batches and decode steps (each chunks the key range its own way) give the logits of the per-head kernel
 /// (attn.hlsl) on the same engine, and of the CPU.</summary>
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public class GroupedAttentionTests(GpuFixture gpu, ITestOutputHelper output)
+public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelper output)
 {
     private const int Prefill = 320, Decode = 24;
 
-    private static EngineOptions Options(ComputeDevice device) => new()
+    private EngineOptions Options(ComputeDevice device) => new()
     {
         Context = 512,
         Device = device,
+        AdapterIndex = device == ComputeDevice.Gpu ? gpu.AdapterIndex : null,
         Log = _ => { },
         // The own kernels only: DirectML would take the long prefill batches. Fp32 GEMMs: the int8 GEMMs' rounding
         // turns the kernels' different order of summation into a difference of about 4e-3.
@@ -39,10 +38,19 @@ public class GroupedAttentionTests(GpuFixture gpu, ITestOutputHelper output)
         return [.. logits];
     }
 
-    [SkippableFact]
-    public void GroupedKernelMatchesPerHeadAndCpuPast256Keys()
+    [SkippableTheory]
+    [InlineData(-1)] // the device's prior
+    [InlineData(0)]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void GroupedKernelMatchesPerHeadAndCpuPast256Keys(int wave)
     {
-        gpu.Require();
+        GpuDevice device = gpu.Require();
+        if (wave >= 0)
+        {
+            string? reason = WaveReductions.Unsupported(device.Caps, (WaveReduction)wave);
+            Skip.If(reason is not null, reason);
+        }
         string path = SyntheticModels.Qwen3Grouped;
         var rng = new Random(256);
         int[] tokens = Enumerable.Range(0, Prefill + Decode).Select(_ => rng.Next(256)).ToArray();
@@ -53,6 +61,10 @@ public class GroupedAttentionTests(GpuFixture gpu, ITestOutputHelper output)
         Assert.Equal((8, 2, 128), (engine.Config.HeadCount, engine.Config.HeadCountKv, engine.Config.HeadDim));
         GpuKernels kernels = engine.Model.Owned.OfType<GpuBackend>().Single().Kernels;
         Assert.True(kernels.UsesGroupedAttention(8, 2, 128));
+        if (wave >= 0)
+        {
+            kernels.WaveReduction = (WaveReduction)wave;
+        }
         float[] grouped = Run(engine, tokens);
         kernels.GroupedAttention = false;
         float[] perHead = Run(engine, tokens);
@@ -74,3 +86,14 @@ public class GroupedAttentionTests(GpuFixture gpu, ITestOutputHelper output)
         Assert.True(groupedErr < 8e-2, $"grouped vs CPU: {groupedErr}");
     }
 }
+
+/// <summary><see cref="GroupedAttentionChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class GroupedAttentionTests(GpuFixture gpu, ITestOutputHelper output) : GroupedAttentionChecks(gpu, output);
+
+/// <summary><see cref="GroupedAttentionChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class GroupedAttentionWarpTests(WarpFixture gpu, ITestOutputHelper output) : GroupedAttentionChecks(gpu, output);

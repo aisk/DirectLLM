@@ -6,9 +6,7 @@ namespace DirectLLM.Tests;
 
 /// <summary>lora.hlsl against a CPU computation: a matmul's term (rows of X, outputs at an offset of a wider Y) and
 /// the routed experts' term (per pair, A and B of its expert, the input row of its token, CPU pairs skipped).</summary>
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public unsafe class LoraGpuKernelTests(GpuFixture fixture)
+public abstract unsafe class LoraGpuKernelChecks(DeviceFixture fixture)
 {
     private static LoraTensor Random(int rank, int nIn, int nOut, int experts, float scale, Random rng)
     {
@@ -46,15 +44,29 @@ public unsafe class LoraGpuKernelTests(GpuFixture fixture)
         }
     }
 
+    /// <summary>lora.hlsl with every wave reduction the device runs (tree, pinned 32, pinned 64): ranks 1, 16 and
+    /// 256 (the tree's 16-rank passes partial, one, and all sixteen) and the expert form.</summary>
+    [SkippableTheory]
+    [InlineData(0)]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void TermsMatchCpuWithEveryWaveReduction(int wave)
+    {
+        MatmulTermMatchesCpu(1, 2048, 4096, 1, wave);
+        MatmulTermMatchesCpu(16, 512, 300, 5, wave);
+        MatmulTermMatchesCpu(256, 128, 64, 2, wave);
+        ExpertTermMatchesCpu(4, 256, 128, 32, 4, 5, true, wave);
+    }
+
     [SkippableTheory]
     [InlineData(1, 2048, 248320, 1)] // the Repair LoRA's output head: rank 8 in the real file, 1 here and below
     [InlineData(8, 2048, 4096, 3)]
     [InlineData(16, 512, 300, 5)]
     [InlineData(256, 128, 64, 2)]
-    public void MatmulTermMatchesCpu(int rank, int nIn, int nOut, int rows)
+    public void MatmulTermMatchesCpu(int rank, int nIn, int nOut, int rows, int wave = -1)
     {
         GpuDevice gpu = fixture.Require();
-        var kernels = new GpuKernels(gpu);
+        GpuKernels kernels = Kernels(gpu, wave);
         var rng = new Random(rank + nOut);
         using LoraTensor t = Random(rank, nIn, nOut, 1, 0.37f, rng);
         using var set = new LoraSetStub(t);
@@ -79,10 +91,11 @@ public unsafe class LoraGpuKernelTests(GpuFixture fixture)
     [SkippableTheory]
     [InlineData(1, 512, 2048, 256, 8, 3, false)] // Qwen4-35B's down LoRA: rank 1, 512 -> 2048, 256 experts, top-8
     [InlineData(4, 256, 128, 32, 4, 5, true)]
-    public void ExpertTermMatchesCpu(int rank, int nIn, int nOut, int experts, int k, int tokens, bool skips)
+    public void ExpertTermMatchesCpu(int rank, int nIn, int nOut, int experts, int k, int tokens, bool skips,
+        int wave = -1)
     {
         GpuDevice gpu = fixture.Require();
-        var kernels = new GpuKernels(gpu);
+        GpuKernels kernels = Kernels(gpu, wave);
         var rng = new Random(rank * 7 + experts);
         using LoraTensor t = Random(rank, nIn, nOut, experts, -0.8f, rng);
         using var set = new LoraSetStub(t);
@@ -129,3 +142,14 @@ public unsafe class LoraGpuKernelTests(GpuFixture fixture)
         }
     }
 }
+
+/// <summary><see cref="LoraGpuKernelChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class LoraGpuKernelTests(GpuFixture fixture) : LoraGpuKernelChecks(fixture);
+
+/// <summary><see cref="LoraGpuKernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class LoraKernelWarpTests(WarpFixture fixture) : LoraGpuKernelChecks(fixture);

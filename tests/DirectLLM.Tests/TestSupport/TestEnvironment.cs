@@ -7,6 +7,7 @@ namespace DirectLLM.TestSupport;
 /// | DLLM_SLOW_TESTS | flag (=1) | off | run the slow model parity tests |
 /// | DLLM_NETWORK_TESTS | flag (=1) | off | run the tests against the real Hugging Face Hub |
 /// | DLLM_NO_GPU | flag (=1) | off | skip the GPU tests |
+/// | DLLM_WARP_TESTS | flag (=1) | off | run the WARP tests (also with DLLM_SLOW_TESTS=1; <see cref="WarpGate"/>) |
 /// | DLLM_MODELS_DIR | path | d:\downloads | directory of the GGUF test models |
 /// | DLLM_MMPROJ_DIR | path | DLLM_MODELS_DIR\mmproj | directory of the vision encoders (mmproj GGUFs) |
 /// | DLLM_LLAMA_BIN | path | llama.cpp build/bin next to the repo | llama.cpp binaries for reference logits |
@@ -22,6 +23,9 @@ public static class TestEnvironment
 
     /// <summary>DLLM_NETWORK_TESTS=1.</summary>
     public static bool NetworkTests { get; } = Get("DLLM_NETWORK_TESTS") == "1";
+
+    /// <summary>DLLM_WARP_TESTS=1.</summary>
+    public static bool WarpTests { get; } = Get("DLLM_WARP_TESTS") == "1";
 
     /// <summary>DLLM_NO_GPU=1.</summary>
     public static bool NoGpu { get; } = Get("DLLM_NO_GPU") == "1";

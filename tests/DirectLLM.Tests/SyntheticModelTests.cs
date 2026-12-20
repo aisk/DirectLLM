@@ -80,9 +80,7 @@ public class SyntheticModelTests(ITestOutputHelper output)
 }
 
 /// <summary>The synthetic models on the GPU against the CPU, teacher-forced on one prompt.</summary>
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public class SyntheticModelGpuTests(GpuFixture fixture, ITestOutputHelper output)
+public abstract class SyntheticModelDeviceChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     private static readonly int[] Prompt = [10, 200, 33, 77, 5, 150, 90, 250, 1, 64, 128, 17, 3, 99, 180, 42];
 
@@ -94,7 +92,13 @@ public class SyntheticModelGpuTests(GpuFixture fixture, ITestOutputHelper output
         string path = SyntheticModels.All[model]();
         float[] Logits(ComputeDevice device)
         {
-            using Engine engine = Engine.Load(path, new EngineOptions { Context = 256, Device = device, Log = _ => { } });
+            using Engine engine = Engine.Load(path, new EngineOptions
+            {
+                Context = 256,
+                Device = device,
+                AdapterIndex = device == ComputeDevice.Gpu ? fixture.AdapterIndex : null,
+                Log = _ => { },
+            });
             Assert.Equal(device, engine.Backend);
             using Session s = engine.CreateSession();
             return s.EvalAll(Prompt);
@@ -106,3 +110,14 @@ public class SyntheticModelGpuTests(GpuFixture fixture, ITestOutputHelper output
         Assert.True(err < 8e-2, $"{model}: rms rel err {err}");
     }
 }
+
+/// <summary><see cref="SyntheticModelDeviceChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class SyntheticModelGpuTests(GpuFixture fixture, ITestOutputHelper output) : SyntheticModelDeviceChecks(fixture, output);
+
+/// <summary><see cref="SyntheticModelDeviceChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class SyntheticModelWarpTests(WarpFixture fixture, ITestOutputHelper output) : SyntheticModelDeviceChecks(fixture, output);
