@@ -213,6 +213,10 @@ internal static partial class ModelBuilder
             {
                 throw new InvalidOperationException($"the GPU failed the calibration's correctness check: {why}");
             }
+            if (report.Hardware.Kernels.Warning is { } warning)
+            {
+                log($"warning: the GPU failed the calibration's correctness check ({warning}); loading anyway because kernel= is set");
+            }
             log($"GPU: {report.Plan}");
             log($"GPU: {report.Hardware.DescribeVram()}");
             return report;

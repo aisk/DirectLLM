@@ -25,11 +25,13 @@ internal enum CandidateStatus
     /// <summary>The selector's choice.</summary>
     Chosen,
 
-    /// <summary>Failed the known-answer check (or threw): never chosen on this adapter, driver and source stamp.</summary>
+    /// <summary>Failed the known-answer check (a wrong result), or threw <see cref="KernelCalibration.MaxFailures"/>
+    /// times: never chosen on this adapter, driver and source stamp.</summary>
     Rejected,
 
-    /// <summary>The process died or the device was removed while it ran: never chosen again on this adapter and
-    /// driver, whatever the source stamp.</summary>
+    /// <summary>The process died while it ran <see cref="KernelCalibration.MaxCrashes"/> times in a row, or the device
+    /// was removed: never chosen again on this adapter and driver, whatever the source stamp (<c>dllm calibrate</c>
+    /// tries it once more).</summary>
     Blacklisted,
 }
 
@@ -67,6 +69,69 @@ internal sealed class CandidateRecord
     public double? Error { get; set; }
 
     public DateTime? MeasuredUtc { get; set; }
+
+    /// <summary>Calibrations in a row whose process ended while this candidate ran (the crash guard); reset when it
+    /// completes.</summary>
+    public int Crashes { get; set; }
+
+    /// <summary>Runs that threw (a timeout on a busy GPU, out of memory, a driver error): retried at later loads
+    /// until <see cref="KernelCalibration.MaxFailures"/>.</summary>
+    public int Failures { get; set; }
+}
+
+/// <summary>The crash guard's marker: the candidate a calibration process is running, and which process.</summary>
+internal sealed class TryingMarker
+{
+    public string Selector { get; set; } = "";
+
+    public string Candidate { get; set; } = "";
+
+    public int ProcessId { get; set; }
+
+    /// <summary>The process's start time (UTC ticks), so a reused process id is not taken for the same process.</summary>
+    public long ProcessStartTicks { get; set; }
+
+    public static TryingMarker ForThisProcess(string selector, string candidate)
+    {
+        using var p = System.Diagnostics.Process.GetCurrentProcess();
+        return new TryingMarker
+        {
+            Selector = selector,
+            Candidate = candidate,
+            ProcessId = p.Id,
+            ProcessStartTicks = StartTicks(p),
+        };
+    }
+
+    /// <summary>Whether the process that wrote the marker still runs (then it is not a crash).</summary>
+    public bool OwnerAlive()
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(ProcessId);
+            return p.HasExited ? false : StartTicks(p) is long t && (t == 0 || t == ProcessStartTicks);
+        }
+        catch (ArgumentException)
+        {
+            return false; // no such process
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return true; // cannot tell: not a crash
+        }
+    }
+
+    private static long StartTicks(System.Diagnostics.Process p)
+    {
+        try
+        {
+            return p.StartTime.ToUniversalTime().Ticks;
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return 0;
+        }
+    }
 }
 
 /// <summary>One selector's results on an adapter.</summary>
@@ -115,12 +180,17 @@ internal sealed class GpuCalibration
 
     public DeviceCaps? Caps { get; set; }
 
-    /// <summary>Set when a safe candidate failed its check: the GPU computes wrongly, loads go to the CPU.</summary>
+    /// <summary>Set when a safe candidate gave a wrong result (or kept crashing or failing): loads go to the CPU while
+    /// <see cref="UnusableSelector"/>'s source stamp is still <see cref="UnusableStamp"/>.</summary>
     public string? Unusable { get; set; }
 
-    /// <summary>The crash guard: "selector/candidate" while that candidate compiles or runs. Found at the next start,
-    /// it blacklists the candidate (the process died there).</summary>
-    public string? Trying { get; set; }
+    public string? UnusableSelector { get; set; }
+
+    public string? UnusableStamp { get; set; }
+
+    /// <summary>The crash guard: the candidate a calibration is compiling or running, and its process. Found after that
+    /// process ended, it counts a crash of the candidate (<see cref="KernelStore.Load"/>).</summary>
+    public TryingMarker? Trying { get; set; }
 
     public DateTime UpdatedUtc { get; set; }
 
@@ -128,9 +198,6 @@ internal sealed class GpuCalibration
 
     public SelectorRecord? Selector(string id) => Selectors.GetValueOrDefault(id);
 
-    /// <summary>The candidate the crash guard names for <paramref name="selector"/>, or null.</summary>
-    public string? TryingCandidate(string selector) =>
-        Trying is { } t && t.StartsWith(selector + "/", StringComparison.Ordinal) ? t[(selector.Length + 1)..] : null;
 }
 
 /// <summary>Reads and writes <see cref="GpuCalibration"/> files: <c>gpu-&lt;hash&gt;.json</c> next to the cost-model
@@ -174,45 +241,96 @@ internal static class KernelStore
             {
                 return null;
             }
-            c.Selectors = new Dictionary<string, SelectorRecord>(c.Selectors, StringComparer.Ordinal);
+            var selectors = new Dictionary<string, SelectorRecord>(StringComparer.Ordinal);
+            foreach ((string id, SelectorRecord? rec) in c.Selectors ?? [])
+            {
+                if (id is not null && rec is not null)
+                {
+                    rec.Stamp ??= "";
+                    rec.Candidates = (rec.Candidates ?? []).Where(r => r?.Name is not null).ToList();
+                    selectors[id] = rec;
+                }
+            }
+            c.Selectors = selectors;
             return c;
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
-            return null;
+            return null; // unreadable, malformed or of a shape this build does not know: calibrate again
         }
     }
 
-    /// <summary>The file of <paramref name="key"/> for a calibration to continue: a crash-guard marker left by a
-    /// process that died is turned into a blacklisted candidate (logged and saved).</summary>
+    /// <summary>The file of <paramref name="key"/> for a calibration to continue (the caller holds
+    /// <see cref="Lock"/>). A crash-guard marker whose process has ended counts a crash of its candidate: after
+    /// <see cref="KernelCalibration.MaxCrashes"/> in a row the candidate is blacklisted, before that it is retried
+    /// (a normal kill, a closed app or a power loss leaves the marker too). A marker of a live process is left alone.</summary>
     public static GpuCalibration? Load(string key, string? directory, Action<string>? log = null)
     {
         GpuCalibration? c = Read(key, directory);
-        if (c?.Trying is { } trying)
+        if (c?.Trying is { } trying && !trying.OwnerAlive())
         {
-            int slash = trying.IndexOf('/');
-            if (slash > 0)
+            if (!c.Selectors.TryGetValue(trying.Selector, out SelectorRecord? rec))
             {
-                string selector = trying[..slash], candidate = trying[(slash + 1)..];
-                if (!c.Selectors.TryGetValue(selector, out SelectorRecord? rec))
-                {
-                    c.Selectors[selector] = rec = new SelectorRecord();
-                }
-                CandidateRecord r = rec.Get(candidate);
-                r.Status = CandidateStatus.Blacklisted;
-                r.Reason = "the process ended while it compiled or ran (crash guard)";
-                r.MeasuredUtc = DateTime.UtcNow;
-                if (rec.Chosen == candidate)
+                c.Selectors[trying.Selector] = rec = new SelectorRecord();
+            }
+            CandidateRecord r = rec.Get(trying.Candidate);
+            r.Crashes++;
+            r.MeasuredUtc = DateTime.UtcNow;
+            string what = $"{trying.Selector}:{trying.Candidate}";
+            if (r.Crashes >= KernelCalibration.MaxCrashes && r.Status != CandidateStatus.Blacklisted)
+            {
+                (r.Status, r.Reason) = (CandidateStatus.Blacklisted,
+                    $"the calibration process ended while it ran, {r.Crashes} times in a row (crash guard)");
+                if (rec.Chosen == trying.Candidate)
                 {
                     rec.Chosen = null;
                     rec.State = SelectorState.Pending;
                 }
-                log?.Invoke($"Kernel paths: {selector}:{candidate} blacklisted for this driver (the last calibration ended while it ran)");
+                log?.Invoke($"Kernel paths: {what} blacklisted for this driver (the calibration ended while it ran, {r.Crashes} times in a row)");
+            }
+            else if (r.Status != CandidateStatus.Blacklisted)
+            {
+                r.Reason = "the last calibration ended while it ran; tried again";
+                log?.Invoke($"Kernel paths: the last calibration ended during {what}; trying it again");
             }
             c.Trying = null;
             Save(c, directory);
         }
         return c;
+    }
+
+    /// <summary>The cross-process lock of the file of <paramref name="key"/>, taken for a whole calibration so two
+    /// processes (a server and the app, parallel tests) never calibrate one adapter at once nor overwrite each other's
+    /// results. Null when another process holds it (after <paramref name="wait"/>).</summary>
+    public static IDisposable? Lock(string key, string? directory, TimeSpan wait = default)
+    {
+        string path = Path.GetFullPath(PathFor(key, directory)).ToUpperInvariant();
+        string name = @"Local\DirectLLM-calibration-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path)), 0, 12);
+        var mutex = new Mutex(false, name);
+        bool owned;
+        try
+        {
+            owned = mutex.WaitOne(wait);
+        }
+        catch (AbandonedMutexException)
+        {
+            owned = true; // its owner died: the marker it left is handled by Load
+        }
+        if (!owned)
+        {
+            mutex.Dispose();
+            return null;
+        }
+        return new Owned(mutex);
+    }
+
+    private sealed class Owned(Mutex mutex) : IDisposable
+    {
+        public void Dispose()
+        {
+            mutex.ReleaseMutex();
+            mutex.Dispose();
+        }
     }
 
     /// <summary>Writes the file (through a temporary file, so a crash never leaves half of one).</summary>
@@ -223,9 +341,17 @@ internal static class KernelStore
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             calibration.UpdatedUtc = DateTime.UtcNow;
-            string temporary = path + "." + Environment.ProcessId + ".tmp";
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(temporary, JsonSerializer.Serialize(calibration, s_json));
-            File.Move(temporary, path, overwrite: true);
+            try
+            {
+                File.Move(temporary, path, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                File.Delete(temporary);
+                throw;
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

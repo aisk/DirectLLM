@@ -22,21 +22,32 @@ internal enum CalibrationMode
 
 /// <summary>The kernel-path calibration of one adapter (docs/design.md, "Kernel paths"), after the cost model:
 /// <list type="number">
-/// <item>Stage 1 (blocking): every selector's safe candidate, then its prior, runs its known-answer check. A failing
-/// safe candidate marks the GPU unusable (loads go to the CPU with the reason); a failing prior is rejected and the
-/// safe candidate is used.</item>
+/// <item>Stage 1 (blocking): every selector's safe candidate, then its prior, runs its known-answer check. A safe
+/// candidate with a wrong result marks the GPU unusable (loads go to the CPU with the reason); a prior with a wrong
+/// result is rejected and the safe candidate is used.</item>
 /// <item>Stage 2 (bounded by a wall-clock budget unless <see cref="CalibrationMode.Full"/>): per selector, every
-/// other runnable candidate is checked, then every passing one is timed; another candidate replaces the prior only
-/// when faster by the selector's margin. A selector whose estimate does not fit the budget left stays pending and
-/// continues at the next load.</item>
+/// other runnable candidate is checked, then every passing one is timed, the prior once before and once after the
+/// others; another candidate replaces the prior only when faster than both of its runs by the selector's margin. A
+/// selector whose estimate does not fit what is left of the budget stays pending and continues at the next load; the
+/// first selector of a load always runs, so a selector larger than the whole budget still gets measured.</item>
 /// </list>
-/// Before each candidate's first compile, pipeline creation or dispatch, the file records it as
-/// <see cref="GpuCalibration.Trying"/> (the crash guard): a process that dies there blacklists it at the next start.
-/// A candidate during which the device is removed is blacklisted at once and the calibration stops.</summary>
+/// A run holds the file's cross-process lock (<see cref="KernelStore.Lock"/>); another process that wants it skips
+/// calibrating and loads with the cached or prior choices. Before each candidate's check or measurement the file
+/// records it in <see cref="GpuCalibration.Trying"/> with this process's id (the crash guard): a process that dies
+/// there counts a crash of the candidate at the next start, and <see cref="MaxCrashes"/> in a row blacklist it. A
+/// normal end (Ctrl+C, process exit, cancellation) clears the marker. A candidate that throws is retried at later
+/// loads, up to <see cref="MaxFailures"/> times; one during which the device is removed is blacklisted at once and
+/// the calibration stops.</summary>
 internal static class KernelCalibration
 {
     /// <summary>Default budget of stage 2 per load, seconds.</summary>
     public const double DefaultBudgetSeconds = 10;
+
+    /// <summary>Calibrations in a row that ended inside a candidate before it is blacklisted.</summary>
+    public const int MaxCrashes = 2;
+
+    /// <summary>Runs of a candidate that threw before it is rejected.</summary>
+    public const int MaxFailures = 3;
 
     /// <summary>What a run does.</summary>
     internal sealed record Request
@@ -48,13 +59,23 @@ internal static class KernelCalibration
         /// <summary>Only this selector (<c>dllm calibrate --selector</c>).</summary>
         public string? Selector { get; init; }
 
-        /// <summary>Measure again what the file already holds (<c>dllm calibrate</c>); blacklists stay.</summary>
+        /// <summary>Measure again what the file already holds (<c>dllm calibrate</c>): blacklisted candidates get one
+        /// more try (a crash there blacklists them again), rejected ones are checked again.</summary>
         public bool Fresh { get; init; }
 
         /// <summary>How much slower than the RX 6800 the device measured (its matvec bandwidth against the fitted
         /// default), which scales the selectors' time estimates.</summary>
         public double Slowness { get; init; } = 1;
+
+        /// <summary>How long to wait for another process's calibration of the adapter (zero: do not wait).</summary>
+        public TimeSpan LockWait { get; init; }
     }
+
+    /// <summary>Another process is calibrating the adapter (<see cref="KernelStore.Lock"/>).</summary>
+    internal sealed class BusyException(string message) : Exception(message);
+
+    /// <summary>Raised when the device is removed during a candidate (the candidate is blacklisted first).</summary>
+    internal sealed class DeviceLostException(string message, Exception inner) : Exception(message, inner);
 
     /// <summary>The device's slowness for <see cref="Request.Slowness"/> from its cost model.</summary>
     public static double SlownessOf(CostModel? cost) =>
@@ -96,42 +117,61 @@ internal static class KernelCalibration
 
     /// <summary>Runs the stages <paramref name="request"/> asks for on <paramref name="context"/>'s device, continuing
     /// the file of <paramref name="key"/> in <paramref name="directory"/>, and saves it. <paramref name="caps"/>: the
-    /// device's (also for tests without a device).</summary>
+    /// device's (also for tests without a device). Throws <see cref="BusyException"/> when another process is
+    /// calibrating the adapter, <see cref="OperationCanceledException"/> when the context's token is cancelled (the
+    /// results so far are kept).</summary>
     public static GpuCalibration Run(CalibrationContext context, DeviceCaps caps, string key, Request request,
         string? directory, Action<string> log, Func<IKernelSelector, string> stamp,
         IReadOnlyList<IKernelSelector>? selectors = null)
     {
         selectors ??= KernelSelectors.All;
-        GpuCalibration file = KernelStore.Load(key, directory, log) ?? new GpuCalibration { Key = key };
-        file.Caps = caps;
         IKernelSelector[] chosen = selectors.Where(s => request.Selector is null || s.Id == request.Selector).ToArray();
         if (request.Selector is not null && chosen.Length == 0)
         {
             throw new ArgumentException($"no kernel selector '{request.Selector}' ({KernelSelectors.Listing(selectors)})");
         }
+        using IDisposable held = KernelStore.Lock(key, directory, request.LockWait)
+            ?? throw new BusyException("another process is calibrating this adapter");
+        GpuCalibration file = KernelStore.Load(key, directory, log) ?? new GpuCalibration { Key = key };
+        file.Caps = caps;
         var runner = new Runner(context, caps, file, directory, log);
         foreach (IKernelSelector s in chosen)
         {
             runner.Prepare(s, stamp(s), request.Fresh);
         }
-        if (runner.Reset)
+        if (file.Unusable is not null &&
+            (file.UnusableSelector is not { } failed || selectors.FirstOrDefault(s => s.Id == failed) is not { } bad ||
+             file.Selector(failed)?.Stamp != file.UnusableStamp || stamp(bad) != file.UnusableStamp || runner.Reset))
         {
-            file.Unusable = null;
+            (file.Unusable, file.UnusableSelector, file.UnusableStamp) = (null, null, null);
         }
         if (request.Mode == CalibrationMode.Off || file.Unusable is not null)
         {
             KernelStore.Save(file, directory);
             return file;
         }
-        context.DeviceOrNull?.Compiler.Precompile(chosen.SelectMany(s => s.Candidates
-            .Where(c => s.Gate(caps, c) is null && file.Selector(s.Id)?.Excludes(c) != true)
-            .SelectMany(c => s.Kernels(caps, c))), ct: context.Cancellation);
+        // A normal end of the process (Ctrl+C, closing the app) must not count as a crash of the running candidate.
+        void ClearMarker()
+        {
+            if (file.Trying is not null)
+            {
+                file.Trying = null;
+                KernelStore.Save(file, directory);
+            }
+        }
+        void OnExit(object? sender, EventArgs e) => ClearMarker();
+        void OnCancel(object? sender, ConsoleCancelEventArgs e) => ClearMarker();
+        AppDomain.CurrentDomain.ProcessExit += OnExit;
+        Console.CancelKeyPress += OnCancel;
         try
         {
+            context.DeviceOrNull?.Compiler.Precompile(chosen.SelectMany(s => s.Candidates
+                .Where(c => s.Gate(caps, c) is null && file.Selector(s.Id)?.Excludes(c) != true)
+                .SelectMany(c => s.Kernels(caps, c))), ct: context.Cancellation);
             // Stage 1: the safe set first, then the priors.
             foreach (IKernelSelector s in chosen)
             {
-                if (!runner.CheckSafe(s))
+                if (!runner.CheckSafe(s, stamp(s)))
                 {
                     return file;
                 }
@@ -146,14 +186,17 @@ internal static class KernelCalibration
             }
             // Stage 2: timed comparisons within the budget.
             var clock = Stopwatch.StartNew();
+            bool first = true;
             foreach (IKernelSelector s in chosen)
             {
-                runner.Compare(s, request, clock);
+                first &= !runner.Compare(s, request, clock, first);
             }
             return file;
         }
         finally
         {
+            AppDomain.CurrentDomain.ProcessExit -= OnExit;
+            Console.CancelKeyPress -= OnCancel;
             file.Trying = null;
             KernelStore.Save(file, directory);
         }
@@ -221,9 +264,6 @@ internal static class KernelCalibration
         }
     }
 
-    /// <summary>Raised when the device is removed during a candidate (the candidate is blacklisted first).</summary>
-    internal sealed class DeviceLostException(string message, Exception inner) : Exception(message, inner);
-
     private sealed class Runner(CalibrationContext context, DeviceCaps caps, GpuCalibration file, string? directory,
         Action<string> log)
     {
@@ -232,8 +272,9 @@ internal static class KernelCalibration
 
         private SelectorRecord Rec(IKernelSelector s) => file.Selectors[s.Id];
 
-        /// <summary>Starts a selector's record again when it is missing, stale or <paramref name="fresh"/> (blacklists
-        /// stay), and marks the candidates the device cannot run.</summary>
+        /// <summary>Starts a selector's record again when it is missing, stale or <paramref name="fresh"/>, and marks
+        /// the candidates the device cannot run. Blacklists stay, except that a fresh run (<c>dllm calibrate</c>) of
+        /// the same stamp gives them one more try.</summary>
         public void Prepare(IKernelSelector s, string stamp, bool fresh)
         {
             SelectorRecord? old = file.Selector(s.Id);
@@ -249,43 +290,68 @@ internal static class KernelCalibration
             foreach (string c in s.Candidates)
             {
                 CandidateRecord r = rec.Get(c);
-                if (old?.Candidate(c) is { Status: CandidateStatus.Blacklisted } b)
-                {
-                    (r.Status, r.Reason, r.MeasuredUtc) = (b.Status, b.Reason, b.MeasuredUtc);
-                }
-                else if (s.Gate(caps, c) is { } reason)
+                if (s.Gate(caps, c) is { } reason)
                 {
                     (r.Status, r.Reason) = (CandidateStatus.Gated, reason);
+                }
+                else if (old?.Candidate(c) is { Status: CandidateStatus.Blacklisted } b)
+                {
+                    if (fresh)
+                    {
+                        // One more try: a crash there blacklists it again at the next start.
+                        (r.Crashes, r.Reason) = (MaxCrashes - 1, "blacklisted before; tried once more");
+                    }
+                    else
+                    {
+                        (r.Status, r.Reason, r.MeasuredUtc, r.Crashes) = (b.Status, b.Reason, b.MeasuredUtc, b.Crashes);
+                    }
+                }
+                else if (old?.Candidate(c) is { } o)
+                {
+                    (r.Crashes, r.Failures) = (o.Crashes, fresh ? 0 : o.Failures);
                 }
             }
             file.Selectors[s.Id] = rec;
             Reset = true;
         }
 
-        /// <summary>Runs <paramref name="what"/> for a candidate under the crash guard. False when it threw (the
-        /// candidate is rejected); throws <see cref="DeviceLostException"/> when the device was removed.</summary>
-        private bool Guarded(IKernelSelector s, string c, Action what)
+        /// <summary>Runs <paramref name="what"/> for a candidate under the crash guard. False when it threw: a
+        /// failure is counted (retried at later loads; rejected after <see cref="MaxFailures"/>). Throws
+        /// <see cref="DeviceLostException"/> when the device was removed (the candidate is blacklisted).</summary>
+        private bool Guarded(IKernelSelector s, string c, string what, Action run)
         {
-            file.Trying = $"{s.Id}/{c}";
+            context.Cancellation.ThrowIfCancellationRequested();
+            file.Trying = TryingMarker.ForThisProcess(s.Id, c);
             KernelStore.Save(file, directory);
+            CandidateRecord r = Rec(s).Get(c);
             try
             {
-                what();
+                run();
+                r.Crashes = 0;
                 return true;
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                CandidateRecord r = Rec(s).Get(c);
+                r.Crashes = 0;
                 r.MeasuredUtc = DateTime.UtcNow;
                 if (context.DeviceOrNull?.IsLost == true)
                 {
-                    (r.Status, r.Reason) = (CandidateStatus.Blacklisted, $"the device was removed: {e.Message}");
+                    (r.Status, r.Reason) = (CandidateStatus.Blacklisted, $"the device was removed during its {what}: {e.Message}");
                     file.Trying = null;
                     KernelStore.Save(file, directory);
                     throw new DeviceLostException($"kernel calibration: {s.Id}:{c} removed the device ({e.Message})", e);
                 }
-                (r.Status, r.Reason) = (CandidateStatus.Rejected, $"threw: {e.Message}");
-                log($"Kernel paths: {s.Id}:{c} rejected ({e.Message})");
+                r.Failures++;
+                string message = e.Message.Split('\n')[0].Trim();
+                if (r.Failures >= MaxFailures)
+                {
+                    (r.Status, r.Reason) = (CandidateStatus.Rejected, $"its {what} threw {r.Failures} times: {message}");
+                }
+                else
+                {
+                    r.Reason = $"its {what} threw ({message}); tried again at a later load";
+                }
+                log($"Kernel paths: {s.Id}:{c}: {what} threw ({message})");
                 return false;
             }
             finally
@@ -307,7 +373,7 @@ internal static class KernelCalibration
                 return false;
             }
             CheckResult result = default;
-            if (!Guarded(s, c, () => result = s.Check(context, c)))
+            if (!Guarded(s, c, "check", () => result = s.Check(context, c)))
             {
                 return false;
             }
@@ -322,16 +388,26 @@ internal static class KernelCalibration
             return true;
         }
 
-        /// <summary>Stage 1, the safe set: false (and the GPU marked unusable) when the safe candidate fails.</summary>
-        public bool CheckSafe(IKernelSelector s)
+        /// <summary>Stage 1, the safe set: false (and the GPU marked unusable) when the safe candidate gave a wrong
+        /// result, or was rejected or blacklisted for throwing or crashing again and again. A safe candidate that
+        /// threw or crashed once leaves the selector pending for the next load.</summary>
+        public bool CheckSafe(IKernelSelector s, string stamp)
         {
             SelectorRecord rec = Rec(s);
             if (rec.State != SelectorState.Pending || Check(s, s.Safe))
             {
                 return true;
             }
-            file.Unusable = $"{s.Id}:{s.Safe} computes wrong results on this device ({rec.Candidate(s.Safe)?.Reason})";
-            log($"warning: {file.Unusable}; loads use the CPU");
+            CandidateRecord safe = rec.Get(s.Safe);
+            if (safe.Status is not (CandidateStatus.Rejected or CandidateStatus.Blacklisted))
+            {
+                return true; // threw: retried at the next load (CheckPrior skips the selector until then)
+            }
+            string why = safe.Status == CandidateStatus.Blacklisted || safe.Failures >= MaxFailures
+                ? $"{s.Id}:{s.Safe} does not run on this device ({safe.Reason})"
+                : $"{s.Id}:{s.Safe} computes wrong results on this device ({safe.Reason})";
+            (file.Unusable, file.UnusableSelector, file.UnusableStamp) = (why, s.Id, stamp);
+            log($"warning: {why}; loads use the CPU");
             return false;
         }
 
@@ -339,12 +415,17 @@ internal static class KernelCalibration
         public void CheckPrior(IKernelSelector s)
         {
             SelectorRecord rec = Rec(s);
-            if (rec.State != SelectorState.Pending)
+            if (rec.State != SelectorState.Pending || rec.Get(s.Safe).Status != CandidateStatus.Checked)
             {
                 return;
             }
             string prior = s.Prior(caps);
             bool ok = s.Gate(caps, prior) is null && !rec.Excludes(prior) && Check(s, prior);
+            if (!ok && rec.Get(prior).Status is not (CandidateStatus.Rejected or CandidateStatus.Blacklisted or
+                    CandidateStatus.Gated))
+            {
+                return; // the prior threw: stage 1 of this selector is retried at the next load
+            }
             rec.Prior = ok ? prior : s.Safe;
             rec.Chosen = rec.Prior;
             rec.State = SelectorState.Checked;
@@ -352,13 +433,14 @@ internal static class KernelCalibration
             KernelStore.Save(file, directory);
         }
 
-        /// <summary>Stage 2 for one selector: check and time the other candidates when the estimate fits.</summary>
-        public void Compare(IKernelSelector s, Request request, Stopwatch clock)
+        /// <summary>Stage 2 for one selector: check and time the other candidates when the estimate fits what is left
+        /// of the budget, or when <paramref name="first"/> (nothing ran yet in this load). Returns whether it ran.</summary>
+        public bool Compare(IKernelSelector s, Request request, Stopwatch clock, bool first)
         {
             SelectorRecord rec = Rec(s);
             if (rec.State != SelectorState.Checked)
             {
-                return;
+                return false;
             }
             string prior = rec.Prior ?? s.Safe;
             List<string> runnable = s.Candidates.Where(c => rec.Get(c).Status is not
@@ -366,39 +448,64 @@ internal static class KernelCalibration
             if (runnable.Count <= 1)
             {
                 Finish(rec, prior, []);
-                return;
+                return false;
             }
             double estimate = s.EstimatedSeconds * runnable.Count * request.Slowness;
-            if (request.Mode != CalibrationMode.Full && clock.Elapsed.TotalSeconds + estimate > request.BudgetSeconds)
+            if (request.Mode != CalibrationMode.Full && !(first && request.BudgetSeconds > 0) &&
+                clock.Elapsed.TotalSeconds + estimate > request.BudgetSeconds)
             {
                 foreach (string c in runnable.Where(c => rec.Get(c).Status == CandidateStatus.Pending))
                 {
-                    rec.Get(c).Reason = "did not fit the calibration budget; the next load continues";
+                    rec.Get(c).Reason ??= "did not fit the calibration budget; the next load continues";
                 }
                 log(string.Create(CultureInfo.InvariantCulture,
                     $"Kernel paths: {s.Id} pending (about {estimate:F1} s, {Math.Max(0, request.BudgetSeconds - clock.Elapsed.TotalSeconds):F1} s of the budget left); the next load continues"));
-                return;
+                return false;
             }
             var seconds = new Dictionary<string, double>();
+            double Time(string c)
+            {
+                double t = double.NaN;
+                return Guarded(s, c, "measurement", () => t = s.Measure(context, c)) && double.IsFinite(t) && t > 0
+                    ? t : double.NaN;
+            }
+            bool priorTimed = true;
             foreach (string c in runnable)
             {
                 if (!Check(s, c))
                 {
                     continue;
                 }
-                double t = double.NaN;
-                if (Guarded(s, c, () => t = s.Measure(context, c)) && double.IsFinite(t) && t > 0)
+                double t = Time(c);
+                if (double.IsFinite(t))
                 {
                     seconds[c] = t;
                     CandidateRecord r = rec.Get(c);
                     (r.Seconds, r.MeasuredUtc) = (t, DateTime.UtcNow);
                 }
+                else if (c == prior)
+                {
+                    priorTimed = false;
+                }
+            }
+            // The prior a second time, after the others: a candidate must beat its faster run (noise is not a win).
+            if (seconds.TryGetValue(prior, out double p1) && seconds.Count > 1 && Time(prior) is var p2 && double.IsFinite(p2))
+            {
+                seconds[prior] = Math.Min(p1, p2);
+                rec.Get(prior).Seconds = seconds[prior];
+            }
+            if (!priorTimed && rec.Get(prior).Status != CandidateStatus.Rejected)
+            {
+                log($"Kernel paths: {s.Id}: the prior {prior} could not be timed; the next load measures again");
+                KernelStore.Save(file, directory);
+                return true; // stays Checked with the prior chosen
             }
             Finish(rec, prior, seconds);
             log($"Kernel paths: {s.Id}: {rec.Chosen}" + (seconds.Count > 1
                 ? $" ({string.Join(", ", seconds.OrderBy(p => p.Value).Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Key} {p.Value * 1e6:F0} us")))})"
                 : ""));
             KernelStore.Save(file, directory);
+            return true;
 
             void Finish(SelectorRecord r, string p, Dictionary<string, double> times)
             {
@@ -417,7 +524,7 @@ internal static class KernelCalibration
                 }
                 else if (times.Count > 0)
                 {
-                    pick = times.MinBy(x => x.Value).Key; // the prior could not be timed: the fastest checked one
+                    pick = times.MinBy(x => x.Value).Key; // the prior was rejected: the fastest checked one
                     r.Prior = pick;
                 }
                 foreach ((string c, _) in times)

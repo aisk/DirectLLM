@@ -15,9 +15,10 @@ public static class AutoCalibration
 {
     /// <summary>Measures and caches the cost model the load with <paramref name="options"/> will look up, unless the
     /// cache has it. <paramref name="measure"/> replaces the measurement (tests). Returns whether it measured. A
-    /// failed measurement is a warning: the plan then uses the defaults.</summary>
+    /// failed measurement is a warning: the plan then uses the defaults. <paramref name="cancellation"/> stops the
+    /// kernel-path stages between candidates (what was measured is kept).</summary>
     internal static bool Ensure(EngineOptions options, string? modelPath, Action<string> log,
-        Func<GpuDevice?, int, string?, CostModel>? measure = null)
+        Func<GpuDevice?, int, string?, CostModel>? measure = null, CancellationToken cancellation = default)
     {
         if (options.Tuning.Calibration == CalibrationMode.Off)
         {
@@ -60,7 +61,7 @@ public static class AutoCalibration
             }
             if (device is not null)
             {
-                measured |= EnsureKernels(device, options, cost, log);
+                measured |= EnsureKernels(device, options, cost, log, cancellation);
             }
             return measured;
         }
@@ -71,28 +72,38 @@ public static class AutoCalibration
     }
 
     /// <summary>The kernel-path stages <paramref name="options"/> ask for, when the adapter's file needs them. Returns
-    /// whether it ran. A failure is a warning: loads then use the cached or prior choices.</summary>
-    private static bool EnsureKernels(GpuDevice device, EngineOptions options, CostModel? cost, Action<string> log)
+    /// whether it ran. A failure, or another process calibrating the adapter, is a note: loads then use the cached
+    /// or prior choices.</summary>
+    private static bool EnsureKernels(GpuDevice device, EngineOptions options, CostModel? cost, Action<string> log,
+        CancellationToken cancellation)
     {
         string? directory = options.CalibrationDirectory;
         string key = KernelStore.KeyFor(device);
         Func<IKernelSelector, string> stamp = KernelSelectors.StampsOf(device);
         CalibrationMode mode = options.Tuning.Calibration;
-        if (!KernelCalibration.NeedsWork(KernelStore.Read(key, directory), mode, stamp) ||
-            options.Tuning.CalibrationBudget <= 0 && KernelStore.Read(key, directory) is { } done &&
-            !KernelCalibration.NeedsWork(done, CalibrationMode.Quick, stamp))
+        GpuCalibration? cached = KernelStore.Read(key, directory);
+        if (!KernelCalibration.NeedsWork(cached, mode, stamp) ||
+            options.Tuning.CalibrationBudget <= 0 && cached is not null &&
+            !KernelCalibration.NeedsWork(cached, CalibrationMode.Quick, stamp))
         {
             return false;
         }
-        log($"Checking kernel paths on {device.AdapterName} (first use; cached, `dllm calibrate --full` measures all)");
+        string why = cached is null ? "first use"
+            : KernelSelectors.All.Any(s => cached.Selector(s.Id) is not { } rec || rec.Stamp != stamp(s)) ? "kernels changed"
+            : "continuing";
+        log($"Checking kernel paths on {device.AdapterName} ({why}; cached, `dllm calibrate --full` measures all)");
         try
         {
-            KernelCalibration.Run(new CalibrationContext(device), device.Caps, key, new KernelCalibration.Request
+            KernelCalibration.Run(new CalibrationContext(device, cancellation), device.Caps, key, new KernelCalibration.Request
             {
                 Mode = mode,
                 BudgetSeconds = options.Tuning.CalibrationBudget,
                 Slowness = KernelCalibration.SlownessOf(cost),
             }, directory, s => log("  " + s), stamp);
+        }
+        catch (KernelCalibration.BusyException)
+        {
+            log("  another process is calibrating this GPU; loading with the cached or prior choices");
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

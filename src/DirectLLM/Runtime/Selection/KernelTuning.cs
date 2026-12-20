@@ -60,8 +60,12 @@ internal sealed record KernelTuning
 
     public IReadOnlyList<KernelChoice> Choices { get; init; } = [];
 
-    /// <summary>Why the GPU must not be used (its safe kernels failed their known-answer check), or null.</summary>
+    /// <summary>Why the GPU must not be used (a safe kernel gave a wrong result, or kept failing to run), or null.
+    /// Only while the failing selector's source stamp is the one that failed.</summary>
     public string? Unusable { get; init; }
+
+    /// <summary>The unusable verdict, when a <c>kernel=</c> debug key overrides it (the load goes on with a warning).</summary>
+    public string? Warning { get; init; }
 
     /// <summary>The chosen candidate of <paramref name="selector"/>, or null when it was not resolved.</summary>
     public string? Candidate(string selector) => Choices.FirstOrDefault(c => c.Selector == selector)?.Candidate;
@@ -74,7 +78,8 @@ internal sealed record KernelTuning
     /// (<see cref="TuningOptions.Kernels"/>, then <see cref="TuningOptions.KernelDefaults"/>), the cached measurement
     /// (<paramref name="cache"/>, when its source stamp is current), the adapter's <see cref="AdapterDefaults"/> row,
     /// the class prior, the selector's default, the safe candidate. A candidate the device cannot run (gated), that
-    /// failed its check (rejected, current stamp) or that crashed (blacklisted, any stamp) is skipped at every step
+    /// failed its check (rejected, current stamp), whose unfinished check threw or crashed (current stamp) or that
+    /// kept crashing (blacklisted, any stamp) is skipped at every step
     /// but the first; forcing one the device cannot run throws <see cref="ArgumentException"/> naming the feature.</summary>
     public static KernelTuning Resolve(DeviceCaps caps, string adapterName, string adapterId, TuningOptions tuning,
         GpuCalibration? cache, Func<IKernelSelector, string> stamp, IReadOnlyList<IKernelSelector>? selectors = null,
@@ -85,7 +90,13 @@ internal sealed record KernelTuning
         {
             choices.Add(ResolveOne(s, caps, adapterName, adapterId, tuning, cache, stamp(s), rows));
         }
-        return new KernelTuning { Choices = choices, Unusable = cache?.Unusable };
+        string? unusable = cache?.Unusable is { } why && cache.UnusableSelector is { } failed &&
+            (selectors ?? KernelSelectors.All).FirstOrDefault(s => s.Id == failed) is { } bad &&
+            cache.UnusableStamp == stamp(bad)
+            ? why : null;
+        return tuning.Kernels.Count > 0 && unusable is not null
+            ? new KernelTuning { Choices = choices, Warning = unusable }
+            : new KernelTuning { Choices = choices, Unusable = unusable };
     }
 
     private static KernelChoice ResolveOne(IKernelSelector s, DeviceCaps caps, string adapterName, string adapterId,
@@ -106,10 +117,11 @@ internal sealed record KernelTuning
         }
         SelectorRecord? rec = cache?.Selector(s.Id);
         bool current = rec is not null && rec.Stamp == stamp;
-        string? trying = cache?.TryingCandidate(s.Id);
+        // Not yet checked and its last check threw or crashed: not used until a calibration passes it.
         bool Excluded(string c) =>
-            c == trying || rec?.Candidate(c)?.Status == CandidateStatus.Blacklisted ||
-            (current && rec!.Candidate(c)?.Status == CandidateStatus.Rejected);
+            rec?.Candidate(c) is { } r && (r.Status == CandidateStatus.Blacklisted ||
+                current && (r.Status == CandidateStatus.Rejected ||
+                    r.Status == CandidateStatus.Pending && (r.Failures > 0 || r.Crashes > 0)));
         List<string> available = s.Candidates.Where(c => s.Gate(caps, c) is null && !Excluded(c)).ToList();
         if (available.Count == 0)
         {
@@ -167,6 +179,10 @@ internal sealed record KernelTuning
         if (Unusable is { } why)
         {
             yield return $"  GPU unusable: {why}";
+        }
+        if (Warning is { } warning)
+        {
+            yield return $"  GPU unusable, overridden by kernel=: {warning}";
         }
         foreach (KernelChoice c in Choices)
         {

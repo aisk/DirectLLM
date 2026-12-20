@@ -17,7 +17,7 @@ internal static class CalibrateCommand
         var model = new Option<string?>("--model", "-m") { Description = "Also measure unbuffered SSD reads from this file (read-only)" };
         var full = new Option<bool>("--full") { Description = "Check and time every kernel-path selector, without the per-load budget" };
         var selector = new Option<string?>("--selector") { Description = $"Calibrate only this kernel-path selector (no cost model): {string.Join(", ", KernelSelectors.All.Select(s => s.Id))}" };
-        var reset = new Option<bool>("--reset") { Description = "Forget the adapter's kernel-path results first (blacklisted candidates included)" };
+        var reset = new Option<bool>("--reset") { Description = "Forget the adapter's kernel-path results first (without it, blacklisted candidates get one more try)" };
         var json = new Option<bool>("--json") { Description = "Print the results as JSON (progress goes to stderr)" };
         var cmd = new Command("calibrate", "Measure GPU/CPU/PCIe/SSD bandwidths and sync cost for the planner's cost model, and check and time the kernel paths (cached per adapter, driver, CPU and thread count)")
             { CliOptions.Device, CliOptions.Threads, model, full, selector, reset, json, CliOptions.Debug };
@@ -50,15 +50,29 @@ internal static class CalibrateCommand
                 }
                 var kw = Stopwatch.StartNew();
                 output.WriteLine($"Kernel paths on {device.AdapterName} ({device.Caps.Describe()})");
-                kernels = KernelCalibration.Run(new CalibrationContext(device), device.Caps, key,
-                    new KernelCalibration.Request
-                    {
-                        Mode = r.GetValue(full) ? CalibrationMode.Full : CalibrationMode.Auto,
-                        BudgetSeconds = tuning.CalibrationBudget,
-                        Selector = only,
-                        Fresh = true,
-                        Slowness = KernelCalibration.SlownessOf(cost),
-                    }, null, s => output.WriteLine("  " + s), KernelSelectors.StampsOf(device));
+                try
+                {
+                    kernels = KernelCalibration.Run(new CalibrationContext(device), device.Caps, key,
+                        new KernelCalibration.Request
+                        {
+                            Mode = r.GetValue(full) ? CalibrationMode.Full : CalibrationMode.Auto,
+                            BudgetSeconds = tuning.CalibrationBudget,
+                            Selector = only,
+                            Fresh = true,
+                            Slowness = KernelCalibration.SlownessOf(cost),
+                            LockWait = TimeSpan.FromSeconds(30),
+                        }, null, s => output.WriteLine("  " + s), KernelSelectors.StampsOf(device));
+                }
+                catch (KernelCalibration.BusyException e)
+                {
+                    Console.Error.WriteLine($"error: kernel paths: {e.Message} (try again when it finishes)");
+                    return 1;
+                }
+                catch (KernelCalibration.DeviceLostException e)
+                {
+                    Console.Error.WriteLine($"error: {e.Message}; the candidate is blacklisted, run `dllm calibrate` again to continue");
+                    return 1;
+                }
                 if (!asJson)
                 {
                     foreach (string line in KernelCalibration.Table(kernels,

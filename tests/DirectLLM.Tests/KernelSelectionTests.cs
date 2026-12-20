@@ -118,23 +118,91 @@ public class KernelSelectionTests : IDisposable
         Assert.Contains("wrong result", f.Selector("s")!.Candidate("c")!.Reason);
         Assert.DoesNotContain("c", s.Timed);
         Assert.Equal("b", f.Selector("s")!.Chosen);
-        // A candidate that throws is rejected too.
+        // A candidate that throws is retried at later loads (and not used meanwhile), rejected after the cap.
         var throws = new Fake("t", ["a", "b"]) { CheckFn = c => c == "b" ? throw new InvalidOperationException("no PSO") : new(true, 0, null) };
         f = Run(new KernelCalibration.Request(), throws);
-        Assert.Equal(CandidateStatus.Rejected, f.Selector("t")!.Candidate("b")!.Status);
+        CandidateRecord b = f.Selector("t")!.Candidate("b")!;
+        Assert.Equal((CandidateStatus.Pending, 1), (b.Status, b.Failures));
+        Assert.Contains("threw", b.Reason);
+        Assert.DoesNotContain("wrong", b.Reason);
+        Assert.Equal(SelectorState.Pending, f.Selector("t")!.State);
         Assert.Equal(("a", ChoiceSource.OnlyCandidate),
             Resolve(new TuningOptions(), null, throws).Choices.Select(c => (c.Candidate, c.Source)).Single());
+        for (int i = 1; i < KernelCalibration.MaxFailures; i++)
+        {
+            f = Run(new KernelCalibration.Request(), throws);
+        }
+        b = f.Selector("t")!.Candidate("b")!;
+        Assert.Equal(CandidateStatus.Rejected, b.Status);
+        Assert.Contains($"threw {KernelCalibration.MaxFailures} times", b.Reason);
+        Assert.Equal("a", f.Selector("t")!.Chosen);
     }
 
     [Fact]
-    public void AFailingSafeCandidateMakesTheGpuUnusable()
+    public void AMeasurementThatThrowsKeepsTheCheckedCandidate()
+    {
+        bool busy = true;
+        var s = new Fake("s", ["a", "b", "c"])
+        {
+            TimeFn = c => c == "c" ? throw new TimeoutException("GPU busy") : c == "b" && busy ? throw new TimeoutException("GPU busy") : 1e-3,
+        };
+        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        Assert.Equal(CandidateStatus.Checked, f.Selector("s")!.Candidate("c")!.Status);
+        Assert.Equal(SelectorState.Checked, f.Selector("s")!.State); // the prior could not be timed: measured again later
+        Assert.True(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [s]));
+        busy = false;
+        f = Run(new KernelCalibration.Request(), s);
+        Assert.Equal(SelectorState.Measured, f.Selector("s")!.State);
+        Assert.Equal(CandidateStatus.Checked, f.Selector("s")!.Candidate("c")!.Status);
+        Assert.Equal("b", f.Selector("s")!.Chosen);
+    }
+
+    [Fact]
+    public void ThePriorIsTimedTwiceAndACandidateMustBeatItsFasterRun()
+    {
+        int priorRuns = 0;
+        var s = new Fake("s", ["a", "b", "c"])
+        {
+            TimeFn = c => c switch { "b" => ++priorRuns == 1 ? 1.2e-3 : 0.98e-3, "c" => 1e-3, _ => 2e-3 },
+        };
+        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        Assert.Equal(2, priorRuns);
+        Assert.Equal("b", f.Selector("s")!.Chosen); // c beat the first run by 20% but not the second
+        Assert.Equal(0.98e-3, f.Selector("s")!.Candidate("b")!.Seconds!.Value, 9);
+    }
+    [Fact]
+    public void AFailingSafeCandidateMakesTheGpuUnusableUntilItsKernelsChange()
     {
         var s = new Fake("s", ["a", "b"]) { CheckFn = c => c == "a" ? CheckResult.Within(double.NaN, 1e-5, "x") : new(true, 0, null) };
         GpuCalibration f = Run(new KernelCalibration.Request(), s);
-        Assert.NotNull(f.Unusable);
+        Assert.Contains("wrong results", f.Unusable);
         Assert.Empty(s.Timed);
         Assert.NotNull(Resolve(new TuningOptions(), null, s).Unusable);
         Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [s]));
+        // A kernel= key loads anyway, with a warning.
+        KernelTuning forced = Resolve(new TuningOptions { Kernels = [new("s", "b")] }, null, s);
+        Assert.Null(forced.Unusable);
+        Assert.NotNull(forced.Warning);
+        // New kernels: the verdict no longer stands, and the next calibration checks again.
+        var fixedKernels = new Fake("s", ["a", "b"]) { VersionText = "2" };
+        Assert.Null(Resolve(new TuningOptions(), null, fixedKernels).Unusable);
+        Assert.True(KernelCalibration.NeedsWork(KernelStore.Read(Key, _dir), CalibrationMode.Auto, StampOf, [fixedKernels]));
+        Assert.Null(Run(new KernelCalibration.Request(), fixedKernels).Unusable);
+    }
+
+    [Fact]
+    public void ASafeCandidateThatThrowsIsRetriedAndNeverCalledWrong()
+    {
+        var s = new Fake("s", ["a", "b"]) { CheckFn = c => c == "a" ? throw new OutOfMemoryException("no VRAM") : new(true, 0, null) };
+        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        Assert.Null(f.Unusable);
+        Assert.Equal(SelectorState.Pending, f.Selector("s")!.State);
+        for (int i = 1; i < KernelCalibration.MaxFailures; i++)
+        {
+            f = Run(new KernelCalibration.Request(), s);
+        }
+        Assert.Contains("does not run", f.Unusable);
+        Assert.DoesNotContain("wrong", f.Unusable);
     }
 
     [Fact]
@@ -156,10 +224,17 @@ public class KernelSelectionTests : IDisposable
         Assert.Equal(["a", "b", "c"], s.Checked); // a and b were not checked again
         Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [s]));
 
-        // Full ignores the budget; quick stops after stage 1; off does nothing.
+        // The first selector of a load runs even when its estimate exceeds the whole budget; the next waits.
         var t = new Fake("t", ["a", "b"]) { Estimate = 1000 };
-        Assert.Equal(SelectorState.Checked, Run(new KernelCalibration.Request(), t).Selector("t")!.State);
-        Assert.Equal(SelectorState.Measured, Run(new KernelCalibration.Request { Mode = CalibrationMode.Full }, t).Selector("t")!.State);
+        var u = new Fake("u", ["a", "b"]) { Estimate = 1000 };
+        f = Run(new KernelCalibration.Request(), t, u);
+        Assert.Equal((SelectorState.Measured, SelectorState.Checked), (f.Selector("t")!.State, f.Selector("u")!.State));
+        Assert.Equal(SelectorState.Measured, Run(new KernelCalibration.Request(), t, u).Selector("u")!.State);
+        // Full ignores the budget; quick stops after stage 1; off does nothing.
+        var v = new Fake("v", ["a", "b"]) { Estimate = 1000 };
+        var w = new Fake("w", ["a", "b"]) { Estimate = 1000 };
+        f = Run(new KernelCalibration.Request { Mode = CalibrationMode.Full }, v, w);
+        Assert.Equal((SelectorState.Measured, SelectorState.Measured), (f.Selector("v")!.State, f.Selector("w")!.State));
         Assert.False(KernelCalibration.NeedsWork(null, CalibrationMode.Off, StampOf, [t]));
         var q = new Fake("q", ["a", "b"]);
         Assert.Equal(SelectorState.Checked, Run(new KernelCalibration.Request { Mode = CalibrationMode.Quick }, q).Selector("q")!.State);
@@ -188,10 +263,26 @@ public class KernelSelectionTests : IDisposable
         Assert.Equal(KernelSelectors.Stamp(hlsl, _ => "x"), KernelSelectors.Stamp(hlsl, _ => "y")); // no shader files
     }
 
-    [Fact]
-    public void TheCrashGuardBlacklistsTheCandidateAProcessDiedIn()
+    /// <summary>The marker a process that ended inside <paramref name="candidate"/> leaves (this process's id with
+    /// another start time: not alive).</summary>
+    private static TryingMarker DeadMarker(string selector, string candidate)
     {
-        string? seen = null;
+        TryingMarker m = TryingMarker.ForThisProcess(selector, candidate);
+        m.ProcessStartTicks = 1;
+        return m;
+    }
+
+    private void Crash(string selector, string candidate)
+    {
+        GpuCalibration f = KernelStore.Read(Key, _dir)!;
+        f.Trying = DeadMarker(selector, candidate);
+        KernelStore.Save(f, _dir);
+    }
+
+    [Fact]
+    public void TheCrashGuardBlacklistsACandidateAfterTwoCrashesInARow()
+    {
+        TryingMarker? seen = null;
         var s = new Fake("s", ["a", "b", "c"])
         {
             CheckFn = c =>
@@ -204,17 +295,19 @@ public class KernelSelectionTests : IDisposable
             },
         };
         Run(new KernelCalibration.Request(), s);
-        Assert.Equal("s/c", seen);
+        Assert.Equal(("s", "c", Environment.ProcessId), (seen!.Selector, seen.Candidate, seen.ProcessId));
+        Assert.True(seen.OwnerAlive());
         Assert.Null(KernelStore.Read(Key, _dir)!.Trying);
 
-        // A process that died in s/c left the marker: the next start blacklists c, whatever the stamp.
-        GpuCalibration f = KernelStore.Read(Key, _dir)!;
-        f.Trying = "s/c";
-        KernelStore.Save(f, _dir);
-        var excluded = new Fake("s", ["a", "b", "c"]) { TimeFn = c => c == "c" ? 1e-6 : 1e-3 };
-        Assert.Equal("b", Resolve(new TuningOptions(), null, excluded).Choices.Single().Candidate); // excluded before the next calibration
+        // One crash (a kill, a closed app) is retried; the second in a row blacklists, whatever the stamp.
         var log = new List<string>();
+        Crash("s", "c");
         GpuCalibration? loaded = KernelStore.Load(Key, _dir, log.Add);
+        Assert.Equal((CandidateStatus.Measured, 1), (loaded!.Selector("s")!.Candidate("c")!.Status, loaded.Selector("s")!.Candidate("c")!.Crashes));
+        Assert.Null(loaded.Trying);
+        Assert.Contains(log, l => l.Contains("trying it again"));
+        Crash("s", "c");
+        loaded = KernelStore.Load(Key, _dir, log.Add);
         Assert.Equal(CandidateStatus.Blacklisted, loaded!.Selector("s")!.Candidate("c")!.Status);
         Assert.Contains(log, l => l.Contains("blacklisted"));
         var changed = new Fake("s", ["a", "b", "c"]) { VersionText = "3", TimeFn = c => c == "c" ? 1e-6 : 1e-3 };
@@ -222,6 +315,87 @@ public class KernelSelectionTests : IDisposable
         Assert.Equal(CandidateStatus.Blacklisted, again.Selector("s")!.Candidate("c")!.Status);
         Assert.DoesNotContain("c", changed.Checked);
         Assert.Equal("b", again.Selector("s")!.Chosen);
+        Assert.Equal("b", Resolve(new TuningOptions(), null, changed).Choices.Single().Candidate);
+
+        // `dllm calibrate` (fresh) tries it once more.
+        again = Run(new KernelCalibration.Request { Fresh = true }, changed);
+        Assert.Equal("c", again.Selector("s")!.Chosen);
+        Assert.Equal(0, again.Selector("s")!.Candidate("c")!.Crashes);
+    }
+
+    [Fact]
+    public void TheCrashGuardLeavesALiveProcesssMarkerAlone()
+    {
+        var s = new Fake("s", ["a", "b"]);
+        Run(new KernelCalibration.Request(), s);
+        GpuCalibration f = KernelStore.Read(Key, _dir)!;
+        f.Trying = TryingMarker.ForThisProcess("s", "b"); // another process calibrating right now
+        KernelStore.Save(f, _dir);
+        GpuCalibration loaded = KernelStore.Load(Key, _dir)!;
+        Assert.NotNull(loaded.Trying);
+        Assert.Equal(0, loaded.Selector("s")!.Candidate("b")!.Crashes);
+    }
+
+    [Fact]
+    public void ACrashingSafeCandidateIsReportedAsCrashingNotWrong()
+    {
+        var s = new Fake("s", ["a", "b"]);
+        Run(new KernelCalibration.Request { Mode = CalibrationMode.Quick }, s);
+        var fresh = new Fake("s", ["a", "b"]) { VersionText = "2" };
+        Run(new KernelCalibration.Request { BudgetSeconds = 0 }, fresh);
+        for (int i = 0; i < KernelCalibration.MaxCrashes; i++)
+        {
+            Crash("s", "a");
+            KernelStore.Load(Key, _dir);
+        }
+        var next = new Fake("s", ["a", "b"]) { VersionText = "3" };
+        GpuCalibration f = Run(new KernelCalibration.Request(), next);
+        Assert.Contains("does not run", f.Unusable);
+        Assert.DoesNotContain("wrong", f.Unusable);
+    }
+
+    [Fact]
+    public void AnotherProcesssCalibrationIsNotJoined()
+    {
+        var s = new Fake("s", ["a", "b"]);
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var owner = new Thread(() =>
+        {
+            using IDisposable? l = KernelStore.Lock(Key, _dir);
+            held.Set();
+            release.Wait();
+        });
+        owner.Start();
+        held.Wait();
+        try
+        {
+            Assert.Throws<KernelCalibration.BusyException>(() => Run(new KernelCalibration.Request(), s));
+            Assert.Empty(s.Checked);
+        }
+        finally
+        {
+            release.Set();
+            owner.Join();
+        }
+        Assert.Equal(SelectorState.Measured, Run(new KernelCalibration.Request(), s).Selector("s")!.State);
+    }
+
+    [Fact]
+    public void AMalformedFileReadsAsMissingOrIsNormalised()
+    {
+        Directory.CreateDirectory(_dir);
+        var s = new Fake("s", ["a", "b"]);
+        Run(new KernelCalibration.Request(), s);
+        string path = KernelStore.PathFor(Key, _dir);
+        string json = File.ReadAllText(path);
+        File.WriteAllText(path, json.Replace("\"Candidates\": [", "\"Candidates\": null, \"X\": ["));
+        GpuCalibration? f = KernelStore.Read(Key, _dir);
+        Assert.NotNull(f);
+        Assert.Empty(f!.Selector("s")!.Candidates);
+        File.WriteAllText(path, "{\"Schema\": 5}");
+        Assert.Null(KernelStore.Read(Key, _dir));
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
     }
 
     [Fact]
