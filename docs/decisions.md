@@ -100,7 +100,7 @@ Current matvec rates are in [design.md](design.md#performance-measured).
 **What would change it.** A driver on which a single-dispatch region reads correctly; re-check with `GpuBench` sections that time one dispatch against the wall clock.
 
 ## DirectML for linear layers: not used
-**Decision.** Every linear layer (matvec and GEMM, every supported weight type, dense and MoE) runs on the own fused-dequant kernels. DirectML GEMM stays in the benchmarks only (`DmlGemm` in `tools/GpuSpike`, `DmlLinear` in `tools/GpuBench`).
+**Decision.** Every linear layer (matvec and GEMM, every supported weight type, dense and MoE) runs on the own fused-dequant kernels by default. The prefill GEMMs of F16, F32 and Q4_0 dense matrices, the formats DirectML expresses exactly from one weight copy, have a DirectML candidate (`dml-gemm`, `dml-gemm-q4`, [design.md](design.md#kernel-paths)) that a calibration chooses only at 1.3x over the own GEMM with an fp16-level error; on the RX 6800 the own GEMM stays (the evidence below). Decode, the K-quants, Q8_0 and the experts have no DirectML candidate.
 
 **Why.**
 - DirectML's only weight quantization is Dequantize. Zero points must be of the quantized type, so an fp16 zero point (Q4_K's `- dmin*m`) is refused (E_INVALIDARG): Q4_K, Q5_K and Q6_K cannot be expressed directly.
