@@ -68,8 +68,10 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { GpuFrames = Auto(v) ? null : Int(v, 2) } },
         new("gpu-frame-spin-us", "auto / N", "auto", $"microseconds to spin on a frame fence before blocking; auto: {PerAdapter(AdapterDefaults.Fallback.FrameSpinMicroseconds)}")
             { Apply = (t, v) => t with { GpuFrameSpinMicroseconds = Auto(v) ? null : Int(v, 0) } },
-        new("gpu-layers-per-submit", "auto / N", "auto", $"layers recorded per GPU submission for batches under 16 tokens; auto: {PerAdapter(AdapterDefaults.Fallback.LayersPerSubmit)}")
+        new("gpu-layers-per-submit", "auto / N", "auto", $"layers recorded per GPU submission for batches under 16 tokens; auto: {PerAdapter(AdapterDefaults.Fallback.LayersPerSubmit)}, fewer where one submission would read for more than {WorkBudgets.DecodeSubmissionSeconds * 1e3:0} ms at the calibrated VRAM bandwidth")
             { Apply = (t, v) => t with { GpuLayersPerSubmit = Auto(v) ? null : Int(v, 1) } },
+        new("gpu-attention-budget", "auto / N", "auto", $"query-key pairs (summed over heads) per attention submission of a prefill batch; auto: {Gpu.GpuKernels.DefaultAttentionWorkBudget} (about 20 ms on the RX 6800), scaled down by the calibrated GEMM rate on GPUs slower than {WorkBudgets.ReferenceGemmFlops / 1e12:0} TFLOP/s")
+            { Apply = (t, v) => t with { GpuAttentionBudget = Auto(v) ? null : Int(v, 1024) } },
         new("gpu-compute-units", "auto / N", "auto", $"compute units (AMD CUs, NVIDIA SMs, Intel Xe cores) the GEMM tile choice assumes; auto: {PerAdapter(AdapterDefaults.Fallback.ComputeUnits)}")
             { Apply = (t, v) => t with { GpuComputeUnits = Auto(v) ? null : Int(v, 1) } },
         new("kernel", "selector:candidate / default", "measured", $"force a kernel path (repeatable, one per selector; a candidate the device cannot run is an error naming the feature), or default: the choices made before measured selection (today's RX 6800 choices) for every selector not forced. Otherwise each selector takes the calibration's measured choice, then the adapter's AdapterDefaults row, then the hardware class's prior. Selectors: {Selection.KernelSelectors.Listing()}")

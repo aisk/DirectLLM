@@ -230,8 +230,11 @@ internal static partial class ModelBuilder
             _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog)
             {
                 Attention = po.Attention,
-                DecodeLayersPerSubmit = po.GpuLayersPerSubmit ?? device.Defaults.LayersPerSubmit,
+                // Fewer layers per submission where one would read too long (a slow GPU): WorkBudgets.
+                DecodeLayersPerSubmit = po.GpuLayersPerSubmit ?? WorkBudgets.LayersPerSubmit(device.Defaults.LayersPerSubmit,
+                    placement.GpuLayers > 0 ? (double)placement.VramReadPerToken / placement.GpuLayers : 0, placement.CostModel),
             };
+            _gpu.Kernels.AttentionWorkBudget = po.GpuAttentionBudget ?? WorkBudgets.AttentionPairs(placement.CostModel);
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
             if (_gpu.Kernels.Profile && !placement.CostModel.SingleDispatchTimestamps)
             {

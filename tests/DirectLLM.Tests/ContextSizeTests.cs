@@ -230,6 +230,45 @@ public class ContextSizeTests
         Assert.Equal(512, PlacementSolver.ChooseBatch(inv, big, o));
     }
 
+    /// <summary>A GPU slow enough that a 512-token layer would run past the submission budget gets a smaller batch
+    /// (WorkBudgets); the RX 6800's rates keep 512.</summary>
+    [Fact]
+    public void ASlowGpuGetsABatchWhoseLayerFitsTheSubmissionBudget()
+    {
+        ModelInventory inv = Dense8B();
+        PlanOptions o = Opts with { ContextSize = 4096 };
+        HardwareInfo fast = Machine(24, 32);
+        HardwareInfo Rate(double flops) => fast with { Cost = fast.Cost with { Calibrated = true, GpuGemmFlops = flops } };
+        Assert.Equal(512, PlacementSolver.ChooseBatch(inv, Rate(6e12), o));
+        double perToken = PlacementSolver.MaxLayerFlopsPerToken(inv);
+        Assert.InRange(perToken, 0.3e9, 0.5e9); // an 8B layer: about 0.2 G weights
+        // 300 tokens fit 250 ms: 256.
+        Assert.Equal(256, PlacementSolver.ChooseBatch(inv, Rate(300 * perToken / 0.25), o));
+        // 100 tokens: below the candidates, the power of two under it.
+        Assert.Equal(64, PlacementSolver.ChooseBatch(inv, Rate(100 * perToken / 0.25), o));
+        Assert.Equal(PlacementSolver.MinTimedBatch, PlacementSolver.ChooseBatch(inv, Rate(1e9), o));
+        // A software adapter has no TDR; an uncalibrated model keeps the candidates.
+        Assert.Equal(512, PlacementSolver.ChooseBatch(inv, Rate(1e9) with { Caps = new DeviceCaps { Software = true } }, o));
+        Assert.Equal(512, PlacementSolver.ChooseBatch(inv, fast with { Cost = fast.Cost with { Calibrated = false, GpuGemmFlops = 1e9 } }, o));
+    }
+
+    [Fact]
+    public void WorkBudgetsShrinkOnlyOnSlowerGpus()
+    {
+        var rx6800 = new CostModel { Calibrated = true, GpuGemmFlops = 7e12, VramBandwidth = 450e9 };
+        Assert.Equal(GpuKernels.DefaultAttentionWorkBudget, WorkBudgets.AttentionPairs(rx6800));
+        Assert.Equal(GpuKernels.DefaultAttentionWorkBudget, WorkBudgets.AttentionPairs(new CostModel()));
+        Assert.Equal(GpuKernels.DefaultAttentionWorkBudget / 4,
+            WorkBudgets.AttentionPairs(rx6800 with { GpuGemmFlops = WorkBudgets.ReferenceGemmFlops / 4 }));
+        Assert.Equal(WorkBudgets.MinAttentionPairs, WorkBudgets.AttentionPairs(rx6800 with { GpuGemmFlops = 1e6 }));
+        // Qwen3-8B's ~125 MB layers: 4 per submission on the RX 6800 (0.3 ms each), 1 at 20 GB/s (6 ms each).
+        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800));
+        Assert.Equal(2, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 60e9 }));
+        Assert.Equal(1, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 20e9 }));
+        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, new CostModel { VramBandwidth = 20e9 }));
+        Assert.Equal(int.MaxValue, WorkBudgets.MaxPrefillBatch(1e9, new CostModel()));
+    }
+
     [Trait("Category", "Model")]
     [SkippableFact]
     public void EngineResolvesTheContextOnce()

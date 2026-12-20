@@ -345,6 +345,15 @@ internal static partial class PlacementSolver
     /// (fewer passes over the weights) but take scratch VRAM.</summary>
     internal static int ChooseBatch(ModelInventory inv, HardwareInfo hw, PlanOptions o)
     {
+        // A batch whose heaviest layer would run longer than a submission should (WorkBudgets) is not a candidate;
+        // below the smallest candidate the batch shrinks to fit (not on a software adapter, which has no TDR).
+        int cap = hw.Caps?.Software == true ? int.MaxValue
+            : WorkBudgets.MaxPrefillBatch(MaxLayerFlopsPerToken(inv), hw.Cost);
+        if (cap < BatchCandidates[^1])
+        {
+            int floor = (int)(System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, cap) + 1) / 2);
+            return Math.Max(MinTimedBatch, floor);
+        }
         int smallest = BatchCandidates[^1];
         PlacementPlan at;
         try
@@ -357,9 +366,9 @@ internal static partial class PlacementSolver
         }
         if (UploadBound(at))
         {
-            return ChooseUploadBoundBatch(inv, hw, o, at);
+            return ChooseUploadBoundBatch(inv, hw, o, at, cap);
         }
-        foreach (int batch in BatchCandidates[..^1])
+        foreach (int batch in BatchCandidates[..^1].Where(b => b <= cap))
         {
             try
             {
@@ -403,11 +412,13 @@ internal static partial class PlacementSolver
     /// with the shortest estimated turn: <see cref="AgentTurn.ColdPromptTokens"/> prefilled (at most the context;
     /// the estimate costs the uploads per batch) plus <see cref="BatchTurnDecodeTokens"/> decoded with the context
     /// half full. The best estimate, not the smallest batch's, is the reference: what else the plan places (the MTP
-    /// head) can make the smallest batch's estimate the lower one.</summary>
-    private static int ChooseUploadBoundBatch(ModelInventory inv, HardwareInfo hw, PlanOptions o, PlacementPlan at)
+    /// head) can make the smallest batch's estimate the lower one. Batches above <paramref name="cap"/> (the
+    /// submission time cap) are not candidates.</summary>
+    private static int ChooseUploadBoundBatch(ModelInventory inv, HardwareInfo hw, PlanOptions o, PlacementPlan at,
+        int cap)
     {
         var plans = new List<(int Batch, PlacementPlan Plan)> { (BatchCandidates[^1], at) };
-        foreach (int batch in UploadBoundBatchCandidates.Concat(BatchCandidates[..^1]))
+        foreach (int batch in UploadBoundBatchCandidates.Concat(BatchCandidates[..^1]).Where(b => b <= cap))
         {
             try
             {
@@ -430,6 +441,22 @@ internal static partial class PlacementSolver
         double floor = (1 - UploadBoundBatchTolerance) * plans.Max(x => x.Plan.EstimatedTokensPerSecond);
         return plans.Where(x => x.Plan.EstimatedTokensPerSecond >= floor)
             .MinBy(x => Turn(x.Plan)).Batch;
+    }
+
+    /// <summary>The smallest prefill batch the submission time cap (<see cref="WorkBudgets.MaxPrefillBatch"/>) picks.</summary>
+    public const int MinTimedBatch = 16;
+
+    /// <summary>Matmul FLOPs per token of the heaviest layer (its dense weights and the experts a token uses).</summary>
+    internal static double MaxLayerFlopsPerToken(ModelInventory inv)
+    {
+        int k = Math.Max(1, inv.Config.ExpertUsedCount);
+        double max = 0;
+        for (int i = 0; i < inv.Config.LayerCount; i++)
+        {
+            (double dense, double expert) = LayerParams(inv, i);
+            max = Math.Max(max, 2 * (dense + k * expert));
+        }
+        return max;
     }
 
     /// <summary>Share of the free RAM the KV cache of the CPU layers may take when the context is chosen.</summary>
