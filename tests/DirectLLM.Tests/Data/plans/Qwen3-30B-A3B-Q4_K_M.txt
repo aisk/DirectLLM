@@ -85,7 +85,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 2G mtp-dml-on-16k: 19/48 head=False experts=on CPU est=14.135526243358782 #558809CF6E83D08F
 2G vision: 48/48 head=True experts=on CPU (prefill: 20 VRAM slots) est=23.16516940919456 #D2F5479EAE7BDD6B
 2G vision-mtp: 48/48 head=True experts=on CPU (prefill: 20 VRAM slots) est=23.16516940919456 #D2F5479EAE7BDD6B
-2G batch: 512
+2G batch: 256
 2G context: 4096 (auto: est. decode 23.2 tok/s at 4096; 8192 would cost GPU layers (47/48, head on CPU))
 2G agent: 8192 Unfit mtp=False 47/48 head=False experts=on CPU est=19.6180195371871 #BDABDC07AB62ACFE (auto:64K: 32768 for agents is not reachable at a usable speed: best 18/48 layers, head on CPU, est. 8.5 tok/s full, prefill 41 tok/s)
 4G ctx4k: 48/48 head=True experts=cached (634 slots) est=27.04544139483283 #51312D15BF650AE0
@@ -145,7 +145,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 6G mtp-dml-on-16k: 48/48 head=True experts=cached (1040 slots) est=26.155874456541188 #F659B7815B9BA5AB
 6G vision: 48/48 head=True experts=cached (1111 slots) est=26.568002077006287 #212CD9B5A8EEEFCD
 6G vision-mtp: 48/48 head=True experts=cached (1111 slots) est=26.568002077006287 #212CD9B5A8EEEFCD
-6G batch: 512
+6G batch: 1024
 6G context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 28.1 tok/s at 4096, 28.4 empty and 22.1 (79%) with 16384 full; 32768 would change the expert mode (on CPU (prefill: 322 VRAM slots)))
 6G agent: 32768 Slow mtp=False 48/48 head=True experts=on CPU (prefill: 322 VRAM slots) est=21.43715710646979 #A145F9D60B3E78BC (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU (prefill: 322 VRAM slots))))
 10G ctx4k: 48/48 head=True experts=cached (2525 slots) est=47.60610512225091 #AEFD95153CE09C86
@@ -175,7 +175,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 10G mtp-dml-on-16k: 48/48 head=True experts=cached (2316 slots) est=35.3224127396309 #D2977F50DDC76653
 10G vision: 48/48 head=True experts=cached (2388 slots) est=45.17148610412803 #0C39D69697D85B7B
 10G vision-mtp: 48/48 head=True experts=cached (2388 slots) est=45.17148610412803 #0C39D69697D85B7B
-10G batch: 512
+10G batch: 1024
 10G context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 47.6 tok/s at 4096, 48.7 empty and 42.3 (89%) with 8192 full; 35.6 (75%) with 16384 full)
 10G agent: 40960 Slow mtp=False 48/48 head=True experts=cached (2518 slots) est=29.095400418630728 #F65B79CCD10A23AA (auto:64K: the model's trained length)
 14G ctx4k: 48/48 head=True experts=cached (3816 slots) est=68.6630417766514 #BF2684821DABE00E
@@ -205,7 +205,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 14G mtp-dml-on-16k: 48/48 head=True experts=cached (3607 slots) est=54.75445862896671 #956F060D00ADC0F3
 14G vision: 48/48 head=True experts=cached (3679 slots) est=66.81554723016224 #63EBAE7900377EC8
 14G vision-mtp: 48/48 head=True experts=cached (3679 slots) est=66.81554723016224 #63EBAE7900377EC8
-14G batch: 512
+14G batch: 2048
 14G context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 68.7 tok/s at 4096, 71.0 empty and 51.6 (75%) with 16384 full; 38.6 (56%) with 32768 full)
 14G agent: 40960 Slow mtp=False 48/48 head=True experts=cached (3810 slots) est=47.78107487691568 #18AF32906AC741D4 (auto:64K: the model's trained length)
 24G ctx4k: 48/48 head=True experts=resident est=129.68425085715717 #0D50ABEAF0613D1A
@@ -265,7 +265,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 8G-ram8 mtp-dml-on-16k: 48/48 head=True experts=cached (1670 slots) est=10.004266959774636 #2C8B5B19A92639EB
 8G-ram8 vision: 48/48 head=True experts=cached (1742 slots) est=13.845580549496368 #F57EBAB0798E7835
 8G-ram8 vision-mtp: 48/48 head=True experts=cached (1742 slots) est=13.845580549496368 #F57EBAB0798E7835
-8G-ram8 batch: 256
+8G-ram8 batch: 512
 8G-ram8 context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 16.6 tok/s at 4096, 16.7 empty and 14.6 (88%) with 8192 full; 11.5 (70%) with 16384 full)
 8G-ram8 agent: 32768 Slow mtp=False 48/48 head=True experts=cached (1874 slots) est=9.747014979135471 #F22C81A2D0EEC2A0 (auto:64K: 32768 for agents, paid up front (16384 would decode at 11.5 tok/s full))
 14G-ramlimit6 ctx4k: 48/48 head=True experts=cached (3816 slots) est=67.50283103358028 #948192147941CE4A
@@ -295,7 +295,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 14G-ramlimit6 mtp-dml-on-16k: 48/48 head=True experts=cached (3607 slots) est=49.356075838121924 #962B4ABB3109E141
 14G-ramlimit6 vision: 48/48 head=True experts=cached (3679 slots) est=63.32597853960414 #BEC3B470B5CBEB9E
 14G-ramlimit6 vision-mtp: 48/48 head=True experts=cached (3679 slots) est=63.32597853960414 #BEC3B470B5CBEB9E
-14G-ramlimit6 batch: 512
+14G-ramlimit6 batch: 1024
 14G-ramlimit6 context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 67.5 tok/s at 4096, 69.8 empty and 58.7 (87%) with 8192 full; 48.4 (72%) with 16384 full)
 14G-ramlimit6 agent: 40960 Slow mtp=False 48/48 head=True experts=cached (3810 slots) est=44.132174720241295 #6F7BC16DAC028C38 (auto:64K: the model's trained length)
 6G-uma ctx4k: 48/48 head=True experts=cached (1248 slots) est=28.081244773584856 #AB98F9242F5C1575
@@ -325,7 +325,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 6G-uma mtp-dml-on-16k: 48/48 head=True experts=cached (1040 slots) est=26.155874456541188 #F659B7815B9BA5AB
 6G-uma vision: 48/48 head=True experts=cached (1111 slots) est=26.568002077006287 #212CD9B5A8EEEFCD
 6G-uma vision-mtp: 48/48 head=True experts=cached (1111 slots) est=26.568002077006287 #212CD9B5A8EEEFCD
-6G-uma batch: 512
+6G-uma batch: 1024
 6G-uma context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 28.1 tok/s at 4096, 28.4 empty and 22.1 (79%) with 16384 full; 32768 would change the expert mode (on CPU (prefill: 322 VRAM slots)))
 6G-uma agent: 32768 Slow mtp=False 48/48 head=True experts=on CPU (prefill: 322 VRAM slots) est=21.43715710646979 #A145F9D60B3E78BC (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU (prefill: 322 VRAM slots))))
 14G-dml-unprobed ctx4k: 48/48 head=True experts=cached (3816 slots) est=68.6630417766514 #BCC036697BE48933
@@ -355,7 +355,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 14G-dml-unprobed mtp-dml-on-16k: 48/48 head=True experts=cached (3813 slots) est=57.45696884351337 #4DA8EFCFB83F29C9
 14G-dml-unprobed vision: 48/48 head=True experts=cached (3679 slots) est=66.81554723016224 #F67E728811D5E5DF
 14G-dml-unprobed vision-mtp: 48/48 head=True experts=cached (3679 slots) est=66.81554723016224 #F67E728811D5E5DF
-14G-dml-unprobed batch: 512
+14G-dml-unprobed batch: 2048
 14G-dml-unprobed context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 68.7 tok/s at 4096, 71.0 empty and 51.6 (75%) with 16384 full; 38.6 (56%) with 32768 full)
 14G-dml-unprobed agent: 40960 Slow mtp=False 48/48 head=True experts=cached (3810 slots) est=47.78107487691568 #91D23A8281A6738C (auto:64K: the model's trained length)
 14G-dml-wins ctx4k: 48/48 head=True experts=cached (3762 slots) est=67.94965972250385 #329F5C5B14224FC9
@@ -385,7 +385,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 14G-dml-wins mtp-dml-on-16k: 48/48 head=True experts=cached (3607 slots) est=54.75445862896671 #AFC403FE0A1E9A17
 14G-dml-wins vision: 48/48 head=True experts=cached (3625 slots) est=66.05364703343085 #90115761BD43EE5C
 14G-dml-wins vision-mtp: 48/48 head=True experts=cached (3625 slots) est=66.05364703343085 #90115761BD43EE5C
-14G-dml-wins batch: 512
+14G-dml-wins batch: 2048
 14G-dml-wins context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 67.9 tok/s at 4096, 70.3 empty and 60.1 (88%) with 8192 full; 50.9 (75%) with 16384 full)
 14G-dml-wins agent: 32768 Slow mtp=False 48/48 head=True experts=cached (3811 slots) est=49.37841544355503 #45111D5B9E739844 (auto:64K: 32768 for agents, paid up front (32768 would cost DirectML prefill attention))
 4G-default-cost ctx4k: 48/48 head=True experts=cached (634 slots) est=19.635716379501442 #382EA476359EB594
@@ -445,6 +445,6 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU est=14.0009514058
 10G-sata mtp-dml-on-16k: 48/48 head=True experts=cached (2316 slots) est=35.3224127396309 #D2BCC8E1DCFBCB06
 10G-sata vision: 48/48 head=True experts=cached (2388 slots) est=45.17148610412803 #6118216571D6AE4E
 10G-sata vision-mtp: 48/48 head=True experts=cached (2388 slots) est=45.17148610412803 #6118216571D6AE4E
-10G-sata batch: 512
+10G-sata batch: 1024
 10G-sata context: 8192 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 47.6 tok/s at 4096, 48.7 empty and 42.3 (89%) with 8192 full; 35.6 (75%) with 16384 full)
 10G-sata agent: 40960 Slow mtp=False 48/48 head=True experts=cached (2518 slots) est=28.95653079535205 #3D2E14FDF0A65193 (auto:64K: the model's trained length)

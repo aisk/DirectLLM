@@ -293,7 +293,7 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `dml-attention-min-keys` | auto / N | auto | smallest key count (pos0 + n) of a prefill batch that uses DirectML attention; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 1536 |
 | `prefill-stream` | auto / on / off | auto | prefill of a partial offload's CPU layers on the GPU, streaming their weights; auto when the cost model says it pays |
 | `prefill-stream-min-tokens` | N | 0 | stream exactly the prefill batches of at least N tokens instead of the cost decision (0 = the cost decision) |
-| `prefill-batch` | auto / N | auto | tokens per prefill step; auto: the GPU plan picks the largest of 512, 256 and 128 that costs no GPU layer and at most 2% of the decode estimate, the CPU uses 256 |
+| `prefill-batch` | auto / N | auto | tokens per prefill step; auto: the GPU plan picks the largest of 512, 256 and 128 that costs no GPU layer and at most 2% of the decode estimate (with experts uploaded per batch: of 128 to 4096, the one with the shortest estimated 20K-token turn that costs at most 3%), the CPU uses 256 |
 | `gpu-frames` | auto / N | auto | GPU command allocators in flight (at least 2); auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 8 |
 | `gpu-frame-spin-us` | auto / N | auto | microseconds to spin on a frame fence before blocking; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 500 |
 | `gpu-layers-per-submit` | auto / N | auto | layers recorded per GPU submission for batches under 16 tokens; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else 4 |

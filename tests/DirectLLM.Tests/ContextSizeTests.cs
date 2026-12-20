@@ -196,6 +196,40 @@ public class ContextSizeTests
         Assert.Equal(128, PlacementSolver.ChooseBatch(inv, tight, o));
     }
 
+    /// <summary>An expert cache uploads each batch's distinct experts, so its batch is the one with the shortest
+    /// estimated cold turn (prefill plus decode) within the decode tolerance, past 512; resident experts keep the
+    /// plain rule.</summary>
+    [Fact]
+    public void UploadBoundBatchTakesTheShortestTurn()
+    {
+        ModelInventory inv = Moe30B();
+        PlanOptions o = Opts with { ContextSize = 32768 };
+        HardwareInfo cache = Machine(14, 32);
+        PlacementPlan at128 = PlacementSolver.Solve(inv, cache, o with { MaxBatch = 128 });
+        Assert.True(PlacementSolver.UploadBound(at128));
+        int batch = PlacementSolver.ChooseBatch(inv, cache, o);
+        Assert.Contains(batch, PlacementSolver.UploadBoundBatchCandidates);
+        PlacementPlan chosen = PlacementSolver.Solve(inv, cache, o with { MaxBatch = batch });
+        Assert.Equal(at128.GpuLayers, chosen.GpuLayers);
+        Assert.Equal(at128.ExpertMode, chosen.ExpertMode);
+        PlacementPlan[] same = PlacementSolver.UploadBoundBatchCandidates.Concat(PlacementSolver.BatchCandidates)
+            .Select(b => PlacementSolver.Solve(inv, cache, o with { MaxBatch = b }))
+            .Where(p => p.GpuLayers == at128.GpuLayers && p.ExpertMode == at128.ExpertMode)
+            .ToArray();
+        double floor = (1 - PlacementSolver.UploadBoundBatchTolerance) * same.Max(p => p.EstimatedTokensPerSecond);
+        Assert.True(chosen.EstimatedTokensPerSecond >= floor);
+        double Turn(PlacementPlan p) => p.Prefill!.Seconds(AgentTurn.ColdPromptTokens, 0) +
+                                        PlacementSolver.BatchTurnDecodeTokens / p.EstimatedTokensPerSecond;
+        foreach (PlacementPlan p in same.Where(p => p.EstimatedTokensPerSecond >= floor))
+        {
+            Assert.True(Turn(chosen) <= Turn(p), $"batch {batch}: {Turn(chosen):F1} s against {p.MaxBatch}: {Turn(p):F1} s");
+        }
+        // Resident experts upload nothing: the plain rule, at most 512.
+        HardwareInfo big = Machine(48, 64);
+        Assert.False(PlacementSolver.UploadBound(PlacementSolver.Solve(inv, big, o with { MaxBatch = 128 })));
+        Assert.Equal(512, PlacementSolver.ChooseBatch(inv, big, o));
+    }
+
     [Trait("Category", "Model")]
     [SkippableFact]
     public void EngineResolvesTheContextOnce()

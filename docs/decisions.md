@@ -461,13 +461,40 @@ Qwen3.5-9B (bartowski Q4_K_M), off / on / auto: code 69.2 / 84.7 / 83.8, chat 69
 **What would change it.** A card where the draft or the verify costs more, so auto stays plain and the head's VRAM is lost (then load the head only on `on`); depth 2 needs acceptance near 90% and a cheaper second row.
 
 ## Prefill batch chosen by the planner
-**Decision (2026-12-10).** A GPU plan takes the largest of 512, 256 and 128 tokens per prefill step that keeps the 128-token plan's layers, head and expert mode and 98% of its decode estimate; the CPU keeps 256.
+**Decision (2026-12-10, upload-bound plans 2026-12-21).** A GPU plan takes the largest of 512, 256 and 128 tokens per prefill step that keeps the 128-token plan's layers, head and expert mode and 98% of its decode estimate; the CPU keeps 256. A plan whose prefill uploads the routed experts per batch (an expert cache, or CPU experts with prefill slots) also weighs 1024, 2048 and 4096: of the batches that keep the layers, head and expert mode and 97% of the best decode estimate among them, the one with the shortest estimated turn (a 20K-token prompt from position 0 plus 256 decoded tokens).
 
-**Why.** The old 256 was inherited from llama.cpp; larger batches pass over the weights fewer times but need scratch VRAM, which the plan can weigh.
+**Why.** Dense prefill barely depends on the batch past 512. MoE prefill in Cache mode is bound by the expert uploads: each batch copies the distinct experts its tokens pick, about two thirds of a layer's experts at 512 tokens and nearly all at 4096, so a larger batch copies far fewer bytes per token. Its price is scratch VRAM taken from the expert cache, which is what the decode tolerance bounds.
 
-**Evidence.** None beyond the kernels handling 512 in the tests: the prompt-speed sweep was never run.
+**Evidence: the sweep** (`--debug prefill-batch=N`, master 937dbcf, RX 6800, 2026-12-21; **another program held 4.4 GiB of VRAM**, 11.5 GiB physically free, so slot counts are lower than on a clean card). Bench prompt: `bench.ps1 -Mode chat -Runs 3 -Tokens 256` (486 tokens, one batch from 512 up), default context. ctxbench: `--points 4K,16K --decode 64`, one run, segment prefill tok/s; slots and VRAM as ctxbench's load printed them (its context is 16.6K, so the scratch is smaller than at the default context).
 
-**What would change it.** The sweep.
+| Model | Batch | Bench prefill | ctxbench 0→4K | ctxbench 4K→16K | Slots | VRAM |
+|---|---|---|---|---|---|---|
+| Qwen3-8B | 128 / 256 / 512 | 974 / 1021 / 1057 | 815 / 850 / 879 | 360 / 368 / 373 | - | 4.6 GiB |
+| Qwen3-8B | 1024 / 2048 / 4096 | 1055 / 1055 / 1025 | 885 / 782 / 884 | 374 / 374 / 371 | - | 4.7 / 4.9 / 5.3 GiB |
+| Qwen3-30B-A3B | 128 / 256 / 512 | 168 / 220 / 289 | 153 / 298 / 343 | 176 / 249 / 313 | 3070 / 3060 / 3040 | 7.7-7.8 GiB |
+| Qwen3-30B-A3B | 1024 / 2048 / 4096 | 297 / 299 / 298 | 622 / 798 / 906 | 364 / 409 / 421 | 2999 / 2917 / 2756 | 7.8 / 8.7 / 8.6 GiB |
+| Qwen3.5-35B-A3B | 128 / 256 / 512 | 141 / 183 / 225 | 119 / 280 / 230 | 179 / 258 / 387 | 4186 / 4167 / 4127 | 7.7 GiB |
+| Qwen3.5-35B-A3B | 1024 / 2048 / 4096 | 236 / 242 / 244 | 608 / 850 / 1058 | 614 / 803 / 964 | 4046 / 3886 / 3582 | 8.5-8.6 GiB |
+| Qwen4-35B-A3B | 128 / 256 / 512 | 131 / 182 / 246 | 117 / 256 / 297 | 170 / 237 / 362 | 2342 / 2323 / 2284 | 7.6 GiB |
+| Qwen4-35B-A3B | 1024 / 2048 / 4096 | 217 / 252 / 248 | 546 / 802 / 927 | 638 / 887 / 1090 | 2205 / 2048 / 1746 | 8.6 / 9.4 / 9.4 GiB |
+
+At the default contexts the scratch grows faster than at ctxbench's: `dllm plan` gives Qwen4-35B-A3B (131072) 382 MiB of scratch at 512 and 2325 MiB at 4096 (2255 → 1585 slots, decode estimate 31.6 → 27.8 tok/s), Qwen3.5-35B-A3B (65536) 225 → 1179 MiB (43.0 → 40.3), Qwen3-30B-A3B (8192) 153 → 941 MiB (55.1 → 50.4). Decode in the sweep did not follow the batch: the 64 decoded tokens at 16K moved by 30% between runs of the same batch (below).
+
+**Evidence: the rule** (same machine and conditions; `bench.ps1`, master against the new rule, alternating; ctxbench `--points 16K --decode 128 -Runs 3`, chat `-Runs 5`). On this machine the rule chose 1024 for all three at their default contexts and at ctxbench's 16.6K (Qwen4-35B-A3B with `--speculative off` at 131072 keeps 512: its larger scratch at that context costs more than 3%). The bench prompt rows of Qwen4-35B-A3B ran at 2048, chosen by an earlier version that measured the 3% against the smallest batch's estimate, which the MTP head's placement made the lower one.
+
+| Model | ctxbench prefill to 16K | Bench prompt prefill | Bench prompt decode |
+|---|---|---|---|
+| Qwen3-30B-A3B | 322 → 393 (+22%) | 297 → 297 | 52.5 → 60.6 |
+| Qwen3.5-35B-A3B | 402 → 603 (+50%) | 247 → 246 | 48.2 → 47.3 (noise) |
+| Qwen4-35B-A3B | 395 → 616 (+56%) | 248 → 249 | 36.7 → 36.9 |
+
+A first version without the decode tolerance took 4096 everywhere: prefill to 16K 329 → 487 (Qwen3-30B-A3B), 399 → 990 (Qwen3.5-35B-A3B) and 388 → 1061 (Qwen4-35B-A3B), but the bench prompt's decode on Qwen3.5-35B-A3B fell 10% (46.1 → 41.5, separated ranges), more than its estimate (−6%).
+
+At 127K (one ctxbench segment of 130,048 tokens, Qwen4-35B-A3B, `--speculative off`), 512 prefilled at 381 tok/s and a forced 2048 at 711 (1958 slots against 2249; decode 22.0 and 23.9 tok/s over 32 tokens). With the MTP head loaded (`--speculative auto`, the default) the rule takes 1024 there: 231 tok/s on master, 275 with 1024 (the head's own prefill costs about 40% at this length, on both). The 128K needle test passed at 1024 (prefill 211 tok/s on the shared card), as did the 16K and 32K needle tests and `dllm dev parity` of Qwen4-35B-A3B at 2048 and 4096 (c256: top-1 96.1%, median KL 4.3e-4; c3072: top-1 97.1% and 97.0%, median KL 1.0e-5 and 1.2e-5).
+
+**Decode at 16K was not measurable on the shared card.** With 4.4 GiB held by another program, every load of the 35B models, master and new alike, at every batch, had one or two expert-cache pages placed in system memory; the memory governor dropped them and grew them back at times that vary from run to run, and ctxbench's decode hit rate at 16K came out at either about 74% or about 90% (Qwen3.5-35B-A3B at 1024: 35 and 38 tok/s at 74%; at 512 and 4096: 50 and 52 tok/s at 90%). The decode columns above are the bench prompt's, where the ranges were tight.
+
+**What would change it.** A clean card (more slots, so a larger batch costs a smaller share and the rule takes larger batches), layer-major super-batches that keep the scratch at 512 (the next step for MoE prefill), or a decode measurement that shows the 3% costing more.
 
 ## The app's tools: a chat bot, not an agent
 **Decision (2026-12-12).** The desktop app is a chat bot and a demonstration of the engine, not an agent. It has three built-in tools, `get_current_time`, `calculate` (its own parser) and `fetch_url`, run without approval, at most 5 tool rounds per message, a repeated call not run again, each result cut to an eighth of the context (at most 4,096 tokens), switchable in Settings ([app.md](app.md#tools)). There is no MCP client, no file access, no code execution and no approval UI; `dllm run` and `dllm serve` run no tools. Agents and editors that want other tools connect to `dllm serve`, which passes tools through to the model.
