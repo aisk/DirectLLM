@@ -8,10 +8,13 @@
 // hc_mixf.hlsl, which forms xn again from them.
 // PENDING: R' = R + Y * 2 sigmoid(INJ[s] / hc), the previous block's hyper-connection combine, deferred so it runs
 // fused here (ds4 hc_combine_norm); hc_mixf.hlsl stores R' back. Otherwise R' = R.
-// Reductions: WaveActiveSum, then one slot per wave in groupshared memory (waves are runs of consecutive
-// SV_GroupIndex, any lane count from 16).
+// Reductions over the group (WAVE): 0 = through groupshared memory alone, BATCH sums per pass, each of 16 slots
+// adding 16 threads' partials, which assumes nothing about waves (any lane count, any mapping of lanes to
+// SV_GroupIndex: WARP has 4 lanes, Intel may compile 8); 32 or 64 = WaveActiveSum with the wave size pinned by
+// [WaveSize(WAVE)] (cs_6_6), then one slot per wave, which assumes a wave is a run of WAVE consecutive SV_GroupIndex
+// values (not guaranteed by HLSL; the GPU tests check each variant the device runs).
 // Defines: WQ8 (see hc_w32.hlsl), HC (streams, at most 8), BPT (32-wide blocks of the residual row per thread:
-// ceil(hc * n_embd / 8192)), RPG (rows per group), PENDING.
+// ceil(hc * n_embd / 8192)), RPG (rows per group), PENDING, WAVE.
 // Constants: n_embd (a multiple of 32), rows, eps (float bits), inv_hc (float bits), inj_stride, inj_offset.
 // Grid: (ceil(rows / RPG), n). 256 threads.
 // Bindings: t0 = R fp32 [n][hc][n_embd], t1 = gamma fp32 [hc][n_embd], t2 = W [rows][hc * n_embd],
@@ -27,7 +30,19 @@
 #ifndef PENDING
 #define PENDING 0
 #endif
+#ifndef WAVE
+#define WAVE 0
+#endif
+#if WAVE != 0 && WAVE != 32 && WAVE != 64
+#error WAVE must be 0, 32 or 64
+#endif
 #define SUMS (HC + RPG * HC)
+#if WAVE > 0
+#define SLOTS (THREADS / WAVE)
+#else
+#define SLOTS 16
+#define BATCH 8
+#endif
 
 cbuffer Constants : register(b0)
 {
@@ -47,9 +62,15 @@ ByteAddressBuffer INJ : register(t4);
 RWByteAddressBuffer D : register(u0);
 RWByteAddressBuffer SCALE : register(u1);
 
-// One slot per wave: lane counts down to 16.
-groupshared float red[SUMS][THREADS / 16];
+// One slot per wave (WAVE > 0) or per 16 threads' partials (WAVE = 0).
+groupshared float red[SUMS][SLOTS];
+#if WAVE == 0
+groupshared float stage[BATCH][THREADS];
+#endif
 
+#if WAVE > 0
+[WaveSize(WAVE)]
+#endif
 [numthreads(THREADS, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 {
@@ -100,8 +121,8 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
         }
     }
 
-    uint lanes = WaveGetLaneCount();
-    uint wave = gi / lanes;
+#if WAVE > 0
+    uint wave = gi / WAVE;
     [unroll]
     for (uint i1 = 0; i1 < SUMS; i1++)
     {
@@ -111,8 +132,35 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             red[i1][wave] = v;
         }
     }
+#else
+    [unroll]
+    for (uint b0 = 0; b0 < SUMS; b0 += BATCH)
+    {
+        [unroll]
+        for (uint j0 = 0; j0 < BATCH; j0++)
+        {
+            if (b0 + j0 < SUMS)
+            {
+                stage[j0][gi] = sums[b0 + j0];
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (gi < BATCH * SLOTS)
+        {
+            uint j1 = gi / SLOTS;
+            uint q = gi % SLOTS;
+            if (b0 + j1 < SUMS)
+            {
+                float v = 0;
+                [unroll] for (uint k1 = 0; k1 < THREADS / SLOTS; k1++) v += stage[j1][q + SLOTS * k1];
+                red[b0 + j1][q] = v;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+#endif
     GroupMemoryBarrierWithGroupSync();
-    uint waves = THREADS / lanes;
+    uint waves = SLOTS;
     if (gi < RPG || (gid.x == 0 && gi < RPG + HC))
     {
         float scale[HC];

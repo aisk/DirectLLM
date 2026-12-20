@@ -33,8 +33,9 @@ internal sealed partial class GpuKernels
         KernelId.HcLo => _gpu.GetKernel("hc_lo.hlsl"),
         KernelId.HcMix => _gpu.GetKernel("hc_mix.hlsl"),
         KernelId.HcCombine => _gpu.GetKernel("hc_combine.hlsl"),
-        KernelId.HcPre => _gpu.GetKernel("hc_pre.hlsl", Defines(("WQ8", k.A), ("HC", k.B), ("BPT", k.C),
-            ("RPG", HcPreRowsPerGroup), ("PENDING", k.D))),
+        // E = WAVE (0, 32 or 64)
+        KernelId.HcPre => WaveKernel("hc_pre.hlsl", Defines(("WQ8", k.A), ("HC", k.B), ("BPT", k.C),
+            ("RPG", HcPreRowsPerGroup), ("PENDING", k.D)), k.E),
         KernelId.HcMixFused => _gpu.GetKernel("hc_mixf.hlsl", Defines(("WQ8", k.A), ("HC", k.B), ("TPR", k.C),
             ("PENDING", k.D))),
         KernelId.MoeCombineHc => _gpu.GetKernel("moe_combine.hlsl", Defines(("HC", k.A))),
@@ -164,7 +165,8 @@ internal sealed partial class GpuKernels
         pending?.Check(n, nEmbd, hc);
         int bpt = (width / 32 + 255) / 256;
         using GpuDevice.TimingScope region = Region("hc_pre");
-        _gpu.Dispatch(Kernel(KernelId.HcPre, type == GgmlType.Q8_0 ? 1 : 0, hc, bpt, pending is null ? 0 : 1),
+        _gpu.Dispatch(Kernel(KernelId.HcPre, type == GgmlType.Q8_0 ? 1 : 0, hc, bpt, pending is null ? 0 : 1,
+            (int)WaveReduction),
             (uint)((rows + HcPreRowsPerGroup - 1) / HcPreRowsPerGroup), (uint)n, 1,
             [(uint)nEmbd, (uint)rows, Bits(eps), Bits(1.0f / hc), (uint)(pending?.InjStride ?? 0),
                 (uint)(pending?.InjOffset ?? 0)],
@@ -398,7 +400,7 @@ internal sealed partial class GpuKernels
             {
                 if (grouped)
                 {
-                    _gpu.Dispatch(Kernel(KernelId.AttnGroup, hd, nHead / nKv, 1), (uint)nKv, (uint)chunks,
+                    _gpu.Dispatch(Kernel(KernelId.AttnGroup, hd, nHead / nKv, 1, WaveReductions.AttentionWave(WaveReduction)), (uint)nKv, (uint)chunks,
                         (uint)count,
                         [(uint)nHead, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks, Bits(scale),
                             (uint)selStride, 0u], inputs, [part]);

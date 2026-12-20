@@ -106,6 +106,10 @@ internal sealed record TuningOptions
     /// <summary>Compute units the GEMM tile choice assumes (null = the adapter's, from <see cref="AdapterDefaults"/>).</summary>
     public int? GpuComputeUnits { get; init; }
 
+    /// <summary>How hc_pre, lora and attn_group reduce across a group (<see cref="Gpu.GpuKernels.WaveReduction"/>;
+    /// null = <see cref="WaveReductions.Prior"/> for the device).</summary>
+    public WaveReduction? GpuWave { get; init; }
+
     /// <summary>Int8 prefill GEMMs where the device runs SM 6.4 (<see cref="Gpu.GpuKernels.Int8Gemm"/>); false keeps
     /// the fp32 dequant GEMMs.</summary>
     public bool GemmInt8 { get; init; } = true;

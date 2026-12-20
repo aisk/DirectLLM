@@ -15,6 +15,20 @@ internal static class GpuTestData
         return b;
     }
 
+    /// <summary>Kernels on <paramref name="gpu"/> with the wave reduction <paramref name="wave"/> (0 tree, 32, 64;
+    /// -1 the device's prior). A variant the device cannot run skips the test with the reason.</summary>
+    public static GpuKernels Kernels(GpuDevice gpu, int wave = -1)
+    {
+        var kernels = new GpuKernels(gpu);
+        if (wave >= 0)
+        {
+            var reduction = (WaveReduction)wave;
+            Skip.If(WaveReductions.Unsupported(gpu.Caps, reduction) is not null, WaveReductions.Unsupported(gpu.Caps, reduction));
+            kernels.WaveReduction = reduction;
+        }
+        return kernels;
+    }
+
     /// <summary>The first <paramref name="count"/> floats of <paramref name="b"/>, after the recorded work ran.</summary>
     public static float[] Read(GpuDevice gpu, GpuBuffer b, int count)
     {

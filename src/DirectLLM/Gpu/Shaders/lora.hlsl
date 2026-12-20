@@ -8,17 +8,33 @@
 // row is r / x_div, and with skip != 0 a pair whose Table[r] is 0xFFFFFFFF (computed on the CPU) is left alone.
 // Constants: n_in, n_out, rank (<= MAXR), ldx, ldy (row strides in floats), y_off, scale (float bits), x_div, skip,
 // acc (0: Y = term, 1: Y += term).
+// Reductions of T over the group (WAVE): 0 = through groupshared memory alone, BATCH ranks per pass (256 partials
+// -> 16 -> 1), which assumes nothing about waves (any lane count, any mapping of lanes to SV_GroupIndex: WARP has 4
+// lanes, Intel may compile 8); 32 or 64 = WaveActiveSum with the wave size pinned by [WaveSize(WAVE)] (cs_6_6), then
+// one slot per wave, which assumes a wave is a run of WAVE consecutive SV_GroupIndex values (not guaranteed by HLSL;
+// the GPU tests check each variant the device runs).
 // Bindings: t0 = X fp32, t1 = A fp32, t2 = B fp32, t3 = Ids uint (EXPERT), t4 = Table uint (EXPERT); u0 = Y fp32.
 #include "common.hlsl"
 
 #ifndef EXPERT
 #define EXPERT 0
 #endif
+#ifndef WAVE
+#define WAVE 0
+#endif
+#if WAVE != 0 && WAVE != 32 && WAVE != 64
+#error WAVE must be 0, 32 or 64
+#endif
 
 #define THREADS 256
 #define MAXR 256
-#define MAXWAVES (THREADS / 16)
 #define CHUNK 2048
+#if WAVE > 0
+#define MAXWAVES (THREADS / WAVE)
+#else
+#define BATCH 16
+#define SLOTS (THREADS / BATCH)
+#endif
 
 cbuffer Constants : register(b0)
 {
@@ -41,9 +57,17 @@ ByteAddressBuffer Ids : register(t3);
 ByteAddressBuffer Table : register(t4);
 RWByteAddressBuffer Y : register(u0);
 
+#if WAVE > 0
 groupshared float part[MAXR * MAXWAVES];
+#else
+groupshared float stage[BATCH][THREADS];
+groupshared float part[BATCH][SLOTS];
+#endif
 groupshared float tvec[MAXR];
 
+#if WAVE > 0
+[WaveSize(WAVE)]
+#endif
 [numthreads(THREADS, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 {
@@ -58,10 +82,42 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 #endif
     uint a0 = e * rank * n_in;
     uint b0 = e * n_out * rank;
-    uint lanes = WaveGetLaneCount();
-    uint wave = gi / lanes;
-    uint waves = THREADS / lanes;
     uint x0 = xrow * ldx;
+#if WAVE == 0
+    for (uint j0 = 0; j0 < rank; j0 += BATCH)
+    {
+        for (uint jj = 0; jj < BATCH; jj++)
+        {
+            uint j = j0 + jj;
+            float s = 0;
+            if (active && j < rank)
+            {
+                uint aj = a0 + j * n_in;
+                for (uint i = gi; i < n_in; i += THREADS)
+                {
+                    s += asfloat(A.Load((aj + i) * 4u)) * asfloat(X.Load((x0 + i) * 4u));
+                }
+            }
+            stage[jj][gi] = s;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        // THREADS = BATCH * SLOTS: thread (rank jb, slot q) adds THREADS / SLOTS partials of its rank.
+        uint jb = gi / SLOTS;
+        uint q = gi % SLOTS;
+        float v = 0;
+        [unroll] for (uint k0 = 0; k0 < THREADS / SLOTS; k0++) v += stage[jb][q + SLOTS * k0];
+        part[jb][q] = v;
+        GroupMemoryBarrierWithGroupSync();
+        // part is written again only after the next pass's first barrier, which these threads reach after reading it.
+        if (gi < BATCH && j0 + gi < rank)
+        {
+            float t0 = 0;
+            [unroll] for (uint q1 = 0; q1 < SLOTS; q1++) t0 += part[gi][q1];
+            tvec[j0 + gi] = t0;
+        }
+    }
+#else
+    uint wave = gi / WAVE;
     for (uint j = 0; j < rank; j++)
     {
         float s = 0;
@@ -83,12 +139,13 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     for (uint k = gi; k < rank; k += THREADS)
     {
         float t = 0;
-        for (uint w = 0; w < waves; w++)
+        for (uint w = 0; w < MAXWAVES; w++)
         {
             t += part[k * MAXWAVES + w];
         }
         tvec[k] = t;
     }
+#endif
     GroupMemoryBarrierWithGroupSync();
     if (!active)
     {

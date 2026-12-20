@@ -223,6 +223,11 @@ internal static partial class ModelBuilder
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
             _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
             _gpu.Kernels.Int8Gemm = po.GemmInt8 && device.SupportsInt8Dot;
+            if (po.GpuWave is { } wave)
+            {
+                _gpu.Kernels.WaveReduction = wave; // throws, naming the feature, when the device cannot pin it
+            }
+            log($"GPU: {device.Caps.Describe()}; wave reductions {_gpu.Kernels.WaveReduction}");
             _gpu.Kernels.KvSimulation = po.KvSimulation;
             _hog = null; // owned by the backend now
             if (options.Lora is { } lora)

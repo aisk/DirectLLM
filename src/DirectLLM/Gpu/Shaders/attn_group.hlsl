@@ -9,8 +9,10 @@
 //  1. scores: thread (head pair, cell lane, part) dots 2 heads with cells lane + 8k over the 8-dim blocks
 //     part + 8j of the head dim, holding those query dims in registers; each fp16 K value is converted once for
 //     two heads. The 8 parts' sums meet in groupshared memory;
-//  2. thread (head, cell) adds them up; then takes its head's tile maximum (WaveActiveMax when a wave is one head's
-//     32 cells, else through groupshared memory), updates the running max and writes p = exp(s - m) and the rescale
+//  2. thread (head, cell) adds them up; then takes its head's tile maximum (WAVE = 32: WaveActiveMax, the wave size
+//     pinned by [WaveSize(32)] (cs_6_6) and a wave assumed to be the run of 32 consecutive SV_GroupIndex values that
+//     is one head's cells, which HLSL does not guarantee and the GPU tests check; WAVE = 0: through groupshared
+//     memory, which assumes nothing about waves), updates the running max and writes p = exp(s - m) and the rescale
 //     factor, a float4 per 4 heads; the V rows replace the K rows (their loads were issued during the previous
 //     tile's P.V);
 //  3. P.V: thread (head quad, dim pair, cell split) accumulates 2 dims of 4 heads over every CS-th cell of the tile
@@ -20,7 +22,7 @@
 // head and cell), against 0.8 for attn.hlsl SPARSE.
 // The cell splits (CS = 256 / HD) are added at the end; o and l rescale alike, so the order does not matter.
 // Keys past the chunk end repeat the last key and get p = 0.
-// Define HD (128 or 256), G (query heads per KV head: 4 or 8), SPARSE (0 or 1).
+// Define HD (128 or 256), G (query heads per KV head: 4 or 8), SPARSE (0 or 1), WAVE (0 or 32).
 // Constants: n_head, kv_dim, q_dim, chunk_len (a multiple of 32), n_chunks, scale (float bits), sel_stride (SPARSE),
 // pos0 (dense). Grid: (n_kv, n_chunks, n_tokens). Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache fp16
 // [slots][kv_dim], t2 = V cache fp16, t3 = SEL uint [n][sel_stride], t4 = CNT uint [n] (SPARSE),
@@ -43,6 +45,12 @@
 #define NEG_BIG (-1e30)
 #ifndef SPARSE
 #define SPARSE 0
+#endif
+#ifndef WAVE
+#define WAVE 0
+#endif
+#if WAVE != 0 && WAVE != TC
+#error WAVE must be 0 or 32
 #endif
 
 cbuffer Constants : register(b0)
@@ -121,6 +129,9 @@ float4 lo4(uint2 v)
     return float4(half_lo(v.x), half_hi(v.x), half_lo(v.y), half_hi(v.y));
 }
 
+#if WAVE > 0
+[WaveSize(WAVE)]
+#endif
 [numthreads(THREADS, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 {
@@ -135,7 +146,6 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     uint start = c * chunk_len;
     uint end = min(start + chunk_len, len);
     float scale = asfloat(scale_bits);
-    uint lanes = WaveGetLaneCount();
 
     // Score role: head pair hp, cell lane cl (cells cl + 8k), part (8-dim blocks part + 8j).
     uint hp = gi / 64u;
@@ -197,17 +207,14 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
         bool valid = j0 + si < end;
         s = valid ? s * scale : NEG_BIG;
         float tmax = NEG_BIG;
-        if (lanes == TC)
-        {
-            // A wave holds exactly one head's cells.
-            tmax = WaveActiveMax(s);
-        }
-        else
-        {
-            ss[sh][si] = s;
-            GroupMemoryBarrierWithGroupSync();
-            [unroll] for (uint i1 = 0; i1 < TC; i1++) tmax = max(tmax, ss[sh][i1]);
-        }
+#if WAVE == TC
+        // A wave holds exactly one head's cells.
+        tmax = WaveActiveMax(s);
+#else
+        ss[sh][si] = s;
+        GroupMemoryBarrierWithGroupSync();
+        [unroll] for (uint i1 = 0; i1 < TC; i1++) tmax = max(tmax, ss[sh][i1]);
+#endif
         float new_m = max(m, tmax);
         float p = valid ? exp(s - new_m) : 0.0;
         float f = exp(m - new_m);

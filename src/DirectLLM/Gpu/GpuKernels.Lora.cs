@@ -16,7 +16,7 @@ internal sealed partial class GpuKernels
         x.Require(((ulong)(rows - 1) * (ulong)ldx + (ulong)pair.NIn) * 4, "lora X");
         y.Require(((ulong)(rows - 1) * (ulong)ldy + (ulong)yOff + (ulong)pair.NOut) * 4, "lora Y");
         using GpuDevice.TimingScope region = Region("lora");
-        _gpu.Dispatch(Kernel(KernelId.Lora, 0), (uint)((pair.NOut + LoraChunk - 1) / LoraChunk), (uint)rows, 1,
+        _gpu.Dispatch(Kernel(KernelId.Lora, 0, (int)WaveReduction), (uint)((pair.NOut + LoraChunk - 1) / LoraChunk), (uint)rows, 1,
             [(uint)pair.NIn, (uint)pair.NOut, (uint)pair.Rank, (uint)ldx, (uint)ldy, (uint)yOff,
                 BitConverter.SingleToUInt32Bits(pair.Scale), 1u, 0u, accumulate ? 1u : 0u],
             [x, pair.A, pair.B, pair.A, pair.A], [y]);
@@ -40,7 +40,7 @@ internal sealed partial class GpuKernels
         ids.Require((ulong)pairs * 4, "lora expert ids");
         table?.Require((ulong)pairs * 4, "lora expert slots");
         using GpuDevice.TimingScope region = Region("lora_experts");
-        _gpu.Dispatch(Kernel(KernelId.Lora, 1), (uint)((pair.NOut + LoraChunk - 1) / LoraChunk), (uint)pairs, 1,
+        _gpu.Dispatch(Kernel(KernelId.Lora, 1, (int)WaveReduction), (uint)((pair.NOut + LoraChunk - 1) / LoraChunk), (uint)pairs, 1,
             [(uint)pair.NIn, (uint)pair.NOut, (uint)pair.Rank, (uint)pair.NIn, (uint)ldy, (uint)yOff,
                 BitConverter.SingleToUInt32Bits(pair.Scale), (uint)xDiv, table is null ? 0u : 1u, accumulate ? 1u : 0u],
             [x, pair.A, pair.B, ids, table ?? ids], [y]);

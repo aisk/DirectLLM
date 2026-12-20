@@ -72,6 +72,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { GpuLayersPerSubmit = Auto(v) ? null : Int(v, 1) } },
         new("gpu-compute-units", "auto / N", "auto", $"compute units (AMD CUs, NVIDIA SMs, Intel Xe cores) the GEMM tile choice assumes; auto: {PerAdapter(AdapterDefaults.Fallback.ComputeUnits)}")
             { Apply = (t, v) => t with { GpuComputeUnits = Auto(v) ? null : Int(v, 1) } },
+        new("gpu-wave", "auto / tree / 32 / 64", "auto", "how hc_pre, lora and attn_group reduce across a thread group: tree = groupshared memory only (any wave size; WARP, devices below shader model 6.6), 32 or 64 = wave intrinsics with the wave size pinned by [WaveSize] (attn_group takes its groupshared path at 64); auto: 32 where the device can pin it, else 64, else tree. A size the device cannot pin is an error")
+            { Apply = (t, v) => t with { GpuWave = WaveReductions.Parse(v) } },
         new("gemm-int8", "on / off", "on", "prefill GEMMs of Q4_0, Q8_0, Q4_K, Q5_K, Q6_K and IQ4_NL weights over activations quantized to int8 as llama.cpp's CPU path does (Q8_0, Q8_K for the K-quants), with packed int8 dot products (where the GPU runs shader model 6.4); off: the fp32 dequant GEMMs")
             { Apply = (t, v) => t with { GemmInt8 = Bool(v) }, IsFlag = true },
         new("profile", "off / cpu / all", "off", "dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU)")

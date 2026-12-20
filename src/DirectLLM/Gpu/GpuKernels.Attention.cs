@@ -267,7 +267,7 @@ internal sealed partial class GpuKernels
         using GpuDevice.TimingScope region = Region("attention");
         if (grouped)
         {
-            _gpu.Dispatch(Kernel(KernelId.AttnGroup, hd, nHead / nKv, 0), (uint)nKv, (uint)chunks, (uint)n,
+            _gpu.Dispatch(Kernel(KernelId.AttnGroup, hd, nHead / nKv, 0, WaveReductions.AttentionWave(WaveReduction)), (uint)nKv, (uint)chunks, (uint)n,
                 [(uint)nHead, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
                     BitConverter.SingleToUInt32Bits(scale), 0u, (uint)pos0],
                 [q, kCache, vCache], [part]);

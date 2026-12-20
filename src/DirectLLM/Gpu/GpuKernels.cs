@@ -22,6 +22,37 @@ internal sealed partial class GpuKernels
     {
         _gpu = gpu;
         Int8Gemm = gpu.SupportsInt8Dot;
+        _waveReduction = WaveReductions.Prior(gpu.Caps);
+    }
+
+    private WaveReduction _waveReduction;
+
+    /// <summary>How hc_pre, lora and attn_group reduce across a group (<see cref="WaveReduction"/>); defaults to
+    /// <see cref="WaveReductions.Prior"/> for the device. Setting a variant the device cannot run throws
+    /// <see cref="NotSupportedException"/>. Debug key gpu-wave.</summary>
+    public WaveReduction WaveReduction
+    {
+        get => _waveReduction;
+        set
+        {
+            if (WaveReductions.Unsupported(_gpu.Caps, value) is { } reason)
+            {
+                throw new NotSupportedException(reason);
+            }
+            _waveReduction = value;
+        }
+    }
+
+    /// <summary><paramref name="file"/> compiled for the wave size <paramref name="wave"/> (0: unpinned, the
+    /// file's groupshared variant; else WAVE = wave with <c>[WaveSize]</c> under <see cref="WaveReductions.Profile"/>).</summary>
+    private ComputeKernel WaveKernel(string file, Dictionary<string, string> defines, int wave)
+    {
+        if (wave == 0)
+        {
+            return _gpu.GetKernel(file, defines);
+        }
+        defines["WAVE"] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return _gpu.GetKernel(file, defines, profile: WaveReductions.Profile);
     }
 
     public GpuDevice Device => _gpu;
@@ -88,7 +119,8 @@ internal sealed partial class GpuKernels
         KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", QkNormRopeDefines(k.A, k.B)),
         KernelId.Attn => _gpu.GetKernel("attn.hlsl", k.B != 0 ? Defines(("HD", k.A), ("SPARSE", 1)) : Defines(("HD", k.A))),
         KernelId.AttnCombine => _gpu.GetKernel("attn_combine.hlsl", Defines(("HD", k.A))),
-        KernelId.AttnGroup => _gpu.GetKernel("attn_group.hlsl", Defines(("HD", k.A), ("G", k.B), ("SPARSE", k.C))),
+        // D = WAVE (0 or 32)
+        KernelId.AttnGroup => WaveKernel("attn_group.hlsl", Defines(("HD", k.A), ("G", k.B), ("SPARSE", k.C)), k.D),
         KernelId.SiluMul => _gpu.GetKernel("silu_mul.hlsl"),
         KernelId.MoeTopK => _gpu.GetKernel("moe_topk.hlsl"),
         KernelId.MatVecExpert => _gpu.GetKernel("matvec_expert.hlsl", Defines(("WTYPE", k.A), ("TPR", k.B),
@@ -100,7 +132,8 @@ internal sealed partial class GpuKernels
         KernelId.MoeMap => _gpu.GetKernel("moe_map.hlsl"),
         KernelId.AttnMask => _gpu.GetKernel("attn_mask.hlsl"),
         KernelId.Zero => _gpu.GetKernel("zero.hlsl"),
-        KernelId.Lora => _gpu.GetKernel("lora.hlsl", Defines(("EXPERT", k.A))),
+        // B = WAVE (0, 32 or 64)
+        KernelId.Lora => WaveKernel("lora.hlsl", Defines(("EXPERT", k.A)), k.B),
         _ => BuildQwen35(k),
     };
 

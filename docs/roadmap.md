@@ -69,6 +69,7 @@ Design: [`design-memory.md`](design-memory.md).
 
 Decisions and evidence: [`decisions.md`](decisions.md#matrix-units-directml-metacommands-until-linalg-ships). The engine is tuned on one RDNA2 card, which has no matrix unit.
 
+- **Kernel paths selected by measurement**, for GPUs the engine is not tuned on. Done: device capabilities (`DeviceCaps`), wave-safe reductions (`gpu-wave`), the WARP test lane, adaptive calibration loops that store slow rates as measured, engine and DirectML versions in the calibration key. Next: the selector mechanism (candidates per decision, known-answer checks against the CPU, a time budget, a per-selector cache), then int8 or fp32 GEMM, compute units from the lane counts, DirectML attention, wave size per kernel family, matvec shapes and GEMM profiles as candidates; UMA planning and the GPU upload heap.
 - **Measurements on RDNA3/RDNA4, NVIDIA RTX and Intel Arc**, then a go or no-go for DirectML prefill GEMM (F16 first; 4-bit only with a single weight copy).
 - **`GpuBench dmlreport`**: real-model shapes for Qwen3, Qwen3.5 and Qwen4, accuracy columns, a report per adapter and driver; a metacommand inventory in `dmlinfo` and a metacommands-off A/B; the small operators (MVN2, Swish, `TOP_K1`, depthwise convolution) once per vendor.
 - **An exact Q4_K graph** in `DmlLinear` from two GEMMs (benchmark only).
