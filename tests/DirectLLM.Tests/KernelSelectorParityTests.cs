@@ -93,8 +93,9 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
         var rng = new Random(77);
         int[] tokens = Enumerable.Range(0, 300).Select(_ => rng.Next(256)).ToArray();
         // The int8 GEMMs round the activations, so the reference is kernel=default on the path the candidate takes
-        // (int8 is the default wherever it runs): an int8 GEMM selector's candidates run with gemm-int8 on (fp32 then
-        // comes from the selector alone), every other selector's with both on the fp32 path.
+        // (int8 is the default wherever it runs): an int8 GEMM selector's candidate is forced on every int8 GEMM
+        // selector with gemm-int8 on (fp32 then comes from the selectors alone; the quant mix has matrices of each
+        // class, so one class left on int8 would round), every other selector's runs with both on the fp32 path.
         bool gemmSelector = Int8GemmSelector.All.Any(s => s.Id == selector);
         bool int8 = candidate == Int8GemmSelector.Int8;
         // A model whose forward pass takes the selector's kernels (the quant mix has F16, F32 and Q4_0 matrices).
@@ -126,7 +127,10 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
             return [.. logits];
         }
         float[] reference = Run(new TuningOptions { KernelDefaults = true }, int8);
-        float[] forced = Run(new TuningOptions { Kernels = [new KernelForce(selector, candidate)] }, gemmSelector);
+        KernelForce[] forces = gemmSelector
+            ? [.. Int8GemmSelector.All.Select(g => new KernelForce(g.Id, candidate))]
+            : [new KernelForce(selector, candidate)];
+        float[] forced = Run(new TuningOptions { Kernels = forces }, gemmSelector);
         double err = QuantRandom.RmsRelError(forced, reference);
         output.WriteLine($"{selector}:{candidate} vs kernel=default: rms rel err {err:E2}");
         Assert.True(err < bound, $"rms rel err {err}");
