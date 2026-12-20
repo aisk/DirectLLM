@@ -43,6 +43,22 @@ public class EngineGateTests
     }
 
     [Fact]
+    public async Task BackgroundLeasesDoNotCountAsTheEnginesLastWork()
+    {
+        var gate = new EngineGate();
+        long before = gate.LastRelease;
+        EngineGate.Lease background = await gate.EnterAsync();
+        background.Background = true;
+        background.Dispose();
+        Assert.Equal(before, gate.LastRelease);
+        long start = Environment.TickCount64;
+        using (gate.Enter())
+        {
+        }
+        Assert.InRange(gate.LastRelease, start, Environment.TickCount64);
+    }
+
+    [Fact]
     public void GateServesWaitersInArrivalOrder() => WorkerThreads.Run(() =>
     {
         var gate = new EngineGate();

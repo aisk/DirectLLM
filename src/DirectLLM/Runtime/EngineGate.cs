@@ -31,6 +31,12 @@ internal sealed class EngineGate
         }
     }
 
+    private long _lastRelease = long.MinValue / 2;
+
+    /// <summary><see cref="Environment.TickCount64"/> when a lease was last released, background leases
+    /// (<see cref="Lease.Background"/>) not counted: when the engine's last work ended.</summary>
+    public long LastRelease => Volatile.Read(ref _lastRelease);
+
     /// <summary>Whether the gate is held (by anyone).</summary>
     public bool IsHeld
     {
@@ -131,6 +137,10 @@ internal sealed class EngineGate
             {
                 return; // released twice
             }
+            if (!lease.Background)
+            {
+                Volatile.Write(ref _lastRelease, Environment.TickCount64);
+            }
             if (_queue.First is { } next)
             {
                 _queue.RemoveFirst();
@@ -150,6 +160,10 @@ internal sealed class EngineGate
         private readonly EngineGate _gate;
 
         internal Lease(EngineGate gate) => _gate = gate;
+
+        /// <summary>Work that yields to everything else (the hot-expert preload): its release does not count as the
+        /// engine's last work (<see cref="LastRelease"/>).</summary>
+        public bool Background { get; set; }
 
         /// <summary>Runs <paramref name="work"/> with this lease current, so the gate taken inside it (e.g. by
         /// <see cref="Session"/> methods) is this lease (reentrant) instead of a new wait.</summary>

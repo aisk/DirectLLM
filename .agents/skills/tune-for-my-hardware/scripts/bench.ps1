@@ -199,7 +199,14 @@ if ($Mode -eq 'chat') {
 if ($CommonArgs -match '(^|\s)--speculative(?!-)') { throw 'Set speculation with -Speculative or per arm (-AArgs / -BArgs), not in -CommonArgs.' }
 foreach ($arm in $arms) {
     $spec = if ($arm.Args -match '(^|\s)--speculative(?!-)') { '' } else { "--speculative $Speculative" }
-    $arm | Add-Member Arguments ((@($modeArgs, $CommonArgs, $spec, $arm.Args) | Where-Object { $_ }) -join ' ')
+    # `run` preloads the experts an earlier run left in the expert cache's list: every run would then depend on the
+    # one before it. Off, where the arm's dllm has the switch (ctxbench, a measurement command, is off by default).
+    $hot = ''
+    if ($Mode -eq 'chat' -and "$CommonArgs $($arm.Args)" -notmatch '--hot-experts' -and
+        ((& $arm.Exe run --help 2>&1 | Out-String) -match '--hot-experts')) {
+        $hot = '--hot-experts off'
+    }
+    $arm | Add-Member Arguments ((@($modeArgs, $CommonArgs, $spec, $hot, $arm.Args) | Where-Object { $_ }) -join ' ')
 }
 
 # --- Preconditions --------------------------------------------------------------

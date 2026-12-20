@@ -377,7 +377,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         }
         int recorded = 0;
         Func<int, int, bool>? waitFor = _preloading is null ? null : _waitForUpload;
-        while (Uploader.TryTakeCompleted(wait, out int layer, out int expert, out GpuBufferRange staging, waitFor))
+        while (TryTakeUpload(wait, waitFor, out int layer, out int expert, out GpuBufferRange staging))
         {
             bool preload = TakePreloading(layer, expert);
             ExpertSlotLru lru = Cache.LruFor(layer, out _, out int keyBase);
@@ -426,6 +426,37 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         return recorded;
     }
 
+    /// <summary><see cref="ExpertUploader.TryTakeCompleted"/>; when it rethrows a failed copy, the preload's marks
+    /// of uploads no longer in flight are cleared first, so the preload does not wait for them.</summary>
+    private bool TryTakeUpload(bool wait, Func<int, int, bool>? waitFor, out int layer, out int expert,
+        out GpuBufferRange staging)
+    {
+        try
+        {
+            return Uploader!.TryTakeCompleted(wait, out layer, out expert, out staging, waitFor);
+        }
+        catch when (_preloadInFlight > 0)
+        {
+            ResyncPreloading();
+            throw;
+        }
+    }
+
+    /// <summary>Clears the preload marks of experts whose background upload is no longer in flight.</summary>
+    private void ResyncPreloading()
+    {
+        int nExp = Gpu.Config.ExpertCount;
+        _preloadInFlight = 0;
+        for (int key = 0; key < _preloading!.Length; key++)
+        {
+            if (_preloading[key] && !Uploader!.AsyncPending(key / nExp, key % nExp))
+            {
+                _preloading[key] = false;
+            }
+            _preloadInFlight += _preloading[key] ? 1 : 0;
+        }
+    }
+
     /// <summary>Takes a free slot for (layer, expert) at the LRU end (<see cref="ExpertSlotLru.AllocateCold"/>) and
     /// maps it. Returns the global slot, or -1 when the layer's LRU has no free slot.</summary>
     private int AllocateColdSlot(int layer, int expert)
@@ -451,8 +482,10 @@ internal sealed unsafe class GpuMoeShared : IDisposable
     private MmapExpertWeights[] _preloadSources = [];
 
     /// <summary>Whether the cache serves decode (Cache mode), so the experts it holds are worth keeping across loads
-    /// (<see cref="HotExperts"/>, <see cref="PreloadStep"/>).</summary>
-    public bool KeepsHotExperts => Options.Mode == ExpertMode.Cache && Cache is not null && Uploader is not null;
+    /// (<see cref="HotExperts"/>, <see cref="PreloadStep"/>). Not with the host expert arena: the preload reads the
+    /// mmap, which would fill the page cache past the RAM the arena was sized for.</summary>
+    public bool KeepsHotExperts => Options.Mode == ExpertMode.Cache && Cache is not null && Uploader is not null &&
+                                   Store is null;
 
     /// <summary>Experts the hot-expert preload has put into the cache, and their bytes.</summary>
     public int PreloadedExperts { get; private set; }
@@ -533,12 +566,6 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         {
             Gpu.Submit("expert preload");
         }
-        if (uploader.AsyncInFlight == 0 && _preloadInFlight != 0)
-        {
-            // A failed copy was taken without being entered: nothing of the preload is in flight any more.
-            Array.Clear(_preloading);
-            _preloadInFlight = 0;
-        }
         if (!uploader.WaitForAsyncStaging())
         {
             Gpu.Submit("expert preload");
@@ -592,6 +619,11 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         {
             (int layer, int expert) = experts[i];
             if (layer >= sources.Length || expert >= sources[layer].ExpertCount)
+            {
+                continue;
+            }
+            // Cached already: PreloadStep skips it. (Read outside the gate: a stale answer only costs a prefetch.)
+            if (Cache!.LruFor(layer, out _, out int keyBase).Find(keyBase + expert) >= 0)
             {
                 continue;
             }

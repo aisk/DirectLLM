@@ -99,7 +99,7 @@ internal static class DevCommand
         {
             var reference = new LlamaLogitsFile(r.GetValue(file)!);
             using Engine engine = Engine.Load(r.GetValue(CliOptions.Model)!,
-                CliOptions.ToEngineOptions(r, contextSize: Math.Max(reference.NCtx, 16)) with { Log = Console.Error.WriteLine });
+                CliOptions.ToEngineOptions(r, contextSize: Math.Max(reference.NCtx, 16), measurement: true) with { Log = Console.Error.WriteLine });
             Console.Error.WriteLine(engine.DeviceSummary);
             var sw = Stopwatch.StartNew();
             ParityReport report = LogitsParity.Compare(engine, reference, r.GetValue(chunks), r.GetValue(save));

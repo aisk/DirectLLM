@@ -50,7 +50,7 @@ internal static class CtxBenchCommand
             {
                 ctx = ContextSize.Tokens(fill[^1] + (fill.Length + 1) * (nDecode + 8));
             }
-            using Engine engine = CommandSupport.LoadEngineQuietly(r, ctx);
+            using Engine engine = CommandSupport.LoadEngineQuietly(r, ctx, measurement: true);
             string corpus = ReadText(r.GetValue(text)!);
             List<int> all = engine.Tokenizer.Encode(corpus, false);
             Console.Error.WriteLine($"text: {corpus.Length} chars, {all.Count} tokens");

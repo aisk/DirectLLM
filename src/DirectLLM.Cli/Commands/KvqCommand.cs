@@ -55,7 +55,7 @@ internal static class KvqCommand
                 // run-to-run noise the variants are compared against.
                 string variant = runs[run];
                 bool isReference = run == 0;
-                EngineOptions options = CliOptions.ToEngineOptions(r, ContextSize.Tokens(longest + 64));
+                EngineOptions options = CliOptions.ToEngineOptions(r, ContextSize.Tokens(longest + 64), measurement: true);
                 options = options with
                 {
                     // A stored prefix of another variant must not be restored: the prefix cache is off.

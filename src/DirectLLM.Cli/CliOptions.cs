@@ -106,7 +106,7 @@ internal static class CliOptions
     /// <summary>The load options of every command that loads a model (besides the model, context and threads).</summary>
     public static readonly Option<string?> PrefixCacheDisk = new("--prefix-cache-disk") { Description = "Disk for long prompt prefixes (an agent's system prompt and tools, conversations returned to), kept across restarts: auto (min(16G, 10% of the free space), off on a hard disk), off, or a size such as 16G" };
     public static readonly Option<string?> PrefixCacheDir = new("--prefix-cache-dir") { Description = "The disk prefix cache's folder (default: DIRECTLLM_PREFIX_CACHE_DIR, else %LOCALAPPDATA%\\DirectLLM\\prefix-cache); put it on your fastest drive" };
-    public static readonly Option<string?> HotExperts = new("--hot-experts") { Description = "on (default) or off: after a load, upload the experts a MoE model's VRAM cache held last time while the engine is idle, so the first reply decodes at the warm speed (the lists are kept in %LOCALAPPDATA%\\DirectLLM\\hot-experts)" };
+    public static readonly Option<string?> HotExperts = new("--hot-experts") { Description = "on or off (default: on for run and serve, off for the dev measurement commands): after a load, upload the experts a MoE model's VRAM cache held last time while the engine is idle, so the first reply decodes at the warm speed (the lists are kept in %LOCALAPPDATA%\\DirectLLM\\hot-experts)" };
     public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, PrefixCacheDisk, PrefixCacheDir, HotExperts, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
@@ -190,8 +190,10 @@ internal static class CliOptions
     public static TuningOptions ToTuning(ParseResult r) => Tuning(r.GetValue(Debug) ?? []);
 
     /// <summary>The flags as <see cref="LoadSettings"/>; <paramref name="contextSize"/> overrides --context (parity
-    /// sizes the context from the reference file).</summary>
-    public static LoadSettings ToLoadSettings(ParseResult r, ContextSize? contextSize = null) => new()
+    /// sizes the context from the reference file). <paramref name="measurement"/>: a dev measurement command, whose
+    /// numbers must not depend on what an earlier run left behind, so the hot-expert preload is off unless
+    /// --hot-experts on asks for it.</summary>
+    public static LoadSettings ToLoadSettings(ParseResult r, ContextSize? contextSize = null, bool measurement = false) => new()
     {
         Context = (contextSize ?? ContextOf(r)).ToString(),
         Threads = r.GetValue(Threads),
@@ -201,7 +203,7 @@ internal static class CliOptions
         PrefixCache = r.GetValue(PrefixCache),
         PrefixCacheDisk = r.GetValue(PrefixCacheDisk),
         PrefixCacheDir = r.GetValue(PrefixCacheDir),
-        HotExperts = r.GetValue(HotExperts) is { } hot ? LoadSettings.ParseSwitch(hot) : null,
+        HotExperts = r.GetValue(HotExperts) is { } hot ? LoadSettings.ParseSwitch(hot) : measurement ? false : null,
         Debug = DebugEntries(r.GetValue(Debug) ?? []),
         Speculative = r.GetValue(Speculative).ToString(),
         SpeculativeDepth = r.GetValue(SpeculativeDepth),
@@ -222,8 +224,8 @@ internal static class CliOptions
         r.CommandResult.Command.Options.Contains(ServeCtx) ? r.GetValue(ServeCtx) : r.GetValue(Ctx);
 
     /// <summary>The engine options of a command; <paramref name="contextSize"/> overrides --context.</summary>
-    public static EngineOptions ToEngineOptions(ParseResult r, ContextSize? contextSize = null) =>
-        ToLoadSettings(r, contextSize).ToEngineOptions();
+    public static EngineOptions ToEngineOptions(ParseResult r, ContextSize? contextSize = null, bool measurement = false) =>
+        ToLoadSettings(r, contextSize, measurement).ToEngineOptions();
 
     /// <summary>--image-min-tokens and --image-max-tokens over the defaults.</summary>
     public static Vision.ImageTokenLimits ImageTokens(ParseResult r) => ToLoadSettings(r).ImageTokens();

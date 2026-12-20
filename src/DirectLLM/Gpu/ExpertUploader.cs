@@ -109,9 +109,6 @@ internal sealed unsafe class ExpertUploader : IDisposable
         return false;
     }
 
-    /// <summary>Background uploads started and not yet taken (<see cref="TryTakeCompleted"/>).</summary>
-    public int AsyncInFlight => _asyncCopy.Count(t => t is not null);
-
     /// <summary>Whether a background upload of (layer, expert) is in flight.</summary>
     public bool AsyncPending(int layer, int expert)
     {

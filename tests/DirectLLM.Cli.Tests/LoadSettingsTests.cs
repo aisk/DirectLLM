@@ -109,6 +109,12 @@ public class LoadSettingsTests
         Assert.False(app.ToEngineOptions().PreloadHotExperts);
         Assert.Contains("\"hotExperts\":false", JsonSerializer.Serialize(app));
         Assert.Throws<ArgumentException>(() => LoadSettings.ParseSwitch("yes"));
+        // The dev measurement commands are off unless asked: their numbers must not depend on an earlier run's list.
+        var ctxbench = Program.BuildRoot().Parse("dev ctxbench -m model.gguf --text docs --hot-experts on");
+        Assert.Empty(ctxbench.Errors);
+        Assert.True(CliOptions.ToEngineOptions(ctxbench, measurement: true).PreloadHotExperts);
+        Assert.False(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("dev ctxbench -m model.gguf --text docs"), measurement: true).PreloadHotExperts);
+        Assert.True(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("run -m model.gguf -p hi")).PreloadHotExperts);
     }
 
     [Fact]

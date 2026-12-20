@@ -36,7 +36,7 @@ internal static class PrefixSwapCommand
             {
                 ctx = ContextSize.Tokens(lengths[^1] + 64);
             }
-            using Engine engine = CommandSupport.LoadEngineQuietly(r, ctx);
+            using Engine engine = CommandSupport.LoadEngineQuietly(r, ctx, measurement: true);
             using Session session = engine.CreateSession();
             Console.WriteLine($"model: {engine.Config.Name}, {engine.DeviceSummary}");
             Console.WriteLine("| Tokens | State | Park s | Park GB/s | Restore s | Restore GB/s | Prefill s | Prefill tok/s | (Park + restore) / prefill | Logits |");
