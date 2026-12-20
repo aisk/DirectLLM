@@ -1239,4 +1239,26 @@ public class MemoryGovernorTests
         }
         Assert.False(m.Pending?.Again);
     }
+
+    [Fact]
+    public void PagesTheCheckAfterLoadDropsAreNotOwed()
+    {
+        var (g, probe, cache, clock, _) = Create(pages: 4);
+        cache.Misses = false;
+        cache.Slow.UnionWith([3]);
+        probe.Next = Idle with { KmtDemoted = GiB };
+        Assert.Equal(GiB, g.Verify("after load"));
+        cache.Slow.Clear();
+        probe.Next = Released;
+        for (int i = 0; i < 60; i++)
+        {
+            clock.Advance(1);
+            g.OnIdle();
+        }
+        Assert.Equal(0, cache.GrowCalls);
+        cache.Misses = true; // a request misses: the cache grows as before
+        clock.Advance(1);
+        g.OnIdle();
+        Assert.Equal(4, cache.LiveUnits);
+    }
 }

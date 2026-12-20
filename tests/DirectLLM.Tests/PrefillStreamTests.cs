@@ -255,6 +255,58 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
         Assert.DoesNotContain(_log, l => l.Contains("DirectML") && l.Contains("warning"));
     }
 
+    /// <summary>Shrink level 3 through the governor's items: the prefill stream and the DirectML attention reservation
+    /// released between turns (the CPU layers prefill on the CPU, attention on the own kernel), then restored (both
+    /// run again). Every turn matches the stream-off engine, and the VRAM comes and goes with them.</summary>
+    [SkippableFact]
+    public void ReleasedReservationsRunWithoutThemAndRestoredOnesRunAgain()
+    {
+        using Engine on = Load(PrefillStreamMode.On, context: 2048, dml: DmlAttentionMode.On, dmlMinKeys: 64, batch: 128);
+        Skip.If(on.Placement?.DmlAttention == false, on.Placement?.DmlAttentionText);
+        using Engine off = Load(PrefillStreamMode.Off, context: 2048, batch: 128);
+        GpuLayerStream stream = Stream(on) ?? throw new Xunit.Sdk.XunitException("no stream");
+        GpuKernels kernels = on.Model.Owned.OfType<GpuBackend>().Single().Kernels;
+        Runtime.Memory.IElasticMemory[] reservations = on.Model.Memory!.Items.Where(i => i.Optional).ToArray();
+        Assert.Equal(["DirectML attention", "prefill stream"], reservations.Select(i => i.Name).Order());
+        List<int> prompt = Prompt(on, 20);
+        int third = prompt.Count / 3;
+        using Session a = on.CreateSession(), b = off.CreateSession();
+
+        Compare(a.Sync(prompt[..third], out _), b.Sync(prompt[..third], out _), "held");
+        long streamed = stream.LayersStreamed;
+        ulong vram;
+        using (on.Gate.Enter())
+        {
+            vram = on.Model.Owned.OfType<GpuBackend>().Single().Device.AllocatedBytes(GpuBufferKind.Device);
+            foreach (Runtime.Memory.IElasticMemory r in reservations)
+            {
+                Assert.True(r.Shrink(r.Bytes, "test") > 0, r.Name);
+                Assert.Equal(0, r.LiveUnits);
+            }
+            Assert.Null(kernels.DmlAttention);
+            Assert.True(stream.Released);
+        }
+        Compare(a.Sync(prompt[..(2 * third)], out _), b.Sync(prompt[..(2 * third)], out _), "released");
+        Assert.Equal(streamed, stream.LayersStreamed);
+        using (on.Gate.Enter())
+        {
+            ulong released = on.Model.Owned.OfType<GpuBackend>().Single().Device.AllocatedBytes(GpuBufferKind.Device);
+            output.WriteLine($"device buffers {vram >> 20} MiB held, {released >> 20} MiB released");
+            Assert.True(released < vram);
+            foreach (Runtime.Memory.IElasticMemory r in reservations)
+            {
+                Runtime.Memory.ElasticGrow g = r.Grow();
+                Assert.True(g.Bytes > 0, $"{r.Name}: {g.Failure}");
+            }
+        }
+        DmlAttention dml = kernels.DmlAttention!;
+        long passes = dml.Passes;
+        Compare(a.Sync(prompt, out _), b.Sync(prompt, out _), "restored");
+        Assert.True(stream.LayersStreamed > streamed);
+        Assert.True(dml.Passes > passes);
+        Assert.DoesNotContain(_log, l => l.Contains("DirectML") && l.Contains("warning"));
+    }
+
     /// <summary>A stream that cannot be built drops only the stream, with one warning: the GPU layers stay, the CPU
     /// layers prefill on the CPU, and the logits are the stream-off ones.</summary>
     [SkippableFact]

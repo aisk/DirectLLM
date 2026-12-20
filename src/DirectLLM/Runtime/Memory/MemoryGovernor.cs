@@ -245,11 +245,13 @@ internal sealed class MemoryGovernor : IDisposable
         }
     }
 
-    /// <summary>Probes every item now and releases what is demoted (after load, and when the policy asks).
-    /// Returns the bytes released.</summary>
-    public ulong Verify(string reason) => Verify(reason, _probe.Sample());
+    /// <summary>Probes every item now and releases what is demoted (after load). Returns the bytes released. Pages
+    /// dropped here are not owed (<see cref="GrowState.Owed"/>): after load they show what the plan could not place,
+    /// not memory another program took for a while (on the RX 6800, with another program holding 4.4 GiB, the tenth
+    /// page went to system memory at load and again within a second of each idle grow).</summary>
+    public ulong Verify(string reason) => Verify(reason, _probe.Sample(), owe: false);
 
-    private ulong Verify(string reason, MemorySnapshot s)
+    private ulong Verify(string reason, MemorySnapshot s, bool owe = true)
     {
         _last = s;
         Checks++;
@@ -272,7 +274,7 @@ internal sealed class MemoryGovernor : IDisposable
                 released += c.ReleasedBytes;
                 UnitsReleased += c.Released.Count;
                 BytesReleased += c.ReleasedBytes;
-                Shrunk(item, owed: c.Released.Count);
+                Shrunk(item, owed: owe ? c.Released.Count : 0);
                 Act(MemoryEventKind.Shrink, item, c.ReleasedBytes, $"dropped {item.Name} pages {string.Join(",", c.Released)} ({Gib(c.ReleasedBytes)} in system " +
                     $"memory; {reason}{Others(s)}); {item.LiveUnits}/{item.Units} pages left");
             }
