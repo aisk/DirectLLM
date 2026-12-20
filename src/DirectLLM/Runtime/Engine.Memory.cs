@@ -50,8 +50,18 @@ public sealed partial class Engine
             }
             if (_rebuild?.Pending is { } request && !LiveSessions().Any(x => x.InReply))
             {
-                _log($"memory: idle; acting on the pending layer rebuild ({request.Reason})");
-                ConsiderRebuild(request);
+                if (!request.Again)
+                {
+                    _log($"memory: idle; acting on the pending layer rebuild ({request.Reason})");
+                }
+                try
+                {
+                    ConsiderRebuild(request);
+                }
+                catch (Exception e) when (OnForwardFailed(e))
+                {
+                    // The device is lost: the next request recovers it (EnsureReady), as after a failed forward pass.
+                }
             }
         }
     }
@@ -256,7 +266,7 @@ public sealed partial class Engine
         }
         bool before = r.Pending is not null;
         r.OnSample(s, governor.LiveCachePages, Placement?.GpuLayers ?? 0, Config.LayerCount, governor.OptionalReleases);
-        if (!before && r.Pending is { } request)
+        if (!before && r.Pending is { Again: false } request)
         {
             if (request.More)
             {
@@ -306,21 +316,27 @@ public sealed partial class Engine
         Memory.LayerRebuildMonitor monitor = _rebuild!;
         if (Placement is not { } live || Model.Memory is not { } governor)
         {
-            monitor.Refused(request);
+            monitor.Refused(request, "no GPU placement");
             return;
         }
         Memory.MemorySnapshot s = governor.Sample();
         (PlacementPlan? candidate, ulong usable) = PlanFor(s, 0);
         PlacementPlan? band = request.More ? PlanFor(s, monitor.Policy.RebuildMargin).Plan : null;
-        string? refusal = monitor.Policy.RebuildRefusal(request.More, live.GpuLayers, candidate, band, monitor.Measured, s);
+        // A speed measured before the pressure began (or before the memory came back) is not the model's speed now.
+        double? measured = monitor.MeasuredFor(request);
+        string? refusal = monitor.Policy.RebuildRefusal(request.More, live.GpuLayers, candidate, band, measured, s);
         if (refusal is not null)
         {
-            monitor.Refused(request);
-            _log($"memory: no layer rebuild ({request.Reason}): {refusal}");
+            // Said once per reason while the condition holds; the retries back off.
+            if (monitor.Refused(request, refusal))
+            {
+                _log($"memory: no layer rebuild ({request.Reason}): {refusal}; next check in " +
+                     $"{monitor.Retry(request.More).TotalSeconds:F0} s");
+            }
             return;
         }
         RebuildLayers(request.More, usable, $"{request.Reason}; planned {candidate!.GpuLayers} GPU layers at " +
-            $"{candidate.EstimatedTokensPerSecond:F1} tok/s" + (monitor.Measured is { } m ? $", measured {m:F1}" : ""));
+            $"{candidate.EstimatedTokensPerSecond:F1} tok/s" + (measured is { } m ? $", measured {m:F1}" : ""));
     }
 
     /// <summary>Rebuilds the model with VRAM capped at <paramref name="vramCap"/> (0 = as free), keeping every session:

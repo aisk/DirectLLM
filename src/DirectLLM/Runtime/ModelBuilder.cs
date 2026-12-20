@@ -321,13 +321,15 @@ internal static partial class ModelBuilder
             options.Progress?.Report(LoadStage.Uploading, LoadReporter.LayersEnd, "Uploading the weights");
             device.Flush("load");
             (ulong usage, ulong budget, _) = device.VideoMemory();
-            _governor = new MemoryGovernor(MemoryProbeForTest.Value?.Invoke(device) ?? new WindowsMemoryProbe(device, kmt: po.Kmt), new MemoryPolicy
+            var policy = new MemoryPolicy
             {
                 Enabled = po.MemoryGovernor,
                 Rebuild = po.MemoryRebuild,
                 RamReserve = (ulong)po.RamReserve,
                 PhysicalFreeFloor = Math.Min(report.Hardware.VramMargin, 512UL << 20),
-            }, log);
+            };
+            _governor = new MemoryGovernor(MemoryProbeForTest.Value?.Invoke(device) ?? new WindowsMemoryProbe(device, kmt: po.Kmt),
+                MemoryPolicyForTest.Value?.Invoke(policy) ?? policy, log);
             // When the expert cache lends the KV its VRAM, the two share the plan's KV at the start, its spare and the
             // cache: a KV layer that grows past it takes cache pages back, and the cache grows back only within it.
             // Without a loan the plan holds the full KV free and only the DXGI budget applies.
@@ -447,6 +449,10 @@ internal static partial class ModelBuilder
     /// <summary>Tests: the memory governor of a GPU build reads this probe instead of the machine (in this async
     /// flow), so a test can script demotion.</summary>
     internal static readonly AsyncLocal<Func<GpuDevice, IMemoryProbe>?> MemoryProbeForTest = new();
+
+    /// <summary>Tests: changes the memory policy of a GPU build (in this async flow), e.g. a long
+    /// <see cref="MemoryPolicy.IdleAfter"/> so the idle timer does not act between scripted steps.</summary>
+    internal static readonly AsyncLocal<Func<MemoryPolicy, MemoryPolicy>?> MemoryPolicyForTest = new();
 
     /// <summary>Tests: the prefill stream's construction fails (in this async flow).</summary>
     internal static readonly AsyncLocal<bool> FailStreamForTest = new();

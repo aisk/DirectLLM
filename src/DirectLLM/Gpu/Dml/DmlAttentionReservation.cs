@@ -16,11 +16,18 @@ internal sealed class DmlAttentionReservation(GpuKernels kernels, Func<DmlAttent
 
     public ulong Release()
     {
-        if (_released || kernels.DmlAttention is not { Enabled: true } dml)
+        if (_released || kernels.DmlAttention is not { } dml)
         {
             return 0;
         }
         ulong bytes = dml.AllocatedBytes;
+        if (!dml.Enabled)
+        {
+            // DirectML failed: the own kernel runs anyway, so its temporaries go for good and nothing is restored.
+            kernels.DmlAttention = null;
+            dml.Dispose();
+            return bytes;
+        }
         kernels.DmlAttention = null;
         // Recorded passes keep their operators and buffers until their fence (deferred release).
         dml.Dispose();

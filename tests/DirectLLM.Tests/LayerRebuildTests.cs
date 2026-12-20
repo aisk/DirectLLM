@@ -164,6 +164,8 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
             total = d.DedicatedVideoMemory;
             return new ScriptedProbe(d);
         };
+        // The scripted steps decide when the governor acts, not the idle timer between them.
+        ModelBuilder.MemoryPolicyForTest.Value = p => p with { IdleAfter = TimeSpan.FromHours(1) };
         try
         {
             var log = new List<string>();
@@ -271,6 +273,7 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
         finally
         {
             ModelBuilder.MemoryProbeForTest.Value = null;
+            ModelBuilder.MemoryPolicyForTest.Value = null;
         }
     }
 }

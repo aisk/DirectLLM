@@ -1111,4 +1111,132 @@ public class MemoryGovernorTests
         Assert.Contains("released 4.0 GiB of fake arena", log[^1]);
         Assert.Contains("Windows signals low memory", probe.Next.Describe());
     }
+
+    // ------------------------------------------------------------------ review fixes
+
+    [Fact]
+    public void LevelThreeNeedsTwoSampleIntervalsAndTheElasticSignalAThreshold()
+    {
+        var p = new MemoryPolicy();
+        // A few MiB below the high class with no page left is noise.
+        Assert.Null(p.RebuildSignal(Idle with { KmtDemoted = 16UL << 20, KmtDemotedCritical = 0 }, 0));
+        Assert.NotNull(p.RebuildSignal(Idle with { KmtDemoted = p.DemotedStep, KmtDemotedCritical = 0 }, 0));
+
+        var (g, probe, _, clock, _) = Create(pages: 2);
+        var dml = new FakeReservation(256UL << 20);
+        g.Register(new ReservationMemory("DirectML attention", dml));
+        probe.Next = Critical;
+        // Signals force three samples within a second: not yet.
+        for (int i = 0; i < 4; i++)
+        {
+            clock.Advance(0.3);
+            probe.Signal = true;
+            g.OnStepBoundary();
+        }
+        Assert.True(dml.Held);
+        clock.Advance(1.5); // two intervals since the first demoted sample
+        g.OnStepBoundary();
+        Assert.False(dml.Held);
+    }
+
+    [Fact]
+    public void OwedUnitsAreClearedByALoanToTheKvCacheAndNeedPdhWhileIdle()
+    {
+        var (g, probe, cache, clock, _) = Create(pages: 4);
+        cache.Misses = false;
+        cache.Slow.UnionWith([3]);
+        probe.Next = Idle with { KmtDemoted = GiB };
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.Equal(3, cache.LiveUnits);
+        cache.Slow.Clear();
+        // A KV cache takes another page: the pages are lent now, nothing is owed.
+        g.Release(GiB, "a KV cache");
+        probe.Next = Released;
+        for (int i = 0; i < 40; i++)
+        {
+            clock.Advance(1);
+            g.OnStepBoundary();
+        }
+        Assert.Equal(0, cache.GrowCalls);
+
+        // Idle without PDH (no physically free figure): owed pages wait for misses.
+        var (g2, probe2, cache2, clock2, _) = Create(pages: 4);
+        cache2.Misses = false;
+        cache2.Slow.UnionWith([3]);
+        probe2.Next = Idle with { KmtDemoted = GiB };
+        clock2.Advance(3.5);
+        g2.OnIdle();
+        Assert.Equal(3, cache2.LiveUnits);
+        cache2.Slow.Clear();
+        probe2.Next = Released with { AdapterDedicatedUsed = null, VramUsage = 5 * GiB };
+        for (int i = 0; i < 40; i++)
+        {
+            clock2.Advance(1);
+            g2.OnIdle();
+        }
+        Assert.Equal(0, cache2.GrowCalls);
+        // With PDH the same idle engine grows the page back.
+        probe2.Next = Released;
+        for (int i = 0; i < 5; i++)
+        {
+            clock2.Advance(1);
+            g2.OnIdle();
+        }
+        Assert.Equal(4, cache2.LiveUnits);
+    }
+
+    [Fact]
+    public void RebuildRefusalsBackOffAreSaidOnceAndIgnoreAStaleMeasurement()
+    {
+        var clock = new Clock();
+        var policy = new MemoryPolicy { Rebuild = true };
+        var m = new LayerRebuildMonitor(policy, () => clock.Now);
+        m.Measured = 70; // a reply before the pressure
+        clock.Advance(10);
+        MemorySnapshot pressure = Critical with { KmtDemotedCritical = GiB };
+        for (int i = 0; i < 3; i++)
+        {
+            clock.Advance(1);
+            m.OnSample(pressure, 0, 48, 48);
+        }
+        RebuildRequest first = Assert.IsType<RebuildRequest>(m.Pending);
+        Assert.False(first.Again);
+        Assert.Null(m.MeasuredFor(first)); // measured before the pressure began
+        m.Measured = 20; // a reply under the pressure
+        Assert.Equal(20, m.MeasuredFor(first));
+
+        Assert.True(m.Refused(first, "its estimate does not beat the measured 20"));
+        Assert.Equal(policy.RebuildRetry, m.Retry(false));
+        // The pressure holds: asked again after the retry, marked as a repeat, and the same reason is not new.
+        clock.Advance(policy.RebuildRetry.TotalSeconds + 1);
+        for (int i = 0; i < 3; i++)
+        {
+            clock.Advance(1);
+            m.OnSample(pressure, 0, 48, 48);
+        }
+        RebuildRequest again = Assert.IsType<RebuildRequest>(m.Pending);
+        Assert.True(again.Again);
+        Assert.Equal(20, m.MeasuredFor(again)); // the pressure began before the refusal
+        Assert.False(m.Refused(again, "its estimate does not beat the measured 20"));
+        Assert.Equal(policy.RebuildRetry * 2, m.Retry(false));
+        // Not asked within the doubled wait.
+        clock.Advance(policy.RebuildRetry.TotalSeconds + 1);
+        for (int i = 0; i < 3; i++)
+        {
+            clock.Advance(1);
+            m.OnSample(pressure, 0, 48, 48);
+        }
+        Assert.Null(m.Pending);
+        // The pressure ends: the back-off and the repeat mark start over.
+        m.OnSample(Idle, 0, 48, 48);
+        Assert.Equal(policy.RebuildRetry, m.Retry(false));
+        clock.Advance(policy.RebuildRetry.TotalSeconds * 2);
+        for (int i = 0; i < 3; i++)
+        {
+            clock.Advance(1);
+            m.OnSample(pressure, 0, 48, 48);
+        }
+        Assert.False(m.Pending?.Again);
+    }
 }

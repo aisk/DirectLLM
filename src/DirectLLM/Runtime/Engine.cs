@@ -336,7 +336,6 @@ public sealed partial class Engine : IDisposable
                 };
                 OpenDiskTier(options, mmproj);
             }
-            WatchMemory();
             ContextSize = _build.ContextSize;
             Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
             if (mmproj is not null)
@@ -346,12 +345,18 @@ public sealed partial class Engine : IDisposable
             }
             step = LoadStep.Vision;
             LoadVision(mmproj);
+            // Last: the governor's idle timer may take the gate and use the device from here on, so nothing after it
+            // may touch the device without the gate.
+            WatchMemory();
             progress.Report(LoadStage.Done, 1, "Loaded");
         }
         catch (Exception e)
         {
-            DisposeVision();
-            Model?.Dispose();
+            using (Gate.Enter())
+            {
+                DisposeVision();
+                Model?.Dispose();
+            }
             _lora?.Dispose();
             File.Dispose();
             if (LoadError(e, step) is { } typed)

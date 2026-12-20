@@ -148,8 +148,9 @@ internal sealed record MemoryPolicy
     public TimeSpan RebuildRetry { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Why a sample counts toward a rebuild with fewer GPU layers (null = it does not): at least
-    /// <see cref="RebuildCritical"/> of high-priority buffers demoted, or cache-class memory demoted with no cache
-    /// page left to drop (<paramref name="liveVramUnits"/>).</summary>
+    /// <see cref="RebuildCritical"/> of high-priority buffers demoted, or at least <see cref="DemotedStep"/> of
+    /// cache-class memory demoted with no cache page left to drop (<paramref name="liveVramUnits"/>; a few MiB of
+    /// small buffers below the high class is noise, not pressure).</summary>
     public string? RebuildSignal(MemorySnapshot s, int liveVramUnits)
     {
         static string G(ulong b) => $"{b / (double)(1UL << 30):F1} GiB";
@@ -157,7 +158,7 @@ internal sealed record MemoryPolicy
         {
             return $"{G(c)} of dense weights and KV in system memory";
         }
-        return s.KmtDemotedElastic is > 0 && liveVramUnits == 0
+        return s.KmtDemotedElastic is { } e && e >= DemotedStep && liveVramUnits == 0
             ? $"{G(s.KmtDemotedElastic.Value)} demoted with no expert-cache page left"
             : null;
     }
