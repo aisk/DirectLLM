@@ -36,7 +36,7 @@ when an item is done, remove it here and describe the result in that document. K
 - **Route readback**: one sync per Cache-mode MoE layer, and resident prefill reads the ids back to build per-expert token lists.
 - **The 128K needle test** prefills at 335-356 tok/s while one 127K `ctxbench` call prefills 411 (Qwen4-35B-A3B, RX 6800): find out why.
 - **Prefetch on a fast NVMe SSD** is unmeasured.
-- **Hot-expert preload** (`--hot-experts`, on by default): built; its gate (a fresh process, a 29-token prompt after 20 s idle: decode at 0.9 x warm or more on Qwen3-30B-A3B and Qwen4, the time to the first token not longer) is still to be run on the device.
+- **Hot-expert preload** (`--hot-experts`, on by default): measured (design.md, "Hot-expert preload"). The time to the first token is shorter on both models (Qwen3-30B-A3B 0.6 s against 1.2 s with a warm page cache, 8.4 s against 14.3 s cold) and the first decode is as fast or faster (cold: 29 against 14 tok/s). The gate's decode target, 0.9 x warm, is missed on Qwen3-30B-A3B (44 against 52 tok/s for a new topic, about 0.85; Qwen4 31 against 34, about 0.9): a 31-to-60-token prompt's prefill evicts half of the preloaded list. Demoting short prefills' inserts after a preload, or a prefill-miss policy that does not evict preloaded entries, is the next thing to try.
 
 ## Long context and sessions
 

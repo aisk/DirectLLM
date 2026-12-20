@@ -206,7 +206,7 @@ public sealed partial class Engine
             {
                 while (Gate.IsHeld || !IdleForPreload())
                 {
-                    waited = true;
+                    waited |= next > 0; // the wait before the first step is the idle delay, not a pause
                     await Task.Delay(PreloadPollMilliseconds, ct).ConfigureAwait(false);
                 }
                 Task copies;
