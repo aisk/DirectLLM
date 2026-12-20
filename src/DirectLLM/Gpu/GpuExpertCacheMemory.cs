@@ -6,7 +6,9 @@ namespace DirectLLM.Gpu;
 /// read probe finds in system memory is dropped (<see cref="GpuMoeShared.DropCachePage"/>); its experts fall back to
 /// the CPU miss path or are uploaded into the remaining pages. Below <paramref name="minSlots"/> live slots the rest is
 /// dropped too (a cache that small does not pay for its bookkeeping; <c>PlacementSolver.MinSlots</c>).</summary>
-internal sealed class GpuExpertCacheMemory(GpuMoeShared moe, int minSlots, double vramBandwidth, Action<string>? log = null)
+/// <param name="probeDispatches">Reads per timestamp region of the read probe (<see cref="ResidencyProbe"/>).</param>
+internal sealed class GpuExpertCacheMemory(GpuMoeShared moe, int minSlots, double vramBandwidth, Action<string>? log = null,
+    int probeDispatches = 1)
     : IElasticMemory, IDisposable
 {
     private readonly GpuExpertCache _cache = moe.Cache ?? throw new ArgumentException("no expert cache", nameof(moe));
@@ -72,7 +74,7 @@ internal sealed class GpuExpertCacheMemory(GpuMoeShared moe, int minSlots, doubl
             added.Add(i);
             bytes += b;
             double bw = FakeBandwidth is { } fake ? fake(i)
-                : (_probe ??= new ResidencyProbe(moe.Gpu.Device)).MeasureReadBandwidth([(GpuBufferRange)_cache.PageBuffer(i)!])[0];
+                : (_probe ??= new ResidencyProbe(moe.Gpu.Device, probeDispatches)).MeasureReadBandwidth([(GpuBufferRange)_cache.PageBuffer(i)!])[0];
             if (bw < DemotedBelow)
             {
                 Release(added);
@@ -111,7 +113,7 @@ internal sealed class GpuExpertCacheMemory(GpuMoeShared moe, int minSlots, doubl
         }
         else
         {
-            _probe ??= new ResidencyProbe(moe.Gpu.Device);
+            _probe ??= new ResidencyProbe(moe.Gpu.Device, probeDispatches);
             measured = _probe.MeasureReadBandwidth(live.Select(i => (GpuBufferRange)_cache.PageBuffer(i)!).ToList());
         }
         var demoted = new List<int>();

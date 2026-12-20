@@ -8,7 +8,8 @@ namespace DirectLLM.Tests;
 /// <summary>The parity theory over kernel-path candidates: on a device, every (selector, candidate) the device runs
 /// passes its known-answer check, a full calibration rejects nothing and picks a runnable candidate, and a load with
 /// each candidate forced (<c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>) gives the logits of <c>kernel=default</c>
-/// on the synthetic model of the grouped-attention shape. Run on the hardware GPU (the RX 6800: the driver's wave
+/// on a synthetic model that runs the selector's kernels (the grouped-attention shape, every quant type, or Qwen3.5's
+/// DeltaNet). Run on the hardware GPU (the RX 6800: the driver's wave
 /// choice, pinned 32 and pinned 64 are the wave-reduction candidates) and on WARP (4 lanes, UMA: only tree).</summary>
 public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
@@ -96,9 +97,16 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
         // comes from the selector alone), every other selector's with both on the fp32 path.
         bool gemmSelector = Int8GemmSelector.All.Any(s => s.Id == selector);
         bool int8 = candidate == Int8GemmSelector.Int8;
+        // A model whose forward pass takes the selector's kernels.
+        string model = selector switch
+        {
+            GdnLanesSelector.SelectorId => SyntheticModels.Qwen35Moe,
+            Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId => SyntheticModels.Qwen3QuantMix,
+            _ => SyntheticModels.Qwen3Grouped,
+        };
         float[] Run(TuningOptions tuning, bool gemmInt8)
         {
-            using Engine engine = Engine.Load(SyntheticModels.Qwen3Grouped, new EngineOptions
+            using Engine engine = Engine.Load(model, new EngineOptions
             {
                 Context = 512,
                 Device = ComputeDevice.Gpu,

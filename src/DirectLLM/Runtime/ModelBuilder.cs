@@ -233,9 +233,18 @@ internal static partial class ModelBuilder
                 DecodeLayersPerSubmit = po.GpuLayersPerSubmit ?? device.Defaults.LayersPerSubmit,
             };
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
+            if (_gpu.Kernels.Profile && !placement.CostModel.SingleDispatchTimestamps)
+            {
+                log($"warning: single-dispatch timestamp regions read {placement.CostModel.TimestampError * 100:F0}% off on " +
+                    "this driver (calibration); per-kernel times are unreliable, compare sections over many steps");
+            }
             _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
             _gpu.Kernels.Int8Gemm = po.GemmInt8 && device.SupportsInt8Dot;
             _gpu.Kernels.Int8GemmClasses = kernels.Int8GemmClasses;
+            if (kernels.GdnLanes is { } lanes)
+            {
+                _gpu.Kernels.GdnLanes = lanes;
+            }
             _gpu.Kernels.Log = log;
             if (kernels.WaveReduction is { } wave)
             {
@@ -376,7 +385,8 @@ internal static partial class ModelBuilder
             if (_moe?.Cache is not null)
             {
                 _cacheMemory = new GpuExpertCacheMemory(_moe, PlacementSolver.MinSlots(config),
-                    placement.CostModel.VramBandwidth, log);
+                    placement.CostModel.VramBandwidth, log, placement.CostModel.SingleDispatchTimestamps ? 1
+                        : ResidencyProbe.UntrustedDispatchesPerRegion);
                 _governor.Register(_cacheMemory);
                 // A stale or wrong free figure shows here: pages Windows placed in system memory are dropped before
                 // the first token.

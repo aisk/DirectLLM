@@ -78,6 +78,9 @@ internal sealed record KernelTuning
     public WaveReduction? WaveReduction =>
         Candidate(WaveReductionSelector.SelectorId) is { } c ? WaveReductionSelector.ToReduction(c) : null;
 
+    /// <summary>Threads per state column of the Gated DeltaNet recurrence, or null (the kernel's default).</summary>
+    public int? GdnLanes => Candidate(GdnLanesSelector.SelectorId) is { } c ? GdnLanesSelector.ToLanes(c) : null;
+
     /// <summary>The weight classes whose prefill GEMMs run on int8 dot products (the <see cref="Int8GemmSelector"/>s
     /// that chose int8, or did not resolve); <see cref="Int8GemmClass.All"/> when none resolved.</summary>
     public Int8GemmClass Int8GemmClasses => Int8GemmSelector.All

@@ -541,6 +541,30 @@ public class KernelSelectionTests : IDisposable
     }
 
     [Fact]
+    public void GdnLanesKeepsFourAsDefaultAndPrior()
+    {
+        var g = new GdnLanesSelector();
+        Assert.Equal("lanes4", g.Default(Rx6800));
+        Assert.Equal("lanes4", g.Prior(Rx6800));
+        Assert.Equal("lanes4", g.Safe);
+        Assert.Equal([2, 4, 8], g.Candidates.Select(GdnLanesSelector.ToLanes));
+        Assert.Equal(4, KernelTuning.Resolve(Rx6800, "x", "x", new TuningOptions(), null, s => KernelSelectors.Stamp(s)).GdnLanes);
+        Assert.Equal(8, KernelTuning.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gdn-lanes:lanes8"]), null,
+            s => KernelSelectors.Stamp(s)).GdnLanes);
+        Assert.Null(KernelTuning.None.GdnLanes);
+    }
+
+    [Fact]
+    public void SingleDispatchTimestampsAreTrustedUnlessMeasuredOff()
+    {
+        Assert.True(new CostModel().SingleDispatchTimestamps);
+        Assert.True(new CostModel { TimestampError = 0.05 }.SingleDispatchTimestamps);
+        Assert.False(new CostModel { TimestampError = 0.5 }.SingleDispatchTimestamps);
+        string json = System.Text.Json.JsonSerializer.Serialize(new CostModel());
+        Assert.Null(System.Text.Json.JsonSerializer.Deserialize<CostModel>(json)!.TimestampError);
+    }
+
+    [Fact]
     public void EveryCandidatesKernelsCompileInParallelIntoTheCache()
     {
         var compiler = new ShaderCompiler(cacheDirectory: _dir);

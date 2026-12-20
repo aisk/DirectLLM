@@ -24,12 +24,20 @@ internal sealed class ResidencyProbe : IDisposable
 
     private readonly GpuDevice _device;
     private readonly GpuBuffer _result;
+    private readonly int _dispatches;
 
-    public ResidencyProbe(GpuDevice device)
+    /// <param name="dispatchesPerRegion">Times each range's read runs inside its timestamp region: 1 where a
+    /// single-dispatch region reads right (<see cref="Runtime.CostModel.SingleDispatchTimestamps"/>), more where the
+    /// calibration found it off, so the region's error is spread over several reads.</param>
+    public ResidencyProbe(GpuDevice device, int dispatchesPerRegion = 1)
     {
         _device = device;
+        _dispatches = Math.Max(1, dispatchesPerRegion);
         _result = device.CreateBuffer(16, GpuBufferKind.Device, "residency-probe");
     }
+
+    /// <summary>Reads per region where single-dispatch regions are not trusted.</summary>
+    public const int UntrustedDispatchesPerRegion = 4;
 
     /// <summary>The bandwidth below which a range counts as demoted: <see cref="MaxSystemMemoryBandwidth"/>, or a
     /// quarter of <paramref name="vramBandwidth"/> on a card whose VRAM is slower than 240 GB/s.</summary>
@@ -58,11 +66,14 @@ internal sealed class ResidencyProbe : IDisposable
             {
                 (GpuBufferRange a, GpuBufferRange b) = Windows(ranges[i], round);
                 uint count = (uint)(a.Length / 16);
-                bytes[i] = 2 * a.Length;
+                bytes[i] = 2 * a.Length * (ulong)_dispatches;
                 using (_device.Time(names[i]))
                 {
-                    _device.Dispatch(kernel, Math.Min(Threads / 256, (count + 255) / 256), 1, 1, [count, Threads],
-                        [a, b], [_result]);
+                    for (int r = 0; r < _dispatches; r++)
+                    {
+                        _device.Dispatch(kernel, Math.Min(Threads / 256, (count + 255) / 256), 1, 1, [count, Threads],
+                            [a, b], [_result]);
+                    }
                 }
             }
             IReadOnlyList<GpuTiming> timings = _device.ExecuteAndWait("residency probe");

@@ -4,8 +4,12 @@ namespace DirectLLM.Gpu;
 // gated full-attention prologue and output gate.
 internal sealed partial class GpuKernels
 {
-    /// <summary>Threads per state column of the recurrent delta-rule kernel (gdn_recurrent.hlsl LANES).</summary>
+    /// <summary>Threads per state column of the recurrent delta-rule kernel (gdn_recurrent.hlsl LANES; selector
+    /// gdn-lanes, Runtime.Selection.GdnLanesSelector). A head dim the value does not divide runs with 4.</summary>
     public int GdnLanes { get; set; } = 4;
+
+    private static bool LanesFit(int lanes, int d) =>
+        lanes is 1 or 2 or 4 or 8 or 16 && d % (4 * lanes) == 0 && d % (128 / lanes) == 0;
 
     private static (uint X, uint Y) Grid2(uint groups)
     {
@@ -72,7 +76,7 @@ internal sealed partial class GpuKernels
         {
             betaOffset = n * hv;
         }
-        int lanes = GdnLanes;
+        int lanes = LanesFit(GdnLanes, d) ? GdnLanes : 4;
         int cols = 128 / lanes;
         if (n <= 0 || hk <= 0 || hv <= 0 || hv % hk != 0 || lanes is not (1 or 2 or 4 or 8 or 16) ||
             d % (4 * lanes) != 0 || d % cols != 0 || channels < 2 * hk * d + hv * d)

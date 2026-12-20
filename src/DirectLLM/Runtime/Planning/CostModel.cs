@@ -37,6 +37,18 @@ internal sealed record CostModel
     /// <see cref="GpuGemmPathScale"/>.</summary>
     public double GpuMatmulFlops => (GpuGemmFlops > 0 ? GpuGemmFlops : DefaultGpuGemmFlops) * GpuGemmPathScale;
 
+    /// <summary>How far a timestamp region around one dispatch is from the dispatch's time measured over 32 in one
+    /// region (relative, the median of 32 single regions); null when not measured (no GPU, a software adapter, an
+    /// older calibration). Above <see cref="MaxSingleDispatchTimestampError"/> a single-dispatch region is not
+    /// trusted: the read probe repeats its dispatches inside each region (<see cref="Gpu.ResidencyProbe"/>).</summary>
+    public double? TimestampError { get; init; }
+
+    /// <summary>Relative error up to which single-dispatch timestamp regions are trusted.</summary>
+    public const double MaxSingleDispatchTimestampError = 0.2;
+
+    /// <summary>Whether single-dispatch timestamp regions read right here (true when not measured, as assumed before).</summary>
+    public bool SingleDispatchTimestamps => !(TimestampError > MaxSingleDispatchTimestampError);
+
     /// <summary>Assumed when <see cref="CpuPrefillFlops"/> was not measured: on the fast side of desktop CPUs (the
     /// dev machine's 8 cores measure ~0.4 TFLOP/s), so an unknown machine streams less rather than more.</summary>
     public const double DefaultCpuPrefillFlops = 0.6e12;

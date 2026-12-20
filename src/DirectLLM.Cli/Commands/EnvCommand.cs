@@ -543,6 +543,7 @@ internal static partial class EnvCommand
                 ["SyncSeconds"] = model.SyncSeconds,
                 ["DispatchSeconds"] = model.DispatchSeconds,
                 ["SubmitSeconds"] = model.SubmitSeconds,
+                ["TimestampError"] = model.TimestampError,
                 ["SsdCalibrated"] = model.SsdCalibrated,
                 ["SsdSequentialBandwidth"] = model.SsdCalibrated ? model.SsdSequentialBandwidth : null,
                 ["SsdRandomBandwidth"] = model.SsdCalibrated ? model.SsdRandomBandwidth : null,
