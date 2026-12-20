@@ -36,7 +36,6 @@ when an item is done, remove it here and describe the result in that document. K
 - **Route readback**: one sync per Cache-mode MoE layer, and resident prefill reads the ids back to build per-expert token lists.
 - **The 128K needle test** prefills at 335-356 tok/s while one 127K `ctxbench` call prefills 411 (Qwen4-35B-A3B, RX 6800): find out why.
 - **Prefetch on a fast NVMe SSD** is unmeasured, and there is no hot-expert preload.
-- **Frames in flight**: whether two submits per layer against 3 frames in flight cost anything was never measured (`gpu-frames` debug key).
 
 ## Long context and sessions
 

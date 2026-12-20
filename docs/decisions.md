@@ -496,6 +496,22 @@ At 127K (one ctxbench segment of 130,048 tokens, Qwen4-35B-A3B, `--speculative o
 
 **What would change it.** A clean card (more slots, so a larger batch costs a smaller share and the rule takes larger batches), layer-major super-batches that keep the scratch at 512 (the next step for MoE prefill), or a decode measurement that shows the 3% costing more.
 
+## Frames in flight: 8
+**Decision (2026-12-21).** The adapter default of `gpu-frames` stays 8 command allocators in flight.
+
+**Why.** MoE decode with the expert cache submits twice per layer (route, then experts); at 3 frames the expert submit of a layer had waited for the previous layer's experts (350 ms of allocator waits per 256 tokens on Qwen3-30B-A3B), which is why 8 became the default. Whether the count still matters was never measured.
+
+**Evidence** (`bench.ps1 -Mode chat -Tokens 256 -Runs 5`, `gpu-frames=8` against each other count, same binary, alternating, decode tok/s; RX 6800 with 4.4 GiB held by another program, 2026-12-21):
+
+| Model | 8 against 3 | 8 against 4 | 8 against 16 |
+|---|---|---|---|
+| Qwen3-30B-A3B | 66.7 / 66.8 | 66.6 / 66.8 | 66.7 / 66.6 |
+| Qwen4-35B-A3B | 41.8 / 42.5 | 42.3 / 42.2 | 42.8 / 42.4 |
+
+Every difference is within the runs' spread (at most 1.8%), prefill likewise. Today's decode does not need more than 3 frames on this card; 8 stays as a margin that costs nothing measurable.
+
+**What would change it.** A card or driver whose submissions queue deeper, or decode with more submits per token.
+
 ## The app's tools: a chat bot, not an agent
 **Decision (2026-12-12).** The desktop app is a chat bot and a demonstration of the engine, not an agent. It has three built-in tools, `get_current_time`, `calculate` (its own parser) and `fetch_url`, run without approval, at most 5 tool rounds per message, a repeated call not run again, each result cut to an eighth of the context (at most 4,096 tokens), switchable in Settings ([app.md](app.md#tools)). There is no MCP client, no file access, no code execution and no approval UI; `dllm run` and `dllm serve` run no tools. Agents and editors that want other tools connect to `dllm serve`, which passes tools through to the model.
 
