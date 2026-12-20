@@ -30,14 +30,21 @@ internal sealed class HiddenState
     private float[] _data;
     private IHiddenStateDevice? _device;
 
-    public HiddenState(int maxTokens, int nEmbd)
+    /// <param name="slot">Which device copy holds this state (<see cref="Slot"/>).</param>
+    public HiddenState(int maxTokens, int nEmbd, int slot = 0)
     {
         NEmbd = nEmbd;
+        Slot = slot;
         _data = GC.AllocateArray<float>(Math.Max(1, maxTokens) * nEmbd, pinned: true);
     }
 
     public int NTokens { get; private set; }
     public int NEmbd { get; }
+
+    /// <summary>The device copy this state lives in: 0 for the trunk's one, 1 and up for the other sub-batches of a
+    /// super-batch (<see cref="Transformer.SuperBatchTokens"/>), which a device keeps apart
+    /// (<see cref="ISuperBatchDevice"/>) so each keeps its residual between the layers.</summary>
+    public int Slot { get; }
 
     /// <summary>Host array (synchronized from the device first if needed).</summary>
     public float[] Data
@@ -113,6 +120,32 @@ internal readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationT
 
     /// <summary>Whether a recurrent layer takes a checkpoint after this batch: every prompt batch.</summary>
     public bool Checkpoint => !Decode;
+
+    /// <summary>The batch's index in its super-batch (<see cref="Transformer.SuperBatchTokens"/>): 0 for the first one
+    /// and for a batch run on its own. A layer runs sub-batches 0 .. <see cref="SubBatches"/> - 1 in order before the
+    /// next layer runs any, so a MoE layer may keep the experts of earlier sub-batches pinned for the later ones.</summary>
+    public int SubBatch { get; init; }
+
+    /// <summary>Batches in the super-batch (1: a batch run on its own).</summary>
+    public int SubBatches { get; init; } = 1;
+
+    /// <summary>A position whose recurrent checkpoint the batch must not evict (0: none): the super-batch's start,
+    /// which a cancelled or failed super-batch rolls back to, since none of its sub-batches is committed before the
+    /// last one ends (<see cref="CheckpointRing{TBuffer}.TakeCheckpoint"/>).</summary>
+    public int KeepCheckpoint { get; init; }
+}
+
+/// <summary>A device that holds the hidden states of a super-batch's sub-batches apart
+/// (<see cref="HiddenState.Slot"/>, <see cref="Transformer.SuperBatchTokens"/>).</summary>
+internal interface ISuperBatchDevice
+{
+    /// <summary>Makes room for the hidden states of slots [0, <paramref name="slots"/>). Throws
+    /// <c>OutOfVideoMemoryException</c> when the memory is not there (nothing is kept of a partial allocation).</summary>
+    void ReserveHiddenSlots(int slots);
+
+    /// <summary>Bytes <see cref="ReserveHiddenSlots"/> would allocate for <paramref name="slots"/> slots beyond what is
+    /// held now.</summary>
+    ulong HiddenSlotBytes(int slots);
 }
 
 /// <summary>One block of one layer on one device. The seam between devices: a block reads and updates the

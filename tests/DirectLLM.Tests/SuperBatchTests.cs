@@ -1,0 +1,303 @@
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Runtime;
+using Xunit.Abstractions;
+
+namespace DirectLLM.Tests;
+
+/// <summary>Super-batches (<see cref="Transformer.SuperBatchTokens"/>) on the CPU with the synthetic models: a long
+/// prompt run layer by layer over several batches gives the logits of the batch-major run bit for bit (every batch
+/// runs the same kernels on the same rows), and a cancelled super-batch rolls back to its start, which the recurrent
+/// layers keep a checkpoint of however many sub-batches ran. The GPU build sets the super-batch only when every
+/// layer is on the GPU; the CPU blocks need nothing of their own for it, so these tests set it directly.</summary>
+public class SuperBatchTests(ITestOutputHelper output)
+{
+    private const int Batch = 16;
+
+    private static Engine Load(string model) => Engine.Load(SyntheticModels.All[model](), new EngineOptions
+    {
+        Context = 256,
+        Device = ComputeDevice.Cpu,
+        Log = _ => { },
+        Tuning = new TuningOptions { PrefillBatch = Batch },
+    });
+
+    private static int[] Tokens(int count, int seed)
+    {
+        var rng = new Random(seed);
+        return Enumerable.Range(0, count).Select(_ => rng.Next(0, 256)).ToArray();
+    }
+
+    [Theory]
+    [InlineData("qwen3")]
+    [InlineData("qwen3moe")]
+    [InlineData("qwen35moe")]
+    public void LayerMajorMatchesBatchMajor(string model)
+    {
+        using Engine engine = Load(model);
+        Transformer m = engine.Model;
+        Assert.Equal(Batch, m.MaxBatch);
+        int[] prompt = Tokens(100, 1), more = Tokens(40, 2);
+        int vocab = engine.Config.VocabSize;
+        using Session a = engine.CreateSession(), b = engine.CreateSession();
+
+        m.SuperBatchTokens = 0;
+        float[] expected = a.EvalAll(prompt);
+        float[] expectedMore = a.EvalAll(more);
+        float[] expectedStep = a.EvalAll([7]);
+
+        // 64 tokens: the prompt runs as a super-batch of 4 sub-batches, then one of 3 (the last shorter), and the
+        // continuation as one of 3 (from a cache that holds 100 positions).
+        m.SuperBatchTokens = 64;
+        var order = new List<string>();
+        m.Trace = (name, _) => order.Add(name);
+        float[] actual;
+        try
+        {
+            actual = b.EvalAll(prompt);
+        }
+        finally
+        {
+            m.Trace = null;
+        }
+        // Layer-major: every sub-batch passes layer 0 before any passes layer 1.
+        int layers = engine.Config.LayerCount;
+        Assert.Equal(["embd", "embd", "embd", "embd"], order.Take(4));
+        Assert.All(order.Skip(4).Take(8), name => Assert.EndsWith("-0", name));
+        Assert.StartsWith("ffn_inp-1", order[12]);
+        Assert.Equal(prompt.Length * vocab, actual.Length);
+        Assert.Equal(expected, actual);
+        Assert.Equal(expectedMore, b.EvalAll(more));
+        Assert.Equal(expectedStep, b.EvalAll([7]));
+        Assert.Equal(a.Tokens, b.Tokens);
+        output.WriteLine($"{model}: {layers} layers, {prompt.Length + more.Length + 1} tokens equal");
+    }
+
+    /// <summary>A super-batch cancelled after a recurrent layer ran more sub-batches than the checkpoint ring holds
+    /// still rolls back to its start (the checkpoint there is kept), and resuming gives the logits of a run without
+    /// the cancellation.</summary>
+    [Fact]
+    public void CancelledSuperBatchRollsBackToItsStart()
+    {
+        using Engine engine = Load("qwen35moe");
+        Transformer m = engine.Model;
+        Assert.True(engine.Config.Linear is not null, "a recurrent model");
+        int[] prompt = Tokens(8 * Batch, 3);
+        using Session s = engine.CreateSession();
+        m.SuperBatchTokens = 7 * Batch;
+        s.Eval(prompt[..Batch]); // one batch: a checkpoint at 16
+        using var cts = new CancellationTokenSource();
+        int seen = 0;
+        m.Trace = (name, _) =>
+        {
+            // Layer 1 (layer 0 ran all 7 sub-batches, so 7 checkpoints passed through its ring of 4), sub-batch 5.
+            if (name == "l_out-1" && ++seen == 6)
+            {
+                cts.Cancel();
+            }
+        };
+        try
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => s.Eval(prompt[Batch..], cts.Token));
+        }
+        finally
+        {
+            m.Trace = null;
+        }
+        Assert.Equal(Batch, s.Kv.Length);
+        Assert.Equal(prompt[..Batch], s.Tokens);
+
+        float[] resumed = s.Eval(prompt[Batch..]);
+        using Session fresh = engine.CreateSession();
+        m.SuperBatchTokens = 0;
+        fresh.Eval(prompt[..Batch]);
+        Assert.Equal(fresh.Eval(prompt[Batch..]), resumed);
+    }
+
+    /// <summary>A super-batch leaves its start and its last sub-batch ends in the checkpoint ring, so a rewind into
+    /// it can go back to its start.</summary>
+    [Fact]
+    public void ASuperBatchKeepsTheCheckpointAtItsStart()
+    {
+        using Engine engine = Load("qwen35moe");
+        Transformer m = engine.Model;
+        int[] prompt = Tokens(8 * Batch, 4);
+        using Session s = engine.CreateSession();
+        m.SuperBatchTokens = 7 * Batch;
+        s.Eval(prompt[..Batch]);
+        s.Eval(prompt[Batch..]);
+        KvCache kv = s.Kv;
+        int layer = Enumerable.Range(0, kv.LayerCount).First(i => kv[i] is Cpu.DeltaNetStateLayer);
+        var st = (Cpu.DeltaNetStateLayer)kv[layer];
+        Assert.Equal([Batch, 6 * Batch, 7 * Batch, 8 * Batch], st.CheckpointPositions);
+    }
+
+    /// <summary>The checkpoint ring evicts the oldest position except the one to keep.</summary>
+    [Fact]
+    public void TheRingKeepsTheProtectedCheckpoint()
+    {
+        var ring = new CheckpointRing<object>(() => new object());
+        foreach (int p in new[] { 10, 20, 30, 40, 50, 60 })
+        {
+            ring.TakeCheckpoint(p, keep: 10);
+        }
+        Assert.Equal([10, 40, 50, 60], ring.CheckpointPositions);
+        ring.TakeCheckpoint(70);
+        Assert.Equal([40, 50, 60, 70], ring.CheckpointPositions);
+        Assert.Equal(40, ring.Restorable(45));
+    }
+}
+
+/// <summary>Super-batches on the GPU: the synthetic MoE models with a small expert cache (each sub-batch uploads
+/// misses, later ones hit what the earlier ones pinned), and the planner's choice. Bit for bit against batch-major:
+/// a sub-batch runs the kernels of a batch of its own on the same rows; only the cache slots differ.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
+{
+    /// <param name="slots">Expert cache slots (0: the experts as planned, resident): fewer than the experts of all
+    /// layers but room for two sub-batches' experts of one layer, so batch-major uploads every batch's experts again
+    /// and layer-major keeps them for the layer's later sub-batches.</param>
+    [SkippableTheory]
+    [InlineData("qwen3", 0)]
+    [InlineData("qwen3moe", 0)]
+    [InlineData("qwen3moe", 200)]
+    [InlineData("qwen35moe", 72)]
+    public void LayerMajorMatchesBatchMajor(string model, int slots)
+    {
+        fixture.Require();
+        Engine Load(int superBatch) => Engine.Load(SyntheticModels.All[model](), new EngineOptions
+        {
+            Context = 512,
+            Device = ComputeDevice.Gpu,
+            Log = _ => { },
+            Tuning = new TuningOptions
+            {
+                PrefillBatch = 32, GemmInt8 = false, SuperBatchTokens = superBatch,
+                ExpertMode = slots > 0 ? ExpertMode.Cache : null, MaxExpertSlots = slots,
+                // A CPU miss in decode quantizes the activations, so the decode step would depend on what the cache
+                // held.
+                DecodeMissPolicy = ExpertMissPolicy.Upload,
+            },
+        });
+        var rng = new Random(5);
+        int[] prompt = Enumerable.Range(0, 300).Select(_ => rng.Next(0, 256)).ToArray();
+        using Engine batchMajor = Load(0), layerMajor = Load(128);
+        Assert.Equal(0, batchMajor.Model.SuperBatchTokens);
+        Assert.Equal(128, layerMajor.Model.SuperBatchTokens);
+        using Session a = batchMajor.CreateSession(), b = layerMajor.CreateSession();
+        float[] expected = a.EvalAll(prompt);
+        float[] actual = b.EvalAll(prompt);
+        var d = new LogitsDiff(batchMajor.Config.VocabSize).AddAll(expected, actual);
+        long uploadedA = batchMajor.Model.ExpertStats?.UploadedBytes ?? 0, uploadedB = layerMajor.Model.ExpertStats?.UploadedBytes ?? 0;
+        output.WriteLine($"{model}, {slots} slots: {d}; uploaded {uploadedA >> 10} KiB batch-major, {uploadedB >> 10} KiB layer-major");
+        Assert.True(expected.AsSpan().SequenceEqual(actual), d.ToString());
+        Assert.Equal(a.EvalAll([9]), b.EvalAll([9]));
+        if (slots > 0)
+        {
+            Assert.True(uploadedB < uploadedA, $"layer-major uploaded {uploadedB} bytes, batch-major {uploadedA}");
+        }
+    }
+
+    /// <summary>auto takes <see cref="TuningOptions.AutoSuperBatchTokens"/> for a MoE model whose experts go through
+    /// the VRAM cache, and nothing for a dense model or resident experts; off is the default.</summary>
+    [SkippableTheory]
+    [InlineData("qwen3moe", "cache", true)]
+    [InlineData("qwen3moe", "resident", false)]
+    [InlineData("qwen3", "auto", false)]
+    public void AutoTakesTheCachedMoeModels(string model, string experts, bool expected)
+    {
+        fixture.Require();
+        ExpertMode? mode = DebugKeys.Apply([$"experts={experts}"]).ExpertMode;
+        EngineOptions Options(int? superBatch) => new()
+        {
+            Context = 256,
+            Device = ComputeDevice.Gpu,
+            Log = _ => { },
+            Tuning = new TuningOptions { PrefillBatch = 64, ExpertMode = mode, SuperBatchTokens = superBatch },
+        };
+        using (Engine auto = Engine.Load(SyntheticModels.All[model](), Options(null)))
+        {
+            Assert.Equal(expected ? TuningOptions.AutoSuperBatchTokens : 0, auto.Model.SuperBatchTokens);
+        }
+        using Engine off = Engine.Load(SyntheticModels.All[model](), Options(new TuningOptions().SuperBatchTokens));
+        Assert.Equal(0, off.Model.SuperBatchTokens);
+    }
+}
+
+/// <summary>Super-batches on the test models with every layer on the GPU, against batch-major order on the same
+/// engine (<see cref="Transformer.SuperBatchTokens"/> switched between the two sessions' calls): 2560 tokens in
+/// batches of 128, super-batches of 4 batches, compared call by call (<see cref="PairedEval"/>). Qwen4 runs past the
+/// start of its sparse attention, also through a small expert cache that keeps a layer's experts across its
+/// sub-batches; Qwen3.5-0.8B covers the dense hybrid, Qwen3-0.6B plain attention. On fp32 GEMMs. A sub-batch runs the
+/// kernels of a batch of its own on the same rows, so the dense models must match bit for bit; the MoE runs are held
+/// to the plan's KL bound (they are expected to match bit for bit as well: only the cache slots differ).</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+public class SuperBatchModelTests(GpuFixture fixture, ITestOutputHelper output)
+{
+    private const int Batch = 128, SuperBatch = 4 * Batch;
+
+    [SkippableTheory]
+    [InlineData(nameof(TestModels.Qwen4Wide), false)]
+    [InlineData(nameof(TestModels.Qwen4Wide), true)]
+    [InlineData(nameof(TestModels.Qwen35_08B), false)]
+    [InlineData(nameof(TestModels.Qwen3_06B), false)]
+    public void MatchesBatchMajor(string model, bool cache)
+    {
+        fixture.Require();
+        string path = TestModels.Require((string)typeof(TestModels).GetProperty(model)!.GetValue(null)!);
+        int slots = 0;
+        if (cache)
+        {
+            using Gguf.GgufFile f = Gguf.GgufFile.Open(path);
+            (_, ModelConfig c) = ModelArchitectures.Resolve(f);
+            // Two and a half layers' experts in one LRU: room for a layer's experts across its sub-batches, far
+            // fewer than all layers' (batch-major uploads every batch's misses again).
+            slots = 5 * c.ExpertCount / 2;
+        }
+        using Engine engine = Engine.Load(path, new EngineOptions
+        {
+            Context = 4096,
+            Device = ComputeDevice.Gpu,
+            Log = _ => { },
+            Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
+            Tuning = new TuningOptions
+            {
+                PrefillBatch = Batch, GemmInt8 = false, SuperBatchTokens = SuperBatch,
+                ExpertMode = cache ? ExpertMode.Cache : null, MaxExpertSlots = slots, ExpertPerLayer = cache ? false : null,
+            },
+        });
+        Transformer m = engine.Model;
+        Assert.Equal(engine.Config.LayerCount, engine.Placement!.GpuLayers);
+        Assert.Equal(SuperBatch, m.SuperBatchTokens);
+        int[] tokens = LongPrompts.Random(engine, 21, Qwen4ModelTests.LongPrompt);
+        using Session a = engine.CreateSession(), b = engine.CreateSession();
+        int vocab = engine.Config.VocabSize;
+        var d = new LogitsDiff(vocab);
+        bool exact = true;
+        PairedEval.Run(t =>
+        {
+            m.SuperBatchTokens = 0;
+            return a.EvalAll(t);
+        }, t =>
+        {
+            m.SuperBatchTokens = SuperBatch;
+            return b.EvalAll(t);
+        }, tokens, SuperBatch, vocab, (_, x, y) =>
+        {
+            d.Add(x, y);
+            exact &= x.SequenceEqual(y);
+        });
+        output.WriteLine($"{model}{(cache ? $", {slots} slots" : "")}: {d}, bit for bit: {exact}; {m.ExpertStats}");
+        if (engine.Config.IsMoe)
+        {
+            Assert.True(d.MeanKl < 1e-5 && d.Top1 >= 0.999, d.ToString());
+        }
+        else
+        {
+            Assert.True(exact, d.ToString());
+        }
+    }
+}

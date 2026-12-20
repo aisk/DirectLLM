@@ -252,7 +252,7 @@ internal sealed unsafe class CpuDeltaNetBody : ICpuAttentionBody
         CpuProfiler.Stop("dn.out", t0);
 
         // Prompt batches leave a checkpoint behind (KvCache.Truncate can return to it); decode steps do not.
-        st.Advance(n, checkpoint: ctx.Checkpoint);
+        st.Advance(n, checkpoint: ctx.Checkpoint, keep: ctx.KeepCheckpoint);
         CpuBodyOutput.Finish(_b, output, o, n);
     }
 

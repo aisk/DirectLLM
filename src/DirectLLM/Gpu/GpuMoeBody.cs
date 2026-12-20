@@ -50,6 +50,10 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     private GpuBufferRange _input;
     private GpuBodyOutput? _output;
 
+    // A later sub-batch of a super-batch (BlockContext.SubBatch > 0): the experts the earlier sub-batches of this layer
+    // pinned stay pinned (ResolveCache), so this one hits them instead of finding them evicted by its own misses.
+    private bool _keepPins;
+
     // The LoRA adapters' pairs of the experts (null: none): on the GPU for the pairs it computes, on the host for the
     // CPU's. The gate and up terms of a batch go to _loraTerms (in GateUp's layout) for the SwiGLU to add.
     private readonly GpuLoraExperts? _lora;
@@ -262,12 +266,17 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         }
         _input = input;
         _output = output;
+        _keepPins = ctx.SubBatch > 0 && !ctx.Decode;
         bool gemm = n >= _m.Options.GemmMinTokens;
         ExpertMode mode = _prefillCache && gemm ? ExpertMode.Cache : Mode;
         if (mode == ExpertMode.Cache)
         {
             _m.EnsureMapValid();
-            _m.CommitUploads(wait: n > 1);
+            if (!_keepPins)
+            {
+                // Committing a background upload starts a new LRU batch: not between the sub-batches of a layer.
+                _m.CommitUploads(wait: n > 1);
+            }
         }
         _router.MatMul(kr, input, n, _m.Logits);
         kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k, _m.Status, Layer);
@@ -690,12 +699,20 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     /// <summary>Hits, then misses: upload (policy and free slots permitting) or CPU. Returns the CPU expert count.
     /// With <paramref name="passes"/> (prefill, Upload policy), a cache too small for the layer's experts runs the
     /// layer in passes: when every slot is pinned, the experts resolved so far are recorded, the batch restarts
-    /// (unpinning them) and the next misses reuse their slots (the copies are ordered after the GEMMs that read them).</summary>
+    /// (unpinning them) and the next misses reuse their slots (the copies are ordered after the GEMMs that read them).
+    ///
+    /// A later sub-batch of a super-batch keeps the pins of the earlier ones of the layer (their GEMMs are recorded,
+    /// the experts stay valid for this one) while the unpinned slots can take every expert of this sub-batch, so the
+    /// layer uploads each expert about once per super-batch; otherwise it starts a new batch as a batch of its own
+    /// does.</summary>
     private int ResolveCache(ReadOnlySpan<int> distinct, ExpertMissPolicy policy, ExpertPages pages, bool passes)
     {
         GpuExpertCache cache = _m.Cache!;
         ExpertSlotLru lru = cache.LruFor(Layer, out int slotBase, out int keyBase);
-        lru.BeginBatch();
+        if (!_keepPins || lru.Capacity - lru.Retired - lru.Pinned < distinct.Length)
+        {
+            lru.BeginBatch();
+        }
         int misses = 0;
         foreach (int e in distinct)
         {

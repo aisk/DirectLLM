@@ -145,48 +145,34 @@ internal sealed class Transformer : IDisposable
             while (done < tokens.Length)
             {
                 ct.ThrowIfCancellationRequested();
-                int n = Math.Min(MaxBatch, tokens.Length - done);
-                ReadOnlySpan<int> chunk = tokens.Slice(done, n);
-                Embedding.Lookup(chunk, _hidden);
-                if (media is not null)
-                {
-                    InsertMedia(media, mediaIndex + done, n);
-                }
-                Trace?.Invoke("embd", _hidden);
-                int next = Math.Min(MaxBatch, tokens.Length - done - n);
+                int left = tokens.Length - done;
+                int subBatches = SubBatchesFor(left, kv, decode, media);
+                int n = subBatches > 1 ? Math.Min(left, subBatches * MaxBatch) : Math.Min(MaxBatch, left);
+                ReadOnlySpan<int> step = tokens.Slice(done, n);
+                int next = Math.Min(MaxBatch, left - n);
                 if (_nextTokens.Length < next)
                 {
                     _nextTokens = new int[MaxBatch];
                 }
                 tokens.Slice(done + n, next).CopyTo(_nextTokens);
-                var ctx = new BlockContext(kv.Length, kv, ct, decode)
-                {
-                    Tokens = kv.Stage(chunk),
-                    Positions = kv.StagePositions(n, media, mediaIndex + done),
-                    NextTokens = _nextTokens.AsMemory(0, next),
-                };
-                for (int layer = 0; layer < Config.LayerCount; layer++)
-                {
-                    if (!decode)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                    }
-                    Attention[layer].Run(_hidden, ctx);
-                    Trace?.Invoke($"ffn_inp-{layer}", _hidden);
-                    Ffn[layer].Run(_hidden, ctx);
-                    Trace?.Invoke($"l_out-{layer}", _hidden);
-                }
+                ReadOnlyMemory<int> nextTokens = _nextTokens.AsMemory(0, next);
+                HiddenState last = subBatches > 1
+                    ? RunSuperBatch(step, kv, ct, subBatches, nextTokens, sink)
+                    : RunBatch(step, kv, ct, decode, nextTokens, sink, media, mediaIndex + done);
 
-                sink?.Accept(_hidden, ctx.Pos0);
-                bool last = done + n == tokens.Length;
+                // The head: every row of every batch, or the last row of the call.
                 if (allLogits)
                 {
-                    int[] rows = Enumerable.Range(0, n).ToArray();
-                    Head.Logits(_hidden, rows, logits.Slice((int)((long)done * vocab), n * vocab));
+                    for (int s = 0; s < subBatches; s++)
+                    {
+                        HiddenState h = subBatches > 1 ? _sub[s] : last;
+                        int[] rows = Enumerable.Range(0, h.NTokens).ToArray();
+                        Head.Logits(h, rows, logits.Slice((int)((long)(done + s * MaxBatch) * vocab), h.NTokens * vocab));
+                    }
                 }
-                else if (last)
+                else if (done + n == tokens.Length)
                 {
-                    Head.Logits(_hidden, [n - 1], logits.Slice(0, vocab));
+                    Head.Logits(last, [last.NTokens - 1], logits.Slice(0, vocab));
                 }
                 foreach (IDisposable d in _owned)
                 {
@@ -195,12 +181,12 @@ internal sealed class Transformer : IDisposable
                         p.CompleteChunk();
                     }
                 }
-                // Only now is the chunk complete (its KV written and its logits produced).
+                // Only now is the step complete (its KV written and its logits produced).
                 kv.Advance(n);
                 done += n;
                 if (done < tokens.Length)
                 {
-                    // Between two chunks of a long prompt every participant completed its chunk, as between steps:
+                    // Between two steps of a long prompt every participant completed its step, as between calls:
                     // the governor reacts within a prefill instead of after it.
                     Memory?.OnStepBoundary();
                 }
@@ -222,6 +208,168 @@ internal sealed class Transformer : IDisposable
             Memory?.ForwardEnded();
         }
     }
+
+    /// <summary>One batch of at most <see cref="MaxBatch"/> tokens through every layer (batch-major): embedding,
+    /// the layers, the sink. Returns the hidden state for the head.</summary>
+    private HiddenState RunBatch(ReadOnlySpan<int> chunk, KvCache kv, CancellationToken ct, bool decode,
+        ReadOnlyMemory<int> nextTokens, IHiddenSink? sink, PromptMedia? media, int mediaIndex)
+    {
+        int n = chunk.Length;
+        Embedding.Lookup(chunk, _hidden);
+        if (media is not null)
+        {
+            InsertMedia(media, mediaIndex, n);
+        }
+        Trace?.Invoke("embd", _hidden);
+        var ctx = new BlockContext(kv.Length, kv, ct, decode)
+        {
+            Tokens = kv.Stage(chunk),
+            Positions = kv.StagePositions(n, media, mediaIndex),
+            NextTokens = nextTokens,
+        };
+        for (int layer = 0; layer < Config.LayerCount; layer++)
+        {
+            if (!decode)
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+            Attention[layer].Run(_hidden, ctx);
+            Trace?.Invoke($"ffn_inp-{layer}", _hidden);
+            Ffn[layer].Run(_hidden, ctx);
+            Trace?.Invoke($"l_out-{layer}", _hidden);
+        }
+        sink?.Accept(_hidden, ctx.Pos0);
+        return _hidden;
+    }
+
+    // ------------------------------------------------------------------ super-batches
+
+    /// <summary>Tokens a long prompt runs layer by layer (layer-major) instead of batch by batch: up to this many,
+    /// in batches of <see cref="MaxBatch"/> (sub-batches), each layer runs every sub-batch before the next layer runs
+    /// any. Kernels and scratch stay at one batch; what changes is that a MoE layer sees the sub-batches one after the
+    /// other and keeps their experts in the cache between them, so a long prompt uploads each expert about once per
+    /// super-batch instead of once per batch (docs/design.md, Super-batches). 0 (or less than two batches): off.
+    /// Set by the GPU build when every layer is on the GPU (<see cref="Runtime.TuningOptions.SuperBatchTokens"/>); a step of
+    /// it is the unit that commits (<see cref="KvCache.Advance"/>) or rolls back.</summary>
+    public int SuperBatchTokens { get; set; }
+
+    // The hidden states of a super-batch's sub-batches: [0] is _hidden (slot 0), the others are created on first use.
+    private HiddenState[] _sub = [];
+
+    /// <summary>Sub-batches the next step of a call with <paramref name="left"/> tokens to go runs layer by layer
+    /// (1: one batch, batch-major). Decode steps, caches and prompts with images (the GPU's M-RoPE table is kept per
+    /// batch) and calls that fit one batch run batch-major, as does everything when a device cannot hold the
+    /// sub-batches' hidden states.</summary>
+    private int SubBatchesFor(int left, KvCache kv, bool decode, PromptMedia? media)
+    {
+        int count = Math.Min(SuperBatchTokens / MaxBatch, (left + MaxBatch - 1) / MaxBatch);
+        if (decode || media is not null || kv.HasMedia || count < 2)
+        {
+            return 1;
+        }
+        return ReserveSubBatches(count) ? count : 1;
+    }
+
+    /// <summary>Makes room for <paramref name="count"/> sub-batches: their host hidden states and the devices' copies
+    /// (<see cref="ISuperBatchDevice"/>). When the VRAM is not there, expert-cache pages are released for it once
+    /// (<see cref="KvReclaim"/>); if it still fails super-batches are turned off for this model (batch-major is the
+    /// fallback, never an error).</summary>
+    private bool ReserveSubBatches(int count)
+    {
+        if (_sub.Length < count)
+        {
+            var grown = new HiddenState[count];
+            _sub.CopyTo(grown, 0);
+            grown[0] = _hidden;
+            for (int s = Math.Max(1, _sub.Length); s < count; s++)
+            {
+                grown[s] = new HiddenState(MaxBatch, Config.HiddenWidth, slot: s);
+            }
+            _sub = grown;
+        }
+        foreach (ISuperBatchDevice d in _owned.OfType<ISuperBatchDevice>())
+        {
+            try
+            {
+                try
+                {
+                    d.ReserveHiddenSlots(count);
+                }
+                catch (Gpu.OutOfVideoMemoryException e) when (
+                    (KvReclaim?.Reclaim(d.HiddenSlotBytes(count), $"super-batch hidden states: {e.Message}") ?? 0) > 0)
+                {
+                    d.ReserveHiddenSlots(count);
+                }
+            }
+            catch (Gpu.OutOfVideoMemoryException)
+            {
+                SuperBatchTokens = 0;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>One super-batch (layer-major): <paramref name="tokens"/> in <paramref name="count"/> sub-batches of
+    /// <see cref="MaxBatch"/> (the last may be shorter), staged in the cache at once; each layer runs its attention
+    /// and FFN block on sub-batch 0, 1, ... in turn (the layer's KV and recurrent state advance sub-batch by
+    /// sub-batch, each recurrent layer checkpointing at every sub-batch end while keeping the super-batch's start),
+    /// then the next layer. Cancellation is checked before every layer of every sub-batch. Returns the last
+    /// sub-batch's hidden state; the sink gets every sub-batch.</summary>
+    private HiddenState RunSuperBatch(ReadOnlySpan<int> tokens, KvCache kv, CancellationToken ct, int count,
+        ReadOnlyMemory<int> nextTokens, IHiddenSink? sink)
+    {
+        int pos0 = kv.Length;
+        ReadOnlyMemory<int> staged = kv.Stage(tokens);
+        if (_contexts.Length < count)
+        {
+            _contexts = new BlockContext[count];
+        }
+        for (int s = 0; s < count; s++)
+        {
+            int start = s * MaxBatch, n = Math.Min(MaxBatch, tokens.Length - start);
+            Embedding.Lookup(tokens.Slice(start, n), _sub[s]);
+            Trace?.Invoke("embd", _sub[s]);
+            int after = Math.Min(MaxBatch, tokens.Length - start - n);
+            _contexts[s] = new BlockContext(pos0 + start, kv, ct)
+            {
+                Tokens = staged.Slice(start, n),
+                NextTokens = s + 1 < count ? staged.Slice(start + n, after) : nextTokens,
+                SubBatch = s,
+                SubBatches = count,
+                KeepCheckpoint = pos0,
+            };
+        }
+        try
+        {
+            for (int layer = 0; layer < Config.LayerCount; layer++)
+            {
+                for (int s = 0; s < count; s++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    HiddenState h = _sub[s];
+                    Attention[layer].Run(h, _contexts[s]);
+                    Trace?.Invoke($"ffn_inp-{layer}", h);
+                    Ffn[layer].Run(h, _contexts[s]);
+                    Trace?.Invoke($"l_out-{layer}", h);
+                }
+            }
+            if (sink is not null)
+            {
+                for (int s = 0; s < count; s++)
+                {
+                    sink.Accept(_sub[s], _contexts[s].Pos0);
+                }
+            }
+        }
+        finally
+        {
+            Array.Clear(_contexts); // they reference the session's cache
+        }
+        return _sub[count - 1];
+    }
+
+    private BlockContext[] _contexts = [];
 
     /// <summary>Overwrites the embedding rows of the chunk's image tokens (sequence indexes [index, index + n)) with
     /// the encoder's output, copied into every residual stream.</summary>

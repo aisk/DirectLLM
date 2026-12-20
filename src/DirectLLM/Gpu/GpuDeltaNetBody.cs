@@ -285,7 +285,7 @@ internal sealed class GpuDeltaNetBody : IGpuAttentionBody
     /// <summary>Advances the state past the batch. Prompt batches leave a checkpoint behind (KvCache.Truncate can
     /// return to it); decode steps do not.</summary>
     public void End(int n, in BlockContext ctx) =>
-        ((GpuDeltaNetStateLayer)ctx.Kv[Layer]).Advance(n, checkpoint: ctx.Checkpoint);
+        ((GpuDeltaNetStateLayer)ctx.Kv[Layer]).Advance(n, checkpoint: ctx.Checkpoint, keep: ctx.KeepCheckpoint);
 
     public void Dispose()
     {

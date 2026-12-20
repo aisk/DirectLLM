@@ -167,21 +167,23 @@ internal sealed class GpuDeltaNetStateLayer : IKvLayer
     public GpuBufferRange SlotExtra(GpuBuffer slot) =>
         slot.Slice(_convBytes + _stateBytes, _bytes - _convBytes - _stateBytes);
 
-    /// <summary>Called by the block after it recorded <paramref name="n"/> tokens.</summary>
-    public void Advance(int n, bool checkpoint)
+    /// <summary>Called by the block after it recorded <paramref name="n"/> tokens. <paramref name="keep"/>: a
+    /// checkpoint position the new one must not evict (<see cref="BlockContext.KeepCheckpoint"/>).</summary>
+    public void Advance(int n, bool checkpoint, int keep = 0)
     {
         TouchLive();
         Position += n;
         if (checkpoint)
         {
-            Checkpoint();
+            Checkpoint(keep);
         }
     }
 
-    /// <summary>Records a snapshot of the live state at <see cref="Position"/> (replacing one at the same position).</summary>
-    public void Checkpoint()
+    /// <summary>Records a snapshot of the live state at <see cref="Position"/> (replacing one at the same position;
+    /// never the one at <paramref name="keep"/>).</summary>
+    public void Checkpoint(int keep = 0)
     {
-        GpuBuffer buffer = _ring.TakeCheckpoint(Position, _b.Device.OpenEpoch);
+        GpuBuffer buffer = _ring.TakeCheckpoint(Position, _b.Device.OpenEpoch, keep);
         _b.Device.Copy(buffer.Slice(0, _bytes), _live.Slice(0, _bytes));
     }
 

@@ -85,9 +85,31 @@ public class PrefixAnchorTests(ITestOutputHelper output)
     /// prompt, and the first conversation is parked with the anchor.</summary>
     [SkippableTheory]
     [MemberData(nameof(Models))]
-    public void ASecondConversationResumesAtTheSystemAnchor(string model, ComputeDevice device)
+    public void ASecondConversationResumesAtTheSystemAnchor(string model, ComputeDevice device) =>
+        SecondConversationResumesAtTheSystemAnchor(model, device, null);
+
+    /// <summary>The GPU models in super-batches of 8 batches (<see cref="TuningOptions.SuperBatchTokens"/>): the
+    /// batches end at the anchors as in batch-major order, so the anchors and the logits are the same.</summary>
+    public static TheoryData<string> SuperBatchModels => [nameof(TestModels.Qwen4Wide), nameof(TestModels.Qwen35_08B)];
+
+    private static TuningOptions SuperBatch => new() { PrefillBatch = 64, GemmInt8 = false, SuperBatchTokens = 512 };
+
+    [SkippableTheory]
+    [Trait("Category", "Gpu")]
+    [MemberData(nameof(SuperBatchModels))]
+    public void ASecondConversationResumesAtTheSystemAnchorInSuperBatches(string model) =>
+        SecondConversationResumesAtTheSystemAnchor(model, ComputeDevice.Gpu, SuperBatch);
+
+    [SkippableTheory]
+    [Trait("Category", "Gpu")]
+    [MemberData(nameof(SuperBatchModels))]
+    public void AWantedAnchorIsTakenInSuperBatches(string model) =>
+        WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(model, ComputeDevice.Gpu, SuperBatch);
+
+    private void SecondConversationResumesAtTheSystemAnchor(string model, ComputeDevice device, TuningOptions? tuning)
     {
-        using Engine engine = Load(model, device);
+        using Engine engine = Load(model, device, tuning: tuning);
+        Assert.Equal(tuning?.SuperBatchTokens ?? 0, engine.Model.SuperBatchTokens);
         SmallThresholds(engine);
         int[] sys = LongPrompts.SystemBlock(engine, 1, 1500);
         int[] a = [.. sys, .. LongPrompts.Random(engine, 2, 600)];
@@ -116,9 +138,13 @@ public class PrefixAnchorTests(ITestOutputHelper output)
     /// divergence, so it wants one there and its prefill takes it; the third resumes at it.</summary>
     [SkippableTheory]
     [MemberData(nameof(Models))]
-    public void AWantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(string model, ComputeDevice device)
+    public void AWantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(string model, ComputeDevice device) =>
+        WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(model, device, null);
+
+    private void WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(string model, ComputeDevice device,
+        TuningOptions? tuning)
     {
-        using Engine engine = Load(model, device);
+        using Engine engine = Load(model, device, tuning: tuning);
         SmallThresholds(engine);
         int[] shared = LongPrompts.Random(engine, 4, 2000);
         int[] c1 = [.. shared, .. LongPrompts.Random(engine, 5, 300)];

@@ -57,15 +57,17 @@ internal sealed class CheckpointRing<TBuffer> where TBuffer : class
     public IReadOnlyList<int> SpeculationPositions => _speculative.Select(c => c.Position).ToArray();
 
     /// <summary>The buffer to snapshot the state at <paramref name="position"/> into as a checkpoint: the one already
-    /// at that position, a spare, a new one, or the oldest checkpoint's.</summary>
-    public TBuffer TakeCheckpoint(int position, ulong tag = 0) => Take(_checkpoints, MaxCheckpoints, position, tag);
+    /// at that position, a spare, a new one, or the oldest checkpoint's other than the one at <paramref name="keep"/>
+    /// (a super-batch's start, which a failed super-batch returns to; 0: none).</summary>
+    public TBuffer TakeCheckpoint(int position, ulong tag = 0, int keep = 0) =>
+        Take(_checkpoints, MaxCheckpoints, position, tag, keep);
 
     /// <summary>The buffer to snapshot the state at <paramref name="position"/> into as a speculation slot (same policy
     /// as <see cref="TakeCheckpoint"/> over the slots).</summary>
     public TBuffer TakeSpeculation(int position, ulong tag = 0) =>
         Take(_speculative, SpeculationSlots, position, tag);
 
-    private TBuffer Take(List<Entry> list, int max, int position, ulong tag)
+    private TBuffer Take(List<Entry> list, int max, int position, ulong tag, int keep = 0)
     {
         TBuffer buffer;
         int at = list.FindIndex(c => c.Position == position);
@@ -76,8 +78,10 @@ internal sealed class CheckpointRing<TBuffer> where TBuffer : class
         }
         else if (list.Count >= max)
         {
-            buffer = list[0].Buffer; // the oldest position
-            list.RemoveAt(0);
+            // The oldest position, passing over the one to keep.
+            int victim = keep > 0 && list[0].Position == keep && list.Count > 1 ? 1 : 0;
+            buffer = list[victim].Buffer;
+            list.RemoveAt(victim);
         }
         else if (_spare.Count > 0)
         {

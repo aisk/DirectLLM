@@ -117,20 +117,22 @@ internal sealed unsafe class DeltaNetStateLayer : IKvLayer
     /// <summary>Offset in floats of the extra state in a slot (<see cref="StepSlot"/>).</summary>
     public long ExtraOffset => ConvFloats + StateFloats;
 
-    /// <summary>Called by the block after it consumed <paramref name="n"/> tokens.</summary>
-    public void Advance(int n, bool checkpoint)
+    /// <summary>Called by the block after it consumed <paramref name="n"/> tokens. <paramref name="keep"/>: a
+    /// checkpoint position the new one must not evict (<see cref="BlockContext.KeepCheckpoint"/>).</summary>
+    public void Advance(int n, bool checkpoint, int keep = 0)
     {
         Position += n;
         if (checkpoint)
         {
-            Checkpoint();
+            Checkpoint(keep);
         }
     }
 
-    /// <summary>Snapshots the live state at <see cref="Position"/> (replacing one at the same position).</summary>
-    public void Checkpoint()
+    /// <summary>Snapshots the live state at <see cref="Position"/> (replacing one at the same position; never the one
+    /// at <paramref name="keep"/>).</summary>
+    public void Checkpoint(int keep = 0)
     {
-        NativeBuffer buffer = _ring.TakeCheckpoint(Position);
+        NativeBuffer buffer = _ring.TakeCheckpoint(Position, keep: keep);
         Buffer.MemoryCopy(_live.Pointer, buffer.Pointer, _bytes, _bytes);
     }
 

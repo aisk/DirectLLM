@@ -15,7 +15,7 @@ public class DebugKeysTests
             "gpu-layers=12", "hog-vram=8G", "experts=cache", "expert-slots=900", "decode-miss=upload",
             "prefill-miss=cpu", "expert-source=arena", "expert-arena=512M", "expert-lru=global",
             "ssd-prefetch=off", "cpu-warm=off", "dml-attention=on", "dml-attention-min-keys=64", "prefill-stream=off",
-            "prefill-stream-min-tokens=32", "prefill-batch=512", "gpu-frames=4", "gpu-frame-spin-us=0",
+            "prefill-stream-min-tokens=32", "prefill-batch=512", "super-batch=2048", "gpu-frames=4", "gpu-frame-spin-us=0",
             "gpu-layers-per-submit=2", "gpu-compute-units=72", "profile=cpu", "trace", "show-top=5",
             "memory-governor=off", "kmt=off",
         ]);
@@ -35,6 +35,7 @@ public class DebugKeysTests
         Assert.Equal(PrefillStreamMode.Off, t.PrefillStream);
         Assert.Equal(32, t.PrefillStreamMinTokens);
         Assert.Equal(512, t.PrefillBatch);
+        Assert.Equal(2048, t.SuperBatchTokens);
         Assert.Equal(4, t.GpuFrames);
         Assert.Equal(0, t.GpuFrameSpinMicroseconds);
         Assert.Equal(2, t.GpuLayersPerSubmit);
@@ -53,6 +54,8 @@ public class DebugKeysTests
         TuningOptions t = DebugKeys.Apply(["gpu-layers=auto", "experts=auto", "prefill-batch=auto", "expert-arena=auto",
             "gpu-compute-units=auto", "expert-lru=auto"]);
         Assert.Equal(new TuningOptions(), t);
+        Assert.Equal(new TuningOptions(), DebugKeys.Apply(["super-batch=off"]));
+        Assert.Null(DebugKeys.Apply(["super-batch=auto"]).SuperBatchTokens);
     }
 
     [Fact]

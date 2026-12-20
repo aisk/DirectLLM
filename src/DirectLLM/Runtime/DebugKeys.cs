@@ -66,6 +66,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { PrefillStreamMinTokens = Int(v, 0) } },
         new("prefill-batch", "auto / N", "auto", "tokens per prefill step; auto: the GPU plan picks the largest of 512, 256 and 128 that costs no GPU layer and at most 2% of the decode estimate (with experts uploaded per batch: of 128 to 4096, the one with the shortest estimated 20K-token turn that costs at most 3%), the CPU uses 256")
             { Apply = (t, v) => t with { PrefillBatch = Auto(v) ? null : Int(v, 1) } },
+        new("super-batch", "off / auto / N", "off", $"prefill of long prompts layer by layer over up to N tokens in prefill batches (a MoE layer keeps the experts of the earlier batches in its cache for the later ones, so each expert is uploaded about once per N tokens; kernels and scratch stay at one batch); only when every layer is on the GPU; auto: {TuningOptions.AutoSuperBatchTokens} for a MoE model with a VRAM expert cache, else off")
+            { Apply = (t, v) => t with { SuperBatchTokens = Auto(v) ? null : v == "off" ? 0 : Int(v, 1) } },
         new("gpu-frames", "auto / N", "auto", $"GPU command allocators in flight (at least 2); auto: {PerAdapter(AdapterDefaults.Fallback.GpuFrames)}")
             { Apply = (t, v) => t with { GpuFrames = Auto(v) ? null : Int(v, 2) } },
         new("gpu-frame-spin-us", "auto / N", "auto", $"microseconds to spin on a frame fence before blocking; auto: {PerAdapter(AdapterDefaults.Fallback.FrameSpinMicroseconds)}")

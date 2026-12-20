@@ -29,9 +29,11 @@ public abstract class SessionModelFixture : IDisposable
     /// <param name="shared">The big model's shared engine (<see cref="BigEngines.Shared"/>, which has the batch and
     /// decode-miss settings of these tests) instead of one of the fixture's own; the other load options are
     /// ignored.</param>
+    /// <param name="superBatch">Tokens of a super-batch (<see cref="TuningOptions.SuperBatchTokens"/>; 0: off): prompts
+    /// run layer by layer over that many tokens on a GPU build with every layer on the GPU.</param>
     protected SessionModelFixture(string path, ComputeDevice backend, int contextSize = 4096, int batch = 64,
         bool slow = false, float tolerance = 1e-3f, bool trained = true, bool longPrompts = false, double? maxKl = null,
-        bool gpuDecodeMisses = false, bool shared = false, bool fp32Gemm = false)
+        bool gpuDecodeMisses = false, bool shared = false, bool fp32Gemm = false, int superBatch = 0)
     {
         ModelPath = path;
         Backend = backend;
@@ -52,7 +54,7 @@ public abstract class SessionModelFixture : IDisposable
                 Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = SpeculativeOptions.MaxDepth },
                 Log = _ => { },
                 Tuning = new TuningOptions { DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu, PrefillBatch = batch,
-                    GemmInt8 = !fp32Gemm },
+                    GemmInt8 = !fp32Gemm, SuperBatchTokens = superBatch },
             });
     }
 
@@ -287,12 +289,15 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
     }
 
     /// <summary>A prefill cancelled in its second chunk keeps the first chunk: the layers that ran part of the second
-    /// chunk go back to the first chunk's checkpoint, and continuing gives the logits of an uninterrupted run.</summary>
+    /// chunk go back to the first chunk's checkpoint, and continuing gives the logits of an uninterrupted run. In
+    /// super-batches the first two chunks are one step, which commits nothing until it ends: the cache goes back to
+    /// its start.</summary>
     [SkippableFact]
     public void CancelledPrefillRollsTheStateBack()
     {
         Engine engine = Fixture.Require();
         int batch = engine.Model.MaxBatch;
+        int committed = engine.Model.SuperBatchTokens >= 2 * batch ? 0 : batch;
         List<int> prompt = Repeated(engine, 15);
         Assert.True(prompt.Count > 2 * batch, $"{prompt.Count} tokens");
         using Session s = engine.CreateSession();
@@ -314,12 +319,51 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         {
             engine.Model.Trace = null;
         }
-        Assert.Equal(batch, s.Kv.Length);
-        Assert.Equal(prompt.Take(batch), s.Tokens);
+        Assert.Equal(committed, s.Kv.Length);
+        Assert.Equal(prompt.Take(committed), s.Tokens);
 
-        float[] resumed = s.Eval(prompt.Skip(batch).ToArray());
+        float[] resumed = s.Eval(prompt.Skip(committed).ToArray());
         using Session fresh = engine.CreateSession();
         AssertClose(fresh.Sync(prompt, out _), resumed);
+    }
+
+    /// <summary>A super-batch cancelled after the first layers ran all of its sub-batches (more checkpoints than the
+    /// ring keeps) goes back to its start, whose checkpoint the recurrent layers kept, and continuing gives the logits
+    /// of an uninterrupted run.</summary>
+    [SkippableFact]
+    public void CancelledSuperBatchKeepsItsStart()
+    {
+        Engine engine = Fixture.Require();
+        int batch = engine.Model.MaxBatch, super = engine.Model.SuperBatchTokens;
+        Skip.If(super < CheckpointRing<object>.MaxCheckpoints * batch,
+            $"super-batches of {super} tokens (at least {CheckpointRing<object>.MaxCheckpoints} batches of {batch} needed)");
+        int[] prompt = Repeated(engine, 120).Take(batch + super).ToArray();
+        Assert.Equal(batch + super, prompt.Length);
+        using Session s = engine.CreateSession();
+        s.Eval(prompt[..batch]);
+        using var cts = new CancellationTokenSource();
+        int seen = 0, last = super / batch;
+        string at = $"l_out-{MiddleLayer(engine)}";
+        engine.Model.Trace = (name, _) =>
+        {
+            if (name == at && ++seen == last)
+            {
+                cts.Cancel(); // the middle layer's last sub-batch: the layers before it ran every sub-batch
+            }
+        };
+        try
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => s.Eval(prompt[batch..], cts.Token));
+        }
+        finally
+        {
+            engine.Model.Trace = null;
+        }
+        Assert.Equal(batch, s.Kv.Length);
+        float[] resumed = s.Eval(prompt[batch..]);
+        using Session fresh = engine.CreateSession();
+        fresh.Eval(prompt[..batch]);
+        AssertClose(fresh.Eval(prompt[batch..]), resumed);
     }
 
     /// <summary>Cancelling a generation while a decode step runs (between its layers) lets the step finish: the
@@ -756,6 +800,35 @@ public class Qwen4SessionTests(Qwen4Fixture fixture, ITestOutputHelper output)
 [Trait("Category", "Model")]
 public class Qwen4GpuSessionTests(Qwen4GpuSessionFixture fixture, ITestOutputHelper output)
     : SessionTests(fixture, output), IClassFixture<Qwen4GpuSessionFixture>
+{
+}
+
+/// <summary><see cref="Qwen4GpuSessionFixture"/> with prompts in super-batches of 4 batches (256 tokens).</summary>
+public sealed class Qwen4GpuSuperBatchSessionFixture() : SessionModelFixture(TestModels.Qwen4Wide, ComputeDevice.Gpu,
+    tolerance: 1e-2f, trained: false, longPrompts: true, fp32Gemm: true, superBatch: 256)
+{
+}
+
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+public class Qwen4GpuSuperBatchSessionTests(Qwen4GpuSuperBatchSessionFixture fixture, ITestOutputHelper output)
+    : SessionTests(fixture, output), IClassFixture<Qwen4GpuSuperBatchSessionFixture>
+{
+}
+
+/// <summary>Qwen3.5-0.8B on the GPU (<see cref="Qwen35GpuFixture"/>) with prompts in super-batches of 4 batches
+/// (256 tokens).</summary>
+public sealed class Qwen35GpuSuperBatchFixture() : SessionModelFixture(TestModels.Qwen35_08B, ComputeDevice.Gpu,
+    contextSize: 512, tolerance: 2e-3f, fp32Gemm: true, superBatch: 256)
+{
+}
+
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+public class Qwen35GpuSuperBatchSessionTests(Qwen35GpuSuperBatchFixture fixture, ITestOutputHelper output)
+    : SessionTests(fixture, output), IClassFixture<Qwen35GpuSuperBatchFixture>
 {
 }
 

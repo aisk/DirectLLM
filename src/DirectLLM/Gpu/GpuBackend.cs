@@ -17,7 +17,7 @@ namespace DirectLLM.Gpu;
 /// model) and every <see cref="DecodeLayersPerSubmit"/> layers for small
 /// batches, so no single submission runs long (TDR, desktop smoothness) and
 /// the CPU waits only for logits or at a GPU->CPU boundary.</summary>
-internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipant, IDisposable
+internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice, IForwardParticipant, IDisposable
 {
     private readonly IDisposable? _hog;
     private readonly Action<IReadOnlyList<GpuTiming>>? _timingsHandler;
@@ -53,37 +53,116 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
     public GpuScratchPool Scratch { get; }
 
     // Activations [MaxBatch x dim], fp32.
-    /// <summary>The hidden state the blocks read and update: the trunk's, or another one while a
-    /// <see cref="UseHidden"/> scope is open (the MTP layer's).</summary>
+    /// <summary>The hidden state the blocks read and update: the device copy of the <see cref="HiddenState"/> the
+    /// last <see cref="EnsureOnGpu"/> was given (the trunk's, or one of a super-batch's other sub-batches,
+    /// <see cref="HiddenState.Slot"/>), or another one while a <see cref="UseHidden"/> scope is open (the MTP
+    /// layer's).</summary>
     public GpuBuffer Hidden => _hidden;
     public GpuBuffer Norm { get; }
 
     private readonly GpuBuffer _trunkHidden;
     private GpuBuffer _hidden;
 
+    // The device copies of slots 1 and up (a super-batch's other sub-batches, ReserveHiddenSlots); slot 0 is the
+    // trunk's scratch buffer.
+    private GpuBuffer[] _slotHidden = [];
+
+    // The hidden state before the open UseHidden scope, or null when none is open.
+    private GpuBuffer? _scopeSaved;
+
     /// <summary>Makes <paramref name="hidden"/> the hidden state the blocks run on until the returned scope is
     /// disposed, leaving the trunk's untouched (the MTP draft layer runs between the trunk's last layer and its head).
     /// A pending hyper-connection combine of the trunk is applied first; the caller applies its own
     /// (<see cref="FlushPendingResidual"/>) before the scope ends, which drops one left behind by a failure. The other
-    /// scratch is shared, so nothing else may be live across the switch.</summary>
+    /// scratch is shared, so nothing else may be live across the switch. Inside the scope <see cref="EnsureOnGpu"/>
+    /// selects no slot.</summary>
     public HiddenScope UseHidden(GpuBuffer hidden)
     {
-        if (!ReferenceEquals(_hidden, _trunkHidden))
+        if (_scopeSaved is not null)
         {
             throw new InvalidOperationException("a hidden-state switch is open already");
         }
         FlushPendingResidual();
+        _scopeSaved = _hidden;
         _hidden = hidden;
         return new HiddenScope(this);
     }
 
-    /// <summary>Restores the trunk's hidden state (<see cref="UseHidden"/>).</summary>
+    /// <summary>Restores the hidden state from before <see cref="UseHidden"/>.</summary>
     public readonly struct HiddenScope(GpuBackend backend) : IDisposable
     {
         public void Dispose()
         {
             backend.PendingResidual = null;
-            backend._hidden = backend._trunkHidden;
+            backend._hidden = backend._scopeSaved ?? backend._trunkHidden;
+            backend._scopeSaved = null;
+        }
+    }
+
+    /// <summary>The device copy of slot <paramref name="slot"/> (<see cref="HiddenState.Slot"/>).</summary>
+    private GpuBuffer SlotBuffer(int slot)
+    {
+        if (slot == 0)
+        {
+            return _trunkHidden;
+        }
+        if ((uint)(slot - 1) >= (uint)_slotHidden.Length)
+        {
+            throw new InvalidOperationException(
+                $"hidden-state slot {slot} of {_slotHidden.Length + 1} (ReserveHiddenSlots makes room for more)");
+        }
+        return _slotHidden[slot - 1];
+    }
+
+    /// <summary>Bytes of one slot: a batch of the widest hidden state.</summary>
+    private ulong SlotBytes => (ulong)MaxBatch * (ulong)Config.HiddenWidth * 4;
+
+    public ulong HiddenSlotBytes(int slots) => (ulong)Math.Max(0, slots - 1 - _slotHidden.Length) * SlotBytes;
+
+    /// <summary>Allocates the device copies of slots up to <paramref name="slots"/> - 1 (a super-batch of that many
+    /// sub-batches), once: they stay for later super-batches. On failure none of this call's buffers is kept.</summary>
+    public void ReserveHiddenSlots(int slots)
+    {
+        int extra = slots - 1;
+        if (extra <= _slotHidden.Length)
+        {
+            return;
+        }
+        var grown = new GpuBuffer[extra];
+        _slotHidden.CopyTo(grown, 0);
+        int i = _slotHidden.Length;
+        try
+        {
+            for (; i < extra; i++)
+            {
+                grown[i] = Device.CreateBuffer(SlotBytes, GpuBufferKind.Device, $"hidden-{i + 1}");
+            }
+        }
+        catch
+        {
+            for (int j = _slotHidden.Length; j < i; j++)
+            {
+                grown[j].Dispose();
+            }
+            throw;
+        }
+        _slotHidden = grown;
+    }
+
+    /// <summary>Makes <see cref="Hidden"/> the device copy of <paramref name="hidden"/>'s slot (outside a
+    /// <see cref="UseHidden"/> scope). A pending residual update belongs to the copy it was left in, so it is applied
+    /// before the switch.</summary>
+    private void SelectSlot(HiddenState hidden)
+    {
+        if (_scopeSaved is not null)
+        {
+            return;
+        }
+        GpuBuffer target = SlotBuffer(hidden.Slot);
+        if (!ReferenceEquals(_hidden, target))
+        {
+            FlushPendingResidual();
+            _hidden = target;
         }
     }
 
@@ -399,6 +478,7 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
         {
             throw new InvalidOperationException($"batch of {hidden.NTokens} tokens exceeds the GPU batch {MaxBatch}");
         }
+        SelectSlot(hidden);
         if (ReferenceEquals(hidden.DeviceOwner, this))
         {
             return;
@@ -448,9 +528,13 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
     /// <summary>Download the device copy (records a copy, submits, waits).</summary>
     public void Download(HiddenState hidden, Span<float> destination)
     {
-        FlushPendingResidual();
+        GpuBuffer source = _scopeSaved is not null ? _hidden : SlotBuffer(hidden.Slot);
+        if (ReferenceEquals(source, _hidden))
+        {
+            FlushPendingResidual(); // a pending update belongs to the current copy only
+        }
         ulong bytes = (ulong)destination.Length * 4;
-        Device.Copy(_download.Slice(0, bytes), Hidden.Slice(0, bytes));
+        Device.Copy(_download.Slice(0, bytes), source.Slice(0, bytes));
         long t0 = CpuProfiler.Start();
         Device.Wait(Device.Submit("hidden download"));
         CpuProfiler.Stop("gpu.wait-hidden", t0);
@@ -596,6 +680,10 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
             b.Dispose();
         }
         Scratch?.Dispose();
+        foreach (GpuBuffer b in _slotHidden)
+        {
+            b.Dispose();
+        }
         Kernels.DmlAttention?.Dispose();
         Kernels.DmlGemm?.Dispose();
         foreach (GpuBuffer? s in _staging)
