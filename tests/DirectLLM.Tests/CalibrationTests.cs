@@ -39,6 +39,55 @@ public class CalibrationTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void SlowRatesRoundTripAsMeasured()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "dllm-calib-" + Guid.NewGuid().ToString("N"));
+        string? old = HardwareCalibration.Directory;
+        HardwareCalibration.Directory = dir;
+        try
+        {
+            // WARP-like rates (3 GB/s matvec, 10 GFLOP/s) and a slower iGPU's: stored and loaded as they are, not
+            // replaced by the RX 6800 defaults; a field that could not be measured is named.
+            CostModel slow = Measured with
+            {
+                Key = HardwareCalibration.KeyFor(null, 3),
+                MeasuredUtc = DateTime.UtcNow,
+                VramBandwidth = 1e9,
+                UploadBandwidth = 0.05e9,
+                CopyBandwidth = 0.05e9,
+                GpuGemmFlops = 10e9,
+                SyncSeconds = 0.2,
+                DispatchSeconds = 5e-3,
+                Unmeasured = "SubmitSeconds",
+                SubmitSeconds = 0,
+            };
+            HardwareCalibration.Save(slow);
+            CostModel? loaded = HardwareCalibration.TryLoad(null, 3);
+            Assert.Equal(slow, loaded);
+            Assert.Contains("defaults for SubmitSeconds", loaded!.ToString());
+            // Only non-positive rates make a cache unusable.
+            HardwareCalibration.Save(slow with { UploadBandwidth = 0 });
+            Assert.Null(HardwareCalibration.TryLoad(null, 3));
+        }
+        finally
+        {
+            HardwareCalibration.Directory = old;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void KeyHoldsEngineAndSchema()
+    {
+        string key = HardwareCalibration.KeyFor(null, 3);
+        Assert.StartsWith("no-gpu | engine ", key);
+        Assert.EndsWith(" | " + HardwareCalibration.CpuKeyFor(3), key);
+        Assert.Contains(HardwareCalibration.Schema, key);
+        Assert.Contains(DirectLLM.BuildInfo.Version, key);
+        Assert.False(string.IsNullOrEmpty(DirectLLM.Gpu.DirectMLInfo.Version));
+    }
+
+    [Fact]
     public void CpuCalibrationMeasuresSomething()
     {
         string dir = Path.Combine(Path.GetTempPath(), "dllm-calib-" + Guid.NewGuid().ToString("N"));
@@ -134,20 +183,31 @@ public class CalibrationTests(ITestOutputHelper output)
         string file = PatternFile(4096);
         try
         {
-            string cpu = HardwareCalibration.CpuName();
+            static string Cpu(int threads) => HardwareCalibration.CpuKeyFor(threads);
             static DateTime At(int month) => new(2026, month, 1, 0, 0, 0, DateTimeKind.Utc);
             // What `dllm calibrate` writes on a machine with a GPU (older caches kept the SSD rates in it).
             CostModel gpu = Measured with
             {
-                Key = $"Some GPU [1002:73bf] driver 1 | {cpu} | 3 threads",
+                Key = $"Some GPU [1002:73bf] driver 1, DirectML 1.15.4.0 | {Cpu(3)}",
                 MeasuredUtc = At(6),
                 SsdRandomBandwidth = 0.56e9,
                 SsdVolume = CostModel.VolumeRoot(file),
             };
             HardwareCalibration.Save(gpu);
-            HardwareCalibration.Save(Measured with { Key = $"Older GPU [1] driver 0 | {cpu} | 3 threads", MeasuredUtc = At(1) });
-            HardwareCalibration.Save(Measured with { Key = $"Newer GPU [2] driver 2 | {cpu} | 4 threads", MeasuredUtc = At(9) });
-            HardwareCalibration.Save(Measured with { Key = "Newer GPU [2] driver 2 | Another CPU | 3 threads", MeasuredUtc = At(9) });
+            HardwareCalibration.Save(Measured with { Key = $"Older GPU [1] driver 0, DirectML 1.15.4.0 | {Cpu(3)}", MeasuredUtc = At(1) });
+            HardwareCalibration.Save(Measured with { Key = $"Newer GPU [2] driver 2, DirectML 1.15.4.0 | {Cpu(4)}", MeasuredUtc = At(9) });
+            HardwareCalibration.Save(Measured with
+            {
+                Key = $"Newer GPU [2] driver 2, DirectML 1.15.4.0 | {Cpu(3).Replace(HardwareCalibration.CpuName(), "Another CPU")}",
+                MeasuredUtc = At(9),
+            });
+            // Another engine version's calibration of this CPU is not taken, however recent.
+            HardwareCalibration.Save(Measured with
+            {
+                Key = $"Newer GPU [2] driver 2, DirectML 1.15.4.0 | engine 0.0.1-old, {HardwareCalibration.Schema} | " +
+                      $"{HardwareCalibration.CpuName()} | 3 threads",
+                MeasuredUtc = At(10),
+            });
             // An older no-GPU calibration does not shadow the newer one of the same CPU.
             HardwareCalibration.Save(Measured with { Key = HardwareCalibration.KeyFor(null, 3), MeasuredUtc = At(2) });
 

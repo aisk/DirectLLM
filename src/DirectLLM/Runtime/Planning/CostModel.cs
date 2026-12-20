@@ -151,6 +151,12 @@ internal sealed record CostModel
     /// <summary>Whether the numbers were measured on this machine (false = the fitted defaults).</summary>
     public bool Calibrated { get; init; }
 
+    /// <summary>The rate fields of a calibrated model that hold a default because their measurement gave no finite
+    /// positive value, comma-separated ("UploadBandwidth, CopyBandwidth"); "" = everything was measured (the GPU
+    /// fields of a calibration without a device are not listed: no plan without a GPU reads them). A string rather
+    /// than a list keeps the record's value equality, which the cache round trip relies on.</summary>
+    public string Unmeasured { get; init; } = "";
+
     /// <summary>What the numbers belong to (adapter, driver, CPU, threads) and when they were measured.</summary>
     public string Key { get; init; } = "";
 
@@ -168,5 +174,6 @@ internal sealed record CostModel
         (GpuGemmFlops > 0 ? $", GPU GEMM {GpuGemmFlops / 1e12:F1} TFLOP/s" : "") +
         $", SSD {SsdSequentialBandwidth / 1e6:F0}/{SsdRandomBandwidth / 1e6:F0} MB/s seq/random" +
         (SsdVolume.Length > 0 ? $" ({(SsdVolumeName.Length > 0 ? SsdVolumeName : SsdVolume).TrimEnd('\\')})" : " (default)") +
-        (Calibrated ? $" (calibrated {MeasuredUtc:yyyy-MM-dd})" : " (defaults, not calibrated)");
+        (Calibrated ? $" (calibrated {MeasuredUtc:yyyy-MM-dd}" + (Unmeasured.Length > 0 ? $"; defaults for {Unmeasured})" : ")")
+            : " (defaults, not calibrated)");
 }

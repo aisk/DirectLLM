@@ -259,7 +259,7 @@ public static class Recommender
             using GgufFile header = open();
             var options = new EngineOptions { Context = context };
             PlacementPlan plan = Engine.Plan(header, hardware, options).Plan;
-            if (hardware.GpuAvailable && (plan.GpuLayers == 0 || plan.IsMoe && !plan.GpuBeatsCpu))
+            if (hardware.GpuAvailable && !plan.AutoUsesGpu)
             {
                 plan = Engine.Plan(header, hardware, options with { Device = ComputeDevice.Cpu }).Plan;
             }

@@ -11,8 +11,11 @@ namespace DirectLLM.Runtime;
 internal static unsafe partial class HardwareCalibration
 {
     /// <summary>Measures this machine (GPU parts only with a device; the SSD only with <paramref name="modelPath"/>,
-    /// read-only, else the SSD rates of the cached calibration are kept) and caches the result. Values that fail a
-    /// sanity check keep their default.</summary>
+    /// read-only, else the SSD rates of the cached calibration are kept) and caches the result. Every rate is stored
+    /// as measured, however slow (a software rasterizer or a small integrated GPU is what the planner has to compare
+    /// with the CPU); only a measurement that gave no finite positive value keeps its default, and is named in
+    /// <see cref="CostModel.Unmeasured"/> and the log. Every timed loop fits the device
+    /// (<see cref="AdaptiveTiming"/>), so a slow device calibrates in seconds.</summary>
     public static CostModel Measure(GpuDevice? device, int threads, Action<string>? log = null, string? modelPath = null)
     {
         CostModel d = CostModel.Default;
@@ -32,45 +35,66 @@ internal static unsafe partial class HardwareCalibration
                 SaveSsd(new SsdCalibration(ssdVolume, root, seq, rnd, unbuffered, DateTime.UtcNow));
             }
         }
-        double cpu = MeasureCpuBandwidth(threads);
-        double cpuCall = MeasureCpuCall(threads);
-        double cpuFlops = MeasureCpuPrefill(threads);
+        var unmeasured = new List<string>();
+        double Take(string name, double measured, double fallback)
+        {
+            if (Positive(measured))
+            {
+                return measured;
+            }
+            unmeasured.Add(name);
+            return fallback;
+        }
+        double cpu = Take(nameof(CostModel.CpuBandwidth), MeasureCpuBandwidth(threads), d.CpuBandwidth);
+        double cpuCall = Take(nameof(CostModel.CpuCallSeconds), MeasureCpuCall(threads), 0);
+        double cpuFlops = Take(nameof(CostModel.CpuPrefillFlops), MeasureCpuPrefill(threads), 0);
         log?.Invoke($"CPU dot bandwidth ({threads} threads): {cpu / 1e9:F1} GB/s, expert call overhead {cpuCall * 1e6:F0} us, " +
                     $"prefill matmul {cpuFlops / 1e9:F0} GFLOP/s");
+        // Without a device the GPU fields keep their defaults and are not listed: no plan without a GPU reads them.
         double vram = d.VramBandwidth, upload = d.UploadBandwidth, sync = d.SyncSeconds, dispatch = 0, submit = 0,
             copy = d.CopyBandwidth, gemm = 0;
         if (device is not null)
         {
             var kernels = new GpuKernels(device);
-            vram = MeasureMatVec(device, kernels);
-            gemm = MeasureGemm(device, kernels);
-            log?.Invoke($"GPU matvec bandwidth: {vram / 1e9:F0} GB/s, prefill GEMM {gemm / 1e12:F1} TFLOP/s");
+            vram = Take(nameof(CostModel.VramBandwidth), MeasureMatVec(device, kernels), d.VramBandwidth);
+            gemm = Take(nameof(CostModel.GpuGemmFlops), MeasureGemm(device, kernels), 0);
+            log?.Invoke($"GPU matvec bandwidth: {vram / 1e9:F1} GB/s, prefill GEMM {gemm / 1e12:F2} TFLOP/s");
+            double measuredCopy;
             using (var pool = new CpuThreadPool(threads))
             {
-                upload = MeasureUpload(device, pool, out copy);
+                upload = Take(nameof(CostModel.UploadBandwidth), MeasureUpload(device, pool, out measuredCopy),
+                    d.UploadBandwidth);
             }
-            log?.Invoke($"Upload bandwidth (staging): {upload / 1e9:F1} GB/s, GPU copy from staging {copy / 1e9:F1} GB/s");
-            sync = MeasureRoundTrip(device, kernels, out submit);
-            dispatch = MeasureDispatch(device, kernels, vram);
+            copy = Take(nameof(CostModel.CopyBandwidth), measuredCopy, d.CopyBandwidth);
+            log?.Invoke($"Upload bandwidth (staging): {upload / 1e9:F2} GB/s, GPU copy from staging {copy / 1e9:F2} GB/s");
+            sync = Take(nameof(CostModel.SyncSeconds), MeasureRoundTrip(device, kernels, out double measuredSubmit),
+                d.SyncSeconds);
+            submit = Take(nameof(CostModel.SubmitSeconds), measuredSubmit, 0);
+            dispatch = Take(nameof(CostModel.DispatchSeconds), MeasureDispatch(device, kernels, vram), 0);
             log?.Invoke($"Submit/fence round trip: {sync * 1e6:F0} us (Submit call {submit * 1e6:F0} us), " +
                         $"dependent small kernel: {dispatch * 1e6:F1} us");
         }
+        if (unmeasured.Count > 0)
+        {
+            log?.Invoke($"Not measured (no positive result; defaults kept): {string.Join(", ", unmeasured)}");
+        }
         var m = new CostModel
         {
-            CpuBandwidth = Sane(cpu, 1e9, 1e12) ? cpu : d.CpuBandwidth,
-            CpuCallSeconds = Sane(cpuCall, 1e-6, 0.1) ? cpuCall : 0,
-            CpuPrefillFlops = Sane(cpuFlops, 1e9, 1e15) ? cpuFlops : 0,
-            GpuGemmFlops = Sane(gemm, 1e10, 1e16) ? gemm : 0,
-            VramBandwidth = Sane(vram, 10e9, 10e12) ? vram : d.VramBandwidth,
-            UploadBandwidth = Sane(upload, 0.2e9, 200e9) ? upload : d.UploadBandwidth,
-            CopyBandwidth = Sane(copy, 0.2e9, 200e9) ? copy : d.CopyBandwidth,
-            SyncSeconds = Sane(sync, 1e-6, 0.1) ? sync : d.SyncSeconds,
-            DispatchSeconds = Sane(dispatch, 0.1e-6, 1e-3) ? dispatch : 0,
-            SubmitSeconds = Sane(submit, 0.1e-6, 1e-2) ? submit : 0,
+            CpuBandwidth = cpu,
+            CpuCallSeconds = cpuCall,
+            CpuPrefillFlops = cpuFlops,
+            GpuGemmFlops = gemm,
+            VramBandwidth = vram,
+            UploadBandwidth = upload,
+            CopyBandwidth = copy,
+            SyncSeconds = sync,
+            DispatchSeconds = dispatch,
+            SubmitSeconds = submit,
             SsdSequentialBandwidth = ssdSeq,
             SsdRandomBandwidth = ssdRandom,
             SsdVolume = ssdVolume,
             SsdVolumeName = ssdName,
+            Unmeasured = string.Join(", ", unmeasured),
             Calibrated = true,
             Key = KeyFor(device, threads),
             MeasuredUtc = DateTime.UtcNow,
@@ -202,15 +226,10 @@ internal static unsafe partial class HardwareCalibration
             using var pool = new CpuThreadPool(threads);
             using var mm = new CpuMatMul(pool);
             var weight = new WeightRef("calibration", GgmlType.Q4_K, cols, rows, w);
-            mm.Run(weight, x, 1, y); // page in, warm up
-            double best = double.MaxValue;
-            for (int r = 0; r < 4; r++)
-            {
-                long t0 = Stopwatch.GetTimestamp();
-                mm.Run(weight, x, 1, y);
-                best = Math.Min(best, Stopwatch.GetElapsedTime(t0).TotalSeconds);
-            }
-            return rowBytes * rows / best;
+            // A warm-up pass (pages in), then the best of up to 4 (~8 ms each on the dev machine).
+            double seconds = AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.CpuSeconds(() => mm.Run(weight, x, 1, y)),
+                1, 1, 4, AdaptiveTiming.Statistic.Best);
+            return rowBytes * rows / seconds;
         }
         finally
         {
@@ -244,20 +263,16 @@ internal static unsafe partial class HardwareCalibration
             double flops = shapes.Sum(s => 2.0 * s.NIn * s.NOut * tokens);
             using var pool = new CpuThreadPool(threads);
             using var mm = new CpuMatMul(pool);
-            double best = double.MaxValue;
-            for (int r = 0; r < 4; r++)
+            // One unit per shape: the first (4096 x 4096) alone, a warm-up pass, then the best of up to 3 passes
+            // (~55 ms each on the dev machine).
+            double seconds = AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.CpuSeconds(() =>
             {
-                long t0 = Stopwatch.GetTimestamp();
-                foreach (WeightRef w in weights)
+                for (int i = first; i < first + count; i++)
                 {
-                    mm.Run(w, x, tokens, y);
+                    mm.Run(weights[i], x, tokens, y);
                 }
-                if (r > 0) // the first pass warms up
-                {
-                    best = Math.Min(best, Stopwatch.GetElapsedTime(t0).TotalSeconds);
-                }
-            }
-            return flops / best;
+            }), weights.Count, 2.0 * shapes[0].NIn * shapes[0].NOut * tokens / flops, 3, AdaptiveTiming.Statistic.Best);
+            return flops / seconds;
         }
         finally
         {
@@ -291,19 +306,15 @@ internal static unsafe partial class HardwareCalibration
             using var mm = new CpuMatMul(pool);
             var wGu = new WeightRef("gu", GgmlType.Q4_K, nEmbd, 2 * nff, gu);
             var wDown = new WeightRef("down", GgmlType.Q4_K, nff, nEmbd, down);
-            const int reps = 200;
-            double best = double.MaxValue;
-            for (int pass = 0; pass < 3; pass++)
+            // The best of 3 passes of up to 200 calls (~13 ms a pass on the dev machine; fewer calls where one is slow).
+            return AdaptiveTiming.SecondsPerRep(reps => AdaptiveTiming.CpuSeconds(() =>
             {
-                long t0 = Stopwatch.GetTimestamp();
                 for (int r = 0; r < reps; r++)
                 {
                     mm.Run(wGu, x, 1, h);
                     mm.Run(wDown, h, 1, y);
                 }
-                best = Math.Min(best, Stopwatch.GetElapsedTime(t0).TotalSeconds / reps);
-            }
-            return best; // mostly overhead: the 2.7 MB stay in L3 across repetitions
+            }), 200, 3, AdaptiveTiming.Statistic.Best); // mostly overhead: the 2.7 MB stay in L3 across repetitions
         }
         finally
         {
@@ -356,24 +367,17 @@ internal static unsafe partial class HardwareCalibration
             device.Upload(x, Enumerable.Range(0, 12288).Select(i => (float)Math.Sin(i)).ToArray().AsSpan());
             y = device.CreateBuffer(12288 * 4, GpuBufferKind.Device, "calib-y");
             double total = weights.Sum(w => (double)w.Bytes);
-            var samples = new List<double>();
-            for (int r = 0; r < 12; r++)
-            {
-                using (device.Time("calib"))
+            // One unit per matrix: the first alone, a warm-up pass, then the median of up to 10 passes (~0.6 ms each
+            // on the RX 6800; WARP's ~80 ms passes stop at 3).
+            double seconds = AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(device,
+                "calibration matvec", () =>
                 {
-                    foreach ((GpuBuffer w, int nIn, int nOut, _) in weights)
+                    for (int i = first; i < first + count; i++)
                     {
-                        kernels.MatVec(GgmlType.Q4_K, w, nIn, nOut, x, y);
+                        kernels.MatVec(GgmlType.Q4_K, weights[i].W, weights[i].NIn, weights[i].NOut, x!, y!);
                     }
-                }
-                IReadOnlyList<GpuTiming> t = device.ExecuteAndWait("calibration matvec");
-                if (r > 1 && t.Count == 1 && t[0].Milliseconds > 0)
-                {
-                    samples.Add(total / (t[0].Milliseconds * 1e-3));
-                }
-            }
-            samples.Sort();
-            return samples.Count > 0 ? samples[samples.Count / 2] : double.NaN;
+                }), weights.Count, weights[0].Bytes / total, 10, AdaptiveTiming.Statistic.Median);
+            return total / seconds;
         }
         finally
         {
@@ -408,24 +412,18 @@ internal static unsafe partial class HardwareCalibration
             device.Upload(x, Enumerable.Range(0, tokens * 12288).Select(i => (float)Math.Sin(i)).ToArray().AsSpan());
             y = device.CreateBuffer((ulong)tokens * 12288 * 4, GpuBufferKind.Device, "calib-gemm-y");
             double flops = shapes.Sum(s => 2.0 * s.NIn * s.NOut * tokens);
-            var samples = new List<double>();
-            for (int r = 0; r < 6; r++)
-            {
-                using (device.Time("calib"))
+            // One unit per shape: the first alone, a warm-up pass, then the median of up to 5 passes (~11 ms each on
+            // the RX 6800). On WARP (~10 GFLOP/s) the first shape alone takes about a second and is the result.
+            double seconds = AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(device,
+                "calibration gemm", () =>
                 {
-                    foreach ((GpuBuffer w, int nIn, int nOut) in weights)
+                    for (int i = first; i < first + count; i++)
                     {
-                        kernels.MatMul(GgmlType.Q4_K, w, nIn, nOut, x, tokens, y);
+                        kernels.MatMul(GgmlType.Q4_K, weights[i].W, weights[i].NIn, weights[i].NOut, x!, tokens, y!);
                     }
-                }
-                IReadOnlyList<GpuTiming> t = device.ExecuteAndWait("calibration gemm");
-                if (r > 0 && t.Count == 1 && t[0].Milliseconds > 0)
-                {
-                    samples.Add(flops / (t[0].Milliseconds * 1e-3));
-                }
-            }
-            samples.Sort();
-            return samples.Count > 0 ? samples[samples.Count / 2] : double.NaN;
+                }), weights.Count, 2.0 * shapes[0].NIn * shapes[0].NOut * tokens / flops, 5,
+                AdaptiveTiming.Statistic.Median);
+            return flops / seconds;
         }
         finally
         {
@@ -440,7 +438,9 @@ internal static unsafe partial class HardwareCalibration
     }
 
     /// <summary>Uploads 128 MiB in 2 MiB pieces the way <see cref="ExpertUploader"/> does: a ring of write-combined
-    /// staging buffers filled by a parallel memcpy, copied on the GPU, submitted every two pieces.</summary>
+    /// staging buffers filled by a parallel memcpy, copied on the GPU, submitted every two pieces. A repetition is
+    /// one such submission (4 MiB); the best of 3 passes of up to 32 (the whole 128 MiB, ~12 ms on the dev machine;
+    /// fewer where one repetition is slow).</summary>
     private static double MeasureUpload(GpuDevice device, CpuThreadPool pool, out double copyBandwidth)
     {
         const int piece = 2 << 20, pieces = 64, ring = 8;
@@ -456,11 +456,11 @@ internal static unsafe partial class HardwareCalibration
                 staging[i] = device.CreateBuffer(piece, GpuBufferKind.HostVisible, $"calib-staging-{i}");
             }
             dst = device.CreateBuffer((ulong)piece * pieces, GpuBufferKind.Device, "calib-dst");
-            double best = double.MaxValue;
-            for (int pass = 0; pass < 3; pass++)
+            GpuBuffer target = dst;
+            double perRep = AdaptiveTiming.SecondsPerRep(reps =>
             {
                 long t0 = Stopwatch.GetTimestamp();
-                for (int p = 0; p < pieces; p++)
+                for (int p = 0; p < 2 * reps; p++)
                 {
                     GpuBuffer s = staging[p % ring];
                     if (s.Epoch == device.OpenEpoch)
@@ -481,36 +481,28 @@ internal static unsafe partial class HardwareCalibration
                             Buffer.MemoryCopy(from + (long)c * chunk, to + (long)c * chunk, chunk, chunk);
                         }
                     });
-                    device.Copy(dst.Slice((ulong)p * piece, piece), s.Slice(0, piece));
+                    device.Copy(target.Slice((ulong)p * piece, piece), s.Slice(0, piece));
                     if (p % 2 == 1)
                     {
                         device.Submit("calibration upload");
                     }
                 }
                 device.Wait(device.Submit("calibration upload"));
-                best = Math.Min(best, Stopwatch.GetElapsedTime(t0).TotalSeconds);
-            }
-            // The GPU side alone: copies from the (filled) staging ring, timed on the GPU. Background uploads
-            // occupy the queue for this long, in line with the decode work.
-            var samples = new List<double>();
-            for (int r = 0; r < 5; r++)
-            {
-                using (device.Time("calib"))
+                return Stopwatch.GetElapsedTime(t0).TotalSeconds;
+            }, pieces / 2, 3, AdaptiveTiming.Statistic.Best);
+            // The GPU side alone: copies from the (filled) staging ring, timed on the GPU (one unit per staging
+            // buffer; the median of up to 5 passes). Background uploads occupy the queue for this long, in line with
+            // the decode work.
+            double copySeconds = AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(device,
+                "calibration copy", () =>
                 {
-                    for (int i = 0; i < ring; i++)
+                    for (int i = first; i < first + count; i++)
                     {
-                        device.Copy(dst.Slice((ulong)i * piece, piece), staging[i].Slice(0, piece));
+                        device.Copy(target.Slice((ulong)i * piece, piece), staging[i].Slice(0, piece));
                     }
-                }
-                IReadOnlyList<GpuTiming> t = device.ExecuteAndWait("calibration copy");
-                if (t.Count == 1 && t[0].Milliseconds > 0)
-                {
-                    samples.Add((double)piece * ring / (t[0].Milliseconds * 1e-3));
-                }
-            }
-            samples.Sort();
-            copyBandwidth = samples.Count > 0 ? samples[samples.Count / 2] : double.NaN;
-            return (double)piece * pieces / best;
+                }), ring, 1.0 / ring, 5, AdaptiveTiming.Statistic.Median, warmUp: false);
+            copyBandwidth = (double)piece * ring / copySeconds;
+            return 2.0 * piece / perRep;
         }
         finally
         {
@@ -524,15 +516,14 @@ internal static unsafe partial class HardwareCalibration
         }
     }
 
-    /// <summary>Record one tiny dispatch, submit, spin until its fence completes (like the MoE route sync).</summary>
+    /// <summary>Record one tiny dispatch, submit, spin until its fence completes (like the MoE route sync): the best
+    /// of 3 passes of up to 300 (~18 ms a pass on the dev machine), with the Submit call's share of that pass.</summary>
     private static double MeasureRoundTrip(GpuDevice device, GpuKernels kernels, out double submitSeconds)
     {
         using GpuBuffer a = device.CreateBuffer(1024, GpuBufferKind.Device, "calib-a");
         using GpuBuffer b = device.CreateBuffer(1024, GpuBufferKind.Device, "calib-b");
-        const int n = 300;
-        double best = double.MaxValue;
-        long submitTicks = 0;
-        for (int pass = 0; pass < 3; pass++)
+        double best = double.MaxValue, bestSubmit = double.NaN;
+        double seconds = AdaptiveTiming.SecondsPerRep(n =>
         {
             long t0 = Stopwatch.GetTimestamp();
             long ticks = 0;
@@ -549,21 +540,23 @@ internal static unsafe partial class HardwareCalibration
                 }
                 device.Wait(f);
             }
-            double t = Stopwatch.GetElapsedTime(t0).TotalSeconds / n;
-            if (t < best)
+            double t = Stopwatch.GetElapsedTime(t0).TotalSeconds;
+            if (t / n < best)
             {
-                best = t;
-                submitTicks = ticks;
+                best = t / n;
+                bestSubmit = (double)ticks / Stopwatch.Frequency / n;
             }
-        }
-        submitSeconds = (double)submitTicks / Stopwatch.Frequency / n;
-        return best;
+            return t;
+        }, 300, 3, AdaptiveTiming.Statistic.Best);
+        submitSeconds = bestSubmit;
+        return seconds;
     }
 
     /// <summary>GPU time per small dependent kernel of decode: a chain of the latency-bound kernels a MoE layer
     /// runs (rmsnorm, a 2048 -> 512 Q4_K matvec, softmax top-k over 128 experts, silu*mul), each reading the
     /// previous one's output, so the time is launch, ramp-up and the barrier drain; the matvec's bandwidth share is
-    /// subtracted.</summary>
+    /// subtracted. A repetition is one layer's chain; the median of up to 4 passes of up to 100 (~2 ms a pass on
+    /// the RX 6800).</summary>
     private static double MeasureDispatch(GpuDevice device, GpuKernels kernels, double vramBandwidth)
     {
         const int dim = 2048, rows = 512, nExp = 128, k = 8;
@@ -579,28 +572,17 @@ internal static unsafe partial class HardwareCalibration
         using GpuBuffer status = device.CreateBuffer(16, GpuBufferKind.Device, "calib-status");
         device.Upload(norm, Enumerable.Repeat(1f, dim).ToArray().AsSpan());
         device.Upload(x, Enumerable.Range(0, dim).Select(i => (float)Math.Cos(i)).ToArray().AsSpan());
-        const int layers = 100, perLayer = 4;
-        var samples = new List<double>();
-        for (int r = 0; r < 5; r++)
+        const int perLayer = 4;
+        double layer = AdaptiveTiming.SecondsPerRep(layers => AdaptiveTiming.GpuSeconds(device, "calibration dispatch", () =>
         {
-            using (device.Time("calib"))
+            for (int i = 0; i < layers; i++)
             {
-                for (int i = 0; i < layers; i++)
-                {
-                    kernels.RmsNorm(x, norm, h, 1, dim, 1e-6f);
-                    kernels.MatVec(GgmlType.Q4_K, w, dim, rows, h, z);
-                    kernels.MoeTopK(z, ids, wts, 1, nExp, k, status);
-                    kernels.SiluMul(z, x, rows); // writes z, read by the next matvec's input chain through x
-                }
+                kernels.RmsNorm(x, norm, h, 1, dim, 1e-6f);
+                kernels.MatVec(GgmlType.Q4_K, w, dim, rows, h, z);
+                kernels.MoeTopK(z, ids, wts, 1, nExp, k, status);
+                kernels.SiluMul(z, x, rows); // writes z, read by the next matvec's input chain through x
             }
-            IReadOnlyList<GpuTiming> t = device.ExecuteAndWait("calibration dispatch");
-            if (r > 0 && t.Count == 1)
-            {
-                double seconds = t[0].Milliseconds * 1e-3 / layers - wBytes / vramBandwidth;
-                samples.Add(seconds / perLayer);
-            }
-        }
-        samples.Sort();
-        return samples.Count > 0 ? samples[samples.Count / 2] : double.NaN;
+        }), 100, 4, AdaptiveTiming.Statistic.Median);
+        return (layer - wBytes / vramBandwidth) / perLayer;
     }
 }

@@ -400,6 +400,45 @@ public class PlannerTests
     }
 
     [Fact]
+    public void AutoPicksTheCpuOverASlowCalibratedGpuForDenseModels()
+    {
+        ModelInventory inv = Dense8B();
+        // Measured RX 6800-like rates: the GPU wins.
+        PlacementPlan fast = PlacementSolver.Solve(inv, Machine(15.2, 32, Measured), Ctx4K);
+        Assert.Equal(36, fast.GpuLayers);
+        Assert.True(fast.GpuBeatsCpu);
+        Assert.True(fast.AutoUsesGpu);
+        Assert.EndsWith("-> GPU", fast.Describe().Split('\n').First(l => l.StartsWith("Estimated decode")).TrimEnd());
+
+        // A software rasterizer or small integrated GPU as measured (WARP: 3 GB/s matvec, slow uploads and
+        // round trips) against a 25 GB/s CPU: the CPU wins, and Auto takes it for a dense model too.
+        CostModel slowGpu = Measured with
+        {
+            VramBandwidth = 3e9,
+            CpuBandwidth = 25e9,
+            UploadBandwidth = 0.05e9,
+            CopyBandwidth = 0.05e9,
+            SyncSeconds = 2e-3,
+            DispatchSeconds = 200e-6,
+            GpuGemmFlops = 10e9,
+        };
+        PlacementPlan slow = PlacementSolver.Solve(inv, Machine(15.2, 32, slowGpu), Ctx4K);
+        Assert.True(slow.GpuLayers > 0);
+        Assert.False(slow.GpuBeatsCpu);
+        Assert.False(slow.AutoUsesGpu);
+        Assert.Contains("-> CPU", slow.Describe());
+
+        // The same comparison on the uncalibrated defaults keeps a dense model on the GPU: the defaults are the
+        // RX 6800's and say nothing about this GPU.
+        PlacementPlan uncalibrated = PlacementSolver.Solve(inv, Machine(15.2, 32, slowGpu with { Calibrated = false }), Ctx4K);
+        Assert.False(uncalibrated.GpuBeatsCpu);
+        Assert.True(uncalibrated.AutoUsesGpu);
+        // A MoE model is compared either way.
+        PlacementPlan moe = PlacementSolver.Solve(Moe30B(), Machine(15.2, 32, slowGpu with { Calibrated = false }), Ctx4K);
+        Assert.Equal(moe.GpuBeatsCpu, moe.AutoUsesGpu);
+    }
+
+    [Fact]
     public void PlannerCountsMissBytesOnce()
     {
         ModelInventory inv = Moe30B();

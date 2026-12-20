@@ -21,7 +21,8 @@ internal static partial class ModelBuilder
     public const int MaxLoadRetries = 8;
 
     /// <summary>Plans and builds with GPU layers. Returns null when the plan puts nothing on the GPU or (with
-    /// <paramref name="onlyIfFaster"/>) when the cost model says the CPU is faster; the device is released then.
+    /// <paramref name="onlyIfFaster"/>, the <see cref="ComputeDevice.Auto"/> rule <see cref="PlacementPlan.AutoUsesGpu"/>)
+    /// when the cost model says the CPU is faster; the device is released then.
     ///
     /// An allocation that fails for lack of video memory while building (another program took memory after the
     /// probe, or the free figure was stale) is a size hint, not a fatal error: everything is released, and the build
@@ -152,17 +153,19 @@ internal static partial class ModelBuilder
         }
     }
 
-    /// <summary>Whether a GPU plan is built: it has GPU layers and (with <paramref name="onlyIfFaster"/>) the cost model
-    /// says it beats the CPU.</summary>
+    /// <summary>Whether a GPU plan is built: it has GPU layers and (with <paramref name="onlyIfFaster"/>) Auto takes it
+    /// (<see cref="PlacementPlan.AutoUsesGpu"/>: the cost model says it beats the CPU, or a dense model's cost model is
+    /// uncalibrated).</summary>
     private static bool GpuWanted(PlacementPlan placement, bool onlyIfFaster, Action<string> log)
     {
         if (placement.GpuLayers == 0)
         {
             return false;
         }
-        if (onlyIfFaster && !placement.GpuBeatsCpu)
+        if (onlyIfFaster && !placement.AutoUsesGpu)
         {
-            log($"GPU: estimated {placement.EstimatedTokensPerSecond:F1} tok/s vs {placement.EstimatedCpuTokensPerSecond:F1} on the CPU; using the CPU");
+            log($"GPU: estimated {placement.EstimatedTokensPerSecond:F1} tok/s vs {placement.EstimatedCpuTokensPerSecond:F1} on the CPU " +
+                $"({(placement.CostModel.Calibrated ? "calibrated" : "uncalibrated")} cost model); using the CPU");
             return false;
         }
         return true;

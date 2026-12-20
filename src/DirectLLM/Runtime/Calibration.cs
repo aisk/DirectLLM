@@ -12,10 +12,11 @@ namespace DirectLLM.Runtime;
 internal sealed record SsdCalibration(string Volume, string Name, double Sequential, double Random, bool Unbuffered,
     DateTime MeasuredUtc);
 
-/// <summary>Quick hardware calibration for the planner (about a second or two): GPU matvec bandwidth, CPU dot
-/// bandwidth with the configured threads, upload bandwidth through the staging path, a submit/fence round trip and
-/// the cost of small dependent dispatches. Results are cached under %LOCALAPPDATA%\DirectLLM\calibration, keyed by
-/// adapter, driver, CPU and thread count (CPU-only planning uses any calibration of this CPU and thread count, see
+/// <summary>Quick hardware calibration for the planner (about a second or two, a few seconds on a slow device such as
+/// WARP): GPU matvec bandwidth, CPU dot bandwidth with the configured threads, upload bandwidth through the staging
+/// path, a submit/fence round trip and the cost of small dependent dispatches. Results are cached under
+/// %LOCALAPPDATA%\DirectLLM\calibration, keyed by adapter, driver, DirectML version, engine version, calibration
+/// schema, CPU and thread count (CPU-only planning uses any calibration of this engine, CPU and thread count, see
 /// <see cref="TryLoad"/>; SSD rates are cached per volume); missing or unreadable caches fall back to
 /// <see cref="CostModel.Default"/>.
 /// GPU work is split into short submissions (the GPU drives the desktop).</summary>
@@ -29,9 +30,17 @@ internal static unsafe partial class HardwareCalibration
     private static string CacheDirectory(string? directory) => directory ?? Directory ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM", "calibration");
 
-    /// <summary>The key of a machine configuration: adapter + driver + CPU + threads.</summary>
+    /// <summary>The version of what <see cref="Measure"/> measures and stores. Raise it when a measurement's
+    /// workload, statistic or stored meaning changes, so every machine measures again on its next run.
+    /// v2: adaptive timed loops, slow rates stored as measured (<see cref="CostModel.Unmeasured"/>).</summary>
+    public const string Schema = "calibration v2";
+
+    /// <summary>The key of a machine configuration: adapter + driver + DirectML version, then
+    /// <see cref="CpuKeyFor"/>. A new driver, DirectML or engine build changes the kernels' speed, so each is a new
+    /// measurement (the calibration of 2026-12-09 on the dev machine outlived every kernel change after it when the
+    /// key held only adapter, driver, CPU and threads).</summary>
     public static string KeyFor(GpuDevice? device, int threads) =>
-        $"{(device is null ? "no-gpu" : $"{device.AdapterName} [{device.AdapterId}] driver {device.DriverVersion}")} | " +
+        $"{(device is null ? "no-gpu" : $"{device.AdapterName} [{device.AdapterId}] driver {device.DriverVersion}, DirectML {DirectMLInfo.Version}")} | " +
         CpuKeyFor(threads);
 
     private static string PathFor(string key, string? directory)
@@ -40,11 +49,13 @@ internal static unsafe partial class HardwareCalibration
         return Path.Combine(CacheDirectory(directory), Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".json");
     }
 
-    /// <summary>The CPU part of a key (CPU + threads): what a CPU-only configuration depends on.</summary>
-    private static string CpuKeyFor(int threads) => $"{CpuName()} | {threads} threads";
+    /// <summary>The CPU part of a key (engine version and calibration schema, CPU, threads): what a CPU-only
+    /// configuration depends on. The engine version is part of it so a CPU-only plan never takes a calibration
+    /// another build measured.</summary>
+    internal static string CpuKeyFor(int threads) => $"engine {BuildInfo.Version}, {Schema} | {CpuName()} | {threads} threads";
 
     /// <summary>The cached calibration for this configuration, or null. Without a device (CPU-only planning and
-    /// loading) every calibration of this CPU and thread count qualifies, the most recent first: the no-GPU key, or a
+    /// loading) every calibration of this engine version, CPU and thread count qualifies, the most recent first: the no-GPU key, or a
     /// GPU key written by <c>dllm calibrate</c> on a machine with a GPU (its CPU and SSD rates were measured on
     /// this machine; its GPU rates are not used without GPU layers).</summary>
     public static CostModel? TryLoad(GpuDevice? device, int threads, string? directory = null)
@@ -185,9 +196,15 @@ internal static unsafe partial class HardwareCalibration
 
     private static bool Sane(double v, double lo, double hi) => double.IsFinite(v) && v >= lo && v <= hi;
 
+    /// <summary>A usable measurement: finite and positive. Slow is not wrong (WARP measured 3 GB/s matvec bandwidth,
+    /// which the old 10 GB/s floor replaced with the RX 6800's 350), so there is no lower bound.</summary>
+    private static bool Positive(double v) => double.IsFinite(v) && v > 0;
+
+    /// <summary>Whether a cached model can be used: the rates every plan reads are finite and positive (however
+    /// slow; a measurement that failed stored its default, see <see cref="CostModel.Unmeasured"/>).</summary>
     private static bool Plausible(CostModel m) =>
-        Sane(m.VramBandwidth, 1e9, 100e12) && Sane(m.CpuBandwidth, 1e8, 10e12) &&
-        Sane(m.UploadBandwidth, 1e8, 1e12) && Sane(m.SyncSeconds, 1e-7, 1);
+        Positive(m.VramBandwidth) && Positive(m.CpuBandwidth) && Positive(m.UploadBandwidth) &&
+        Positive(m.CopyBandwidth) && Positive(m.SyncSeconds);
 
     /// <summary>The CPU brand string (cpuid), or the processor count when unavailable.</summary>
     public static string CpuName()

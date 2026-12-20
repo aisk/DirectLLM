@@ -189,7 +189,7 @@ public sealed record PlanSummary
         ulong attn = inventory.AttentionBytes.Aggregate(0UL, (a, b) => a + b);
         ulong ffn = inventory.FfnBytes.Aggregate(0UL, (a, b) => a + b);
         ulong moe = inventory.MoeSharedBytes.Aggregate(0UL, (a, b) => a + b);
-        bool gpu = plan.GpuLayers > 0 && plan.GpuBeatsCpu;
+        bool gpu = plan.AutoUsesGpu;
         string placement = !gpu ? CpuOnly
             : $"{plan.GpuLayers}/{plan.LayerCount} layers on the GPU" + (plan.IsMoe ? $", experts {plan.ExpertModeText}" : "");
         return new PlanSummary

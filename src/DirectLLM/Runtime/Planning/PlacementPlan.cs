@@ -339,6 +339,12 @@ internal sealed record PlacementPlan
 
     public bool GpuBeatsCpu => GpuLayers > 0 && EstimatedTokensPerSecond > EstimatedCpuTokensPerSecond;
 
+    /// <summary>Whether <see cref="ComputeDevice.Auto"/> builds this plan on the GPU: it has GPU layers and beats the
+    /// CPU estimate. A dense model on an uncalibrated cost model keeps the GPU: the defaults are the RX 6800's, so the
+    /// comparison would say nothing about this GPU (a MoE plan is compared either way, its CPU path is often
+    /// faster). With measured rates a slow GPU (WARP at 3 GB/s, a small integrated GPU) loses to the CPU.</summary>
+    public bool AutoUsesGpu => GpuLayers > 0 && (GpuBeatsCpu || !IsMoe && !CostModel.Calibrated);
+
     public ulong TotalBytes =>
         WeightBytes + ExpertVramBytes + KvBytes + ScratchBytes + DmlAttentionBytes + StreamBytes + MtpBytes +
         VisionVramBytes + LoraVramBytes;
@@ -450,7 +456,7 @@ internal sealed record PlacementPlan
         s.AppendLine($"Cost model: {CostModel}");
         s.Append($"Estimated decode: {EstimatedTokensPerSecond:F1} tok/s with the context half full ({EstimatedEmptyTokensPerSecond:F1} empty, " +
                  $"{EstimatedFullTokensPerSecond:F1} full; CPU only: {EstimatedCpuTokensPerSecond:F1} tok/s) -> " +
-                 (GpuBeatsCpu ? "GPU" : "CPU") + (CostModel.Calibrated ? "" : " (uncalibrated estimate)"));
+                 (AutoUsesGpu ? "GPU" : "CPU") + (CostModel.Calibrated ? "" : " (uncalibrated estimate)"));
         if (Speculation is { } spec)
         {
             s.AppendLine();

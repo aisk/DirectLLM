@@ -639,8 +639,9 @@ public sealed partial class Engine : IDisposable
                 {
                     throw new InvalidOperationException("GPU build disabled by a test");
                 }
-                // Auto + MoE: only when the cost model says the GPU plan is faster than the CPU.
-                bool onlyIfFaster = requested == ComputeDevice.Auto && Config.IsMoe;
+                // Auto: only when the cost model says the GPU plan is faster than the CPU (a dense model on an
+                // uncalibrated cost model keeps the GPU, PlacementPlan.AutoUsesGpu).
+                bool onlyIfFaster = requested == ComputeDevice.Auto;
                 model = ModelBuilder.CreateGpu(File, Config, _build, out PlacementPlan plan, onlyIfFaster);
                 if (model is not null)
                 {
