@@ -569,6 +569,8 @@ internal static partial class EnvCommand
             ["WaveLaneCountMax"] = c.WaveLaneCountMax,
             ["TotalLaneCount"] = c.TotalLaneCount,
             ["DerivedComputeUnits"] = c.DerivedComputeUnits,
+            ["ComputeUnits"] = device.Defaults.ComputeUnits,
+            ["ComputeUnitsSource"] = device.ComputeUnitsSource.ToString(),
             ["Native16BitShaderOps"] = c.Native16BitShaderOps,
             ["Int64ShaderOps"] = c.Int64ShaderOps,
             ["Uma"] = c.Uma,

@@ -37,6 +37,19 @@ internal sealed record AdapterRow(string Match)
 internal sealed record AdapterValues(int ComputeUnits, int GpuFrames, long FrameSpinMicroseconds, int LayersPerSubmit,
     int DmlAttentionMinKeys);
 
+/// <summary>Where an adapter's compute units come from (<see cref="AdapterDefaults.ComputeUnitsOf"/>).</summary>
+internal enum ComputeUnitsSource
+{
+    /// <summary>A row of <see cref="AdapterDefaults.Rows"/> (the public specification of a named model).</summary>
+    Row,
+
+    /// <summary>The device's lane counts (<see cref="DeviceCaps.DerivedComputeUnits"/>), when no row names it.</summary>
+    Lanes,
+
+    /// <summary>Neither: <see cref="AdapterDefaults.Fallback"/>, the RX 6800's 60.</summary>
+    Fallback,
+}
+
 /// <summary>The per-hardware-class defaults: the one table a tuning pull request changes
 /// (.agents/skills/tune-for-my-hardware/TUNING-SPACE.md). Each key is resolved on its own, from the most specific
 /// row that sets it: a vendor:device id, then the longest adapter-name model, then a vendor id, then
@@ -68,32 +81,60 @@ internal static class AdapterDefaults
         Cu("RX 7600 XT", 32), Cu("RX 7600", 32),
         Cu("RX 6950 XT", 80), Cu("RX 6900 XT", 80), Cu("RX 6800 XT", 72), Cu("RX 6800", 60), Cu("RX 6750 XT", 40),
         Cu("RX 6700 XT", 40), Cu("RX 6700", 36), Cu("RX 6650 XT", 32), Cu("RX 6600 XT", 32), Cu("RX 6600", 28),
+        Cu("RX 6500 XT", 16), Cu("RX 6400", 12),
+        Cu("RX 5700 XT", 40), Cu("RX 5700", 36), Cu("RX 5600 XT", 36), Cu("RX 5500 XT", 22),
+        // AMD integrated RDNA 2-3.5 ("AMD Radeon 780M Graphics"); the unnamed "AMD Radeon Graphics" parts use the lanes.
+        Cu("Radeon 890M", 16), Cu("Radeon 880M", 12), Cu("Radeon 780M", 12), Cu("Radeon 760M", 8), Cu("Radeon 740M", 4),
+        Cu("Radeon 680M", 12), Cu("Radeon 660M", 6),
         // NVIDIA Ampere-Blackwell: streaming multiprocessors.
         Cu("RTX 5090", 170), Cu("RTX 5080", 84), Cu("RTX 5070 Ti", 70), Cu("RTX 5070", 48), Cu("RTX 5060 Ti", 36), Cu("RTX 5060", 30),
         Cu("RTX 4090", 128), Cu("RTX 4080 SUPER", 80), Cu("RTX 4080", 76), Cu("RTX 4070 Ti SUPER", 66), Cu("RTX 4070 Ti", 60),
         Cu("RTX 4070 SUPER", 56), Cu("RTX 4070", 46), Cu("RTX 4060 Ti", 34), Cu("RTX 4060", 24),
         Cu("RTX 3090 Ti", 84), Cu("RTX 3090", 82), Cu("RTX 3080 Ti", 80), Cu("RTX 3080", 68), Cu("RTX 3070 Ti", 48),
-        Cu("RTX 3070", 46), Cu("RTX 3060 Ti", 38), Cu("RTX 3060", 28),
+        Cu("RTX 3070", 46), Cu("RTX 3060 Ti", 38), Cu("RTX 3060", 28), Cu("RTX 3050", 20),
+        // NVIDIA Turing: 64 lanes per SM, so the lane counts would read half of these.
+        Cu("RTX 2080 Ti", 68), Cu("RTX 2080 SUPER", 48), Cu("RTX 2080", 46), Cu("RTX 2070 SUPER", 40), Cu("RTX 2070", 36),
+        Cu("RTX 2060 SUPER", 34), Cu("RTX 2060", 30), Cu("GTX 1660 Ti", 24), Cu("GTX 1660 SUPER", 22), Cu("GTX 1660", 22),
+        Cu("GTX 1650 SUPER", 20), Cu("GTX 1650", 14),
         // Intel Arc: Xe cores.
         Cu("Arc B580", 20), Cu("Arc B570", 18), Cu("Arc A770", 32), Cu("Arc A750", 28), Cu("Arc A580", 24), Cu("Arc A380", 8),
+        Cu("Arc A310", 6), Cu("Arc 140V", 8), Cu("Arc 130V", 7),
 
         // Tuned values: one row per hardware class, with the docs/hardware/ report that measured it.
     ];
 
     /// <summary>The values for the adapter named <paramref name="adapterName"/> with PCI id
     /// <paramref name="adapterId"/> (<see cref="GpuDevice.AdapterId"/>; null or "unknown" when not known), from
-    /// <paramref name="rows"/> (default <see cref="Rows"/>).</summary>
-    public static AdapterValues For(string? adapterName, string? adapterId = null, IReadOnlyList<AdapterRow>? rows = null)
+    /// <paramref name="rows"/> (default <see cref="Rows"/>). The compute units of an adapter no row names come from
+    /// <paramref name="caps"/>' lane counts when given (<see cref="ComputeUnitsOf"/>).</summary>
+    public static AdapterValues For(string? adapterName, string? adapterId = null, IReadOnlyList<AdapterRow>? rows = null,
+        DeviceCaps? caps = null)
     {
         AdapterRow[] matching = Matching(adapterName, adapterId, rows ?? Rows);
         T Pick<T>(Func<AdapterRow, T?> key, T fallback) where T : struct =>
             matching.Select(key).FirstOrDefault(v => v.HasValue) ?? fallback;
         return new AdapterValues(
-            Pick(r => r.ComputeUnits, Fallback.ComputeUnits),
+            ComputeUnitsOf(adapterName, adapterId, caps, rows).Units,
             Pick(r => r.GpuFrames, Fallback.GpuFrames),
             Pick(r => r.FrameSpinMicroseconds, Fallback.FrameSpinMicroseconds),
             Pick(r => r.LayersPerSubmit, Fallback.LayersPerSubmit),
             Pick(r => r.DmlAttentionMinKeys, Fallback.DmlAttentionMinKeys));
+    }
+
+    /// <summary>The compute units of an adapter and where they come from: the most specific row that sets them, else
+    /// <see cref="DeviceCaps.DerivedComputeUnits"/> of <paramref name="caps"/> (every integrated GPU, laptop part and
+    /// workstation card the table does not name), else <see cref="Fallback"/>.</summary>
+    public static (int Units, ComputeUnitsSource Source) ComputeUnitsOf(string? adapterName, string? adapterId = null,
+        DeviceCaps? caps = null, IReadOnlyList<AdapterRow>? rows = null)
+    {
+        if (Matching(adapterName, adapterId, rows ?? Rows).Select(r => r.ComputeUnits).FirstOrDefault(v => v.HasValue)
+            is int row)
+        {
+            return (row, ComputeUnitsSource.Row);
+        }
+        return caps?.DerivedComputeUnits is int derived
+            ? (derived, ComputeUnitsSource.Lanes)
+            : (Fallback.ComputeUnits, ComputeUnitsSource.Fallback);
     }
 
     /// <summary>The kernel-path choice of selector <paramref name="selector"/> in the most specific row that sets one

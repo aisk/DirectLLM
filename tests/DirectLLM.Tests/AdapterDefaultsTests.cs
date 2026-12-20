@@ -43,6 +43,31 @@ public class AdapterDefaultsTests
     public void ComputeUnitsComeFromTheAdapterName(string adapter, int units) =>
         Assert.Equal(units, AdapterDefaults.For(adapter).ComputeUnits);
 
+    /// <summary>An adapter no row names takes its compute units from the lane counts (S9); a named one keeps its row,
+    /// and without plausible lane counts the fallback stays.</summary>
+    [Fact]
+    public void UnnamedAdaptersTakeTheirComputeUnitsFromTheLanes()
+    {
+        DeviceCaps Caps(uint vendor, int min, int max, int total) => new()
+        {
+            VendorId = vendor, WaveOps = true, WaveLaneCountMin = min, WaveLaneCountMax = max, TotalLaneCount = total,
+        };
+        DeviceCaps rx6800 = Caps(DeviceCaps.Amd, 32, 64, 3840);
+        Assert.Equal((60, ComputeUnitsSource.Row), AdapterDefaults.ComputeUnitsOf("AMD Radeon RX 6800", null, rx6800));
+        Assert.Equal((12, ComputeUnitsSource.Lanes), AdapterDefaults.ComputeUnitsOf("AMD Radeon(TM) Graphics", null,
+            Caps(DeviceCaps.Amd, 32, 64, 768)));
+        Assert.Equal((20, ComputeUnitsSource.Lanes), AdapterDefaults.ComputeUnitsOf("NVIDIA GeForce GTX 1080", null,
+            Caps(DeviceCaps.Nvidia, 32, 32, 2560)));
+        Assert.Equal((128, ComputeUnitsSource.Row), AdapterDefaults.ComputeUnitsOf("NVIDIA GeForce RTX 4090", null,
+            Caps(DeviceCaps.Nvidia, 32, 32, 16384)));
+        Assert.Equal((60, ComputeUnitsSource.Fallback), AdapterDefaults.ComputeUnitsOf("Some Future GPU", null, null));
+        Assert.Equal((60, ComputeUnitsSource.Fallback), AdapterDefaults.ComputeUnitsOf("Some Future GPU", null,
+            Caps(0x1234, 32, 32, 32)));
+        Assert.Equal(12, AdapterDefaults.For("AMD Radeon(TM) Graphics", caps: Caps(DeviceCaps.Amd, 32, 64, 768)).ComputeUnits);
+        Assert.Equal(12, AdapterDefaults.For("AMD Radeon(TM) 780M Graphics").ComputeUnits);
+        Assert.Equal(68, AdapterDefaults.For("NVIDIA GeForce RTX 2080 Ti").ComputeUnits);
+    }
+
     /// <summary>Every value a hardware class gets from the table: one line per class with a row (a tuning pull
     /// request adds its class here; TheRx6800AndUnknownAdaptersKeepTodaysValues stays as it is).</summary>
     [Theory]

@@ -69,7 +69,11 @@ internal sealed unsafe partial class GpuDevice : IDisposable
     public string AdapterId { get; } = "unknown";
 
     /// <summary>The hardware-dependent defaults of this adapter (<see cref="AdapterDefaults"/>).</summary>
-    public AdapterValues Defaults { get; }
+    public AdapterValues Defaults { get; } = AdapterDefaults.Fallback;
+
+    /// <summary>Where <see cref="AdapterValues.ComputeUnits"/> of <see cref="Defaults"/> came from: a table row, the
+    /// lane counts, or the fallback.</summary>
+    public ComputeUnitsSource ComputeUnitsSource { get; } = ComputeUnitsSource.Fallback;
 
     /// <summary>Whether the D3D12 debug layer could actually be enabled.</summary>
     public bool DebugLayerActive { get; }
@@ -239,13 +243,14 @@ internal sealed unsafe partial class GpuDevice : IDisposable
         _device = device ?? throw new InvalidOperationException(
             adapterIndex < 0 ? "no hardware Direct3D 12 device is available" : $"no adapter at index {adapterIndex}");
         AdapterName ??= "unknown adapter";
-        Defaults = AdapterDefaults.For(AdapterName, AdapterId);
-        _frameSpinMicroseconds = Math.Max(0, options.FrameSpinMicroseconds ?? Defaults.FrameSpinMicroseconds);
 
         try
         {
             _device1 = _device.QueryInterfaceOrNull<ID3D12Device1>();
             Caps = DeviceCaps.Probe(_device, AdapterName, vendorId, deviceId, DriverVersion, software);
+            Defaults = AdapterDefaults.For(AdapterName, AdapterId, caps: Caps);
+            ComputeUnitsSource = AdapterDefaults.ComputeUnitsOf(AdapterName, AdapterId, Caps).Source;
+            _frameSpinMicroseconds = Math.Max(0, options.FrameSpinMicroseconds ?? Defaults.FrameSpinMicroseconds);
             IsUma = Caps.Uma;
             IsCacheCoherentUma = Caps.CacheCoherentUma;
             if (DebugLayerActive)

@@ -240,7 +240,13 @@ internal static partial class ModelBuilder
             {
                 _gpu.Kernels.WaveReduction = wave; // resolved against the device's caps
             }
-            log($"GPU: {device.Caps.Describe()}");
+            log($"GPU: {device.Caps.Describe()}; GEMM tiles for {_gpu.Kernels.ComputeUnits} compute units (" +
+                (po.GpuComputeUnits is not null ? "gpu-compute-units" : device.ComputeUnitsSource switch
+                {
+                    ComputeUnitsSource.Row => "adapter table",
+                    ComputeUnitsSource.Lanes => "from the lane counts",
+                    _ => "fallback",
+                }) + ")");
             log("GPU: kernel paths: " + (kernels.Choices.Count == 0 ? "built-in"
                 : string.Join("; ", kernels.Choices.Select(c => $"{c.Selector} {c.Candidate} ({c.SourceText})"))));
             _gpu.Kernels.KvSimulation = po.KvSimulation;
