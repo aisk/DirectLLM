@@ -23,6 +23,9 @@ public sealed record PlanSummary
     /// <summary>The adapter with its VRAM budget, and RAM.</summary>
     public required string HardwareLine { get; init; }
 
+    /// <summary>What the adapter reports about itself (class, shader model, lanes, UMA, DirectML); null without a GPU.</summary>
+    public string? GpuCapsLine { get; init; }
+
     /// <summary>The adapter's name, or "CPU only" when the plan has no GPU.</summary>
     public required string Device { get; init; }
 
@@ -198,6 +201,7 @@ public sealed record PlanSummary
                             (c.IsMoe ? $" ({inventory.ExpertBytes.Max() / 1024} KiB each)" : "") +
                             $", embeddings {G(inventory.EmbeddingBytes)}, head {G(inventory.HeadTensorBytes)}",
             HardwareLine = hw.GpuAvailable ? $"{hw.Adapter}, {hw.DescribeVram()}; {hw.DescribeRam()}" : $"no GPU, {hw.DescribeRam()}",
+            GpuCapsLine = hw.Caps?.Describe(),
             Device = gpu ? hw.Adapter : CpuOnly,
             Placement = placement,
             Vram = gpu ? $"{Format.GiB(plan.TotalBytes)} of {Format.GiB(plan.AvailableBytes)} usable" : "none",
@@ -284,6 +288,10 @@ public sealed record PlanSummary
         yield return "Model: " + ModelLine;
         yield return "Inventory: " + InventoryLine;
         yield return "Hardware: " + HardwareLine;
+        if (GpuCapsLine is not null)
+        {
+            yield return "GPU features: " + GpuCapsLine;
+        }
         if (!Calibrated)
         {
             yield return $"Note: the cost model is not calibrated for this machine (fitted defaults); run `{calibrateCommand}`";

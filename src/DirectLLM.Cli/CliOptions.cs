@@ -72,7 +72,7 @@ internal static class CliOptions
     public static readonly Option<float?> PresencePenalty = new("--presence-penalty") { Description = "Presence penalty (0 = off; default: the model's)" };
     public static readonly Option<int?> Seed = new("--seed") { Description = "RNG seed (default: random)" };
     public static readonly Option<string?> ReasoningEffort = new("--reasoning-effort") { Description = "Thinking: off, low, high or xhigh (default: the model's; levels are Qwen4's, other models only think or not)" };
-    public static readonly Option<string> Device = new("--device") { Description = "Where to run: auto, cpu, gpu, or gpu:N for DXGI adapter N", DefaultValueFactory = _ => "auto" };
+    public static readonly Option<string> Device = new("--device") { Description = "Where to run: auto, cpu, gpu, gpu:N for DXGI adapter N, or warp (the software adapter, for correctness checks)", DefaultValueFactory = _ => "auto" };
     public static readonly Option<string?> VramLimit = new("--vram-limit") { Description = "VRAM to use at most, e.g. 6G (default: what is free)" };
     public static readonly Option<string?> RamLimit = new("--ram-limit") { Description = "RAM to count on for weights read on the host, e.g. 16G (default: what is free)" };
 
@@ -177,7 +177,7 @@ internal static class CliOptions
 
     private static ModelLocations Locations(SymbolResult r) => ModelLocations.Load(r.GetValue(ModelsDir));
 
-    /// <summary>--device: auto, cpu, gpu (the first hardware adapter) or gpu:N (DXGI adapter N).</summary>
+    /// <summary>--device: auto, cpu, gpu (the first hardware adapter), gpu:N (DXGI adapter N) or warp.</summary>
     public static (ComputeDevice Device, int? Adapter) ParseDevice(string? s) => LoadSettings.ParseDevice(s);
 
     /// <summary>The debug keys of <c>DLLM_DEBUG</c>, then <paramref name="flags"/> (the flags win).</summary>

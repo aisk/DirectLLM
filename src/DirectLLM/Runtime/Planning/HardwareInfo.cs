@@ -11,6 +11,9 @@ internal sealed record HardwareInfo
     /// <summary>PCI id of the adapter (<see cref="GpuDevice.AdapterId"/>), for <see cref="AdapterDefaults"/>.</summary>
     public string? AdapterId { get; init; }
 
+    /// <summary>What the adapter reports about itself (<see cref="GpuDevice.Caps"/>); null without a GPU.</summary>
+    public DeviceCaps? Caps { get; init; }
+
     /// <summary>The adapter's hardware-dependent defaults.</summary>
     public AdapterValues Defaults => AdapterDefaults.For(GpuAvailable ? Adapter : null, AdapterId);
     public bool GpuAvailable { get; init; }
@@ -185,6 +188,7 @@ internal sealed record HardwareInfo
         {
             Adapter = device.AdapterName,
             AdapterId = device.AdapterId,
+            Caps = device.Caps,
             GpuAvailable = true,
             Uma = device.IsUma,
             VramBudget = budget,

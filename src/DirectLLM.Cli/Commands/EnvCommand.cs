@@ -64,7 +64,7 @@ internal static partial class EnvCommand
     internal static JsonObject Collect(string modelDir)
     {
         var gpus = Gpus();
-        JsonObject? calibration = Calibration(modelDir, out string? engineAdapter);
+        JsonObject? calibration = Calibration(modelDir, out string? engineAdapter, out JsonObject? caps);
         return new JsonObject
         {
             ["Slug"] = Slug(gpus, engineAdapter),
@@ -76,6 +76,7 @@ internal static partial class EnvCommand
             ["Disk"] = Disk(modelDir),
             ["Power"] = Power(),
             ["Software"] = Software(),
+            ["GpuCaps"] = caps,
             ["Calibration"] = calibration,
         };
     }
@@ -503,9 +504,10 @@ internal static partial class EnvCommand
 
     /// <summary>The engine's own view: the cached calibration of the adapter it opens (the first hardware adapter)
     /// and the default thread count, with the SSD rates of the model folder's volume; null when there is none.</summary>
-    private static JsonObject? Calibration(string modelDir, out string? adapter)
+    private static JsonObject? Calibration(string modelDir, out string? adapter, out JsonObject? caps)
     {
         adapter = null;
+        caps = null;
         GpuDevice? device = null;
         try
         {
@@ -513,8 +515,9 @@ internal static partial class EnvCommand
             {
                 try
                 {
-                    device = new GpuDevice(new GpuDeviceOptions());
+                    device = new GpuDevice(new GpuDeviceOptions { EnableDirectML = true, DirectMLOptional = true });
                     adapter = device.AdapterName;
+                    caps = Caps(device);
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -549,6 +552,34 @@ internal static partial class EnvCommand
         {
             device?.Dispose();
         }
+    }
+
+    /// <summary>The engine adapter's <see cref="DeviceCaps"/> and the driver's metacommands: what decides which
+    /// kernel variants it can run (wave sizes, shader model, UMA, DirectML).</summary>
+    private static JsonObject Caps(GpuDevice device)
+    {
+        DeviceCaps c = device.Caps;
+        return new JsonObject
+        {
+            ["Class"] = c.Class.ToString(),
+            ["ShaderModel"] = DeviceCaps.ShaderModelText(c.ShaderModel),
+            ["WaveOps"] = c.WaveOps,
+            ["WaveLaneCountMin"] = c.WaveLaneCountMin,
+            ["WaveLaneCountMax"] = c.WaveLaneCountMax,
+            ["TotalLaneCount"] = c.TotalLaneCount,
+            ["DerivedComputeUnits"] = c.DerivedComputeUnits,
+            ["Native16BitShaderOps"] = c.Native16BitShaderOps,
+            ["Int64ShaderOps"] = c.Int64ShaderOps,
+            ["Uma"] = c.Uma,
+            ["CacheCoherentUma"] = c.CacheCoherentUma,
+            ["ResourceHeapTier"] = c.ResourceHeapTier,
+            ["GpuUploadHeap"] = c.GpuUploadHeap,
+            ["WaveMmaTier"] = c.WaveMmaTier,
+            ["DirectMLVersion"] = c.DirectMLVersion,
+            ["DirectMLFeatureLevel"] = c.DirectMLFeatureLevel,
+            ["WaveReductionPrior"] = WaveReductions.Prior(c).ToString(),
+            ["MetaCommands"] = new JsonArray(device.MetaCommands().Select(m => (JsonNode?)m).ToArray()),
+        };
     }
 
     // ------------------------------------------------------------------ Output
@@ -615,6 +646,13 @@ internal static partial class EnvCommand
         JsonNode sw = env["Software"]!;
         string dirty = (bool?)sw["DirectLlmDirty"] == true ? " (dirty)" : "";
         yield return $"| Software | .NET {sw["DotnetRuntime"]} (SDK {sw["DotnetSdk"]}), DirectML {sw["DirectMl"]}, DirectLLM `{sw["DirectLlmCommit"]}`{dirty}, Vortice {sw["VorticeVersion"]} |";
+        if (env["GpuCaps"] is { } caps)
+        {
+            int metas = caps["MetaCommands"]?.AsArray().Count ?? 0;
+            yield return $"| GPU features | {caps["Class"]}, SM {caps["ShaderModel"]}, lanes {Num(caps["WaveLaneCountMin"])}..{Num(caps["WaveLaneCountMax"])} " +
+                         $"({Num(caps["TotalLaneCount"])} in all), UMA {Num(caps["Uma"])}, GPU upload heap {Num(caps["GpuUploadHeap"])}, " +
+                         $"DirectML feature level {Num(caps["DirectMLFeatureLevel"])}, {metas} metacommands |";
+        }
         yield return cal is null
             ? "| Calibration | none yet: run `dllm calibrate -m <model>` and collect again |"
             : $"| Calibration | VRAM {Rate((double?)cal["VramBandwidth"])}, CPU {Rate((double?)cal["CpuBandwidth"])}, upload {Rate((double?)cal["UploadBandwidth"])}, " +

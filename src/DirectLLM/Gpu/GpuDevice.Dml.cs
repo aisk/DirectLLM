@@ -76,6 +76,50 @@ internal sealed unsafe partial class GpuDevice
         }
     }
 
+    /// <summary>The highest DirectML feature level <paramref name="dml"/> supports ("6.4"), or null if the query fails.</summary>
+    private static string? DmlFeatureLevel(IDMLDevice1 dml)
+    {
+        try
+        {
+            FeatureLevel[] levels = Enum.GetValues<FeatureLevel>();
+            FeatureLevel max = dml.CheckFeatureLevelsSupport(levels);
+            return $"{((int)max >> 12) & 0xF}.{((int)max >> 8) & 0xF}";
+        }
+        catch (Exception e) when (e is SharpGenException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The names of the metacommands the driver offers (ID3D12Device5::EnumerateMetaCommands): the
+    /// vendor-optimized operators DirectML may use, e.g. a GEMM on matrix units. Empty when the runtime has no
+    /// ID3D12Device5 or the query fails. Not cached; for reports, not for the hot path.</summary>
+    public IReadOnlyList<string> MetaCommands()
+    {
+        ThrowIfLost();
+        try
+        {
+            using ID3D12Device5? device5 = _device.QueryInterfaceOrNull<ID3D12Device5>();
+            if (device5 is null)
+            {
+                return [];
+            }
+            uint count = 0;
+            device5.EnumerateMetaCommands(ref count, null);
+            if (count == 0)
+            {
+                return [];
+            }
+            var descriptions = new MetaCommandDescription[count];
+            device5.EnumerateMetaCommands(ref count, descriptions);
+            return descriptions.Take((int)count).Select(d => d.Name ?? d.Id.ToString()).ToArray();
+        }
+        catch (SharpGenException)
+        {
+            return [];
+        }
+    }
+
     // -------------------------------------------------------------- DirectML
 
     /// <summary>Reserve <paramref name="count"/> descriptors in the shared

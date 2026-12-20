@@ -84,8 +84,11 @@ internal sealed unsafe partial class GpuDevice : IDisposable
     /// <summary>UMA whose CPU and GPU caches are coherent (write-back upload memory is cheap).</summary>
     public bool IsCacheCoherentUma { get; }
 
-    /// <summary>Highest HLSL shader model the device runs (D3D12_FEATURE_SHADER_MODEL, asked up to 6.7).</summary>
-    public ShaderModel ShaderModel { get; } = ShaderModel.Model6_0;
+    /// <summary>Highest HLSL shader model the device runs (D3D12_FEATURE_SHADER_MODEL, asked up to 6.8).</summary>
+    public ShaderModel ShaderModel => Caps.ShaderModel;
+
+    /// <summary>What the adapter reports about itself (lanes, shader model, UMA, DirectML), probed at creation.</summary>
+    public DeviceCaps Caps { get; } = new();
 
     /// <summary>Whether the device runs SM 6.4 packed int8 dot products (<c>dot4add_i8packed</c>), which the int8
     /// GEMMs need.</summary>
@@ -134,6 +137,27 @@ internal sealed unsafe partial class GpuDevice : IDisposable
         return false;
     }
 
+    /// <summary>The DXGI index of the software adapter (WARP, the Microsoft Basic Render Driver), or null when DXGI
+    /// lists none. WARP runs every kernel on the CPU with 4-lane waves and UMA memory: a second device for
+    /// correctness tests (wave-size assumptions) on a machine with one GPU, not for speed.</summary>
+    public static int? WarpAdapterIndex()
+    {
+        try
+        {
+            foreach (GpuAdapterInfo adapter in EnumerateAdapters())
+            {
+                if (adapter.Software)
+                {
+                    return adapter.Index;
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return null;
+    }
+
     public GpuDevice(GpuDeviceOptions? options = null)
     {
         options ??= new GpuDeviceOptions();
@@ -163,6 +187,8 @@ internal sealed unsafe partial class GpuDevice : IDisposable
         }
         using var factoryScope = factory;
         ID3D12Device? device = null;
+        uint vendorId = 0, deviceId = 0;
+        bool software = false;
         int adapterIndex = options.AdapterIndex;
         for (uint i = adapterIndex < 0 ? 0u : (uint)adapterIndex;
              factory.EnumAdapterByGpuPreference(i, GpuPreference.HighPerformance, out IDXGIAdapter1? adapter).Success;
@@ -192,6 +218,8 @@ internal sealed unsafe partial class GpuDevice : IDisposable
                     {
                     }
                     DriverVersion = driver;
+                    (vendorId, deviceId) = (description.VendorId, description.DeviceId);
+                    software = (description.Flags & AdapterFlags.Software) != AdapterFlags.None;
                     AdapterId = $"{description.VendorId:x4}:{description.DeviceId:x4}:{description.SubsystemId:x8}:" +
                                 $"{description.Revision:x2}";
                     _adapter3 = adapter.QueryInterfaceOrNull<IDXGIAdapter3>();
@@ -217,10 +245,9 @@ internal sealed unsafe partial class GpuDevice : IDisposable
         try
         {
             _device1 = _device.QueryInterfaceOrNull<ID3D12Device1>();
-            FeatureDataArchitecture arch = _device.Architecture;
-            IsUma = arch.Uma;
-            IsCacheCoherentUma = arch.CacheCoherentUMA;
-            ShaderModel = _device.CheckHighestShaderModel(ShaderModel.Model6_7);
+            Caps = DeviceCaps.Probe(_device, AdapterName, vendorId, deviceId, DriverVersion, software);
+            IsUma = Caps.Uma;
+            IsCacheCoherentUma = Caps.CacheCoherentUma;
             if (DebugLayerActive)
             {
                 _infoQueue = _device.QueryInterfaceOrNull<ID3D12InfoQueue>();
@@ -258,6 +285,10 @@ internal sealed unsafe partial class GpuDevice : IDisposable
 
             CreateDml(options, out _dml, out _dmlRecorder, out _dmlHeap, out _dmlHeaps,
                 out _descriptorIncrement);
+            if (_dml is not null)
+            {
+                Caps = Caps with { DirectMLFeatureLevel = DmlFeatureLevel(_dml) };
+            }
         }
         catch
         {

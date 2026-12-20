@@ -216,7 +216,8 @@ public sealed record LoadSettings
     public static ContextSize ParseContext(string? s) =>
         string.IsNullOrWhiteSpace(s) ? ContextSize.Auto : ContextSize.Parse(s);
 
-    /// <summary>auto, cpu, gpu (the first hardware adapter) or gpu:N (DXGI adapter N); blank is auto.</summary>
+    /// <summary>auto, cpu, gpu (the first hardware adapter), gpu:N (DXGI adapter N) or warp (the software adapter,
+    /// for correctness checks: every kernel runs on the CPU with 4-lane waves); blank is auto.</summary>
     public static (ComputeDevice Device, int? Adapter) ParseDevice(string? s)
     {
         string v = string.IsNullOrWhiteSpace(s) ? "auto" : s.Trim().ToLowerInvariant();
@@ -228,13 +229,16 @@ public sealed record LoadSettings
                 return (ComputeDevice.Cpu, null);
             case "gpu":
                 return (ComputeDevice.Gpu, null);
+            case "warp":
+                return (ComputeDevice.Gpu, Gpu.GpuDevice.WarpAdapterIndex()
+                    ?? throw new ArgumentException("--device warp: DXGI lists no software adapter"));
         }
         if (v.StartsWith("gpu:", StringComparison.Ordinal) &&
             int.TryParse(v[4..], NumberStyles.None, CultureInfo.InvariantCulture, out int n))
         {
             return (ComputeDevice.Gpu, n);
         }
-        throw new ArgumentException($"expected auto, cpu, gpu or gpu:N, got '{s}'");
+        throw new ArgumentException($"expected auto, cpu, gpu, gpu:N or warp, got '{s}'");
     }
 
     /// <summary>A size limit ("8G"): null when blank, else more than 0.</summary>
