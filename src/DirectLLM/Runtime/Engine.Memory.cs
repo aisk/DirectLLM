@@ -14,8 +14,9 @@ public sealed partial class Engine
     internal Memory.MemoryStatus? MemoryStatus => _disposed || _fault is not null ? null : Model.Memory?.Status();
 
     /// <summary>Raised for each action of the memory governor (<see cref="Memory.MemoryEvent"/>: pages dropped or
-    /// added, arena slots released under RAM pressure, warnings), on the thread that runs the forward pass while it
-    /// holds the gate; a handler must not block or call into the engine. Survives device-loss rebuilds. The last
+    /// added, arena slots released under RAM pressure, warnings), on the thread that holds the gate: the one running
+    /// the forward pass, or the governor's idle timer while no request runs; a handler must not block or call into the
+    /// engine. Survives device-loss rebuilds. The last
     /// events are also in <see cref="MemoryStatus"/>.</summary>
     internal event Action<Memory.MemoryEvent>? MemoryEvent;
 
@@ -26,6 +27,32 @@ public sealed partial class Engine
             m.Event += e => MemoryEvent?.Invoke(e);
             m.Sampled = OnMemorySample;
             m.HostCache = PrefixStore is null ? null : ReleasePrefixCache;
+            m.StartIdleTimer(() => OnMemoryIdle(m));
+        }
+    }
+
+    /// <summary>The memory governor's idle timer (a pool thread, no forward pass for a few seconds): takes the gate
+    /// only if it is free (a holder or a waiter means the engine is busy), runs <paramref name="governor"/>'s idle
+    /// check, then acts on a pending layer rebuild when no session is inside a reply, as the next turn would.</summary>
+    private void OnMemoryIdle(Memory.MemoryGovernor governor)
+    {
+        if (_disposed || !Gate.TryEnter(out EngineGate.Releaser held))
+        {
+            return;
+        }
+        using (held)
+        {
+            // The model may have been replaced (a rebuild, a recovery) or released since the timer fired.
+            if (_disposed || _fault is not null || _deviceLost || !ReferenceEquals(Model.Memory, governor) ||
+                !governor.OnIdle())
+            {
+                return;
+            }
+            if (_rebuild?.Pending is { } request && !LiveSessions().Any(x => x.InReply))
+            {
+                _log($"memory: idle; acting on the pending layer rebuild ({request.Reason})");
+                ConsiderRebuild(request);
+            }
         }
     }
 
@@ -228,8 +255,7 @@ public sealed partial class Engine
             return;
         }
         bool before = r.Pending is not null;
-        int live = governor.Items.Where(i => i.Tier == Memory.MemoryTier.Vram).Sum(i => i.LiveUnits);
-        r.OnSample(s, live, Placement?.GpuLayers ?? 0, Config.LayerCount);
+        r.OnSample(s, governor.LiveCachePages, Placement?.GpuLayers ?? 0, Config.LayerCount, governor.OptionalReleases);
         if (!before && r.Pending is { } request)
         {
             if (request.More)

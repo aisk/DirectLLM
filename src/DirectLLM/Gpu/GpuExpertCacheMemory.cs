@@ -43,6 +43,10 @@ internal sealed class GpuExpertCacheMemory(GpuMoeShared moe, int minSlots, doubl
 
     public bool WantsMore => moe.Stats.Misses != _missesAtGrow;
 
+    /// <summary>A prefill-only cache (Cpu mode: decode runs every expert on the CPU) is shrink level 3: it goes
+    /// whole before GPU layers do.</summary>
+    public bool Optional => moe.Options.Mode == ExpertMode.Cpu;
+
     /// <summary>Allocates the next dropped page, then probes it: a page Windows placed in system memory is dropped
     /// again at once (it would be slower than the CPU path). Below the minimum slots, pages are added until the cache
     /// reaches it (or no dropped page is left), so the floor does not drop them again.</summary>

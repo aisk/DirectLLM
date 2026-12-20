@@ -13,6 +13,11 @@ internal sealed record MemoryPolicy
     /// from the background collection).</summary>
     public TimeSpan SampleInterval { get; init; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>No forward pass for this long counts as idle: the governor's timer then samples and acts under the
+    /// gate on its own (an idle engine would otherwise keep pages Windows demoted, and never grow back, until the next
+    /// request), and a pending layer rebuild acts without waiting for the next turn.</summary>
+    public TimeSpan IdleAfter { get; init; } = TimeSpan.FromSeconds(3);
+
     /// <summary>A probe runs at least this often while forwarding, whatever the signals say (a machine without PDH
     /// and D3DKMT has nothing else; about 10 ms per check).</summary>
     public TimeSpan VerifyInterval { get; init; } = TimeSpan.FromSeconds(30);
@@ -99,11 +104,13 @@ internal sealed record MemoryPolicy
     public bool RamLow(MemorySnapshot s) => s.RamTotal > 0 && s.RamAvailable < RamReserve;
 
     /// <summary>The RAM to release from the arena now (0 = none): when available RAM is under the reserve in this
-    /// sample and the one before (<paramref name="lowBefore"/>), or commit headroom is under it, enough to bring the
-    /// smaller of the two back to the reserve plus <see cref="RamTargetMargin"/>.</summary>
+    /// sample and the one before (<paramref name="lowBefore"/>), or Windows signals low memory
+    /// (<see cref="MemorySnapshot.RamLowNotified"/>, at once: its threshold is far below the reserve), or commit
+    /// headroom is under the reserve, enough to bring the smaller of the two back to the reserve plus
+    /// <see cref="RamTargetMargin"/>.</summary>
     public ulong RamShrinkBytes(MemorySnapshot now, bool lowBefore)
     {
-        bool ram = RamLow(now) && lowBefore;
+        bool ram = now.RamTotal > 0 && ((RamLow(now) && lowBefore) || now.RamLowNotified == true);
         bool commit = now.CommitAvailable > 0 && now.CommitAvailable < RamReserve;
         if (!ram && !commit)
         {

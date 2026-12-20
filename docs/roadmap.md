@@ -51,9 +51,8 @@ when an item is done, remove it here and describe the result in that document. K
 Design: [`design-memory.md`](design-memory.md).
 
 - **The layer rebuild** (U7) never fired under real pressure on the RX 6800: a second process holding 12-14 GiB took cache pages and never demoted a high-class buffer. It needs a case where Windows demotes high-class buffers, a dense model under pressure, or another driver.
-- **Idle**: the governor acts only while a forward pass runs, so an idle server keeps its memory until the next request, and a rebuild back to more layers waits for one. An idle timer (and idle unload in the app) is not built.
-- **Shrink level 3**: dropping the optional reservations (DirectML attention, the prefill stream, prefill-only cache slots) is not built.
-- **Not tried**: the low-memory notification (`CreateMemoryResourceNotification`), `SetVideoMemoryReservation` for a process with no window, locking the RAM arena in memory.
+- **Idle timer and shrink level 3** are built and unit-tested with a scripted probe; not yet checked on the device: with `dllm serve` idle, `dllm dev hog --gib 8` should give a shrink event within 5 s without a request, and the cache should grow back while idle after the hog exits. Level 3 has not fired under real pressure (it needs the same high-class demotion as the layer rebuild). Idle unload in the app is not built.
+- **Not tried**: `SetVideoMemoryReservation` for a process with no window, locking the RAM arena in memory.
 - **Not checked**: whether Windows always demotes a committed buffer whole, probe noise under a game at full GPU load, and whether demoted VRAM explains the RAM out-of-memory failures seen in the slow tests.
 
 ## Models

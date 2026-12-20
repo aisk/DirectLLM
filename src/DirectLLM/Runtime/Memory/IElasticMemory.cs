@@ -27,6 +27,11 @@ internal interface IElasticMemory
     /// <summary>Bytes the next <see cref="Grow"/> adds (0 when it is at its maximum).</summary>
     ulong GrowBytes { get; }
 
+    /// <summary>Whether shrink level 3 (docs/design-memory.md 4.3) releases it whole when buffers the expert cache
+    /// cannot cover stay demoted, before the model loses GPU layers: the optional reservations
+    /// (<see cref="ReservationMemory"/>) and a prefill-only expert cache.</summary>
+    bool Optional => false;
+
     /// <summary>Whether it missed since the last <see cref="Grow"/> (a cache that holds everything it is asked for
     /// gains nothing from growing).</summary>
     bool WantsMore { get; }

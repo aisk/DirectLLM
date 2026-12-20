@@ -139,6 +139,7 @@ internal sealed class Transformer : IDisposable
             throw new ArgumentException("Logits buffer too small", nameof(logits));
         }
         int done = 0;
+        Memory?.ForwardStarted();
         try
         {
             while (done < tokens.Length)
@@ -215,6 +216,10 @@ internal sealed class Transformer : IDisposable
                 }
             }
             throw;
+        }
+        finally
+        {
+            Memory?.ForwardEnded();
         }
     }
 

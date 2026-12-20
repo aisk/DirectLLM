@@ -9,6 +9,13 @@ namespace DirectLLM.Runtime.Memory;
 /// expert-cache pages found in system memory at once (a demoted page is worse than none: its hits read over PCIe at
 /// about 10 GB/s, a miss runs on the CPU at 25). It never touches KV or recurrent state.
 ///
+/// When no forward pass ran for <see cref="MemoryPolicy.IdleAfter"/>, a timer (<see cref="StartIdleTimer"/>) has the
+/// engine take the gate and run the same check (<see cref="OnIdle"/>), so an idle server gives way to another program
+/// and grows back after it without waiting for a request. When buffers the cache cannot cover stay demoted for
+/// <see cref="MemoryPolicy.RebuildSamples"/> samples, the optional items (<see cref="IElasticMemory.Optional"/>: the
+/// DirectML attention reservation, the prefill stream, a prefill-only cache) go whole before a layer rebuild is asked
+/// (4.3 level 3).
+///
 /// Growing back (4.4) is slow on purpose: one unit per <see cref="MemoryPolicy.GrowInterval"/>, only after a quiet
 /// period without a shrink, only while the item misses, and only with a dead band of free memory above the unit
 /// (<see cref="MemoryPolicy.GrowRefusal"/>). A grow that fails, or a unit shrunk again soon after it was added,
@@ -32,6 +39,12 @@ internal sealed class MemoryGovernor : IDisposable
     private long _nextSample;
     private long _lastVerify;
     private bool _failed;
+    private volatile bool _disposed;
+    private long _lastActive; // stopwatch ticks of the last forward pass's start or end (read by the idle timer)
+    private int _forwarding; // forward passes running (ForwardInto may be called without the gate by tests)
+    private int _criticalStreak;
+    private Timer? _idleTimer;
+    private int _idleRunning;
 
     /// <param name="clock">Stopwatch ticks (tests pass a fake clock).</param>
     public MemoryGovernor(IMemoryProbe probe, MemoryPolicy policy, Action<string> log, Func<long>? clock = null)
@@ -43,6 +56,7 @@ internal sealed class MemoryGovernor : IDisposable
         _best = probe.Sample();
         _last = _best;
         _lastVerify = _clock();
+        _lastActive = _lastVerify;
         _nextSample = _lastVerify + Ticks(policy.SampleInterval);
     }
 
@@ -78,12 +92,23 @@ internal sealed class MemoryGovernor : IDisposable
     public ulong BytesGrown { get; private set; }
     public int FailedGrows { get; private set; }
 
-    /// <summary>Grow bookkeeping of one item (stopwatch ticks; long.MinValue = never).</summary>
+    /// <summary>Checks that released the optional items (shrink level 3): the layer rebuild monitor starts its count
+    /// of demoted samples again after each.</summary>
+    public int OptionalReleases { get; private set; }
+
+    /// <summary>Live units of the VRAM items the read probe checks (the expert cache's pages; not the
+    /// reservations).</summary>
+    public int LiveCachePages => _items.Where(i => i.Tier == MemoryTier.Vram && i is not ReservationMemory).Sum(i => i.LiveUnits);
+
+    /// <summary>Grow bookkeeping of one item (stopwatch ticks; long.MinValue = never). <see cref="Owed"/>: units a
+    /// pressure shrink took and no grow has given back yet; the item wants them back whether or not it missed since
+    /// (the pages held experts that the next request will miss).</summary>
     private sealed class GrowState(TimeSpan quiet, long now)
     {
         public TimeSpan Quiet = quiet;
         public long LastShrink = now;
         public long LastGrow = long.MinValue;
+        public int Owed;
     }
 
     public void Register(IElasticMemory item)
@@ -95,7 +120,7 @@ internal sealed class MemoryGovernor : IDisposable
     /// <summary>The quiet period <paramref name="item"/> waits after a shrink before it grows.</summary>
     public TimeSpan GrowQuiet(IElasticMemory item) => _grow[item].Quiet;
 
-    /// <summary>Called before every forward step (<c>Session.BeginForward</c>).</summary>
+    /// <summary>Called before every forward step (<c>Session.BeginForward</c>) and between two chunks of a prompt.</summary>
     public void OnStepBoundary()
     {
         if (!Policy.Enabled || _failed)
@@ -103,17 +128,94 @@ internal sealed class MemoryGovernor : IDisposable
             return;
         }
         long now = _clock();
+        Volatile.Write(ref _lastActive, now);
         if (now < _nextSample && !_probe.TakeSignal())
         {
             return;
         }
+        Check(now, idle: false);
+    }
+
+    /// <summary>Called when a forward pass starts (<c>Transformer.ForwardInto</c>): not idle until it ends.</summary>
+    public void ForwardStarted()
+    {
+        Interlocked.Increment(ref _forwarding);
+        Volatile.Write(ref _lastActive, _clock());
+    }
+
+    /// <summary>Called when a forward pass ends: the idle period starts from here.</summary>
+    public void ForwardEnded()
+    {
+        Volatile.Write(ref _lastActive, _clock());
+        Interlocked.Decrement(ref _forwarding);
+    }
+
+    /// <summary>Whether no forward pass runs or ran for <see cref="MemoryPolicy.IdleAfter"/> (any thread).</summary>
+    public bool IsIdle => Volatile.Read(ref _forwarding) == 0 &&
+                          _clock() - Volatile.Read(ref _lastActive) >= Ticks(Policy.IdleAfter);
+
+    /// <summary>The idle check, under the gate (the engine's idle timer, <see cref="StartIdleTimer"/>): when no
+    /// forward pass ran for <see cref="MemoryPolicy.IdleAfter"/>, samples once per interval (or at a signal) and acts
+    /// as at a step boundary, except that no periodic probe runs (an idle engine reads nothing it could slow).
+    /// Returns whether the engine is idle (the engine then acts on a pending layer rebuild).</summary>
+    public bool OnIdle()
+    {
+        if (_disposed || !Policy.Enabled || _failed || !IsIdle)
+        {
+            return false;
+        }
+        long now = _clock();
+        if (now >= _nextSample || _probe.TakeSignal())
+        {
+            Check(now, idle: true);
+        }
+        return true;
+    }
+
+    /// <summary>Starts the idle timer: about once per <see cref="MemoryPolicy.SampleInterval"/>, while
+    /// <see cref="IsIdle"/>, it calls <paramref name="tick"/> on a pool thread, which takes the engine gate if it is
+    /// free and calls <see cref="OnIdle"/> (a busy gate means a forward pass: not idle). Stopped by
+    /// <see cref="Dispose"/>.</summary>
+    public void StartIdleTimer(Action tick)
+    {
+        if (_idleTimer is not null || !Policy.Enabled)
+        {
+            return;
+        }
+        _idleTimer = new Timer(_ =>
+        {
+            if (_disposed || _failed || !IsIdle || Interlocked.Exchange(ref _idleRunning, 1) != 0)
+            {
+                return;
+            }
+            try
+            {
+                tick();
+            }
+            catch (Exception e)
+            {
+                _log($"warning: memory: the idle check failed ({e.GetType().Name}: {e.Message})");
+            }
+            finally
+            {
+                Volatile.Write(ref _idleRunning, 0);
+            }
+        }, null, Policy.SampleInterval, Policy.SampleInterval);
+    }
+
+    /// <summary>One sample and what follows from it: a read probe when <see cref="MemoryPolicy.Decide"/> asks for one
+    /// (level 1), the RAM check (level 2), the optional items under persistent demotion (level 3), else a grow.</summary>
+    private void Check(long now, bool idle)
+    {
         _nextSample = now + Ticks(Policy.SampleInterval);
         try
         {
             MemorySnapshot s = _probe.Sample();
             _last = s;
-            string? reason = !_items.Any(i => i.Tier == MemoryTier.Vram) ? null
-                : Policy.Decide(s, _best, TimeSpan.FromSeconds((now - _lastVerify) / (double)Stopwatch.Frequency));
+            // Idle: the signals alone decide; the periodic probe is for a forward pass that may be slowed.
+            TimeSpan sinceVerify = idle ? TimeSpan.Zero : TimeSpan.FromSeconds((now - _lastVerify) / (double)Stopwatch.Frequency);
+            string? reason = !_items.Any(i => i.Tier == MemoryTier.Vram && i is not ReservationMemory) ? null
+                : Policy.Decide(s, _best, sinceVerify);
             ulong released = 0;
             if (reason is null)
             {
@@ -125,6 +227,7 @@ internal sealed class MemoryGovernor : IDisposable
             }
             // VRAM first: dropping demoted pages also returns the RAM they took.
             released += CheckRam(released > 0 ? _probe.Sample() : s);
+            released += ReleaseOptional(s);
             if (released == 0)
             {
                 TryGrow(now, s);
@@ -158,13 +261,16 @@ internal sealed class MemoryGovernor : IDisposable
                 continue;
             }
             ElasticCheck c = item.DropDemoted(trust);
-            _lastBandwidth = new Dictionary<string, IReadOnlyList<double>>(_lastBandwidth) { [item.Name] = c.Bandwidth };
+            if (c.Bandwidth.Count > 0)
+            {
+                _lastBandwidth = new Dictionary<string, IReadOnlyList<double>>(_lastBandwidth) { [item.Name] = c.Bandwidth };
+            }
             if (c.Released.Count > 0)
             {
                 released += c.ReleasedBytes;
                 UnitsReleased += c.Released.Count;
                 BytesReleased += c.ReleasedBytes;
-                Shrunk(item);
+                Shrunk(item, owed: c.Released.Count);
                 Act(MemoryEventKind.Shrink, item, c.ReleasedBytes, $"dropped {item.Name} pages {string.Join(",", c.Released)} ({Gib(c.ReleasedBytes)} in system " +
                     $"memory; {reason}{Others(s)}); {item.LiveUnits}/{item.Units} pages left");
             }
@@ -210,7 +316,7 @@ internal sealed class MemoryGovernor : IDisposable
                 released += r;
                 UnitsReleased += before - item.LiveUnits;
                 BytesReleased += r;
-                Shrunk(item);
+                Shrunk(item, owed: before - item.LiveUnits);
                 Act(MemoryEventKind.Shrink, item, r, $"released {Gib(r)} of {item.Name} (RAM {Gib(s.RamAvailable)} available, commit headroom " +
                     $"{Gib(s.CommitAvailable)}, reserve {Gib(Policy.RamReserve)}); {item.LiveUnits}/{item.Units} {Unit(item)}s");
             }
@@ -218,6 +324,49 @@ internal sealed class MemoryGovernor : IDisposable
         if (released < bytes)
         {
             released += ReleaseHostCache(bytes - released, keepNewest: false);
+        }
+        return released;
+    }
+
+    /// <summary>Shrink level 3: when <see cref="MemoryPolicy.RebuildSignal"/> holds for
+    /// <see cref="MemoryPolicy.RebuildSamples"/> samples in a row (buffers the cache cannot cover are demoted),
+    /// releases every optional item whole, so the VRAM they held goes to the demoted buffers before the model loses a
+    /// layer. Returns the bytes released.</summary>
+    private ulong ReleaseOptional(MemorySnapshot s)
+    {
+        if (Policy.RebuildSignal(s, LiveCachePages) is not { } why)
+        {
+            _criticalStreak = 0;
+            return 0;
+        }
+        if (++_criticalStreak < Policy.RebuildSamples)
+        {
+            return 0;
+        }
+        ulong released = 0;
+        foreach (IElasticMemory item in _items)
+        {
+            if (!item.Optional || item.Tier != MemoryTier.Vram || item.LiveUnits == 0)
+            {
+                continue;
+            }
+            int before = item.LiveUnits;
+            ulong r = item.Shrink(item.Bytes, why);
+            if (r > 0)
+            {
+                released += r;
+                UnitsReleased += before - item.LiveUnits;
+                BytesReleased += r;
+                Shrunk(item, owed: before - item.LiveUnits);
+                Act(MemoryEventKind.Shrink, item, r, $"released {item.Name} ({Gib(r)}; {why} for {_criticalStreak} " +
+                    $"samples{Others(s)}) before any GPU layer goes; {item.LiveUnits}/{item.Units} {Unit(item)}s");
+            }
+        }
+        if (released > 0)
+        {
+            OptionalReleases++;
+            _criticalStreak = 0;
+            _best = _probe.Sample();
         }
         return released;
     }
@@ -237,13 +386,16 @@ internal sealed class MemoryGovernor : IDisposable
         return r;
     }
 
-    private static string Unit(IElasticMemory item) => item.Tier == MemoryTier.Vram ? "page" : "slot";
+    private static string Unit(IElasticMemory item) =>
+        item is ReservationMemory ? "reservation" : item.Tier == MemoryTier.Vram ? "page" : "slot";
 
     /// <summary>Records a shrink of <paramref name="item"/>: the quiet period restarts, and doubles when the item grew
-    /// within <see cref="MemoryPolicy.GrowSurvival"/> (what it added did not last).</summary>
-    private void Shrunk(IElasticMemory item)
+    /// within <see cref="MemoryPolicy.GrowSurvival"/> (what it added did not last). <paramref name="owed"/>: units a
+    /// pressure shrink took, which the item wants back (<see cref="GrowState.Owed"/>).</summary>
+    private void Shrunk(IElasticMemory item, int owed = 0)
     {
         GrowState g = _grow[item];
+        g.Owed += Math.Max(0, owed);
         long now = _clock();
         if (g.LastGrow != long.MinValue && now - g.LastGrow < Ticks(Policy.GrowSurvival))
         {
@@ -260,7 +412,7 @@ internal sealed class MemoryGovernor : IDisposable
             GrowState g = _grow[item];
             ulong bytes = item.GrowBytes;
             if (bytes == 0 || item.LiveUnits >= item.Units ||
-                (item.Tier == MemoryTier.Vram && VramFits is { } fits && !fits(bytes)))
+                (item.Tier == MemoryTier.Vram && item is not ReservationMemory && VramFits is { } fits && !fits(bytes)))
             {
                 continue;
             }
@@ -270,7 +422,7 @@ internal sealed class MemoryGovernor : IDisposable
             }
             if (now - g.LastShrink < Ticks(g.Quiet) ||
                 (g.LastGrow != long.MinValue && now - g.LastGrow < Ticks(Policy.GrowInterval)) ||
-                Policy.GrowRefusal(item.Tier, s, bytes) is not null || !item.WantsMore)
+                Policy.GrowRefusal(item.Tier, s, bytes) is not null || (!item.WantsMore && g.Owed == 0))
             {
                 continue;
             }
@@ -279,6 +431,7 @@ internal sealed class MemoryGovernor : IDisposable
             string unit = Unit(item);
             if (r.Bytes > 0)
             {
+                g.Owed = Math.Max(0, g.Owed - r.Count);
                 UnitsGrown += r.Count;
                 BytesGrown += r.Bytes;
                 string which = r.Count == 1 ? $"{unit} {r.First}" : $"{r.Count} {unit}s from {r.First}";
@@ -337,7 +490,8 @@ internal sealed class MemoryGovernor : IDisposable
         ulong added = 0;
         foreach (IElasticMemory item in _items)
         {
-            if (item.Tier != MemoryTier.Vram)
+            // The reservations were not lent to the KV cache: they come back through TryGrow.
+            if (item.Tier != MemoryTier.Vram || item is ReservationMemory)
             {
                 continue;
             }
@@ -434,8 +588,9 @@ internal sealed class MemoryGovernor : IDisposable
     private readonly Queue<MemoryEvent> _events = new();
     private long _sequence;
 
-    /// <summary>Raised on the forward thread after each action is logged (a GUI status bar subscribes through
-    /// <c>Engine.MemoryEvent</c>). A handler must not block or call into the engine.</summary>
+    /// <summary>Raised under the gate (on the forward thread, or the idle timer's pool thread) after each action is
+    /// logged (a GUI status bar subscribes through <c>Engine.MemoryEvent</c>). A handler must not block or call into
+    /// the engine.</summary>
     public event Action<MemoryEvent>? Event;
 
     /// <summary>Records an action of the engine itself (a layer rebuild) as an event of this governor: logged, kept and
@@ -513,7 +668,14 @@ internal sealed class MemoryGovernor : IDisposable
 
     private static long Ticks(TimeSpan t) => (long)(t.TotalSeconds * Stopwatch.Frequency);
 
-    public void Dispose() => _probe.Dispose();
+    /// <summary>Stops the idle timer (a tick already under the gate sees <see cref="OnIdle"/> return at once) and the
+    /// probe. Called under the gate with the model's disposal.</summary>
+    public void Dispose()
+    {
+        _disposed = true;
+        _idleTimer?.Dispose();
+        _probe.Dispose();
+    }
 }
 
 /// <summary>One elastic item in <see cref="MemoryStatus"/>: live and built bytes and units, the last probe's

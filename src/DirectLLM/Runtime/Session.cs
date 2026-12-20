@@ -154,6 +154,12 @@ public sealed partial class Session : IDisposable
     private SpeculationController? _adaptive;
     private int _livePromptLength; // the prompt of the last Sync on the live state (the prefix cache's continuation test)
     private bool _disposed;
+    private volatile bool _inReply;
+
+    /// <summary>Whether a <see cref="Generate"/> is between its prefill and its end: the engine's idle check does not
+    /// rebuild the model under a reply that started on the current plan (docs/design-memory.md 4.7). An abandoned
+    /// enumerator that was never disposed leaves it set until the next reply.</summary>
+    internal bool InReply => _inReply;
 
     /// <summary>The KV cache (replaced after device loss).</summary>
     internal KvCache Kv => _kv;
@@ -618,7 +624,18 @@ public sealed partial class Session : IDisposable
         }
         var reply = new ReplyTracker(tok, _engine.Template, prompt, options);
 
-        float[] logits = Prefill(prompt, options.CachePrompt, stats, ct, out Model.ExpertStatsSnapshot? experts);
+        _inReply = true;
+        float[] logits;
+        Model.ExpertStatsSnapshot? experts;
+        try
+        {
+            logits = Prefill(prompt, options.CachePrompt, stats, ct, out experts);
+        }
+        catch
+        {
+            _inReply = false;
+            throw;
+        }
         LastConstraint = reply.Constraint;
         if (reply.Constraint is { } constraint)
         {
@@ -697,6 +714,7 @@ public sealed partial class Session : IDisposable
         }
         finally
         {
+            _inReply = false;
             decoder.End(keep);
             _engine.RecordDecode(stats);
             if (!ct.IsCancellationRequested)

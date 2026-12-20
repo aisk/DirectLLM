@@ -1,6 +1,7 @@
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
+using DirectLLM.Runtime.Memory;
 
 namespace DirectLLM.Gpu;
 
@@ -22,7 +23,7 @@ namespace DirectLLM.Gpu;
 /// than fit, the rows of the layers so far are written into the host caches mid-batch (one wait) and the buffer is
 /// reused. Rows past the committed KV length are not read before they are rewritten, so an abort after such a flush
 /// leaves the cache consistent.</summary>
-internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
+internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation, IDisposable
 {
     /// <summary>Smallest batch streamed without a cost model (<see cref="Cost"/> null, tests): a Qwen3-8B layer
     /// costs ~20 ms on the GPU with its weight copy and ~1 ms per token on the CPU.</summary>
@@ -37,10 +38,12 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
     private readonly GpuBackend _b;
     private readonly CpuThreadPool _pool;
     private readonly LayerLayout?[] _layouts;
-    private readonly GpuBuffer _weights;
-    private readonly GpuBuffer _k, _v;
-    private readonly GpuBuffer[] _ring;
-    private readonly GpuBuffer _kvOut;
+    // Null while released (IReservation: shrink level 3 of the memory governor); batches then run on the CPU.
+    private GpuBuffer? _weights;
+    private GpuBuffer? _k, _v;
+    private GpuBuffer[] _ring = [];
+    private GpuBuffer? _kvOut;
+    private readonly ulong _maxPartBytes;
     private readonly int _kvOutSlots;
     private readonly int _firstLayer;
     private readonly ulong _kvRowBytes;
@@ -121,6 +124,17 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
         _kvRowBytes = (ulong)c.KvDim * 2;
         _kvOutStride = KvOutStride(c, backend.MaxBatch);
         _kvOutSlots = KvOutSlots(c, backend.MaxBatch, streamed, maxKvOutBytes);
+        _maxPartBytes = maxBytes;
+        HostBytes = (ulong)RingChunks(maxBytes) * ChunkBytes + (ulong)_kvOutSlots * _kvOutStride;
+        Allocate();
+        backend.PendingWorkDiscarded += OnWorkDiscarded;
+    }
+
+    /// <summary>Creates the VRAM buffers (the part buffer and the KV pair) and the host ones (the staging ring and the
+    /// K/V readback buffer); on failure releases what it made and throws.</summary>
+    private void Allocate()
+    {
+        GpuDevice d = _b.Device;
         var created = new List<GpuBuffer>();
         GpuBuffer Track(GpuBuffer x)
         {
@@ -129,19 +143,19 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
         }
         try
         {
-            _weights = Track(backend.Device.CreateBuffer(maxBytes, GpuBufferKind.Device, "stream-weights"));
-            _k = Track(backend.Device.CreateBuffer((ulong)capacity * _kvRowBytes, GpuBufferKind.Device, "stream-k"));
-            _v = Track(backend.Device.CreateBuffer((ulong)capacity * _kvRowBytes, GpuBufferKind.Device, "stream-v"));
+            GpuBuffer weights = Track(d.CreateBuffer(_maxPartBytes, GpuBufferKind.Device, "stream-weights"));
+            GpuBuffer k = Track(d.CreateBuffer((ulong)Capacity * _kvRowBytes, GpuBufferKind.Device, "stream-k"));
+            GpuBuffer v = Track(d.CreateBuffer((ulong)Capacity * _kvRowBytes, GpuBufferKind.Device, "stream-v"));
             // Room for about two parts: the CPU fills the next part while the GPU copies and computes this one.
-            int chunks = RingChunks(maxBytes);
-            _ring = new GpuBuffer[chunks];
-            for (int i = 0; i < chunks; i++)
+            var ring = new GpuBuffer[RingChunks(_maxPartBytes)];
+            for (int i = 0; i < ring.Length; i++)
             {
-                _ring[i] = Track(backend.Device.CreateBuffer(ChunkBytes, GpuBufferKind.HostVisible, $"stream-staging-{i}"));
+                ring[i] = Track(d.CreateBuffer(ChunkBytes, GpuBufferKind.HostVisible, $"stream-staging-{i}"));
             }
-            _kvOut = Track(backend.Device.CreateBuffer((ulong)_kvOutSlots * _kvOutStride, GpuBufferKind.Readback,
+            GpuBuffer kvOut = Track(d.CreateBuffer((ulong)_kvOutSlots * _kvOutStride, GpuBufferKind.Readback,
                 "stream-kv-out"));
-            HostBytes = (ulong)chunks * ChunkBytes + (ulong)_kvOutSlots * _kvOutStride;
+            (_weights, _k, _v, _ring, _kvOut) = (weights, k, v, ring, kvOut);
+            _next = 0;
         }
         catch
         {
@@ -151,7 +165,54 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
             }
             throw;
         }
-        backend.PendingWorkDiscarded += OnWorkDiscarded;
+    }
+
+    private GpuBuffer Weights => _weights ?? throw ReleasedError();
+    private GpuBuffer KBuffer => _k ?? throw ReleasedError();
+    private GpuBuffer VBuffer => _v ?? throw ReleasedError();
+    private GpuBuffer KvOut => _kvOut ?? throw ReleasedError();
+
+    private static InvalidOperationException ReleasedError() =>
+        new("the prefill stream's buffers are released; batches run on the CPU");
+
+    /// <summary>VRAM the stream holds now: the part buffer and the KV pair (0 while released).</summary>
+    public ulong ReservedBytes => (_weights?.Size ?? 0) + (_k?.Size ?? 0) + (_v?.Size ?? 0);
+
+    /// <summary>Whether the governor released the buffers (<see cref="Release"/>): every batch runs on the CPU.</summary>
+    public bool Released => _weights is null;
+
+    /// <summary>Releases every buffer (the governor's shrink level 3, between steps: no batch is open); batches run on
+    /// the CPU until <see cref="Restore"/>. GPU work still in flight keeps them until its fence. Returns the VRAM
+    /// released.</summary>
+    public ulong Release()
+    {
+        ulong bytes = ReservedBytes;
+        if (Released)
+        {
+            return 0;
+        }
+        DisposeBuffers();
+        _loaded = (-1, -1);
+        _kvLoaded = default;
+        return bytes;
+    }
+
+    /// <summary>Creates the buffers again; null on success, else why not.</summary>
+    public string? Restore()
+    {
+        if (!Released)
+        {
+            return null;
+        }
+        try
+        {
+            Allocate();
+            return null;
+        }
+        catch (OutOfVideoMemoryException e)
+        {
+            return $"out of video memory ({e.Message})";
+        }
     }
 
     /// <summary>VRAM this stream allocates: the largest part (<see cref="LayerBytes"/>) plus the KV buffers.</summary>
@@ -181,7 +242,7 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
     /// <paramref name="pos0"/> on the GPU.</summary>
     public bool Streams(int layer, int n, int pos0)
     {
-        if (_layouts[layer] is null || n > _b.MaxBatch || pos0 + n > Capacity)
+        if (Released || _layouts[layer] is null || n > _b.MaxBatch || pos0 + n > Capacity)
         {
             return false;
         }
@@ -206,8 +267,8 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
         _b.EnsureOnGpu(hidden);
         Load(layer, 0);
         LoadKv(kv, pos0);
-        GpuAttnBlock.Record(_b, l.Range(_weights, l.AttnNorm), l.Range(_weights, l.QkNorm), l.Weight(_weights, 0, _b.Lora),
-            l.Weight(_weights, 1, _b.Lora), l.Weight(_weights, 2, _b.Lora), l.Weight(_weights, 3, _b.Lora), _k, _v, Capacity, n, pos0);
+        GpuAttnBlock.Record(_b, l.Range(Weights, l.AttnNorm), l.Range(Weights, l.QkNorm), l.Weight(Weights, 0, _b.Lora),
+            l.Weight(Weights, 1, _b.Lora), l.Weight(Weights, 2, _b.Lora), l.Weight(Weights, 3, _b.Lora), KBuffer, VBuffer, Capacity, n, pos0);
         ulong rows = (ulong)n * _kvRowBytes, from = (ulong)pos0 * _kvRowBytes;
         if (_pending.Count == _kvOutSlots)
         {
@@ -215,8 +276,8 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
             CompleteChunk();
         }
         ulong off = (ulong)_pending.Count * _kvOutStride;
-        _b.Device.Copy(_kvOut.Slice(off, rows), _k.Slice(from, rows));
-        _b.Device.Copy(_kvOut.Slice(off + rows, rows), _v.Slice(from, rows));
+        _b.Device.Copy(KvOut.Slice(off, rows), KBuffer.Slice(from, rows));
+        _b.Device.Copy(KvOut.Slice(off + rows, rows), VBuffer.Slice(from, rows));
         _pending.Add((kv, pos0, n, off));
         _kvLoaded = default; // the VRAM KV now holds this layer's rows
         hidden.MarkOnDevice(_b);
@@ -233,13 +294,13 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
         int n = hidden.NTokens;
         _b.EnsureOnGpu(hidden);
         Load(layer, 1);
-        k.RmsNorm(_b.Hidden, l.Range(_weights, l.FfnNorm), _b.Norm, n, c.EmbeddingLength, c.RmsEps);
-        l.Weight(_weights, 4, _b.Lora).MatMul(k, _b.Norm, n, _b.Gate);
+        k.RmsNorm(_b.Hidden, l.Range(Weights, l.FfnNorm), _b.Norm, n, c.EmbeddingLength, c.RmsEps);
+        l.Weight(Weights, 4, _b.Lora).MatMul(k, _b.Norm, n, _b.Gate);
         Load(layer, 2);
-        l.Weight(_weights, 5, _b.Lora).MatMul(k, _b.Norm, n, _b.Up);
+        l.Weight(Weights, 5, _b.Lora).MatMul(k, _b.Norm, n, _b.Up);
         k.SiluMul(_b.Gate, _b.Up, n * c.FeedForwardLength);
         Load(layer, 3);
-        l.Weight(_weights, 6, _b.Lora).MatMul(k, _b.Gate, n, _b.Hidden, accumulate: true);
+        l.Weight(Weights, 6, _b.Lora).MatMul(k, _b.Gate, n, _b.Hidden, accumulate: true);
         hidden.MarkOnDevice(_b);
         _b.Submit("streamed layer");
         LayersStreamed++;
@@ -263,7 +324,7 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
         LayerLayout.Part p = _layouts[layer]!.Parts[part];
         foreach ((nint src, long bytes, ulong offset) in p.Segments)
         {
-            Stage(src, bytes, _weights.Slice(offset, (ulong)bytes));
+            Stage(src, bytes, Weights.Slice(offset, (ulong)bytes));
         }
         FlushChunk();
         _loaded = (layer, part);
@@ -279,8 +340,8 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
             return;
         }
         ulong bytes = (ulong)pos0 * _kvRowBytes;
-        Stage((nint)kv.K, (long)bytes, _k.Slice(0, bytes));
-        Stage((nint)kv.V, (long)bytes, _v.Slice(0, bytes));
+        Stage((nint)kv.K, (long)bytes, KBuffer.Slice(0, bytes));
+        Stage((nint)kv.V, (long)bytes, VBuffer.Slice(0, bytes));
         FlushChunk();
         _kvLoaded = (kv, pos0);
     }
@@ -362,14 +423,14 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
             return;
         }
         GpuDevice device = _b.Device;
-        if (_kvOut.Epoch == device.OpenEpoch)
+        if (KvOut.Epoch == device.OpenEpoch)
         {
             _b.Submit("stream kv");
         }
         long t0 = CpuProfiler.Start();
-        _b.WaitSpin(_kvOut.LastUseFence);
+        _b.WaitSpin(KvOut.LastUseFence);
         CpuProfiler.Stop("stream.kv-wait", t0);
-        byte* src = _kvOut.MappedPointer;
+        byte* src = KvOut.MappedPointer;
         foreach ((CpuKvLayer kv, int pos0, int n, ulong off) in _pending)
         {
             ulong rows = (ulong)n * _kvRowBytes, at = (ulong)pos0 * _kvRowBytes;
@@ -398,14 +459,20 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IDisposable
     public void Dispose()
     {
         _b.PendingWorkDiscarded -= OnWorkDiscarded;
-        _weights.Dispose();
-        _k.Dispose();
-        _v.Dispose();
+        DisposeBuffers();
+    }
+
+    private void DisposeBuffers()
+    {
+        _weights?.Dispose();
+        _k?.Dispose();
+        _v?.Dispose();
         foreach (GpuBuffer r in _ring)
         {
             r.Dispose();
         }
-        _kvOut.Dispose();
+        _kvOut?.Dispose();
+        (_weights, _k, _v, _ring, _kvOut) = (null, null, null, [], null);
     }
 
     /// <summary>Where a dense layer's tensors go in the stream buffer, in four parts that each start at offset 0:

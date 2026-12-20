@@ -22,6 +22,7 @@ internal sealed class LayerRebuildMonitor
 {
     private readonly Func<long> _clock;
     private int _streak;
+    private int _optionalReleases;
     private long _lastRebuild;
     private long _lastMore = long.MinValue;
     private long _nextMore;
@@ -65,9 +66,17 @@ internal sealed class LayerRebuildMonitor
     public double? Measured { get; set; }
 
     /// <summary>One governor sample of a model with <paramref name="gpuLayers"/> of <paramref name="layerCount"/>
-    /// layers on the GPU and <paramref name="liveVramUnits"/> expert-cache pages live.</summary>
-    public void OnSample(MemorySnapshot s, int liveVramUnits, int gpuLayers, int layerCount)
+    /// layers on the GPU and <paramref name="liveVramUnits"/> expert-cache pages live. <paramref name="optionalReleases"/>
+    /// is the governor's count of shrink level 3 releases (<see cref="MemoryGovernor.OptionalReleases"/>): when it moved,
+    /// the optional items just went before any layer, and the count of demoted samples starts again.</summary>
+    public void OnSample(MemorySnapshot s, int liveVramUnits, int gpuLayers, int layerCount, int optionalReleases = 0)
     {
+        if (optionalReleases != _optionalReleases)
+        {
+            _optionalReleases = optionalReleases;
+            _streak = 0;
+            return;
+        }
         if (!Policy.Rebuild || Pending is not null || gpuLayers == 0)
         {
             return;

@@ -60,6 +60,30 @@ internal sealed class EngineGate
         return new Releaser(lease, previous);
     }
 
+    /// <summary>Takes the gate only if nobody holds it or waits for it (never blocks, never jumps the queue); the
+    /// caller then holds it until <paramref name="releaser"/> is disposed. Reentrant like <see cref="Enter"/>.</summary>
+    public bool TryEnter(out Releaser releaser)
+    {
+        releaser = default;
+        if (IsHeldByCurrentContext)
+        {
+            return true;
+        }
+        Lease lease;
+        lock (_sync)
+        {
+            if (_owner is not null || _queue.Count > 0)
+            {
+                return false;
+            }
+            _owner = lease = new Lease(this);
+        }
+        Lease? previous = t_current;
+        t_current = lease;
+        releaser = new Releaser(lease, previous);
+        return true;
+    }
+
     /// <summary>Waits asynchronously for this caller's turn (FIFO). Dispose the lease to release the gate; run
     /// synchronous work that takes the gate again with <see cref="Lease.Run{T}"/>.</summary>
     public Task<Lease> EnterAsync(CancellationToken ct = default) => Acquire(ct);

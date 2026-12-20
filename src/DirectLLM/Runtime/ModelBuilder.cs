@@ -187,6 +187,7 @@ internal static partial class ModelBuilder
         private CpuBackend? _cpu;
         private GpuMoeShared? _moe;
         private GpuLayerStream? _stream;
+        private Func<DmlAttention>? _createDml;
         private ExpertStore? _store;
         private MemoryGovernor? _governor;
         private GpuExpertCacheMemory? _cacheMemory;
@@ -230,9 +231,10 @@ internal static partial class ModelBuilder
             }
             if (placement.DmlAttention)
             {
-                _gpu.Kernels.DmlAttention = new DmlAttention(device, config.HeadCount, config.HeadCountKv,
-                    config.HeadDim, options.AttentionOptions(config, placement.GpuLayers + (placement.MtpOnGpu ? 1 : 0),
-                        placement));
+                DmlAttentionOptions dml = options.AttentionOptions(config,
+                    placement.GpuLayers + (placement.MtpOnGpu ? 1 : 0), placement);
+                _createDml = () => new DmlAttention(device, config.HeadCount, config.HeadCountKv, config.HeadDim, dml);
+                _gpu.Kernels.DmlAttention = _createDml();
             }
             if (po.DmlAttention != DmlAttentionMode.Off)
             {
@@ -358,6 +360,16 @@ internal static partial class ModelBuilder
             if (_store is not null)
             {
                 _governor.Register(new ExpertArenaMemory(_store, ExpertStore.MinSlots(config)));
+            }
+            // Shrink level 3: what goes before GPU layers do when buffers the cache cannot cover stay demoted.
+            if (_createDml is not null && gpu.Kernels.DmlAttention is { Enabled: true, AllocatedBytes: > 0 })
+            {
+                _governor.Register(new ReservationMemory("DirectML attention",
+                    new DmlAttentionReservation(gpu.Kernels, _createDml)));
+            }
+            if (_stream is not null)
+            {
+                _governor.Register(new ReservationMemory("prefill stream", _stream));
             }
             foreach (string warning in GpuModel.LoadWarnings(gpu.Weights.Requests, arena.Requests,
                          gpu.Weights.ReservedBytes, arena.Planned, usage, budget))

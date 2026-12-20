@@ -14,6 +14,34 @@ namespace DirectLLM.Tests;
 /// turn is taken with a synchronous wait on the task.</summary>
 public class EngineGateTests
 {
+    /// <summary>The memory governor's idle timer takes the gate only when nobody holds it or waits for it.</summary>
+    [Fact]
+    public void TryEnterTakesOnlyAFreeGate()
+    {
+        var gate = new EngineGate();
+        Assert.True(gate.TryEnter(out EngineGate.Releaser held));
+        Assert.True(gate.IsHeldByCurrentContext);
+        Assert.True(gate.TryEnter(out EngineGate.Releaser nested)); // reentrant: releases nothing
+        nested.Dispose();
+        Assert.True(gate.IsHeld);
+        held.Dispose();
+        Assert.False(gate.IsHeld);
+
+        // Held by a lease that is not this context's: no.
+        EngineGate.Lease other = WorkerThreads.Wait(gate.EnterAsync(), "the first lease");
+        Assert.False(gate.TryEnter(out _));
+        // A waiter queued behind it gets the gate next; the try does not jump the queue.
+        Task<EngineGate.Lease> waiter = gate.EnterAsync();
+        other.Dispose();
+        using (EngineGate.Lease next = WorkerThreads.Wait(waiter, "the waiter's turn"))
+        {
+            Assert.False(gate.TryEnter(out _));
+        }
+        Assert.True(gate.TryEnter(out EngineGate.Releaser again));
+        again.Dispose();
+        Assert.False(gate.IsHeld);
+    }
+
     [Fact]
     public void GateServesWaitersInArrivalOrder() => WorkerThreads.Run(() =>
     {

@@ -42,6 +42,10 @@ internal readonly record struct MemorySnapshot
     public ulong CommitAvailable { get; init; }
     public ulong WorkingSet { get; init; }
 
+    /// <summary>Whether Windows' low-memory resource notification (<c>CreateMemoryResourceNotification</c>) is
+    /// signaled: available RAM is under the system's low threshold (null = not read).</summary>
+    public bool? RamLowNotified { get; init; }
+
     /// <summary><see cref="System.Diagnostics.Stopwatch"/> ticks of the reading.</summary>
     public long Timestamp { get; init; }
 
@@ -82,7 +86,7 @@ internal readonly record struct MemorySnapshot
         if (RamTotal > 0)
         {
             parts.Add($"RAM {G(RamAvailable)}/{G(RamTotal)} GiB free, commit headroom {G(CommitAvailable)} GiB, " +
-                      $"working set {G(WorkingSet)} GiB");
+                      $"working set {G(WorkingSet)} GiB" + (RamLowNotified == true ? " (Windows signals low memory)" : ""));
         }
         return string.Join("; ", parts);
     }
@@ -94,7 +98,8 @@ internal interface IMemoryProbe : IDisposable
 {
     MemorySnapshot Sample();
 
-    /// <summary>Whether an event asked for an early sample since the last call (DXGI's budget changed), and clears it.
+    /// <summary>Whether an event asked for an early sample since the last call (DXGI's budget changed, Windows signaled
+    /// low memory), and clears it.
     /// The governor then samples at the next step boundary instead of waiting out its interval.</summary>
     bool TakeSignal() => false;
 

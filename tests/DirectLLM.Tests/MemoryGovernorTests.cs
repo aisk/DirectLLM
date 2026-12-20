@@ -52,8 +52,9 @@ public class MemoryGovernorTests
         public bool GrowFails;
         public int GrowCalls;
 
-        public string Name => "fake cache";
+        public string Name { get; init; } = "fake cache";
         public MemoryTier Tier => MemoryTier.Vram;
+        public bool Optional { get; init; }
         public ulong GrowBytes => Live.Contains(false) ? GiB : 0;
         public bool WantsMore => Misses;
 
@@ -840,5 +841,274 @@ public class MemoryGovernorTests
             off.OnSample(pressure, 0, 48, 48);
         }
         Assert.Null(off.Pending);
+    }
+
+    // ------------------------------------------------------------------ idle timer
+
+    [Fact]
+    public void AnIdleEngineSamplesAndDropsDemotedPagesWithoutAForwardPass()
+    {
+        var (g, probe, cache, clock, log) = Create();
+        clock.Advance(1.1);
+        Assert.False(g.OnIdle()); // the load was a moment ago: not idle yet
+        int samples = probe.Samples;
+        clock.Advance(2);
+        Assert.True(g.IsIdle);
+        Assert.True(g.OnIdle());
+        Assert.Equal(samples + 1, probe.Samples);
+
+        // Another process takes memory while nothing runs: the next idle tick drops the pages.
+        cache.Slow.UnionWith([10, 11]);
+        probe.Next = Idle with { KmtDemoted = 2 * GiB };
+        Assert.True(g.OnIdle()); // within the sample interval: nothing yet
+        Assert.Equal(12, cache.LiveUnits);
+        clock.Advance(1);
+        Assert.True(g.OnIdle());
+        Assert.Equal(10, cache.LiveUnits);
+        Assert.Contains("pages 10,11", log[^1]);
+
+        // A forward pass ends the idle period until IdleAfter passes again.
+        g.OnStepBoundary();
+        Assert.False(g.OnIdle());
+        // A forward pass that runs longer than IdleAfter is not idle either; the period starts at its end.
+        g.ForwardStarted();
+        clock.Advance(5);
+        Assert.False(g.OnIdle());
+        g.ForwardEnded();
+        clock.Advance(2.9);
+        Assert.False(g.OnIdle());
+        clock.Advance(0.2);
+        Assert.True(g.OnIdle());
+    }
+
+    [Fact]
+    public void AnIdleEngineRunsNoPeriodicProbeButReactsToASignal()
+    {
+        var (g, probe, cache, clock, _) = Create();
+        for (int i = 0; i < 90; i++)
+        {
+            clock.Advance(1);
+            g.OnIdle();
+        }
+        Assert.Equal(0, cache.Probes);
+        // A forward pass after that long gets its periodic probe at its first sample.
+        clock.Advance(1);
+        g.OnStepBoundary();
+        Assert.Equal(1, cache.Probes);
+        // Within the interval, a signal (budget change, low memory) samples at the next idle tick.
+        clock.Advance(3.5);
+        Assert.True(g.OnIdle());
+        int samples = probe.Samples;
+        clock.Advance(0.1);
+        g.OnIdle();
+        Assert.Equal(samples, probe.Samples);
+        probe.Signal = true;
+        g.OnIdle();
+        Assert.Equal(samples + 1, probe.Samples);
+    }
+
+    [Fact]
+    public void PagesDroppedUnderPressureGrowBackWhileIdleWithoutMisses()
+    {
+        var (g, probe, cache, clock, log) = Create(pages: 4);
+        cache.Misses = false; // nothing ran since the load
+        cache.Slow.UnionWith([2, 3]);
+        probe.Next = Idle with { KmtDemoted = 2 * GiB };
+        clock.Advance(3.5);
+        Assert.True(g.OnIdle());
+        Assert.Equal(2, cache.LiveUnits);
+        cache.Slow.Clear();
+        // The other program exits; after the quiet period the dropped pages come back, one per grow interval.
+        probe.Next = Released;
+        for (int i = 0; i < 40; i++)
+        {
+            clock.Advance(1);
+            g.OnIdle();
+        }
+        Assert.Equal(4, cache.LiveUnits);
+        Assert.Contains("grew fake cache by page 3", log[^1]);
+        // Owed pages are back: without misses, nothing more is grown (and pages released for a KV cache are not
+        // owed: GovernorDoesNotGrowWithoutMissesOrFreeMemory).
+        Assert.Equal(2, cache.GrowCalls);
+    }
+
+    [Fact]
+    public void TheIdleTimerTicksWhileIdleAndStopsWithTheGovernor()
+    {
+        var probe = new FakeProbe { Next = Idle };
+        var g = new MemoryGovernor(probe, new MemoryPolicy
+        {
+            SampleInterval = TimeSpan.FromMilliseconds(10),
+            IdleAfter = TimeSpan.Zero,
+        }, _ => { });
+        int ticks = 0;
+        using var ticked = new ManualResetEventSlim();
+        g.StartIdleTimer(() =>
+        {
+            Interlocked.Increment(ref ticks);
+            Assert.True(g.OnIdle());
+            ticked.Set();
+        });
+        Assert.True(ticked.Wait(TimeSpan.FromSeconds(30)));
+        g.Dispose();
+        Assert.False(g.OnIdle());
+        int after = Volatile.Read(ref ticks);
+        Thread.Sleep(100);
+        Assert.True(Volatile.Read(ref ticks) <= after + 1); // at most one tick that was already running
+    }
+
+    // ------------------------------------------------------------------ shrink level 3
+
+    /// <summary>An optional reservation of <see cref="Size"/> bytes.</summary>
+    private sealed class FakeReservation(ulong size) : IReservation
+    {
+        public ulong Size = size;
+        public bool Held = true;
+        public string? RestoreFails;
+
+        public ulong ReservedBytes => Held ? Size : 0;
+        public bool Released => !Held;
+
+        public ulong Release()
+        {
+            Held = false;
+            return Size;
+        }
+
+        public string? Restore()
+        {
+            if (RestoreFails is { } why)
+            {
+                return why;
+            }
+            Held = true;
+            return null;
+        }
+    }
+
+    private static MemorySnapshot Critical => Idle with { KmtDemoted = GiB, KmtDemotedCritical = GiB };
+
+    [Fact]
+    public void PersistentCriticalDemotionReleasesTheReservationsBeforeAnyLayer()
+    {
+        var (g, probe, cache, clock, log) = Create(pages: 4);
+        var dml = new FakeReservation(300UL << 20);
+        var stream = new FakeReservation(200UL << 20);
+        g.Register(new ReservationMemory("DirectML attention", dml));
+        g.Register(new ReservationMemory("prefill stream", stream));
+        Assert.Equal(4, g.LiveCachePages); // reservations are not pages
+        var monitor = new LayerRebuildMonitor(new MemoryPolicy { Rebuild = true }, () => clock.Now);
+        g.Sampled = s => monitor.OnSample(s, g.LiveCachePages, 48, 48, g.OptionalReleases);
+
+        // Dense weights and KV in system memory: the cache cannot absorb it; three samples in a row release level 3.
+        probe.Next = Critical;
+        for (int i = 0; i < 2; i++)
+        {
+            clock.Advance(1.1);
+            g.OnStepBoundary();
+        }
+        Assert.True(dml.Held);
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.False(dml.Held);
+        Assert.False(stream.Held);
+        Assert.Equal(4, cache.LiveUnits); // the cache's pages are not level 3
+        Assert.Equal(1, g.OptionalReleases);
+        Assert.Contains(log, l => l.Contains("released DirectML attention (0.3 GiB") && l.Contains("before any GPU layer"));
+        Assert.Contains(log, l => l.Contains("released prefill stream"));
+        Assert.Null(monitor.Pending); // the layers wait: the count starts again
+
+        // Still demoted three samples later: nothing optional is left, so the rebuild is asked for.
+        for (int i = 0; i < 2; i++)
+        {
+            clock.Advance(1.1);
+            g.OnStepBoundary();
+        }
+        Assert.Null(monitor.Pending);
+        clock.Advance(1.1);
+        g.OnStepBoundary();
+        Assert.False(monitor.Pending?.More);
+        Assert.Equal(1, g.OptionalReleases);
+
+        // Memory comes back: after the quiet period the reservations return under the grow rules, one per check.
+        probe.Next = Released;
+        for (int i = 0; i < 40; i++)
+        {
+            clock.Advance(1);
+            g.OnStepBoundary();
+        }
+        Assert.True(dml.Held);
+        Assert.True(stream.Held);
+        Assert.Contains(log, l => l.Contains("grew DirectML attention by reservation 0"));
+    }
+
+    [Fact]
+    public void APrefillOnlyCacheIsLevelThreeAndAFailedRestoreBacksOff()
+    {
+        var (g, probe, cache, clock, log) = Create(pages: 2);
+        var prefill = new FakeCache(2) { Name = "prefill cache", Optional = true };
+        g.Register(prefill);
+        var dml = new FakeReservation(256UL << 20) { RestoreFails = "out of video memory" };
+        g.Register(new ReservationMemory("DirectML attention", dml));
+        probe.Next = Critical;
+        for (int i = 0; i < 3; i++)
+        {
+            clock.Advance(1.1);
+            g.OnStepBoundary();
+        }
+        Assert.Equal(0, prefill.LiveUnits);
+        Assert.Equal(2, cache.LiveUnits);
+        Assert.False(dml.Held);
+        probe.Next = Released;
+        for (int i = 0; i < 40; i++)
+        {
+            clock.Advance(1);
+            g.OnStepBoundary();
+        }
+        Assert.Equal(2, prefill.LiveUnits);
+        Assert.Contains(log, l => l.Contains("could not grow DirectML attention (out of video memory)"));
+        Assert.True(g.GrowQuiet(g.Items.Single(i => i.Name == "DirectML attention")) > TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
+    public void ARebuildMonitorRestartsItsCountWhenLevelThreeActed()
+    {
+        var clock = new Clock();
+        var m = new LayerRebuildMonitor(new MemoryPolicy { Rebuild = true }, () => clock.Now);
+        m.OnSample(Critical, 0, 48, 48, 0);
+        m.OnSample(Critical, 0, 48, 48, 0);
+        m.OnSample(Critical, 0, 48, 48, 1); // the governor released the optional items on this sample
+        Assert.Null(m.Pending);
+        m.OnSample(Critical, 0, 48, 48, 1);
+        m.OnSample(Critical, 0, 48, 48, 1);
+        Assert.Null(m.Pending);
+        m.OnSample(Critical, 0, 48, 48, 1);
+        Assert.NotNull(m.Pending);
+    }
+
+    // ------------------------------------------------------------------ low-memory notification
+
+    [Fact]
+    public void TheLowMemoryNotificationShrinksTheArenaAtOnce()
+    {
+        var p = new MemoryPolicy();
+        Assert.Equal(0UL, p.RamShrinkBytes(Ram(1.5), lowBefore: false));
+        Assert.Equal((ulong)(2.5 * GiB), p.RamShrinkBytes(Ram(1.5) with { RamLowNotified = true }, lowBefore: false));
+        Assert.Equal(0UL, p.RamShrinkBytes(new MemorySnapshot { RamLowNotified = true }, lowBefore: false)); // RAM unknown
+
+        var probe = new FakeProbe { Next = Ram(12) };
+        var clock = new Clock();
+        var log = new List<string>();
+        var g = new MemoryGovernor(probe, new MemoryPolicy(), log.Add, () => clock.Now);
+        var arena = new FakeArena(8);
+        g.Register(arena);
+        // Windows signals low memory between two samples: the signal samples early, the arena shrinks on that sample.
+        clock.Advance(0.3);
+        probe.Next = Ram(0.05) with { RamLowNotified = true };
+        probe.Signal = true;
+        g.OnStepBoundary();
+        Assert.Equal(4, arena.Live);
+        Assert.Contains("released 4.0 GiB of fake arena", log[^1]);
+        Assert.Contains("Windows signals low memory", probe.Next.Describe());
     }
 }
