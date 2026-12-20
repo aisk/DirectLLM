@@ -16,6 +16,9 @@ to export it, then removed from there: the script trusts nothing and installs no
 administrator trusts the .cer once (docs/reference.md, "MSIX package"):
     Import-Certificate -FilePath artifacts\msix\DirectLLM-TestSign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 
+-Store builds the package for Partner Center (StoreUpload mode: a .msixupload in the output folder; the SDK still
+writes the _Test sideload folder beside it). The Store signs it. Upload the .msixupload.
+
 -Register registers the package layout instead (developer mode, no signature needed) for a local test; remove it
 afterwards with: Get-AppxPackage 63575stdlib.DirectLLM | Remove-AppxPackage
 
@@ -32,19 +35,22 @@ to get the unpackaged build back.
 & tools\pack-msix.ps1 -Out artifacts\msix
 & tools\pack-msix.ps1 -TestSign
 & tools\pack-msix.ps1 -Register
+& tools\pack-msix.ps1 -Store -Out artifacts\msix-store
 #>
 param(
     [string] $Out = (Join-Path $PSScriptRoot '..\artifacts\msix'),
     [string] $CertificateThumbprint,
     [switch] $TestSign,
     [string] $CertificatePassword = 'DirectLLM-test',
-    [switch] $Register
+    [switch] $Register,
+    [switch] $Store
 )
 $ErrorActionPreference = 'Stop'
 $project = Join-Path $PSScriptRoot '..\src\DirectLLM.App\DirectLLM.App.csproj'
 $out = [IO.Path]::GetFullPath($Out).TrimEnd('\') + '\'
 New-Item -ItemType Directory -Force $out | Out-Null
 if ($TestSign -and $CertificateThumbprint) { throw '-TestSign and -CertificateThumbprint exclude each other' }
+if ($Store -and ($TestSign -or $CertificateThumbprint -or $Register)) { throw '-Store builds an unsigned upload for Partner Center: no signing, no -Register' }
 
 # The publisher of the package; a signing certificate's subject must equal it.
 $manifestPath = Join-Path $PSScriptRoot '..\src\DirectLLM.App\Package.appxmanifest'
@@ -60,7 +66,7 @@ $packageVersion = "$versionPrefix.0"
 "package version: $packageVersion"
 
 $publishArgs = @('publish', $project, '-c', 'Release', '-p:WindowsPackageType=MSIX', '-p:GenerateAppxPackageOnBuild=true',
-    '-p:AppxBundle=Never', '-p:VersionSuffix=', '-p:AppxSymbolPackageEnabled=false', "-p:AppxPackageDir=$out")
+    '-p:AppxBundle=Never', '-p:VersionSuffix=', "-p:UapAppxPackageBuildMode=$(if ($Store) { 'StoreUpload' } else { 'SideloadOnly' })", '-p:AppxSymbolPackageEnabled=false', "-p:AppxPackageDir=$out")
 if ($TestSign) {
     $pfx = Join-Path $out 'DirectLLM-TestSign.pfx'
     $cer = Join-Path $out 'DirectLLM-TestSign.cer'
@@ -117,6 +123,11 @@ $required = @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'licenses/DirectML-LICENSE.tx
 $missing = @($required | Where-Object { $entries -notcontains $_ })
 if ($missing) { throw "the package lacks: $($missing -join ', ')" }
 "license and notices: $($required.Count) files in the package"
+if ($Store) {
+    $upload = Get-ChildItem $out -Filter *.msixupload | Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $upload) { throw 'no .msixupload in the output folder' }
+    "upload to Partner Center: $($upload.FullName)"
+}
 # The icon (assets/app-icon): the logos the manifest names, resolved by the resource index to their scale- and
 # targetsize- files, the window icon and the tray glyphs. Every file of the app's Assets folder must be packed.
 $assets = @(Get-ChildItem (Join-Path $PSScriptRoot '..\src\DirectLLM.App\Assets') -File | ForEach-Object { "Assets/$($_.Name)" })
