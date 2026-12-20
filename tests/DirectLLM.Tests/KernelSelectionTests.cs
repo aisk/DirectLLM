@@ -585,6 +585,14 @@ public class KernelSelectionTests : IDisposable
         Assert.Equal("direct", KernelTuning.Resolve(coherent, "x", "x", direct, null, s => KernelSelectors.Stamp(s)).WeightBuffers);
         Assert.Throws<ArgumentException>(() => KernelTuning.Resolve(Rx6800, "x", "x", direct, null, s => KernelSelectors.Stamp(s)));
         Assert.Equal("staging", KernelTuning.None.WeightBuffers);
+
+        // WARP reports cache-coherent UMA: direct is never chosen there, but the key still forces it (the WARP tests).
+        DeviceCaps warp = coherent with { AdapterName = "Microsoft Basic Render Driver", Software = true };
+        Assert.Contains("software", w.Gate(warp, "direct"));
+        Assert.Null(w.ForceGate(warp, "direct"));
+        KernelTuning onWarp = KernelTuning.Resolve(warp, "x", "x", new TuningOptions(), null, s => KernelSelectors.Stamp(s));
+        Assert.Equal(ChoiceSource.OnlyCandidate, onWarp.Choices.Single(c => c.Selector == "weight-buffers").Source);
+        Assert.Equal("direct", KernelTuning.Resolve(warp, "x", "x", direct, null, s => KernelSelectors.Stamp(s)).WeightBuffers);
     }
 
     [Fact]

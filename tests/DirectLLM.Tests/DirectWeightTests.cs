@@ -19,7 +19,7 @@ public abstract unsafe class DirectWeightChecks(DeviceFixture fixture, ITestOutp
     private GpuDevice RequireUma()
     {
         GpuDevice device = fixture.Require();
-        string? gate = new WeightBufferSelector().Gate(device.Caps, WeightBufferSelector.Direct);
+        string? gate = new WeightBufferSelector().ForceGate(device.Caps, WeightBufferSelector.Direct);
         Skip.If(gate is not null, gate);
         return device;
     }
@@ -29,11 +29,15 @@ public abstract unsafe class DirectWeightChecks(DeviceFixture fixture, ITestOutp
         device.Caps.Uma ? WeightBuffers.DirectKind(device.Caps) : GpuBufferKind.HostVisible;
 
     [SkippableTheory]
-    [InlineData("dense")]
-    [InlineData("moe")]
-    public void DirectWeightsGiveTheLogitsOfStagedOnesBitForBit(string model)
+    [InlineData("dense", false)]
+    [InlineData("dense", true)]
+    [InlineData("moe", false)]
+    [InlineData("moe", true)]
+    public void DirectWeightsGiveTheLogitsOfStagedOnesBitForBit(string model, bool unbuffered)
     {
         RequireUma();
+        // Filled from the memory map, or by unbuffered reads of the file as with RAM too tight to cache it.
+        ModelBuilder.UnbufferedWeightsForTest.Value = unbuffered;
         string path = model == "dense" ? SyntheticModels.Qwen3 : SyntheticModels.Qwen3Moe;
         var rng = new Random(81);
         int[] tokens = Enumerable.Range(0, 200).Select(_ => rng.Next(256)).ToArray();
@@ -69,6 +73,7 @@ public abstract unsafe class DirectWeightChecks(DeviceFixture fixture, ITestOutp
         Assert.DoesNotContain(stagedLog, l => l.Contains("filled in place"));
         string line = Assert.Single(directLog, l => l.Contains("filled in place"));
         output.WriteLine(line);
+        Assert.Equal(unbuffered, line.Contains("reads of the file"));
         Assert.Equal(staged.Length, direct.Length);
         int differ = staged.Zip(direct).Count(p => BitConverter.SingleToInt32Bits(p.First) != BitConverter.SingleToInt32Bits(p.Second));
         Assert.True(differ == 0, $"{differ} of {staged.Length} logits differ");

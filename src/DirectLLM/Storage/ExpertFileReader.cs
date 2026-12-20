@@ -295,12 +295,46 @@ internal sealed unsafe class ExpertFileReader : IDisposable
         return g;
     }
 
-    /// <summary>Reads <paramref name="extents"/> and waits (rethrows a read error).</summary>
-    public void Read(ReadOnlySpan<FileExtent> extents)
+    /// <summary>Reads <paramref name="extents"/> and waits (rethrows a read error, naming <paramref name="what"/>).</summary>
+    public void Read(ReadOnlySpan<FileExtent> extents, string what = "expert")
     {
         ReadGroup g = Submit(extents);
         g.Wait();
-        g.ThrowIfFailed();
+        g.ThrowIfFailed(what);
+    }
+
+    /// <summary>Bytes per wait of <see cref="ReadInBatches"/>.</summary>
+    public const long BatchBytes = 64L << 20;
+
+    /// <summary><see cref="Read"/> in batches of about <see cref="BatchBytes"/> (a longer extent in pieces), checking
+    /// <paramref name="cancellation"/> between them, so cancelling a load of large weights does not wait for all of
+    /// them.</summary>
+    public void ReadInBatches(ReadOnlySpan<FileExtent> extents, CancellationToken cancellation, string what)
+    {
+        var batch = new List<FileExtent>();
+        long bytes = 0;
+        foreach (FileExtent e in extents)
+        {
+            for (long done = 0; done < e.Length;)
+            {
+                long n = Math.Min(e.Length - done, BatchBytes - bytes);
+                batch.Add(e with { Offset = e.Offset + done, Length = n, Destination = e.Destination + (nint)done });
+                done += n;
+                bytes += n;
+                if (bytes >= BatchBytes)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    Read(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(batch), what);
+                    batch.Clear();
+                    bytes = 0;
+                }
+            }
+        }
+        if (batch.Count > 0)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Read(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(batch), what);
+        }
     }
 
     private void Lane(LaneState state)
@@ -692,11 +726,14 @@ internal sealed class ReadGroup
         return true;
     }
 
-    public void ThrowIfFailed()
+    public void ThrowIfFailed() => ThrowIfFailed("expert");
+
+    /// <summary>Rethrows the group's read error as "<paramref name="what"/> read failed".</summary>
+    public void ThrowIfFailed(string what)
     {
         if (Volatile.Read(ref _error) is { } e)
         {
-            throw new IOException($"expert read failed: {e.Message}", e);
+            throw new IOException($"{what} read failed: {e.Message}", e);
         }
     }
 

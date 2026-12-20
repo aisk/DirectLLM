@@ -72,6 +72,11 @@ internal interface IKernelSelector
     /// <summary>Why <paramref name="caps"/> cannot run <paramref name="candidate"/>, naming the feature; null when it can.</summary>
     string? Gate(DeviceCaps caps, string candidate);
 
+    /// <summary>Why <paramref name="caps"/> cannot run <paramref name="candidate"/> when the debug key
+    /// <c>kernel=</c> forces it; null when it can. <see cref="Gate"/> unless a selector keeps a candidate from automatic
+    /// choice on hardware that can still run it (a test forcing it on WARP).</summary>
+    string? ForceGate(DeviceCaps caps, string candidate) => Gate(caps, candidate);
+
     /// <summary>The choice the engine made before this selector existed (<c>kernel=default</c>), always runnable on
     /// <paramref name="caps"/>.</summary>
     string Default(DeviceCaps caps);

@@ -134,7 +134,7 @@ internal static partial class ModelBuilder
                 FailBuildsForTest.Value--;
                 throw new OutOfVideoMemoryException("allocation failure injected by a test");
             }
-            build.CreateBackends(options, placement, report.Hardware.Kernels);
+            build.CreateBackends(options, placement, report.Hardware.Kernels, report.Hardware.RamAvailable);
             build.CreateMoeState(placement, options.Tuning);
             ArenaExpectation arena = build.ExpectArena(manifest, placement);
             GpuLayers layers = build.CreateBlocks(options, placement);
@@ -178,6 +178,17 @@ internal static partial class ModelBuilder
     /// <summary>The blocks of a GPU build: every layer's attention and FFN, the output head and the MTP draft head.</summary>
     private sealed record GpuLayers(IAttentionBlock[] Attention, IBlockExecutor[] Ffn, IOutputHead Head, IMtpHead? Mtp,
         BlockBuild Blocks);
+
+    /// <summary>Whether direct weight buffers are filled by unbuffered reads of the file rather than from the memory
+    /// map: only when the free RAM (<paramref name="ramAvailable"/>, 0 unknown) is under twice the file
+    /// (<paramref name="fileBytes"/>). Unbuffered reads keep the page cache from holding a second copy of the
+    /// weights next to the GPU's, which matters when RAM is tight; but every load then reads at disk speed,
+    /// where with RAM to spare a second load copies from the page cache at memory speed.</summary>
+    internal static bool ReadsUnbuffered(ulong ramAvailable, long fileBytes) =>
+        UnbufferedWeightsForTest.Value ?? (ramAvailable > 0 && fileBytes > 0 && ramAvailable < 2 * (ulong)fileBytes);
+
+    /// <summary>Tests: overrides <see cref="ReadsUnbuffered"/> in this async flow (null: the RAM decides).</summary>
+    internal static readonly AsyncLocal<bool?> UnbufferedWeightsForTest = new();
 
     /// <summary>What one GPU build made so far, step by step; <see cref="Dispose"/> releases it after a failed step
     /// (blocks, then the governor, the MoE state, the backends, the device last).</summary>
@@ -223,8 +234,10 @@ internal static partial class ModelBuilder
         }
 
         /// <summary>The GPU backend (which takes over the hog) with the resolved kernel paths, its DirectML attention,
-        /// and the CPU backend.</summary>
-        public void CreateBackends(Options options, PlacementPlan placement, Selection.KernelTuning kernels)
+        /// and the CPU backend. <paramref name="ramAvailable"/>: the free RAM of the plan (0: unknown), which decides
+        /// how direct weight buffers are filled (<see cref="ReadsUnbuffered"/>).</summary>
+        public void CreateBackends(Options options, PlacementPlan placement, Selection.KernelTuning kernels,
+            ulong ramAvailable = 0)
         {
             TuningOptions po = options.Tuning;
             GpuBufferKind weightKind = Selection.WeightBufferSelector.KindOf(kernels.WeightBuffers, device.Caps);
@@ -269,9 +282,15 @@ internal static partial class ModelBuilder
             _hog = null; // owned by the backend now
             if (_gpu.DirectWeights)
             {
-                _gpu.WeightReader = OpenWeightReader(file, log);
-                log($"GPU: weights in {weightKind} system memory, filled in place " +
-                    (_gpu.WeightReader is { Unbuffered: true } ? "by unbuffered reads of the file" : "from the memory map"));
+                bool unbuffered = ReadsUnbuffered(ramAvailable, file.FileLength);
+                _gpu.WeightReader = unbuffered ? OpenWeightReader(file, log) : null;
+                log($"GPU: weights in {weightKind} system memory, filled in place " + (_gpu.WeightReader switch
+                {
+                    { Unbuffered: true } => "by unbuffered reads of the file (too little RAM to keep it cached)",
+                    not null => "by reads of the file",
+                    null when unbuffered => "from the memory map",
+                    null => "from the memory map (RAM enough to keep the file cached)",
+                }));
             }
             if (options.Lora is { } lora)
             {

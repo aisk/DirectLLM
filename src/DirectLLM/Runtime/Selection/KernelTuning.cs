@@ -140,7 +140,7 @@ internal sealed record KernelTuning
     {
         if (tuning.Kernels.LastOrDefault(k => k.Selector == s.Id) is { } forced)
         {
-            if (s.Gate(caps, forced.Candidate) is { } reason)
+            if (s.ForceGate(caps, forced.Candidate) is { } reason)
             {
                 throw new ArgumentException($"debug key kernel={s.Id}:{forced.Candidate}: {reason}");
             }

@@ -12,11 +12,14 @@ namespace DirectLLM.Runtime.Selection;
 /// write-combined staging buffers and GPU copies. On a discrete card the only candidate.</item>
 /// <item><c>direct</c>: on a UMA adapter (an integrated GPU, whose "video memory" is system RAM) a CPU-visible
 /// custom heap in system memory (<see cref="WeightBuffers.DirectKind"/>: write-back pages where the adapter is cache
-/// coherent, write-combined ones otherwise), filled in place: from the file by unbuffered reads (no page cache copy)
-/// or by a memcpy from the memory map, with no staging buffer and no GPU copy. The kernels read it directly.</item>
+/// coherent, write-combined ones otherwise), filled in place with no staging buffer and no GPU copy: by a memcpy from
+/// the memory map, or with RAM tight by unbuffered reads of the file through the reader's bounce buffers (no page
+/// cache copy; <see cref="ModelBuilder.ReadsUnbuffered"/>). The kernels read it directly. Never chosen on a software
+/// adapter (WARP), where the key still forces it.</item>
 /// </list>
 /// A driver may place a custom heap where the GPU reads it slower than a default heap, so the choice is timed: the
-/// workload is a load of 256 MiB of Q4_K weights into a fresh buffer of the candidate's kind (creation, upload, wait),
+/// workload is a load of 243 MiB of Q4_K weights from memory into a fresh buffer of the candidate's kind (creation,
+/// upload, wait: the memory-map path with the file cached; a cold load reads the disk with either candidate),
 /// then <see cref="DecodePasses"/> decode matvecs over all of them, the second part from the measured time of one
 /// pass. The matvecs dominate (a model is decoded far more often than it is loaded), so a direct path that loads 2x
 /// faster but reads 5% slower loses. Check: a 1024 x 96 Q4_K matrix uploaded into a buffer of the candidate's kind
@@ -43,7 +46,7 @@ internal sealed unsafe class WeightBufferSelector : IKernelSelector
     public string Description =>
         "weight buffers: staging (device memory filled through staging copies) or direct (on UMA adapters, system memory the GPU reads, filled in place)";
 
-    public string Version => "1";
+    public string Version => "2";
 
     public IReadOnlyList<string> Candidates { get; } = [Staging, Direct];
 
@@ -53,9 +56,17 @@ internal sealed unsafe class WeightBufferSelector : IKernelSelector
 
     public double Margin => 1.05;
 
-    public double EstimatedSeconds => 0.4;
+    public double EstimatedSeconds => 1.5;
 
+    /// <summary>Direct needs a UMA adapter, and not a software one: WARP reports UMA, but its "GPU" is the CPU, and a
+    /// calibration there must not pick a path for a GPU it does not have.</summary>
     public string? Gate(DeviceCaps caps, string candidate) =>
+        ForceGate(caps, candidate) ?? (candidate == Direct && caps.Software
+            ? "direct weight buffers are not chosen on a software adapter (force them with kernel=weight-buffers:direct)"
+            : null);
+
+    /// <summary>Forced (<c>kernel=weight-buffers:direct</c>) direct only needs UMA, so the WARP tests can run it.</summary>
+    public string? ForceGate(DeviceCaps caps, string candidate) =>
         candidate == Direct && !caps.Uma
             ? "direct weight buffers need a UMA adapter (an integrated GPU); this one has its own video memory"
             : null;
@@ -151,16 +162,20 @@ internal sealed unsafe class WeightBufferSelector : IKernelSelector
             y = d.CreateBuffer((ulong)NOut * 4, GpuBufferKind.Device, "calib-wb-y");
             var kernels = new GpuKernels(d);
             GpuBuffer w = weights!, xb = x, yb = y;
-            // One unit per matrix; the median of up to 7 passes.
-            double pass = AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(d,
-                "calibration weight-buffers matvec", () =>
+            // One unit and one submission per matrix (no submission holds the whole pass, which on a slow
+            // integrated GPU could near Windows' 2 s TDR); the median of up to 7 passes.
+            double pass = AdaptiveTiming.SecondsPerPass((first, count) =>
+            {
+                double seconds = 0;
+                for (int i = first; i < first + count; i++)
                 {
-                    for (int i = first; i < first + count; i++)
-                    {
-                        kernels.MatVec(GgmlType.Q4_K, w.Slice((ulong)i * matrix, matrix + GpuKernels.WeightTailPadding),
-                            NIn, NOut, xb, yb);
-                    }
-                }), Matrices, 1.0 / Matrices, 7, AdaptiveTiming.Statistic.Median);
+                    int m = i;
+                    seconds += AdaptiveTiming.GpuSeconds(d, "calibration weight-buffers matvec", () =>
+                        kernels.MatVec(GgmlType.Q4_K, w.Slice((ulong)m * matrix, matrix + GpuKernels.WeightTailPadding),
+                            NIn, NOut, xb, yb));
+                }
+                return seconds;
+            }, Matrices, 1.0 / Matrices, 7, AdaptiveTiming.Statistic.Median);
             double seconds = load + DecodePasses * pass;
             return double.IsFinite(seconds) && seconds > 0 ? seconds : double.NaN;
         }

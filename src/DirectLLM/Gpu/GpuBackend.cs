@@ -240,8 +240,8 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
     }
 
     /// <summary>Copies <paramref name="tensor"/>'s bytes into the start of <paramref name="destination"/>: from the
-    /// file straight into a direct weight buffer when there is a <see cref="WeightReader"/> (no page cache copy, no
-    /// staging copy), else from the memory map (in place for a direct buffer, through staging for device memory).</summary>
+    /// file into a direct weight buffer when there is a <see cref="WeightReader"/> (unbuffered reads through the
+    /// reader's aligned 8 MiB bounce buffers, so the page cache keeps no copy; no staging buffer, no GPU copy), else from the memory map (in place for a direct buffer, through staging for device memory).</summary>
     public void UploadFileBytes(GpuBufferRange destination, GgufFile file, GgufTensor tensor)
     {
         ulong bytes = (ulong)tensor.ByteSize;
@@ -254,8 +254,9 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
             }
             Device.UploadCancellation.ThrowIfCancellationRequested();
             Device.WaitForWrite(destination.Buffer, "weight read");
-            reader.Read([new Storage.FileExtent(tensor.FileOffset, tensor.ByteSize,
-                (nint)(destination.Buffer.MappedPointer + destination.Offset), tensor.Shard)]);
+            reader.ReadInBatches([new Storage.FileExtent(tensor.FileOffset, tensor.ByteSize,
+                (nint)(destination.Buffer.MappedPointer + destination.Offset), tensor.Shard)],
+                Device.UploadCancellation, $"weight {tensor.Name}");
             return;
         }
         Device.Upload(destination, file.TensorData(tensor), bytes);

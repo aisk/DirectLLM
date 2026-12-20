@@ -144,9 +144,9 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         }
     }
 
-    /// <summary>Reads every expert of <paramref name="layer"/> from the file straight into its slot of the direct
-    /// weight buffer <paramref name="buffer"/> (unbuffered, so the page cache keeps no copy): one extent per matrix,
-    /// which the reader merges across consecutive experts.</summary>
+    /// <summary>Reads every expert of <paramref name="layer"/> from the file into its slot of the direct weight buffer
+    /// <paramref name="buffer"/> (unbuffered, through the reader's aligned bounce buffers, so the page cache keeps no
+    /// copy): one extent per matrix, which the reader merges across consecutive experts, in batches of 64 MiB.</summary>
     private void ReadResident(GpuDevice device, Storage.ExpertFileReader reader, GgufFile f, int layer, GpuBuffer buffer,
         ulong stride, int experts)
     {
@@ -165,7 +165,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         }
         device.UploadCancellation.ThrowIfCancellationRequested();
         device.WaitForWrite(buffer, "expert read");
-        reader.Read(extents);
+        reader.ReadInBatches(extents, device.UploadCancellation, $"layer {layer} expert");
     }
 
     /// <summary>Uploads every expert into its slot of <paramref name="buffer"/> without the expert uploader (a plan
