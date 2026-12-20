@@ -15,6 +15,9 @@ using DirectLLM.Gpu;
 // Decode attention with an int8 KV cache (one fp16 scale per slot and KV head, Shaders/attn_group_q8.hlsl) against the
 // fp16 grouped kernel, dense and sparse (docs/design-agent-context.md 4.3, H1):
 //   [attnq8 --keys 1024,16384,65536 --models 8B,30B-A3B,35B-A3B]
+// Causal prefill attention, the grouped or per-head kernel against every candidate tile shape of attn_tile.hlsl, at
+// pos0 = keys - rows (the last batch of a prompt of `keys` tokens):
+//   [attntile --rows 512 --keys 2048,8192,32768 --models 0.6B,8B,30B-A3B,9B,35B-A3B,1B]
 // [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
 var sections = args.Where(a => !a.StartsWith("--")).ToHashSet();
@@ -188,6 +191,12 @@ if (sections.Contains("attndecode"))
         args.Contains("--models") ? dmlModels : ["0.6B", "8B", "30B-A3B", "35B-A3B"]);
 }
 
+if (sections.Contains("attntile"))
+{
+    AttentionTile(args.Contains("--rows") ? sweepRows : [512], args.Contains("--keys") ? sweepKeys : [2048, 8192, 32768],
+        args.Contains("--models") ? dmlModels : ["0.6B", "8B", "30B-A3B", "9B", "35B-A3B"]);
+}
+
 if (sections.Contains("attnq8"))
 {
     AttentionQ8(args.Contains("--keys") ? sweepKeys : [1024, 2048, 4096, 8192, 16384, 32768, 65536],
@@ -343,6 +352,83 @@ void AttentionQ8(int[] keyCounts, string[] models)
             foreach (GpuBuffer x in kc.Concat(vc).Concat(kq).Concat(vq).Concat(ksb).Concat(vsb))
             {
                 x.Dispose();
+            }
+        }
+    }
+}
+
+// Prefill attention time per call at (rows, keys): the grouped kernel (per-head where it does not cover the shape),
+// then each tile shape of attn_tile.hlsl, its TFLOP/s (4 * head dim flops per causal query-key pair and head) and its
+// largest relative difference from the grouped kernel's output.
+void AttentionTile(int[] rowsList, int[] keysList, string[] models)
+{
+    var shapes = new Dictionary<string, (int Heads, int Kv, int Hd)>
+    {
+        ["0.6B"] = (16, 8, 128), ["8B"] = (32, 8, 128), ["30B-A3B"] = (32, 4, 128), ["9B"] = (16, 4, 256),
+        ["35B-A3B"] = (16, 2, 256), ["1B"] = (32, 8, 64),
+    };
+    kernels.AttentionWorkBudget = long.MaxValue;
+    Console.WriteLine("| model | rows | keys | kernel | ms | TFLOP/s | x own | max rel diff |");
+    Console.WriteLine("|---|---|---|---|---|---|---|---|");
+    foreach (string model in models)
+    {
+        (int nHead, int nKv, int hd) = shapes[model];
+        int qDim = nHead * hd, kvDim = nKv * hd;
+        int maxRows = rowsList.Max(), maxKeys = keysList.Max();
+        using GpuBuffer q = gpu.CreateBuffer((ulong)maxRows * (ulong)qDim * 4, GpuBufferKind.Device, "q");
+        gpu.Upload(q, RandomFloats(maxRows * qDim).AsSpan());
+        using GpuBuffer kc = RandomBuffer((ulong)maxKeys * (ulong)kvDim * 2, "kc");
+        using GpuBuffer vc = RandomBuffer((ulong)maxKeys * (ulong)kvDim * 2, "vc");
+        using GpuBuffer outOwn = gpu.CreateBuffer((ulong)maxRows * (ulong)qDim * 4, GpuBufferKind.Device, "own");
+        using GpuBuffer outTile = gpu.CreateBuffer((ulong)maxRows * (ulong)qDim * 4, GpuBufferKind.Device, "tile");
+        int slots = Math.Max(65536, maxRows * nHead);
+        using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(slots, hd), GpuBufferKind.Device, "p");
+        foreach (int n in rowsList)
+        {
+            foreach (int keys in keysList.Where(k => k >= n))
+            {
+                int pos0 = keys - n;
+                double flops = 4.0 * hd * nHead * ((double)n * pos0 + (double)n * (n + 1) / 2);
+                double Time(GpuBuffer o)
+                {
+                    const int iters = 3;
+                    void Run()
+                    {
+                        for (int i = 0; i < iters; i++)
+                        {
+                            kernels.Attention(q, kc, vc, o, part, slots, n, pos0, nHead, nKv, hd);
+                        }
+                    }
+                    TimeRegion(Run, 1);
+                    return TimeRegion(Run, 3) / iters;
+                }
+                float[] Out(GpuBuffer o)
+                {
+                    gpu.Flush();
+                    return gpu.Readback<float>(o, n * qDim);
+                }
+                kernels.TiledAttention = TiledAttentionMode.Off;
+                double own = Time(outOwn);
+                float[] reference = Out(outOwn);
+                string ownName = kernels.UsesGroupedAttention(nHead, nKv, hd) ? "grouped" : "per-head";
+                Console.WriteLine($"| {model} | {n} | {keys} | {ownName} | {own:F3} | {flops / (own * 1e9):F2} | 1.00 | - |");
+                kernels.TiledAttention = TiledAttentionMode.On;
+                foreach (AttnTileConfig config in AttnTileConfig.Candidates(hd, nHead / nKv))
+                {
+                    kernels.TiledAttentionConfig = config;
+                    double ms = Time(outTile);
+                    float[] got = Out(outTile);
+                    double maxErr = 0, maxRef = 1e-30;
+                    for (int i = 0; i < got.Length; i++)
+                    {
+                        maxErr = Math.Max(maxErr, Math.Abs((double)got[i] - reference[i]));
+                        maxRef = Math.Max(maxRef, Math.Abs((double)reference[i]));
+                    }
+                    Console.WriteLine($"| {model} | {n} | {keys} | tile {config} | {ms:F3} | {flops / (ms * 1e9):F2} | " +
+                                      $"{own / ms:F2} | {maxErr / maxRef:E1} |");
+                }
+                kernels.TiledAttentionConfig = null;
+                kernels.TiledAttention = TiledAttentionMode.Off;
             }
         }
     }

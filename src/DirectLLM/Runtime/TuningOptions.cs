@@ -71,6 +71,10 @@ internal sealed record TuningOptions
     /// from <see cref="AdapterDefaults"/>).</summary>
     public int? DmlAttentionMinKeys { get; init; }
 
+    /// <summary>The tiled attention kernel for prefill batches (attn_tile.hlsl, see
+    /// <see cref="Gpu.TiledAttentionMode"/>); off until measured.</summary>
+    public Gpu.TiledAttentionMode TiledAttention { get; init; } = Gpu.TiledAttentionMode.Off;
+
     /// <summary>Advisory read-ahead of the next layer's experts from the SSD into the arena (decode).</summary>
     public PrefetchMode Prefetch { get; init; } = PrefetchMode.Auto;
 

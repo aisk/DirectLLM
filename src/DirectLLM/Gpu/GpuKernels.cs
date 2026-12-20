@@ -100,7 +100,7 @@ internal sealed partial class GpuKernels
         MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnNormGate,
         GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
         QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnGroup, VitNorm, VitBias, VitAttn, VitQ8,
-        QuantQ8, GemmQ8, GemmExpertQ8, Lora,
+        QuantQ8, GemmQ8, GemmExpertQ8, Lora, AttnTile,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -140,6 +140,9 @@ internal sealed partial class GpuKernels
         KernelId.AttnCombine => _gpu.GetKernel("attn_combine.hlsl", Defines(("HD", k.A))),
         // D = WAVE (0 or 32)
         KernelId.AttnGroup => WaveKernel("attn_group.hlsl", Defines(("HD", k.A), ("G", k.B), ("SPARSE", k.C)), k.D),
+        // D = WAVE (0 or a pinned size), E = AttnTileConfig.Pack()
+        KernelId.AttnTile => WaveKernel("attn_tile.hlsl",
+            Defines([("HD", k.A), ("G", k.B), ("SPARSE", k.C), .. AttnTileConfig.Unpack(k.E).Defines()]), k.D),
         KernelId.SiluMul => _gpu.GetKernel("silu_mul.hlsl"),
         KernelId.MoeTopK => _gpu.GetKernel("moe_topk.hlsl"),
         KernelId.MatVecExpert => _gpu.GetKernel("matvec_expert.hlsl", Defines(("WTYPE", k.A), ("TPR", k.B),

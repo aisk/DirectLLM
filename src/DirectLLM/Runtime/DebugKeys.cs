@@ -58,6 +58,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { DmlAttention = Choice(v, ("auto", DmlAttentionMode.Auto), ("on", DmlAttentionMode.On), ("off", DmlAttentionMode.Off)) } },
         new("dml-attention-min-keys", "auto / N", "auto", $"smallest key count (pos0 + n) of a prefill batch that uses DirectML attention; auto: {PerAdapter(AdapterDefaults.Fallback.DmlAttentionMinKeys)}")
             { Apply = (t, v) => t with { DmlAttentionMinKeys = Auto(v) ? null : Int(v, 1) } },
+        new("attn-tile", "auto / on / off", "off", $"the tiled attention kernel (attn_tile.hlsl: one thread group per KV head, key chunk and tile of query tokens, so the tile's query rows share each K/V tile) for head dim 64, 128 or 256 and 1 to 16 query heads per KV head; auto for batches of at least {GpuKernels.TiledMinRows} tokens, on for every batch, decode included; off: the grouped or per-head kernels")
+            { Apply = (t, v) => t with { TiledAttention = Choice(v, ("auto", TiledAttentionMode.Auto), ("on", TiledAttentionMode.On), ("off", TiledAttentionMode.Off)) } },
         new("prefill-stream", "auto / on / off", "auto", "prefill of a partial offload's CPU layers on the GPU, streaming their weights; auto when the cost model says it pays")
             { Apply = (t, v) => t with { PrefillStream = Choice(v, ("auto", PrefillStreamMode.Auto), ("on", PrefillStreamMode.On), ("off", PrefillStreamMode.Off)) } },
         new("prefill-stream-min-tokens", "N", "0", "stream exactly the prefill batches of at least N tokens instead of the cost decision (0 = the cost decision)")

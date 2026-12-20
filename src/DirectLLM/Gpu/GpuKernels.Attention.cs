@@ -253,6 +253,11 @@ internal sealed partial class GpuKernels
         }
         ulong qDim = (ulong)nHead * (ulong)hd, kvDim = (ulong)nKv * (ulong)hd;
         int lenMax = pos0 + n;
+        if (UsesTiledAttention(n, nHead, nKv, hd))
+        {
+            TiledAttentionPass(q, kCache, vCache, output, partials, maxSlots, n, pos0, nHead, nKv, hd);
+            return;
+        }
         bool grouped = UsesGroupedAttention(nHead, nKv, hd);
         (int chunkLen, int chunks) = grouped
             ? GroupedAttentionChunks(lenMax, n, nHead, nKv, maxSlots)

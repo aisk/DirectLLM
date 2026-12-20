@@ -294,6 +294,7 @@ internal static partial class ModelBuilder
             {
                 _gpu.Kernels.GdnLanes = lanes;
             }
+            _gpu.Kernels.TiledAttention = po.TiledAttention;
             _gpu.Kernels.Log = log;
             if (kernels.WaveReduction is { } wave)
             {

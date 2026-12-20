@@ -795,12 +795,13 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
     }
 
     /// <summary>MHA1 per (rows, keys): compile ms, temporary and persistent bytes (every head config), and for
-    /// <paramref name="timeModels"/> the time against the own kernel at the causal position pos0 = keys - rows.</summary>
+    /// <paramref name="timeModels"/> the time against the own kernels at the causal position pos0 = keys - rows: the
+    /// grouped or per-head kernel (own) and the tiled one (attn_tile.hlsl).</summary>
     public void AttentionSweep(int[] rowsList, int[] keysList, string[] timeModels)
     {
         Console.WriteLine();
-        Console.WriteLine("| model | rows | keys | compile ms | temp MiB | temp B/(rows*keys*heads) | persist | own ms | dml ms |");
-        Console.WriteLine("|---|---|---|---|---|---|---|---|---|");
+        Console.WriteLine("| model | rows | keys | compile ms | temp MiB | temp B/(rows*keys*heads) | persist | own ms | tile ms | own/tile | dml ms |");
+        Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|");
         kernels.AttentionWorkBudget = long.MaxValue;
         IDMLDevice1 dml = gpu.Dml;
         foreach ((string model, int nHead, int nKv, int hd) in new[] { ("0.6B", 16, 8, 128), ("8B", 32, 8, 128), ("30B-A3B", 32, 4, 128) })
@@ -836,7 +837,7 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
                     double compileMs = Stopwatch.GetElapsedTime(c0).TotalMilliseconds;
                     BindingProperties p = compiled.GetBindingProperties();
                     double per = (double)p.TemporaryResourceSize / ((double)n * l * nHead);
-                    string own = "-", dm = "-";
+                    string own = "-", tile = "-", ratio = "-", dm = "-";
                     if (time)
                     {
                         using var op = new DmlOperator(gpu, compiled, 12);
@@ -849,8 +850,16 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
                                 kernels.Attention(q32, kc, vc, out32, part, slots, n, pos0, nHead, nKv, hd);
                             }
                         }
+                        kernels.TiledAttention = TiledAttentionMode.Off;
                         timeRegion(Own, 1);
-                        own = (timeRegion(Own, 3) / iters).ToString("F2");
+                        double ownMs = timeRegion(Own, 3) / iters;
+                        own = ownMs.ToString("F2");
+                        kernels.TiledAttention = TiledAttentionMode.On;
+                        timeRegion(Own, 1);
+                        double tileMs = timeRegion(Own, 3) / iters;
+                        kernels.TiledAttention = TiledAttentionMode.Off;
+                        tile = tileMs.ToString("F2");
+                        ratio = (ownMs / tileMs).ToString("F2") + "x";
                         GpuBufferRange none = default;
                         GpuBufferRange[] ins =
                         [
@@ -876,7 +885,7 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
                     {
                         compiled.Dispose();
                     }
-                    Console.WriteLine($"| {model} | {n} | {l} | {compileMs:F0} | {p.TemporaryResourceSize / 1048576.0:F1} | {per:F2} | {p.PersistentResourceSize} | {own} | {dm} |");
+                    Console.WriteLine($"| {model} | {n} | {l} | {compileMs:F0} | {p.TemporaryResourceSize / 1048576.0:F1} | {per:F2} | {p.PersistentResourceSize} | {own} | {tile} | {ratio} | {dm} |");
                 }
             }
         }
