@@ -162,8 +162,10 @@ internal sealed class GpuHcMixer
         }
         GpuKernels k = _b.Kernels;
         int rows = _lr + _hc;
-        k.HcPre(r, _gamma, _down.Type, _down.Range, rows, _downOut, _scale, n, _nEmbd, _hc, _b.Config.RmsEps, pending);
-        k.HcMixFused(_downOut, rows, _up.Type, _up.Range, _gamma, _scale, mixed, r, n, _nEmbd, _hc, _lr, pending);
+        (GgmlType downType, GpuBufferRange down) = _down.Direct;
+        (GgmlType upType, GpuBufferRange up) = _up.Direct;
+        k.HcPre(r, _gamma, downType, down, rows, _downOut, _scale, n, _nEmbd, _hc, _b.Config.RmsEps, pending);
+        k.HcMixFused(_downOut, rows, upType, up, _gamma, _scale, mixed, r, n, _nEmbd, _hc, _lr, pending);
     }
 
     /// <summary>Where the combine weights of the last mix are: the inject rows, their stride and offset.</summary>

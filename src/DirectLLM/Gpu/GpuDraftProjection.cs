@@ -1,3 +1,4 @@
+using DirectLLM.Gguf;
 using DirectLLM.Model;
 
 namespace DirectLLM.Gpu;
@@ -58,7 +59,8 @@ internal sealed unsafe class GpuDraftProjection : IDraftProjection
     {
         int rows = WholeVocabulary ? _vocab : Rows;
         ulong bytes = (ulong)rows * 4;
-        _b.Kernels.MatVec(_w.Type, _w.Range, _w.Cols, rows, x, _y.Slice(0, bytes));
+        (GgmlType type, GpuBufferRange w) = _w.Direct;
+        _b.Kernels.MatVec(type, w, _w.Cols, rows, x, _y.Slice(0, bytes));
         _b.Device.Copy(_readback.Slice(0, bytes), _y.Slice(0, bytes));
         long t0 = Cpu.CpuProfiler.Start();
         _b.WaitSpin(_b.Submit("draft"));

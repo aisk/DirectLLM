@@ -41,55 +41,88 @@ internal sealed class DmlOperator : IDisposable
         IDMLDevice1 dml = device.Dml;
 
         IDMLOperatorInitializer initializer = dml.CreateOperatorInitializer(_compiled);
-        BindingProperties initProps = initializer.GetBindingProperties();
-        BindingProperties execProps = _compiled.GetBindingProperties();
-        uint perSet = Math.Max(execProps.RequiredDescriptorCount, 1);
-        uint initCount = Math.Max(initProps.RequiredDescriptorCount, 1);
-        // A deferred initializer must not share descriptors with the binding sets: binding a set writes its
-        // descriptors on the CPU before the GPU has run the initializer.
-        uint total = initializeInOpenList ? perSet * (uint)bindingSets : Math.Max(perSet * (uint)bindingSets, initCount);
-        (uint start, CpuDescriptorHandle cpu, GpuDescriptorHandle gpu) = device.AllocateDmlDescriptors(total);
-        (uint initStart, CpuDescriptorHandle initCpu, GpuDescriptorHandle initGpu) = (start, cpu, gpu);
-        if (initializeInOpenList)
+        // Until the initialization below is recorded, a failure (descriptor heap full, out of memory) releases what
+        // was taken so far: the initializer, the descriptors, the buffers.
+        uint start = 0, total = 0, initStart = 0, initCount = 0;
+        bool haveSets = false, haveInit = false;
+        GpuBuffer? temporary = null;
+        BindingProperties initProps, execProps;
+        CpuDescriptorHandle cpu, initCpu;
+        GpuDescriptorHandle gpu, initGpu;
+        try
         {
-            try
+            initProps = initializer.GetBindingProperties();
+            execProps = _compiled.GetBindingProperties();
+            uint perSet = Math.Max(execProps.RequiredDescriptorCount, 1);
+            initCount = Math.Max(initProps.RequiredDescriptorCount, 1);
+            // A deferred initializer must not share descriptors with the binding sets: binding a set writes its
+            // descriptors on the CPU before the GPU has run the initializer.
+            total = initializeInOpenList ? perSet * (uint)bindingSets : Math.Max(perSet * (uint)bindingSets, initCount);
+            (start, cpu, gpu) = device.AllocateDmlDescriptors(total);
+            haveSets = true;
+            (initStart, initCpu, initGpu) = (start, cpu, gpu);
+            if (initializeInOpenList)
             {
                 (initStart, initCpu, initGpu) = device.AllocateDmlDescriptors(initCount);
+                haveInit = true;
             }
-            catch
+            _descriptorStart = start;
+            _descriptorCount = total;
+            DescriptorsPerSet = perSet;
+            ExecutionTemporaryBytes = execProps.TemporaryResourceSize;
+            PersistentBytes = execProps.PersistentResourceSize;
+
+            ulong ownTemporary = _ownsTemporary
+                ? Math.Max(initProps.TemporaryResourceSize, execProps.TemporaryResourceSize)
+                : initProps.TemporaryResourceSize;
+            temporary = ownTemporary > 0
+                ? device.CreateBuffer(ownTemporary, GpuBufferKind.Device, "dml-temp")
+                : null;
+            TemporaryBytes = _ownsTemporary ? ownTemporary : 0;
+            if (execProps.PersistentResourceSize > 0)
             {
-                device.FreeDmlDescriptors(start, total, ulong.MaxValue);
-                initializer.Dispose();
-                throw;
+                _persistent = device.CreateBuffer(execProps.PersistentResourceSize, GpuBufferKind.Device,
+                    "dml-persistent");
             }
         }
-        _descriptorStart = start;
-        _descriptorCount = total;
-        DescriptorsPerSet = perSet;
-        ExecutionTemporaryBytes = execProps.TemporaryResourceSize;
-        PersistentBytes = execProps.PersistentResourceSize;
-
-        ulong ownTemporary = _ownsTemporary
-            ? Math.Max(initProps.TemporaryResourceSize, execProps.TemporaryResourceSize)
-            : initProps.TemporaryResourceSize;
-        GpuBuffer? temporary = ownTemporary > 0
-            ? device.CreateBuffer(ownTemporary, GpuBufferKind.Device, "dml-temp")
-            : null;
-        TemporaryBytes = _ownsTemporary ? ownTemporary : 0;
-        if (execProps.PersistentResourceSize > 0)
+        catch
         {
-            _persistent = device.CreateBuffer(execProps.PersistentResourceSize, GpuBufferKind.Device,
-                "dml-persistent");
+            Release();
+            throw;
+        }
+
+        void Release()
+        {
+            if (haveInit)
+            {
+                device.FreeDmlDescriptors(initStart, initCount, ulong.MaxValue);
+            }
+            if (haveSets)
+            {
+                device.FreeDmlDescriptors(start, total, ulong.MaxValue);
+            }
+            temporary?.Dispose();
+            _persistent?.Dispose();
+            initializer.Dispose();
         }
 
         // Initialize: on an isolated list (whatever the caller has recorded stays unsubmitted), or in the open list.
-        IDMLBindingTable init = dml.CreateBindingTable(new BindingTableDescription
+        IDMLBindingTable init;
+        try
         {
-            Dispatchable = initializer,
-            CPUDescriptorHandle = initCpu,
-            GPUDescriptorHandle = initGpu,
-            SizeInDescriptors = initializeInOpenList ? initCount : total,
-        });
+            init = dml.CreateBindingTable(new BindingTableDescription
+            {
+                Dispatchable = initializer,
+                CPUDescriptorHandle = initCpu,
+                GPUDescriptorHandle = initGpu,
+                SizeInDescriptors = initializeInOpenList ? initCount : total,
+            });
+        }
+        catch
+        {
+            Release();
+            throw;
+        }
         try
         {
             if (_persistent is not null)
@@ -124,6 +157,14 @@ internal sealed class DmlOperator : IDisposable
                 device.Wait(device.ExecuteDmlIsolated(initializer, init, "DirectML initialize"));
             }
         }
+        catch
+        {
+            // The initializer and its descriptors go in the finally; the sets' descriptors and the buffers here.
+            device.FreeDmlDescriptors(start, total, ulong.MaxValue);
+            temporary?.Dispose();
+            _persistent?.Dispose();
+            throw;
+        }
         finally
         {
             if (initializeInOpenList)
@@ -146,9 +187,9 @@ internal sealed class DmlOperator : IDisposable
             _tables[s] = dml.CreateBindingTable(new BindingTableDescription
             {
                 Dispatchable = _compiled,
-                CPUDescriptorHandle = new CpuDescriptorHandle(cpu, (int)(perSet * s), device.DmlDescriptorIncrement),
-                GPUDescriptorHandle = new GpuDescriptorHandle(gpu, (int)(perSet * s), device.DmlDescriptorIncrement),
-                SizeInDescriptors = perSet,
+                CPUDescriptorHandle = new CpuDescriptorHandle(cpu, (int)(DescriptorsPerSet * s), device.DmlDescriptorIncrement),
+                GPUDescriptorHandle = new GpuDescriptorHandle(gpu, (int)(DescriptorsPerSet * s), device.DmlDescriptorIncrement),
+                SizeInDescriptors = DescriptorsPerSet,
             });
             if (_persistent is not null)
             {

@@ -27,9 +27,15 @@ internal sealed partial class GpuKernels
     /// Q4_0 planar instead of widened to Q8_0).</summary>
     public DmlGemmPath Q4GemmPath { get; set; }
 
-    /// <summary>Fewest rows an F16 or F32 GEMM sends to DirectML: the selector times 256 and 512 rows; below 64 the
-    /// own GEMM keeps them (DirectML's per-shape graphs win little there and cost a compile each).</summary>
+    /// <summary>With a DirectML path, also the layers' output projections (<see cref="GpuWeight.DmlDenseEligible"/>;
+    /// debug key <c>dml-gemm-outputs</c>).</summary>
+    public bool DmlGemmOutputs { get; set; } = true;
+
+    /// <summary>Fewest rows an F16 or F32 GEMM sends to DirectML: the selector times 64, 256 and 512 rows; below 64
+    /// the own GEMM keeps them (DirectML's per-shape graphs win little there and cost a compile each).</summary>
     public const int DmlDenseMinRows = 64;
+
+    private bool _planarFallbackWarned;
 
     /// <summary>Whether the last <see cref="Gemm"/> or <see cref="MatMulQ4Planar"/> ran through DirectML (tests).</summary>
     public bool LastGemmUsedDml { get; private set; }
@@ -84,6 +90,13 @@ internal sealed partial class GpuKernels
         int done = m > MatVecMaxRows && Q4GemmPath != DmlGemmPath.Own
             ? TryDmlGemm(DmlWeightFormat.Uint4Block32, Q4GemmPath, w, nIn, nOut, x, m, y, accumulate)
             : 0;
+        if (done < m && m - done >= Gpu.DmlGemm.MinRows && !_planarFallbackWarned)
+        {
+            _planarFallbackWarned = true;
+            Log?.Invoke($"warning: a planar Q4_0 GEMM ({m} x {nIn} -> {nOut}) runs as matvecs (" +
+                (DmlGemm?.DisabledReason is { } why ? $"DirectML disabled: {why}" : "DirectML did not run it") +
+                "); prefill is much slower than on the own Q8_0 GEMM (warned once)");
+        }
         if (done < m)
         {
             MatVecQ4Planar(w, nIn, nOut, RowsFrom(x, done, nIn), RowsFrom(y, done, nOut), accumulate, m - done);
@@ -181,7 +194,10 @@ internal sealed partial class GpuKernels
         }
         catch (DmlGemmException e)
         {
-            dml.Disable(e);
+            if (!e.Transient)
+            {
+                dml.Disable(e, format);
+            }
             return done;
         }
         LastGemmUsedDml = true;

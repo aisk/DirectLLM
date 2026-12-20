@@ -82,6 +82,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { CalibrationBudget = Seconds(v) } },
         new("gemm-int8", "on / off", "on", "prefill GEMMs of Q4_0, Q8_0, Q4_K, Q5_K, Q6_K and IQ4_NL weights over activations quantized to int8 as llama.cpp's CPU path does (Q8_0, Q8_K for the K-quants), with packed int8 dot products (where the GPU runs shader model 6.4 and the gemm-q4k, gemm-q6k and gemm-q8 kernel paths choose int8 for the weight class); off: the fp32 dequant GEMMs for every class")
             { Apply = (t, v) => t with { GemmInt8 = Bool(v) }, IsFlag = true },
+        new("dml-gemm-outputs", "on / off", "on", "where the dml-gemm or dml-gemm-q4 kernel path chose DirectML: also the output projections (attn_output, ffn_down, ssm_out), whose large activations may overflow DirectML's fp16 GEMM on some models; off keeps them on the own GEMM (and their Q4_0 weights widened to Q8_0)")
+            { Apply = (t, v) => t with { DmlGemmOutputs = Bool(v) }, IsFlag = true },
         new("profile", "off / cpu / all", "off", "dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU)")
             { Apply = (t, v) => t with { Profile = Flag(v) is { } on ? (on ? ProfileMode.All : ProfileMode.Off) : Choice(v, ("cpu", ProfileMode.Cpu), ("all", ProfileMode.All)) }, IsFlag = true },
         new("trace", "on / off", "off", "dllm run: print the hidden-state checksums of every block")

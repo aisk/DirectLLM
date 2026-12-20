@@ -161,15 +161,17 @@ internal sealed record ModelManifest(IReadOnlyList<LayerManifest> Layers, BlockM
         Mtp = ReadMtp(f, arch, c),
     };
 
-    /// <summary>This manifest with every Q4_0 matrix that <see cref="GpuWeight.Upload"/> takes whole sized as it is
-    /// stored planar for DirectML (<see cref="GpuBackend.Q4Planar"/>, the <c>dml-gemm-q4</c> kernel path) instead of
-    /// widened to Q8_0. Parts of a matrix (the MTP layer's column halves) stay Q8_0, as the upload keeps them.</summary>
-    public ModelManifest WithQ4Planar(GgufFile f)
+    /// <summary>This manifest with every Q4_0 matrix that <see cref="GpuWeight.Upload"/> takes whole and stores
+    /// planar for DirectML (<see cref="GpuBackend.Q4Planar"/>, the <c>dml-gemm-q4</c> kernel path;
+    /// <see cref="GpuWeight.PlanarEligible"/>, with <paramref name="outputs"/> the output projections too) sized so
+    /// instead of widened to Q8_0. Stacks and parts of a matrix (the MTP layer's column halves) stay Q8_0, as the upload
+    /// keeps them.</summary>
+    public ModelManifest WithQ4Planar(GgufFile f, bool outputs = true)
     {
         WeightSpec Map(WeightSpec w) =>
             w.Form == WeightForm.Matrix && w.Tensors.Length == 1 && f.FindTensor(w.Name) is { Type: GgmlType.Q4_0 } t &&
             w.ArenaBytes == GpuWeight.UploadBytes(t)
-                ? w with { ArenaBytes = GpuWeight.UploadBytes(t, q4Planar: true) }
+                ? w with { ArenaBytes = GpuWeight.UploadBytes(t, q4Planar: true, outputs) }
                 : w;
         BlockManifest Block(BlockManifest b) => b with { Weights = b.Weights.Select(Map).ToArray() };
         LayerManifest Layer(LayerManifest l) => l with { Attention = Block(l.Attention), Ffn = Block(l.Ffn) };

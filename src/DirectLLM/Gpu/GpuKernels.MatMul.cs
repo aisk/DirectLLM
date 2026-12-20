@@ -292,9 +292,11 @@ internal sealed partial class GpuKernels
         _gpu.Dispatch(kernel, gx, gy, 1, [(uint)nIn, (uint)nOut, gx, (uint)m], [w, x], [y]);
     }
 
-    /// <summary>Y[m, o] (+)= sum_i X[m, i] W[o, i] for <paramref name="m"/> tokens.</summary>
+    /// <summary>Y[m, o] (+)= sum_i X[m, i] W[o, i] for <paramref name="m"/> tokens. <paramref name="dml"/>: the matrix
+    /// may take the DirectML GEMM where <see cref="DenseGemmPath"/> chose it (a layer matrix,
+    /// <see cref="GpuWeight.DmlDenseEligible"/>); other callers stay on the own kernels.</summary>
     public void Gemm(GgmlType type, GpuBufferRange w, int nIn, int nOut, GpuBufferRange x, int m, GpuBufferRange y,
-        bool accumulate = false)
+        bool accumulate = false, bool dml = false)
     {
         CheckWeight(type, w, nIn, nOut, "gemm");
         if (m <= 0)
@@ -303,13 +305,17 @@ internal sealed partial class GpuKernels
         }
         x.Require((ulong)m * (ulong)nIn * 4, "gemm X");
         y.Require((ulong)m * (ulong)nOut * 4, "gemm Y");
-        int dml = TryDenseDmlGemm(type, w, nIn, nOut, x, m, y, accumulate);
-        if (dml > 0)
+        int done = dml ? TryDenseDmlGemm(type, w, nIn, nOut, x, m, y, accumulate) : 0;
+        if (!dml)
         {
-            if (dml < m)
+            LastGemmUsedDml = false;
+        }
+        if (done > 0)
+        {
+            if (done < m)
             {
                 // DirectML failed after some chunks: the own GEMM takes the rest.
-                Gemm(type, w, nIn, nOut, RowsFrom(x, dml, nIn), m - dml, RowsFrom(y, dml, nOut), accumulate);
+                Gemm(type, w, nIn, nOut, RowsFrom(x, done, nIn), m - done, RowsFrom(y, done, nOut), accumulate);
             }
             return;
         }
@@ -445,9 +451,10 @@ internal sealed partial class GpuKernels
         return new GemmTile(bm, bn, splits);
     }
 
-    /// <summary>Matvecs for up to <see cref="MatVecMaxRows"/> tokens, GEMM otherwise.</summary>
+    /// <summary>Matvecs for up to <see cref="MatVecMaxRows"/> tokens, GEMM otherwise (<paramref name="dml"/>: see
+    /// <see cref="Gemm"/>).</summary>
     public void MatMul(GgmlType type, GpuBufferRange w, int nIn, int nOut, GpuBufferRange x, int m,
-        GpuBufferRange y, bool accumulate = false)
+        GpuBufferRange y, bool accumulate = false, bool dml = false)
     {
         if (m <= MatVecMaxRows)
         {
@@ -455,7 +462,7 @@ internal sealed partial class GpuKernels
         }
         else
         {
-            Gemm(type, w, nIn, nOut, x, m, y, accumulate);
+            Gemm(type, w, nIn, nOut, x, m, y, accumulate, dml);
         }
     }
 }

@@ -153,7 +153,7 @@ internal sealed unsafe partial class GpuDevice
                 _descriptorIncrement);
             return (start, cpu, gpu);
         }
-        throw new InvalidOperationException($"DirectML descriptor heap exhausted ({count} descriptors requested)");
+        throw new DmlDescriptorsExhaustedException($"DirectML descriptor heap exhausted ({count} descriptors requested)");
     }
 
     /// <summary>Return descriptors once the GPU no longer uses them (after

@@ -24,7 +24,7 @@ internal static partial class ModelBuilder
 
         /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
         public ModelInventory Inventory(GgufFile file, bool q4Planar = false) =>
-            ModelInventory.FromGguf(file, q4Planar) with
+            ModelInventory.FromGguf(file, q4Planar, Tuning.DmlGemmOutputs) with
             {
                 VisionBytes = VisionBytes,
                 VisionVramBytes = VisionVramBytes,
@@ -148,6 +148,9 @@ internal static partial class ModelBuilder
         /// <see cref="HardwareCalibration.Directory"/>.</summary>
         public string? CalibrationDirectory { get; init; }
 
+        /// <summary>The largest shader-visible CBV/SRV/UAV heap of resource binding tiers 1 and 2.</summary>
+        private const int MaxShaderVisibleDescriptors = 1_000_000;
+
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
         /// runs) unless DirectML attention is off and no <c>kernel=</c> key forces a DirectML GEMM, with descriptors
         /// for the binding sets of DirectML attention and of the DirectML GEMMs (<see cref="Gpu.DmlGemm"/>, used where
@@ -165,8 +168,11 @@ internal static partial class ModelBuilder
                 FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
                 EnableDirectML = attention || gemm,
                 DirectMLOptional = true,
-                DmlDescriptorCapacity = (attention ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity : 4096) +
-                                        (attention || gemm ? Gpu.DmlGemm.DescriptorCapacity : 0),
+                // The DirectML GEMMs' descriptors are reserved before the kernel paths resolve (they need the device);
+                // 64K descriptors are about 2 MiB. At most the shader-visible heap size every binding tier allows.
+                DmlDescriptorCapacity = Math.Min(MaxShaderVisibleDescriptors,
+                    (attention ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity : 4096) +
+                    (attention || gemm ? Gpu.DmlGemm.DescriptorCapacity : 0)),
             };
         }
 

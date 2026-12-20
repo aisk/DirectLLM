@@ -263,10 +263,27 @@ internal static partial class ModelBuilder
             if (kernels.UsesDmlGemm && device.HasDml)
             {
                 // Before the uploads: Q4_0 matrices are stored planar where DirectML runs their GEMMs.
-                _gpu.Kernels.DmlGemm = new DmlGemm(device, log);
+                var dml = new DmlGemm(device, log);
+                string? directory = options.CalibrationDirectory;
+                dml.Failed = (format, reason) =>
+                {
+                    // A measured choice that fails in a load is rejected for this adapter, so the next load takes
+                    // the own path (and stores Q4_0 as Q8_0 again); a forced one is the user's to change.
+                    string id = format == DmlWeightFormat.Uint4Block32
+                        ? Selection.DmlGemmSelector.Q4Id : Selection.DmlGemmSelector.DenseId;
+                    if (kernels.Choices.FirstOrDefault(c => c.Selector == id) is { } choice &&
+                        choice.Source != Selection.ChoiceSource.Forced)
+                    {
+                        Selection.KernelStore.RecordLoadFailure(Selection.KernelStore.KeyFor(device), directory, id,
+                            choice.Candidate, reason);
+                    }
+                };
+                _gpu.Kernels.DmlGemm = dml;
                 _gpu.Kernels.DenseGemmPath = kernels.DenseGemmPath;
                 _gpu.Kernels.Q4GemmPath = kernels.Q4GemmPath;
+                _gpu.Kernels.DmlGemmOutputs = po.DmlGemmOutputs;
                 _gpu.Q4Planar = kernels.Q4Planar;
+                _gpu.Q4PlanarOutputs = po.DmlGemmOutputs;
             }
             else
             {

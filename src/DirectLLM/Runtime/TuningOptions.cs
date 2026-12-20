@@ -125,6 +125,11 @@ internal sealed record TuningOptions
     /// <c>calibration-budget</c>; 0 skips the stage). Selectors that do not fit stay pending for the next load.</summary>
     public double CalibrationBudget { get; init; } = Selection.KernelCalibration.DefaultBudgetSeconds;
 
+    /// <summary>Where the <c>dml-gemm</c> / <c>dml-gemm-q4</c> kernel paths chose DirectML, also the output projections
+    /// (attn_output, ffn_down, ssm_out) of the layers (debug key <c>dml-gemm-outputs</c>); false keeps them on the own
+    /// GEMM (and Q4_0 ones widened to Q8_0), for models whose large activations overflow DirectML's fp16 GEMM.</summary>
+    public bool DmlGemmOutputs { get; init; } = true;
+
     /// <summary>Int8 prefill GEMMs where the device runs SM 6.4 (<see cref="Gpu.GpuKernels.Int8Gemm"/>); false keeps
     /// the fp32 dequant GEMMs.</summary>
     public bool GemmInt8 { get; init; } = true;

@@ -19,3 +19,13 @@ internal sealed class DeviceRemovedException : InvalidOperationException
     {
     }
 }
+
+/// <summary>The DirectML descriptor heap has no run of free descriptors this large right now. Transient: descriptors
+/// of released operators return once the GPU is done with them.</summary>
+internal sealed class DmlDescriptorsExhaustedException : InvalidOperationException
+{
+    public DmlDescriptorsExhaustedException(string message)
+        : base(message)
+    {
+    }
+}

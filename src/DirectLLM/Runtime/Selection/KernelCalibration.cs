@@ -144,7 +144,13 @@ internal static class KernelCalibration
         using IDisposable held = KernelStore.Lock(key, directory, request.LockWait)
             ?? throw new BusyException("another process is calibrating this adapter");
         GpuCalibration file = KernelStore.Load(key, directory, log) ?? new GpuCalibration { Key = key };
-        file.Caps = caps;
+        // The driver's metacommands go in the report (dllm calibrate, dllm dev env): listed here, not at every device
+        // creation.
+        file.Caps = context.DeviceOrNull is { } dev && caps.MetaCommands is null
+            ? caps with { MetaCommands = string.Join(", ", dev.MetaCommands()) }
+            : caps;
+        // Selectors timed later compare against the choices made so far (the own GEMMs on the int8 classes chosen).
+        context.Chosen = id => file.Selector(id)?.Chosen;
         var runner = new Runner(context, caps, file, directory, log);
         foreach (IKernelSelector s in chosen)
         {

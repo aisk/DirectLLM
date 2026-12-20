@@ -20,9 +20,18 @@ namespace DirectLLM.Runtime.Selection;
 /// a DirectML that is not faster with its metacommands than without uses none here. DirectML must beat the own kernels
 /// by <see cref="Margin"/> (1.3x, the decisions.md rule) with an error at the fp16 level (2e-3).
 ///
-/// Check: 96 rows (two DirectML passes, 64 and 32) x 1280 -> 200 of each type of the class against the fp64 product,
-/// accumulating into Y once, and for dml-gemm-q4 the planar matvec of 1 and 3 rows. Workload: 4096 -> 4096 and
-/// 4096 -> 12288 (Qwen3-8B's q and gate/up shapes) at 256 and 512 rows, in F16 or Q4_0.</summary>
+/// Check: 100 rows (two overlapping DirectML passes of 64) x 1280 -> 200 of each type of the class against the fp64
+/// product, accumulating into Y once, ordinary random activations for DirectML (grid ones, exact in int8, for the own
+/// path), one row scaled so its products reach 2e4 (near fp16's range, where the output projections of some models
+/// run), checked on its own; for dml-gemm-q4 also the planar matvec of 1 and 3 rows.
+///
+/// Workload: 4096 -> 4096 and 4096 -> 12288 (Qwen3-8B's q and gate/up shapes) at 64, 256 and 512 rows, in F16 or
+/// Q4_0, each GEMM followed by a one-row matvec on the same weight (as decode and the own kernels around a DirectML
+/// GEMM read the arena, so the state changes of the shared buffer are counted), one submission per GEMM. The own
+/// baseline runs the int8 GEMMs where the calibration chose them for Q8_0 (<c>gemm-q8</c>), as a load would. For
+/// dml-gemm-q4 the planar matvec must also decode as fast as the Q8_0 one (within 3%): otherwise the DirectML
+/// candidates' time is multiplied by <see cref="DecodeRegressionPenalty"/>, so they are never chosen (a prefill gain
+/// does not pay for a slower decode).</summary>
 internal sealed class DmlGemmSelector : IKernelSelector
 {
     public const string Own = "own", Dml = "dml", DmlNoMeta = "dml-nometa";
@@ -54,7 +63,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
         ? "prefill GEMMs of Q4_0 weights: own (widened to Q8_0), or DirectML Dequantize + GEMM over planar uint4 (dml, dml-nometa: without metacommands)"
         : "prefill GEMMs of F16 and F32 weights: own, or DirectML GEMM (dml, dml-nometa: without metacommands)";
 
-    public string Version => "1";
+    public string Version => "2";
 
     public IReadOnlyList<string> Candidates { get; } = [Own, Dml, DmlNoMeta];
 
@@ -65,7 +74,16 @@ internal sealed class DmlGemmSelector : IKernelSelector
     /// <summary>decisions.md: DirectML GEMM only at 1.3x over the own GEMM.</summary>
     public double Margin => 1.3;
 
-    public double EstimatedSeconds => 0.5;
+    /// <summary>Per candidate: DirectML compiles a graph per (shape, rung) of the workload, up to a second on a
+    /// slow driver, before the timed passes.</summary>
+    public double EstimatedSeconds => 1.5;
+
+    /// <summary>The factor on a DirectML candidate's time when the planar matvec decodes slower than the Q8_0 one
+    /// (dml-gemm-q4).</summary>
+    public const double DecodeRegressionPenalty = 1000;
+
+    /// <summary>How much slower than the Q8_0 matvec the planar one may decode (timing noise).</summary>
+    public const double DecodeTolerance = 1.03;
 
     /// <summary>The DirectML weight format of the class.</summary>
     private DmlWeightFormat Format => _q4 ? DmlWeightFormat.Uint4Block32 : DmlWeightFormat.F16;
@@ -104,12 +122,18 @@ internal sealed class DmlGemmSelector : IKernelSelector
         }
     }
 
-    private const int CheckRows = 96, CheckIn = 1280, CheckOut = 200;
+    private const int CheckRows = 100, CheckIn = 1280, CheckOut = 200;
+
+    /// <summary>The row of the check scaled to large magnitudes.</summary>
+    private const int LargeRow = 7;
+
+    /// <summary>Largest |y| of the check's large row: well inside fp16 (65504), as large as activations get.</summary>
+    private const double LargeMagnitude = 2e4;
 
     /// <summary>(n_in, n_out) of the workload, each at <see cref="WorkloadRows"/>.</summary>
     private static readonly (int NIn, int NOut)[] Shapes = [(4096, 4096), (4096, 12288)];
 
-    private static readonly int[] WorkloadRows = [256, 512];
+    private static readonly int[] WorkloadRows = [64, 256, 512];
 
     private const ulong ScratchBytes = 32UL << 20;
 
@@ -160,6 +184,9 @@ internal sealed class DmlGemmSelector : IKernelSelector
         public Setup(CalibrationContext context, string candidate, bool q4, int rows, int nIn)
         {
             GpuDevice d = context.Device;
+            // The own Q4_0 path is the Q8_0 GEMM: int8 where the calibration chose it for that class (gemm-q8), as a
+            // load runs it.
+            string q8 = context.Chosen?.Invoke(Int8GemmSelector.Block32Id) ?? Int8GemmSelector.Block32.Default(d.Caps);
             _scratch = d.CreateBuffer(ScratchBytes, GpuBufferKind.Device, "calib-dmlgemm-scratch");
             _quant = d.CreateBuffer(GpuKernels.QuantizedActivationBytes(rows, nIn), GpuBufferKind.Device, "calib-dmlgemm-q8");
             DmlGemmPath path = ToPath(candidate);
@@ -169,6 +196,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
                 ComputeUnits = context.ComputeUnits ?? Int8GemmSelector.ComputeUnits(d.Caps),
                 GemmScratch = _scratch,
                 QuantScratch = _quant,
+                Int8Gemm = q4 && d.SupportsInt8Dot && q8 == Int8GemmSelector.Int8,
                 DmlGemm = _dml,
                 DenseGemmPath = q4 ? DmlGemmPath.Own : path,
                 Q4GemmPath = q4 ? path : DmlGemmPath.Own,
@@ -201,9 +229,10 @@ internal sealed class DmlGemmSelector : IKernelSelector
                 buffers.Add(b);
                 return b;
             }
-            // The int8 GEMM rounds the activations to int8: grid activations keep the own Q8_0 path exact.
-            float[] x = _q4 ? Int8GemmSelector.GridActivations(CheckRows * CheckIn, 32, rng) : Floats(CheckRows * CheckIn, rng);
-            GpuBuffer xb = Add(Buffer<float>(d, x, "calib-dmlgemm-x"));
+            // The own int8 GEMM rounds the activations to int8: grid activations keep it exact. DirectML gets
+            // ordinary ones.
+            float[] x0 = _q4 && !dml ? Int8GemmSelector.GridActivations(CheckRows * CheckIn, 32, rng) : Floats(CheckRows * CheckIn, rng);
+            GpuBuffer xb = Add(d.CreateBuffer((ulong)CheckRows * CheckIn * 4, GpuBufferKind.Device, "calib-dmlgemm-x"));
             GpuBuffer yb = Add(d.CreateBuffer((ulong)CheckRows * CheckOut * 4 + 64, GpuBufferKind.Device, "calib-dmlgemm-y"));
             foreach ((GgmlType type, bool accumulate) in _q4
                          ? new[] { (GgmlType.Q4_0, false), (GgmlType.Q4_0, true) }
@@ -211,6 +240,8 @@ internal sealed class DmlGemmSelector : IKernelSelector
             {
                 (float[] wf, GpuBuffer wb) = Weight(d, type, dml, CheckIn, CheckOut, rng);
                 Add(wb);
+                float[] x = WithLargeRow(x0, wf);
+                d.Upload(xb, (ReadOnlySpan<float>)x);
                 float[] y0 = accumulate ? Floats(CheckRows * CheckOut, rng) : new float[CheckRows * CheckOut];
                 d.Upload(yb, (ReadOnlySpan<float>)y0);
                 Run(k, type, dml, wb, CheckIn, CheckOut, xb, CheckRows, yb, accumulate);
@@ -225,8 +256,12 @@ internal sealed class DmlGemmSelector : IKernelSelector
                 {
                     expected[i] += y0[i];
                 }
-                result = result.And(CheckResult.Within(RelError(y, expected), tolerance,
-                    $"{type} GEMM{(accumulate ? " (accumulating)" : "")}"));
+                string what = $"{type} GEMM{(accumulate ? " (accumulating)" : "")}";
+                (float[] ys, double[] es) = SplitRow(y, expected, LargeRow, CheckOut);
+                result = result.And(CheckResult.Within(RelError(ys, es), tolerance, what));
+                (float[] yl, double[] el) = (y[(LargeRow * CheckOut)..((LargeRow + 1) * CheckOut)],
+                    expected[(LargeRow * CheckOut)..((LargeRow + 1) * CheckOut)]);
+                result = result.And(CheckResult.Within(RelError(yl, el), tolerance, what + " of a row near fp16's range"));
                 if (_q4 && !accumulate)
                 {
                     // Decode: the planar matvec (dml) or the Q8_0 one (own), 1 and 3 rows.
@@ -251,6 +286,28 @@ internal sealed class DmlGemmSelector : IKernelSelector
         return result;
     }
 
+    /// <summary><paramref name="x"/> with row <see cref="LargeRow"/> scaled by a power of two (exact, also for the
+    /// int8 grid) so the largest |product| of that row with <paramref name="w"/> is about
+    /// <see cref="LargeMagnitude"/>.</summary>
+    private static float[] WithLargeRow(float[] x, float[] w)
+    {
+        float[] scaled = (float[])x.Clone();
+        double max = Product(w, x[(LargeRow * CheckIn)..((LargeRow + 1) * CheckIn)], 1, CheckIn, CheckOut).Max(Math.Abs);
+        if (max > 0)
+        {
+            float factor = MathF.Pow(2, MathF.Floor(MathF.Log2((float)(LargeMagnitude / max))));
+            for (int i = LargeRow * CheckIn; i < (LargeRow + 1) * CheckIn; i++)
+            {
+                scaled[i] *= factor;
+            }
+        }
+        return scaled;
+    }
+
+    /// <summary>The rows of <paramref name="y"/> and <paramref name="expected"/> but <paramref name="row"/>.</summary>
+    private static (float[] Y, double[] Expected) SplitRow(float[] y, double[] expected, int row, int width) =>
+        ([.. y[..(row * width)], .. y[((row + 1) * width)..]], [.. expected[..(row * width)], .. expected[((row + 1) * width)..]]);
+
     /// <summary>One product on the candidate's path: Q4_0 as planar (DirectML) or widened to Q8_0 (own).</summary>
     private static void Run(GpuKernels k, GgmlType type, bool dml, GpuBuffer w, int nIn, int nOut, GpuBuffer x, int m,
         GpuBuffer y, bool accumulate)
@@ -261,7 +318,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
         }
         else
         {
-            k.MatMul(type == GgmlType.Q4_0 ? GgmlType.Q8_0 : type, w, nIn, nOut, x, m, y, accumulate);
+            k.MatMul(type == GgmlType.Q4_0 ? GgmlType.Q8_0 : type, w, nIn, nOut, x, m, y, accumulate, dml);
         }
     }
 
@@ -275,31 +332,43 @@ internal sealed class DmlGemmSelector : IKernelSelector
         GpuKernels k = setup.Kernels;
         var rng = new Random(63);
         var buffers = new List<GpuBuffer>();
+        GpuBuffer Add(GpuBuffer b)
+        {
+            buffers.Add(b);
+            return b;
+        }
         try
         {
-            GpuBuffer[] w = Shapes.Select(s =>
+            GpuBuffer[] w = Shapes.Select(s => Add(PatternWeight(d, type, dml, s.NIn, s.NOut, rng))).ToArray();
+            GpuBuffer x = Add(Buffer<float>(d, Floats(maxRows * Shapes.Max(s => s.NIn), rng), "calib-dmlgemm-x"));
+            GpuBuffer y = Add(d.CreateBuffer((ulong)maxRows * (ulong)Shapes.Max(s => s.NOut) * 4, GpuBufferKind.Device,
+                "calib-dmlgemm-y"));
+            double penalty = 1;
+            if (_q4 && dml)
             {
-                GpuBuffer b = PatternWeight(d, type, dml, s.NIn, s.NOut, rng);
-                buffers.Add(b);
-                return b;
-            }).ToArray();
-            GpuBuffer x = Buffer<float>(d, Floats(maxRows * Shapes.Max(s => s.NIn), rng), "calib-dmlgemm-x");
-            buffers.Add(x);
-            GpuBuffer y = d.CreateBuffer((ulong)maxRows * (ulong)Shapes.Max(s => s.NOut) * 4, GpuBufferKind.Device,
-                "calib-dmlgemm-y");
-            buffers.Add(y);
-            // One unit and one submission per (shape, rows).
+                // Planar Q4_0 decodes on matvec_q4_0p instead of the Q8_0 matvec: no slower, or no DirectML.
+                GpuBuffer[] widened = Shapes.Select(s => Add(PatternWeight(d, type, false, s.NIn, s.NOut, rng))).ToArray();
+                double planar = DecodeSeconds(d, k, w, true, x, y), q8 = DecodeSeconds(d, k, widened, false, x, y);
+                if (planar > q8 * DecodeTolerance)
+                {
+                    penalty = DecodeRegressionPenalty;
+                }
+            }
+            // One unit and one submission per (shape, rows): the GEMM, then a one-row matvec on the same weight.
             (int Shape, int Rows)[] units = Shapes.SelectMany((_, i) => WorkloadRows.Select(m => (i, m))).ToArray();
             double Flops((int Shape, int Rows) u) => 2.0 * Shapes[u.Shape].NIn * Shapes[u.Shape].NOut * u.Rows;
             double share = Flops(units[0]) / units.Sum(Flops);
-            return AdaptiveTiming.SecondsPerPass((first, count) =>
+            return penalty * AdaptiveTiming.SecondsPerPass((first, count) =>
             {
                 double seconds = 0;
                 for (int u = first; u < first + count; u++)
                 {
                     (int s, int m) = units[u];
-                    seconds += AdaptiveTiming.GpuSeconds(d, $"calibration {Id}",
-                        () => Run(k, type, dml, w[s], Shapes[s].NIn, Shapes[s].NOut, x, m, y, false));
+                    seconds += AdaptiveTiming.GpuSeconds(d, $"calibration {Id}", () =>
+                    {
+                        Run(k, type, dml, w[s], Shapes[s].NIn, Shapes[s].NOut, x, m, y, false);
+                        Run(k, type, dml, w[s], Shapes[s].NIn, Shapes[s].NOut, x, 1, y, false);
+                    });
                 }
                 return seconds;
             }, units.Length, share, 5, AdaptiveTiming.Statistic.Median);
@@ -312,6 +381,26 @@ internal sealed class DmlGemmSelector : IKernelSelector
                 b.Dispose();
             }
         }
+    }
+
+    /// <summary>Seconds of 8 one-row matvecs over each workload matrix (planar or Q8_0), the fastest of 3.</summary>
+    private double DecodeSeconds(GpuDevice d, GpuKernels k, GpuBuffer[] w, bool planar, GpuBuffer x, GpuBuffer y)
+    {
+        double best = double.MaxValue;
+        for (int rep = 0; rep < 3; rep++)
+        {
+            best = Math.Min(best, AdaptiveTiming.GpuSeconds(d, $"calibration {Id} decode", () =>
+            {
+                for (int pass = 0; pass < 8; pass++)
+                {
+                    for (int s = 0; s < Shapes.Length; s++)
+                    {
+                        Run(k, GgmlType.Q4_0, planar, w[s], Shapes[s].NIn, Shapes[s].NOut, x, 1, y, false);
+                    }
+                }
+            }));
+        }
+        return best;
     }
 
     // ------------------------------------------------------------------ data

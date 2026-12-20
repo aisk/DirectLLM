@@ -299,6 +299,34 @@ internal static class KernelStore
         return c;
     }
 
+    /// <summary>Records that <paramref name="candidate"/> of <paramref name="selector"/> failed while a load ran it
+    /// (<paramref name="reason"/>): rejected for this adapter, driver and source stamp, and the selector's choice back
+    /// to its prior when it was the candidate, so the next load does not take it. Skipped when another process holds
+    /// the file (a calibration running), or without a record of the selector.</summary>
+    public static void RecordLoadFailure(string key, string? directory, string selector, string candidate, string reason)
+    {
+        using IDisposable? held = Lock(key, directory, TimeSpan.FromSeconds(1));
+        if (held is null || Read(key, directory) is not { } file || file.Selector(selector) is not { } rec)
+        {
+            return;
+        }
+        CandidateRecord r = rec.Get(candidate);
+        (r.Status, r.Reason, r.MeasuredUtc) = (CandidateStatus.Rejected, $"failed in a load: {reason}", DateTime.UtcNow);
+        if (rec.Chosen == candidate)
+        {
+            rec.Chosen = rec.Prior is { } prior && prior != candidate ? prior : null;
+            if (rec.Chosen is null)
+            {
+                rec.State = SelectorState.Pending;
+            }
+            else if (rec.Candidate(rec.Chosen) is { } p)
+            {
+                p.Status = CandidateStatus.Chosen;
+            }
+        }
+        Save(file, directory);
+    }
+
     /// <summary>The cross-process lock of the file of <paramref name="key"/>, taken for a whole calibration so two
     /// processes (a server and the app, parallel tests) never calibrate one adapter at once nor overwrite each other's
     /// results. Null when another process holds it (after <paramref name="wait"/>).</summary>

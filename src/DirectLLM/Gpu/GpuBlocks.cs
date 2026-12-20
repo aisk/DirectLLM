@@ -20,6 +20,60 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
     /// (<see cref="GpuBackend.Q4Planar"/>). <see cref="MatMul"/> runs it through <see cref="GpuKernels.MatMulQ4Planar"/>.</summary>
     public bool Planar { get; init; }
 
+    /// <summary>The type and range for a kernel that reads the matrix itself (a fused kernel, the draft head's
+    /// matvec): never a planar matrix, which runs only through <see cref="MatMul"/> (throws, naming the matrix).</summary>
+    public (GgmlType Type, GpuBufferRange Range) Direct => Planar
+        ? throw new InvalidOperationException(
+            $"{Name}: a planar Q4_0 matrix runs only through GpuWeight.MatMul (see GpuWeight.PlanarEligible)")
+        : (Type, Range);
+
+    /// <summary>Layer matrices (blk.N.*) a load may store planar (<see cref="GpuBackend.Q4Planar"/>): the ones
+    /// uploaded alone whose every product goes through <see cref="MatMul"/>. Never the output head (its decode is a
+    /// matvec of the whole vocabulary, its DirectML GEMM would dequantize the vocabulary into a temporary), the
+    /// Qwen4 hyper-connection mixers (fused kernels read them), routers, indexers or stacks (uploaded as Q8_0 rows).
+    /// The output projections (attn_output, ffn_down, ffn_down_shexp, ssm_out) only with
+    /// <paramref name="outputs"/>: their inputs and outputs carry the largest activations, which DirectML's fp16 GEMM
+    /// may overflow on some models (debug key <c>dml-gemm-outputs</c>, docs/decisions.md).</summary>
+    public static bool PlanarEligible(string name, bool outputs) =>
+        name.EndsWith(".weight", StringComparison.Ordinal) && LayerRole(name) switch
+        {
+            "attn_q" or "attn_k" or "attn_v" or "attn_qkv" or "attn_gate" or "ffn_gate" or "ffn_up" or
+                "ffn_gate_shexp" or "ffn_up_shexp" => true,
+            { } role when IsOutputProjection(role) => outputs,
+            _ => false,
+        };
+
+    /// <summary>Whether an F16 / F32 matrix's prefill GEMMs may run through DirectML where the <c>dml-gemm</c> path
+    /// chose it: a layer matrix (blk.N.*, stacks included), not the output head (whose fp16 dequant temporary and
+    /// scratch would be the vocabulary's), and an output projection only with <paramref name="outputs"/>.</summary>
+    public static bool DmlDenseEligible(string name, bool outputs) =>
+        LayerRole(name) is { } role && (outputs || !IsOutputProjection(role));
+
+    private static bool IsOutputProjection(string role) =>
+        role is "attn_output" or "ffn_down" or "ffn_down_shexp" or "ssm_out";
+
+    /// <summary>"ffn_up" of "blk.3.ffn_up.weight" (".weight" and a row-range suffix "[a:b]" dropped), or null for a
+    /// tensor outside the layers.</summary>
+    private static string? LayerRole(string name)
+    {
+        if (!name.StartsWith("blk.", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        int dot = name.IndexOf('.', 4);
+        if (dot < 0 || !int.TryParse(name.AsSpan(4, dot - 4), out _))
+        {
+            return null;
+        }
+        string role = name[(dot + 1)..];
+        int bracket = role.IndexOf('[');
+        if (bracket >= 0)
+        {
+            role = role[..bracket];
+        }
+        return role.EndsWith(".weight", StringComparison.Ordinal) ? role[..^".weight".Length] : role;
+    }
+
     public static GpuWeight Upload(GpuBackend b, GgufFile f, string name, int cols, int rows)
     {
         GgufTensor t = f.GetTensor(name);
@@ -30,7 +84,8 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
         CheckSupported(t, cols);
         GpuWeight w = t.Type switch
         {
-            GgmlType.Q4_0 when b.Q4Planar => UploadPlanar(b, f, t, cols, rows),
+            GgmlType.Q4_0 when b.Q4Planar && PlanarEligible(name, b.Q4PlanarOutputs) && cols % 32 == 0 =>
+                UploadPlanar(b, f, t, cols, rows),
             GgmlType.Q4_0 => UploadColumns(b, f, name, 0, cols, rows),
             _ => new GpuWeight(name, t.Type, cols, rows, b.UploadTensor(f, t)),
         };
@@ -102,9 +157,10 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
     }
 
     /// <summary>Arena bytes of <paramref name="t"/> as <see cref="Upload"/> stores it with <paramref name="q4Planar"/>
-    /// (<see cref="GpuBackend.Q4Planar"/>): a Q4_0 matrix planar, else <see cref="UploadBytes(GgufTensor)"/>.</summary>
-    public static ulong UploadBytes(GgufTensor t, bool q4Planar) =>
-        q4Planar && t.Type == GgmlType.Q4_0 && t.Dims.Length <= 2 && t.Ne(0) % 32 == 0
+    /// (<see cref="GpuBackend.Q4Planar"/>) and <paramref name="outputs"/> (<see cref="GpuBackend.Q4PlanarOutputs"/>): a
+    /// Q4_0 matrix <see cref="PlanarEligible"/> planar, else <see cref="UploadBytes(GgufTensor)"/>.</summary>
+    public static ulong UploadBytes(GgufTensor t, bool q4Planar, bool outputs = true) =>
+        q4Planar && t.Type == GgmlType.Q4_0 && t.Dims.Length <= 2 && t.Ne(0) % 32 == 0 && PlanarEligible(t.Name, outputs)
             ? GpuKernels.Q4PlanarBytes(checked((int)t.Ne(0)), checked((int)t.Ne(1)))
             : UploadBytes(t);
 
@@ -261,7 +317,8 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
         }
         else
         {
-            k.MatMul(Type, Range, Cols, Rows, x, n, y, accumulate);
+            k.MatMul(Type, Range, Cols, Rows, x, n, y, accumulate,
+                dml: k.DenseGemmPath != DmlGemmPath.Own && DmlDenseEligible(Name, k.DmlGemmOutputs));
         }
         if (Lora is { } parts)
         {

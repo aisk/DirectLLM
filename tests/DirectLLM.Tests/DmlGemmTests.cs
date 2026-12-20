@@ -205,6 +205,75 @@ public class DmlGemmTests
         Assert.Equal(Total(widened) - saved, Total(planar));
         Assert.Equal(GpuWeight.UploadBytes(f.Tensors.First(t => t.Type == GgmlType.F16)),
             GpuWeight.UploadBytes(f.Tensors.First(t => t.Type == GgmlType.F16), q4Planar: true));
+        // dml-gemm-outputs=off keeps the output projections Q8_0.
+        ulong outputs = 0;
+        foreach (GgufTensor t in f.Tensors.Where(t => t.Type == GgmlType.Q4_0 && t.Dims.Length == 2 &&
+                                                      GpuWeight.PlanarEligible(t.Name, true) && !GpuWeight.PlanarEligible(t.Name, false)))
+        {
+            outputs += GpuArena.Footprint(GpuWeight.UploadBytes(t)) - GpuArena.Footprint(GpuWeight.UploadBytes(t, q4Planar: true));
+        }
+        Assert.Equal(Total(widened) - saved + outputs, Total(ModelInventory.FromGguf(f, q4Planar: true, q4PlanarOutputs: false)));
+    }
+
+    [Theory]
+    [InlineData("blk.0.ffn_up.weight", true, true, true)]
+    [InlineData("blk.12.attn_q.weight", true, true, true)]
+    [InlineData("blk.3.ffn_down.weight", true, true, true)]
+    [InlineData("blk.3.ffn_down.weight", false, false, false)]
+    [InlineData("blk.3.attn_output.weight", false, false, false)]
+    [InlineData("blk.3.ssm_out.weight", false, false, false)]
+    [InlineData("output.weight", true, false, false)]
+    [InlineData("token_embd.weight", true, false, false)]
+    [InlineData("blk.2.ffn_gate_inp.weight", true, false, true)]
+    [InlineData("blk.4.hc_attn.down_inject.weight", true, false, true)]
+    [InlineData("blk.0.attn_q+k+v[0:4096]", true, false, true)]
+    [InlineData("blk.0.attn_q+k+v[0:4096]", false, false, true)]
+    [InlineData("blk.x.ffn_up.weight", true, false, false)]
+    public void OnlyLayerMatricesTakeTheDirectMLPaths(string name, bool outputs, bool planar, bool dense)
+    {
+        Assert.Equal(planar, GpuWeight.PlanarEligible(name, outputs));
+        Assert.Equal(dense, GpuWeight.DmlDenseEligible(name, outputs));
+    }
+
+    [Fact]
+    public void APlanarMatrixRefusesDirectUse()
+    {
+        var w = new GpuWeight("blk.0.ffn_up.weight", GgmlType.Q4_0, 64, 8, default) { Planar = true };
+        Assert.Contains("GpuWeight.MatMul", Assert.Throws<InvalidOperationException>(() => w.Direct).Message);
+        Assert.Throws<NotSupportedException>(() => w.RowRange(0, 4));
+        Assert.Equal(GgmlType.Q8_0, (w with { Type = GgmlType.Q8_0, Planar = false }).Direct.Type);
+    }
+
+    [Fact]
+    public void ALoadFailureRejectsTheMeasuredDirectMLChoice()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "dllm-dmlgemm-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string key = "Fake GPU [1002:73bf] driver 1, DirectML 1.15.2";
+            var rec = new SelectorRecord { Stamp = "s", State = SelectorState.Measured, Chosen = "dml", Prior = "own" };
+            rec.Get("own").Status = CandidateStatus.Measured;
+            rec.Get("dml").Status = CandidateStatus.Chosen;
+            var file = new GpuCalibration { Key = key };
+            file.Selectors[DmlGemmSelector.Q4Id] = rec;
+            KernelStore.Save(file, dir);
+            KernelStore.RecordLoadFailure(key, dir, DmlGemmSelector.Q4Id, "dml", "E_FAIL");
+            SelectorRecord after = KernelStore.Read(key, dir)!.Selector(DmlGemmSelector.Q4Id)!;
+            Assert.Equal("own", after.Chosen);
+            Assert.Equal(CandidateStatus.Rejected, after.Candidate("dml")!.Status);
+            Assert.Contains("E_FAIL", after.Candidate("dml")!.Reason);
+            Assert.Equal(CandidateStatus.Chosen, after.Candidate("own")!.Status);
+            // Without a record of the selector nothing is written.
+            KernelStore.RecordLoadFailure(key, dir, DmlGemmSelector.DenseId, "dml", "E_FAIL");
+            Assert.Null(KernelStore.Read(key, dir)!.Selector(DmlGemmSelector.DenseId));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
     }
 
     [Fact]
@@ -327,7 +396,7 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
         {
             var own = new GpuKernels(d) { GemmScratch = scratch };
             var viaDml = new GpuKernels(d) { GemmScratch = scratch, DmlGemm = dml, DenseGemmPath = DmlGemmPath.Dml };
-            viaDml.Gemm(type, w, nIn, nOut, xb, m, y1);
+            viaDml.Gemm(type, w, nIn, nOut, xb, m, y1, dml: true);
             Assert.True(viaDml.LastGemmUsedDml, dml.DisabledReason);
             own.Gemm(type, w, nIn, nOut, xb, m, y2);
             float[] a = CheckData.Read(d, y1, m * nOut), b = CheckData.Read(d, y2, m * nOut);

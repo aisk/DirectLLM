@@ -20,9 +20,12 @@ namespace DirectLLM.Gpu;
 /// All shapes share one execution temporary and one zero-point plane (all 8: Q4_0's offset), grown on demand with a
 /// flush first. Binding sets are written on the CPU when bound and read by the GPU when the work runs, so a set is never
 /// rebound while work using it may be in flight: each distinct binding keeps its own set, and running out flushes
-/// first (as <see cref="DmlAttention"/> does). DirectML failures surface as <see cref="DmlGemmException"/>; the caller
-/// disables the instance with one warning and the own kernels run from then on. Device loss and running out of video
-/// memory propagate.</summary>
+/// first (as <see cref="DmlAttention"/> does). DirectML failures (COM errors of DirectML calls) surface as
+/// <see cref="DmlGemmException"/>; the caller disables the instance with one warning, the own kernels run from then on,
+/// and <see cref="Failed"/> lets the load record it for the next. A descriptor heap without room after releasing every
+/// other shape is <see cref="DmlGemmException.Transient"/>: that GEMM runs on the own kernels, the next one tries
+/// again. Device loss, running out of video memory, argument errors and failures of the flushes (work recorded
+/// before, not DirectML's) propagate.</summary>
 internal sealed class DmlGemm : IDisposable
 {
     /// <summary>Rows of the compiled shapes, largest first.</summary>
@@ -70,6 +73,10 @@ internal sealed class DmlGemm : IDisposable
         _device = device;
         _log = log;
     }
+
+    /// <summary>Called once when a DirectML failure disables the instance: the format of the GEMM that failed and the
+    /// reason (the load records it in the calibration file, so the next load takes the own path).</summary>
+    public Action<DmlWeightFormat, string>? Failed { get; set; }
 
     /// <summary>Why the instance stopped using DirectML (null while it runs).</summary>
     public string? DisabledReason { get; private set; }
@@ -186,7 +193,7 @@ internal sealed class DmlGemm : IDisposable
                     if (shaped.Sets.Count == shaped.Op.BindingSets)
                     {
                         // Out of sets: wait until nothing recorded so far runs, then start over.
-                        _device.Flush("dml gemm sets");
+                        Drain("dml gemm sets");
                         shaped.Sets.Clear();
                     }
                     set = shaped.Sets.Count;
@@ -243,7 +250,7 @@ internal sealed class DmlGemm : IDisposable
     {
         if (buffer is not null)
         {
-            _device.Flush("dml gemm " + name);
+            Drain("dml gemm " + name);
             foreach (Shaped s in _ops.Values)
             {
                 s.Sets.Clear();
@@ -261,34 +268,73 @@ internal sealed class DmlGemm : IDisposable
         }
     }
 
-    /// <summary>Runs <paramref name="action"/>, turning DirectML-side failures (COM errors, descriptor exhaustion,
-    /// rejected operator arguments) into <see cref="DmlGemmException"/>. Device loss, running out of video memory and
-    /// anything else propagate unchanged.</summary>
+    /// <summary>Runs <paramref name="action"/>, turning DirectML-side failures (COM errors of DirectML calls, a
+    /// descriptor heap still full after releasing the other shapes) into <see cref="DmlGemmException"/>. Device loss,
+    /// running out of video memory, argument errors and failures of a flush (<see cref="Drain"/>) propagate
+    /// unchanged.</summary>
     private T Guard<T>(Func<T> action)
     {
         try
         {
             return action();
         }
-        catch (Exception e) when (!_device.IsLost && IsDmlFailure(e))
+        catch (DrainException e)
         {
-            throw new DmlGemmException(e);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(e.InnerException!);
+            throw; // unreachable
+        }
+        catch (DmlDescriptorsExhaustedException e) when (!_device.IsLost)
+        {
+            throw new DmlGemmException(e, transient: true);
+        }
+        catch (SharpGenException e) when (!_device.IsLost)
+        {
+            throw new DmlGemmException(e, transient: false);
         }
     }
 
-    private static bool IsDmlFailure(Exception e) =>
-        e is SharpGenException or ArgumentException or InvalidOperationException &&
-        e is not (OutOfVideoMemoryException or DeviceRemovedException or ObjectDisposedException);
+    /// <summary>A flush inside <see cref="Guard"/>: what it throws belongs to the work recorded before, never to
+    /// DirectML, so it propagates as it is.</summary>
+    private void Drain(string why)
+    {
+        try
+        {
+            _device.Flush(why);
+        }
+        catch (Exception e)
+        {
+            throw new DrainException(e);
+        }
+    }
 
-    /// <summary>Stops using DirectML after <paramref name="error"/>; logs one warning.</summary>
-    internal void Disable(Exception error)
+    private sealed class DrainException(Exception inner) : Exception(inner.Message, inner);
+
+    /// <summary>Stops using DirectML after <paramref name="error"/> in a GEMM of <paramref name="format"/>: logs one
+    /// warning, releases the shapes and buffers (once the GPU is done with them) and calls <see cref="Failed"/>.</summary>
+    internal void Disable(Exception error, DmlWeightFormat format)
     {
         if (DisabledReason is not null)
         {
             return;
         }
         DisabledReason = error.Message.Split('\n')[0].Trim();
-        _log?.Invoke($"warning: DirectML GEMM failed ({DisabledReason}); using the own GEMM kernels");
+        _log?.Invoke(format == DmlWeightFormat.Uint4Block32
+            ? $"warning: DirectML GEMM failed ({DisabledReason}); the planar Q4_0 matrices now run their prefill as " +
+              "matvecs, much slower, until the next load (which stores them as Q8_0 again)"
+            : $"warning: DirectML GEMM failed ({DisabledReason}); using the own GEMM kernels");
+        ReleaseAll();
+        Failed?.Invoke(format, DisabledReason);
+    }
+
+    /// <summary>Releases every shape and buffer (each once the GPU no longer uses it).</summary>
+    private void ReleaseAll()
+    {
+        _pinned.Clear();
+        EvictAll();
+        _temporary?.Dispose();
+        _output?.Dispose();
+        _zeroPoints?.Dispose();
+        (_temporary, _output, _zeroPoints) = (null, null, null);
     }
 
     private Shaped Get(ShapeKey key)
@@ -311,13 +357,12 @@ internal sealed class DmlGemm : IDisposable
                 op = new DmlOperator(_device, compiled, inputs, BindingSets, sharedTemporary: true,
                     initializeInOpenList: true);
             }
-            catch (InvalidOperationException e) when (e is not (OutOfVideoMemoryException or DeviceRemovedException) &&
-                                                      !_device.IsLost && Evictable > 0)
+            catch (DmlDescriptorsExhaustedException) when (!_device.IsLost && Evictable > 0)
             {
                 // Descriptor heap exhausted: release every cached shape but the pinned ones once the GPU is done with
-                // them, then retry.
+                // them, then retry once (a second exhaustion is transient for this GEMM).
                 EvictBeyond(0);
-                _device.Flush("dml gemm descriptors");
+                Drain("dml gemm descriptors");
                 op = new DmlOperator(_device, compiled, inputs, BindingSets, sharedTemporary: true,
                     initializeInOpenList: true);
             }
@@ -334,7 +379,7 @@ internal sealed class DmlGemm : IDisposable
             {
                 if (_temporary is not null)
                 {
-                    _device.Flush("dml gemm temporary");
+                    Drain("dml gemm temporary");
                     _temporary.Dispose();
                     _temporary = null;
                 }
@@ -391,13 +436,7 @@ internal sealed class DmlGemm : IDisposable
         _ops.Clear();
     }
 
-    public void Dispose()
-    {
-        EvictAll();
-        _temporary?.Dispose();
-        _output?.Dispose();
-        _zeroPoints?.Dispose();
-    }
+    public void Dispose() => ReleaseAll();
 
     /// <summary>VRAM a load reserves for the DirectML GEMMs of a model whose widest matrix side is
     /// <paramref name="maxWidth"/> and largest matrix <paramref name="maxElements"/> (the plan's estimate; the instance
@@ -417,5 +456,9 @@ internal sealed class DmlGemm : IDisposable
 }
 
 /// <summary>A DirectML failure of <see cref="DmlGemm"/> (operator creation, compile, initialization, descriptors): the
-/// caller falls back to the own GEMM kernels.</summary>
-internal sealed class DmlGemmException(Exception inner) : Exception(inner.Message, inner);
+/// caller falls back to the own GEMM kernels, for this GEMM only when <see cref="Transient"/> (descriptors), else
+/// from then on.</summary>
+internal sealed class DmlGemmException(Exception inner, bool transient) : Exception(inner.Message, inner)
+{
+    public bool Transient { get; } = transient;
+}
