@@ -217,27 +217,7 @@ internal sealed record DeviceCaps
             ResourceHeapTier = (int)options.ResourceHeapTier,
             Uma = architecture.Uma,
             CacheCoherentUma = architecture.CacheCoherentUMA,
-            DirectMLVersion = DirectMLFile.Version,
+            DirectMLVersion = DirectMLInfo.Version is "none" ? null : DirectMLInfo.Version,
         };
     }
-}
-
-/// <summary>The DirectML.dll the engine loads: the copy next to it (the build copies Microsoft.AI.DirectML's).</summary>
-internal static class DirectMLFile
-{
-    private static readonly Lazy<string?> s_version = new(() =>
-    {
-        try
-        {
-            string path = Path.Combine(AppContext.BaseDirectory, "DirectML.dll");
-            return File.Exists(path) ? System.Diagnostics.FileVersionInfo.GetVersionInfo(path).FileVersion : null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return null;
-        }
-    });
-
-    /// <summary>Its file version ("1.15.2"), or null when there is none.</summary>
-    public static string? Version => s_version.Value;
 }
