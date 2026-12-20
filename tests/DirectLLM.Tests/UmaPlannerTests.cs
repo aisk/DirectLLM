@@ -6,8 +6,8 @@ using static DirectLLM.TestSupport.PlannerInputs;
 namespace DirectLLM.Tests;
 
 /// <summary>The placement solver on a UMA adapter (an integrated GPU, <see cref="HardwareInfo.Uma"/>): the GPU's
-/// buffers come out of the free RAM, one pool with the host-read weights and the caches; there is no expert cache
-/// tier (resident if the experts fit, else on the CPU, as the cost model decides); the prefill stream stays off.</summary>
+/// buffers come out of the free RAM, one pool with the host-read weights and the caches; the cost model chooses
+/// between resident, cached and CPU experts as on a discrete card; the prefill stream stays off.</summary>
 public class UmaPlannerTests
 {
     private static HardwareInfo Uma(double budgetGiB, double ramGiB, CostModel? cost = null) =>
@@ -33,6 +33,34 @@ public class UmaPlannerTests
         Assert.Equal(Machine(2, 64).UsableVram, PlacementSolver.Solve(inv, Uma(2, 64), Ctx4K).AvailableBytes);
         // Unknown free RAM: only the budget.
         Assert.Equal(Machine(16, 0).UsableVram, PlacementSolver.Solve(inv, Uma(16, 0), Ctx4K).AvailableBytes);
+        // A software adapter (WARP reports UMA): planned like a discrete card.
+        HardwareInfo warp = Uma(16, 8) with { Caps = new DeviceCaps { Software = true, Uma = true } };
+        PlacementPlan onWarp = PlacementSolver.Solve(inv, warp, Ctx4K);
+        Assert.Equal(36, onWarp.GpuLayers);
+        Assert.DoesNotContain(onWarp.Notes, n => n.Contains("UMA"));
+    }
+
+    [Fact]
+    public void ASmallLaptopKeepsAGpuPool()
+    {
+        ModelInventory inv = Inventory(36, moe: false);
+        // 8 GB laptop with 3 GiB free: the system keeps a quarter of the RAM (2 GiB), the GPU gets 1 GiB.
+        HardwareInfo laptop = Uma(16, 3) with { RamTotal = 8UL << 30 };
+        Assert.Equal(2UL << 30, PlacementSolver.UmaReserveBytes(laptop));
+        PlacementPlan small = PlacementSolver.Solve(inv, laptop, Ctx4K);
+        Assert.Equal(1UL << 30, small.AvailableBytes);
+        Assert.True(small.GpuLayers > 0);
+
+        // 16 GB with 3 GiB free: the 4 GiB reserve leaves no pool worth trusting; the DXGI bound plans, with a note.
+        HardwareInfo busy = Uma(16, 3) with { RamTotal = 16UL << 30 };
+        Assert.Null(PlacementSolver.UmaPool(busy));
+        PlacementPlan fallback = PlacementSolver.Solve(inv, busy, Ctx4K);
+        Assert.Equal(Machine(16, 3).UsableVram, fallback.AvailableBytes);
+        Assert.True(fallback.GpuLayers > 0);
+        Assert.Contains(fallback.Notes, n => n.Contains("UMA adapter") && n.Contains("video memory budget"));
+        // Forced GPU layers plan there instead of finding no room.
+        PlacementPlan forced = PlacementSolver.Solve(inv, busy, Ctx4K with { Tuning = Ctx4K.Tuning with { GpuLayers = 4 } });
+        Assert.Equal(4, forced.GpuLayers);
     }
 
     [Fact]
@@ -51,12 +79,11 @@ public class UmaPlannerTests
     }
 
     [Fact]
-    public void MoeExpertsAreResidentOrOnTheCpuNeverCached()
+    public void TheCostModelChoosesHowMoeExpertsRun()
     {
         // 48 layers x 128 experts x 3 MiB = 18 GiB of experts.
         ModelInventory inv = Moe30B();
-        // Discrete card with 15.2 GiB: a slot cache.
-        Assert.Equal(ExpertMode.Cache, PlacementSolver.Solve(inv, Machine(15.2, 64, Measured), Ctx4K).ExpertMode);
+        PlanOptions Forced(ExpertMode mode) => Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = mode } };
 
         // UMA with a large pool and a GPU that reads faster than the CPU: resident.
         CostModel igpu = Measured with { VramBandwidth = 90e9, CpuBandwidth = 60e9 };
@@ -64,24 +91,25 @@ public class UmaPlannerTests
         Assert.Equal(ExpertMode.Resident, big.ExpertMode);
         Assert.Equal(48, big.GpuLayers);
 
-        // A pool too small for every expert: the CPU computes them, no slots for decode or prefill.
-        PlacementPlan small = PlacementSolver.Solve(inv, Uma(48, 20, igpu), Ctx4K);
-        Assert.Equal(ExpertMode.Cpu, small.ExpertMode);
-        Assert.Equal(0, small.ExpertSlots);
-        Assert.Equal(0, small.PrefillExpertSlots);
-        Assert.Equal(0UL, small.ExpertVramBytes);
+        // A pool too small for every expert: a slot cache or the CPU, whichever the cost model estimates faster.
+        HardwareInfo tight = Uma(48, 20, igpu);
+        PlacementPlan small = PlacementSolver.Solve(inv, tight, Ctx4K);
+        Assert.NotEqual(ExpertMode.Resident, small.ExpertMode);
         Assert.True(small.GpuLayers > 0);
         Assert.Equal(0UL, small.StreamBytes);
+        Assert.True(small.TotalBytes <= small.AvailableBytes);
+        foreach (ExpertMode other in new[] { ExpertMode.Cache, ExpertMode.Cpu })
+        {
+            Assert.True(small.EstimatedTokensPerSecond >= PlacementSolver.Solve(inv, tight, Forced(other)).EstimatedTokensPerSecond);
+        }
 
         // Resident experts fit, but the CPU cores read the RAM faster than the GPU: the cost model keeps them on the
         // CPU.
         CostModel slowGpu = Measured with { VramBandwidth = 30e9, CpuBandwidth = 60e9 };
         PlacementPlan cpu = PlacementSolver.Solve(inv, Uma(48, 64, slowGpu), Ctx4K);
         Assert.Equal(ExpertMode.Cpu, cpu.ExpertMode);
-        Assert.Equal(0UL, cpu.ExpertVramBytes);
         Assert.True(cpu.EstimatedTokensPerSecond >=
-                    PlacementSolver.Solve(inv, Uma(48, 64, slowGpu), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Resident } })
-                        .EstimatedTokensPerSecond);
+                    PlacementSolver.Solve(inv, Uma(48, 64, slowGpu), Forced(ExpertMode.Resident)).EstimatedTokensPerSecond);
     }
 
     [Fact]
@@ -95,11 +123,12 @@ public class UmaPlannerTests
         Assert.True(cache.ExpertSlots >= PlacementSolver.MinSlots(inv.Config));
         Assert.True(cache.TotalBytes <= cache.AvailableBytes);
 
-        // experts=cpu: decode on the CPU as asked, and no prefill slots (no cache tier on UMA).
-        PlacementPlan cpu = PlacementSolver.Solve(inv, Uma(48, 64, igpu),
+        // experts=cpu: decode on the CPU as asked; prefill gets the pool's room as slots, as on a discrete card.
+        PlacementPlan cpu = PlacementSolver.Solve(inv, Uma(48, 20, igpu),
             Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Cpu } });
         Assert.Equal(ExpertMode.Cpu, cpu.ExpertMode);
-        Assert.Equal(0, cpu.PrefillExpertSlots);
+        Assert.True(cpu.PrefillExpertSlots >= PlacementSolver.MinSlots(inv.Config));
+        Assert.True(cpu.TotalBytes <= cpu.AvailableBytes);
 
         Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv, Uma(48, 20, igpu),
             Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Resident } }));

@@ -264,7 +264,7 @@ internal static partial class PlacementSolver
                 $"tokens' worth of top-{c.ExpertUsedCount} experts); use 0 (as many as fit), at least {MinSlots(c)}, " +
                 "or experts=cpu to compute the experts on the CPU");
         }
-        d.Experts = Experts(d.Inv, o, d.Count, d.Available, d.Used, d.Hw.Uma);
+        d.Experts = Experts(d.Inv, o, d.Count, d.Available, d.Used);
     }
 
     /// <summary>The MTP draft head next to the experts, before the DirectML reservation (decode speed first).</summary>
@@ -278,7 +278,7 @@ internal static partial class PlacementSolver
     /// <summary>The vision encoder next to the experts: on the GPU when the trunk starts there and it fits.</summary>
     private static void PlanVision(PlanDraft d)
     {
-        (d.VisionBytes, d.VisionNote, d.Experts) = PlanVision(d.Inv, d.O, d.Count, d.Available, d.Used, d.Experts, d.Hw.Uma);
+        (d.VisionBytes, d.VisionNote, d.Experts) = PlanVision(d.Inv, d.O, d.Count, d.Available, d.Used, d.Experts);
         d.Used += d.VisionBytes;
     }
 
@@ -314,7 +314,7 @@ internal static partial class PlacementSolver
             ExpertChoice with;
             try
             {
-                with = Experts(d.Inv, o, d.Count, d.Available, d.Used + reserve, hw.Uma);
+                with = Experts(d.Inv, o, d.Count, d.Available, d.Used + reserve);
             }
             catch (OutOfVideoMemoryException)
             {
@@ -374,7 +374,7 @@ internal static partial class PlacementSolver
         CostModel cost = hw.Cost;
         d.Est = Estimate(inv, cost, count, headOnGpu, d.Mode, d.Slots, o.Tuning.DecodeMissPolicy, null,
             d.Tier.RamExpertBytes, o.DecodeKeys);
-        if (hw.Uma && d.Mode == ExpertMode.Resident && o.Tuning.ExpertMode is null)
+        if (PlansAsUma(hw) && d.Mode == ExpertMode.Resident && o.Tuning.ExpertMode is null)
         {
             // UMA: resident experts and CPU experts read the same RAM, through the GPU or the CPU cores; the cost
             // model's bandwidths decide, and CPU experts leave their bytes to the page cache or the arena.
@@ -407,12 +407,11 @@ internal static partial class PlacementSolver
                 d.Est = cpuExperts;
             }
         }
-        else if (d.Mode == ExpertMode.Cpu && o.Tuning.ExpertMode is ExpertMode.Cpu && count > 0 && !hw.Uma &&
+        else if (d.Mode == ExpertMode.Cpu && o.Tuning.ExpertMode is ExpertMode.Cpu && count > 0 &&
                  o.Tuning.PrefillMissPolicy == ExpertMissPolicy.Upload && experts.FitSlots >= MinSlots(d.C))
         {
             // experts=cpu: decode computes the experts on the CPU as asked, and prefill gets the VRAM that is
-            // left as slots like the automatic Cpu choice above (prefill-miss=cpu keeps prefill on the CPU too). Not on
-            // a UMA adapter, which has no cache tier.
+            // left as slots like the automatic Cpu choice above (prefill-miss=cpu keeps prefill on the CPU too).
             d.PrefillSlots = experts.FitSlots;
             d.ExpertVram = (ulong)d.PrefillSlots * d.SlotBytes;
         }
@@ -477,12 +476,17 @@ internal static partial class PlacementSolver
         return Math.Max(smallest, maxPerPage);
     }
 
-    /// <summary>The note of a UMA plan with <paramref name="gpuBytes"/> on the GPU: they come out of the free RAM.</summary>
+    /// <summary>The note of a UMA plan with <paramref name="gpuBytes"/> on the GPU: they come out of the free RAM, or
+    /// the pool was too small to trust and the DXGI bound planned them.</summary>
     private static string? UmaNote(HardwareInfo hw, ulong gpuBytes) =>
-        hw.Uma
-            ? $"UMA adapter: the GPU's {gpuBytes >> 20} MiB are system RAM, counted against the {hw.RamAvailable >> 20} MiB " +
-              "free next to the host weights, the page cache and the prefix cache (no expert cache tier)"
-            : null;
+        UmaPoolTooSmall(hw)
+            ? $"UMA adapter: {hw.RamAvailable >> 20} MiB of RAM free leave less than {MinUmaPoolBytes >> 20} MiB for the " +
+              $"GPU after the {UmaReserveBytes(hw) >> 20} MiB the system keeps; planned with the driver's video memory " +
+              "budget instead, which may page"
+            : PlansAsUma(hw)
+                ? $"UMA adapter: the GPU's {gpuBytes >> 20} MiB are system RAM, counted against the {hw.RamAvailable >> 20} " +
+                  "MiB free next to the host weights, the page cache and the prefix cache"
+                : null;
 
     private static PlacementPlan BuildPlan(PlanDraft d)
     {

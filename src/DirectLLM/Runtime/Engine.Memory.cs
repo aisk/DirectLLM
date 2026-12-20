@@ -282,6 +282,21 @@ public sealed partial class Engine
         }
     }
 
+    /// <summary>The free RAM a re-plan on a UMA adapter sees: what <paramref name="s"/> reports free plus what this
+    /// process holds (its working set and its GPU buffers, system RAM there; the plan replaces both), less the
+    /// in-process VRAM hog, like the VRAM side counts only others' usage. Elsewhere, or with the free RAM unknown, the
+    /// load's figure.</summary>
+    private static ulong UmaRamIfReleased(HardwareInfo loaded, Memory.MemorySnapshot s, ulong hog)
+    {
+        if (!loaded.Uma || s.RamAvailable == 0)
+        {
+            return loaded.RamAvailable;
+        }
+        ulong ours = s.WorkingSet + s.VramUsage + s.NonLocalUsage;
+        ours = ours > hog ? ours - hog : 0;
+        return s.RamAvailable + ours;
+    }
+
     /// <summary>The plan for the memory <paramref name="s"/> reports free to this process if it released its model
     /// (what other processes hold, from PDH, plus an in-process VRAM hog), with <paramref name="extraReserve"/> more
     /// left free; and the usable VRAM it planned with. Null without a GPU build to plan from.</summary>
@@ -298,6 +313,7 @@ public sealed partial class Engine
             VramUsage = hog,
             AdapterDedicatedUsed = s.OthersDedicated is { } others ? others + hog : loaded.AdapterDedicatedUsed,
             VramReserve = extraReserve > 0 ? loaded.VramMargin + extraReserve : loaded.VramReserve,
+            RamAvailable = UmaRamIfReleased(loaded, s, hog),
         });
         try
         {
