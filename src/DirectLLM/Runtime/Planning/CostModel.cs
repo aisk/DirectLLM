@@ -27,6 +27,16 @@ internal sealed record CostModel
     /// (<see cref="DefaultGpuGemmFlops"/>).</summary>
     public double GpuGemmFlops { get; init; }
 
+    /// <summary>Factor on <see cref="GpuGemmFlops"/> for the GEMM path a load runs (int8 or fp32, measured per adapter
+    /// by the kernel calibration: <see cref="Selection.KernelTuning.GemmPathScale"/>); set when a plan resolves its
+    /// kernel paths, never stored.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double GpuGemmPathScale { get; init; } = 1;
+
+    /// <summary>The prefill matmul rate of the path a load runs: <see cref="GpuGemmFlops"/> (or its default) times
+    /// <see cref="GpuGemmPathScale"/>.</summary>
+    public double GpuMatmulFlops => (GpuGemmFlops > 0 ? GpuGemmFlops : DefaultGpuGemmFlops) * GpuGemmPathScale;
+
     /// <summary>Assumed when <see cref="CpuPrefillFlops"/> was not measured: on the fast side of desktop CPUs (the
     /// dev machine's 8 cores measure ~0.4 TFLOP/s), so an unknown machine streams less rather than more.</summary>
     public const double DefaultCpuPrefillFlops = 0.6e12;

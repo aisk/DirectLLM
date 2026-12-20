@@ -1,6 +1,7 @@
 using DirectLLM.Adapters;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
+using static DirectLLM.Runtime.Selection.CheckData;
 
 namespace DirectLLM.Runtime.Selection;
 
@@ -146,43 +147,6 @@ internal sealed class WaveReductionSelector : IKernelSelector
     }
 
     // ------------------------------------------------------------------ cases
-
-    /// <summary>||a - b|| / ||b|| over doubles.</summary>
-    internal static double RelError(ReadOnlySpan<float> actual, ReadOnlySpan<double> expected)
-    {
-        double num = 0, den = 0;
-        for (int i = 0; i < expected.Length; i++)
-        {
-            double e = actual[i] - expected[i];
-            num += e * e;
-            den += expected[i] * expected[i];
-        }
-        return Math.Sqrt(num / Math.Max(den, 1e-300));
-    }
-
-    private static float[] Floats(int count, Random rng, float amplitude = 1f)
-    {
-        var a = new float[count];
-        for (int i = 0; i < count; i++)
-        {
-            a[i] = (float)(rng.NextDouble() * 2 - 1) * amplitude;
-        }
-        return a;
-    }
-
-    private static GpuBuffer Buffer<T>(GpuDevice d, ReadOnlySpan<T> data, string name) where T : unmanaged
-    {
-        GpuBuffer b = d.CreateBuffer((ulong)(data.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<T>()) + 64,
-            GpuBufferKind.Device, name);
-        d.Upload(b, data);
-        return b;
-    }
-
-    private static float[] Read(GpuDevice d, GpuBuffer b, int count)
-    {
-        d.Flush("calibration check");
-        return d.Readback<float>(b, count);
-    }
 
     /// <summary>hc_pre with F32 weights, no pending combine.</summary>
     private sealed class HcPreCase : IDisposable

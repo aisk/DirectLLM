@@ -606,7 +606,7 @@ internal static partial class PlacementSolver
         return new StreamCostModel
         {
             UploadBandwidth = m.UploadBandwidth,
-            GpuFlops = m.GpuGemmFlops > 0 ? m.GpuGemmFlops : CostModel.DefaultGpuGemmFlops,
+            GpuFlops = m.GpuMatmulFlops,
             CpuFlops = m.CpuPrefillFlops > 0 ? m.CpuPrefillFlops : CostModel.DefaultCpuPrefillFlops,
             CpuBandwidth = m.CpuBandwidth,
             SubmitSeconds = m.SubmitSeconds > 0 ? m.SubmitSeconds : 30e-6,

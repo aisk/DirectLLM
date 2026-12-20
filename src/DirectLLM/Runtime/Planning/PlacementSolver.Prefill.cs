@@ -50,7 +50,7 @@ internal static partial class PlacementSolver
     {
         ModelConfig c = inv.Config;
         double calibrated = m.GpuGemmFlops > 0 ? m.GpuGemmFlops : CostModel.DefaultGpuGemmFlops;
-        double gemm = calibrated * PrefillGemmScale, attention = calibrated * PrefillAttentionShare;
+        double gemm = m.GpuMatmulFlops * PrefillGemmScale, attention = calibrated * PrefillAttentionShare;
         double cpuFlops = m.CpuPrefillFlops > 0 ? m.CpuPrefillFlops : CostModel.DefaultCpuPrefillFlops;
         int maxBatch = Math.Max(1, o.MaxBatch);
         int layers = c.LayerCount, k = Math.Max(1, c.ExpertUsedCount), experts = Math.Max(1, c.ExpertCount);

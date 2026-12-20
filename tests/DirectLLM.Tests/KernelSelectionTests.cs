@@ -464,6 +464,83 @@ public class KernelSelectionTests : IDisposable
     }
 
     [Fact]
+    public void Int8GemmKeepsTheShaderModelRuleAsDefaultAndPrior()
+    {
+        Assert.Equal(["gemm-q4k", "gemm-q6k", "gemm-q8"], Int8GemmSelector.All.Select(s => s.Id));
+        foreach (Int8GemmSelector s in Int8GemmSelector.All)
+        {
+            Assert.Equal("int8", s.Default(Rx6800));
+            Assert.Equal("int8", s.Prior(Rx6800));
+            Assert.Equal("fp32", s.Safe);
+            Assert.All(s.Candidates, c => Assert.Null(s.Gate(Rx6800, c)));
+            DeviceCaps sm62 = Rx6800 with { ShaderModel = ShaderModel.Model6_2 };
+            Assert.Contains("shader model 6.4", s.Gate(sm62, "int8"));
+            Assert.Equal("fp32", s.Default(sm62));
+            Assert.All(s.Types, t => Assert.Equal(s.Class, GpuKernels.ClassOf(t)));
+        }
+        Assert.Equal(Int8GemmClass.None, GpuKernels.ClassOf(Gguf.GgmlType.F16));
+        Assert.All(Enum.GetValues<Gguf.GgmlType>().Where(GpuKernels.SupportsInt8Gemm),
+            t => Assert.NotEqual(Int8GemmClass.None, GpuKernels.ClassOf(t)));
+        // Nothing measured on the RX 6800: int8 everywhere, the planner's GEMM rate unchanged.
+        KernelTuning t = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf:00000000:c3", new TuningOptions(), null,
+            s => KernelSelectors.Stamp(s));
+        Assert.Equal(Int8GemmClass.All, t.Int8GemmClasses);
+        Assert.Equal(1.0, t.GemmPathScale);
+        Assert.Equal(Int8GemmClass.All, KernelTuning.None.Int8GemmClasses);
+        // A class forced to fp32 leaves the others on int8; fp32 on the K-quants lowers the planner's rate.
+        t = KernelTuning.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gemm-q6k:fp32", "kernel=gemm-q4k:fp32"]), null,
+            s => KernelSelectors.Stamp(s));
+        Assert.Equal(Int8GemmClass.Block32, t.Int8GemmClasses);
+        Assert.Equal(1 / KernelTuning.Rx6800Int8Speedup, t.GemmPathScale, 9);
+    }
+
+    [Fact]
+    public void TheGemmPathScaleFollowsTheMeasuredSpeedUp()
+    {
+        KernelTuning Measured(string candidate, double? speedup) => new()
+        {
+            Choices = [new KernelChoice("gemm-q4k", candidate, ChoiceSource.Measured, "") { SpeedOverSafe = speedup }],
+        };
+        Assert.Equal(2 / KernelTuning.Rx6800Int8Speedup, Measured("int8", 2).GemmPathScale, 9);
+        Assert.Equal(1, Measured("int8", null).GemmPathScale);
+        Assert.Equal(1 / KernelTuning.Rx6800Int8Speedup, Measured("fp32", 1).GemmPathScale, 9);
+        var m = new CostModel { GpuGemmFlops = 8e12, GpuGemmPathScale = 0.5 };
+        Assert.Equal(4e12, m.GpuMatmulFlops);
+        Assert.Equal(CostModel.DefaultGpuGemmFlops, new CostModel().GpuMatmulFlops);
+        Assert.DoesNotContain("PathScale", System.Text.Json.JsonSerializer.Serialize(m));
+    }
+
+    [Fact]
+    public void AMeasuredChoiceCarriesItsSpeedOverTheSafeCandidate()
+    {
+        var s = new Fake("s", ["a", "b"]) { TimeFn = c => c == "a" ? 3e-3 : 1e-3 };
+        Run(new KernelCalibration.Request(), s);
+        KernelChoice c = Resolve(new TuningOptions(), null, s).Choices.Single();
+        Assert.Equal("b", c.Candidate);
+        Assert.Equal(3, c.SpeedOverSafe!.Value, 6);
+        Assert.Null(Resolve(new TuningOptions { Kernels = [new("s", "b")] }, null, s).Choices.Single().SpeedOverSafe);
+    }
+
+    [Fact]
+    public void Int8GemmCheckDataIsValid()
+    {
+        var rng = new Random(5);
+        foreach (Gguf.GgmlType type in Int8GemmSelector.All.SelectMany(s => s.Types))
+        {
+            byte[] w = Int8GemmSelector.Weights(type, 512, 3, rng);
+            float[] row = Quant.Dequant.Row(type, w, 512);
+            Assert.All(row, v => Assert.True(float.IsFinite(v) && Math.Abs(v) < 100, $"{type}: {v}"));
+        }
+        float[] x = Int8GemmSelector.GridActivations(512, 256, rng);
+        for (int b = 0; b < 2; b++)
+        {
+            float max = x.Skip(b * 256).Take(256).Max(Math.Abs);
+            float d = max / 127;
+            Assert.All(x.Skip(b * 256).Take(256), v => Assert.Equal(Math.Round(v / d), v / d, 3));
+        }
+    }
+
+    [Fact]
     public void EveryCandidatesKernelsCompileInParallelIntoTheCache()
     {
         var compiler = new ShaderCompiler(cacheDirectory: _dir);

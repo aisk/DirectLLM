@@ -91,7 +91,12 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
         Runnable(device, selector, candidate);
         var rng = new Random(77);
         int[] tokens = Enumerable.Range(0, 300).Select(_ => rng.Next(256)).ToArray();
-        float[] Run(TuningOptions tuning)
+        // The int8 GEMMs round the activations, so the reference is kernel=default on the path the candidate takes
+        // (int8 is the default wherever it runs): an int8 GEMM selector's candidates run with gemm-int8 on (fp32 then
+        // comes from the selector alone), every other selector's with both on the fp32 path.
+        bool gemmSelector = Int8GemmSelector.All.Any(s => s.Id == selector);
+        bool int8 = candidate == Int8GemmSelector.Int8;
+        float[] Run(TuningOptions tuning, bool gemmInt8)
         {
             using Engine engine = Engine.Load(SyntheticModels.Qwen3Grouped, new EngineOptions
             {
@@ -99,7 +104,7 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
                 Device = ComputeDevice.Gpu,
                 AdapterIndex = fixture.AdapterIndex,
                 Log = _ => { },
-                Tuning = tuning with { PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = false },
+                Tuning = tuning with { PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = gemmInt8 },
             });
             using Session s = engine.CreateSession();
             var logits = new List<float>(s.EvalAll(tokens.AsSpan(0, 280)));
@@ -109,8 +114,8 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
             }
             return [.. logits];
         }
-        float[] reference = Run(new TuningOptions { KernelDefaults = true });
-        float[] forced = Run(new TuningOptions { Kernels = [new KernelForce(selector, candidate)] });
+        float[] reference = Run(new TuningOptions { KernelDefaults = true }, int8);
+        float[] forced = Run(new TuningOptions { Kernels = [new KernelForce(selector, candidate)] }, gemmSelector);
         double err = QuantRandom.RmsRelError(forced, reference);
         output.WriteLine($"{selector}:{candidate} vs kernel=default: rms rel err {err:E2}");
         Assert.True(err < 1e-4, $"rms rel err {err}");

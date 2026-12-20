@@ -235,6 +235,7 @@ internal static partial class ModelBuilder
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
             _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
             _gpu.Kernels.Int8Gemm = po.GemmInt8 && device.SupportsInt8Dot;
+            _gpu.Kernels.Int8GemmClasses = kernels.Int8GemmClasses;
             _gpu.Kernels.Log = log;
             if (kernels.WaveReduction is { } wave)
             {

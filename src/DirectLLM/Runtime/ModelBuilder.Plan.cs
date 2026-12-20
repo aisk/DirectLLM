@@ -29,7 +29,10 @@ internal static partial class ModelBuilder
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         var inventory = options.Inventory(file);
         HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt, options.CalibrationDirectory);
-        hw = hw with { Kernels = ResolveKernels(device, options) };
+        Selection.KernelTuning kernels = ResolveKernels(device, options);
+        // The prefill GEMM rate of the path this load runs (gemm-int8=off runs the fp32 GEMMs).
+        double pathScale = options.Tuning.GemmInt8 ? kernels.GemmPathScale : 1 / Selection.KernelTuning.Rx6800Int8Speedup;
+        hw = hw with { Kernels = kernels, Cost = hw.Cost with { GpuGemmPathScale = pathScale } };
         if (ProbeForTest.Value is { } fix)
         {
             hw = fix(hw);

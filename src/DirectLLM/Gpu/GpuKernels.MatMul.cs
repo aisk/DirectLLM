@@ -62,6 +62,32 @@ internal sealed partial class GpuKernels
 
     private bool _int8Gemm;
 
+    /// <summary>The weight classes whose GEMMs take the int8 path while <see cref="Int8Gemm"/> is on (the
+    /// <c>gemm-q4k</c>, <c>gemm-q6k</c> and <c>gemm-q8</c> selectors, Runtime.Selection.Int8GemmSelector); default
+    /// all.</summary>
+    public Int8GemmClass Int8GemmClasses
+    {
+        get => _int8Classes;
+        set
+        {
+            _int8Classes = value;
+            _xqSource = null;
+        }
+    }
+
+    private Int8GemmClass _int8Classes = Int8GemmClass.All;
+
+    /// <summary>The int8 GEMM class of <paramref name="type"/>, or <see cref="Int8GemmClass.None"/> when the int8
+    /// GEMMs do not cover it: the K-quants with a min (Q4_K, Q5_K: activations per 256), Q6_K (per 256, no min), the
+    /// blocks of 32 (Q8_0, Q4_0, IQ4_NL: activations per 32).</summary>
+    public static Int8GemmClass ClassOf(GgmlType type) => type switch
+    {
+        GgmlType.Q4_K or GgmlType.Q5_K => Int8GemmClass.KQuant,
+        GgmlType.Q6_K => Int8GemmClass.Q6K,
+        GgmlType.Q8_0 or GgmlType.Q4_0 or GgmlType.IQ4_NL => Int8GemmClass.Block32,
+        _ => Int8GemmClass.None,
+    };
+
     /// <summary>Scratch for the int8 GEMMs' quantized activations (<see cref="QuantizedActivationBytes"/>); null runs
     /// the fp32 GEMMs. Its own buffer: a split-K GEMM writes its partials to <see cref="GemmScratch"/> while it reads
     /// these.</summary>
@@ -117,7 +143,8 @@ internal sealed partial class GpuKernels
         xq = default;
         dsOff = 0;
         int block = ActivationBlock(type);
-        if (!_int8Gemm || _quantScratch is not GpuBufferRange scratch || nIn % block != 0)
+        if (!_int8Gemm || (_int8Classes & ClassOf(type)) == 0 || _quantScratch is not GpuBufferRange scratch ||
+            nIn % block != 0)
         {
             return false;
         }
@@ -332,6 +359,35 @@ internal sealed partial class GpuKernels
         }
     }
 
+    /// <summary>The kernels <see cref="Gemm"/> compiles for (m, n_out, n_in) of <paramref name="type"/> with the
+    /// built-in tile on <paramref name="computeUnits"/> units and <paramref name="scratchBytes"/> of split-K scratch,
+    /// on the int8 path or the fp32 one (for <see cref="ShaderCompiler.Precompile"/>).</summary>
+    internal static IEnumerable<KernelSpec> GemmKernelSpecs(GgmlType type, int m, int nOut, int nIn, int computeUnits,
+        ulong scratchBytes, bool int8)
+    {
+        (int bm, int bn, int splits) = ChooseGemmTile(m, nOut, nIn, RowGranularity(type), computeUnits, scratchBytes,
+            maxBm: int8 ? 64 : 128);
+        string wtype = MatVecInfo(type).WType.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var defines = new Dictionary<string, string>
+        {
+            ["WTYPE"] = wtype, ["BM"] = bm.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["BN"] = bn.ToString(System.Globalization.CultureInfo.InvariantCulture), ["ACC"] = "0",
+            ["SPLITK"] = splits > 1 ? "1" : "0",
+        };
+        yield return int8 ? new KernelSpec("gemm_q8.hlsl", defines, Int8Profile) : new KernelSpec("gemm.hlsl", defines);
+        if (int8)
+        {
+            yield return new KernelSpec("quant_q8_1.hlsl", new Dictionary<string, string>
+            {
+                ["QK"] = ActivationBlock(type).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            });
+        }
+        if (splits > 1)
+        {
+            yield return new KernelSpec("gemm_reduce.hlsl", new Dictionary<string, string> { ["ACC"] = "0" });
+        }
+    }
+
     /// <summary>Elements of n_in per split-K part: n_in / splits rounded up to the row granularity.</summary>
     private static int SplitLength(int nIn, int splits, int granularity)
     {
@@ -389,4 +445,15 @@ internal sealed partial class GpuKernels
             Gemm(type, w, nIn, nOut, x, m, y, accumulate);
         }
     }
+}
+
+/// <summary>The weight classes the int8 GEMMs are chosen for separately (<see cref="GpuKernels.ClassOf"/>).</summary>
+[Flags]
+internal enum Int8GemmClass
+{
+    None = 0,
+    KQuant = 1,
+    Q6K = 2,
+    Block32 = 4,
+    All = KQuant | Q6K | Block32,
 }
