@@ -6,6 +6,20 @@ using Vortice.Dxc;
 
 namespace DirectLLM.Gpu;
 
+/// <summary>A kernel to compile: file, defines, profile and entry point (<see cref="ShaderCompiler.Precompile"/>).
+/// Equal when every part is (the defines compared as a set).</summary>
+internal sealed record KernelSpec(string File, IReadOnlyDictionary<string, string>? Defines = null,
+    string Profile = "cs_6_0", string EntryPoint = "main")
+{
+    public bool Equals(KernelSpec? other) => other is not null && File == other.File && Profile == other.Profile &&
+        EntryPoint == other.EntryPoint && DefineText == other.DefineText;
+
+    public override int GetHashCode() => HashCode.Combine(File, Profile, EntryPoint, DefineText);
+
+    private string DefineText => Defines is null ? ""
+        : string.Join(",", Defines.OrderBy(d => d.Key, StringComparer.Ordinal).Select(d => d.Key + "=" + d.Value));
+}
+
 /// <summary>DXIL bytecode plus the binding layout the kernel declares.</summary>
 internal sealed record CompiledShader(string File, byte[] Bytecode, bool FromCache, string? CachePath,
     int ConstantCount, int SrvCount, int UavCount);
@@ -17,11 +31,41 @@ internal sealed record CompiledShader(string File, byte[] Bytecode, bool FromCac
 /// version (or, if dxc does not report one, the size and timestamp of the
 /// loaded dxcompiler.dll), so editing a shader, a define or upgrading the
 /// compiler all miss the cache. Cache entries are validated (DXIL container
-/// header and size) on load; a bad entry is deleted and recompiled. Thread-safe.</summary>
+/// header and size) on load; a bad entry is deleted and recompiled. Thread-safe, and parallel: each thread compiles
+/// with a DXC compiler instance of its own (an instance is not safe to share between threads), and only compiles of
+/// the same cache entry wait for each other (<see cref="Precompile"/> fills the cache on several threads).</summary>
 internal sealed partial class ShaderCompiler
 {
     private const string ResourcePrefix = "DirectLLM.Shaders.";
-    private static readonly object CompileLock = new();
+
+    /// <summary>One lock per cache entry (the cache path, or the key without a disk cache): two threads that want the
+    /// same kernel compile it once; different kernels compile at the same time.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> EntryLocks = new();
+
+    [ThreadStatic]
+    private static IDxcCompiler3? t_compiler;
+
+    [ThreadStatic]
+    private static IDxcUtils? t_utils;
+
+    /// <summary>This thread's DXC compiler (created on first use).</summary>
+    private static IDxcCompiler3 ThreadCompiler => t_compiler ??= Dxc.CreateDxcCompiler<IDxcCompiler3>();
+
+    private static IDxcResult DxcCompile(string source, string[] arguments)
+    {
+        IDxcUtils utils = t_utils ??= Dxc.CreateDxcUtils();
+        IDxcIncludeHandler include = utils.CreateDefaultIncludeHandler();
+        try
+        {
+            return ThreadCompiler.Compile(source, arguments, include);
+        }
+        finally
+        {
+            include.Dispose();
+        }
+    }
+
+    private int _cacheHits, _cacheMisses;
 
     private readonly Dictionary<string, string> _sources = new();
     private readonly Assembly _assembly;
@@ -49,9 +93,9 @@ internal sealed partial class ShaderCompiler
     /// <summary>dxcompiler version and commit, part of the cache key.</summary>
     public string CompilerVersion { get; }
 
-    public int CacheHits { get; private set; }
+    public int CacheHits => Volatile.Read(ref _cacheHits);
 
-    public int CacheMisses { get; private set; }
+    public int CacheMisses => Volatile.Read(ref _cacheMisses);
 
     /// <summary>Compile <paramref name="file"/> (e.g. "matvec_q4_k.hlsl").</summary>
     public byte[] Compile(string file, string entryPoint = "main", string profile = "cs_6_0",
@@ -86,7 +130,7 @@ internal sealed partial class ShaderCompiler
         (int constants, int srvs, int uavs) = ParseBindings(Preprocess(source, defines) ?? source);
         string key = HashKey(source, arguments);
         string? cachePath = string.IsNullOrEmpty(CacheDirectory) ? null : Path.Combine(CacheDirectory, key + ".dxil");
-        lock (CompileLock)
+        lock (EntryLocks.GetOrAdd(cachePath ?? key, _ => new object()))
         {
             if (!bypassCache && cachePath is not null && File.Exists(cachePath))
             {
@@ -100,16 +144,16 @@ internal sealed partial class ShaderCompiler
                 }
                 if (cached is not null && LooksLikeDxil(cached))
                 {
-                    CacheHits++;
+                    Interlocked.Increment(ref _cacheHits);
                     return new CompiledShader(file, cached, true, cachePath, constants, srvs, uavs);
                 }
                 // Corrupt, truncated or unreadable: drop it and compile again.
                 Invalidate(cachePath);
             }
-            CacheMisses++;
+            Interlocked.Increment(ref _cacheMisses);
 
             byte[] bytecode;
-            using (IDxcResult result = DxcCompiler.Compile(source, arguments.ToArray()))
+            using (IDxcResult result = DxcCompile(source, arguments.ToArray()))
             {
                 if (result.GetStatus().Failure)
                 {
@@ -143,6 +187,37 @@ internal sealed partial class ShaderCompiler
             return new CompiledShader(file, bytecode, false, cachePath, constants, srvs, uavs);
         }
     }
+
+    /// <summary>Compiles <paramref name="kernels"/> into the disk cache on up to <paramref name="threads"/> threads
+    /// (default: half the processors, at most 4), so the device's later <see cref="GpuDevice.GetKernel"/> of each is
+    /// a cache hit and only creates its pipeline. Without a disk cache this does nothing. A kernel that fails to
+    /// compile is skipped here: the device's own compile reports the error where the kernel is used. Returns the
+    /// kernels compiled (not found in the cache).</summary>
+    public int Precompile(IEnumerable<KernelSpec> kernels, int threads = 0, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(CacheDirectory))
+        {
+            return 0;
+        }
+        threads = threads > 0 ? threads : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+        int before = CacheMisses;
+        Parallel.ForEach(kernels.Distinct(), new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = ct },
+            k =>
+            {
+                try
+                {
+                    CompileShader(k.File, k.EntryPoint, k.Profile, k.Defines);
+                }
+                catch (InvalidOperationException)
+                {
+                    // Reported by the compile at first use.
+                }
+            });
+        return CacheMisses - before;
+    }
+
+    /// <summary><paramref name="file"/> with its includes inlined, as it is compiled (for source stamps).</summary>
+    public string ExpandedSource(string file) => Expand(file, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
 
     /// <summary>Delete a cache entry (e.g. after the driver rejected it).</summary>
     public static void Invalidate(string? cachePath)
@@ -185,17 +260,14 @@ internal sealed partial class ShaderCompiler
         }
         try
         {
-            lock (CompileLock)
+            using IDxcResult result = DxcCompile(source, arguments.ToArray());
+            if (result.GetStatus().Failure || !result.HasOutput(DxcOutKind.Hlsl))
             {
-                using IDxcResult result = DxcCompiler.Compile(source, arguments.ToArray());
-                if (result.GetStatus().Failure || !result.HasOutput(DxcOutKind.Hlsl))
-                {
-                    return null;
-                }
-                using IDxcBlob blob = result.GetOutput(DxcOutKind.Hlsl);
-                string text = Encoding.UTF8.GetString(blob.AsSpan()).TrimEnd('\0');
-                return text.Length > 0 ? text : null;
+                return null;
             }
+            using IDxcBlob blob = result.GetOutput(DxcOutKind.Hlsl);
+            string text = Encoding.UTF8.GetString(blob.AsSpan()).TrimEnd('\0');
+            return text.Length > 0 ? text : null;
         }
         catch (Exception)
         {
@@ -423,7 +495,7 @@ internal sealed partial class ShaderCompiler
 
     private static string QueryCompilerVersion()
     {
-        IDxcCompiler3 compiler = DxcCompiler.Compiler;
+        IDxcCompiler3 compiler = ThreadCompiler;
         using IDxcVersionInfo? info = compiler.QueryInterfaceOrNull<IDxcVersionInfo>();
         if (info is null)
         {
