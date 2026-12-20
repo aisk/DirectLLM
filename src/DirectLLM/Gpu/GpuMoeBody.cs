@@ -284,7 +284,12 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         if (Layer == 0)
         {
             _m.Stats.Tokens += n;
-            _m.Store?.BeginStep(n);
+            if (ctx.SubBatch == 0)
+            {
+                // One step per super-batch (about its tokens), so the store's demand per token is not read from a
+                // short last sub-batch.
+                _m.Store?.BeginStep(n * ctx.SubBatches);
+            }
         }
 
         if (mode == ExpertMode.Resident && !gemm)

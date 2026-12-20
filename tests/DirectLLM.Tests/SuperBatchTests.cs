@@ -114,6 +114,44 @@ public class SuperBatchTests(ITestOutputHelper output)
         Assert.Equal(fresh.Eval(prompt[Batch..]), resumed);
     }
 
+    /// <summary>A super-batch after decode steps (no checkpoint at its start) cancelled late rolls back to the prompt's
+    /// last checkpoint, not to 0.</summary>
+    [Fact]
+    public void CancelledSuperBatchAfterDecodeKeepsThePromptCheckpoint()
+    {
+        using Engine engine = Load("qwen35moe");
+        Transformer m = engine.Model;
+        int[] prompt = Tokens(Batch + 3 + 7 * Batch, 6);
+        using KvCache kv = m.CreateKvCache(256);
+        m.SuperBatchTokens = 7 * Batch;
+        m.Forward(prompt[..Batch], kv); // a checkpoint at 16
+        float[] logits = new float[engine.Config.VocabSize];
+        foreach (int t in prompt[Batch..(Batch + 3)])
+        {
+            m.ForwardInto([t], kv, logits, decode: true); // no checkpoint
+        }
+        using var cts = new CancellationTokenSource();
+        int seen = 0;
+        m.Trace = (name, _) =>
+        {
+            if (name == "l_out-1" && ++seen == 6)
+            {
+                cts.Cancel();
+            }
+        };
+        try
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => m.Forward(prompt[(Batch + 3)..], kv, ct: cts.Token));
+        }
+        finally
+        {
+            m.Trace = null;
+        }
+        Assert.Equal(Batch + 3, kv.Length);
+        kv.Truncate(kv.Length); // as the session does after a failed pass
+        Assert.Equal(Batch, kv.Length);
+    }
+
     /// <summary>A super-batch leaves its start and its last sub-batch ends in the checkpoint ring, so a rewind into
     /// it can go back to its start.</summary>
     [Fact]
@@ -164,6 +202,12 @@ public class SuperBatchTests(ITestOutputHelper output)
         ring.TakeCheckpoint(70);
         Assert.Equal([40, 50, 60, 70], ring.CheckpointPositions);
         Assert.Equal(40, ring.Restorable(45));
+        // No checkpoint at the start (decode steps before it): the newest one before it is kept.
+        foreach (int p in new[] { 80, 90, 100, 110 })
+        {
+            ring.TakeCheckpoint(p, keep: 75);
+        }
+        Assert.Equal([70, 90, 100, 110], ring.CheckpointPositions);
     }
 }
 
