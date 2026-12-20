@@ -115,10 +115,14 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         if (Mode == ExpertMode.Resident)
         {
             ulong stride = _layout.SlotBytes;
-            _resident = backend.Device.CreateBuffer(stride * (ulong)c.ExpertCount, GpuBufferKind.Device, $"experts.{layer}");
+            _resident = backend.CreateWeightBuffer(stride * (ulong)c.ExpertCount, $"experts.{layer}");
             try
             {
-                if (shared.Uploader is { } uploader)
+                if (backend.WeightReader is { } reader && backend.DirectWeights)
+                {
+                    ReadResident(backend.Device, reader, f, layer, _resident, stride, c.ExpertCount);
+                }
+                else if (shared.Uploader is { } uploader)
                 {
                     for (int e = 0; e < c.ExpertCount; e++)
                     {
@@ -140,10 +144,49 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         }
     }
 
+    /// <summary>Reads every expert of <paramref name="layer"/> from the file straight into its slot of the direct
+    /// weight buffer <paramref name="buffer"/> (unbuffered, so the page cache keeps no copy): one extent per matrix,
+    /// which the reader merges across consecutive experts.</summary>
+    private void ReadResident(GpuDevice device, Storage.ExpertFileReader reader, GgufFile f, int layer, GpuBuffer buffer,
+        ulong stride, int experts)
+    {
+        string p = $"blk.{layer}.";
+        GgufTensor gate = f.GetTensor(p + "ffn_gate_exps.weight"), up = f.GetTensor(p + "ffn_up_exps.weight"),
+            down = f.GetTensor(p + "ffn_down_exps.weight");
+        long gateBytes = gate.ByteSize / experts, upBytes = up.ByteSize / experts, downBytes = down.ByteSize / experts;
+        var extents = new Storage.FileExtent[3 * experts];
+        nint b = (nint)buffer.MappedPointer;
+        for (int e = 0; e < experts; e++)
+        {
+            nint slot = b + (nint)((ulong)e * stride);
+            extents[3 * e] = new(gate.FileOffset + e * gateBytes, gateBytes, slot, gate.Shard);
+            extents[3 * e + 1] = new(up.FileOffset + e * upBytes, upBytes, slot + (nint)_layout.UpOffset, up.Shard);
+            extents[3 * e + 2] = new(down.FileOffset + e * downBytes, downBytes, slot + (nint)_layout.DownOffset, down.Shard);
+        }
+        device.UploadCancellation.ThrowIfCancellationRequested();
+        device.WaitForWrite(buffer, "expert read");
+        reader.Read(extents);
+    }
+
     /// <summary>Uploads every expert into its slot of <paramref name="buffer"/> without the expert uploader (a plan
-    /// whose trunk experts run on the CPU has none): slots are assembled on the host in groups of about 32 MiB.</summary>
+    /// whose trunk experts run on the CPU has none): slots are assembled on the host in groups of about 32 MiB, or
+    /// copied in place into a direct weight buffer.</summary>
     private void UploadResident(GpuDevice device, GpuBuffer buffer, ulong stride, int experts)
     {
+        if (WeightBuffers.CpuVisible(buffer.Kind))
+        {
+            device.WaitForWrite(buffer, "expert upload");
+            for (int e = 0; e < experts; e++)
+            {
+                device.UploadCancellation.ThrowIfCancellationRequested();
+                ExpertWeights w = _mmap.Get(e);
+                byte* slot = buffer.MappedPointer + (long)stride * e;
+                Buffer.MemoryCopy(w.Gate.Data, slot, w.Gate.ByteSize, w.Gate.ByteSize);
+                Buffer.MemoryCopy(w.Up.Data, slot + (long)_layout.UpOffset, w.Up.ByteSize, w.Up.ByteSize);
+                Buffer.MemoryCopy(w.Down.Data, slot + (long)_layout.DownOffset, w.Down.ByteSize, w.Down.ByteSize);
+            }
+            return;
+        }
         int group = Math.Max(1, (int)((32UL << 20) / stride));
         var host = new byte[(long)stride * group];
         fixed (byte* h = host)

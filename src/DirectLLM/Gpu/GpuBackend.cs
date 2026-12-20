@@ -120,8 +120,9 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
 
     /// <param name="scratch">The scratch the model's parts declare (the architecture's <c>GpuScratch</c>); the
     /// backend adds its own (<see cref="CoreScratch"/>).</param>
+    /// <param name="weightKind">Where the weights go (<see cref="WeightKind"/>).</param>
     public GpuBackend(GpuDevice device, ModelConfig config, int maxBatch, IEnumerable<ScratchBuffer> scratch,
-        IDisposable? hog = null, bool ownsDevice = true)
+        IDisposable? hog = null, bool ownsDevice = true, GpuBufferKind weightKind = GpuBufferKind.Device)
     {
         Device = device;
         Config = config;
@@ -141,7 +142,8 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
             };
             device.TimingsCompleted += _timingsHandler;
         }
-        Weights = new GpuArena(device, "weights");
+        WeightKind = weightKind;
+        Weights = new GpuArena(device, "weights", kind: weightKind);
         try
         {
             Scratch = new GpuScratchPool(device, CoreScratch(config).Concat(scratch), MaxBatch);
@@ -200,12 +202,63 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
 
     // ------------------------------------------------------------------ weights
 
+    /// <summary>The kind of the weight buffers (the arena and resident experts), the <c>weight-buffers</c> selector's
+    /// choice: device memory filled through staging copies (<see cref="GpuBufferKind.Device"/>), or on a UMA adapter
+    /// CPU-visible system memory filled in place (<see cref="WeightBuffers.DirectKind"/>), which the kernels read
+    /// directly.</summary>
+    public GpuBufferKind WeightKind { get; }
+
+    /// <summary>Whether the weights are filled in place (<see cref="WeightKind"/> is CPU-visible).</summary>
+    public bool DirectWeights => WeightBuffers.CpuVisible(WeightKind);
+
+    /// <summary>A weight buffer of <see cref="WeightKind"/> (resident experts).</summary>
+    public GpuBuffer CreateWeightBuffer(ulong size, string name) => Device.CreateWeightBuffer(size, WeightKind, name);
+
+    /// <summary>The model file read unbuffered (bypassing the OS page cache) into direct weight buffers while the
+    /// load uploads them; null: they are copied from the memory map. Set by the load when the weights are direct,
+    /// closed once they are uploaded (<see cref="CloseWeightReader"/>); the backend owns it.</summary>
+    public Storage.ExpertFileReader? WeightReader { get; set; }
+
+    /// <summary>Tensors smaller than this are copied from the memory map even with a <see cref="WeightReader"/>: a
+    /// read of a few KiB costs a disk round trip for nothing.</summary>
+    public const long MinReaderBytes = 1 << 20;
+
+    /// <summary>Disposes the <see cref="WeightReader"/>: later uploads (a layer rebuilt at run time) copy from the
+    /// memory map.</summary>
+    public void CloseWeightReader()
+    {
+        WeightReader?.Dispose();
+        WeightReader = null;
+    }
+
     /// <summary>Upload a tensor (GGUF bytes, unchanged) into the weight arena.</summary>
     public GpuBufferRange UploadTensor(GgufFile file, GgufTensor tensor)
     {
         GpuBufferRange range = Weights.Allocate((ulong)tensor.ByteSize, tensor.Name);
-        Device.Upload(range, file.TensorData(tensor), (ulong)tensor.ByteSize);
+        UploadFileBytes(range, file, tensor);
         return range;
+    }
+
+    /// <summary>Copies <paramref name="tensor"/>'s bytes into the start of <paramref name="destination"/>: from the
+    /// file straight into a direct weight buffer when there is a <see cref="WeightReader"/> (no page cache copy, no
+    /// staging copy), else from the memory map (in place for a direct buffer, through staging for device memory).</summary>
+    public void UploadFileBytes(GpuBufferRange destination, GgufFile file, GgufTensor tensor)
+    {
+        ulong bytes = (ulong)tensor.ByteSize;
+        if (WeightReader is { } reader && tensor.ByteSize >= MinReaderBytes &&
+            WeightBuffers.CpuVisible(destination.Buffer.Kind) && destination.Buffer.OrderedWrites)
+        {
+            if (bytes > destination.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(tensor), $"{tensor.Name}: {bytes} bytes do not fit {destination}");
+            }
+            Device.UploadCancellation.ThrowIfCancellationRequested();
+            Device.WaitForWrite(destination.Buffer, "weight read");
+            reader.Read([new Storage.FileExtent(tensor.FileOffset, tensor.ByteSize,
+                (nint)(destination.Buffer.MappedPointer + destination.Offset), tensor.Shard)]);
+            return;
+        }
+        Device.Upload(destination, file.TensorData(tensor), bytes);
     }
 
     /// <summary>Upload a tensor of any CPU-supported type dequantized to F32 (the n-gram conv taps).</summary>
@@ -539,6 +592,7 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, IForwardParticipan
             s?.Dispose();
         }
         _download?.Dispose();
+        CloseWeightReader();
         Weights.Dispose();
         Lora?.Dispose();
     }

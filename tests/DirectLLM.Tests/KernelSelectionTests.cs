@@ -561,6 +561,33 @@ public class KernelSelectionTests : IDisposable
     }
 
     [Fact]
+    public void WeightBuffersStageOnDiscreteCardsAndMayGoDirectOnUma()
+    {
+        var w = new WeightBufferSelector();
+        DeviceCaps igpu = Rx6800 with { AdapterName = "AMD Radeon(TM) Graphics", Uma = true };
+        DeviceCaps coherent = igpu with { CacheCoherentUma = true };
+        Assert.Equal("staging", w.Safe);
+        Assert.Equal("staging", w.Default(Rx6800));
+        Assert.Equal("staging", w.Prior(Rx6800));
+        Assert.Equal("staging", w.Prior(coherent));
+        Assert.Contains("UMA", w.Gate(Rx6800, "direct"));
+        Assert.Null(w.Gate(igpu, "direct"));
+        Assert.Equal(GpuBufferKind.Device, WeightBufferSelector.KindOf("staging", coherent));
+        Assert.Equal(GpuBufferKind.HostVisible, WeightBufferSelector.KindOf("direct", igpu));
+        Assert.Equal(GpuBufferKind.HostCached, WeightBufferSelector.KindOf("direct", coherent));
+
+        // The RX 6800 runs one candidate; a UMA adapter starts on the prior; the key forces direct only where it runs.
+        KernelTuning discrete = KernelTuning.Resolve(Rx6800, "x", "x", new TuningOptions(), null, s => KernelSelectors.Stamp(s));
+        Assert.Equal("staging", discrete.WeightBuffers);
+        Assert.Equal(ChoiceSource.OnlyCandidate, discrete.Choices.Single(c => c.Selector == "weight-buffers").Source);
+        Assert.Equal("staging", KernelTuning.Resolve(coherent, "x", "x", new TuningOptions(), null, s => KernelSelectors.Stamp(s)).WeightBuffers);
+        TuningOptions direct = DebugKeys.Apply(["kernel=weight-buffers:direct"]);
+        Assert.Equal("direct", KernelTuning.Resolve(coherent, "x", "x", direct, null, s => KernelSelectors.Stamp(s)).WeightBuffers);
+        Assert.Throws<ArgumentException>(() => KernelTuning.Resolve(Rx6800, "x", "x", direct, null, s => KernelSelectors.Stamp(s)));
+        Assert.Equal("staging", KernelTuning.None.WeightBuffers);
+    }
+
+    [Fact]
     public void SingleDispatchTimestampsAreTrustedUnlessMeasuredOff()
     {
         Assert.True(new CostModel().SingleDispatchTimestamps);

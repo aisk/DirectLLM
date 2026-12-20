@@ -119,7 +119,7 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
         ulong offset = 0;
         foreach (GgufTensor t in ts)
         {
-            b.Device.Upload(range.Slice(offset, (ulong)t.ByteSize), f.TensorData(t), (ulong)t.ByteSize);
+            b.UploadFileBytes(range.Slice(offset, (ulong)t.ByteSize), f, t);
             offset += (ulong)t.ByteSize;
         }
         List<GpuLoraPart>? lora = null;

@@ -239,7 +239,7 @@ internal sealed class DmlOperator : IDisposable
         {
             throw new ArgumentException($"DML binding {r}: offset must be 16-byte aligned");
         }
-        if (r.Buffer.Kind is not (GpuBufferKind.Device or GpuBufferKind.HostVisible))
+        if (!WeightBuffers.ShaderVisible(r.Buffer.Kind))
         {
             throw new ArgumentException($"DML binding {r} must be a UAV-capable buffer");
         }

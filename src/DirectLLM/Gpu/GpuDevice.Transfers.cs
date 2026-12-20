@@ -67,7 +67,9 @@ internal sealed unsafe partial class GpuDevice
     }
 
     /// <summary>Copy host data into a buffer. CPU-visible buffers are written in
-    /// place (the caller must make sure the GPU is not reading them). Device
+    /// place (the caller must make sure the GPU is not reading them, unless the buffer has
+    /// <see cref="GpuBuffer.OrderedWrites"/>: then the open list must not use it, and the write waits for the
+    /// submitted work that does). Device
     /// buffers go through double-buffered staging chunks on transfer lists
     /// executed now, ordered after all submitted work and before the open list;
     /// the open list itself is never submitted. Returns the fence of the last
@@ -80,8 +82,13 @@ internal sealed unsafe partial class GpuDevice
         {
             throw new ObjectDisposedException(destination.Name);
         }
-        if (destination.Kind is GpuBufferKind.HostVisible or GpuBufferKind.Upload)
+        if (destination.Kind is GpuBufferKind.HostVisible or GpuBufferKind.Upload or GpuBufferKind.HostCached)
         {
+            if (destination.OrderedWrites)
+            {
+                UploadCancellation.ThrowIfCancellationRequested();
+                WaitForWrite(destination, "upload");
+            }
             data.CopyTo(destination.AsSpan(destinationOffset, data.Length));
             return _lastSubmitted;
         }
@@ -105,6 +112,17 @@ internal sealed unsafe partial class GpuDevice
         }
         destination.LastUseFence = Math.Max(destination.LastUseFence, fence);
         return fence;
+    }
+
+    /// <summary>Before the CPU writes <paramref name="buffer"/> in place: throws if the open list uses it (as an upload
+    /// into device memory does), then waits for the submitted work that does.</summary>
+    internal void WaitForWrite(GpuBuffer buffer, string what)
+    {
+        CheckNotInOpenList(buffer, what);
+        if (!IsComplete(buffer.LastUseFence))
+        {
+            Wait(buffer.LastUseFence);
+        }
     }
 
     public ulong Upload<T>(GpuBuffer destination, ReadOnlySpan<T> data, ulong destinationOffset = 0)
@@ -143,8 +161,8 @@ internal sealed unsafe partial class GpuDevice
         }
         CheckNotInOpenList(source, "readback");
         // HostVisible memory is write-combined (uncached): CPU reads of it are very slow, so it goes through a
-        // readback copy like device memory.
-        if (source.Kind is GpuBufferKind.Readback or GpuBufferKind.Upload)
+        // readback copy like device memory. HostCached memory is cached and coherent: read in place.
+        if (source.Kind is GpuBufferKind.Readback or GpuBufferKind.Upload or GpuBufferKind.HostCached)
         {
             Wait(source.LastUseFence);
             source.AsSpan(sourceOffset, data.Length).CopyTo(data);

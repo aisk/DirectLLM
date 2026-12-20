@@ -227,7 +227,8 @@ internal static partial class ModelBuilder
         public void CreateBackends(Options options, PlacementPlan placement, Selection.KernelTuning kernels)
         {
             TuningOptions po = options.Tuning;
-            _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog)
+            GpuBufferKind weightKind = Selection.WeightBufferSelector.KindOf(kernels.WeightBuffers, device.Caps);
+            _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog, weightKind: weightKind)
             {
                 Attention = po.Attention,
                 // Fewer layers per submission where one would read too long (a slow GPU): WorkBudgets.
@@ -266,6 +267,12 @@ internal static partial class ModelBuilder
                 : string.Join("; ", kernels.Choices.Select(c => $"{c.Selector} {c.Candidate} ({c.SourceText})"))));
             _gpu.Kernels.KvSimulation = po.KvSimulation;
             _hog = null; // owned by the backend now
+            if (_gpu.DirectWeights)
+            {
+                _gpu.WeightReader = OpenWeightReader(file, log);
+                log($"GPU: weights in {weightKind} system memory, filled in place " +
+                    (_gpu.WeightReader is { Unbuffered: true } ? "by unbuffered reads of the file" : "from the memory map"));
+            }
             if (options.Lora is { } lora)
             {
                 _gpu.Lora = new GpuLoraSet(device, lora);
@@ -282,6 +289,25 @@ internal static partial class ModelBuilder
                 log($"GPU: prefill attention: {placement.DmlAttentionText}");
             }
             _cpu = new CpuBackend(config, options.Threads, po.Cpu, po.Attention) { Lora = options.Lora };
+        }
+
+        /// <summary>A reader of the model's files for direct weight buffers (<see cref="GpuBackend.WeightReader"/>), or
+        /// null when it cannot be opened (the weights are then copied from the memory map).</summary>
+        private static Storage.ExpertFileReader? OpenWeightReader(GgufFile file, Action<string> log)
+        {
+            if (!file.HasData)
+            {
+                return null;
+            }
+            try
+            {
+                return new Storage.ExpertFileReader(file.Shards.Select(s => s.Path).ToArray(), log: log);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                log($"GPU: cannot open the model file for unbuffered weight reads ({e.Message}); copying from the memory map");
+                return null;
+            }
         }
 
         /// <summary>A MoE model's host expert arena (when the plan reads the experts through one) and its GPU MoE
@@ -361,6 +387,7 @@ internal static partial class ModelBuilder
             GpuBackend gpu = Gpu;
             options.Progress?.Report(LoadStage.Uploading, LoadReporter.LayersEnd, "Uploading the weights");
             device.Flush("load");
+            gpu.CloseWeightReader();
             (ulong usage, ulong budget, _) = device.VideoMemory();
             var policy = new MemoryPolicy
             {

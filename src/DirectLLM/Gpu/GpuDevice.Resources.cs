@@ -61,6 +61,10 @@ internal sealed unsafe partial class GpuDevice
                 ResourceStates.GenericRead),
             GpuBufferKind.Readback => (new HeapProperties(HeapType.Readback), ResourceFlags.None,
                 ResourceStates.CopyDest),
+            GpuBufferKind.HostCached when Caps.CacheCoherentUma => (new HeapProperties(CpuPageProperty.WriteBack,
+                MemoryPool.L0), ResourceFlags.AllowUnorderedAccess, ResourceStates.Common),
+            GpuBufferKind.HostCached => throw new NotSupportedException(
+                $"{name}: write-back GPU buffers need a cache-coherent UMA adapter; {AdapterName} is not one"),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
 
@@ -79,6 +83,20 @@ internal sealed unsafe partial class GpuDevice
         resource.Name = name;
         _allocated[kind] = AllocatedBytes(kind) + rounded;
         return new GpuBuffer(this, resource, rounded, kind, name);
+    }
+
+    /// <summary>A weight buffer of <paramref name="kind"/> (<see cref="GpuBackend.WeightKind"/>): device memory filled
+    /// through staging copies, or a CPU-visible buffer filled in place whose uploads are ordered after the GPU work that
+    /// reads it (<see cref="GpuBuffer.OrderedWrites"/>).</summary>
+    public GpuBuffer CreateWeightBuffer(ulong size, GpuBufferKind kind, string name)
+    {
+        if (!WeightBuffers.ShaderVisible(kind))
+        {
+            throw new ArgumentOutOfRangeException(nameof(kind), kind, "weights must be readable by shaders");
+        }
+        GpuBuffer b = CreateBuffer(size, kind, name);
+        b.OrderedWrites = WeightBuffers.CpuVisible(kind);
+        return b;
     }
 
     /// <summary>Bytes currently held in buffers of one kind created by this device.</summary>

@@ -5,7 +5,9 @@ namespace DirectLLM.Gpu;
 
 /// <summary>Copies experts from the mmap into VRAM through a ring of write-combined staging buffers: the CPU fills
 /// one (in parallel, which also overlaps page faults on a cold page cache) while the GPU copies the previous ones;
-/// copies are recorded into the open command list, and every few experts the list is submitted.</summary>
+/// copies are recorded into the open command list, and every few experts the list is submitted. A CPU-visible
+/// destination (a direct weight buffer, <see cref="WeightBuffers"/>) is filled in place by the same parallel memcpy,
+/// without a staging buffer or a GPU copy, once the GPU no longer uses it.</summary>
 internal sealed unsafe class ExpertUploader : IDisposable
 {
     private readonly GpuBackend _b;
@@ -193,7 +195,9 @@ internal sealed unsafe class ExpertUploader : IDisposable
     }
 
     /// <summary>Records the copies of <paramref name="count"/> experts (at most <see cref="MaxBatch"/>), each into its
-    /// destination: one parallel memcpy fills their staging buffers, so every worker has pieces to copy.</summary>
+    /// destination: one parallel memcpy fills their staging buffers, so every worker has pieces to copy. When every
+    /// destination is CPU-visible the memcpy writes them in place (after the work that uses them, submitting the open
+    /// list if it does) and nothing is recorded.</summary>
     public void Upload(GpuBufferRange[] destinations, ExpertWeights[] weights, int count)
     {
         _b.Device.UploadCancellation.ThrowIfCancellationRequested();
@@ -214,7 +218,30 @@ internal sealed unsafe class ExpertUploader : IDisposable
         var dst = new nint[count];
         var src = new (nint Gate, nint Up, nint Down, long G, long U, long Total)[count];
         var firstPiece = new int[count + 1];
+        bool direct = true;
         for (int i = 0; i < count; i++)
+        {
+            direct &= WeightBuffers.CpuVisible(destinations[i].Buffer.Kind);
+        }
+        for (int i = 0; i < count && direct; i++)
+        {
+            GpuBuffer target = destinations[i].Buffer;
+            if ((ulong)weights[i].Bytes > destinations[i].Length)
+            {
+                throw new ArgumentException($"{weights[i].Gate.Name}: an expert of {weights[i].Bytes} bytes does not fit {destinations[i]}");
+            }
+            if (target.Epoch == device.OpenEpoch)
+            {
+                _b.Submit("expert upload");
+                _sinceSubmit = 0;
+            }
+            device.WaitForWrite(target, "expert upload");
+            ExpertWeights w = weights[i];
+            dst[i] = (nint)(target.MappedPointer + destinations[i].Offset);
+            src[i] = ((nint)w.Gate.Data, (nint)w.Up.Data, (nint)w.Down.Data, w.Gate.ByteSize, w.Up.ByteSize, w.Bytes);
+            firstPiece[i + 1] = firstPiece[i] + (int)((w.Bytes + piece - 1) / piece);
+        }
+        for (int i = 0; i < count && !direct; i++)
         {
             GpuBuffer staging = _ring[_next];
             _next = (_next + 1) % _ring.Length;
@@ -271,6 +298,10 @@ internal sealed unsafe class ExpertUploader : IDisposable
             }
         });
         CpuProfiler.Stop("moe.upload-memcpy", tc);
+        if (direct)
+        {
+            return;
+        }
         for (int i = 0; i < count; i++)
         {
             ulong bytes = (ulong)weights[i].Bytes;

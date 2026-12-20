@@ -82,6 +82,9 @@ internal sealed record KernelTuning
     public WaveReduction? WaveReduction =>
         Candidate(WaveReductionSelector.SelectorId) is { } c ? WaveReductionSelector.ToReduction(c) : null;
 
+    /// <summary>The weight buffers' candidate (<see cref="WeightBufferSelector"/>), or null: staging.</summary>
+    public string WeightBuffers => Candidate(WeightBufferSelector.SelectorId) ?? WeightBufferSelector.Staging;
+
     /// <summary>Threads per state column of the Gated DeltaNet recurrence, or null (the kernel's default).</summary>
     public int? GdnLanes => Candidate(GdnLanesSelector.SelectorId) is { } c ? GdnLanesSelector.ToLanes(c) : null;
 

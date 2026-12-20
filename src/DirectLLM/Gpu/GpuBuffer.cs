@@ -20,6 +20,31 @@ internal enum GpuBufferKind
     /// <summary>READBACK heap: persistently mapped, copy destination only
     /// (stays in COPY_DEST; cannot be bound to a shader).</summary>
     Readback,
+
+    /// <summary>System memory, write-back (CPU-cached), GPU-visible (custom heap, L0) and UAV-capable, persistently
+    /// mapped. Only on cache-coherent UMA adapters (<see cref="DeviceCaps.CacheCoherentUma"/>), where the GPU snoops
+    /// the CPU's caches: the CPU writes and reads it at full speed. The direct weight buffers of such adapters
+    /// (<see cref="WeightBuffers"/>).</summary>
+    HostCached,
+}
+
+/// <summary>Where a load puts its weights (the weight arena, resident experts) and how they get there: the choice of
+/// the <c>weight-buffers</c> kernel-path selector (<see cref="Runtime.Selection.WeightBufferSelector"/>).</summary>
+internal static class WeightBuffers
+{
+    /// <summary>Whether a buffer of <paramref name="kind"/> has a CPU mapping (filled in place by
+    /// <see cref="GpuDevice.Upload(GpuBuffer, ReadOnlySpan{byte}, ulong)"/>, without a staging copy).</summary>
+    public static bool CpuVisible(GpuBufferKind kind) => kind != GpuBufferKind.Device;
+
+    /// <summary>Whether shaders can read and write a buffer of <paramref name="kind"/> (a UAV-capable resource).</summary>
+    public static bool ShaderVisible(GpuBufferKind kind) =>
+        kind is GpuBufferKind.Device or GpuBufferKind.HostVisible or GpuBufferKind.HostCached;
+
+    /// <summary>The kind of a direct weight buffer on a UMA adapter: write-back pages where the adapter is cache
+    /// coherent (the CPU fills it at cached speed, the GPU snoops), else write-combined ones (the CPU's writes stream
+    /// past its caches, which the GPU does not see).</summary>
+    public static GpuBufferKind DirectKind(DeviceCaps caps) =>
+        caps.CacheCoherentUma ? GpuBufferKind.HostCached : GpuBufferKind.HostVisible;
 }
 
 /// <summary>A committed D3D12 buffer with the bookkeeping the device needs:
@@ -79,6 +104,12 @@ internal sealed unsafe class GpuBuffer : IDisposable
 
     /// <summary>Fence value of the last submission that used this buffer (0 = never).</summary>
     public ulong LastUseFence { get; internal set; }
+
+    /// <summary>A CPU-visible buffer whose uploads are ordered after the GPU work that uses it, as uploads into
+    /// device memory are: <see cref="GpuDevice.Upload(GpuBuffer, ReadOnlySpan{byte}, ulong)"/> refuses it while the
+    /// open list uses it and waits for its last submission before writing. Set on direct weight buffers; staging
+    /// buffers leave the ordering to their owner.</summary>
+    public bool OrderedWrites { get; internal set; }
 
     // ---- per-open-list tracking, owned by GpuDevice (valid while Epoch == device epoch)
 
@@ -232,12 +263,19 @@ internal sealed class GpuArena : IDisposable
     private GpuBuffer? _current;
     private Cursor _cursor;
 
-    public GpuArena(GpuDevice device, string name, ulong chunkSize = DefaultChunkSize)
+    /// <param name="kind">The chunks' kind: device memory, or a direct weight buffer kind
+    /// (<see cref="GpuDevice.CreateWeightBuffer"/>).</param>
+    public GpuArena(GpuDevice device, string name, ulong chunkSize = DefaultChunkSize,
+        GpuBufferKind kind = GpuBufferKind.Device)
     {
         _device = device;
         _name = name;
         _chunkSize = chunkSize;
+        Kind = kind;
     }
+
+    /// <summary>The kind of the chunks.</summary>
+    public GpuBufferKind Kind { get; }
 
     /// <summary>Bytes the caller still expects to allocate; new chunks are sized
     /// to fit them instead of a whole <c>chunkSize</c> (no waste in the last chunk).</summary>
@@ -332,7 +370,7 @@ internal sealed class GpuArena : IDisposable
         if (dedicated)
         {
             // Oversized tensors get a dedicated buffer.
-            GpuBuffer own = _device.CreateBuffer(padded, GpuBufferKind.Device, $"{_name}:{name}");
+            GpuBuffer own = _device.CreateWeightBuffer(padded, Kind, $"{_name}:{name}");
             _chunks.Add(own);
             range = own.Slice(0, padded);
         }
@@ -340,7 +378,7 @@ internal sealed class GpuArena : IDisposable
         {
             if (created > 0)
             {
-                _current = _device.CreateBuffer(created, GpuBufferKind.Device, $"{_name}#{_chunks.Count}");
+                _current = _device.CreateWeightBuffer(created, Kind, $"{_name}#{_chunks.Count}");
                 _chunks.Add(_current);
             }
             range = _current!.Slice(offset, padded);
