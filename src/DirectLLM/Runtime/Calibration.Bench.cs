@@ -609,51 +609,75 @@ internal static unsafe partial class HardwareCalibration
         return (layer - wBytes / vramBandwidth) / perLayer;
     }
 
-    /// <summary>How far single-dispatch timestamp regions are off on this driver (docs/decisions.md, "Timing"): 32
-    /// matvecs over 64 MiB of Q4_K in one region give the time of one; then each of 32 runs in a region of its own, and
-    /// the median relative deviation of those from it is the result (the smaller of two rounds). NaN when the
-    /// regions read nothing.</summary>
+    /// <summary>How far single-dispatch timestamp regions are off on this driver (docs/decisions.md, "Timing"): Q4_K
+    /// matvecs over 64 MiB and over 16 MiB, 16 of each size in one region each, give the time of one of either; then
+    /// 32 alternate between the sizes, each in a region of its own, and the median relative deviation of those from
+    /// their size's time is the result (the smaller of two rounds). Alternating sizes make a region that reads the
+    /// neighbouring dispatch (one dispatch off) show as a 4x error. NaN when the regions read nothing.</summary>
     private static double MeasureTimestampError(GpuDevice device, GpuKernels kernels)
     {
-        const int dim = 4096, count = 32;
-        int rows = (int)((64L << 20) / GgmlTypeInfo.RowSize(GgmlType.Q4_K, dim));
-        ulong wBytes = GpuKernels.WeightBytes(GgmlType.Q4_K, dim, rows);
+        const int dim = 4096, perSize = 16, singles = 32;
+        long rowBytes = GgmlTypeInfo.RowSize(GgmlType.Q4_K, dim);
+        int[] rows = [(int)((64L << 20) / rowBytes), (int)((16L << 20) / rowBytes)];
         var rng = new Random(9);
-        using GpuBuffer w = RandomDeviceBuffer(device, wBytes + GpuKernels.WeightTailPadding, rng, "calib-ts-w");
-        using GpuBuffer x = device.CreateBuffer(dim * 4, GpuBufferKind.Device, "calib-ts-x");
-        using GpuBuffer y = device.CreateBuffer((ulong)rows * 4, GpuBufferKind.Device, "calib-ts-y");
-        device.Upload(x, Enumerable.Range(0, dim).Select(i => (float)Math.Sin(i)).ToArray().AsSpan());
-        kernels.MatVec(GgmlType.Q4_K, w, dim, rows, x, y); // pipeline and first touch outside the regions
-        device.ExecuteAndWait("calibration timestamps");
-        double best = double.NaN;
-        for (int round = 0; round < 2; round++)
+        GpuBuffer[] w = rows.Select(r => RandomDeviceBuffer(device,
+            GpuKernels.WeightBytes(GgmlType.Q4_K, dim, r) + GpuKernels.WeightTailPadding, rng, "calib-ts-w")).ToArray();
+        try
         {
-            using (device.Time("ts-all"))
+            using GpuBuffer x = device.CreateBuffer(dim * 4, GpuBufferKind.Device, "calib-ts-x");
+            using GpuBuffer y = device.CreateBuffer((ulong)rows[0] * 4, GpuBufferKind.Device, "calib-ts-y");
+            device.Upload(x, Enumerable.Range(0, dim).Select(i => (float)Math.Sin(i)).ToArray().AsSpan());
+            void Run(int size) => kernels.MatVec(GgmlType.Q4_K, w[size], dim, rows[size], x, y);
+            Run(0); // pipeline and first touch outside the regions
+            Run(1);
+            device.ExecuteAndWait("calibration timestamps");
+            double best = double.NaN;
+            for (int round = 0; round < 2; round++)
             {
-                for (int i = 0; i < count; i++)
+                var per = new double[2];
+                for (int size = 0; size < 2; size++)
                 {
-                    kernels.MatVec(GgmlType.Q4_K, w, dim, rows, x, y);
+                    using (device.Time("ts-all"))
+                    {
+                        for (int i = 0; i < perSize; i++)
+                        {
+                            Run(size);
+                        }
+                    }
+                    per[size] = device.ExecuteAndWait("calibration timestamps")
+                        .FirstOrDefault(t => t.Name == "ts-all").Milliseconds / perSize;
                 }
-            }
-            double all = device.ExecuteAndWait("calibration timestamps")
-                .FirstOrDefault(t => t.Name == "ts-all").Milliseconds;
-            for (int i = 0; i < count; i++)
-            {
-                using (device.Time("ts-one"))
+                for (int i = 0; i < singles; i++)
                 {
-                    kernels.MatVec(GgmlType.Q4_K, w, dim, rows, x, y);
+                    using (device.Time(i % 2 == 0 ? "ts-0" : "ts-1"))
+                    {
+                        Run(i % 2);
+                    }
                 }
+                IReadOnlyList<GpuTiming> t1 = device.ExecuteAndWait("calibration timestamps");
+                if (!(per[0] > 0) || !(per[1] > 0))
+                {
+                    continue;
+                }
+                double[] errors = t1.Where(t => t.Name is "ts-0" or "ts-1")
+                    .Select(t => Math.Abs(t.Milliseconds - per[t.Name == "ts-0" ? 0 : 1]) / per[t.Name == "ts-0" ? 0 : 1])
+                    .Order().ToArray();
+                if (errors.Length == 0)
+                {
+                    continue;
+                }
+                double error = errors[errors.Length / 2];
+                best = double.IsNaN(best) ? error : Math.Min(best, error);
             }
-            double[] ones = device.ExecuteAndWait("calibration timestamps").Where(t => t.Name == "ts-one")
-                .Select(t => t.Milliseconds).ToArray();
-            if (!(all > 0) || ones.Length == 0)
-            {
-                continue;
-            }
-            double per = all / count;
-            double error = ones.Select(t => Math.Abs(t - per) / per).Order().ElementAt(ones.Length / 2);
-            best = double.IsNaN(best) ? error : Math.Min(best, error);
+            return best;
         }
-        return best;
+        finally
+        {
+            foreach (GpuBuffer b in w)
+            {
+                b.Dispose();
+            }
+            device.Flush("calibration");
+        }
     }
 }

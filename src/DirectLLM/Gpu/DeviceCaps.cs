@@ -107,9 +107,12 @@ internal sealed record DeviceCaps
     /// verified), 128 on NVIDIA (an SM of Maxwell, Pascal and Ampere onwards; the driver reports the CUDA cores, 2560
     /// on a GTX 1080 = 20 SMs x 128; Turing's SMs have 64, so a Turing card without a table row reads half its SMs)
     /// and 128 on Intel Xe (an Xe core: 16 vector engines x 8 lanes, or 8 x 16 on Xe2; unverified); other vendors
-    /// divide by the widest wave.</summary>
+    /// divide by the widest wave.
+    /// Intel parts have at most 32 Xe cores (Arc A770), so an Intel count above 64 means the lanes are counted another
+    /// way and is not used.</summary>
     public int? DerivedComputeUnits =>
-        LanesPerUnit is > 0 and var lanes && TotalLaneCount / lanes is var units and >= 2 and <= 512 ? units : null;
+        LanesPerUnit is > 0 and var lanes && TotalLaneCount / lanes is var units and >= 2 and <= 512 &&
+        (VendorId != Intel || units <= 64) ? units : null;
 
     /// <summary>Lanes of one compute unit for <see cref="DerivedComputeUnits"/>; 0 when not known.</summary>
     private int LanesPerUnit => VendorId switch

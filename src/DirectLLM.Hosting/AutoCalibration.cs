@@ -94,7 +94,7 @@ public static class AutoCalibration
         log($"Checking kernel paths on {device.AdapterName} ({why}; cached, `dllm calibrate --full` measures all)");
         try
         {
-            KernelCalibration.Run(new CalibrationContext(device, cancellation), device.Caps, key, new KernelCalibration.Request
+            KernelCalibration.Run(new CalibrationContext(device, cancellation) { ComputeUnits = options.Tuning.GpuComputeUnits }, device.Caps, key, new KernelCalibration.Request
             {
                 Mode = mode,
                 BudgetSeconds = options.Tuning.CalibrationBudget,

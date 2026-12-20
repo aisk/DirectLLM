@@ -108,6 +108,7 @@ public class WaveVariantTests
         Assert.Null(Caps(DeviceCaps.Nvidia, 32, 32, total: 32).DerivedComputeUnits); // no whole unit: not plausible
         Assert.Equal(20, Caps(DeviceCaps.Nvidia, 32, 32, total: 2560).DerivedComputeUnits); // GTX 1080: 20 SMs
         Assert.Equal(32, Caps(DeviceCaps.Intel, 8, 32, total: 4096).DerivedComputeUnits); // Arc A770: 32 Xe cores
+        Assert.Null(Caps(DeviceCaps.Intel, 8, 32, total: 16384).DerivedComputeUnits); // 128 "cores": counted otherwise
         Assert.Equal(16, Caps(DeviceCaps.Microsoft, 4, 4, total: 64, software: true).DerivedComputeUnits);
         Assert.Equal("6.8", DeviceCaps.ShaderModelText(ShaderModel.Model6_8));
         Assert.Contains("lanes 32..64", rx6800.Describe());

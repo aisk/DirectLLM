@@ -27,6 +27,10 @@ internal sealed class CalibrationContext(GpuDevice? device, CancellationToken ca
     public GpuDevice? DeviceOrNull => device;
 
     public CancellationToken Cancellation { get; } = cancellation;
+
+    /// <summary>The compute units the GEMM tiles assume when the debug key gpu-compute-units sets them (so a
+    /// measurement times the tiles a load runs); null: the adapter's (<see cref="AdapterDefaults.ComputeUnitsOf"/>).</summary>
+    public int? ComputeUnits { get; init; }
 }
 
 /// <summary>A named hardware-dependent decision between kernel variants or paths (docs/design.md, "Kernel paths"): a

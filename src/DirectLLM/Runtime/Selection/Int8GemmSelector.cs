@@ -41,6 +41,9 @@ internal sealed class Int8GemmSelector : IKernelSelector
     private static readonly (int NIn, int NOut, int Input)[] Layer =
         [(4096, 4096, 0), (4096, 1024, 0), (4096, 1024, 0), (4096, 4096, 1), (4096, 12288, 2), (4096, 12288, 2), (12288, 4096, 3)];
 
+    /// <summary>Distinct inputs of <see cref="Layer"/>.</summary>
+    private const int Inputs = 4;
+
     /// <summary>Split-K scratch of the check and the workload.</summary>
     private const ulong ScratchBytes = 32UL << 20;
 
@@ -93,7 +96,10 @@ internal sealed class Int8GemmSelector : IKernelSelector
     /// treats the packed dot as accelerated on every AMD, NVIDIA (Turing onwards) and Intel Xe part it knows.</summary>
     public string Prior(DeviceCaps caps) => Default(caps);
 
-    private static int ComputeUnits(DeviceCaps caps) => AdapterDefaults.ComputeUnitsOf(caps.AdapterName, null, caps).Units;
+    /// <summary>The compute units of the device of <paramref name="caps"/>, looked up as <see cref="GpuDevice.Defaults"/>
+    /// does (name, vendor:device id, lane counts).</summary>
+    internal static int ComputeUnits(DeviceCaps caps) => AdapterDefaults.ComputeUnitsOf(caps.AdapterName,
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{caps.VendorId:x4}:{caps.DeviceId:x4}"), caps).Units;
 
     public IEnumerable<KernelSpec> Kernels(DeviceCaps caps, string candidate)
     {
@@ -110,11 +116,12 @@ internal sealed class Int8GemmSelector : IKernelSelector
 
     /// <summary>Kernels set to the candidate's path for this class (the other classes keep the int8 default, which no
     /// workload here touches).</summary>
-    private static GpuKernels KernelsFor(GpuDevice device, string candidate, GpuBuffer scratch, GpuBuffer quant)
+    private static GpuKernels KernelsFor(CalibrationContext context, string candidate, GpuBuffer scratch, GpuBuffer quant)
     {
+        GpuDevice device = context.Device;
         var k = new GpuKernels(device)
         {
-            ComputeUnits = device.Defaults.ComputeUnits,
+            ComputeUnits = context.ComputeUnits ?? ComputeUnits(device.Caps),
             GemmScratch = scratch,
             QuantScratch = quant,
         };
@@ -128,7 +135,7 @@ internal sealed class Int8GemmSelector : IKernelSelector
         using GpuBuffer scratch = d.CreateBuffer(ScratchBytes, GpuBufferKind.Device, "calib-gemm-scratch");
         using GpuBuffer quant = d.CreateBuffer(GpuKernels.QuantizedActivationBytes(CheckRows, CheckIn), GpuBufferKind.Device,
             "calib-gemm-q8");
-        GpuKernels k = KernelsFor(d, candidate, scratch, quant);
+        GpuKernels k = KernelsFor(context, candidate, scratch, quant);
         var result = new CheckResult(true, 0, null);
         var rng = new Random(41 + (int)Class);
         try
@@ -168,7 +175,7 @@ internal sealed class Int8GemmSelector : IKernelSelector
             GpuBuffer scratch = Add(d.CreateBuffer(ScratchBytes, GpuBufferKind.Device, "calib-gemm-scratch"));
             GpuBuffer quant = Add(d.CreateBuffer(GpuKernels.QuantizedActivationBytes(Tokens, 12288), GpuBufferKind.Device,
                 "calib-gemm-q8"));
-            GpuKernels k = KernelsFor(d, candidate, scratch, quant);
+            GpuKernels k = KernelsFor(context, candidate, scratch, quant);
             var rng = new Random(43);
             GpuBuffer[] w = Layer.Select(s => Add(Buffer<byte>(d, PatternWeights(type, s.NIn, s.NOut, rng), "calib-gemm-w"))).ToArray();
             GpuBuffer[] x = Enumerable.Range(0, 4).Select(i =>
@@ -177,15 +184,29 @@ internal sealed class Int8GemmSelector : IKernelSelector
                 return Add(Buffer<float>(d, Floats(Tokens * nIn, rng), "calib-gemm-x"));
             }).ToArray();
             GpuBuffer y = Add(d.CreateBuffer((ulong)Tokens * 12288 * 4, GpuBufferKind.Device, "calib-gemm-y"));
+            // One unit and one submission per input (q/k/v, o, gate/up, down): GEMMs over one input keep sharing its
+            // quantized copy, and no submission holds the whole layer (about 99 GFLOP, seconds on a slow integrated
+            // GPU, near Windows' 2 s TDR).
             double flops = Layer.Sum(s => 2.0 * s.NIn * s.NOut * Tokens);
-            return AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(d, $"calibration {Id}", () =>
+            double firstShare = Layer.Where(s => s.Input == 0).Sum(s => 2.0 * s.NIn * s.NOut * Tokens) / flops;
+            return AdaptiveTiming.SecondsPerPass((first, count) =>
+            {
+                double seconds = 0;
+                for (int input = first; input < first + count; input++)
                 {
-                    for (int i = first; i < first + count; i++)
+                    seconds += AdaptiveTiming.GpuSeconds(d, $"calibration {Id}", () =>
                     {
-                        (int nIn, int nOut, int input) = Layer[i];
-                        k.Gemm(type, w[i], nIn, nOut, x[input], Tokens, y);
-                    }
-                }), Layer.Length, 2.0 * Layer[0].NIn * Layer[0].NOut * Tokens / flops, 5, AdaptiveTiming.Statistic.Median);
+                        for (int i = 0; i < Layer.Length; i++)
+                        {
+                            if (Layer[i].Input == input)
+                            {
+                                k.Gemm(type, w[i], Layer[i].NIn, Layer[i].NOut, x[input], Tokens, y);
+                            }
+                        }
+                    });
+                }
+                return seconds;
+            }, Inputs, firstShare, 5, AdaptiveTiming.Statistic.Median);
         }
         finally
         {

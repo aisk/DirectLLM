@@ -52,7 +52,7 @@ internal static class CalibrateCommand
                 output.WriteLine($"Kernel paths on {device.AdapterName} ({device.Caps.Describe()})");
                 try
                 {
-                    kernels = KernelCalibration.Run(new CalibrationContext(device), device.Caps, key,
+                    kernels = KernelCalibration.Run(new CalibrationContext(device) { ComputeUnits = tuning.GpuComputeUnits }, device.Caps, key,
                         new KernelCalibration.Request
                         {
                             Mode = r.GetValue(full) ? CalibrationMode.Full : CalibrationMode.Auto,

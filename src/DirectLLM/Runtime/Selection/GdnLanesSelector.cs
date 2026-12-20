@@ -11,7 +11,8 @@ namespace DirectLLM.Runtime.Selection;
 ///
 /// Check: 5 tokens, 2 key heads, 4 value heads of 128 from a random state, against the delta rule in fp64. Workload:
 /// one Qwen3.5-35B-A3B linear-attention layer (16 key heads, 32 value heads of 128) over a 256-token batch and over
-/// 8 single decode tokens.</summary>
+/// 8 single decode tokens, timed apart; the result is the geometric mean of the two, so a candidate must win on both
+/// together and a gain in one cannot hide a large loss in the other.</summary>
 internal sealed class GdnLanesSelector : IKernelSelector
 {
     public const string SelectorId = "gdn-lanes";
@@ -76,20 +77,19 @@ internal sealed class GdnLanesSelector : IKernelSelector
         var rng = new Random(52);
         using var prefill = new RecurrenceCase(d, 256, 16, 32, rng);
         using var decode = new RecurrenceCase(d, 1, 16, 32, rng);
-        return AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(d, "calibration gdn-lanes", () =>
-        {
-            for (int u = first; u < first + count; u++)
+        // Prefill and decode are timed apart and weigh equally (the geometric mean of the two): a 256-token batch is
+        // about 90% of their summed time, so a sum would let a prefill gain hide a decode loss.
+        double p = AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.GpuSeconds(d, "calibration gdn-lanes prefill",
+            () => prefill.Run(k)), 1, 1, 7, AdaptiveTiming.Statistic.Median);
+        double t = AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(d, "calibration gdn-lanes decode",
+            () =>
             {
-                if (u == 0)
-                {
-                    prefill.Run(k);
-                }
-                else
+                for (int u = first; u < first + count; u++)
                 {
                     decode.Run(k);
                 }
-            }
-        }), 9, 0.5, 7, AdaptiveTiming.Statistic.Median);
+            }), 8, 1.0 / 8, 7, AdaptiveTiming.Statistic.Median);
+        return double.IsFinite(p) && double.IsFinite(t) ? Math.Sqrt(p * t) : double.NaN;
     }
 
     /// <summary>The delta rule of n tokens over hv value heads (hk key heads) of <see cref="HeadDim"/>.</summary>

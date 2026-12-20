@@ -64,13 +64,14 @@ internal sealed class ResidencyProbe : IDisposable
             var bytes = new ulong[ranges.Count];
             for (int i = 0; i < ranges.Count; i++)
             {
-                (GpuBufferRange a, GpuBufferRange b) = Windows(ranges[i], round);
-                uint count = (uint)(a.Length / 16);
-                bytes[i] = 2 * a.Length * (ulong)_dispatches;
                 using (_device.Time(names[i]))
                 {
+                    // Each repeat reads other windows, so a last-level cache cannot serve it from the previous one.
                     for (int r = 0; r < _dispatches; r++)
                     {
+                        (GpuBufferRange a, GpuBufferRange b) = Windows(ranges[i], round * _dispatches + r);
+                        uint count = (uint)(a.Length / 16);
+                        bytes[i] += 2 * a.Length;
                         _device.Dispatch(kernel, Math.Min(Threads / 256, (count + 255) / 256), 1, 1, [count, Threads],
                             [a, b], [_result]);
                     }
