@@ -132,6 +132,25 @@ public class SuperBatchTests(ITestOutputHelper output)
         Assert.Equal([Batch, 6 * Batch, 7 * Batch, 8 * Batch], st.CheckpointPositions);
     }
 
+    /// <summary>The plan reserves the other sub-batches' hidden states when super-batches are asked for: N, or auto on
+    /// a MoE model (one batch of the hidden state per sub-batch after the first).</summary>
+    [Fact]
+    public void ThePlanReservesTheSubBatchesHiddenStates()
+    {
+        ModelConfig Config(string path)
+        {
+            using Gguf.GgufFile f = Gguf.GgufFile.Open(path);
+            return ModelArchitectures.Resolve(f).Config;
+        }
+        ModelConfig moe = Config(SyntheticModels.Qwen3Moe), dense = Config(SyntheticModels.Qwen3);
+        ulong batch = 512UL * (ulong)moe.HiddenWidth * 4;
+        Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 0, 512));
+        Assert.Equal(7 * batch, PlacementSolver.SuperBatchBytes(moe, null, 512));
+        Assert.Equal(3 * batch, PlacementSolver.SuperBatchBytes(moe, 2048, 512));
+        Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 1000, 512));
+        Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(dense, null, 512));
+    }
+
     /// <summary>The checkpoint ring evicts the oldest position except the one to keep.</summary>
     [Fact]
     public void TheRingKeepsTheProtectedCheckpoint()

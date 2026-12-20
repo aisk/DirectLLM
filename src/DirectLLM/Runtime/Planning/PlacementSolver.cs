@@ -33,6 +33,17 @@ internal static partial class PlacementSolver
         ScratchBuffer.TotalBytes(GpuBackend.CoreScratch(c).Concat(ModelArchitectures.Of(c).GpuScratch(c)), maxBatch,
             contextSize) + MiscVramBytes;
 
+    /// <summary>The VRAM of a super-batch's other sub-batches' hidden states (<see cref="Model.Transformer.SuperBatchTokens"/>,
+    /// <see cref="Gpu.GpuBackend.ReserveHiddenSlots"/>): one batch of the widest hidden state per sub-batch after the
+    /// first. Reserved like scratch whenever the build asks for super-batches (N, or auto on a MoE model), whatever
+    /// expert mode the plan ends up with.</summary>
+    public static ulong SuperBatchBytes(ModelConfig c, int? tokens, int maxBatch)
+    {
+        int t = tokens ?? (c.IsMoe ? TuningOptions.AutoSuperBatchTokens : 0);
+        int slots = maxBatch > 0 && t >= 2 * maxBatch ? t / maxBatch - 1 : 0;
+        return (ulong)slots * (ulong)maxBatch * (ulong)c.HiddenWidth * 4;
+    }
+
     /// <summary>The mmap source is chosen while the host experts and the other host-read weights take at most this
     /// share of the free RAM; above it the arena (a fixed budget, no page-cache thrashing) is used.</summary>
     public const double MmapComfortFraction = 0.75;

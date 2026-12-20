@@ -35,7 +35,8 @@ internal static partial class PlacementSolver
         public ModelConfig C => Inv.Config;
         public int Layers => C.LayerCount;
         public int MaxBatch { get; } = Math.Max(1, o.MaxBatch);
-        public ulong Scratch { get; } = ScratchBytes(inv.Config, Math.Max(1, o.MaxBatch), o.ContextSize);
+        public ulong Scratch { get; } = ScratchBytes(inv.Config, Math.Max(1, o.MaxBatch), o.ContextSize) +
+                                        SuperBatchBytes(inv.Config, o.Tuning.SuperBatchTokens, Math.Max(1, o.MaxBatch));
         public ulong HeadBuffers { get; } = inv.HeadBufferBytes(Math.Max(1, o.MaxBatch));
         /// <summary>What the GPU's buffers may take: the usable VRAM, and on a UMA adapter at most the RAM pool
         /// (<see cref="UmaPool"/>), which the host side then sees reduced by what the GPU holds (<see cref="HostView"/>).</summary>
