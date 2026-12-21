@@ -588,6 +588,19 @@ At 127K (one ctxbench segment of 130,048 tokens, Qwen4-35B-A3B, `--speculative o
 
 **Decode at 16K was not measurable on the shared card.** With 4.4 GiB held by another program, every load of the 35B models, master and new alike, at every batch, had one or two expert-cache pages placed in system memory; the memory governor dropped them and grew them back at times that vary from run to run, and ctxbench's decode hit rate at 16K came out at either about 74% or about 90% (Qwen3.5-35B-A3B at 1024: 35 and 38 tok/s at 74%; at 512 and 4096: 50 and 52 tok/s at 90%). The decode columns above are the bench prompt's, where the ranges were tight.
 
+**Evidence: the 3% on a clean card (2026-12-22).** With today's defaults (super-batches, the copy queue and route-ahead), the planner's batch against forced ones (`--debug prefill-batch=N`): ctxbench `--text docs --speculative off --decode 64 --points 2K,8K,16K,32K,64K`, context 65968, a warm-up run, then the three arms alternated three times; segment prefill and decode at each point, tok/s, the range of the three runs.
+
+| Model | Batch (slots) | 0 → 2K | 2K → 8K | 8K → 16K | 16K → 32K | 32K → 64K | Decode at 2K / 8K / 16K / 32K / 64K (median) |
+|---|---|---|---|---|---|---|---|
+| Qwen4-35B-A3B | 1024, the rule's (3282) | 774-780 | 1389-1395 | 1478-1481 | 1443-1445 | 1379-1381 | 38.9 / 43.7 / 40.4 / 40.8 / 38.4 |
+| | 2048 (3114) | 702-713 | 1351-1354 | 1563-1569 | 1529-1534 | 1447-1454 | 38.7 / 42.0 / 38.8 / 37.3 / 37.5 |
+| | 4096, batch-major (2806) | 696-714 | 1231-1233 | 1369-1373 | 1361-1364 | 1256-1293 | 37.9 / 40.7 / 38.0 / 37.4 / 37.1 |
+| Qwen3.5-35B-A3B | 1024 (5857) | 801-805 | 1478-1479 | 1177-1179 | 820-821 | 509 | 50.2 / 58.2 / 52.2 / 45.8 / 44.1 |
+| | 2048, the rule's (5711) | 695-768 | 1523-1526 | 1262-1264 | 863-864 | 524 | 49.1 / 56.8 / 51.7 / 45.4 / 43.9 |
+| | 4096, batch-major (5411) | 762-767 | 1472-1473 | 1245-1249 | 857 | 519 | 47.2 / 54.3 / 49.6 / 43.5 / 42.8 |
+
+The threshold stays at 3%. Qwen4-35B-A3B at 2048 prefills 5-6% faster from 8K on (3% slower below it) but decodes 4% slower on average over the five points (8.6% at 32K), where its estimate says 2.5% (38.5 against 39.5 tok/s) and the rule's reference against the best batch 3.75%: the scratch costs decode more than the estimate, as it did on the shared card (Qwen3.5-35B-A3B at 4096, estimate -7%, measured -10%), so a looser threshold would trade a few percent of long-prompt prefill for decode on every turn. Its 20K-token reference turn would be 0.4 s shorter at 2048 (0.7 s of prefill saved, 0.3 s of decode lost), and every later turn of the conversation pays the slower decode. At its default context of 131072 with the MTP head (`--speculative auto`), 2048 would also move the head to the CPU, which the rule excludes anyway. On Qwen3.5-35B-A3B the rule's 2048 is the right choice: 3-7% more prefill than 1024 past the first segment for 1-2% of decode, while 4096 loses on both. A batch-major 4096 loses to the super-batches of 2048 on both models, since its single sub-batch has no route-ahead to hide the uploads behind (the estimate now knows this, [Prefill estimate](#prefill-estimate)).
+
 **What would change it.** A clean card (more slots, so a larger batch costs a smaller share and the rule takes larger batches), layer-major super-batches that keep the scratch at 512 (the next step for MoE prefill), or a decode measurement that shows the 3% costing more. Super-batches came the same day ([Super-batches on by default](#super-batches-on-by-default)); they run over the batch this rule chooses, which was left as it is.
 
 ## Super-batches on by default
