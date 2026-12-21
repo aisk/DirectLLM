@@ -20,8 +20,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The helpers both test projects use (model paths, slow and GPU gates). -->
-    <Compile Include="..\DirectLLM.Tests\TestSupport\TestModels.cs;..\DirectLLM.Tests\TestSupport\Slow.cs;..\DirectLLM.Tests\TestSupport\GpuGate.cs;..\DirectLLM.Tests\TestSupport\TestEnvironment.cs;..\DirectLLM.Tests\TestSupport\JsonSchemaCheck.cs;..\DirectLLM.Tests\TestSupport\IsolatedCaches.cs;..\DirectLLM.Tests\TestSupport\TempDir.cs" LinkBase="TestSupport" />
+    <!-- The helpers both test projects use (model paths, slow and GPU gates, the GGUF writer of the tiny model). -->
+    <Compile Include="..\DirectLLM.Tests\TestSupport\TestModels.cs;..\DirectLLM.Tests\TestSupport\Slow.cs;..\DirectLLM.Tests\TestSupport\GpuGate.cs;..\DirectLLM.Tests\TestSupport\TestEnvironment.cs;..\DirectLLM.Tests\TestSupport\JsonSchemaCheck.cs;..\DirectLLM.Tests\TestSupport\IsolatedCaches.cs;..\DirectLLM.Tests\TestSupport\TempDir.cs;..\DirectLLM.Tests\TestSupport\GgufBuilder.cs;..\DirectLLM.Tests\TestSupport\GgufSplitter.cs" LinkBase="TestSupport" />
   </ItemGroup>
 
   <ItemGroup>

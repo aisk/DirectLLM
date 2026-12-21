@@ -1,4 +1,3 @@
-using System.Text;
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
 
@@ -91,164 +90,44 @@ internal static class TinyModel
         int vocab = tokens.Count;
         int imEnd = tokens.IndexOf("<|im_end|>"), endOfText = tokens.IndexOf("<|endoftext|>");
 
-        var w = new GgufWriter();
-        w.String("general.architecture", "qwen3");
-        w.String("general.name", name);
-        w.UInt32("qwen3.block_count", 1);
-        w.UInt32("qwen3.context_length", (uint)contextLength);
-        w.UInt32("qwen3.embedding_length", Embd);
-        w.UInt32("qwen3.feed_forward_length", Ff);
-        w.UInt32("qwen3.attention.head_count", Heads);
-        w.UInt32("qwen3.attention.head_count_kv", Heads);
-        w.UInt32("qwen3.attention.key_length", HeadDim);
-        w.UInt32("qwen3.attention.value_length", HeadDim);
-        w.Float32("qwen3.attention.layer_norm_rms_epsilon", 1e-6f);
-        w.Float32("qwen3.rope.freq_base", 1000000f);
-        w.String("tokenizer.ggml.model", "gpt2");
-        w.String("tokenizer.ggml.pre", "qwen2");
-        w.Strings("tokenizer.ggml.tokens", tokens);
-        w.Int32s("tokenizer.ggml.token_type", types);
-        w.Strings("tokenizer.ggml.merges", []);
-        w.UInt32("tokenizer.ggml.eos_token_id", (uint)imEnd);
-        w.UInt32("tokenizer.ggml.padding_token_id", (uint)endOfText);
-        w.Bool("tokenizer.ggml.add_bos_token", false);
-        w.String("tokenizer.chat_template", template);
+        var w = new GgufBuilder("qwen3", name);
+        w.Add("qwen3.block_count", 1);
+        w.Add("qwen3.context_length", contextLength);
+        w.Add("qwen3.embedding_length", Embd);
+        w.Add("qwen3.feed_forward_length", Ff);
+        w.Add("qwen3.attention.head_count", Heads);
+        w.Add("qwen3.attention.head_count_kv", Heads);
+        w.Add("qwen3.attention.key_length", HeadDim);
+        w.Add("qwen3.attention.value_length", HeadDim);
+        w.Add("qwen3.attention.layer_norm_rms_epsilon", 1e-6f);
+        w.Add("qwen3.rope.freq_base", 1000000f);
+        w.Add("tokenizer.ggml.model", "gpt2");
+        w.Add("tokenizer.ggml.pre", "qwen2");
+        w.Add("tokenizer.ggml.tokens", tokens.ToArray());
+        w.Add("tokenizer.ggml.token_type", types.ToArray());
+        w.Add("tokenizer.ggml.merges", Array.Empty<string>());
+        w.Add("tokenizer.ggml.eos_token_id", imEnd);
+        w.Add("tokenizer.ggml.padding_token_id", endOfText);
+        w.Add("tokenizer.ggml.add_bos_token", false);
+        w.Add("tokenizer.chat_template", template);
 
         var rng = new Random(1);
-        float[] Random(int n) => Enumerable.Range(0, n).Select(_ => (float)(rng.NextDouble() - 0.5) * 0.2f).ToArray();
-        float[] Ones(int n) => Enumerable.Repeat(1f, n).ToArray();
-        w.Tensor("token_embd.weight", [Embd, vocab], Random(Embd * vocab));
-        w.Tensor("output_norm.weight", [Embd], Ones(Embd));
-        w.Tensor("output.weight", [Embd, vocab], Random(Embd * vocab));
-        w.Tensor("blk.0.attn_norm.weight", [Embd], Ones(Embd));
-        w.Tensor("blk.0.attn_q.weight", [Embd, Heads * HeadDim], Random(Embd * Heads * HeadDim));
-        w.Tensor("blk.0.attn_k.weight", [Embd, Heads * HeadDim], Random(Embd * Heads * HeadDim));
-        w.Tensor("blk.0.attn_v.weight", [Embd, Heads * HeadDim], Random(Embd * Heads * HeadDim));
-        w.Tensor("blk.0.attn_output.weight", [Heads * HeadDim, Embd], Random(Heads * HeadDim * Embd));
-        w.Tensor("blk.0.attn_q_norm.weight", [HeadDim], Ones(HeadDim));
-        w.Tensor("blk.0.attn_k_norm.weight", [HeadDim], Ones(HeadDim));
-        w.Tensor("blk.0.ffn_norm.weight", [Embd], Ones(Embd));
-        w.Tensor("blk.0.ffn_gate.weight", [Embd, Ff], Random(Embd * Ff));
-        w.Tensor("blk.0.ffn_up.weight", [Embd, Ff], Random(Embd * Ff));
-        w.Tensor("blk.0.ffn_down.weight", [Ff, Embd], Random(Ff * Embd));
+        void Random(string tensor, long[] dims) => w.F32(tensor, dims, _ => (float)(rng.NextDouble() - 0.5) * 0.2f);
+        void Ones(string tensor, long[] dims) => w.F32(tensor, dims, _ => 1f);
+        Random("token_embd.weight", [Embd, vocab]);
+        Ones("output_norm.weight", [Embd]);
+        Random("output.weight", [Embd, vocab]);
+        Ones("blk.0.attn_norm.weight", [Embd]);
+        Random("blk.0.attn_q.weight", [Embd, Heads * HeadDim]);
+        Random("blk.0.attn_k.weight", [Embd, Heads * HeadDim]);
+        Random("blk.0.attn_v.weight", [Embd, Heads * HeadDim]);
+        Random("blk.0.attn_output.weight", [Heads * HeadDim, Embd]);
+        Ones("blk.0.attn_q_norm.weight", [HeadDim]);
+        Ones("blk.0.attn_k_norm.weight", [HeadDim]);
+        Ones("blk.0.ffn_norm.weight", [Embd]);
+        Random("blk.0.ffn_gate.weight", [Embd, Ff]);
+        Random("blk.0.ffn_up.weight", [Embd, Ff]);
+        Random("blk.0.ffn_down.weight", [Ff, Embd]);
         return w.ToArray();
-    }
-
-    /// <summary>A minimal GGUF v3 writer: scalar, string and array metadata, F32 tensors.</summary>
-    private sealed class GgufWriter
-    {
-        private const int Alignment = 32;
-        private readonly MemoryStream _kv = new();
-        private readonly BinaryWriter _k;
-        private int _kvCount;
-        private readonly List<(string Name, long[] Dims, float[] Data)> _tensors = [];
-
-        public GgufWriter() => _k = new BinaryWriter(_kv, Encoding.UTF8);
-
-        private void Key(string key, int type)
-        {
-            Str(_k, key);
-            _k.Write(type);
-            _kvCount++;
-        }
-
-        private static void Str(BinaryWriter w, string s)
-        {
-            byte[] b = Encoding.UTF8.GetBytes(s);
-            w.Write((ulong)b.Length);
-            w.Write(b);
-        }
-
-        public void String(string key, string value)
-        {
-            Key(key, 8);
-            Str(_k, value);
-        }
-
-        public void UInt32(string key, uint value)
-        {
-            Key(key, 4);
-            _k.Write(value);
-        }
-
-        public void Float32(string key, float value)
-        {
-            Key(key, 6);
-            _k.Write(value);
-        }
-
-        public void Bool(string key, bool value)
-        {
-            Key(key, 7);
-            _k.Write((byte)(value ? 1 : 0));
-        }
-
-        public void Strings(string key, IReadOnlyList<string> values)
-        {
-            Key(key, 9);
-            _k.Write(8);
-            _k.Write((ulong)values.Count);
-            foreach (string v in values)
-            {
-                Str(_k, v);
-            }
-        }
-
-        public void Int32s(string key, IReadOnlyList<int> values)
-        {
-            Key(key, 9);
-            _k.Write(5);
-            _k.Write((ulong)values.Count);
-            foreach (int v in values)
-            {
-                _k.Write(v);
-            }
-        }
-
-        public void Tensor(string name, long[] dims, float[] data) => _tensors.Add((name, dims, data));
-
-        private static long Align(long v) => (v + Alignment - 1) / Alignment * Alignment;
-
-        public byte[] ToArray()
-        {
-            var ms = new MemoryStream();
-            var w = new BinaryWriter(ms, Encoding.UTF8);
-            w.Write(0x46554747u);
-            w.Write(3u);
-            w.Write((ulong)_tensors.Count);
-            w.Write((ulong)_kvCount);
-            _k.Flush();
-            w.Write(_kv.ToArray());
-            long offset = 0;
-            foreach ((string name, long[] dims, float[] data) in _tensors)
-            {
-                Str(w, name);
-                w.Write((uint)dims.Length);
-                foreach (long d in dims)
-                {
-                    w.Write((ulong)d);
-                }
-                w.Write(0); // F32
-                w.Write((ulong)offset);
-                offset = Align(offset + data.Length * 4L);
-            }
-            w.Flush();
-            ms.SetLength(Align(ms.Length));
-            ms.Position = ms.Length;
-            long start = ms.Position;
-            offset = 0;
-            foreach ((_, _, float[] data) in _tensors)
-            {
-                ms.Position = start + offset;
-                foreach (float f in data)
-                {
-                    w.Write(f);
-                }
-                w.Flush();
-                offset = Align(offset + data.Length * 4L);
-            }
-            ms.SetLength(start + offset);
-            return ms.ToArray();
-        }
     }
 }
