@@ -76,7 +76,7 @@ Decisions and evidence: [`decisions.md`](decisions.md#matrix-units-directml-meta
 
 - **Kernel paths selected by measurement** (design.md, "Kernel paths"), for GPUs the engine is not tuned on. Built: the wave reduction, int8 GEMMs per class, weight buffers, DeltaNet lanes, tile shapes, prefill attention and the DirectML GEMMs. Next:
   - a report from a real integrated GPU (the UMA plan and `weight-buffers=direct` have only run on WARP);
-  - the tuning skill collecting `dllm calibrate --full --json` and `dllm dev kernels`, then the reports turned into class priors and `AdapterDefaults` rows, and candidates that never win anywhere deleted;
+  - hardware reports (the tuning skill collects `dllm calibrate --full --json` and `dllm dev kernels` in each) turned into class priors and `AdapterDefaults` rows, and candidates that never win anywhere deleted;
   - the submission knobs (`gpu-layers-per-submit`, `gpu-frame-spin-us`, the logits' spin) from a synthetic decode chain instead of the RX 6800's values;
   - the GPU upload heap on discrete cards with resizable BAR (the RX 6800 has it) for expert cache pages and the prefill stream: the CPU writes VRAM directly instead of a staging copy, measurable here;
   - wave size per kernel family (`[WaveSize]` variants of the matvec, GEMM, attention, expert and DeltaNet kernels), matvec shapes and GEMM profiles as candidates; the attention kernels' keys per tile, an occupancy limiter and the decode chunk target from the compute units.

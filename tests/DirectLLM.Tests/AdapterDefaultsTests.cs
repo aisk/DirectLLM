@@ -77,6 +77,22 @@ public class AdapterDefaultsTests
         int dmlMinKeys) =>
         Assert.Equal(new AdapterValues(computeUnits, spin, layersPerSubmit, dmlMinKeys), AdapterDefaults.For(name, id));
 
+    /// <summary>The copy-queue choice each class gets from the table (a tuning pull request adds a line per class whose
+    /// row sets CopyQueue).</summary>
+    [Theory]
+    [InlineData("AMD Radeon RX 6800", "1002:73bf:0e3a1002:c3", false, true)]
+    [InlineData("AMD Radeon 780M Graphics", "1002:15bf:00000000:00", true, false)]
+    public void ClassesGetTheirCopyQueue(string name, string id, bool uma, bool copyQueue) =>
+        Assert.Equal(copyQueue, AdapterDefaults.CopyQueueFor(name, id, new DeviceCaps { Uma = uma }));
+
+    /// <summary>The kernel-path choice each class's row sets for a selector, null for none (the calibration and the
+    /// prior decide); a tuning pull request adds a line per Kernels entry.</summary>
+    [Theory]
+    [InlineData("AMD Radeon RX 6800", "1002:73bf:0e3a1002:c3", "attn-prefill", null)]
+    [InlineData("NVIDIA GeForce RTX 4090", "10de:2684:00000000:a1", "gemm-q4k", null)]
+    public void ClassesGetTheirKernels(string name, string id, string selector, string? candidate) =>
+        Assert.Equal(candidate, AdapterDefaults.KernelFor(selector, name, id));
+
     /// <summary>Each key from its most specific row: vendor:device over the longest name over the vendor; a row that
     /// leaves a key null passes it on.</summary>
     [Fact]

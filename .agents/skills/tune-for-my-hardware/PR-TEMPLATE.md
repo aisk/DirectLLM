@@ -21,6 +21,18 @@ Conditions: <what was open, VRAM held by other processes, laptop on AC, disk-bou
 
 Noise floor (null run): <largest median difference, e.g. "decode 0.6%, prefill 1.4%">.
 
+### Kernel paths
+
+<the "Kernel paths" block of one saved plan (.tune/plan-<model>.txt), verbatim: a line per selector with its choice and source; then one line per candidate that was rejected, gated or blacklisted, with the reason from calibrate.json; "dllm dev kernels: all pass" or its FAIL lines>
+
+<details><summary>dllm calibrate --full --json</summary>
+
+```json
+<calibrate.json, verbatim>
+```
+
+</details>
+
 ### Search
 
 | Key | Value | Model | Metric | Change | Verdict |

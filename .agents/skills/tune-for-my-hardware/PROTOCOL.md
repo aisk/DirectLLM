@@ -42,6 +42,27 @@ The script checks the first two and records the third; the rest are yours to est
 - **Power.** Laptops on AC, not on a power-saver plan (`collect-env.ps1` reports both).
 - **One model at a time.** Finish all runs of a model before loading another: the first run after another model is cold again, which the warm run absorbs only at the start of an invocation.
 - **Hands off.** No other benchmark, build, test run, download or game while the rig runs. Run the rig in the foreground and wait for it.
+- **Calibration finished, driver unchanged.** Every kernel-path selector measured (SKILL.md, step 2, and "Kernel paths" below) before the null run, and the same GPU driver until the last run: a load whose selectors are not all measured goes on calibrating inside the rig, and a new driver measures every selector again, so the arms' kernels could change between runs.
+
+## Kernel paths
+
+Some hardware-dependent choices are not a key's value but a **kernel path**: a **selector** (a named decision such as `gemm-q4k` or `attn-prefill`) picks one of its **candidates** (`int8` or `fp32`, `own` or `dml`). `dllm dev keys` lists every selector after the debug keys, with its candidates, its safe candidate and what it decides; docs/design.md, "Kernel paths", explains each.
+
+**How a load resolves a selector**, the first that applies:
+
+1. `kernel=<selector>:<candidate>`: forced. A candidate the device cannot run is an error naming the missing feature.
+2. `kernel=default`: the choice made before measured selection existed (the RX 6800's), for every selector not forced.
+3. The calibration's measured choice for this adapter and driver, kept in `gpu-<hash>.json` in the calibration folder while the selector's kernels and candidates are unchanged.
+4. The adapter's row in `AdapterDefaults.Rows` (`Kernels`), from an earlier hardware report.
+5. The hardware class's prior.
+
+A candidate that the device's features gate (shader model, wave sizes, DirectML feature level: `GpuCaps` in `env.json`) or that failed its known-answer check is not chosen; one that threw or was running when a calibration ended is not chosen until a calibration passes it, and after repeated crashes it is blacklisted for the driver. A selector left with one candidate says `only candidate`.
+
+**Where to read it.** `dllm plan` prints a "Kernel paths" block, one line per selector: candidate and source (`measured, 1.52x over fp32`, `measured, the prior, kept over ...`, `prior, not measured yet`, `forced`, ...); the load log prints the same as `GPU: kernel paths:`. `.tune/calibrate.json` holds what the calibration did: the cost model under `CostModel`, and under `Kernels.Selectors` per selector its state, choice and prior, and per candidate its status (`Chosen`, `Measured`, `Rejected` with a reason, `Gated` with the feature, `Pending`, `Blacklisted`), seconds and ratio to the prior. `dllm dev kernels` runs every candidate's known-answer check alone and prints `pass`, `FAIL` or `gated`; a `FAIL` is a driver finding for the report.
+
+**Forcing candidates in the rig.** `-BDebug kernel=attn-prefill:dml` forces one selector. Several keys go in one comma-separated list, as `DLLM_DEBUG` takes them: `-BDebug "kernel=gemm-q4k:fp32,kernel=gemm-q6k:fp32"`. A selector pattern ending in `*` forces every selector it matches, each of which must have the candidate: `kernel=gemm-*:fp32` is the three int8 GEMM classes on fp32 at once. Arm A, without keys, runs the measured choices, so a `faster` arm B means the calibration's own timing missed something on this machine.
+
+**Other per-adapter keys.** `copy-queue=auto|on|off` puts a prefill layer's expert uploads on a D3D12 copy queue beside the compute queue (auto: the adapter's row, else on for a discrete GPU and off for an integrated or software one). `gpu-compute-units`, `gpu-frame-spin-us`, `gpu-layers-per-submit` and `dml-attention-min-keys` take `auto` from the adapter's row too. TUNING-SPACE.md says which to search and how a winner becomes a row.
 
 ## Builds
 
@@ -63,4 +84,4 @@ Binaries differ in speed for reasons that have nothing to do with the change, so
 
 - A `faster` on decode and `noise` on prefill is a decode win: report both rows.
 - A `faster` on one model and `slower` on another is not a default; it goes in the report as a finding.
-- "Greedy outputs identical: NO" in a chat comparison means the arms computed different logits somewhere. Between two debug-key arms that is expected for keys that reorder arithmetic (GEMM tiles, batch size, DirectML attention); it decides which correctness checks step 7 of SKILL.md needs.
+- "Greedy outputs identical: NO" in a chat comparison means the arms computed different logits somewhere. Between two debug-key arms that is expected for keys that reorder arithmetic (GEMM tiles, batch size, most `kernel=` candidates); it decides which correctness checks step 7 of SKILL.md needs.
