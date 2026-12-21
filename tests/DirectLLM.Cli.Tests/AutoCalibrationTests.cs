@@ -59,4 +59,36 @@ public class AutoCalibrationTests
             }
         }
     }
+
+    [Fact]
+    public void AChosenCacheFolderHoldsTheCostModelThePlannerReads()
+    {
+        string? saved = HardwareCalibration.Directory;
+        string root = Path.Combine(Path.GetTempPath(), "dllm-autocal-" + Guid.NewGuid().ToString("N"));
+        HardwareCalibration.Directory = Path.Combine(root, "process");
+        try
+        {
+            var options = new EngineOptions
+            {
+                Device = ComputeDevice.Cpu,
+                Threads = 2,
+                CacheDirectory = Path.Combine(root, "chosen"),
+            };
+            Assert.True(AutoCalibration.Ensure(options, null, _ => { }));
+            Assert.True(HardwareCalibration.LoadOrDefault(null, 2, options.CalibrationDirectory).Calibrated);
+            Assert.Null(HardwareCalibration.TryLoad(null, 2)); // not the process's folder
+            Assert.False(AutoCalibration.Ensure(options, null, _ => { }));
+        }
+        finally
+        {
+            HardwareCalibration.Directory = saved;
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
 }

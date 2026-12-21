@@ -28,7 +28,8 @@ public static class AutoCalibration
         // The kernel paths' shaders compile while the cost model times the GPU (when the kernel stages will run).
         Task precompile = Task.CompletedTask;
         measure ??= (device, t, path) => HardwareCalibration.Measure(device, t, s => log("  " + s), path,
-            cpuQuiet: device is null ? null : () => precompile = Precompile(device, options, cancellation));
+            cpuQuiet: device is null ? null : () => precompile = Precompile(device, options, cancellation),
+            directory: options.CalibrationDirectory);
         GpuDevice? device = null;
         try
         {
@@ -44,7 +45,7 @@ public static class AutoCalibration
                     return false; // the load reports the GPU failure itself
                 }
             }
-            CostModel? cost = HardwareCalibration.TryLoad(device, threads);
+            CostModel? cost = HardwareCalibration.TryLoad(device, threads, options.CalibrationDirectory);
             bool measured = false;
             if (cost is null)
             {

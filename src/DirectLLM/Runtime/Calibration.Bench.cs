@@ -15,7 +15,8 @@ internal static unsafe partial class HardwareCalibration
     /// as measured, however slow (a software rasterizer or a small integrated GPU is what the planner has to compare
     /// with the CPU); only a measurement that gave no finite positive value keeps its default, and is named in
     /// <see cref="CostModel.Unmeasured"/> and the log. Every timed loop fits the device
-    /// (<see cref="AdaptiveTiming"/>), so a slow device calibrates in seconds.
+    /// (<see cref="AdaptiveTiming"/>), so a slow device calibrates in seconds. <paramref name="directory"/> is the cache it reads
+    /// and writes (null: the process's, <see cref="CacheDirectory"/>).
     ///
     /// The measurements that the CPU's load disturbs run first: the CPU rates, the upload (a parallel memcpy timed
     /// by the wall clock) and the submit round trip (wall clock). Then <paramref name="cpuQuiet"/> is called, the
@@ -23,10 +24,10 @@ internal static unsafe partial class HardwareCalibration
     /// <see cref="Selection.KernelCalibration.PrecompileAsync"/>): the rest is timed on the GPU. On a software adapter
     /// (WARP), whose GPU work runs on the CPU, it is called at the end.</summary>
     public static CostModel Measure(GpuDevice? device, int threads, Action<string>? log = null, string? modelPath = null,
-        Action? cpuQuiet = null)
+        Action? cpuQuiet = null, string? directory = null)
     {
         CostModel d = CostModel.Default;
-        CostModel? previous = TryLoad(device, threads);
+        CostModel? previous = TryLoad(device, threads, directory);
         double ssdSeq = previous?.SsdSequentialBandwidth ?? d.SsdSequentialBandwidth;
         double ssdRandom = previous?.SsdRandomBandwidth ?? d.SsdRandomBandwidth;
         string ssdVolume = previous?.SsdVolume ?? "", ssdName = previous?.SsdVolumeName ?? "";
@@ -39,7 +40,7 @@ internal static unsafe partial class HardwareCalibration
             if (Sane(seq, 1e6, 1e12) && Sane(rnd, 1e6, 1e12))
             {
                 (ssdSeq, ssdRandom, ssdVolume, ssdName) = (seq, rnd, CostModel.VolumeOf(modelPath), root);
-                SaveSsd(new SsdCalibration(ssdVolume, root, seq, rnd, unbuffered, DateTime.UtcNow));
+                SaveSsd(new SsdCalibration(ssdVolume, root, seq, rnd, unbuffered, DateTime.UtcNow), directory);
             }
         }
         var unmeasured = new List<string>();
@@ -138,7 +139,7 @@ internal static unsafe partial class HardwareCalibration
             Key = KeyFor(device, threads),
             MeasuredUtc = DateTime.UtcNow,
         };
-        Save(m);
+        Save(m, directory);
         return m;
     }
 
