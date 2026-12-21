@@ -413,7 +413,17 @@ void AttentionTile(int[] rowsList, int[] keysList, string[] models)
                 string ownName = kernels.UsesGroupedAttention(nHead, nKv, hd) ? "grouped" : "per-head";
                 Console.WriteLine($"| {model} | {n} | {keys} | {ownName} | {own:F3} | {flops / (own * 1e9):F2} | 1.00 | - |");
                 kernels.TiledAttention = TiledAttentionMode.On;
-                foreach (AttnTileConfig config in AttnTileConfig.Candidates(hd, nHead / nKv))
+                kernels.TiledAttentionConfig = null;
+                IEnumerable<AttnTileConfig> configs = Environment.GetEnvironmentVariable("BENCH_TILE") == "default"
+                    ? [kernels.TileConfig(nHead, nKv, hd)]
+                    : Environment.GetEnvironmentVariable("BENCH_TILE") is string bt
+                    // BENCH_TILE=tq,tk,sk,ds,dot2;... (tq 0: the default's): these shapes instead of the candidates;
+                    // BENCH_TILE=default: only the shape the engine picks.
+                    ? bt.Split(';').Select(x => x.Split(',').Select(int.Parse).ToArray()).Select(v =>
+                        new AttnTileConfig(v[0] == 0 ? AttnTileConfig.Default(hd, nHead / nKv).TQ : v[0], v[1], v[2], v[3], v[4] != 0))
+                        .Where(c => c.Invalid(hd, nHead / nKv, false) is null)
+                    : AttnTileConfig.Candidates(hd, nHead / nKv, AttnTileConfig.SupportsDot2(gpu.Caps));
+                foreach (AttnTileConfig config in configs)
                 {
                     kernels.TiledAttentionConfig = config;
                     double ms = Time(outTile);

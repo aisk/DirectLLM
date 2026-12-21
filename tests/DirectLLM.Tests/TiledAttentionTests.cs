@@ -49,7 +49,7 @@ public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHel
         using GpuBuffer oHead = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o-head");
         using GpuBuffer pb = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(MaxSlots, hd), GpuBufferKind.Device, "partials");
         kernels.TiledAttention = TiledAttentionMode.On;
-        Assert.True(kernels.UsesTiledAttention(n, nHead, nKv, hd));
+        Assert.True(kernels.UsesTiledAttention(n, pos0, nHead, nKv, hd));
         kernels.Attention(qb, kcb, vcb, oTile, pb, MaxSlots, n, pos0, nHead, nKv, hd);
         kernels.TiledAttention = TiledAttentionMode.Off;
         kernels.GroupedAttention = false;
@@ -119,7 +119,7 @@ public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHel
     public void EveryCandidateTileShapeMatchesPerHead(int nHead, int nKv, int hd)
     {
         GpuDevice gpu = fixture.Require();
-        foreach (AttnTileConfig config in AttnTileConfig.Candidates(hd, nHead / nKv))
+        foreach (AttnTileConfig config in AttnTileConfig.Candidates(hd, nHead / nKv, AttnTileConfig.SupportsDot2(gpu.Caps)))
         {
             GpuKernels kernels = Kernels(gpu);
             kernels.TiledAttentionConfig = config;
@@ -258,7 +258,7 @@ public class TiledAttentionShapeTests
         foreach ((int hd, int g) in new[] { (128, 4), (128, 8), (128, 2), (256, 8), (256, 4), (64, 2), (64, 4) })
         {
             IReadOnlyList<AttnTileConfig> candidates = AttnTileConfig.Candidates(hd, g);
-            Assert.True(candidates.Count >= 5, $"hd {hd} g {g}: {candidates.Count} candidates");
+            Assert.True(candidates.Count >= 3, $"hd {hd} g {g}: {candidates.Count} candidates");
             Assert.Equal(AttnTileConfig.Default(hd, g), candidates[0]);
             foreach (AttnTileConfig c in candidates)
             {
@@ -282,12 +282,19 @@ public class TiledAttentionShapeTests
     public void AnInvalidShapeIsRejectedOnBothSides()
     {
         // 48 keys do not divide a mask word; 3 threads per row do not split head dim 128 into slices of 4.
-        var badSparse = new AttnTileConfig(8, 48, 8, 1, false);
+        var badSparse = new AttnTileConfig(8, 48, 8, 1);
         Assert.NotNull(badSparse.Invalid(128, 4, sparse: true));
         Assert.Throws<InvalidOperationException>(() =>
             Compiler.CompileShader("attn_tile.hlsl", defines: Defines(128, 4, true, badSparse)));
-        var tooBig = new AttnTileConfig(8, 64, 8, 1, false);
-        Assert.Contains("groupshared", tooBig.Invalid(128, 4, sparse: false));
+        // 128 keys of head dim 128 need more registers than a thread has; 512 threads are more than a group may have.
+        var tooBig = new AttnTileConfig(8, 128, 8, 1);
+        Assert.Contains("registers", tooBig.Invalid(128, 4, sparse: false));
+        Assert.Throws<InvalidOperationException>(() =>
+            Compiler.CompileShader("attn_tile.hlsl", defines: Defines(128, 4, false, tooBig)));
+        var tooMany = new AttnTileConfig(16, 32, 8, 1);
+        Assert.Contains("threads", tooMany.Invalid(128, 4, sparse: false));
+        Assert.Throws<InvalidOperationException>(() =>
+            Compiler.CompileShader("attn_tile.hlsl", defines: Defines(128, 4, false, tooMany)));
         Assert.False(AttnTileConfig.Covers(96, 4, 128)); // G 24
         Assert.False(AttnTileConfig.Covers(32, 8, 96));
     }

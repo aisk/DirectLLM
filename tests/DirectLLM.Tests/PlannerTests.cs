@@ -593,7 +593,7 @@ public class PlannerTests
     [Fact]
     public void DmlAttentionOnlyWhereTheGroupedKernelDoesNotRun()
     {
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off, TiledAttention = TiledAttentionMode.Off } };
         HardwareInfo rdna2 = DmlMachine(16) with { DmlAttentionBeatsGroupedKernel = false };
         ModelInventory grouped = Inventory(36, moe: false);
         PlacementPlan auto = PlacementSolver.Solve(grouped, rdna2, ctx);
@@ -606,12 +606,27 @@ public class PlannerTests
         Assert.True(PlacementSolver.Solve(pairs, rdna2, ctx).DmlAttention);
     }
 
+    /// <summary>With the tiled attention kernel on (attn-tile=auto, the default), auto plans no DirectML attention for
+    /// a shape it covers, Qwen3-0.6B's groups of 2 included, even where DirectML beats the grouped kernel; on forces
+    /// it.</summary>
+    [Fact]
+    public void DmlAttentionGivesWayToTheTiledKernel()
+    {
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        ModelInventory pairs = Inventory(36, moe: false) is var inv ? inv with { Config = inv.Config with { HeadCountKv = 16 } } : null!;
+        PlacementPlan auto = PlacementSolver.Solve(pairs, DmlMachine(16), ctx);
+        Assert.False(auto.DmlAttention);
+        Assert.Contains("tiled kernel", auto.DmlAttentionText);
+        Assert.True(PlacementSolver.Solve(pairs, DmlMachine(16), ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.On } }).DmlAttention);
+        Assert.True(PlacementSolver.Solve(pairs, DmlMachine(16), ctx with { Tuning = ctx.Tuning with { TiledAttention = TiledAttentionMode.Off } }).DmlAttention);
+    }
+
     [Fact]
     public void DmlAttentionIsReservedWhenVramIsSpare()
     {
         ModelInventory inv = Inventory(36, moe: false);
         // Prefill streaming off: these partial offloads test the DirectML reservation alone.
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off, TiledAttention = TiledAttentionMode.Off } };
         PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(16), ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.Off } });
         PlacementPlan auto = PlacementSolver.Solve(inv, DmlMachine(16), ctx);
         Assert.False(off.DmlAttention);
@@ -641,7 +656,7 @@ public class PlannerTests
     public void DmlAttentionGivesWayToWeights()
     {
         ModelInventory inv = Inventory(36, moe: false);
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off, TiledAttention = TiledAttentionMode.Off } };
         ulong r64 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 64, 8192);
         ulong r128 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 128, 8192);
         // A machine whose usable VRAM is what 20 layers need plus a little less than the smallest reservation.
@@ -681,7 +696,7 @@ public class PlannerTests
     public void DmlAttentionKeepsExpertsFirst()
     {
         ModelInventory inv = Moe30B();
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256 };
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { TiledAttention = TiledAttentionMode.Off } };
         foreach (double vram in new[] { 8.0, 12.0, 15.2, 40.0 })
         {
             PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(vram), ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.Off } });

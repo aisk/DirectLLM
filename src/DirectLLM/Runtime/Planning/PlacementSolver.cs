@@ -371,6 +371,11 @@ internal static partial class PlacementSolver
         {
             return "the own grouped kernel is as fast here; dml-attention=on forces it";
         }
+        if (o.Tuning.DmlAttention == DmlAttentionMode.Auto && o.Tuning.TiledAttention != TiledAttentionMode.Off &&
+            AttnTileConfig.Covers(c.HeadCount, c.HeadCountKv, c.HeadDim))
+        {
+            return "the own tiled kernel covers the shape; dml-attention=on forces it";
+        }
         return null;
     }
 

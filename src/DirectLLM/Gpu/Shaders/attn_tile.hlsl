@@ -7,7 +7,8 @@
 //  - SPARSE: the tile's key list LIST[tile][0, LCNT[tile]) (cache slots, the union of its tokens' selections) and a
 //    bit mask per token, MASK[t][word]: bit i of word w set when token t attends to list entry 32 w + i. One list per
 //    tile is the row-list grouping of llama.cpp's sparse prefill (8 adjacent tokens' selections in one list).
-// Per tile of TK keys (K, then V, staged in groupshared memory as fp32, or fp16 with F16KV):
+// Per tile of TK keys (K, then V, staged in groupshared memory as fp16; fp32 staging was 1.6x slower on the RX 6800
+// and its compiles gave wrong results for several tile shapes there, while WARP ran them right):
 //  1. scores: thread (row r, dim slice ds, key subset ks) dots its query dims (in registers, scale folded in) with
 //     keys ks + (SK / DS) k. The threads of a wave hold consecutive rows of the same slice and keys, so every K read
 //     is one address for the whole wave (a broadcast, whatever the wave size). With DS > 1 the slices' sums meet in
@@ -16,13 +17,13 @@
 //     groupshared memory (no wave intrinsics: the kernel is correct for any wave size and lane layout); each of
 //     them keeps the row's running max m, writes p = exp(s - m) to groupshared memory and the rescale factor stays
 //     in its registers;
-//  3. P.V: thread (r, j) accumulates output dims [j OD, j OD + OD) over every key of the tile (one p read and OD / 4
+//  3. P.V: thread (r, j) accumulates output dims [j OD, j OD + OD) over every key of the tile (one p read and OD / 8
 //     broadcast V reads per key), and the running sum l of its row.
 // Causal skipping: a group whose chunk starts past the tile's last position runs no tile and writes an empty partial
 // (m = -1e30, l = 0, o = 0), which attn_combine.hlsl weighs by 0; so does a SPARSE group past its tile's list.
 // Keys past the chunk end repeat the last key and get p = 0. Every row of a tile gets its own causal limit or mask.
 // Define HD (head dim), G (query heads per KV head), TQ (tokens per tile), TK (keys per staged tile), SK (threads per
-// row), DS (dim slices in the scores), F16KV (0 or 1), SPARSE (0 or 1), WAVE (0: unpinned; 4..128: [WaveSize(WAVE)]
+// row), DS (dim slices in the scores), SPARSE (0 or 1), WAVE (0: unpinned; 4..128: [WaveSize(WAVE)]
 // under cs_6_6, a pin for speed only, nothing depends on it). THREADS = TQ * G * SK.
 // Constants: n_head, kv_dim, q_dim, chunk_len (a multiple of TK; of 32 with SPARSE), n_chunks, scale (float bits),
 // n_tokens, pos0 (dense), list_stride (SPARSE, a multiple of 32). Grid: (n_kv, n_chunks, ceil(n_tokens / TQ)).
@@ -34,15 +35,20 @@
 #if !defined(HD) || !defined(G) || !defined(TQ) || !defined(TK) || !defined(SK) || !defined(DS)
 #error HD, G, TQ, TK, SK and DS must be defined
 #endif
-#ifndef F16KV
-#define F16KV 0
-#endif
 #ifndef SPARSE
 #define SPARSE 0
 #endif
 #ifndef WAVE
 #define WAVE 0
 #endif
+#ifndef DOT2
+#define DOT2 0
+#endif
+#if DOT2 && !(defined(NATIVE16) && NATIVE16)
+#error DOT2 needs NATIVE16=1 (native 16-bit types) and shader model 6.4
+#endif
+// The low half of a query value is stored scaled by LO_SCALE, so it stays a normal fp16 down to |q| ~ 3e-5.
+#define LO_SCALE 4096.0
 
 #define R (TQ * G)
 #define THREADS (R * SK)
@@ -58,14 +64,19 @@
 #if HD % 8 != 0
 #error HD must be a multiple of 8
 #endif
-#if THREADS > 1024
-#error TQ * G * SK must be at most 1024
+#if THREADS > 256
+#error TQ * G * SK must be at most 256 (larger groups share a register file the shapes here need)
 #endif
 #if SK % DS != 0 || TK % KSN != 0 || TK % SK != 0
 #error SK must be a multiple of DS, and TK a multiple of SK
 #endif
-#if QD % 4 != 0 || OD % 4 != 0
-#error HD / DS and HD / SK must be multiples of 4
+#if QD % 8 != 0 || OD % 8 != 0
+#error HD / DS and HD / SK must be multiples of 8
+#endif
+// Registers a thread holds across a tile, estimated as AttnTileConfig.Registers: shapes past the register file
+// spill, and such compiles gave wrong results on the RX 6800.
+#if QD > 128 || QD + 2 * OD + SKEYS + 8 * LOADS + 24 > 240
+#error the tile shape needs too many registers a thread (at most 128 query dims and an estimate of 240)
 #endif
 #if SPARSE && (TK > 32 || 32 % TK != 0)
 #error SPARSE needs TK to divide 32 (one mask word per tile)
@@ -97,23 +108,19 @@ ByteAddressBuffer MASK : register(t5);
 #endif
 RWByteAddressBuffer Part : register(u0);
 
-// The staged K or V tile, row c = key j0 + c.
-#if F16KV
+// The staged K or V tile as fp16, row c = key j0 + c (U4 uint4 of 8 values each).
 groupshared uint4 kvs[TK * U4];
 
-// Values 4i..4i+3 of row c.
-float4 kv4(uint c, uint i)
+float4 lo4(uint2 v)
 {
-    uint4 v = kvs[c * U4 + i / 2u];
-    uint2 h = (i % 2u) != 0 ? v.zw : v.xy;
-    return float4(half_lo(h.x), half_hi(h.x), half_lo(h.y), half_hi(h.y));
+    return float4(half_lo(v.x), half_hi(v.x), half_lo(v.y), half_hi(v.y));
 }
-#else
-groupshared float4 kvs[TK * (HD / 4)];
 
-float4 kv4(uint c, uint i)
+#if DOT2
+// The two fp16 values of a dword.
+half2 h2(uint v)
 {
-    return kvs[c * (HD / 4) + i];
+    return half2(asfloat16((uint16_t)(v & 0xFFFFu)), asfloat16((uint16_t)(v >> 16)));
 }
 #endif
 groupshared float ps[TK * R];  // p [key][row]
@@ -150,13 +157,7 @@ void stage(uint gi, uint4 v[LOADS])
         uint e = gi + k * THREADS;
         if ((TK * U4) % THREADS == 0 || e < TK * U4)
         {
-#if F16KV
             kvs[e] = v[k];
-#else
-            uint b = (e / U4) * (HD / 4) + (e % U4) * 2u;
-            kvs[b] = float4(half_lo(v[k].x), half_hi(v[k].x), half_lo(v[k].y), half_hi(v[k].y));
-            kvs[b + 1u] = float4(half_lo(v[k].z), half_hi(v[k].z), half_lo(v[k].w), half_hi(v[k].w));
-#endif
         }
     }
 }
@@ -199,13 +200,29 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
         uint ds = j % DS;
         uint ks = j / DS;
         float scale = asfloat(scale_bits);
-        float4 q[QD / 4];
         uint qa = (t * q_dim + head * HD + ds * QD) * 4u;
+#if DOT2
+        // q = qh + ql / LO_SCALE, both fp16: the scores take two packed fp16 dot products per pair of dims.
+        half2 qh[QD / 2], ql[QD / 2];
+        [unroll]
+        for (uint i1 = 0; i1 < QD / 4; i1++)
+        {
+            float4 a = asfloat(Q.Load4(qa + i1 * 16u)) * scale;
+            half4 hi = (half4)a;
+            half4 lo = (half4)((a - (float4)hi) * LO_SCALE);
+            qh[2 * i1] = hi.xy;
+            qh[2 * i1 + 1] = hi.zw;
+            ql[2 * i1] = lo.xy;
+            ql[2 * i1 + 1] = lo.zw;
+        }
+#else
+        float4 q[QD / 4];
         [unroll]
         for (uint i1 = 0; i1 < QD / 4; i1++)
         {
             q[i1] = asfloat(Q.Load4(qa + i1 * 16u)) * scale;
         }
+#endif
 
         uint4 kr[LOADS], vr[LOADS];
         load_tile(qt, g, gi, start, end, kr, vr);
@@ -218,16 +235,39 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             GroupMemoryBarrierWithGroupSync();
 
             float s[SKEYS];
-            [unroll] for (uint k0 = 0; k0 < SKEYS; k0++) s[k0] = 0;
+#if DOT2
+            float sl[SKEYS];
+            [unroll] for (uint k0 = 0; k0 < SKEYS; k0++) { s[k0] = 0; sl[k0] = 0; }
             [unroll]
-            for (uint i2 = 0; i2 < QD / 4; i2++)
+            for (uint i2 = 0; i2 < QD / 8; i2++)
             {
                 [unroll]
                 for (uint k1 = 0; k1 < SKEYS; k1++)
                 {
-                    s[k1] += dot(q[i2], kv4(ks + KSN * k1, ds * (QD / 4) + i2));
+                    uint4 hk = kvs[(ks + KSN * k1) * U4 + ds * (QD / 8) + i2];
+                    half2 k2[4] = { h2(hk.x), h2(hk.y), h2(hk.z), h2(hk.w) };
+                    [unroll]
+                    for (uint e2 = 0; e2 < 4; e2++)
+                    {
+                        s[k1] = dot2add(qh[4 * i2 + e2], k2[e2], s[k1]);
+                        sl[k1] = dot2add(ql[4 * i2 + e2], k2[e2], sl[k1]);
+                    }
                 }
             }
+            [unroll] for (uint k6 = 0; k6 < SKEYS; k6++) s[k6] += sl[k6] * (1.0 / LO_SCALE);
+#else
+            [unroll] for (uint k0 = 0; k0 < SKEYS; k0++) s[k0] = 0;
+            [unroll]
+            for (uint i2 = 0; i2 < QD / 8; i2++)
+            {
+                [unroll]
+                for (uint k1 = 0; k1 < SKEYS; k1++)
+                {
+                    uint4 hk = kvs[(ks + KSN * k1) * U4 + ds * (QD / 8) + i2];
+                    s[k1] += dot(q[2 * i2], lo4(hk.xy)) + dot(q[2 * i2 + 1], lo4(hk.zw));
+                }
+            }
+#endif
             // The softmax role's keys j + SK k (with DS = 1 the score keys themselves).
             float sv[MKEYS];
 #if DS > 1
@@ -247,18 +287,17 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 #else
             [unroll] for (uint k3 = 0; k3 < MKEYS; k3++) sv[k3] = s[k3];
 #endif
-            bool ok[MKEYS];
             float lmax = NEG_BIG;
             [unroll]
             for (uint k4 = 0; k4 < MKEYS; k4++)
             {
                 uint key = j + SK * k4;
 #if SPARSE
-                ok[k4] = j0 + key < end && ((mw >> (j0 % 32u + key)) & 1u) != 0;
+                bool ok = j0 + key < end && ((mw >> (j0 % 32u + key)) & 1u) != 0;
 #else
-                ok[k4] = j0 + key < row_end;
+                bool ok = j0 + key < row_end;
 #endif
-                sv[k4] = ok[k4] ? sv[k4] : NEG_BIG;
+                sv[k4] = ok ? sv[k4] : NEG_BIG;
                 lmax = max(lmax, sv[k4]);
             }
             rm[j * R + r] = lmax;
@@ -272,7 +311,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             [unroll]
             for (uint k5 = 0; k5 < MKEYS; k5++)
             {
-                ps[(j + SK * k5) * R + r] = ok[k5] ? exp(sv[k5] - new_m) : 0.0;
+                ps[(j + SK * k5) * R + r] = sv[k5] > 0.5 * NEG_BIG ? exp(sv[k5] - new_m) : 0.0;
             }
             // Every K read is done (the barrier above): V replaces K, and the next tile's loads are issued.
             stage(gi, vr);
@@ -294,9 +333,11 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
                 float p = ps[c1 * R + r];
                 psum += p;
                 [unroll]
-                for (uint i4 = 0; i4 < OD / 4; i4++)
+                for (uint i4 = 0; i4 < OD / 8; i4++)
                 {
-                    acc[i4] += p * kv4(c1, j * (OD / 4) + i4);
+                    uint4 hv = kvs[c1 * U4 + j * (OD / 8) + i4];
+                    acc[2 * i4] += p * lo4(hv.xy);
+                    acc[2 * i4 + 1] += p * lo4(hv.zw);
                 }
             }
             l = l * f + psum;

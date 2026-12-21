@@ -141,8 +141,7 @@ internal sealed partial class GpuKernels
         // D = WAVE (0 or 32)
         KernelId.AttnGroup => WaveKernel("attn_group.hlsl", Defines(("HD", k.A), ("G", k.B), ("SPARSE", k.C)), k.D),
         // D = WAVE (0 or a pinned size), E = AttnTileConfig.Pack()
-        KernelId.AttnTile => WaveKernel("attn_tile.hlsl",
-            Defines([("HD", k.A), ("G", k.B), ("SPARSE", k.C), .. AttnTileConfig.Unpack(k.E).Defines()]), k.D),
+        KernelId.AttnTile => TileKernelBuild(k.A, k.B, k.C != 0, k.D, AttnTileConfig.Unpack(k.E)),
         KernelId.SiluMul => _gpu.GetKernel("silu_mul.hlsl"),
         KernelId.MoeTopK => _gpu.GetKernel("moe_topk.hlsl"),
         KernelId.MatVecExpert => _gpu.GetKernel("matvec_expert.hlsl", Defines(("WTYPE", k.A), ("TPR", k.B),

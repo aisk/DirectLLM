@@ -12,9 +12,18 @@ internal sealed partial class GpuKernels
     /// candidate shapes); null: the default for the head dim and group.</summary>
     public AttnTileConfig? TiledAttentionConfig { get; set; }
 
-    /// <summary>Smallest batch <see cref="TiledAttentionMode.Auto"/> runs tiled: below it the grouped kernel's one
-    /// group per token has enough parallelism and a tile would be mostly empty rows.</summary>
+    /// <summary>Smallest batch <see cref="TiledAttentionMode.Auto"/> runs tiled where the grouped kernel covers the
+    /// shape: below it, or below <see cref="TiledMinKeys"/> keys, the two are within about 10% of each other and the
+    /// grouped kernel is ahead at head dim 256 (RX 6800, GpuBench attntile).</summary>
     public const int TiledMinRows = 64;
+
+    /// <summary>Smallest key count (pos0 + n) <see cref="TiledAttentionMode.Auto"/> runs tiled where the grouped kernel
+    /// covers the shape.</summary>
+    public const int TiledMinKeys = 2048;
+
+    /// <summary>Smallest batch <see cref="TiledAttentionMode.Auto"/> runs tiled where only the per-head kernel covers
+    /// the shape (Qwen3-0.6B's GQA groups of 2, head dim 64): 3.5x it already at 16 rows and 512 keys.</summary>
+    public const int TiledMinRowsPerHeadShapes = 16;
 
     /// <summary>Thread groups a tiled pass aims for (KV heads x query tiles x chunks); fewer query tiles get more
     /// chunks.</summary>
@@ -25,16 +34,18 @@ internal sealed partial class GpuKernels
     public const int TiledMinChunk = 256;
 
     /// <summary>Whether <see cref="Attention"/> runs <paramref name="n"/> tokens through attn_tile.hlsl.</summary>
-    public bool UsesTiledAttention(int n, int nHead, int nKv, int hd) => TiledAttention switch
+    public bool UsesTiledAttention(int n, int pos0, int nHead, int nKv, int hd) => TiledAttention switch
     {
         TiledAttentionMode.On => AttnTileConfig.Covers(nHead, nKv, hd),
-        TiledAttentionMode.Auto => n >= TiledMinRows && AttnTileConfig.Covers(nHead, nKv, hd),
+        TiledAttentionMode.Auto => AttnTileConfig.Covers(nHead, nKv, hd) && (UsesGroupedAttention(nHead, nKv, hd)
+            ? n >= TiledMinRows && pos0 + n >= TiledMinKeys
+            : n >= TiledMinRowsPerHeadShapes),
         _ => false,
     };
 
     /// <summary>The tile shape for the attention shape (<see cref="TiledAttentionConfig"/> or the default).</summary>
     public AttnTileConfig TileConfig(int nHead, int nKv, int hd) =>
-        TiledAttentionConfig ?? AttnTileConfig.Default(hd, nHead / nKv);
+        TiledAttentionConfig ?? AttnTileConfig.Default(hd, nHead / nKv, AttnTileConfig.SupportsDot2(_gpu.Caps));
 
     /// <summary>The WAVE define of attn_tile.hlsl: the device's wave reduction size (32 or 64) as a pin, or 0. The
     /// kernel has no wave intrinsics, so any pin is correct; it only fixes the occupancy and broadcast pattern.</summary>
@@ -59,8 +70,34 @@ internal sealed partial class GpuKernels
         return (chunkLen, chunks);
     }
 
+    /// <summary>attn_tile.hlsl for the shape, pinned to <paramref name="wave"/> lanes (cs_6_6) when not 0; a pin the
+    /// driver rejects falls back to the unpinned kernel (it has no wave intrinsics, so the result is the same).</summary>
+    private ComputeKernel TileKernelBuild(int hd, int g, bool sparse, int wave, AttnTileConfig config)
+    {
+        Dictionary<string, string> defines = Defines([("HD", hd), ("G", g), ("SPARSE", sparse ? 1 : 0), .. config.Defines()]);
+        if (wave != 0)
+        {
+            try
+            {
+                return _gpu.GetKernel("attn_tile.hlsl",
+                    new Dictionary<string, string>(defines) { ["WAVE"] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+                    profile: WaveReductions.Profile);
+            }
+            catch (Exception e) when (e is not DeviceRemovedException && !_gpu.IsLost)
+            {
+                Log?.Invoke($"warning: {_gpu.AdapterName} cannot run attn_tile.hlsl with [WaveSize({wave})] " +
+                            $"({e.Message.Split('\n')[0].Trim()}); using it unpinned");
+            }
+        }
+        return _gpu.GetKernel("attn_tile.hlsl", defines, profile: config.Profile);
+    }
+
     private ComputeKernel TileKernel(int hd, int g, bool sparse, AttnTileConfig config)
     {
+        if (config.Dot2 && !AttnTileConfig.SupportsDot2(_gpu.Caps))
+        {
+            throw new NotSupportedException($"attn_tile: {_gpu.AdapterName} has no shader model 6.4 with native 16-bit ops for dot2");
+        }
         if (config.Invalid(hd, g, sparse) is { } reason)
         {
             throw new ArgumentException($"attn_tile: {config} for head dim {hd}, group {g}: {reason}");

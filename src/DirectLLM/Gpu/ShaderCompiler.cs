@@ -118,14 +118,7 @@ internal sealed partial class ShaderCompiler
             "-Qstrip_debug",
             "-Qstrip_reflect",
         };
-        if (defines is not null)
-        {
-            foreach ((string name, string value) in defines.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-            {
-                arguments.Add("-D");
-                arguments.Add($"{name}={value}");
-            }
-        }
+        AddDefines(arguments, defines);
 
         (int constants, int srvs, int uavs) = ParseBindings(Preprocess(source, defines) ?? source);
         string key = HashKey(source, arguments);
@@ -248,20 +241,38 @@ internal sealed partial class ShaderCompiler
         bytes.Length >= 32 && bytes[0] == (byte)'D' && bytes[1] == (byte)'X' && bytes[2] == (byte)'B' &&
         bytes[3] == (byte)'C' && BitConverter.ToUInt32(bytes, 24) == (uint)bytes.Length;
 
+    /// <summary>The define that also compiles with native 16-bit types (<c>-enable-16bit-types</c>: <c>half</c> and
+    /// <c>uint16_t</c> are 16 bits, for <c>dot2add</c>); its value must be 1. The device must report
+    /// <c>Native16BitShaderOps</c>.</summary>
+    public const string Native16Define = "NATIVE16";
+
+    private static void AddDefines(List<string> arguments, IReadOnlyDictionary<string, string>? defines,
+        bool native16 = true)
+    {
+        if (defines is null)
+        {
+            return;
+        }
+        foreach ((string name, string value) in defines.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            arguments.Add("-D");
+            arguments.Add($"{name}={value}");
+        }
+        if (native16 && defines.TryGetValue(Native16Define, out string? on) && on == "1")
+        {
+            arguments.Add("-enable-16bit-types");
+        }
+    }
+
     /// <summary>Runs the DXC preprocessor over <paramref name="source"/> with the kernel's defines, so the binding
     /// parser sees exactly the declarations the compiler sees (#if resolved, macros expanded, comments removed).
     /// Null if preprocessing fails; the compile itself then reports the error.</summary>
     internal static string? Preprocess(string source, IReadOnlyDictionary<string, string>? defines)
     {
         var arguments = new List<string> { "-P", "-HV", "2021" };
-        if (defines is not null)
-        {
-            foreach ((string name, string value) in defines.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-            {
-                arguments.Add("-D");
-                arguments.Add($"{name}={value}");
-            }
-        }
+        // Without -enable-16bit-types: DXC takes it only with a profile of 6.2 or later, and the preprocessor does not
+        // need it.
+        AddDefines(arguments, defines, native16: false);
         try
         {
             using IDxcResult result = DxcCompile(source, arguments.ToArray());

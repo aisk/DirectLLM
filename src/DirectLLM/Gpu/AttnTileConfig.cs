@@ -6,8 +6,9 @@ internal enum TiledAttentionMode
     /// <summary>Never: the grouped or per-head kernels.</summary>
     Off,
 
-    /// <summary>Batches of at least <see cref="GpuKernels.TiledMinRows"/> tokens whose shape it covers
-    /// (<see cref="AttnTileConfig.Covers"/>).</summary>
+    /// <summary>Shapes it covers (<see cref="AttnTileConfig.Covers"/>): batches of at least
+    /// <see cref="GpuKernels.TiledMinRows"/> tokens over <see cref="GpuKernels.TiledMinKeys"/> keys where the grouped
+    /// kernel covers the shape, of <see cref="GpuKernels.TiledMinRowsPerHeadShapes"/> elsewhere.</summary>
     Auto,
 
     /// <summary>Every batch whose shape it covers, decode included (for tests and A/B).</summary>
@@ -16,10 +17,11 @@ internal enum TiledAttentionMode
 
 /// <summary>The tile shape of attn_tile.hlsl, its defines: <see cref="TQ"/> tokens per query tile (TQ x G query rows
 /// per group), <see cref="TK"/> keys per staged K/V tile, <see cref="SK"/> threads per query row,
-/// <see cref="DS"/> slices of the head dim in the scores, and K/V staged as fp16 (<see cref="F16Kv"/>) instead of
-/// fp32. <see cref="Default"/> gives the shape per head dim and GQA group; others are candidates for a measured
+/// <see cref="DS"/> slices of the head dim in the scores (K/V are staged as fp16), and <see cref="Dot2"/>: scores
+/// through packed fp16 dot products (<c>dot2add</c>, shader model 6.4 and native 16-bit ops) on the query split
+/// into two fp16 halves, instead of converting every K value to fp32. <see cref="Default"/> gives the shape per head dim and GQA group; others are candidates for a measured
 /// choice.</summary>
-internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, bool F16Kv)
+internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, bool Dot2 = false)
 {
     /// <summary>Head dims the kernel is built for.</summary>
     public static bool HeadDimCovered(int hd) => hd is 64 or 128 or 256;
@@ -30,27 +32,42 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
         nKv > 0 && nHead % nKv == 0 && nHead / nKv is >= 1 and <= 16 && HeadDimCovered(hd);
 
     /// <summary>The shape used until a measurement picks another: about 32 query rows per group (64 at head dim 64)
-    /// and 8 threads per row (4 at head dim 64), 256 threads; 32 keys per tile (16 at head dim 256, so the fp32 tile
-    /// stays at 16 KiB); the query dims in registers, 128 per thread (head dim 256 splits them in 2 slices).</summary>
-    public static AttnTileConfig Default(int hd, int g) => hd switch
+    /// and 8 threads per row (4 at head dim 64), 256 threads; 32 keys per tile (16 at head dim 256); the query dims
+    /// in registers, 128 per thread at head dim 128, 64 otherwise (head dim 256 splits them in 4 slices); with
+    /// <paramref name="dot2"/> (the device runs it) the dot2 scores at head dims 128 and 256.</summary>
+    public static AttnTileConfig Default(int hd, int g, bool dot2 = false)
     {
-        64 => new AttnTileConfig(Math.Max(1, 64 / g), 32, 4, 1, false),
-        256 => new AttnTileConfig(Math.Max(1, 32 / g), 16, 8, 2, false),
-        _ => new AttnTileConfig(Math.Max(1, 32 / g), 32, 8, 1, false),
-    };
+        // RX 6800, 512 rows at 8K keys (GpuBench attntile): head dim 128 6.4 TFLOP/s, 6.85 with dot2 (Qwen3-8B 2.0x
+        // the grouped kernel); head dim 256 best with 4 slices of 64 query dims (5.1, 5.6 with dot2); head dim 64
+        // 8.5, no gain from dot2.
+        AttnTileConfig c = hd switch
+        {
+            64 => new AttnTileConfig(Math.Max(1, 64 / g), 32, 4, 1),
+            256 => new AttnTileConfig(Math.Max(1, 32 / g), 16, 8, 4, dot2),
+            _ => new AttnTileConfig(Math.Max(1, 32 / g), 32, 8, 1, dot2),
+        };
+        // Groups whose row count is not a power of two (G 5, 6, 7) load the K/V tile in more steps: halve the tile
+        // until the registers fit.
+        while (c.TK > 8 && c.Invalid(hd, g, sparse: false) is not null)
+        {
+            c = c with { TK = c.TK / 2 };
+        }
+        return c;
+    }
 
-    /// <summary>The default and its neighbours that compile for the shape (fp16 staging, twice the dim slices, half
-    /// or twice the keys per tile, the tokens per tile and the threads per row): the candidates a measured choice
-    /// times.</summary>
-    public static IReadOnlyList<AttnTileConfig> Candidates(int hd, int g)
+    /// <summary>The default and its neighbours that compile for the shape (twice or half the dim slices, half
+    /// or twice the keys per tile, the tokens per tile and the threads per row), and with <paramref name="dot2"/>
+    /// each of them again with <see cref="Dot2"/>: the candidates a measured choice times.</summary>
+    public static IReadOnlyList<AttnTileConfig> Candidates(int hd, int g, bool dot2 = false)
     {
         AttnTileConfig d = Default(hd, g);
         AttnTileConfig[] all =
         [
-            d, d with { F16Kv = true }, d with { DS = d.DS * 2 }, d with { TK = d.TK / 2 }, d with { TK = d.TK * 2 },
+            d, d with { DS = d.DS * 2 }, d with { DS = d.DS / 2 }, d with { TK = d.TK / 2 }, d with { TK = d.TK * 2 },
             d with { TQ = d.TQ / 2 }, d with { TQ = d.TQ * 2 }, d with { SK = d.SK / 2 }, d with { SK = d.SK * 2 },
         ];
-        return [.. all.Distinct().Where(c => c.Invalid(hd, g, sparse: false) is null)];
+        AttnTileConfig[] valid = [.. all.Distinct().Where(c => c.Invalid(hd, g, sparse: false) is null)];
+        return dot2 ? [.. valid, .. valid.Select(c => c with { Dot2 = true })] : valid;
     }
 
     /// <summary>Query rows per group.</summary>
@@ -61,7 +78,7 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
 
     /// <summary>Groupshared bytes of a group: the K/V tile, p, the row maxima and the score slices.</summary>
     public int GroupsharedBytes(int hd, int g) =>
-        TK * hd * (F16Kv ? 2 : 4) + 4 * TK * Rows(g) + 4 * SK * Rows(g) + (DS > 1 ? 4 * DS * TK * Rows(g) : 0);
+        TK * hd * 2 + 4 * TK * Rows(g) + 4 * SK * Rows(g) + (DS > 1 ? 4 * DS * TK * Rows(g) : 0);
 
     /// <summary>Why the shape cannot be compiled for head dim <paramref name="hd"/> and group <paramref name="g"/>
     /// (the kernel's #error checks plus the 32 KiB groupshared limit), or null.</summary>
@@ -71,17 +88,23 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
         {
             return "every size must be positive and the head dim a multiple of 8";
         }
-        if (Threads(g) > 1024)
+        if (Threads(g) > MaxThreads)
         {
-            return $"{Threads(g)} threads (at most 1024)";
+            // 512-thread groups at head dim 256 gave NaN on the RX 6800 (a group's waves share a register file).
+            return $"{Threads(g)} threads (at most {MaxThreads})";
         }
         if (SK % DS != 0 || TK % (SK / DS) != 0 || TK % SK != 0)
         {
             return "SK must be a multiple of DS, and TK a multiple of SK";
         }
-        if (hd / DS % 4 != 0 || hd / SK % 4 != 0 || hd % DS != 0 || hd % SK != 0)
+        if (hd / DS % 8 != 0 || hd / SK % 8 != 0 || hd % DS != 0 || hd % SK != 0)
         {
-            return "the head dim must split into DS and SK slices of a multiple of 4";
+            return "the head dim must split into DS and SK slices of a multiple of 8";
+        }
+        if (hd / DS > 128 || Registers(hd, g) > MaxRegisters)
+        {
+            // Shapes past the register file spill; the RX 6800's compiles of such shapes gave wrong results.
+            return $"about {Registers(hd, g)} registers a thread (at most {MaxRegisters}, and 128 query dims)";
         }
         if (sparse && (TK > 32 || 32 % TK != 0))
         {
@@ -94,15 +117,38 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
         return null;
     }
 
+    /// <summary>Registers a thread holds across a tile, estimated: the query dims, the output and its tile sum, the
+    /// scores, the prefetched K and V and about 24 for addresses and the softmax.</summary>
+    public int Registers(int hd, int g)
+    {
+        int loads = (TK * hd / 8 + Threads(g) - 1) / Threads(g);
+        return hd / DS + 2 * (hd / SK) + TK / (SK / DS) + 8 * loads + 24;
+    }
+
+    /// <summary>The register estimate a shape may reach (<see cref="Registers"/>); every shape over it the kernel
+    /// tests ran was wrong on the RX 6800, every one under it right.</summary>
+    public const int MaxRegisters = 240;
+
+    /// <summary>Threads a group may have.</summary>
+    public const int MaxThreads = 256;
+
     /// <summary>One int for a kernel cache key.</summary>
-    public int Pack() => TQ | TK << 8 | SK << 16 | DS << 24 | (F16Kv ? 1 << 30 : 0);
+    public int Pack() => TQ | TK << 8 | SK << 16 | DS << 24 | (Dot2 ? 1 << 30 : 0);
 
     public static AttnTileConfig Unpack(int v) =>
         new(v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0x3F, (v & (1 << 30)) != 0);
 
     /// <summary>The defines besides HD, G, SPARSE and WAVE.</summary>
-    public IEnumerable<(string Key, object Value)> Defines() =>
-        [("TQ", TQ), ("TK", TK), ("SK", SK), ("DS", DS), ("F16KV", F16Kv ? 1 : 0)];
+    public IEnumerable<(string Key, object Value)> Defines() => Dot2
+        ? [("TQ", TQ), ("TK", TK), ("SK", SK), ("DS", DS), ("DOT2", 1), (ShaderCompiler.Native16Define, 1)]
+        : [("TQ", TQ), ("TK", TK), ("SK", SK), ("DS", DS)];
 
-    public override string ToString() => $"TQ{TQ} TK{TK} SK{SK} DS{DS}{(F16Kv ? " f16" : "")}";
+    /// <summary>The profile the shape compiles under without a wave pin.</summary>
+    public string Profile => Dot2 ? "cs_6_4" : "cs_6_0";
+
+    /// <summary>Whether <paramref name="caps"/> runs <see cref="Dot2"/> shapes.</summary>
+    public static bool SupportsDot2(DeviceCaps caps) =>
+        caps.ShaderModel >= Vortice.Direct3D12.ShaderModel.Model6_4 && caps.Native16BitShaderOps;
+
+    public override string ToString() => $"TQ{TQ} TK{TK} SK{SK} DS{DS}{(Dot2 ? " dot2" : "")}";
 }
