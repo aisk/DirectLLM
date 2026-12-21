@@ -218,6 +218,55 @@ public class KernelSelectionTests : KernelSelectionHarness
     }
 
     [Fact]
+    public void StampsAreHashedOncePerSelectorAndKeptForTheProcess()
+    {
+        Func<IKernelSelector, string> stamps = KernelSelectors.StampsOf(null);
+        foreach (IKernelSelector s in KernelSelectors.All)
+        {
+            Assert.Equal(KernelSelectors.Stamp(s), stamps(s));
+            Assert.Same(stamps(s), KernelSelectors.StampsOf(null)(s));
+        }
+    }
+
+    [Fact]
+    public void ACheckReferenceIsComputedOncePerKeyInARun()
+    {
+        var context = new CalibrationContext(null);
+        int computed = 0;
+        double[] Compute()
+        {
+            computed++;
+            return [computed];
+        }
+        double[] a = context.CachedReference("s/check", Compute), b = context.CachedReference("s/check", Compute);
+        Assert.Same(a, b);
+        Assert.Equal(1, computed);
+        Assert.NotSame(a, context.CachedReference("t/check", Compute));
+        Assert.Equal(2, computed);
+    }
+
+    [Fact]
+    public void TheAttentionReferenceIsSoftmaxAttentionInDouble()
+    {
+        // One query over two keys of one head of 2: weights softmax(q.k / sqrt 2).
+        float[] q = [1, 0], k = [1, 0, 0, 1], v = [1, 2, 3, 4];
+        double w0 = Math.Exp(1 / Math.Sqrt(2)), w1 = 1;
+        double[] o = Reference.Attention(q, k, v, 1, 1, 1, 1, 2);
+        Assert.Equal((w0 * 1 + w1 * 3) / (w0 + w1), o[0], 12);
+        Assert.Equal((w0 * 2 + w1 * 4) / (w0 + w1), o[1], 12);
+        // Causal: the first of two queries sees only the first key; non-causal both.
+        float[] q2 = [1, 0, 1, 0];
+        Assert.Equal(1, Reference.Attention(q2, k, v, 2, 0, 1, 1, 2)[0], 12);
+        Assert.Equal(o[0], Reference.Attention(q2, k, v, 2, 0, 1, 1, 2, causal: false)[0], 12);
+        // The product over quantized weights is the product over their values.
+        var rng = new Random(3);
+        byte[] w = CheckData.QuantWeights(Gguf.GgmlType.Q8_0, 64, 3, rng);
+        float[] x = CheckData.Floats(2 * 64, rng);
+        Assert.Equal(Reference.Gemm(Reference.Dequantize(Gguf.GgmlType.Q8_0, w, 64, 3), x, 2, 64, 3),
+            Reference.Gemm(Gguf.GgmlType.Q8_0, w, x, 2, 64, 3));
+    }
+
+    [Fact]
     public void AMeasuredChoiceCarriesItsSpeedOverTheSafeCandidate()
     {
         int safeRuns = 0;

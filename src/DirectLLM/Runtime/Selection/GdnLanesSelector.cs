@@ -70,7 +70,7 @@ internal sealed class GdnLanesSelector : IKernelSelector
     {
         GpuDevice d = context.Device;
         using var c = new RecurrenceCase(d, 5, 2, 4, new Random(51));
-        return c.Check(KernelsFor(context, candidate));
+        return c.Check(KernelsFor(context, candidate), context.CachedReference($"{SelectorId}/check", c.Expected));
     }
 
     public double Measure(CalibrationContext context, string candidate)
@@ -145,45 +145,18 @@ internal sealed class GdnLanesSelector : IKernelSelector
 
         public void Run(GpuKernels k) => k.GdnRecurrent(_convB, _gbB, _stateB, _oB, _n, _hk, _hv, HeadDim, _channels);
 
-        public CheckResult Check(GpuKernels k)
+        /// <summary>The fp64 outputs and final state (<see cref="Reference.DeltaNet"/>).</summary>
+        public (double[] O, double[] State) Expected() =>
+            Reference.DeltaNet(_conv, _gb, _state, _n, _hk, _hv, HeadDim, _channels);
+
+        public CheckResult Check(GpuKernels k, (double[] O, double[] State) expected)
         {
             Run(k);
             const int D = HeadDim;
             float[] o = Read(_d, _oB, _n * _hv * D);
             float[] state = _d.Readback<float>(_stateB, _hv * D * D);
-            int keyDim = _hk * D, valueDim = _hv * D;
-            double scale = 1 / Math.Sqrt(D);
-            var expectO = new double[_n * valueDim];
-            var s = _state.Select(f => (double)f).ToArray(); // [h][j][i]
-            for (int h = 0; h < _hv; h++)
-            {
-                int kh = h % _hk;
-                for (int t = 0; t < _n; t++)
-                {
-                    int row = t * _channels;
-                    double decay = Math.Exp(_gb[t * _hv + h]), beta = _gb[_n * _hv + t * _hv + h];
-                    for (int j = 0; j < D; j++)
-                    {
-                        int sj = (h * D + j) * D;
-                        double sk = 0;
-                        for (int i = 0; i < D; i++)
-                        {
-                            s[sj + i] *= decay;
-                            sk += s[sj + i] * _conv[row + keyDim + kh * D + i];
-                        }
-                        double delta = (_conv[row + 2 * keyDim + h * D + j] - sk) * beta;
-                        double sq = 0;
-                        for (int i = 0; i < D; i++)
-                        {
-                            s[sj + i] += _conv[row + keyDim + kh * D + i] * delta;
-                            sq += s[sj + i] * _conv[row + kh * D + i];
-                        }
-                        expectO[t * valueDim + h * D + j] = sq * scale;
-                    }
-                }
-            }
-            return CheckResult.Within(RelError(o, expectO), 2e-5, "gdn_recurrent O")
-                .And(CheckResult.Within(RelError(state, s), 2e-5, "gdn_recurrent state"));
+            return CheckResult.Within(RelError(o, expected.O), 2e-5, "gdn_recurrent O")
+                .And(CheckResult.Within(RelError(state, expected.State), 2e-5, "gdn_recurrent state"));
         }
 
         public void Dispose()

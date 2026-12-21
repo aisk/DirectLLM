@@ -77,7 +77,7 @@ public class DmlGemmTests
     public unsafe void PlanarQ4_0HoldsExactlyTheBlocksValues()
     {
         const int nIn = 96, nOut = 7;
-        byte[] q = Int8GemmSelector.Weights(GgmlType.Q4_0, nIn, nOut, new Random(5));
+        byte[] q = CheckData.QuantWeights(GgmlType.Q4_0, nIn, nOut, new Random(5));
         var planar = new byte[GpuKernels.Q4PlanarBytes(nIn, nOut)];
         var expected = new float[nIn * nOut];
         fixed (byte* src = q)
@@ -329,7 +329,7 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
     private static unsafe (GpuBuffer Planar, GpuBuffer Q8, float[] X) Case(GpuDevice d, int nIn, int nOut, int m, int seed)
     {
         var rng = new Random(seed);
-        byte[] q = Int8GemmSelector.Weights(GgmlType.Q4_0, nIn, nOut, rng);
+        byte[] q = CheckData.QuantWeights(GgmlType.Q4_0, nIn, nOut, rng);
         var planar = new byte[GpuKernels.Q4PlanarBytes(nIn, nOut) + 16];
         var q8 = new byte[GgmlTypeInfo.RowSize(GgmlType.Q8_0, nIn) * nOut + 16];
         fixed (byte* src = q)

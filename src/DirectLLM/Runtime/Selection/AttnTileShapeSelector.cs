@@ -1,7 +1,5 @@
 using System.Globalization;
 using DirectLLM.Gpu;
-using DirectLLM.Quant;
-using static DirectLLM.Runtime.Selection.CheckData;
 
 namespace DirectLLM.Runtime.Selection;
 
@@ -111,7 +109,8 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
         foreach ((int heads, int kv, int hd) in CheckShapes)
         {
             using var c = new AttentionCase(d, 37, 40, heads, kv, hd, rng);
-            result = result.And(c.Check(k));
+            result = result.And(c.Check(k, context.CachedReference($"{SelectorId}/check/{hd}", c.Expected), 1e-4,
+                $"attn_tile head dim {hd} group {c.Group}"));
         }
         return result;
     }
@@ -121,11 +120,7 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
         GpuDevice d = context.Device;
         GpuKernels k = KernelsFor(context, candidate);
         // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared).
-        AttentionCase[] cases = context.Shared(SelectorId, () => CalibrationBuffers.Keep(owned =>
-        {
-            var rng = new Random(62);
-            return WorkShapes.Select(w => owned.Add(new AttentionCase(d, 256, 3840, w.Heads, w.Kv, w.Hd, rng))).ToArray();
-        })).Value;
+        AttentionCase[] cases = context.Shared(SelectorId, () => Workload(d)).Value;
         double product = 1;
         foreach (AttentionCase c in cases)
         {
@@ -141,98 +136,11 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
         return Math.Sqrt(product);
     }
 
-    /// <summary>The (heads, KV heads, head dim) of the workload (shared with <see cref="AttnPrefillSelector"/>).</summary>
-    internal static IReadOnlyList<(int Heads, int Kv, int Hd)> WorkloadShapes => WorkShapes;
-
-    /// <summary>Causal attention of n queries at positions [pos0, pos0 + n) over a fp16 cache of pos0 + n rows (also
-    /// the check and workload of <see cref="AttnPrefillSelector"/>).</summary>
-    internal sealed class AttentionCase : IDisposable
+    /// <summary>The timed workload (also <see cref="AttnPrefillSelector"/>'s): Qwen3-8B's and Qwen3.5-9B's attention,
+    /// 256 queries after 3840 keys.</summary>
+    internal static Kept<AttentionCase[]> Workload(GpuDevice d) => CalibrationBuffers.Keep(owned =>
     {
-        private readonly GpuDevice _d;
-        private readonly int _n, _pos0, _heads, _kv, _hd, _maxSlots;
-        private readonly float[] _q, _k, _v;
-        private readonly GpuBuffer _qB, _kB, _vB, _oB, _partB;
-
-        public AttentionCase(GpuDevice d, int n, int pos0, int heads, int kv, int hd, Random rng)
-        {
-            (_d, _n, _pos0, _heads, _kv, _hd) = (d, n, pos0, heads, kv, hd);
-            int len = pos0 + n;
-            _q = Floats(n * heads * hd, rng);
-            // The cache holds fp16: the reference takes the rounded values.
-            (_k, ushort[] kHalf) = HalfFloats(len * kv * hd, rng);
-            (_v, ushort[] vHalf) = HalfFloats(len * kv * hd, rng);
-            _qB = Buffer<float>(d, _q, "calib-attn-q");
-            _kB = Buffer<ushort>(d, kHalf, "calib-attn-k");
-            _vB = Buffer<ushort>(d, vHalf, "calib-attn-v");
-            _oB = d.CreateBuffer((ulong)n * (ulong)heads * (ulong)hd * 4 + 64, GpuBufferKind.Device, "calib-attn-o");
-            _maxSlots = n * heads * 64;
-            _partB = d.CreateBuffer(GpuKernels.AttentionPartialBytes(_maxSlots, hd), GpuBufferKind.Device, "calib-attn-part");
-        }
-
-        public int HeadDim => _hd;
-
-        public int Heads => _heads;
-
-        public int KvHeads => _kv;
-
-        public void Run(GpuKernels k) =>
-            k.Attention(_qB, _kB, _vB, _oB, _partB, _maxSlots, _n, _pos0, _heads, _kv, _hd);
-
-        /// <summary>Runs the case on <paramref name="k"/> and compares with the fp64 reference within
-        /// <paramref name="tolerance"/> (fp32 accumulation; DirectML's fp16 needs more).</summary>
-        public CheckResult Check(GpuKernels k, double tolerance = 1e-4, string kernel = "attn_tile")
-        {
-            Run(k);
-            float[] o = Read(_d, _oB, _n * _heads * _hd);
-            int g = _heads / _kv, qDim = _heads * _hd, kvDim = _kv * _hd;
-            double scale = 1 / Math.Sqrt(_hd);
-            var expect = new double[o.Length];
-            var w = new double[_pos0 + _n];
-            for (int t = 0; t < _n; t++)
-            {
-                int keys = _pos0 + t + 1;
-                for (int h = 0; h < _heads; h++)
-                {
-                    int kvh = h / g;
-                    double max = double.NegativeInfinity;
-                    for (int j = 0; j < keys; j++)
-                    {
-                        double s = 0;
-                        for (int i = 0; i < _hd; i++)
-                        {
-                            s += (double)_q[t * qDim + h * _hd + i] * _k[j * kvDim + kvh * _hd + i];
-                        }
-                        w[j] = s * scale;
-                        max = Math.Max(max, w[j]);
-                    }
-                    double sum = 0;
-                    for (int j = 0; j < keys; j++)
-                    {
-                        w[j] = Math.Exp(w[j] - max);
-                        sum += w[j];
-                    }
-                    for (int i = 0; i < _hd; i++)
-                    {
-                        double acc = 0;
-                        for (int j = 0; j < keys; j++)
-                        {
-                            acc += w[j] * _v[j * kvDim + kvh * _hd + i];
-                        }
-                        expect[t * qDim + h * _hd + i] = acc / sum;
-                    }
-                }
-            }
-            return CheckResult.Within(RelError(o, expect), tolerance, $"{kernel} head dim {_hd} group {g}");
-        }
-
-        public void Dispose()
-        {
-            _d.Flush("calibration");
-            _qB.Dispose();
-            _kB.Dispose();
-            _vB.Dispose();
-            _oB.Dispose();
-            _partB.Dispose();
-        }
-    }
+        var rng = new Random(62);
+        return WorkShapes.Select(w => owned.Add(new AttentionCase(d, 256, 3840, w.Heads, w.Kv, w.Hd, rng))).ToArray();
+    });
 }

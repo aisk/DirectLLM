@@ -51,6 +51,30 @@ internal sealed class CalibrationContext(GpuDevice? device, CancellationToken ca
 
     private readonly Dictionary<string, IDisposable> _shared = new(StringComparer.Ordinal);
 
+    private readonly Dictionary<string, object> _references = new(StringComparer.Ordinal);
+
+    /// <summary>The CPU reference of <paramref name="key"/>, computed by <paramref name="compute"/> at the first call and
+    /// kept for the context (one calibration run, so one source stamp per selector): a check's data comes from fixed
+    /// seeds and is the same for each candidate, so its fp64 reference is computed once per selector instead of once
+    /// per candidate (the prior's and the safe candidate's checks run in every calibration, the others' in a full
+    /// one). The key names the selector and everything the check data depends on. A few hundred KiB in all.</summary>
+    public T CachedReference<T>(string key, Func<T> compute) where T : notnull
+    {
+        lock (_references)
+        {
+            if (_references.TryGetValue(key, out object? kept))
+            {
+                return (T)kept;
+            }
+        }
+        T made = compute();
+        lock (_references)
+        {
+            _references.TryAdd(key, made);
+        }
+        return made;
+    }
+
     /// <summary>The object of <paramref name="key"/>, made by <paramref name="create"/> at the first call and kept until
     /// <see cref="ReleaseShared"/>: a selector's timed workload (weights, activations, their CPU-side generation and
     /// upload), which is the same for each of its candidates. The calibration times the prior and the safe candidate

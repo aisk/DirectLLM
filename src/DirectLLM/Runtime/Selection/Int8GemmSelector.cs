@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using Vortice.Direct3D12;
@@ -145,15 +144,16 @@ internal sealed class Int8GemmSelector : IKernelSelector
         {
             foreach (GgmlType type in Types)
             {
-                byte[] w = Weights(type, CheckIn, CheckOut, rng);
+                byte[] w = QuantWeights(type, CheckIn, CheckOut, rng);
                 float[] x = GridActivations(CheckRows * CheckIn, GpuKernels.ActivationBlock(type), rng);
                 using GpuBuffer wb = Buffer<byte>(d, w, "calib-gemm-w");
                 using GpuBuffer xb = Buffer<float>(d, x, "calib-gemm-x");
                 using GpuBuffer yb = d.CreateBuffer((ulong)CheckRows * CheckOut * 4 + 64, GpuBufferKind.Device, "calib-gemm-y");
                 k.Gemm(type, wb, CheckIn, CheckOut, xb, CheckRows, yb);
                 float[] y = Read(d, yb, CheckRows * CheckOut);
-                result = result.And(CheckResult.Within(RelError(y, Product(type, w, x, CheckRows, CheckIn, CheckOut)), 2e-5,
-                    $"{type} GEMM"));
+                double[] expected = context.CachedReference($"{Id}/check/{type}",
+                    () => Reference.Gemm(type, w, x, CheckRows, CheckIn, CheckOut));
+                result = result.And(CheckResult.Within(RelError(y, expected), 2e-5, $"{type} GEMM"));
             }
         }
         finally
@@ -172,7 +172,7 @@ internal sealed class Int8GemmSelector : IKernelSelector
             GpuBuffer scratch = owned.Add(d.CreateBuffer(ScratchBytes, GpuBufferKind.Device, "calib-gemm-scratch"));
             GpuBuffer quant = owned.Add(d.CreateBuffer(GpuKernels.QuantizedActivationBytes(Tokens, 12288),
                 GpuBufferKind.Device, "calib-gemm-q8"));
-            GpuBuffer[] w = Layer.Select(s => owned.Add(PatternWeights(d, Types[0], s.NIn, s.NOut, rng))).ToArray();
+            GpuBuffer[] w = Layer.Select(s => owned.Add(PatternWeights(d, Types[0], s.NIn, s.NOut, rng, "calib-gemm-w"))).ToArray();
             GpuBuffer[] x = Enumerable.Range(0, Inputs).Select(i =>
             {
                 int nIn = Layer.First(s => s.Input == i).NIn;
@@ -223,102 +223,4 @@ internal sealed class Int8GemmSelector : IKernelSelector
 
     /// <summary>FLOPs of the workload (<see cref="Measure"/>'s seconds over this is its rate).</summary>
     public static double WorkloadFlops => Layer.Sum(s => 2.0 * s.NIn * s.NOut * Tokens);
-
-    // ------------------------------------------------------------------ data
-
-    /// <summary>Byte offsets of the fp16 scales a random block must have valid (finite, small) in each type.</summary>
-    private static int[] ScaleOffsets(GgmlType type) => type switch
-    {
-        GgmlType.Q4_K or GgmlType.Q5_K => [0, 2],
-        GgmlType.Q6_K => [208],
-        GgmlType.Q8_0 or GgmlType.Q4_0 or GgmlType.IQ4_NL => [0],
-        _ => throw new ArgumentException($"{type} is not an int8 GEMM type"),
-    };
-
-    /// <summary>Random blocks of <paramref name="type"/> with valid scales.</summary>
-    internal static byte[] Weights(GgmlType type, int nIn, int nOut, Random rng)
-    {
-        var data = new byte[GgmlTypeInfo.RowSize(type, nIn) * nOut];
-        rng.NextBytes(data);
-        FixScales(type, data, rng);
-        return data;
-    }
-
-    private static void FixScales(GgmlType type, Span<byte> data, Random rng)
-    {
-        int ts = GgmlTypeInfo.TypeSize(type);
-        int[] offsets = ScaleOffsets(type);
-        for (int b = 0; b + ts <= data.Length; b += ts)
-        {
-            foreach (int o in offsets)
-            {
-                BinaryPrimitives.WriteUInt16LittleEndian(data.Slice(b + o),
-                    BitConverter.HalfToUInt16Bits((Half)(0.001 + rng.NextDouble() * 0.01)));
-            }
-        }
-    }
-
-    /// <summary>Weights for timing in a device buffer: 8 MiB of random blocks repeated (the values do not matter, only
-    /// that they are finite), so a 200 MB layer costs its upload and no 200 MB array.</summary>
-    private static GpuBuffer PatternWeights(GpuDevice d, GgmlType type, int nIn, int nOut, Random rng)
-    {
-        long bytes = GgmlTypeInfo.RowSize(type, nIn) * nOut;
-        int ts = GgmlTypeInfo.TypeSize(type);
-        var pattern = new byte[Math.Min(bytes, (8L << 20) / ts * ts)];
-        rng.NextBytes(pattern.AsSpan(0, Math.Min(pattern.Length, ts * 4096)));
-        FixScales(type, pattern.AsSpan(0, Math.Min(pattern.Length, ts * 4096)), rng);
-        for (int filled = Math.Min(pattern.Length, ts * 4096); filled < pattern.Length; filled *= 2)
-        {
-            pattern.AsSpan(0, Math.Min(filled, pattern.Length - filled)).CopyTo(pattern.AsSpan(filled));
-        }
-        return Repeated(d, pattern, (ulong)bytes, "calib-gemm-w");
-    }
-
-    /// <summary>Activations that lie on the int8 grid of their blocks of <paramref name="block"/>: d q with |q| at
-    /// most 127, 127 reached in each block, d an fp16 value, so the int8 quantization reproduces them exactly.</summary>
-    internal static float[] GridActivations(int n, int block, Random rng)
-    {
-        var x = new float[n];
-        for (int b = 0; b < n / block; b++)
-        {
-            float d = (float)(Half)(0.002 + rng.NextDouble() * 0.03);
-            int peak = rng.Next(block);
-            for (int i = 0; i < block; i++)
-            {
-                int q = i == peak ? (rng.Next(2) == 0 ? 127 : -127) : rng.Next(-127, 128);
-                x[b * block + i] = q * d;
-            }
-        }
-        return x;
-    }
-
-    /// <summary>X W^T in fp64 over the dequantized weights.</summary>
-    private static double[] Product(GgmlType type, byte[] w, float[] x, int m, int nIn, int nOut)
-    {
-        long rowBytes = GgmlTypeInfo.RowSize(type, nIn);
-        var y = new double[m * nOut];
-        // One weight row per task.
-        Parallel.For(0, nOut, () => new float[nIn], (r, _, wf) =>
-        {
-            unsafe
-            {
-                fixed (byte* pw = w)
-                fixed (float* pf = wf)
-                {
-                    Quant.Dequant.Row(type, pw + r * rowBytes, pf, nIn);
-                }
-            }
-            for (int t = 0; t < m; t++)
-            {
-                double s = 0;
-                for (int i = 0; i < nIn; i++)
-                {
-                    s += (double)wf[i] * x[t * nIn + i];
-                }
-                y[t * nOut + r] = s;
-            }
-            return wf;
-        }, _ => { });
-        return y;
-    }
 }

@@ -237,7 +237,8 @@ internal sealed class DmlGemmSelector : IKernelSelector
             }
             // The own int8 GEMM rounds the activations to int8: grid activations keep it exact. DirectML gets
             // ordinary ones.
-            float[] x0 = _q4 && !dml ? Int8GemmSelector.GridActivations(CheckRows * CheckIn, 32, rng) : Floats(CheckRows * CheckIn, rng);
+            bool grid = _q4 && !dml;
+            float[] x0 = grid ? GridActivations(CheckRows * CheckIn, 32, rng) : Floats(CheckRows * CheckIn, rng);
             GpuBuffer xb = Add(d.CreateBuffer((ulong)CheckRows * CheckIn * 4, GpuBufferKind.Device, "calib-dmlgemm-x"));
             GpuBuffer yb = Add(d.CreateBuffer((ulong)CheckRows * CheckOut * 4 + 64, GpuBufferKind.Device, "calib-dmlgemm-y"));
             foreach ((GgmlType type, bool accumulate) in _q4
@@ -246,7 +247,14 @@ internal sealed class DmlGemmSelector : IKernelSelector
             {
                 (float[] wf, GpuBuffer wb) = Weight(d, type, dml, CheckIn, CheckOut, rng);
                 Add(wb);
-                float[] x = WithLargeRow(x0, wf);
+                // The data depends on the candidate only through the activations' kind: the scaled X and X W^T are
+                // the same for the candidates of one kind.
+                (float[] x, double[] product) = context.CachedReference(
+                    $"{Id}/check/{(grid ? "grid" : "plain")}/{type}/{accumulate}", () =>
+                    {
+                        float[] scaled = WithLargeRow(x0, wf);
+                        return (scaled, Reference.Gemm(wf, scaled, CheckRows, CheckIn, CheckOut));
+                    });
                 d.Upload(xb, (ReadOnlySpan<float>)x);
                 float[] y0 = accumulate ? Floats(CheckRows * CheckOut, rng) : new float[CheckRows * CheckOut];
                 d.Upload(yb, (ReadOnlySpan<float>)y0);
@@ -257,7 +265,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
                         (k.DmlGemm?.DisabledReason is { } why ? $" ({why})" : ""));
                 }
                 float[] y = Read(d, yb, CheckRows * CheckOut);
-                double[] expected = Product(wf, x, CheckRows, CheckIn, CheckOut);
+                double[] expected = (double[])product.Clone();
                 for (int i = 0; i < expected.Length; i++)
                 {
                     expected[i] += y0[i];
@@ -275,7 +283,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
                     {
                         Run(k, type, dml, wb, CheckIn, CheckOut, xb, rows, yb, false);
                         float[] yv = Read(d, yb, rows * CheckOut);
-                        result = result.And(CheckResult.Within(RelError(yv, Product(wf, x, rows, CheckIn, CheckOut)),
+                        result = result.And(CheckResult.Within(RelError(yv, product.AsSpan(0, rows * CheckOut)),
                             2e-5, $"{type} matvec of {rows} rows"));
                     }
                 }
@@ -298,7 +306,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
     private static float[] WithLargeRow(float[] x, float[] w)
     {
         float[] scaled = (float[])x.Clone();
-        double max = Product(w, x[(LargeRow * CheckIn)..((LargeRow + 1) * CheckIn)], 1, CheckIn, CheckOut).Max(Math.Abs);
+        double max = Reference.Gemm(w, x[(LargeRow * CheckIn)..((LargeRow + 1) * CheckIn)], 1, CheckIn, CheckOut).Max(Math.Abs);
         if (max > 0)
         {
             float factor = MathF.Pow(2, MathF.Floor(MathF.Log2((float)(LargeMagnitude / max))));
@@ -428,17 +436,8 @@ internal sealed class DmlGemmSelector : IKernelSelector
             }
             return (f, Buffer<Half>(d, h, "calib-dmlgemm-w"));
         }
-        byte[] q = Int8GemmSelector.Weights(GgmlType.Q4_0, nIn, nOut, rng);
-        var values = new float[nIn * nOut];
-        fixed (byte* src = q)
-        fixed (float* dst = values)
-        {
-            for (int r = 0; r < nOut; r++)
-            {
-                Quant.Dequant.Row(GgmlType.Q4_0, src + (long)r * GgmlTypeInfo.RowSize(GgmlType.Q4_0, nIn), dst + (long)r * nIn, nIn);
-            }
-        }
-        return (values, Buffer<byte>(d, Stored(q, dml, nIn, nOut), "calib-dmlgemm-w"));
+        byte[] q = QuantWeights(GgmlType.Q4_0, nIn, nOut, rng);
+        return (Reference.Dequantize(GgmlType.Q4_0, q, nIn, nOut), Buffer<byte>(d, Stored(q, dml, nIn, nOut), "calib-dmlgemm-w"));
     }
 
     /// <summary>Q4_0 blocks as the path stores them: planar (DirectML) or widened to Q8_0 (own).</summary>
@@ -482,7 +481,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
         }
         // Q4_0: random blocks for 64 rows, repeated over the others (the values only need to be finite).
         int rows = Math.Min(nOut, 64);
-        byte[] q = Int8GemmSelector.Weights(GgmlType.Q4_0, nIn, rows, rng);
+        byte[] q = QuantWeights(GgmlType.Q4_0, nIn, rows, rng);
         int rowBytes = checked((int)GgmlTypeInfo.RowSize(GgmlType.Q4_0, nIn));
         var all = new byte[rowBytes * nOut];
         for (int r = 0; r < nOut; r++)
@@ -490,25 +489,5 @@ internal sealed class DmlGemmSelector : IKernelSelector
             Array.Copy(q, (r % rows) * rowBytes, all, r * rowBytes, rowBytes);
         }
         return Buffer<byte>(d, Stored(all, dml, nIn, nOut), "calib-dmlgemm-w");
-    }
-
-    /// <summary>X W^T in fp64 (W given as its values, row-major [n_out][n_in]).</summary>
-    private static double[] Product(float[] w, float[] x, int m, int nIn, int nOut)
-    {
-        var y = new double[m * nOut];
-        // One output row per task: each check's references are 25 M multiply-adds, 50 ms on one thread.
-        Parallel.For(0, nOut, r =>
-        {
-            for (int t = 0; t < m; t++)
-            {
-                double s = 0;
-                for (int i = 0; i < nIn; i++)
-                {
-                    s += (double)w[r * nIn + i] * x[t * nIn + i];
-                }
-                y[t * nOut + r] = s;
-            }
-        });
-        return y;
     }
 }

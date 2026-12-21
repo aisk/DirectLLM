@@ -1,6 +1,5 @@
 using System.Globalization;
 using DirectLLM.Gpu;
-using AttentionCase = DirectLLM.Runtime.Selection.AttnTileShapeSelector.AttentionCase;
 
 namespace DirectLLM.Runtime.Selection;
 
@@ -151,7 +150,8 @@ internal sealed class AttnPrefillSelector : IKernelSelector
         {
             using var c = new AttentionCase(d, CheckRows, CheckPos0, heads, kv, hd, rng);
             using var setup = new Setup(d, paths, heads, kv, hd);
-            CheckResult r = c.Check(setup.Kernels, dml ? 2e-3 : 1e-4, dml ? "DirectML attention" : "own attention");
+            CheckResult r = c.Check(setup.Kernels, context.CachedReference($"{SelectorId}/check/{hd}", c.Expected),
+                dml ? 2e-3 : 1e-4, $"{(dml ? "DirectML attention" : "own attention")} head dim {hd} group {c.Group}");
             if (setup.Missed(paths) is { } missed)
             {
                 return new CheckResult(false, double.NaN, missed);
@@ -165,14 +165,9 @@ internal sealed class AttnPrefillSelector : IKernelSelector
     {
         GpuDevice d = context.Device;
         KernelPaths paths = PathsFor(context, candidate, minKeys: 1);
-        // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared), with the
-        // data of attn-tile-shape's workload.
-        AttentionCase[] cases = context.Shared(SelectorId, () => CalibrationBuffers.Keep(owned =>
-        {
-            var rng = new Random(62);
-            return AttnTileShapeSelector.WorkloadShapes
-                .Select(w => owned.Add(new AttentionCase(d, 256, 3840, w.Heads, w.Kv, w.Hd, rng))).ToArray();
-        })).Value;
+        // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared), as
+        // attn-tile-shape's workload.
+        AttentionCase[] cases = context.Shared(SelectorId, () => AttnTileShapeSelector.Workload(d)).Value;
         double product = 1;
         foreach (AttentionCase c in cases)
         {

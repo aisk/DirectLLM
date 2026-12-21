@@ -114,23 +114,8 @@ internal sealed unsafe class WeightBufferSelector : IKernelSelector
         }
         new GpuKernels(d).MatVec(GgmlType.Q4_K, wb, CheckIn, CheckOut, xb, yb);
         float[] y = Read(d, yb, CheckOut);
-        var expected = new double[CheckOut];
-        long rowBytes = GgmlTypeInfo.RowSize(GgmlType.Q4_K, CheckIn);
-        var row = new float[CheckIn];
-        fixed (byte* p = w)
-        fixed (float* r = row)
-        {
-            for (int o = 0; o < CheckOut; o++)
-            {
-                Quant.Dequant.Row(GgmlType.Q4_K, p + o * rowBytes, r, CheckIn);
-                double s = 0;
-                for (int i = 0; i < CheckIn; i++)
-                {
-                    s += (double)r[i] * x[i];
-                }
-                expected[o] = s;
-            }
-        }
+        double[] expected = context.CachedReference($"{SelectorId}/check",
+            () => Reference.Gemm(GgmlType.Q4_K, w, x, 1, CheckIn, CheckOut));
         d.Flush("calibration");
         return CheckResult.Within(RelError(y, expected), 1e-5, $"matvec over a {kind} buffer");
     }
@@ -189,17 +174,6 @@ internal sealed unsafe class WeightBufferSelector : IKernelSelector
             y?.Dispose();
             d.Flush("calibration");
             NativeMemory.AlignedFree(src);
-        }
-    }
-
-    /// <summary>Random Q4_K blocks with finite scales (d = dmin = 1/16).</summary>
-    private static void FillQ4K(byte* p, long bytes, Random rng)
-    {
-        rng.NextBytes(new Span<byte>(p, checked((int)bytes)));
-        for (long b = 0; b + 144 <= bytes; b += 144)
-        {
-            *(ushort*)(p + b) = 0x2C00;
-            *(ushort*)(p + b + 2) = 0x2C00;
         }
     }
 

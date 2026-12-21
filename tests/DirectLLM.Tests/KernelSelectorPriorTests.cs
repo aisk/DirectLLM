@@ -119,11 +119,11 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         var rng = new Random(5);
         foreach (Gguf.GgmlType type in Int8GemmSelector.All.SelectMany(s => s.Types))
         {
-            byte[] w = Int8GemmSelector.Weights(type, 512, 3, rng);
+            byte[] w = CheckData.QuantWeights(type, 512, 3, rng);
             float[] row = Quant.Dequant.Row(type, w, 512);
             Assert.All(row, v => Assert.True(float.IsFinite(v) && Math.Abs(v) < 100, $"{type}: {v}"));
         }
-        float[] x = Int8GemmSelector.GridActivations(512, 256, rng);
+        float[] x = CheckData.GridActivations(512, 256, rng);
         for (int b = 0; b < 2; b++)
         {
             float max = x.Skip(b * 256).Take(256).Max(Math.Abs);

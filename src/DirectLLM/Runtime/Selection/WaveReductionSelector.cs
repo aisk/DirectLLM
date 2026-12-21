@@ -98,10 +98,11 @@ internal sealed class WaveReductionSelector : IKernelSelector
         var rng = new Random(11);
         using var hcCase = new HcPreCase(d, 3, 256, 4, 20, rng);
         using var loraCase = new LoraCase(d, 8, 512, 300, 3, rng);
-        using var attnCase = new AttentionCase(d, 4, 60, 8, 2, 128, rng, 90f);
+        using var attnCase = new AttentionCase(d, 4, 60, 8, 2, 128, rng, SlotsPerHead, 90f) { RequireGrouped = true };
         CheckResult hc = hcCase.Check(k);
         CheckResult lora = loraCase.Check(k);
-        CheckResult attn = attnCase.Check(k);
+        CheckResult attn = attnCase.Check(k, context.CachedReference($"{SelectorId}/check/attention", attnCase.Expected), 5e-4,
+            "grouped attention");
         if (k.WaveReduction != ToReduction(candidate))
         {
             // GpuKernels fell back to the tree: the driver rejected a pinned kernel, so the candidate cannot run here.
@@ -120,8 +121,8 @@ internal sealed class WaveReductionSelector : IKernelSelector
             {
                 var rng = new Random(12);
                 return (owned.Add(new HcPreCase(d, 1, 2048, 4, 260, rng)), owned.Add(new LoraCase(d, 16, 2048, 4096, 1, rng)),
-                    owned.Add(new AttentionCase(d, 1, 4095, 16, 4, 128, rng, 1f)),
-                    owned.Add(new AttentionCase(d, 64, 4032, 16, 4, 128, rng, 1f)));
+                    owned.Add(new AttentionCase(d, 1, 4095, 16, 4, 128, rng, SlotsPerHead) { RequireGrouped = true }),
+                    owned.Add(new AttentionCase(d, 64, 4032, 16, 4, 128, rng, SlotsPerHead) { RequireGrouped = true }));
             })).Value;
         // Units: 8 hc_pre, 8 LoRA terms, one decode and one prefill attention (a decode step's share of each).
         double seconds = AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(d, "calibration wave-reduction",
@@ -157,6 +158,9 @@ internal sealed class WaveReductionSelector : IKernelSelector
     }
 
     // ------------------------------------------------------------------ cases
+
+    /// <summary>Attention partial-result slots per query and head of the attention cases.</summary>
+    private const int SlotsPerHead = 128;
 
     /// <summary>hc_pre with F32 weights, no pending combine.</summary>
     private sealed class HcPreCase : IDisposable
@@ -315,111 +319,6 @@ internal sealed class WaveReductionSelector : IKernelSelector
             _xb.Dispose();
             _yb.Dispose();
             _t.Dispose();
-        }
-    }
-
-    /// <summary>Causal grouped attention of n queries at [pos0, pos0 + n) over an fp16 cache.</summary>
-    private sealed class AttentionCase : IDisposable
-    {
-        private readonly GpuDevice _d;
-        private readonly int _n, _pos0, _nHead, _nKv, _hd, _slots;
-        private readonly float[] _q;
-        private readonly Half[] _k, _v;
-        private readonly GpuBuffer _qb, _kb, _vb, _ob, _pb;
-
-        public AttentionCase(GpuDevice d, int n, int pos0, int nHead, int nKv, int hd, Random rng, float amplitude)
-        {
-            (_d, _n, _pos0, _nHead, _nKv, _hd) = (d, n, pos0, nHead, nKv, hd);
-            int keys = pos0 + n, kvDim = nKv * hd;
-            // Every other query row is scaled up: its scores reach about +-100, so a wrong running maximum makes
-            // exp overflow instead of cancelling out.
-            _q = Floats(n * nHead * hd, rng);
-            for (int t = 0; t < n; t += 2)
-            {
-                for (int i = 0; i < nHead * hd; i++)
-                {
-                    _q[t * nHead * hd + i] *= amplitude;
-                }
-            }
-            _k = Floats(keys * kvDim, rng).Select(f => (Half)f).ToArray();
-            _v = Floats(keys * kvDim, rng).Select(f => (Half)f).ToArray();
-            _slots = n * nHead * 128;
-            _qb = Buffer<float>(d, _q, "calib-attn-q");
-            _kb = Buffer<Half>(d, _k, "calib-attn-k");
-            _vb = Buffer<Half>(d, _v, "calib-attn-v");
-            _ob = d.CreateBuffer((ulong)n * (ulong)nHead * (ulong)hd * 4 + 64, GpuBufferKind.Device, "calib-attn-o");
-            _pb = d.CreateBuffer(GpuKernels.AttentionPartialBytes(_slots, hd), GpuBufferKind.Device, "calib-attn-part");
-        }
-
-        public void Run(GpuKernels k)
-        {
-            if (!k.UsesGroupedAttention(_nHead, _nKv, _hd))
-            {
-                throw new InvalidOperationException($"attention {_nHead}/{_nKv}x{_hd} does not take the grouped kernel");
-            }
-            k.Attention(_qb, _kb, _vb, _ob, _pb, _slots, _n, _pos0, _nHead, _nKv, _hd);
-        }
-
-        public CheckResult Check(GpuKernels k)
-        {
-            try
-            {
-                Run(k);
-                float[] o = Read(_d, _ob, _n * _nHead * _hd);
-                var expect = new double[o.Length];
-                int kvDim = _nKv * _hd, g = _nHead / _nKv;
-                double scale = 1 / Math.Sqrt(_hd);
-                for (int t = 0; t < _n; t++)
-                {
-                    int len = _pos0 + t + 1;
-                    var p = new double[len];
-                    for (int h = 0; h < _nHead; h++)
-                    {
-                        int kv = h / g;
-                        double max = double.NegativeInfinity;
-                        for (int j = 0; j < len; j++)
-                        {
-                            double s = 0;
-                            for (int i = 0; i < _hd; i++)
-                            {
-                                s += (double)_q[(t * _nHead + h) * _hd + i] * (double)_k[j * kvDim + kv * _hd + i];
-                            }
-                            p[j] = s * scale;
-                            max = Math.Max(max, p[j]);
-                        }
-                        double sum = 0;
-                        for (int j = 0; j < len; j++)
-                        {
-                            p[j] = Math.Exp(p[j] - max);
-                            sum += p[j];
-                        }
-                        for (int i = 0; i < _hd; i++)
-                        {
-                            double acc = 0;
-                            for (int j = 0; j < len; j++)
-                            {
-                                acc += p[j] * (double)_v[j * kvDim + kv * _hd + i];
-                            }
-                            expect[(t * _nHead + h) * _hd + i] = acc / sum;
-                        }
-                    }
-                }
-                return CheckResult.Within(RelError(o, expect), 5e-4, "grouped attention");
-            }
-            finally
-            {
-                Dispose();
-            }
-        }
-
-        public void Dispose()
-        {
-            _d.Flush("calibration");
-            _qb.Dispose();
-            _kb.Dispose();
-            _vb.Dispose();
-            _ob.Dispose();
-            _pb.Dispose();
         }
     }
 }

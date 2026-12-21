@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using DirectLLM.Gpu;
@@ -77,7 +78,22 @@ internal static class KernelSelectors
 
     private static string EmbeddedSource(string file) => s_embedded.Value.ExpandedSource(file);
 
-    /// <summary>The stamp function of a device: its compiler's sources (which honour a shader source override).</summary>
-    public static Func<IKernelSelector, string> StampsOf(GpuDevice? device) =>
-        device is null ? s => Stamp(s) : s => Stamp(s, device.Compiler.ExpandedSource);
+    /// <summary>The stamp function of a device: its compiler's sources (which honour a shader source override). A
+    /// selector's stamp is hashed once per compiler (the embedded shaders: once per process) and kept: a load resolves
+    /// and a calibration stores every selector's stamp, each several times.</summary>
+    public static Func<IKernelSelector, string> StampsOf(GpuDevice? device)
+    {
+        if (device is null)
+        {
+            return s => s_embeddedStamps.GetValue(s, selector => Stamp(selector));
+        }
+        ShaderCompiler compiler = device.Compiler;
+        ConditionalWeakTable<IKernelSelector, string> stamps = s_stamps.GetValue(compiler, _ => new());
+        return s => stamps.GetValue(s, selector => Stamp(selector, compiler.ExpandedSource));
+    }
+
+    private static readonly ConditionalWeakTable<IKernelSelector, string> s_embeddedStamps = new();
+
+    private static readonly ConditionalWeakTable<ShaderCompiler, ConditionalWeakTable<IKernelSelector, string>> s_stamps =
+        new();
 }
