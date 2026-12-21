@@ -54,6 +54,12 @@ internal static class CalibrateCommand
             {
                 if (only is null)
                 {
+                    using IDisposable? held = HardwareCalibration.Lock(device, threads, null, request.LockWait);
+                    if (held is null)
+                    {
+                        Console.Error.WriteLine("error: another process is calibrating this machine (try again when it finishes)");
+                        return 1;
+                    }
                     output.WriteLine($"Calibrating {HardwareCalibration.KeyFor(device, threads)}");
                     // The kernel paths' shaders compile while the cost model times the GPU.
                     cost = HardwareCalibration.Measure(device, threads, s => output.WriteLine("  " + s), r.GetValue(model),

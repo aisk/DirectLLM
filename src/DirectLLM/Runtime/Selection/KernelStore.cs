@@ -330,56 +330,24 @@ internal static class KernelStore
     /// <summary>The cross-process lock of the file of <paramref name="key"/>, taken for a whole calibration so two
     /// processes (a server and the app, parallel tests) never calibrate one adapter at once nor overwrite each other's
     /// results. Null when another process holds it (after <paramref name="wait"/>).</summary>
-    public static IDisposable? Lock(string key, string? directory, TimeSpan wait = default)
-    {
-        string path = Path.GetFullPath(PathFor(key, directory)).ToUpperInvariant();
-        string name = @"Local\DirectLLM-calibration-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path)), 0, 12);
-        var mutex = new Mutex(false, name);
-        bool owned;
-        try
-        {
-            owned = mutex.WaitOne(wait);
-        }
-        catch (AbandonedMutexException)
-        {
-            owned = true; // its owner died: the marker it left is handled by Load
-        }
-        if (!owned)
-        {
-            mutex.Dispose();
-            return null;
-        }
-        return new Owned(mutex);
-    }
+    public static IDisposable? Lock(string key, string? directory, TimeSpan wait = default) =>
+        CacheFile.Lock(PathFor(key, directory), wait); // an owner that died left a marker, which Load handles
 
-    private sealed class Owned(Mutex mutex) : IDisposable
-    {
-        public void Dispose()
-        {
-            mutex.ReleaseMutex();
-            mutex.Dispose();
-        }
-    }
-
-    /// <summary>Writes the file (through a temporary file, so a crash never leaves half of one).</summary>
+    /// <summary>Writes the file (<see cref="CacheFile.WriteText"/>: a crash never leaves half of one). Serialized under
+    /// a lock on <paramref name="calibration"/>, which the calibration's exit handlers take too: they clear the crash
+    /// guard's marker from another thread.</summary>
     public static void Save(GpuCalibration calibration, string? directory)
     {
         string path = PathFor(calibration.Key, directory);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            calibration.UpdatedUtc = DateTime.UtcNow;
-            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(calibration, s_json));
-            try
+            string text;
+            lock (calibration)
             {
-                File.Move(temporary, path, overwrite: true);
+                calibration.UpdatedUtc = DateTime.UtcNow;
+                text = JsonSerializer.Serialize(calibration, s_json);
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                File.Delete(temporary);
-                throw;
-            }
+            CacheFile.WriteText(path, text);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

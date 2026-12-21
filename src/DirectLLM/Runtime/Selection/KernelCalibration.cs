@@ -168,12 +168,26 @@ internal static class KernelCalibration
             return file;
         }
         // A normal end of the process (Ctrl+C, closing the app) must not count as a crash of the running candidate.
+        // The handlers run on another thread than the calibration: the marker changes under the file's lock, which
+        // KernelStore.Save takes to serialize it.
         void ClearMarker()
         {
-            if (file.Trying is not null)
+            lock (file)
             {
+                if (file.Trying is null)
+                {
+                    return;
+                }
                 file.Trying = null;
+            }
+            try
+            {
                 KernelStore.Save(file, directory);
+            }
+            catch (InvalidOperationException)
+            {
+                // The calibration thread added a record while this one serialized: the marker stays, which costs
+                // one retry of the candidate at the next load.
             }
         }
         void OnExit(object? sender, EventArgs e) => ClearMarker();
@@ -223,7 +237,10 @@ internal static class KernelCalibration
             context.ReleaseShared();
             AppDomain.CurrentDomain.ProcessExit -= OnExit;
             Console.CancelKeyPress -= OnCancel;
-            file.Trying = null;
+            lock (file)
+            {
+                file.Trying = null;
+            }
             KernelStore.Save(file, directory);
         }
     }
@@ -399,9 +416,13 @@ internal static class KernelCalibration
         private bool Guarded(IKernelSelector s, string c, string what, Action run)
         {
             context.Cancellation.ThrowIfCancellationRequested();
-            file.Trying = TryingMarker.ForThisProcess(s.Id, c);
-            KernelStore.Save(file, directory);
             CandidateRecord r = Rec(s).Get(c);
+            TryingMarker marker = TryingMarker.ForThisProcess(s.Id, c);
+            lock (file)
+            {
+                file.Trying = marker;
+            }
+            KernelStore.Save(file, directory);
             try
             {
                 run();
@@ -414,8 +435,11 @@ internal static class KernelCalibration
                 r.MeasuredUtc = DateTime.UtcNow;
                 if (context.DeviceOrNull?.IsLost == true)
                 {
-                    (r.Status, r.Reason) = (CandidateStatus.Blacklisted, $"the device was removed during its {what}: {e.Message}");
-                    file.Trying = null;
+                    lock (file)
+                    {
+                        (r.Status, r.Reason) = (CandidateStatus.Blacklisted, $"the device was removed during its {what}: {e.Message}");
+                        file.Trying = null;
+                    }
                     KernelStore.Save(file, directory);
                     throw new DeviceLostException($"kernel calibration: {s.Id}:{c} removed the device ({e.Message})", e);
                 }
@@ -434,7 +458,10 @@ internal static class KernelCalibration
             }
             finally
             {
-                file.Trying = null;
+                lock (file)
+                {
+                    file.Trying = null;
+                }
             }
         }
 

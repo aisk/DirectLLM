@@ -635,6 +635,47 @@ public class KernelSelectionTests : IDisposable
         Assert.Throws<FileNotFoundException>(() => compiler.CompileShader("no-such-kernel.hlsl"));
     }
 
+    [Fact]
+    public void ACacheFileLockKeepsOutOtherThreadsUntilReleased()
+    {
+        string path = Path.Combine(_dir, "locked.json");
+        IDisposable? held = CacheFile.Lock(path);
+        Assert.NotNull(held);
+        bool TryOnOtherThread()
+        {
+            bool got = false;
+            var t = new Thread(() =>
+            {
+                using IDisposable? other = CacheFile.Lock(path, TimeSpan.FromMilliseconds(50));
+                got = other is not null;
+            });
+            t.Start();
+            t.Join();
+            return got;
+        }
+        Assert.False(TryOnOtherThread());
+        held!.Dispose();
+        Assert.True(TryOnOtherThread());
+    }
+
+    [Fact]
+    public void ACacheFileIsReplacedOnceAReaderClosesIt()
+    {
+        string path = Path.Combine(_dir, "shared.json");
+        CacheFile.WriteText(path, "one");
+        var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var close = new Thread(() =>
+        {
+            Thread.Sleep(15);
+            reader.Dispose();
+        });
+        close.Start();
+        CacheFile.WriteText(path, "two"); // the first move fails while the reader has the file open
+        close.Join();
+        Assert.Equal("two", File.ReadAllText(path));
+        Assert.Equal(["shared.json"], Directory.GetFiles(_dir).Select(Path.GetFileName));
+    }
+
     /// <summary>Records when it is made and disposed.</summary>
     private sealed class Tracked(string name, List<string> log) : IDisposable
     {

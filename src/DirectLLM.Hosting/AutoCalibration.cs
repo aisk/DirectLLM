@@ -13,6 +13,9 @@ namespace DirectLLM.Hosting;
 /// set what is measured.</summary>
 public static class AutoCalibration
 {
+    /// <summary>How long a load waits for another process's cost-model measurement (a few seconds; tens on WARP).</summary>
+    private static readonly TimeSpan LockWait = TimeSpan.FromSeconds(60);
+
     /// <summary>Measures and caches the cost model the load with <paramref name="options"/> will look up, unless the
     /// cache has it. <paramref name="measure"/> replaces the measurement (tests). Returns whether it measured. A
     /// failed measurement is a warning: the plan then uses the defaults. <paramref name="cancellation"/> stops the
@@ -49,16 +52,27 @@ public static class AutoCalibration
             bool measured = false;
             if (cost is null)
             {
-                log($"Calibrating {HardwareCalibration.KeyFor(device, threads)} (first use; cached, `dllm calibrate` measures again)");
-                try
+                // One process measures; another that starts meanwhile waits and takes its result.
+                using IDisposable? held = HardwareCalibration.Lock(device, threads, options.CalibrationDirectory,
+                    LockWait);
+                cost = HardwareCalibration.TryLoad(device, threads, options.CalibrationDirectory);
+                if (held is null && cost is null)
                 {
-                    cost = measure(device, threads, modelPath);
+                    log("Another process is calibrating this machine; planning with the default cost model");
                 }
-                catch (Exception e) when (e is not OperationCanceledException)
+                else if (cost is null)
                 {
-                    log($"warning: calibration failed ({e.Message}); planning with the default cost model");
+                    log($"Calibrating {HardwareCalibration.KeyFor(device, threads)} (first use; cached, `dllm calibrate` measures again)");
+                    try
+                    {
+                        cost = measure(device, threads, modelPath);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        log($"warning: calibration failed ({e.Message}); planning with the default cost model");
+                    }
+                    measured = true;
                 }
-                measured = true;
             }
             if (device is not null)
             {

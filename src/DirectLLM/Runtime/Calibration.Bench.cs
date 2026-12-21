@@ -22,7 +22,7 @@ internal static unsafe partial class HardwareCalibration
     /// by the wall clock) and the submit round trip (wall clock). Then <paramref name="cpuQuiet"/> is called, the
     /// point from which other CPU work may run (the kernel-path calibration compiles its shaders there,
     /// <see cref="Selection.KernelCalibration.PrecompileAsync"/>): the rest is timed on the GPU. On a software adapter
-    /// (WARP), whose GPU work runs on the CPU, it is called at the end.</summary>
+    /// (WARP), whose GPU work runs on the CPU, and on a UMA one, it is called at the end.</summary>
     public static CostModel Measure(GpuDevice? device, int threads, Action<string>? log = null, string? modelPath = null,
         Action? cpuQuiet = null, string? directory = null)
     {
@@ -75,9 +75,10 @@ internal static unsafe partial class HardwareCalibration
             sync = Take(nameof(CostModel.SyncSeconds), MeasureRoundTrip(device, kernels, out double measuredSubmit),
                 d.SyncSeconds);
             submit = Take(nameof(CostModel.SubmitSeconds), measuredSubmit, 0);
-            if (!device.Caps.Software)
+            if (!device.Caps.Software && !device.Caps.Uma)
             {
-                // A software adapter runs its "GPU" work on the CPU: other CPU work waits until the end there.
+                // A software adapter runs its "GPU" work on the CPU, and an integrated GPU shares the CPU's memory
+                // bandwidth and package power: other CPU work waits until the end there.
                 cpuQuiet?.Invoke();
                 cpuQuiet = null;
             }
@@ -112,7 +113,7 @@ internal static unsafe partial class HardwareCalibration
                     : "Single-dispatch timestamp regions: not measurable");
             }
         }
-        cpuQuiet?.Invoke(); // no device, or a software one
+        cpuQuiet?.Invoke(); // no device, or a software or UMA one
         if (unmeasured.Count > 0)
         {
             log?.Invoke($"Not measured (no positive result; defaults kept): {string.Join(", ", unmeasured)}");

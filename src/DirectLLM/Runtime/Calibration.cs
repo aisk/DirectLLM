@@ -113,6 +113,12 @@ internal static unsafe partial class HardwareCalibration
         }
     }
 
+    /// <summary>The cross-process lock of the calibration of this configuration (<see cref="CacheFile.Lock"/>), held
+    /// while it is measured: two processes starting at once would time the same GPU together and both store the
+    /// halved rates. Null when another process held it for <paramref name="wait"/>.</summary>
+    public static IDisposable? Lock(GpuDevice? device, int threads, string? directory, TimeSpan wait) =>
+        CacheFile.Lock(PathFor(KeyFor(device, threads), directory), wait);
+
     /// <summary>The cached calibration, or the fitted defaults (never measures: loading a model stays fast).</summary>
     public static CostModel LoadOrDefault(GpuDevice? device, int threads, string? directory = null) =>
         TryLoad(device, threads, directory) ?? CostModel.Default;
@@ -121,8 +127,7 @@ internal static unsafe partial class HardwareCalibration
     {
         try
         {
-            System.IO.Directory.CreateDirectory(CacheDirectory(directory));
-            File.WriteAllText(PathFor(model.Key, directory), JsonSerializer.Serialize(model,
+            CacheFile.WriteText(PathFor(model.Key, directory), JsonSerializer.Serialize(model,
                 new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -143,8 +148,7 @@ internal static unsafe partial class HardwareCalibration
     {
         try
         {
-            System.IO.Directory.CreateDirectory(CacheDirectory(directory));
-            File.WriteAllText(SsdPathFor(ssd.Volume, directory), JsonSerializer.Serialize(ssd,
+            CacheFile.WriteText(SsdPathFor(ssd.Volume, directory), JsonSerializer.Serialize(ssd,
                 new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
