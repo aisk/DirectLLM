@@ -624,6 +624,17 @@ public class KernelSelectionTests : IDisposable
         }
     }
 
+    [Fact]
+    public void APrecompileSkipsKernelsThatCannotCompile()
+    {
+        var compiler = new ShaderCompiler(cacheDirectory: _dir);
+        KernelSpec good = KernelSelectors.All.SelectMany(s => s.Candidates.SelectMany(c => s.Kernels(Rx6800, c)))
+            .OrderBy(k => k.CompileCost).First();
+        Assert.Equal(1, compiler.Precompile([new KernelSpec("no-such-kernel.hlsl"), good], threads: 2));
+        Assert.True(compiler.CompileShader(good.File, good.EntryPoint, good.Profile, good.Defines).FromCache);
+        Assert.Throws<FileNotFoundException>(() => compiler.CompileShader("no-such-kernel.hlsl"));
+    }
+
     /// <summary>Records when it is made and disposed.</summary>
     private sealed class Tracked(string name, List<string> log) : IDisposable
     {

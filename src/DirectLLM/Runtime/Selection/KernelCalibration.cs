@@ -264,8 +264,10 @@ internal static class KernelCalibration
             {
                 device.Compiler.Precompile(kernels, ct: cancellation);
             }
-            catch (OperationCanceledException)
+            catch (Exception)
             {
+                // Cancelled, or a failure the compile at first use reports properly: waiting for this task must not
+                // replace the caller's result or exception.
             }
         });
     }

@@ -216,9 +216,9 @@ internal sealed partial class ShaderCompiler
                 {
                     CompileShader(k.File, k.EntryPoint, k.Profile, k.Defines);
                 }
-                catch (InvalidOperationException)
+                catch (Exception e) when (e is not OperationCanceledException)
                 {
-                    // Reported by the compile at first use.
+                    // Reported by the compile at first use (a dxc error, a missing or unparsable source).
                 }
             });
         return CacheMisses - before;
