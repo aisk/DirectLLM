@@ -8,8 +8,8 @@ namespace DirectLLM.Tests;
 public class AdapterDefaultsTests
 {
     /// <summary>The values the RX 6800 and every adapter the table does not name got before the table: compute units
-    /// 60, 8 frames, 500 us spin, 4 layers per submit, DirectML attention from 1536 keys.</summary>
-    private static readonly AdapterValues Before = new(60, 8, 500, 4, 1536);
+    /// 60, 500 us spin, 4 layers per submit, DirectML attention from 1536 keys.</summary>
+    private static readonly AdapterValues Before = new(60, 500, 4, 1536);
 
     [Theory]
     [InlineData("AMD Radeon RX 6800", "1002:73bf:0e3a1002:c3")]
@@ -71,11 +71,11 @@ public class AdapterDefaultsTests
     /// <summary>Every value a hardware class gets from the table: one line per class with a row (a tuning pull
     /// request adds its class here; TheRx6800AndUnknownAdaptersKeepTodaysValues stays as it is).</summary>
     [Theory]
-    [InlineData("AMD Radeon RX 6800 XT", "1002:73bf:0e3a1002:c1", 72, 8, 500, 4, 1536)]
-    [InlineData("NVIDIA GeForce RTX 4090", "10de:2684:00000000:a1", 128, 8, 500, 4, 1536)]
-    public void ClassesGetTheirRows(string name, string id, int computeUnits, int frames, long spin, int layersPerSubmit,
+    [InlineData("AMD Radeon RX 6800 XT", "1002:73bf:0e3a1002:c1", 72, 500, 4, 1536)]
+    [InlineData("NVIDIA GeForce RTX 4090", "10de:2684:00000000:a1", 128, 500, 4, 1536)]
+    public void ClassesGetTheirRows(string name, string id, int computeUnits, long spin, int layersPerSubmit,
         int dmlMinKeys) =>
-        Assert.Equal(new AdapterValues(computeUnits, frames, spin, layersPerSubmit, dmlMinKeys), AdapterDefaults.For(name, id));
+        Assert.Equal(new AdapterValues(computeUnits, spin, layersPerSubmit, dmlMinKeys), AdapterDefaults.For(name, id));
 
     /// <summary>Each key from its most specific row: vendor:device over the longest name over the vendor; a row that
     /// leaves a key null passes it on.</summary>
@@ -85,17 +85,17 @@ public class AdapterDefaultsTests
         AdapterRow[] rows =
         [
             new("RX 7900 XT") { ComputeUnits = 84, LayersPerSubmit = 8 },
-            new("RX 7900") { ComputeUnits = 1, GpuFrames = 16 },
-            new("pci:1002") { FrameSpinMicroseconds = 100, GpuFrames = 4 },
+            new("RX 7900") { ComputeUnits = 1, DmlAttentionMinKeys = 2048 },
+            new("pci:1002") { FrameSpinMicroseconds = 100, DmlAttentionMinKeys = 1024 },
             new("pci:1002:744c") { LayersPerSubmit = 2 },
         ];
-        Assert.Equal(new AdapterValues(84, 16, 100, 2, 1536),
+        Assert.Equal(new AdapterValues(84, 100, 2, 2048),
             AdapterDefaults.For("AMD Radeon RX 7900 XT", "1002:744c:0e3b1002:cc", rows));
-        Assert.Equal(new AdapterValues(84, 16, 100, 8, 1536),
+        Assert.Equal(new AdapterValues(84, 100, 8, 2048),
             AdapterDefaults.For("AMD Radeon RX 7900 XT", "1002:7448:00000000:00", rows));
         // Whole words only: "RX 7900 XTX" is not "RX 7900 XT", but it is "RX 7900"; "1002:744c0" is not device 744c.
-        Assert.Equal(new AdapterValues(1, 16, 100, 4, 1536), AdapterDefaults.For("AMD Radeon RX 7900 XTX", "1002:744c0", rows));
-        Assert.Equal(new AdapterValues(60, 4, 100, 4, 1536), AdapterDefaults.For("AMD Radeon RX 6800", "1002:73bf", rows));
+        Assert.Equal(new AdapterValues(1, 100, 4, 2048), AdapterDefaults.For("AMD Radeon RX 7900 XTX", "1002:744c0", rows));
+        Assert.Equal(new AdapterValues(60, 100, 4, 1024), AdapterDefaults.For("AMD Radeon RX 6800", "1002:73bf", rows));
         Assert.Equal(Before, AdapterDefaults.For("NVIDIA GeForce RTX 4090", "10de:2684", rows));
     }
 

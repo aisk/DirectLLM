@@ -68,6 +68,13 @@ internal sealed unsafe partial class GpuDevice : IDisposable
     /// <summary>PCI vendor:device:subsystem:revision of the adapter.</summary>
     public string AdapterId { get; } = "unknown";
 
+    /// <summary>Command allocators in flight when <see cref="GpuDeviceOptions.FramesInFlight"/> is not set (debug key
+    /// gpu-frames). MoE decode with the expert cache submits twice per layer (route, experts); with 3 frames the
+    /// expert submit of a layer once waited for the previous layer's experts (350 ms of allocator waits per 256 tokens
+    /// on Qwen3-30B). 3 to 16 now decode at the same speed (docs/decisions.md, "Frames in flight"), so it is not a
+    /// per-adapter value.</summary>
+    public const int DefaultFramesInFlight = 8;
+
     /// <summary>The hardware-dependent defaults of this adapter (<see cref="AdapterDefaults"/>).</summary>
     public AdapterValues Defaults { get; } = AdapterDefaults.Fallback;
 
@@ -262,7 +269,7 @@ internal sealed unsafe partial class GpuDevice : IDisposable
             TimestampFrequency = frequency;
             _fence = _device.CreateFence();
 
-            int frames = Math.Max(2, options.FramesInFlight ?? Defaults.GpuFrames);
+            int frames = Math.Max(2, options.FramesInFlight ?? DefaultFramesInFlight);
             _queryCapacity = Math.Max(2, options.TimestampCapacity);
             _frames = new Frame[frames];
             for (int i = 0; i < frames; i++)

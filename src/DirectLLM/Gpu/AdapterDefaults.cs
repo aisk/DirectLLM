@@ -11,8 +11,6 @@ internal sealed record AdapterRow(string Match)
     /// specification, never a tuned value. Debug key gpu-compute-units.</summary>
     public int? ComputeUnits { get; init; }
 
-    /// <summary>Command allocators in flight (debug key gpu-frames).</summary>
-    public int? GpuFrames { get; init; }
 
     /// <summary>Microseconds to spin on a frame fence before blocking (debug key gpu-frame-spin-us).</summary>
     public long? FrameSpinMicroseconds { get; init; }
@@ -34,7 +32,7 @@ internal sealed record AdapterRow(string Match)
 }
 
 /// <summary>The values of the hardware-dependent keys for one adapter, every one set.</summary>
-internal sealed record AdapterValues(int ComputeUnits, int GpuFrames, long FrameSpinMicroseconds, int LayersPerSubmit,
+internal sealed record AdapterValues(int ComputeUnits, long FrameSpinMicroseconds, int LayersPerSubmit,
     int DmlAttentionMinKeys);
 
 /// <summary>Where an adapter's compute units come from (<see cref="AdapterDefaults.ComputeUnitsOf"/>).</summary>
@@ -60,9 +58,6 @@ internal static class AdapterDefaults
     /// Every adapter not named in <see cref="Rows"/> gets exactly these.</summary>
     public static AdapterValues Fallback { get; } = new(
         ComputeUnits: 60,
-        // MoE decode with the expert cache submits twice per layer (route, experts); with 3 frames the expert submit
-        // of a layer waited for the previous layer's experts (350 ms of allocator waits per 256 tokens on Qwen3-30B).
-        GpuFrames: 8,
         // A blocking wait wakes up late (tens of microseconds or more), and the oldest frame is usually about to finish.
         FrameSpinMicroseconds: 500,
         LayersPerSubmit: 4,
@@ -115,7 +110,7 @@ internal static class AdapterDefaults
             matching.Select(key).FirstOrDefault(v => v.HasValue) ?? fallback;
         return new AdapterValues(
             ComputeUnitsOf(adapterName, adapterId, caps, rows).Units,
-            Pick(r => r.GpuFrames, Fallback.GpuFrames),
+
             Pick(r => r.FrameSpinMicroseconds, Fallback.FrameSpinMicroseconds),
             Pick(r => r.LayersPerSubmit, Fallback.LayersPerSubmit),
             Pick(r => r.DmlAttentionMinKeys, Fallback.DmlAttentionMinKeys));
