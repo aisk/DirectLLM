@@ -186,12 +186,13 @@ internal static class PrefixCacheScenarios
     }
 }
 
-/// <summary>The prefix cache on Qwen3-0.6B (KV only, no recurrent state) on the CPU and the GPU; the recurrent
-/// families run the same scenarios in <see cref="SessionTests"/>.</summary>
+/// <summary>The prefix cache on Qwen3-0.6B (KV only, no recurrent state) on the CPU (the GPU in
+/// <see cref="PrefixCacheKvGpuTests"/>); the recurrent families run the same scenarios in
+/// <see cref="SessionTests"/>.</summary>
 [Trait("Category", "Model")]
 public class PrefixCacheKvTests(ITestOutputHelper output)
 {
-    private static Engine Load(ComputeDevice device, long? prefixCache = null, int context = 512) =>
+    internal static Engine Load(ComputeDevice device, long? prefixCache = null, int context = 512) =>
         Engine.Load(TestModels.Require(TestModels.Qwen3_06B), new EngineOptions
         {
             Context = context,
@@ -201,32 +202,18 @@ public class PrefixCacheKvTests(ITestOutputHelper output)
             Tuning = new TuningOptions { PrefillBatch = 64 },
         });
 
-    public static TheoryData<ComputeDevice> Devices => new() { ComputeDevice.Cpu, ComputeDevice.Gpu };
-
-    private static void RequireDevice(ComputeDevice device)
+    [SkippableFact]
+    public void RestoresAConversationBitForBit()
     {
-        if (device == ComputeDevice.Gpu)
-        {
-            GpuGate.Require();
-        }
-    }
-
-    [SkippableTheory]
-    [MemberData(nameof(Devices))]
-    public void RestoresAConversationBitForBit(ComputeDevice device)
-    {
-        RequireDevice(device);
-        using Engine engine = Load(device);
+        using Engine engine = Load(ComputeDevice.Cpu);
         PrefixCacheScenarios.RestoresAConversationBitForBit(engine, output);
         PrefixCacheScenarios.RestoresBelowTheEntrysLength(engine, output);
     }
 
-    [SkippableTheory]
-    [MemberData(nameof(Devices))]
-    public void RotatesThreeConversationsUnderABudgetOfTwo(ComputeDevice device)
+    [SkippableFact]
+    public void RotatesThreeConversationsUnderABudgetOfTwo()
     {
-        RequireDevice(device);
-        using Engine engine = Load(device);
+        using Engine engine = Load(ComputeDevice.Cpu);
         PrefixCacheScenarios.RotatesThreeConversationsUnderABudgetOfTwo(engine, output);
         PrefixCacheScenarios.CachePromptFalseStillParks(engine);
     }
@@ -268,15 +255,41 @@ public class PrefixCacheKvTests(ITestOutputHelper output)
         Assert.Equal("f16", id.KvFormat);
         Assert.NotEqual(id.Key, (id with { KvFormat = "q8" }).Key);
     }
+}
+
+/// <summary><see cref="PrefixCacheKvTests"/> on the GPU, and parked states across a device loss.</summary>
+[Collection("gpu")]
+[Trait("Category", "Model")]
+[Trait("Category", "Gpu")]
+public class PrefixCacheKvGpuTests(ITestOutputHelper output)
+{
+    private static Engine Load() => PrefixCacheKvTests.Load(ComputeDevice.Gpu);
+
+    [SkippableFact]
+    public void RestoresAConversationBitForBit()
+    {
+        GpuGate.Require();
+        using Engine engine = Load();
+        PrefixCacheScenarios.RestoresAConversationBitForBit(engine, output);
+        PrefixCacheScenarios.RestoresBelowTheEntrysLength(engine, output);
+    }
+
+    [SkippableFact]
+    public void RotatesThreeConversationsUnderABudgetOfTwo()
+    {
+        GpuGate.Require();
+        using Engine engine = Load();
+        PrefixCacheScenarios.RotatesThreeConversationsUnderABudgetOfTwo(engine, output);
+        PrefixCacheScenarios.CachePromptFalseStillParks(engine);
+    }
 
     /// <summary>Parked states survive device loss (their layout is the device's own): after the loss the next request
     /// of a parked conversation restores it instead of reading it again.</summary>
     [SkippableFact]
-    [Trait("Category", "Gpu")]
     public void EntriesSurviveDeviceLoss()
     {
         GpuGate.Require();
-        using Engine engine = Load(ComputeDevice.Gpu);
+        using Engine engine = Load();
         (List<int> a, List<int> a2, List<int> b, _) = PrefixCacheScenarios.Prompts(engine);
         using Session s = engine.CreateSession();
         using (PrefixCacheScenarios.SmallStore(engine))

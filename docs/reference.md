@@ -78,7 +78,7 @@ The llama.cpp parity tests also use `llama-perplexity.exe`, which is found in th
 
 ```
 dotnet test -c Release --filter "Category!=Gpu&Category!=Model&Category!=Network"   # pure unit tests: no GPU, no models, offline
-dotnet test -c Release --filter "Category!=Slow"                  # everything but the slow tests
+dotnet test -c Release -m:1 --filter "Category!=Slow"             # everything but the slow tests, one test project at a time
 dotnet test -c Release --filter "Category=Gpu"                    # only the GPU tests
 $env:DLLM_WARP_TESTS=1; dotnet test tests\DirectLLM.Tests -c Release --filter "Category=Warp"   # the WARP lane
 pwsh tools\run-slow-tests.ps1                                     # everything, slow tests included
@@ -88,7 +88,7 @@ Run the slow tests with `tools\run-slow-tests.ps1` rather than one `dotnet test`
 
 | Chunk | Filter | Takes | Peak working set, time (RX 6800, 32 GB) |
 |---|---|---|---|
-| `fast` | `Category!=Slow`, whole solution | the usual suite | 8 GB, 3.5 min |
+| `fast` | `Category!=Slow`, whole solution, one test project at a time (`-m:1`: the projects' model tests would share the GPU) | the usual suite | 8 GB, 3.5 min |
 | `slow` | `Category=Slow&Category!=Huge&Category!=Warp` | 8B/9B, long context | 8 GB, 7 min |
 | `warp` | `Category=Warp` | kernels and small models on WARP | not measured yet |
 | `huge-qwen3` | `Huge`, Qwen3-30B-A3B | 9 loads of their own | 11 GB, 1.5 min |

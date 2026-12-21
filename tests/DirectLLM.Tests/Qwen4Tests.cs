@@ -211,7 +211,12 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     public void BatchSplitDoesNotChangeTheLogits()
     {
         Engine small = fixture.Require();
-        using Engine large = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions { Context = 4096, Tuning = new TuningOptions { PrefillBatch = 512 } });
+        using Engine large = Engine.Load(TestModels.Qwen4Tiny, new EngineOptions
+        {
+            Context = 4096,
+            Device = ComputeDevice.Cpu,
+            Tuning = new TuningOptions { PrefillBatch = 512 },
+        });
         int[] tokens = LongTokens(small, LongPrompt);
         using Session a = small.CreateSession(), b = large.CreateSession();
         int vocab = small.Config.VocabSize;

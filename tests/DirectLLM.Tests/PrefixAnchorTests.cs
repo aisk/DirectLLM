@@ -39,17 +39,11 @@ internal static class LongPrompts
 
 /// <summary>Anchors (docs/design-prefix-cache-tiers.md 4.3, 14: anchors) on the hybrid models: copies of the recurrent
 /// states taken at template marks, on the grid and at wanted positions, so another conversation on the same prefix
-/// resumes there instead of at 0. Run on the tiny Qwen4 (CPU), the GPU-sized tiny Qwen4 and Qwen3.5-0.8B (GPU).</summary>
+/// resumes there instead of at 0. Run on the tiny Qwen4 (CPU); the GPU models are in
+/// <see cref="PrefixAnchorGpuTests"/>.</summary>
 [Trait("Category", "Model")]
 public class PrefixAnchorTests(ITestOutputHelper output)
 {
-    public static TheoryData<string, ComputeDevice> Models => new()
-    {
-        { nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu },
-        { nameof(TestModels.Qwen4Wide), ComputeDevice.Gpu },
-        { nameof(TestModels.Qwen35_08B), ComputeDevice.Gpu },
-    };
-
     internal static Engine Load(string model, ComputeDevice device, int context = 4096, string? diskDir = null,
         long? diskBytes = 0, TuningOptions? tuning = null)
     {
@@ -83,30 +77,12 @@ public class PrefixAnchorTests(ITestOutputHelper output)
     /// <summary>A second conversation on the same system block diverges after it: the live state resumes at the
     /// anchor taken at the block's end (snapped to a block boundary), bit for bit as a fresh prefill of the same
     /// prompt, and the first conversation is parked with the anchor.</summary>
-    [SkippableTheory]
-    [MemberData(nameof(Models))]
-    public void ASecondConversationResumesAtTheSystemAnchor(string model, ComputeDevice device) =>
-        SecondConversationResumesAtTheSystemAnchor(model, device, null);
+    [SkippableFact]
+    public void ASecondConversationResumesAtTheSystemAnchor() =>
+        SecondConversationResumesAtTheSystemAnchor(output, nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, null);
 
-    /// <summary>The GPU models in super-batches of 8 batches (<see cref="TuningOptions.SuperBatchTokens"/>): the
-    /// batches end at the anchors as in batch-major order, so the anchors and the logits are the same.</summary>
-    public static TheoryData<string> SuperBatchModels => [nameof(TestModels.Qwen4Wide), nameof(TestModels.Qwen35_08B)];
-
-    private static TuningOptions SuperBatch => new() { PrefillBatch = 64, GemmInt8 = false, SuperBatchTokens = 512 };
-
-    [SkippableTheory]
-    [Trait("Category", "Gpu")]
-    [MemberData(nameof(SuperBatchModels))]
-    public void ASecondConversationResumesAtTheSystemAnchorInSuperBatches(string model) =>
-        SecondConversationResumesAtTheSystemAnchor(model, ComputeDevice.Gpu, SuperBatch);
-
-    [SkippableTheory]
-    [Trait("Category", "Gpu")]
-    [MemberData(nameof(SuperBatchModels))]
-    public void AWantedAnchorIsTakenInSuperBatches(string model) =>
-        WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(model, ComputeDevice.Gpu, SuperBatch);
-
-    private void SecondConversationResumesAtTheSystemAnchor(string model, ComputeDevice device, TuningOptions? tuning)
+    internal static void SecondConversationResumesAtTheSystemAnchor(ITestOutputHelper output, string model,
+        ComputeDevice device, TuningOptions? tuning)
     {
         using Engine engine = Load(model, device, tuning: tuning);
         Assert.Equal(tuning?.SuperBatchTokens ?? 0, engine.Model.SuperBatchTokens);
@@ -136,13 +112,13 @@ public class PrefixAnchorTests(ITestOutputHelper output)
 
     /// <summary>Three conversations share 2000 tokens without a mark: the second finds the KV but no anchor near the
     /// divergence, so it wants one there and its prefill takes it; the third resumes at it.</summary>
-    [SkippableTheory]
-    [MemberData(nameof(Models))]
-    public void AWantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(string model, ComputeDevice device) =>
-        WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(model, device, null);
+    [SkippableFact]
+    public void AWantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird() =>
+        WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(output, nameof(TestModels.Qwen4Tiny),
+            ComputeDevice.Cpu, null);
 
-    private void WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(string model, ComputeDevice device,
-        TuningOptions? tuning)
+    internal static void WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(ITestOutputHelper output,
+        string model, ComputeDevice device, TuningOptions? tuning)
     {
         using Engine engine = Load(model, device, tuning: tuning);
         SmallThresholds(engine);
@@ -215,4 +191,39 @@ public class PrefixAnchorTests(ITestOutputHelper output)
         Assert.Equal([2], TemplateMarks.AnchorMarks([2, 4]));
         Assert.Empty(TemplateMarks.Find([1, 2, 3], new HashSet<int>()));
     }
+}
+
+/// <summary><see cref="PrefixAnchorTests"/>' scenarios on the GPU-sized tiny Qwen4 and Qwen3.5-0.8B, in batches and
+/// in super-batches of 8 batches (<see cref="TuningOptions.SuperBatchTokens"/>): the batches end at the anchors as in
+/// batch-major order, so the anchors and the logits are the same.</summary>
+[Collection("gpu")]
+[Trait("Category", "Model")]
+[Trait("Category", "Gpu")]
+public class PrefixAnchorGpuTests(ITestOutputHelper output)
+{
+    public static TheoryData<string> Models => [nameof(TestModels.Qwen4Wide), nameof(TestModels.Qwen35_08B)];
+
+    private static TuningOptions SuperBatch => new() { PrefillBatch = 64, GemmInt8 = false, SuperBatchTokens = 512 };
+
+    [SkippableTheory]
+    [MemberData(nameof(Models))]
+    public void ASecondConversationResumesAtTheSystemAnchor(string model) =>
+        PrefixAnchorTests.SecondConversationResumesAtTheSystemAnchor(output, model, ComputeDevice.Gpu, null);
+
+    [SkippableTheory]
+    [MemberData(nameof(Models))]
+    public void AWantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(string model) =>
+        PrefixAnchorTests.WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(output, model, ComputeDevice.Gpu,
+            null);
+
+    [SkippableTheory]
+    [MemberData(nameof(Models))]
+    public void ASecondConversationResumesAtTheSystemAnchorInSuperBatches(string model) =>
+        PrefixAnchorTests.SecondConversationResumesAtTheSystemAnchor(output, model, ComputeDevice.Gpu, SuperBatch);
+
+    [SkippableTheory]
+    [MemberData(nameof(Models))]
+    public void AWantedAnchorIsTakenInSuperBatches(string model) =>
+        PrefixAnchorTests.WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(output, model, ComputeDevice.Gpu,
+            SuperBatch);
 }

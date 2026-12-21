@@ -24,20 +24,15 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         }
     }
 
-    public static TheoryData<string, ComputeDevice> Models => new()
-    {
-        { nameof(TestModels.Qwen3_06B), ComputeDevice.Cpu },
-        { nameof(TestModels.Qwen3_06B), ComputeDevice.Gpu },
-        { nameof(TestModels.Qwen25_05B), ComputeDevice.Cpu },
-        { nameof(TestModels.Qwen25_05B), ComputeDevice.Gpu },
-        { nameof(TestModels.Llama32_1B), ComputeDevice.Cpu },
-        { nameof(TestModels.Llama32_1B), ComputeDevice.Gpu },
-        { nameof(TestModels.Granite42_3B), ComputeDevice.Gpu },
-        { nameof(TestModels.Qwen35_08B), ComputeDevice.Cpu },
-        { nameof(TestModels.Qwen35_08B), ComputeDevice.Gpu },
-        { nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu },
-        { nameof(TestModels.Qwen4Wide), ComputeDevice.Gpu },
-    };
+    /// <summary>The CPU rows; the GPU ones are in <see cref="PrefixDiskModelGpuTests"/>.</summary>
+    public static TheoryData<string> Models =>
+    [
+        nameof(TestModels.Qwen3_06B),
+        nameof(TestModels.Qwen25_05B),
+        nameof(TestModels.Llama32_1B),
+        nameof(TestModels.Qwen35_08B),
+        nameof(TestModels.Qwen4Tiny),
+    ];
 
     private static readonly DiskTierOptions Lowered = new()
     {
@@ -48,7 +43,11 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     };
 
     private Engine Load(string model, ComputeDevice device, DiskTriggers triggers = DiskTriggers.StableHead) =>
-        PrefixAnchorTests.Load(model, device, diskDir: _dir, diskBytes: 1L << 30,
+        Load(_dir, model, device, triggers);
+
+    private static Engine Load(string dir, string model, ComputeDevice device,
+        DiskTriggers triggers = DiskTriggers.StableHead) =>
+        PrefixAnchorTests.Load(model, device, diskDir: dir, diskBytes: 1L << 30,
             tuning: new TuningOptions { PrefillBatch = 64, GemmInt8 = false, PrefixDiskWrite = triggers });
 
     private static DiskPrefixStore Disk(Engine engine)
@@ -62,11 +61,15 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
 
     [SkippableTheory]
     [MemberData(nameof(Models))]
-    public void AStableHeadRestoresFromDiskBitForBit(string model, ComputeDevice device)
+    public void AStableHeadRestoresFromDiskBitForBit(string model) =>
+        StableHeadRestoresFromDiskBitForBit(output, _dir, model, ComputeDevice.Cpu);
+
+    internal static void StableHeadRestoresFromDiskBitForBit(ITestOutputHelper output, string dir, string model,
+        ComputeDevice device)
     {
         float[] expected;
         int[] second;
-        using (Engine first = Load(model, device))
+        using (Engine first = Load(dir, model, device))
         {
             PrefixAnchorTests.SmallThresholds(first);
             first.PrefixStore!.Chain = first.DiskStore!.Chain;
@@ -82,7 +85,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
             expected = s.Sync(second, out int kept);
             Assert.Equal(1280, kept);
         }
-        using Engine again = Load(model, device);
+        using Engine again = Load(dir, model, device);
         PrefixAnchorTests.SmallThresholds(again);
         again.PrefixStore!.Chain = again.DiskStore!.Chain;
         DiskPrefixStore disk2 = Disk(again);
@@ -163,4 +166,39 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         Assert.True(disk.Drain(TimeSpan.FromSeconds(30), now: true));
         Assert.Contains(disk.Nodes, n => n.Kind == DiskNodeKind.Anchor && n.First == a.Length - Session.RecurrentCheckpointTail);
     }
+}
+
+/// <summary><see cref="PrefixDiskModelTests"/>' restore across a restart on the GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Model")]
+[Trait("Category", "Gpu")]
+public sealed class PrefixDiskModelGpuTests(ITestOutputHelper output) : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "dllm-tests", "prefix-disk-model-" + Guid.NewGuid().ToString("N")[..8]);
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_dir, recursive: true);
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+    }
+
+    public static TheoryData<string> Models =>
+    [
+        nameof(TestModels.Qwen3_06B),
+        nameof(TestModels.Qwen25_05B),
+        nameof(TestModels.Llama32_1B),
+        nameof(TestModels.Granite42_3B),
+        nameof(TestModels.Qwen35_08B),
+        nameof(TestModels.Qwen4Wide),
+    ];
+
+    [SkippableTheory]
+    [MemberData(nameof(Models))]
+    public void AStableHeadRestoresFromDiskBitForBit(string model) =>
+        PrefixDiskModelTests.StableHeadRestoresFromDiskBitForBit(output, _dir, model, ComputeDevice.Gpu);
 }

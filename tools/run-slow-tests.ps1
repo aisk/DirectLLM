@@ -6,7 +6,7 @@ Runs the whole test suite with the slow tests (DLLM_SLOW_TESTS=1) in chunks, one
 Each chunk is one `dotnet test` with a trait filter, so its test host exits (and gives back the models it mapped)
 before the next chunk starts. The chunks, in order:
 
-  fast         Category!=Slow on the whole solution: the usual suite
+  fast         Category!=Slow on the whole solution, one test project at a time: the usual suite
   slow         Category=Slow&Category!=Huge&Category!=Warp: 8B/9B parity, long context, the 3072-token tiny Qwen4 parity
   warp         Category=Warp: kernel and small-model tests on WARP (4-lane waves, UMA); takes every CPU core
   huge-qwen3   Category=Huge, Qwen3-30B-A3B (expert cache, device loss, governor)
@@ -194,7 +194,8 @@ function Show-OrphanedTestHosts {
 # One chunk: dotnet test in a fresh job; returns its result line.
 function Invoke-Chunk($c) {
     $log = Join-Path $Results "$($c.Name).log"
-    $arguments = @('test', $c.Target, '-c', $Configuration, '--no-build', '--filter', $c.Filter,
+    # -m:1: the test projects of the solution one after the other, so two projects' model tests never share the GPU.
+    $arguments = @('test', $c.Target, '-c', $Configuration, '--no-build', '-m:1', '--filter', $c.Filter,
         '--logger', 'console;verbosity=normal')
     $job = [DllmTestJob]::new()
     $start = Get-Date
