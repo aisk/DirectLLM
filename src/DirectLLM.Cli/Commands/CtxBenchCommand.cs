@@ -112,9 +112,10 @@ internal static class CtxBenchCommand
                 prefillTotal += s.PrefillSeconds;
                 prefillTokens += s.PromptTokens - s.ReusedTokens;
                 // The plan's prefill estimate of the segment (from where it started) and of the whole prompt from 0.
+                // The load preloads no hot experts here, so the first segment starts with the expert cache empty.
                 int seg = s.PromptTokens - s.ReusedTokens;
-                double? estPrefill = engine.Placement?.EstimatedPrefillTokensPerSecond(seg, point - seg);
-                double? estPrefillAll = engine.Placement?.EstimatedPrefillTokensPerSecond(point, 0);
+                double? estPrefill = engine.Placement?.EstimatedPrefillTokensPerSecond(seg, point - seg, cold: point == seg);
+                double? estPrefillAll = engine.Placement?.EstimatedPrefillTokensPerSecond(point, 0, cold: true);
                 string hits = s.DecodeExperts is { } e && e.Hits + e.Misses > 0
                     ? string.Create(CultureInfo.InvariantCulture, $"{e.HitRate:P1}")
                     : "-";

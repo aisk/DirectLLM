@@ -116,7 +116,7 @@ internal sealed record KernelTuning
 
     /// <summary>The factor on the cost model's GEMM rate (<see cref="CostModel.GpuGemmFlops"/>, timed on the fp32
     /// kernel) for the K-quant prefill GEMMs (the bulk of a Q4_K_M model) of this load. The planner's prefill fit
-    /// (<see cref="PlacementSolver.PrefillGemmScale"/>) was made on the RX 6800 running int8, so int8 is 1 and fp32
+    /// (<see cref="PrefillConstants.GemmScale"/>) was made on the RX 6800 running int8, so int8 is 1 and fp32
     /// 1 / <see cref="Rx6800Int8Speedup"/>. The measured speed-up (<see cref="KernelChoice.SpeedOverSafe"/>) is not
     /// used yet: until hardware reports show how it relates to prefill elsewhere, a plan must not change between a
     /// load before and one after the calibration.</summary>

@@ -611,7 +611,7 @@ internal static partial class PlacementSolver
         (ulong prefixBytes, string prefixNote) = PrefixCache(count > 0 ? d.HostHw(total) : hw, o, hostItems, pageCache,
             entryBytes);
 
-        return new PlacementPlan
+        var plan = new PlacementPlan
         {
             PrefixCacheBytes = prefixBytes,
             PrefixCacheNote = prefixNote,
@@ -677,7 +677,6 @@ internal static partial class PlacementSolver
             AgentTarget = o.AgentTarget,
             AgentFit = o.AgentFit,
             AgentNote = o.AgentNote,
-            Prefill = PrefillOf(inv, cost, o, count, headOnGpu, mode, slots, d.PrefillSlots, d.StreamCost),
             MtpBytes = d.MtpBytes,
             MtpNote = d.MtpNote,
             VisionVramBytes = d.VisionBytes,
@@ -685,5 +684,6 @@ internal static partial class PlacementSolver
             LoraVramBytes = count > 0 ? inv.LoraVramBytes : 0,
             LoraBytes = inv.LoraBytes,
         };
+        return plan with { Prefill = PrefillOf(inv, plan, o, PrefillConstants.Fitted) };
     }
 }

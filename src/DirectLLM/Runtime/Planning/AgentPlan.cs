@@ -32,14 +32,17 @@ internal static class AgentTurn
 }
 
 /// <summary>The prefill estimate of a plan's side (seconds for <c>tokens</c> new prompt tokens from
-/// <c>position</c>), built by the solver with the same placement. Not part of the plan's identity, like
-/// <see cref="DecodeEstimator"/>.</summary>
-internal sealed class PrefillEstimator(Func<int, int, double> seconds)
+/// <c>position</c>, by term), built by the solver with the same placement. <c>cold</c>: the expert cache starts empty,
+/// as in the first request after a load. Not part of the plan's identity, like <see cref="DecodeEstimator"/>.</summary>
+internal sealed class PrefillEstimator(Func<int, int, bool, PrefillTerms> terms)
 {
-    public double Seconds(int tokens, int position) => tokens <= 0 ? 0 : seconds(tokens, position);
+    public PrefillTerms Terms(int tokens, int position, bool cold = false) =>
+        tokens <= 0 ? default : terms(tokens, position, cold);
 
-    public double TokensPerSecond(int tokens, int position) =>
-        Seconds(tokens, position) is > 0 and var s ? tokens / s : 0;
+    public double Seconds(int tokens, int position, bool cold = false) => Terms(tokens, position, cold).Total;
+
+    public double TokensPerSecond(int tokens, int position, bool cold = false) =>
+        Seconds(tokens, position, cold) is > 0 and var s ? tokens / s : 0;
 
     public override bool Equals(object? obj) => obj is PrefillEstimator;
 

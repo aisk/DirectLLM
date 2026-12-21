@@ -1,0 +1,194 @@
+using System.Globalization;
+using System.Text;
+using DirectLLM.Gpu;
+using DirectLLM.Runtime;
+using DirectLLM.Storage;
+using Xunit.Abstractions;
+using static DirectLLM.TestSupport.PlannerInputs;
+
+namespace DirectLLM.Tests;
+
+/// <summary>The prefill estimate (<see cref="PlacementSolver.PrefillOf"/>, <see cref="PrefillConstants.Fitted"/>)
+/// against the ctxbench segments it was fitted to: RX 6800, the measured cost model (<see cref="Measured"/>), each run's
+/// context, prefill batch, super-batch, attention kernel and expert slots. A first segment from position 0 is estimated
+/// with the expert cache empty (ctxbench loads without hot experts). Runs:
+/// <list type="bullet">
+/// <item><c>p2</c>: master with the tiled kernel and super-batches, a clean card (artifacts gate-p2, 2026-12-21; the
+/// runs after a warm-up, so the experts come from the page cache).</item>
+/// <item><c>tile</c>: Qwen3-8B with attn-tile auto and off (docs/design.md, "Attention").</item>
+/// <item><c>base</c>, <c>sweep</c>, <c>p1</c>: master before the tiled kernel (grouped attention), another program
+/// holding 4.4 GiB of VRAM (artifacts baseline, sweep-p1, after-p1). The memory governor dropped and grew expert
+/// cache pages during the MoE runs; their slots are the load's times the pages left. First segments that read the
+/// experts from the SSD are left out. <c>bench</c>: the bench prompt of the same sweep.</item>
+/// </list>
+/// Tolerance: <see cref="CleanTolerance"/> on a clean card and for dense models, <see cref="SharedTolerance"/> for
+/// the MoE runs on the shared card.</summary>
+[Trait("Category", "Model")]
+public class PrefillEstimateFitTests(ITestOutputHelper output)
+{
+    public const double CleanTolerance = 0.15, SharedTolerance = 0.25, SpreadTolerance = 0.2;
+
+    private const string Q8 = "Qwen3-8B-Q4_K_M", Q30 = "Qwen3-30B-A3B-Q4_K_M", Q35 = "Qwen3.5-35B-A3B-Q4_K_M",
+        Q4 = "Qwen4-35B-A3B-Q4_K_M";
+
+    private const TiledAttentionMode Tiled = TiledAttentionMode.Auto, Grouped = TiledAttentionMode.Off;
+
+    /// <summary>One ctxbench segment: the run's plan inputs, the segment and its measured prefill tok/s.</summary>
+    internal sealed record Segment(string Run, string Model, int Context, int Batch, int SuperBatch,
+        TiledAttentionMode Attention, int Slots, int Position, int Tokens, double Measured, bool CpuMtp = false)
+    {
+        public bool Shared => !Run.StartsWith("p2", StringComparison.Ordinal) && !Run.StartsWith("tile", StringComparison.Ordinal) &&
+                              Model != Q8;
+
+        /// <summary>The run "p2 q4 b512" (batch-major 512, measured once) ran its segments after the first 12-16% faster
+        /// than the estimate, the sweep's batch-major 512 of the same model at 16K (shared card) 14% slower: batch-major
+        /// small batches spread that much between runs.</summary>
+        public double Tolerance => Shared ? SharedTolerance : Run == "p2 q4 b512" ? SpreadTolerance : CleanTolerance;
+    }
+
+    internal static readonly Segment[] Segments =
+    [
+        new("tile q8 (design.md)", Q8, 33128, 512, 0, Tiled, 0, 0, 2048, 1043),
+        new("tile q8 (design.md)", Q8, 33128, 512, 0, Tiled, 0, 2048, 6144, 821),
+        new("tile q8 (design.md)", Q8, 33128, 512, 0, Tiled, 0, 8192, 24576, 383),
+        new("tile off q8 (design.md)", Q8, 33128, 512, 0, Grouped, 0, 0, 2048, 970),
+        new("tile off q8 (design.md)", Q8, 33128, 512, 0, Grouped, 0, 2048, 6144, 584),
+        new("tile off q8 (design.md)", Q8, 33128, 512, 0, Grouped, 0, 8192, 24576, 216),
+        new("p2 q30 sb off", Q30, 16600, 2048, 0, Tiled, 4068, 0, 2048, 815),
+        new("p2 q30 sb off", Q30, 16600, 2048, 0, Tiled, 4068, 2048, 14272, 595),
+        new("p2 q30 sb 4096", Q30, 16600, 2048, 4096, Tiled, 4063, 0, 2048, 815),
+        new("p2 q30 sb 4096", Q30, 16600, 2048, 4096, Tiled, 4063, 2048, 14272, 623),
+        new("p2 q30 b512 sb 4096", Q30, 16600, 512, 4096, Tiled, 4170, 0, 2048, 704),
+        new("p2 q30 b512 sb 4096", Q30, 16600, 512, 4096, Tiled, 4170, 2048, 14272, 568),
+        new("p2 q35 sb off", Q35, 16600, 2048, 0, Tiled, 5735, 0, 2048, 747),
+        new("p2 q35 sb off", Q35, 16600, 2048, 0, Tiled, 5735, 2048, 14272, 1039),
+        new("p2 q35 sb 4096", Q35, 16600, 2048, 4096, Tiled, 5727, 0, 2048, 756),
+        new("p2 q35 sb 4096", Q35, 16600, 2048, 4096, Tiled, 5727, 2048, 14272, 1178),
+        new("p2 q35 b512 sb 4096", Q35, 16600, 512, 4096, Tiled, 5945, 0, 2048, 677),
+        new("p2 q35 b512 sb 4096", Q35, 16600, 512, 4096, Tiled, 5945, 2048, 14272, 1025),
+        new("p2 q4 sb off", Q4, 65824, 1024, 0, Tiled, 3317, 0, 2048, 541),
+        new("p2 q4 sb off", Q4, 65824, 1024, 0, Tiled, 3317, 2048, 14272, 740),
+        new("p2 q4 sb off", Q4, 65824, 1024, 0, Tiled, 3317, 16320, 49088, 672),
+        new("p2 q4 sb 4096", Q4, 65824, 1024, 4096, Tiled, 3285, 0, 2048, 676),
+        new("p2 q4 sb 4096", Q4, 65824, 1024, 4096, Tiled, 3285, 2048, 14272, 1146),
+        new("p2 q4 sb 4096", Q4, 65824, 1024, 4096, Tiled, 3285, 16320, 49088, 1095),
+        new("p2 q4 b512", Q4, 65896, 512, 0, Tiled, 3400, 0, 2048, 411),
+        new("p2 q4 b512", Q4, 65896, 512, 0, Tiled, 3400, 2048, 1984, 561),
+        new("p2 q4 b512", Q4, 65896, 512, 0, Tiled, 3400, 4032, 12224, 550),
+        new("p2 q4 b512", Q4, 65896, 512, 0, Tiled, 3400, 16256, 49088, 491),
+        new("p2 q4 b512 sb 4096", Q4, 65896, 512, 4096, Tiled, 3362, 0, 2048, 653),
+        new("p2 q4 b512 sb 4096", Q4, 65896, 512, 4096, Tiled, 3362, 2048, 1984, 924),
+        new("p2 q4 b512 sb 4096", Q4, 65896, 512, 4096, Tiled, 3362, 4032, 12224, 1111),
+        new("p2 q4 b512 sb 4096", Q4, 65896, 512, 4096, Tiled, 3362, 16256, 49088, 1044),
+        new("p2 q4 sb 8192", Q4, 65824, 1024, 8192, Tiled, 3241, 0, 2048, 663),
+        new("p2 q4 sb 8192", Q4, 65824, 1024, 8192, Tiled, 3241, 2048, 14272, 1148),
+        new("p2 q4 sb 8192", Q4, 65824, 1024, 8192, Tiled, 3241, 16320, 49088, 1100),
+        new("base q8", Q8, 33128, 512, 0, Grouped, 0, 0, 2048, 1010),
+        new("base q8", Q8, 33128, 512, 0, Grouped, 0, 2048, 6080, 577),
+        new("base q8", Q8, 33128, 512, 0, Grouped, 0, 8128, 8128, 324),
+        new("base q8", Q8, 33128, 512, 0, Grouped, 0, 16256, 16320, 182),
+        new("sweep q8 b128", Q8, 16600, 128, 0, Grouped, 0, 0, 4096, 815),
+        new("sweep q8 b128", Q8, 16600, 128, 0, Grouped, 0, 4096, 12224, 360),
+        new("sweep q8 b256", Q8, 16600, 256, 0, Grouped, 0, 0, 4096, 850),
+        new("sweep q8 b256", Q8, 16600, 256, 0, Grouped, 0, 4096, 12224, 368),
+        new("sweep q8 b512", Q8, 16600, 512, 0, Grouped, 0, 0, 4096, 879),
+        new("sweep q8 b512", Q8, 16600, 512, 0, Grouped, 0, 4096, 12224, 373),
+        new("sweep q8 b1024", Q8, 16600, 1024, 0, Grouped, 0, 0, 4096, 885),
+        new("sweep q8 b1024", Q8, 16600, 1024, 0, Grouped, 0, 4096, 12224, 374),
+        new("sweep q8 b2048", Q8, 16600, 2048, 0, Grouped, 0, 0, 4096, 782),
+        new("sweep q8 b2048", Q8, 16600, 2048, 0, Grouped, 0, 4096, 12224, 374),
+        new("sweep q8 b4096", Q8, 16600, 4096, 0, Grouped, 0, 0, 4096, 884),
+        new("sweep q8 b4096", Q8, 16600, 4096, 0, Grouped, 0, 4096, 12224, 371),
+        new("p1 q30", Q30, 33128, 1024, 0, Grouped, 2328, 8128, 8128, 307),
+        new("p1 q30", Q30, 33128, 1024, 0, Grouped, 1996, 16256, 16320, 189),
+        new("p1 q35", Q35, 33128, 1024, 0, Grouped, 4039, 8128, 8128, 566),
+        new("p1 q35", Q35, 33128, 1024, 0, Grouped, 3534, 16256, 16320, 462),
+        new("p1 q4", Q4, 65968, 1024, 0, Grouped, 2182, 8128, 8128, 614),
+        new("p1 q4", Q4, 65968, 1024, 0, Grouped, 1870, 16256, 16320, 623),
+        new("p1 q4", Q4, 65968, 1024, 0, Grouped, 1558, 32576, 32704, 590),
+        new("sweep qwen3-30 b128", Q30, 16600, 128, 0, Grouped, 2456, 4096, 12224, 176),
+        new("sweep qwen3-30 b256", Q30, 16600, 256, 0, Grouped, 2448, 4096, 12224, 249),
+        new("sweep qwen3-30 b512", Q30, 16600, 512, 0, Grouped, 2432, 4096, 12224, 313),
+        new("sweep qwen3-30 b1024", Q30, 16600, 1024, 0, Grouped, 2399, 4096, 12224, 364),
+        new("sweep qwen3-30 b2048", Q30, 16600, 2048, 0, Grouped, 2333, 4096, 12224, 409),
+        new("sweep qwen3-30 b4096", Q30, 16600, 4096, 0, Grouped, 2067, 4096, 12224, 421),
+        new("sweep qwen3.5- b128", Q35, 16600, 128, 0, Grouped, 3255, 4096, 12224, 179),
+        new("sweep qwen3.5- b256", Q35, 16600, 256, 0, Grouped, 3241, 4096, 12224, 258),
+        new("sweep qwen3.5- b512", Q35, 16600, 512, 0, Grouped, 3209, 4096, 12224, 387),
+        new("sweep qwen3.5- b1024", Q35, 16600, 1024, 0, Grouped, 3540, 4096, 12224, 614),
+        new("sweep qwen3.5- b2048", Q35, 16600, 2048, 0, Grouped, 3400, 4096, 12224, 803),
+        new("sweep qwen3.5- b4096", Q35, 16600, 4096, 0, Grouped, 3134, 4096, 12224, 964),
+        new("sweep qwen4-35 b128", Q4, 16600, 128, 0, Grouped, 1756, 4096, 12224, 170),
+        new("sweep qwen4-35 b256", Q4, 16600, 256, 0, Grouped, 1742, 4096, 12224, 237),
+        new("sweep qwen4-35 b512", Q4, 16600, 512, 0, Grouped, 1713, 4096, 12224, 362),
+        new("sweep qwen4-35 b1024", Q4, 16600, 1024, 0, Grouped, 1929, 4096, 12224, 638),
+        new("sweep qwen4-35 b2048", Q4, 16600, 2048, 0, Grouped, 2048, 4096, 12224, 887),
+        new("sweep qwen4-35 b4096", Q4, 16600, 4096, 0, Grouped, 1746, 4096, 12224, 1090),
+        // The bench prompt (bench.ps1 -Mode chat: a fresh process per run, so the expert cache starts empty), batch 512.
+        new("bench q8", Q8, 16600, 512, 0, Grouped, 0, 0, 486, 1057),
+        new("bench q30", Q30, 16600, 512, 0, Grouped, 2432, 0, 486, 289),
+        new("bench q35", Q35, 16600, 512, 0, Grouped, 3209, 0, 486, 225),
+        new("bench q4", Q4, 16600, 512, 0, Grouped, 1713, 0, 497, 246),
+        // One 127K segment of Qwen4-35B-A3B, without and with the MTP head (on the CPU on the shared card); slots: the
+        // mean over the run (the KV took three pages of the cache as it grew, the governor dropped one).
+        new("p1 q4 127K", Q4, 130128, 512, 0, Grouped, 1650, 0, 130048, 381),
+        new("p1 q4 127K", Q4, 130128, 2048, 0, Grouped, 1490, 0, 130048, 711),
+        new("p1 q4 127K mtp", Q4, 130128, 512, 0, Grouped, 1650, 0, 130048, 231, CpuMtp: true),
+        new("p1 q4 127K mtp", Q4, 130128, 1024, 0, Grouped, 1560, 0, 130048, 275, CpuMtp: true),
+    ];
+
+    private static readonly Dictionary<string, ModelInventory> Inventories = new();
+
+    private static ModelInventory Inventory(string model)
+    {
+        lock (Inventories)
+        {
+            if (!Inventories.TryGetValue(model, out ModelInventory? inv))
+            {
+                string path = TestModels.All.First(p => Path.GetFileNameWithoutExtension(p) == model);
+                TestModels.Require(path);
+                using var f = Gguf.GgufFile.Open(path);
+                Inventories[model] = inv = ModelInventory.FromGguf(f);
+            }
+            return inv;
+        }
+    }
+
+    /// <summary>The estimate of a segment with <paramref name="k"/>: the plan of the run's inputs on the RX 6800's 15.2 GiB
+    /// budget, its expert slots capped at the run's.</summary>
+    internal static double Estimate(Segment s, PrefillConstants k)
+    {
+        ModelInventory inv = Inventory(s.Model);
+        HardwareInfo hw = Machine(15.2, 32, Measured) with { DmlAttentionUnsupported = null };
+        var o = new PlanOptions
+        {
+            Mtp = s.CpuMtp,
+            ContextSize = s.Context,
+            MaxBatch = s.Batch,
+            Tuning = new TuningOptions { SuperBatchTokens = s.SuperBatch, TiledAttention = s.Attention, MaxExpertSlots = s.Slots },
+        };
+        PlacementPlan p = PlacementSolver.Solve(inv, hw, o);
+        p = s.CpuMtp ? p with { MtpBytes = 0 } : p;
+        return PlacementSolver.PrefillOf(inv, p, o, k).TokensPerSecond(s.Tokens, s.Position, cold: s.Position == 0);
+    }
+
+    [SkippableFact]
+    public void EstimateIsWithinToleranceOfTheMeasuredSegments()
+    {
+        var table = new StringBuilder("| Run | Segment | Measured | Estimate | Error |\n|---|---|---|---|---|\n");
+        var failed = new List<string>();
+        foreach (Segment s in Segments)
+        {
+            double est = Estimate(s, PrefillConstants.Fitted), err = est / s.Measured - 1;
+            string row = string.Create(CultureInfo.InvariantCulture,
+                $"| {s.Run} | {s.Position}+{s.Tokens}{(s.Position == 0 ? " (cold)" : "")} | {s.Measured:F0} | {est:F0} | {Math.Round(err * 100):+0;-0;0}% |");
+            table.AppendLine(row);
+            if (Math.Abs(err) > s.Tolerance)
+            {
+                failed.Add(row);
+            }
+        }
+        output.WriteLine(table.ToString());
+        Assert.True(failed.Count == 0, $"{failed.Count} segment(s) outside the tolerance:\n" + string.Join("\n", failed));
+    }
+}

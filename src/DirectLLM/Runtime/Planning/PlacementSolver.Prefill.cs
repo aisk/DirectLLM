@@ -3,19 +3,9 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Runtime;
 
-/// <summary>The prefill estimate of a plan (docs/design-agent-context.md 3.4).</summary>
+/// <summary>The prefill estimate of a plan (docs/design-agent-context.md 3.4, docs/design.md "Prefill estimate").</summary>
 internal static partial class PlacementSolver
 {
-    /// <summary>Share of the calibrated GEMM rate the prefill attention reaches (Q.K and P.V over the cached keys):
-    /// about 3.1 TFLOP/s beside a calibrated 8.9 on the RX 6800, fitted to the growth of Qwen3-8B's ctxbench segment
-    /// rates from 8K to 32K keys (649, 324 and 180 tok/s).</summary>
-    public const double PrefillAttentionShare = 0.35;
-
-    /// <summary>The rate of a layer's prefill matmuls against the calibrated GEMM (one Q4_K matmul of 256 tokens):
-    /// the model's own batches and weight types run about twice as fast, fitted to the 0-8K ctxbench segments of
-    /// Qwen3-8B and Qwen3.5-9B (649 and 1051 tok/s, RX 6800), where the plain calibrated rate gave 429 and 580.</summary>
-    public const double PrefillGemmScale = 2.0;
-
     /// <summary>Bits per weight assumed for a layer without known element counts (synthetic inventories): Q4_K.</summary>
     private const double AssumedBitsPerWeight = 4.5;
 
@@ -38,64 +28,336 @@ internal static partial class PlacementSolver
         return ModelArchitectures.Of(c).DecodeAttentionBytes(c, i, (int)Math.Min(int.MaxValue, keys), row) / row;
     }
 
-    /// <summary>The prefill estimate of a placement: per batch of the plan's size, each GPU layer's matmuls at the
-    /// calibrated GEMM rate times <see cref="PrefillGemmScale"/> and its attention at
-    /// <see cref="PrefillAttentionShare"/> of the calibrated rate; the routed experts of a
-    /// GPU layer not resident in VRAM uploaded once per batch (the distinct experts its tokens pick, missing the
-    /// cache's share; Upload policy), or computed on the CPU without prefill slots; each CPU layer streamed through
-    /// the GPU or computed on the CPU as the stream model decides (reading its weights and the experts its tokens
-    /// pick at the CPU's bandwidth).</summary>
-    private static PrefillEstimator PrefillOf(ModelInventory inv, CostModel m, PlanOptions o, int count,
-        bool headOnGpu, ExpertMode mode, int slots, int prefillSlots, StreamCostModel? stream)
+    /// <summary>The attention kernel a prefill batch of <paramref name="n"/> tokens over <paramref name="keys"/> keys
+    /// runs, as the GPU kernels choose it (<see cref="GpuKernels.UsesTiledAttention"/>, DirectML attention's
+    /// <c>Applies</c>): DirectML where the plan reserved it and the batch reaches its rows and keys, the tiled kernel
+    /// where <c>attn-tile</c> covers the shape and the batch, else the grouped or the per-head kernel; a QSA layer past
+    /// its dense window runs the sparse kernel (its indexer's scores over the pooled keys count with it).</summary>
+    internal static PrefillAttentionKernel AttentionKernelOf(ModelConfig c, TiledAttentionMode tiled, bool dml,
+        int dmlMinKeys, int n, int keys, bool sparse)
+    {
+        if (sparse)
+        {
+            return PrefillAttentionKernel.Sparse;
+        }
+        if (dml && n >= DmlAttention.MinQueries && keys >= dmlMinKeys)
+        {
+            return PrefillAttentionKernel.DirectML;
+        }
+        bool grouped = GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim);
+        bool tile = AttnTileConfig.Covers(c.HeadCount, c.HeadCountKv, c.HeadDim) && tiled switch
+        {
+            TiledAttentionMode.On => true,
+            TiledAttentionMode.Auto => grouped
+                ? n >= GpuKernels.TiledMinRows && keys >= GpuKernels.TiledMinKeys
+                : n >= GpuKernels.TiledMinRowsPerHeadShapes,
+            _ => false,
+        };
+        return tile ? PrefillAttentionKernel.Tiled
+            : grouped ? PrefillAttentionKernel.Grouped
+            : PrefillAttentionKernel.PerHead;
+    }
+
+    /// <summary>The prefill estimate of a placement (<see cref="PrefillConstants"/> holds the fitted rates). Per
+    /// batch of the plan's size (<see cref="PlacementPlan.MaxBatch"/>), each GPU layer:
+    /// <list type="bullet">
+    /// <item>its matmuls at the GEMM rate: the calibrated rate of the chosen GEMM path
+    /// (<see cref="CostModel.GpuMatmulFlops"/>) times <see cref="PrefillConstants.GemmScale"/> times rows / (rows +
+    /// <see cref="PrefillConstants.GemmHalfRows"/>) for the dense weights (rows: the batch), and times
+    /// <see cref="PrefillConstants.ExpertGemmScale"/> times rows / (rows + <see cref="PrefillConstants.ExpertHalfRows"/>)
+    /// for the routed experts (rows: the batch's picks per expert), plus a fixed
+    /// <see cref="PrefillConstants.RouteReadbackSeconds"/> per MoE layer;</item>
+    /// <item>its attention at the share of the calibrated GEMM rate of the kernel that runs it
+    /// (<see cref="AttentionKernelOf"/>, <see cref="PrefillConstants.AttentionShare"/>) over the keys the family
+    /// attends to at the batch's middle position;</item>
+    /// <item>a recurrent (Gated DeltaNet) layer's token-by-token state update
+    /// (<see cref="PrefillConstants.RecurrentFlopsPerState"/> per state float at the calibrated rate);</item>
+    /// <item>routed experts not resident in VRAM: the distinct experts the tokens of an upload group pick
+    /// (E(1 - (1 - k/E)^n)), the share the cache misses (<see cref="PrefillConstants.MissShare"/> of the share it does
+    /// not hold; all of them in the first group when <c>cold</c>: the cache of a fresh load is empty) uploaded at the
+    /// calibrated upload rate. An upload group is a batch, or a super-batch (<see cref="PlacementPlan.SuperBatchTokens"/>,
+    /// whose sub-batches share one upload per layer); without prefill slots the experts are computed on the CPU.</item>
+    /// </list>
+    /// Each CPU layer is streamed through the GPU or computed on the CPU as the stream model decides (reading its
+    /// weights and the experts its tokens pick at the CPU's bandwidth). A wanted MTP draft head adds its layer (the weights of
+    /// the last full-attention layer, attending to every key), on the GPU or on the CPU.</summary>
+    internal static PrefillEstimator PrefillOf(ModelInventory inv, PlacementPlan p, PlanOptions o, PrefillConstants k)
     {
         ModelConfig c = inv.Config;
+        CostModel m = p.CostModel;
         double calibrated = m.GpuGemmFlops > 0 ? m.GpuGemmFlops : CostModel.DefaultGpuGemmFlops;
-        double gemm = m.GpuMatmulFlops * PrefillGemmScale, attention = calibrated * PrefillAttentionShare;
+        double gemm = m.GpuMatmulFlops * k.GemmScale;
         double cpuFlops = m.CpuPrefillFlops > 0 ? m.CpuPrefillFlops : CostModel.DefaultCpuPrefillFlops;
-        int maxBatch = Math.Max(1, o.MaxBatch);
-        int layers = c.LayerCount, k = Math.Max(1, c.ExpertUsedCount), experts = Math.Max(1, c.ExpertCount);
-        double qFlopsPerKey = 4.0 * c.QDim;
-        double cached = !c.IsMoe || count == 0 ? 0
-            : mode == ExpertMode.Resident ? 1
-            : Math.Min(1, (double)(mode == ExpertMode.Cache ? slots : prefillSlots) / ((double)count * experts));
-        bool gpuExperts = mode is ExpertMode.Resident or ExpertMode.Cache || prefillSlots > 0;
-        double Seconds(int tokens, int position)
+        int count = p.GpuLayers, maxBatch = Math.Max(1, p.MaxBatch);
+        int superBatch = p.SuperBatchTokens > maxBatch ? p.SuperBatchTokens : maxBatch;
+        int layers = c.LayerCount, used = Math.Max(1, c.ExpertUsedCount), experts = Math.Max(1, c.ExpertCount);
+        ExpertMode mode = p.ExpertMode;
+        // The share of the GPU layers' experts the cache holds at a position: a cache that lends the KV's VRAM gives it
+        // back as the context fills (ExpertSlots at the start's context, ExpertSlotsFull with the context full).
+        double Cached(double position)
         {
-            double t = 0;
-            for (int p = position; p < position + tokens; p += maxBatch)
+            if (!c.IsMoe || count == 0)
             {
-                int n = Math.Min(maxBatch, position + tokens - p);
-                double mid = p + (n + 1) / 2.0;
-                // Distinct experts a layer's n tokens pick (each k of E, independently).
-                double touched = experts * (1 - Math.Pow(1 - (double)k / experts, n));
-                for (int i = 0; i < layers; i++)
+                return 0;
+            }
+            if (mode == ExpertMode.Resident)
+            {
+                return 1;
+            }
+            double slots = mode == ExpertMode.Cache ? p.ExpertSlots : p.PrefillExpertSlots;
+            if (p.KvLendsToCache && position > p.KvStartContext && p.ContextSize > p.KvStartContext)
+            {
+                double filled = Math.Min(1, (position - p.KvStartContext) / (p.ContextSize - p.KvStartContext));
+                slots -= (p.ExpertSlots - p.ExpertSlotsFull) * filled;
+            }
+            return Math.Min(1, slots / ((double)count * experts));
+        }
+        bool gpuExperts = mode is ExpertMode.Resident or ExpertMode.Cache || p.PrefillExpertSlots > 0;
+        StreamCostModel? stream = p.StreamCost;
+        double qFlopsPerKey = 4.0 * c.QDim;
+        TiledAttentionMode tiled = o.Tuning.TiledAttention;
+        int lastAttention = Enumerable.Range(0, layers).LastOrDefault(i => c.Linear?.RecurrentLayers[i] != true);
+        // The MTP layer runs over every prompt token (it fills its own KV): on the GPU when the plan placed it there,
+        // else on the CPU.
+        bool mtp = o.Mtp && c.NextnLayers > 0;
+        bool mtpGpu = mtp && p.MtpOnGpu;
+        double Efficiency(double rows) => rows / (rows + k.GemmHalfRows);
+        double Touched(int n) => experts * (1 - Math.Pow(1 - (double)used / experts, n));
+        // The experts an upload group's tokens pick, for the uploads: routing favours some experts, so a group's picks
+        // touch as many as fewer even picks would.
+        double TouchedSkewed(int n) => experts * (1 - Math.Pow(1 - (double)used / experts, n * k.PickShare));
+
+        // The MTP layer attends to every key (no QSA selection).
+        double AttentionSeconds(int i, int n, int p0, bool mtpLayer)
+        {
+            double mid = p0 + (n + 1) / 2.0, keys = mtpLayer ? mid : AttendedKeys(c, i, mid);
+            if (keys <= 0)
+            {
+                return 0;
+            }
+            bool sparse = !mtpLayer && c.Qwen4 is { } q && q.IsQsa(i) && mid > q.SparseFrom;
+            PrefillAttentionKernel kernel = AttentionKernelOf(c, tiled, p.DmlAttention, p.DmlAttentionMinKeys, n,
+                p0 + n, sparse);
+            double flops = n * qFlopsPerKey * keys;
+            if (sparse)
+            {
+                // The indexer scores every pool of keys before the selection.
+                Qwen4Config qsa = c.Qwen4!;
+                flops += n * 2.0 * qsa.IndexerHeads * qsa.IndexerDim * mid / qsa.CompressRatios[i];
+            }
+            return flops / (calibrated * k.AttentionShare(kernel, c.HeadDim, c.HeadCount / Math.Max(1, c.HeadCountKv)));
+        }
+
+        // One GPU layer's compute for a batch (its uploads come per group).
+        PrefillTerms GpuLayer(int i, int n, int p0, bool withExperts, bool mtpLayer = false)
+        {
+            (double dense, double expert) = LayerParams(inv, i);
+            double matmul = n * 2 * dense / (gemm * Efficiency(n));
+            if (withExperts && expert > 0)
+            {
+                double rows = (double)n * used / c.ExpertCount;
+                matmul += n * 2 * used * expert / (m.GpuMatmulFlops * k.ExpertGemmScale * rows / (rows + k.ExpertHalfRows));
+            }
+            double recurrent = c.Linear is { } lin && lin.IsRecurrent(i)
+                ? n * lin.StateFloats * k.RecurrentFlopsPerState / calibrated : 0;
+            // A MoE layer reads its routes back each batch: the GPU drains while the CPU builds the expert lists.
+            double routes = withExperts && expert > 0 ? k.RouteReadbackSeconds : 0;
+            return new PrefillTerms(matmul + recurrent + routes, AttentionSeconds(i, n, p0, mtpLayer), 0, 0);
+        }
+
+        // One CPU layer for a batch: streamed through the GPU or computed from RAM.
+        PrefillTerms CpuLayer(int i, int n, int p0, bool mtpLayer = false)
+        {
+            (double dense, double expert) = LayerParams(inv, i);
+            if (!mtpLayer && stream is { } s && inv.StreamBytes(i) > 0 && s.Streams(n, p0))
+            {
+                return new PrefillTerms(0, 0, 0, s.StreamSeconds(n, p0));
+            }
+            double mid = p0 + (n + 1) / 2.0;
+            double bytes = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] + Touched(n) * inv.ExpertBytes[i];
+            double flops = n * 2 * (dense + used * expert) + n * qFlopsPerKey * (mtpLayer ? mid : AttendedKeys(c, i, mid));
+            return new PrefillTerms(0, 0, 0, bytes / m.CpuBandwidth + flops / cpuFlops);
+        }
+
+        PrefillTerms Terms(int tokens, int position, bool cold)
+        {
+            var t = new PrefillTerms();
+            bool first = true;
+            for (int g = position; g < position + tokens; g += superBatch)
+            {
+                int group = Math.Min(superBatch, position + tokens - g);
+                // Uploads: once per layer and group, of the distinct experts the group's tokens pick.
+                if (c.IsMoe && count > 0)
                 {
-                    (double dense, double expert) = LayerParams(inv, i);
-                    double attn = n * qFlopsPerKey * AttendedKeys(c, i, mid);
-                    double matmul = n * 2 * dense, expertFlops = n * 2 * k * expert;
-                    if (i < count)
+                    double touched = TouchedSkewed(group);
+                    double share = cold && first ? 1 : Math.Min(1, k.MissShare * (1 - Cached(g + group / 2.0)));
+                    for (int i = 0; i < count; i++)
                     {
-                        t += (matmul + (gpuExperts ? expertFlops : 0)) / gemm + attn / attention;
-                        if (expert > 0)
+                        if (inv.ExpertBytes[i] > 0 && gpuExperts && mode != ExpertMode.Resident)
                         {
-                            t += gpuExperts
-                                ? touched * (1 - cached) * inv.ExpertBytes[i] / m.UploadBandwidth
-                                : expertFlops / cpuFlops + touched * inv.ExpertBytes[i] / m.CpuBandwidth;
+                            t += new PrefillTerms(0, 0, touched * share * inv.ExpertBytes[i] / m.UploadBandwidth, 0);
                         }
-                        continue;
                     }
-                    if (stream is { } s && inv.StreamBytes(i) > 0 && s.Streams(n, p))
+                }
+                first = false;
+                for (int b = g; b < g + group; b += maxBatch)
+                {
+                    int n = Math.Min(maxBatch, g + group - b);
+                    for (int i = 0; i < layers; i++)
                     {
-                        t += s.StreamSeconds(n, p);
-                        continue;
+                        if (i >= count)
+                        {
+                            t += CpuLayer(i, n, b);
+                            continue;
+                        }
+                        t += GpuLayer(i, n, b, gpuExperts);
+                        if (!gpuExperts && inv.ExpertBytes[i] > 0)
+                        {
+                            (_, double expert) = LayerParams(inv, i);
+                            t += new PrefillTerms(0, 0, 0,
+                                n * 2 * used * expert / cpuFlops + Touched(n) * inv.ExpertBytes[i] / m.CpuBandwidth);
+                        }
                     }
-                    double bytes = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] +
-                                   touched * inv.ExpertBytes[i];
-                    t += bytes / m.CpuBandwidth + (matmul + expertFlops + attn) / cpuFlops;
+                    if (mtp)
+                    {
+                        t += mtpGpu ? GpuLayer(lastAttention, n, b, withExperts: true, mtpLayer: true) : CpuLayer(lastAttention, n, b, mtpLayer: true);
+                    }
                 }
             }
             return t;
         }
-        return new PrefillEstimator(Seconds);
+        return new PrefillEstimator(Terms);
     }
+}
+
+/// <summary>The prefill attention kernels the estimate tells apart (<see cref="PlacementSolver.AttentionKernelOf"/>).</summary>
+internal enum PrefillAttentionKernel
+{
+    /// <summary><c>attn_tile.hlsl</c>: one group per KV head, key chunk and tile of query tokens.</summary>
+    Tiled,
+
+    /// <summary><c>attn_group.hlsl</c>: one group per KV head, key chunk and token.</summary>
+    Grouped,
+
+    /// <summary><c>attn.hlsl</c>: one group per query head, key chunk and token.</summary>
+    PerHead,
+
+    /// <summary>DirectML MultiheadAttention.</summary>
+    DirectML,
+
+    /// <summary>Qwen4's QSA layers past their dense window: the selected keys of each token.</summary>
+    Sparse,
+}
+
+/// <summary>Seconds of a prefill by the term that costs them: the GPU's matmuls (and recurrent state updates), its
+/// attention, the routed experts' uploads, and the CPU's share (CPU layers, the prefill stream, CPU experts, an MTP
+/// head on the CPU).</summary>
+internal readonly record struct PrefillTerms(double Gemm, double Attention, double Uploads, double Cpu)
+{
+    public double Total => Gemm + Attention + Uploads + Cpu;
+
+    /// <summary>The largest term: "GEMM", "attention", "uploads" or "CPU".</summary>
+    public string Bound =>
+        Gemm >= Attention && Gemm >= Uploads && Gemm >= Cpu ? "GEMM"
+        : Attention >= Uploads && Attention >= Cpu ? "attention"
+        : Uploads >= Cpu ? "uploads"
+        : "CPU";
+
+    public static PrefillTerms operator +(PrefillTerms a, PrefillTerms b) =>
+        new(a.Gemm + b.Gemm, a.Attention + b.Attention, a.Uploads + b.Uploads, a.Cpu + b.Cpu);
+}
+
+/// <summary>The fitted constants of the prefill estimate (<see cref="PlacementSolver.PrefillOf"/>). <see cref="Fitted"/>
+/// is fitted to the ctxbench segments of Qwen3-8B, Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen4-35B-A3B on the RX 6800
+/// (<c>PrefillEstimateFitTests</c> holds the measurements and the estimate against them; docs/decisions.md, "Prefill
+/// estimate").</summary>
+internal sealed record PrefillConstants
+{
+    /// <summary>The rate of the prefill matmuls against the calibrated GEMM (one Q4_K matmul of 256 tokens on the chosen
+    /// path) at a large batch: the model's own shapes run faster than the calibration's.</summary>
+    public required double GemmScale { get; init; }
+
+    /// <summary>Rows at which a dense weight's GEMM runs at half the rate (rate x rows / (rows + this)): the batch.</summary>
+    public required double GemmHalfRows { get; init; }
+
+    /// <summary>The rate of the routed experts' GEMMs against the calibrated GEMM with many rows per expert (their
+    /// shapes are smaller than the calibration's and their rows are gathered per expert).</summary>
+    public required double ExpertGemmScale { get; init; }
+
+    /// <summary>The same as <see cref="GemmHalfRows"/> for the routed experts, whose rows are the batch's picks per
+    /// expert (n k / E): an expert's rows fill whole tiles.</summary>
+    public required double ExpertHalfRows { get; init; }
+
+    /// <summary>The picks of an upload group touch as many experts as this share of its picks spread evenly would
+    /// (routing favours some experts): the uploads of small batches.</summary>
+    public required double PickShare { get; init; }
+
+    /// <summary>Share of the calibrated GEMM rate of the tiled kernel at head dim 64 and 128 (RX 6800: 6.7-6.8
+    /// TFLOP/s on Qwen3-8B and Qwen3-0.6B, GpuBench <c>attntile</c> and <c>dmlsweep</c>; 6.3 on Qwen3-30B-A3B's groups
+    /// of 8 from its ctxbench segments) ...</summary>
+    public required double TiledShare { get; init; }
+
+    /// <summary>... and at head dim 256 (Qwen3.5 and Qwen4: 1.36-1.40x the grouped kernel).</summary>
+    public required double TiledShare256 { get; init; }
+
+    /// <summary>Share of the grouped kernel with groups of 4 (Qwen3-8B: 3.1 TFLOP/s, the earlier fit) ...</summary>
+    public required double GroupedShare { get; init; }
+
+    /// <summary>... and with groups of 8 (Qwen3-30B-A3B: 4.4 TFLOP/s from its ctxbench segments with attn-tile=off).</summary>
+    public required double GroupedShare8 { get; init; }
+
+    /// <summary>Share of the per-head kernel (Qwen3-0.6B: the tiled kernel is 8.7-9.6x faster).</summary>
+    public required double PerHeadShare { get; init; }
+
+    /// <summary>Share of DirectML attention (RX 6800, GpuBench <c>dmlsweep</c>: 1.9-2.0 TFLOP/s on Qwen3-0.6B and
+    /// Qwen3-8B; GPUs whose matrix units DirectML reaches may run it faster, unmeasured).</summary>
+    public required double DmlShare { get; init; }
+
+    /// <summary>Share of Qwen4's sparse attention past the dense window (the selected keys of each token, read per
+    /// token like the grouped kernel).</summary>
+    public required double SparseShare { get; init; }
+
+    /// <summary>Share of the experts a group touches and the cache does not hold that a prefill uploads: the cache
+    /// keeps the hot experts, and a batch's cold picks are fewer than an even spread of picks says. Fitted to the
+    /// difference super-batches make (one upload per 4096 tokens instead of one per batch).</summary>
+    public required double MissShare { get; init; }
+
+    /// <summary>Seconds a MoE layer on the GPU costs per batch for reading its routes back (the GPU drains, the CPU
+    /// sorts the tokens by expert and looks the experts up in the cache): with the expert rate, what makes a batch of
+    /// 2048 15% faster than one of 512 under super-batches (Qwen3.5-35B-A3B 1178 vs 1025 tok/s at 2K-16K).</summary>
+    public required double RouteReadbackSeconds { get; init; }
+
+    /// <summary>FLOPs (at the calibrated GEMM rate) per float of a recurrent layer's state and token: the Gated DeltaNet
+    /// recurrence runs token by token within a batch.</summary>
+    public required double RecurrentFlopsPerState { get; init; }
+
+    /// <summary>The share of the calibrated GEMM rate <paramref name="kernel"/> reaches on the shape.</summary>
+    public double AttentionShare(PrefillAttentionKernel kernel, int headDim, int group) => kernel switch
+    {
+        PrefillAttentionKernel.Tiled => headDim > 128 ? TiledShare256 : TiledShare,
+        PrefillAttentionKernel.Grouped => group >= 8 ? GroupedShare8 : GroupedShare,
+        PrefillAttentionKernel.PerHead => PerHeadShare,
+        PrefillAttentionKernel.DirectML => DmlShare,
+        _ => SparseShare,
+    };
+
+    /// <summary>The constants fitted on the RX 6800 (see the type's summary).</summary>
+    public static readonly PrefillConstants Fitted = new()
+    {
+        GemmScale = 2.0,
+        GemmHalfRows = 7,
+        ExpertGemmScale = 3.4,
+        ExpertHalfRows = 17,
+        PickShare = 0.33,
+        TiledShare = 0.7,
+        TiledShare256 = 0.6,
+        GroupedShare = 0.35,
+        GroupedShare8 = 0.49,
+        PerHeadShare = 0.08,
+        DmlShare = 0.22,
+        SparseShare = 0.25,
+        MissShare = 0.57,
+        RecurrentFlopsPerState = 120,
+        RouteReadbackSeconds = 1e-3,
+    };
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using DirectLLM.Gpu;
 using DirectLLM.Storage;
@@ -262,9 +263,10 @@ internal sealed record PlacementPlan
     public PrefillEstimator? Prefill { get; init; }
 
     /// <summary>Estimated prefill tok/s of <paramref name="tokens"/> new prompt tokens from
-    /// <paramref name="position"/> (0 without an estimate).</summary>
-    public double EstimatedPrefillTokensPerSecond(int tokens, int position) =>
-        Prefill?.TokensPerSecond(Math.Min(tokens, ContextSize), Math.Clamp(position, 0, ContextSize - Math.Min(tokens, ContextSize))) ?? 0;
+    /// <paramref name="position"/> (0 without an estimate); <paramref name="cold"/>: the expert cache starts empty, as
+    /// in the first request after a load without hot experts.</summary>
+    public double EstimatedPrefillTokensPerSecond(int tokens, int position, bool cold = false) =>
+        Prefill?.TokensPerSecond(Math.Min(tokens, ContextSize), Math.Clamp(position, 0, ContextSize - Math.Min(tokens, ContextSize)), cold) ?? 0;
 
     /// <summary>Estimated prefill tok/s of a steady agent turn: <see cref="AgentTurn.SteadyPromptTokens"/> with the
     /// context half full.</summary>
@@ -322,6 +324,41 @@ internal sealed record PlacementPlan
     public bool BelowAgentFloors =>
         EstimatedFullTokensPerSecond * Runtime.ContextSize.AgentSafetyFactor < Runtime.ContextSize.AgentDecodeRefuse ||
         (Prefill is not null && EstimatedColdPrefillTokensPerSecond * Runtime.ContextSize.AgentSafetyFactor < Runtime.ContextSize.AgentPrefillRefuse);
+
+    /// <summary>Prompt lengths from position 0 whose prefill estimate <see cref="PrefillText"/> lists (those under the
+    /// context, then the context itself).</summary>
+    public static readonly int[] PrefillTextPrompts = [512, 4096, 16384, 65536];
+
+    /// <summary>The prefill estimate line of <see cref="Describe"/>: tok/s of prompts from position 0 and the term that
+    /// costs each most (<see cref="PrefillTerms.Bound"/>), and for a plan that uploads experts per batch the first
+    /// request after a load, whose expert cache starts empty: "Prefill estimate from position 0: 512 tokens 1015 tok/s
+    /// (GEMM), 4K 981 (GEMM), ...". Null without an estimate.</summary>
+    public string? PrefillText
+    {
+        get
+        {
+            if (Prefill is null || ContextSize <= 1)
+            {
+                return null;
+            }
+            static string K(int n) => n % 1024 == 0 ? $"{n / 1024}K" : n.ToString(CultureInfo.InvariantCulture);
+            var parts = new List<string>();
+            foreach (int n in PrefillTextPrompts.Where(n => n < ContextSize).Append(ContextSize))
+            {
+                PrefillTerms t = Prefill.Terms(Math.Min(n, ContextSize), 0);
+                parts.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{(parts.Count == 0 ? $"{K(n)} tokens" : K(n))} {n / t.Total:F0}{(parts.Count == 0 ? " tok/s" : "")} ({t.Bound})"));
+            }
+            string text = "Prefill estimate from position 0: " + string.Join(", ", parts);
+            if (IsMoe && GpuLayers > 0 && (ExpertMode == ExpertMode.Cache || PrefillExpertSlots > 0))
+            {
+                int n = Math.Min(4096, ContextSize);
+                text += string.Create(CultureInfo.InvariantCulture,
+                    $"; the first request after a load (expert cache empty): {K(n)} {Prefill.TokensPerSecond(n, 0, cold: true):F0}");
+            }
+            return text;
+        }
+    }
 
     /// <summary>Batch sizes whose stream decision <see cref="Describe"/> lists.</summary>
     public static readonly int[] StreamDecisionBatches = [16, 32, 64, 256];
@@ -424,6 +461,10 @@ internal sealed record PlacementPlan
         s.AppendLine(SuperBatchTokens > 0
             ? $"Prefill batch: {MaxBatch} tokens per pass, layer by layer over super-batches of {SuperBatchTokens}"
             : $"Prefill batch: {MaxBatch} tokens per pass");
+        if (PrefillText is { } prefill)
+        {
+            s.AppendLine(prefill);
+        }
         s.AppendLine($"Layers: {GpuLayers}/{LayerCount} on GPU{(HeadOnGpu ? ", output head on GPU" : ", output head on CPU")}");
         if (IsMoe)
         {
