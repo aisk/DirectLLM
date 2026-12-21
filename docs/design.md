@@ -795,26 +795,37 @@ Tests are xUnit with `Xunit.SkippableFact`. Tests that need something the machin
 ## Performance (measured)
 These are the current numbers, in one place; the READMEs quote this table. Machine: RX 6800 16 GB, Ryzen 7 5700X, 32 GB RAM, SATA SSD (Samsung 850 PRO, 562 MB/s), Windows 11, Release build, nothing else on the GPU but the desktop (0.4 GiB). Numbers are tok/s.
 
-**Method** (2026-12-12, master dfdd8a1): `bench.ps1` of the tuning skill (`.agents/skills/tune-for-my-hardware/scripts/bench.ps1 -Mode chat -Runs 3 -Tokens 256`): `dllm run` with its fixed English prompt (486 tokens with the Qwen tokenizers, 497 with Qwen4's), 256 greedy tokens, thinking off, the default plan and context, speculation `auto` (the default), the median of 3 runs after one discarded warm-up run. Prefill is the prompt's rate (one 486-token batch), decode the rate over the 256 tokens. For the models with an MTP layer a second arm ran with `--speculative off`, alternating with auto. Each model was loaded alone, with the page cache warm from the warm-up run (except Qwen4, whose 34.7 GiB file does not fit in the 32 GB of RAM). The GPU rows' prefill was re-measured after the int8 GEMMs (same method, `gemm-int8` off and on alternating; [`history.md`](history.md#int8-prefill-gemm-2026-12-12)), except the `hog-vram` rows. The default rows of Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen4-35B-A3B were re-measured after the pipelined expert uploads (master against the change, alternating; Qwen4's `off` figures from single profiled runs; [`history.md`](history.md#pipelined-moe-prefill-2026-12-12)).
+**Method** (2026-12-22, master 5dbee75): `bench.ps1` of the tuning skill (`.agents/skills/tune-for-my-hardware/scripts/bench.ps1 -Mode chat -Runs 3 -Tokens 256 -Speculative auto`): `dllm run` with its fixed English prompt (486 tokens with the Qwen tokenizers, 497 with Qwen4's), 256 greedy tokens, thinking off, the default plan and context, speculation `auto` (the default), hot-expert preload off, the median of 3 runs after one discarded warm-up run. Prefill is the prompt's rate (one batch, from an empty expert cache: a fresh process per run), decode the rate over the 256 tokens. For the models with an MTP layer a second arm ran with `--speculative off`, alternating with auto. Each model was loaded alone, with the page cache warm from the warm-up run (except Qwen4, whose 34.7 GiB file does not fit in the 32 GB of RAM). Rows marked 2026-12-12 were not re-measured (the files are not on the machine, or the setup was left out).
 
 | Model | Setup | Prefill | Decode | Notes |
 |---|---|---|---|---|
-| Qwen3-0.6B Q8_0 | all on GPU | 4087 | 306 | dispatch-bound |
-| Qwen3-8B Q4_K_M | all on GPU | 1082 | 78.4 | fp32 GEMMs (then `gemm-int8=off`, now `kernel=gemm-*:fp32`): 691 |
-| Qwen3-30B-A3B Q4_K_M | default: VRAM expert cache, mmap | 303 | 83.7 | after a 29-token prompt: 78.5 (median of 3) |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=8G` (about an 8 GB card) | 224 | 35.9 | after a 29-token prompt: 40.9 |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G` (about a 4 GB card: experts on the CPU, prefill-only VRAM slots) | 223 | 23.2 | |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `expert-arena=8G`, `--device gpu` (experts read from the SATA SSD) | 10.9 | 5.9 | 128 tokens |
-| Qwen3-30B-A3B Q4_K_M | CPU only (`--device cpu`) | 40.7 | 14.2 | |
-| Qwen3.5-0.8B Q8_0 (ggml-org, MTP layer) | all on GPU | 4806 | 328 (off: 313) | 315 of 438 drafts accepted (72%); the prefill also runs the MTP rows |
-| Qwen3.5-9B Q4_K_M (unsloth, no MTP layer) | all on GPU | 1022 | 70.3 | fp32 GEMMs: 670 |
-| Qwen3.5-35B-A3B Q4_K_M | default: VRAM expert cache, mmap | 258 | 64.5 | prefill with 128 tokens decoded (`--speculative off`, no MTP layer in this file) |
-| Qwen4-35B-A3B Q4_K_M (bartowski) | default: VRAM expert cache, mmap, MTP draft head on the GPU | 254 (off: 257) | 52.4 (off: 49.6) | 321 of 435 drafts accepted (74%; 327 of 426 with fp32 GEMMs); the greedy text differs between the arms (CPU vs GPU expert misses, see [Speculative decoding](#speculative-decoding-mtp)) |
-| Qwen2.5-0.5B Instruct Q8_0 | all on GPU | 5742 | 403 | |
-| Llama 3.2 1B Instruct Q8_0 | all on GPU | 3968 | 256 | |
-| Granite 4.2 3B Q4_K_M | all on GPU | 1738 | 123 | |
+| Qwen3-0.6B Q8_0 | all on GPU | 4737 | 294 | dispatch-bound |
+| Qwen3-8B Q4_K_M | all on GPU | 1062 | 78.1 | fp32 GEMMs (`kernel=gemm-*:fp32`, 2026-12-12): 691 |
+| Qwen3-30B-A3B Q4_K_M | default: VRAM expert cache, mmap | 309 | 81.3 | after a 31-token prompt: 76.7 (median of 3) |
+| Qwen3-30B-A3B Q4_K_M | `hog-vram=8G` (about an 8 GB card) | 310 | 31.0 | after a 31-token prompt: 31.2; the plan's 1406 slots and its estimate (30.8 empty) say the same; 35.9 on 2026-12-12 |
+| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G` (about a 4 GB card: experts on the CPU, prefill-only VRAM slots) | 310 | 23.1 | |
+| Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `expert-arena=8G`, `--device gpu` (experts read from the SATA SSD) | 10.9 | 5.9 | 128 tokens (2026-12-12) |
+| Qwen3-30B-A3B Q4_K_M | CPU only (`--device cpu`) | 30.9 | 14.2 | prefill 40.7 on 2026-12-12 |
+| Qwen3.5-0.8B Q8_0 (ggml-org, MTP layer) | all on GPU | 4221 (off: 4336) | 324 (off: 306) | 315 of 438 drafts accepted (72%); the prefill also runs the MTP rows |
+| Qwen3.5-9B Q4_K_M (unsloth, no MTP layer) | all on GPU | 983 | 70.0 | fp32 GEMMs (2026-12-12): 670 |
+| Qwen3.5-35B-A3B Q4_K_M | default: VRAM expert cache, mmap | 256 | 62.4 | no MTP layer in this file |
+| Qwen4-35B-A3B Q4_K_M (bartowski) | default: VRAM expert cache, mmap, MTP draft head on the GPU | 258 (off: 261) | 51.1 (off: 50.1) | 318 of 438 drafts accepted (73%); the greedy text differs between the arms (CPU vs GPU expert misses, see [Speculative decoding](#speculative-decoding-mtp)) |
+| Qwen2.5-0.5B Instruct Q8_0 | all on GPU | 5742 | 403 | 2026-12-12 |
+| Llama 3.2 1B Instruct Q8_0 | all on GPU | 3968 | 256 | 2026-12-12 |
+| Granite 4.2 3B Q4_K_M | all on GPU | 1738 | 123 | 2026-12-12 |
 
-Decode runs of one setup spread by at most 3% from slowest to fastest (the Qwen4 auto arm by 7%), prefill by at most 5% (the dispatch-bound 0.6B by 9%). Other setups, measured earlier with the methods noted (not re-measured on 2026-12-12):
+Decode runs of one setup spread by at most 3% from slowest to fastest (the Qwen4 auto arm by 9%), prefill by at most 4%. The MoE models' bench prompt is one batch from an empty cache, so its prefill is bound by the expert uploads; long prompts run far faster (below).
+
+**Long prompts** (2026-12-22, same build and machine): `dllm dev ctxbench --text docs --speculative off --decode 64 --points 2K,8K,16K,32K,64K`, the median of 3 runs after a warm-up run; prefill tok/s of each segment (from the previous point plus the 64 decoded tokens to this one), decode tok/s over the 64 tokens at each point. The context is sized to the points (33128 for the Qwen3 models, trained for 40960, so they stop at 32K; 65968 for the others); runs of one model spread by at most 1% except the first segment, which starts with an empty expert cache (Qwen3.5-35B-A3B 695-768). Expert slots as loaded: Qwen3-30B-A3B 4055, Qwen3.5-35B-A3B 5711, Qwen4-35B-A3B 3282.
+
+| Model | Batch | 0 → 2K | 2K → 8K | 8K → 16K | 16K → 32K | 32K → 64K | Decode at 2K / 8K / 16K / 32K / 64K |
+|---|---|---|---|---|---|---|---|
+| Qwen3-8B Q4_K_M | 512 | 1086 | 819 | 536 | 333 | | 73.9 / 56.5 / 44.9 / 34.3 |
+| Qwen3-30B-A3B Q4_K_M | 2048, super-batches of 4096 | 895 | 951 | 535 | 298 | | 54.4 / 49.3 / 40.9 / 31.1 |
+| Qwen3.5-35B-A3B Q4_K_M | 2048, super-batches of 4096 | 767 | 1524 | 1262 | 863 | 524 | 49.1 / 56.8 / 51.7 / 45.4 / 43.9 |
+| Qwen4-35B-A3B Q4_K_M | 1024, super-batches of 4096 | 776 | 1394 | 1479 | 1444 | 1381 | 38.9 / 43.7 / 40.4 / 40.8 / 38.4 |
+
+Other setups, measured earlier with the methods noted (not re-measured on 2026-12-22):
 
 | Model | Setup | Prefill | Decode | Conditions |
 |---|---|---|---|---|
