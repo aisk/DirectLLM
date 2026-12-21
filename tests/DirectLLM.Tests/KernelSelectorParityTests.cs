@@ -68,7 +68,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
                 Assert.DoesNotContain(rec.Candidates, c => c.Status is CandidateStatus.Rejected or CandidateStatus.Blacklisted);
                 Assert.Null(s.Gate(device.Caps, rec.Chosen!));
             }
-            KernelTuning t = KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId, new DebugOptions(),
+            KernelChoices t = KernelChoices.Resolve(device.Caps, device.AdapterName, device.AdapterId, new DebugOptions(),
                 KernelStore.Read(key, dir), KernelSelectors.StampsOf(device));
             Assert.All(t.Choices, c => Assert.True(c.Source is ChoiceSource.Measured or ChoiceSource.OnlyCandidate, c.SourceText));
         }

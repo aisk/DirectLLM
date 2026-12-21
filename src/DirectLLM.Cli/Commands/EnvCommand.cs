@@ -591,18 +591,18 @@ internal static partial class EnvCommand
     private static JsonObject KernelPaths(GpuDevice device)
     {
         KernelFile? cached = Runtime.Selection.KernelStore.Read(Runtime.Selection.KernelStore.KeyFor(device), null);
-        var tuning = new JsonObject();
+        var choices = new JsonObject();
         try
         {
-            foreach (KernelChoice choice in KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId,
+            foreach (KernelChoice choice in KernelChoices.Resolve(device.Caps, device.AdapterName, device.AdapterId,
                          new DebugOptions(), cached, KernelSelectors.StampsOf(device)).Choices)
             {
-                tuning[choice.Selector] = new JsonObject { ["Candidate"] = choice.Candidate, ["Source"] = choice.SourceText };
+                choices[choice.Selector] = new JsonObject { ["Candidate"] = choice.Candidate, ["Source"] = choice.SourceText };
             }
         }
         catch (ArgumentException e)
         {
-            tuning["Error"] = e.Message;
+            choices["Error"] = e.Message;
         }
         var ab = new JsonObject();
         if (cached is not null)
@@ -619,7 +619,7 @@ internal static partial class EnvCommand
         }
         return new JsonObject
         {
-            ["Choices"] = tuning,
+            ["Choices"] = choices,
             // The DirectML GEMMs timed with and without the driver's metacommands (dml against dml-nometa).
             ["MetaCommandAB"] = ab,
             ["Calibration"] = cached is null ? null : JsonNode.Parse(Runtime.Selection.KernelStore.ToJson(cached)),

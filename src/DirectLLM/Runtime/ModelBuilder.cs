@@ -242,10 +242,10 @@ internal static partial class ModelBuilder
         }
 
         /// <summary>The GPU backend (which takes over the hog) with the load's kernel paths
-        /// (<see cref="Selection.KernelTuning.ToPaths"/>), its DirectML attention, and the CPU backend.
+        /// (<see cref="Selection.KernelChoices.ToPaths"/>), its DirectML attention, and the CPU backend.
         /// <paramref name="ramAvailable"/>: the free RAM of the plan (0: unknown), which decides how direct weight
         /// buffers are filled (<see cref="ReadsUnbuffered"/>).</summary>
-        public void CreateBackends(Options options, PlacementPlan placement, Selection.KernelTuning kernels,
+        public void CreateBackends(Options options, PlacementPlan placement, Selection.KernelChoices kernels,
             ulong ramAvailable = 0)
         {
             DebugOptions po = options.Debug;

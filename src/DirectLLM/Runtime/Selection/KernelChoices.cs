@@ -3,7 +3,7 @@ using DirectLLM.Gpu;
 
 namespace DirectLLM.Runtime.Selection;
 
-/// <summary>Where a selector's choice came from, in the order <see cref="KernelTuning.Resolve"/> tries them.</summary>
+/// <summary>Where a selector's choice came from, in the order <see cref="KernelChoices.Resolve"/> tries them.</summary>
 internal enum ChoiceSource
 {
     /// <summary>The debug key <c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>.</summary>
@@ -62,10 +62,10 @@ internal sealed record KernelChoice(string Selector, string Candidate, ChoiceSou
 /// <see cref="Paths"/> (each selector's <see cref="IKernelSelector.Apply"/> over <see cref="KernelPaths.Defaults"/>),
 /// completed by <see cref="ToPaths"/> into what <see cref="ModelBuilder"/> hands to <see cref="GpuKernels"/>, and
 /// printed by <c>dllm plan</c>.</summary>
-internal sealed record KernelTuning
+internal sealed record KernelChoices
 {
     /// <summary>No GPU, or nothing resolved: every kernel keeps its built-in choice.</summary>
-    public static KernelTuning None { get; } = new();
+    public static KernelChoices None { get; } = new();
 
     public IReadOnlyList<KernelChoice> Choices { get; init; } = [];
 
@@ -118,7 +118,7 @@ internal sealed record KernelTuning
     /// failed its check (rejected, current stamp), whose unfinished check threw or crashed (current stamp) or that
     /// kept crashing (blacklisted, any stamp) is skipped at every step
     /// but the first; forcing one the device cannot run throws <see cref="ArgumentException"/> naming the feature.</summary>
-    public static KernelTuning Resolve(DeviceCaps caps, string adapterName, string adapterId, DebugOptions debug,
+    public static KernelChoices Resolve(DeviceCaps caps, string adapterName, string adapterId, DebugOptions debug,
         KernelFile? cache, Func<IKernelSelector, string> stamp, IReadOnlyList<IKernelSelector>? selectors = null,
         IReadOnlyList<AdapterRow>? rows = null)
     {
@@ -135,8 +135,8 @@ internal sealed record KernelTuning
             cache.UnusableStamp == stamp(bad)
             ? why : null;
         return debug.Kernels.Count > 0 && unusable is not null
-            ? new KernelTuning { Choices = choices, Paths = paths, Warning = unusable }
-            : new KernelTuning { Choices = choices, Paths = paths, Unusable = unusable };
+            ? new KernelChoices { Choices = choices, Paths = paths, Warning = unusable }
+            : new KernelChoices { Choices = choices, Paths = paths, Unusable = unusable };
     }
 
     private static KernelChoice ResolveOne(IKernelSelector s, DeviceCaps caps, string adapterName, string adapterId,

@@ -134,28 +134,28 @@ public class DmlGemmTests
         Assert.Null(DmlGemmSelector.Q4.Gate(Rx6800 with { DirectMLFeatureLevel = "10.0" }, DmlGemmSelector.Dml));
     }
 
-    private static KernelTuning Resolve(DebugOptions debug, DeviceCaps? caps = null) =>
-        KernelTuning.Resolve(caps ?? Rx6800, Rx6800.AdapterName, "1002:73bf", debug, null, s => "stamp",
+    private static KernelChoices Resolve(DebugOptions debug, DeviceCaps? caps = null) =>
+        KernelChoices.Resolve(caps ?? Rx6800, Rx6800.AdapterName, "1002:73bf", debug, null, s => "stamp",
             DmlGemmSelector.All);
 
     [Fact]
     public void WithoutAMeasurementEveryGemmStaysOwnAndQ4_0IsWidened()
     {
-        KernelTuning t = Resolve(new DebugOptions());
+        KernelChoices t = Resolve(new DebugOptions());
         Assert.Equal(DmlGemmPath.Own, t.Paths.DenseGemm);
         Assert.Equal(DmlGemmPath.Own, t.Paths.Q4Gemm);
         Assert.False(t.Paths.Q4Planar);
         Assert.False(t.Paths.UsesDmlGemm);
         Assert.All(t.Choices, c => Assert.Equal(ChoiceSource.Prior, c.Source));
         // Unresolved (no GPU): own.
-        Assert.Equal(DmlGemmPath.Own, KernelTuning.None.Paths.DenseGemm);
-        Assert.False(KernelTuning.None.Paths.Q4Planar);
+        Assert.Equal(DmlGemmPath.Own, KernelChoices.None.Paths.DenseGemm);
+        Assert.False(KernelChoices.None.Paths.Q4Planar);
     }
 
     [Fact]
     public void AForcedCandidateSetsThePath()
     {
-        KernelTuning t = Resolve(new DebugOptions
+        KernelChoices t = Resolve(new DebugOptions
         {
             Kernels = [new KernelForce(DmlGemmSelector.Q4Id, DmlGemmSelector.Dml),
                 new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.DmlNoMeta)],
@@ -206,11 +206,11 @@ public class DmlGemmTests
         {
             Stamp = "stamp", State = SelectorState.Measured, Chosen = DmlGemmSelector.DmlNoMeta,
         };
-        KernelPaths chosen = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new DebugOptions(), calibration,
+        KernelPaths chosen = KernelChoices.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new DebugOptions(), calibration,
             s => "stamp", DmlGemmSelector.All).Paths;
         Assert.True(chosen.UsesDmlGemm);
         Assert.Equal(attention + DmlGemm.DescriptorCapacity, options.DmlDescriptors(config, chosen));
-        KernelPaths stale = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new DebugOptions(), calibration,
+        KernelPaths stale = KernelChoices.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new DebugOptions(), calibration,
             s => "newer", DmlGemmSelector.All).Paths;
         Assert.False(stale.UsesDmlGemm);
         Assert.Equal(attention, options.DmlDescriptors(config, stale));
@@ -315,7 +315,7 @@ public class DmlGemmTests
         Assert.Equal(hw.UsableVram - reserve, (hw with { DmlGemmBytes = reserve }).UsableVram);
         Assert.Contains("DirectML GEMMs", (hw with { DmlGemmBytes = reserve }).DescribeVram());
         // Without a DirectML GEMM path nothing is reserved.
-        Assert.Equal(0UL, ModelBuilder.DmlGemmBytes(PlannerInputs.Dense8B().Config, KernelTuning.None));
+        Assert.Equal(0UL, ModelBuilder.DmlGemmBytes(PlannerInputs.Dense8B().Config, KernelChoices.None));
     }
 }
 

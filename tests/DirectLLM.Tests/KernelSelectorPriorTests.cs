@@ -24,7 +24,7 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         }
         DebugOptions forced = DebugKeys.Apply(["kernel=wave-reduction:tree", "kernel=gemm-q6k:fp32", "kernel=gdn-lanes:lanes8",
             "kernel=attn-tile-shape:fp32-half-tq", "kernel=weight-buffers:direct"]);
-        KernelPaths p = KernelTuning.Resolve(caps, "x", "x", forced, null, s => KernelSelectors.Stamp(s)).Paths;
+        KernelPaths p = KernelChoices.Resolve(caps, "x", "x", forced, null, s => KernelSelectors.Stamp(s)).Paths;
         Assert.Equal(defaults with
         {
             WaveReduction = WaveReduction.Tree, Int8Classes = Int8GemmClass.KQuant | Int8GemmClass.Block32, GdnLanes = 8,
@@ -46,12 +46,12 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         DeviceCaps arc = Rx6800 with { VendorId = DeviceCaps.Intel, WaveLaneCountMin = 8, WaveLaneCountMax = 32 };
         Assert.Equal("tree", w.Prior(arc)); // llama.cpp's evidence against pinning on Intel
         // The RX 6800 with nothing measured resolves to today's value.
-        KernelTuning t = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf:00000000:c3", new DebugOptions(), null,
+        KernelChoices t = KernelChoices.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf:00000000:c3", new DebugOptions(), null,
             s => KernelSelectors.Stamp(s));
         Assert.Equal(WaveReduction.Wave32, t.Paths.WaveReduction);
-        Assert.Equal(WaveReduction.Wave64, KernelTuning.Resolve(Rx6800, "x", "x",
+        Assert.Equal(WaveReduction.Wave64, KernelChoices.Resolve(Rx6800, "x", "x",
             DebugKeys.Apply(["kernel=wave-reduction:wave64"]), null, s => KernelSelectors.Stamp(s)).Paths.WaveReduction);
-        Assert.Throws<ArgumentException>(() => KernelTuning.Resolve(warp, "x", "x",
+        Assert.Throws<ArgumentException>(() => KernelChoices.Resolve(warp, "x", "x",
             DebugKeys.Apply(["kernel=wave-reduction:wave32"]), null, s => KernelSelectors.Stamp(s)));
     }
 
@@ -74,23 +74,23 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.All(Enum.GetValues<Gguf.GgmlType>().Where(GpuKernels.SupportsInt8Gemm),
             t => Assert.NotEqual(Int8GemmClass.None, GpuKernels.ClassOf(t)));
         // Nothing measured on the RX 6800: int8 everywhere, the planner's GEMM rate unchanged.
-        KernelTuning t = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf:00000000:c3", new DebugOptions(), null,
+        KernelChoices t = KernelChoices.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf:00000000:c3", new DebugOptions(), null,
             s => KernelSelectors.Stamp(s));
         Assert.Equal(Int8GemmClass.All, t.Paths.Int8Classes);
         Assert.Equal(1.0, t.GemmPathScale);
         // Unresolved: the defaults of a device below shader model 6.4, the fp32 GEMMs.
-        Assert.Equal(Int8GemmClass.None, KernelTuning.None.Paths.Int8Classes);
+        Assert.Equal(Int8GemmClass.None, KernelChoices.None.Paths.Int8Classes);
         // A class forced to fp32 leaves the others on int8; fp32 on the K-quants lowers the planner's rate.
-        t = KernelTuning.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gemm-q6k:fp32", "kernel=gemm-q4k:fp32"]), null,
+        t = KernelChoices.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gemm-q6k:fp32", "kernel=gemm-q4k:fp32"]), null,
             s => KernelSelectors.Stamp(s));
         Assert.Equal(Int8GemmClass.Block32, t.Paths.Int8Classes);
-        Assert.Equal(1 / KernelTuning.Rx6800Int8Speedup, t.GemmPathScale, 9);
+        Assert.Equal(1 / KernelChoices.Rx6800Int8Speedup, t.GemmPathScale, 9);
         // gemm-*:fp32 forces each int8 GEMM selector, not the DirectML GEMM ones.
         Assert.Equal(Int8GemmSelector.All.Select(s => new KernelForce(s.Id, "fp32")), KernelSelectors.Parse("gemm-*:fp32"));
-        t = KernelTuning.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gemm-*:fp32"]), null, s => KernelSelectors.Stamp(s));
+        t = KernelChoices.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gemm-*:fp32"]), null, s => KernelSelectors.Stamp(s));
         Assert.Equal(Int8GemmClass.None, t.Paths.Int8Classes);
         Assert.All(t.Choices.Where(c => c.Selector.StartsWith("gemm-")), c => Assert.Equal(ChoiceSource.Forced, c.Source));
-        Assert.Equal(1 / KernelTuning.Rx6800Int8Speedup, t.GemmPathScale, 9);
+        Assert.Equal(1 / KernelChoices.Rx6800Int8Speedup, t.GemmPathScale, 9);
         Assert.Throws<FormatException>(() => KernelSelectors.Parse("gemm-*:int9"));
         Assert.Throws<FormatException>(() => KernelSelectors.Parse("nothing-*:fp32"));
     }
@@ -98,7 +98,7 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
     [Fact]
     public void TheGemmPathScaleDependsOnlyOnTheChosenPath()
     {
-        KernelTuning Measured(string candidate, double? speedup) => new()
+        KernelChoices Measured(string candidate, double? speedup) => new()
         {
             Choices = [new KernelChoice("gemm-q4k", candidate, ChoiceSource.Measured, "") { SpeedOverSafe = speedup }],
             Paths = Int8GemmSelector.KQuant.Apply(KernelPaths.Defaults(Rx6800), Rx6800, candidate),
@@ -106,7 +106,7 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         // A measured int8 speed-up does not move the plan (the same before and after the calibration).
         Assert.Equal(1, Measured("int8", 2).GemmPathScale);
         Assert.Equal(1, Measured("int8", null).GemmPathScale);
-        Assert.Equal(1 / KernelTuning.Rx6800Int8Speedup, Measured("fp32", 1).GemmPathScale, 9);
+        Assert.Equal(1 / KernelChoices.Rx6800Int8Speedup, Measured("fp32", 1).GemmPathScale, 9);
         var m = new CostModel { GpuGemmFlops = 8e12, GpuGemmPathScale = 0.5 };
         Assert.Equal(4e12, m.GpuMatmulFlops);
         Assert.Equal(CostModel.DefaultGpuGemmFlops, new CostModel().GpuMatmulFlops);
@@ -140,10 +140,10 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.Equal("lanes4", g.Prior(Rx6800));
         Assert.Equal("lanes4", g.Safe);
         Assert.Equal([2, 4, 8], g.Candidates.Select(GdnLanesSelector.ToLanes));
-        Assert.Equal(4, KernelTuning.Resolve(Rx6800, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s)).Paths.GdnLanes);
-        Assert.Equal(8, KernelTuning.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gdn-lanes:lanes8"]), null,
+        Assert.Equal(4, KernelChoices.Resolve(Rx6800, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s)).Paths.GdnLanes);
+        Assert.Equal(8, KernelChoices.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gdn-lanes:lanes8"]), null,
             s => KernelSelectors.Stamp(s)).Paths.GdnLanes);
-        Assert.Equal(4, KernelTuning.None.Paths.GdnLanes);
+        Assert.Equal(4, KernelChoices.None.Paths.GdnLanes);
     }
 
     [Fact]
@@ -163,22 +163,22 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.Equal(GpuBufferKind.HostCached, WeightBufferSelector.KindOf("direct", coherent));
 
         // The RX 6800 runs one candidate; a UMA adapter starts on the prior; the key forces direct only where it runs.
-        KernelTuning discrete = KernelTuning.Resolve(Rx6800, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s));
+        KernelChoices discrete = KernelChoices.Resolve(Rx6800, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s));
         Assert.Equal(GpuBufferKind.Device, discrete.Paths.WeightKind);
         Assert.Equal(ChoiceSource.OnlyCandidate, discrete.Choices.Single(c => c.Selector == "weight-buffers").Source);
-        Assert.Equal(GpuBufferKind.Device, KernelTuning.Resolve(coherent, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s)).Paths.WeightKind);
+        Assert.Equal(GpuBufferKind.Device, KernelChoices.Resolve(coherent, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s)).Paths.WeightKind);
         DebugOptions direct = DebugKeys.Apply(["kernel=weight-buffers:direct"]);
-        Assert.Equal(GpuBufferKind.HostCached, KernelTuning.Resolve(coherent, "x", "x", direct, null, s => KernelSelectors.Stamp(s)).Paths.WeightKind);
-        Assert.Throws<ArgumentException>(() => KernelTuning.Resolve(Rx6800, "x", "x", direct, null, s => KernelSelectors.Stamp(s)));
-        Assert.Equal(GpuBufferKind.Device, KernelTuning.None.Paths.WeightKind);
+        Assert.Equal(GpuBufferKind.HostCached, KernelChoices.Resolve(coherent, "x", "x", direct, null, s => KernelSelectors.Stamp(s)).Paths.WeightKind);
+        Assert.Throws<ArgumentException>(() => KernelChoices.Resolve(Rx6800, "x", "x", direct, null, s => KernelSelectors.Stamp(s)));
+        Assert.Equal(GpuBufferKind.Device, KernelChoices.None.Paths.WeightKind);
 
         // WARP reports cache-coherent UMA: direct is never chosen there, but the key still forces it (the WARP tests).
         DeviceCaps warp = coherent with { AdapterName = "Microsoft Basic Render Driver", Software = true };
         Assert.Contains("software", w.Gate(warp, "direct"));
         Assert.Null(w.ForceGate(warp, "direct"));
-        KernelTuning onWarp = KernelTuning.Resolve(warp, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s));
+        KernelChoices onWarp = KernelChoices.Resolve(warp, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s));
         Assert.Equal(ChoiceSource.OnlyCandidate, onWarp.Choices.Single(c => c.Selector == "weight-buffers").Source);
-        Assert.Equal(GpuBufferKind.HostCached, KernelTuning.Resolve(warp, "x", "x", direct, null, s => KernelSelectors.Stamp(s)).Paths.WeightKind);
+        Assert.Equal(GpuBufferKind.HostCached, KernelChoices.Resolve(warp, "x", "x", direct, null, s => KernelSelectors.Stamp(s)).Paths.WeightKind);
     }
 
     [Fact]

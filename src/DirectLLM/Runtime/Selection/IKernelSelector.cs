@@ -35,7 +35,7 @@ internal sealed class CalibrationContext(GpuDevice? device, CancellationToken ca
     /// <summary>The kernel paths <paramref name="candidate"/> of <paramref name="selector"/> runs in a check or a
     /// measurement: <see cref="KernelPaths.Defaults"/> for the device with the GEMM tiles' compute units
     /// (<see cref="ComputeUnits"/>, else the adapter's), then the selector's <see cref="IKernelSelector.Apply"/>, the
-    /// same a load's <see cref="KernelTuning.Resolve"/> uses.</summary>
+    /// same a load's <see cref="KernelChoices.Resolve"/> uses.</summary>
     public KernelPaths PathsFor(IKernelSelector selector, string candidate) =>
         selector.Apply(BasePaths, Device.Caps, candidate);
 
@@ -120,7 +120,7 @@ internal sealed class CalibrationContext(GpuDevice? device, CancellationToken ca
 /// <summary>A named hardware-dependent decision between kernel candidates or paths (docs/design.md, "Kernel paths"): a
 /// default candidate (the choice made before selection existed), other candidates, a feature gate per candidate, a
 /// known-answer check against a CPU reference, and a timed workload. The calibration checks and times the candidates
-/// a device runs and stores the winner; <see cref="KernelTuning.Resolve"/> turns that into the choice a load uses.
+/// a device runs and stores the winner; <see cref="KernelChoices.Resolve"/> turns that into the choice a load uses.
 ///
 /// A candidate is chosen on a device only after it reproduced the reference there, and a candidate other than the
 /// prior only when it is faster by <see cref="Margin"/>. A bad guess therefore costs nothing but calibration time.</summary>
@@ -175,7 +175,7 @@ internal interface IKernelSelector
     string Prior(DeviceCaps caps);
 
     /// <summary><paramref name="paths"/> with <paramref name="candidate"/> chosen: the one place a candidate becomes
-    /// kernel state, used by <see cref="KernelTuning.Resolve"/> for a load and by the selector's own check and
+    /// kernel state, used by <see cref="KernelChoices.Resolve"/> for a load and by the selector's own check and
     /// measurement (<see cref="CalibrationContext.PathsFor"/>).</summary>
     KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate);
 

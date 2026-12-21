@@ -28,7 +28,7 @@ internal sealed record CostModel
     public double GpuGemmFlops { get; init; }
 
     /// <summary>Factor on <see cref="GpuGemmFlops"/> for the GEMM path a load runs (int8 or fp32, measured per adapter
-    /// by the kernel calibration: <see cref="Selection.KernelTuning.GemmPathScale"/>); set when a plan resolves its
+    /// by the kernel calibration: <see cref="Selection.KernelChoices.GemmPathScale"/>); set when a plan resolves its
     /// kernel paths, never stored.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public double GpuGemmPathScale { get; init; } = 1;

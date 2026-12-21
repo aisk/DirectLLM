@@ -244,7 +244,7 @@ BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench --
 ```
 
 ## Kernel paths on the RX 6800: measured, today's choices kept
-**Decision.** On the RX 6800 every kernel-path selector keeps the choice the engine made before measured selection (design.md, "Kernel paths"): wave32 reductions, int8 prefill GEMMs for every weight class, 4 DeltaNet lanes, staged weights, the own GEMMs over DirectML. `KernelTuning.Rx6800Int8Speedup`, the planner's prefill scale when fp32 GEMMs are chosen, stays 1.6.
+**Decision.** On the RX 6800 every kernel-path selector keeps the choice the engine made before measured selection (design.md, "Kernel paths"): wave32 reductions, int8 prefill GEMMs for every weight class, 4 DeltaNet lanes, staged weights, the own GEMMs over DirectML. `KernelChoices.Rx6800Int8Speedup`, the planner's prefill scale when fp32 GEMMs are chosen, stays 1.6.
 
 **Measured** (`dllm calibrate --full --reset`, 2026-12-21, driver 32.0.21018.14, DirectML 1.15.2; another process held 4.5 GiB of VRAM, 11.8 GiB free):
 

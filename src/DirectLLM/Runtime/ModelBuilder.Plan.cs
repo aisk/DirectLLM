@@ -27,7 +27,7 @@ internal static partial class ModelBuilder
     internal static PlanReport Plan(GgufFile file, Options options, GpuDevice device)
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-        Selection.KernelTuning kernels = ResolveKernels(device, options);
+        Selection.KernelChoices kernels = ResolveKernels(device, options);
         // Q4_0 matrices are sized as the load stores them: planar where DirectML runs their GEMMs.
         var inventory = options.Inventory(file, kernels.Paths.Q4Planar && device.HasDml);
         if (device.HasDml)
@@ -58,7 +58,7 @@ internal static partial class ModelBuilder
 
     /// <summary>VRAM the DirectML GEMMs of a load reserve (<see cref="Gpu.DmlGemm.EstimateBytes"/>) for the largest
     /// matrix of a layer (the FFN's, or the attention's), 0 when no GEMM path chose DirectML.</summary>
-    internal static ulong DmlGemmBytes(ModelConfig c, Selection.KernelTuning kernels)
+    internal static ulong DmlGemmBytes(ModelConfig c, Selection.KernelChoices kernels)
     {
         if (!kernels.Paths.UsesDmlGemm)
         {
@@ -70,9 +70,9 @@ internal static partial class ModelBuilder
     }
 
     /// <summary>The kernel paths of a load on <paramref name="device"/>: the debug keys, then the adapter's cached
-    /// kernel calibration, the <see cref="AdapterDefaults"/> row and the priors (<see cref="Selection.KernelTuning.Resolve"/>).</summary>
-    internal static Selection.KernelTuning ResolveKernels(GpuDevice device, Options options) =>
-        Selection.KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId, options.Debug,
+    /// kernel calibration, the <see cref="AdapterDefaults"/> row and the priors (<see cref="Selection.KernelChoices.Resolve"/>).</summary>
+    internal static Selection.KernelChoices ResolveKernels(GpuDevice device, Options options) =>
+        Selection.KernelChoices.Resolve(device.Caps, device.AdapterName, device.AdapterId, options.Debug,
             Selection.KernelStore.Read(Selection.KernelStore.KeyFor(device), options.CalibrationDirectory),
             Selection.KernelSelectors.StampsOf(device));
 

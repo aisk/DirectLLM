@@ -114,7 +114,7 @@ internal sealed record DebugOptions
 
     /// <summary>Kernel-path candidates forced per selector (debug key <c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>,
     /// repeatable; the last one of a selector wins; <c>gemm-*:fp32</c> forces every selector the pattern matches), see
-    /// <see cref="Selection.KernelTuning.Resolve"/>.</summary>
+    /// <see cref="Selection.KernelChoices.Resolve"/>.</summary>
     public IReadOnlyList<Selection.KernelForce> Kernels { get; init; } = [];
 
     /// <summary>Every selector not forced by <see cref="Kernels"/> takes its default, the choice made before

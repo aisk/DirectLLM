@@ -3,7 +3,7 @@ namespace DirectLLM.Gpu;
 /// <summary>The kernel paths of one load, resolved once and never changed: which candidate or path each
 /// hardware-dependent decision (docs/design.md, "Kernel paths") takes, and the load-wide settings the kernels read.
 /// <see cref="GpuKernels"/> takes them at construction; the backend, the MTP head, the layer stream and the vision
-/// encoder of a load share one instance. A load gets it from Runtime.Selection.KernelTuning.ToPaths (the selectors'
+/// encoder of a load share one instance. A load gets it from Runtime.Selection.KernelChoices.ToPaths (the selectors'
 /// choices, then the debug keys and the cost model); a selector's check and measurement build theirs with the same
 /// Apply a load uses. Everything else starts from <see cref="Defaults"/>.</summary>
 internal sealed record KernelPaths

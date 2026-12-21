@@ -134,7 +134,7 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.NotNull(Resolve(new DebugOptions(), null, s).Unusable);
         Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [s]));
         // A kernel= key loads anyway, with a warning.
-        KernelTuning forced = Resolve(new DebugOptions { Kernels = [new("s", "b")] }, null, s);
+        KernelChoices forced = Resolve(new DebugOptions { Kernels = [new("s", "b")] }, null, s);
         Assert.Null(forced.Unusable);
         Assert.NotNull(forced.Warning);
         // New kernels: the verdict no longer stands, and the next calibration checks again.
@@ -308,7 +308,7 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Equal(("d", ChoiceSource.Default), One(Resolve(new DebugOptions(), [], badPrior)));
         Assert.Contains("  p ", string.Join("\n", Resolve(new DebugOptions(), [], badPrior).Lines()));
 
-        static (string, ChoiceSource) One(KernelTuning t) => (t.Choices.Single().Candidate, t.Choices.Single().Source);
+        static (string, ChoiceSource) One(KernelChoices t) => (t.Choices.Single().Candidate, t.Choices.Single().Source);
     }
 
     [Fact]
