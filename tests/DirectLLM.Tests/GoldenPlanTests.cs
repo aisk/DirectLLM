@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using DirectLLM.Gpu;
@@ -11,7 +10,8 @@ namespace DirectLLM.Tests;
 
 /// <summary>The solver's plans for every test model (and the synthetic inventories) on a matrix of machines and
 /// options, compared with the plans recorded in <c>tests/DirectLLM.Tests/Data/plans</c>: a refactoring of the solver
-/// must not change any plan, down to the last bit of an estimate. A model that is not on this machine is skipped.
+/// must not change any plan: its decisions, byte totals and estimates as printed (<see cref="Fields"/>),
+/// and the headline decode estimate down to the last bit. A model that is not on this machine is skipped.
 /// After an intended change, set DLLM_UPDATE_GOLDEN_PLANS=1 to rewrite the files.</summary>
 [Trait("Category", "Model")]
 public class GoldenPlanTests
@@ -127,7 +127,7 @@ public class GoldenPlanTests
         yield return ("mtp-dml-on-16k", o with { Mtp = true, ContextSize = 16384, Tuning = t with { DmlAttention = DmlAttentionMode.On } });
     }
 
-    /// <summary>One line per case: the plan's headline and a hash of every property and its description.</summary>
+    /// <summary>One line per case: the plan's headline and a hash of its <see cref="Fields"/>.</summary>
     private static string Render(ModelInventory inv)
     {
         ModelInventory vision = inv with { VisionBytes = 300UL << 20, VisionVramBytes = 400UL << 20 };
@@ -179,46 +179,112 @@ public class GoldenPlanTests
                $"est={p.EstimatedTokensPerSecond.ToString("R", CultureInfo.InvariantCulture)} #{hash}";
     });
 
+    /// <summary>The fields a plan is compared by: every decision and byte total of the plan, and its estimates at the
+    /// precision <c>dllm plan</c> prints them. Inputs (the cost model, the adapter name, the stream cost model) and
+    /// texts (notes, <see cref="PlacementPlan.Describe"/>) are left out, so a new plan property or a reworded line does
+    /// not rewrite every golden file. A new decision field belongs on this list (in the commit that adds it, which
+    /// then rewrites the goldens it changes).</summary>
+    private static readonly (string Name, Func<PlacementPlan, object?> Value)[] Fields =
+    [
+        // Layers, head and experts.
+        ("GpuLayers", p => p.GpuLayers),
+        ("LayerCount", p => p.LayerCount),
+        ("HeadOnGpu", p => p.HeadOnGpu),
+        ("ExpertMode", p => p.ExpertMode),
+        ("ExpertSlots", p => p.ExpertSlots),
+        ("ExpertSlotsFull", p => p.ExpertSlotsFull),
+        ("ExpertPageSlots", p => p.ExpertPageSlots),
+        ("ExpertSlotBytes", p => p.ExpertSlotBytes),
+        ("PrefillExpertSlots", p => p.PrefillExpertSlots),
+        ("ExpertSource", p => p.ExpertSource),
+        ("ArenaSlots", p => p.ArenaSlots),
+        ("ArenaSlotBytes", p => p.ArenaSlotBytes),
+        ("HostExpertBytes", p => p.HostExpertBytes),
+        // Batch, super-batch, context, agent.
+        ("MaxBatch", p => p.MaxBatch),
+        ("SuperBatchTokens", p => p.SuperBatchTokens),
+        ("ContextSize", p => p.ContextSize),
+        ("KvStartContext", p => p.KvStartContext),
+        ("AgentTarget", p => p.AgentTarget),
+        ("AgentFit", p => p.AgentFit),
+        ("BelowAgentFloors", p => p.BelowAgentFloors),
+        // DirectML attention, MTP, stream, vision, prefix cache.
+        ("DmlAttentionRows", p => p.DmlAttentionRows),
+        ("DmlAttentionBytes", p => p.DmlAttentionBytes),
+        ("DmlAttentionMinKeys", p => p.DmlAttentionMinKeys),
+        ("MtpBytes", p => p.MtpBytes),
+        ("MtpOnCpu", p => p.MtpNote is not null),
+        ("StreamBytes", p => p.StreamBytes),
+        ("StreamHostBytes", p => p.StreamHostBytes),
+        ("VisionBytes", p => p.VisionBytes),
+        ("VisionVramBytes", p => p.VisionVramBytes),
+        ("PrefixCacheBytes", p => p.PrefixCacheBytes),
+        ("PrefixEntryBytes", p => p.PrefixEntryBytes),
+        // Byte totals.
+        ("WeightBytes", p => p.WeightBytes),
+        ("ExpertVramBytes", p => p.ExpertVramBytes),
+        ("KvBytes", p => p.KvBytes),
+        ("KvStartBytes", p => p.KvStartBytes),
+        ("KvFullBytes", p => p.KvFullBytes),
+        ("KvSpareBytes", p => p.KvSpareBytes),
+        ("ScratchBytes", p => p.ScratchBytes),
+        ("AvailableBytes", p => p.AvailableBytes),
+        ("VramBound", p => p.VramBound),
+        ("RamBytes", p => p.RamBytes),
+        ("PleTableBytes", p => p.PleTableBytes),
+        ("LoraBytes", p => p.LoraBytes),
+        ("LoraVramBytes", p => p.LoraVramBytes),
+        ("TotalBytes", p => p.TotalBytes),
+        ("VramReadPerToken", p => p.VramReadPerToken),
+        ("PcieBytesPerToken", p => p.PcieBytesPerToken),
+        ("RamReadPerToken", p => p.RamReadPerToken),
+        ("SsdReadPerToken", p => p.SsdReadPerToken),
+        // What auto does with the plan.
+        ("GpuBeatsCpu", p => p.GpuBeatsCpu),
+        ("CpuClearlyBeatsGpu", p => p.CpuClearlyBeatsGpu),
+        ("AutoUsesGpu", p => p.AutoUsesGpu),
+        // Estimates, as printed.
+        ("EstimatedTokensPerSecond", p => F1(p.EstimatedTokensPerSecond)),
+        ("EstimatedEmptyTokensPerSecond", p => F1(p.EstimatedEmptyTokensPerSecond)),
+        ("EstimatedFullTokensPerSecond", p => F1(p.EstimatedFullTokensPerSecond)),
+        ("EstimatedCpuTokensPerSecond", p => F1(p.EstimatedCpuTokensPerSecond)),
+        ("EstimatedHitRate", p => P0(p.EstimatedHitRate)),
+        ("EstimatedFullHitRate", p => P0(p.EstimatedFullHitRate)),
+        ("EstimatedRamHitRate", p => P0(p.EstimatedRamHitRate)),
+        ("Speculation", p => p.Speculation is { } e
+            ? $"{F1(e.TokensPerSecond)} {F1(e.LowTokensPerSecond)}-{F1(e.HighTokensPerSecond)} draft {F1(e.DraftSeconds * 1e3)} ms adaptive={e.Adaptive}"
+            : null),
+        ("Decode", p => p.Estimator is { } e
+            ? $"{F1(e.At(0, null))} {F1(e.At(p.ContextSize / 2, null))} {F1(e.At(p.ContextSize, 0.5))}"
+            : null),
+        ("Prefill", p => p.Prefill is { } e && p.ContextSize > 1
+            ? string.Join(" ", PlacementPlan.PrefillTextPrompts.Where(n => n < p.ContextSize).Append(p.ContextSize)
+                .Select(n => F0(e.TokensPerSecond(n, 0))).Append(F0(e.TokensPerSecond(Math.Min(4096, p.ContextSize), 0, cold: true))))
+            : null),
+        ("SteadyPrefill", p => F0(p.EstimatedSteadyPrefillTokensPerSecond)),
+        ("ColdPrefill", p => F0(p.EstimatedColdPrefillTokensPerSecond)),
+        ("ColdTurnSeconds", p => F1(p.ColdTurnSeconds)),
+        ("SteadyTurnSeconds", p => F1(p.SteadyTurnSeconds)),
+    ];
+
+    private static string F0(double v) => v.ToString("F0", CultureInfo.InvariantCulture);
+
+    private static string F1(double v) => v.ToString("F1", CultureInfo.InvariantCulture);
+
+    private static string P0(double v) => v.ToString("P0", CultureInfo.InvariantCulture);
+
     private static string Fingerprint(PlacementPlan p)
     {
         var s = new StringBuilder();
-        Append(s, "", p);
-        if (p.Estimator is { } e)
+        foreach ((string name, Func<PlacementPlan, object?> value) in Fields)
         {
-            foreach ((int keys, double? hit) in new (int, double?)[] { (0, null), (p.ContextSize / 2, null), (p.ContextSize, 0.5) })
+            s.Append(name).Append(" = ").Append(value(p) switch
             {
-                s.Append($"At({keys},{hit}) = {e.At(keys, hit).ToString("R", CultureInfo.InvariantCulture)}\n");
-            }
+                null => "",
+                IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+                object o => o.ToString(),
+            }).Append('\n');
         }
-        s.Append(p.ToString()).Append('\n').Append(p.Describe());
         return s.ToString();
-    }
-
-    private static void Append(StringBuilder s, string prefix, object o)
-    {
-        foreach (PropertyInfo prop in o.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                     .Where(p => p.GetIndexParameters().Length == 0 && p.PropertyType != typeof(DecodeEstimator) && p.PropertyType != typeof(PrefillEstimator))
-                     .OrderBy(p => p.Name, StringComparer.Ordinal))
-        {
-            object? v = prop.GetValue(o);
-            switch (v)
-            {
-                case CostModel or StreamCostModel or SpeculationEstimate:
-                    Append(s, prefix + prop.Name + ".", v);
-                    break;
-                case IReadOnlyList<string> list:
-                    s.Append($"{prefix}{prop.Name} = [{string.Join(" | ", list)}]\n");
-                    break;
-                case double d:
-                    s.Append($"{prefix}{prop.Name} = {d.ToString("R", CultureInfo.InvariantCulture)}\n");
-                    break;
-                case IFormattable f:
-                    s.Append($"{prefix}{prop.Name} = {f.ToString(null, CultureInfo.InvariantCulture)}\n");
-                    break;
-                default:
-                    s.Append($"{prefix}{prop.Name} = {v}\n");
-                    break;
-            }
-        }
     }
 }
