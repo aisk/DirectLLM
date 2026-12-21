@@ -41,6 +41,12 @@ internal sealed record GpuDeviceOptions
     /// <summary>Shader-visible descriptors reserved for DirectML binding tables.</summary>
     public int DmlDescriptorCapacity { get; init; } = 4096;
 
+    /// <summary>Descriptors added to <see cref="DmlDescriptorCapacity"/> once the adapter is known, from its name, PCI
+    /// id and driver (<see cref="GpuDevice.AdapterName"/>, <see cref="GpuDevice.AdapterId"/>,
+    /// <see cref="GpuDevice.DriverVersion"/>): what depends on the adapter's calibration, such as the DirectML GEMMs.
+    /// Null adds none.</summary>
+    public Func<(string Name, string Id, string Driver), int>? DmlExtraDescriptors { get; init; }
+
     /// <summary>Default timeout of <see cref="GpuDevice.Wait"/>.</summary>
     public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(60);
 

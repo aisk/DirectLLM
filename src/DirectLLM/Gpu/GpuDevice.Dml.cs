@@ -56,11 +56,13 @@ internal sealed unsafe partial class GpuDevice
                 dml = DML.DMLCreateDevice<IDMLDevice1>(_device, CreateDeviceFlags.None);
             }
             recorder = dml.CreateCommandRecorder();
+            int capacity = options.DmlDescriptorCapacity +
+                           (options.DmlExtraDescriptors?.Invoke((AdapterName, AdapterId, DriverVersion)) ?? 0);
             heap = _device.CreateDescriptorHeap(new DescriptorHeapDescription(
                 DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView,
-                (uint)options.DmlDescriptorCapacity, DescriptorHeapFlags.ShaderVisible));
+                (uint)capacity, DescriptorHeapFlags.ShaderVisible));
             heaps = [heap];
-            _dmlFree.Add((0, (uint)options.DmlDescriptorCapacity));
+            _dmlFree.Add((0, (uint)capacity));
         }
         catch (Exception e) when (options.DirectMLOptional && e is SharpGenException or DllNotFoundException
                                       or EntryPointNotFoundException or BadImageFormatException)

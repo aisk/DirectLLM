@@ -153,13 +153,19 @@ internal static partial class ModelBuilder
 
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
         /// runs) unless DirectML attention is off and no <c>kernel=</c> key forces a DirectML GEMM, with descriptors
-        /// for the binding sets of DirectML attention and of the DirectML GEMMs (<see cref="Gpu.DmlGemm"/>, used where
-        /// the <c>dml-gemm</c> kernel paths choose it).</summary>
+        /// for the binding sets of DirectML attention and, where a DirectML GEMM may run (forced, or chosen by the
+        /// adapter's calibration: <see cref="CalibratedDmlGemm"/>), of the DirectML GEMMs (<see cref="Gpu.DmlGemm"/>).</summary>
         public GpuDeviceOptions DeviceOptions(ModelConfig config)
         {
             bool attention = Tuning.DmlAttention != DmlAttentionMode.Off;
             bool gemm = Tuning.Kernels.Any(k => k.Selector is Selection.DmlGemmSelector.DenseId or Selection.DmlGemmSelector.Q4Id &&
                                                 k.Candidate != Selection.DmlGemmSelector.Own);
+            int capacity = attention ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity : 4096;
+            // The DirectML GEMMs' descriptors are reserved before the kernel paths resolve (they need the device):
+            // 64K descriptors are 2-4 MiB of VRAM (64 bytes each on the RX 6800), which the expert cache would
+            // otherwise hold, so only where a GEMM may take them. At most the shader-visible heap size every binding
+            // tier allows.
+            int extra = Math.Min(MaxShaderVisibleDescriptors - capacity, Gpu.DmlGemm.DescriptorCapacity);
             return new GpuDeviceOptions
             {
                 AdapterIndex = AdapterIndex,
@@ -168,12 +174,29 @@ internal static partial class ModelBuilder
                 FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
                 EnableDirectML = attention || gemm,
                 DirectMLOptional = true,
-                // The DirectML GEMMs' descriptors are reserved before the kernel paths resolve (they need the device);
-                // 64K descriptors are about 2 MiB. At most the shader-visible heap size every binding tier allows.
-                DmlDescriptorCapacity = Math.Min(MaxShaderVisibleDescriptors,
-                    (attention ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity : 4096) +
-                    (attention || gemm ? Gpu.DmlGemm.DescriptorCapacity : 0)),
+                DmlDescriptorCapacity = capacity + (gemm ? extra : 0),
+                DmlExtraDescriptors = attention && !gemm
+                    ? a => CalibratedDmlGemm(a.Name, a.Id, a.Driver) ? extra : 0
+                    : null,
             };
+        }
+
+        /// <summary>Whether a DirectML GEMM may run on the adapter without a <c>kernel=</c> key forcing it: its
+        /// calibration file (read before the device resolves its kernel paths) chose <c>dml</c> or <c>dml-nometa</c>
+        /// for <c>dml-gemm</c> or <c>dml-gemm-q4</c>, unless <c>kernel=default</c> or a key forces <c>own</c>. Stale
+        /// stamps are not checked: a stale choice reserves descriptors the load may not use, never the reverse.</summary>
+        private bool CalibratedDmlGemm(string adapter, string adapterId, string driver)
+        {
+            if (Tuning.KernelDefaults)
+            {
+                return false;
+            }
+            Selection.GpuCalibration? cached = Selection.KernelStore.Read(
+                Selection.KernelStore.KeyFor(adapter, adapterId, driver, DirectMLInfo.Version), CalibrationDirectory);
+            return cached is not null &&
+                   new[] { Selection.DmlGemmSelector.DenseId, Selection.DmlGemmSelector.Q4Id }.Any(id =>
+                       Tuning.Kernels.All(k => k.Selector != id) &&
+                       cached.Selector(id)?.Chosen is { } chosen && chosen != Selection.DmlGemmSelector.Own);
         }
 
         /// <summary>DirectML attention settings for <paramref name="gpuLayers"/> GPU layers (a binding set per layer,

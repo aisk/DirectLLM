@@ -187,7 +187,49 @@ public class DmlGemmTests
         Assert.True(o.EnableDirectML);
         Assert.True(o.DirectMLOptional);
         Assert.True(o.DmlDescriptorCapacity >= DmlGemm.DescriptorCapacity);
-        Assert.True(new ModelBuilder.Options().DeviceOptions(config).DmlDescriptorCapacity >= DmlGemm.DescriptorCapacity);
+        Assert.Null(o.DmlExtraDescriptors);
+    }
+
+    /// <summary>Without a key forcing a DirectML GEMM, its descriptors (4 MiB of VRAM on the RX 6800) are reserved
+    /// only when the adapter's calibration chose one.</summary>
+    [Fact]
+    public void TheDirectMLGemmDescriptorsAreReservedOnlyWhereTheCalibrationChoseDirectML()
+    {
+        ModelConfig config = PlannerInputs.Dense8B().Config;
+        string dir = Path.Combine(Path.GetTempPath(), "dllm-dmlgemm-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var options = new ModelBuilder.Options { CalibrationDirectory = dir };
+            GpuDeviceOptions o = options.DeviceOptions(config);
+            Assert.Equal(options.AttentionOptions(config, config.LayerCount, null).DescriptorCapacity, o.DmlDescriptorCapacity);
+            (string Name, string Id, string Driver) adapter = ("Some GPU", "1234:5678:00000000:00", "1.2.3.4");
+            Assert.Equal(0, o.DmlExtraDescriptors!(adapter));
+            var calibration = new GpuCalibration
+            {
+                Key = KernelStore.KeyFor(adapter.Name, adapter.Id, adapter.Driver, DirectMLInfo.Version),
+            };
+            calibration.Selectors[DmlGemmSelector.Q4Id] = new SelectorRecord { Chosen = DmlGemmSelector.Own };
+            KernelStore.Save(calibration, dir);
+            Assert.Equal(0, o.DmlExtraDescriptors!(adapter));
+            calibration.Selectors[DmlGemmSelector.DenseId] = new SelectorRecord { Chosen = DmlGemmSelector.DmlNoMeta };
+            KernelStore.Save(calibration, dir);
+            Assert.Equal(DmlGemm.DescriptorCapacity, o.DmlExtraDescriptors!(adapter));
+            // Another adapter, kernel=default and a key forcing own reserve none.
+            Assert.Equal(0, o.DmlExtraDescriptors!(adapter with { Driver = "1.2.3.5" }));
+            Assert.Equal(0, (options with { Tuning = new TuningOptions { KernelDefaults = true } })
+                .DeviceOptions(config).DmlExtraDescriptors!(adapter));
+            Assert.Equal(0, (options with
+            {
+                Tuning = new TuningOptions { Kernels = [new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Own)] },
+            }).DeviceOptions(config).DmlExtraDescriptors!(adapter));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
     }
 
     [Fact]
