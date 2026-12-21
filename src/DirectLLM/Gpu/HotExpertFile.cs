@@ -7,7 +7,7 @@ namespace DirectLLM.Gpu;
 /// <summary>A routed expert of a MoE layer: what the VRAM expert cache holds and the hot-expert list names.</summary>
 internal readonly record struct HotExpert(int Layer, int Expert);
 
-/// <summary>The hot-expert list of one model (<c>CacheDirectory\hot-experts\&lt;identity&gt;.bin</c>): the experts the
+/// <summary>The hot-expert list of one model (<c>hot-experts\&lt;identity&gt;.bin</c> in the cache folder): the experts the
 /// VRAM expert cache held, most recently used first, so the next load uploads them while the engine is idle
 /// (<see cref="GpuMoeShared.PreloadStep"/>). Little endian:
 /// <code>
@@ -21,14 +21,13 @@ internal readonly record struct HotExpert(int Layer, int Expert);
 internal static class HotExpertFile
 {
     public const int Version = 1;
-    public const string Folder = "hot-experts";
     private const int HeaderBytes = 4 + 4 * 4 + IdentityBytes;
     private const int IdentityBytes = 32;
     private static ReadOnlySpan<byte> Magic => "DLHE"u8;
 
-    /// <summary>The file of the model with <paramref name="identity"/> under <paramref name="cacheDirectory"/>.</summary>
-    public static string PathFor(string cacheDirectory, string identity) =>
-        Path.Combine(cacheDirectory, Folder, identity + ".bin");
+    /// <summary>The file of the model with <paramref name="identity"/> in <paramref name="folder"/>
+    /// (<see cref="Runtime.CachePaths.HotExperts"/>).</summary>
+    public static string PathFor(string folder, string identity) => Path.Combine(folder, identity + ".bin");
 
     /// <summary>The file's bytes for <paramref name="experts"/> of a model with <paramref name="identity"/> (32 ASCII
     /// characters), <paramref name="layers"/> layers and <paramref name="expertCount"/> experts per layer.</summary>

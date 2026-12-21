@@ -7,7 +7,7 @@ namespace DirectLLM.Cli.Tests;
 /// <c>recommend</c> on the tiny Qwen3 the server tests write (no download), <c>run</c> on Qwen3-0.6B, and
 /// <c>dev keys --markdown</c> against docs/reference.md. Every command runs on the CPU with a pre-calibrated cost
 /// model, so nothing is measured.</summary>
-[Collection(ProcessStaticsCollection.Name)] // swaps Console.Out and HardwareCalibration.Directory
+[Collection(ProcessStaticsCollection.Name)] // swaps Console.Out and the calibration folder (CachePaths.Default)
 public class CommandRunTests
 {
     private const int Threads = 2;

@@ -64,17 +64,17 @@ internal static class CliRunner
         }
     }
 
-    /// <summary>Points <see cref="HardwareCalibration.Directory"/> at a temporary folder holding a calibrated (default)
-    /// CPU cost model for <paramref name="threads"/> threads, so a command's first-use calibration finds it and
+    /// <summary>Points the process's calibration folder (<see cref="CachePaths.Default"/>) at a temporary folder holding
+    /// a calibrated (default) CPU cost model for <paramref name="threads"/> threads, so a command's first-use calibration finds it and
     /// measures nothing; restores the folder on dispose.</summary>
     public sealed class CalibratedCpu : IDisposable
     {
-        private readonly string? _saved = HardwareCalibration.Directory;
+        private readonly CachePaths _saved = CachePaths.Default;
         private readonly TempFolder _folder = new();
 
         public CalibratedCpu(int threads)
         {
-            HardwareCalibration.Directory = _folder.Path;
+            CachePaths.Default = CachePaths.Default with { Calibration = _folder.Path };
             HardwareCalibration.Save(CostModel.Default with
             {
                 Calibrated = true,
@@ -85,7 +85,7 @@ internal static class CliRunner
 
         public void Dispose()
         {
-            HardwareCalibration.Directory = _saved;
+            CachePaths.Default = _saved;
             _folder.Dispose();
         }
     }

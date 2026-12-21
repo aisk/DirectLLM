@@ -17,13 +17,6 @@ internal sealed class DiskPrefixStore : IDisposable
 {
     public const string CacheJson = "cache.json", GcLockFile = "gc.lock", IdentityJson = "identity.json";
 
-    /// <summary>The default folder: per user, not roaming.</summary>
-    public static string DefaultDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM", "prefix-cache");
-
-    /// <summary>The environment variable that sets the folder (an explicit choice, like the option).</summary>
-    public const string DirectoryVariable = "DIRECTLLM_PREFIX_CACHE_DIR";
-
     private readonly object _sync = new();
     private readonly Action<string> _log;
     private readonly Action<string> _warn;
@@ -113,7 +106,7 @@ internal sealed class DiskPrefixStore : IDisposable
         string root;
         try
         {
-            root = Path.GetFullPath(directory ?? DefaultDirectory);
+            root = Path.GetFullPath(directory ?? CachePaths.Default.PrefixCache);
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
         {

@@ -43,11 +43,6 @@ public sealed partial class Engine
     /// <summary>Where the list of this model is kept; null when the preload is off.</summary>
     internal string? HotExpertPath => _hotPath;
 
-    /// <summary>Where the lists of every engine of this process go instead of <see cref="EngineOptions.CacheDirectory"/>
-    /// (null: there), as <see cref="HardwareCalibration.Directory"/> for the calibration: the hosts' tests point it at
-    /// a temporary folder.</summary>
-    internal static string? HotExpertDirectory { get; set; }
-
     private GpuMoeShared? FindMoe() => _fault is null ? Model.Owned.OfType<GpuMoeShared>().FirstOrDefault() : null;
 
     /// <summary>After a load or a rebuild: reads this model's list (at the first call) and starts the preload when the
@@ -67,16 +62,14 @@ public sealed partial class Engine
 
     private void StartHotExpertsCore()
     {
-        if (!Options.PreloadHotExperts || Options.CacheDirectory is not { } dir || FindMoe() is not { KeepsHotExperts: true } moe)
+        if (!Options.PreloadHotExperts || FindMoe() is not { KeepsHotExperts: true } moe)
         {
             return;
         }
         if (_hotPath is null)
         {
             _hotIdentity = SnapshotIdentity.Of(File, []).ModelHash;
-            _hotPath = HotExpertDirectory is { } folder
-                ? Path.Combine(folder, _hotIdentity + ".bin")
-                : HotExpertFile.PathFor(dir, _hotIdentity);
+            _hotPath = HotExpertFile.PathFor(Options.Cache.HotExperts, _hotIdentity);
             _hotList = HotExpertFile.TryRead(_hotPath, _hotIdentity, Config.LayerCount, Config.ExpertCount,
                 out string? problem) ?? [];
             if (problem is not null)

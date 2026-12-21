@@ -75,21 +75,17 @@ public class LoadSettingsTests
     public void DefaultsAreTheEngines()
     {
         EngineOptions o = LoadSettings.Default.ToEngineOptions();
-        // The differences: the hosts give the engine the prefix cache's folder (the engine opens no disk tier
-        // without one) and their cache folder (no hot-expert lists without one), both marked as their defaults.
+        // The difference: the hosts give the engine the prefix cache's folder (the engine opens no disk tier without
+        // one), marked as their default. The other caches are the process's, as without options.
         Assert.Equal(new EngineOptions() with
         {
             Tuning = o.Tuning, Speculative = o.Speculative, ImageTokens = o.ImageTokens,
             PrefixCacheDirectory = o.PrefixCacheDirectory, PrefixCacheDefaultFolder = o.PrefixCacheDefaultFolder,
-            CacheDirectory = o.CacheDirectory, CacheDefaultFolder = o.CacheDefaultFolder,
         }, o);
-        Assert.NotNull(o.PrefixCacheDirectory);
-        Assert.Equal(LoadSettings.DefaultCacheDirectory, o.CacheDirectory);
-        Assert.True(o.CacheDefaultFolder);
+        Assert.Equal((CachePaths.Default.PrefixCache, true), (o.PrefixCacheDirectory, o.PrefixCacheDefaultFolder));
+        Assert.Null(o.CacheDirectory);
+        Assert.Equal(CachePaths.Default, o.Cache);
         Assert.True(o.PreloadHotExperts);
-        // The default folder is where the engine puts the shaders anyway, and the calibration stays the process's.
-        Assert.Null(o.CalibrationDirectory);
-        Assert.Equal(new EngineOptions().ShaderCacheDirectory, o.ShaderCacheDirectory);
         Assert.Equal(new TuningOptions(), o.Tuning);
         Assert.Equal(new SpeculativeOptions(), o.Speculative);
         Assert.Equal(new Vision.ImageTokenLimits(), o.ImageTokens);

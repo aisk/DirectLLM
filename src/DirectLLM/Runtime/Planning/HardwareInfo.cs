@@ -174,7 +174,7 @@ internal sealed record HardwareInfo
     /// <summary>Probes RAM, and VRAM through <paramref name="device"/> (after any hog it holds), and loads the cached
     /// calibration for this device and <paramref name="threads"/> CPU threads (0 = default), if any, with the SSD
     /// rates of the volume holding <paramref name="modelPath"/> (when measured there), from
-    /// <paramref name="calibrationDirectory"/> (null: <see cref="HardwareCalibration.Directory"/>).</summary>
+    /// <paramref name="calibrationDirectory"/> (null: the process's, <see cref="CachePaths.Default"/>).</summary>
     public static HardwareInfo Probe(GpuDevice? device, int threads = 0, string? modelPath = null, bool kmt = true,
         string? calibrationDirectory = null)
     {

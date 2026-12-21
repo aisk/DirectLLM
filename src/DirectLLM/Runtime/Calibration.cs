@@ -14,21 +14,18 @@ internal sealed record SsdCalibration(string Volume, string Name, double Sequent
 
 /// <summary>Quick hardware calibration for the planner (about a second or two, a few seconds on a slow device such as
 /// WARP): GPU matvec bandwidth, CPU dot bandwidth with the configured threads, upload bandwidth through the staging
-/// path, a submit/fence round trip and the cost of small dependent dispatches. Results are cached under
-/// %LOCALAPPDATA%\DirectLLM\calibration, keyed by adapter, driver, DirectML version, engine version, calibration
-/// schema, CPU and thread count (CPU-only planning uses any calibration of this engine, CPU and thread count, see
-/// <see cref="TryLoad"/>; SSD rates are cached per volume); missing or unreadable caches fall back to
-/// <see cref="CostModel.Default"/>.
+/// path, a submit/fence round trip and the cost of small dependent dispatches. Results are cached in the
+/// calibration folder (<see cref="CachePaths.Calibration"/>, by default %LOCALAPPDATA%\DirectLLM\calibration), keyed
+/// by adapter, driver, DirectML version, engine version, calibration schema, CPU and thread count (CPU-only planning
+/// uses any calibration of this engine, CPU and thread count, see <see cref="TryLoad"/>; SSD rates are cached per
+/// volume); missing or unreadable caches fall back to <see cref="CostModel.Default"/>.
 /// GPU work is split into short submissions (the GPU drives the desktop).</summary>
 internal static unsafe partial class HardwareCalibration
 {
-    /// <summary>The process's cache directory (null = %LOCALAPPDATA%\DirectLLM\calibration), for the methods called
-    /// without one: the hosts' calibration commands. An engine passes <see cref="EngineOptions.CalibrationDirectory"/>
-    /// when its options set <see cref="EngineOptions.CacheDirectory"/>. Tests point it elsewhere.</summary>
-    public static string? Directory { get; set; }
-
-    internal static string CacheDirectory(string? directory) => directory ?? Directory ??
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM", "calibration");
+    /// <summary><paramref name="directory"/>, or the process's calibration folder (<see cref="CachePaths.Default"/>)
+    /// for the methods called without one: the hosts' calibration commands. An engine passes its
+    /// <see cref="EngineOptions.CalibrationDirectory"/>.</summary>
+    internal static string CacheDirectory(string? directory) => directory ?? CachePaths.Default.Calibration;
 
     /// <summary>The version of what <see cref="Measure"/> measures and stores. Raise it when a measurement's
     /// workload, statistic or stored meaning changes, so every machine measures again on its next run.

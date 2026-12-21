@@ -34,10 +34,6 @@ public class PrefixDiskSettingsTests
     [Fact]
     public void TheHostGivesTheEngineTheDefaultFolder()
     {
-        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DIRECTLLM_PREFIX_CACHE_DIR")))
-        {
-            return;
-        }
         EngineOptions byDefault = new LoadSettings().ToEngineOptions();
         Assert.Equal((PrefixDiskCache.DefaultDirectory, true), (byDefault.PrefixCacheDirectory, byDefault.PrefixCacheDefaultFolder));
         EngineOptions chosen = new LoadSettings { PrefixCacheDir = @" D:\cache " }.ToEngineOptions();

@@ -201,7 +201,7 @@ internal sealed class GpuCalibration
 }
 
 /// <summary>Reads and writes <see cref="GpuCalibration"/> files: <c>gpu-&lt;hash&gt;.json</c> next to the cost-model
-/// files (<see cref="HardwareCalibration.Directory"/> or a load's <see cref="EngineOptions.CacheDirectory"/>).</summary>
+/// files (<see cref="CachePaths.Calibration"/>).</summary>
 internal static class KernelStore
 {
     /// <summary>The file layout's version: a file of another schema is ignored (and replaced at the next calibration).</summary>

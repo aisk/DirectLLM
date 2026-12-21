@@ -102,8 +102,8 @@ public sealed class Catalog
 
     public string? Updated { get; }
 
-    public static string OverridePath =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM", "catalog.json");
+    /// <summary>The override file: <c>catalog.json</c> in the cache folder (<see cref="Runtime.CachePaths.Catalog"/>).</summary>
+    public static string OverridePath => Runtime.CachePaths.Default.Catalog;
 
     /// <summary>The override file when it exists and parses, else the embedded catalog.</summary>
     public static Catalog Load(string? overridePath = null, Action<string>? log = null)

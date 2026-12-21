@@ -79,40 +79,29 @@ public sealed record EngineOptions
     /// disk tier stays off when it is on a hard disk or a removable or network volume.</summary>
     internal bool PrefixCacheDefaultFolder { get; init; }
 
-    /// <summary>The folder of the engine's small caches: compiled shaders (<c>shaders</c>), the hardware
-    /// calibration the planner reads (<c>calibration</c>) and the hot-expert lists (<c>hot-experts</c>,
-    /// <see cref="PreloadHotExperts"/>). Null: <c>%LOCALAPPDATA%\DirectLLM</c> for the shaders and the calibration,
-    /// and no hot-expert lists.</summary>
+    /// <summary>The folder of the engine's caches: compiled shaders (<c>shaders</c>), the hardware calibration the
+    /// planner reads (<c>calibration</c>) and the hot-expert lists (<c>hot-experts</c>,
+    /// <see cref="PreloadHotExperts"/>). Null: <c>%LOCALAPPDATA%\DirectLLM</c>.</summary>
     public string? CacheDirectory { get; init; }
-
-    /// <summary><see cref="CacheDirectory"/> is the host's default folder (<c>%LOCALAPPDATA%\DirectLLM</c>) rather
-    /// than one the user chose: the calibration and the shaders are the process's
-    /// (<see cref="HardwareCalibration.Directory"/>, <see cref="Gpu.ShaderCompiler.DefaultCacheDirectory"/>: the same
-    /// folders unless a test points them elsewhere), as with no <see cref="CacheDirectory"/>.</summary>
-    internal bool CacheDefaultFolder { get; init; }
 
     /// <summary>Keeps the VRAM expert cache warm across loads, for a MoE model whose decode caches experts on the
     /// GPU: the experts the cache holds, most recently used first, are written to <see cref="CacheDirectory"/>
     /// (<c>hot-experts</c>, one small file per model) at unload and every few minutes of use, and after the next
     /// load they are uploaded while the engine is idle (before the first request and between requests; a forward
     /// pass never waits for them), so the first turn decodes near the warm speed instead of filling the cache
-    /// through CPU misses. On by default; off without <see cref="CacheDirectory"/>.</summary>
+    /// through CPU misses. On by default.</summary>
     public bool PreloadHotExperts { get; init; } = true;
 
-    /// <summary>Where the GPU device caches compiled shaders: <see cref="CacheDirectory"/>\shaders, or the process's
-    /// <see cref="Gpu.ShaderCompiler.DefaultCacheDirectory"/> when it is not set or is the host's default
-    /// (<see cref="CacheDefaultFolder"/>).</summary>
-    internal string ShaderCacheDirectory => CacheDirectory is { } c && !CacheDefaultFolder
-        ? Path.Combine(c, "shaders")
-        : Gpu.ShaderCompiler.DefaultCacheDirectory;
+    /// <summary>The cache folders: those under <see cref="CacheDirectory"/>, else the process's
+    /// (<see cref="CachePaths.Default"/>).</summary>
+    internal CachePaths Cache => CacheDirectory is { } c ? new CachePaths(c) : CachePaths.Default;
 
-    /// <summary>Where the planner reads, and the disk tier writes, the hardware calibration
-    /// (<see cref="CacheDirectory"/>\calibration); null when <see cref="CacheDirectory"/> is not set or is the host's
-    /// default (<see cref="CacheDefaultFolder"/>), so the process's
-    /// <see cref="HardwareCalibration.Directory"/> applies.</summary>
-    internal string? CalibrationDirectory =>
-        CacheDirectory is { } c && !CacheDefaultFolder ? Path.Combine(c, "calibration") : null;
+    /// <summary>Where the GPU device caches compiled shaders (<see cref="Cache"/>).</summary>
+    internal string ShaderCacheDirectory => Cache.Shaders;
 
+    /// <summary>Where the planner reads, and the calibration and the disk tier write, the hardware calibration
+    /// (<see cref="Cache"/>).</summary>
+    internal string CalibrationDirectory => Cache.Calibration;
 
     /// <summary>What the disk tier keeps: system prompts and tools only, or conversations too (the default).</summary>
     public PrefixCache.PrefixDiskScope PrefixCacheDiskScope { get; init; } = PrefixCache.PrefixDiskScope.Conversations;

@@ -5,8 +5,7 @@ namespace DirectLLM.App.Storage;
 /// folder).</summary>
 public sealed class AppPaths(string dataDir)
 {
-    public static string DefaultDataDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM");
+    public static string DefaultDataDir => Runtime.CachePaths.UserRoot;
 
     public string DataDir { get; } = Path.GetFullPath(dataDir);
     public string SettingsFile => Path.Combine(DataDir, "settings.json");

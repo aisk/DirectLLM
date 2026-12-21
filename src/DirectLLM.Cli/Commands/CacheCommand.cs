@@ -10,7 +10,7 @@ internal static class CacheCommand
 {
     private static readonly Option<string?> Dir = new("--prefix-cache-dir")
     {
-        Description = "The folder (default: DIRECTLLM_PREFIX_CACHE_DIR, else %LOCALAPPDATA%\\DirectLLM\\prefix-cache)",
+        Description = "The folder (default: %LOCALAPPDATA%\\DirectLLM\\prefix-cache)",
     };
 
     private static readonly Option<string?> ModelFile = new("--model", "-m")

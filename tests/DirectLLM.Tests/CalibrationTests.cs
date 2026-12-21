@@ -5,8 +5,9 @@ using static DirectLLM.TestSupport.PlannerInputs;
 namespace DirectLLM.Tests;
 
 /// <summary>The cost-model calibration: the cache per adapter / driver / CPU / threads key, the CPU measurement, and
-/// the SSD measurement cached per volume. The tests swap HardwareCalibration.Directory, which every engine load reads,
-/// so the class runs in the non-parallel <see cref="ProcessStaticsCollection"/>.</summary>
+/// the SSD measurement cached per volume. The tests swap the process's calibration folder
+/// (<see cref="CachePaths.Default"/>), which every engine load without a cache folder reads, so the class runs in the
+/// non-parallel <see cref="ProcessStaticsCollection"/>.</summary>
 [Collection(ProcessStaticsCollection.Name)]
 public class CalibrationTests(ITestOutputHelper output)
 {
@@ -14,8 +15,8 @@ public class CalibrationTests(ITestOutputHelper output)
     public void CalibrationIsCachedPerKey()
     {
         string dir = Path.Combine(Path.GetTempPath(), "dllm-calib-" + Guid.NewGuid().ToString("N"));
-        string? old = HardwareCalibration.Directory;
-        HardwareCalibration.Directory = dir;
+        CachePaths old = CachePaths.Default;
+        CachePaths.Default = CachePaths.Default with { Calibration = dir };
         try
         {
             Assert.Null(HardwareCalibration.TryLoad(null, 3));
@@ -33,7 +34,7 @@ public class CalibrationTests(ITestOutputHelper output)
         }
         finally
         {
-            HardwareCalibration.Directory = old;
+            CachePaths.Default = old;
             Directory.Delete(dir, true);
         }
     }
@@ -42,8 +43,8 @@ public class CalibrationTests(ITestOutputHelper output)
     public void SlowRatesRoundTripAsMeasured()
     {
         string dir = Path.Combine(Path.GetTempPath(), "dllm-calib-" + Guid.NewGuid().ToString("N"));
-        string? old = HardwareCalibration.Directory;
-        HardwareCalibration.Directory = dir;
+        CachePaths old = CachePaths.Default;
+        CachePaths.Default = CachePaths.Default with { Calibration = dir };
         try
         {
             // WARP-like rates (3 GB/s matvec, 10 GFLOP/s) and a slower iGPU's: stored and loaded as they are, not
@@ -71,7 +72,7 @@ public class CalibrationTests(ITestOutputHelper output)
         }
         finally
         {
-            HardwareCalibration.Directory = old;
+            CachePaths.Default = old;
             Directory.Delete(dir, true);
         }
     }
@@ -91,8 +92,8 @@ public class CalibrationTests(ITestOutputHelper output)
     public void CpuCalibrationMeasuresSomething()
     {
         string dir = Path.Combine(Path.GetTempPath(), "dllm-calib-" + Guid.NewGuid().ToString("N"));
-        string? old = HardwareCalibration.Directory;
-        HardwareCalibration.Directory = dir;
+        CachePaths old = CachePaths.Default;
+        CachePaths.Default = CachePaths.Default with { Calibration = dir };
         try
         {
             CostModel m = HardwareCalibration.Measure(null, 2);
@@ -102,7 +103,7 @@ public class CalibrationTests(ITestOutputHelper output)
         }
         finally
         {
-            HardwareCalibration.Directory = old;
+            CachePaths.Default = old;
             Directory.Delete(dir, true);
         }
     }
@@ -141,8 +142,8 @@ public class CalibrationTests(ITestOutputHelper output)
     public void SsdCalibrationIsCachedPerVolumeForEveryConfiguration()
     {
         string dir = Path.Combine(Path.GetTempPath(), $"dllm-cal-{Guid.NewGuid():N}");
-        string? old = HardwareCalibration.Directory;
-        HardwareCalibration.Directory = dir;
+        CachePaths old = CachePaths.Default;
+        CachePaths.Default = CachePaths.Default with { Calibration = dir };
         string file = PatternFile(4096);
         try
         {
@@ -165,7 +166,7 @@ public class CalibrationTests(ITestOutputHelper output)
         }
         finally
         {
-            HardwareCalibration.Directory = old;
+            CachePaths.Default = old;
             File.Delete(file);
             if (Directory.Exists(dir))
             {
@@ -178,8 +179,8 @@ public class CalibrationTests(ITestOutputHelper output)
     public void CpuOnlyProbeUsesThisCpusGpuCalibration()
     {
         string dir = Path.Combine(Path.GetTempPath(), $"dllm-cal-{Guid.NewGuid():N}");
-        string? old = HardwareCalibration.Directory;
-        HardwareCalibration.Directory = dir;
+        CachePaths old = CachePaths.Default;
+        CachePaths.Default = CachePaths.Default with { Calibration = dir };
         string file = PatternFile(4096);
         try
         {
@@ -224,7 +225,7 @@ public class CalibrationTests(ITestOutputHelper output)
         }
         finally
         {
-            HardwareCalibration.Directory = old;
+            CachePaths.Default = old;
             File.Delete(file);
             if (Directory.Exists(dir))
             {

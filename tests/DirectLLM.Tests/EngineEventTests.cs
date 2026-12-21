@@ -47,16 +47,23 @@ public class EngineEventTests
     }
 
     [Fact]
-    public void CacheDirectoryHoldsTheShaderAndCalibrationCaches()
+    public void CacheDirectoryHoldsTheEnginesCaches()
     {
         var options = new EngineOptions { CacheDirectory = @"D:\cache" };
         Assert.Equal(@"D:\cache\shaders", options.ShaderCacheDirectory);
         Assert.Equal(@"D:\cache\calibration", options.CalibrationDirectory);
-        Assert.Null(new EngineOptions().CalibrationDirectory);
-        Assert.Equal(Gpu.ShaderCompiler.DefaultCacheDirectory, new EngineOptions().ShaderCacheDirectory);
-        // A host's default folder keeps the process's calibration and shaders (the same folders unless a test moved them).
-        Assert.Null((options with { CacheDefaultFolder = true }).CalibrationDirectory);
-        Assert.Equal(Gpu.ShaderCompiler.DefaultCacheDirectory, (options with { CacheDefaultFolder = true }).ShaderCacheDirectory);
+        Assert.Equal(@"D:\cache\hot-experts", options.Cache.HotExperts);
+        // Without one, the process's folders: %LOCALAPPDATA%\DirectLLM, which the tests move.
+        Assert.Equal(CachePaths.Default, new EngineOptions().Cache);
+        Assert.Equal(CachePaths.Default.Calibration, new EngineOptions().CalibrationDirectory);
+        Assert.Equal(CachePaths.Default.Shaders, new EngineOptions().ShaderCacheDirectory);
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM"),
+            CachePaths.UserRoot);
+        // The folders the installed engines' caches are in: a new name would recalibrate and recompile on every PC.
+        var user = new CachePaths(CachePaths.UserRoot);
+        Assert.Equal(["shaders", "calibration", "hot-experts", "prefix-cache", "catalog.json"],
+            new[] { user.Shaders, user.Calibration, user.HotExperts, user.PrefixCache, user.Catalog }
+                .Select(p => Path.GetRelativePath(CachePaths.UserRoot, p)));
     }
 
     private sealed class ListLogger : ILogger

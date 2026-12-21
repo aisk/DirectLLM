@@ -140,12 +140,12 @@ internal static partial class ModelBuilder
         /// that ran out of video memory gives it up first (<see cref="BackOff"/>).</summary>
         public bool GpuMtp { get; init; } = true;
 
-        /// <summary>Where the device caches compiled shaders (<see cref="EngineOptions.CacheDirectory"/>); null: the
-        /// default folder.</summary>
+        /// <summary>Where the device caches compiled shaders (<see cref="EngineOptions.CacheDirectory"/>); null:
+        /// the process's (<see cref="CachePaths.Default"/>).</summary>
         public string? ShaderCacheDirectory { get; init; }
 
         /// <summary>Where the plan reads the hardware calibration (<see cref="EngineOptions.CacheDirectory"/>); null:
-        /// <see cref="HardwareCalibration.Directory"/>.</summary>
+        /// the process's (<see cref="CachePaths.Default"/>).</summary>
         public string? CalibrationDirectory { get; init; }
 
         /// <summary>The largest shader-visible CBV/SRV/UAV heap of resource binding tiers 1 and 2.</summary>

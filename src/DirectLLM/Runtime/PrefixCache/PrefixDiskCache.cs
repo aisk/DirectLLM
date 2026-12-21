@@ -20,22 +20,18 @@ internal sealed record PrefixDiskFolder(string Path, bool Exists, long Bytes, lo
 /// what it holds, clearing it, and how fast its volume reads.</summary>
 internal static class PrefixDiskCache
 {
-    /// <summary>The default folder: <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c>.</summary>
-    public static string DefaultDirectory => DiskPrefixStore.DefaultDirectory;
+    /// <summary>The default folder: <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c> (<see cref="CachePaths.PrefixCache"/>).</summary>
+    public static string DefaultDirectory => CachePaths.Default.PrefixCache;
 
     /// <summary>The folder a host gives the engine (<see cref="EngineOptions.PrefixCacheDirectory"/>):
-    /// <paramref name="directory"/>, else <c>DIRECTLLM_PREFIX_CACHE_DIR</c>, else the default folder
-    /// (<paramref name="isDefault"/>: the engine leaves it off on a hard disk or a removable or network volume).</summary>
+    /// <paramref name="directory"/>, else the default folder (<paramref name="isDefault"/>: the engine leaves it off
+    /// on a hard disk or a removable or network volume).</summary>
     public static string Choose(string? directory, out bool isDefault)
     {
         isDefault = false;
         if (!string.IsNullOrWhiteSpace(directory))
         {
             return directory.Trim();
-        }
-        if (Environment.GetEnvironmentVariable(DiskPrefixStore.DirectoryVariable) is { Length: > 0 } env)
-        {
-            return env;
         }
         isDefault = true;
         return DefaultDirectory;

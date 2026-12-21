@@ -5,15 +5,15 @@ using DirectLLM.Runtime;
 namespace DirectLLM.Cli.Tests;
 
 /// <summary>Calibration on first use: measured once per configuration, then read from the cache.</summary>
-[Collection(ProcessStaticsCollection.Name)] // swaps HardwareCalibration.Directory
+[Collection(ProcessStaticsCollection.Name)] // swaps the calibration folder (CachePaths.Default)
 public class AutoCalibrationTests
 {
     [Fact]
     public void MeasuresOnceThenUsesTheCache()
     {
-        string? saved = HardwareCalibration.Directory;
+        CachePaths saved = CachePaths.Default;
         string dir = Path.Combine(Path.GetTempPath(), "dllm-autocal-" + Guid.NewGuid().ToString("N"));
-        HardwareCalibration.Directory = dir;
+        CachePaths.Default = CachePaths.Default with { Calibration = dir };
         try
         {
             var options = new EngineOptions { Device = ComputeDevice.Cpu, Threads = 3 };
@@ -49,7 +49,7 @@ public class AutoCalibrationTests
         }
         finally
         {
-            HardwareCalibration.Directory = saved;
+            CachePaths.Default = saved;
             try
             {
                 Directory.Delete(dir, recursive: true);
@@ -63,9 +63,9 @@ public class AutoCalibrationTests
     [Fact]
     public void AChosenCacheFolderHoldsTheCostModelThePlannerReads()
     {
-        string? saved = HardwareCalibration.Directory;
+        CachePaths saved = CachePaths.Default;
         string root = Path.Combine(Path.GetTempPath(), "dllm-autocal-" + Guid.NewGuid().ToString("N"));
-        HardwareCalibration.Directory = Path.Combine(root, "process");
+        CachePaths.Default = CachePaths.Default with { Calibration = Path.Combine(root, "process") };
         try
         {
             var options = new EngineOptions
@@ -81,7 +81,7 @@ public class AutoCalibrationTests
         }
         finally
         {
-            HardwareCalibration.Directory = saved;
+            CachePaths.Default = saved;
             try
             {
                 Directory.Delete(root, recursive: true);

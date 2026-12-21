@@ -578,7 +578,7 @@ App data is under `%LOCALAPPDATA%\DirectLLM\` (`AppPaths`; `--data-dir` moves it
   conversations\images\  attached images, once each, named by hash, pruned when no conversation uses them
   logs\app.log           rolling, 2 MiB, the previous kept as app.1.log
   logs\crash-*.log       one per crash, the last five kept
-  calibration\, shaders\ written by the engine
+  calibration\, shaders\, hot-experts\, prefix-cache\   the engine's caches (CachePaths)
 
 %USERPROFILE%\DirectLLM\
   models.json            download folder and model folders, shared with dllm

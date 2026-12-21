@@ -46,8 +46,7 @@ public sealed record LoadSettings
     /// (<see cref="EngineOptions.PrefixCacheDiskBytes"/>).</summary>
     [JsonPropertyName("prefixCacheDisk")] public string? PrefixCacheDisk { get; init; }
 
-    /// <summary>The disk tier's folder; null: <c>DIRECTLLM_PREFIX_CACHE_DIR</c>, else
-    /// <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c> (<see cref="Runtime.PrefixCache.PrefixDiskCache.Choose"/>; the
+    /// <summary>The disk tier's folder; null: <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c> (<see cref="Runtime.PrefixCache.PrefixDiskCache.Choose"/>; the
     /// engine itself opens no disk tier without a folder).</summary>
     [JsonPropertyName("prefixCacheDir")] public string? PrefixCacheDir { get; init; }
 
@@ -56,7 +55,7 @@ public sealed record LoadSettings
     [JsonPropertyName("prefixCacheDiskScope")] public string? PrefixCacheDiskScope { get; init; }
 
     /// <summary>Whether a load uploads the experts the VRAM expert cache held last time while the engine is idle
-    /// (<see cref="EngineOptions.PreloadHotExperts"/>; the lists are kept in <see cref="DefaultCacheDirectory"/>);
+    /// (<see cref="EngineOptions.PreloadHotExperts"/>; the lists are kept in <c>%LOCALAPPDATA%\DirectLLM\hot-experts</c>);
     /// null: on.</summary>
     [JsonPropertyName("hotExperts")] public bool? HotExperts { get; init; }
 
@@ -141,8 +140,6 @@ public sealed record LoadSettings
             PrefixCacheDirectory = prefixFolder,
             PrefixCacheDefaultFolder = defaultFolder,
             PrefixCacheDiskScope = ParseDiskScope(PrefixCacheDiskScope),
-            CacheDirectory = DefaultCacheDirectory,
-            CacheDefaultFolder = true,
             PreloadHotExperts = HotExperts ?? true,
             Tuning = ParseTuning(Debug),
             Speculative = new SpeculativeOptions { Mode = ParseSpeculative(Speculative), Depth = ParseDepth(SpeculativeDepth) },
@@ -151,11 +148,6 @@ public sealed record LoadSettings
             Adapters = ParseLora(Lora),
         };
     }
-
-    /// <summary>The engine's cache folder the hosts pass (<see cref="EngineOptions.CacheDirectory"/>):
-    /// <c>%LOCALAPPDATA%\DirectLLM</c>, where the shaders and the calibration go without one.</summary>
-    public static string DefaultCacheDirectory =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM");
 
     /// <summary>"on" (or blank) or "off": a switch as the CLI writes it.</summary>
     public static bool ParseSwitch(string? s) =>
