@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using DirectLLM.Gpu;
 using DirectLLM.Runtime.PrefixCache;
 
@@ -209,7 +210,8 @@ public sealed partial class Engine
         private readonly int _before = moe.Preload!.Experts;
         private readonly long _bytesBefore = moe.Preload!.Bytes;
         private int _next, _prefetched;
-        private long? _firstStepRelease;
+
+        private readonly PreloadPauses _pauses = new();
 
         public Task Completion => _done.Task;
 
@@ -224,8 +226,7 @@ public sealed partial class Engine
             {
                 return End(log: false);
             }
-            // A foreground lease released after this is a request the preload paused for.
-            _firstStepRelease ??= engine.Gate.LastRelease;
+            _pauses.StepStarting(engine.Gate.LastRelease, Stopwatch.GetTimestamp());
             int stepStart = _next;
             bool more;
             try
@@ -262,6 +263,7 @@ public sealed partial class Engine
                     _preload.Prefetch(list, from, count);
                 }
                 await copies.ConfigureAwait(false);
+                _pauses.StepDone(Stopwatch.GetTimestamp());
             });
         }
 
@@ -270,13 +272,45 @@ public sealed partial class Engine
             int count = _preload.Experts - _before;
             if (log && count > 0)
             {
-                bool paused = _firstStepRelease is { } first && engine.Gate.LastRelease != first;
                 engine._log($"experts: preloaded {count} hot experts ({(_preload.Bytes - _bytesBefore) >> 20} MiB) " +
-                            $"in {Stopwatch.GetElapsedTime(_start).TotalSeconds:F1} s" +
-                            (paused ? ", paused while the engine was busy" : ""));
+                            $"in {Stopwatch.GetElapsedTime(_start).TotalSeconds:F1} s{_pauses.Describe()}");
             }
             _done.TrySetResult();
             return BackgroundStep.Done;
         }
     }
+}
+
+/// <summary>How long the hot-expert preload waited for the engine's own work: a step that finds a foreground lease
+/// released since the previous one (<see cref="EngineGate.LastRelease"/>) was held off, so the gap since the previous
+/// step's outside work ended counts. Times are <see cref="Stopwatch"/> timestamps.</summary>
+internal sealed class PreloadPauses
+{
+    private long? _release;
+    private long _stepEnd;
+
+    /// <summary>The time the preload waited for foreground work in all.</summary>
+    public TimeSpan Paused { get; private set; }
+
+    /// <summary>A step starts at <paramref name="now"/>; the gate's last foreground release is
+    /// <paramref name="release"/>.</summary>
+    public void StepStarting(long release, long now)
+    {
+        if (_release is { } previous && release != previous)
+        {
+            Paused += Stopwatch.GetElapsedTime(_stepEnd, now);
+        }
+        _release = release;
+        _stepEnd = now;
+    }
+
+    /// <summary>The step's work outside the gate (its copies) ended at <paramref name="now"/>.</summary>
+    public void StepDone(long now) => _stepEnd = now;
+
+    /// <summary>The log's suffix: empty unless the preload waited longer than twice the idle threshold. A host's calls
+    /// right after the load (creating its session) hold one step off for the threshold; only a longer wait is a
+    /// request the preload paused for.</summary>
+    public string Describe() => Paused > 2 * Engine.PreloadIdle
+        ? string.Create(CultureInfo.InvariantCulture, $", {Paused.TotalSeconds:F1} s of it paused while the engine was busy")
+        : "";
 }
