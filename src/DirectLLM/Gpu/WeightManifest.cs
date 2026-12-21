@@ -83,7 +83,7 @@ internal sealed record WeightSpec(WeightRole Role, WeightForm Form, string[] Ten
     public static WeightSpec Host(WeightRole role, string tensor) => new(role, WeightForm.Host, [tensor], 0, 0);
 
     /// <summary>Why the GPU cannot hold this weight as <see cref="Form"/> says, or null when it can (experts and
-    /// host weights: always null).</summary>
+    /// <see cref="WeightForm.Host"/> weights: always null).</summary>
     public UnsupportedModelException? GpuProblem(GgufFile f)
     {
         switch (Form)

@@ -784,7 +784,7 @@ public class PlannerTests
         PlacementPlan plan = PlacementSolver.Solve(inv, limited, Ctx4K);
         Assert.Equal(ExpertSource.Arena, plan.ExpertSource);
         Assert.True(plan.ArenaBytes <= 8UL << 30, $"{plan.ArenaBytes >> 20} MiB");
-        Assert.True(plan.ArenaBytes > 6UL << 30, $"{plan.ArenaBytes >> 20} MiB"); // the limit minus the other host weights
+        Assert.True(plan.ArenaBytes > 6UL << 30, $"{plan.ArenaBytes >> 20} MiB"); // the limit minus the other host-read weights
         Assert.Contains("weights limited to 8.00 GiB", limited.DescribeRam());
         // A dense model whose CPU layers exceed the limit: planned as before, with a warning.
         PlacementPlan dense = PlacementSolver.Solve(Dense8B(), Machine(0, 32) with { RamLimit = 1UL << 30 }, Ctx4K);

@@ -481,7 +481,7 @@ internal static partial class PlacementSolver
               "budget instead, which may page"
             : PlansAsUma(hw)
                 ? $"UMA adapter: the GPU's {gpuBytes >> 20} MiB are system RAM, counted against the {hw.RamAvailable >> 20} " +
-                  "MiB free next to the host weights, the page cache and the prefix cache"
+                  "MiB free next to the host-read weights, the page cache and the prefix cache"
                 : null;
 
     private static PlacementPlan BuildPlan(PlanDraft d)
