@@ -12,7 +12,7 @@ namespace DirectLLM.Tests;
 /// products (like llama.cpp); the GPU path keeps them fp32, so the blocks agree to about 1e-2 (RMS relative): Q8_0 quantization of a
 /// random activation vector alone has ~0.4% RMS error, and random inputs make dot products small relative to the
 /// norms of their factors, which amplifies it. The kernels themselves are checked against exact references in
-/// GpuKernelTests; these tests catch wiring mistakes (wrong tensor, order, cache slot), which show up as O(1) errors.</summary>
+/// KernelGpuTests; these tests catch wiring mistakes (wrong tensor, order, cache slot), which show up as O(1) errors.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]

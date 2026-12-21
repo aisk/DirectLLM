@@ -26,7 +26,7 @@ A type is supported where these lists say so. `QuantConsistencyTests.PredicatesA
 5. **GPU GEMM.** Add the type's `dequant8` branch (8 elements per call) to `gemm_body.hlsl`, which the dense and the expert GEMMs share, and include the helpers only for the types that use them: merely declaring unused helpers in the GEMM made it about 20% slower once.
 6. **Dispatch.** Add the type to `IsLowBit` (or give it its own matvec file in `MatVecInfo`), and to `SupportsExperts` if the expert kernels cover it. Tune `MatVecShape` with `tools/GpuBench` if the default shape is slow.
 7. **Tests.**
-   - `QuantRandom` (TestSupport) makes random valid blocks of the type; `GpuKernelTests` and `ExpertKernelsMatchReference` then check the matvec, GEMM and expert kernels against the CPU reference, and `QuantConsistencyTests` the lists and a synthetic model with every type (`SyntheticModels.Qwen3QuantMix`).
+   - `QuantRandom` (TestSupport) makes random valid blocks of the type; `KernelGpuTests` and `ExpertKernelsMatchReference` then check the matvec, GEMM and expert kernels against the CPU reference, and `QuantConsistencyTests` the lists and a synthetic model with every type (`SyntheticModels.Qwen3QuantMix`).
    - Parity on a real model: quantize Qwen3-0.6B with `llama-quantize` (imatrix from `parity_corpus.txt`) into `<models>\qwen3-0.6b-quants` and add it to `QuantParityTests`, with bounds that scale with the bit width (llama.cpp against itself with flash attention on and off is the yardstick).
 8. **Docs.** The quant-type lists in `design.md` (goals and low-bit section) and the three READMEs, the parity line, and the "not supported" limit if the type was listed there.
 

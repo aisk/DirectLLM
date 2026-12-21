@@ -6,7 +6,7 @@ namespace DirectLLM.Tests;
 
 /// <summary>lora.hlsl against a CPU computation: a matmul's term (rows of X, outputs at an offset of a wider Y) and
 /// the routed experts' term (per pair, A and B of its expert, the input row of its token, CPU pairs skipped).</summary>
-public abstract unsafe class LoraGpuKernelChecks(DeviceFixture fixture)
+public abstract unsafe class LoraKernelChecks(DeviceFixture fixture)
 {
     private static LoraTensor Random(int rank, int nIn, int nOut, int experts, float scale, Random rng)
     {
@@ -143,13 +143,13 @@ public abstract unsafe class LoraGpuKernelChecks(DeviceFixture fixture)
     }
 }
 
-/// <summary><see cref="LoraGpuKernelChecks"/> on the hardware GPU.</summary>
+/// <summary><see cref="LoraKernelChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class LoraGpuKernelTests(GpuFixture fixture) : LoraGpuKernelChecks(fixture);
+public class LoraKernelGpuTests(GpuFixture fixture) : LoraKernelChecks(fixture);
 
-/// <summary><see cref="LoraGpuKernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+/// <summary><see cref="LoraKernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
 [Collection("warp")]
 [Trait("Category", "Warp")]
 [Trait("Category", "Slow")]
-public class LoraKernelWarpTests(WarpFixture fixture) : LoraGpuKernelChecks(fixture);
+public class LoraKernelWarpTests(WarpFixture fixture) : LoraKernelChecks(fixture);

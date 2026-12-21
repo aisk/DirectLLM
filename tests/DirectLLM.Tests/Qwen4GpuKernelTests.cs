@@ -17,7 +17,7 @@ namespace DirectLLM.Tests;
 /// of the Gated DeltaNet output. Tolerances are relative to the largest reference value and follow from fp32
 /// accumulation: about 1e-6 for element-wise math, 1e-5 for sums of up to a thousand products; fp16 results allow
 /// one fp16 ulp.</summary>
-public abstract unsafe class Qwen4GpuKernelChecks(DeviceFixture fixture, ITestOutputHelper output)
+public abstract unsafe class Qwen4KernelChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     private const float Eps = 1e-6f;
 
@@ -723,13 +723,13 @@ public abstract unsafe class Qwen4GpuKernelChecks(DeviceFixture fixture, ITestOu
     }
 }
 
-/// <summary><see cref="Qwen4GpuKernelChecks"/> on the hardware GPU.</summary>
+/// <summary><see cref="Qwen4KernelChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class Qwen4GpuKernelTests(GpuFixture fixture, ITestOutputHelper output) : Qwen4GpuKernelChecks(fixture, output);
+public class Qwen4KernelGpuTests(GpuFixture fixture, ITestOutputHelper output) : Qwen4KernelChecks(fixture, output);
 
-/// <summary><see cref="Qwen4GpuKernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+/// <summary><see cref="Qwen4KernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
 [Collection("warp")]
 [Trait("Category", "Warp")]
 [Trait("Category", "Slow")]
-public class Qwen4KernelWarpTests(WarpFixture fixture, ITestOutputHelper output) : Qwen4GpuKernelChecks(fixture, output);
+public class Qwen4KernelWarpTests(WarpFixture fixture, ITestOutputHelper output) : Qwen4KernelChecks(fixture, output);

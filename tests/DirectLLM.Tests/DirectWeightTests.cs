@@ -167,7 +167,7 @@ public abstract unsafe class DirectWeightChecks(DeviceFixture fixture, ITestOutp
 /// <summary><see cref="DirectWeightChecks"/> on the hardware GPU (the RX 6800 is not UMA: the uploader checks only).</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class DirectWeightTests(GpuFixture gpu, ITestOutputHelper output) : DirectWeightChecks(gpu, output);
+public class DirectWeightGpuTests(GpuFixture gpu, ITestOutputHelper output) : DirectWeightChecks(gpu, output);
 
 /// <summary><see cref="DirectWeightChecks"/> on WARP (UMA, cache coherent; <see cref="TestSupport.WarpGate"/>).</summary>
 [Collection("warp")]

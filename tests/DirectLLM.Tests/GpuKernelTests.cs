@@ -8,7 +8,7 @@ using static DirectLLM.TestSupport.GpuTestData;
 
 namespace DirectLLM.Tests;
 
-public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputHelper output)
+public abstract unsafe class KernelChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     public static TheoryData<Enum> MatTypes => new()
     {
@@ -514,13 +514,13 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
     }
 }
 
-/// <summary><see cref="GpuKernelChecks"/> on the hardware GPU.</summary>
+/// <summary><see cref="KernelChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class GpuKernelTests(GpuFixture fixture, ITestOutputHelper output) : GpuKernelChecks(fixture, output);
+public class KernelGpuTests(GpuFixture fixture, ITestOutputHelper output) : KernelChecks(fixture, output);
 
-/// <summary><see cref="GpuKernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+/// <summary><see cref="KernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
 [Collection("warp")]
 [Trait("Category", "Warp")]
 [Trait("Category", "Slow")]
-public class GpuKernelWarpTests(WarpFixture fixture, ITestOutputHelper output) : GpuKernelChecks(fixture, output);
+public class KernelWarpTests(WarpFixture fixture, ITestOutputHelper output) : KernelChecks(fixture, output);

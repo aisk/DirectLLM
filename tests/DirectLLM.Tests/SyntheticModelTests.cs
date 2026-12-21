@@ -80,7 +80,7 @@ public class SyntheticModelTests(ITestOutputHelper output)
 }
 
 /// <summary>The synthetic models on the GPU against the CPU, teacher-forced on one prompt.</summary>
-public abstract class SyntheticModelDeviceChecks(DeviceFixture fixture, ITestOutputHelper output)
+public abstract class SyntheticModelChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     private static readonly int[] Prompt = [10, 200, 33, 77, 5, 150, 90, 250, 1, 64, 128, 17, 3, 99, 180, 42];
 
@@ -111,13 +111,13 @@ public abstract class SyntheticModelDeviceChecks(DeviceFixture fixture, ITestOut
     }
 }
 
-/// <summary><see cref="SyntheticModelDeviceChecks"/> on the hardware GPU.</summary>
+/// <summary><see cref="SyntheticModelChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class SyntheticModelGpuTests(GpuFixture fixture, ITestOutputHelper output) : SyntheticModelDeviceChecks(fixture, output);
+public class SyntheticModelGpuTests(GpuFixture fixture, ITestOutputHelper output) : SyntheticModelChecks(fixture, output);
 
-/// <summary><see cref="SyntheticModelDeviceChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+/// <summary><see cref="SyntheticModelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
 [Collection("warp")]
 [Trait("Category", "Warp")]
 [Trait("Category", "Slow")]
-public class SyntheticModelWarpTests(WarpFixture fixture, ITestOutputHelper output) : SyntheticModelDeviceChecks(fixture, output);
+public class SyntheticModelWarpTests(WarpFixture fixture, ITestOutputHelper output) : SyntheticModelChecks(fixture, output);

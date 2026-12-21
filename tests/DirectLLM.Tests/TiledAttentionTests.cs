@@ -198,7 +198,7 @@ public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHel
 /// <summary><see cref="TiledAttentionChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class TiledAttentionTests(GpuFixture fixture, ITestOutputHelper output) : TiledAttentionChecks(fixture, output);
+public class TiledAttentionGpuTests(GpuFixture fixture, ITestOutputHelper output) : TiledAttentionChecks(fixture, output);
 
 /// <summary><see cref="TiledAttentionChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
 [Collection("warp")]

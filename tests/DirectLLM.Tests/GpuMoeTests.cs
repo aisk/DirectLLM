@@ -13,7 +13,7 @@ namespace DirectLLM.Tests;
 /// (grouped GEMM) batches. As in GpuBlockTests, the CPU quantizes activations (Q8_K) and the GPU does not, so the blocks
 /// agree to about 2e-2 on these random weights; wiring mistakes give O(1) errors. Compared is the block's update of the
 /// hidden state (the residual would hide errors).</summary>
-public abstract class GpuMoeChecks(DeviceFixture fixture, ITestOutputHelper output)
+public abstract class MoeChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     [SkippableTheory]
     [InlineData(ExpertMode.Resident, ExpertMissPolicy.Upload, 0)]
@@ -242,16 +242,16 @@ public abstract class GpuMoeChecks(DeviceFixture fixture, ITestOutputHelper outp
     }
 }
 
-/// <summary><see cref="GpuMoeChecks"/> on the hardware GPU.</summary>
+/// <summary><see cref="MoeChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class GpuMoeTests(GpuFixture fixture, ITestOutputHelper output) : GpuMoeChecks(fixture, output);
+public class MoeGpuTests(GpuFixture fixture, ITestOutputHelper output) : MoeChecks(fixture, output);
 
-/// <summary><see cref="GpuMoeChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+/// <summary><see cref="MoeChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
 [Collection("warp")]
 [Trait("Category", "Warp")]
 [Trait("Category", "Slow")]
-public class GpuMoeWarpTests(WarpFixture fixture, ITestOutputHelper output) : GpuMoeChecks(fixture, output);
+public class MoeWarpTests(WarpFixture fixture, ITestOutputHelper output) : MoeChecks(fixture, output);
 
 /// <summary>Teacher-forced parity of Qwen3-30B-A3B on the GPU against llama.cpp: the default plan (slot cache on a
 /// 16 GB card), a small cache (most experts miss: uploads in prefill plus CPU fallback when the slots run out), and

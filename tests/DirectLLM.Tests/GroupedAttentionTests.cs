@@ -90,7 +90,7 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
 /// <summary><see cref="GroupedAttentionChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class GroupedAttentionTests(GpuFixture gpu, ITestOutputHelper output) : GroupedAttentionChecks(gpu, output);
+public class GroupedAttentionGpuTests(GpuFixture gpu, ITestOutputHelper output) : GroupedAttentionChecks(gpu, output);
 
 /// <summary><see cref="GroupedAttentionChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
 [Collection("warp")]

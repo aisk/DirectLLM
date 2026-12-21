@@ -11,7 +11,7 @@ namespace DirectLLM.Tests;
 /// on a synthetic model that runs the selector's kernels (the grouped-attention shape, tiled for attn-tile-shape,
 /// every quant type, or Qwen3.5's DeltaNet). Run on the hardware GPU (the RX 6800: the driver's wave
 /// choice, pinned 32 and pinned 64 are the wave-reduction candidates) and on WARP (4 lanes, UMA: only tree).</summary>
-public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHelper output)
+public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     public static TheoryData<string, string> Candidates()
     {
@@ -142,13 +142,13 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
     }
 }
 
-/// <summary><see cref="KernelSelectorChecks"/> on the hardware GPU.</summary>
+/// <summary><see cref="KernelSelectorParityChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class KernelSelectorParityTests(GpuFixture gpu, ITestOutputHelper output) : KernelSelectorChecks(gpu, output);
+public class KernelSelectorParityGpuTests(GpuFixture gpu, ITestOutputHelper output) : KernelSelectorParityChecks(gpu, output);
 
-/// <summary><see cref="KernelSelectorChecks"/> on WARP (<see cref="WarpGate"/>).</summary>
+/// <summary><see cref="KernelSelectorParityChecks"/> on WARP (<see cref="WarpGate"/>).</summary>
 [Collection("warp")]
 [Trait("Category", "Warp")]
 [Trait("Category", "Slow")]
-public class KernelSelectorParityWarpTests(WarpFixture gpu, ITestOutputHelper output) : KernelSelectorChecks(gpu, output);
+public class KernelSelectorParityWarpTests(WarpFixture gpu, ITestOutputHelper output) : KernelSelectorParityChecks(gpu, output);
