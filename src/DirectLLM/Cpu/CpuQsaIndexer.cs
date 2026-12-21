@@ -165,15 +165,20 @@ internal sealed unsafe class CpuQsaIndexer
         int cap = kv.Capacity;
         int maxPools = cap / ratio + 1;
         int threads = pool.Threads;
-        float* work = _b.Scratch("qsa.sel", (long)threads * (maxPools + maxSel + cap + 8));
+        // Per worker: the pool scores, the selection, the scores of a kv head's query heads (also KthLargest's
+        // copy of the pool scores) and one K or V row in fp32.
+        long scFloats = Math.Max(maxPools, (long)group * maxSel);
+        long perWorker = maxPools + maxSel + scFloats + hd + 16;
+        float* work = _b.Scratch("qsa.sel", threads * perWorker);
 
         pool.ForDynamic(n, 1, (t, worker) =>
         {
             int pos = pos0 + t;
-            float* w = work + (long)worker * (maxPools + maxSel + cap + 8);
+            float* w = work + worker * perWorker;
             float* poolScore = w;
             int* sel = (int*)(w + maxPools);
             float* sc = w + maxPools + maxSel;
+            float* row = (float*)(((nint)(sc + scFloats) + 31) & ~(nint)31);
             int nVis = (pos + 1) / ratio, nTail = (pos + 1) % ratio;
             int count = 0;
             if (nVis <= top)
@@ -228,55 +233,119 @@ internal sealed unsafe class CpuQsaIndexer
                 sel[count++] = pos - m;
             }
 
-            for (int h = 0; h < nHead; h++)
+            float* qt = q + (long)t * qDim;
+            if (roundQ)
             {
-                float* qh = q + (long)t * qDim + h * hd;
-                if (roundQ)
+                for (int d = 0; d < qDim; d++)
                 {
-                    for (int d = 0; d < hd; d++)
+                    qt[d] = (float)(Half)qt[d];
+                }
+            }
+            // A kv head at a time: each selected K and V row is read (and widened) once for the group's query heads,
+            // not once per head. Every head's dot products and accumulation run in the same order as one head at a
+            // time would, so the result is the same bit for bit.
+            for (int g = 0; g < nKv; g++)
+            {
+                ushort* kb = kv.K + g * hd;
+                ushort* vb = kv.V + g * hd;
+                float* qg = qt + g * group * hd;
+                for (int i = 0; i < count; i++)
+                {
+                    Widen(kb + (long)sel[i] * kvDim, row, hd);
+                    for (int j = 0; j < group; j++)
                     {
-                        qh[d] = (float)(Half)qh[d];
+                        sc[j * count + i] = DotF32(row, qg + j * hd, hd) * attScale;
                     }
                 }
-                ushort* kb = kv.K + (h / group) * hd;
-                ushort* vb = kv.V + (h / group) * hd;
-                for (int i = 0; i < count; i++)
+                for (int j = 0; j < group; j++)
                 {
-                    sc[i] = DotF16(kb + (long)sel[i] * kvDim, qh, hd) * attScale;
+                    CpuOps.Softmax(sc + j * count, count);
                 }
-                CpuOps.Softmax(sc, count);
-                float* oh = att + (long)t * qDim + h * hd;
-                new Span<float>(oh, hd).Clear();
+                float* og = att + (long)t * qDim + g * group * hd;
+                new Span<float>(og, group * hd).Clear();
                 for (int i = 0; i < count; i++)
                 {
-                    ushort* vr = vb + (long)sel[i] * kvDim;
-                    var s = Vector256.Create(sc[i]);
-                    for (int d = 0; d < hd; d += 8)
+                    Widen(vb + (long)sel[i] * kvDim, row, hd);
+                    for (int j = 0; j < group; j++)
                     {
-                        Fma.MultiplyAdd(Fp16.Load8(vr + d), s, Vector256.Load(oh + d)).Store(oh + d);
+                        var s = Vector256.Create(sc[j * count + i]);
+                        float* oh = og + j * hd;
+                        for (int d = 0; d < hd; d += 8)
+                        {
+                            Fma.MultiplyAdd(Vector256.Load(row + d), s, Vector256.Load(oh + d)).Store(oh + d);
+                        }
                     }
                 }
             }
         });
     }
 
-    /// <summary>The k-th largest of <paramref name="x"/>[0, n) (k &lt;= n), using <paramref name="tmp"/> [n].</summary>
-    private static float KthLargest(float* x, int n, int k, float* tmp)
+    /// <summary>An fp16 row of <paramref name="hd"/> values (a multiple of 8) widened into
+    /// <paramref name="row"/>.</summary>
+    private static void Widen(ushort* src, float* row, int hd)
     {
-        new ReadOnlySpan<float>(x, n).CopyTo(new Span<float>(tmp, n));
-        Span<float> s = new(tmp, n);
-        s.Sort();
-        return s[n - k];
+        for (int d = 0; d < hd; d += 8)
+        {
+            Fp16.Load8(src + d).Store(row + d);
+        }
     }
 
-    private static float DotF16(ushort* k, float* q, int hd)
+    /// <summary>q . k over a widened K row, in two accumulators (the fp16 kernel's order).</summary>
+    private static float DotF32(float* k, float* q, int hd)
     {
         Vector256<float> acc0 = default, acc1 = default;
         for (int d = 0; d < hd; d += 16)
         {
-            acc0 = Fma.MultiplyAdd(Fp16.Load8(k + d), Vector256.Load(q + d), acc0);
-            acc1 = Fma.MultiplyAdd(Fp16.Load8(k + d + 8), Vector256.Load(q + d + 8), acc1);
+            acc0 = Fma.MultiplyAdd(Vector256.Load(k + d), Vector256.Load(q + d), acc0);
+            acc1 = Fma.MultiplyAdd(Vector256.Load(k + d + 8), Vector256.Load(q + d + 8), acc1);
         }
         return VecDot.HSum(acc0 + acc1);
+    }
+
+    /// <summary>The k-th largest of <paramref name="x"/>[0, n) (k &lt;= n), using <paramref name="tmp"/> [n]: a
+    /// quickselect, linear in n, which gives the value a sort would (the scores are sums of relus, never NaN).</summary>
+    internal static float KthLargest(float* x, int n, int k, float* tmp)
+    {
+        new ReadOnlySpan<float>(x, n).CopyTo(new Span<float>(tmp, n));
+        int target = n - k, lo = 0, hi = n - 1;
+        while (lo < hi)
+        {
+            // Median of three as the pivot, then a Hoare partition of [lo, hi].
+            int mid = lo + (hi - lo) / 2;
+            float a = tmp[lo], b = tmp[mid], c = tmp[hi];
+            float pivot = a < b ? (b < c ? b : a < c ? c : a) : (a < c ? a : b < c ? c : b);
+            int i = lo, j = hi;
+            while (i <= j)
+            {
+                while (tmp[i] < pivot)
+                {
+                    i++;
+                }
+                while (tmp[j] > pivot)
+                {
+                    j--;
+                }
+                if (i <= j)
+                {
+                    (tmp[i], tmp[j]) = (tmp[j], tmp[i]);
+                    i++;
+                    j--;
+                }
+            }
+            // [lo, j] <= pivot <= [i, hi], and (j, i) == pivot.
+            if (target <= j)
+            {
+                hi = j;
+            }
+            else if (target >= i)
+            {
+                lo = i;
+            }
+            else
+            {
+                return tmp[target];
+            }
+        }
+        return tmp[target];
     }
 }

@@ -25,6 +25,15 @@ internal interface ICpuAttentionBody : ICpuBody
     IKvLayer CreateKvLayer(int capacity);
 }
 
+/// <summary>An attention body that can store a batch's KV without computing its output
+/// (<see cref="IKvFillBlock"/>).</summary>
+internal unsafe interface ICpuKvFillBody : ICpuAttentionBody
+{
+    /// <summary>The KV that <see cref="ICpuBody.Forward"/> of <paramref name="input"/> would store, and nothing
+    /// else.</summary>
+    void FillKv(float* input, int n, in BlockContext ctx);
+}
+
 internal static unsafe class CpuBodyOutput
 {
     /// <summary>Where a body computes its result: <paramref name="output"/> itself, or a scratch buffer of

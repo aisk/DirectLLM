@@ -562,6 +562,49 @@ public unsafe class QuantTests
         }
     }
 
+    /// <summary>The MTP head's eh_proj kernel: four rows sharing their first half give X4's sums over the four
+    /// concatenated rows, bit for bit.</summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SharedPrefixDotMatchesX4BitForBit(bool q4)
+    {
+        GgmlType type = q4 ? GgmlType.Q4_0 : GgmlType.Q8_0;
+        Skip.IfNot(VecDotX4.SupportsSharedPrefix(type), "no AVX2");
+        const int half = 1024, n = 2 * half;
+        var rnd = new Random(5);
+        byte[] w = RandomBlocks(type, n, rnd);
+        long hrb = ActivationQuant.RowBytes(GgmlType.Q8_0, half), arb = ActivationQuant.RowBytes(GgmlType.Q8_0, n);
+        float[] e = Enumerable.Range(0, half).Select(_ => (float)(rnd.NextDouble() * 2 - 1)).ToArray();
+        float[] h = Enumerable.Range(0, 4 * half).Select(_ => (float)(rnd.NextDouble() * 4 - 2)).ToArray();
+        var cat = new float[4 * n];
+        for (int s = 0; s < 4; s++)
+        {
+            e.CopyTo(cat, s * n);
+            Array.Copy(h, s * half, cat, s * n + half, half);
+        }
+        var eq = new byte[hrb];
+        var hq = new byte[4 * hrb];
+        var catq = new byte[4 * arb];
+        fixed (float* pe = e, ph = h, pc = cat)
+        fixed (byte* peq = eq, phq = hq, pcq = catq, pw = w)
+        {
+            ActivationQuant.QuantizeRow(GgmlType.Q8_0, pe, peq, half);
+            for (int s = 0; s < 4; s++)
+            {
+                ActivationQuant.QuantizeRow(GgmlType.Q8_0, ph + s * half, phq + s * hrb, half);
+                ActivationQuant.QuantizeRow(GgmlType.Q8_0, pc + s * n, pcq + s * arb, n);
+            }
+            float* expected = stackalloc float[4], actual = stackalloc float[4];
+            VecDotX4.Dot(type, pw, pcq, arb, n, expected);
+            VecDotX4.DotSharedPrefix(type, pw, peq, half, phq, hrb, n, actual);
+            for (int s = 0; s < 4; s++)
+            {
+                Assert.Equal(BitConverter.SingleToInt32Bits(expected[s]), BitConverter.SingleToInt32Bits(actual[s]));
+            }
+        }
+    }
+
     [Fact]
     public void Q8_KQuantizationMatchesReference()
     {

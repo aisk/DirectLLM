@@ -217,6 +217,9 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
         d.Copy(_store.Slice((ulong)to * Row, Row), _eDev.Slice(0, Row));
     }
 
+    public void Fill(ReadOnlySpan<int> tokens, ReadOnlySpan<int> slots, KvCache kv, CancellationToken ct = default) =>
+        Run(tokens, slots, kv, decode: false, ct);
+
     public void Run(ReadOnlySpan<int> tokens, ReadOnlySpan<int> slots, KvCache kv, bool decode,
         CancellationToken ct = default)
     {

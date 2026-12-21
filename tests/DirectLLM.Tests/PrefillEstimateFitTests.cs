@@ -138,15 +138,15 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         new("bench q30", Q30, 16600, 512, 0, Grouped, 2432, 0, 486, 289),
         new("bench q35", Q35, 16600, 512, 0, Grouped, 3209, 0, 486, 225),
         new("bench q4", Q4, 16600, 512, 0, Grouped, 1713, 0, 497, 246),
-        // One 127K segment of Qwen4-35B-A3B, without and with the MTP head (on the CPU on the shared card); slots: the
-        // mean over the run (the KV took three pages of the cache as it grew, the governor dropped one).
+        // One 127K segment of Qwen4-35B-A3B; slots: the mean over the run (the KV took
+        // three pages of the cache as it grew, the governor dropped one).
         new("p1 q4 127K", Q4, 130128, 512, 0, Grouped, 1650, 0, 130048, 381),
         new("p1 q4 127K", Q4, 130128, 2048, 0, Grouped, 1490, 0, 130048, 711),
-        new("p1 q4 127K mtp", Q4, 130128, 512, 0, Grouped, 1650, 0, 130048, 231, CpuMtp: true),
-        new("p1 q4 127K mtp", Q4, 130128, 1024, 0, Grouped, 1560, 0, 130048, 275, CpuMtp: true),
-        // The MTP head on the CPU (debug key mtp-device=cpu) on a clean card, today's defaults (2026-12-21).
-        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 0, 16384, 432, CpuMtp: true, CopyQueue: true),
-        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 16384, 49088, 407, CpuMtp: true, CopyQueue: true),
+        // The MTP head on the CPU (debug key mtp-device=cpu), filling only its KV, on a clean card, today's defaults
+        // (2026-12-22; the median of 5 runs at 16K and 64K).
+        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 0, 16384, 971, CpuMtp: true, CopyQueue: true),
+        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 16384, 49088, 1030, CpuMtp: true, CopyQueue: true),
+        new("mtp q4 cpu head 127K", Q4, 130128, 1024, 4096, Tiled, 3255, 0, 130048, 874, CpuMtp: true, CopyQueue: true),
         // The clean-card baseline of today's defaults (2026-12-22): segments 0-2K, 2K-8K, 8K-16K, 16K-32K, 32K-64K (each
         // after 64 decoded tokens); the Qwen3 models' context stops at 32K (trained for 40960).
         new("d22 q8", Q8, 33128, 512, 0, Tiled, 0, 0, 2048, 1086, CopyQueue: true),

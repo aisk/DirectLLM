@@ -46,6 +46,12 @@ internal interface IMtpHead : IDisposable
     /// <paramref name="decode"/>: a draft step (a few rows).</summary>
     void Run(ReadOnlySpan<int> tokens, ReadOnlySpan<int> slots, KvCache kv, bool decode, CancellationToken ct = default);
 
+    /// <summary><see cref="Run"/> for rows only later rows read (a prompt's, the catch-up of plain decode steps): the
+    /// same KV, but the rows' outputs are not kept, so <see cref="Feature"/> and <see cref="Draft"/> have no rows to
+    /// read until the next Run. The CPU head computes only the KV (its layer's attention output and FFN, most of its
+    /// cost, feed nothing but a draft from that row); the GPU head runs the whole layer.</summary>
+    void Fill(ReadOnlySpan<int> tokens, ReadOnlySpan<int> slots, KvCache kv, CancellationToken ct = default);
+
     /// <summary>The output feature of row <paramref name="row"/> of the last <see cref="Run"/> into slot
     /// <paramref name="slot"/>: the input of a chained step at the next position.</summary>
     void Feature(int row, int slot);

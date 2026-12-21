@@ -42,13 +42,28 @@ internal unsafe class CpuHyperConnectionBlock : IBlockExecutor
             st.OpenBatch(n);
             _ple.Apply(r, n, ctx.Tokens.Span, ctx.History, st);
         }
-        float* mixed = _b.Scratch("hc.mixed", (long)n * nEmbd);
-        float* inject = _b.Scratch("hc.inject", (long)n * hc);
+        float* inject = InjectScratch(n);
+        float* mixed = Mixed(hidden, inject);
         float* y = _b.Scratch("hc.y", (long)n * nEmbd);
-        _mix.Mix(r, n, mixed, inject);
         Body.Forward(mixed, n, y, accumulate: false, residual: r, ctx);
         CpuHcMixer.Combine(_b.Pool, r, y, inject, n, hc, nEmbd);
     }
+
+    /// <summary>Whether the layer adds the n-gram embedding (which changes the residual and the layer's
+    /// state).</summary>
+    protected bool HasPle => _ple is not null;
+
+    /// <summary>The body's input: the residual's streams mixed (scratch), and the write weights into
+    /// <paramref name="inject"/>.</summary>
+    protected float* Mixed(HiddenState hidden, float* inject)
+    {
+        float* mixed = _b.Scratch("hc.mixed", (long)hidden.NTokens * _b.Config.EmbeddingLength);
+        _mix.Mix(hidden.Pointer, hidden.NTokens, mixed, inject);
+        return mixed;
+    }
+
+    /// <summary>Scratch for <see cref="Mixed"/>'s write weights.</summary>
+    protected float* InjectScratch(int n) => _b.Scratch("hc.inject", (long)n * _b.Config.Qwen4!.HcCount);
 
     public void Dispose() => Body.Dispose();
 }
@@ -58,7 +73,19 @@ internal unsafe class CpuHyperConnectionBlock : IBlockExecutor
 internal sealed class CpuHyperConnectionAttention(CpuBackend backend, GgufFile f, int layer, ICpuAttentionBody body,
     CpuPle? ple = null)
     : CpuHyperConnectionBlock(backend, f, layer, BlockKind.Attention, $"blk.{layer}.hc_attn_", body, ple),
-        IAttentionBlock
+        IKvFillBlock
 {
     public IKvLayer CreateKvLayer(int capacity) => ((ICpuAttentionBody)Body).CreateKvLayer(capacity);
+
+    public bool CanFillKv => Body is ICpuKvFillBody && !HasPle;
+
+    public unsafe void FillKv(HiddenState hidden, in BlockContext ctx)
+    {
+        if (!CanFillKv)
+        {
+            throw new NotSupportedException($"layer {Layer}: no KV-only pass");
+        }
+        float* mixed = Mixed(hidden, InjectScratch(hidden.NTokens));
+        ((ICpuKvFillBody)Body).FillKv(mixed, hidden.NTokens, ctx);
+    }
 }

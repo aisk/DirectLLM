@@ -12,7 +12,7 @@ namespace DirectLLM.Cpu;
 /// <see cref="CpuHyperConnectionAttention"/> with QSA as its key selector (<see cref="CpuQsaIndexer"/>): the same
 /// projections and gate, the indexer's keys stored next to K/V, and past the dense range each token attends only to the
 /// cells it selected.</summary>
-internal sealed unsafe class CpuGatedAttention : ICpuAttentionBody
+internal sealed unsafe class CpuGatedAttention : ICpuKvFillBody
 {
     private readonly CpuBackend _b;
     private readonly WeightRef _wq, _wk, _wv, _wo;
@@ -140,6 +140,41 @@ internal sealed unsafe class CpuGatedAttention : ICpuAttentionBody
         _b.MatMul.Run(_wo, att, n, o);
         CpuBodyOutput.Finish(_b, output, o, n);
         CpuProfiler.Stop("attn.out", t0);
+    }
+
+    /// <summary>Forward's K/V (and indexer keys) of the batch, without the queries, the attention or the output.</summary>
+    public void FillKv(float* input, int n, in BlockContext ctx)
+    {
+        ModelConfig c = _b.Config;
+        CpuKvLayer kv = KvOf(ctx);
+        int pos0 = ctx.Pos0;
+        int hd = c.HeadDim, nKv = c.HeadCountKv, kvDim = c.KvDim, ropeDims = c.RopeDims;
+        float eps = c.RmsEps;
+        if (pos0 + n > kv.Capacity)
+        {
+            throw new InvalidOperationException($"Context overflow: {pos0 + n} > {kv.Capacity}");
+        }
+        float* k = _b.Scratch("k", (long)n * kvDim);
+        float* v = _b.Scratch("v", (long)n * kvDim);
+        float* rope = _b.RopeTable(ctx, n);
+        long t0 = CpuProfiler.Start();
+        _projections[0] = (_wk, (IntPtr)k);
+        _projections[1] = (_wv, (IntPtr)v);
+        int count = 2 + (_qsa?.AddProjections(_projections.AsSpan(2), n, sparse: false) ?? 0);
+        CpuBlockUtil.MatMulShared(_b.MatMul, input, n, _projections.AsSpan(0, count));
+        float* kNorm = _kNorm;
+        _b.Pool.For(n * nKv, (s, e) =>
+        {
+            for (int i = s; i < e; i++)
+            {
+                float* head = k + (long)i * hd; // token i / nKv, kv head i % nKv
+                CpuOps.RmsNorm(head, kNorm, head, hd, eps);
+                CpuOps.RopeNeox(head, rope + (long)(i / nKv) * ropeDims, ropeDims);
+            }
+        });
+        CpuAttention.Store(kv, k, v, n, pos0);
+        _qsa?.Store((CpuQsaKvLayer)ctx.Kv[Layer], n, pos0, ctx.Kv);
+        CpuProfiler.Stop("attn.kv-fill", t0);
     }
 
     public void Dispose()

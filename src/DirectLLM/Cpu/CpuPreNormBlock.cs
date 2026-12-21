@@ -41,16 +41,24 @@ internal unsafe class CpuPreNormBlock : IBlockExecutor
 
     public void Run(HiddenState hidden, in BlockContext ctx)
     {
-        ModelConfig c = _b.Config;
-        int n = hidden.NTokens, nEmbd = c.EmbeddingLength;
-        float* x = hidden.Pointer;
-        float* norm = _b.Scratch("norm", (long)n * nEmbd);
+        int n = hidden.NTokens;
         if (n == 1 && _prefetch is { } step)
         {
             _b.PrefetchNext(Layer, step);
         }
-        CpuBlockUtil.NormRows(_b.Pool, x, _norm, norm, n, nEmbd, c.RmsEps);
+        float* norm = Normed(hidden);
+        float* x = hidden.Pointer;
         Body.Forward(norm, n, x, accumulate: true, residual: x, ctx);
+    }
+
+    /// <summary>The body's input: the hidden state's rows normed (scratch).</summary>
+    protected float* Normed(HiddenState hidden)
+    {
+        ModelConfig c = _b.Config;
+        int n = hidden.NTokens, nEmbd = c.EmbeddingLength;
+        float* norm = _b.Scratch("norm", (long)n * nEmbd);
+        CpuBlockUtil.NormRows(_b.Pool, hidden.Pointer, _norm, norm, n, nEmbd, c.RmsEps);
+        return norm;
     }
 
     public void Dispose() => Body.Dispose();
@@ -59,7 +67,16 @@ internal unsafe class CpuPreNormBlock : IBlockExecutor
 /// <summary>A pre-norm token mixer (Qwen3.5's gated attention and Gated DeltaNet): the layer's attn_norm, then the
 /// body, which also creates the layer's session state.</summary>
 internal sealed class CpuPreNormAttention(CpuBackend backend, GgufFile f, int layer, ICpuAttentionBody body)
-    : CpuPreNormBlock(backend, f, layer, BlockKind.Attention, $"blk.{layer}.attn_norm.weight", body), IAttentionBlock
+    : CpuPreNormBlock(backend, f, layer, BlockKind.Attention, $"blk.{layer}.attn_norm.weight", body), IKvFillBlock
 {
     public IKvLayer CreateKvLayer(int capacity) => ((ICpuAttentionBody)Body).CreateKvLayer(capacity);
+
+    public bool CanFillKv => Body is ICpuKvFillBody;
+
+    public unsafe void FillKv(HiddenState hidden, in BlockContext ctx)
+    {
+        int n = hidden.NTokens;
+        float* norm = Normed(hidden);
+        ((ICpuKvFillBody)Body).FillKv(norm, n, ctx);
+    }
 }

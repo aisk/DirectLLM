@@ -99,6 +99,64 @@ internal static unsafe class VecDotX4
         output[3] = VecDot.HSum(acc3);
     }
 
+    /// <summary>Whether <see cref="DotSharedPrefix"/> takes <paramref name="type"/>.</summary>
+    public static bool SupportsSharedPrefix(GgmlType type) => VecDot.UseAvx2 && type is GgmlType.Q8_0 or GgmlType.Q4_0;
+
+    /// <summary><see cref="Dot"/> of four activation rows whose first <paramref name="nShared"/> values (a multiple of
+    /// 32) are the same row <paramref name="shared"/>, the rest at <paramref name="a"/> + k * stride: the shared blocks
+    /// are summed once and the four sums continue from there, which is the same arithmetic, so the same result bit for
+    /// bit, as <see cref="Dot"/> over the four concatenated rows.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void DotSharedPrefix(GgmlType type, byte* w, byte* shared, int nShared, byte* a, long stride, int n,
+        float* output)
+    {
+        int nbShared = nShared / 32, nb = (n - nShared) / 32;
+        Vector256<float> acc = default;
+        byte* y0 = a, y1 = a + stride, y2 = a + 2 * stride, y3 = a + 3 * stride;
+        if (type == GgmlType.Q4_0)
+        {
+            Vector256<sbyte> off = Vector256.Create((sbyte)8);
+            for (int ib = 0; ib < nbShared; ib++, w += 18, shared += 34)
+            {
+                Vector256<sbyte> qx = VecDot.Nibbles32(w + 2).AsSByte() - off;
+                Vector256<byte> ax = Avx2.Sign(qx, qx).AsByte();
+                acc = Fma.MultiplyAdd(Vector256.Create(H(w) * H(shared)), SignedDot(ax, qx, (sbyte*)(shared + 2)), acc);
+            }
+            Vector256<float> acc0 = acc, acc1 = acc, acc2 = acc, acc3 = acc;
+            for (int ib = 0; ib < nb; ib++, w += 18, y0 += 34, y1 += 34, y2 += 34, y3 += 34)
+            {
+                Vector256<sbyte> qx = VecDot.Nibbles32(w + 2).AsSByte() - off;
+                Signed32(qx, H(w), y0, y1, y2, y3, ref acc0, ref acc1, ref acc2, ref acc3);
+            }
+            output[0] = VecDot.HSum(acc0);
+            output[1] = VecDot.HSum(acc1);
+            output[2] = VecDot.HSum(acc2);
+            output[3] = VecDot.HSum(acc3);
+        }
+        else if (type == GgmlType.Q8_0)
+        {
+            for (int ib = 0; ib < nbShared; ib++, w += 34, shared += 34)
+            {
+                Vector256<sbyte> qx = Vector256.Load((sbyte*)(w + 2));
+                Vector256<byte> ax = Avx2.Sign(qx, qx).AsByte();
+                acc = Fma.MultiplyAdd(Vector256.Create(H(w) * H(shared)), SignedDot(ax, qx, (sbyte*)(shared + 2)), acc);
+            }
+            Vector256<float> acc0 = acc, acc1 = acc, acc2 = acc, acc3 = acc;
+            for (int ib = 0; ib < nb; ib++, w += 34, y0 += 34, y1 += 34, y2 += 34, y3 += 34)
+            {
+                Signed32(Vector256.Load((sbyte*)(w + 2)), H(w), y0, y1, y2, y3, ref acc0, ref acc1, ref acc2, ref acc3);
+            }
+            output[0] = VecDot.HSum(acc0);
+            output[1] = VecDot.HSum(acc1);
+            output[2] = VecDot.HSum(acc2);
+            output[3] = VecDot.HSum(acc3);
+        }
+        else
+        {
+            throw new NotSupportedException(type.ToString());
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Q5_0(byte* x, byte* y, long stride, int nb, float* output)
     {

@@ -234,7 +234,7 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         {
             int m = _kv.Length;
             int rows = Math.Min(max, upTo - m);
-            _head.Run(history.Slice(m, rows), SlotsOf(m, rows), _kv, decode: false);
+            _head.Fill(history.Slice(m, rows), SlotsOf(m, rows), _kv);
         }
         // Keep the features from upTo - 1 (the next row's) on, if known.
         int keep = upTo - 1 - _first;

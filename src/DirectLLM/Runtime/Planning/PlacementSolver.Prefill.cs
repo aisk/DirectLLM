@@ -65,8 +65,8 @@ internal static partial class PlacementSolver
     /// Each CPU layer is streamed through the GPU or computed on the CPU as the stream model decides (reading its
     /// weights and the experts its tokens pick at the CPU's bandwidth). A wanted MTP draft head adds its layer (the weights of
     /// the last full-attention layer, attending to the keys its own kind selects: Qwen4's MTP layer is a QSA layer), on
-    /// the GPU in groups of <see cref="GpuMtpHead.MaxRowsCap"/> rows, each reading its routes back, or on the
-    /// CPU.</summary>
+    /// the GPU in groups of <see cref="GpuMtpHead.MaxRowsCap"/> rows, each reading its routes back, or on the CPU,
+    /// where it computes only the KV of the prompt's rows (<see cref="MtpFillFlops"/>) while the GPU waits.</summary>
     internal static PrefillEstimator PrefillOf(ModelInventory inv, PlacementPlan p, PlanOptions o, PrefillConstants k)
     {
         ModelConfig c = inv.Config;
@@ -108,7 +108,7 @@ internal static partial class PlacementSolver
         });
         int lastAttention = Enumerable.Range(0, layers).LastOrDefault(i => c.Linear?.RecurrentLayers[i] != true);
         // The MTP layer runs over every prompt token (it fills its own KV): on the GPU when the plan placed it there,
-        // else on the CPU.
+        // else on the CPU (the KV only).
         bool mtp = o.Mtp && c.NextnLayers > 0;
         bool mtpGpu = mtp && p.MtpOnGpu;
         double Efficiency(double rows) => rows / (rows + k.GemmHalfRows);
@@ -165,29 +165,28 @@ internal static partial class PlacementSolver
 
         // A CPU layer's attention: dense at the CPU's prefill rate, a QSA layer past its dense window (its selected keys
         // and the indexer's scores) at the share of it the CPU's sparse kernel reaches.
-        double CpuAttentionSeconds(int i, int n, int p0, bool mtpLayer)
+        double CpuAttentionSeconds(int i, int n, int p0)
         {
-            int layer = mtpLayer ? layers : i;
-            double mid = p0 + (n + 1) / 2.0, flops = n * qFlopsPerKey * AttendedKeys(c, layer, mid);
-            if (c.Qwen4 is not { } q || !q.IsQsa(layer) || mid <= q.SparseFrom)
+            double mid = p0 + (n + 1) / 2.0, flops = n * qFlopsPerKey * AttendedKeys(c, i, mid);
+            if (c.Qwen4 is not { } q || !q.IsQsa(i) || mid <= q.SparseFrom)
             {
                 return flops / cpuFlops;
             }
-            flops += n * 2.0 * q.IndexerHeads * q.IndexerDim * mid / q.CompressRatios[layer];
+            flops += n * 2.0 * q.IndexerHeads * q.IndexerDim * mid / q.CompressRatios[i];
             return flops / (cpuFlops * k.CpuSparseShare);
         }
 
         // One CPU layer for a batch: streamed through the GPU or computed from RAM.
-        PrefillTerms CpuLayer(int i, int n, int p0, bool mtpLayer = false)
+        PrefillTerms CpuLayer(int i, int n, int p0)
         {
             (double dense, double expert) = LayerParams(inv, i);
-            if (!mtpLayer && stream is { } s && inv.StreamBytes(i) > 0 && s.Streams(n, p0))
+            if (stream is { } s && inv.StreamBytes(i) > 0 && s.Streams(n, p0))
             {
                 return new PrefillTerms(0, 0, 0, s.StreamSeconds(n, p0));
             }
             double bytes = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] + Touched(n) * inv.ExpertBytes[i];
             double flops = n * 2 * (dense + used * expert);
-            return new PrefillTerms(0, 0, 0, bytes / m.CpuBandwidth + flops / cpuFlops + CpuAttentionSeconds(i, n, p0, mtpLayer));
+            return new PrefillTerms(0, 0, 0, bytes / m.CpuBandwidth + flops / cpuFlops + CpuAttentionSeconds(i, n, p0));
         }
 
         PrefillTerms Terms(int tokens, int position, bool cold)
@@ -236,7 +235,7 @@ internal static partial class PlacementSolver
                     }
                     if (mtp && !mtpGpu)
                     {
-                        t += CpuLayer(lastAttention, n, b, mtpLayer: true);
+                        t += new PrefillTerms(0, 0, 0, n * MtpFillFlops(c) / (cpuFlops * k.CpuMtpFillShare));
                     }
                     for (int r = 0; mtpGpu && r < n; r += GpuMtpHead.MaxRowsCap)
                     {
@@ -250,6 +249,30 @@ internal static partial class PlacementSolver
             return t;
         }
         return new PrefillEstimator(Terms);
+    }
+
+    /// <summary>FLOPs per prompt token of the MTP layer on the CPU, which fills only its KV over a prompt
+    /// (<see cref="Model.IMtpHead.Fill"/>): the input projection eh_proj (Qwen4's four streams share the embedding half,
+    /// computed once), Qwen4's hyper-connection mixer in front of the attention, and the K, V and indexer key
+    /// projections.</summary>
+    internal static double MtpFillFlops(ModelConfig c)
+    {
+        double nEmbd = c.EmbeddingLength;
+        double macs;
+        if (c.Qwen4 is { } q)
+        {
+            double hcDim = (double)q.HcCount * nEmbd;
+            macs = (q.HcCount + 1) * nEmbd * nEmbd + hcDim * (2.0 * q.HcLowRank + q.HcCount);
+            if (q.IsQsa(c.LayerCount))
+            {
+                macs += nEmbd * q.IndexerDim;
+            }
+        }
+        else
+        {
+            macs = 2 * nEmbd * nEmbd;
+        }
+        return 2 * (macs + 2 * nEmbd * c.KvDim);
     }
 }
 
@@ -323,9 +346,15 @@ internal sealed record PrefillConstants
     public required double IndexerShare { get; init; }
 
     /// <summary>Share of the CPU's prefill rate its sparse attention reaches on Qwen4's QSA layers (the selected keys
-    /// are gathered per token and head): the MTP head on the CPU, 0.9-1.07 ms a token at 16K-64K (Ryzen 7 5700X),
-    /// and its 127K runs.</summary>
+    /// are gathered per token and kv head): fitted to the MTP head's whole attention on the CPU before it filled only
+    /// its KV in prefill (0.9-1.07 ms a token at 16K-64K, Ryzen 7 5700X, and its 127K runs), then doubled when the
+    /// kernel came to read each selected row once per kv head instead of once per head (its share of that time, 0-16K:
+    /// 10.2 s before, 4.9 s after).</summary>
     public required double CpuSparseShare { get; init; }
+
+    /// <summary>Share of the CPU's prefill rate the MTP head's KV fill reaches (<see cref="PlacementSolver.MtpFillFlops"/>;
+    /// small GEMMs over a batch of rows: Qwen4-35B-A3B 0.26 ms a token, Ryzen 7 5700X).</summary>
+    public required double CpuMtpFillShare { get; init; }
 
     /// <summary>Share of the experts a group touches and the cache does not hold that a prefill uploads: the cache
     /// keeps the hot experts, and a batch's cold picks are fewer than an even spread of picks says. Fitted to the
@@ -378,7 +407,8 @@ internal sealed record PrefillConstants
         PerHeadShare = 0.08,
         SparseShare = 0.25,
         IndexerShare = 0.4,
-        CpuSparseShare = 0.07,
+        CpuSparseShare = 0.14,
+        CpuMtpFillShare = 0.45,
         MissShare = 0.57,
         RecurrentFlopsPerState = 120,
         RouteReadbackSeconds = 1e-3,

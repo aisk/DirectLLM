@@ -1,5 +1,5 @@
 cpu ctx4k: 0/24 head=False experts=on CPU est=41.156718781079384 #2DA2A5C493C23CE3
-cpu mtp: 0/24 head=False experts=on CPU est=41.156718781079384 #0472F942EE963CB3
+cpu mtp: 0/24 head=False experts=on CPU est=41.156718781079384 #CD189FAAC1921D7D
 cpu ctx32k-b512: 0/24 head=False experts=on CPU est=33.92294985415367 #4433768A4824D3C8
 cpu sessions3: 0/24 head=False experts=on CPU est=41.156718781079384 #039C4DE046D71506
 cpu half-layers: 0/24 head=False experts=on CPU est=41.156718781079384 #2DA2A5C493C23CE3
@@ -21,15 +21,15 @@ cpu prefill-miss-cpu: 0/24 head=False experts=on CPU est=41.156718781079384 #2DA
 cpu experts-cpu-miss-cpu: 0/24 head=False experts=on CPU est=41.156718781079384 #2DA2A5C493C23CE3
 cpu decode-miss-upload: 0/24 head=False experts=on CPU est=41.156718781079384 #2DA2A5C493C23CE3
 cpu speculate-auto: 0/24 head=False experts=on CPU est=41.156718781079384 #B67B7C682A47FEF6
-cpu speculate-on-mtp: 0/24 head=False experts=on CPU est=41.156718781079384 #F8CC3217205D9C00
-cpu mtp-dml-on-16k: 0/24 head=False experts=on CPU est=37.71040052136537 #3D66B21A4A87994A
+cpu speculate-on-mtp: 0/24 head=False experts=on CPU est=41.156718781079384 #3783F44E61BC52BE
+cpu mtp-dml-on-16k: 0/24 head=False experts=on CPU est=37.71040052136537 #441F8724BDBF832A
 cpu vision: 0/24 head=False experts=on CPU est=41.156718781079384 #49276C2068B34B60
-cpu vision-mtp: 0/24 head=False experts=on CPU est=41.156718781079384 #4632953468E5C181
+cpu vision-mtp: 0/24 head=False experts=on CPU est=41.156718781079384 #2DDE5331CE5D2F89
 cpu batch: 512
 cpu context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 41.2 tok/s at 4096, 42.4 empty and 33.9 (82%) with 16384 full; 28.2 (69%) with 32768 full)
 cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471 #D08351A4862059B1 (auto:64K: the target)
 1G ctx4k: 13/24 head=False experts=on CPU est=59.26947095660804 #EE7680ECA85B9444
-1G mtp: 13/24 head=False experts=on CPU est=59.26947095660804 #86ECA4B2AE1AEDAF
+1G mtp: 13/24 head=False experts=on CPU est=59.26947095660804 #1185EB5A59A0E2EB
 1G ctx32k-b512: 8/24 head=False experts=on CPU est=42.8264123319115 #79E432E298292754
 1G sessions3: 8/24 head=False experts=on CPU est=50.63046213338546 #70C5EE7A1DD6A84E
 1G half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #B66BC761682E95A4
@@ -51,10 +51,10 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 1G experts-cpu-miss-cpu: 13/24 head=False experts=on CPU est=59.26947095660804 #EE7680ECA85B9444
 1G decode-miss-upload: 13/24 head=False experts=on CPU est=59.26947095660804 #EE7680ECA85B9444
 1G speculate-auto: 13/24 head=False experts=on CPU est=59.26947095660804 #A14523CEEBEB2D3B
-1G speculate-on-mtp: 13/24 head=False experts=on CPU est=59.26947095660804 #9EB9E3F70680C369
-1G mtp-dml-on-16k: 11/24 head=False experts=on CPU est=51.07260569849295 #EC4ED03163E31831
+1G speculate-on-mtp: 13/24 head=False experts=on CPU est=59.26947095660804 #7E99C1BDE452550E
+1G mtp-dml-on-16k: 11/24 head=False experts=on CPU est=51.07260569849295 #97BBDA8F4DD10C86
 1G vision: 13/24 head=False experts=on CPU est=59.26947095660804 #C58839B0BED8BDFE
-1G vision-mtp: 13/24 head=False experts=on CPU est=59.26947095660804 #135626C533386E8B
+1G vision-mtp: 13/24 head=False experts=on CPU est=59.26947095660804 #97CEA897DF36606D
 1G batch: 128
 1G context: 4096 (auto: est. decode 59.3 tok/s at 4096; 8192 would cost GPU layers (12/24, head on CPU))
 1G agent: 32768 Slow mtp=False 9/24 head=False experts=on CPU est=43.90023652104097 #39A19F0EEF629307 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (12/24, head on CPU)))

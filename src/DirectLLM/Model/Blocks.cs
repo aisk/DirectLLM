@@ -173,6 +173,19 @@ internal interface IAttentionBlock : IBlockExecutor
     IKvLayer CreateKvLayer(int capacity);
 }
 
+/// <summary>An attention block that can write a batch's keys and values without computing its output: for rows whose
+/// output nobody reads, such as a single-layer draft head's catch-up rows (later rows attend to their KV; their own
+/// output would only feed the layer's FFN and a draft that is never made).</summary>
+internal interface IKvFillBlock : IAttentionBlock
+{
+    /// <summary>Whether <see cref="FillKv"/> is available (the block's body supports it).</summary>
+    bool CanFillKv { get; }
+
+    /// <summary>Stores the KV of <paramref name="hidden"/>'s rows at positions [ctx.Pos0, ctx.Pos0 + n), as
+    /// <see cref="IBlockExecutor.Run"/> would, bit for bit, and leaves <paramref name="hidden"/> as it is.</summary>
+    void FillKv(HiddenState hidden, in BlockContext ctx);
+}
+
 /// <summary>KV storage of one layer, owned by the device the layer runs on. Slot i holds position i; the valid
 /// length is kept by <see cref="KvCache"/>, so storage needs no bookkeeping by default.</summary>
 internal interface IKvLayer : IDisposable

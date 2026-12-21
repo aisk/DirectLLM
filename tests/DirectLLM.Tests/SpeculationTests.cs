@@ -65,6 +65,49 @@ public class SpeculationTests(ITestOutputHelper output)
         Debug = new DebugOptions { PrefillBatch = 64 },
     });
 
+    /// <summary>The CPU head's catch-up rows (<see cref="IMtpHead.Fill"/>) compute only their KV: the cache is the one
+    /// running the whole layer leaves, bit for bit, in batches of odd sizes, with unknown features, and past the QSA
+    /// dense range (the MTP layer is a QSA layer; its pooled indexer keys are compared too).</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void CpuHeadFillStoresTheKvOfTheWholeLayer()
+    {
+        using Engine engine = Engine.Load(TestModels.Require(TestModels.Qwen4Tiny), new EngineOptions
+        {
+            Context = 4096,
+            Device = ComputeDevice.Cpu,
+            Log = _ => { },
+            Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On },
+            Debug = new DebugOptions { PrefillBatch = 512 },
+        });
+        IMtpHead head = Assert.IsAssignableFrom<IMtpHead>(engine.Model.Mtp);
+        Assert.Equal("cpu", head.Device);
+        int sparseFrom = engine.Config.Qwen4!.SparseFrom, length = sparseFrom + 300;
+        head.StoreFeatures(TestData.RandomHidden(head.MaxRows, head.FeatureWidth, 3), 0);
+        var rng = new Random(9);
+        int[] tokens = [.. Enumerable.Range(0, length).Select(_ => rng.Next(engine.Config.VocabSize))];
+        using KvCache run = head.CreateCache(4096), fill = head.CreateCache(4096);
+        for (int pos = 0, step = 0; pos < length; step++)
+        {
+            int rows = Math.Min(length - pos, step % 3 == 0 ? 1 : step % 3 == 1 ? 77 : head.MaxRows);
+            int[] slots = [.. Enumerable.Range(0, rows).Select(i => (pos + i) % 13 == 0 ? -1 : (pos + i) % head.MaxRows)];
+            head.Run(tokens.AsSpan(pos, rows), slots, run, decode: false);
+            head.Fill(tokens.AsSpan(pos, rows), slots, fill);
+            pos += rows;
+        }
+        KvCacheState a = run.Save(), b = fill.Save();
+        Assert.Equal(length, b.Length);
+        Assert.Equal(a.Layers.Length, b.Layers.Length);
+        for (int l = 0; l < a.Layers.Length; l++)
+        {
+            Assert.NotNull(a.Layers[l].IndexPooled);
+            Assert.Equal(a.Layers[l].K, b.Layers[l].K);
+            Assert.Equal(a.Layers[l].V, b.Layers[l].V);
+            Assert.Equal(a.Layers[l].IndexRaw, b.Layers[l].IndexRaw);
+            Assert.Equal(a.Layers[l].IndexPooled, b.Layers[l].IndexPooled);
+        }
+    }
+
     /// <summary>Qwen4 drafts from the first 98304 tokens; text past them (Chinese, about half its tokens) switches the
     /// drafts to the whole vocabulary. The tokens stay plain greedy decoding's.</summary>
     [SkippableFact]
