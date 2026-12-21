@@ -751,12 +751,19 @@ public sealed partial class Engine : IDisposable
     }
 
     /// <summary>Cancels running forward passes, waits for them to stop (the gate), then releases the model and the
-    /// file. Sessions become unusable (their calls throw <see cref="ObjectDisposedException"/>); dispose them too.</summary>
+    /// file. Sessions become unusable (their calls throw <see cref="ObjectDisposedException"/>); dispose them too.
+    /// Must not be called from the engine's own background work (a <see cref="MemoryEvent"/> handler): it throws
+    /// there, before anything is released.</summary>
     public void Dispose()
     {
         if (_disposed)
         {
             return;
+        }
+        if (Background.InStep)
+        {
+            throw new InvalidOperationException(
+                "the engine cannot be disposed from its own background work (a memory event handler); dispose it from another thread");
         }
         _disposeCts.Cancel();
         using (Gate.Enter())

@@ -40,9 +40,11 @@ internal readonly record struct BackgroundStep(TimeSpan? Next, Func<Cancellation
 /// <summary>A piece of background work of <see cref="EngineBackground"/>: a step run under the gate (a background
 /// lease) whenever the engine has been idle for <see cref="IdleAfter"/> and the step's own delay has passed.
 /// <see cref="Priority"/> orders jobs due at the same time (lower first). A step is short: a request that arrives
-/// while it runs waits for it.</summary>
+/// while it runs waits for it. <paramref name="ended"/> runs once when the job leaves the scheduler, however it
+/// leaves (its step said <see cref="BackgroundStep.Done"/> or threw, it was removed, the scheduler stopped), after its
+/// outside-the-gate work.</summary>
 internal sealed class BackgroundJob(string name, int priority, TimeSpan idleAfter,
-    Func<CancellationToken, BackgroundStep> step)
+    Func<CancellationToken, BackgroundStep> step, Action? ended = null)
 {
     public string Name { get; } = name;
     public int Priority { get; } = priority;
@@ -55,6 +57,19 @@ internal sealed class BackgroundJob(string name, int priority, TimeSpan idleAfte
     internal bool Removed;
     internal TaskCompletionSource? Outside;
     internal int Runs;
+    private int _ended;
+
+    /// <summary>Whether the job has left the scheduler (its ended callback ran).</summary>
+    public bool HasEnded => Volatile.Read(ref _ended) != 0;
+
+    /// <summary>Runs the ended callback, once; outside the scheduler's lock.</summary>
+    internal void End()
+    {
+        if (Interlocked.Exchange(ref _ended, 1) == 0)
+        {
+            ended?.Invoke();
+        }
+    }
 
     /// <summary>Steps run so far (tests).</summary>
     public int Steps => Volatile.Read(ref Runs);
@@ -76,6 +91,9 @@ internal sealed class BackgroundJob(string name, int priority, TimeSpan idleAfte
 /// <item><b>One way to stop.</b> <see cref="Remove"/> takes a job out and waits for its outside-the-gate work;
 /// <see cref="Stop"/> cancels the loop and waits for it. Both are called under the gate (a model swap, the engine's
 /// dispose), so no step runs while they wait, and when they return nothing of the job runs any more.</item>
+/// <item><b>One step at a time.</b> A step's outside-the-gate work runs before the loop looks at any other job, so it
+/// delays them: an idle check that is due waits for the preload step's copies in flight (tens of milliseconds, one
+/// step's staging buffers). Outside work must stay that short and must never take the gate.</item>
 /// <item><b>No polling.</b> The loop sleeps until the next job is due, or until the gate is free when it is held
 /// (<see cref="EngineGate.WhenFree"/>), or until a job is added.</item>
 /// </list></summary>
@@ -107,7 +125,19 @@ internal sealed class EngineBackground
     {
         _gate = gate;
         _clock = clock ?? SystemBackgroundClock.Instance;
-        _log = log ?? (_ => { });
+        Action<string> sink = log ?? (_ => { });
+        // A failing log sink must not end the loop or a job.
+        _log = line =>
+        {
+            try
+            {
+                sink(line);
+            }
+            catch (Exception)
+            {
+                // nothing to report it to
+            }
+        };
     }
 
     /// <summary>Passes of the loop so far: a step run, or a look that found nothing due (tests).</summary>
@@ -161,7 +191,12 @@ internal sealed class EngineBackground
             _jobs.Remove(job);
             outside = job.Outside?.Task;
         }
-        return outside is null || outside.Wait(timeout);
+        if (outside is not null && !outside.Wait(timeout))
+        {
+            return false; // the outside work's end ends the job
+        }
+        job.End();
+        return true;
     }
 
     /// <summary>Starts the loop. From here on background work may take the gate and use the device.</summary>
@@ -187,10 +222,12 @@ internal sealed class EngineBackground
         {
             throw new InvalidOperationException("the background scheduler cannot stop itself from a step");
         }
+        BackgroundJob[] jobs;
         lock (_sync)
         {
             _stopped = true;
-            foreach (BackgroundJob j in _jobs)
+            jobs = _jobs.ToArray();
+            foreach (BackgroundJob j in jobs)
             {
                 j.Removed = true;
             }
@@ -198,34 +235,36 @@ internal sealed class EngineBackground
             _wake.TrySetResult();
         }
         _cts.Cancel();
+        bool stopped;
         try
         {
-            return _loop.Wait(timeout);
+            stopped = _loop.Wait(timeout);
         }
         catch (AggregateException)
         {
-            return true; // the loop ended (it does not fault; a cancellation is an end too)
+            stopped = true; // the loop ended (it does not fault; a cancellation is an end too)
         }
+        if (stopped)
+        {
+            foreach (BackgroundJob j in jobs)
+            {
+                j.End();
+            }
+        }
+        return stopped;
     }
+
+    /// <summary>How long the loop waits after a failure of its own before it looks again.</summary>
+    internal static readonly TimeSpan RetryAfterFailure = TimeSpan.FromSeconds(1);
 
     private async Task LoopAsync()
     {
         CancellationToken ct = _cts.Token;
         while (!ct.IsCancellationRequested)
         {
-            Task wake;
-            lock (_sync)
-            {
-                if (_wake.Task.IsCompleted)
-                {
-                    _wake = NewSignal();
-                }
-                wake = _wake.Task;
-            }
-            BackgroundPass pass;
             try
             {
-                pass = await RunPassAsync().ConfigureAwait(false);
+                await TurnAsync(ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -233,29 +272,53 @@ internal sealed class EngineBackground
             }
             catch (Exception e)
             {
-                // The scheduler's own failure: never expected; a job's failure is handled in RunPassAsync.
-                _log($"warning: background: the scheduler stopped ({e.GetType().Name}: {e.Message})");
-                break;
+                // The scheduler's own failure: never expected (a job's failure is handled in RunPassAsync). The loop
+                // goes on after a pause, so background work does not stop for good.
+                _log($"warning: background: a pass failed ({e.GetType().Name}: {e.Message})");
+                try
+                {
+                    await Task.Delay(RetryAfterFailure, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
-            if (pass.Ran is not null)
+        }
+    }
+
+    /// <summary>One turn of the loop: a pass, then, when nothing ran, the wait until the next job is due, the gate is
+    /// free, or a job is added.</summary>
+    private async Task TurnAsync(CancellationToken ct)
+    {
+        Task wake;
+        lock (_sync)
+        {
+            if (_wake.Task.IsCompleted)
             {
-                continue;
+                _wake = NewSignal();
             }
-            using var delay = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wake = _wake.Task;
+        }
+        BackgroundPass pass = await RunPassAsync().ConfigureAwait(false);
+        if (pass.Ran is not null)
+        {
+            return;
+        }
+        using var delay = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
             Task until = pass.WakeAt switch
             {
                 BackgroundPass.WhenFree => _gate.WhenFree(),
                 BackgroundPass.Never => Task.Delay(Timeout.Infinite, delay.Token),
                 long at => _clock.Delay(Math.Max(1, at - _clock.Now), delay.Token),
             };
-            try
-            {
-                await Task.WhenAny(wake, until, Task.Delay(Timeout.Infinite, delay.Token)).ConfigureAwait(false);
-            }
-            finally
-            {
-                delay.Cancel(); // drops the timer of a delay that did not fire
-            }
+            await Task.WhenAny(wake, until, Task.Delay(Timeout.Infinite, delay.Token)).ConfigureAwait(false);
+        }
+        finally
+        {
+            delay.Cancel(); // drops the timer of a delay that did not fire
         }
     }
 
@@ -284,6 +347,7 @@ internal sealed class EngineBackground
         BackgroundJob? job;
         BackgroundStep step;
         TaskCompletionSource? outside = null;
+        bool ended = false;
         using (held)
         {
             // Under the gate: a job removed meanwhile (a model swap) is gone from the list.
@@ -317,6 +381,7 @@ internal sealed class EngineBackground
                 {
                     job.Removed = true;
                     _jobs.Remove(job);
+                    ended = true;
                 }
                 else
                 {
@@ -352,9 +417,14 @@ internal sealed class EngineBackground
                 lock (_sync)
                 {
                     job.Outside = null;
+                    ended = job.Removed;
                 }
                 outside.TrySetResult();
             }
+        }
+        if (ended)
+        {
+            job.End();
         }
         return new BackgroundPass(job, now);
     }

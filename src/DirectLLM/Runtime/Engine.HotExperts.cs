@@ -21,9 +21,12 @@ public sealed partial class Engine
     /// <summary>Experts whose pages are asked for ahead of their memcpy (about 3 MiB each on Qwen3-30B-A3B).</summary>
     private const int PreloadPrefetchWindow = 32;
 
-    /// <summary>How often the list is written while the model is used, when the engine is idle (also at unload and
-    /// before a rebuild).</summary>
-    private static readonly TimeSpan HotExpertSaveInterval = TimeSpan.FromMinutes(5);
+    /// <summary>How long after the model was first used since the last write the list is written again (also at
+    /// unload and before a rebuild).</summary>
+    internal static readonly TimeSpan HotExpertSaveInterval = TimeSpan.FromMinutes(5);
+
+    /// <summary>How often the list job looks whether the model was used, while it was not.</summary>
+    internal static readonly TimeSpan HotExpertCheckInterval = TimeSpan.FromSeconds(10);
 
     private string? _hotPath, _hotIdentity;
 
@@ -31,6 +34,7 @@ public sealed partial class Engine
     private List<HotExpert> _hotList = [];
 
     private bool _hotDirty;
+    private long _hotDirtySince; // Stopwatch timestamp of the first forward pass since the last write
     private PreloadRun? _preload;
     private BackgroundJob? _preloadJob, _hotListJob;
 
@@ -76,24 +80,27 @@ public sealed partial class Engine
                 _log($"warning: experts: the hot-expert list {_hotPath} is not used: {problem}");
             }
         }
-        _hotListJob = new BackgroundJob("hot-expert list", EngineBackground.Priorities.HotList, PreloadIdle, SaveStep);
-        Background.Add(_hotListJob, HotExpertSaveInterval);
+        // No idle threshold: a server that is never idle for long still writes, in a gap between two steps (the step is
+        // one merge under a background lease, which never queues; the file is written outside the gate).
+        _hotListJob = new BackgroundJob("hot-expert list", EngineBackground.Priorities.HotList, TimeSpan.Zero, SaveStep);
+        Background.Add(_hotListJob, HotExpertCheckInterval);
         if (_hotList.Count == 0)
         {
             return;
         }
-        _preload = new PreloadRun(this, moe, _hotList);
+        PreloadRun run = _preload = new PreloadRun(this, moe, _hotList);
         _preloadJob = new BackgroundJob("hot-expert preload", EngineBackground.Priorities.Preload, PreloadIdle,
-            _preload.Step);
+            run.Step, run.Ended);
         Background.Add(_preloadJob);
     }
 
     /// <summary>Under the gate, before every forward pass: the list has changed since it was written.</summary>
     private void OnForwardStarting()
     {
-        if (_hotPath is not null)
+        if (_hotPath is not null && !_hotDirty)
         {
             _hotDirty = true;
+            _hotDirtySince = Stopwatch.GetTimestamp();
         }
     }
 
@@ -108,7 +115,6 @@ public sealed partial class Engine
         {
             _log("warning: experts: the hot-expert preload did not stop in time");
         }
-        _preload?.Stopped();
         (_preload, _preloadJob, _hotListJob) = (null, null, null);
         if (save && _hotDirty)
         {
@@ -124,13 +130,26 @@ public sealed partial class Engine
         }
     }
 
-    /// <summary>The list write's background step: when the model was used since the last write, takes the list under
-    /// the gate and writes it outside; looks again after <see cref="HotExpertSaveInterval"/>.</summary>
+    /// <summary>When the list job writes: null = now (the model was first used <paramref name="sinceUse"/> ago, at least
+    /// <see cref="HotExpertSaveInterval"/>), else how long it waits: the rest of the interval, or
+    /// <see cref="HotExpertCheckInterval"/> while the model is unused since the last write (<paramref name="sinceUse"/>
+    /// null).</summary>
+    internal static TimeSpan? HotListWait(TimeSpan? sinceUse) =>
+        sinceUse is not { } t ? HotExpertCheckInterval
+        : t >= HotExpertSaveInterval ? null
+        : HotExpertSaveInterval - t;
+
+    /// <summary>The list write's background step: <see cref="HotExpertSaveInterval"/> after the first forward pass
+    /// since the last write, takes the list under the gate and writes it outside.</summary>
     private BackgroundStep SaveStep(CancellationToken ct)
     {
-        if (_disposed || !_hotDirty)
+        if (_disposed)
         {
-            return BackgroundStep.Again(HotExpertSaveInterval);
+            return BackgroundStep.Done;
+        }
+        if (HotListWait(_hotDirty ? Stopwatch.GetElapsedTime(_hotDirtySince) : null) is { } wait)
+        {
+            return BackgroundStep.Again(wait);
         }
         Action? write;
         try
@@ -142,7 +161,7 @@ public sealed partial class Engine
             _log($"warning: experts: saving the hot-expert list failed: {e.Message}");
             return BackgroundStep.Again(HotExpertSaveInterval);
         }
-        return BackgroundStep.Again(HotExpertSaveInterval, write is null ? null : _ =>
+        return BackgroundStep.Again(HotExpertCheckInterval, write is null ? null : _ =>
         {
             write();
             return Task.CompletedTask;
@@ -194,8 +213,9 @@ public sealed partial class Engine
 
         public Task Completion => _done.Task;
 
-        /// <summary>Taken out of the background work (<see cref="StopHotExperts"/>).</summary>
-        public void Stopped() => _done.TrySetResult();
+        /// <summary>The job left the background work: it ended, failed, was taken out (<see cref="StopHotExperts"/>) or
+        /// the scheduler stopped.</summary>
+        public void Ended() => _done.TrySetResult();
 
         public BackgroundStep Step(CancellationToken ct)
         {

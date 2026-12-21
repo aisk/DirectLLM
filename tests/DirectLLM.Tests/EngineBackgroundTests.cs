@@ -25,12 +25,20 @@ public class EngineBackgroundTests
 
         public int Delays;
 
+        /// <summary>Reads of <see cref="Now"/> that throw, as a broken clock would (the loop's own failure).</summary>
+        public int Throws;
+
         public long Now
         {
             get
             {
                 lock (_sync)
                 {
+                    if (Throws > 0)
+                    {
+                        Throws--;
+                        throw new InvalidOperationException("clock failed");
+                    }
                     return _now;
                 }
             }
@@ -76,7 +84,8 @@ public class EngineBackgroundTests
         }
     }
 
-    private static (EngineBackground Background, EngineGate Gate, FakeClock Clock, List<string> Log) Create()
+    private static (EngineBackground Background, EngineGate Gate, FakeClock Clock, List<string> Log) Create(
+        bool throwingLog = false)
     {
         var clock = new FakeClock();
         var gate = new EngineGate(() => clock.Now);
@@ -86,6 +95,10 @@ public class EngineBackgroundTests
             lock (log)
             {
                 log.Add(line);
+            }
+            if (throwingLog)
+            {
+                throw new IOException("the log sink failed");
             }
         }), gate, clock, log);
     }
@@ -413,5 +426,113 @@ public class EngineBackgroundTests
         Assert.True(stopper.Join(Limit));
         Assert.True(stopped);
         dispose.Dispose();
+    }
+
+    [Fact]
+    public void AJobWithoutIdleThresholdRunsInTheGapBetweenTwoRequests()
+    {
+        var (b, gate, _, _) = Create();
+        var ran = new List<string>();
+        b.Add(Job("list", EngineBackground.Priorities.HotList, 0, ran));
+        b.Add(Job("preload", EngineBackground.Priorities.Preload, 500, ran));
+        // A server that is never idle for 0.5 s: between two steps the gate is free for a moment.
+        Request(gate);
+        Assert.Equal("list", Pass(b).Ran?.Name);
+        Request(gate);
+        Assert.Null(Pass(b).Ran);
+        Assert.Equal(["list"], ran);
+    }
+
+    [Fact]
+    public void AJobEndsOnceHoweverItLeavesTheScheduler()
+    {
+        var (b, gate, _, _) = Create();
+        var ended = new List<string>();
+        BackgroundJob Make(string name, Func<CancellationToken, BackgroundStep> step) =>
+            new(name, EngineBackground.Priorities.Preload, TimeSpan.Zero, step, () =>
+            {
+                lock (ended)
+                {
+                    ended.Add(name);
+                }
+            });
+
+        // Its step says it is done, or throws.
+        b.Add(Make("done", _ => BackgroundStep.Done));
+        b.Add(Make("throws", _ => throw new InvalidOperationException("boom")));
+        Pass(b);
+        Pass(b);
+        Assert.Equal(["done", "throws"], ended);
+
+        // Its outside work throws: it ends after that work.
+        b.Add(Make("outside throws", _ => BackgroundStep.Again(TimeSpan.Zero, _ => throw new IOException("disk"))));
+        Pass(b);
+        Assert.Equal("outside throws", ended[^1]);
+
+        // It is removed under the gate, while its outside work runs: it ends when that work is over.
+        var copies = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        BackgroundJob removed = Make("removed", _ => BackgroundStep.Again(TimeSpan.Zero, _ => copies.Task));
+        b.Add(removed);
+        Task<BackgroundPass> pass = b.RunPassAsync();
+        Assert.False(removed.HasEnded);
+        Assert.False(b.Remove(removed, TimeSpan.FromMilliseconds(50))); // timed out: not ended yet
+        Assert.False(removed.HasEnded);
+        copies.SetResult();
+        WorkerThreads.Wait(pass, "the pass");
+        Assert.True(removed.HasEnded);
+
+        // The scheduler stops.
+        b.Add(Make("stopped", _ => BackgroundStep.Again(TimeSpan.FromMinutes(1))));
+        Assert.True(b.Stop(Limit));
+        Assert.Equal(["done", "throws", "outside throws", "removed", "stopped"], ended);
+        Assert.False(gate.IsHeld);
+    }
+
+    [Fact]
+    public void AThrowingLogSinkDoesNotStopTheLoopNorAFailureOfTheLoopItself()
+    {
+        var (b, _, clock, log) = Create(throwingLog: true);
+        using var ran = new ManualResetEventSlim();
+        b.Add(new BackgroundJob("broken", EngineBackground.Priorities.Memory, TimeSpan.Zero,
+            _ => throw new InvalidOperationException("boom")));
+        b.Add(new BackgroundJob("memory", EngineBackground.Priorities.Preload, TimeSpan.Zero, _ =>
+        {
+            ran.Set();
+            return BackgroundStep.Done;
+        }));
+        clock.Throws = 1; // the first pass fails before any step
+        b.Start();
+        try
+        {
+            Assert.True(ran.Wait(Limit));
+            lock (log)
+            {
+                Assert.Contains(log, l => l.Contains("background: a pass failed") && l.Contains("clock failed"));
+                Assert.Contains(log, l => l.Contains("background: broken stopped"));
+            }
+            // Still running: a job added now runs.
+            using var later = new ManualResetEventSlim();
+            b.Add(new BackgroundJob("later", EngineBackground.Priorities.Preload, TimeSpan.Zero, _ =>
+            {
+                later.Set();
+                return BackgroundStep.Done;
+            }));
+            Assert.True(later.Wait(Limit));
+        }
+        finally
+        {
+            Assert.True(b.Stop(Limit));
+        }
+    }
+
+    [Fact]
+    public void TheHotListIsWrittenFiveMinutesAfterTheFirstUseSinceTheLastWrite()
+    {
+        // Unused since the last write: look again soon, so the first write follows the first use by the interval.
+        Assert.Equal(Engine.HotExpertCheckInterval, Engine.HotListWait(null));
+        Assert.True(Engine.HotExpertCheckInterval < TimeSpan.FromMinutes(1));
+        Assert.Equal(TimeSpan.FromMinutes(4), Engine.HotListWait(TimeSpan.FromMinutes(1)));
+        Assert.Null(Engine.HotListWait(Engine.HotExpertSaveInterval));
+        Assert.Null(Engine.HotListWait(TimeSpan.FromHours(1)));
     }
 }

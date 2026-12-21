@@ -122,6 +122,9 @@ public class SuperBatchTests(ITestOutputHelper output)
     public void CancelledSuperBatchAfterDecodeKeepsThePromptCheckpoint()
     {
         using Engine engine = Load("qwen35moe");
+        // The model directly, as a session would: under the gate, so no background work (the memory governor's idle
+        // check, the hot-expert preload) uses the device meanwhile.
+        using EngineGate.Releaser held = engine.Gate.Enter();
         Transformer m = engine.Model;
         int[] prompt = Tokens(Batch + 3 + 7 * Batch, 6);
         using KvCache kv = m.CreateKvCache(256);

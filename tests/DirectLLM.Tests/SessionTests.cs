@@ -623,6 +623,9 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
     public void HiddenSinkSeesTheFinalHiddenState()
     {
         Engine engine = Fixture.Require();
+        // The model directly, as a session would: under the gate, so no background work (the memory governor's idle
+        // check, the hot-expert preload) uses the device meanwhile.
+        using EngineGate.Releaser held = engine.Gate.Enter();
         Transformer model = engine.Model;
         int[] tokens = Repeated(engine, 12).Take(model.MaxBatch + 9).ToArray();
         Assert.Equal(model.MaxBatch + 9, tokens.Length);
@@ -670,6 +673,9 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
     public void VerifyBatchMatchesDecodeSteps()
     {
         Engine engine = Fixture.Require();
+        // The model directly, as a session would: under the gate, so no background work (the memory governor's idle
+        // check, the hot-expert preload) uses the device meanwhile.
+        using EngineGate.Releaser held = engine.Gate.Enter();
         Transformer model = engine.Model;
         int vocab = engine.Config.VocabSize;
         List<int> prompt = Repeated(engine, 3);
