@@ -623,6 +623,8 @@ internal static partial class PlacementSolver
             EstimatedFullHitRate = count > 0 && mode == ExpertMode.Cache ? EstimateAt(o.ContextSize, null).HitRate : est.HitRate,
             ScratchBytes = d.ScratchOf(count) + autoSuperBatch,
             SuperBatchTokens = superBatch,
+            ExpertCopyQueue = count > 0 && (o.Debug.ExpertCopyQueue ?? AdapterDefaults.CopyQueueFor(hw.Adapter, hw.AdapterId,
+                (hw.Caps ?? new DeviceCaps()) with { Uma = hw.Uma || hw.Caps?.Uma == true })),
             AvailableBytes = d.Available,
             VramBound = hw.GpuAvailable ? hw.VramBoundBy : null,
             RamBytes = ramBytes,

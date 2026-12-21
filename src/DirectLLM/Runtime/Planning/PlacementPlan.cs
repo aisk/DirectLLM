@@ -57,6 +57,10 @@ internal sealed record PlacementPlan
     /// <see cref="ScratchBytes"/>). Only with every layer on the GPU.</summary>
     public int SuperBatchTokens { get; init; }
 
+    /// <summary>Whether a load of the plan puts the prefill's expert uploads on the GPU's copy queue (copy-queue=auto:
+    /// <see cref="Gpu.AdapterDefaults.CopyQueueFor"/>), where they run beside the kernels.</summary>
+    public bool ExpertCopyQueue { get; init; }
+
     /// <summary>VRAM: resident non-expert weights (incl. head), experts, KV, scratch, and what was available.</summary>
     public required ulong WeightBytes { get; init; }
     public required ulong ExpertVramBytes { get; init; }

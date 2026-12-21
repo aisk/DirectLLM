@@ -55,7 +55,11 @@ internal static partial class PlacementSolver
     /// (E(1 - (1 - k/E)^n)), the share the cache misses (<see cref="PrefillConstants.MissShare"/> of the share it does
     /// not hold; all of them in the first group when <c>cold</c>: the cache of a fresh load is empty) uploaded at the
     /// calibrated upload rate. An upload group is a batch, or a super-batch (<see cref="PlacementPlan.SuperBatchTokens"/>,
-    /// whose sub-batches share one upload per layer); without prefill slots the experts are computed on the CPU.</item>
+    /// whose sub-batches share one upload per layer); without prefill slots the experts are computed on the CPU. On
+    /// the copy queue (<see cref="PlacementPlan.ExpertCopyQueue"/>) the uploads run beside the group's kernels and cost
+    /// only what <see cref="PrefillConstants.CopyQueueOverlap"/> of its GEMM time does not cover, or
+    /// <see cref="PrefillConstants.RouteAheadOverlap"/> with route-ahead in a super-batch of two or more sub-batches,
+    /// whose first sub-batch's route readbacks then run behind the later ones' token mixers.</item>
     /// </list>
     /// Each CPU layer is streamed through the GPU or computed on the CPU as the stream model decides (reading its
     /// weights and the experts its tokens pick at the CPU's bandwidth). A wanted MTP draft head adds its layer (the weights of
@@ -140,7 +144,7 @@ internal static partial class PlacementSolver
         }
 
         // One GPU layer's compute for a batch (its uploads come per group).
-        PrefillTerms GpuLayer(int i, int n, int p0, bool withExperts, bool mtpLayer = false)
+        PrefillTerms GpuLayer(int i, int n, int p0, bool withExperts, bool mtpLayer = false, bool routesHidden = false)
         {
             (double dense, double expert) = LayerParams(inv, i);
             double matmul = n * 2 * dense / (gemm * Efficiency(n));
@@ -152,7 +156,7 @@ internal static partial class PlacementSolver
             double recurrent = c.Linear is { } lin && lin.IsRecurrent(i)
                 ? n * lin.StateFloats * k.RecurrentFlopsPerState / calibrated : 0;
             // A MoE layer reads its routes back each batch: the GPU drains while the CPU builds the expert lists.
-            double routes = withExperts && expert > 0 ? k.RouteReadbackSeconds : 0;
+            double routes = withExperts && expert > 0 && !routesHidden ? k.RouteReadbackSeconds : 0;
             return new PrefillTerms(matmul + recurrent + routes, AttentionSeconds(i, n, p0, mtpLayer), 0, 0);
         }
 
@@ -191,6 +195,7 @@ internal static partial class PlacementSolver
             {
                 int group = Math.Min(superBatch, position + tokens - g);
                 // Uploads: once per layer and group, of the distinct experts the group's tokens pick.
+                double uploads = 0;
                 if (c.IsMoe && count > 0)
                 {
                     double touched = TouchedSkewed(group);
@@ -199,11 +204,15 @@ internal static partial class PlacementSolver
                     {
                         if (inv.ExpertBytes[i] > 0 && gpuExperts && mode != ExpertMode.Resident)
                         {
-                            t += new PrefillTerms(0, 0, touched * share * inv.ExpertBytes[i] / m.UploadBandwidth, 0);
+                            uploads += touched * share * inv.ExpertBytes[i] / m.UploadBandwidth;
                         }
                     }
                 }
                 first = false;
+                // Route-ahead: in a super-batch of two or more sub-batches, the later sub-batches' token mixers run
+                // while the CPU resolves the first one's routes and the copy queue uploads its experts.
+                bool ahead = o.Debug.RouteAhead && p.ExpertCopyQueue && group > maxBatch && uploads > 0;
+                var gpu = new PrefillTerms();
                 for (int b = g; b < g + group; b += maxBatch)
                 {
                     int n = Math.Min(maxBatch, g + group - b);
@@ -214,7 +223,7 @@ internal static partial class PlacementSolver
                             t += CpuLayer(i, n, b);
                             continue;
                         }
-                        t += GpuLayer(i, n, b, gpuExperts);
+                        gpu += GpuLayer(i, n, b, gpuExperts, routesHidden: ahead && b == g);
                         if (!gpuExperts && inv.ExpertBytes[i] > 0)
                         {
                             (_, double expert) = LayerParams(inv, i);
@@ -228,9 +237,12 @@ internal static partial class PlacementSolver
                     }
                     for (int r = 0; mtpGpu && r < n; r += GpuMtpHead.MaxRowsCap)
                     {
-                        t += GpuLayer(lastAttention, Math.Min(GpuMtpHead.MaxRowsCap, n - r), b + r, withExperts: true, mtpLayer: true);
+                        gpu += GpuLayer(lastAttention, Math.Min(GpuMtpHead.MaxRowsCap, n - r), b + r, withExperts: true, mtpLayer: true);
                     }
                 }
+                // On the copy queue the uploads run beside the GPU's kernels, hidden up to a share of the GEMM time.
+                double overlap = !p.ExpertCopyQueue ? 0 : ahead ? k.RouteAheadOverlap : k.CopyQueueOverlap;
+                t += gpu + new PrefillTerms(0, 0, Math.Max(0, uploads - overlap * gpu.Gemm), 0);
             }
             return t;
         }
@@ -317,6 +329,17 @@ internal sealed record PrefillConstants
     /// 2048 15% faster than one of 512 under super-batches (Qwen3.5-35B-A3B 1178 vs 1025 tok/s at 2K-16K).</summary>
     public required double RouteReadbackSeconds { get; init; }
 
+    /// <summary>Share of the GEMM time of an upload group the expert uploads hide behind on the copy queue
+    /// (<see cref="PlacementPlan.ExpertCopyQueue"/>) in batch-major order: a pipelined layer's copies run beside its
+    /// earlier passes' expert GEMMs (fitted to batches of 4096 of Qwen3.5-35B-A3B and Qwen4-35B-A3B, 2026-12-22).</summary>
+    public required double CopyQueueOverlap { get; init; }
+
+    /// <summary>The same with route-ahead in a super-batch of two or more sub-batches (the later sub-batches' token
+    /// mixers run while the first one's routes are resolved and its experts copied, whose route readback then costs
+    /// nothing; fitted to the 2026-12-22 clean-card runs of the MoE models under super-batches, which prefill 20-30%
+    /// faster than the estimate without it said).</summary>
+    public required double RouteAheadOverlap { get; init; }
+
     /// <summary>FLOPs (at the calibrated GEMM rate) per float of a recurrent layer's state and token: the Gated DeltaNet
     /// recurrence runs token by token within a batch.</summary>
     public required double RecurrentFlopsPerState { get; init; }
@@ -350,5 +373,7 @@ internal sealed record PrefillConstants
         MissShare = 0.57,
         RecurrentFlopsPerState = 120,
         RouteReadbackSeconds = 1e-3,
+        CopyQueueOverlap = 0.22,
+        RouteAheadOverlap = 0.36,
     };
 }

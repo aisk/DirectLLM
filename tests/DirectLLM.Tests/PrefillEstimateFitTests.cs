@@ -13,10 +13,15 @@ namespace DirectLLM.Tests;
 /// context, prefill batch, super-batch, attention kernel and expert slots. A first segment from position 0 is estimated
 /// with the expert cache empty (ctxbench loads without hot experts). Runs:
 /// <list type="bullet">
+/// <item><c>d22</c>: today's defaults (the copy queue and route-ahead) on a clean card, the clean-card baseline of
+/// 2026-12-22 (ctxbench <c>--text docs --speculative off --decode 64 --points 2K,8K,16K,32K,64K</c>, the median of 3
+/// runs after a warm-up), with the 35B MoE models also at forced batches (<c>prefill-batch=N</c>); <c>mtp</c>: the
+/// same defaults with the MTP head on the CPU.</item>
 /// <item><c>p2</c>: master with the tiled kernel and super-batches, a clean card (artifacts gate-p2, 2026-12-21; the
-/// runs after a warm-up, so the experts come from the page cache).</item>
+/// runs after a warm-up, so the experts come from the page cache). Previous defaults: no copy queue, no
+/// route-ahead.</item>
 /// <item><c>tile</c>: Qwen3-8B with attn-tile auto and off (docs/design.md, "Attention").</item>
-/// <item><c>base</c>, <c>sweep</c>, <c>p1</c>: master before the tiled kernel (grouped attention), another program
+/// <item><c>base</c>, <c>sweep</c>, <c>p1</c>: master before the tiled kernel (grouped attention) and the copy queue, another program
 /// holding 4.4 GiB of VRAM (artifacts baseline, sweep-p1, after-p1). The memory governor dropped and grew expert
 /// cache pages during the MoE runs; their slots are the load's times the pages left. First segments that read the
 /// experts from the SSD are left out. <c>bench</c>: the bench prompt of the same sweep.</item>
@@ -33,12 +38,15 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
 
     private const TiledAttentionMode Tiled = TiledAttentionMode.Auto, Grouped = TiledAttentionMode.Off;
 
-    /// <summary>One ctxbench segment: the run's plan inputs, the segment and its measured prefill tok/s.</summary>
+    /// <summary>One ctxbench segment: the run's plan inputs, the segment and its measured prefill tok/s.
+    /// <paramref name="CopyQueue"/>: the run had today's schedule (expert uploads on the copy queue, route-ahead in
+    /// super-batches); the earlier runs had neither.</summary>
     internal sealed record Segment(string Run, string Model, int Context, int Batch, int SuperBatch,
-        TiledAttentionMode Attention, int Slots, int Position, int Tokens, double Measured, bool CpuMtp = false)
+        TiledAttentionMode Attention, int Slots, int Position, int Tokens, double Measured, bool CpuMtp = false,
+        bool CopyQueue = false)
     {
         public bool Shared => !Run.StartsWith("p2", StringComparison.Ordinal) && !Run.StartsWith("tile", StringComparison.Ordinal) &&
-                              !Run.StartsWith("mtp", StringComparison.Ordinal) &&
+                              !Run.StartsWith("mtp", StringComparison.Ordinal) && !Run.StartsWith("d22", StringComparison.Ordinal) &&
                               Model != Q8;
 
         /// <summary>The run "p2 q4 b512" (batch-major 512, measured once) ran its segments after the first 12-16% faster
@@ -137,8 +145,48 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         new("p1 q4 127K mtp", Q4, 130128, 512, 0, Grouped, 1650, 0, 130048, 231, CpuMtp: true),
         new("p1 q4 127K mtp", Q4, 130128, 1024, 0, Grouped, 1560, 0, 130048, 275, CpuMtp: true),
         // The MTP head on the CPU (debug key mtp-device=cpu) on a clean card, today's defaults (2026-12-21).
-        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 0, 16384, 432, CpuMtp: true),
-        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 16384, 49088, 407, CpuMtp: true),
+        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 0, 16384, 432, CpuMtp: true, CopyQueue: true),
+        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 16384, 49088, 407, CpuMtp: true, CopyQueue: true),
+        // The clean-card baseline of today's defaults (2026-12-22): segments 0-2K, 2K-8K, 8K-16K, 16K-32K, 32K-64K (each
+        // after 64 decoded tokens); the Qwen3 models' context stops at 32K (trained for 40960).
+        new("d22 q8", Q8, 33128, 512, 0, Tiled, 0, 0, 2048, 1086, CopyQueue: true),
+        new("d22 q8", Q8, 33128, 512, 0, Tiled, 0, 2112, 6080, 819, CopyQueue: true),
+        new("d22 q8", Q8, 33128, 512, 0, Tiled, 0, 8256, 8128, 536, CopyQueue: true),
+        new("d22 q8", Q8, 33128, 512, 0, Tiled, 0, 16448, 16320, 333, CopyQueue: true),
+        new("d22 q30", Q30, 33128, 2048, 4096, Tiled, 4055, 0, 2048, 895, CopyQueue: true),
+        new("d22 q30", Q30, 33128, 2048, 4096, Tiled, 4055, 2112, 6080, 951, CopyQueue: true),
+        new("d22 q30", Q30, 33128, 2048, 4096, Tiled, 4055, 8256, 8128, 535, CopyQueue: true),
+        new("d22 q30", Q30, 33128, 2048, 4096, Tiled, 4055, 16448, 16320, 298, CopyQueue: true),
+        new("d22 q35", Q35, 65968, 2048, 4096, Tiled, 5711, 0, 2048, 767, CopyQueue: true),
+        new("d22 q35", Q35, 65968, 2048, 4096, Tiled, 5711, 2112, 6080, 1524, CopyQueue: true),
+        new("d22 q35", Q35, 65968, 2048, 4096, Tiled, 5711, 8256, 8128, 1262, CopyQueue: true),
+        new("d22 q35", Q35, 65968, 2048, 4096, Tiled, 5711, 16448, 16320, 863, CopyQueue: true),
+        new("d22 q35", Q35, 65968, 2048, 4096, Tiled, 5711, 32832, 32704, 524, CopyQueue: true),
+        new("d22 q35 b1024", Q35, 65968, 1024, 4096, Tiled, 5857, 0, 2048, 805, CopyQueue: true),
+        new("d22 q35 b1024", Q35, 65968, 1024, 4096, Tiled, 5857, 2112, 6080, 1478, CopyQueue: true),
+        new("d22 q35 b1024", Q35, 65968, 1024, 4096, Tiled, 5857, 8256, 8128, 1178, CopyQueue: true),
+        new("d22 q35 b1024", Q35, 65968, 1024, 4096, Tiled, 5857, 16448, 16320, 820, CopyQueue: true),
+        new("d22 q35 b1024", Q35, 65968, 1024, 4096, Tiled, 5857, 32832, 32704, 509, CopyQueue: true),
+        new("d22 q35 b4096", Q35, 65968, 4096, 0, Tiled, 5411, 0, 2048, 764, CopyQueue: true),
+        new("d22 q35 b4096", Q35, 65968, 4096, 0, Tiled, 5411, 2112, 6080, 1473, CopyQueue: true),
+        new("d22 q35 b4096", Q35, 65968, 4096, 0, Tiled, 5411, 8256, 8128, 1249, CopyQueue: true),
+        new("d22 q35 b4096", Q35, 65968, 4096, 0, Tiled, 5411, 16448, 16320, 857, CopyQueue: true),
+        new("d22 q35 b4096", Q35, 65968, 4096, 0, Tiled, 5411, 32832, 32704, 519, CopyQueue: true),
+        new("d22 q4", Q4, 65968, 1024, 4096, Tiled, 3282, 0, 2048, 776, CopyQueue: true),
+        new("d22 q4", Q4, 65968, 1024, 4096, Tiled, 3282, 2112, 6080, 1394, CopyQueue: true),
+        new("d22 q4", Q4, 65968, 1024, 4096, Tiled, 3282, 8256, 8128, 1479, CopyQueue: true),
+        new("d22 q4", Q4, 65968, 1024, 4096, Tiled, 3282, 16448, 16320, 1444, CopyQueue: true),
+        new("d22 q4", Q4, 65968, 1024, 4096, Tiled, 3282, 32832, 32704, 1381, CopyQueue: true),
+        new("d22 q4 b2048", Q4, 65968, 2048, 4096, Tiled, 3114, 0, 2048, 703, CopyQueue: true),
+        new("d22 q4 b2048", Q4, 65968, 2048, 4096, Tiled, 3114, 2112, 6080, 1353, CopyQueue: true),
+        new("d22 q4 b2048", Q4, 65968, 2048, 4096, Tiled, 3114, 8256, 8128, 1567, CopyQueue: true),
+        new("d22 q4 b2048", Q4, 65968, 2048, 4096, Tiled, 3114, 16448, 16320, 1532, CopyQueue: true),
+        new("d22 q4 b2048", Q4, 65968, 2048, 4096, Tiled, 3114, 32832, 32704, 1453, CopyQueue: true),
+        new("d22 q4 b4096", Q4, 65968, 4096, 0, Tiled, 2806, 0, 2048, 702, CopyQueue: true),
+        new("d22 q4 b4096", Q4, 65968, 4096, 0, Tiled, 2806, 2112, 6080, 1232, CopyQueue: true),
+        new("d22 q4 b4096", Q4, 65968, 4096, 0, Tiled, 2806, 8256, 8128, 1371, CopyQueue: true),
+        new("d22 q4 b4096", Q4, 65968, 4096, 0, Tiled, 2806, 16448, 16320, 1362, CopyQueue: true),
+        new("d22 q4 b4096", Q4, 65968, 4096, 0, Tiled, 2806, 32832, 32704, 1288, CopyQueue: true),
     ];
 
     private static readonly Dictionary<string, ModelInventory> Inventories = new();
@@ -160,7 +208,10 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
 
     /// <summary>The estimate of a segment with <paramref name="k"/>: the plan of the run's inputs on the RX 6800's 15.2 GiB
     /// budget, its expert slots capped at the run's.</summary>
-    internal static double Estimate(Segment s, PrefillConstants k)
+    internal static double Estimate(Segment s, PrefillConstants k) =>
+        Estimator(s, k).TokensPerSecond(s.Tokens, s.Position, cold: s.Position == 0);
+
+    internal static PrefillEstimator Estimator(Segment s, PrefillConstants k)
     {
         ModelInventory inv = Inventory(s.Model);
         HardwareInfo hw = Machine(15.2, 32, Measured) with { DmlAttentionUnsupported = null };
@@ -169,11 +220,15 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
             Mtp = s.CpuMtp,
             ContextSize = s.Context,
             MaxBatch = s.Batch,
-            Debug = new DebugOptions { SuperBatchTokens = s.SuperBatch, TiledAttention = s.Attention, MaxExpertSlots = s.Slots },
+            Debug = new DebugOptions
+            {
+                SuperBatchTokens = s.SuperBatch, TiledAttention = s.Attention, MaxExpertSlots = s.Slots,
+                ExpertCopyQueue = s.CopyQueue, RouteAhead = s.CopyQueue,
+            },
         };
         PlacementPlan p = PlacementSolver.Solve(inv, hw, o);
         p = s.CpuMtp ? p with { MtpBytes = 0 } : p;
-        return PlacementSolver.PrefillOf(inv, p, o, k).TokensPerSecond(s.Tokens, s.Position, cold: s.Position == 0);
+        return PlacementSolver.PrefillOf(inv, p, o, k);
     }
 
     [SkippableFact]
