@@ -15,8 +15,15 @@ internal static unsafe partial class HardwareCalibration
     /// as measured, however slow (a software rasterizer or a small integrated GPU is what the planner has to compare
     /// with the CPU); only a measurement that gave no finite positive value keeps its default, and is named in
     /// <see cref="CostModel.Unmeasured"/> and the log. Every timed loop fits the device
-    /// (<see cref="AdaptiveTiming"/>), so a slow device calibrates in seconds.</summary>
-    public static CostModel Measure(GpuDevice? device, int threads, Action<string>? log = null, string? modelPath = null)
+    /// (<see cref="AdaptiveTiming"/>), so a slow device calibrates in seconds.
+    ///
+    /// The measurements that the CPU's load disturbs run first: the CPU rates, the upload (a parallel memcpy timed
+    /// by the wall clock) and the submit round trip (wall clock). Then <paramref name="cpuQuiet"/> is called, the
+    /// point from which other CPU work may run (the kernel-path calibration compiles its shaders there,
+    /// <see cref="Selection.KernelCalibration.PrecompileAsync"/>): the rest is timed on the GPU. On a software adapter
+    /// (WARP), whose GPU work runs on the CPU, it is called at the end.</summary>
+    public static CostModel Measure(GpuDevice? device, int threads, Action<string>? log = null, string? modelPath = null,
+        Action? cpuQuiet = null)
     {
         CostModel d = CostModel.Default;
         CostModel? previous = TryLoad(device, threads);
@@ -56,6 +63,23 @@ internal static unsafe partial class HardwareCalibration
         if (device is not null)
         {
             var kernels = new GpuKernels(device);
+            double measuredCopy;
+            using (var pool = new CpuThreadPool(threads))
+            {
+                upload = Take(nameof(CostModel.UploadBandwidth), MeasureUpload(device, pool, out measuredCopy),
+                    d.UploadBandwidth);
+            }
+            copy = Take(nameof(CostModel.CopyBandwidth), measuredCopy, d.CopyBandwidth);
+            log?.Invoke($"Upload bandwidth (staging): {upload / 1e9:F2} GB/s, GPU copy from staging {copy / 1e9:F2} GB/s");
+            sync = Take(nameof(CostModel.SyncSeconds), MeasureRoundTrip(device, kernels, out double measuredSubmit),
+                d.SyncSeconds);
+            submit = Take(nameof(CostModel.SubmitSeconds), measuredSubmit, 0);
+            if (!device.Caps.Software)
+            {
+                // A software adapter runs its "GPU" work on the CPU: other CPU work waits until the end there.
+                cpuQuiet?.Invoke();
+                cpuQuiet = null;
+            }
             double matvec = MeasureMatVec(device, kernels);
             if (!device.Caps.Software && Positive(matvec) && matvec < cpu)
             {
@@ -74,17 +98,6 @@ internal static unsafe partial class HardwareCalibration
             vram = Take(nameof(CostModel.VramBandwidth), matvec, d.VramBandwidth);
             gemm = Take(nameof(CostModel.GpuGemmFlops), MeasureGemm(device, kernels), 0);
             log?.Invoke($"GPU matvec bandwidth: {vram / 1e9:F1} GB/s, prefill GEMM {gemm / 1e12:F2} TFLOP/s");
-            double measuredCopy;
-            using (var pool = new CpuThreadPool(threads))
-            {
-                upload = Take(nameof(CostModel.UploadBandwidth), MeasureUpload(device, pool, out measuredCopy),
-                    d.UploadBandwidth);
-            }
-            copy = Take(nameof(CostModel.CopyBandwidth), measuredCopy, d.CopyBandwidth);
-            log?.Invoke($"Upload bandwidth (staging): {upload / 1e9:F2} GB/s, GPU copy from staging {copy / 1e9:F2} GB/s");
-            sync = Take(nameof(CostModel.SyncSeconds), MeasureRoundTrip(device, kernels, out double measuredSubmit),
-                d.SyncSeconds);
-            submit = Take(nameof(CostModel.SubmitSeconds), measuredSubmit, 0);
             dispatch = Take(nameof(CostModel.DispatchSeconds), MeasureDispatch(device, kernels, vram), 0);
             log?.Invoke($"Submit/fence round trip: {sync * 1e6:F0} us (Submit call {submit * 1e6:F0} us), " +
                         $"dependent small kernel: {dispatch * 1e6:F1} us");
@@ -98,6 +111,7 @@ internal static unsafe partial class HardwareCalibration
                     : "Single-dispatch timestamp regions: not measurable");
             }
         }
+        cpuQuiet?.Invoke(); // no device, or a software one
         if (unmeasured.Count > 0)
         {
             log?.Invoke($"Not measured (no positive result; defaults kept): {string.Join(", ", unmeasured)}");
@@ -216,14 +230,48 @@ internal static unsafe partial class HardwareCalibration
 
     // ------------------------------------------------------------------ CPU
 
+    /// <summary>Fills <paramref name="bytes"/> bytes at <paramref name="data"/> with pseudo-random bytes from
+    /// <paramref name="seed"/> (SplitMix64 per 8 bytes, each 1 MiB block seeded by its index and filled on its own
+    /// thread), ANDed with <paramref name="mask"/> per 8 bytes; the same bytes for a seed on every machine. A seeded
+    /// <see cref="Random"/> is .NET's compatible generator at about 0.3 GB/s: the calibration's 770 MB of random
+    /// weights took about 2.6 s of the cost model that way.</summary>
+    internal static void FillRandom(byte* data, long bytes, ulong seed, ulong mask = ulong.MaxValue)
+    {
+        const long block = 1L << 20;
+        long blocks = (bytes + block - 1) / block;
+        Parallel.For(0L, blocks, b =>
+        {
+            ulong state = seed ^ ((ulong)b * 0xD1B54A32D192ED03UL);
+            byte* p = data + b * block;
+            long n = Math.Min(block, bytes - b * block);
+            long words = n / 8;
+            for (long i = 0; i < words; i++)
+            {
+                ((ulong*)p)[i] = SplitMix64(ref state) & mask;
+            }
+            ulong last = SplitMix64(ref state) & mask;
+            for (long i = words * 8; i < n; i++)
+            {
+                p[i] = (byte)(last >> (int)(8 * (i - words * 8)));
+            }
+        });
+    }
+
+    private static ulong SplitMix64(ref ulong state)
+    {
+        ulong z = state += 0x9E3779B97F4A7C15UL;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+        return z ^ (z >> 31);
+    }
+
     /// <summary>Q4_K weights with valid scales (d = dmin = 1.0) and random quants.</summary>
     private static byte* Q4KWeights(int rows, int cols, Random rng)
     {
         long rowBytes = GgmlTypeInfo.RowSize(GgmlType.Q4_K, cols);
         long bytes = rowBytes * rows;
         byte* w = (byte*)NativeMemory.AlignedAlloc((nuint)bytes, 64);
-        var span = new Span<byte>(w, checked((int)Math.Min(bytes, int.MaxValue)));
-        rng.NextBytes(span);
+        FillRandom(w, bytes, (ulong)rng.NextInt64());
         for (long b = 0; b < bytes; b += 144)
         {
             *(ushort*)(w + b) = 0x2C00; // d = 1/16
@@ -356,11 +404,10 @@ internal static unsafe partial class HardwareCalibration
     private static GpuBuffer RandomDeviceBuffer(GpuDevice device, ulong bytes, Random rng, string name)
     {
         var data = new byte[bytes];
-        rng.NextBytes(data);
-        // Keep fp16 fields finite: clear the top exponent bit of every 16-bit word.
-        for (int i = 1; i < data.Length; i += 2)
+        // Keep fp16 fields finite: clear the sign and top exponent bits of every 16-bit word.
+        fixed (byte* p = data)
         {
-            data[i] &= 0x3F;
+            FillRandom(p, (long)bytes, (ulong)rng.NextInt64(), 0x3FFF_3FFF_3FFF_3FFFUL);
         }
         GpuBuffer b = device.CreateBuffer(bytes, GpuBufferKind.Device, name);
         device.Upload(b, data);

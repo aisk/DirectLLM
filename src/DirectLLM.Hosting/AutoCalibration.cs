@@ -25,7 +25,10 @@ public static class AutoCalibration
             return false;
         }
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-        measure ??= (device, t, path) => HardwareCalibration.Measure(device, t, s => log("  " + s), path);
+        // The kernel paths' shaders compile while the cost model times the GPU (when the kernel stages will run).
+        Task precompile = Task.CompletedTask;
+        measure ??= (device, t, path) => HardwareCalibration.Measure(device, t, s => log("  " + s), path,
+            cpuQuiet: device is null ? null : () => precompile = Precompile(device, options, cancellation));
         GpuDevice? device = null;
         try
         {
@@ -64,8 +67,27 @@ public static class AutoCalibration
         }
         finally
         {
+            precompile.Wait();
             device?.Dispose();
         }
+    }
+
+    /// <summary>Whether the load with <paramref name="options"/> runs kernel-path stages for <paramref name="cached"/>
+    /// (<see cref="EnsureKernels"/>).</summary>
+    private static bool KernelsDue(GpuCalibration? cached, EngineOptions options, Func<IKernelSelector, string> stamp) =>
+        KernelCalibration.NeedsWork(cached, options.Tuning.Calibration, stamp) &&
+        !(options.Tuning.CalibrationBudget <= 0 && cached is not null &&
+          !KernelCalibration.NeedsWork(cached, CalibrationMode.Quick, stamp));
+
+    /// <summary>Starts the precompile of the kernel stages <see cref="EnsureKernels"/> will run, if any.</summary>
+    private static Task Precompile(GpuDevice device, EngineOptions options, CancellationToken cancellation)
+    {
+        string key = KernelStore.KeyFor(device);
+        Func<IKernelSelector, string> stamp = KernelSelectors.StampsOf(device);
+        return KernelsDue(KernelStore.Read(key, options.CalibrationDirectory), options, stamp)
+            ? KernelCalibration.PrecompileAsync(device, key, options.CalibrationDirectory,
+                new KernelCalibration.Request { Mode = options.Tuning.Calibration }, stamp, cancellation: cancellation)
+            : Task.CompletedTask;
     }
 
     /// <summary>The kernel-path stages <paramref name="options"/> ask for, when the adapter's file needs them. Returns
@@ -79,9 +101,7 @@ public static class AutoCalibration
         Func<IKernelSelector, string> stamp = KernelSelectors.StampsOf(device);
         CalibrationMode mode = options.Tuning.Calibration;
         GpuCalibration? cached = KernelStore.Read(key, directory);
-        if (!KernelCalibration.NeedsWork(cached, mode, stamp) ||
-            options.Tuning.CalibrationBudget <= 0 && cached is not null &&
-            !KernelCalibration.NeedsWork(cached, CalibrationMode.Quick, stamp))
+        if (!KernelsDue(cached, options, stamp))
         {
             return false;
         }

@@ -42,3 +42,47 @@ internal static class CheckData
         return d.Readback<float>(b, count);
     }
 }
+
+/// <summary>Device buffers a timed workload owns, disposed together (<see cref="CalibrationContext.Shared"/>).</summary>
+internal sealed class CalibrationBuffers : IDisposable
+{
+    private readonly List<IDisposable> _owned = [];
+
+    /// <summary>What <paramref name="make"/> builds into a new set of buffers, kept with them (disposed if it throws).</summary>
+    public static Kept<T> Keep<T>(Func<CalibrationBuffers, T> make)
+    {
+        var owned = new CalibrationBuffers();
+        try
+        {
+            return new Kept<T>(make(owned), owned);
+        }
+        catch
+        {
+            owned.Dispose();
+            throw;
+        }
+    }
+
+    public T Add<T>(T owned) where T : IDisposable
+    {
+        _owned.Add(owned);
+        return owned;
+    }
+
+    public void Dispose()
+    {
+        foreach (IDisposable o in _owned)
+        {
+            o.Dispose();
+        }
+        _owned.Clear();
+    }
+}
+
+/// <summary>A value and the buffers behind it (<see cref="CalibrationBuffers.Keep"/>).</summary>
+internal sealed class Kept<T>(T value, IDisposable owner) : IDisposable
+{
+    public T Value { get; } = value;
+
+    public void Dispose() => owner.Dispose();
+}

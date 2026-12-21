@@ -35,6 +35,49 @@ internal sealed class CalibrationContext(GpuDevice? device, CancellationToken ca
     /// <summary>The choice the calibration has made so far for a selector id (null: none yet, or outside a
     /// calibration run): a selector timed later sets up its baseline as a load would run it.</summary>
     public Func<string, string?>? Chosen { get; set; }
+
+    private readonly Dictionary<string, IDisposable> _shared = new(StringComparer.Ordinal);
+
+    /// <summary>The object of <paramref name="key"/>, made by <paramref name="create"/> at the first call and kept until
+    /// <see cref="ReleaseShared"/>: a selector's timed workload (weights, activations, their CPU-side generation and
+    /// upload), which is the same for each of its candidates. The calibration times the prior and the safe candidate
+    /// twice, so a workload built per measurement was built 4-7 times per selector: 130-243 MiB of weights generated
+    /// and uploaded per GEMM measurement, 4 Mi fp16 conversions per attention one.</summary>
+    public T Shared<T>(string key, Func<T> create) where T : class, IDisposable
+    {
+        if (_shared.TryGetValue(key, out IDisposable? kept))
+        {
+            return (T)kept;
+        }
+        T made = create();
+        _shared[key] = made;
+        return made;
+    }
+
+    /// <summary>Disposes what <see cref="Shared"/> kept, after the device finished the work using it (the calibration
+    /// calls it when a selector's comparison ends, so one selector's workload is in memory at a time).</summary>
+    public void ReleaseShared()
+    {
+        if (_shared.Count == 0)
+        {
+            return;
+        }
+        try
+        {
+            if (DeviceOrNull is { IsLost: false } d)
+            {
+                d.Flush("calibration");
+            }
+        }
+        finally
+        {
+            foreach (IDisposable kept in _shared.Values)
+            {
+                kept.Dispose();
+            }
+            _shared.Clear();
+        }
+    }
 }
 
 /// <summary>A named hardware-dependent decision between kernel variants or paths (docs/design.md, "Kernel paths"): a

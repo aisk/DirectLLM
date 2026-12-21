@@ -160,30 +160,34 @@ internal sealed class Int8GemmSelector : IKernelSelector
         return result;
     }
 
+    /// <summary>The timed workload (the same for both candidates, built once per selector:
+    /// <see cref="CalibrationContext.Shared"/>): split-K and int8 scratch, the layer's weights, its inputs, the output.</summary>
+    private Kept<(GpuBuffer Scratch, GpuBuffer Quant, GpuBuffer[] W, GpuBuffer[] X, GpuBuffer Y)> MakeWorkload(GpuDevice d) =>
+        CalibrationBuffers.Keep(owned =>
+        {
+            var rng = new Random(43);
+            GpuBuffer scratch = owned.Add(d.CreateBuffer(ScratchBytes, GpuBufferKind.Device, "calib-gemm-scratch"));
+            GpuBuffer quant = owned.Add(d.CreateBuffer(GpuKernels.QuantizedActivationBytes(Tokens, 12288),
+                GpuBufferKind.Device, "calib-gemm-q8"));
+            GpuBuffer[] w = Layer.Select(s => owned.Add(Buffer<byte>(d, PatternWeights(Types[0], s.NIn, s.NOut, rng), "calib-gemm-w"))).ToArray();
+            GpuBuffer[] x = Enumerable.Range(0, Inputs).Select(i =>
+            {
+                int nIn = Layer.First(s => s.Input == i).NIn;
+                return owned.Add(Buffer<float>(d, Floats(Tokens * nIn, rng), "calib-gemm-x"));
+            }).ToArray();
+            GpuBuffer y = owned.Add(d.CreateBuffer((ulong)Tokens * 12288 * 4, GpuBufferKind.Device, "calib-gemm-y"));
+            return (scratch, quant, w, x, y);
+        });
+
     public double Measure(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
         GgmlType type = Types[0];
-        var buffers = new List<GpuBuffer>();
-        GpuBuffer Add(GpuBuffer b)
-        {
-            buffers.Add(b);
-            return b;
-        }
         try
         {
-            GpuBuffer scratch = Add(d.CreateBuffer(ScratchBytes, GpuBufferKind.Device, "calib-gemm-scratch"));
-            GpuBuffer quant = Add(d.CreateBuffer(GpuKernels.QuantizedActivationBytes(Tokens, 12288), GpuBufferKind.Device,
-                "calib-gemm-q8"));
+            (GpuBuffer scratch, GpuBuffer quant, GpuBuffer[] w, GpuBuffer[] x, GpuBuffer y) =
+                context.Shared(Id, () => MakeWorkload(d)).Value;
             GpuKernels k = KernelsFor(context, candidate, scratch, quant);
-            var rng = new Random(43);
-            GpuBuffer[] w = Layer.Select(s => Add(Buffer<byte>(d, PatternWeights(type, s.NIn, s.NOut, rng), "calib-gemm-w"))).ToArray();
-            GpuBuffer[] x = Enumerable.Range(0, 4).Select(i =>
-            {
-                int nIn = Layer.First(s => s.Input == i).NIn;
-                return Add(Buffer<float>(d, Floats(Tokens * nIn, rng), "calib-gemm-x"));
-            }).ToArray();
-            GpuBuffer y = Add(d.CreateBuffer((ulong)Tokens * 12288 * 4, GpuBufferKind.Device, "calib-gemm-y"));
             // One unit and one submission per input (q/k/v, o, gate/up, down): GEMMs over one input keep sharing its
             // quantized copy, and no submission holds the whole layer (about 99 GFLOP, seconds on a slow integrated
             // GPU, near Windows' 2 s TDR).
@@ -211,10 +215,6 @@ internal sealed class Int8GemmSelector : IKernelSelector
         finally
         {
             d.Flush("calibration");
-            foreach (GpuBuffer b in buffers)
-            {
-                b.Dispose();
-            }
         }
     }
 

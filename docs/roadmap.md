@@ -76,6 +76,7 @@ Decisions and evidence: [`decisions.md`](decisions.md#matrix-units-directml-meta
 - **DirectML 1.15.4**: update the bundled DLL and re-run the evaluation.
 - **A per-adapter choice of DirectML attention** from a calibration pass, cached per adapter, driver and DirectML version, shown by `dllm plan`.
 - **LinAlg (Shader Model 6.10)**: when it nears retail, a WARP prototype of the Q4_K GEMM, then a run on a card with matrix units; FP8 weights.
+- **Calibration time**: `dllm calibrate --full --reset` took 17.8 s with an empty shader cache and 8.9 s warm; the shared selector workloads, the compiles (all threads, longest first, overlapping the cost model's GPU measurements) and the fast random fill should bring it under 15 s and about 5 s. To verify on the RX 6800: delete `%LOCALAPPDATA%\DirectLLM\shaders`, run `dllm calibrate --full --reset` (cold), then `dllm calibrate --full` (warm); the `Cost model: ... (N s)` and `Kernel paths: N s` lines give the split.
 - **Timestamp regions** of a single dispatch on other drivers: the calibration now measures them (`CostModel.TimestampError`); the RX 6800's own value is still to be read from a `dllm calibrate` run.
 
 ## App

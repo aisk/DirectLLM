@@ -7,9 +7,11 @@ using Vortice.Dxc;
 namespace DirectLLM.Gpu;
 
 /// <summary>A kernel to compile: file, defines, profile and entry point (<see cref="ShaderCompiler.Precompile"/>).
-/// Equal when every part is (the defines compared as a set).</summary>
+/// Equal when every part is (the defines compared as a set). <paramref name="CompileCost"/> is its compile time
+/// relative to a small kernel's (about 0.2-0.4 s on one thread), which orders the precompile; it is not part of
+/// equality.</summary>
 internal sealed record KernelSpec(string File, IReadOnlyDictionary<string, string>? Defines = null,
-    string Profile = "cs_6_0", string EntryPoint = "main")
+    string Profile = "cs_6_0", string EntryPoint = "main", double CompileCost = 1)
 {
     public bool Equals(KernelSpec? other) => other is not null && File == other.File && Profile == other.Profile &&
         EntryPoint == other.EntryPoint && DefineText == other.DefineText;
@@ -186,19 +188,28 @@ internal sealed partial class ShaderCompiler
     }
 
     /// <summary>Compiles <paramref name="kernels"/> into the disk cache on up to <paramref name="threads"/> threads
-    /// (default: half the processors, at most 4), so the device's later <see cref="GpuDevice.GetKernel"/> of each is
-    /// a cache hit and only creates its pipeline. Without a disk cache this does nothing. A kernel that fails to
-    /// compile is skipped here: the device's own compile reports the error where the kernel is used. Returns the
-    /// kernels compiled (not found in the cache).</summary>
+    /// (default: every logical processor), so the device's later <see cref="GpuDevice.GetKernel"/> of each is a cache
+    /// hit and only creates its pipeline. Without a disk cache this does nothing. A kernel that fails to compile is
+    /// skipped here: the device's own compile reports the error where the kernel is used. Returns the kernels compiled
+    /// (not found in the cache).
+    ///
+    /// The kernels are handed out one at a time, the most expensive first (<see cref="KernelSpec.CompileCost"/>): the
+    /// calibration's 55 kernels take 23 s on one thread of a Ryzen 7 5700X, the five 128 x 128 GEMM tiles 1.5 s each,
+    /// so a long one started last, or a chunk of them on one thread (Parallel.ForEach's default partitioning), sets the
+    /// wall time. Measured there: 8.0-10.0 s on 4 threads with default partitioning, 3.3-4.0 s on 8-16 threads this
+    /// way.</summary>
     public int Precompile(IEnumerable<KernelSpec> kernels, int threads = 0, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(CacheDirectory))
         {
             return 0;
         }
-        threads = threads > 0 ? threads : Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+        threads = threads > 0 ? threads : Environment.ProcessorCount;
         int before = CacheMisses;
-        Parallel.ForEach(kernels.Distinct(), new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = ct },
+        List<KernelSpec> order = kernels.Distinct().OrderByDescending(k => k.CompileCost).ToList();
+        Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(order,
+                System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering),
+            new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = ct },
             k =>
             {
                 try

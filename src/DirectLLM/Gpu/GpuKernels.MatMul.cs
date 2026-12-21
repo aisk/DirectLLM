@@ -393,7 +393,10 @@ internal sealed partial class GpuKernels
             ["BN"] = bn.ToString(System.Globalization.CultureInfo.InvariantCulture), ["ACC"] = "0",
             ["SPLITK"] = splits > 1 ? "1" : "0",
         };
-        yield return int8 ? new KernelSpec("gemm_q8.hlsl", defines, Int8Profile) : new KernelSpec("gemm.hlsl", defines);
+        // Compile time grows with the tile: about 1.5, 0.7 and 0.45 s for 128 x 128, 64 x 128 and 64 x 64 fp32 tiles.
+        yield return int8
+            ? new KernelSpec("gemm_q8.hlsl", defines, Int8Profile, CompileCost: bm * bn / 8192.0)
+            : new KernelSpec("gemm.hlsl", defines, CompileCost: bm * bn / 4096.0);
         if (int8)
         {
             yield return new KernelSpec("quant_q8_1.hlsl", new Dictionary<string, string>

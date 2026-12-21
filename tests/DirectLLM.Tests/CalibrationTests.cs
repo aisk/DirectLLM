@@ -240,4 +240,36 @@ public class CalibrationTests(ITestOutputHelper output)
         Assert.Equal(123e6, m.ForFile(@"d:\downloads\x.gguf").SsdRandomBandwidth);
         Assert.Equal(CostModel.Default.SsdRandomBandwidth, m.ForFile(@"c:\models\x.gguf").SsdRandomBandwidth);
     }
+
+    [Fact]
+    public unsafe void FillRandomIsDeterministicMaskedAndFillsTheTail()
+    {
+        const int n = (1 << 20) * 2 + 13; // two whole blocks and a tail that is not a multiple of 8
+        byte[] a = new byte[n], b = new byte[n], c = new byte[n];
+        fixed (byte* pa = a)
+        fixed (byte* pb = b)
+        fixed (byte* pc = c)
+        {
+            HardwareCalibration.FillRandom(pa, n, 7);
+            HardwareCalibration.FillRandom(pb, n, 7);
+            HardwareCalibration.FillRandom(pc, n, 8, 0x3FFF_3FFF_3FFF_3FFFUL);
+        }
+        Assert.Equal(a, b);
+        Assert.NotEqual(a, c);
+        Assert.Contains(a[^5..], x => x != 0);
+        // Every byte value appears, about equally often.
+        int[] counts = new int[256];
+        foreach (byte x in a)
+        {
+            counts[x]++;
+        }
+        Assert.InRange(counts.Min(), n / 256 * 0.9, n / 256);
+        // The mask clears the sign and top exponent bits of every 16-bit word (finite fp16 values).
+        for (int i = 1; i < n - 13; i += 2)
+        {
+            Assert.Equal(0, c[i] & 0xC0);
+        }
+        // The two blocks differ (each block has its own stream).
+        Assert.NotEqual(a.AsSpan(0, 1 << 20).ToArray(), a.AsSpan(1 << 20, 1 << 20).ToArray());
+    }
 }

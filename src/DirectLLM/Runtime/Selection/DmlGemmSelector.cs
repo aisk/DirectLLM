@@ -330,24 +330,25 @@ internal sealed class DmlGemmSelector : IKernelSelector
         int maxRows = WorkloadRows.Max();
         using var setup = new Setup(context, candidate, _q4, maxRows, Shapes.Max(s => s.NIn));
         GpuKernels k = setup.Kernels;
-        var rng = new Random(63);
-        var buffers = new List<GpuBuffer>();
-        GpuBuffer Add(GpuBuffer b)
+        // The weights as each path stores them (F16 is stored alike on both; Q4_0 planar for DirectML, widened to
+        // Q8_0 for the own GEMM), and the activations, built once per selector (CalibrationContext.Shared).
+        GpuBuffer[] Weights(bool planar) => context.Shared($"{Id}/w/{planar}", () => CalibrationBuffers.Keep(owned =>
         {
-            buffers.Add(b);
-            return b;
-        }
+            var rng = new Random(planar ? 64 : 63);
+            return Shapes.Select(s => owned.Add(PatternWeight(d, type, planar, s.NIn, s.NOut, rng))).ToArray();
+        })).Value;
         try
         {
-            GpuBuffer[] w = Shapes.Select(s => Add(PatternWeight(d, type, dml, s.NIn, s.NOut, rng))).ToArray();
-            GpuBuffer x = Add(Buffer<float>(d, Floats(maxRows * Shapes.Max(s => s.NIn), rng), "calib-dmlgemm-x"));
-            GpuBuffer y = Add(d.CreateBuffer((ulong)maxRows * (ulong)Shapes.Max(s => s.NOut) * 4, GpuBufferKind.Device,
-                "calib-dmlgemm-y"));
+            GpuBuffer[] w = Weights(_q4 && dml);
+            (GpuBuffer x, GpuBuffer y) = context.Shared($"{Id}/xy", () => CalibrationBuffers.Keep(owned =>
+                (owned.Add(Buffer<float>(d, Floats(maxRows * Shapes.Max(s => s.NIn), new Random(65)), "calib-dmlgemm-x")),
+                    owned.Add(d.CreateBuffer((ulong)maxRows * (ulong)Shapes.Max(s => s.NOut) * 4, GpuBufferKind.Device,
+                        "calib-dmlgemm-y"))))).Value;
             double penalty = 1;
             if (_q4 && dml)
             {
                 // Planar Q4_0 decodes on matvec_q4_0p instead of the Q8_0 matvec: no slower, or no DirectML.
-                GpuBuffer[] widened = Shapes.Select(s => Add(PatternWeight(d, type, false, s.NIn, s.NOut, rng))).ToArray();
+                GpuBuffer[] widened = Weights(false);
                 double planar = DecodeSeconds(d, k, w, true, x, y), q8 = DecodeSeconds(d, k, widened, false, x, y);
                 if (planar > q8 * DecodeTolerance)
                 {
@@ -376,10 +377,6 @@ internal sealed class DmlGemmSelector : IKernelSelector
         finally
         {
             d.Flush("calibration");
-            foreach (GpuBuffer b in buffers)
-            {
-                b.Dispose();
-            }
         }
     }
 

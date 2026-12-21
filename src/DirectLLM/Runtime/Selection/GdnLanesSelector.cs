@@ -74,9 +74,12 @@ internal sealed class GdnLanesSelector : IKernelSelector
     {
         GpuDevice d = context.Device;
         GpuKernels k = KernelsFor(d, candidate);
-        var rng = new Random(52);
-        using var prefill = new RecurrenceCase(d, 256, 16, 32, rng);
-        using var decode = new RecurrenceCase(d, 1, 16, 32, rng);
+        // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared).
+        (RecurrenceCase prefill, RecurrenceCase decode) = context.Shared(SelectorId, () => CalibrationBuffers.Keep(owned =>
+        {
+            var rng = new Random(52);
+            return (owned.Add(new RecurrenceCase(d, 256, 16, 32, rng)), owned.Add(new RecurrenceCase(d, 1, 16, 32, rng)));
+        })).Value;
         // Prefill and decode are timed apart and weigh equally (the geometric mean of the two): a 256-token batch is
         // about 90% of their summed time, so a sum would let a prefill gain hide a decode loss.
         double p = AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.GpuSeconds(d, "calibration gdn-lanes prefill",

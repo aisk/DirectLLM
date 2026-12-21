@@ -33,60 +33,73 @@ internal static class CalibrateCommand
                 : null;
             string? only = r.GetValue(selector);
             var sw = Stopwatch.StartNew();
+            string? key = device is null ? null : KernelStore.KeyFor(device);
+            if (key is not null && r.GetValue(reset) && KernelStore.Delete(key, null))
+            {
+                output.WriteLine("Kernel paths: earlier results forgotten");
+            }
+            var request = new KernelCalibration.Request
+            {
+                Mode = r.GetValue(full) ? CalibrationMode.Full : CalibrationMode.Auto,
+                BudgetSeconds = tuning.CalibrationBudget,
+                Selector = only,
+                Fresh = true,
+                LockWait = TimeSpan.FromSeconds(30),
+            };
+            Func<IKernelSelector, string>? stamps = device is null ? null : KernelSelectors.StampsOf(device);
+            Task precompile = Task.CompletedTask;
             CostModel? cost = HardwareCalibration.TryLoad(device, threads);
-            if (only is null)
-            {
-                output.WriteLine($"Calibrating {HardwareCalibration.KeyFor(device, threads)}");
-                cost = HardwareCalibration.Measure(device, threads, s => output.WriteLine("  " + s), r.GetValue(model));
-                output.WriteLine($"Cost model: {cost} ({sw.Elapsed.TotalSeconds:F1} s)");
-            }
             GpuCalibration? kernels = null;
-            if (device is not null)
+            try
             {
-                string key = KernelStore.KeyFor(device);
-                if (r.GetValue(reset) && KernelStore.Delete(key, null))
+                if (only is null)
                 {
-                    output.WriteLine("Kernel paths: earlier results forgotten");
+                    output.WriteLine($"Calibrating {HardwareCalibration.KeyFor(device, threads)}");
+                    // The kernel paths' shaders compile while the cost model times the GPU.
+                    cost = HardwareCalibration.Measure(device, threads, s => output.WriteLine("  " + s), r.GetValue(model),
+                        cpuQuiet: device is null ? null
+                            : () => precompile = KernelCalibration.PrecompileAsync(device, key!, null, request, stamps!));
+                    output.WriteLine($"Cost model: {cost} ({sw.Elapsed.TotalSeconds:F1} s)");
                 }
-                var kw = Stopwatch.StartNew();
-                output.WriteLine($"Kernel paths on {device.AdapterName} ({device.Caps.Describe()})");
-                try
+                if (device is not null)
                 {
-                    kernels = KernelCalibration.Run(new CalibrationContext(device) { ComputeUnits = tuning.GpuComputeUnits }, device.Caps, key,
-                        new KernelCalibration.Request
-                        {
-                            Mode = r.GetValue(full) ? CalibrationMode.Full : CalibrationMode.Auto,
-                            BudgetSeconds = tuning.CalibrationBudget,
-                            Selector = only,
-                            Fresh = true,
-                            Slowness = KernelCalibration.SlownessOf(cost),
-                            LockWait = TimeSpan.FromSeconds(30),
-                        }, null, s => output.WriteLine("  " + s), KernelSelectors.StampsOf(device));
-                }
-                catch (KernelCalibration.BusyException e)
-                {
-                    Console.Error.WriteLine($"error: kernel paths: {e.Message} (try again when it finishes)");
-                    return 1;
-                }
-                catch (KernelCalibration.DeviceLostException e)
-                {
-                    Console.Error.WriteLine($"error: {e.Message}; the candidate is blacklisted, run `dllm calibrate` again to continue");
-                    return 1;
-                }
-                if (!asJson)
-                {
-                    foreach (string line in KernelCalibration.Table(kernels,
-                                 KernelSelectors.All.Where(s => only is null || s.Id == only).ToArray()))
+                    var kw = Stopwatch.StartNew();
+                    output.WriteLine($"Kernel paths on {device.AdapterName} ({device.Caps.Describe()})");
+                    try
                     {
-                        Console.WriteLine("  " + line);
+                        kernels = KernelCalibration.Run(new CalibrationContext(device) { ComputeUnits = tuning.GpuComputeUnits },
+                            device.Caps, key!, request with { Slowness = KernelCalibration.SlownessOf(cost) }, null,
+                            s => output.WriteLine("  " + s), stamps!);
                     }
+                    catch (KernelCalibration.BusyException e)
+                    {
+                        Console.Error.WriteLine($"error: kernel paths: {e.Message} (try again when it finishes)");
+                        return 1;
+                    }
+                    catch (KernelCalibration.DeviceLostException e)
+                    {
+                        Console.Error.WriteLine($"error: {e.Message}; the candidate is blacklisted, run `dllm calibrate` again to continue");
+                        return 1;
+                    }
+                    if (!asJson)
+                    {
+                        foreach (string line in KernelCalibration.Table(kernels,
+                                     KernelSelectors.All.Where(s => only is null || s.Id == only).ToArray()))
+                        {
+                            Console.WriteLine("  " + line);
+                        }
+                    }
+                    output.WriteLine($"Kernel paths: {kw.Elapsed.TotalSeconds:F1} s");
                 }
-                output.WriteLine($"Kernel paths: {kw.Elapsed.TotalSeconds:F1} s");
+                else if (only is not null)
+                {
+                    Console.Error.WriteLine("error: --selector: no GPU to calibrate");
+                    return 1;
+                }
             }
-            else if (only is not null)
+            finally
             {
-                Console.Error.WriteLine("error: --selector: no GPU to calibrate");
-                return 1;
+                precompile.Wait(); // before the device is disposed
             }
             if (asJson)
             {

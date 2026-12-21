@@ -182,9 +182,10 @@ internal static class KernelCalibration
         Console.CancelKeyPress += OnCancel;
         try
         {
-            context.DeviceOrNull?.Compiler.Precompile(chosen.SelectMany(s => s.Candidates
-                .Where(c => s.Gate(caps, c) is null && file.Selector(s.Id)?.Excludes(c) != true)
-                .SelectMany(c => s.Kernels(caps, c))), ct: context.Cancellation);
+            // Only the selectors with work left: a load that continues one pending selector compiles its kernels, not
+            // every candidate's (with a cold shader cache, all 55 take 3-10 s).
+            context.DeviceOrNull?.Compiler.Precompile(KernelsToCompile(caps, chosen, file, stamp),
+                ct: context.Cancellation);
             // Stage 1: the safe set first, then the priors.
             foreach (IKernelSelector s in chosen)
             {
@@ -206,17 +207,65 @@ internal static class KernelCalibration
             bool first = true;
             foreach (IKernelSelector s in chosen)
             {
-                first &= !runner.Compare(s, request, clock, first);
+                try
+                {
+                    first &= !runner.Compare(s, request, clock, first);
+                }
+                finally
+                {
+                    context.ReleaseShared();
+                }
             }
             return file;
         }
         finally
         {
+            context.ReleaseShared();
             AppDomain.CurrentDomain.ProcessExit -= OnExit;
             Console.CancelKeyPress -= OnCancel;
             file.Trying = null;
             KernelStore.Save(file, directory);
         }
+    }
+
+    /// <summary>The kernels a run compiles ahead (<see cref="ShaderCompiler.Precompile"/>): every runnable candidate
+    /// (not gated, rejected or blacklisted in <paramref name="file"/>) of the selectors with work left, those whose
+    /// record in <paramref name="file"/> is missing, of another stamp or not measured yet.</summary>
+    internal static IEnumerable<KernelSpec> KernelsToCompile(DeviceCaps caps, IEnumerable<IKernelSelector> selectors,
+        GpuCalibration? file, Func<IKernelSelector, string> stamp) =>
+        selectors
+            .Where(s => file?.Selector(s.Id) is not { State: SelectorState.Measured } rec || rec.Stamp != stamp(s))
+            .SelectMany(s => s.Candidates
+                .Where(c => s.Gate(caps, c) is null && file?.Selector(s.Id)?.Excludes(c) != true)
+                .SelectMany(c => s.Kernels(caps, c)));
+
+    /// <summary>Starts compiling, on pool threads, the kernels a <see cref="Run"/> of <paramref name="request"/> on
+    /// <paramref name="device"/> will compile, so the compiles overlap the cost model's GPU measurements (which are
+    /// timed on the GPU, unlike its CPU and upload measurements, which must run first on an idle CPU). The run's own
+    /// precompile then finds them in the cache or waits for the entry being compiled. Wait for the task before
+    /// disposing the device; it does not throw (a failed compile is reported where the kernel is used).</summary>
+    public static Task PrecompileAsync(GpuDevice device, string key, string? directory, Request request,
+        Func<IKernelSelector, string> stamp, IReadOnlyList<IKernelSelector>? selectors = null,
+        CancellationToken cancellation = default)
+    {
+        selectors ??= KernelSelectors.All;
+        GpuCalibration? file = request.Fresh ? null : KernelStore.Read(key, directory);
+        if (request.Mode == CalibrationMode.Off || file?.Unusable is not null && !request.Fresh)
+        {
+            return Task.CompletedTask;
+        }
+        KernelSpec[] kernels = KernelsToCompile(device.Caps,
+            selectors.Where(s => request.Selector is null || s.Id == request.Selector), file, stamp).ToArray();
+        return kernels.Length == 0 ? Task.CompletedTask : Task.Run(() =>
+        {
+            try
+            {
+                device.Compiler.Precompile(kernels, ct: cancellation);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
     }
 
     /// <summary>The known-answer check of every candidate of every selector the device runs, without reading or

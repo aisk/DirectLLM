@@ -93,9 +93,12 @@ internal sealed class WaveReductionSelector : IKernelSelector
         GpuDevice d = context.Device;
         GpuKernels k = KernelsFor(d, candidate);
         var rng = new Random(11);
-        CheckResult hc = new HcPreCase(d, 3, 256, 4, 20, rng).Check(k);
-        CheckResult lora = new LoraCase(d, 8, 512, 300, 3, rng).Check(k);
-        CheckResult attn = new AttentionCase(d, 4, 60, 8, 2, 128, rng, 90f).Check(k);
+        using var hcCase = new HcPreCase(d, 3, 256, 4, 20, rng);
+        using var loraCase = new LoraCase(d, 8, 512, 300, 3, rng);
+        using var attnCase = new AttentionCase(d, 4, 60, 8, 2, 128, rng, 90f);
+        CheckResult hc = hcCase.Check(k);
+        CheckResult lora = loraCase.Check(k);
+        CheckResult attn = attnCase.Check(k);
         if (k.WaveReduction != ToReduction(candidate))
         {
             // GpuKernels fell back to the tree: the driver rejected a pinned kernel, so the candidate cannot run here.
@@ -108,11 +111,15 @@ internal sealed class WaveReductionSelector : IKernelSelector
     {
         GpuDevice d = context.Device;
         GpuKernels k = KernelsFor(d, candidate);
-        var rng = new Random(12);
-        using var hc = new HcPreCase(d, 1, 2048, 4, 260, rng);
-        using var lora = new LoraCase(d, 16, 2048, 4096, 1, rng);
-        using var decode = new AttentionCase(d, 1, 4095, 16, 4, 128, rng, 1f);
-        using var prefill = new AttentionCase(d, 64, 4032, 16, 4, 128, rng, 1f);
+        // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared).
+        (HcPreCase hc, LoraCase lora, AttentionCase decode, AttentionCase prefill) = context.Shared(Id, () =>
+            CalibrationBuffers.Keep(owned =>
+            {
+                var rng = new Random(12);
+                return (owned.Add(new HcPreCase(d, 1, 2048, 4, 260, rng)), owned.Add(new LoraCase(d, 16, 2048, 4096, 1, rng)),
+                    owned.Add(new AttentionCase(d, 1, 4095, 16, 4, 128, rng, 1f)),
+                    owned.Add(new AttentionCase(d, 64, 4032, 16, 4, 128, rng, 1f)));
+            })).Value;
         // Units: 8 hc_pre, 8 LoRA terms, one decode and one prefill attention (a decode step's share of each).
         double seconds = AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(d, "calibration wave-reduction",
             () =>

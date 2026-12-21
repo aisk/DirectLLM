@@ -81,7 +81,7 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
             {
                 defines[key] = Convert.ToString(value, CultureInfo.InvariantCulture)!;
             }
-            yield return new KernelSpec("attn_tile.hlsl", defines, c.Profile);
+            yield return new KernelSpec("attn_tile.hlsl", defines, c.Profile, CompileCost: 2); // 0.4-0.9 s
         }
     }
 
@@ -108,11 +108,16 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
     {
         GpuDevice d = context.Device;
         GpuKernels k = KernelsFor(d, candidate);
-        var rng = new Random(62);
-        double product = 1;
-        foreach ((int heads, int kv, int hd) in WorkShapes)
+        // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared).
+        AttentionCase[] cases = context.Shared(SelectorId, () => CalibrationBuffers.Keep(owned =>
         {
-            using var c = new AttentionCase(d, 256, 3840, heads, kv, hd, rng);
+            var rng = new Random(62);
+            return WorkShapes.Select(w => owned.Add(new AttentionCase(d, 256, 3840, w.Heads, w.Kv, w.Hd, rng))).ToArray();
+        })).Value;
+        double product = 1;
+        foreach (AttentionCase c in cases)
+        {
+            int hd = c.HeadDim;
             double s = AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.GpuSeconds(d, $"calibration {SelectorId} hd{hd}",
                 () => c.Run(k)), 1, 1, 7, AdaptiveTiming.Statistic.Median);
             if (!double.IsFinite(s))
@@ -147,6 +152,8 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
             _maxSlots = n * heads * 64;
             _partB = d.CreateBuffer(GpuKernels.AttentionPartialBytes(_maxSlots, hd), GpuBufferKind.Device, "calib-attn-part");
         }
+
+        public int HeadDim => _hd;
 
         public void Run(GpuKernels k) =>
             k.Attention(_qB, _kB, _vB, _oB, _partB, _maxSlots, _n, _pos0, _heads, _kv, _hd);
