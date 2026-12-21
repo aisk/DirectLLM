@@ -20,7 +20,7 @@ public class PullCommandTests
     {
         byte[] data = File.ReadAllBytes(TinyModel.Qwen3.File.Path);
         using var hub = new LocalHub(Repo, FileName, data);
-        using var folder = new CliRunner.TempFolder();
+        using var folder = new TempDir();
 
         CliRunner.Result r = await CliRunner.RunAsync("pull", Repo, "--endpoint", hub.Endpoint, "--models-dir", folder.Path);
         Assert.True(r.Exit == 0, r.ToString());
@@ -46,7 +46,7 @@ public class PullCommandTests
     {
         byte[] data = File.ReadAllBytes(TinyModel.Qwen3.File.Path);
         using var hub = new LocalHub(Repo, FileName, data, corrupt: true);
-        using var folder = new CliRunner.TempFolder();
+        using var folder = new TempDir();
         CliRunner.Result r = await CliRunner.RunAsync("pull", Repo, "--endpoint", hub.Endpoint, "--models-dir", folder.Path);
         Assert.Equal(1, r.Exit);
         Assert.Contains("error: ", r.Err);
@@ -57,7 +57,7 @@ public class PullCommandTests
     public async Task PullOfAMissingRepositoryFails()
     {
         using var hub = new LocalHub(Repo, FileName, [1, 2, 3]);
-        using var folder = new CliRunner.TempFolder();
+        using var folder = new TempDir();
         CliRunner.Result r = await CliRunner.RunAsync("pull", "someone/missing", "--endpoint", hub.Endpoint, "--models-dir", folder.Path);
         Assert.Equal(1, r.Exit);
         Assert.Contains("HTTP 404", r.Err);

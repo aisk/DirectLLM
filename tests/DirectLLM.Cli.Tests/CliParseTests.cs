@@ -221,20 +221,14 @@ public class CliParseTests
     [Fact]
     public void ModelResolvesInTheModelsDir()
     {
-        string dir = Path.Combine(Path.GetTempPath(), $"dllm-lib-{Guid.NewGuid():N}");
-        try
-        {
-            string file = Path.Combine(dir, "owner", "repo", "Some-Model-Q8_0.gguf");
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllBytes(file, [0]);
-            Assert.Equal(file, Parse($"run -p hi -m owner/repo --models-dir {dir}").GetValue(CliOptions.Model));
-            Assert.Equal(file, Parse($"--models-dir {dir} serve -m Some-Model-Q8_0").GetValue(CliOptions.Model));
-            Assert.Equal(file, Parse($"plan -m Some-Model-Q8_0.gguf --models-dir {dir}").GetValue(CliOptions.Model));
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        using var temp = new TempDir("dllm-lib-");
+        string dir = temp.Path;
+        string file = Path.Combine(dir, "owner", "repo", "Some-Model-Q8_0.gguf");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllBytes(file, [0]);
+        Assert.Equal(file, Parse($"run -p hi -m owner/repo --models-dir {dir}").GetValue(CliOptions.Model));
+        Assert.Equal(file, Parse($"--models-dir {dir} serve -m Some-Model-Q8_0").GetValue(CliOptions.Model));
+        Assert.Equal(file, Parse($"plan -m Some-Model-Q8_0.gguf --models-dir {dir}").GetValue(CliOptions.Model));
     }
 
     [Fact]

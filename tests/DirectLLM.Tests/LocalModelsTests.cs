@@ -9,11 +9,12 @@ namespace DirectLLM.Tests;
 /// tensors for merged shards; untracked models keep their architecture; installed entries win ties.</summary>
 public sealed class LocalModelsTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), $"dllm-local-{Guid.NewGuid():N}");
+    private readonly TempDir _temp = new("dllm-local-");
+    private readonly string _dir;
 
-    public LocalModelsTests() => Directory.CreateDirectory(_dir);
+    public LocalModelsTests() => _dir = _temp.Path;
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose() => _temp.Dispose();
 
     private static CatalogEntry Entry(string id, string name, int rank, params CatalogFile[] files) => new()
     {

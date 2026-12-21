@@ -361,27 +361,3 @@ internal sealed class FakeServer : IServerControl
         return Task.CompletedTask;
     }
 }
-
-/// <summary>A temporary data folder, deleted at the end of the test.</summary>
-internal sealed class TempDir : IDisposable
-{
-    public string Path { get; } = Directory.CreateTempSubdirectory("dllm-app-test-").FullName;
-
-    public string File(string name, string text = "")
-    {
-        string p = System.IO.Path.Combine(Path, name);
-        System.IO.File.WriteAllText(p, text);
-        return p;
-    }
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(Path, recursive: true);
-        }
-        catch (IOException)
-        {
-        }
-    }
-}

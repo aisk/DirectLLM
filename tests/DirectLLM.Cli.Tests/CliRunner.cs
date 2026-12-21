@@ -44,37 +44,15 @@ internal static class CliRunner
         }
     }
 
-    /// <summary>A temporary folder, deleted on dispose.</summary>
-    public sealed class TempFolder : IDisposable
-    {
-        public string Path { get; } = Directory.CreateTempSubdirectory("dllm-cli-test-").FullName;
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Path, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
-    }
-
     /// <summary>Points the process's calibration folder (<see cref="CachePaths.Default"/>) at a temporary folder holding
     /// a calibrated (default) CPU cost model for <paramref name="threads"/> threads, so a command's first-use calibration finds it and
     /// measures nothing; restores the folder on dispose.</summary>
     public sealed class CalibratedCpu : IDisposable
     {
-        private readonly CachePaths _saved = CachePaths.Default;
-        private readonly TempFolder _folder = new();
+        private readonly TempCalibration _calibration = new();
 
         public CalibratedCpu(int threads)
         {
-            CachePaths.Default = CachePaths.Default with { Calibration = _folder.Path };
             HardwareCalibration.Save(CostModel.Default with
             {
                 Calibrated = true,
@@ -83,10 +61,6 @@ internal static class CliRunner
             });
         }
 
-        public void Dispose()
-        {
-            CachePaths.Default = _saved;
-            _folder.Dispose();
-        }
+        public void Dispose() => _calibration.Dispose();
     }
 }

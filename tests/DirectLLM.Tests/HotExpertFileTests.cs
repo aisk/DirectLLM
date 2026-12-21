@@ -65,29 +65,20 @@ public class HotExpertFileTests
     [Fact]
     public void WriteAndReadAFile()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "dllm-hot-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            string path = HotExpertFile.PathFor(dir, Id);
-            Assert.Null(HotExpertFile.TryRead(path, Id, 48, 128, out string? problem));
-            Assert.Null(problem); // no file yet: nothing to report
-            HotExpertFile.Write(path, Id, 48, 128, List);
-            HotExpertFile.Write(path, Id, 48, 128, List.Reverse().ToArray()); // replaces it
-            Assert.Equal(List.Reverse(), HotExpertFile.TryRead(path, Id, 48, 128, out problem));
-            Assert.Equal([Path.GetFileName(path)], Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName));
-            File.WriteAllBytes(path, File.ReadAllBytes(path)[..^3]);
-            Assert.Null(HotExpertFile.TryRead(path, Id, 48, 128, out problem));
-            Assert.NotNull(problem);
-            Assert.Null(HotExpertFile.TryRead(HotExpertFile.PathFor(dir, OtherId), OtherId, 48, 128, out problem));
-            Assert.Null(problem);
-        }
-        finally
-        {
-            if (Directory.Exists(dir))
-            {
-                Directory.Delete(dir, recursive: true);
-            }
-        }
+        using var temp = new TempDir("dllm-hot-");
+        string dir = temp.Path;
+        string path = HotExpertFile.PathFor(dir, Id);
+        Assert.Null(HotExpertFile.TryRead(path, Id, 48, 128, out string? problem));
+        Assert.Null(problem); // no file yet: nothing to report
+        HotExpertFile.Write(path, Id, 48, 128, List);
+        HotExpertFile.Write(path, Id, 48, 128, List.Reverse().ToArray()); // replaces it
+        Assert.Equal(List.Reverse(), HotExpertFile.TryRead(path, Id, 48, 128, out problem));
+        Assert.Equal([Path.GetFileName(path)], Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName));
+        File.WriteAllBytes(path, File.ReadAllBytes(path)[..^3]);
+        Assert.Null(HotExpertFile.TryRead(path, Id, 48, 128, out problem));
+        Assert.NotNull(problem);
+        Assert.Null(HotExpertFile.TryRead(HotExpertFile.PathFor(dir, OtherId), OtherId, 48, 128, out problem));
+        Assert.Null(problem);
     }
 
     [Fact]

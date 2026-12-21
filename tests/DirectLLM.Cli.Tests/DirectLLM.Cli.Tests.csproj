@@ -19,8 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- An empty calibration folder for every load, and the collection of the tests that flip process-wide state. -->
-    <Compile Include="..\DirectLLM.Tests\TestSupport\IsolatedCaches.cs;..\DirectLLM.Tests\TestSupport\ProcessStaticsCollection.cs" LinkBase="TestSupport" />
+    <!-- The test caches, the collection of the tests that flip process-wide state, and temporary folders. -->
+    <Compile Include="..\DirectLLM.Tests\TestSupport\IsolatedCaches.cs;..\DirectLLM.Tests\TestSupport\ProcessStaticsCollection.cs;..\DirectLLM.Tests\TestSupport\TempDir.cs" LinkBase="TestSupport" />
     <!-- The test models, and the tiny Qwen3 the server tests write, for the commands that load or list a model. -->
     <Compile Include="..\DirectLLM.Tests\TestSupport\TestModels.cs;..\DirectLLM.Tests\TestSupport\TestEnvironment.cs" LinkBase="TestSupport" />
     <Compile Include="..\DirectLLM.Server.Tests\Fakes\TinyModel.cs" LinkBase="TestSupport" />

@@ -73,7 +73,7 @@ public class CommandRunTests
     [Fact]
     public async Task RunWithASchemaThatDoesNotParseFails()
     {
-        using var folder = new CliRunner.TempFolder();
+        using var folder = new TempDir();
         string schema = Path.Combine(folder.Path, "bad.json");
         File.WriteAllText(schema, "{ not json");
         CliRunner.Result r = await CliRunner.RunAsync("run", "-m", TinyModelPath, "--device", "cpu", "-p", "Hi", "--json-schema", schema);
@@ -99,7 +99,7 @@ public class CommandRunTests
     [Fact]
     public async Task ListShowsTheModelsInTheDownloadFolder()
     {
-        using var folder = new CliRunner.TempFolder();
+        using var folder = new TempDir();
         CliRunner.Result empty = await CliRunner.RunAsync("list", "--models-dir", folder.Path);
         Assert.True(empty.Exit == 0, empty.ToString());
         Assert.Equal($"Download folder: {folder.Path}", empty.OutLines[0]);
@@ -122,7 +122,7 @@ public class CommandRunTests
     public async Task RecommendSurveysThePcAndListsTheLocalModel()
     {
         using var cal = new CliRunner.CalibratedCpu(Threads);
-        using var folder = new CliRunner.TempFolder();
+        using var folder = new TempDir();
         string file = Path.Combine(folder.Path, "tiny-qwen3-F32.gguf");
         File.Copy(TinyModelPath, file);
         CliRunner.Result r = await CliRunner.RunAsync("recommend", "--models-dir", folder.Path, "-t", $"{Threads}", "--all");
