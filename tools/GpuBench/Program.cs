@@ -422,7 +422,7 @@ void AttentionTile(int[] rowsList, int[] keysList, string[] models)
                     // BENCH_TILE=default: only the shape the engine picks.
                     ? bt.Split(';').Select(x => x.Split(',').Select(int.Parse).ToArray()).Select(v =>
                         new AttnTileConfig(v[0] == 0 ? AttnTileConfig.Default(hd, nHead / nKv).TQ : v[0], v[1], v[2], v[3], v[4] != 0))
-                        .Where(c => c.Invalid(hd, nHead / nKv, false) is null)
+                        .Where(c => c.Invalid(hd, nHead / nKv) is null)
                     : AttnTileConfig.Candidates(hd, nHead / nKv, AttnTileConfig.SupportsDot2(gpu.Caps));
                 foreach (AttnTileConfig config in configs)
                 {

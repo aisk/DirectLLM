@@ -7,8 +7,8 @@ namespace DirectLLM.Tests;
 
 /// <summary>The tiled attention kernel (attn_tile.hlsl) against the per-head one (attn.hlsl) on the same fp16 cache:
 /// causal batches at key counts up to 64K for GQA groups of 1 to 16 and head dims 64, 128 and 256, with partial last
-/// tiles, every wave pin the device runs, every candidate tile shape, and key lists per tile with a mask per token
-/// against the per-head sparse kernel. The summation order differs, so the outputs agree to fp32 rounding.</summary>
+/// tiles, every wave pin the device runs and every candidate tile shape. The summation order differs, so the outputs
+/// agree to fp32 rounding.</summary>
 public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     private const int MaxSlots = 65536;
@@ -127,71 +127,6 @@ public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHel
             Assert.True(err < 1e-5, $"{config}: rel err {err}");
         }
     }
-
-    /// <summary>Key lists per query tile with a mask per token against the per-head sparse kernel over each token's
-    /// admitted entries: lists in random order, of every length from 1 to the stride, so some chunks of some tiles
-    /// are past their list and some tokens admit only part of a chunk.</summary>
-    [SkippableTheory]
-    [InlineData(32, 8, 128, 70, 256, 4096)]
-    [InlineData(16, 2, 256, 40, 2048, 8192)]  // Qwen4's shape, a 2048-entry list
-    [InlineData(16, 8, 128, 50, 96, 1000)]
-    [InlineData(8, 4, 64, 64, 64, 300)]
-    public void TiledSparseAttentionMatchesPerHead(int nHead, int nKv, int hd, int n, int listStride, int capacity)
-    {
-        GpuDevice gpu = fixture.Require();
-        GpuKernels kernels = Kernels(gpu);
-        var rng = new Random(nHead + hd + n + listStride);
-        int qDim = nHead * hd, kvDim = nKv * hd, words = listStride / 32;
-        int tq = kernels.TiledTileTokens(nHead, nKv, hd), tiles = (n + tq - 1) / tq;
-        float[] q = QuantRandom.Floats(n * qDim, rng, 3f);
-        (ushort[] kCache, ushort[] vCache) = Caches(capacity, kvDim, rng.Next());
-        var list = new uint[tiles * listStride];
-        var lcnt = new uint[tiles];
-        var mask = new uint[n * words];
-        var sel = new uint[n * listStride];
-        var cnt = new uint[n];
-        for (int tile = 0; tile < tiles; tile++)
-        {
-            int count = tile == 0 ? listStride : tile == 1 ? 1 : rng.Next(1, listStride + 1);
-            lcnt[tile] = (uint)count;
-            uint[] slots = Enumerable.Range(0, capacity).OrderBy(_ => rng.Next()).Take(count).Select(s => (uint)s).ToArray();
-            slots.CopyTo(list, tile * listStride);
-            for (int t = tile * tq; t < Math.Min(n, tile * tq + tq); t++)
-            {
-                // Each token admits about 60% of the list, at least one entry.
-                for (int i = 0; i < count; i++)
-                {
-                    if (rng.NextDouble() < 0.6 || i == t % count)
-                    {
-                        mask[t * words + i / 32] |= 1u << (i % 32);
-                        sel[t * listStride + cnt[t]++] = slots[i];
-                    }
-                }
-            }
-        }
-        using GpuBuffer qb = Buffer<float>(gpu, q, "q");
-        using GpuBuffer kcb = Buffer<ushort>(gpu, kCache, "kc");
-        using GpuBuffer vcb = Buffer<ushort>(gpu, vCache, "vc");
-        using GpuBuffer lb = Buffer<uint>(gpu, list, "list");
-        using GpuBuffer lcb = Buffer<uint>(gpu, lcnt, "lcnt");
-        using GpuBuffer mb = Buffer<uint>(gpu, mask, "mask");
-        using GpuBuffer sb = Buffer<uint>(gpu, sel, "sel");
-        using GpuBuffer cb = Buffer<uint>(gpu, cnt, "cnt");
-        using GpuBuffer oTile = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o-tile");
-        using GpuBuffer oHead = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o-head");
-        using GpuBuffer pb = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(MaxSlots, hd), GpuBufferKind.Device, "partials");
-        kernels.TiledSparseAttention(qb, kcb, vcb, lb, lcb, mb, listStride, oTile, pb, MaxSlots, n, nHead, nKv, hd,
-            capacity);
-        kernels.SparseGroupAttention = false;
-        kernels.GroupedAttention = false;
-        kernels.SparseAttention(qb, kcb, vcb, sb, cb, listStride, oHead, pb, MaxSlots, n, nHead, nKv, hd, capacity);
-        float[] tiled = Read(gpu, oTile, n * qDim);
-        float[] perHead = Read(gpu, oHead, n * qDim);
-        Assert.All(tiled, x => Assert.True(float.IsFinite(x)));
-        double err = ErrorMetrics.MaxRel(tiled, perHead);
-        output.WriteLine($"heads {nHead}/{nKv} hd {hd} n {n} list {listStride}: rel err {err:E2}");
-        Assert.True(err < 1e-5, $"rel err {err}");
-    }
 }
 
 /// <summary><see cref="TiledAttentionChecks"/> on the hardware GPU.</summary>
@@ -215,12 +150,9 @@ public class TiledAttentionShapeTests
     private static readonly int[] HeadDims = [64, 128, 256];
     private static readonly int[] Groups = [1, 2, 4, 5, 7, 8, 16];
 
-    private static Dictionary<string, string> Defines(int hd, int g, bool sparse, AttnTileConfig c, int wave = 0)
+    private static Dictionary<string, string> Defines(int hd, int g, AttnTileConfig c, int wave = 0)
     {
-        var d = new Dictionary<string, string>
-        {
-            ["HD"] = hd.ToString(), ["G"] = g.ToString(), ["SPARSE"] = sparse ? "1" : "0",
-        };
+        var d = new Dictionary<string, string> { ["HD"] = hd.ToString(), ["G"] = g.ToString() };
         foreach ((string key, object value) in c.Defines())
         {
             d[key] = value.ToString()!;
@@ -235,18 +167,18 @@ public class TiledAttentionShapeTests
     [Fact]
     public void EveryDefaultShapeIsValidAndCompiles()
     {
-        var jobs = (from hd in HeadDims from g in Groups from sparse in new[] { false, true } select (hd, g, sparse)).ToList();
-        foreach ((int hd, int g, bool sparse) in jobs)
+        var jobs = (from hd in HeadDims from g in Groups select (hd, g)).ToList();
+        foreach ((int hd, int g) in jobs)
         {
             Assert.True(AttnTileConfig.Covers(g * 2, 2, hd));
-            Assert.Null(AttnTileConfig.Default(hd, g).Invalid(hd, g, sparse));
+            Assert.Null(AttnTileConfig.Default(hd, g).Invalid(hd, g));
         }
         // DXC compiles on as many threads as there are cores (the compiler keeps one instance per thread).
         Parallel.ForEach(jobs, job =>
         {
             CompiledShader s = Compiler.CompileShader("attn_tile.hlsl",
-                defines: Defines(job.hd, job.g, job.sparse, AttnTileConfig.Default(job.hd, job.g)));
-            Assert.Equal((9, job.sparse ? 6 : 3, 1), (s.ConstantCount, s.SrvCount, s.UavCount));
+                defines: Defines(job.hd, job.g, AttnTileConfig.Default(job.hd, job.g)));
+            Assert.Equal((8, 3, 1), (s.ConstantCount, s.SrvCount, s.UavCount));
         });
     }
 
@@ -270,30 +202,30 @@ public class TiledAttentionShapeTests
         Parallel.ForEach(jobs, job =>
         {
             CompiledShader s = job.Wave == 0
-                ? Compiler.CompileShader("attn_tile.hlsl", defines: Defines(job.Hd, job.G, false, job.C))
+                ? Compiler.CompileShader("attn_tile.hlsl", defines: Defines(job.Hd, job.G, job.C))
                 : Compiler.CompileShader("attn_tile.hlsl", profile: WaveReductions.Profile,
-                    defines: Defines(job.Hd, job.G, true, job.C, job.Wave));
-            Assert.Equal((9, job.Wave == 0 ? 3 : 6, 1), (s.ConstantCount, s.SrvCount, s.UavCount));
+                    defines: Defines(job.Hd, job.G, job.C, job.Wave));
+            Assert.Equal((8, 3, 1), (s.ConstantCount, s.SrvCount, s.UavCount));
         });
     }
 
     [Fact]
     public void AnInvalidShapeIsRejectedOnBothSides()
     {
-        // 48 keys do not divide a mask word; 3 threads per row do not split head dim 128 into slices of 4.
-        var badSparse = new AttnTileConfig(8, 48, 8, 1);
-        Assert.NotNull(badSparse.Invalid(128, 4, sparse: true));
+        // 3 threads per row do not split a tile of 32 keys.
+        var badSplit = new AttnTileConfig(8, 32, 3, 1);
+        Assert.NotNull(badSplit.Invalid(128, 4));
         Assert.Throws<InvalidOperationException>(() =>
-            Compiler.CompileShader("attn_tile.hlsl", defines: Defines(128, 4, true, badSparse)));
+            Compiler.CompileShader("attn_tile.hlsl", defines: Defines(128, 4, badSplit)));
         // 128 keys of head dim 128 need more registers than a thread has; 512 threads are more than a group may have.
         var tooBig = new AttnTileConfig(8, 128, 8, 1);
-        Assert.Contains("registers", tooBig.Invalid(128, 4, sparse: false));
+        Assert.Contains("registers", tooBig.Invalid(128, 4));
         Assert.Throws<InvalidOperationException>(() =>
-            Compiler.CompileShader("attn_tile.hlsl", defines: Defines(128, 4, false, tooBig)));
+            Compiler.CompileShader("attn_tile.hlsl", defines: Defines(128, 4, tooBig)));
         var tooMany = new AttnTileConfig(16, 32, 8, 1);
-        Assert.Contains("threads", tooMany.Invalid(128, 4, sparse: false));
+        Assert.Contains("threads", tooMany.Invalid(128, 4));
         Assert.Throws<InvalidOperationException>(() =>
-            Compiler.CompileShader("attn_tile.hlsl", defines: Defines(128, 4, false, tooMany)));
+            Compiler.CompileShader("attn_tile.hlsl", defines: Defines(128, 4, tooMany)));
         Assert.False(AttnTileConfig.Covers(96, 4, 128)); // G 24
         Assert.False(AttnTileConfig.Covers(32, 8, 96));
     }

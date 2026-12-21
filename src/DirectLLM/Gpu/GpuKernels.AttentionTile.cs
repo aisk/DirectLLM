@@ -1,8 +1,7 @@
 namespace DirectLLM.Gpu;
 
 // GpuKernels: tiled attention (attn_tile.hlsl): one group per (KV head, key chunk, query tile), so the query rows of
-// TQ tokens x G heads share each K/V tile staged in groupshared memory; causal over the cache or over a key list per
-// tile with a mask per token.
+// TQ tokens x G heads share each K/V tile staged in groupshared memory; causal over the cache.
 internal sealed partial class GpuKernels
 {
     /// <summary>When <see cref="Attention"/> runs attn_tile.hlsl (<see cref="KernelPaths.TiledAttention"/>: off
@@ -58,9 +57,9 @@ internal sealed partial class GpuKernels
 
     /// <summary>attn_tile.hlsl for the shape, pinned to <paramref name="wave"/> lanes (cs_6_6) when not 0; a pin the
     /// driver rejects falls back to the unpinned kernel (it has no wave intrinsics, so the result is the same).</summary>
-    private ComputeKernel TileKernelBuild(int hd, int g, bool sparse, int wave, AttnTileConfig config)
+    private ComputeKernel TileKernelBuild(int hd, int g, int wave, AttnTileConfig config)
     {
-        Dictionary<string, string> defines = Defines([("HD", hd), ("G", g), ("SPARSE", sparse ? 1 : 0), .. config.Defines()]);
+        Dictionary<string, string> defines = Defines([("HD", hd), ("G", g), .. config.Defines()]);
         if (wave != 0)
         {
             try
@@ -78,17 +77,17 @@ internal sealed partial class GpuKernels
         return _gpu.GetKernel("attn_tile.hlsl", defines, profile: config.Profile);
     }
 
-    private ComputeKernel TileKernel(int hd, int g, bool sparse, AttnTileConfig config)
+    private ComputeKernel TileKernel(int hd, int g, AttnTileConfig config)
     {
         if (config.Dot2 && !AttnTileConfig.SupportsDot2(_gpu.Caps))
         {
             throw new NotSupportedException($"attn_tile: {_gpu.AdapterName} has no shader model 6.4 with native 16-bit ops for dot2");
         }
-        if (config.Invalid(hd, g, sparse) is { } reason)
+        if (config.Invalid(hd, g) is { } reason)
         {
             throw new ArgumentException($"attn_tile: {config} for head dim {hd}, group {g}: {reason}");
         }
-        return Kernel(KernelId.AttnTile, hd, g, sparse ? 1 : 0, TiledAttentionWave, config.Pack());
+        return Kernel(KernelId.AttnTile, hd, g, TiledAttentionWave, config.Pack());
     }
 
     /// <summary>One causal pass of <see cref="Attention"/> through attn_tile.hlsl.</summary>
@@ -98,7 +97,7 @@ internal sealed partial class GpuKernels
         ulong qDim = (ulong)nHead * (ulong)hd, kvDim = (ulong)nKv * (ulong)hd;
         int lenMax = pos0 + n, g = nHead / nKv;
         AttnTileConfig config = TileConfig(nHead, nKv, hd);
-        ComputeKernel kernel = TileKernel(hd, g, sparse: false, config);
+        ComputeKernel kernel = TileKernel(hd, g, config);
         (int chunkLen, int chunks) = TiledAttentionChunks(lenMax, n, nHead, nKv, config.TQ, maxSlots);
         q.Require((ulong)n * qDim * 4, "attention Q");
         kCache.Require((ulong)lenMax * kvDim * 2, "K cache");
@@ -111,88 +110,9 @@ internal sealed partial class GpuKernels
         using GpuDevice.TimingScope region = Region("attention.tile");
         _gpu.Dispatch(kernel, (uint)nKv, (uint)chunks, (uint)tiles,
             [(uint)nHead, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
-                BitConverter.SingleToUInt32Bits(scale), (uint)n, (uint)pos0, 0u],
+                BitConverter.SingleToUInt32Bits(scale), (uint)n, (uint)pos0],
             [q, kCache, vCache], [part]);
         _gpu.Dispatch(Kernel(KernelId.AttnCombine, hd), (uint)nHead, (uint)n, 1,
             [(uint)nHead, (uint)chunks, (uint)qDim], [part], [output]);
-    }
-
-    /// <summary>Tokens per query tile of the tiled kernel for the attention shape: the unit of
-    /// <see cref="TiledSparseAttention"/>'s key lists.</summary>
-    public int TiledTileTokens(int nHead, int nKv, int hd) => TileConfig(nHead, nKv, hd).TQ;
-
-    /// <summary>GQA attention of <paramref name="n"/> rotated queries over a key list per query tile of
-    /// <see cref="TiledTileTokens"/> tokens: <paramref name="list"/> = cache slots [tiles][listStride],
-    /// <paramref name="lcnt"/> = entries per tile [tiles], <paramref name="mask"/> = [n][listStride / 32] words whose
-    /// bit i of word w admits list entry 32 w + i for that token (each token must admit at least one). Split into
-    /// chunks of the lists and merged like <see cref="Attention"/>; long batches run as several slices of whole
-    /// tiles within <see cref="AttentionWorkBudget"/>.</summary>
-    public void TiledSparseAttention(GpuBufferRange q, GpuBufferRange kCache, GpuBufferRange vCache,
-        GpuBufferRange list, GpuBufferRange lcnt, GpuBufferRange mask, int listStride, GpuBufferRange output,
-        GpuBufferRange partials, int maxSlots, int n, int nHead, int nKv, int hd, int capacity)
-    {
-        if (!AttnTileConfig.Covers(nHead, nKv, hd) || n <= 0 || n > 65535 || listStride <= 0 || listStride % 32 != 0)
-        {
-            throw new ArgumentException(
-                $"tiled sparse attention: head_dim {hd}, heads {nHead}/{nKv}, n {n}, list stride {listStride} (a multiple of 32)");
-        }
-        ulong qDim = (ulong)nHead * (ulong)hd, kvDim = (ulong)nKv * (ulong)hd;
-        int g = nHead / nKv;
-        AttnTileConfig config = TileConfig(nHead, nKv, hd);
-        ComputeKernel kernel = TileKernel(hd, g, sparse: true, config);
-        int tq = config.TQ, tiles = (n + tq - 1) / tq, words = listStride / 32;
-        q.Require((ulong)n * qDim * 4, "attention Q");
-        kCache.Require((ulong)capacity * kvDim * 2, "K cache");
-        vCache.Require((ulong)capacity * kvDim * 2, "V cache");
-        list.Require((ulong)tiles * (ulong)listStride * 4, "attention LIST");
-        lcnt.Require((ulong)tiles * 4, "attention LCNT");
-        mask.Require((ulong)n * (ulong)words * 4, "attention MASK");
-        output.Require((ulong)n * qDim * 4, "attention out");
-        float scale = 1.0f / MathF.Sqrt(hd);
-        long perSliceTokens = Math.Clamp(AttentionWorkBudget / Math.Max(1L, (long)listStride * nHead), 1, n);
-        int perSlice = (int)Math.Max(tq, perSliceTokens / tq * tq);
-        int passes = 0;
-        for (int t0 = 0; t0 < n; t0 += perSlice)
-        {
-            int count = Math.Min(perSlice, n - t0);
-            if (passes > 0)
-            {
-                if (Submitter is { } submit)
-                {
-                    submit("attention slice");
-                }
-                else
-                {
-                    _gpu.Submit("attention slice");
-                }
-            }
-            if ((long)count * nHead > maxSlots)
-            {
-                throw new ArgumentException($"attention: {count} tokens x {nHead} heads exceed {maxSlots} partial slots");
-            }
-            (int chunkLen, int chunks) = TiledAttentionChunks(listStride, count, nHead, nKv, tq, maxSlots);
-            GpuBufferRange part = partials.Require(AttentionPartialBytes(count * nHead * chunks, hd), "attention partials")
-                .Slice(0, AttentionPartialBytes(count * nHead * chunks, hd));
-            int tile0 = t0 / tq, sliceTiles = (count + tq - 1) / tq;
-            ulong qOff = (ulong)t0 * qDim * 4;
-            GpuBufferRange[] inputs =
-            [
-                q.Slice(qOff, (ulong)count * qDim * 4), kCache, vCache,
-                list.Slice((ulong)tile0 * (ulong)listStride * 4, (ulong)sliceTiles * (ulong)listStride * 4),
-                lcnt.Slice((ulong)tile0 * 4, (ulong)sliceTiles * 4),
-                mask.Slice((ulong)t0 * (ulong)words * 4, (ulong)count * (ulong)words * 4),
-            ];
-            using (GpuDevice.TimingScope region = Region("attention.tile-sparse"))
-            {
-                _gpu.Dispatch(kernel, (uint)nKv, (uint)chunks, (uint)sliceTiles,
-                    [(uint)nHead, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
-                        BitConverter.SingleToUInt32Bits(scale), (uint)count, 0u, (uint)listStride],
-                    inputs, [part]);
-                _gpu.Dispatch(Kernel(KernelId.AttnCombine, hd), (uint)nHead, (uint)count, 1,
-                    [(uint)nHead, (uint)chunks, (uint)qDim], [part], [output.Slice(qOff, (ulong)count * qDim * 4)]);
-            }
-            passes++;
-        }
-        LastAttentionPasses = passes;
     }
 }

@@ -56,7 +56,7 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
             AttnTileShape.Dot2DoubleTk => d with { TK = d.TK * 2 },
             _ => d,
         };
-        return c.Invalid(hd, g, sparse: false) is null ? c : d;
+        return c.Invalid(hd, g) is null ? c : d;
     }
 
     /// <summary>Whether <paramref name="shape"/> needs <see cref="SupportsDot2"/>.</summary>
@@ -80,7 +80,7 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
         };
         // Groups whose row count is not a power of two (G 5, 6, 7) load the K/V tile in more steps: halve the tile
         // until the registers fit.
-        while (c.TK > 8 && c.Invalid(hd, g, sparse: false) is not null)
+        while (c.TK > 8 && c.Invalid(hd, g) is not null)
         {
             c = c with { TK = c.TK / 2 };
         }
@@ -98,7 +98,7 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
             d, d with { DS = d.DS * 2 }, d with { DS = d.DS / 2 }, d with { TK = d.TK / 2 }, d with { TK = d.TK * 2 },
             d with { TQ = d.TQ / 2 }, d with { TQ = d.TQ * 2 }, d with { SK = d.SK / 2 }, d with { SK = d.SK * 2 },
         ];
-        AttnTileConfig[] valid = [.. all.Distinct().Where(c => c.Invalid(hd, g, sparse: false) is null)];
+        AttnTileConfig[] valid = [.. all.Distinct().Where(c => c.Invalid(hd, g) is null)];
         return dot2 ? [.. valid, .. valid.Select(c => c with { Dot2 = true })] : valid;
     }
 
@@ -114,7 +114,7 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
 
     /// <summary>Why the shape cannot be compiled for head dim <paramref name="hd"/> and group <paramref name="g"/>
     /// (the kernel's #error checks plus the 32 KiB groupshared limit), or null.</summary>
-    public string? Invalid(int hd, int g, bool sparse)
+    public string? Invalid(int hd, int g)
     {
         if (TQ < 1 || TK < 1 || SK < 1 || DS < 1 || g < 1 || hd % 8 != 0)
         {
@@ -137,10 +137,6 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
         {
             // Shapes past the register file spill; the RX 6800's compiles of such shapes gave wrong results.
             return $"about {Registers(hd, g)} registers a thread (at most {MaxRegisters}, and 128 query dims)";
-        }
-        if (sparse && (TK > 32 || 32 % TK != 0))
-        {
-            return "a sparse tile needs TK to divide 32";
         }
         if (GroupsharedBytes(hd, g) > 32768)
         {
@@ -170,7 +166,7 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
     public static AttnTileConfig Unpack(int v) =>
         new(v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0x3F, (v & (1 << 30)) != 0);
 
-    /// <summary>The defines besides HD, G, SPARSE and WAVE.</summary>
+    /// <summary>The defines besides HD, G and WAVE.</summary>
     public IEnumerable<(string Key, object Value)> Defines() => Dot2
         ? [("TQ", TQ), ("TK", TK), ("SK", SK), ("DS", DS), ("DOT2", 1), (ShaderCompiler.Native16Define, 1)]
         : [("TQ", TQ), ("TK", TK), ("SK", SK), ("DS", DS)];

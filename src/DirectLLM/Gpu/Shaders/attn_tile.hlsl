@@ -2,11 +2,8 @@
 // query rows of a tile (G = query heads per KV head) share each staged K/V tile, so a K/V row is read from memory
 // once per TQ tokens and KV head (attn_group.hlsl reads it once per token and KV head, attn.hlsl once per token and
 // query head). Partial results per (row, chunk) go to the layout of attn.hlsl for attn_combine.hlsl.
-// Two key sets:
-//  - dense (default): causal, token t (position pos0 + t) attends to slots [0, pos0 + t];
-//  - SPARSE: the tile's key list LIST[tile][0, LCNT[tile]) (cache slots, the union of its tokens' selections) and a
-//    bit mask per token, MASK[t][word]: bit i of word w set when token t attends to list entry 32 w + i. One list per
-//    tile is the row-list grouping of llama.cpp's sparse prefill (8 adjacent tokens' selections in one list).
+// Causal: token t (position pos0 + t) attends to slots [0, pos0 + t]. (A SPARSE form over a key list per tile, the
+// union of its tokens' QSA selections, lost to attn_group.hlsl SPARSE on Qwen4: docs/decisions.md.)
 // Per tile of TK keys (K, then V, staged in groupshared memory as fp16; fp32 staging was 1.6x slower on the RX 6800
 // and its compiles gave wrong results for several tile shapes there, while WARP ran them right):
 //  1. scores: thread (row r, dim slice ds, key subset ks) dots its query dims (in registers, scale folded in) with
@@ -20,23 +17,19 @@
 //  3. P.V: thread (r, j) accumulates output dims [j OD, j OD + OD) over every key of the tile (one p read and OD / 8
 //     broadcast V reads per key), and the running sum l of its row.
 // Causal skipping: a group whose chunk starts past the tile's last position runs no tile and writes an empty partial
-// (m = -1e30, l = 0, o = 0), which attn_combine.hlsl weighs by 0; so does a SPARSE group past its tile's list.
+// (m = -1e30, l = 0, o = 0), which attn_combine.hlsl weighs by 0.
 // Keys past the chunk end repeat the last key and get p = 0. Every row of a tile gets its own causal limit or mask.
 // Define HD (head dim), G (query heads per KV head), TQ (tokens per tile), TK (keys per staged tile), SK (threads per
-// row), DS (dim slices in the scores), SPARSE (0 or 1), WAVE (0: unpinned; 4..128: [WaveSize(WAVE)]
+// row), DS (dim slices in the scores), WAVE (0: unpinned; 4..128: [WaveSize(WAVE)]
 // under cs_6_6, a pin for speed only, nothing depends on it). THREADS = TQ * G * SK.
-// Constants: n_head, kv_dim, q_dim, chunk_len (a multiple of TK; of 32 with SPARSE), n_chunks, scale (float bits),
-// n_tokens, pos0 (dense), list_stride (SPARSE, a multiple of 32). Grid: (n_kv, n_chunks, ceil(n_tokens / TQ)).
-// Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache fp16 [slots][kv_dim], t2 = V cache fp16; SPARSE: t3 = LIST uint
-// [tiles][list_stride], t4 = LCNT uint [tiles], t5 = MASK uint [n][list_stride / 32];
+// Constants: n_head, kv_dim, q_dim, chunk_len (a multiple of TK), n_chunks, scale (float bits), n_tokens, pos0.
+// Grid: (n_kv, n_chunks, ceil(n_tokens / TQ)).
+// Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache fp16 [slots][kv_dim], t2 = V cache fp16;
 // u0 = partials fp32 [n][n_head][n_chunks][HD + 2] (o[HD], m, l).
 #include "common.hlsl"
 
 #if !defined(HD) || !defined(G) || !defined(TQ) || !defined(TK) || !defined(SK) || !defined(DS)
 #error HD, G, TQ, TK, SK and DS must be defined
-#endif
-#ifndef SPARSE
-#define SPARSE 0
 #endif
 #ifndef WAVE
 #define WAVE 0
@@ -78,9 +71,6 @@
 #if QD > 128 || QD + 2 * OD + SKEYS + 8 * LOADS + 24 > 240
 #error the tile shape needs too many registers a thread (at most 128 query dims and an estimate of 240)
 #endif
-#if SPARSE && (TK > 32 || 32 % TK != 0)
-#error SPARSE needs TK to divide 32 (one mask word per tile)
-#endif
 #if WAVE != 0 && WAVE != 4 && WAVE != 8 && WAVE != 16 && WAVE != 32 && WAVE != 64 && WAVE != 128
 #error WAVE must be 0 or a power of two from 4 to 128
 #endif
@@ -95,17 +85,11 @@ cbuffer Constants : register(b0)
     uint scale_bits;
     uint n_tokens;
     uint pos0;
-    uint list_stride;
 };
 
 ByteAddressBuffer Q : register(t0);
 ByteAddressBuffer KC : register(t1);
 ByteAddressBuffer VC : register(t2);
-#if SPARSE
-ByteAddressBuffer LIST : register(t3);
-ByteAddressBuffer LCNT : register(t4);
-ByteAddressBuffer MASK : register(t5);
-#endif
 RWByteAddressBuffer Part : register(u0);
 
 // The staged K or V tile as fp16, row c = key j0 + c (U4 uint4 of 8 values each).
@@ -131,18 +115,13 @@ groupshared float sp[DS * TK * R]; // score slices [slice][key][row]
 
 // The K and V rows of tile [j0, j0 + TK) this thread copies (uint4 elements gi + k * THREADS of the tile's TK x U4),
 // rows past `end` clamped to the last key.
-void load_tile(uint qt, uint g, uint gi, uint j0, uint end, out uint4 kr[LOADS], out uint4 vr[LOADS])
+void load_tile(uint g, uint gi, uint j0, uint end, out uint4 kr[LOADS], out uint4 vr[LOADS])
 {
     [unroll]
     for (uint k = 0; k < LOADS; k++)
     {
         uint e = min(gi + k * THREADS, TK * U4 - 1u);
-        uint idx = min(j0 + e / U4, end - 1u);
-#if SPARSE
-        uint slot = LIST.Load((qt * list_stride + idx) * 4u);
-#else
-        uint slot = idx;
-#endif
+        uint slot = min(j0 + e / U4, end - 1u);
         uint addr = (slot * kv_dim + g * HD) * 2u + (e % U4) * 16u;
         kr[k] = KC.Load4(addr);
         vr[k] = VC.Load4(addr);
@@ -180,14 +159,9 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     uint t = min(t0 + tq, n_tokens - 1u);
     uint head = g * G + h;
     uint start = c * chunk_len;
-#if SPARSE
-    uint end = min(start + chunk_len, LCNT.Load(qt * 4u));
-    uint mask_row = t * (list_stride / 32u);
-#else
     uint t_last = min(t0 + TQ, n_tokens) - 1u;
     uint end = min(start + chunk_len, pos0 + t_last + 1u);
     uint row_end = min(end, pos0 + t + 1u);
-#endif
 
     float m = NEG_BIG;
     float l = 0;
@@ -225,10 +199,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 #endif
 
         uint4 kr[LOADS], vr[LOADS];
-        load_tile(qt, g, gi, start, end, kr, vr);
-#if SPARSE
-        uint mw = MASK.Load((mask_row + start / 32u) * 4u);
-#endif
+        load_tile(g, gi, start, end, kr, vr);
         for (uint j0 = start; j0 < end; j0 += TK)
         {
             stage(gi, kr);
@@ -292,11 +263,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             for (uint k4 = 0; k4 < MKEYS; k4++)
             {
                 uint key = j + SK * k4;
-#if SPARSE
-                bool ok = j0 + key < end && ((mw >> (j0 % 32u + key)) & 1u) != 0;
-#else
                 bool ok = j0 + key < row_end;
-#endif
                 sv[k4] = ok ? sv[k4] : NEG_BIG;
                 lmax = max(lmax, sv[k4]);
             }
@@ -317,10 +284,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             stage(gi, vr);
             if (j0 + TK < end)
             {
-                load_tile(qt, g, gi, j0 + TK, end, kr, vr);
-#if SPARSE
-                mw = MASK.Load((mask_row + (j0 + TK) / 32u) * 4u);
-#endif
+                load_tile(g, gi, j0 + TK, end, kr, vr);
             }
             GroupMemoryBarrierWithGroupSync();
 

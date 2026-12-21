@@ -76,7 +76,6 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
             {
                 ["HD"] = Text(hd),
                 ["G"] = Text(heads / kv),
-                ["SPARSE"] = "0",
             };
             foreach ((string key, object value) in c.Defines())
             {
