@@ -45,6 +45,8 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [CPU workers bound to their cores (CPU-only models)](#cpu-workers-bound-to-their-cores-cpu-only-models)
 - [The app's tools: a chat bot, not an agent](#the-apps-tools-a-chat-bot-not-an-agent)
 - [Prior art from strata and ds4](#prior-art-from-strata-and-ds4)
+- [Layer rebuild only at a turn's start](#layer-rebuild-only-at-a-turns-start)
+- [The library picks an adapter by index only](#the-library-picks-an-adapter-by-index-only)
 
 # GPU and DirectML
 
@@ -419,6 +421,8 @@ On Qwen3-0.6B (64 positions) rotation lowered the KL about tenfold (2K: 4.9e-3 r
 
 **Why not build it anyway for the 8B and the 9B.** They are the only families where q8 is faster, and the ones whose KV the hybrids already make small (the 9B keeps 32 KiB a token): on 16 GB both reach their goal (40,960 and 65,536) with fill-time costs only, so q8 would change their plans only on cards of 8 GB and less, at the quality above.
 
+**The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` with `attn_group_q8.hlsl` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions): its next step, a finer scale, is measured with them before any kernel is written. If q8 KV is dropped, they go, and the tables above stay as its record.
+
 **What would change it.** A finer scale (one per 32 values, llama.cpp's `q8_0` blocks, at a multiply per 32 values in the inner loop, which section 4.2 of the design weighed against one per head): the first thing to measure with `kv-sim` before any kernel work; users on 8 GB cards asking for Qwen3-8B at 32K; or a gate on agent tasks rather than top-1, which a 5% flip rate may not move.
 
 ## Attention in the decode estimate
@@ -772,3 +776,17 @@ Not taken: ds4's disk KV store (open; the prefix cache's disk tier, 2026-12-13, 
 The preload's log said "paused while the engine was busy" after every load of `dllm serve`: it compared the gate's last foreground release at the first step with the one at the end, and the server creates its session right after `Engine.Load` returns, when the first step has run. `/health` takes no gate. The log now counts the time the preload waited for foreground work and names it only past twice the idle threshold.
 
 **What would change it.** A drive or a RAM size where the preload's reads cost a request more than its hits save: a list much larger than the request's experts on a slow disk, with the request arriving during the preload; then cap the bytes or stop the preload at the first request.
+
+## Layer rebuild only at a turn's start
+**Decision (2026-12-22).** The layer rebuild (`memory-rebuild=on`, off by default) acts only at the start of a turn (`Session.Sync`, through `Engine.EnsureReady`, before the turn's prefill). The memory governor's idle check (`EngineBackground`'s memory job) still samples, drops and grows pages and releases the optional items, and its samples still raise a rebuild request, but it no longer performs one.
+
+**Why.** An idle rebuild held the gate for seconds on the background loop and could not be cancelled: a request or `Engine.Dispose` that arrived meanwhile waited for it, the longest gate hold of any background job, and it wrote session state from the scheduler's thread. What it bought is a rebuild before the next request instead of at it, and the trigger never fired under real pressure on the RX 6800 (a second process holding 12-14 GiB took cache pages and never demoted a high-class buffer of ours; [design-memory.md](design-memory.md#5-layer-rebuild)). The turn-start rebuild keeps the feature where it is cheapest to reason about: under the turn's own gate lease, before its prefill, so the reply runs on the new plan from its first token. `LayerRebuildMonitor.MeasuredFor` stays: the last reply before pressure that began while the engine was idle would still refuse the rebuild the next turn considers.
+
+**What would change it.** A driver or workload where the trigger fires and the first request after an idle spell pays a rebuild that a measured idle rebuild would have hidden; then an idle rebuild that yields to a waiting request (a cancellable build) rather than the one removed.
+
+## The library picks an adapter by index only
+**Decision (2026-12-22).** `EngineOptions.AdapterIndex` stays the library's only adapter choice: an index in DXGI's high-performance order, null for the first hardware adapter. It may name WARP, as documented on the property (1a4c041); the library neither lists adapters nor offers a WARP option. The CLI's `--device warp` and `gpu:N` find the index.
+
+**Why.** WARP runs every kernel on the CPU and is a device for correctness checks, not for an application; a public adapter listing or WARP switch would be API to keep for no user of the library today, and an explicit index already reaches WARP for those who need it.
+
+**What would change it.** A library user that has to choose among several GPUs by name, or to run on WARP without the CLI's lookup; then a public adapter listing in `PublicAPI.Unshipped.txt`.

@@ -11,8 +11,6 @@ when an item is done, remove it here and describe the result in that document. K
 | U2 | Store content-report address (the identity is assigned and the privacy policy is a text in Partner Center) | The Store submission ([Release](#release)) |
 | U3 | Distribution besides the Store: a signed MSIX (certificate or signing service), a zip of the unpackaged build, or winget; and how the CLI ships (zip or `dotnet tool`) | The same |
 | U4 | Keep bundling `DirectML.dll` for DirectML prefill attention and the DirectML GEMM candidates (`dml-gemm`, `dml-gemm-q4`), or drop it from the package | The package contents and notices |
-| U7 | `memory-rebuild`: what evidence makes it the default, or whether to remove it; short of that, whether to keep only the rebuild at a turn's start and drop the one an idle engine runs (the idle one holds the gate longest of the background jobs) | [Memory](#memory) |
-| U8 | `kv-sim` and `dllm dev kvq` (the simulated int8 KV, its kernel branch and `GpuBench attnq8`): keep them while q8 KV stays on this list, or drop q8 KV and remove them, keeping the measurement in [`decisions.md`](decisions.md#kv-cache-as-int8-measured-not-built-yet) | [Long context](#long-context-and-sessions) |
 
 ## Release
 
@@ -45,7 +43,7 @@ when an item is done, remove it here and describe the result in that document. K
 
 ## Long context and sessions
 
-- **q8 KV** (`--kv-type f16|q8`, one scale per token and KV head, own kernels only): halves KV VRAM and decode attention bytes. Gate: KL against fp16 KV and the needle tests; measured on 2026-12-13, no speed gain on the MoE families and the top-1 gate failed everywhere ([decisions](decisions.md#kv-cache-as-int8-measured-not-built-yet)). Next, before any kernel: `dllm dev kvq` with a scale per 32 values and V rotated over 64 (U8 decides whether the simulation stays).
+- **q8 KV** (`--kv-type f16|q8`, one scale per token and KV head, own kernels only): halves KV VRAM and decode attention bytes. Gate: KL against fp16 KV and the needle tests; measured on 2026-12-13, no speed gain on the MoE families and the top-1 gate failed everywhere ([decisions](decisions.md#kv-cache-as-int8-measured-not-built-yet)). Next, before any kernel: `dllm dev kvq` with a scale per 32 values and V rotated over 64; the simulation (`kv-sim`, `dllm dev kvq`, `GpuBench attnq8`) stays while this item does ([decisions](decisions.md#kv-cache-as-int8-measured-not-built-yet)).
 - **Qwen4 tiered KV**: the raw indexer keys to host RAM first (10% of its KV VRAM), a cold K/V tier only if consecutive tokens reuse their selected pools.
 - **The disk prefix cache** ([`design-prefix-cache-tiers.md`](design-prefix-cache-tiers.md), phases A to C built): phase D (a pipelined read and upload, prefetch for queued requests, an idle preload, RAM entries by blocks) and phase E (the VRAM tier), each behind its measurement gate.
 - **YaRN** for Qwen3 beyond 32K and **context shift** (K re-rotation) for the server's `length` case, both opt-in, with parity against llama.cpp.
@@ -55,7 +53,7 @@ when an item is done, remove it here and describe the result in that document. K
 
 Design: [`design-memory.md`](design-memory.md).
 
-- **The layer rebuild** (U7) never fired under real pressure on the RX 6800: a second process holding 12-14 GiB took cache pages and never demoted a high-class buffer. It needs a case where Windows demotes high-class buffers, a dense model under pressure, or another driver.
+- **The layer rebuild** (opt-in, at a turn's start only: [decisions](decisions.md#layer-rebuild-only-at-a-turns-start)) never fired under real pressure on the RX 6800: a second process holding 12-14 GiB took cache pages and never demoted a high-class buffer. It needs a case where Windows demotes high-class buffers, a dense model under pressure, or another driver.
 - **Shrink level 3** has not fired under real pressure (it needs the same high-class demotion as the layer rebuild; its release and restore are checked on the GPU by `PrefillStreamTests`). With another program holding 4.4 GiB, D3DKMT's layout check failed at load (kernel usage 8942 MiB against DXGI 9781 MiB, short by about the page Windows had just demoted); the check now allows DXGI's usage up to the kernel's usage plus demoted bytes and is repeated for 30 samples. With `dllm dev hog --gib 4` or `--gib 8` running, `dllm serve` of Qwen3-30B-A3B now prints `D3DKMT` in the `memory: governor on (...)` line; the load placed no page in system memory in those runs (the planner's physical bound), so the demoted case itself is covered by unit tests on the recorded numbers only.
 - **Not tried**: `SetVideoMemoryReservation` for a process with no window, locking the RAM arena in memory.
 - **Not checked**: whether Windows always demotes a committed buffer whole, probe noise under a game at full GPU load, and whether demoted VRAM explains the RAM out-of-memory failures seen in the slow tests.

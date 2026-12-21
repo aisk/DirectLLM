@@ -154,12 +154,6 @@ public sealed partial class Session : IDisposable
     private SpeculationController? _adaptive;
     private int _livePromptLength; // the prompt of the last Sync on the live state (the prefix cache's continuation test)
     private bool _disposed;
-    private volatile bool _inReply;
-
-    /// <summary>Whether a <see cref="Generate"/> is between its prefill and its end: the engine's idle check does not
-    /// rebuild the model under a reply that started on the current plan (docs/design-memory.md 4.7). An abandoned
-    /// enumerator that was never disposed leaves it set until the next reply.</summary>
-    internal bool InReply => _inReply;
 
     /// <summary>The KV cache (replaced after device loss).</summary>
     internal KvCache Kv => _kv;
@@ -624,114 +618,106 @@ public sealed partial class Session : IDisposable
         }
         var reply = new ReplyTracker(tok, _engine.Template, prompt, options);
 
-        _inReply = true;
+        float[] logits = Prefill(prompt, options.CachePrompt, stats, ct, out Model.ExpertStatsSnapshot? experts);
+        LastConstraint = reply.Constraint;
+        if (reply.Constraint is { } constraint)
+        {
+            sampler.Constraint = constraint;
+        }
+
+        var sw = Stopwatch.StartNew();
+        // A constrained generation does not speculate.
+        int depth = Speculates && reply.Constraint == null
+            ? Math.Clamp(options.SpeculativeDepth ?? int.MaxValue, 0, _engine.SpeculativeDepth)
+            : 0;
+        var decoder = new SpeculativeDecoder(this, depth);
+        // The cache length plain decoding would leave behind when the loop stops here (the reply's tokens are all
+        // evaluated, except one that stopped it); a speculative step may have evaluated more.
+        int keep = prompt.Count;
         try
         {
-            float[] logits = Prefill(prompt, options.CachePrompt, stats, ct, out Model.ExpertStatsSnapshot? experts);
-            LastConstraint = reply.Constraint;
-            if (reply.Constraint is { } constraint)
+            for (int n = 0; ; n++)
             {
-                sampler.Constraint = constraint;
-            }
-
-            var sw = Stopwatch.StartNew();
-            // A constrained generation does not speculate.
-            int depth = Speculates && reply.Constraint == null
-                ? Math.Clamp(options.SpeculativeDepth ?? int.MaxValue, 0, _engine.SpeculativeDepth)
-                : 0;
-            var decoder = new SpeculativeDecoder(this, depth);
-            // The cache length plain decoding would leave behind when the loop stops here (the reply's tokens are all
-            // evaluated, except one that stopped it); a speculative step may have evaluated more.
-            int keep = prompt.Count;
-            try
-            {
-                for (int n = 0; ; n++)
+                ct.ThrowIfCancellationRequested();
+                if (options.MaxTokens is int max && n >= max)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (options.MaxTokens is int max && n >= max)
-                    {
-                        stats.FinishReason = FinishReason.Length;
-                        break;
-                    }
-                    if (!decoder.TryTakeDecided(out int token))
-                    {
-                        token = sampler.Sample(logits);
-                        sampler.Accept(token);
-                    }
-                    if (tok.IsEog(token))
-                    {
-                        stats.FinishReason = FinishReason.Stop;
-                        break;
-                    }
-                    stats.GeneratedTokens++;
-                    // Plain decoding has evaluated every token before this one.
-                    keep = prompt.Count + stats.GeneratedTokens - 1;
-                    yield return reply.Push(token, out bool stop);
-                    if (stop)
-                    {
-                        stats.FinishReason = FinishReason.Stop;
-                        break;
-                    }
-                    if (keep >= _kv.Capacity)
-                    {
-                        stats.FinishReason = FinishReason.Length;
-                        break;
-                    }
-                    keep++;
-                    if (decoder.HasDecided)
-                    {
-                        continue; // a speculative step evaluated this token, and decided the next one
-                    }
-                    try
-                    {
-                        if (FailKvGrowthAtForTest is int failAt && keep >= failAt)
-                        {
-                            throw new ContextOverflowException($"The KV cache cannot grow past {keep - 1} tokens ({keep} needed): " +
-                                "no video memory is left for it (a failure injected by a test).");
-                        }
-                        logits = decoder.Step(token, sampler, stats, ct) ?? logits;
-                    }
-                    catch (ContextOverflowException e)
-                    {
-                        // The KV cache could not grow (no VRAM left to take back) before the end of the context, which the
-                        // check above handles: an error, never a length stop that would pass a cut reply off as a limit
-                        // reached. The cache keeps everything before this token (a growth fails before anything is recorded).
-                        _engine.LogWarning(e.Message);
-                        throw new ContextOverflowException(
-                            $"The reply stopped after {stats.GeneratedTokens} tokens, with the conversation at {keep - 1} of " +
-                            $"{_kv.Capacity} tokens: {e.Message}");
-                    }
-                    RecordDecodeStep(stats, sw, experts);
+                    stats.FinishReason = FinishReason.Length;
+                    break;
                 }
-            }
-            finally
-            {
-                decoder.End(keep);
+                if (!decoder.TryTakeDecided(out int token))
+                {
+                    token = sampler.Sample(logits);
+                    sampler.Accept(token);
+                }
+                if (tok.IsEog(token))
+                {
+                    stats.FinishReason = FinishReason.Stop;
+                    break;
+                }
+                stats.GeneratedTokens++;
+                // Plain decoding has evaluated every token before this one.
+                keep = prompt.Count + stats.GeneratedTokens - 1;
+                yield return reply.Push(token, out bool stop);
+                if (stop)
+                {
+                    stats.FinishReason = FinishReason.Stop;
+                    break;
+                }
+                if (keep >= _kv.Capacity)
+                {
+                    stats.FinishReason = FinishReason.Length;
+                    break;
+                }
+                keep++;
+                if (decoder.HasDecided)
+                {
+                    continue; // a speculative step evaluated this token, and decided the next one
+                }
                 try
                 {
-                    // Under the gate: the memory governor's idle check reads what RecordDecode writes.
-                    using (_engine.Gate.Enter())
+                    if (FailKvGrowthAtForTest is int failAt && keep >= failAt)
                     {
-                        _engine.RecordDecode(stats);
-                        if (!ct.IsCancellationRequested)
-                        {
-                            QueueTurnWrites(options.CachePrompt);
-                        }
+                        throw new ContextOverflowException($"The KV cache cannot grow past {keep - 1} tokens ({keep} needed): " +
+                            "no video memory is left for it (a failure injected by a test).");
                     }
+                    logits = decoder.Step(token, sampler, stats, ct) ?? logits;
                 }
-                catch (Exception e) when (e is IOException or OutOfMemoryException or InvalidOperationException)
+                catch (ContextOverflowException e)
                 {
-                    _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
+                    // The KV cache could not grow (no VRAM left to take back) before the end of the context, which the
+                    // check above handles: an error, never a length stop that would pass a cut reply off as a limit
+                    // reached. The cache keeps everything before this token (a growth fails before anything is recorded).
+                    _engine.LogWarning(e.Message);
+                    throw new ContextOverflowException(
+                        $"The reply stopped after {stats.GeneratedTokens} tokens, with the conversation at {keep - 1} of " +
+                        $"{_kv.Capacity} tokens: {e.Message}");
                 }
-            }
-            if (reply.Flush() is { } tail)
-            {
-                yield return tail;
+                RecordDecodeStep(stats, sw, experts);
             }
         }
         finally
         {
-            _inReply = false;
+            decoder.End(keep);
+            try
+            {
+                // Under the gate: the next turn's layer rebuild check reads what RecordDecode writes.
+                using (_engine.Gate.Enter())
+                {
+                    _engine.RecordDecode(stats);
+                    if (!ct.IsCancellationRequested)
+                    {
+                        QueueTurnWrites(options.CachePrompt);
+                    }
+                }
+            }
+            catch (Exception e) when (e is IOException or OutOfMemoryException or InvalidOperationException)
+            {
+                _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
+            }
+        }
+        if (reply.Flush() is { } tail)
+        {
+            yield return tail;
         }
     }
 

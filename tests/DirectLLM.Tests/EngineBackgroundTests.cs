@@ -256,8 +256,8 @@ public class EngineBackgroundTests
         BackgroundJob? memory = null;
         memory = new BackgroundJob("memory", EngineBackground.Priorities.Memory, TimeSpan.Zero, _ =>
         {
-            // A rebuild from the idle check: the model swap removes the preload and this job (it replaces the
-            // governor) without waiting for itself, and adds the new model's jobs.
+            // A step that swaps jobs as a model swap does: it removes the preload and itself without waiting for
+            // itself, and adds the new model's jobs.
             Assert.True(b.Remove(preload, TimeSpan.Zero));
             Assert.True(b.Remove(memory, TimeSpan.Zero));
             Assert.True(b.InStep);

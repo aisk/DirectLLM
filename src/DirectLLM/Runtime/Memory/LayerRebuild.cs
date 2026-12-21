@@ -84,8 +84,9 @@ internal sealed class LayerRebuildMonitor
     private long _measuredAt = long.MinValue;
 
     /// <summary><see cref="Measured"/> if it was measured after <paramref name="request"/>'s condition began, else null:
-    /// a speed from before the pressure (or before the memory came back) says nothing about the model now, and would
-    /// refuse nearly every rebuild an idle engine considers.</summary>
+    /// a speed from before the pressure (or before the memory came back) says nothing about the model now: the last
+    /// reply before pressure that began while the engine was idle would refuse nearly every rebuild the next turn
+    /// considers.</summary>
     public double? MeasuredFor(RebuildRequest request) =>
         _measuredAt >= (request.More ? _moreSince : _fewerSince) ? _measured : null;
 

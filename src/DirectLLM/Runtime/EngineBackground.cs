@@ -77,8 +77,8 @@ internal sealed class BackgroundJob(string name, int priority, TimeSpan idleAfte
     public override string ToString() => Name;
 }
 
-/// <summary>The engine's background work, on one loop: the memory governor's idle check (and an idle layer rebuild),
-/// the hot-expert preload and the hot-expert list write (<see cref="Priorities"/>).
+/// <summary>The engine's background work, on one loop: the memory governor's idle check, the hot-expert
+/// preload and the hot-expert list write (<see cref="Priorities"/>).
 ///
 /// <list type="bullet">
 /// <item><b>One idle definition.</b> The engine is idle when nobody holds or waits for <see cref="EngineGate"/> and its

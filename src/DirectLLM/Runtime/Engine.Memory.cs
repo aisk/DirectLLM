@@ -47,8 +47,9 @@ public sealed partial class Engine
 
     /// <summary>The memory governor's idle check, a background step (under a background lease, once no foreground
     /// lease was released for <see cref="Memory.MemoryPolicy.IdleAfter"/>): runs <paramref name="governor"/>'s idle
-    /// check, then acts on a pending layer rebuild when no session is inside a reply, as the next turn would. Returns
-    /// false when the governor is gone (the model was replaced or released) or stopped.</summary>
+    /// check. Its samples may raise a layer rebuild request, which waits for the next turn's start
+    /// (<see cref="EnsureReady"/>): a rebuild holds the gate for seconds, which a request arriving meanwhile would wait
+    /// for. Returns false when the governor is gone (the model was replaced or released) or stopped.</summary>
     private bool OnMemoryIdle(Memory.MemoryGovernor governor)
     {
         if (_disposed || _fault is not null || !ReferenceEquals(Model.Memory, governor))
@@ -61,25 +62,7 @@ public sealed partial class Engine
         }
         try
         {
-            if (!governor.OnIdle())
-            {
-                return false;
-            }
-            if (_rebuild?.Pending is { } request && !LiveSessions().Any(x => x.InReply))
-            {
-                if (!request.Again)
-                {
-                    _log($"memory: idle; acting on the pending layer rebuild ({request.Reason})");
-                }
-                try
-                {
-                    ConsiderRebuild(request);
-                }
-                catch (Exception e) when (OnForwardFailed(e))
-                {
-                    // The device is lost: the next request recovers it (EnsureReady), as after a failed forward pass.
-                }
-            }
+            return governor.OnIdle();
         }
         catch (Exception e)
         {
