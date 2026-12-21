@@ -17,8 +17,8 @@ public readonly record struct ContextSize
     }
 
     /// <summary>The largest context, from <see cref="AutoFloor"/> up to the model's trained length and at most
-    /// <see cref="AutoCeiling"/>, whose plan keeps the GPU layers, the output head, the expert mode and DirectML
-    /// attention of the plan at <see cref="AutoFloor"/> and whose estimated decode speed with the context full keeps
+    /// <see cref="AutoCeiling"/>, whose plan keeps the GPU layers, the output head and the expert mode of the plan
+    /// at <see cref="AutoFloor"/> (DirectML attention takes only spare VRAM and gives way) and whose estimated decode speed with the context full keeps
     /// <see cref="AutoFullDecodeShare"/> of the estimate at <see cref="AutoFloor"/>. The estimate holds what the
     /// architecture's attention reads per cached key and the expert slots the larger KV cache takes, so dense models
     /// stop early and models with little KV per token (hybrid, sparse attention) grow toward their trained length

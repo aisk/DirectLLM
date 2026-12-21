@@ -7,20 +7,19 @@ namespace DirectLLM.Runtime;
 internal static partial class PlacementSolver
 {
     /// <summary>The plan for <paramref name="inv"/> on <paramref name="hw"/>: each step below decides one part of it
-    /// on a shared <see cref="PlanDraft"/>, in the order the parts claim VRAM. Weights come first (layers, with the
-    /// DirectML attention reservation and the prefill stream), then the experts of the GPU layers, the MTP draft head
-    /// and the vision encoder, which only take what the earlier parts leave.</summary>
+    /// on a shared <see cref="PlanDraft"/>, in the order the parts claim VRAM. Weights come first (layers and the
+    /// prefill stream), then the experts of the GPU layers, the MTP draft head, the vision encoder and DirectML
+    /// attention, which only take what the earlier parts leave.</summary>
     internal static PlacementPlan Solve(ModelInventory inv, HardwareInfo hw, PlanOptions o)
     {
         var d = new PlanDraft(inv, hw, o);
-        ReserveDml(d);
         ReserveStream(d);
         FitLayers(d);
-        DropDmlWithoutLayers(d);
         SizeStream(d);
         PlaceExperts(d);
         PlanMtp(d);
         PlanVision(d);
+        ReserveDml(d);
         ChooseExpertMode(d);
         return BuildPlan(d);
     }
@@ -128,31 +127,6 @@ internal static partial class PlacementSolver
         }
     }
 
-    /// <summary>DirectML attention where the kernel paths chose it (selector <c>attn-prefill</c>, measured faster or
-    /// forced by <c>kernel=attn-prefill:dml</c>) and the plan can use it (<see cref="DmlAttentionUnavailable"/>): its
-    /// VRAM counts like weights (it may cost layers), as the DirectML GEMMs' does
-    /// (<see cref="HardwareInfo.DmlGemmBytes"/>).</summary>
-    private static void ReserveDml(PlanDraft d)
-    {
-        d.DmlNote = DmlAttentionUnavailable(d.C, d.Hw, d.O);
-        if (d.DmlNote is null)
-        {
-            d.DmlRows = DmlAttention.MaxRows;
-            d.DmlBytes = DmlAttentionReserve(d.C, d.Hw, d.O.ContextSize);
-        }
-    }
-
-    /// <summary>Without GPU layers there is no DirectML attention.</summary>
-    private static void DropDmlWithoutLayers(PlanDraft d)
-    {
-        if (d.Count == 0)
-        {
-            d.DmlRows = 0;
-            d.DmlBytes = 0;
-            d.DmlNote ??= "no GPU layers";
-        }
-    }
-
     /// <summary>Prefill streaming of a dense model's CPU layers: the largest part of a layer plus one layer's KV,
     /// reserved like weights whenever some layers stay on the CPU; when that costs GPU layers, only if
     /// <see cref="StreamPaysOff"/> (Auto) or always (On), as <see cref="FitLayers"/> decides. UMA adapters (Auto) skip
@@ -196,8 +170,7 @@ internal static partial class PlacementSolver
             int fit = d.Fit();
             throw new OutOfVideoMemoryException(
                 $"{count} GPU layers need {d.Need(count, d.HeadWith(count)) >> 20} MiB of video memory, " +
-                $"{d.Available >> 20} MiB are available; at most {fit} layers fit (gpu-layers={fit})" +
-                (d.DmlBytes > 0 ? $" (with {d.DmlBytes >> 20} MiB for DirectML attention; kernel=attn-prefill:own keeps layers instead)" : ""));
+                $"{d.Available >> 20} MiB are available; at most {fit} layers fit (gpu-layers={fit})");
         }
         if (d.StreamMode == PrefillStreamMode.On)
         {
@@ -304,6 +277,74 @@ internal static partial class PlacementSolver
     {
         (d.VisionBytes, d.VisionNote, d.Experts) = PlanVision(d.Inv, d.O, d.Count, d.Available, d.Used, d.Experts);
         d.Used += d.VisionBytes;
+    }
+
+    /// <summary>DirectML attention where the kernel paths chose it (selector <c>attn-prefill</c>, measured faster or
+    /// forced by <c>kernel=attn-prefill:dml</c>) and the plan can use it (<see cref="DmlAttentionUnavailable"/>),
+    /// weights first: the reservation only takes VRAM the plan leaves over. It must not cost a layer, the head, resident experts, or more than <see cref="DmlCacheTolerance"/> of the
+    /// estimated decode speed of an expert cache (which otherwise fills all free VRAM). Smaller row caps need less
+    /// (slower per row). Without GPU layers there is none.</summary>
+    private static void ReserveDml(PlanDraft d)
+    {
+        ModelConfig c = d.C;
+        PlanOptions o = d.O;
+        HardwareInfo hw = d.Hw;
+        d.DmlNote = DmlAttentionUnavailable(c, hw, o);
+        if (d.DmlNote is null && d.Count == 0)
+        {
+            d.DmlNote = "no GPU layers";
+        }
+        if (d.DmlNote is not null)
+        {
+            return;
+        }
+        ExpertChoice experts = d.Experts;
+        DecodeEstimate? cacheBase = null;
+        foreach (int rows in DmlRowLadder)
+        {
+            ulong reserve = DmlAttentionReserve(c, hw, rows, o.ContextSize);
+            if (d.Used + reserve > d.Available)
+            {
+                continue;
+            }
+            ExpertChoice with;
+            try
+            {
+                with = Experts(d.Inv, o, d.Count, d.Available, d.Used + reserve);
+            }
+            catch (OutOfVideoMemoryException)
+            {
+                continue;
+            }
+            if (with.Mode != experts.Mode)
+            {
+                continue;
+            }
+            if (experts.Mode == ExpertMode.Cache)
+            {
+                double ram = PlanHostTier(d.Inv, hw, o, d.Count, d.HeadOnGpu, experts.Mode,
+                    experts.VramBytes).RamExpertBytes;
+                cacheBase ??= Estimate(d.Inv, hw.Cost, d.Count, d.HeadOnGpu, experts.Mode, experts.Slots,
+                    o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                DecodeEstimate smaller = Estimate(d.Inv, hw.Cost, d.Count, d.HeadOnGpu, with.Mode, with.Slots,
+                    o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                if (with.Slots < MinSlots(c) ||
+                    smaller.TokensPerSecond < (1 - DmlCacheTolerance) * cacheBase.Value.TokensPerSecond)
+                {
+                    continue;
+                }
+            }
+            d.DmlRows = rows;
+            d.DmlBytes = reserve;
+            d.Used += reserve;
+            d.Experts = with;
+            break;
+        }
+        if (d.DmlRows == 0)
+        {
+            d.DmlNote = $"not enough spare VRAM (needs {DmlAttentionReserve(c, hw, DmlRowLadder[^1], o.ContextSize) >> 20} MiB " +
+                        "at the smallest row cap; weights come first)";
+        }
     }
 
     /// <summary>The host tier of the experts not resident in VRAM (RAM arena or page cache, then the SSD) and the

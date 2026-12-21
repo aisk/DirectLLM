@@ -3,9 +3,18 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Runtime;
 
-/// <summary>DirectML attention: whether a plan can use it and its VRAM reservation.</summary>
+/// <summary>DirectML attention: whether a plan can use it, its row ladder and its VRAM reservation.</summary>
 internal static partial class PlacementSolver
 {
+    /// <summary>Row caps (rows per DirectML attention pass) the plan tries, fastest first: at 8K keys a 256-row pass
+    /// costs 0.068 ms per row, 128 rows 0.086, 64 rows 0.103 (8B, RX 6800), while the temporary shrinks ~2x per
+    /// step.</summary>
+    public static readonly int[] DmlRowLadder = [DmlAttention.MaxRows, 128, DmlAttention.MinRows];
+
+    /// <summary>Share of the estimated decode speed an expert cache may lose to the DirectML attention reservation:
+    /// below it the cache keeps the VRAM.</summary>
+    public const double DmlCacheTolerance = 0.02;
+
     /// <summary>The smallest key count of a prefill batch that uses DirectML attention: the debug key, else the
     /// adapter's default (<see cref="AdapterDefaults"/>).</summary>
     internal static int DmlAttentionMinKeys(HardwareInfo hw, PlanOptions o) =>
@@ -42,13 +51,12 @@ internal static partial class PlacementSolver
     public static int DmlKeyCapacity(ModelConfig c, int contextSize) =>
         ModelArchitectures.Of(c).DmlKeyCapacity(c, contextSize);
 
-    /// <summary>VRAM of DirectML attention with <see cref="DmlAttention.MaxRows"/> rows per pass at a context of
+    /// <summary>VRAM of DirectML attention with <paramref name="rows"/> rows per pass at a context of
     /// <paramref name="contextSize"/> keys: the execution temporary of the largest pass (as DirectML reported it
     /// when probed, <see cref="HardwareInfo.DmlAttentionBytes"/>, else <see cref="DmlAttention.EstimateTemporaryBytes"/>)
     /// plus its causal mask.</summary>
-    public static ulong DmlAttentionReserve(ModelConfig c, HardwareInfo hw, int contextSize)
+    public static ulong DmlAttentionReserve(ModelConfig c, HardwareInfo hw, int rows, int contextSize)
     {
-        const int rows = DmlAttention.MaxRows;
         int capacity = DmlKeyCapacity(c, contextSize);
         int keys = DmlAttention.KeyBucket(capacity, capacity);
         ulong temp = hw.DmlAttentionBytes is { } measured && measured.TryGetValue((rows, keys), out ulong m)

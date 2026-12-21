@@ -129,6 +129,11 @@ internal interface IKernelSelector
     /// the device's measured slowness).</summary>
     double EstimatedSeconds { get; }
 
+    /// <summary>A candidate the last measurement under the same source stamp timed at less than this ratio to the
+    /// prior (0.5: the prior was more than twice as fast) is not timed again by a fresh calibration of the same
+    /// kernels: its earlier time stands. 0 (the default) times every candidate every time.</summary>
+    double SkipBelowRatio => 0;
+
     /// <summary>Why <paramref name="caps"/> cannot run <paramref name="candidate"/>, naming the feature; null when it can.</summary>
     string? Gate(DeviceCaps caps, string candidate);
 

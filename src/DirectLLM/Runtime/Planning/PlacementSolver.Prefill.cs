@@ -127,6 +127,12 @@ internal static partial class PlacementSolver
                 Qwen4Config qsa = c.Qwen4!;
                 flops += n * 2.0 * qsa.IndexerHeads * qsa.IndexerDim * mid / qsa.CompressRatios[i];
             }
+            // DirectML runs only where the attn-prefill kernel path measured it faster than the own kernels (or a
+            // kernel= key forces it), so it is priced at the share of the own kernel it replaces.
+            if (kernel == PrefillAttentionKernel.DirectML)
+            {
+                kernel = PrefillAttention.OwnKernelFor(c.HeadCount, c.HeadCountKv, c.HeadDim, n, p0 + n, paths.TiledAttention);
+            }
             return flops / (calibrated * k.AttentionShare(kernel, c.HeadDim, c.HeadCount / Math.Max(1, c.HeadCountKv)));
         }
 
@@ -272,10 +278,6 @@ internal sealed record PrefillConstants
     /// <summary>Share of the per-head kernel (Qwen3-0.6B: the tiled kernel is 8.7-9.6x faster).</summary>
     public required double PerHeadShare { get; init; }
 
-    /// <summary>Share of DirectML attention (RX 6800, GpuBench <c>dmlsweep</c>: 1.9-2.0 TFLOP/s on Qwen3-0.6B and
-    /// Qwen3-8B; GPUs whose matrix units DirectML reaches may run it faster, unmeasured).</summary>
-    public required double DmlShare { get; init; }
-
     /// <summary>Share of Qwen4's sparse attention past the dense window (the selected keys of each token, read per
     /// token like the grouped kernel).</summary>
     public required double SparseShare { get; init; }
@@ -294,14 +296,15 @@ internal sealed record PrefillConstants
     /// recurrence runs token by token within a batch.</summary>
     public required double RecurrentFlopsPerState { get; init; }
 
-    /// <summary>The share of the calibrated GEMM rate <paramref name="kernel"/> reaches on the shape.</summary>
+    /// <summary>The share of the calibrated GEMM rate the own <paramref name="kernel"/> reaches on the shape (DirectML
+    /// attention is priced as the own kernel it replaces).</summary>
     public double AttentionShare(PrefillAttentionKernel kernel, int headDim, int group) => kernel switch
     {
         PrefillAttentionKernel.Tiled => headDim > 128 ? TiledShare256 : TiledShare,
         PrefillAttentionKernel.Grouped => group >= 8 ? GroupedShare8 : GroupedShare,
         PrefillAttentionKernel.PerHead => PerHeadShare,
-        PrefillAttentionKernel.DirectML => DmlShare,
-        _ => SparseShare,
+        PrefillAttentionKernel.Sparse => SparseShare,
+        _ => throw new ArgumentOutOfRangeException(nameof(kernel), kernel, "not an own attention kernel"),
     };
 
     /// <summary>The constants fitted on the RX 6800 (see the type's summary).</summary>
@@ -317,7 +320,6 @@ internal sealed record PrefillConstants
         GroupedShare = 0.35,
         GroupedShare8 = 0.49,
         PerHeadShare = 0.08,
-        DmlShare = 0.22,
         SparseShare = 0.25,
         MissShare = 0.57,
         RecurrentFlopsPerState = 120,

@@ -607,7 +607,7 @@ public class PlannerTests
     }
 
     [Fact]
-    public void DmlAttentionIsReservedLikeWeights()
+    public void DmlAttentionIsReservedWhenVramIsSpare()
     {
         ModelInventory inv = Inventory(36, moe: false);
         // Prefill streaming off: these partial offloads test the DirectML reservation alone.
@@ -620,7 +620,6 @@ public class PlannerTests
         Assert.Equal(DmlAttention.MaxRows, dml.DmlAttentionRows);
         ulong expected = DmlAttention.EstimateTemporaryBytes(32, 4, 128, 256, 8192) + DmlAttention.MaskBytes(256, 8192);
         Assert.Equal(expected, dml.DmlAttentionBytes);
-        Assert.Equal(expected, PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(16), 8192));
         Assert.Equal(off.TotalBytes + expected, dml.TotalBytes);
         Assert.Equal(off.GpuLayers, dml.GpuLayers);
         Assert.Contains("DirectML", dml.Describe());
@@ -640,30 +639,59 @@ public class PlannerTests
         Assert.Equal(0UL, cpu.DmlAttentionBytes);
     }
 
-    /// <summary>Where VRAM is short, the reservation costs a layer (as the DirectML GEMMs' does); explicit layers that
-    /// only fit without it are an error naming it.</summary>
+    /// <summary>Weights first: where the layers fill the VRAM, DirectML attention (chosen by the kernel paths) steps
+    /// down its row ladder and then gives way; it never costs a layer.</summary>
     [Fact]
-    public void DmlAttentionCostsLayersWhereVramIsShort()
+    public void DmlAttentionGivesWayToWeights()
     {
         ModelInventory inv = Inventory(36, moe: false);
         var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
-        ulong reserve = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 8192);
-        // A machine whose usable VRAM is what 20 layers need plus a little less than the reservation.
+        ulong r64 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 64, 8192);
+        ulong r128 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 128, 8192);
+        // A machine whose usable VRAM is what 20 layers need plus a little less than the smallest reservation.
         PlacementPlan twenty = PlacementSolver.Solve(inv, DmlMachine(32).WithPrefillAttention(PrefillAttentionPath.Own),
             ctx with { Tuning = ctx.Tuning with { GpuLayers = 20 } });
-        HardwareInfo small = DmlMachine(0) with
+        HardwareInfo Usable(ulong bytes) => DmlMachine(0) with
         {
-            GpuAvailable = true, VramBudget = (ulong)Math.Ceiling((twenty.TotalBytes + reserve / 2) / PlacementSolver.BudgetFraction) + 1,
+            GpuAvailable = true, VramBudget = (ulong)Math.Ceiling(bytes / PlacementSolver.BudgetFraction) + 1,
         };
-        Assert.Equal(20, PlacementSolver.Solve(inv, small.WithPrefillAttention(PrefillAttentionPath.Own), ctx).GpuLayers);
+        HardwareInfo small = Usable(twenty.TotalBytes + r64 / 2);
+
+        // Partial offload (the layers fill the VRAM): every layer stays and DirectML attention is dropped.
         PlacementPlan dml = PlacementSolver.Solve(inv, small, ctx);
-        Assert.True(dml.DmlAttention);
-        Assert.Equal(19, dml.GpuLayers);
-        Assert.True(dml.TotalBytes <= dml.AvailableBytes);
-        var e = Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv, small,
-            ctx with { Tuning = ctx.Tuning with { GpuLayers = 20 } }));
-        Assert.Contains("DirectML attention", e.Message);
-        Assert.Contains("kernel=attn-prefill:own", e.Message);
+        Assert.Equal(20, PlacementSolver.Solve(inv, small.WithPrefillAttention(PrefillAttentionPath.Own), ctx).GpuLayers);
+        Assert.Equal(20, dml.GpuLayers);
+        Assert.False(dml.DmlAttention);
+        Assert.Contains("spare VRAM", dml.DmlAttentionNote);
+        Assert.False(PlacementSolver.Solve(inv, small, ctx with { Tuning = ctx.Tuning with { GpuLayers = 20 } }).DmlAttention);
+
+        // Slack for a smaller row cap only: the plan steps down the ladder instead of giving up.
+        PlacementPlan stepped = PlacementSolver.Solve(inv, Usable(twenty.TotalBytes + (r64 + r128) / 2), ctx);
+        Assert.Equal(20, stepped.GpuLayers);
+        Assert.Equal(64, stepped.DmlAttentionRows);
+        Assert.Equal(r64, stepped.DmlAttentionBytes);
+    }
+
+    [Fact]
+    public void DmlAttentionKeepsExpertsFirst()
+    {
+        ModelInventory inv = Moe30B();
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256 };
+        foreach (double vram in new[] { 8.0, 12.0, 15.2, 40.0 })
+        {
+            PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(vram).WithPrefillAttention(PrefillAttentionPath.Own), ctx);
+            PlacementPlan dml = PlacementSolver.Solve(inv, DmlMachine(vram), ctx);
+            Assert.Equal(off.GpuLayers, dml.GpuLayers);
+            Assert.Equal(off.ExpertMode, dml.ExpertMode);
+            Assert.True(dml.TotalBytes <= dml.AvailableBytes);
+            // An expert cache gives up at most the tolerance of its estimated decode speed.
+            Assert.True(dml.EstimatedTokensPerSecond >= (1 - PlacementSolver.DmlCacheTolerance) * off.EstimatedTokensPerSecond - 1e-9,
+                $"{vram} GiB: {dml.EstimatedTokensPerSecond} vs {off.EstimatedTokensPerSecond}");
+        }
+        // Resident experts with room to spare keep both.
+        PlacementPlan big = PlacementSolver.Solve(inv, DmlMachine(40), ctx);
+        Assert.Equal(ExpertMode.Resident, big.ExpertMode);
+        Assert.True(big.DmlAttention);
     }
 
     /// <summary>The prefill estimate prices attention by the kernels' own rule on the paths a load of the plan runs:

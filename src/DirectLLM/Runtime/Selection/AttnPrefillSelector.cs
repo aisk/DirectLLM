@@ -46,6 +46,10 @@ internal sealed class AttnPrefillSelector : IKernelSelector
     /// passes.</summary>
     public double EstimatedSeconds => 0.8;
 
+    /// <summary>DirectML more than 2x slower than the own kernels (the RX 6800: about 0.3x) is not timed again for the
+    /// same kernels, so <c>dllm calibrate</c> skips its graph compiles there.</summary>
+    public double SkipBelowRatio => 0.5;
+
     /// <summary>MultiheadAttention1 needs DirectML feature level 6.3.</summary>
     private const int MinMajor = 6, MinMinor = 3;
 

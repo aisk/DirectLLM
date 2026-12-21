@@ -404,6 +404,15 @@ internal static class KernelCalibration
                 else if (old?.Candidate(c) is { } o)
                 {
                     (r.Crashes, r.Failures) = (o.Crashes, fresh ? 0 : o.Failures);
+                    if (old.Stamp == stamp && o is { Status: CandidateStatus.Measured, Ratio: double ratio } &&
+                        ratio < s.SkipBelowRatio && c != s.Safe && c != (old.Prior ?? s.Prior(caps)))
+                    {
+                        // Far slower than the prior last time, with the same kernels: its time stands.
+                        (r.Status, r.Seconds, r.Ratio, r.Error, r.MeasuredUtc) =
+                            (CandidateStatus.Measured, o.Seconds, ratio, o.Error, o.MeasuredUtc);
+                        r.Reason = string.Create(CultureInfo.InvariantCulture,
+                            $"not timed again: {ratio:F2}x of the prior with the same kernels");
+                    }
                 }
             }
             file.Selectors[s.Id] = rec;
@@ -549,7 +558,8 @@ internal static class KernelCalibration
             }
             string prior = rec.Prior ?? s.Safe;
             List<string> runnable = s.Candidates.Where(c => rec.Get(c).Status is not
-                (CandidateStatus.Gated or CandidateStatus.Rejected or CandidateStatus.Blacklisted)).ToList();
+                (CandidateStatus.Gated or CandidateStatus.Rejected or CandidateStatus.Blacklisted or
+                 CandidateStatus.Measured)).ToList();
             if (runnable.Count <= 1)
             {
                 Finish(rec, prior, []);

@@ -83,6 +83,33 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Equal("b", f.Selector("s")!.Chosen);
     }
 
+    /// <summary>A fresh calibration of the same kernels does not time again a candidate the last one found far slower
+    /// than the prior (<see cref="IKernelSelector.SkipBelowRatio"/>); new kernels time it again.</summary>
+    [Fact]
+    public void AFarSlowerCandidateIsNotTimedAgainForTheSameKernels()
+    {
+        Fake Make(string version) => new("s", ["a", "b", "c"])
+        {
+            TimeFn = c => c == "c" ? 3e-3 : 1e-3, SkipBelow = 0.5, VersionText = version,
+        };
+        GpuCalibration f = Run(new KernelCalibration.Request(), Make("1"));
+        Assert.Equal(CandidateStatus.Measured, f.Selector("s")!.Candidate("c")!.Status);
+
+        Fake again = Make("1");
+        f = Run(new KernelCalibration.Request { Fresh = true }, again);
+        Assert.DoesNotContain("c", again.Timed);
+        Assert.DoesNotContain("c", again.Checked);
+        Assert.Contains("a", again.Timed);
+        CandidateRecord c = f.Selector("s")!.Candidate("c")!;
+        Assert.Equal((CandidateStatus.Measured, 3e-3), (c.Status, c.Seconds!.Value));
+        Assert.Contains("not timed again", c.Reason);
+        Assert.Equal(("b", SelectorState.Measured), (f.Selector("s")!.Chosen, f.Selector("s")!.State));
+
+        Fake changed = Make("2");
+        Run(new KernelCalibration.Request { Fresh = true }, changed);
+        Assert.Contains("c", changed.Timed);
+    }
+
     [Fact]
     public void ThePriorIsTimedTwiceAndACandidateMustBeatItsFasterRun()
     {

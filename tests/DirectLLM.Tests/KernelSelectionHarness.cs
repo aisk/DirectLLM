@@ -47,6 +47,7 @@ public abstract class KernelSelectionHarness : IDisposable
         public string DefaultCandidate { get; init; } = prior;
         public string VersionText { get; init; } = "1";
         public double Estimate { get; init; } = 0.01;
+        public double SkipBelow { get; init; }
         public List<string> Checked { get; } = [];
         public List<string> Timed { get; } = [];
         public Action<CalibrationContext>? OnMeasure { get; init; }
@@ -60,6 +61,7 @@ public abstract class KernelSelectionHarness : IDisposable
         public IReadOnlyList<string> ShaderFiles => [];
         public double Margin => 1.05;
         public double EstimatedSeconds => Estimate;
+        public double SkipBelowRatio => SkipBelow;
         public string? Gate(DeviceCaps caps, string candidate) => GateFn(candidate);
         public string Default(DeviceCaps caps) => DefaultCandidate;
         public string Prior(DeviceCaps caps) => PriorCandidate;
