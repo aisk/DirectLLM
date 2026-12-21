@@ -56,13 +56,13 @@ Each tier down costs speed. Here is Qwen3-30B-A3B Q4_K_M (18.6 GB, 17 GB of it M
 | Where the experts are | Decode (tok/s) | |
 |---|---|---|
 | VRAM: 12 GB of them cached on a 16 GB card | ~81 | ██████████████ |
-| VRAM and RAM: a smaller cache on an 8 GB card, the CPU computes the misses | ~31 | █████ |
+| VRAM and RAM: a smaller cache on an 8 GB card, the CPU computes the misses | ~34 | ██████ |
 | RAM: all on the CPU, as with a 4 GB card | ~23 | ████ |
 | Disk, NVMe SSD (8 GB of RAM for experts; est.) | ~10 | ██ |
 | Disk, SATA SSD (8 GB of RAM for experts) | ~6 | █ |
 | Disk, HDD (est.) | ~1 | ▏ |
 
-Measured as in the table below (after a 486-token prompt; after a short prompt the first two rows give about 77 and 31). Smaller cards and less RAM are simulated (`--debug hog-vram=N`, `--debug expert-arena=SIZE`), and the estimates come from the bytes read per token (65 MiB) and the compute time measured alongside. While the model fits in RAM, the disk only matters for loading. Once experts are read from it during decode, the disk sets the pace, so an NVMe SSD is recommended. All the measurements: [`docs/design.md`](docs/design.md#performance-measured).
+Measured as in the table below (after a 486-token prompt; after a short prompt the first two rows give about 77 and 33). Smaller cards and less RAM are simulated (`--debug hog-vram=N`, `--debug expert-arena=SIZE`), and the estimates come from the bytes read per token (65 MiB) and the compute time measured alongside. While the model fits in RAM, the disk only matters for loading. Once experts are read from it during decode, the disk sets the pace, so an NVMe SSD is recommended. All the measurements: [`docs/design.md`](docs/design.md#performance-measured).
 
 ## Performance
 

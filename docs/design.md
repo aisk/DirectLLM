@@ -803,7 +803,7 @@ These are the current numbers, in one place; the READMEs quote this table. Machi
 | Qwen3-0.6B Q8_0 | all on GPU | 4737 | 294 | dispatch-bound |
 | Qwen3-8B Q4_K_M | all on GPU | 1062 | 78.1 | fp32 GEMMs (`kernel=gemm-*:fp32`, 2026-12-12): 691 |
 | Qwen3-30B-A3B Q4_K_M | default: VRAM expert cache, mmap | 309 | 81.3 | after a 31-token prompt: 76.7 (median of 3) |
-| Qwen3-30B-A3B Q4_K_M | `hog-vram=8G` (about an 8 GB card) | 310 | 31.0 | after a 31-token prompt: 31.2; the plan's 1406 slots and its estimate (30.8 empty) say the same; 35.9 on 2026-12-12 |
+| Qwen3-30B-A3B Q4_K_M | `hog-vram=8G` (about an 8 GB card) | 311 | 34.1 | after a 40-token prompt: 33.2; 1406 slots, prefill batch 1024: a 512-token batch decodes 3% faster and prefills 9% slower to 8K ([decisions](decisions.md#prefill-batch-chosen-by-the-planner)); 2026-12-12's 35.9 had more VRAM free (its commit dfdd8a1 decodes 32.9 here today), and the 31.0 first measured on 2026-12-22 did not repeat (34.1-34.3 in four runs of 3) |
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=12G` (about a 4 GB card: experts on the CPU, prefill-only VRAM slots) | 310 | 23.1 | |
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `expert-arena=8G`, `--device gpu` (experts read from the SATA SSD) | 10.9 | 5.9 | 128 tokens (2026-12-12) |
 | Qwen3-30B-A3B Q4_K_M | CPU only (`--device cpu`) | 41.5 | 14.1 | the workers bound to their cores (31.9 left to the scheduler, as the code of 2026-12-12 now measures; [decisions](decisions.md#cpu-workers-bound-to-their-cores-cpu-only-models)) |

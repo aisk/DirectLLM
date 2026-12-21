@@ -56,13 +56,13 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 | 专家放在哪里 | 解码（tok/s） | |
 |---|---|---|
 | 显存：16 GB 显卡上缓存了 12 GB 专家 | ~81 | ██████████████ |
-| 显存加内存：8 GB 显卡上缓存较小，未命中的专家由 CPU 计算 | ~31 | █████ |
+| 显存加内存：8 GB 显卡上缓存较小，未命中的专家由 CPU 计算 | ~34 | ██████ |
 | 内存：全部由 CPU 计算，相当于 4 GB 显卡 | ~23 | ████ |
 | 磁盘，NVMe SSD（专家可用内存 8 GB；估算） | ~10 | ██ |
 | 磁盘，SATA SSD（专家可用内存 8 GB） | ~6 | █ |
 | 磁盘，HDD（估算） | ~1 | ▏ |
 
-测法与下面的性能表相同（提示词 486 个 token；换成很短的提示词时，前两行约为 77 和 31）。更小的显卡和内存是模拟出来的（`--debug hog-vram=N`、`--debug expert-arena=SIZE`）；估算值按每个 token 的读盘量（65 MiB）加上同时测得的计算耗时推算。模型能放进内存时，磁盘只影响加载；一旦解码要从磁盘读专家，速度就由磁盘决定，所以推荐 NVMe SSD。全部测量数据见 [`docs/design.md`](docs/design.md#performance-measured)。
+测法与下面的性能表相同（提示词 486 个 token；换成很短的提示词时，前两行约为 77 和 33）。更小的显卡和内存是模拟出来的（`--debug hog-vram=N`、`--debug expert-arena=SIZE`）；估算值按每个 token 的读盘量（65 MiB）加上同时测得的计算耗时推算。模型能放进内存时，磁盘只影响加载；一旦解码要从磁盘读专家，速度就由磁盘决定，所以推荐 NVMe SSD。全部测量数据见 [`docs/design.md`](docs/design.md#performance-measured)。
 
 ## 性能
 
