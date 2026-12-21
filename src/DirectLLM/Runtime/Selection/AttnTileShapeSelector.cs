@@ -68,6 +68,9 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
     public IEnumerable<KernelSpec> Kernels(DeviceCaps caps, string candidate)
     {
         AttnTileVariant v = ToVariant(candidate);
+        // The kernels pin the device's wave size as GpuKernels does with its default (prior) wave reduction.
+        WaveReduction reduction = WaveReductions.Prior(caps);
+        int wave = reduction == WaveReduction.Tree ? 0 : (int)reduction;
         foreach ((int heads, int kv, int hd) in CheckShapes.Concat(WorkShapes))
         {
             AttnTileConfig c = AttnTileConfig.For(hd, heads / kv, v);
@@ -81,7 +84,12 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
             {
                 defines[key] = Convert.ToString(value, CultureInfo.InvariantCulture)!;
             }
-            yield return new KernelSpec("attn_tile.hlsl", defines, c.Profile, CompileCost: 2); // 0.4-0.9 s
+            if (wave != 0)
+            {
+                defines["WAVE"] = Text(wave);
+            }
+            yield return new KernelSpec("attn_tile.hlsl", defines, wave != 0 ? WaveReductions.Profile : c.Profile,
+                CompileCost: 2); // 0.4-0.9 s
         }
     }
 
@@ -143,11 +151,11 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
             int len = pos0 + n;
             _q = Floats(n * heads * hd, rng);
             // The cache holds fp16: the reference takes the rounded values.
-            _k = [.. Floats(len * kv * hd, rng).Select(f => Fp16.ToFloat(Fp16.FromFloat(f)))];
-            _v = [.. Floats(len * kv * hd, rng).Select(f => Fp16.ToFloat(Fp16.FromFloat(f)))];
+            (_k, ushort[] kHalf) = HalfFloats(len * kv * hd, rng);
+            (_v, ushort[] vHalf) = HalfFloats(len * kv * hd, rng);
             _qB = Buffer<float>(d, _q, "calib-attn-q");
-            _kB = Buffer<ushort>(d, [.. _k.Select(Fp16.FromFloat)], "calib-attn-k");
-            _vB = Buffer<ushort>(d, [.. _v.Select(Fp16.FromFloat)], "calib-attn-v");
+            _kB = Buffer<ushort>(d, kHalf, "calib-attn-k");
+            _vB = Buffer<ushort>(d, vHalf, "calib-attn-v");
             _oB = d.CreateBuffer((ulong)n * (ulong)heads * (ulong)hd * 4 + 64, GpuBufferKind.Device, "calib-attn-o");
             _maxSlots = n * heads * 64;
             _partB = d.CreateBuffer(GpuKernels.AttentionPartialBytes(_maxSlots, hd), GpuBufferKind.Device, "calib-attn-part");

@@ -86,7 +86,8 @@ public static class AutoCalibration
         Func<IKernelSelector, string> stamp = KernelSelectors.StampsOf(device);
         return KernelsDue(KernelStore.Read(key, options.CalibrationDirectory), options, stamp)
             ? KernelCalibration.PrecompileAsync(device, key, options.CalibrationDirectory,
-                new KernelCalibration.Request { Mode = options.Tuning.Calibration }, stamp, cancellation: cancellation)
+                new KernelCalibration.Request { Mode = options.Tuning.Calibration }, stamp,
+                first: HardwareCalibration.GemmKernelSpecs(), cancellation: cancellation)
             : Task.CompletedTask;
     }
 

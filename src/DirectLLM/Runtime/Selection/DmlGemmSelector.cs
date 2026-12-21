@@ -163,6 +163,11 @@ internal sealed class DmlGemmSelector : IKernelSelector
         GgmlType type = _q4 ? GgmlType.Q8_0 : GgmlType.F16;
         bool int8 = _q4 && caps.ShaderModel >= Vortice.Direct3D12.ShaderModel.Model6_4;
         IEnumerable<KernelSpec> specs = GpuKernels.GemmKernelSpecs(type, CheckRows, CheckOut, CheckIn, units, ScratchBytes, int8);
+        if (!_q4)
+        {
+            // The check's accumulating F32 product.
+            specs = specs.Concat(GpuKernels.GemmKernelSpecs(GgmlType.F32, CheckRows, CheckOut, CheckIn, units, ScratchBytes, false));
+        }
         foreach ((int nIn, int nOut) in Shapes)
         {
             foreach (int m in WorkloadRows)
@@ -461,7 +466,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
     {
         if (type == GgmlType.F16)
         {
-            var h = new Half[nIn * nOut];
+            var h = new Half[Math.Min(nIn * nOut, 4 << 20)];
             int pattern = Math.Min(h.Length, 1 << 16);
             for (int i = 0; i < pattern; i++)
             {
@@ -471,7 +476,8 @@ internal sealed class DmlGemmSelector : IKernelSelector
             {
                 h.AsSpan(0, Math.Min(filled, h.Length - filled)).CopyTo(h.AsSpan(filled));
             }
-            return Buffer<Half>(d, h, "calib-dmlgemm-w");
+            return Repeated(d, System.Runtime.InteropServices.MemoryMarshal.AsBytes(h.AsSpan()), (ulong)nIn * (ulong)nOut * 2,
+                "calib-dmlgemm-w");
         }
         // Q4_0: random blocks for 64 rows, repeated over the others (the values only need to be finite).
         int rows = Math.Min(nOut, 64);
@@ -489,7 +495,8 @@ internal sealed class DmlGemmSelector : IKernelSelector
     private static double[] Product(float[] w, float[] x, int m, int nIn, int nOut)
     {
         var y = new double[m * nOut];
-        for (int r = 0; r < nOut; r++)
+        // One output row per task: each check's references are 25 M multiply-adds, 50 ms on one thread.
+        Parallel.For(0, nOut, r =>
         {
             for (int t = 0; t < m; t++)
             {
@@ -500,7 +507,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
                 }
                 y[t * nOut + r] = s;
             }
-        }
+        });
         return y;
     }
 }

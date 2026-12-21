@@ -243,10 +243,11 @@ internal static class KernelCalibration
     /// <paramref name="device"/> will compile, so the compiles overlap the cost model's GPU measurements (which are
     /// timed on the GPU, unlike its CPU and upload measurements, which must run first on an idle CPU). The run's own
     /// precompile then finds them in the cache or waits for the entry being compiled. Wait for the task before
-    /// disposing the device; it does not throw (a failed compile is reported where the kernel is used).</summary>
+    /// disposing the device; it does not throw (a failed compile is reported where the kernel is used).
+    /// <paramref name="first"/> (the cost model's own GEMMs, which it waits for next) compile before the rest.</summary>
     public static Task PrecompileAsync(GpuDevice device, string key, string? directory, Request request,
         Func<IKernelSelector, string> stamp, IReadOnlyList<IKernelSelector>? selectors = null,
-        CancellationToken cancellation = default)
+        IEnumerable<KernelSpec>? first = null, CancellationToken cancellation = default)
     {
         selectors ??= KernelSelectors.All;
         GpuCalibration? file = request.Fresh ? null : KernelStore.Read(key, directory);
@@ -254,8 +255,9 @@ internal static class KernelCalibration
         {
             return Task.CompletedTask;
         }
-        KernelSpec[] kernels = KernelsToCompile(device.Caps,
-            selectors.Where(s => request.Selector is null || s.Id == request.Selector), file, stamp).ToArray();
+        KernelSpec[] kernels = (first ?? []).Select(k => k with { CompileCost = k.CompileCost + 1000 })
+            .Concat(KernelsToCompile(device.Caps,
+                selectors.Where(s => request.Selector is null || s.Id == request.Selector), file, stamp)).ToArray();
         return kernels.Length == 0 ? Task.CompletedTask : Task.Run(() =>
         {
             try

@@ -169,7 +169,7 @@ internal sealed class Int8GemmSelector : IKernelSelector
             GpuBuffer scratch = owned.Add(d.CreateBuffer(ScratchBytes, GpuBufferKind.Device, "calib-gemm-scratch"));
             GpuBuffer quant = owned.Add(d.CreateBuffer(GpuKernels.QuantizedActivationBytes(Tokens, 12288),
                 GpuBufferKind.Device, "calib-gemm-q8"));
-            GpuBuffer[] w = Layer.Select(s => owned.Add(Buffer<byte>(d, PatternWeights(Types[0], s.NIn, s.NOut, rng), "calib-gemm-w"))).ToArray();
+            GpuBuffer[] w = Layer.Select(s => owned.Add(PatternWeights(d, Types[0], s.NIn, s.NOut, rng))).ToArray();
             GpuBuffer[] x = Enumerable.Range(0, Inputs).Select(i =>
             {
                 int nIn = Layer.First(s => s.Input == i).NIn;
@@ -255,20 +255,20 @@ internal sealed class Int8GemmSelector : IKernelSelector
         }
     }
 
-    /// <summary>Weights for timing: 4096 random blocks repeated (the values do not matter, only that they are finite),
-    /// so a 200 MB layer is filled in a few milliseconds.</summary>
-    private static byte[] PatternWeights(GgmlType type, int nIn, int nOut, Random rng)
+    /// <summary>Weights for timing in a device buffer: 8 MiB of random blocks repeated (the values do not matter, only
+    /// that they are finite), so a 200 MB layer costs its upload and no 200 MB array.</summary>
+    private static GpuBuffer PatternWeights(GpuDevice d, GgmlType type, int nIn, int nOut, Random rng)
     {
-        var data = new byte[GgmlTypeInfo.RowSize(type, nIn) * nOut];
-        int pattern = Math.Min(data.Length, GgmlTypeInfo.TypeSize(type) * 4096);
-        Span<byte> head = data.AsSpan(0, pattern);
-        rng.NextBytes(head);
-        FixScales(type, head, rng);
-        for (int filled = pattern; filled < data.Length; filled *= 2)
+        long bytes = GgmlTypeInfo.RowSize(type, nIn) * nOut;
+        int ts = GgmlTypeInfo.TypeSize(type);
+        var pattern = new byte[Math.Min(bytes, (8L << 20) / ts * ts)];
+        rng.NextBytes(pattern.AsSpan(0, Math.Min(pattern.Length, ts * 4096)));
+        FixScales(type, pattern.AsSpan(0, Math.Min(pattern.Length, ts * 4096)), rng);
+        for (int filled = Math.Min(pattern.Length, ts * 4096); filled < pattern.Length; filled *= 2)
         {
-            data.AsSpan(0, Math.Min(filled, data.Length - filled)).CopyTo(data.AsSpan(filled));
+            pattern.AsSpan(0, Math.Min(filled, pattern.Length - filled)).CopyTo(pattern.AsSpan(filled));
         }
-        return data;
+        return Repeated(d, pattern, (ulong)bytes, "calib-gemm-w");
     }
 
     /// <summary>Activations that lie on the int8 grid of their blocks of <paramref name="block"/>: d q with |q| at
@@ -290,28 +290,32 @@ internal sealed class Int8GemmSelector : IKernelSelector
     }
 
     /// <summary>X W^T in fp64 over the dequantized weights.</summary>
-    private static unsafe double[] Product(GgmlType type, byte[] w, float[] x, int m, int nIn, int nOut)
+    private static double[] Product(GgmlType type, byte[] w, float[] x, int m, int nIn, int nOut)
     {
         long rowBytes = GgmlTypeInfo.RowSize(type, nIn);
-        var wf = new float[nIn];
         var y = new double[m * nOut];
-        fixed (byte* pw = w)
-        fixed (float* pf = wf)
+        // One weight row per task.
+        Parallel.For(0, nOut, () => new float[nIn], (r, _, wf) =>
         {
-            for (int r = 0; r < nOut; r++)
+            unsafe
             {
-                Quant.Dequant.Row(type, pw + r * rowBytes, pf, nIn);
-                for (int t = 0; t < m; t++)
+                fixed (byte* pw = w)
+                fixed (float* pf = wf)
                 {
-                    double s = 0;
-                    for (int i = 0; i < nIn; i++)
-                    {
-                        s += (double)wf[i] * x[t * nIn + i];
-                    }
-                    y[t * nOut + r] = s;
+                    Quant.Dequant.Row(type, pw + r * rowBytes, pf, nIn);
                 }
             }
-        }
+            for (int t = 0; t < m; t++)
+            {
+                double s = 0;
+                for (int i = 0; i < nIn; i++)
+                {
+                    s += (double)wf[i] * x[t * nIn + i];
+                }
+                y[t * nOut + r] = s;
+            }
+            return wf;
+        }, _ => { });
         return y;
     }
 }

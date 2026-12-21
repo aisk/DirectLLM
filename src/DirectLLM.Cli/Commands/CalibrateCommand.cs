@@ -58,7 +58,8 @@ internal static class CalibrateCommand
                     // The kernel paths' shaders compile while the cost model times the GPU.
                     cost = HardwareCalibration.Measure(device, threads, s => output.WriteLine("  " + s), r.GetValue(model),
                         cpuQuiet: device is null ? null
-                            : () => precompile = KernelCalibration.PrecompileAsync(device, key!, null, request, stamps!));
+                            : () => precompile = KernelCalibration.PrecompileAsync(device, key!, null, request, stamps!,
+                                first: HardwareCalibration.GemmKernelSpecs()));
                     output.WriteLine($"Cost model: {cost} ({sw.Elapsed.TotalSeconds:F1} s)");
                 }
                 if (device is not null)

@@ -463,13 +463,24 @@ internal static unsafe partial class HardwareCalibration
         }
     }
 
+    /// <summary>The GEMM kernels <see cref="MeasureGemm"/> compiles (the fp32 tiles of its shapes on a default
+    /// <see cref="GpuKernels"/>: no split-K scratch, the fallback compute units), 128 x 128 tiles among them at 1.5 s
+    /// each on one thread: <see cref="Selection.KernelCalibration.PrecompileAsync"/> compiles them first.</summary>
+    internal static IEnumerable<KernelSpec> GemmKernelSpecs() =>
+        GemmShapes.SelectMany(s => GpuKernels.GemmKernelSpecs(GgmlType.Q4_K, GemmTokens, s.NOut, s.NIn,
+            AdapterDefaults.Fallback.ComputeUnits, 0, int8: false)).Distinct();
+
+    private const int GemmTokens = 256;
+
+    private static readonly (int NIn, int NOut)[] GemmShapes =
+        [(4096, 4096), (4096, 1024), (4096, 1024), (4096, 4096), (4096, 12288), (4096, 12288), (12288, 4096)];
+
     /// <summary>Prefill GEMM throughput (256 tokens) over the shapes of a 4096-wide layer in Q4_K, timed on the
     /// GPU (the work of a streamed or resident layer's prefill batch, without the weight copy).</summary>
     private static double MeasureGemm(GpuDevice device, GpuKernels kernels)
     {
-        const int tokens = 256;
-        (int NIn, int NOut)[] shapes =
-            [(4096, 4096), (4096, 1024), (4096, 1024), (4096, 4096), (4096, 12288), (4096, 12288), (12288, 4096)];
+        const int tokens = GemmTokens;
+        (int NIn, int NOut)[] shapes = GemmShapes;
         var rng = new Random(6);
         var weights = new List<(GpuBuffer W, int NIn, int NOut)>();
         GpuBuffer? x = null, y = null;
@@ -522,7 +533,7 @@ internal static unsafe partial class HardwareCalibration
         GpuBuffer? dst = null;
         try
         {
-            new Random(4).NextBytes(new Span<byte>(src, piece * pieces));
+            FillRandom(src, (long)piece * pieces, 4);
             for (int i = 0; i < ring; i++)
             {
                 staging[i] = device.CreateBuffer(piece, GpuBufferKind.HostVisible, $"calib-staging-{i}");
