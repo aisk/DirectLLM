@@ -16,7 +16,7 @@ namespace DirectLLM.Gpu;
 /// from the mmap into a ring of write-combined staging buffers (in parallel) while the GPU works on the previous one.
 /// The layer's KV prefix [0, pos0) is copied from its host KV cache into a VRAM KV buffer, the attention and FFN
 /// kernels of the GPU blocks run on them, and the new K/V rows are copied into a readback buffer, which
-/// <see cref="CompleteChunk"/> writes into the host KV cache, where decode (on the CPU) reads them. Decode and the
+/// <see cref="CompleteBatch"/> writes into the host KV cache, where decode (on the CPU) reads them. Decode and the
 /// batches the cost model (<see cref="Cost"/>) gives to the CPU run on the CPU blocks.
 ///
 /// The readback buffer holds the new rows of at most <see cref="MaxKvOutBytes"/>: when a batch streams more layers
@@ -273,7 +273,7 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation,
         if (_pending.Count == _kvOutSlots)
         {
             // The readback buffer is full: write the rows so far into the host caches and reuse it.
-            CompleteChunk();
+            CompleteBatch();
         }
         ulong off = (ulong)_pending.Count * _kvOutStride;
         _b.Device.Copy(KvOut.Slice(off, rows), KBuffer.Slice(from, rows));
@@ -414,9 +414,9 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation,
         _b.Submit("stream copy");
     }
 
-    /// <summary>Writes the K/V rows the streamed layers computed into their host KV caches (before the chunk's KV is
+    /// <summary>Writes the K/V rows the streamed layers computed into their host KV caches (before the batch's KV is
     /// committed).</summary>
-    public void CompleteChunk()
+    public void CompleteBatch()
     {
         if (_pending.Count == 0)
         {

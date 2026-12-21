@@ -116,7 +116,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
             }
             bool streams = n >= stream.MinTokens;
             Assert.Equal(streams, ReferenceEquals(got.DeviceOwner, gpu));
-            stream.CompleteChunk();
+            stream.CompleteBatch();
             streamed += streams ? 2 : 0;
             Assert.Equal(streamed, stream.LayersStreamed);
             float[] result = got.Span.ToArray(); // downloads: the reference blocks use the same device buffers
@@ -184,7 +184,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
             HiddenState expected = Copy(got);
             attn.Run(got, new BlockContext(pos0, kv, default));
             ffn.Run(got, new BlockContext(pos0, kv, default));
-            stream.CompleteChunk();
+            stream.CompleteBatch();
             Assert.Equal(before + (streams ? 1 : 0), stream.LayersStreamed);
             float[] result = got.Span.ToArray();
             gpuAttn.Run(expected, new BlockContext(pos0, refKv, default));

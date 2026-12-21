@@ -139,7 +139,7 @@ public enum PrefixSource
 /// <see cref="Sync"/> keeps the longest common prefix of the cached tokens and a new prompt (ds4 session_sync).
 ///
 /// <see cref="Tokens"/> is the cache's token log (<see cref="KvCache.Tokens"/>), so it always matches the cache: a
-/// forward pass that fails or is cancelled part-way keeps the chunks it completed (and their tokens). After device loss (see <see cref="Engine"/>) the cache is recreated and
+/// forward pass that fails or is cancelled part-way keeps the batches it completed (and their tokens). After device loss (see <see cref="Engine"/>) the cache is recreated and
 /// the token history cleared before the next forward pass, so <see cref="Sync"/> re-prefills the whole prompt.</summary>
 public sealed partial class Session : IDisposable
 {
@@ -547,8 +547,8 @@ public sealed partial class Session : IDisposable
         _engine.Model.Memory?.OnStepBoundary();
     }
 
-    /// <summary>Runs the model (under the gate); the cache's token log keeps the tokens of chunks that completed even
-    /// if a later chunk fails or is cancelled. A <paramref name="decode"/>
+    /// <summary>Runs the model (under the gate); the cache's token log keeps the tokens of batches that completed even
+    /// if a later batch fails or is cancelled. A <paramref name="decode"/>
     /// step takes no recurrent checkpoint and, once started, runs to the end even if cancelled (see
     /// <see cref="Transformer.ForwardInto"/>), so a cancelled generation keeps its reply.</summary>
     private void Forward(ReadOnlySpan<int> tokens, Span<float> logits, bool all, CancellationToken ct,
@@ -579,7 +579,7 @@ public sealed partial class Session : IDisposable
             {
                 if (!completed && (_kv.IsRecurrent || _spec is not null))
                 {
-                    // The failed chunk may have advanced some recurrent layers (and the MTP layer): back to a state all
+                    // The failed batch may have advanced some recurrent layers (and the MTP layer): back to a state all
                     // layers share.
                     Truncate(_kv.Length);
                 }

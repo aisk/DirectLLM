@@ -133,7 +133,7 @@ public abstract class MoeChecks(DeviceFixture fixture, ITestOutputHelper output)
     /// Q5_K down experts, the gated shared expert): GpuMoeShared builds the CPU expert warmer from the model's FFN norm (it hard-coded
     /// ffn_norm.weight, so GPU init failed), and the GPU shared-expert MoE block matches the CPU one in CPU-expert mode
     /// and with the slot cache. The warmer predicts layers 1..3 in decode steps only: neither a prompt batch nor a
-    /// one-token prompt chunk warms, and layer 0 never does (it has no previous layer in the step).</summary>
+    /// one-token prompt batch warms, and layer 0 never does (it has no previous layer in the step).</summary>
     [SkippableTheory]
     [InlineData(ExpertMode.Cpu, 0)]
     [InlineData(ExpertMode.Cache, 64)]

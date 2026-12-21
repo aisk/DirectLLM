@@ -116,7 +116,7 @@ internal sealed class MemoryGovernor : IDisposable
     /// <summary>The quiet period <paramref name="item"/> waits after a shrink before it grows.</summary>
     public TimeSpan GrowQuiet(IElasticMemory item) => _grow[item].Quiet;
 
-    /// <summary>Called before every forward step (<c>Session.BeginForward</c>) and between two chunks of a prompt.</summary>
+    /// <summary>Called before every forward step (<c>Session.BeginForward</c>) and between two batches of a prompt.</summary>
     public void OnStepBoundary()
     {
         if (!Policy.Enabled || _failed)

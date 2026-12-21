@@ -597,11 +597,11 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
         remove => Device.WorkDiscarded -= value;
     }
 
-    /// <summary>Raised by <see cref="CompleteChunk"/>: deferred checks of a chunk (they may throw to fail the
+    /// <summary>Raised by <see cref="CompleteBatch"/>: deferred checks of a batch (they may throw to fail the
     /// forward).</summary>
-    public event Action? ChunkCompleting;
+    public event Action? BatchCompleting;
 
-    public void CompleteChunk() => ChunkCompleting?.Invoke();
+    public void CompleteBatch() => BatchCompleting?.Invoke();
 
     /// <summary>Ends a forward pass that threw (or was cancelled) part-way: the recorded work is submitted so that
     /// copies other state depends on (expert uploads) still happen and the next forward starts with an empty list;

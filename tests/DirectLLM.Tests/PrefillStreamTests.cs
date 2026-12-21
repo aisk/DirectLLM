@@ -177,7 +177,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
     }
 
     /// <summary>An exception in the middle of a streamed batch (after some layers recorded copies and kernels):
-    /// the pending GPU work is discarded, the stream forgets what it staged, the KV keeps the completed chunks,
+    /// the pending GPU work is discarded, the stream forgets what it staged, the KV keeps the completed batches,
     /// and the next prefill streams correctly again.</summary>
     [SkippableFact]
     public void AbortMidBatchDiscardsStagedState()
@@ -192,7 +192,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
         int layerCalls = 0;
         on.Model.Trace = (name, _) =>
         {
-            // Second chunk, after the FFN of the 13th layer (8 GPU + 5 streamed layers into it).
+            // Second batch, after the FFN of the 13th layer (8 GPU + 5 streamed layers into it).
             if (name.StartsWith("l_out-", StringComparison.Ordinal) && ++layerCalls == 28 + 13)
             {
                 throw new InvalidOperationException("abort for the test");
@@ -200,7 +200,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
         };
         Assert.Throws<InvalidOperationException>(() => a.Sync(prompt, out _));
         on.Model.Trace = null;
-        Assert.Equal(Batch, a.Kv.Length); // the first chunk completed
+        Assert.Equal(Batch, a.Kv.Length); // the first batch completed
         Assert.Equal(prompt.Take(Batch), a.Tokens);
 
         float[] got = a.Sync(prompt, out int reused);

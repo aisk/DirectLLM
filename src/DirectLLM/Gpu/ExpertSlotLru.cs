@@ -147,7 +147,7 @@ internal sealed class ExpertSlotLru
     ///
     /// <paramref name="scan"/> (prefill): the new entry is demoted to the LRU end once its batch is over, so it is
     /// the next victim unless it is hit again. A prefill sweeps every expert of every layer in order; with more
-    /// experts than slots, plain LRU evicts exactly the experts the next chunk needs first (0% hits), while
+    /// experts than slots, plain LRU evicts exactly the experts the next batch needs first (0% hits), while
     /// demoting scan inserts keeps the older entries resident and streams the rest through a few slots.</summary>
     public int Allocate(int key, out int evictedKey, bool scan = false)
     {

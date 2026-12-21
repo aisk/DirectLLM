@@ -360,7 +360,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         var e = Assert.Throws<NonFiniteRouterLogitsException>(() =>
         {
             block.Run(bad, ctx);
-            s.Gpu.CompleteChunk(); // resident decode reports at the end of the chunk
+            s.Gpu.CompleteBatch(); // resident decode reports at the end of the batch
         });
         Assert.Equal(1, e.Layer);
         output.WriteLine(e.Message);
@@ -368,7 +368,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         // Finite input afterwards works.
         HiddenState good = RandomHidden(n, s.Config.EmbeddingLength, 2);
         block.Run(good, ctx);
-        s.Gpu.CompleteChunk();
+        s.Gpu.CompleteBatch();
         Assert.All(good.Span.ToArray(), v => Assert.True(float.IsFinite(v)));
     }
 

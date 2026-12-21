@@ -41,8 +41,8 @@ internal sealed record ExpertStoreOptions
     public TimeSpan HoldDisposeTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Demote experts of large (prefill) batches to the eviction end. Off by default: the experts of the
-    /// last prefill chunk are the ones the following decode is most likely to need, and the arena (unlike the VRAM
-    /// cache) only sees each prefill expert once per chunk anyway.</summary>
+    /// last prefill batch are the ones the following decode is most likely to need, and the arena (unlike the VRAM
+    /// cache) only sees each prefill expert once per batch anyway.</summary>
     public bool ScanDemotion { get; init; }
 
     public Action<string>? Log { get; init; }

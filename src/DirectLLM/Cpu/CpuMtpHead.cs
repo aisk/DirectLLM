@@ -34,7 +34,7 @@ internal sealed unsafe class CpuMtpHead : IMtpHead
 
     /// <param name="attention">The MTP layer's attention block (on the CPU, at layer n_layer).</param>
     /// <param name="ffn">Its FFN block (on the CPU, experts from the mmap).</param>
-    /// <param name="maxRows">Most rows per <see cref="Run"/> and per trunk chunk (the forward pass's chunk
+    /// <param name="maxRows">Most rows per <see cref="Run"/> and per trunk batch (the forward pass's batch
     /// size).</param>
     public CpuMtpHead(CpuBackend backend, GgufFile f, IAttentionBlock attention, IBlockExecutor ffn,
         IDraftProjection projection, int maxRows)

@@ -6,9 +6,9 @@ namespace DirectLLM.Runtime;
 /// session's, and the trunk features the layer has not consumed yet.
 ///
 /// The MTP row at position q reads the token at q and the trunk's feature of q - 1 (zeros where that feature is
-/// unknown: before position 0, and once after a rewind dropped it). The speculator receives every trunk chunk's
+/// unknown: before position 0, and once after a rewind dropped it). The speculator receives every trunk batch's
 /// final hidden state as the forward pass's <see cref="IHiddenSink"/> and keeps its features in the head's store (on
-/// the head's device, so a GPU head never reads them back); a prompt chunk is consumed at once (the MTP layer runs
+/// the head's device, so a GPU head never reads them back); a prompt batch is consumed at once (the MTP layer runs
 /// over its rows, so the draft head attends to the whole conversation), the few rows of a decode or verify step are
 /// kept until the next <see cref="Draft"/>, which runs them in one batch with the new token's row. Invariant: the MTP
 /// cache never runs ahead of the session's (<see cref="Truncate"/> follows every rewind) and holds only rows computed
@@ -24,7 +24,7 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
     /// <see cref="DeferredRows"/>, which its next draft runs with the new token's row.</summary>
     public const int LazyRows = 64;
 
-    /// <summary>A chunk of more rows than this is a prompt chunk: its MTP rows run in the sink.</summary>
+    /// <summary>A batch of more rows than this is a prompt batch: its MTP rows run in the sink.</summary>
     private const int DeferredRows = MtpHeads.DeferredRows;
 
     private readonly IMtpHead _head;
@@ -75,12 +75,12 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
     {
         int n = hidden.NTokens;
         // MTP rows from pos0 on are stale, except the row a draft step left for the token it was given, when the
-        // chunk (the verify step) starts with that token.
+        // batch (the verify step) starts with that token.
         if (_kv.Length > pos0 && !(_kv.Length == pos0 + 1 && _kv.History(pos0 + 1)[pos0] == Main.History(pos0 + n)[pos0]))
         {
             _kv.Truncate(pos0);
         }
-        // Rows from pos0 on are re-evaluated: their old features go. A gap (or a chunk before the first kept row)
+        // Rows from pos0 on are re-evaluated: their old features go. A gap (or a batch before the first kept row)
         // leaves the positions in between unknown.
         if (pos0 < _first || pos0 > _first + _count)
         {
@@ -93,7 +93,7 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         }
         if (_count + n > _chainSlot)
         {
-            // Room for the chunk: run the kept rows first (they keep the feature of pos0 - 1).
+            // Room for the batch: run the kept rows first (they keep the feature of pos0 - 1).
             CatchUp(pos0, Main.History(pos0));
             _count = pos0 - _first;
         }
@@ -224,7 +224,7 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
     }
 
     /// <summary>Runs the MTP rows of positions [_kv.Length, <paramref name="upTo"/>) (tokens from
-    /// <paramref name="history"/>), in chunks the head takes, and keeps the features from upTo - 1 on: the next row
+    /// <paramref name="history"/>), in batches the head takes, and keeps the features from upTo - 1 on: the next row
     /// reads the one of upTo - 1, and a draft that catches up only part of the rows (<see cref="Draft"/>) still runs
     /// the rows after upTo on theirs.</summary>
     private void CatchUp(int upTo, ReadOnlySpan<int> history)

@@ -67,7 +67,7 @@ internal sealed record DebugOptions
     /// batch from the cost model.</summary>
     public int PrefillStreamMinTokens { get; init; }
 
-    /// <summary>Tokens per forward step during prefill (null = <see cref="DefaultPrefillBatch"/>).</summary>
+    /// <summary>Tokens per prefill batch (null = <see cref="DefaultPrefillBatch"/>).</summary>
     public int? PrefillBatch { get; init; }
 
     /// <summary>The prefill batch when none is forced.</summary>

@@ -130,7 +130,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         };
         Preload = KeepsHotExperts ? new HotExpertPreload(this, file) : null;
         gpu.PendingWorkDiscarded += OnPendingWorkDiscarded;
-        gpu.ChunkCompleting += OnChunkCompleting;
+        gpu.BatchCompleting += OnBatchCompleting;
     }
 
     /// <summary>MoE layers on the GPU (layers 0 .. GpuLayers-1).</summary>
@@ -153,7 +153,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
     private GpuBuffer StatusZero { get; } = null!;
 
     // Resident decode reads nothing back per layer: the last GPU MoE layer copies every status word, checked
-    // when the chunk completes (before its KV is committed).
+    // when the batch completes (before its KV is committed).
     private bool _statusCopyPending;
 
     /// <summary>Records the copy of the status words [first, first + count) into the readback buffer.</summary>
@@ -182,10 +182,10 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         }
     }
 
-    /// <summary>Marks that the resident decode path recorded a status copy to check at the end of the chunk.</summary>
+    /// <summary>Marks that the resident decode path recorded a status copy to check at the end of the batch.</summary>
     public void StatusCopyRecorded() => _statusCopyPending = true;
 
-    private void OnChunkCompleting()
+    private void OnBatchCompleting()
     {
         if (!_statusCopyPending)
         {
@@ -518,7 +518,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
     {
         Gpu.PendingWorkDiscarded -= OnPendingWorkDiscarded;
         _aheadInput?.Dispose();
-        Gpu.ChunkCompleting -= OnChunkCompleting;
+        Gpu.BatchCompleting -= OnBatchCompleting;
         Warmer?.Dispose();
         Uploader?.Dispose();
         Cache?.Dispose();

@@ -122,7 +122,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", times)));
 
     /// <summary>The checkpoints a prompt of <paramref name="count"/> tokens leaves through <see cref="Session.Sync"/>
-    /// from an empty cache: at the chunk ends of all but the last 4 tokens, 4 tokens before the end and at the end;
+    /// from an empty cache: at the batch ends of all but the last 4 tokens, 4 tokens before the end and at the end;
     /// the newest <see cref="DeltaNetStateLayer.MaxCheckpoints"/> are kept.</summary>
     private static int[] Checkpoints(int count, int batch)
     {
@@ -168,7 +168,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         AssertClose(fresh2.Sync(c, out _), changedLast);
     }
 
-    /// <summary>A prompt of six chunks keeps only the newest checkpoints: a rewind into the first chunks goes back to
+    /// <summary>A prompt of six batches keeps only the newest checkpoints: a rewind into the first batches goes back to
     /// the oldest one left at or before the common prefix, or to 0.</summary>
     [SkippableFact]
     public void RewindPastEvictedCheckpointsFallsBack()
@@ -289,9 +289,9 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
             engine.Config.Qwen4 is not null ? int.MaxValue : prompt1 - Session.RecurrentCheckpointTail);
     }
 
-    /// <summary>A prefill cancelled in its second chunk keeps the first chunk: the layers that ran part of the second
-    /// chunk go back to the first chunk's checkpoint, and continuing gives the logits of an uninterrupted run. In
-    /// super-batches the first two chunks are one step, which commits nothing until it ends: the cache goes back to
+    /// <summary>A prefill cancelled in its second batch keeps the first batch: the layers that ran part of the second
+    /// batch go back to the first batch's checkpoint, and continuing gives the logits of an uninterrupted run. In
+    /// super-batches the first two batches are one step, which commits nothing until it ends: the cache goes back to
     /// its start.</summary>
     [SkippableFact]
     public void CancelledPrefillRollsTheStateBack()
@@ -309,7 +309,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         {
             if (name == at && ++seen == 2)
             {
-                cts.Cancel(); // second chunk, after the first layers (recurrent ones among them) advanced
+                cts.Cancel(); // second batch, after the first layers (recurrent ones among them) advanced
             }
         };
         try
@@ -434,15 +434,15 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
     }
 
     /// <summary>Every prompt batch leaves a checkpoint, also a batch of one token: a prompt of 5 tokens (its first
-    /// part is one token) and one whose first part ends in a one-token chunk (batch + 1 tokens) can both be resumed
+    /// part is one token) and one whose first part ends in a one-token batch (MaxBatch + 1 tokens) can both be resumed
     /// 4 tokens before their end.</summary>
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)] // batch + 1 + the 4-token tail
-    public void OneTokenPromptChunksTakeACheckpoint(bool afterAFullChunk)
+    public void OneTokenPromptBatchesTakeACheckpoint(bool afterAFullBatch)
     {
         Engine engine = Fixture.Require();
-        int length = (afterAFullChunk ? engine.Model.MaxBatch : 0) + 1 + Session.RecurrentCheckpointTail;
+        int length = (afterAFullBatch ? engine.Model.MaxBatch : 0) + 1 + Session.RecurrentCheckpointTail;
         List<int> a = Repeated(engine, 30).Take(length).ToList();
         Assert.Equal(length, a.Count);
         using Session s = engine.CreateSession();
@@ -609,15 +609,15 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         }
     }
 
-    /// <summary>Records what an <see cref="IHiddenSink"/> receives: the position and a copy of the rows per chunk.</summary>
+    /// <summary>Records what an <see cref="IHiddenSink"/> receives: the position and a copy of the rows per batch.</summary>
     private sealed class RecordingSink : IHiddenSink
     {
-        public List<(int Pos0, float[] Rows)> Chunks { get; } = new();
+        public List<(int Pos0, float[] Rows)> Batches { get; } = new();
 
-        public void Accept(HiddenState hidden, int pos0) => Chunks.Add((pos0, hidden.Span.ToArray()));
+        public void Accept(HiddenState hidden, int pos0) => Batches.Add((pos0, hidden.Span.ToArray()));
     }
 
-    /// <summary>The hidden sink receives every chunk's final hidden state (the trunk's last l_out, before the head) at
+    /// <summary>The hidden sink receives every batch's final hidden state (the trunk's last l_out, before the head) at
     /// its position, and does not change the logits.</summary>
     [SkippableFact]
     public void HiddenSinkSeesTheFinalHiddenState()
@@ -657,12 +657,12 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         var trace = new List<float[]>();
         Run(null, trace);
         Assert.True(plain.AsSpan().SequenceEqual(withSink), "the sink changed the logits");
-        Assert.Equal([0, model.MaxBatch], sink.Chunks.Select(c => c.Pos0));
-        Assert.Equal(tokens.Length * engine.Config.HiddenWidth, sink.Chunks.Sum(c => c.Rows.Length));
-        Assert.Equal(trace.Count, sink.Chunks.Count);
+        Assert.Equal([0, model.MaxBatch], sink.Batches.Select(c => c.Pos0));
+        Assert.Equal(tokens.Length * engine.Config.HiddenWidth, sink.Batches.Sum(c => c.Rows.Length));
+        Assert.Equal(trace.Count, sink.Batches.Count);
         for (int i = 0; i < trace.Count; i++)
         {
-            Assert.True(trace[i].AsSpan().SequenceEqual(sink.Chunks[i].Rows), $"chunk {i}: the sink's rows differ from l_out");
+            Assert.True(trace[i].AsSpan().SequenceEqual(sink.Batches[i].Rows), $"batch {i}: the sink's rows differ from l_out");
         }
     }
 

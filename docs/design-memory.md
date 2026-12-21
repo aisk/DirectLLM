@@ -89,7 +89,7 @@ The model is game streaming ([Memory management strategies](https://learn.micros
 
 ### 4.2 When to check
 
-Every check and action runs under `Engine.Gate` (`GpuDevice` is not thread-safe): at each `Session.BeginForward`, where no MoE batch is open, in `Transformer.ForwardInto` between two chunks of a long prompt, and as a step of the engine's background scheduler (`EngineBackground`).
+Every check and action runs under `Engine.Gate` (`GpuDevice` is not thread-safe): at each `Session.BeginForward`, where no MoE batch is open, in `Transformer.ForwardInto` between two batches of a long prompt, and as a step of the engine's background scheduler (`EngineBackground`).
 
 | Tier | When | Work |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ Every check and action runs under `Engine.Gate` (`GpuDevice` is not thread-safe)
 | Event | DXGI budget-change notification, low-memory notification, via `ThreadPool.RegisterWaitForSingleObject` | Sets the flag only |
 | Idle | A background job twice a second (`EngineBackground`, priority first; it samples once per interval, at most half an interval late) once the engine has been idle for `IdleAfter` (3 s): nobody holds or waits for the gate and no foreground lease was released for that long | The scheduler takes the gate as a background lease only if nobody holds it or waits for it (`EngineGate.TryEnter`), then `Engine.OnMemoryIdle` runs `OnIdle`, which samples and acts as a step boundary would, without the 30 s periodic probe (an idle engine reads nothing a demoted page could slow); then a pending layer rebuild acts if no session is inside a reply |
 
-The best state is kept field by field (lowest demoted and shared bytes, highest budget headroom and physical free), so a fall followed by a rise still counts as a rise. A probe that throws stops the governor for that model with one warning; generation goes on. An idle engine checks through the background scheduler: it gives way to another program and grows back after it without a request. A forward pass holds the gate, so a long single chunk is not idle and its end starts the idle period, and a request that arrives during an idle check waits for it (a sample, at most a probe or a page allocation; a rebuild takes seconds).
+The best state is kept field by field (lowest demoted and shared bytes, highest budget headroom and physical free), so a fall followed by a rise still counts as a rise. A probe that throws stops the governor for that model with one warning; generation goes on. An idle engine checks through the background scheduler: it gives way to another program and grows back after it without a request. A forward pass holds the gate, so a long single batch is not idle and its end starts the idle period, and a request that arrives during an idle check waits for it (a sample, at most a probe or a page allocation; a rebuild takes seconds).
 
 ### 4.3 How to shrink
 
@@ -167,7 +167,7 @@ Measured with `dllm dev memory --probe-gib 8 --elastic 4` and a second process t
 - GPU work already recorded may still read a dropped page: its release waits for the fence of the last list that used it. The page's binding points at a 256-byte placeholder; other pages keep their slot numbers. The GPU slot map marks the page's experts not cached, in stream order, before the next step.
 - Per-layer cache partitions lose slots unevenly; a layer with no slot left computes on the CPU.
 - A dropped page moves experts from GPU to CPU kernels. Both already mix in every decode step within parity tolerance, so runs under different pressure are not bit-identical.
-- Level 3 changes kernels the way level 1 does (the own attention kernel for DirectML's, the CPU for streamed layers); a chunk already recorded keeps its buffers until its fence.
+- Level 3 changes kernels the way level 1 does (the own attention kernel for DirectML's, the CPU for streamed layers); a batch already recorded keeps its buffers until its fence.
 - Level 4 waits for a turn boundary, or for the engine to be idle with no session inside a reply (`Session.InReply`): a reply that started on the larger plan finishes on it.
 
 ## 5. Layer rebuild

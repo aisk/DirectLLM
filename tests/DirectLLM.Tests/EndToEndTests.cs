@@ -141,7 +141,7 @@ public abstract class EndToEndTestsBase(EngineFixtureBase fixture, Xunit.Abstrac
         }
     }
 
-    /// <summary>A multi-chunk prefill cancelled in its second chunk keeps the first chunk: tokens and KV length
+    /// <summary>A multi-batch prefill cancelled in its second batch keeps the first batch: tokens and KV length
     /// agree, no device work is left recorded, and continuing with Eval gives the same logits as an uninterrupted
     /// evaluation (before the fix Eval wrote to positions after the discarded tokens).</summary>
     [SkippableFact]
@@ -158,7 +158,7 @@ public abstract class EndToEndTestsBase(EngineFixtureBase fixture, Xunit.Abstrac
         {
             if (name == "l_out-5" && ++seen == 2)
             {
-                cts.Cancel(); // second chunk, mid-way through the layers
+                cts.Cancel(); // second batch, mid-way through the layers
             }
         };
         try

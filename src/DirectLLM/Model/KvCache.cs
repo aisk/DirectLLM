@@ -26,7 +26,7 @@ internal sealed class KvCache : IDisposable
     /// forward pass (<see cref="Stage"/>).</summary>
     public ReadOnlySpan<int> History(int pos) => _log.AsSpan(0, pos);
 
-    /// <summary>Writes the ids of the next forward chunk at [Length, Length + n): staged, not yet valid; they join the
+    /// <summary>Writes the ids of the next forward batch at [Length, Length + n): staged, not yet valid; they join the
     /// log when <see cref="Advance"/> marks their positions valid. Returns the staged ids.</summary>
     internal ReadOnlyMemory<int> Stage(ReadOnlySpan<int> tokens)
     {
@@ -39,7 +39,7 @@ internal sealed class KvCache : IDisposable
         return _log.AsMemory(Length, tokens.Length);
     }
 
-    /// <summary>Marks <paramref name="n"/> more positions valid (after a forward chunk wrote them), with the ids
+    /// <summary>Marks <paramref name="n"/> more positions valid (after a forward batch wrote them), with the ids
     /// <see cref="Stage"/> wrote for them.</summary>
     internal void Advance(int n)
     {
@@ -110,7 +110,7 @@ internal sealed class KvCache : IDisposable
             }
             int k = index + i - span.Start;
             // The span's base position: the current one at its first token, else that of its first slot (staged in
-            // this chunk or cached by an earlier one).
+            // this batch or cached by an earlier one).
             int p = k == 0 || slot - k < 0 ? cur : _rope[(slot - k) * 3];
             _rope[slot * 3] = p;
             _rope[slot * 3 + 1] = p + k / span.GridWidth;

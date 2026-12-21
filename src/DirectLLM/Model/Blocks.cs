@@ -111,7 +111,7 @@ internal readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationT
     /// rotary position is its slot (Pos0 + i): always without images (<see cref="KvCache.StagePositions"/>).</summary>
     public ReadOnlyMemory<int> Positions { get; init; }
 
-    /// <summary>The token ids of the next batch of the same forward pass (a long prompt's next chunk), so a layer can
+    /// <summary>The token ids of the next batch of the same forward pass (a long prompt's next batch), so a layer can
     /// start reading what that batch will need; empty for the last batch.</summary>
     public ReadOnlyMemory<int> NextTokens { get; init; }
 
@@ -273,9 +273,9 @@ internal interface IForwardParticipant
     /// <summary>Cleans up after a failed forward. Must not throw.</summary>
     void AbortForward();
 
-    /// <summary>Called after a chunk's blocks (and head, if any) were recorded, before its KV is committed: a
+    /// <summary>Called after a batch's blocks (and head, if any) were recorded, before its KV is committed: a
     /// participant may check deferred results here and throw to fail the forward.</summary>
-    void CompleteChunk()
+    void CompleteBatch()
     {
     }
 }
@@ -287,11 +287,11 @@ internal interface IEmbedding
 }
 
 /// <summary>Receives the trunk's final hidden state (after the last layer, before the head's norm) of each forward
-/// chunk (<see cref="Transformer.ForwardInto"/>): what a multi-token-prediction head reads (its input is
+/// batch (<see cref="Transformer.ForwardInto"/>): what a multi-token-prediction head reads (its input is
 /// eh_proj · [enorm(embedding); hnorm(hidden)]). Without a sink nothing is copied.</summary>
 internal interface IHiddenSink
 {
-    /// <summary>Called once per chunk with <paramref name="hidden"/> holding the rows of positions
+    /// <summary>Called once per batch with <paramref name="hidden"/> holding the rows of positions
     /// [<paramref name="pos0"/>, pos0 + hidden.NTokens), [n x HiddenWidth] (hc x n_embd for Qwen4's streams). The
     /// state may live on a device (<see cref="HiddenState.DeviceOwner"/>): read it there, or through
     /// <see cref="HiddenState.Data"/>, which downloads it. The rows are only valid during the call, and the sink must
@@ -299,7 +299,7 @@ internal interface IHiddenSink
     void Accept(HiddenState hidden, int pos0);
 
     /// <summary>Called before a forward pass that will reach <paramref name="positions"/> tokens: a sink with a KV cache
-    /// of its own (the MTP head) grows it now, all at once, as the pass's cache does, instead of chunk by chunk
+    /// of its own (the MTP head) grows it now, all at once, as the pass's cache does, instead of batch by batch
     /// through the prompt (each growth past the plan's share takes an expert-cache page back).</summary>
     void Reserve(int positions)
     {

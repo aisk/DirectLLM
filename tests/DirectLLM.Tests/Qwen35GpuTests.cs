@@ -69,7 +69,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
         GpuDevice device = Device(engine);
         var state = (GpuDeltaNetStateLayer)fresh.Kv[0];
 
-        // A restore to the checkpoint at 64 (the end of the first chunk) whose copy is discarded.
+        // A restore to the checkpoint at 64 (the end of the first batch) whose copy is discarded.
         using (Session s = engine.CreateSession())
         {
             s.Sync(a, out _);

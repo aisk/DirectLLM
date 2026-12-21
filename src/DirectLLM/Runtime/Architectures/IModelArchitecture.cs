@@ -75,7 +75,7 @@ internal interface IModelArchitecture
     /// <summary>The multi-token-prediction draft head over the MTP layer after the trunk, projecting through
     /// <paramref name="projection"/>: on the GPU (<see cref="GpuMtpHead"/>, experts resident; the projection a
     /// <see cref="GpuDraftProjection"/>) or on the CPU (<see cref="CpuMtpHead"/>, experts from the mmap). Null when the
-    /// model has no MTP layer. <paramref name="maxBatch"/>: the forward pass's chunk size.</summary>
+    /// model has no MTP layer. <paramref name="maxBatch"/>: the forward pass's batch size.</summary>
     IMtpHead? CreateMtp(BlockBuild b, IDraftProjection projection, int maxBatch, bool onGpu);
 
     /// <summary>What the GPU draft head (<see cref="CreateMtp"/> on the GPU) uploads: the MTP layer's blocks with

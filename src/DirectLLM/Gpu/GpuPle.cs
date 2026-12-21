@@ -158,7 +158,7 @@ internal sealed unsafe class GpuPle : IDisposable
             CpuProfiler.Stop("ple.wait", tw);
         }
         _table.Gather(rows, (float*)staging.MappedPointer, _pool);
-        // The next chunk's rows are read from the disk while this one runs.
+        // The next batch's rows are read from the disk while this one runs.
         _table.Prefetch(next, tokens);
         ulong bytes = (ulong)n * (ulong)embDim * 4;
         b.Device.Copy(_emb.Slice(0, bytes), staging.Slice(0, bytes));

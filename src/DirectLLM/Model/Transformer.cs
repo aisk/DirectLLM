@@ -18,7 +18,7 @@ internal sealed class Transformer : IDisposable
     /// (speculative decoding, see <see cref="Runtime.SpeculativeOptions"/>); disposed with the model.</summary>
     public IMtpHead? Mtp { get; init; }
 
-    /// <summary>Largest number of tokens per forward step; longer inputs are split into chunks.</summary>
+    /// <summary>Largest number of tokens per batch; longer inputs are split into batches.</summary>
     public int MaxBatch { get; }
 
     public Transformer(ModelConfig config, IEmbedding embedding, IReadOnlyList<IAttentionBlock> attention,
@@ -46,7 +46,7 @@ internal sealed class Transformer : IDisposable
     }
 
     /// <summary>Debug hook: called with llama.cpp-style names ("ffn_inp-N" after attention, "l_out-N" after the FFN)
-    /// and the hidden state of the current chunk.</summary>
+    /// and the hidden state of the current batch.</summary>
     public Action<string, HiddenState>? Trace { get; set; }
 
     /// <summary>Counters of the routed-expert machinery when MoE layers run on a device with an expert cache.</summary>
@@ -98,9 +98,9 @@ internal sealed class Transformer : IDisposable
 
     /// <summary>Runs <paramref name="tokens"/> at positions [kv.Length, kv.Length + n) and appends them to the cache.
     /// Returns logits of the last token [vocab], or of every token [n x vocab] when <paramref name="allLogits"/>.
-    /// If it throws (or is cancelled) part-way, the chunks completed so far stay in the cache (kv.Length counts
+    /// If it throws (or is cancelled) part-way, the batches completed so far stay in the cache (kv.Length counts
     /// them) and no recorded device work is left behind. <paramref name="sink"/> receives the final hidden state of
-    /// each chunk (<see cref="IHiddenSink"/>).</summary>
+    /// each batch (<see cref="IHiddenSink"/>).</summary>
     public float[] Forward(ReadOnlySpan<int> tokens, KvCache kv, bool allLogits = false, CancellationToken ct = default,
         IHiddenSink? sink = null)
     {
@@ -113,12 +113,12 @@ internal sealed class Transformer : IDisposable
     /// <summary><see cref="Forward"/> into a caller-owned buffer of at least [vocab] floats ([n x vocab] with
     /// <paramref name="allLogits"/>), so decoding does not allocate a logits array per token.
     ///
-    /// <paramref name="decode"/> marks a generation step: recurrent layers take no checkpoint after it (prompt chunks
+    /// <paramref name="decode"/> marks a generation step: recurrent layers take no checkpoint after it (prompt batches
     /// always do, whatever their size), and cancellation is only checked before it starts, so a cancelled generation
     /// keeps every token it evaluated (a step stopped part-way would roll the recurrent state back to the last
-    /// checkpoint, the end of the prompt). Prompt chunks are also cancelled between layers.
+    /// checkpoint, the end of the prompt). Prompt batches are also cancelled between layers.
     ///
-    /// <paramref name="sink"/>, when given, receives each chunk's hidden state after the last layer and before the
+    /// <paramref name="sink"/>, when given, receives each batch's hidden state after the last layer and before the
     /// head (a multi-token-prediction draft head's input); without one nothing is copied.</summary>
     public void ForwardInto(ReadOnlySpan<int> tokens, KvCache kv, Span<float> logits, bool allLogits = false,
         CancellationToken ct = default, bool decode = false, IHiddenSink? sink = null)
@@ -177,7 +177,7 @@ internal sealed class Transformer : IDisposable
                 {
                     if (d is IForwardParticipant p)
                     {
-                        p.CompleteChunk();
+                        p.CompleteBatch();
                     }
                 }
                 // Only now is the step complete (its KV written and its logits produced).
@@ -206,11 +206,11 @@ internal sealed class Transformer : IDisposable
 
     /// <summary>One batch of at most <see cref="MaxBatch"/> tokens through every layer (batch-major): embedding,
     /// the layers, the sink. Returns the hidden state for the head.</summary>
-    private HiddenState RunBatch(ReadOnlySpan<int> chunk, KvCache kv, CancellationToken ct, bool decode,
+    private HiddenState RunBatch(ReadOnlySpan<int> batch, KvCache kv, CancellationToken ct, bool decode,
         ReadOnlyMemory<int> nextTokens, IHiddenSink? sink, PromptMedia? media, int mediaIndex)
     {
-        int n = chunk.Length;
-        Embedding.Lookup(chunk, _hidden);
+        int n = batch.Length;
+        Embedding.Lookup(batch, _hidden);
         if (media is not null)
         {
             InsertMedia(media, mediaIndex, n);
@@ -218,7 +218,7 @@ internal sealed class Transformer : IDisposable
         Trace?.Invoke("embd", _hidden);
         var ctx = new BlockContext(kv.Length, kv, ct, decode)
         {
-            Tokens = kv.Stage(chunk),
+            Tokens = kv.Stage(batch),
             Positions = kv.StagePositions(n, media, mediaIndex),
             NextTokens = nextTokens,
         };
@@ -401,7 +401,7 @@ internal sealed class Transformer : IDisposable
         }
     }
 
-    /// <summary>Overwrites the embedding rows of the chunk's image tokens (sequence indexes [index, index + n)) with
+    /// <summary>Overwrites the embedding rows of the batch's image tokens (sequence indexes [index, index + n)) with
     /// the encoder's output, copied into every residual stream.</summary>
     private void InsertMedia(PromptMedia media, int index, int n)
     {

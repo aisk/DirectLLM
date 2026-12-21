@@ -17,13 +17,13 @@ namespace DirectLLM.Gpu;
 /// draft's logits.
 ///
 /// The layer runs on its own hidden state (<see cref="GpuBackend.UseHidden"/>), so it can run between the trunk's
-/// last layer and its head (a prompt chunk's MTP rows). The input projection eh_proj · [e; h_s] is split into its
+/// last layer and its head (a prompt batch's MTP rows). The input projection eh_proj · [e; h_s] is split into its
 /// two column halves: W_h · hnorm(h) over the n x hc stream rows, plus W_e · enorm(e) over the embedding repeated per
 /// stream.</summary>
 internal sealed unsafe class GpuMtpHead : IMtpHead
 {
     /// <summary>Most rows per <see cref="Run"/>: a draft step needs at most <see cref="MtpHeads.DeferredRows"/> + 1;
-    /// a prompt chunk's rows run in batches of this many.</summary>
+    /// a prompt batch's rows run in groups of this many.</summary>
     public const int MaxRowsCap = 64;
 
     private readonly GpuBackend _b;
@@ -43,7 +43,7 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
 
     /// <param name="attention">The MTP layer's attention block, on the GPU at layer n_layer.</param>
     /// <param name="ffn">Its FFN block, on the GPU.</param>
-    /// <param name="maxBatch">The forward pass's chunk size: the most trunk rows a feature store takes at once.</param>
+    /// <param name="maxBatch">The forward pass's batch size: the most trunk rows a feature store takes at once.</param>
     public GpuMtpHead(GpuBackend backend, GgufFile f, IAttentionBlock attention, IBlockExecutor ffn,
         GpuDraftProjection projection, int maxBatch)
     {
@@ -157,7 +157,7 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
     }
 
     /// <summary>VRAM of the head's own buffers (hidden state, feature store, inputs) besides its weights, for trunk
-    /// chunks of <paramref name="maxBatch"/> rows.</summary>
+    /// batches of <paramref name="maxBatch"/> rows.</summary>
     public static ulong BufferBytes(ModelConfig c, int maxBatch)
     {
         ulong row = (ulong)c.HiddenWidth * 4;

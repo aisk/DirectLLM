@@ -58,12 +58,12 @@ internal interface IMtpHead : IDisposable
 /// <summary>Sizes shared by the draft heads and <see cref="Runtime.MtpSpeculator"/>.</summary>
 internal static class MtpHeads
 {
-    /// <summary>Trunk rows of a chunk up to this many are kept for the next draft step (a decode or verify step);
-    /// larger chunks (prompt chunks) run their MTP rows at once.</summary>
+    /// <summary>Trunk rows of a batch up to this many are kept for the next draft step (a decode or verify step);
+    /// larger batches (prompt batches) run their MTP rows at once.</summary>
     public const int DeferredRows = Runtime.SpeculativeOptions.MaxDepth + 1;
 
-    /// <summary>Feature slots a speculator needs with trunk chunks of up to <paramref name="maxBatch"/> rows: the kept
-    /// rows of earlier steps (a speculator catches up before they and a chunk would overflow, and keeps at least
-    /// 2 x <see cref="DeferredRows"/>), a chunk, and the chained feature.</summary>
+    /// <summary>Feature slots a speculator needs with trunk batches of up to <paramref name="maxBatch"/> rows: the kept
+    /// rows of earlier steps (a speculator catches up before they and a batch would overflow, and keeps at least
+    /// 2 x <see cref="DeferredRows"/>), a batch, and the chained feature.</summary>
     public static int FeatureSlotsFor(int maxBatch) => Math.Max(1, maxBatch) + 2 * DeferredRows + 1;
 }

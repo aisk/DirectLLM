@@ -25,7 +25,7 @@ internal sealed record PlanOptions
     public AgentFit? AgentFit { get; init; }
     public string? AgentNote { get; init; }
 
-    /// <summary>Tokens per forward step during prefill.</summary>
+    /// <summary>Tokens per prefill batch.</summary>
     public int MaxBatch { get; init; } = 256;
 
     /// <summary>Sessions the GPU plan reserves KV cache VRAM for (<see cref="EngineOptions.Sessions"/>).</summary>
