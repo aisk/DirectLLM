@@ -1,6 +1,8 @@
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Storage;
+using DirectLLM.TestSupport;
 using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
@@ -170,23 +172,61 @@ public class SuperBatchTests(ITestOutputHelper output)
         Assert.Equal([Batch, 6 * Batch, 7 * Batch, 8 * Batch], st.CheckpointPositions);
     }
 
-    /// <summary>The plan reserves the other sub-batches' hidden states when super-batches are asked for: N, or auto on
-    /// a MoE model (one batch of the hidden state per sub-batch after the first).</summary>
+    /// <summary>The sub-batches' hidden states: one batch of the widest hidden state per sub-batch after the first, for
+    /// a super-batch rounded down to whole batches.</summary>
     [Fact]
-    public void ThePlanReservesTheSubBatchesHiddenStates()
+    public void TheHiddenStatesTakeABatchPerLaterSubBatch()
     {
-        ModelConfig Config(string path)
-        {
-            using Gguf.GgufFile f = Gguf.GgufFile.Open(path);
-            return ModelArchitectures.Resolve(f).Config;
-        }
-        ModelConfig moe = Config(SyntheticModels.Qwen3Moe), dense = Config(SyntheticModels.Qwen3);
+        ModelConfig moe = PlannerInputs.Moe30B().Config;
         ulong batch = 512UL * (ulong)moe.HiddenWidth * 4;
         Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 0, 512));
-        Assert.Equal(7 * batch, PlacementSolver.SuperBatchBytes(moe, null, 512));
+        Assert.Equal(7 * batch, PlacementSolver.SuperBatchBytes(moe, 4096, 512));
         Assert.Equal(3 * batch, PlacementSolver.SuperBatchBytes(moe, 2048, 512));
         Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 1000, 512));
-        Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(dense, null, 512));
+        Assert.Equal(1536, PlacementSolver.SuperBatchRound(2000, 512));
+        Assert.Equal(0, PlacementSolver.SuperBatchRound(1000, 512));
+    }
+
+    /// <summary>super-batch=auto takes the sub-batches' hidden states from a large expert cache (a few slots), and
+    /// leaves a small cache alone; a forced size is reserved like scratch. Partial offloads and resident experts run
+    /// batch-major.</summary>
+    [Fact]
+    public void ThePlanTakesTheHiddenStatesFromALargeExpertCache()
+    {
+        ModelInventory inv = PlannerInputs.Moe30B();
+        PlanOptions o = PlannerInputs.Ctx4K with { MaxBatch = 512 };
+        PlanOptions With(int? tokens) => o with { Tuning = o.Tuning with { SuperBatchTokens = tokens } };
+        ulong bytes = PlacementSolver.SuperBatchBytes(inv.Config, TuningOptions.AutoSuperBatchTokens, 512);
+
+        HardwareInfo big = PlannerInputs.Machine(16);
+        PlacementPlan off = PlacementSolver.Solve(inv, big, With(0));
+        PlacementPlan auto = PlacementSolver.Solve(inv, big, o);
+        PlacementPlan forced = PlacementSolver.Solve(inv, big, With(2048));
+        Assert.Equal(ExpertMode.Cache, off.ExpertMode);
+        Assert.Equal(inv.Config.LayerCount, off.GpuLayers);
+        Assert.Equal(0, off.SuperBatchTokens);
+        Assert.Equal(TuningOptions.AutoSuperBatchTokens, auto.SuperBatchTokens);
+        Assert.Equal(off.ScratchBytes + bytes, auto.ScratchBytes);
+        Assert.InRange(off.ExpertSlots - auto.ExpertSlots, (int)(bytes / off.ExpertSlotBytes),
+            (int)(bytes / off.ExpertSlotBytes) + 1);
+        Assert.Equal(2048, forced.SuperBatchTokens);
+        Assert.Equal(off.ScratchBytes + PlacementSolver.SuperBatchBytes(inv.Config, 2048, 512), forced.ScratchBytes);
+
+        // A cache the hidden states would take more than AutoSuperBatchCacheShare of keeps its slots.
+        HardwareInfo small = PlannerInputs.Machine(2);
+        PlacementPlan smallOff = PlacementSolver.Solve(inv, small, With(0));
+        PlacementPlan smallAuto = PlacementSolver.Solve(inv, small, o);
+        Assert.Equal(0, smallAuto.SuperBatchTokens);
+        Assert.Equal(smallOff.ExpertSlots + smallOff.PrefillExpertSlots,
+            smallAuto.ExpertSlots + smallAuto.PrefillExpertSlots);
+        Assert.Equal(smallOff.ScratchBytes, smallAuto.ScratchBytes);
+
+        PlacementPlan resident = PlacementSolver.Solve(inv, PlannerInputs.Machine(48), o);
+        Assert.Equal(ExpertMode.Resident, resident.ExpertMode);
+        Assert.Equal(0, resident.SuperBatchTokens);
+        PlacementPlan partial = PlacementSolver.Solve(inv, big,
+            o with { Tuning = o.Tuning with { GpuLayers = inv.Config.LayerCount - 1 } });
+        Assert.Equal(0, partial.SuperBatchTokens);
     }
 
     /// <summary>The checkpoint ring evicts the oldest position except the one to keep.</summary>
@@ -283,7 +323,7 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
         {
             Assert.Equal(expected ? TuningOptions.AutoSuperBatchTokens : 0, auto.Model.SuperBatchTokens);
         }
-        using Engine off = Engine.Load(SyntheticModels.All[model](), Options(new TuningOptions().SuperBatchTokens));
+        using Engine off = Engine.Load(SyntheticModels.All[model](), Options(0));
         Assert.Equal(0, off.Model.SuperBatchTokens);
     }
 }

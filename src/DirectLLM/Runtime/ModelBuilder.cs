@@ -141,7 +141,7 @@ internal static partial class ModelBuilder
             ct.ThrowIfCancellationRequested();
             build.WaitForUploads(options, report, arena);
             Transformer model = build.Assemble(layers, options.MaxBatch, report.Hardware);
-            model.SuperBatchTokens = SuperBatchFor(options.Tuning.SuperBatchTokens, config, placement, options.MaxBatch);
+            model.SuperBatchTokens = PlacementSolver.SuperBatchRound(placement.SuperBatchTokens, options.MaxBatch);
             if (model.SuperBatchTokens > 0)
             {
                 log($"GPU: long prompts run layer by layer in super-batches of {model.SuperBatchTokens} tokens");
@@ -157,24 +157,6 @@ internal static partial class ModelBuilder
             }
             throw;
         }
-    }
-
-    /// <summary>The super-batch of a GPU build (<see cref="Transformer.SuperBatchTokens"/>): the requested tokens
-    /// (<see cref="TuningOptions.SuperBatchTokens"/>; auto: <see cref="TuningOptions.AutoSuperBatchTokens"/> when the
-    /// MoE experts go through a VRAM expert cache, the one case where running the layers over several batches saves
-    /// uploads), rounded down to whole batches; 0 when that is fewer than two batches or a layer is not on the
-    /// GPU.</summary>
-    internal static int SuperBatchFor(int? requested, ModelConfig config, PlacementPlan placement, int maxBatch)
-    {
-        if (placement.GpuLayers < config.LayerCount || maxBatch < 1)
-        {
-            return 0;
-        }
-        int tokens = requested ?? (config.IsMoe &&
-            (placement.ExpertMode == ExpertMode.Cache || placement.PrefillExpertSlots > 0)
-                ? TuningOptions.AutoSuperBatchTokens
-                : 0);
-        return tokens >= 2 * maxBatch ? tokens / maxBatch * maxBatch : 0;
     }
 
     /// <summary>Whether a GPU plan is built: it has GPU layers and (with <paramref name="onlyIfFaster"/>) Auto takes it

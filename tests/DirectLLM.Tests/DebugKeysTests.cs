@@ -54,8 +54,8 @@ public class DebugKeysTests
         TuningOptions t = DebugKeys.Apply(["gpu-layers=auto", "experts=auto", "prefill-batch=auto", "expert-arena=auto",
             "gpu-compute-units=auto", "expert-lru=auto"]);
         Assert.Equal(new TuningOptions(), t);
-        Assert.Equal(new TuningOptions(), DebugKeys.Apply(["super-batch=off"]));
-        Assert.Null(DebugKeys.Apply(["super-batch=auto"]).SuperBatchTokens);
+        Assert.Equal(0, DebugKeys.Apply(["super-batch=off"]).SuperBatchTokens);
+        Assert.Equal(new TuningOptions(), DebugKeys.Apply(["super-batch=auto"]));
     }
 
     [Fact]

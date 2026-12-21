@@ -33,16 +33,24 @@ internal static partial class PlacementSolver
         ScratchBuffer.TotalBytes(GpuBackend.CoreScratch(c).Concat(ModelArchitectures.Of(c).GpuScratch(c)), maxBatch,
             contextSize) + MiscVramBytes;
 
+    /// <summary>A super-batch of <paramref name="tokens"/> rounded down to whole batches; 0 when that is fewer than two
+    /// batches (<see cref="Model.Transformer.SuperBatchTokens"/>).</summary>
+    public static int SuperBatchRound(int tokens, int maxBatch) =>
+        maxBatch > 0 && tokens >= 2 * maxBatch ? tokens / maxBatch * maxBatch : 0;
+
     /// <summary>The VRAM of a super-batch's other sub-batches' hidden states (<see cref="Model.Transformer.SuperBatchTokens"/>,
     /// <see cref="Gpu.GpuBackend.ReserveHiddenSlots"/>): one batch of the widest hidden state per sub-batch after the
-    /// first. Reserved like scratch whenever the build asks for super-batches (N, or auto on a MoE model), whatever
-    /// expert mode the plan ends up with.</summary>
-    public static ulong SuperBatchBytes(ModelConfig c, int? tokens, int maxBatch)
+    /// first. A forced size (super-batch=N) is reserved like scratch in a plan with every layer on the GPU; auto takes
+    /// it from the expert cache (<see cref="ExpertChoice.SuperBatchBytes"/>).</summary>
+    public static ulong SuperBatchBytes(ModelConfig c, int tokens, int maxBatch)
     {
-        int t = tokens ?? (c.IsMoe ? TuningOptions.AutoSuperBatchTokens : 0);
-        int slots = maxBatch > 0 && t >= 2 * maxBatch ? t / maxBatch - 1 : 0;
-        return (ulong)slots * (ulong)maxBatch * (ulong)c.HiddenWidth * 4;
+        int t = SuperBatchRound(tokens, maxBatch);
+        return t == 0 ? 0 : (ulong)(t / maxBatch - 1) * (ulong)maxBatch * (ulong)c.HiddenWidth * 4;
     }
+
+    /// <summary>The largest share of the VRAM left for the expert cache that super-batch=auto gives the sub-batches'
+    /// hidden states; a smaller cache keeps its slots and prefills batch-major.</summary>
+    public const double AutoSuperBatchCacheShare = 0.05;
 
     /// <summary>The mmap source is chosen while the host experts and the other host-read weights take at most this
     /// share of the free RAM; above it the arena (a fixed budget, no page-cache thrashing) is used.</summary>
@@ -751,9 +759,10 @@ internal static partial class PlacementSolver
 
     /// <summary>Expert placement of the GPU layers: mode, cache slots, slot size and VRAM.</summary>
     /// <summary><see cref="FitSlots"/>: cache slots that fit (whatever the mode; the prefill-only slots of Cpu
-    /// mode).</summary>
+    /// mode). <see cref="SuperBatchBytes"/>: VRAM super-batch=auto took from the slots for the sub-batches' hidden
+    /// states (a slot cache with every layer on the GPU; 0: no super-batches).</summary>
     public readonly record struct ExpertChoice(ExpertMode Mode, int Slots, ulong SlotBytes, ulong VramBytes,
-        int FitSlots = 0);
+        int FitSlots = 0, ulong SuperBatchBytes = 0);
 
     /// <summary>Experts of the first <paramref name="count"/> layers: resident if they all fit next to
     /// <paramref name="used"/> bytes, else a slot cache, else the CPU (or the forced mode; throws
@@ -763,7 +772,7 @@ internal static partial class PlacementSolver
         ModelConfig c = inv.Config;
         ExpertMode mode = ExpertMode.Cpu;
         int slots = 0, fit = 0;
-        ulong slotBytes = 0, expertVram = 0;
+        ulong slotBytes = 0, expertVram = 0, superBatchTaken = 0;
         ulong gpuExperts = 0;
         bool gpuSupported = true;
         for (int i = 0; i < count && c.IsMoe; i++)
@@ -788,7 +797,16 @@ internal static partial class PlacementSolver
                 resident += (ulong)c.ExpertCount * inv.ExpertSlotBytes[i];
             }
             ulong maxCache = (ulong)ExpertPages.MaxPages * ((new GpuMoeOptions().MaxPageBytes / slotBytes) * slotBytes);
-            long fitSlots = (long)(Math.Min(free, maxCache) / slotBytes);
+            // super-batch=auto with every layer on the GPU: the sub-batches' hidden states come out of the slots,
+            // when they take a small share of them.
+            ulong superBatch = count == c.LayerCount && o.Tuning.SuperBatchTokens is null
+                ? SuperBatchBytes(c, TuningOptions.AutoSuperBatchTokens, Math.Max(1, o.MaxBatch))
+                : 0;
+            if (superBatch > Math.Min(free, maxCache) * AutoSuperBatchCacheShare)
+            {
+                superBatch = 0;
+            }
+            long fitSlots = (long)((Math.Min(free, maxCache) - superBatch) / slotBytes);
             if (o.Tuning.MaxExpertSlots > 0)
             {
                 fitSlots = Math.Min(fitSlots, o.Tuning.MaxExpertSlots);
@@ -809,6 +827,7 @@ internal static partial class PlacementSolver
             {
                 mode = ExpertMode.Resident;
                 expertVram = resident;
+                superBatch = 0;
             }
             else if (forced is ExpertMode.Cache || (forced is null && fitSlots >= MinSlots(c)))
             {
@@ -816,7 +835,9 @@ internal static partial class PlacementSolver
                 slots = (int)fitSlots;
                 expertVram = (ulong)slots * slotBytes;
             }
+            // Cache mode, or the prefill-only slots of Cpu mode (ChooseExpertMode).
+            superBatchTaken = superBatch;
         }
-        return new ExpertChoice(mode, slots, slotBytes, expertVram, fit);
+        return new ExpertChoice(mode, slots, slotBytes, expertVram, fit, superBatchTaken);
     }
 }

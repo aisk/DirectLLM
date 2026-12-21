@@ -94,8 +94,9 @@ internal sealed record TuningOptions
 
     /// <summary>Tokens of a long prompt run layer by layer in prefill batches (<see cref="Model.Transformer.SuperBatchTokens"/>,
     /// GPU builds with every layer on the GPU): 0 = off (batch-major), null = auto (<see cref="AutoSuperBatchTokens"/>
-    /// for a MoE model whose experts go through the VRAM expert cache, else off).</summary>
-    public int? SuperBatchTokens { get; init; } = 0;
+    /// for a MoE model whose experts go through the VRAM expert cache when the sub-batches' hidden states take at most
+    /// <see cref="PlacementSolver.AutoSuperBatchCacheShare"/> of it, else off).</summary>
+    public int? SuperBatchTokens { get; init; }
 
     /// <summary>The super-batch <c>super-batch=auto</c> takes.</summary>
     public const int AutoSuperBatchTokens = 4096;

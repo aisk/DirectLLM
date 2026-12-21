@@ -50,6 +50,12 @@ internal sealed record PlacementPlan
     /// GEMM (<see cref="GpuMoeOptions.PrefillCacheSlots"/>); counted in <see cref="ExpertVramBytes"/>.</summary>
     public int PrefillExpertSlots { get; init; }
 
+    /// <summary>Tokens a long prompt runs layer by layer over (<see cref="Model.Transformer.SuperBatchTokens"/>; 0:
+    /// batch-major): super-batch=N rounded down to whole batches, or auto's when the expert cache gave up the VRAM of
+    /// the sub-batches' hidden states (<see cref="PlacementSolver.ExpertChoice.SuperBatchBytes"/>, counted in
+    /// <see cref="ScratchBytes"/>). Only with every layer on the GPU.</summary>
+    public int SuperBatchTokens { get; init; }
+
     /// <summary>VRAM: resident non-expert weights (incl. head), experts, KV, scratch, and what was available.</summary>
     public required ulong WeightBytes { get; init; }
     public required ulong ExpertVramBytes { get; init; }
@@ -415,7 +421,9 @@ internal sealed record PlacementPlan
                   $"{EstimatedFullHitRate:P0} full)"
                 : "; the plan keeps the VRAM of the full context free for it"));
         }
-        s.AppendLine($"Prefill batch: {MaxBatch} tokens per pass");
+        s.AppendLine(SuperBatchTokens > 0
+            ? $"Prefill batch: {MaxBatch} tokens per pass, layer by layer over super-batches of {SuperBatchTokens}"
+            : $"Prefill batch: {MaxBatch} tokens per pass");
         s.AppendLine($"Layers: {GpuLayers}/{LayerCount} on GPU{(HeadOnGpu ? ", output head on GPU" : ", output head on CPU")}");
         if (IsMoe)
         {

@@ -35,8 +35,16 @@ internal static partial class PlacementSolver
         public ModelConfig C => Inv.Config;
         public int Layers => C.LayerCount;
         public int MaxBatch { get; } = Math.Max(1, o.MaxBatch);
-        public ulong Scratch { get; } = ScratchBytes(inv.Config, Math.Max(1, o.MaxBatch), o.ContextSize) +
-                                        SuperBatchBytes(inv.Config, o.Tuning.SuperBatchTokens, Math.Max(1, o.MaxBatch));
+        public ulong Scratch { get; } = ScratchBytes(inv.Config, Math.Max(1, o.MaxBatch), o.ContextSize);
+        /// <summary>The hidden states of a forced super-batch (super-batch=N, <see cref="SuperBatchBytes"/>): only a
+        /// plan with every layer on the GPU runs super-batches. Auto takes them from the expert cache
+        /// (<see cref="ExpertChoice.SuperBatchBytes"/>).</summary>
+        public ulong SuperBatch { get; } = o.Tuning.SuperBatchTokens is int t and > 0
+            ? SuperBatchBytes(inv.Config, t, Math.Max(1, o.MaxBatch))
+            : 0;
+        /// <summary>The scratch of <paramref name="n"/> GPU layers: <see cref="Scratch"/>, with every layer on the GPU
+        /// also <see cref="SuperBatch"/>.</summary>
+        public ulong ScratchOf(int n) => n <= 0 ? 0 : Scratch + (n == Layers ? SuperBatch : 0);
         public ulong HeadBuffers { get; } = inv.HeadBufferBytes(Math.Max(1, o.MaxBatch));
         /// <summary>What the GPU's buffers may take: the usable VRAM, and on a UMA adapter at most the RAM pool
         /// (<see cref="UmaPool"/>), which the host side then sees reduced by what the GPU holds (<see cref="HostView"/>).</summary>
@@ -103,7 +111,7 @@ internal static partial class PlacementSolver
         /// <summary>VRAM of <paramref name="n"/> GPU layers: weights, KV, scratch, the LoRA adapters' pairs, a forced
         /// DirectML reservation and the prefill stream while some layers stay on the CPU.</summary>
         public ulong Need(int n, bool withHead) =>
-            WeightsOf(n, withHead) + Kv(n) + (n > 0 ? Scratch + Inv.LoraVramBytes + DmlBytes : 0) +
+            WeightsOf(n, withHead) + Kv(n) + ScratchOf(n) + (n > 0 ? Inv.LoraVramBytes + DmlBytes : 0) +
             (n > 0 && n < Layers ? StreamBytes : 0);
 
         /// <summary>Most GPU layers that fit (<see cref="Need"/>).</summary>
@@ -501,6 +509,14 @@ internal static partial class PlacementSolver
         ExpertMode mode = d.Mode;
         HostTier tier = d.Tier;
         DecodeEstimate est = d.Est;
+        // super-batch=auto: what the expert cache gave up, when its slots upload a prefill's experts.
+        ulong autoSuperBatch = count == layers && (mode == ExpertMode.Cache || d.PrefillSlots > 0)
+            ? d.Experts.SuperBatchBytes
+            : 0;
+        int superBatch = count < layers ? 0
+            : o.Tuning.SuperBatchTokens is int forced ? SuperBatchRound(forced, d.MaxBatch)
+            : autoSuperBatch > 0 ? SuperBatchRound(TuningOptions.AutoSuperBatchTokens, d.MaxBatch)
+            : 0;
 
         // CPU only: every expert on the host, with the RAM the same source would have.
         HostTier cpuTier = PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
@@ -509,7 +525,8 @@ internal static partial class PlacementSolver
         // The KV the plan reserves: of the start when it lends the rest to the expert cache, else of the full context.
         bool lends = d.KvLent > 0;
         ulong kvReserved = lends ? d.KvStart(count) : d.Kv(count);
-        ulong total = d.Weights + d.ExpertVram + kvReserved + (count > 0 ? d.Scratch + inv.LoraVramBytes : 0) +
+        ulong total = d.Weights + d.ExpertVram + kvReserved + d.ScratchOf(count) + autoSuperBatch +
+                      (count > 0 ? inv.LoraVramBytes : 0) +
                       d.DmlBytes + d.StreamBytes + d.MtpBytes + d.VisionBytes;
         // What the KV grows into before it takes cache pages: the VRAM the plan leaves, less the reserve the cache
         // keeps free (ExpertReserveBytes).
@@ -617,7 +634,8 @@ internal static partial class PlacementSolver
             ExpertPageSlots = lends ? perPage : 0,
             KvSpareBytes = lends ? spare : 0,
             EstimatedFullHitRate = count > 0 && mode == ExpertMode.Cache ? EstimateAt(o.ContextSize, null).HitRate : est.HitRate,
-            ScratchBytes = count > 0 ? d.Scratch : 0,
+            ScratchBytes = d.ScratchOf(count) + autoSuperBatch,
+            SuperBatchTokens = superBatch,
             AvailableBytes = d.Available,
             VramBound = hw.GpuAvailable ? hw.VramBoundBy : null,
             RamBytes = ramBytes,

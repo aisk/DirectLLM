@@ -29,11 +29,12 @@ public abstract class SessionModelFixture : IDisposable
     /// <param name="shared">The big model's shared engine (<see cref="BigEngines.Shared"/>, which has the batch and
     /// decode-miss settings of these tests) instead of one of the fixture's own; the other load options are
     /// ignored.</param>
-    /// <param name="superBatch">Tokens of a super-batch (<see cref="TuningOptions.SuperBatchTokens"/>; 0: off): prompts
-    /// run layer by layer over that many tokens on a GPU build with every layer on the GPU.</param>
+    /// <param name="superBatch">Tokens of a super-batch (<see cref="TuningOptions.SuperBatchTokens"/>; 0: off, null:
+    /// auto as in a load of dllm): prompts run layer by layer over that many tokens on a GPU build with every layer
+    /// on the GPU.</param>
     protected SessionModelFixture(string path, ComputeDevice backend, int contextSize = 4096, int batch = 64,
         bool slow = false, float tolerance = 1e-3f, bool trained = true, bool longPrompts = false, double? maxKl = null,
-        bool gpuDecodeMisses = false, bool shared = false, bool fp32Gemm = false, int superBatch = 0)
+        bool gpuDecodeMisses = false, bool shared = false, bool fp32Gemm = false, int? superBatch = null)
     {
         ModelPath = path;
         Backend = backend;

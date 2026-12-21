@@ -33,6 +33,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [No sparse attention for dense models; YaRN and context shift last](#no-sparse-attention-for-dense-models-yarn-and-context-shift-last)
 - [Speculative decoding: auto by default, depth 1](#speculative-decoding-auto-by-default-depth-1)
 - [Prefill batch chosen by the planner](#prefill-batch-chosen-by-the-planner)
+- [Super-batches on by default](#super-batches-on-by-default)
 - [The app's tools: a chat bot, not an agent](#the-apps-tools-a-chat-bot-not-an-agent)
 - [Prior art from strata and ds4](#prior-art-from-strata-and-ds4)
 
@@ -520,6 +521,27 @@ At 127K (one ctxbench segment of 130,048 tokens, Qwen4-35B-A3B, `--speculative o
 **Decode at 16K was not measurable on the shared card.** With 4.4 GiB held by another program, every load of the 35B models, master and new alike, at every batch, had one or two expert-cache pages placed in system memory; the memory governor dropped them and grew them back at times that vary from run to run, and ctxbench's decode hit rate at 16K came out at either about 74% or about 90% (Qwen3.5-35B-A3B at 1024: 35 and 38 tok/s at 74%; at 512 and 4096: 50 and 52 tok/s at 90%). The decode columns above are the bench prompt's, where the ranges were tight.
 
 **What would change it.** A clean card (more slots, so a larger batch costs a smaller share and the rule takes larger batches), layer-major super-batches that keep the scratch at 512 (the next step for MoE prefill), or a decode measurement that shows the 3% costing more.
+
+## Super-batches on by default
+**Decision (2026-12-21).** `super-batch=auto` is the default: a plan with every layer on the GPU whose MoE experts go through a VRAM slot cache (or prefill-only slots) runs long prompts layer by layer over 4096 tokens in the batches the planner chooses ([design](design.md#moe-expert-cache)). The sub-batches' hidden states come out of the expert cache, and only when they take at most 5% of it; the batch rule stays as it is.
+
+**Why.** A super-batch uploads a layer's experts about once per 4096 tokens while the scratch stays at one batch, so the prefill gains of a 4096-token batch come without its scratch. The logits are the batch-major ones bit for bit: `dllm dev parity` gave identical reports with and without super-batches on Qwen4-35B-A3B, Qwen3.5-35B-A3B and Qwen3-30B-A3B (c3072 in batches of 512 with super-batches of 4096: top-1 96.48%, 97.52% and 98.57%; c256 in batches of 64 with super-batches of 256), the 16K and 32K needle tests passed with `DLLM_DEBUG=super-batch=4096`, and the 128K needle test of Qwen4-35B-A3B passed with the defaults (batches of 2048 in super-batches of 4096, the MTP head loaded: 130,974 tokens prefilled at 289 tok/s from a cold start, against 211 at 1024 batch-major on the shared card).
+
+**Evidence** (RX 6800, clean card; ctxbench `--text docs --speculative off --decode 64`, a warm-up run, then off and on alternated twice; the planner's batch: 1024 for Qwen4-35B-A3B at its ctxbench context of 65824, 2048 for the others at 16600):
+
+| Model | Prefill to 16K | Prefill 16K → 64K | Decode at 16K | Decode at 64K |
+|---|---|---|---|---|
+| Qwen4-35B-A3B | 742 → 1147 (+55%) | 674 → 1096 (+63%) | 50.0 → 49.5 | 40.3 → 39.1 |
+| Qwen3.5-35B-A3B | 1040 → 1180 (+13%) | | 56.5 → 56.2 | |
+| Qwen3-30B-A3B | 596 → 623 (+5%) | | 40.2 → 40.1 | |
+
+The CPU profile of Qwen4-35B-A3B's prefill to 16K: batch-major spends 38% resolving experts (reading the misses) and 36% in the upload memcpy (10.9 s), waiting for the GPU 22%; with super-batches the memcpy takes 3.9 s and waiting for the GPU is the largest share (46%, resolve 26%, memcpy 24%). Qwen3-30B-A3B waits for the GPU 57-60% either way: with 4068 slots for its 6144 experts and batches of 2048 its prefill is bound by the GPU, not the uploads, which is why it gains least.
+
+Size: 8192 matched 4096 on Qwen4-35B-A3B (1148 and 1100 tok/s) and Qwen3.5-35B-A3B (1180), and gave Qwen3-30B-A3B 644 (+8%) with its decode 2% lower in both rounds; 4096 stays. A plain batch of 512 under super-batches of 4096 prefilled slower than the planner's batch (single runs: Qwen4-35B-A3B 1111 against 1180 at 1024, Qwen3.5-35B-A3B 1025 against 1177 at 2048, Qwen3-30B-A3B 568 against 622): the larger batch still runs the GEMMs and attention more efficiently, and the planner's decode tolerance already bounds what its scratch costs, so the batch rule was left alone. Taking the hidden states from the scratch reservation instead of the cache cost small cards GPU layers, the prefill-only slots of Qwen3-30B-A3B on 2 GB and half of Qwen4-35B-A3B's context on 4 GB (`GoldenPlanTests`); from the cache it costs 1-3% of the slots and about 1% of a decode estimate.
+
+**Measurement note.** The first runs after switching models read the experts from the SSD (Qwen4-35B-A3B's 35 GB file does not fit the 32 GB of RAM, and two models evict each other's page cache): a 2K point at 60-70 tok/s marks such a run, which is why every comparison above follows a warm-up.
+
+**What would change it.** Route-ahead (overlapping a sub-batch's resolve and uploads with the GPU's work on the next) should raise the gain on Qwen4-35B-A3B further; a decode measurement that shows the 1-3% of slots costing more than the estimate; a card where the planner already takes 4096-token batches (then super-batches add nothing and auto leaves them off).
 
 ## Frames in flight: 8
 **Decision (2026-12-21).** The adapter default of `gpu-frames` stays 8 command allocators in flight.
