@@ -37,7 +37,10 @@ public sealed record EngineOptions
     /// <summary>Where to run: the CPU, the GPU, or the planner's choice.</summary>
     public ComputeDevice Device { get; init; } = ComputeDevice.Auto;
 
-    /// <summary>DXGI adapter index (high-performance order) of the GPU; null = the first hardware adapter.</summary>
+    /// <summary>DXGI adapter index of the GPU, in the order of <c>IDXGIFactory6.EnumAdapterByGpuPreference</c> with
+    /// high performance first; null = the first hardware adapter. An explicit index may name the software adapter
+    /// (WARP, the Microsoft Basic Render Driver), which runs every kernel on the CPU: a device for correctness checks,
+    /// not for speed. The library does not list adapters; the CLI's <c>--device warp</c> finds WARP's index.</summary>
     public int? AdapterIndex { get; init; }
 
     /// <summary>Bytes of VRAM the plan may use at most (null = what is free minus the measured reserves). The plan
