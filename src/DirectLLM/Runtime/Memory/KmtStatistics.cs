@@ -9,8 +9,8 @@ namespace DirectLLM.Runtime.Memory;
 ///
 /// Safety of the call: the request is a zeroed buffer larger than the header's C_ASSERT size (0x328 bytes on x64),
 /// so the kernel cannot write past it whatever the layout; a wrong layout can only give wrong numbers or an error
-/// status. <see cref="TryCreate"/> therefore checks the numbers: the local group's budget must match DXGI's budget
-/// and its usage DXGI's usage (both come from the same video memory manager). Anything else disables the signal.
+/// status. <see cref="Check"/> therefore tests the numbers against DXGI's (both come from the same video memory
+/// manager) before the signal is used; the probe repeats the check for a while when it fails (<see cref="Verify"/>).
 ///
 /// Layout (x64): Type u32 @0, AdapterLuid (u32 low, i32 high) @4, hProcess @16, QueryResult @24 (the
 /// PROCESS_SEGMENT_GROUP_INFORMATION: Budget, Requested, Usage, Demoted[5], all u64), the query union @0x320 (the
@@ -39,11 +39,9 @@ internal sealed class KmtStatistics
         _process = GetCurrentProcessHandle();
     }
 
-    /// <summary>The statistics of adapter <paramref name="luid"/> when the call works and its local group agrees
-    /// with DXGI's <c>dxgiBudget</c> and <c>dxgiUsage</c> (sampled just before); else null
-    /// with the reason.</summary>
-    public static KmtStatistics? TryCreate((uint Low, int High) luid, Func<(ulong Budget, ulong Usage)> dxgi,
-        out string? why)
+    /// <summary>Opens the statistics of adapter <paramref name="luid"/> when the call works; else null with the
+    /// reason. The numbers are not trusted yet: <see cref="Verify"/> runs the layout check.</summary>
+    public static KmtStatistics? TryOpen((uint Low, int High) luid, out string? why)
     {
         why = null;
         if (!OperatingSystem.IsWindows() || IntPtr.Size != 8)
@@ -51,25 +49,12 @@ internal sealed class KmtStatistics
             why = "needs 64-bit Windows";
             return null;
         }
-        var k = new KmtStatistics(luid);
         try
         {
-            // Usage moves with other threads' allocations: sample DXGI on both sides and accept either.
-            (ulong budget0, ulong usage0) = dxgi();
-            Group? local = k.Query(local: true, out uint status);
-            (ulong budget1, ulong usage1) = dxgi();
-            if (local is not { } g)
+            var k = new KmtStatistics(luid);
+            if (k.Query(local: true, out uint status) is null)
             {
                 why = $"D3DKMTQueryStatistics failed (status 0x{status:x8})";
-                return null;
-            }
-            static bool Near(ulong a, ulong b) => (a > b ? a - b : b - a) <= Math.Max(64UL << 20, Math.Max(a, b) / 50);
-            bool budgetOk = Near(g.Budget, budget0) || Near(g.Budget, budget1);
-            bool usageOk = Near(g.Usage, usage0) || Near(g.Usage, usage1);
-            if (g.Budget == 0 || !budgetOk || !usageOk || g.Demoted > g.Usage + (1UL << 30))
-            {
-                why = $"layout check failed: kernel budget {g.Budget >> 20} MiB, usage {g.Usage >> 20} MiB vs DXGI " +
-                      $"{budget0 >> 20}/{usage0 >> 20} MiB";
                 return null;
             }
             return k;
@@ -80,6 +65,57 @@ internal sealed class KmtStatistics
             return null;
         }
     }
+
+    /// <summary>The layout check against DXGI's local budget and usage, sampled on both sides of the kernel query
+    /// (usage moves with other threads' allocations). True when the numbers agree; else false with the reason.</summary>
+    public bool Verify(Func<(ulong Budget, ulong Usage)> dxgi, out string? why)
+    {
+        (ulong Budget, ulong Usage) before = dxgi();
+        Group? local = Query(local: true, out uint status);
+        (ulong Budget, ulong Usage) after = dxgi();
+        if (local is not { } g)
+        {
+            why = $"D3DKMTQueryStatistics failed (status 0x{status:x8})";
+            return false;
+        }
+        return Check(g, before, after, out why);
+    }
+
+    /// <summary>The layout check on one kernel record and the DXGI samples taken before and after it.
+    ///
+    /// The budget must match DXGI's (both come from the same video memory manager). The usage must match too, but
+    /// DXGI keeps a demoted buffer charged to the local group while the kernel's <c>Usage</c> may not count it (with
+    /// another program holding 4.4 GiB, kernel usage read 8942 MiB against DXGI's 9781 MiB right after Windows
+    /// demoted part of a page), so DXGI's usage may lie anywhere from the kernel's usage to usage plus demoted.
+    /// Demotion is not instant either: during a move the bytes can briefly count on both sides or on neither, which
+    /// the tolerance covers. Each figure may match either DXGI sample (another thread may allocate between them),
+    /// and the demoted bytes cannot exceed what DXGI charges the process.</summary>
+    public static bool Check(Group g, (ulong Budget, ulong Usage) before, (ulong Budget, ulong Usage) after, out string? why)
+    {
+        why = null;
+        ulong dxgiUsageMax = Math.Max(before.Usage, after.Usage);
+        bool budgetOk = g.Budget != 0 && (Near(g.Budget, before.Budget) || Near(g.Budget, after.Budget));
+        bool usageOk = Within(before.Usage, g.Usage, g.Usage + g.Demoted) || Within(after.Usage, g.Usage, g.Usage + g.Demoted);
+        bool demotedOk = g.Demoted <= dxgiUsageMax + Tolerance(dxgiUsageMax);
+        if (budgetOk && usageOk && demotedOk)
+        {
+            return true;
+        }
+        why = $"layout check failed: kernel budget {g.Budget >> 20} MiB, usage {g.Usage >> 20} MiB, demoted " +
+              $"{g.Demoted >> 20} MiB vs DXGI budget {before.Budget >> 20}/{after.Budget >> 20} MiB, usage " +
+              $"{before.Usage >> 20}/{after.Usage >> 20} MiB";
+        return false;
+    }
+
+    // 64 MiB or 2%, whichever is larger: allocations of other threads between the samples, a buffer in transit.
+    private static ulong Tolerance(ulong a) => Math.Max(64UL << 20, a / 50);
+
+    private static bool Near(ulong a, ulong b) => (a > b ? a - b : b - a) <= Tolerance(Math.Max(a, b));
+
+    /// <summary>Whether <paramref name="x"/> lies in [<paramref name="low"/>, <paramref name="high"/>] widened by
+    /// the tolerance.</summary>
+    private static bool Within(ulong x, ulong low, ulong high) =>
+        x + Tolerance(Math.Max(x, low)) >= low && x <= high + Tolerance(Math.Max(x, high));
 
     /// <summary>The local (VRAM) or non-local group, or null when the call failed.</summary>
     public Group? Query(bool local) => Query(local, out _);

@@ -207,7 +207,9 @@ internal sealed record MemoryPolicy
     public string? Decide(MemorySnapshot now, MemorySnapshot best, TimeSpan sinceVerify)
     {
         static string G(ulong b) => $"{b / (double)(1UL << 30):F1} GiB";
-        if (now.KmtDemoted is { } d && best.KmtDemoted is { } d0 && d >= d0 + DemotedStep)
+        // A best state without D3DKMT counts as 0 demoted: the signal can start after load (its layout check is
+        // repeated while Windows moves buffers), and what it reports then is news.
+        if (now.KmtDemoted is { } d && (best.KmtDemoted ?? 0) is var d0 && d >= d0 + DemotedStep)
         {
             return $"D3DKMT reports {G(d)} demoted to system memory (+{G(d - d0)})";
         }

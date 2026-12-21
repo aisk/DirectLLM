@@ -20,7 +20,10 @@ internal sealed class WindowsMemoryProbe : IMemoryProbe
 {
     private readonly GpuDevice? _device;
     private readonly PdhGpuCounters? _pdh;
-    private readonly KmtStatistics? _kmt;
+    private KmtStatistics? _kmt;
+    private KmtStatistics? _kmtUnverified;
+    private int _kmtChecks;
+    private string _kmtState = "";
     private readonly AutoResetEvent? _budgetEvent;
     private readonly IDisposable? _budgetRegistration;
     private readonly RegisteredWaitHandle? _budgetWait;
@@ -43,18 +46,16 @@ internal sealed class WindowsMemoryProbe : IMemoryProbe
             sources.Add("DXGI");
             _pdh = PdhGpuCounters.TryCreate(device.AdapterLuid, background, out string? pdhWhy);
             sources.Add(_pdh is not null ? "PDH" : $"no PDH ({pdhWhy})");
+            sources.Add(""); // the D3DKMT state (Sources)
             if (kmt)
             {
-                _kmt = KmtStatistics.TryCreate(device.AdapterLuid, () =>
-                {
-                    VideoMemoryInfo v = device.QueryVideoMemory();
-                    return (v.LocalBudget, v.LocalUsage);
-                }, out string? kmtWhy);
-                sources.Add(_kmt is not null ? "D3DKMT" : $"no D3DKMT ({kmtWhy})");
+                _kmtUnverified = KmtStatistics.TryOpen(device.AdapterLuid, out string? kmtWhy);
+                _kmtState = _kmtUnverified is null ? $"no D3DKMT ({kmtWhy})" : "";
+                VerifyKmt(device, background ? KmtChecks : 1);
             }
             else
             {
-                sources.Add("no D3DKMT (debug key kmt=off)");
+                _kmtState = "no D3DKMT (debug key kmt=off)";
             }
         }
         if (device is not null && !device.IsLost && background)
@@ -80,7 +81,42 @@ internal sealed class WindowsMemoryProbe : IMemoryProbe
                 sources.Add("low-memory events");
             }
         }
-        Sources = string.Join(", ", sources);
+        _sources = sources;
+    }
+
+    /// <summary>How many samples run the D3DKMT layout check before a failed check is final: the check can fail
+    /// while Windows moves a buffer between VRAM and system memory, so a long-lived probe tries again for about
+    /// this many seconds instead of running without the signal for the model's life.</summary>
+    internal const int KmtChecks = 30;
+
+    /// <summary>Runs the D3DKMT layout check if it has not passed yet and checks remain (of <paramref name="max"/>).
+    /// Under <see cref="_sync"/> or from the constructor.</summary>
+    private void VerifyKmt(GpuDevice device, int max)
+    {
+        if (_kmtUnverified is not { } candidate)
+        {
+            return;
+        }
+        _kmtChecks++;
+        if (candidate.Verify(() =>
+            {
+                VideoMemoryInfo v = device.QueryVideoMemory();
+                return (v.LocalBudget, v.LocalUsage);
+            }, out string? why))
+        {
+            _kmt = candidate;
+            _kmtUnverified = null;
+            _kmtState = _kmtChecks > 1 ? $"D3DKMT (layout check passed at try {_kmtChecks})" : "D3DKMT";
+        }
+        else if (_kmtChecks >= max)
+        {
+            _kmtUnverified = null;
+            _kmtState = $"no D3DKMT ({why}{(_kmtChecks > 1 ? $"; {_kmtChecks} tries" : "")})";
+        }
+        else
+        {
+            _kmtState = $"no D3DKMT yet ({why}; checking again)";
+        }
     }
 
     /// <summary>Waits once for the low-memory notification: the handle stays signaled while memory is low, so a
@@ -115,7 +151,19 @@ internal sealed class WindowsMemoryProbe : IMemoryProbe
 
     public bool TakeSignal() => Interlocked.Exchange(ref _signal, 0) != 0;
 
-    public string Sources { get; }
+    /// <summary>The sources found at creation; the empty entry stands for the D3DKMT state.</summary>
+    private readonly List<string> _sources;
+
+    public string Sources
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return string.Join(", ", _sources.Select(x => x.Length > 0 ? x : _kmtState).Where(x => x.Length > 0));
+            }
+        }
+    }
 
     /// <summary>Milliseconds of the last PDH collection (on the timer thread), or 0.</summary>
     public double PdhCollectMilliseconds => _pdh?.LastCollectMilliseconds ?? 0;
@@ -160,6 +208,7 @@ internal sealed class WindowsMemoryProbe : IMemoryProbe
                 ProcessShared = p.ProcessShared,
             };
         }
+        VerifyKmt(device, KmtChecks);
         if (_kmt?.Query(local: true) is { } g)
         {
             s = s with

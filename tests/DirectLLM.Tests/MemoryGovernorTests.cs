@@ -162,6 +162,62 @@ public class MemoryGovernorTests
     }
 
     [Fact]
+    public void PolicyProbesWhenD3dkmtStartsWithDemotedBytes()
+    {
+        // The layout check passed only after load: the best state has no D3DKMT figure, the new one shows demotion.
+        var p = new MemoryPolicy();
+        MemorySnapshot before = Idle with { KmtDemoted = null, KmtDemotedCritical = null };
+        Assert.Contains("D3DKMT", p.Decide(Idle with { KmtDemoted = GiB }, before, TimeSpan.FromSeconds(1)));
+        Assert.Null(p.Decide(Idle, before, TimeSpan.FromSeconds(1)));
+    }
+
+    private const ulong MiB = 1UL << 20;
+
+    private static KmtStatistics.Group Kmt(ulong budget, ulong usage, ulong demoted = 0) =>
+        new(budget, usage, usage, demoted, [0, 0, demoted, 0, 0]);
+
+    [Fact]
+    public void KmtLayoutCheckAcceptsMatchingNumbers()
+    {
+        // Idle RX 6800: the kernel's record equals DXGI's.
+        Assert.True(KmtStatistics.Check(Kmt(15_000 * MiB, 9_000 * MiB), (15_000 * MiB, 9_000 * MiB),
+            (15_000 * MiB, 9_000 * MiB), out string? why), why);
+        // Another thread allocated 1 GiB between the two DXGI samples: either sample may match.
+        Assert.True(KmtStatistics.Check(Kmt(15_000 * MiB, 10_024 * MiB), (15_000 * MiB, 9_000 * MiB),
+            (15_000 * MiB, 10_024 * MiB), out why), why);
+    }
+
+    [Fact]
+    public void KmtLayoutCheckAllowsForDemotedBytes()
+    {
+        // Recorded with another program holding 4.4 GiB: kernel usage 8942 MiB against DXGI's 9781 MiB right after
+        // Windows demoted part of a page. DXGI keeps demoted bytes charged to the local group.
+        (ulong, ulong) dxgi = (10_200 * MiB, 9_781 * MiB);
+        Assert.False(KmtStatistics.Check(Kmt(10_200 * MiB, 8_942 * MiB), dxgi, dxgi, out string? why));
+        Assert.Contains("8942", why);
+        Assert.True(KmtStatistics.Check(Kmt(10_200 * MiB, 8_942 * MiB, demoted: 839 * MiB), dxgi, dxgi, out why), why);
+        // A whole 1 GiB page demoted while DXGI's figure has only part of it moved: still inside usage + demoted.
+        Assert.True(KmtStatistics.Check(Kmt(10_200 * MiB, 8_942 * MiB, demoted: 1024 * MiB), dxgi, dxgi, out why), why);
+        // A driver whose kernel usage already counts the demoted bytes.
+        Assert.True(KmtStatistics.Check(Kmt(10_200 * MiB, 9_781 * MiB, demoted: 1024 * MiB), dxgi, dxgi, out why), why);
+    }
+
+    [Fact]
+    public void KmtLayoutCheckRejectsWrongNumbers()
+    {
+        (ulong, ulong) dxgi = (15_000 * MiB, 9_000 * MiB);
+        // Zero budget, a budget off by 1 GiB, usage far from DXGI's either way.
+        Assert.False(KmtStatistics.Check(Kmt(0, 9_000 * MiB), dxgi, dxgi, out _));
+        Assert.False(KmtStatistics.Check(Kmt(14_000 * MiB, 9_000 * MiB), dxgi, dxgi, out _));
+        Assert.False(KmtStatistics.Check(Kmt(15_000 * MiB, 7_000 * MiB), dxgi, dxgi, out _));
+        Assert.False(KmtStatistics.Check(Kmt(15_000 * MiB, 11_000 * MiB), dxgi, dxgi, out _));
+        // Demoted bytes do not excuse usage above DXGI's, and cannot exceed what DXGI charges the process
+        // (a field read from the wrong offset).
+        Assert.False(KmtStatistics.Check(Kmt(15_000 * MiB, 11_000 * MiB, demoted: 4_000 * MiB), dxgi, dxgi, out _));
+        Assert.False(KmtStatistics.Check(Kmt(15_000 * MiB, 9_000 * MiB, demoted: 40_000 * MiB), dxgi, dxgi, out _));
+    }
+
+    [Fact]
     public void BestKeepsTheLowestDemotedAndShared()
     {
         MemorySnapshot best = MemoryPolicy.Best(Idle with { KmtDemoted = GiB, ProcessShared = 2 * GiB }, Idle);
