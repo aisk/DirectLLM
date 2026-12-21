@@ -94,12 +94,14 @@ public class DmlAttentionShapeTests
 /// and the buckets, GQA ratios, padded and overlapping passes, the fallback on failure.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public sealed class DmlAttentionTests : IDisposable
+public sealed class DmlAttentionTests
 {
     private readonly ITestOutputHelper _output;
     private readonly GpuDevice? _gpu;
     private readonly string? _skip;
 
+    /// <summary>The fixture's device has DirectML (optional) and <see cref="DmlGemm.DescriptorCapacity"/> descriptors
+    /// (<see cref="Runtime.Selection.KernelCalibration.DeviceOptions"/>).</summary>
     public DmlAttentionTests(GpuFixture fixture, ITestOutputHelper output)
     {
         _output = output;
@@ -108,11 +110,9 @@ public sealed class DmlAttentionTests : IDisposable
             _skip = $"no D3D12 GPU: {fixture.Error}";
             return;
         }
-        _gpu = new GpuDevice(new GpuDeviceOptions { EnableDirectML = true, DirectMLOptional = true, DmlDescriptorCapacity = 1 << 16 });
+        _gpu = fixture.Device;
         _skip = DmlAttention.Unsupported(_gpu, 32, 8, 128);
     }
-
-    public void Dispose() => _gpu?.Dispose();
 
     /// <summary>Kernels on the DirectML attention path (kernel=attn-prefill:dml): DirectML where a
     /// <see cref="GpuKernels.DmlAttention"/> is set and applies, the own kernels otherwise.</summary>
