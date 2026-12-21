@@ -39,12 +39,14 @@ internal static partial class PlacementSolver
 
     /// <summary>The VRAM of a super-batch's other sub-batches' hidden states (<see cref="Model.Transformer.SuperBatchTokens"/>,
     /// <see cref="Gpu.GpuBackend.ReserveHiddenSlots"/>): one batch of the widest hidden state per sub-batch after the
-    /// first. A forced size (super-batch=N) is reserved like scratch in a plan with every layer on the GPU; auto takes
-    /// it from the expert cache (<see cref="ExpertChoice.SuperBatchBytes"/>).</summary>
+    /// first, and for a MoE model one batch of the FFN input that route-ahead copies the routed experts' input to
+    /// (<see cref="Gpu.GpuMoeShared.AheadInput"/>). A forced size (super-batch=N) is reserved like scratch in a plan
+    /// with every layer on the GPU; auto takes it from the expert cache (<see cref="ExpertChoice.SuperBatchBytes"/>).</summary>
     public static ulong SuperBatchBytes(ModelConfig c, int tokens, int maxBatch)
     {
         int t = SuperBatchRound(tokens, maxBatch);
-        return t == 0 ? 0 : (ulong)(t / maxBatch - 1) * (ulong)maxBatch * (ulong)c.HiddenWidth * 4;
+        return t == 0 ? 0 : (ulong)(t / maxBatch - 1) * (ulong)maxBatch * (ulong)c.HiddenWidth * 4 +
+            (c.IsMoe ? (ulong)maxBatch * (ulong)c.EmbeddingLength * 4 : 0);
     }
 
     /// <summary>The largest share of the VRAM left for the expert cache that super-batch=auto gives the sub-batches'

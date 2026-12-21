@@ -67,6 +67,10 @@ internal sealed record GpuMoeOptions
     /// many uploaded experts, so the GPU computes while the CPU copies the rest (0: one pass after every upload).</summary>
     public int PrefillPassExperts { get; init; } = 16;
 
+    /// <summary>A prefill layer's expert uploads run on the device's copy queue (<see cref="GpuDevice.QueueCopy"/>),
+    /// concurrently with the compute queue's GEMMs and attention, instead of in line with them.</summary>
+    public bool CopyQueue { get; init; }
+
     /// <summary>Largest slot page (each page is one buffer). 1 GiB like the weight arena chunks: Windows places a
     /// buffer whole, and with other processes holding VRAM, buffers of 1.5 GiB and up landed in system memory
     /// past about 8 GiB on a 16 GiB card while 1 GiB ones filled it (Qwen3-30B-A3B: 4 GiB pages, 31 tok/s; 1 GiB, 70+).</summary>

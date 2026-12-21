@@ -64,10 +64,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 2G sessions3: 8/8 head=True experts=resident est=724.2627388015854 #211730781DB97F58
 2G half-layers: 4/8 head=False experts=resident est=278.42889118750617 #5B16380313F2B9F7
 2G all-layers: 8/8 head=True experts=resident est=724.2627388015854 #0A9933E61CE2A355
-2G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #BEBAF1454FD7E393
-2G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #C4675CE0D1B97A63
+2G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #B9D033C5BF05A7D9
+2G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #0D579974F1644536
 2G experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #0A9933E61CE2A355
-2G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #39ACBF311C03CB07
+2G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #C22147D4CC4FA848
 2G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 2G dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #D0BD43F8EA6C3ED5
 2G dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #3673086E220C149F
@@ -94,10 +94,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 4G sessions3: 8/8 head=True experts=resident est=724.2627388015854 #8C5E94BB0C62484A
 4G half-layers: 4/8 head=False experts=resident est=278.42889118750617 #5A4D96D8D21E474A
 4G all-layers: 8/8 head=True experts=resident est=724.2627388015854 #25F69B86CABDCBDE
-4G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #4A0BA9666BD238B8
-4G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #1948715F28723CDF
+4G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #D6C97B8475674141
+4G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #45042B3F1FCFDA21
 4G experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #25F69B86CABDCBDE
-4G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #48D44EA6503B3141
+4G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #6003ADC5DCEAB06C
 4G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 4G dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #A4A85EB4466401A5
 4G dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #FA3FE9DB896C01EB
@@ -124,10 +124,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 6G sessions3: 8/8 head=True experts=resident est=724.2627388015854 #7AC67078161F5170
 6G half-layers: 4/8 head=False experts=resident est=278.42889118750617 #985DEC05C8239CDC
 6G all-layers: 8/8 head=True experts=resident est=724.2627388015854 #CDE86EE6FD9D5BA9
-6G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #90C790990B629AAC
-6G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #75EA6D459D032017
+6G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #42D55AF7CEE58B5C
+6G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #63A0E7FF889C8048
 6G experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #CDE86EE6FD9D5BA9
-6G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #10006EF9A647AB30
+6G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #0D52E551BFECAF2B
 6G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 6G dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #97AFF96AC7F7FEA3
 6G dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #21F00D13FACD3E10
@@ -154,10 +154,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 10G sessions3: 8/8 head=True experts=resident est=724.2627388015854 #E7EE5EAF8FFB5760
 10G half-layers: 4/8 head=False experts=resident est=278.42889118750617 #83BB12B7595CEC8E
 10G all-layers: 8/8 head=True experts=resident est=724.2627388015854 #D277608F51F36DB0
-10G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #05862C274B0A3644
-10G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #2E48A54DC5EF4117
+10G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #B23DDA012F895286
+10G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #8DB91345C87D4C63
 10G experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #D277608F51F36DB0
-10G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #A60AA543C8439D40
+10G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #0E803B6FDBC41C49
 10G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 10G dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #79AE62E662A409AF
 10G dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #67D79B41F9EB8201
@@ -184,10 +184,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 14G sessions3: 8/8 head=True experts=resident est=724.2627388015854 #D639D9B5B5BFB546
 14G half-layers: 4/8 head=False experts=resident est=278.42889118750617 #9AB6CCABBA1FD0E6
 14G all-layers: 8/8 head=True experts=resident est=724.2627388015854 #4959074EDFDFD317
-14G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #309D8FEC371A7BB7
-14G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #9C3156B1944A4206
+14G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #6DD9947EC2EF935B
+14G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #AC99C081DC72042D
 14G experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #4959074EDFDFD317
-14G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #21F70DBACB989C82
+14G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #AC323F9D5CC7C7AD
 14G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 14G dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #D371AF5A5E3DFAAE
 14G dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #233059545D83AF6B
@@ -214,10 +214,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 24G sessions3: 8/8 head=True experts=resident est=724.2627388015854 #6FA0F4BB5E9675C3
 24G half-layers: 4/8 head=False experts=resident est=278.42889118750617 #67B8EAA16A6C76AA
 24G all-layers: 8/8 head=True experts=resident est=724.2627388015854 #A5CAEF4AB66A4C3E
-24G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #4FE2CBDACCF62A37
-24G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #4D25B23E26E6BBFB
+24G experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #00F4F61E8A1968A7
+24G experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #19F2354294A028F8
 24G experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #A5CAEF4AB66A4C3E
-24G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #C7B913128737B8DA
+24G slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #AB4137AF2FA9E0E9
 24G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 24G dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #4423616E546745D7
 24G dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #F0D6CD96044081B7
@@ -244,10 +244,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 8G-ram8 sessions3: 8/8 head=True experts=resident est=724.2627388015854 #60822F61C5B93BD9
 8G-ram8 half-layers: 4/8 head=False experts=resident est=278.42889118750617 #BE00FD300F3A9DD6
 8G-ram8 all-layers: 8/8 head=True experts=resident est=724.2627388015854 #76BE05C92A4FE2F0
-8G-ram8 experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #A50895992462DD54
-8G-ram8 experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #7854BBC8AA9A6BAC
+8G-ram8 experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #704E797185BD261E
+8G-ram8 experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #5153BB85508C647C
 8G-ram8 experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #76BE05C92A4FE2F0
-8G-ram8 slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #2CFE463AC71328BA
+8G-ram8 slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #E9D832C50CF2D86A
 8G-ram8 slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 8G-ram8 dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #2219F4B2BA40C244
 8G-ram8 dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #4EF520CCC80E065A
@@ -274,10 +274,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 14G-ramlimit6 sessions3: 8/8 head=True experts=resident est=724.2627388015854 #D867D943F8D79AC0
 14G-ramlimit6 half-layers: 4/8 head=False experts=resident est=278.42889118750617 #7667EEAE5621C53B
 14G-ramlimit6 all-layers: 8/8 head=True experts=resident est=724.2627388015854 #6332B14411BE217A
-14G-ramlimit6 experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #4D0872731761C95B
-14G-ramlimit6 experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #B6111425B34D7E89
+14G-ramlimit6 experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #2FF89DE8466C7287
+14G-ramlimit6 experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #B495EBAEE1259091
 14G-ramlimit6 experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #6332B14411BE217A
-14G-ramlimit6 slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #B48ADFB36EE7F3AB
+14G-ramlimit6 slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #D20A3348C49B3255
 14G-ramlimit6 slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 14G-ramlimit6 dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #3CDF71FDDCB34A80
 14G-ramlimit6 dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #F012DD492E63F459
@@ -304,10 +304,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 6G-uma sessions3: 8/8 head=True experts=resident est=724.2627388015854 #21705EFAE6C956F6
 6G-uma half-layers: 4/8 head=False experts=resident est=278.42889118750617 #BA558F5054005ABB
 6G-uma all-layers: 8/8 head=True experts=resident est=724.2627388015854 #077D70EB79C24008
-6G-uma experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #79AEECCEF6115600
-6G-uma experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #BFC76D239C20ADD0
+6G-uma experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #1CD23CC22669963D
+6G-uma experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #0346EE4C4CAD906E
 6G-uma experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #077D70EB79C24008
-6G-uma slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #FB7476D86739FB87
+6G-uma slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #11923F1F76CBC459
 6G-uma slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 6G-uma dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #24BCE651AC722515
 6G-uma dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #FC0281D226E9F286
@@ -334,10 +334,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 14G-dml-unprobed sessions3: 8/8 head=True experts=resident est=724.2627388015854 #C58A96F2465E2964
 14G-dml-unprobed half-layers: 4/8 head=False experts=resident est=278.42889118750617 #AA3FBF03E64B4F69
 14G-dml-unprobed all-layers: 8/8 head=True experts=resident est=724.2627388015854 #D1C7E25B79E92E9E
-14G-dml-unprobed experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #6B681276101A5599
-14G-dml-unprobed experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #CECF9E249298C4E1
+14G-dml-unprobed experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #2F15822EF5F22290
+14G-dml-unprobed experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #29AB3AF60C3D4765
 14G-dml-unprobed experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #D1C7E25B79E92E9E
-14G-dml-unprobed slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #F2D2A1C8B606588F
+14G-dml-unprobed slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #35BD13EF2BFFAA0D
 14G-dml-unprobed slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 14G-dml-unprobed dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #78039450A120E0F6
 14G-dml-unprobed dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #78039450A120E0F6
@@ -364,10 +364,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 14G-dml-wins sessions3: 8/8 head=True experts=resident est=724.2627388015854 #C58A96F2465E2964
 14G-dml-wins half-layers: 4/8 head=False experts=resident est=278.42889118750617 #AA3FBF03E64B4F69
 14G-dml-wins all-layers: 8/8 head=True experts=resident est=724.2627388015854 #D1C7E25B79E92E9E
-14G-dml-wins experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #6B681276101A5599
-14G-dml-wins experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #CECF9E249298C4E1
+14G-dml-wins experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #2F15822EF5F22290
+14G-dml-wins experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #29AB3AF60C3D4765
 14G-dml-wins experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #D1C7E25B79E92E9E
-14G-dml-wins slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #F2D2A1C8B606588F
+14G-dml-wins slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #35BD13EF2BFFAA0D
 14G-dml-wins slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 14G-dml-wins dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #4CEB0C620E0A4723
 14G-dml-wins dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #78039450A120E0F6
@@ -394,10 +394,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 4G-default-cost sessions3: 8/8 head=True experts=resident est=1039.1851913996225 #FE5AA8CD3C4229EA
 4G-default-cost half-layers: 4/8 head=False experts=resident est=250.88160656713197 #D4BA00A4727889C8
 4G-default-cost all-layers: 8/8 head=True experts=resident est=1039.1851913996225 #F06EA8D55BF05EEF
-4G-default-cost experts-cache: 8/8 head=True experts=cached (256 slots) est=335.5307131105641 #1B17964BBF5D0355
-4G-default-cost experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=271.2646901765377 #F8D2ACFF86150195
+4G-default-cost experts-cache: 8/8 head=True experts=cached (256 slots) est=335.5307131105641 #09A5AED0CA35226A
+4G-default-cost experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=271.2646901765377 #D64ED7A8E62D005D
 4G-default-cost experts-resident: 8/8 head=True experts=resident est=1039.1851913996225 #F06EA8D55BF05EEF
-4G-default-cost slots64: 8/8 head=True experts=cached (64 slots) est=302.2758935851411 #4122579B310375CA
+4G-default-cost slots64: 8/8 head=True experts=cached (64 slots) est=302.2758935851411 #5C41AE5110A17C9E
 4G-default-cost slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 4G-default-cost dml-on-16k: 8/8 head=True experts=resident est=1035.8845563842735 #FB1D068E871A6519
 4G-default-cost dml-auto-16k: 8/8 head=True experts=resident est=1035.8845563842735 #3A0BDCAEAD00C9C0
@@ -424,10 +424,10 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=239.34568184347
 10G-sata sessions3: 8/8 head=True experts=resident est=724.2627388015854 #DBA1FAD57E17519D
 10G-sata half-layers: 4/8 head=False experts=resident est=278.42889118750617 #711BDFB701582BBD
 10G-sata all-layers: 8/8 head=True experts=resident est=724.2627388015854 #A6E360191C2BCF2F
-10G-sata experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #847A8ED88A9A1C7D
-10G-sata experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #F19566718BA707B6
+10G-sata experts-cache: 8/8 head=True experts=cached (256 slots) est=484.19992085365396 #58523B7E6159CFA7
+10G-sata experts-cpu: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) est=327.4430982319916 #1D6320A06E1E2096
 10G-sata experts-resident: 8/8 head=True experts=resident est=724.2627388015854 #A6E360191C2BCF2F
-10G-sata slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #A070A26DCCAFDDDB
+10G-sata slots64: 8/8 head=True experts=cached (64 slots) est=381.15858468040057 #6A3D291BAB831176
 10G-sata slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
 10G-sata dml-on-16k: 8/8 head=True experts=resident est=722.8754533357228 #9C2A276B57912BA6
 10G-sata dml-auto-16k: 8/8 head=True experts=resident est=722.8754533357228 #336B6A19A36BE5D6

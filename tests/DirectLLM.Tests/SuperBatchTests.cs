@@ -178,10 +178,10 @@ public class SuperBatchTests(ITestOutputHelper output)
     public void TheHiddenStatesTakeABatchPerLaterSubBatch()
     {
         ModelConfig moe = PlannerInputs.Moe30B().Config;
-        ulong batch = 512UL * (ulong)moe.HiddenWidth * 4;
+        ulong batch = 512UL * (ulong)moe.HiddenWidth * 4, ahead = 512UL * (ulong)moe.EmbeddingLength * 4;
         Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 0, 512));
-        Assert.Equal(7 * batch, PlacementSolver.SuperBatchBytes(moe, 4096, 512));
-        Assert.Equal(3 * batch, PlacementSolver.SuperBatchBytes(moe, 2048, 512));
+        Assert.Equal(7 * batch + ahead, PlacementSolver.SuperBatchBytes(moe, 4096, 512));
+        Assert.Equal(3 * batch + ahead, PlacementSolver.SuperBatchBytes(moe, 2048, 512));
         Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 1000, 512));
         Assert.Equal(1536, PlacementSolver.SuperBatchRound(2000, 512));
         Assert.Equal(0, PlacementSolver.SuperBatchRound(1000, 512));
@@ -269,7 +269,7 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
     public void LayerMajorMatchesBatchMajor(string model, int slots)
     {
         fixture.Require();
-        Engine Load(int superBatch, bool routeAhead = true) => Engine.Load(SyntheticModels.All[model](), new EngineOptions
+        Engine Load(int superBatch, bool routeAhead = true, bool copyQueue = false) => Engine.Load(SyntheticModels.All[model](), new EngineOptions
         {
             Context = 512,
             Device = ComputeDevice.Gpu,
@@ -277,6 +277,7 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
             Tuning = new TuningOptions
             {
                 PrefillBatch = 32, GemmInt8 = false, SuperBatchTokens = superBatch, RouteAhead = routeAhead,
+                ExpertCopyQueue = copyQueue,
                 ExpertMode = slots > 0 ? ExpertMode.Cache : null, MaxExpertSlots = slots,
                 // A CPU miss in decode quantizes the activations, so the decode step would depend on what the cache
                 // held.
@@ -295,7 +296,8 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
         long uploadedA = batchMajor.Model.ExpertStats?.UploadedBytes ?? 0, uploadedB = layerMajor.Model.ExpertStats?.UploadedBytes ?? 0;
         output.WriteLine($"{model}, {slots} slots: {d}; uploaded {uploadedA >> 10} KiB batch-major, {uploadedB >> 10} KiB layer-major");
         Assert.True(expected.AsSpan().SequenceEqual(actual), d.ToString());
-        Assert.Equal(a.EvalAll([9]), b.EvalAll([9]));
+        float[] step = a.EvalAll([9]);
+        Assert.Equal(step, b.EvalAll([9]));
         if (slots > 0)
         {
             Assert.True(uploadedB < uploadedA, $"layer-major uploaded {uploadedB} bytes, batch-major {uploadedA}");
@@ -307,6 +309,14 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
             using Session c = plain.CreateSession();
             Assert.True(expected.AsSpan().SequenceEqual(c.EvalAll(prompt)));
             Assert.Equal(0, plain.Model.ExpertStats!.RouteAheads);
+            // The uploads on the copy queue (also a pass restart's, batch-major) change only the schedule.
+            foreach (int sb in new[] { 0, 128 })
+            {
+                using Engine copies = Load(sb, copyQueue: true);
+                using Session q = copies.CreateSession();
+                Assert.True(expected.AsSpan().SequenceEqual(q.EvalAll(prompt)), $"copy queue, super-batch {sb}");
+                Assert.Equal(step, q.EvalAll([9]));
+            }
         }
     }
 

@@ -102,6 +102,9 @@ internal sealed record TuningOptions
     /// records the layer's other token mixers while it waits for its routing.</summary>
     public bool RouteAhead { get; init; } = true;
 
+    /// <summary>Prefill expert uploads on the GPU's copy queue (<see cref="Gpu.GpuMoeOptions.CopyQueue"/>).</summary>
+    public bool ExpertCopyQueue { get; init; } = true;
+
     /// <summary>The super-batch <c>super-batch=auto</c> takes.</summary>
     public const int AutoSuperBatchTokens = 4096;
 

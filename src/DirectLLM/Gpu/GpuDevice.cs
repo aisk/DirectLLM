@@ -447,6 +447,7 @@ internal sealed unsafe partial class GpuDevice : IDisposable
 
     private void DisposeNative()
     {
+        DisposeCopyQueue();
         DisposeDml();
         _queryHeap?.Dispose();
         _rootSignature?.Dispose();

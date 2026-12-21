@@ -567,22 +567,30 @@ The fitted values: dense GEMMs at 2.0 times the calibrated rate times rows / (ro
 
 **What would change it.** ctxbench on a clean card with today's defaults at 8K and 32K for the MoE models (the clean runs above stop at 16K, except Qwen4-35B-A3B's 64K), and a 1024 against 2048 A/B of Qwen3.5-35B-A3B under super-batches; a refit on another GPU (the attention shares and the expert rate are RX 6800 measurements; the GEMM rate follows the calibration).
 
-## Route-ahead kept, expert pre-staging dropped
-**Decision (2026-12-21).** `route-ahead=on` is the default: in a super-batch, a layer's first MoE block records the layer's other sub-batches' token mixers between submitting its routing readback and waiting for it ([design](design.md#moe-expert-cache)). Pre-staging (worker threads copying layer L+1's uncached experts into staging buffers of their own while layer L runs, the GPU copy recorded when L+1's routing confirms them) was built, measured and removed. Promoting a prompt's last super-batch's scan inserts that its later sub-batches hit, as batch-major order does, was measured and dropped too.
+## Expert copies on a copy queue, with route-ahead
+**Decision (2026-12-21).** `copy-queue=on` and `route-ahead=on` are the defaults: a pipelined prefill layer's expert uploads run on a D3D12 copy queue next to the compute queue, and in a super-batch a layer's first MoE block records the layer's other sub-batches' token mixers between submitting its routing readback and waiting for it ([design](design.md#moe-expert-cache)). The planner counts route-ahead's copy of the FFN input (one batch of the embedding width) with the sub-batches' hidden states, one Qwen4-35B-A3B slot less on the golden machines. Pre-staging (worker threads copying layer L+1's uncached experts into staging buffers of their own while layer L runs) was built, measured and removed, and so was promoting the scan inserts a prompt's last super-batch hits again.
 
-**Why.** Neither moves the prefill much, because the CPU is not what bounds it any more: with super-batches, a per-kernel GPU profile of Qwen4-35B-A3B's prefill to 16K (`profile=all`, batches of 2048) counts 8.6 s of kernels in 12.6 s, and the expert copies (about 170 misses of 3 MiB per layer and super-batch) run on the same queue. Route-ahead costs nothing measurable and keeps the logits bit for bit (`SuperBatchTests`; `dllm dev parity` gave identical reports with it on and off on Qwen4-35B-A3B, Qwen3.5-35B-A3B and Qwen3-30B-A3B at c3072 in batches of 512 and c256 in batches of 64, the same as batch-major), so it stays on for when the copies leave the compute queue. Pre-staging competes with the decode-time page cache for host memory (the 35 GB file does not fit the 32 GB of RAM) and with the upload memcpy for memory bandwidth.
+**Why.** With super-batches the GPU, not the CPU, bounds Qwen4-35B-A3B's prefill: a profiled prefill to 16K (`profile=all`, batches of 2048) counted 8.6 s of kernels in 13.0 s, and the expert copies (about 170 misses of 3 MiB per layer and super-batch) ran in line with them on the one queue. Route-ahead alone could only reorder work on that queue, so it measured neutral; the copy queue alone takes the copies off it but leaves the compute queue idle while the CPU resolves a layer's routing; together the compute queue has the later sub-batches' attention to run while the copies run beside it: the same profile counts 8.8 s of kernels in 10.3 s (85%), and the CPU's wait for the routing fell from 7.6 to 4.0 s. In batch-major order the copy queue gained 2% ([history](history.md)) because the memcpy, not the GPU, bounded the prefill then. Both change only when work runs: `dllm dev parity` gave the same reports as batch-major without either (Qwen4-35B-A3B, Qwen3.5-35B-A3B and Qwen3-30B-A3B at c3072 in batches of 512 under super-batches of 4096, and at c256 in batches of 64 under 256; Qwen4-35B-A3B also batch-major with the copy queue), and `SuperBatchTests` compares the logits bit for bit with the copy queue in both orders and with route-ahead off.
 
-**Evidence** (RX 6800, ctxbench `--text docs --speculative off --decode 64` at Qwen4-35B-A3B's ctxbench context, batches of 1024 in super-batches of 4096; a warm-up run, then the arms alternated twice):
+**Evidence** (RX 6800, ctxbench `--text docs --speculative off --decode 64`, a warm-up run, then the arms alternated twice; master's defaults are the first arm):
 
-| Arm | Prefill to 16K | Prefill 16K → 64K |
-|---|---|---|
-| route-ahead off / on | 1146, 1083 / 1114, 1097 | 1075, 1075 / 1074, 1053 |
-| pre-staging off / 32 buffers | 1094, 1144 / 1139, 1137 | 1071, 1069 / 1088, 1064 |
-| pre-staging off / 64 / 128 buffers (one round, with the promotion below) | 968 / 948 / 669 | 973 / 694 / 787 |
+| Model (batch) | Arm | Prefill to 16K | Prefill 16K → 64K | Decode 16K / 64K |
+|---|---|---|---|---|
+| Qwen4-35B-A3B (1024) | master | 1145, 1146 | 1101, 1086 | 49.1, 48.4 / 41.9, 41.5 |
+| | copy queue | 1225, 1226 (+7%) | 1160, 1166 (+6%) | 48.8, 48.8 / 41.5, 41.8 |
+| | copy queue + route-ahead | 1446, 1449 (+26%) | 1354, 1370 (+25%) | 48.8, 48.6 / 41.8, 41.8 |
+| Qwen3.5-35B-A3B (2048) | master | 1160, 1140 | | 53.6, 52.9 |
+| | copy queue | 1127, 1177 | | 32.7, 50.7 |
+| | copy queue + route-ahead | 1329, 1329 (+16%) | | 49.5, 52.9 |
+| Qwen3-30B-A3B (2048) | master | 622, 591 | | 29.3, 11.1 |
+| | copy queue | 645, 641 | | 39.7, 38.1 |
+| | copy queue + route-ahead | 656, 654 (+8%) | | 38.5, 39.0 |
 
-The plan's gate for pre-staging was +15% over super-batches alone. With 32 buffers it gained 1-2%, within the spread; with 64 and 128 (192 and 384 MiB of staging) the runs fell to SSD reads. Promoting the last super-batch's re-hit inserts lowered the decode hit rate (2K: 0.83 against 0.84; 64K: 0.77-0.79 against 0.80-0.82) instead of raising it. The 1-3% lower decode at 64K after a super-batch prefill is mostly the 32 slots the hidden states take (3285 against 3317) and the memory governor's page timing, which moves the 64K hit rate between 0.80 and 0.84 from run to run of the same build.
+The decode outliers (32.7, 29.3, 11.1) are single runs in which the memory governor moved expert pages; the decode steps take neither path. Route-ahead alone (before the copy queue): 1146, 1083 / 1114, 1097 to 16K and 1075, 1075 / 1074, 1053 to 64K.
 
-**What would change it.** Expert copies on a copy queue that overlaps the GEMMs (rejected in batch-major order, where the memcpy was the bound: [history](history.md)); a machine whose RAM holds the model, where pre-staging would not cost the page cache.
+Pre-staging missed its gate (+15% over super-batches): with 32 staging buffers it gained 1-2% (1094, 1144 / 1139, 1137 to 16K), and with 64 and 128 (192 and 384 MiB) the page cache lost the room and the runs read the SSD (one round: 948 and 669 to 16K). Promoting the inserts a prompt's last super-batch hits again, as batch-major order keeps them, lowered the decode hit rate (2K: 0.83 against 0.84; 64K: 0.77-0.79 against 0.80-0.82). The 1-3% lower decode at 64K after a super-batch prefill is the 32 slots the hidden states take (3285 against 3317) and the memory governor's page timing, which moves the 64K hit rate between 0.80 and 0.84 from run to run of one build.
+
+**What would change it.** A GPU without a separate copy engine (the copy queue then shares the compute engine's time, as before); a machine whose RAM holds the model (pre-staging would not cost the page cache); faster kernels, which would hand the bound back to the CPU's resolve and memcpy.
 
 ## Frames in flight: 8
 **Decision (2026-12-21).** The adapter default of `gpu-frames` stays 8 command allocators in flight.

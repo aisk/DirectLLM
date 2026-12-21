@@ -57,6 +57,7 @@ internal sealed unsafe partial class GpuDevice
                     _queryReadback.Resource, (ulong)frame.QueryBase * 8);
             }
             _list.Close();
+            JoinCopies();
             _queue.ExecuteCommandList(_list);
             _queue.Signal(_fence, _lastSubmitted + 1).CheckError();
         }

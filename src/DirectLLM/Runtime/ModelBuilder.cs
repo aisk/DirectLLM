@@ -362,6 +362,7 @@ internal static partial class ModelBuilder
                 PrefillCacheSlots = placement.PrefillExpertSlots,
                 DecodeMissPolicy = po.DecodeMissPolicy,
                 PrefillMissPolicy = po.PrefillMissPolicy,
+                CopyQueue = po.ExpertCopyQueue,
                 PerLayerCache = po.ExpertPerLayer,
                 MaxPageBytes = placement.ExpertPageSlots > 0
                     ? Math.Min(new GpuMoeOptions().MaxPageBytes,

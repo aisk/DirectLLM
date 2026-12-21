@@ -70,6 +70,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { SuperBatchTokens = Auto(v) ? null : v == "off" ? 0 : Int(v, 1) } },
         new("route-ahead", "on / off", "on", "in a super-batch, a layer's first MoE block records the layer's other token mixers right after submitting its routing, so the GPU runs them while the CPU resolves and uploads the experts")
             { Apply = (t, v) => t with { RouteAhead = Bool(v) } },
+        new("copy-queue", "on / off", "on", "a prefill layer's expert uploads run on a D3D12 copy queue, concurrently with the compute queue's kernels, instead of in line with them")
+            { Apply = (t, v) => t with { ExpertCopyQueue = Bool(v) } },
         new("gpu-frames", "auto / N", "auto", $"GPU command allocators in flight (at least 2); auto: {GpuDevice.DefaultFramesInFlight}")
             { Apply = (t, v) => t with { GpuFrames = Auto(v) ? null : Int(v, 2) } },
         new("gpu-frame-spin-us", "auto / N", "auto", $"microseconds to spin on a frame fence before blocking; auto: {PerAdapter(AdapterDefaults.Fallback.FrameSpinMicroseconds)}")

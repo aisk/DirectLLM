@@ -14,6 +14,10 @@ internal sealed unsafe class ExpertUploader : IDisposable
     private readonly CpuThreadPool _pool;
     private readonly GpuBuffer[] _ring;
     private readonly GpuBuffer[] _batch;
+    private readonly int[] _batchRing;
+
+    // Per ring buffer: the copy-queue fence of its last copy (0: none).
+    private readonly ulong[] _ringCopyFence;
     private readonly int _uploadsPerSubmit;
     private int _next;
     private int _sinceSubmit;
@@ -31,6 +35,8 @@ internal sealed unsafe class ExpertUploader : IDisposable
         _uploadsPerSubmit = Math.Max(1, uploadsPerSubmit);
         _ring = new GpuBuffer[Math.Max(2, ringSize)];
         _batch = new GpuBuffer[Math.Min(4, _ring.Length / 2)];
+        _batchRing = new int[_batch.Length];
+        _ringCopyFence = new ulong[_ring.Length];
         _async = new GpuBuffer[AsyncSlots];
         _asyncCopy = new Task?[AsyncSlots];
         _asyncWhat = new (int, int, ulong)[AsyncSlots];
@@ -179,7 +185,7 @@ internal sealed unsafe class ExpertUploader : IDisposable
         return true;
     }
 
-    /// <summary>Experts <see cref="Upload(GpuBufferRange[], ExpertWeights[], int)"/> copies at most at once (half
+    /// <summary>Experts <see cref="Upload(GpuBufferRange[], ExpertWeights[], int, bool)"/> copies at most at once (half
     /// the ring, so the CPU fills one half while the GPU copies the other).</summary>
     public int MaxBatch => Math.Min(4, _ring.Length / 2);
 
@@ -197,8 +203,10 @@ internal sealed unsafe class ExpertUploader : IDisposable
     /// <summary>Records the copies of <paramref name="count"/> experts (at most <see cref="MaxBatch"/>), each into its
     /// destination: one parallel memcpy fills their staging buffers, so every worker has pieces to copy. When every
     /// destination is CPU-visible the memcpy writes them in place (after the work that uses them, submitting the open
-    /// list if it does) and nothing is recorded.</summary>
-    public void Upload(GpuBufferRange[] destinations, ExpertWeights[] weights, int count)
+    /// list if it does) and nothing is recorded. <paramref name="copyQueue"/>: the GPU copies go to the device's copy
+    /// queue (<see cref="GpuDevice.QueueCopy"/>), so they run while the compute queue computes; the caller orders
+    /// them after the readers of the destinations (<see cref="GpuDevice.CopyAfter"/>).</summary>
+    public void Upload(GpuBufferRange[] destinations, ExpertWeights[] weights, int count, bool copyQueue = false)
     {
         _b.Device.UploadCancellation.ThrowIfCancellationRequested();
         if (count < 1 || count > MaxBatch)
@@ -243,7 +251,8 @@ internal sealed unsafe class ExpertUploader : IDisposable
         }
         for (int i = 0; i < count && !direct; i++)
         {
-            GpuBuffer staging = _ring[_next];
+            int ring = _next;
+            GpuBuffer staging = _ring[ring];
             _next = (_next + 1) % _ring.Length;
             if (staging.Epoch == device.OpenEpoch)
             {
@@ -256,7 +265,14 @@ internal sealed unsafe class ExpertUploader : IDisposable
                 device.Wait(staging.LastUseFence);
                 CpuProfiler.Stop("moe.upload-wait", tw);
             }
+            if (!device.CopyComplete(_ringCopyFence[ring]))
+            {
+                long tw = CpuProfiler.Start();
+                device.WaitCopy(_ringCopyFence[ring]);
+                CpuProfiler.Stop("moe.upload-wait", tw);
+            }
             _batch[i] = staging;
+            _batchRing[i] = ring;
             ExpertWeights w = weights[i];
             dst[i] = (nint)staging.MappedPointer;
             src[i] = ((nint)w.Gate.Data, (nint)w.Up.Data, (nint)w.Down.Data, w.Gate.ByteSize, w.Up.ByteSize, w.Bytes);
@@ -300,6 +316,19 @@ internal sealed unsafe class ExpertUploader : IDisposable
         CpuProfiler.Stop("moe.upload-memcpy", tc);
         if (direct)
         {
+            return;
+        }
+        if (copyQueue)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                ulong bytes = (ulong)weights[i].Bytes;
+                _ringCopyFence[_batchRing[i]] = device.QueueCopy(destinations[i].Slice(0, bytes), _batch[i].Slice(0, bytes));
+            }
+            // Submitted at once: the copy queue then copies while the CPU fills the next staging buffers.
+            long ts = CpuProfiler.Start();
+            device.SubmitCopies();
+            CpuProfiler.Stop("moe.upload-submit", ts);
             return;
         }
         for (int i = 0; i < count; i++)

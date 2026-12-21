@@ -784,6 +784,10 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         }
         int cpu = 0;
         int queued = 0;
+        // The copy queue takes a pipelined layer's uploads. Every earlier reader of a slot this layer evicts ran
+        // before the routing the CPU waited for; only a pass restart below makes slots this layer's own GEMMs read
+        // evictable, and it submits them and orders the next copies after them.
+        bool copyQueue = passes && _m.Options.CopyQueue;
         if (_upE.Length == 0 && _m.Uploader is { } up)
         {
             _upDst = new GpuBufferRange[up.MaxBatch];
@@ -802,7 +806,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             }
             try
             {
-                _m.Uploader!.Upload(_upDst, _upW, queued);
+                _m.Uploader!.Upload(_upDst, _upW, queued, copyQueue);
             }
             catch
             {
@@ -839,6 +843,10 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
                 _pass++;
                 inPass = 0;
                 pending = 0;
+                if (copyQueue)
+                {
+                    _b.Device.CopyAfter(_b.Submit("moe experts"));
+                }
                 lru.BeginBatch();
                 slot = _m.AllocateSlot(Layer, e, scan);
             }
