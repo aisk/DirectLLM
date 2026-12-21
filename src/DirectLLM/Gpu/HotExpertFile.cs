@@ -9,7 +9,7 @@ internal readonly record struct HotExpert(int Layer, int Expert);
 
 /// <summary>The hot-expert list of one model (<c>hot-experts\&lt;identity&gt;.bin</c> in the cache folder): the experts the
 /// VRAM expert cache held, most recently used first, so the next load uploads them while the engine is idle
-/// (<see cref="GpuMoeShared.PreloadStep"/>). Little endian:
+/// (<see cref="HotExpertPreload.Step"/>). Little endian:
 /// <code>
 /// "DLHE" | u32 version | u32 layers | u32 experts | u32 count | 32 bytes identity (ASCII)
 /// count x (u16 layer, u16 expert)

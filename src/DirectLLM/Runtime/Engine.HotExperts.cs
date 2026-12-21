@@ -158,7 +158,7 @@ public sealed partial class Engine
         {
             return null;
         }
-        List<HotExpert> list = HotExpertFile.Merge(moe.HotExperts(), _hotList, moe.Cache!.Slots);
+        List<HotExpert> list = HotExpertFile.Merge(moe.Preload!.HotExperts(), _hotList, moe.Cache!.Slots);
         _hotDirty = false;
         if (list.Count == 0)
         {
@@ -186,8 +186,9 @@ public sealed partial class Engine
     {
         private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly long _start = Stopwatch.GetTimestamp();
-        private readonly int _before = moe.PreloadedExperts;
-        private readonly long _bytesBefore = moe.PreloadedBytes;
+        private readonly HotExpertPreload _preload = moe.Preload!;
+        private readonly int _before = moe.Preload!.Experts;
+        private readonly long _bytesBefore = moe.Preload!.Bytes;
         private int _next, _prefetched;
         private long? _firstStepRelease;
 
@@ -209,7 +210,7 @@ public sealed partial class Engine
             bool more;
             try
             {
-                more = moe.PreloadStep(list, ref _next);
+                more = _preload.Step(list, ref _next);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -238,7 +239,7 @@ public sealed partial class Engine
             {
                 if (count > 0)
                 {
-                    moe.PrefetchPreload(list, from, count);
+                    _preload.Prefetch(list, from, count);
                 }
                 await copies.ConfigureAwait(false);
             });
@@ -246,11 +247,11 @@ public sealed partial class Engine
 
         private BackgroundStep End(bool log)
         {
-            int count = moe.PreloadedExperts - _before;
+            int count = _preload.Experts - _before;
             if (log && count > 0)
             {
                 bool paused = _firstStepRelease is { } first && engine.Gate.LastRelease != first;
-                engine._log($"experts: preloaded {count} hot experts ({(moe.PreloadedBytes - _bytesBefore) >> 20} MiB) " +
+                engine._log($"experts: preloaded {count} hot experts ({(_preload.Bytes - _bytesBefore) >> 20} MiB) " +
                             $"in {Stopwatch.GetElapsedTime(_start).TotalSeconds:F1} s" +
                             (paused ? ", paused while the engine was busy" : ""));
             }

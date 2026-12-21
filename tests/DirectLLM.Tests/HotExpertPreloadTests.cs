@@ -7,7 +7,7 @@ using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
 
-/// <summary>The hot-expert preload on the GPU: <see cref="GpuMoeShared.PreloadStep"/> fills free slots in the list's
+/// <summary>The hot-expert preload on the GPU: <see cref="HotExpertPreload.Step"/> fills free slots in the list's
 /// order with the experts' bytes and never evicts, and an engine writes its list at unload and preloads it after the
 /// next load.</summary>
 [Collection("gpu")]
@@ -17,7 +17,7 @@ public class HotExpertPreloadTests(GpuFixture fixture, ITestOutputHelper output)
     private static void RunPreload(GpuMoeShared moe, IReadOnlyList<HotExpert> list)
     {
         int next = 0;
-        for (int steps = 0; moe.PreloadStep(list, ref next); steps++)
+        for (int steps = 0; moe.Preload!.Step(list, ref next); steps++)
         {
             Assert.True(steps < 10_000, "the preload does not end");
             moe.Uploader!.WhenCopied().Wait();
@@ -44,8 +44,8 @@ public class HotExpertPreloadTests(GpuFixture fixture, ITestOutputHelper output)
         list.Add(new HotExpert(0, 0)); // cached already: skipped
         RunPreload(moe, list);
 
-        Assert.Equal(slots - 1, moe.PreloadedExperts);
-        List<HotExpert> hot = moe.HotExperts();
+        Assert.Equal(slots - 1, moe.Preload!.Experts);
+        List<HotExpert> hot = moe.Preload!.HotExperts();
         Assert.Equal([new HotExpert(0, 0), .. list.Take(slots - 1)], hot);
         ExpertSlotLru lru = moe.Cache!.LruFor(0, out _, out _);
         Assert.Equal(0, lru.Evictions);
@@ -73,7 +73,7 @@ public class HotExpertPreloadTests(GpuFixture fixture, ITestOutputHelper output)
         }
         // Full: another preload adds nothing.
         RunPreload(moe, [new HotExpert(1, nExp - 1), new HotExpert(2, nExp - 2)]);
-        Assert.Equal(slots - 1, moe.PreloadedExperts);
+        Assert.Equal(slots - 1, moe.Preload!.Experts);
     }
 
     [SkippableFact]
