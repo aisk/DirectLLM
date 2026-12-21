@@ -56,6 +56,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
     [Trait("Category", "Model")]
     [Trait("Category", "Slow")]
     [Trait("Category", "Huge")]
+    [Trait(HugeModel.Trait, HugeModel.Qwen3)]
     [SkippableFact]
     public void ShrinkingAndGrowingTheCacheMidSessionMatchesTheCachelessRun()
     {
@@ -161,6 +162,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
     [Trait("Category", "Model")]
     [Trait("Category", "Slow")]
     [Trait("Category", "Huge")]
+    [Trait(HugeModel.Trait, HugeModel.Qwen3)]
     [SkippableFact]
     public void LoadBacksOffAfterOutOfVideoMemory()
     {

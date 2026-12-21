@@ -13,6 +13,7 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]
 [Trait("Category", "Huge")]
+[Trait(HugeModel.Trait, HugeModel.Qwen4)]
 public class Qwen4UncensoredGpuTests(GpuFixture fixture, ITestOutputHelper output)
 {
     private const string Neutral = "The capital of France is";

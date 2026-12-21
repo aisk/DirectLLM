@@ -36,6 +36,7 @@ public sealed class Qwen4BigGpuFixture() : SessionModelFixture(TestModels.Qwen4_
 [Trait("Category", "Slow")]
 [Trait("Category", "Model")]
 [Trait("Category", "Huge")]
+[Trait(HugeModel.Trait, HugeModel.Qwen35)]
 public class Qwen35BigCpuSessionTests(Qwen35BigCpuFixture fixture, ITestOutputHelper output)
     : SessionTests(fixture, output), IClassFixture<Qwen35BigCpuFixture>
 {
@@ -55,6 +56,7 @@ public class Qwen35BigCpuSessionTests(Qwen35BigCpuFixture fixture, ITestOutputHe
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]
 [Trait("Category", "Huge")]
+[Trait(HugeModel.Trait, HugeModel.Qwen35)]
 public class Qwen35BigGpuSessionTests(Qwen35BigGpuFixture fixture, ITestOutputHelper output)
     : SessionTests(fixture, output), IClassFixture<Qwen35BigGpuFixture>
 {
@@ -73,6 +75,7 @@ public class Qwen35BigGpuSessionTests(Qwen35BigGpuFixture fixture, ITestOutputHe
 [Trait("Category", "Slow")]
 [Trait("Category", "Model")]
 [Trait("Category", "Huge")]
+[Trait(HugeModel.Trait, HugeModel.Qwen4)]
 public class Qwen4BigCpuSessionTests(Qwen4BigCpuFixture fixture, ITestOutputHelper output)
     : SessionTests(fixture, output), IClassFixture<Qwen4BigCpuFixture>
 {
@@ -95,6 +98,7 @@ public class Qwen4BigCpuSessionTests(Qwen4BigCpuFixture fixture, ITestOutputHelp
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]
 [Trait("Category", "Huge")]
+[Trait(HugeModel.Trait, HugeModel.Qwen4)]
 public class Qwen4BigGpuSessionTests(Qwen4BigGpuFixture fixture, ITestOutputHelper output)
     : SessionTests(fixture, output), IClassFixture<Qwen4BigGpuFixture>
 {

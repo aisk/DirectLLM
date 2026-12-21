@@ -12,6 +12,7 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]
 [Trait("Category", "Huge")]
+[Trait(HugeModel.Trait, HugeModel.Qwen4)]
 public class Qwen4LoraTests(GpuFixture gpu, ITestOutputHelper output)
 {
     public static TheoryData<string, ComputeDevice> Cases => new()

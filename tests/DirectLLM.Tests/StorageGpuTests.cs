@@ -77,6 +77,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
     [Trait("Category", "Model")]
     [SkippableFact]
     [Trait("Category", "Huge")]
+    [Trait(HugeModel.Trait, HugeModel.Qwen3)]
     public unsafe void DeviceLossRecoveryRebuildsTheArena()
     {
         Slow.Require();

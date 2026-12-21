@@ -266,6 +266,7 @@ public class GpuMoeParityTests(GpuFixture gpu, ITestOutputHelper output)
 {
     [Trait("Category", "Slow")]
     [Trait("Category", "Huge")]
+    [Trait(HugeModel.Trait, HugeModel.Qwen3)]
     [SkippableTheory]
     [InlineData(null, 0, -1)]
     [InlineData(ExpertMode.Cache, 200, -1)]

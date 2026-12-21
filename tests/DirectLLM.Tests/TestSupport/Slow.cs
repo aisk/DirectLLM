@@ -15,3 +15,13 @@ public static class NetworkTests
 {
     public static void Require() => Skip.IfNot(TestEnvironment.NetworkTests, "set DLLM_NETWORK_TESTS=1");
 }
+
+/// <summary>The 30B/35B model a <c>Huge</c> test loads, as its <c>[Trait(HugeModel.Trait, ...)]</c>:
+/// <c>tools/run-slow-tests.ps1</c> runs the Huge tests in one chunk per model, so each chunk maps one big model.</summary>
+public static class HugeModel
+{
+    public const string Trait = "Model";
+    public const string Qwen3 = "Qwen3-30B-A3B";
+    public const string Qwen35 = "Qwen3.5-35B-A3B";
+    public const string Qwen4 = "Qwen4-35B-A3B";
+}

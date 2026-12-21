@@ -54,9 +54,10 @@ $Chunks = @(
     [pscustomobject]@{ Name = 'fast'; Target = $Solution; Filter = 'Category!=Slow' }
     [pscustomobject]@{ Name = 'slow'; Target = $EngineTests; Filter = 'Category=Slow&Category!=Huge&Category!=Warp' }
     [pscustomobject]@{ Name = 'warp'; Target = $EngineTests; Filter = 'Category=Warp' }
-    [pscustomobject]@{ Name = 'huge-qwen3'; Target = $EngineTests; Filter = 'Category=Huge&FullyQualifiedName!~Qwen35&FullyQualifiedName!~Qwen4' }
-    [pscustomobject]@{ Name = 'huge-qwen35'; Target = $EngineTests; Filter = 'Category=Huge&FullyQualifiedName~Qwen35' }
-    [pscustomobject]@{ Name = 'huge-qwen4'; Target = $EngineTests; Filter = 'Category=Huge&FullyQualifiedName~Qwen4' }
+    # The Huge tests by the Model trait they carry (TestSupport/Slow.cs, HugeModel; TestModelsTests checks every one has it).
+    [pscustomobject]@{ Name = 'huge-qwen3'; Target = $EngineTests; Filter = 'Category=Huge&Model=Qwen3-30B-A3B' }
+    [pscustomobject]@{ Name = 'huge-qwen35'; Target = $EngineTests; Filter = 'Category=Huge&Model=Qwen3.5-35B-A3B' }
+    [pscustomobject]@{ Name = 'huge-qwen4'; Target = $EngineTests; Filter = 'Category=Huge&Model=Qwen4-35B-A3B' }
 )
 
 if ($Filter) {

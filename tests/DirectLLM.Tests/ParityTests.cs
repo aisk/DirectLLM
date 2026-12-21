@@ -206,6 +206,7 @@ public class GpuParityTests(GpuFixture gpu, ITestOutputHelper output)
     /// Slow: set DLLM_SLOW_TESTS=1.</summary>
     [Trait("Category", "Slow")]
     [Trait("Category", "Huge")]
+    [Trait(HugeModel.Trait, HugeModel.Qwen35)]
     [SkippableFact]
     public void Qwen35_35B_A3B_PartialOffloadTeacherForcedLogits()
     {
