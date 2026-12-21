@@ -21,7 +21,7 @@ public class SuperBatchTests(ITestOutputHelper output)
         Context = 256,
         Device = ComputeDevice.Cpu,
         Log = _ => { },
-        Tuning = new TuningOptions { PrefillBatch = Batch },
+        Debug = new DebugOptions { PrefillBatch = Batch },
     });
 
     private static int[] Tokens(int count, int seed)
@@ -199,8 +199,8 @@ public class SuperBatchTests(ITestOutputHelper output)
     {
         ModelInventory inv = PlannerInputs.Moe30B();
         PlanOptions o = PlannerInputs.Ctx4K with { MaxBatch = 512 };
-        PlanOptions With(int? tokens) => o with { Tuning = o.Tuning with { SuperBatchTokens = tokens } };
-        ulong bytes = PlacementSolver.SuperBatchBytes(inv.Config, TuningOptions.AutoSuperBatchTokens, 512, true);
+        PlanOptions With(int? tokens) => o with { Debug = o.Debug with { SuperBatchTokens = tokens } };
+        ulong bytes = PlacementSolver.SuperBatchBytes(inv.Config, DebugOptions.AutoSuperBatchTokens, 512, true);
 
         HardwareInfo big = PlannerInputs.Machine(16);
         PlacementPlan off = PlacementSolver.Solve(inv, big, With(0));
@@ -209,7 +209,7 @@ public class SuperBatchTests(ITestOutputHelper output)
         Assert.Equal(ExpertMode.Cache, off.ExpertMode);
         Assert.Equal(inv.Config.LayerCount, off.GpuLayers);
         Assert.Equal(0, off.SuperBatchTokens);
-        Assert.Equal(TuningOptions.AutoSuperBatchTokens, auto.SuperBatchTokens);
+        Assert.Equal(DebugOptions.AutoSuperBatchTokens, auto.SuperBatchTokens);
         Assert.Equal(off.ScratchBytes + bytes, auto.ScratchBytes);
         Assert.InRange(off.ExpertSlots - auto.ExpertSlots, (int)(bytes / off.ExpertSlotBytes),
             (int)(bytes / off.ExpertSlotBytes) + 1);
@@ -229,7 +229,7 @@ public class SuperBatchTests(ITestOutputHelper output)
         Assert.Equal(ExpertMode.Resident, resident.ExpertMode);
         Assert.Equal(0, resident.SuperBatchTokens);
         PlacementPlan partial = PlacementSolver.Solve(inv, big,
-            o with { Tuning = o.Tuning with { GpuLayers = inv.Config.LayerCount - 1 } });
+            o with { Debug = o.Debug with { GpuLayers = inv.Config.LayerCount - 1 } });
         Assert.Equal(0, partial.SuperBatchTokens);
     }
 
@@ -278,7 +278,7 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
             Context = 512,
             Device = ComputeDevice.Gpu,
             Log = _ => { },
-            Tuning = new TuningOptions
+            Debug = new DebugOptions
             {
                 PrefillBatch = 32, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), SuperBatchTokens = superBatch, RouteAhead = routeAhead,
                 ExpertCopyQueue = copyQueue,
@@ -347,7 +347,7 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
             Device = ComputeDevice.Gpu,
             Log = _ => { },
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
-            Tuning = new TuningOptions
+            Debug = new DebugOptions
             {
                 PrefillBatch = 128, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), SuperBatchTokens = 512, RouteAhead = routeAhead,
                 ExpertMode = ExpertMode.Cache, ExpertPerLayer = false,
@@ -364,7 +364,7 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.True(expected.AsSpan().SequenceEqual(actual), d.ToString());
     }
 
-    /// <summary>auto takes <see cref="TuningOptions.AutoSuperBatchTokens"/> for a MoE model whose experts go through
+    /// <summary>auto takes <see cref="DebugOptions.AutoSuperBatchTokens"/> for a MoE model whose experts go through
     /// the VRAM cache, and nothing for a dense model or resident experts; off is the default.</summary>
     [SkippableTheory]
     [InlineData("qwen3moe", "cache", true)]
@@ -379,11 +379,11 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
             Context = 256,
             Device = ComputeDevice.Gpu,
             Log = _ => { },
-            Tuning = new TuningOptions { PrefillBatch = 64, ExpertMode = mode, SuperBatchTokens = superBatch },
+            Debug = new DebugOptions { PrefillBatch = 64, ExpertMode = mode, SuperBatchTokens = superBatch },
         };
         using (Engine auto = Engine.Load(SyntheticModels.All[model](), Options(null)))
         {
-            Assert.Equal(expected ? TuningOptions.AutoSuperBatchTokens : 0, auto.Model.SuperBatchTokens);
+            Assert.Equal(expected ? DebugOptions.AutoSuperBatchTokens : 0, auto.Model.SuperBatchTokens);
         }
         using Engine off = Engine.Load(SyntheticModels.All[model](), Options(0));
         Assert.Equal(0, off.Model.SuperBatchTokens);
@@ -428,7 +428,7 @@ public class SuperBatchModelTests(GpuFixture fixture, ITestOutputHelper output)
             Device = ComputeDevice.Gpu,
             Log = _ => { },
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
-            Tuning = new TuningOptions
+            Debug = new DebugOptions
             {
                 PrefillBatch = Batch, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), SuperBatchTokens = SuperBatch,
                 ExpertMode = cache ? ExpertMode.Cache : null, MaxExpertSlots = slots, ExpertPerLayer = cache ? false : null,

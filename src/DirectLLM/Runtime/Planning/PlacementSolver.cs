@@ -17,7 +17,7 @@ internal static partial class PlacementSolver
     public const ulong ExpertReserveBytes = 768UL << 20;
 
     /// <summary>Fewest cache slots worth using (below this the experts run on the CPU); a smaller explicit cap
-    /// (<see cref="TuningOptions.MaxExpertSlots"/>) is an error.</summary>
+    /// (<see cref="DebugOptions.MaxExpertSlots"/>) is an error.</summary>
     public static int MinSlots(ModelConfig c) => 2 * c.ExpertUsedCount;
 
     /// <summary>VRAM besides weights, KV and the declared scratch that a GPU build allocates or loses to rounding
@@ -150,8 +150,8 @@ internal static partial class PlacementSolver
         // --ram-limit: the host-read weights must fit under it as well as in the comfortable share of the free RAM.
         ulong limit = hw.RamLimit;
         ulong hostRead = hostExperts - Math.Min(hostExperts, vramCacheBytes) + otherHost;
-        if (!c.IsMoe || hostExperts == 0 || o.Tuning.ExpertSource == ExpertSource.Mmap ||
-            (o.Tuning.ExpertSource == ExpertSource.Auto && o.Tuning.ExpertArena <= 0 &&
+        if (!c.IsMoe || hostExperts == 0 || o.Debug.ExpertSource == ExpertSource.Mmap ||
+            (o.Debug.ExpertSource == ExpertSource.Auto && o.Debug.ExpertArena <= 0 &&
              (hw.RamAvailable == 0 || hostRead <= MmapComfortFraction * hw.RamAvailable) &&
              (limit == 0 || hostRead <= limit)))
         {
@@ -164,9 +164,9 @@ internal static partial class PlacementSolver
             return new HostTier(ExpertSource.Mmap, 0, 0, hostExperts, cache, null);
         }
         ulong slotBytes = (inv.MaxExpertBytes + 63) / 64 * 64;
-        long budget = o.Tuning.ExpertArena > 0 ? o.Tuning.ExpertArena
+        long budget = o.Debug.ExpertArena > 0 ? o.Debug.ExpertArena
             : hw.RamAvailable > otherHost + HostReserveBytes ? (long)(hw.RamAvailable - otherHost - HostReserveBytes) : 0;
-        if (limit > 0 && o.Tuning.ExpertArena <= 0)
+        if (limit > 0 && o.Debug.ExpertArena <= 0)
         {
             // The arena gets what the limit leaves after the other host-read weights.
             budget = Math.Min(budget, limit > otherHost ? (long)(limit - otherHost) : 0);
@@ -252,9 +252,9 @@ internal static partial class PlacementSolver
         {
             double ram = PlanHostTier(inv, hw, o, count, headOnGpu, experts.Mode, experts.VramBytes).RamExpertBytes;
             DecodeEstimate full = Estimate(inv, hw.Cost, count, headOnGpu, experts.Mode, experts.Slots,
-                o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys);
             DecodeEstimate smaller = Estimate(inv, hw.Cost, count, headOnGpu, with.Mode, with.Slots,
-                o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys);
             if (with.Slots < MinSlots(c) || smaller.TokensPerSecond < (1 - MtpCacheTolerance) * full.TokensPerSecond)
             {
                 return (0, $"its {bytes >> 20} MiB would cost the expert cache {experts.Slots - with.Slots} slots, " +
@@ -335,10 +335,10 @@ internal static partial class PlacementSolver
             gpuExperts += (ulong)c.ExpertCount;
             gpuSupported &= inv.ExpertGpuSupported[i];
         }
-        if (c.IsMoe && count > 0 && !gpuSupported && o.Tuning.ExpertMode is ExpertMode.Resident or ExpertMode.Cache)
+        if (c.IsMoe && count > 0 && !gpuSupported && o.Debug.ExpertMode is ExpertMode.Resident or ExpertMode.Cache)
         {
             throw new NotSupportedException(
-                $"experts={o.Tuning.ExpertMode.ToString()!.ToLowerInvariant()}: the GPU expert kernels do not cover this " +
+                $"experts={o.Debug.ExpertMode.ToString()!.ToLowerInvariant()}: the GPU expert kernels do not cover this " +
                 "model's expert weight types (they cover Q8_0, Q4_0, Q4_K, Q5_K and Q6_K); use experts=cpu or auto");
         }
         if (c.IsMoe && count > 0 && gpuSupported)
@@ -353,21 +353,21 @@ internal static partial class PlacementSolver
             ulong maxCache = (ulong)ExpertPages.MaxPages * ((new GpuMoeOptions().MaxPageBytes / slotBytes) * slotBytes);
             // super-batch=auto with every layer on the GPU: the sub-batches' hidden states come out of the slots,
             // when they take a small share of them.
-            ulong superBatch = count == c.LayerCount && o.Tuning.SuperBatchTokens is null
-                ? SuperBatchBytes(c, TuningOptions.AutoSuperBatchTokens, Math.Max(1, o.MaxBatch), o.Tuning.RouteAhead)
+            ulong superBatch = count == c.LayerCount && o.Debug.SuperBatchTokens is null
+                ? SuperBatchBytes(c, DebugOptions.AutoSuperBatchTokens, Math.Max(1, o.MaxBatch), o.Debug.RouteAhead)
                 : 0;
             if (superBatch > Math.Min(free, maxCache) * AutoSuperBatchCacheShare)
             {
                 superBatch = 0;
             }
             long fitSlots = (long)((Math.Min(free, maxCache) - superBatch) / slotBytes);
-            if (o.Tuning.MaxExpertSlots > 0)
+            if (o.Debug.MaxExpertSlots > 0)
             {
-                fitSlots = Math.Min(fitSlots, o.Tuning.MaxExpertSlots);
+                fitSlots = Math.Min(fitSlots, o.Debug.MaxExpertSlots);
             }
             fitSlots = Math.Min(fitSlots, (long)gpuExperts);
             fit = (int)Math.Max(0, fitSlots);
-            ExpertMode? forced = o.Tuning.ExpertMode;
+            ExpertMode? forced = o.Debug.ExpertMode;
             if (forced is ExpertMode.Resident && resident > free)
             {
                 throw new OutOfVideoMemoryException(
@@ -377,7 +377,7 @@ internal static partial class PlacementSolver
             {
                 throw new OutOfVideoMemoryException($"{free >> 20} MiB leave room for only {fitSlots} expert slots");
             }
-            if (forced is ExpertMode.Resident || (forced is null && resident <= free && o.Tuning.MaxExpertSlots == 0))
+            if (forced is ExpertMode.Resident || (forced is null && resident <= free && o.Debug.MaxExpertSlots == 0))
             {
                 mode = ExpertMode.Resident;
                 expertVram = resident;

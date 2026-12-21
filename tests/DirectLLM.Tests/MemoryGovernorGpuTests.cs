@@ -68,7 +68,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         var options = new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = log.Add };
         float[][] reference;
         int[] tokens;
-        using (Engine cpu = BigEngines.Load(path, options with { Tuning = options.Tuning with { ExpertMode = ExpertMode.Cpu } }))
+        using (Engine cpu = BigEngines.Load(path, options with { Debug = options.Debug with { ExpertMode = ExpertMode.Cpu } }))
         {
             tokens = cpu.Tokenizer.Encode(
                 "The history of memory management in operating systems begins with fixed partitions, moves through " +
@@ -82,7 +82,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         }
         using Engine cached = BigEngines.Load(path, options with
         {
-            Tuning = options.Tuning with { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
+            Debug = options.Debug with { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
         });
         MemoryGovernor governor = cached.Model.Memory!;
         // With the card held by another process's model, the plan also keeps experts in a host arena (a second
@@ -176,7 +176,7 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
             Context = 256,
             Device = ComputeDevice.Gpu,
             Log = log.Add,
-            Tuning = new TuningOptions { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
+            Debug = new DebugOptions { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 1100 },
         });
         foreach (string l in log.Where(l => l.Contains("retrying")))
         {

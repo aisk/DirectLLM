@@ -4,14 +4,14 @@ using DirectLLM.Storage;
 
 namespace DirectLLM.Tests;
 
-/// <summary>The debug key table (<see cref="DebugKeys"/>): every key sets its <see cref="TuningOptions"/> member,
+/// <summary>The debug key table (<see cref="DebugKeys"/>): every key sets its <see cref="DebugOptions"/> member,
 /// later assignments win, and bad keys or values fail with a message that names the key.</summary>
 public class DebugKeysTests
 {
     [Fact]
     public void EveryKeyParses()
     {
-        TuningOptions t = DebugKeys.Apply([
+        DebugOptions t = DebugKeys.Apply([
             "gpu-layers=12", "hog-vram=8G", "experts=cache", "expert-slots=900", "decode-miss=upload",
             "prefill-miss=cpu", "expert-source=arena", "expert-arena=512M", "expert-lru=global",
             "ssd-prefetch=off", "cpu-warm=off", "dml-attention-min-keys=64", "prefill-stream=off",
@@ -49,18 +49,18 @@ public class DebugKeysTests
     [Fact]
     public void DefaultsLeaveEveryDecisionToThePlanner()
     {
-        Assert.Equal(new TuningOptions(), DebugKeys.Apply([]));
-        TuningOptions t = DebugKeys.Apply(["gpu-layers=auto", "experts=auto", "prefill-batch=auto", "expert-arena=auto",
+        Assert.Equal(new DebugOptions(), DebugKeys.Apply([]));
+        DebugOptions t = DebugKeys.Apply(["gpu-layers=auto", "experts=auto", "prefill-batch=auto", "expert-arena=auto",
             "gpu-compute-units=auto", "expert-lru=auto"]);
-        Assert.Equal(new TuningOptions(), t);
+        Assert.Equal(new DebugOptions(), t);
         Assert.Equal(0, DebugKeys.Apply(["super-batch=off"]).SuperBatchTokens);
-        Assert.Equal(new TuningOptions(), DebugKeys.Apply(["super-batch=auto"]));
+        Assert.Equal(new DebugOptions(), DebugKeys.Apply(["super-batch=auto"]));
     }
 
     [Fact]
     public void LaterAssignmentsWinAndFlagsMeanOn()
     {
-        TuningOptions t = DebugKeys.Apply(["gpu-layers=3", "GPU-LAYERS = 5", "profile", "kmt=off", "kmt"]);
+        DebugOptions t = DebugKeys.Apply(["gpu-layers=3", "GPU-LAYERS = 5", "profile", "kmt=off", "kmt"]);
         Assert.Equal(5, t.GpuLayers);
         Assert.Equal(ProfileMode.All, t.Profile);
         Assert.True(t.Kmt);
@@ -78,7 +78,7 @@ public class DebugKeysTests
     [InlineData("trace=maybe", "trace")]
     public void BadAssignmentsNameTheKey(string assignment, string message)
     {
-        var e = Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new TuningOptions(), assignment));
+        var e = Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new DebugOptions(), assignment));
         Assert.Contains(message, e.Message);
     }
 

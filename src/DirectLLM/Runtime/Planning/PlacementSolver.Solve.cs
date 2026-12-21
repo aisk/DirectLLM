@@ -39,9 +39,9 @@ internal static partial class PlacementSolver
         /// plan with every layer on the GPU runs super-batches. Auto takes them from the expert cache
         /// (<see cref="ExpertChoice.SuperBatchBytes"/>). Route-ahead's input counts unless the experts are asked to be
         /// resident (the expert mode is chosen later).</summary>
-        public ulong SuperBatch { get; } = o.Tuning.SuperBatchTokens is int t and > 0
+        public ulong SuperBatch { get; } = o.Debug.SuperBatchTokens is int t and > 0
             ? SuperBatchBytes(inv.Config, t, Math.Max(1, o.MaxBatch),
-                o.Tuning.RouteAhead && o.Tuning.ExpertMode != ExpertMode.Resident)
+                o.Debug.RouteAhead && o.Debug.ExpertMode != ExpertMode.Resident)
             : 0;
         /// <summary>The scratch of <paramref name="n"/> GPU layers: <see cref="Scratch"/>, with every layer on the GPU
         /// also <see cref="SuperBatch"/>.</summary>
@@ -134,7 +134,7 @@ internal static partial class PlacementSolver
     /// the layers themselves are the better use of the budget.</summary>
     private static void ReserveStream(PlanDraft d)
     {
-        d.StreamMode = d.O.Tuning.PrefillStream;
+        d.StreamMode = d.O.Debug.PrefillStream;
         d.UmaSkip = d.StreamMode == PrefillStreamMode.Auto && d.Hw.Uma;
         d.StreamBytes = d.StreamMode != PrefillStreamMode.Off && !d.UmaSkip && !d.C.IsMoe
             ? StreamReserve(d.Inv, d.O.ContextSize, 0)
@@ -147,16 +147,16 @@ internal static partial class PlacementSolver
     private static void FitLayers(PlanDraft d)
     {
         PlanOptions o = d.O;
-        if (o.Tuning.GpuLayers is < 0)
+        if (o.Debug.GpuLayers is < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(o), o.Tuning.GpuLayers, "GPU layers must be at least 0 (null: as many as fit)");
+            throw new ArgumentOutOfRangeException(nameof(o), o.Debug.GpuLayers, "GPU layers must be at least 0 (null: as many as fit)");
         }
-        d.Count = !d.Hw.GpuAvailable ? 0 : o.Tuning.GpuLayers is int forced ? Math.Min(forced, d.Layers) : d.Layers;
+        d.Count = !d.Hw.GpuAvailable ? 0 : o.Debug.GpuLayers is int forced ? Math.Min(forced, d.Layers) : d.Layers;
         if (d.Count == 0 || d.Need(d.Count, d.HeadWith(d.Count)) <= d.Available)
         {
             return;
         }
-        if (o.Tuning.GpuLayers is null)
+        if (o.Debug.GpuLayers is null)
         {
             d.Count = d.Fit();
             TradeStreamForLayers(d);
@@ -241,7 +241,7 @@ internal static partial class PlacementSolver
             d.StreamNote = "UMA adapter: the CPU layers prefill on the CPU (the stream would copy weights from system " +
                            "memory to system memory; prefill-stream=on forces it)";
         }
-        d.StreamCost = d.StreamBytes > 0 ? StreamCost(d.Inv, d.Hw.Cost, d.O.Tuning, count) : null;
+        d.StreamCost = d.StreamBytes > 0 ? StreamCost(d.Inv, d.Hw.Cost, d.O.Debug, count) : null;
         d.StreamHost = d.StreamBytes > 0 ? StreamHostBytes(d.Inv, count, d.MaxBatch) : 0;
         d.HeadOnGpu = d.HeadWith(count);
         d.Weights = d.WeightsOf(count, d.HeadOnGpu);
@@ -254,10 +254,10 @@ internal static partial class PlacementSolver
     {
         ModelConfig c = d.C;
         PlanOptions o = d.O;
-        if (c.IsMoe && o.Tuning.MaxExpertSlots > 0 && o.Tuning.MaxExpertSlots < MinSlots(c) && o.Tuning.ExpertMode != ExpertMode.Cpu)
+        if (c.IsMoe && o.Debug.MaxExpertSlots > 0 && o.Debug.MaxExpertSlots < MinSlots(c) && o.Debug.ExpertMode != ExpertMode.Cpu)
         {
-            throw new ArgumentOutOfRangeException(nameof(o), o.Tuning.MaxExpertSlots,
-                $"expert-slots={o.Tuning.MaxExpertSlots} is below the smallest useful expert cache ({MinSlots(c)} slots, two " +
+            throw new ArgumentOutOfRangeException(nameof(o), o.Debug.MaxExpertSlots,
+                $"expert-slots={o.Debug.MaxExpertSlots} is below the smallest useful expert cache ({MinSlots(c)} slots, two " +
                 $"tokens' worth of top-{c.ExpertUsedCount} experts); use 0 (as many as fit), at least {MinSlots(c)}, " +
                 "or experts=cpu to compute the experts on the CPU");
         }
@@ -325,9 +325,9 @@ internal static partial class PlacementSolver
                 double ram = PlanHostTier(d.Inv, hw, o, d.Count, d.HeadOnGpu, experts.Mode,
                     experts.VramBytes).RamExpertBytes;
                 cacheBase ??= Estimate(d.Inv, hw.Cost, d.Count, d.HeadOnGpu, experts.Mode, experts.Slots,
-                    o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                    o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys);
                 DecodeEstimate smaller = Estimate(d.Inv, hw.Cost, d.Count, d.HeadOnGpu, with.Mode, with.Slots,
-                    o.Tuning.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                    o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys);
                 if (with.Slots < MinSlots(c) ||
                     smaller.TokensPerSecond < (1 - DmlCacheTolerance) * cacheBase.Value.TokensPerSecond)
                 {
@@ -368,14 +368,14 @@ internal static partial class PlacementSolver
         d.Tier = PlanHostTier(inv, d.HostHw(d.Used + d.ExpertVram), o, count, headOnGpu, d.Mode,
             d.Mode == ExpertMode.Cache ? d.ExpertVram : 0);
         CostModel cost = hw.Cost;
-        d.Est = Estimate(inv, cost, count, headOnGpu, d.Mode, d.Slots, o.Tuning.DecodeMissPolicy, null,
+        d.Est = Estimate(inv, cost, count, headOnGpu, d.Mode, d.Slots, o.Debug.DecodeMissPolicy, null,
             d.Tier.RamExpertBytes, o.DecodeKeys);
-        if (PlansAsUma(hw) && d.Mode == ExpertMode.Resident && o.Tuning.ExpertMode is null)
+        if (PlansAsUma(hw) && d.Mode == ExpertMode.Resident && o.Debug.ExpertMode is null)
         {
             // UMA: resident experts and CPU experts read the same RAM, through the GPU or the CPU cores; the cost
             // model's bandwidths decide, and CPU experts leave their bytes to the page cache or the arena.
             HostTier cpuHost = PlanHostTier(inv, d.HostHw(d.Used), o, count, headOnGpu, ExpertMode.Cpu);
-            DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy,
+            DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.Debug.DecodeMissPolicy,
                 null, cpuHost.RamExpertBytes, o.DecodeKeys);
             if (cpuExperts.Seconds < d.Est.Seconds)
             {
@@ -386,10 +386,10 @@ internal static partial class PlacementSolver
                 d.Est = cpuExperts;
             }
         }
-        else if (d.Mode == ExpertMode.Cache && o.Tuning.ExpertMode is null)
+        else if (d.Mode == ExpertMode.Cache && o.Debug.ExpertMode is null)
         {
             HostTier cpuHost = PlanHostTier(inv, d.HostHw(d.Used), o, count, headOnGpu, ExpertMode.Cpu);
-            DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy,
+            DecodeEstimate cpuExperts = Estimate(inv, cost, count, headOnGpu, ExpertMode.Cpu, 0, o.Debug.DecodeMissPolicy,
                 null, cpuHost.RamExpertBytes, o.DecodeKeys);
             if (cpuExperts.Seconds < d.Est.Seconds)
             {
@@ -397,14 +397,14 @@ internal static partial class PlacementSolver
                 // Decode computes every expert on the CPU. Prefill keeps the slots (Upload policy): uploading a
                 // batch's experts and running the grouped GEMM beats the CPU by 4x even when every expert misses.
                 d.Mode = ExpertMode.Cpu;
-                d.PrefillSlots = o.Tuning.PrefillMissPolicy == ExpertMissPolicy.Upload ? d.Slots : 0;
+                d.PrefillSlots = o.Debug.PrefillMissPolicy == ExpertMissPolicy.Upload ? d.Slots : 0;
                 d.Slots = 0;
                 d.ExpertVram = (ulong)d.PrefillSlots * d.SlotBytes;
                 d.Est = cpuExperts;
             }
         }
-        else if (d.Mode == ExpertMode.Cpu && o.Tuning.ExpertMode is ExpertMode.Cpu && count > 0 &&
-                 o.Tuning.PrefillMissPolicy == ExpertMissPolicy.Upload && experts.FitSlots >= MinSlots(d.C))
+        else if (d.Mode == ExpertMode.Cpu && o.Debug.ExpertMode is ExpertMode.Cpu && count > 0 &&
+                 o.Debug.PrefillMissPolicy == ExpertMissPolicy.Upload && experts.FitSlots >= MinSlots(d.C))
         {
             // experts=cpu: decode computes the experts on the CPU as asked, and prefill gets the VRAM that is
             // left as slots like the automatic Cpu choice above (prefill-miss=cpu keeps prefill on the CPU too).
@@ -427,9 +427,9 @@ internal static partial class PlacementSolver
             return;
         }
         long max = (long)d.Count * d.C.ExpertCount;
-        if (d.O.Tuning.MaxExpertSlots > 0)
+        if (d.O.Debug.MaxExpertSlots > 0)
         {
-            max = Math.Min(max, d.O.Tuning.MaxExpertSlots);
+            max = Math.Min(max, d.O.Debug.MaxExpertSlots);
         }
         ulong maxCache = (ulong)ExpertPages.MaxPages * ((new GpuMoeOptions().MaxPageBytes / d.SlotBytes) * d.SlotBytes);
         max = Math.Min(max, (long)(maxCache / d.SlotBytes));
@@ -501,13 +501,13 @@ internal static partial class PlacementSolver
             ? d.Experts.SuperBatchBytes
             : 0;
         int superBatch = count < layers ? 0
-            : o.Tuning.SuperBatchTokens is int forced ? SuperBatchRound(forced, d.MaxBatch)
-            : autoSuperBatch > 0 ? SuperBatchRound(TuningOptions.AutoSuperBatchTokens, d.MaxBatch)
+            : o.Debug.SuperBatchTokens is int forced ? SuperBatchRound(forced, d.MaxBatch)
+            : autoSuperBatch > 0 ? SuperBatchRound(DebugOptions.AutoSuperBatchTokens, d.MaxBatch)
             : 0;
 
         // CPU only: every expert on the host, with the RAM the same source would have.
         HostTier cpuTier = PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
-        DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null,
+        DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Debug.DecodeMissPolicy, null,
             cpuTier.RamExpertBytes, o.DecodeKeys);
         // The KV the plan reserves: of the start when it lends the rest to the expert cache, else of the full context.
         bool lends = d.KvLent > 0;
@@ -556,7 +556,7 @@ internal static partial class PlacementSolver
         {
             int s = SlotsAt(keys);
             return Estimate(inv, cost, count, headOnGpu, mode == ExpertMode.Cache && s == 0 ? ExpertMode.Cpu : mode, s,
-                o.Tuning.DecodeMissPolicy, null, tier.RamExpertBytes, keys, hit);
+                o.Debug.DecodeMissPolicy, null, tier.RamExpertBytes, keys, hit);
         }
         if (lends)
         {
@@ -567,7 +567,7 @@ internal static partial class PlacementSolver
         double At(int keys) => AtHit(keys, null);
         double AtHit(int keys, double? hit) => count > 0
             ? EstimateAt(keys, hit).TokensPerSecond
-            : Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Tuning.DecodeMissPolicy, null, cpuTier.RamExpertBytes,
+            : Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Debug.DecodeMissPolicy, null, cpuTier.RamExpertBytes,
                 keys).TokensPerSecond;
 
         ulong ramBytes = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes);

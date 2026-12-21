@@ -101,7 +101,7 @@ public class EngineErrorTests(GpuFixture gpu)
         {
             Device = ComputeDevice.Gpu,
             VramLimit = 1 << 20,
-            Tuning = new TuningOptions { GpuLayers = 2 },
+            Debug = new DebugOptions { GpuLayers = 2 },
         }));
         Assert.Equal(MemoryKind.Video, e.Memory);
         Assert.IsType<Gpu.OutOfVideoMemoryException>(e.InnerException);

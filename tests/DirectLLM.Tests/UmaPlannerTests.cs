@@ -59,7 +59,7 @@ public class UmaPlannerTests
         Assert.True(fallback.GpuLayers > 0);
         Assert.Contains(fallback.Notes, n => n.Contains("UMA adapter") && n.Contains("video memory budget"));
         // Forced GPU layers plan there instead of finding no room.
-        PlacementPlan forced = PlacementSolver.Solve(inv, busy, Ctx4K with { Tuning = Ctx4K.Tuning with { GpuLayers = 4 } });
+        PlacementPlan forced = PlacementSolver.Solve(inv, busy, Ctx4K with { Debug = Ctx4K.Debug with { GpuLayers = 4 } });
         Assert.Equal(4, forced.GpuLayers);
     }
 
@@ -83,7 +83,7 @@ public class UmaPlannerTests
     {
         // 48 layers x 128 experts x 3 MiB = 18 GiB of experts.
         ModelInventory inv = Moe30B();
-        PlanOptions Forced(ExpertMode mode) => Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = mode } };
+        PlanOptions Forced(ExpertMode mode) => Ctx4K with { Debug = Ctx4K.Debug with { ExpertMode = mode } };
 
         // UMA with a large pool and a GPU that reads faster than the CPU: resident.
         CostModel igpu = Measured with { VramBandwidth = 90e9, CpuBandwidth = 60e9 };
@@ -118,20 +118,20 @@ public class UmaPlannerTests
         ModelInventory inv = Moe30B();
         CostModel igpu = Measured with { VramBandwidth = 90e9, CpuBandwidth = 60e9 };
         PlacementPlan cache = PlacementSolver.Solve(inv, Uma(48, 20, igpu),
-            Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Cache } });
+            Ctx4K with { Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Cache } });
         Assert.Equal(ExpertMode.Cache, cache.ExpertMode);
         Assert.True(cache.ExpertSlots >= PlacementSolver.MinSlots(inv.Config));
         Assert.True(cache.TotalBytes <= cache.AvailableBytes);
 
         // experts=cpu: decode on the CPU as asked; prefill gets the pool's room as slots, as on a discrete card.
         PlacementPlan cpu = PlacementSolver.Solve(inv, Uma(48, 20, igpu),
-            Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Cpu } });
+            Ctx4K with { Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Cpu } });
         Assert.Equal(ExpertMode.Cpu, cpu.ExpertMode);
         Assert.True(cpu.PrefillExpertSlots >= PlacementSolver.MinSlots(inv.Config));
         Assert.True(cpu.TotalBytes <= cpu.AvailableBytes);
 
         Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv, Uma(48, 20, igpu),
-            Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Resident } }));
+            Ctx4K with { Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Resident } }));
     }
 
     [Fact]

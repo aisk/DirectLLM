@@ -69,7 +69,7 @@ public class RebuildDuringGenerationTests(GpuFixture gpu, ITestOutputHelper outp
         Log = _ => { },
         // The draft head where the model has one (Qwen3.5, Qwen4), so the reply speculates across the rebuild.
         Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 },
-        Tuning = new TuningOptions { PrefillBatch = 64 },
+        Debug = new DebugOptions { PrefillBatch = 64 },
     });
 
     private static void Rebuild(Engine engine, ulong vramCap)

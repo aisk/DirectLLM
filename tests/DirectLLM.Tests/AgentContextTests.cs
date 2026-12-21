@@ -9,7 +9,7 @@ namespace DirectLLM.Tests;
 /// variants), the speed floors and the agent fit; and the prefill estimate the turn is built on.</summary>
 public class AgentContextTests
 {
-    private static readonly PlanOptions Opts = new() { MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+    private static readonly PlanOptions Opts = new() { MaxBatch = 256, Debug = new DebugOptions { PrefillStream = PrefillStreamMode.Off } };
 
     [Fact]
     public void ParsesAndPrintsTheAgentGoal()
@@ -179,7 +179,7 @@ public class AgentContextTests
         double early = p.EstimatedPrefillTokensPerSecond(2000, 0), late = p.EstimatedPrefillTokensPerSecond(2000, 30000);
         Assert.True(early > late && late > 0, $"{early} at 0, {late} at 30000");
         Assert.True(p.ColdTurnSeconds > 0 && p.SteadyTurnSeconds > 0);
-        PlacementPlan half = Plan(inv, M(24), Opts with { ContextSize = 32768, Tuning = Opts.Tuning with { GpuLayers = 18 } });
+        PlacementPlan half = Plan(inv, M(24), Opts with { ContextSize = 32768, Debug = Opts.Debug with { GpuLayers = 18 } });
         Assert.True(half.EstimatedPrefillTokensPerSecond(2000, 0) < early);
         // About Qwen3-8B on the RX 6800 at 2K: 13.9 GFLOP a token at 8.9 TFLOP/s, 600-700 tok/s.
         Assert.InRange(early, 300, 1500);

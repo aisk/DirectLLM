@@ -48,7 +48,7 @@ internal static partial class PlacementSolver
     /// <summary>The per-batch cost model of the prefill stream for the CPU layers from
     /// <paramref name="firstCpuLayer"/> on: the calibrated upload, GPU GEMM and CPU prefill rates (the defaults
     /// and a 2x margin when not measured), the layers' mean weight bytes and the model's FLOPs per token.</summary>
-    public static StreamCostModel StreamCost(ModelInventory inv, CostModel m, TuningOptions po, int firstCpuLayer)
+    public static StreamCostModel StreamCost(ModelInventory inv, CostModel m, DebugOptions po, int firstCpuLayer)
     {
         ModelConfig c = inv.Config;
         double bytes = 0;
@@ -113,13 +113,13 @@ internal static partial class PlacementSolver
     {
         ModelConfig c = inv.Config;
         int maxBatch = Math.Max(1, o.MaxBatch);
-        StreamCostModel m = StreamCost(inv, hw.Cost, o.Tuning, withStream);
+        StreamCostModel m = StreamCost(inv, hw.Cost, o.Debug, withStream);
         double gain = PrefillSeconds(m, without, c.LayerCount, false, TypicalPromptTokens, maxBatch) -
                       PrefillSeconds(m, withStream, c.LayerCount, true, TypicalPromptTokens, maxBatch);
         double decodeWith = Estimate(inv, hw.Cost, withStream, headWith(withStream), ExpertMode.Cpu, 0,
-            o.Tuning.DecodeMissPolicy, keys: o.DecodeKeys).Seconds;
+            o.Debug.DecodeMissPolicy, keys: o.DecodeKeys).Seconds;
         double decodeWithout = Estimate(inv, hw.Cost, without, headWith(without), ExpertMode.Cpu, 0,
-            o.Tuning.DecodeMissPolicy, keys: o.DecodeKeys).Seconds;
+            o.Debug.DecodeMissPolicy, keys: o.DecodeKeys).Seconds;
         double loss = TypicalGenerationTokens * (decodeWith - decodeWithout);
         return (gain > loss, gain, loss);
     }

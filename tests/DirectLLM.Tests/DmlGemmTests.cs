@@ -134,14 +134,14 @@ public class DmlGemmTests
         Assert.Null(DmlGemmSelector.Q4.Gate(Rx6800 with { DirectMLFeatureLevel = "10.0" }, DmlGemmSelector.Dml));
     }
 
-    private static KernelTuning Resolve(TuningOptions tuning, DeviceCaps? caps = null) =>
-        KernelTuning.Resolve(caps ?? Rx6800, Rx6800.AdapterName, "1002:73bf", tuning, null, s => "stamp",
+    private static KernelTuning Resolve(DebugOptions debug, DeviceCaps? caps = null) =>
+        KernelTuning.Resolve(caps ?? Rx6800, Rx6800.AdapterName, "1002:73bf", debug, null, s => "stamp",
             DmlGemmSelector.All);
 
     [Fact]
     public void WithoutAMeasurementEveryGemmStaysOwnAndQ4_0IsWidened()
     {
-        KernelTuning t = Resolve(new TuningOptions());
+        KernelTuning t = Resolve(new DebugOptions());
         Assert.Equal(DmlGemmPath.Own, t.Paths.DenseGemm);
         Assert.Equal(DmlGemmPath.Own, t.Paths.Q4Gemm);
         Assert.False(t.Paths.Q4Planar);
@@ -155,7 +155,7 @@ public class DmlGemmTests
     [Fact]
     public void AForcedCandidateSetsThePath()
     {
-        KernelTuning t = Resolve(new TuningOptions
+        KernelTuning t = Resolve(new DebugOptions
         {
             Kernels = [new KernelForce(DmlGemmSelector.Q4Id, DmlGemmSelector.Dml),
                 new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.DmlNoMeta)],
@@ -165,7 +165,7 @@ public class DmlGemmTests
         Assert.True(t.Paths.Q4Planar);
         Assert.True(t.Paths.UsesDmlGemm);
         // Forcing DirectML on a device without it names what is missing.
-        var e = Assert.Throws<ArgumentException>(() => Resolve(new TuningOptions
+        var e = Assert.Throws<ArgumentException>(() => Resolve(new DebugOptions
         {
             Kernels = [new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Dml)],
         }, Rx6800 with { DirectMLFeatureLevel = null }));
@@ -179,12 +179,12 @@ public class DmlGemmTests
         ModelConfig config = PlannerInputs.Dense8B().Config;
         var off = new ModelBuilder.Options
         {
-            Tuning = new TuningOptions { Kernels = [new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own)] },
+            Debug = new DebugOptions { Kernels = [new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own)] },
         };
         Assert.False(off.DeviceOptions(config).EnableDirectML);
         var forced = off with
         {
-            Tuning = off.Tuning with { Kernels = [.. off.Tuning.Kernels, new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Dml)] },
+            Debug = off.Debug with { Kernels = [.. off.Debug.Kernels, new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Dml)] },
         };
         GpuDeviceOptions o = forced.DeviceOptions(config);
         Assert.True(o.EnableDirectML);
@@ -206,18 +206,18 @@ public class DmlGemmTests
         {
             Stamp = "stamp", State = SelectorState.Measured, Chosen = DmlGemmSelector.DmlNoMeta,
         };
-        KernelPaths chosen = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new TuningOptions(), calibration,
+        KernelPaths chosen = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new DebugOptions(), calibration,
             s => "stamp", DmlGemmSelector.All).Paths;
         Assert.True(chosen.UsesDmlGemm);
         Assert.Equal(attention + DmlGemm.DescriptorCapacity, options.DmlDescriptors(config, chosen));
-        KernelPaths stale = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new TuningOptions(), calibration,
+        KernelPaths stale = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new DebugOptions(), calibration,
             s => "newer", DmlGemmSelector.All).Paths;
         Assert.False(stale.UsesDmlGemm);
         Assert.Equal(attention, options.DmlDescriptors(config, stale));
         Assert.Equal(attention + DmlGemm.DescriptorCapacity,
             options.DmlDescriptors(config, stale with { Q4Gemm = DmlGemmPath.Dml }));
         // kernel=default (own GEMMs and own attention) creates no DirectML device at all.
-        GpuDeviceOptions defaults = (options with { Tuning = new TuningOptions { KernelDefaults = true } }).DeviceOptions(config);
+        GpuDeviceOptions defaults = (options with { Debug = new DebugOptions { KernelDefaults = true } }).DeviceOptions(config);
         Assert.False(defaults.EnableDirectML);
     }
 

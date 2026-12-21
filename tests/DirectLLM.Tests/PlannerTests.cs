@@ -26,7 +26,7 @@ public class PlannerTests
         Assert.True(part.TotalBytes <= part.AvailableBytes);
         Assert.True(part.RamReadPerToken > 0);
 
-        Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv, Machine(4, 16), Ctx4K with { Tuning = Ctx4K.Tuning with { GpuLayers = 36 } }));
+        Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv, Machine(4, 16), Ctx4K with { Debug = Ctx4K.Debug with { GpuLayers = 36 } }));
         Assert.Equal(0, PlacementSolver.Solve(inv, new HardwareInfo(), Ctx4K).GpuLayers);
     }
 
@@ -35,7 +35,7 @@ public class PlannerTests
     {
         ModelInventory inv = Dense8B();
         HardwareInfo small = Machine(2.6, 16, Measured);
-        PlacementPlan off = PlacementSolver.Solve(inv, small, Ctx4K with { Tuning = Ctx4K.Tuning with { PrefillStream = PrefillStreamMode.Off } });
+        PlacementPlan off = PlacementSolver.Solve(inv, small, Ctx4K with { Debug = Ctx4K.Debug with { PrefillStream = PrefillStreamMode.Off } });
         PlacementPlan auto = PlacementSolver.Solve(inv, small, Ctx4K);
         Assert.InRange(off.GpuLayers, 2, 35);
         Assert.Equal(0UL, off.StreamBytes);
@@ -60,16 +60,16 @@ public class PlannerTests
         // Explicit layers that only fit without the stream keep the layers; the CPU layers prefill on the CPU.
         if (auto.GpuLayers < off.GpuLayers)
         {
-            PlacementPlan explicitLayers = PlacementSolver.Solve(inv, small, Ctx4K with { Tuning = Ctx4K.Tuning with { GpuLayers = off.GpuLayers } });
+            PlacementPlan explicitLayers = PlacementSolver.Solve(inv, small, Ctx4K with { Debug = Ctx4K.Debug with { GpuLayers = off.GpuLayers } });
             Assert.Equal(off.GpuLayers, explicitLayers.GpuLayers);
             Assert.Equal(0UL, explicitLayers.StreamBytes);
             Assert.Contains(explicitLayers.Notes, n => n.Contains("prefill streaming"));
             // On: the stream is required, so the same layers are an error.
             Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv, small,
-                Ctx4K with { Tuning = Ctx4K.Tuning with { GpuLayers = off.GpuLayers, PrefillStream = PrefillStreamMode.On } }));
+                Ctx4K with { Debug = Ctx4K.Debug with { GpuLayers = off.GpuLayers, PrefillStream = PrefillStreamMode.On } }));
         }
         // Room for a layer, but not for a layer and the stream: the layer wins.
-        ulong one = PlacementSolver.Solve(inv, Machine(16, 16), Ctx4K with { Tuning = Ctx4K.Tuning with { GpuLayers = 1, PrefillStream = PrefillStreamMode.Off } }).TotalBytes;
+        ulong one = PlacementSolver.Solve(inv, Machine(16, 16), Ctx4K with { Debug = Ctx4K.Debug with { GpuLayers = 1, PrefillStream = PrefillStreamMode.Off } }).TotalBytes;
         HardwareInfo tight = Machine(0, 16) with
         {
             GpuAvailable = true,
@@ -91,8 +91,8 @@ public class PlannerTests
         for (double gib = 1.5; gib < 5 && (costs is null || slack is null); gib += 1.0 / 64)
         {
             HardwareInfo hw = Machine(gib, 16, Measured);
-            int without = PlacementSolver.Solve(inv, hw, Ctx4K with { Tuning = Ctx4K.Tuning with { PrefillStream = PrefillStreamMode.Off } }).GpuLayers;
-            PlacementPlan forced = PlacementSolver.Solve(inv, hw, Ctx4K with { Tuning = Ctx4K.Tuning with { PrefillStream = PrefillStreamMode.On } });
+            int without = PlacementSolver.Solve(inv, hw, Ctx4K with { Debug = Ctx4K.Debug with { PrefillStream = PrefillStreamMode.Off } }).GpuLayers;
+            PlacementPlan forced = PlacementSolver.Solve(inv, hw, Ctx4K with { Debug = Ctx4K.Debug with { PrefillStream = PrefillStreamMode.On } });
             if (without >= 36 || forced.StreamBytes == 0)
             {
                 continue;
@@ -128,7 +128,7 @@ public class PlannerTests
         Assert.Equal(pays.GpuLayers + 1, kept.GpuLayers);
         Assert.Contains(kept.Notes, n => n.Contains("prefill stream not reserved"));
         // On reserves it anyway.
-        PlacementPlan on = PlacementSolver.Solve(inv, fastCpu, Ctx4K with { Tuning = Ctx4K.Tuning with { PrefillStream = PrefillStreamMode.On } });
+        PlacementPlan on = PlacementSolver.Solve(inv, fastCpu, Ctx4K with { Debug = Ctx4K.Debug with { PrefillStream = PrefillStreamMode.On } });
         Assert.True(on.StreamBytes > 0);
         Assert.True(on.StreamCost!.Force);
 
@@ -136,7 +136,7 @@ public class PlannerTests
         PlacementPlan uma = PlacementSolver.Solve(inv, slack with { Uma = true }, Ctx4K);
         Assert.Equal(0UL, uma.StreamBytes);
         Assert.Contains(uma.Notes, n => n.Contains("UMA"));
-        Assert.True(PlacementSolver.Solve(inv, slack with { Uma = true }, Ctx4K with { Tuning = Ctx4K.Tuning with { PrefillStream = PrefillStreamMode.On } }).StreamBytes > 0);
+        Assert.True(PlacementSolver.Solve(inv, slack with { Uma = true }, Ctx4K with { Debug = Ctx4K.Debug with { PrefillStream = PrefillStreamMode.On } }).StreamBytes > 0);
     }
 
     /// <summary>The per-batch decision: small batches stay on the CPU, large ones stream; the KV prefix copy makes
@@ -146,7 +146,7 @@ public class PlannerTests
     public void StreamCostModelDecidesPerBatch()
     {
         ModelInventory inv = Dense8B();
-        StreamCostModel m = PlacementSolver.StreamCost(inv, Measured, new TuningOptions(), 20);
+        StreamCostModel m = PlacementSolver.StreamCost(inv, Measured, new DebugOptions(), 20);
         Assert.Equal(1.2, m.Margin);
         Assert.False(m.Streams(1, 0));
         Assert.False(m.Streams(8, 0));
@@ -157,18 +157,18 @@ public class PlannerTests
         // The KV prefix: 4 KiB per position and layer, so 32K positions add ~128 MiB per layer to the streamed side.
         Assert.True(m.StreamSeconds(64, 32768) > m.StreamSeconds(64, 0) + 100e6 / m.UploadBandwidth);
         // A slow link (2 GB/s) needs larger batches.
-        StreamCostModel slow = PlacementSolver.StreamCost(inv, Measured with { UploadBandwidth = 2e9 }, new TuningOptions(), 20);
+        StreamCostModel slow = PlacementSolver.StreamCost(inv, Measured with { UploadBandwidth = 2e9 }, new DebugOptions(), 20);
         Assert.True(slow.MinStreamedTokens(0, 256) > min0);
         // Uncalibrated: default rates and a 2x margin.
-        StreamCostModel unknown = PlacementSolver.StreamCost(inv, CostModel.Default, new TuningOptions(), 20);
+        StreamCostModel unknown = PlacementSolver.StreamCost(inv, CostModel.Default, new DebugOptions(), 20);
         Assert.Equal(2, unknown.Margin);
         Assert.False(unknown.Calibrated);
         Assert.True(unknown.MinStreamedTokens(0, 256) > min0);
         // Overrides.
-        StreamCostModel fixedMin = PlacementSolver.StreamCost(inv, Measured, new TuningOptions { PrefillStreamMinTokens = 100 }, 20);
+        StreamCostModel fixedMin = PlacementSolver.StreamCost(inv, Measured, new DebugOptions { PrefillStreamMinTokens = 100 }, 20);
         Assert.False(fixedMin.Streams(99, 0));
         Assert.True(fixedMin.Streams(100, 0));
-        StreamCostModel forced = PlacementSolver.StreamCost(inv, Measured, new TuningOptions { PrefillStream = PrefillStreamMode.On }, 20);
+        StreamCostModel forced = PlacementSolver.StreamCost(inv, Measured, new DebugOptions { PrefillStream = PrefillStreamMode.On }, 20);
         Assert.True(forced.Streams(2, 0));
         Assert.False(forced.Streams(1, 0));
     }
@@ -179,7 +179,7 @@ public class PlannerTests
     public void ForcedCpuExpertsGetPrefillSlots()
     {
         ModelInventory inv = Moe30B();
-        PlacementPlan cpu = PlacementSolver.Solve(inv, Machine(4, 32, Measured), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Cpu } });
+        PlacementPlan cpu = PlacementSolver.Solve(inv, Machine(4, 32, Measured), Ctx4K with { Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Cpu } });
         Assert.Equal(ExpertMode.Cpu, cpu.ExpertMode);
         Assert.Equal(0, cpu.ExpertSlots);
         Assert.True(cpu.PrefillExpertSlots >= PlacementSolver.MinSlots(inv.Config), $"{cpu.PrefillExpertSlots}");
@@ -187,7 +187,7 @@ public class PlannerTests
         Assert.True(cpu.TotalBytes <= cpu.AvailableBytes);
         Assert.Contains("prefill:", cpu.ExpertModeText);
         PlacementPlan none = PlacementSolver.Solve(inv, Machine(4, 32, Measured),
-            Ctx4K with { Tuning = new TuningOptions { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = ExpertMissPolicy.Cpu } });
+            Ctx4K with { Debug = new DebugOptions { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = ExpertMissPolicy.Cpu } });
         Assert.Equal(0, none.PrefillExpertSlots);
         Assert.Equal(0UL, none.ExpertVramBytes);
     }
@@ -207,12 +207,12 @@ public class PlannerTests
         Assert.True(card16.ExpertSlots > 3000 && card16.ExpertSlots < 48 * 128);
         Assert.True(card16.TotalBytes <= card16.AvailableBytes);
         Assert.True(card16.RamReadPerToken > 0); // misses computed on the CPU by default
-        Assert.True(PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Tuning = Ctx4K.Tuning with { DecodeMissPolicy = ExpertMissPolicy.Upload } })
+        Assert.True(PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Debug = Ctx4K.Debug with { DecodeMissPolicy = ExpertMissPolicy.Upload } })
             .PcieBytesPerToken > 0);
 
         // 100 slots: two per layer (a quarter of a token's experts hit at best); the CPU experts are estimated
         // faster, so the solver drops the cache unless it is forced.
-        PlacementPlan capped = PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Tuning = Ctx4K.Tuning with { MaxExpertSlots = 100 } });
+        PlacementPlan capped = PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Debug = Ctx4K.Debug with { MaxExpertSlots = 100 } });
         Assert.Equal(ExpertMode.Cpu, capped.ExpertMode);
         // Prefill keeps the slots (its misses are uploaded for the grouped GEMM); decode uses none.
         Assert.Equal(0, capped.ExpertSlots);
@@ -222,12 +222,12 @@ public class PlannerTests
         Assert.True(capped.TotalBytes <= capped.AvailableBytes);
         PlacementPlan cpuPrefill = PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with
         {
-            Tuning = new TuningOptions { MaxExpertSlots = 100, PrefillMissPolicy = ExpertMissPolicy.Cpu },
+            Debug = new DebugOptions { MaxExpertSlots = 100, PrefillMissPolicy = ExpertMissPolicy.Cpu },
         });
         Assert.Equal(0, cpuPrefill.PrefillExpertSlots);
         Assert.Equal(0UL, cpuPrefill.ExpertVramBytes);
         Assert.Equal(100, PlacementSolver.Solve(inv, Machine(15.2, 16),
-            Ctx4K with { Tuning = Ctx4K.Tuning with { MaxExpertSlots = 100, ExpertMode = ExpertMode.Cache } }).ExpertSlots);
+            Ctx4K with { Debug = Ctx4K.Debug with { MaxExpertSlots = 100, ExpertMode = ExpertMode.Cache } }).ExpertSlots);
         Assert.True(capped.EstimatedTokensPerSecond < card16.EstimatedTokensPerSecond);
 
         // Room for the non-expert weights only: experts go to the CPU.
@@ -235,8 +235,8 @@ public class PlannerTests
         Assert.Equal(ExpertMode.Cpu, tiny.ExpertMode);
         Assert.True(tiny.GpuLayers > 0);
         Assert.Throws<OutOfVideoMemoryException>(() =>
-            PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Resident } }));
-        Assert.Equal(ExpertMode.Cpu, PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Cpu } }).ExpertMode);
+            PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Resident } }));
+        Assert.Equal(ExpertMode.Cpu, PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Cpu } }).ExpertMode);
     }
 
     /// <summary>The MTP draft head goes on the GPU next to a trunk that is all there and pays its VRAM (weights,
@@ -268,7 +268,7 @@ public class PlannerTests
             Assert.Equal(off.ExpertMode, on.ExpertMode);
         }
         // A trunk that is not all on the GPU keeps the draft head on the CPU.
-        PlacementPlan partial = PlacementSolver.Solve(inv, Machine(14, 20, Measured), Ctx4K with { Mtp = true, Tuning = Ctx4K.Tuning with { GpuLayers = inv.Config.LayerCount - 1 } });
+        PlacementPlan partial = PlacementSolver.Solve(inv, Machine(14, 20, Measured), Ctx4K with { Mtp = true, Debug = Ctx4K.Debug with { GpuLayers = inv.Config.LayerCount - 1 } });
         Assert.False(partial.MtpOnGpu);
         Assert.NotNull(partial.MtpNote);
         // A card whose expert cache would shrink too much keeps the draft head on the CPU too.
@@ -358,7 +358,7 @@ public class PlannerTests
         // experts on the CPU every expert is read from the host: the arena.
         Assert.Equal(ExpertSource.Mmap, p.ExpertSource);
         Assert.Equal(ExpertSource.Arena,
-            PlacementSolver.Solve(inv, Machine(14, 20, Measured), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Cpu } }).ExpertSource);
+            PlacementSolver.Solve(inv, Machine(14, 20, Measured), Ctx4K with { Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Cpu } }).ExpertSource);
 
         ModelInventory unsupported = Inventory(48, moe: true, attn: 10 << 20);
         unsupported = new ModelInventory
@@ -377,7 +377,7 @@ public class PlannerTests
         };
         Assert.Equal(ExpertMode.Cpu, PlacementSolver.Solve(unsupported, Machine(15.2, 16), Ctx4K).ExpertMode);
         Assert.Throws<NotSupportedException>(() =>
-            PlacementSolver.Solve(unsupported, Machine(15.2, 16), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertMode = ExpertMode.Cache } }));
+            PlacementSolver.Solve(unsupported, Machine(15.2, 16), Ctx4K with { Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Cache } }));
     }
 
     [Fact]
@@ -525,12 +525,12 @@ public class PlannerTests
     {
         ModelInventory inv = Moe30B();
         // A cache of 16..47 slots is a thrashing global LRU: computing the experts on the CPU is cheaper.
-        PlacementPlan capped = PlacementSolver.Solve(inv, Machine(15.2, 32, Measured), Ctx4K with { Tuning = Ctx4K.Tuning with { MaxExpertSlots = 40 } });
+        PlacementPlan capped = PlacementSolver.Solve(inv, Machine(15.2, 32, Measured), Ctx4K with { Debug = Ctx4K.Debug with { MaxExpertSlots = 40 } });
         Assert.Equal(ExpertMode.Cpu, capped.ExpertMode);
         Assert.Equal(0, capped.ExpertSlots);
         // Forcing the cache keeps it (and its worse estimate).
         PlacementPlan forced = PlacementSolver.Solve(inv, Machine(15.2, 32, Measured),
-            Ctx4K with { Tuning = Ctx4K.Tuning with { MaxExpertSlots = 40, ExpertMode = ExpertMode.Cache } });
+            Ctx4K with { Debug = Ctx4K.Debug with { MaxExpertSlots = 40, ExpertMode = ExpertMode.Cache } });
         Assert.Equal(ExpertMode.Cache, forced.ExpertMode);
         Assert.True(forced.EstimatedTokensPerSecond < capped.EstimatedTokensPerSecond);
         // A useful cache stays.
@@ -544,12 +544,12 @@ public class PlannerTests
         for (int slots = 1; slots < PlacementSolver.MinSlots(inv.Config); slots += 7)
         {
             var e = Assert.Throws<ArgumentOutOfRangeException>(() =>
-                PlacementSolver.Solve(inv, Machine(15.2), Ctx4K with { Tuning = Ctx4K.Tuning with { MaxExpertSlots = slots } }));
+                PlacementSolver.Solve(inv, Machine(15.2), Ctx4K with { Debug = Ctx4K.Debug with { MaxExpertSlots = slots } }));
             Assert.Contains("expert-slots=", e.Message);
         }
         // With the experts on the CPU anyway the cap does not matter.
         Assert.Equal(ExpertMode.Cpu, PlacementSolver.Solve(inv, Machine(15.2),
-            Ctx4K with { Tuning = Ctx4K.Tuning with { MaxExpertSlots = 4, ExpertMode = ExpertMode.Cpu } }).ExpertMode);
+            Ctx4K with { Debug = Ctx4K.Debug with { MaxExpertSlots = 4, ExpertMode = ExpertMode.Cpu } }).ExpertMode);
     }
 
     [Fact]
@@ -592,7 +592,7 @@ public class PlannerTests
     [Fact]
     public void DmlAttentionOnlyWhereTheKernelPathsChoseIt()
     {
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Debug = new DebugOptions { PrefillStream = PrefillStreamMode.Off } };
         HardwareInfo own = DmlMachine(16).WithPrefillAttention(PrefillAttentionPath.Own);
         ModelInventory grouped = Inventory(36, moe: false);
         ModelInventory pairs = grouped with { Config = grouped.Config with { HeadCountKv = 16 } };
@@ -611,7 +611,7 @@ public class PlannerTests
     {
         ModelInventory inv = Inventory(36, moe: false);
         // Prefill streaming off: these partial offloads test the DirectML reservation alone.
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Debug = new DebugOptions { PrefillStream = PrefillStreamMode.Off } };
         PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(16).WithPrefillAttention(PrefillAttentionPath.Own), ctx);
         PlacementPlan dml = PlacementSolver.Solve(inv, DmlMachine(16), ctx);
         Assert.False(off.DmlAttention);
@@ -634,7 +634,7 @@ public class PlannerTests
         Assert.False(unsupported.DmlAttention);
         Assert.Contains("feature level", unsupported.DmlAttentionText);
         Assert.False(PlacementSolver.Solve(inv, DmlMachine(16), ctx with { ContextSize = 1024 }).DmlAttention);
-        PlacementPlan cpu = PlacementSolver.Solve(inv, DmlMachine(16), ctx with { Tuning = ctx.Tuning with { GpuLayers = 0 } });
+        PlacementPlan cpu = PlacementSolver.Solve(inv, DmlMachine(16), ctx with { Debug = ctx.Debug with { GpuLayers = 0 } });
         Assert.False(cpu.DmlAttention);
         Assert.Equal(0UL, cpu.DmlAttentionBytes);
     }
@@ -645,12 +645,12 @@ public class PlannerTests
     public void DmlAttentionGivesWayToWeights()
     {
         ModelInventory inv = Inventory(36, moe: false);
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Debug = new DebugOptions { PrefillStream = PrefillStreamMode.Off } };
         ulong r64 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 64, 8192);
         ulong r128 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 128, 8192);
         // A machine whose usable VRAM is what 20 layers need plus a little less than the smallest reservation.
         PlacementPlan twenty = PlacementSolver.Solve(inv, DmlMachine(32).WithPrefillAttention(PrefillAttentionPath.Own),
-            ctx with { Tuning = ctx.Tuning with { GpuLayers = 20 } });
+            ctx with { Debug = ctx.Debug with { GpuLayers = 20 } });
         HardwareInfo Usable(ulong bytes) => DmlMachine(0) with
         {
             GpuAvailable = true, VramBudget = (ulong)Math.Ceiling(bytes / PlacementSolver.BudgetFraction) + 1,
@@ -663,7 +663,7 @@ public class PlannerTests
         Assert.Equal(20, dml.GpuLayers);
         Assert.False(dml.DmlAttention);
         Assert.Contains("spare VRAM", dml.DmlAttentionNote);
-        Assert.False(PlacementSolver.Solve(inv, small, ctx with { Tuning = ctx.Tuning with { GpuLayers = 20 } }).DmlAttention);
+        Assert.False(PlacementSolver.Solve(inv, small, ctx with { Debug = ctx.Debug with { GpuLayers = 20 } }).DmlAttention);
 
         // Slack for a smaller row cap only: the plan steps down the ladder instead of giving up.
         PlacementPlan stepped = PlacementSolver.Solve(inv, Usable(twenty.TotalBytes + (r64 + r128) / 2), ctx);
@@ -702,7 +702,7 @@ public class PlannerTests
     {
         ModelInventory inv = Inventory(36, moe: false);
         ModelConfig c = inv.Config;
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Debug = new DebugOptions { PrefillStream = PrefillStreamMode.Off } };
         KernelPaths Paths(PlacementPlan p) => p.WithAttention(KernelPaths.Defaults(new DeviceCaps()) with { TiledAttention = TiledAttentionMode.Auto });
         KernelPaths dml = Paths(PlacementSolver.Solve(inv, DmlMachine(16), ctx));
         KernelPaths own = Paths(PlacementSolver.Solve(inv, DmlMachine(16).WithPrefillAttention(PrefillAttentionPath.Own), ctx));
@@ -806,8 +806,8 @@ public class PlannerTests
 
         // An explicit budget on a big machine: the arena, sized by it; smaller budgets read more from the SSD and are
         // slower.
-        PlacementPlan b8 = PlacementSolver.Solve(inv, Machine(4, 32, SataSsd), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertArena = 8L << 30 } });
-        PlacementPlan b4 = PlacementSolver.Solve(inv, Machine(4, 32, SataSsd), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertArena = 4L << 30 } });
+        PlacementPlan b8 = PlacementSolver.Solve(inv, Machine(4, 32, SataSsd), Ctx4K with { Debug = Ctx4K.Debug with { ExpertArena = 8L << 30 } });
+        PlacementPlan b4 = PlacementSolver.Solve(inv, Machine(4, 32, SataSsd), Ctx4K with { Debug = Ctx4K.Debug with { ExpertArena = 4L << 30 } });
         Assert.Equal(ExpertSource.Arena, b4.ExpertSource);
         Assert.Equal((int)((4L << 30) / (long)b4.ArenaSlotBytes), b4.ArenaSlots);
         Assert.True(b4.SsdReadPerToken > b8.SsdReadPerToken);
@@ -818,17 +818,17 @@ public class PlannerTests
         Assert.True(1 / b4.EstimatedTokensPerSecond > ssdSeconds);
 
         // Below the minimum: raised, with a note.
-        PlacementPlan tiny = PlacementSolver.Solve(inv, Machine(4, 32, SataSsd), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertArena = 64L << 20 } });
+        PlacementPlan tiny = PlacementSolver.Solve(inv, Machine(4, 32, SataSsd), Ctx4K with { Debug = Ctx4K.Debug with { ExpertArena = 64L << 20 } });
         Assert.Equal(ExpertStore.MinSlots(inv.Config), tiny.ArenaSlots);
         Assert.NotEmpty(tiny.Notes);
 
         // Forced mmap ignores the budget.
         PlacementPlan mmap = PlacementSolver.Solve(inv, Machine(4, 32, SataSsd),
-            Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertArena = 4L << 30, ExpertSource = ExpertSource.Mmap } });
+            Ctx4K with { Debug = Ctx4K.Debug with { ExpertArena = 4L << 30, ExpertSource = ExpertSource.Mmap } });
         Assert.Equal(ExpertSource.Mmap, mmap.ExpertSource);
 
         // CPU only (no GPU): every expert on the host.
-        PlacementPlan cpu = PlacementSolver.Solve(inv, Machine(0, 32, SataSsd), Ctx4K with { Tuning = Ctx4K.Tuning with { ExpertArena = 4L << 30 } });
+        PlacementPlan cpu = PlacementSolver.Solve(inv, Machine(0, 32, SataSsd), Ctx4K with { Debug = Ctx4K.Debug with { ExpertArena = 4L << 30 } });
         Assert.Equal(0, cpu.GpuLayers);
         Assert.Equal(ExpertSource.Arena, cpu.ExpertSource);
         Assert.True(cpu.SsdReadPerToken > b4.SsdReadPerToken); // no VRAM tier in front of it
@@ -884,7 +884,7 @@ public class EnginePlanTests
     public void CpuPlanMatchesTheCpuLoad()
     {
         TestModels.Require(TestModels.Qwen3_06B);
-        var options = new EngineOptions { Context = 512, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 0, PrefillBatch = 128 } };
+        var options = new EngineOptions { Context = 512, Log = _ => { }, Debug = new DebugOptions { GpuLayers = 0, PrefillBatch = 128 } };
         PlanReport report = Engine.Plan(TestModels.Qwen3_06B, options);
         using Engine engine = Engine.Load(TestModels.Qwen3_06B, options);
         Assert.Equal(ComputeDevice.Cpu, engine.Backend);
@@ -907,7 +907,7 @@ public class GpuEnginePlanTests(GpuFixture gpu)
     {
         gpu.Require();
         TestModels.Require(TestModels.Qwen3_06B);
-        var options = new EngineOptions { Context = 512, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 128 } };
+        var options = new EngineOptions { Context = 512, Log = _ => { }, Debug = new DebugOptions { PrefillBatch = 128 } };
         // The plan and the load probe at different moments: both see the same fixed memory figures, so what other
         // processes allocate in between cannot change the plan.
         using var vram = new FixedVram();

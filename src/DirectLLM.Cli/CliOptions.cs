@@ -181,13 +181,13 @@ internal static class CliOptions
     public static (ComputeDevice Device, int? Adapter) ParseDevice(string? s) => LoadSettings.ParseDevice(s);
 
     /// <summary>The debug keys of <c>DLLM_DEBUG</c>, then <paramref name="flags"/> (the flags win).</summary>
-    public static TuningOptions Tuning(IEnumerable<string> flags) => LoadSettings.ParseTuning(DebugEntries(flags));
+    public static DebugOptions DebugOptionsOf(IEnumerable<string> flags) => LoadSettings.ParseDebugOptions(DebugEntries(flags));
 
     private static string[] DebugEntries(IEnumerable<string> flags) =>
         [.. DebugKeys.Split(Environment.GetEnvironmentVariable("DLLM_DEBUG")), .. flags];
 
     /// <summary>The mechanism overrides: <c>DLLM_DEBUG</c> and <c>--debug</c>.</summary>
-    public static TuningOptions ToTuning(ParseResult r) => Tuning(r.GetValue(Debug) ?? []);
+    public static DebugOptions ToDebugOptions(ParseResult r) => DebugOptionsOf(r.GetValue(Debug) ?? []);
 
     /// <summary>The flags as <see cref="LoadSettings"/>; <paramref name="contextSize"/> overrides --context (parity
     /// sizes the context from the reference file). <paramref name="measurement"/>: a dev measurement command, whose

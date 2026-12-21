@@ -19,12 +19,12 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
 {
     private const ulong GiB = 1UL << 30;
 
-    private static EngineOptions Options(TuningOptions? tuning = null) => new()
+    private static EngineOptions Options(DebugOptions? debug = null) => new()
     {
         Context = 512,
         Device = ComputeDevice.Gpu,
         Log = _ => { },
-        Tuning = tuning ?? new TuningOptions { PrefillBatch = 64 },
+        Debug = debug ?? new DebugOptions { PrefillBatch = 64 },
     };
 
     private const string Text =
@@ -114,7 +114,7 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
         });
         output.WriteLine($"{model}: {full.GpuLayers} -> {after} GPU layers");
         Assert.InRange(after, 1, full.GpuLayers - 1);
-        using Engine fresh = Engine.Load(path, Options(new TuningOptions { PrefillBatch = 64, GpuLayers = after }));
+        using Engine fresh = Engine.Load(path, Options(new DebugOptions { PrefillBatch = 64, GpuLayers = after }));
         float[][] reference = Run(fresh, tokens, 32, () => { });
         var d = new LogitsDiff(engine.Config.VocabSize);
         for (int i = 0; i < reference.Length; i++)
@@ -169,7 +169,7 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
         try
         {
             var log = new List<string>();
-            using Engine engine = Engine.Load(path, Options(new TuningOptions { PrefillBatch = 64, MemoryRebuild = true }) with
+            using Engine engine = Engine.Load(path, Options(new DebugOptions { PrefillBatch = 64, MemoryRebuild = true }) with
             {
                 Log = l =>
                 {

@@ -6,7 +6,7 @@ internal sealed record PlanOptions
 {
     /// <summary>The overrides the solver reads (GPU layers, expert mode/slots, miss policies, the host expert
     /// source/arena, DirectML attention, the prefill stream).</summary>
-    public TuningOptions Tuning { get; init; } = new();
+    public DebugOptions Debug { get; init; } = new();
 
     /// <summary>KV cache capacity per session, in tokens.</summary>
     public int ContextSize { get; init; } = 4096;

@@ -18,7 +18,7 @@ namespace DirectLLM.Runtime;
 /// tokens plain decoding would.</summary>
 internal sealed class SpeculationController
 {
-    /// <summary>Steps between two probes of the mode not in use (<see cref="TuningOptions.SpeculativeProbe"/>).</summary>
+    /// <summary>Steps between two probes of the mode not in use (<see cref="DebugOptions.SpeculativeProbe"/>).</summary>
     public const int DefaultProbeInterval = 8;
 
     /// <summary>A plain probe while speculating comes every this many times <see cref="ProbeInterval"/> steps.</summary>

@@ -55,14 +55,14 @@ public class LoadSettingsTests
                 """)!;
             Assert.Empty(app.Validate());
             EngineOptions fromApp = app.ToEngineOptions();
-            Assert.Equal(cli, fromApp with { Tuning = cli.Tuning, Speculative = cli.Speculative, ImageTokens = cli.ImageTokens });
-            Assert.Equal(cli.Tuning, fromApp.Tuning);
+            Assert.Equal(cli, fromApp with { Debug = cli.Debug, Speculative = cli.Speculative, ImageTokens = cli.ImageTokens });
+            Assert.Equal(cli.Debug, fromApp.Debug);
             Assert.Equal(cli.Speculative, fromApp.Speculative);
             Assert.Equal(cli.ImageTokens, fromApp.ImageTokens);
             Assert.Equal(32768, cli.Context.Value);
             Assert.Equal((ComputeDevice.Gpu, 1), (cli.Device, cli.AdapterIndex));
             Assert.Equal(6, cli.Threads);
-            Assert.Equal(3, cli.Tuning.GpuLayers);
+            Assert.Equal(3, cli.Debug.GpuLayers);
             Assert.Equal(new SpeculativeOptions { Mode = SpeculativeMode.Off, Depth = 2 }, cli.Speculative);
         }
         finally
@@ -79,14 +79,14 @@ public class LoadSettingsTests
         // one), marked as their default. The other caches are the process's, as without options.
         Assert.Equal(new EngineOptions() with
         {
-            Tuning = o.Tuning, Speculative = o.Speculative, ImageTokens = o.ImageTokens,
+            Debug = o.Debug, Speculative = o.Speculative, ImageTokens = o.ImageTokens,
             PrefixCacheDirectory = o.PrefixCacheDirectory, PrefixCacheDefaultFolder = o.PrefixCacheDefaultFolder,
         }, o);
         Assert.Equal((CachePaths.Default.PrefixCache, true), (o.PrefixCacheDirectory, o.PrefixCacheDefaultFolder));
         Assert.Null(o.CacheDirectory);
         Assert.Equal(CachePaths.Default, o.Cache);
         Assert.True(o.PreloadHotExperts);
-        Assert.Equal(new TuningOptions(), o.Tuning);
+        Assert.Equal(new DebugOptions(), o.Debug);
         Assert.Equal(new SpeculativeOptions(), o.Speculative);
         Assert.Equal(new Vision.ImageTokenLimits(), o.ImageTokens);
         Assert.Equal(ReasoningEffort.Default, LoadSettings.Default.Effort());

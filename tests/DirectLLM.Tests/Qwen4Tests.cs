@@ -202,7 +202,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
     {
         Slow.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4TinyNoPle, 3072, 1,
-            configure: o => o with { Tuning = o.Tuning with { PrefillBatch = 512 } }, corpus: LongCorpusFile());
+            configure: o => o with { Debug = o.Debug with { PrefillBatch = 512 } }, corpus: LongCorpusFile());
         new ParityBounds(MinTop1: 0.99, MaxMeanKl: 1e-4).Check(r);
     }
 
@@ -215,7 +215,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         {
             Context = 4096,
             Device = ComputeDevice.Cpu,
-            Tuning = new TuningOptions { PrefillBatch = 512 },
+            Debug = new DebugOptions { PrefillBatch = 512 },
         });
         int[] tokens = LongTokens(small, LongPrompt);
         using Session a = small.CreateSession(), b = large.CreateSession();
@@ -244,7 +244,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         {
             Context = 4096,
             Device = ComputeDevice.Cpu,
-            Tuning = new TuningOptions { ExpertSource = ExpertSource.Arena, PrefillBatch = 64 },
+            Debug = new DebugOptions { ExpertSource = ExpertSource.Arena, PrefillBatch = 64 },
         });
         Assert.NotNull(arena.ArenaSummary);
         string text = File.ReadAllText(TestModels.DataFile("parity_corpus.txt"));
@@ -269,7 +269,7 @@ public class Qwen4ForceDenseTests(Qwen4Fixture fixture) : IClassFixture<Qwen4Fix
     {
         Engine engine = fixture.Require();
         using Engine denseEngine = Engine.Load(TestModels.Qwen4Tiny,
-            engine.Options with { Tuning = engine.Options.Tuning with { Attention = new AttentionTuning { ForceDenseQsa = true } } });
+            engine.Options with { Debug = engine.Options.Debug with { Attention = new AttentionTuning { ForceDenseQsa = true } } });
         int[] tokens = LongTokens(engine, Qwen4ModelTests.LongPrompt);
         using Session sparse = engine.CreateSession(), dense = denseEngine.CreateSession();
         int vocab = engine.Config.VocabSize, from = engine.Config.Qwen4!.SparseFrom;

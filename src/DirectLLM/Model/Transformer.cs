@@ -244,7 +244,7 @@ internal sealed class Transformer : IDisposable
     /// any. Kernels and scratch stay at one batch; what changes is that a MoE layer sees the sub-batches one after the
     /// other and keeps their experts in the cache between them, so a long prompt uploads each expert about once per
     /// super-batch instead of once per batch (docs/design.md, Super-batches). 0 (or less than two batches): off.
-    /// Set by the GPU build when every layer is on the GPU (<see cref="Runtime.TuningOptions.SuperBatchTokens"/>); a step of
+    /// Set by the GPU build when every layer is on the GPU (<see cref="Runtime.DebugOptions.SuperBatchTokens"/>); a step of
     /// it is the unit that commits (<see cref="KvCache.Advance"/>) or rolls back.</summary>
     public int SuperBatchTokens { get; set; }
 

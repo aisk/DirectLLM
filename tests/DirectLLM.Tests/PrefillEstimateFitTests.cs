@@ -165,7 +165,7 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
             Mtp = s.CpuMtp,
             ContextSize = s.Context,
             MaxBatch = s.Batch,
-            Tuning = new TuningOptions { SuperBatchTokens = s.SuperBatch, TiledAttention = s.Attention, MaxExpertSlots = s.Slots },
+            Debug = new DebugOptions { SuperBatchTokens = s.SuperBatch, TiledAttention = s.Attention, MaxExpertSlots = s.Slots },
         };
         PlacementPlan p = PlacementSolver.Solve(inv, hw, o);
         p = s.CpuMtp ? p with { MtpBytes = 0 } : p;

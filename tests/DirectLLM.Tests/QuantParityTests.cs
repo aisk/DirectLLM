@@ -85,7 +85,7 @@ public class DmlGemmParityTests(GpuFixture gpu, ITestOutputHelper output)
                     output.WriteLine(line);
                     lines.Add(line);
                 },
-                Tuning = o.Tuning with
+                Debug = o.Debug with
                 {
                     Kernels = [new Runtime.Selection.KernelForce(selector, Runtime.Selection.DmlGemmSelector.Dml)],
                 },

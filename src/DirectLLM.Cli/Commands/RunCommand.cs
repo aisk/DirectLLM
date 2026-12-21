@@ -74,8 +74,8 @@ internal static class RunCommand
                 }
             }
             bool verbose = r.GetValue(Verbose);
-            TuningOptions tuning = CliOptions.ToTuning(r);
-            if (tuning.Profile != ProfileMode.Off)
+            DebugOptions debug = CliOptions.ToDebugOptions(r);
+            if (debug.Profile != ProfileMode.Off)
             {
                 CpuProfiler.Enabled = true;
             }
@@ -99,7 +99,7 @@ internal static class RunCommand
                 return 1;
             }
             using Session session = engine.CreateSession();
-            if (tuning.Trace)
+            if (debug.Trace)
             {
                 engine.Model.Trace = (name, h) =>
                 {
@@ -190,7 +190,7 @@ internal static class RunCommand
             req = ChatTurnBuilder.Build(Turn(r, messages, grammar), engine, Defaults(r, effort));
             tokens = req.PromptWithMedia;
         }
-        if (CliOptions.ToTuning(r).ShowTop is int top and > 0)
+        if (CliOptions.ToDebugOptions(r).ShowTop is int top and > 0)
         {
             float[] logits = session.Sync(tokens, out _, ct);
             double[] lp = LogitsParity.LogSoftmax(logits);

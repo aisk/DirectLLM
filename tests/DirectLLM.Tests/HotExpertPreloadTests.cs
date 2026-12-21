@@ -96,7 +96,7 @@ public class HotExpertPreloadTests(GpuFixture fixture, ITestOutputHelper output)
                     log.Add(line);
                 }
             },
-            Tuning = DebugKeys.Apply(["experts=cache", "expert-slots=32"]),
+            Debug = DebugKeys.Apply(["experts=cache", "expert-slots=32"]),
         };
         try
         {

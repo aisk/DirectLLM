@@ -50,7 +50,7 @@ public abstract unsafe class DirectWeightChecks(DeviceFixture fixture, ITestOutp
                 Device = ComputeDevice.Gpu,
                 AdapterIndex = fixture.AdapterIndex,
                 Log = log.Add,
-                Tuning = new TuningOptions
+                Debug = new DebugOptions
                 {
                     Kernels =
                     [

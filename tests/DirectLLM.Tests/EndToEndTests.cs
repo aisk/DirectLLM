@@ -11,7 +11,7 @@ namespace DirectLLM.Tests;
 public abstract class EngineFixtureBase(ComputeDevice backend) : IDisposable
 {
     private readonly LazyEngine _engine = new(TestModels.Qwen3_06B,
-        new EngineOptions { Context = 512, Device = backend, Tuning = new TuningOptions { PrefillBatch = 128, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") } },
+        new EngineOptions { Context = 512, Device = backend, Debug = new DebugOptions { PrefillBatch = 128, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") } },
         fixedVram: true);
 
     public EngineOptions Options(int ctx) => new() { Context = ctx, Device = backend };

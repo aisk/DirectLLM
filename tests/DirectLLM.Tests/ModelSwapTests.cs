@@ -99,7 +99,7 @@ public class GpuModelSwapTests(GpuFixture gpu, ITestOutputHelper output)
             Context = 256,
             Device = ComputeDevice.Gpu,
             Log = s => { lock (log) { log.Add(s); } },
-            Tuning = new TuningOptions { PrefillBatch = 64 },
+            Debug = new DebugOptions { PrefillBatch = 64 },
         });
         int[] tokens = engine.Tokenizer.Encode("The history of memory management in operating systems begins with " +
             "fixed partitions, moves through paging and segmentation, and arrives at virtual memory.",

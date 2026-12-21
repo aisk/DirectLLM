@@ -102,11 +102,11 @@ public class AdapterDefaultsTests
     [Fact]
     public void ADebugKeyWinsOverTheTable()
     {
-        TuningOptions t = DebugKeys.Apply(["gpu-frames=3", "gpu-compute-units=12", "dml-attention-min-keys=auto"]);
+        DebugOptions t = DebugKeys.Apply(["gpu-frames=3", "gpu-compute-units=12", "dml-attention-min-keys=auto"]);
         Assert.Equal(3, t.GpuFrames);
         Assert.Equal(12, t.GpuComputeUnits);
         Assert.Null(t.DmlAttentionMinKeys);
-        Assert.Null(new TuningOptions().GpuLayersPerSubmit);
+        Assert.Null(new DebugOptions().GpuLayersPerSubmit);
         var hw = new HardwareInfo { Adapter = "AMD Radeon RX 6800 XT", GpuAvailable = true };
         Assert.Equal(72, hw.Defaults.ComputeUnits);
         Assert.Equal(60, (hw with { GpuAvailable = false }).Defaults.ComputeUnits);

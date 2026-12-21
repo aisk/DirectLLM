@@ -19,13 +19,13 @@ public enum ComputeDevice
     /// <summary>Everything on the CPU.</summary>
     Cpu,
 
-    /// <summary>The first <see cref="TuningOptions.GpuLayers"/> layers on the GPU (all by default), the rest on the
+    /// <summary>The first <see cref="DebugOptions.GpuLayers"/> layers on the GPU (all by default), the rest on the
     /// CPU. Routed experts of GPU MoE layers are resident, cached or on the CPU as planned.</summary>
     Gpu,
 }
 
 /// <summary>How to load a model: goals and limits. The planner and the calibration choose the mechanisms;
-/// <see cref="Tuning"/> forces them (the debug keys).</summary>
+/// <see cref="Debug"/> forces them (the debug keys).</summary>
 public sealed record EngineOptions
 {
     /// <summary>KV cache capacity per session: <see cref="ContextSize.Auto"/> (the planner picks, see there),
@@ -42,7 +42,7 @@ public sealed record EngineOptions
 
     /// <summary>Bytes of VRAM the plan may use at most (null = what is free minus the measured reserves). The plan
     /// takes the smaller of this and the free figure; at run time the memory governor only shrinks below the plan,
-    /// so the limit holds. Unlike <see cref="TuningOptions.VramHog"/> it occupies nothing.</summary>
+    /// so the limit holds. Unlike <see cref="DebugOptions.VramHog"/> it occupies nothing.</summary>
     public long? VramLimit { get; init; }
 
     /// <summary>Bytes of RAM the plan may count on for weights read on the host (null = the free RAM). When the
@@ -158,7 +158,7 @@ public sealed record EngineOptions
     public SpeculativeOptions Speculative { get; init; } = new();
 
     /// <summary>Mechanism overrides (the debug keys); the defaults leave every decision to the planner.</summary>
-    internal TuningOptions Tuning { get; init; } = new();
+    internal DebugOptions Debug { get; init; } = new();
 
     /// <summary>The vision tower (an mmproj GGUF) for image input: a path, null to use the one
     /// <c>mmproj*.gguf</c> next to the model that fits it, or <see cref="NoMmproj"/> for none.</summary>
@@ -341,7 +341,7 @@ public sealed partial class Engine : IDisposable
             step = LoadStep.Build;
             (Model, Placement) = BuildModel(options.Device, GpuFallback.Auto);
             _build = _build with { Cancellation = default }; // rebuilds after the load are not the load's to cancel
-            if (options.Tuning.MemoryRebuild && Placement is not null && Model.Memory is { } governor)
+            if (options.Debug.MemoryRebuild && Placement is not null && Model.Memory is { } governor)
             {
                 _rebuild = new Memory.LayerRebuildMonitor(governor.Policy);
             }
@@ -473,7 +473,7 @@ public sealed partial class Engine : IDisposable
     /// entries evicted by the budget are handed to its writer (T4).</summary>
     private void OpenDiskTier(EngineOptions options, string? mmproj)
     {
-        if (!options.Tuning.PrefixDisk || options.PrefixCacheDiskBytes == 0 || PrefixStore is not { } store)
+        if (!options.Debug.PrefixDisk || options.PrefixCacheDiskBytes == 0 || PrefixStore is not { } store)
         {
             return;
         }
@@ -503,7 +503,7 @@ public sealed partial class Engine : IDisposable
             (disk.ReadBytesPerSecond is { } r ? $", read {r / 1e9:F1} GB/s" : "") + ")");
         store.OnBudgetEviction = e =>
         {
-            DiskTriggers triggers = options.Tuning.PrefixDiskWrite ??
+            DiskTriggers triggers = options.Debug.PrefixDiskWrite ??
                 (options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
             if ((triggers & DiskTriggers.Evicted) != 0 &&
                 Session.JobFor(e.Snapshot, disk, DiskTriggers.Evicted, PrefixRates.PrefillTokensPerSecond, default) is { } job)
@@ -545,7 +545,7 @@ public sealed partial class Engine : IDisposable
                     }
                 }
             }
-            DiskTriggers triggers = Options.Tuning.PrefixDiskWrite ??
+            DiskTriggers triggers = Options.Debug.PrefixDiskWrite ??
                 (Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
             if (PrefixStore is { } store && (triggers & DiskTriggers.Unload) != 0)
             {
@@ -632,7 +632,7 @@ public sealed partial class Engine : IDisposable
         Transformer? model = null;
         PlacementPlan? placement = null;
         bool fallbackToCpu = fallback == GpuFallback.Cpu || (fallback == GpuFallback.Auto && requested == ComputeDevice.Auto);
-        if (ModelBuilder.UsesGpu(requested, Options.Tuning.GpuLayers))
+        if (ModelBuilder.UsesGpu(requested, Options.Debug.GpuLayers))
         {
             try
             {
@@ -694,7 +694,7 @@ public sealed partial class Engine : IDisposable
         build = WithVision(build, mmproj, options);
         using Adapters.LoraSet? lora = Adapters.LoraSet.Load(options.Adapters, file, ModelArchitecture(file));
         build = build with { Lora = lora };
-        return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Device, options.Tuning.GpuLayers));
+        return ModelBuilder.Plan(file, build, ModelBuilder.UsesGpu(options.Device, options.Debug.GpuLayers));
     }
 
     /// <summary>The plan for <paramref name="file"/> on the given <paramref name="hardware"/> instead of a probe: no
@@ -707,7 +707,7 @@ public sealed partial class Engine : IDisposable
         options ??= new EngineOptions();
         ModelConfig config = ModelArchitectures.ReadConfig(file);
         ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.LogSink);
-        return ModelBuilder.PlanOn(file, build, hardware, options.Device != ComputeDevice.Cpu && options.Tuning.GpuLayers != 0);
+        return ModelBuilder.PlanOn(file, build, hardware, options.Device != ComputeDevice.Cpu && options.Debug.GpuLayers != 0);
     }
 
     internal void LogWarning(string message) => _log("warning: " + message);

@@ -39,8 +39,8 @@ internal static class CtxBenchCommand
         {
             int[] fill = ParsePoints(r.GetValue(points)!);
             int nDecode = Math.Max(1, r.GetValue(decode));
-            TuningOptions tuning = CliOptions.ToTuning(r);
-            if (tuning.Profile != ProfileMode.Off)
+            DebugOptions debug = CliOptions.ToDebugOptions(r);
+            if (debug.Profile != ProfileMode.Off)
             {
                 CpuProfiler.Enabled = true;
             }

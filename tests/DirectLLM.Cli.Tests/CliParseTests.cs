@@ -92,11 +92,11 @@ public class CliParseTests
     public void RemovedCommandsAndFlagsAreErrors(string line) => Assert.NotEmpty(Parse(line).Errors);
 
     [Fact]
-    public void DebugKeysFillTheTuningOptions()
+    public void DebugKeysFillTheDebugOptions()
     {
         ParseResult r = Parse("run -m model.gguf -p hi --debug gpu-layers=3 --debug trace --debug hog-vram=2G --debug prefill-batch=128");
         Assert.Empty(r.Errors);
-        TuningOptions t = CliOptions.ToEngineOptions(r).Tuning;
+        DebugOptions t = CliOptions.ToEngineOptions(r).Debug;
         Assert.Equal(3, t.GpuLayers);
         Assert.True(t.Trace);
         Assert.Equal(2L << 30, t.VramHog);
@@ -288,7 +288,7 @@ public class DebugEnvironmentTests
         Environment.SetEnvironmentVariable("DLLM_DEBUG", "gpu-layers=7,trace");
         try
         {
-            TuningOptions t = CliOptions.Tuning(["gpu-layers=2"]);
+            DebugOptions t = CliOptions.DebugOptionsOf(["gpu-layers=2"]);
             Assert.Equal(2, t.GpuLayers);
             Assert.True(t.Trace);
         }

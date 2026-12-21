@@ -62,7 +62,7 @@ public class KernelStoreTests : KernelSelectionHarness
         Assert.Equal(CandidateStatus.Blacklisted, again.Selector("s")!.Candidate("c")!.Status);
         Assert.DoesNotContain("c", changed.Checked);
         Assert.Equal("b", again.Selector("s")!.Chosen);
-        Assert.Equal("b", Resolve(new TuningOptions(), null, changed).Choices.Single().Candidate);
+        Assert.Equal("b", Resolve(new DebugOptions(), null, changed).Choices.Single().Candidate);
 
         // `dllm calibrate` (fresh) tries it once more.
         again = Run(new KernelCalibration.Request { Fresh = true }, changed);

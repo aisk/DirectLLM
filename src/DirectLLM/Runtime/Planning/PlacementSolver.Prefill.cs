@@ -97,7 +97,7 @@ internal static partial class PlacementSolver
         // The attention paths a load of this plan runs: the debug key attn-tile, DirectML where the plan reserved it.
         KernelPaths paths = p.WithAttention(KernelPaths.Defaults(new DeviceCaps()) with
         {
-            TiledAttention = o.Tuning.TiledAttention,
+            TiledAttention = o.Debug.TiledAttention,
         });
         int lastAttention = Enumerable.Range(0, layers).LastOrDefault(i => c.Linear?.RecurrentLayers[i] != true);
         // The MTP layer runs over every prompt token (it fills its own KV): on the GPU when the plan placed it there,

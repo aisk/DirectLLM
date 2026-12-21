@@ -59,7 +59,7 @@ internal static class KvqCommand
                 options = options with
                 {
                     // A stored prefix of another variant must not be restored: the prefix cache is off.
-                    Tuning = DebugKeys.Apply(options.Tuning, $"kv-sim={variant}") with { PrefixCache = false, PrefixDisk = false },
+                    Debug = DebugKeys.Apply(options.Debug, $"kv-sim={variant}") with { PrefixCache = false, PrefixDisk = false },
                     Log = _ => { },
                 };
                 var sw = Stopwatch.StartNew();

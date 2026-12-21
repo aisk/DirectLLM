@@ -11,7 +11,7 @@ internal static partial class ModelBuilder
     /// <summary>Options of one build, resolved from <see cref="EngineOptions"/> (<see cref="From"/>).</summary>
     internal sealed record Options
     {
-        public TuningOptions Tuning { get; init; } = new();
+        public DebugOptions Debug { get; init; } = new();
 
         /// <summary>The vision encoder's host memory (<see cref="ModelInventory.VisionBytes"/>).</summary>
         public ulong VisionBytes { get; init; }
@@ -24,7 +24,7 @@ internal static partial class ModelBuilder
 
         /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
         public ModelInventory Inventory(GgufFile file, bool q4Planar = false) =>
-            ModelInventory.FromGguf(file, q4Planar, Tuning.DmlGemmOutputs) with
+            ModelInventory.FromGguf(file, q4Planar, Debug.DmlGemmOutputs) with
             {
                 VisionBytes = VisionBytes,
                 VisionVramBytes = VisionVramBytes,
@@ -109,7 +109,7 @@ internal static partial class ModelBuilder
         public int MaxBatch { get; init; } = 256;
 
         /// <summary>The GPU plan chooses <see cref="MaxBatch"/> (<see cref="PlacementSolver.ChooseBatch"/>); CPU
-        /// builds keep <see cref="TuningOptions.DefaultPrefillBatch"/>.</summary>
+        /// builds keep <see cref="DebugOptions.DefaultPrefillBatch"/>.</summary>
         public bool AutoBatch { get; init; }
 
         /// <summary>CPU threads; 0 = physical cores.</summary>
@@ -149,14 +149,14 @@ internal static partial class ModelBuilder
         /// are added once the kernel paths resolved (<see cref="DmlDescriptors"/>).</summary>
         public GpuDeviceOptions DeviceOptions(ModelConfig config)
         {
-            bool gemm = Tuning.Kernels.Any(k => k.Selector is Selection.DmlGemmSelector.DenseId or Selection.DmlGemmSelector.Q4Id &&
+            bool gemm = Debug.Kernels.Any(k => k.Selector is Selection.DmlGemmSelector.DenseId or Selection.DmlGemmSelector.Q4Id &&
                                                 k.Candidate != Selection.DmlGemmSelector.Own);
             return new GpuDeviceOptions
             {
                 AdapterIndex = AdapterIndex,
                 ShaderCacheDirectory = ShaderCacheDirectory,
-                FramesInFlight = Tuning.GpuFrames,
-                FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
+                FramesInFlight = Debug.GpuFrames,
+                FrameSpinMicroseconds = Debug.GpuFrameSpinMicroseconds,
                 EnableDirectML = MayUseDmlAttention || gemm,
                 DirectMLOptional = true,
                 DmlDescriptorCapacity = AttentionDescriptors(config),
@@ -185,9 +185,9 @@ internal static partial class ModelBuilder
         /// a <c>kernel=attn-prefill:own</c> key keeps the own kernels (the choice resolves after the device exists,
         /// which creates DirectML and its attention descriptors).</summary>
         private bool MayUseDmlAttention =>
-            Tuning.Kernels.LastOrDefault(k => k.Selector == Selection.AttnPrefillSelector.SelectorId) is { } forced
+            Debug.Kernels.LastOrDefault(k => k.Selector == Selection.AttnPrefillSelector.SelectorId) is { } forced
                 ? forced.Candidate != Selection.AttnPrefillSelector.Own
-                : !Tuning.KernelDefaults;
+                : !Debug.KernelDefaults;
 
         /// <summary>DirectML attention settings for <paramref name="gpuLayers"/> GPU layers (a binding set per layer,
         /// query offset of a batch and planned session).</summary>
@@ -198,7 +198,7 @@ internal static partial class ModelBuilder
             int offsets = DmlAttention.QueryOffsetsPerShape(batch, rowCap, ContextSize);
             return new DmlAttentionOptions
             {
-                MinKeys = plan?.DmlAttentionMinKeys ?? Tuning.DmlAttentionMinKeys ?? AdapterDefaults.Fallback.DmlAttentionMinKeys,
+                MinKeys = plan?.DmlAttentionMinKeys ?? Debug.DmlAttentionMinKeys ?? AdapterDefaults.Fallback.DmlAttentionMinKeys,
                 RowCap = rowCap,
                 MaxBytes = plan is { DmlAttention: true } ? plan.DmlAttentionBytes : ulong.MaxValue,
                 KeyCapacity = PlacementSolver.DmlKeyCapacity(config, ContextSize),
@@ -210,18 +210,18 @@ internal static partial class ModelBuilder
         /// <summary>The solver's inputs for a plan with GPU layers.</summary>
         public PlanOptions PlanOptions => new()
         {
-            Tuning = Tuning, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
+            Debug = Debug, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
             PrefixCacheBytes = PrefixCacheBytes, AgentTarget = AgentTarget, AgentFit = AgentFit, AgentNote = AgentNote,
         };
 
         /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
         public PlanOptions CpuPlanOptions => new()
         {
-            Tuning = new TuningOptions
+            Debug = new DebugOptions
             {
                 GpuLayers = 0,
-                ExpertSource = Tuning.ExpertSource,
-                ExpertArena = Tuning.ExpertArena,
+                ExpertSource = Debug.ExpertSource,
+                ExpertArena = Debug.ExpertArena,
             },
             ContextSize = ContextSize,
             ContextNote = ContextNote,
@@ -267,14 +267,14 @@ internal static partial class ModelBuilder
         {
             ContextSize = context,
             ContextNote = note,
-            Tuning = options.Tuning,
+            Debug = options.Debug,
             AdapterIndex = options.AdapterIndex ?? -1,
             Sessions = options.Sessions,
-            PrefixCacheBytes = options.Tuning.PrefixCache ? options.PrefixCacheBytes is { } b ? Math.Max(0, b) : null : 0,
+            PrefixCacheBytes = options.Debug.PrefixCache ? options.PrefixCacheBytes is { } b ? Math.Max(0, b) : null : 0,
             VramLimit = (ulong)Math.Max(0, options.VramLimit ?? 0),
             RamLimit = (ulong)Math.Max(0, options.RamLimit ?? 0),
-            MaxBatch = options.Tuning.PrefillBatch ?? TuningOptions.DefaultPrefillBatch,
-            AutoBatch = options.Tuning.PrefillBatch is null,
+            MaxBatch = options.Debug.PrefillBatch ?? DebugOptions.DefaultPrefillBatch,
+            AutoBatch = options.Debug.PrefillBatch is null,
             Threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads,
             Log = log,
             Speculative = options.Speculative,

@@ -113,7 +113,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
         // Fixed memory figures: the forced 10 layers did not fit the VRAM another process's model left free.
         using var vram = new FixedVram();
         using Engine partial = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { Context = 512, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { GpuLayers = 10, PrefillBatch = 64 } });
+            new EngineOptions { Context = 512, Device = ComputeDevice.Gpu, Log = _ => { }, Debug = new DebugOptions { GpuLayers = 10, PrefillBatch = 64 } });
         Assert.Equal(10, partial.Placement!.GpuLayers);
         string Answer(Engine e)
         {
@@ -139,7 +139,7 @@ public class Qwen35GpuModelTests(Qwen35GpuFixture fixture, ITestOutputHelper out
         // all back yet) and put 10 layers on the GPU instead of 14: other numerics, logits 0.2 apart.
         using var vram = new FixedVram();
         using Engine engine = Engine.Load(TestModels.Qwen35_08B,
-            new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 32 } });
+            new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = _ => { }, Debug = new DebugOptions { PrefillBatch = 32 } });
         using Session s = engine.CreateSession();
         List<int> prompt = engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The capital of France is Paris. ", 6)));
         float[] before = s.Sync(prompt, out _);

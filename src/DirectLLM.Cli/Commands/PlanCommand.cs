@@ -17,7 +17,7 @@ internal static class PlanCommand
         {
             string path = r.GetValue(CliOptions.Model)!;
             EngineOptions options = CliOptions.ToEngineOptions(r);
-            bool gpuRequested = options.Device == ComputeDevice.Gpu && options.Tuning.GpuLayers != 0;
+            bool gpuRequested = options.Device == ComputeDevice.Gpu && options.Debug.GpuLayers != 0;
             if (gpuRequested && !GpuDevice.IsHardwareAvailable())
             {
                 Console.Error.WriteLine("error: --device gpu: no hardware D3D12 adapter found (use --device auto or cpu)");
@@ -66,7 +66,7 @@ internal static class PlanCommand
         string drive = hdd switch { true => "hard disk", false => "SSD", _ => "unknown drive" };
         double? rate = CostCalibration.TryLoadSsd(CostModel.VolumeOf(folder))?.Sequential;
         string where = $"{folder} ({drive}{(rate is { } r ? $", read {r / 1e9:F1} GB/s" : ", read speed not measured: dllm cache bench")})";
-        if (options.PrefixCacheBytes == 0 || options.PrefixCacheDiskBytes == 0 || !options.Tuning.PrefixDisk)
+        if (options.PrefixCacheBytes == 0 || options.PrefixCacheDiskBytes == 0 || !options.Debug.PrefixDisk)
         {
             return "Prefix cache on disk: off";
         }

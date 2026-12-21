@@ -117,13 +117,13 @@ public class WaveReductionTests
     [Fact]
     public void DebugKeySetsTheWaveReduction()
     {
-        Assert.Empty(new TuningOptions().Kernels);
+        Assert.Empty(new DebugOptions().Kernels);
         Assert.Equal([new Runtime.Selection.KernelForce("wave-reduction", "tree")],
-            DebugKeys.Apply(new TuningOptions(), "kernel=wave-reduction:tree").Kernels);
+            DebugKeys.Apply(new DebugOptions(), "kernel=wave-reduction:tree").Kernels);
         Assert.Equal("wave64", DebugKeys.Apply(["kernel=wave-reduction:tree", "kernel=wave-reduction:wave64"]).Kernels[^1].Candidate);
-        Assert.True(DebugKeys.Apply(new TuningOptions(), "kernel=default").KernelDefaults);
-        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new TuningOptions(), "kernel=wave-reduction:wave16"));
-        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new TuningOptions(), "kernel=no-such:tree"));
-        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new TuningOptions(), "kernel=tree"));
+        Assert.True(DebugKeys.Apply(new DebugOptions(), "kernel=default").KernelDefaults);
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new DebugOptions(), "kernel=wave-reduction:wave16"));
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new DebugOptions(), "kernel=no-such:tree"));
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(new DebugOptions(), "kernel=tree"));
     }
 }

@@ -18,7 +18,7 @@ internal static partial class PlacementSolver
     /// <summary>The smallest key count of a prefill batch that uses DirectML attention: the debug key, else the
     /// adapter's default (<see cref="AdapterDefaults"/>).</summary>
     internal static int DmlAttentionMinKeys(HardwareInfo hw, PlanOptions o) =>
-        o.Tuning.DmlAttentionMinKeys ?? hw.Defaults.DmlAttentionMinKeys;
+        o.Debug.DmlAttentionMinKeys ?? hw.Defaults.DmlAttentionMinKeys;
 
     /// <summary>Why the plan does not reserve DirectML attention (the kernel paths keep the own kernels, the device or
     /// model is unsupported, the context is below the threshold), else null.</summary>

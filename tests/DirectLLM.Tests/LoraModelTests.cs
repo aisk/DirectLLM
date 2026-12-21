@@ -55,7 +55,7 @@ public class Qwen4LoraTests(GpuFixture gpu, ITestOutputHelper output)
             Context = ctx,
             Device = device,
             Log = output.WriteLine,
-            Tuning = new TuningOptions { PrefillBatch = ctx },
+            Debug = new DebugOptions { PrefillBatch = ctx },
             // No MTP head: parity needs none.
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
         };

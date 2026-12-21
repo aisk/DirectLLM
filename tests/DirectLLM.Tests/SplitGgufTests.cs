@@ -71,7 +71,7 @@ public sealed class SplitGgufTests : IDisposable
         {
             Context = 1024,
             Device = ComputeDevice.Cpu,
-            Tuning = new TuningOptions { ExpertSource = ExpertSource.Arena, PrefillBatch = 64 },
+            Debug = new DebugOptions { ExpertSource = ExpertSource.Arena, PrefillBatch = 64 },
         };
         using Engine whole = Engine.Load(source, options);
         using Engine split = Engine.Load(shards[1], options);

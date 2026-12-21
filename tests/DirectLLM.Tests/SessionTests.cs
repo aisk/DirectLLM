@@ -29,7 +29,7 @@ public abstract class SessionModelFixture : IDisposable
     /// <param name="shared">The big model's shared engine (<see cref="BigEngines.Shared"/>, which has the batch and
     /// decode-miss settings of these tests) instead of one of the fixture's own; the other load options are
     /// ignored.</param>
-    /// <param name="superBatch">Tokens of a super-batch (<see cref="TuningOptions.SuperBatchTokens"/>; 0: off, null:
+    /// <param name="superBatch">Tokens of a super-batch (<see cref="DebugOptions.SuperBatchTokens"/>; 0: off, null:
     /// auto as in a load of dllm): prompts run layer by layer over that many tokens on a GPU build with every layer
     /// on the GPU.</param>
     protected SessionModelFixture(string path, ComputeDevice backend, int contextSize = 4096, int batch = 64,
@@ -54,7 +54,7 @@ public abstract class SessionModelFixture : IDisposable
                 // SpeculativeGreedyMatchesPlain), and a test can turn it off per generation.
                 Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = SpeculativeOptions.MaxDepth },
                 Log = _ => { },
-                Tuning = new TuningOptions { DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu, PrefillBatch = batch,
+                Debug = new DebugOptions { DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu, PrefillBatch = batch,
                     Kernels = fp32Gemm ? Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") : [], SuperBatchTokens = superBatch },
             });
     }

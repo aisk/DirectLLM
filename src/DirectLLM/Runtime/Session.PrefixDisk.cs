@@ -31,7 +31,7 @@ public sealed partial class Session
     private DiskCandidate? PlanDisk(PrefixStore store, int keepBest, int promptLength)
     {
         _diskPlan = null;
-        if (_engine.DiskStore is not { Ready: true } disk || _prompt is not { } prompt || !_engine.Options.Tuning.PrefixDisk)
+        if (_engine.DiskStore is not { Ready: true } disk || _prompt is not { } prompt || !_engine.Options.Debug.PrefixDisk)
         {
             return null;
         }
@@ -135,7 +135,7 @@ public sealed partial class Session
     // ------------------------------------------------------------------ writes
 
     /// <summary>The triggers this engine writes on (the debug key, else the scope).</summary>
-    private DiskTriggers Triggers => _engine.Options.Tuning.PrefixDiskWrite ??
+    private DiskTriggers Triggers => _engine.Options.Debug.PrefixDiskWrite ??
         (_engine.Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
 
     /// <summary>After a generation (under the gate): T1, the prompt's stable head (up to its first template mark), and
@@ -144,7 +144,7 @@ public sealed partial class Session
     private void QueueTurnWrites(bool cachePrompt)
     {
         if (!cachePrompt || _engine.DiskStore is not { Ready: true } disk || _prompt is not { } prompt ||
-            !_engine.Options.Tuning.PrefixDisk || _engine.PrefixStore is null)
+            !_engine.Options.Debug.PrefixDisk || _engine.PrefixStore is null)
         {
             return;
         }

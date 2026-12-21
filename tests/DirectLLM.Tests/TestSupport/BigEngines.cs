@@ -37,7 +37,7 @@ public static class BigEngines
             ? TestModels.Qwen4Mmproj : null,
         Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = SpeculativeOptions.MaxDepth },
         Log = _ => { },
-        Tuning = new TuningOptions
+        Debug = new DebugOptions
         {
             PrefillBatch = 64,
             ExpertSource = ExpertSource.Arena,

@@ -595,7 +595,7 @@ internal static partial class EnvCommand
         try
         {
             foreach (KernelChoice choice in KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId,
-                         new TuningOptions(), cached, KernelSelectors.StampsOf(device)).Choices)
+                         new DebugOptions(), cached, KernelSelectors.StampsOf(device)).Choices)
             {
                 tuning[choice.Selector] = new JsonObject { ["Candidate"] = choice.Candidate, ["Source"] = choice.SourceText };
             }

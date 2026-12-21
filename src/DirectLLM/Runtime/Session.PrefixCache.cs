@@ -342,7 +342,7 @@ public sealed partial class Session
     private List<Cut> AnchorCuts(int from, int until)
     {
         var cuts = new SortedDictionary<int, AnchorKind>();
-        if (_prompt is not { } prompt || _engine.PrefixStore is not { } store || !_engine.Options.Tuning.PrefixAnchors)
+        if (_prompt is not { } prompt || _engine.PrefixStore is not { } store || !_engine.Options.Debug.PrefixAnchors)
         {
             return [];
         }

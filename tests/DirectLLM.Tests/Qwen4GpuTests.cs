@@ -10,7 +10,7 @@ namespace DirectLLM.Tests;
 public sealed class Qwen4GpuFixture : IDisposable
 {
     private readonly LazyEngine _engine = new(TestModels.Qwen4Wide,
-        new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 512 } },
+        new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Debug = new DebugOptions { PrefillBatch = 512 } },
         fixedVram: true);
 
     public Engine Require() => _engine.Require();
@@ -46,9 +46,9 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         fixture.Require();
         TestModels.Require(TestModels.Qwen4WideF32);
         using Engine gpu = Engine.Load(TestModels.Qwen4WideF32,
-            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 512 } });
+            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Debug = new DebugOptions { PrefillBatch = 512 } });
         using Engine cpu = Engine.Load(TestModels.Qwen4WideF32,
-            new EngineOptions { Context = 4096, Device = ComputeDevice.Cpu, Tuning = new TuningOptions { PrefillBatch = 512 } });
+            new EngineOptions { Context = 4096, Device = ComputeDevice.Cpu, Debug = new DebugOptions { PrefillBatch = 512 } });
         int[] tokens = LongTokens(gpu, Qwen4ModelTests.LongPrompt);
         using Session g = gpu.CreateSession(), c = cpu.CreateSession();
         int vocab = gpu.Config.VocabSize, from = gpu.Config.Qwen4!.SparseFrom;
@@ -93,7 +93,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Slow.Require();
         fixture.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen4WideF32, 3072, 1, ComputeDevice.Gpu,
-            configure: o => o with { Tuning = o.Tuning with { PrefillBatch = 512 } }, corpus: LongCorpusFile());
+            configure: o => o with { Debug = o.Debug with { PrefillBatch = 512 } }, corpus: LongCorpusFile());
         new ParityBounds(MinTop1: 0.99, MaxMeanKl: 1e-5).Check(r);
     }
 
@@ -107,7 +107,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         using var large = new LazyEngine(TestModels.Qwen4Wide, new EngineOptions
         {
             Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { },
-            Tuning = new TuningOptions { PrefillBatch = 512, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") },
+            Debug = new DebugOptions { PrefillBatch = 512, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") },
         }, fixedVram: true);
         CheckBatchSplit(large.Require());
     }
@@ -115,7 +115,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     private void CheckBatchSplit(Engine large)
     {
         using Engine small = Engine.Load(TestModels.Qwen4Wide,
-            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") } });
+            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Debug = new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") } });
         int[] tokens = LongTokens(large, Qwen4ModelTests.LongPrompt);
         using Session a = small.CreateSession(), b = large.CreateSession();
         int vocab = large.Config.VocabSize;
@@ -201,7 +201,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
             Context = 4096,
             Device = ComputeDevice.Gpu,
             Log = _ => { },
-            Tuning = new TuningOptions { GpuLayers = 4, PrefillBatch = 512 },
+            Debug = new DebugOptions { GpuLayers = 4, PrefillBatch = 512 },
         });
         Assert.Equal(4, half.Placement!.GpuLayers);
         int[] tokens = LongTokens(full, 300);
@@ -242,11 +242,11 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         GpuGate.Require();
         TestModels.Require(TestModels.Qwen4Tiny);
         var e = Assert.Throws<UnsupportedModelException>(() => Engine.Load(TestModels.Qwen4Tiny,
-            new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64 } }));
+            new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Log = _ => { }, Debug = new DebugOptions { PrefillBatch = 64 } }));
         Assert.Contains("is not a multiple of 32", e.Message, StringComparison.Ordinal);
         Assert.Equal((UnsupportedModelReason.Feature, ComputeDevice.Gpu), (e.Reason, e.Device));
         using Engine auto = Engine.Load(TestModels.Qwen4Tiny,
-            new EngineOptions { Context = 256, Device = ComputeDevice.Auto, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64 } });
+            new EngineOptions { Context = 256, Device = ComputeDevice.Auto, Log = _ => { }, Debug = new DebugOptions { PrefillBatch = 64 } });
         Assert.Equal(ComputeDevice.Cpu, auto.Backend);
     }
 }
@@ -271,7 +271,7 @@ public class Qwen4WarpTests(WarpFixture warp, ITestOutputHelper output)
             Device = device,
             AdapterIndex = device == ComputeDevice.Gpu ? warp.AdapterIndex : null,
             Log = _ => { },
-            Tuning = new TuningOptions { PrefillBatch = 64 },
+            Debug = new DebugOptions { PrefillBatch = 64 },
         };
         using Engine gpu = Engine.Load(TestModels.Qwen4WideF32, Options(ComputeDevice.Gpu));
         using Engine cpu = Engine.Load(TestModels.Qwen4WideF32, Options(ComputeDevice.Cpu));

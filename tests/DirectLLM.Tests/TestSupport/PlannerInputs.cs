@@ -166,7 +166,7 @@ internal static class PlannerInputs
         hw with { Kernels = hw.Kernels with { Paths = hw.Kernels.Paths with { PrefillAttention = path } } };
 
     /// <summary><paramref name="t"/> with the debug key kernel=attn-prefill:own or :dml.</summary>
-    public static TuningOptions WithPrefillAttention(this TuningOptions t, PrefillAttentionPath path) =>
+    public static DebugOptions WithPrefillAttention(this DebugOptions t, PrefillAttentionPath path) =>
         t with
         {
             Kernels =

@@ -113,7 +113,7 @@ public sealed record LoadSettings
         Check(nameof(PrefixCacheDiskScope), () => ParseDiskScope(PrefixCacheDiskScope));
         Check(nameof(Speculative), () => ParseSpeculative(Speculative));
         Check(nameof(SpeculativeDepth), () => ParseDepth(SpeculativeDepth));
-        Check(nameof(Debug), () => ParseTuning(Debug));
+        Check(nameof(Debug), () => ParseDebugOptions(Debug));
         Check(nameof(ImageMinTokens), () => Positive(ImageMinTokens, "image tokens", 1));
         Check(nameof(ImageMaxTokens), () => Positive(ImageMaxTokens, "image tokens", 1));
         Check(nameof(ReasoningEffort), () => ParseEffort(ReasoningEffort));
@@ -141,7 +141,7 @@ public sealed record LoadSettings
             PrefixCacheDefaultFolder = defaultFolder,
             PrefixCacheDiskScope = ParseDiskScope(PrefixCacheDiskScope),
             PreloadHotExperts = HotExperts ?? true,
-            Tuning = ParseTuning(Debug),
+            Debug = ParseDebugOptions(Debug),
             Speculative = new SpeculativeOptions { Mode = ParseSpeculative(Speculative), Depth = ParseDepth(SpeculativeDepth) },
             Mmproj = string.IsNullOrWhiteSpace(Mmproj) ? null : Mmproj,
             ImageTokens = ImageTokens(),
@@ -304,7 +304,7 @@ public sealed record LoadSettings
 
     /// <summary>The mechanism overrides of <paramref name="entries"/> (each <c>key=value</c> or a comma-separated
     /// list of them), applied in order.</summary>
-    internal static TuningOptions ParseTuning(IEnumerable<string>? entries) =>
+    internal static DebugOptions ParseDebugOptions(IEnumerable<string>? entries) =>
         DebugKeys.Apply((entries ?? []).SelectMany(DebugKeys.Split));
 
     public static ReasoningEffort ParseEffort(string? s) =>

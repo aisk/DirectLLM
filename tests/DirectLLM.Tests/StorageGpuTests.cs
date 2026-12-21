@@ -95,7 +95,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
                     logs.Add(s);
                 }
             },
-            Tuning = new TuningOptions { GpuLayers = 8, ExpertArena = 4L << 30, PrefillBatch = 64 },
+            Debug = new DebugOptions { GpuLayers = 8, ExpertArena = 4L << 30, PrefillBatch = 64 },
         });
         ExpertStore before = engine.Model.Owned.OfType<ExpertStore>().Single();
         output.WriteLine(engine.DeviceSummary);

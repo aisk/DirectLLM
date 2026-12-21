@@ -61,16 +61,16 @@ internal static partial class ModelBuilder
     /// draft head, then DirectML attention, then an eighth of the GPU layers (at least one).</summary>
     internal static (Options Options, string What)? BackOff(PlacementPlan plan, Options options, ModelConfig config)
     {
-        TuningOptions po = options.Tuning;
+        DebugOptions po = options.Debug;
         if (plan.GpuLayers > 0 && plan.ExpertMode is ExpertMode.Cache or ExpertMode.Resident && plan.ExpertSlotBytes > 0)
         {
             int perPage = (int)Math.Max(1, new GpuMoeOptions().MaxPageBytes / plan.ExpertSlotBytes);
             int slots = plan.ExpertMode == ExpertMode.Cache ? plan.ExpertSlots : plan.GpuLayers * config.ExpertCount;
             int fewer = slots - perPage;
             return fewer >= PlacementSolver.MinSlots(config)
-                ? (options with { Tuning = po with { ExpertMode = null, MaxExpertSlots = fewer } },
+                ? (options with { Debug = po with { ExpertMode = null, MaxExpertSlots = fewer } },
                     $"{fewer} expert slots")
-                : (options with { Tuning = po with { ExpertMode = ExpertMode.Cpu, MaxExpertSlots = 0 } },
+                : (options with { Debug = po with { ExpertMode = ExpertMode.Cpu, MaxExpertSlots = 0 } },
                     "the experts on the CPU");
         }
         if (plan.MtpOnGpu)
@@ -80,12 +80,12 @@ internal static partial class ModelBuilder
         if (plan.DmlAttention)
         {
             Selection.KernelForce own = new(Selection.AttnPrefillSelector.SelectorId, Selection.AttnPrefillSelector.Own);
-            return (options with { Tuning = po with { Kernels = [.. po.Kernels, own] } }, "DirectML attention off");
+            return (options with { Debug = po with { Kernels = [.. po.Kernels, own] } }, "DirectML attention off");
         }
         if (plan.GpuLayers > 1)
         {
             int layers = Math.Min(plan.GpuLayers - 1, plan.GpuLayers * 7 / 8);
-            return (options with { Tuning = po with { GpuLayers = layers } }, $"{layers} GPU layers");
+            return (options with { Debug = po with { GpuLayers = layers } }, $"{layers} GPU layers");
         }
         return null;
     }
@@ -136,14 +136,14 @@ internal static partial class ModelBuilder
                 throw new OutOfVideoMemoryException("allocation failure injected by a test");
             }
             build.CreateBackends(options, placement, report.Hardware.Kernels, report.Hardware.RamAvailable);
-            build.CreateMoeState(placement, options.Tuning);
+            build.CreateMoeState(placement, options.Debug);
             ArenaExpectation arena = build.ExpectArena(manifest, placement);
             GpuLayers layers = build.CreateBlocks(options, placement);
             ct.ThrowIfCancellationRequested();
             build.WaitForUploads(options, report, arena);
             Transformer model = build.Assemble(layers, options.MaxBatch, report.Hardware);
             model.SuperBatchTokens = PlacementSolver.SuperBatchRound(placement.SuperBatchTokens, options.MaxBatch);
-            model.RouteAhead = options.Tuning.RouteAhead;
+            model.RouteAhead = options.Debug.RouteAhead;
             if (model.SuperBatchTokens > 0)
             {
                 log($"GPU: long prompts run layer by layer in super-batches of {model.SuperBatchTokens} tokens");
@@ -223,9 +223,9 @@ internal static partial class ModelBuilder
         /// <summary>Holds the VRAM hog (a simulated smaller card), then plans on the device.</summary>
         public PlanReport Plan(Options options)
         {
-            if (options.Tuning.VramHog > 0)
+            if (options.Debug.VramHog > 0)
             {
-                _hog = device.HoldVideoMemory((ulong)options.Tuning.VramHog);
+                _hog = device.HoldVideoMemory((ulong)options.Debug.VramHog);
             }
             PlanReport report = ModelBuilder.Plan(file, options, device);
             if (report.Hardware.Kernels.Unusable is { } why)
@@ -248,7 +248,7 @@ internal static partial class ModelBuilder
         public void CreateBackends(Options options, PlacementPlan placement, Selection.KernelTuning kernels,
             ulong ramAvailable = 0)
         {
-            TuningOptions po = options.Tuning;
+            DebugOptions po = options.Debug;
             // DirectML attention only where the plan reserved it.
             KernelPaths paths = placement.WithAttention(kernels.ToPaths(device, po, placement.CostModel));
             _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog, paths: paths)
@@ -344,7 +344,7 @@ internal static partial class ModelBuilder
 
         /// <summary>A MoE model's host expert arena (when the plan reads the experts through one) and its GPU MoE
         /// state (expert cache or resident experts, as planned).</summary>
-        public void CreateMoeState(PlacementPlan placement, TuningOptions po)
+        public void CreateMoeState(PlacementPlan placement, DebugOptions po)
         {
             if (!config.IsMoe)
             {
@@ -416,7 +416,7 @@ internal static partial class ModelBuilder
         /// against the plan.</summary>
         public void WaitForUploads(Options options, PlanReport report, ArenaExpectation arena)
         {
-            TuningOptions po = options.Tuning;
+            DebugOptions po = options.Debug;
             PlacementPlan placement = report.Plan;
             GpuBackend gpu = Gpu;
             options.Progress?.Report(LoadStage.Uploading, LoadReporter.LayersEnd, "Uploading the weights");
@@ -673,18 +673,18 @@ internal static partial class ModelBuilder
         Action<string> log = options.Log ?? (_ => { });
         return CreateCpu(file, config, options.Threads, options.MaxBatch, cpu =>
         {
-            if (options.Tuning.ExpertSource == ExpertSource.Mmap)
+            if (options.Debug.ExpertSource == ExpertSource.Mmap)
             {
                 return null;
             }
             PlacementPlan plan = PlanCpu(file, options).Plan;
             return plan.ExpertSource == ExpertSource.Arena
-                ? CreateStore(file, config, plan, options.Tuning, cpu, log)
+                ? CreateStore(file, config, plan, options.Debug, cpu, log)
                 : null;
-        }, options.Tuning.Cpu, options.Tuning.Attention, options.Speculative, log, new MemoryPolicy
+        }, options.Debug.Cpu, options.Debug.Attention, options.Speculative, log, new MemoryPolicy
         {
-            Enabled = options.Tuning.MemoryGovernor,
-            RamReserve = (ulong)options.Tuning.RamReserve,
+            Enabled = options.Debug.MemoryGovernor,
+            RamReserve = (ulong)options.Debug.RamReserve,
         }, options.Progress, options.Cancellation, options.Lora);
     }
 
@@ -744,10 +744,10 @@ internal static partial class ModelBuilder
 
     /// <summary>The host expert arena of a plan whose expert source is the arena, its lookahead predicting with the
     /// architecture's router input.</summary>
-    internal static ExpertStore CreateStore(GgufFile file, ModelConfig config, PlacementPlan plan, TuningOptions tuning,
+    internal static ExpertStore CreateStore(GgufFile file, ModelConfig config, PlacementPlan plan, DebugOptions debug,
         CpuBackend cpu, Action<string> log)
     {
-        PrefetchMode prefetch = tuning.Prefetch;
+        PrefetchMode prefetch = debug.Prefetch;
         var store = new ExpertStore(file, config, new ExpertStoreOptions
         {
             Slots = plan.ArenaSlots,

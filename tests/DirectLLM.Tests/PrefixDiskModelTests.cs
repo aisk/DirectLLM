@@ -48,7 +48,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     private static Engine Load(string dir, string model, ComputeDevice device,
         DiskTriggers triggers = DiskTriggers.StableHead) =>
         PrefixAnchorTests.Load(model, device, diskDir: dir, diskBytes: 1L << 30,
-            tuning: new TuningOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), PrefixDiskWrite = triggers });
+            debug: new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), PrefixDiskWrite = triggers });
 
     private static DiskPrefixStore Disk(Engine engine)
     {

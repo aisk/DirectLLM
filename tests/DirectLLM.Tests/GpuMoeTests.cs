@@ -277,7 +277,7 @@ public class GpuMoeParityTests(GpuFixture gpu, ITestOutputHelper output)
         Slow.Require();
         gpu.Require();
         ParityReport r = ParityTests.Run(output, TestModels.Qwen3_30B_A3B, 256, 1, ComputeDevice.Gpu, gpuLayers,
-            o => o with { Tuning = o.Tuning with { ExpertMode = mode, MaxExpertSlots = maxSlots } });
+            o => o with { Debug = o.Debug with { ExpertMode = mode, MaxExpertSlots = maxSlots } });
         new ParityBounds(MinTop1: 0.96, MaxMeanKl: 1.5e-2, MaxMedianKl: 1e-4).Check(r);
     }
 }

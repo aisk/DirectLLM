@@ -23,7 +23,7 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
         Log = _ => { },
         // The own kernels only: DirectML would take the long prefill batches. Fp32 GEMMs: the int8 GEMMs' rounding
         // turns the kernels' different order of summation into a difference of about 4e-3.
-        Tuning = new TuningOptions
+        Debug = new DebugOptions
         {
             PrefillBatch = 64,
             Kernels = wave < 0

@@ -229,10 +229,10 @@ public sealed partial class Engine
         }
         if (rollback)
         {
-            TuningOptions tuning = _build.Tuning;
+            DebugOptions debug = _build.Debug;
             try
             {
-                _build = _build with { Tuning = tuning with { GpuLayers = previous!.GpuLayers } };
+                _build = _build with { Debug = debug with { GpuLayers = previous!.GpuLayers } };
                 (Transformer, PlacementPlan?) kept = BuildModel(Options.Device, GpuFallback.Throw);
                 _log($"warning: {what}: kept {previous.GpuLayers} GPU layers");
                 return kept;
@@ -243,7 +243,7 @@ public sealed partial class Engine
             }
             finally
             {
-                _build = _build with { Tuning = tuning };
+                _build = _build with { Debug = debug };
             }
         }
         try
@@ -328,7 +328,7 @@ public sealed partial class Engine
         {
             return (null, 0);
         }
-        ulong hog = (ulong)Math.Max(0, Options.Tuning.VramHog);
+        ulong hog = (ulong)Math.Max(0, Options.Debug.VramHog);
         HardwareInfo hw = _build.Limit(loaded with
         {
             VramBudget = s.VramBudget > 0 ? s.VramBudget : loaded.VramBudget,

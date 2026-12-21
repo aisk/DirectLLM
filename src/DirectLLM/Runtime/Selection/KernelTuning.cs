@@ -87,15 +87,15 @@ internal sealed record KernelTuning
     /// only where the device has DirectML, and the load-wide settings: the debug keys <c>dml-gemm-outputs</c>,
     /// <c>attn-tile</c>, <c>kv-sim</c>, <c>gpu-compute-units</c> (else the adapter's) and <c>gpu-attention-budget</c>
     /// (else <see cref="WorkBudgets.AttentionPairs"/> of <paramref name="cost"/>).</summary>
-    public KernelPaths ToPaths(GpuDevice device, TuningOptions tuning, CostModel cost) => Paths with
+    public KernelPaths ToPaths(GpuDevice device, DebugOptions debug, CostModel cost) => Paths with
     {
         DenseGemm = device.HasDml ? Paths.DenseGemm : DmlGemmPath.Own,
         Q4Gemm = device.HasDml ? Paths.Q4Gemm : DmlGemmPath.Own,
-        DmlGemmOutputs = tuning.DmlGemmOutputs,
-        TiledAttention = tuning.TiledAttention,
-        ComputeUnits = tuning.GpuComputeUnits ?? device.Defaults.ComputeUnits,
-        AttentionWorkBudget = tuning.GpuAttentionBudget ?? WorkBudgets.AttentionPairs(cost, device.Caps.Software),
-        KvSimulation = tuning.KvSimulation,
+        DmlGemmOutputs = debug.DmlGemmOutputs,
+        TiledAttention = debug.TiledAttention,
+        ComputeUnits = debug.GpuComputeUnits ?? device.Defaults.ComputeUnits,
+        AttentionWorkBudget = debug.GpuAttentionBudget ?? WorkBudgets.AttentionPairs(cost, device.Caps.Software),
+        KvSimulation = debug.KvSimulation,
     };
 
     /// <summary>The factor on the cost model's GEMM rate (<see cref="CostModel.GpuGemmFlops"/>, timed on the fp32
@@ -112,13 +112,13 @@ internal sealed record KernelTuning
     public const double Rx6800Int8Speedup = 1.6;
 
     /// <summary>The choices for <paramref name="caps"/>, per selector, in this order: the debug key
-    /// (<see cref="TuningOptions.Kernels"/>, then <see cref="TuningOptions.KernelDefaults"/>), the cached measurement
+    /// (<see cref="DebugOptions.Kernels"/>, then <see cref="DebugOptions.KernelDefaults"/>), the cached measurement
     /// (<paramref name="cache"/>, when its source stamp is current), the adapter's <see cref="AdapterDefaults"/> row,
     /// the class prior, the selector's default, the safe candidate. A candidate the device cannot run (gated), that
     /// failed its check (rejected, current stamp), whose unfinished check threw or crashed (current stamp) or that
     /// kept crashing (blacklisted, any stamp) is skipped at every step
     /// but the first; forcing one the device cannot run throws <see cref="ArgumentException"/> naming the feature.</summary>
-    public static KernelTuning Resolve(DeviceCaps caps, string adapterName, string adapterId, TuningOptions tuning,
+    public static KernelTuning Resolve(DeviceCaps caps, string adapterName, string adapterId, DebugOptions debug,
         KernelFile? cache, Func<IKernelSelector, string> stamp, IReadOnlyList<IKernelSelector>? selectors = null,
         IReadOnlyList<AdapterRow>? rows = null)
     {
@@ -126,7 +126,7 @@ internal sealed record KernelTuning
         KernelPaths paths = KernelPaths.Defaults(caps);
         foreach (IKernelSelector s in selectors ?? KernelSelectors.All)
         {
-            KernelChoice choice = ResolveOne(s, caps, adapterName, adapterId, tuning, cache, stamp(s), rows);
+            KernelChoice choice = ResolveOne(s, caps, adapterName, adapterId, debug, cache, stamp(s), rows);
             choices.Add(choice);
             paths = s.Apply(paths, caps, choice.Candidate);
         }
@@ -134,15 +134,15 @@ internal sealed record KernelTuning
             (selectors ?? KernelSelectors.All).FirstOrDefault(s => s.Id == failed) is { } bad &&
             cache.UnusableStamp == stamp(bad)
             ? why : null;
-        return tuning.Kernels.Count > 0 && unusable is not null
+        return debug.Kernels.Count > 0 && unusable is not null
             ? new KernelTuning { Choices = choices, Paths = paths, Warning = unusable }
             : new KernelTuning { Choices = choices, Paths = paths, Unusable = unusable };
     }
 
     private static KernelChoice ResolveOne(IKernelSelector s, DeviceCaps caps, string adapterName, string adapterId,
-        TuningOptions tuning, KernelFile? cache, string stamp, IReadOnlyList<AdapterRow>? rows)
+        DebugOptions debug, KernelFile? cache, string stamp, IReadOnlyList<AdapterRow>? rows)
     {
-        if (tuning.Kernels.LastOrDefault(k => k.Selector == s.Id) is { } forced)
+        if (debug.Kernels.LastOrDefault(k => k.Selector == s.Id) is { } forced)
         {
             if (s.ForceGate(caps, forced.Candidate) is { } reason)
             {
@@ -151,7 +151,7 @@ internal sealed record KernelTuning
             return new KernelChoice(s.Id, forced.Candidate, ChoiceSource.Forced, "");
         }
         string def = s.Default(caps);
-        if (tuning.KernelDefaults)
+        if (debug.KernelDefaults)
         {
             return new KernelChoice(s.Id, def, ChoiceSource.Defaults, "");
         }

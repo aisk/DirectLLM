@@ -13,7 +13,7 @@ namespace DirectLLM.Tests;
 public class DeviceLossTests(GpuFixture gpu, ITestOutputHelper output)
 {
     private static Engine Load(ComputeDevice backend = ComputeDevice.Gpu) =>
-        Engine.Load(TestModels.Qwen3_06B, new EngineOptions { Context = 512, Device = backend, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 128 } });
+        Engine.Load(TestModels.Qwen3_06B, new EngineOptions { Context = 512, Device = backend, Log = _ => { }, Debug = new DebugOptions { PrefillBatch = 128 } });
 
     private void RequireGpuModel()
     {
@@ -65,7 +65,7 @@ public class DeviceLossTests(GpuFixture gpu, ITestOutputHelper output)
             Context = 2048,
             Device = ComputeDevice.Gpu,
             Log = _ => { },
-            Tuning = new TuningOptions { DmlAttentionMinKeys = 64, PrefillBatch = 128 }
+            Debug = new DebugOptions { DmlAttentionMinKeys = 64, PrefillBatch = 128 }
                 .WithPrefillAttention(PrefillAttentionPath.Dml),
         });
         DmlAttention Dml() => engine.Model.Owned.OfType<GpuBackend>().Single().Kernels.DmlAttention

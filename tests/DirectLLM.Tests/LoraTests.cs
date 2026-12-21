@@ -295,18 +295,18 @@ public class LoraGpuTests(GpuFixture fixture, ITestOutputHelper output)
     public void GpuMatchesMergedWeights(string name, string variant)
     {
         fixture.Require();
-        TuningOptions tuning = variant switch
+        DebugOptions debug = variant switch
         {
-            "default" => new TuningOptions(),
-            "partial" => new TuningOptions { GpuLayers = 1 },
-            "stream" => new TuningOptions { GpuLayers = 1, PrefillStream = PrefillStreamMode.On, PrefillStreamMinTokens = 2 },
-            "cache" => new TuningOptions { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 16 },
-            "cpu-experts" => new TuningOptions { ExpertMode = ExpertMode.Cpu },
+            "default" => new DebugOptions(),
+            "partial" => new DebugOptions { GpuLayers = 1 },
+            "stream" => new DebugOptions { GpuLayers = 1, PrefillStream = PrefillStreamMode.On, PrefillStreamMinTokens = 2 },
+            "cache" => new DebugOptions { ExpertMode = ExpertMode.Cache, MaxExpertSlots = 16 },
+            "cpu-experts" => new DebugOptions { ExpertMode = ExpertMode.Cpu },
             _ => throw new ArgumentException(variant),
         };
         // The routed experts on the lattice: the GPU has no F32 expert kernels.
         LoraTests.CheckAgainstMerged(output, name, $"{name} {variant}",
-            new EngineOptions { Device = ComputeDevice.Gpu, Tuning = tuning }, lattice: name != "qwen3");
+            new EngineOptions { Device = ComputeDevice.Gpu, Debug = debug }, lattice: name != "qwen3");
     }
 
     [SkippableFact]

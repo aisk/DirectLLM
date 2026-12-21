@@ -35,12 +35,12 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
     {
         gpu.Require();
         TestModels.Require(TestModels.Qwen3_06B);
-        var placement = new TuningOptions
+        var placement = new DebugOptions
         {
             GpuLayers = gpuLayers,
             PrefillStream = mode,
             PrefillStreamMinTokens = minTokens,
-            DmlAttentionMinKeys = dmlMinKeys > 0 ? dmlMinKeys : new TuningOptions().DmlAttentionMinKeys,
+            DmlAttentionMinKeys = dmlMinKeys > 0 ? dmlMinKeys : new DebugOptions().DmlAttentionMinKeys,
         }.WithPrefillAttention(dml ? PrefillAttentionPath.Dml : PrefillAttentionPath.Own);
         Engine e = FixedVram.Load(TestModels.Qwen3_06B, new EngineOptions
         {
@@ -53,7 +53,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
                     _log.Add(s);
                 }
             },
-            Tuning = placement with { PrefillBatch = batch },
+            Debug = placement with { PrefillBatch = batch },
         });
         Assert.Equal(gpuLayers, e.Placement!.GpuLayers);
         return e;
@@ -378,7 +378,7 @@ public class PrefillExpertSlotTests(GpuFixture gpu, ITestOutputHelper output)
         Context = 1024,
         Device = ComputeDevice.Gpu,
         Log = _ => { },
-        Tuning = new TuningOptions { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = prefillMiss, PrefillBatch = 256 },
+        Debug = new DebugOptions { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = prefillMiss, PrefillBatch = 256 },
     });
 
     [SkippableFact]

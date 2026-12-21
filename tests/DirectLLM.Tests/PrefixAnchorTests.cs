@@ -45,7 +45,7 @@ internal static class LongPrompts
 public class PrefixAnchorTests(ITestOutputHelper output)
 {
     internal static Engine Load(string model, ComputeDevice device, int context = 4096, string? diskDir = null,
-        long? diskBytes = 0, TuningOptions? tuning = null)
+        long? diskBytes = 0, DebugOptions? debug = null)
     {
         if (device == ComputeDevice.Gpu)
         {
@@ -61,7 +61,7 @@ public class PrefixAnchorTests(ITestOutputHelper output)
             PrefixCacheDiskBytes = diskBytes,
             PrefixCacheDirectory = diskDir,
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
-            Tuning = tuning ?? new TuningOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") },
+            Debug = debug ?? new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") },
         });
     }
 
@@ -82,10 +82,10 @@ public class PrefixAnchorTests(ITestOutputHelper output)
         SecondConversationResumesAtTheSystemAnchor(output, nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, null);
 
     internal static void SecondConversationResumesAtTheSystemAnchor(ITestOutputHelper output, string model,
-        ComputeDevice device, TuningOptions? tuning)
+        ComputeDevice device, DebugOptions? debug)
     {
-        using Engine engine = Load(model, device, tuning: tuning);
-        Assert.Equal(tuning?.SuperBatchTokens ?? 0, engine.Model.SuperBatchTokens);
+        using Engine engine = Load(model, device, debug: debug);
+        Assert.Equal(debug?.SuperBatchTokens ?? 0, engine.Model.SuperBatchTokens);
         SmallThresholds(engine);
         int[] sys = LongPrompts.SystemBlock(engine, 1, 1500);
         int[] a = [.. sys, .. LongPrompts.Random(engine, 2, 600)];
@@ -118,9 +118,9 @@ public class PrefixAnchorTests(ITestOutputHelper output)
             ComputeDevice.Cpu, null);
 
     internal static void WantedAnchorIsTakenOnTheSecondDivergenceAndUsedOnTheThird(ITestOutputHelper output,
-        string model, ComputeDevice device, TuningOptions? tuning)
+        string model, ComputeDevice device, DebugOptions? debug)
     {
-        using Engine engine = Load(model, device, tuning: tuning);
+        using Engine engine = Load(model, device, debug: debug);
         SmallThresholds(engine);
         int[] shared = LongPrompts.Random(engine, 4, 2000);
         int[] c1 = [.. shared, .. LongPrompts.Random(engine, 5, 300)];
@@ -194,7 +194,7 @@ public class PrefixAnchorTests(ITestOutputHelper output)
 }
 
 /// <summary><see cref="PrefixAnchorTests"/>' scenarios on the GPU-sized tiny Qwen4 and Qwen3.5-0.8B, in batches and
-/// in super-batches of 8 batches (<see cref="TuningOptions.SuperBatchTokens"/>): the batches end at the anchors as in
+/// in super-batches of 8 batches (<see cref="DebugOptions.SuperBatchTokens"/>): the batches end at the anchors as in
 /// batch-major order, so the anchors and the logits are the same.</summary>
 [Collection("gpu")]
 [Trait("Category", "Model")]
@@ -203,7 +203,7 @@ public class PrefixAnchorGpuTests(ITestOutputHelper output)
 {
     public static TheoryData<string> Models => [nameof(TestModels.Qwen4Wide), nameof(TestModels.Qwen35_08B)];
 
-    private static TuningOptions SuperBatch => new() { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), SuperBatchTokens = 512 };
+    private static DebugOptions SuperBatch => new() { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), SuperBatchTokens = 512 };
 
     [SkippableTheory]
     [MemberData(nameof(Models))]

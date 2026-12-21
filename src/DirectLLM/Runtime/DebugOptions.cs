@@ -8,7 +8,7 @@ namespace DirectLLM.Runtime;
 /// <summary>Mechanism overrides: what the planner and the defaults decide unless a value here forces it. Users reach
 /// them through the debug keys (<c>--debug key=value</c>, <c>DLLM_DEBUG</c>); the goal options (context, device,
 /// limits) live on <see cref="EngineOptions"/>. Null and zero members leave the decision to the planner.</summary>
-internal sealed record TuningOptions
+internal sealed record DebugOptions
 {
     /// <summary>Layers placed on the GPU, counted from the first (null = all that fit). The output head runs on the
     /// GPU only when every layer does. 0 runs everything on the CPU.</summary>
@@ -182,7 +182,7 @@ internal sealed record TuningOptions
     public AttentionTuning Attention { get; init; } = AttentionTuning.Default;
 }
 
-/// <summary>What <see cref="TuningOptions.Profile"/> times.</summary>
+/// <summary>What <see cref="DebugOptions.Profile"/> times.</summary>
 internal enum ProfileMode
 {
     Off,

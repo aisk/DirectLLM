@@ -88,7 +88,7 @@ public abstract class KernelSelectionHarness : IDisposable
     private protected KernelFile Run(KernelCalibration.Request request, params IKernelSelector[] selectors) =>
         KernelCalibration.Run(new CalibrationContext(null), Rx6800, Key, request, _dir, _ => { }, StampOf, selectors);
 
-    private protected KernelTuning Resolve(TuningOptions tuning, IReadOnlyList<AdapterRow>? rows = null, params IKernelSelector[] selectors) =>
-        KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf:00000000:c3", tuning, KernelStore.Read(Key, _dir),
+    private protected KernelTuning Resolve(DebugOptions debug, IReadOnlyList<AdapterRow>? rows = null, params IKernelSelector[] selectors) =>
+        KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf:00000000:c3", debug, KernelStore.Read(Key, _dir),
             StampOf, selectors, rows ?? []);
 }

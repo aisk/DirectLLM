@@ -29,7 +29,7 @@ public class ContextSizeTests
         Assert.Throws<ArgumentOutOfRangeException>(() => (ContextSize)0);
     }
 
-    private static readonly PlanOptions Opts = new() { MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+    private static readonly PlanOptions Opts = new() { MaxBatch = 256, Debug = new DebugOptions { PrefillStream = PrefillStreamMode.Off } };
 
     [Fact]
     public void AutoTakesTheLargestContextThatCostsNoLayer()
@@ -144,7 +144,7 @@ public class ContextSizeTests
     public void AutoKeepsTheHostKvInRam()
     {
         ModelInventory inv = Inventory(8, moe: false);
-        PlanOptions cpu = Opts with { Tuning = Opts.Tuning with { GpuLayers = 0 } };
+        PlanOptions cpu = Opts with { Debug = Opts.Debug with { GpuLayers = 0 } };
         Assert.Equal(32768, PlacementSolver.ChooseContext(inv, _ => Machine(0, 64), cpu, 32768).Context);
         // 8 layers x 2 x 512 x 2 bytes = 16 KiB per token: 32K is 512 MiB, 16K 256 MiB; a quarter of 1.5 GiB holds 16K.
         Assert.Equal(16384, PlacementSolver.ChooseContext(inv, _ => Machine(0, 1.5), cpu, 32768).Context);
@@ -282,7 +282,7 @@ public class ContextSizeTests
     {
         string path = TestModels.Require(TestModels.Qwen3_06B);
         var logs = new List<string>();
-        var options = new EngineOptions { Device = ComputeDevice.Cpu, Log = logs.Add, Tuning = new TuningOptions { PrefillBatch = 32 } };
+        var options = new EngineOptions { Device = ComputeDevice.Cpu, Log = logs.Add, Debug = new DebugOptions { PrefillBatch = 32 } };
         using (Engine auto = Engine.Load(path, options))
         {
             Assert.InRange(auto.ContextSize, ContextSize.AutoFloor, ContextSize.AutoCeiling);
@@ -297,6 +297,6 @@ public class ContextSizeTests
         Assert.Contains(logs, l => l.Contains("longer than the model's trained"));
         Assert.Contains("Context: 1000 tokens per session", Engine.Plan(path, options with { Context = 1000 }).Plan.Describe());
         // The CPU keeps the default prefill batch when none is forced.
-        Assert.Equal(TuningOptions.DefaultPrefillBatch, Engine.Plan(path, options with { Tuning = new TuningOptions() }).Plan.MaxBatch);
+        Assert.Equal(DebugOptions.DefaultPrefillBatch, Engine.Plan(path, options with { Debug = new DebugOptions() }).Plan.MaxBatch);
     }
 }

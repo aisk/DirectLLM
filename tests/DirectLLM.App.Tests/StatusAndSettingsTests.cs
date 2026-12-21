@@ -191,7 +191,7 @@ public class SettingsViewModelTests
         Assert.Equal(3L << 30, options.PrefixCacheBytes);
         Assert.Equal((ComputeDevice.Gpu, 1), (options.Device, options.AdapterIndex));
         Assert.Equal(6, options.Threads);
-        Assert.Equal(3, options.Tuning.GpuLayers);
+        Assert.Equal(3, options.Debug.GpuLayers);
         Assert.Equal(SpeculativeMode.Off, options.Speculative.Mode);
     }
 

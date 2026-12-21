@@ -22,7 +22,7 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
         Slow.Require();
         gpu.Require();
         TestModels.Require(TestModels.Qwen3_06B);
-        var options = new EngineOptions { Context = 8192, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 512 } };
+        var options = new EngineOptions { Context = 8192, Log = _ => { }, Debug = new DebugOptions { PrefillBatch = 512 } };
         using Engine gpuEngine = Engine.Load(TestModels.Qwen3_06B, options with { Device = ComputeDevice.Gpu });
         Assert.Equal(ComputeDevice.Gpu, gpuEngine.Backend);
         string text = string.Concat(Enumerable.Range(0, 400).Select(i =>
@@ -84,7 +84,7 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
             {
                 Context = context, Device = ComputeDevice.Gpu, Log = _ => { },
                 // DLLM_DEBUG as the CLI reads it: the same needles with a mechanism forced (super-batch=4096, ...).
-                Tuning = DebugKeys.Apply(DebugKeys.Split(Environment.GetEnvironmentVariable("DLLM_DEBUG"))),
+                Debug = DebugKeys.Apply(DebugKeys.Split(Environment.GetEnvironmentVariable("DLLM_DEBUG"))),
             });
         Assert.Equal(context, engine.ContextSize);
         BpeTokenizer tok = engine.Tokenizer;

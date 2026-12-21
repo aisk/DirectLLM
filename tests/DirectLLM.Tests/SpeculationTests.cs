@@ -62,7 +62,7 @@ public class SpeculationTests(ITestOutputHelper output)
         Device = ComputeDevice.Cpu,
         Log = _ => { },
         Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 },
-        Tuning = new TuningOptions { PrefillBatch = 64 },
+        Debug = new DebugOptions { PrefillBatch = 64 },
     });
 
     /// <summary>Qwen4 drafts from the first 98304 tokens; text past them (Chinese, about half its tokens) switches the
@@ -109,7 +109,7 @@ public class SpeculationTests(ITestOutputHelper output)
             Device = ComputeDevice.Cpu,
             Log = _ => { },
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 },
-            Tuning = new TuningOptions { PrefillBatch = 64 },
+            Debug = new DebugOptions { PrefillBatch = 64 },
         });
         Skip.If(engine.Model.Mtp is null, "no MTP layer");
         var sampling = new SamplingOptions { Temperature = 0.8f, TopK = 40, TopP = 0.95f, Seed = 1234 };

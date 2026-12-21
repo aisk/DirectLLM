@@ -5,17 +5,17 @@ using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
 
-/// <summary>The debug keys: one table (name, values, default, effect) that fills <see cref="TuningOptions"/> from
+/// <summary>The debug keys: one table (name, values, default, effect) that fills <see cref="DebugOptions"/> from
 /// <c>key=value</c> assignments. <c>dllm --debug key=value</c> (repeatable) and <c>DLLM_DEBUG=key=value,key=value</c>
 /// go through it (the flag wins), <c>dllm dev keys</c> prints it, and docs/reference.md copies it. A key forces a
 /// mechanism the planner or a measured default otherwise chooses; users state goals with the load options instead.
 /// A boolean key given without a value means on.</summary>
 internal static class DebugKeys
 {
-    /// <summary>One key: its values as text, its default, what it does, and how it sets <see cref="TuningOptions"/>.</summary>
+    /// <summary>One key: its values as text, its default, what it does, and how it sets <see cref="DebugOptions"/>.</summary>
     public sealed record Key(string Name, string Values, string Default, string Effect)
     {
-        internal Func<TuningOptions, string, TuningOptions> Apply { get; init; } = (t, _) => t;
+        internal Func<DebugOptions, string, DebugOptions> Apply { get; init; } = (t, _) => t;
 
         /// <summary>Whether the key may be given without a value (it then means on).</summary>
         internal bool IsFlag { get; init; }
@@ -64,7 +64,7 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { PrefillStreamMinTokens = Int(v, 0) } },
         new("prefill-batch", "auto / N", "auto", "tokens per prefill step; auto: the GPU plan picks the largest of 512, 256 and 128 that costs no GPU layer and at most 2% of the decode estimate (with experts uploaded per batch: of 128 to 4096, the one with the shortest estimated 20K-token turn that costs at most 3%), the CPU uses 256")
             { Apply = (t, v) => t with { PrefillBatch = Auto(v) ? null : Int(v, 1) } },
-        new("super-batch", "off / auto / N", "auto", $"prefill of long prompts layer by layer over up to N tokens in prefill batches (a MoE layer keeps the experts of the earlier batches in its cache for the later ones, so each expert is uploaded about once per N tokens; kernels and scratch stay at one batch); only when every layer is on the GPU; auto: {TuningOptions.AutoSuperBatchTokens} for a MoE model with a VRAM expert cache whose VRAM the sub-batches' hidden states take (at most {(int)(PlacementSolver.AutoSuperBatchCacheShare * 100)}% of it), else off")
+        new("super-batch", "off / auto / N", "auto", $"prefill of long prompts layer by layer over up to N tokens in prefill batches (a MoE layer keeps the experts of the earlier batches in its cache for the later ones, so each expert is uploaded about once per N tokens; kernels and scratch stay at one batch); only when every layer is on the GPU; auto: {DebugOptions.AutoSuperBatchTokens} for a MoE model with a VRAM expert cache whose VRAM the sub-batches' hidden states take (at most {(int)(PlacementSolver.AutoSuperBatchCacheShare * 100)}% of it), else off")
             { Apply = (t, v) => t with { SuperBatchTokens = Auto(v) ? null : v == "off" ? 0 : Int(v, 1) } },
         new("route-ahead", "on / off", "on", "in a super-batch, a layer's first MoE block records the layer's other token mixers right after submitting its routing, so the GPU runs them while the CPU resolves and uploads the experts")
             { Apply = (t, v) => t with { RouteAhead = Bool(v) } },
@@ -114,9 +114,9 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { Kmt = Bool(v) }, IsFlag = true },
     ];
 
-    /// <summary><paramref name="tuning"/> with one <c>key=value</c> assignment applied. Throws
+    /// <summary><paramref name="debug"/> with one <c>key=value</c> assignment applied. Throws
     /// <see cref="ArgumentException"/> for an unknown key or a value the key does not take.</summary>
-    public static TuningOptions Apply(TuningOptions tuning, string assignment)
+    public static DebugOptions Apply(DebugOptions debug, string assignment)
     {
         int eq = assignment.IndexOf('=');
         string name = (eq < 0 ? assignment : assignment[..eq]).Trim().ToLowerInvariant();
@@ -133,7 +133,7 @@ internal static class DebugKeys
         }
         try
         {
-            return key.Apply(tuning, value.ToLowerInvariant());
+            return key.Apply(debug, value.ToLowerInvariant());
         }
         catch (FormatException e)
         {
@@ -141,11 +141,11 @@ internal static class DebugKeys
         }
     }
 
-    /// <summary><paramref name="tuning"/> (default: a new one) with every assignment applied in order (a later one
+    /// <summary><paramref name="debug"/> (default: a new one) with every assignment applied in order (a later one
     /// wins).</summary>
-    public static TuningOptions Apply(IEnumerable<string> assignments, TuningOptions? tuning = null)
+    public static DebugOptions Apply(IEnumerable<string> assignments, DebugOptions? debug = null)
     {
-        TuningOptions t = tuning ?? new TuningOptions();
+        DebugOptions t = debug ?? new DebugOptions();
         foreach (string a in assignments)
         {
             t = Apply(t, a);

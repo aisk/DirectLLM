@@ -30,7 +30,7 @@ public sealed partial class Session
             _depth = depth;
             _adaptive = depth == 0 ? null
                 : session._adaptive ?? (session._engine.Options.Speculative.Mode == SpeculativeMode.Auto
-                    ? session._adaptive = new SpeculationController(session._engine.Options.Tuning.SpeculativeProbe)
+                    ? session._adaptive = new SpeculationController(session._engine.Options.Debug.SpeculativeProbe)
                     : null);
         }
 

@@ -17,7 +17,7 @@ internal static partial class ModelBuilder
         {
             return PlanCpu(file, options);
         }
-        TuningOptions po = options.Tuning;
+        DebugOptions po = options.Debug;
         using var device = new GpuDevice(options.DeviceOptions(ModelArchitectures.ReadConfig(file)));
         using IDisposable? hog = po.VramHog > 0 ? device.HoldVideoMemory((ulong)po.VramHog) : null;
         return Plan(file, options, device);
@@ -35,7 +35,7 @@ internal static partial class ModelBuilder
             // The DirectML GEMMs' descriptors where a GEMM path chose DirectML, before the probe counts the free VRAM.
             device.ReserveDmlDescriptors(options.DmlDescriptors(inventory.Config, kernels.Paths));
         }
-        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt, options.CalibrationDirectory);
+        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Debug.Kmt, options.CalibrationDirectory);
         hw = hw with
         {
             // The prefill GEMM rate of the paths this load runs.
@@ -72,7 +72,7 @@ internal static partial class ModelBuilder
     /// <summary>The kernel paths of a load on <paramref name="device"/>: the debug keys, then the adapter's cached
     /// kernel calibration, the <see cref="AdapterDefaults"/> row and the priors (<see cref="Selection.KernelTuning.Resolve"/>).</summary>
     internal static Selection.KernelTuning ResolveKernels(GpuDevice device, Options options) =>
-        Selection.KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId, options.Tuning,
+        Selection.KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId, options.Debug,
             Selection.KernelStore.Read(Selection.KernelStore.KeyFor(device), options.CalibrationDirectory),
             Selection.KernelSelectors.StampsOf(device));
 
@@ -82,7 +82,7 @@ internal static partial class ModelBuilder
     {
         PlanOptions o = options.PlanOptions with
         {
-            Mtp = options.GpuMtp && options.Tuning.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
+            Mtp = options.GpuMtp && options.Debug.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
             Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: true),
         };
         o = ChooseContext(inventory, options, at, o);

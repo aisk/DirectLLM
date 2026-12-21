@@ -199,7 +199,7 @@ public class PrefixCacheKvTests(ITestOutputHelper output)
             Device = device,
             Log = _ => { },
             PrefixCacheBytes = prefixCache,
-            Tuning = new TuningOptions { PrefillBatch = 64 },
+            Debug = new DebugOptions { PrefillBatch = 64 },
         });
 
     [SkippableFact]

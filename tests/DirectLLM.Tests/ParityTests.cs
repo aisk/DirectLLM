@@ -81,7 +81,7 @@ public class ParityTests(ITestOutputHelper output)
             Context = ctx,
             Device = backend,
             Log = output.WriteLine,
-            Tuning = new TuningOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers, PrefillBatch = ctx },
+            Debug = new DebugOptions { GpuLayers = gpuLayers < 0 ? null : gpuLayers, PrefillBatch = ctx },
         };
         using Engine engine = BigEngines.Load(model, configure?.Invoke(options) ?? options);
         if (backend == ComputeDevice.Gpu)

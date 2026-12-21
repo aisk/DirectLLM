@@ -68,7 +68,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
                 Assert.DoesNotContain(rec.Candidates, c => c.Status is CandidateStatus.Rejected or CandidateStatus.Blacklisted);
                 Assert.Null(s.Gate(device.Caps, rec.Chosen!));
             }
-            KernelTuning t = KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId, new TuningOptions(),
+            KernelTuning t = KernelTuning.Resolve(device.Caps, device.AdapterName, device.AdapterId, new DebugOptions(),
                 KernelStore.Read(key, dir), KernelSelectors.StampsOf(device));
             Assert.All(t.Choices, c => Assert.True(c.Source is ChoiceSource.Measured or ChoiceSource.OnlyCandidate, c.SourceText));
         }
@@ -110,7 +110,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
         double bound = candidate is DmlGemmSelector.Dml or DmlGemmSelector.DmlNoMeta or AttnPrefillSelector.Dml ? 5e-3 : 1e-4;
         // DirectML attention needs batches of 128 rows at small key counts, and a threshold the 280-token prompt reaches.
         bool attention = selector == AttnPrefillSelector.SelectorId;
-        float[] Run(TuningOptions tuning, bool fp32Gemms)
+        float[] Run(DebugOptions debug, bool fp32Gemms)
         {
             using Engine engine = Engine.Load(model, new EngineOptions
             {
@@ -119,11 +119,11 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
                 AdapterIndex = fixture.AdapterIndex,
                 Log = _ => { },
                 // The tiled attention kernel runs on every batch for its selector (auto starts at 2048 keys).
-                Tuning = tuning with
+                Debug = debug with
                 {
                     PrefillBatch = attention ? 128 : 64, DmlAttentionMinKeys = attention ? 64 : null,
-                    Kernels = fp32Gemms ? [.. KernelSelectors.Parse("gemm-*:fp32"), .. tuning.Kernels] : tuning.Kernels,
-                    TiledAttention = selector == AttnTileShapeSelector.SelectorId ? TiledAttentionMode.On : tuning.TiledAttention,
+                    Kernels = fp32Gemms ? [.. KernelSelectors.Parse("gemm-*:fp32"), .. debug.Kernels] : debug.Kernels,
+                    TiledAttention = selector == AttnTileShapeSelector.SelectorId ? TiledAttentionMode.On : debug.TiledAttention,
                 },
             });
             using Session s = engine.CreateSession();
@@ -134,7 +134,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
             }
             return [.. logits];
         }
-        float[] reference = Run(new TuningOptions { KernelDefaults = true }, fp32Gemms: !int8);
+        float[] reference = Run(new DebugOptions { KernelDefaults = true }, fp32Gemms: !int8);
         KernelForce[] forces = gemmSelector
             ? [.. Int8GemmSelector.All.Select(g => new KernelForce(g.Id, candidate))]
             : [new KernelForce(selector, candidate)];
@@ -143,7 +143,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
             // The own attention kernels, as the reference runs them.
             forces = [.. forces, new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own)];
         }
-        float[] forced = Run(new TuningOptions { Kernels = forces }, fp32Gemms: !gemmSelector);
+        float[] forced = Run(new DebugOptions { Kernels = forces }, fp32Gemms: !gemmSelector);
         double err = ErrorMetrics.L2Rel(forced, reference);
         output.WriteLine($"{selector}:{candidate} vs kernel=default: rms rel err {err:E2}");
         Assert.True(err < bound, $"rms rel err {err}");

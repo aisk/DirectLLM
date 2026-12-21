@@ -25,7 +25,7 @@ internal static class CalibrateCommand
         {
             int threads = r.GetValue(CliOptions.Threads) is int t and > 0 ? t : CpuThreadPool.DefaultThreads;
             (ComputeDevice where, int? adapter) = CliOptions.ParseDevice(r.GetValue(CliOptions.Device));
-            TuningOptions tuning = CliOptions.ToTuning(r);
+            DebugOptions debug = CliOptions.ToDebugOptions(r);
             bool asJson = r.GetValue(json);
             TextWriter output = asJson ? Console.Error : Console.Out;
             using GpuDevice? device = where != ComputeDevice.Cpu && (adapter is not null || GpuDevice.IsHardwareAvailable())
@@ -37,7 +37,7 @@ internal static class CalibrateCommand
             var request = new KernelCalibration.Request
             {
                 Mode = r.GetValue(full) ? CalibrationMode.Full : CalibrationMode.Auto,
-                BudgetSeconds = tuning.CalibrationBudget,
+                BudgetSeconds = debug.CalibrationBudget,
                 Selector = only,
                 Fresh = true,
                 LockWait = TimeSpan.FromSeconds(30),
@@ -77,7 +77,7 @@ internal static class CalibrateCommand
                     output.WriteLine($"Kernel paths on {device.AdapterName} ({device.Caps.Describe()})");
                     try
                     {
-                        kernels = KernelCalibration.Run(new CalibrationContext(device) { ComputeUnits = tuning.GpuComputeUnits },
+                        kernels = KernelCalibration.Run(new CalibrationContext(device) { ComputeUnits = debug.GpuComputeUnits },
                             device.Caps, key!, request with { Slowness = KernelCalibration.SlownessOf(cost) }, null,
                             s => output.WriteLine("  " + s), stamps!);
                     }

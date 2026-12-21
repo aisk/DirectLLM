@@ -23,7 +23,7 @@ public static class AutoCalibration
     internal static bool Ensure(EngineOptions options, string? modelPath, Action<string> log,
         Func<GpuDevice?, int, string?, CostModel>? measure = null, CancellationToken cancellation = default)
     {
-        if (options.Tuning.Calibration == CalibrationMode.Off)
+        if (options.Debug.Calibration == CalibrationMode.Off)
         {
             return false;
         }
@@ -36,7 +36,7 @@ public static class AutoCalibration
         GpuDevice? device = null;
         try
         {
-            if (ModelBuilder.UsesGpu(options.Device, options.Tuning.GpuLayers))
+            if (ModelBuilder.UsesGpu(options.Device, options.Debug.GpuLayers))
             {
                 try
                 {
@@ -90,8 +90,8 @@ public static class AutoCalibration
     /// <summary>Whether the load with <paramref name="options"/> runs kernel-path stages for <paramref name="cached"/>
     /// (<see cref="EnsureKernels"/>).</summary>
     private static bool KernelsDue(KernelFile? cached, EngineOptions options, Func<IKernelSelector, string> stamp) =>
-        KernelCalibration.NeedsWork(cached, options.Tuning.Calibration, stamp) &&
-        !(options.Tuning.CalibrationBudget <= 0 && cached is not null &&
+        KernelCalibration.NeedsWork(cached, options.Debug.Calibration, stamp) &&
+        !(options.Debug.CalibrationBudget <= 0 && cached is not null &&
           !KernelCalibration.NeedsWork(cached, CalibrationMode.Quick, stamp));
 
     /// <summary>Starts the precompile of the kernel stages <see cref="EnsureKernels"/> will run, if any.</summary>
@@ -101,7 +101,7 @@ public static class AutoCalibration
         Func<IKernelSelector, string> stamp = KernelSelectors.StampsOf(device);
         return KernelsDue(KernelStore.Read(key, options.CalibrationDirectory), options, stamp)
             ? KernelCalibration.PrecompileAsync(device, key, options.CalibrationDirectory,
-                new KernelCalibration.Request { Mode = options.Tuning.Calibration }, stamp,
+                new KernelCalibration.Request { Mode = options.Debug.Calibration }, stamp,
                 first: CostCalibration.GemmKernelSpecs(), cancellation: cancellation)
             : Task.CompletedTask;
     }
@@ -115,7 +115,7 @@ public static class AutoCalibration
         string? directory = options.CalibrationDirectory;
         string key = KernelStore.KeyFor(device);
         Func<IKernelSelector, string> stamp = KernelSelectors.StampsOf(device);
-        CalibrationMode mode = options.Tuning.Calibration;
+        CalibrationMode mode = options.Debug.Calibration;
         KernelFile? cached = KernelStore.Read(key, directory);
         if (!KernelsDue(cached, options, stamp))
         {
@@ -127,10 +127,10 @@ public static class AutoCalibration
         log($"Checking kernel paths on {device.AdapterName} ({why}; cached, `dllm calibrate --full` measures all)");
         try
         {
-            KernelCalibration.Run(new CalibrationContext(device, cancellation) { ComputeUnits = options.Tuning.GpuComputeUnits }, device.Caps, key, new KernelCalibration.Request
+            KernelCalibration.Run(new CalibrationContext(device, cancellation) { ComputeUnits = options.Debug.GpuComputeUnits }, device.Caps, key, new KernelCalibration.Request
             {
                 Mode = mode,
-                BudgetSeconds = options.Tuning.CalibrationBudget,
+                BudgetSeconds = options.Debug.CalibrationBudget,
                 Slowness = KernelCalibration.SlownessOf(cost),
             }, directory, s => log("  " + s), stamp);
         }

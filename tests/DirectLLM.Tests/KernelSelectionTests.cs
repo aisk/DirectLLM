@@ -19,14 +19,14 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Equal(SelectorState.Measured, f.Selector("s")!.State);
         Assert.Equal(CandidateStatus.Chosen, f.Selector("s")!.Candidate("b")!.Status);
         Assert.Equal(0.5, f.Selector("s")!.Candidate("a")!.Ratio!.Value, 6);
-        KernelChoice choice = Resolve(new TuningOptions(), null, s).Choices.Single();
+        KernelChoice choice = Resolve(new DebugOptions(), null, s).Choices.Single();
         Assert.Equal(("b", ChoiceSource.Measured), (choice.Candidate, choice.Source));
         Assert.Contains("the prior", choice.SourceText);
 
         var fast = new Fake("s", ["a", "b", "c"]) { TimeFn = c => c == "c" ? 0.8e-3 : 1e-3, VersionText = "2" };
         f = Run(new KernelCalibration.Request(), fast);
         Assert.Equal("c", f.Selector("s")!.Chosen);
-        choice = Resolve(new TuningOptions(), null, fast).Choices.Single();
+        choice = Resolve(new DebugOptions(), null, fast).Choices.Single();
         Assert.Equal(("c", ChoiceSource.Measured), (choice.Candidate, choice.Source));
         Assert.Contains("1.25x over b", choice.SourceText);
     }
@@ -53,7 +53,7 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.DoesNotContain("wrong", b.Reason);
         Assert.Equal(SelectorState.Pending, f.Selector("t")!.State);
         Assert.Equal(("a", ChoiceSource.OnlyCandidate),
-            Resolve(new TuningOptions(), null, throws).Choices.Select(c => (c.Candidate, c.Source)).Single());
+            Resolve(new DebugOptions(), null, throws).Choices.Select(c => (c.Candidate, c.Source)).Single());
         for (int i = 1; i < KernelCalibration.MaxFailures; i++)
         {
             f = Run(new KernelCalibration.Request(), throws);
@@ -131,15 +131,15 @@ public class KernelSelectionTests : KernelSelectionHarness
         KernelFile f = Run(new KernelCalibration.Request(), s);
         Assert.Contains("wrong results", f.Unusable);
         Assert.Empty(s.Timed);
-        Assert.NotNull(Resolve(new TuningOptions(), null, s).Unusable);
+        Assert.NotNull(Resolve(new DebugOptions(), null, s).Unusable);
         Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [s]));
         // A kernel= key loads anyway, with a warning.
-        KernelTuning forced = Resolve(new TuningOptions { Kernels = [new("s", "b")] }, null, s);
+        KernelTuning forced = Resolve(new DebugOptions { Kernels = [new("s", "b")] }, null, s);
         Assert.Null(forced.Unusable);
         Assert.NotNull(forced.Warning);
         // New kernels: the verdict no longer stands, and the next calibration checks again.
         var fixedKernels = new Fake("s", ["a", "b"]) { VersionText = "2" };
-        Assert.Null(Resolve(new TuningOptions(), null, fixedKernels).Unusable);
+        Assert.Null(Resolve(new DebugOptions(), null, fixedKernels).Unusable);
         Assert.True(KernelCalibration.NeedsWork(KernelStore.Read(Key, _dir), CalibrationMode.Auto, StampOf, [fixedKernels]));
         Assert.Null(Run(new KernelCalibration.Request(), fixedKernels).Unusable);
     }
@@ -167,7 +167,7 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Equal(SelectorState.Checked, f.Selector("s")!.State); // stage 1 ran: the prior is checked
         Assert.Equal(["a", "b"], s.Checked);
         Assert.Empty(s.Timed);
-        KernelChoice pending = Resolve(new TuningOptions(), null, s).Choices.Single();
+        KernelChoice pending = Resolve(new DebugOptions(), null, s).Choices.Single();
         Assert.Equal(("b", ChoiceSource.Prior), (pending.Candidate, pending.Source));
         Assert.Contains("not timed yet", pending.SourceText);
         Assert.True(KernelCalibration.NeedsWork(KernelStore.Read(Key, _dir), CalibrationMode.Auto, StampOf, [s]));
@@ -205,7 +205,7 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.NotEqual(StampOf(s), StampOf(s2));
         Assert.True(KernelCalibration.NeedsWork(KernelStore.Read(Key, _dir), CalibrationMode.Auto, StampOf, [s2, t]));
         // The stale record is not used: the prior until measured again.
-        Assert.Equal(ChoiceSource.Prior, Resolve(new TuningOptions(), null, s2).Choices.Single().Source);
+        Assert.Equal(ChoiceSource.Prior, Resolve(new DebugOptions(), null, s2).Choices.Single().Source);
         var t2 = new Fake("t", ["a", "b"]);
         Run(new KernelCalibration.Request(), s2, t2);
         Assert.NotEmpty(s2.Checked);
@@ -273,13 +273,13 @@ public class KernelSelectionTests : KernelSelectionHarness
         var s = new Fake("s", ["a", "b"]) { TimeFn = c => c == "a" ? ++safeRuns == 1 ? 3.5e-3 : 3e-3 : 1e-3 };
         Run(new KernelCalibration.Request(), s);
         Assert.Equal(2, safeRuns); // the safe candidate is timed twice too, its faster run kept
-        KernelChoice c = Resolve(new TuningOptions(), null, s).Choices.Single();
+        KernelChoice c = Resolve(new DebugOptions(), null, s).Choices.Single();
         Assert.Equal("b", c.Candidate);
         Assert.Equal(3, c.SpeedOverSafe!.Value, 6);
         var wild = new Fake("w", ["a", "b"]) { TimeFn = c => c == "a" ? 100e-3 : 1e-3 };
         Run(new KernelCalibration.Request(), wild);
-        Assert.Equal(KernelChoice.MaxSpeedOverSafe, Resolve(new TuningOptions(), null, wild).Choices.Single().SpeedOverSafe);
-        Assert.Null(Resolve(new TuningOptions { Kernels = [new("s", "b")] }, null, s).Choices.Single().SpeedOverSafe);
+        Assert.Equal(KernelChoice.MaxSpeedOverSafe, Resolve(new DebugOptions(), null, wild).Choices.Single().SpeedOverSafe);
+        Assert.Null(Resolve(new DebugOptions { Kernels = [new("s", "b")] }, null, s).Choices.Single().SpeedOverSafe);
     }
 
     [Fact]
@@ -287,26 +287,26 @@ public class KernelSelectionTests : KernelSelectionHarness
     {
         var s = new Fake("s", ["a", "b", "c", "d"]) { DefaultCandidate = "d", GateFn = c => c == "c" ? "needs shader model 9.9" : null };
         // Nothing measured: the prior.
-        Assert.Equal(("b", ChoiceSource.Prior), One(Resolve(new TuningOptions(), null, s)));
+        Assert.Equal(("b", ChoiceSource.Prior), One(Resolve(new DebugOptions(), null, s)));
         // An adapter row beats the prior.
         AdapterRow[] rows = [new("RX 6800") { Kernels = new Dictionary<string, string> { ["s"] = "a" } }];
-        Assert.Equal(("a", ChoiceSource.AdapterRow), One(Resolve(new TuningOptions(), rows, s)));
+        Assert.Equal(("a", ChoiceSource.AdapterRow), One(Resolve(new DebugOptions(), rows, s)));
         // kernel=default and kernel=s:x.
-        Assert.Equal(("d", ChoiceSource.Defaults), One(Resolve(new TuningOptions { KernelDefaults = true }, rows, s)));
-        Assert.Equal(("a", ChoiceSource.Forced), One(Resolve(new TuningOptions { Kernels = [new("s", "a")], KernelDefaults = true }, rows, s)));
-        ArgumentException e = Assert.Throws<ArgumentException>(() => Resolve(new TuningOptions { Kernels = [new("s", "c")] }, rows, s));
+        Assert.Equal(("d", ChoiceSource.Defaults), One(Resolve(new DebugOptions { KernelDefaults = true }, rows, s)));
+        Assert.Equal(("a", ChoiceSource.Forced), One(Resolve(new DebugOptions { Kernels = [new("s", "a")], KernelDefaults = true }, rows, s)));
+        ArgumentException e = Assert.Throws<ArgumentException>(() => Resolve(new DebugOptions { Kernels = [new("s", "c")] }, rows, s));
         Assert.Contains("shader model 9.9", e.Message);
         // A measurement beats the row.
         var timed = new Fake("s", ["a", "b", "c", "d"]) { DefaultCandidate = "d", GateFn = s.GateFn, TimeFn = c => c == "d" ? 0.5e-3 : 1e-3 };
         Run(new KernelCalibration.Request(), timed);
-        Assert.Equal(("d", ChoiceSource.Measured), One(Resolve(new TuningOptions(), rows, timed)));
+        Assert.Equal(("d", ChoiceSource.Measured), One(Resolve(new DebugOptions(), rows, timed)));
         Assert.Equal(CandidateStatus.Gated, KernelStore.Read(Key, _dir)!.Selector("s")!.Candidate("c")!.Status);
         // A rejected prior falls to the default.
         var badPrior = new Fake("p", ["a", "b", "d"]) { DefaultCandidate = "d", CheckFn = c => new CheckResult(c != "b", 0, c == "b" ? "wrong" : null) };
         Run(new KernelCalibration.Request { BudgetSeconds = 0 }, badPrior);
         Assert.Equal("a", KernelStore.Read(Key, _dir)!.Selector("p")!.Chosen); // stage 1 fell back to the safe one
-        Assert.Equal(("d", ChoiceSource.Default), One(Resolve(new TuningOptions(), [], badPrior)));
-        Assert.Contains("  p ", string.Join("\n", Resolve(new TuningOptions(), [], badPrior).Lines()));
+        Assert.Equal(("d", ChoiceSource.Default), One(Resolve(new DebugOptions(), [], badPrior)));
+        Assert.Contains("  p ", string.Join("\n", Resolve(new DebugOptions(), [], badPrior).Lines()));
 
         static (string, ChoiceSource) One(KernelTuning t) => (t.Choices.Single().Candidate, t.Choices.Single().Source);
     }
