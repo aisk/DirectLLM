@@ -22,6 +22,9 @@ internal static partial class ModelBuilder
         /// <summary>The LoRA adapters the model is built with (null: none); the engine owns them.</summary>
         public Adapters.LoraSet? Lora { get; init; }
 
+        /// <summary>The routing trace the MoE layers write (debug key route-trace; null: none); the engine owns it.</summary>
+        public RouteTraceWriter? RouteTrace { get; init; }
+
         /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
         public ModelInventory Inventory(GgufFile file, bool q4Planar = false) =>
             ModelInventory.FromGguf(file, q4Planar, Debug.DmlGemmOutputs) with

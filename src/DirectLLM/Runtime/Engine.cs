@@ -336,6 +336,12 @@ public sealed partial class Engine : IDisposable
             _build = ModelBuilder.Options.From(options, Config, log) with { Progress = progress, Cancellation = ct };
             _lora = Adapters.LoraSet.Load(options.Adapters, File, ModelArchitecture(File), log);
             _build = _build with { Lora = _lora };
+            if (options.Debug.RouteTrace is { } tracePath)
+            {
+                _routeTrace = new RouteTraceWriter(tracePath, Config, Path.GetFileName(path), log);
+                _build = _build with { RouteTrace = _routeTrace };
+                log($"route trace: {_routeTrace.Path}");
+            }
             step = LoadStep.Vision;
             string? mmproj = ResolveMmproj(path, options, Template, Config, log);
             _build = WithVision(_build, mmproj, options);
@@ -380,6 +386,7 @@ public sealed partial class Engine : IDisposable
                 Model?.Dispose();
             }
             _lora?.Dispose();
+            _routeTrace?.Dispose();
             File.Dispose();
             if (LoadError(e, step) is { } typed)
             {
@@ -607,6 +614,9 @@ public sealed partial class Engine : IDisposable
     // The LoRA adapters in host memory (null: none): the backends of every build read them; the engine owns them.
     private Adapters.LoraSet? _lora;
 
+    /// <summary>The routing trace (debug key route-trace), written by the MoE layers of every build of this engine.</summary>
+    private RouteTraceWriter? _routeTrace;
+
     /// <summary>The model's <c>general.architecture</c>, which an adapter's must equal.</summary>
     private static string ModelArchitecture(GgufFile f) => f.GetStringOrDefault("general.architecture") ?? "";
 
@@ -789,6 +799,7 @@ public sealed partial class Engine : IDisposable
             }
             DisposeVision();
             _lora?.Dispose();
+            _routeTrace?.Dispose();
             File.Dispose();
         }
     }

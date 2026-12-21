@@ -135,6 +135,47 @@ public class CommandRunTests
         Assert.Contains(lines, l => l.StartsWith("tiny-qwen3-F32", StringComparison.Ordinal) && l.Contains(file, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary><c>dev expert-sim</c> on a small routing trace: the header, one table row per policy and slot count,
+    /// the replay of today's policy with the trace's commits, and the detail lines.</summary>
+    [Fact]
+    public async Task DevExpertSimPrintsATableRowPerRun()
+    {
+        using var dir = new TempDir();
+        string path = dir["trace.dlrt"];
+        var config = new DirectLLM.Model.ModelConfig
+        {
+            Architecture = "qwen3moe", Name = "sim", LayerCount = 2, ContextLength = 64, EmbeddingLength = 64,
+            FeedForwardLength = 64, HeadCount = 2, HeadCountKv = 1, HeadDim = 32, ValueDim = 32, RmsEps = 1e-6f,
+            RopeFreqBase = 1e6f, RopeDims = 32, VocabSize = 16, ExpertCount = 16, ExpertUsedCount = 2,
+            ExpertFeedForwardLength = 64,
+        };
+        var rng = new Random(5);
+        using (var w = new DirectLLM.Model.RouteTraceWriter(path, config, "sim.gguf"))
+        {
+            w.Cache(2, 12, 0, 2, 1, 0, 1, 32, 8, 1, 0, 0);
+            for (int step = 0; step < 40; step++)
+            {
+                w.Step(DirectLLM.Model.RoutePhase.Decode, 1);
+                for (int l = 0; l < 2; l++)
+                {
+                    int a = rng.Next(16), b = (a + 1 + rng.Next(15)) % 16;
+                    w.Batch(DirectLLM.Model.RoutePhase.Decode, l, 1, 0,
+                        DirectLLM.Model.RouteBatchFlags.Cache | DirectLLM.Model.RouteBatchFlags.Mapped, [a, b], [0.7f, 0.3f], [], [], []);
+                }
+            }
+        }
+        CliRunner.Result r = await CliRunner.RunAsync("dev", "expert-sim", "--trace", path, "--policy", "all", "--slots", "6,12",
+            "--detail");
+        Assert.True(r.Exit == 0, r.ToString());
+        Assert.Contains("sim (qwen3moe, sim.gguf): 2 layers x 16 experts, top-2", r.Out);
+        Assert.Equal(2 * 11, r.OutLines.Count(l => l.StartsWith("| ", StringComparison.Ordinal) && !l.StartsWith("| Policy", StringComparison.Ordinal)));
+        Assert.Contains("routing weight of the decode misses", r.Out);
+
+        r = await CliRunner.RunAsync("dev", "expert-sim", "--trace", path, "--uploads", "recorded");
+        Assert.True(r.Exit == 0, r.ToString());
+        Assert.Contains("| lru | 12 |", r.Out);
+    }
+
     /// <summary>The debug key table of docs/reference.md is the one <c>dllm dev keys --markdown</c> prints from the
     /// code.</summary>
     [Fact]

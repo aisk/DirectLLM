@@ -65,7 +65,7 @@ internal sealed class GpuExpertCacheMemory(GpuMoeShared moe, int minSlots, doubl
         do
         {
             int i = NextPage;
-            ulong b = _cache.AddPage(i);
+            ulong b = moe.AddCachePage(i);
             if (b == 0)
             {
                 Release(added);

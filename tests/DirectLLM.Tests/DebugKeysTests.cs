@@ -128,6 +128,9 @@ public class DebugKeysTests
                     yield return "3G";
                     yield return "8G";
                     break;
+                case "path":
+                    yield return @"C:\Temp\Trace.dlrt";
+                    break;
                 case "seconds":
                     yield return "0";
                     yield return "5";
@@ -150,6 +153,15 @@ public class DebugKeysTests
                     break;
             }
         }
+    }
+
+    [Fact]
+    public void PathValuesKeepTheirCase()
+    {
+        Assert.Equal(@"D:\Traces\Qwen4.dlrt", DebugKeys.Apply(["route-trace=D:\\Traces\\Qwen4.dlrt"]).RouteTrace);
+        Assert.Null(DebugKeys.Apply(["route-trace=OFF"]).RouteTrace);
+        Assert.Equal(Gpu.DecodeBound.HitNoWait, DebugKeys.Apply(["decode-bound=hit-nowait"]).DecodeBound);
+        Assert.Equal((0, 128), (DebugKeys.Apply(["decode-uploads=0"]).DecodeUploads, DebugKeys.Apply(["decode-uploads-stop=128"]).DecodeUploadsStop));
     }
 
     [Fact]

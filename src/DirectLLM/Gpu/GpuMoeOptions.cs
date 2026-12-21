@@ -34,6 +34,10 @@ internal enum DecodeBound
     /// <summary>Every expert a hit, the routing still read back and waited for per layer: the cost of the misses.</summary>
     Hit,
 
+    /// <summary>As <see cref="Hit"/>, the routing readback and the experts submitted apart, but the host does not wait
+    /// for the readback: what the waits cost against the submission boundaries.</summary>
+    HitNoWait,
+
     /// <summary>Every expert a hit and no readback: what a decode with neither misses nor route syncs reaches.</summary>
     NoSync,
 }
@@ -65,6 +69,10 @@ internal sealed record GpuMoeOptions
     public DecodeBound DecodeBound { get; init; } = DecodeBound.Off;
 
     public int CpuPolicyUploadsPerLayer { get; init; } = 1;
+
+    /// <summary>No background upload starts after this many decode steps after a prompt (0: no stop): a measurement of
+    /// what the uploads cost decode.</summary>
+    public int DecodeUploadsStop { get; init; }
 
     /// <summary>Batches of at least this many tokens use the grouped expert GEMM; smaller ones one matvec per pair.</summary>
     public int GemmMinTokens { get; init; } = 8;

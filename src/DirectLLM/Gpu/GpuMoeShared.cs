@@ -52,6 +52,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             Warmer = new ExpertWarmer(cpu, file, gpuLayers, routerInput, Stats);
         }
         GpuDevice d = gpu.Device;
+        int cacheSlotsBuilt;
         var created = new List<IDisposable>();
         T Track<T>(T x) where T : IDisposable
         {
@@ -77,12 +78,13 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             d.Upload(Status, new uint[c.BlockCount].AsSpan());
             StatusZero = Track(d.CreateBuffer((ulong)c.BlockCount * 4, GpuBufferKind.HostVisible, "moe-status-zero"));
             new Span<uint>(StatusZero.MappedPointer, c.BlockCount).Clear();
-            int cacheSlots = options.Mode switch
+            cacheSlotsBuilt = options.Mode switch
             {
                 ExpertMode.Cache => options.CacheSlots,
                 ExpertMode.Cpu => options.PrefillCacheSlots,
                 _ => 0,
             };
+            int cacheSlots = cacheSlotsBuilt;
             if (cacheSlots > 0)
             {
                 // A prefill-only cache (Cpu mode) is one global LRU: each layer's batch may use every slot.
@@ -129,9 +131,20 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             return lru.Find(keyBase + expert) >= 0;
         };
         Preload = KeepsHotExperts ? new HotExpertPreload(this, file) : null;
+        Trace = cpu.RouteTrace;
+        Trace?.Cache((byte)options.Mode, cacheSlotsBuilt, Cache is { PerLayer: true } ? gpuLayers : 0, gpuLayers,
+            (byte)options.DecodeMissPolicy, (byte)options.PrefillMissPolicy, (byte)options.VerifyMissPolicy,
+            options.ScanMinTokens, options.GemmMinTokens, options.CpuPolicyUploadsPerLayer, options.DecodeUploadsStop,
+            (byte)options.DecodeBound);
         gpu.PendingWorkDiscarded += OnPendingWorkDiscarded;
         gpu.BatchCompleting += OnBatchCompleting;
     }
+
+    /// <summary>The routing trace (debug key route-trace), or null.</summary>
+    public RouteTraceWriter? Trace { get; }
+
+    /// <summary>Decode steps since the last prompt batch (counted at layer 0): <see cref="GpuMoeOptions.DecodeUploadsStop"/>.</summary>
+    public int DecodeSteps { get; set; }
 
     /// <summary>MoE layers on the GPU (layers 0 .. GpuLayers-1).</summary>
     /// <summary>Staging buffers of the expert uploader. With the prefill GEMMs interleaved with the uploads the GPU
@@ -212,6 +225,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             return;
         }
         Cache.Reset();
+        Trace?.Reset();
         _mapResetPending = true;
         Resets++;
     }
@@ -356,13 +370,33 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         }
         lru.Invalidate(keyBase + expert);
         MapSet(layer, expert, ExpertPages.Skip);
+        Trace?.Invalidate(layer, expert);
     }
 
     /// <summary>Releases expert-cache page <paramref name="page"/> (<see cref="GpuExpertCache.DropPage"/>): the
     /// experts it held become uncached in the LRU and, in stream order, in the GPU slot map, so the next step computes
     /// them on the CPU or uploads them elsewhere. Call between steps. Returns the bytes released.</summary>
-    public ulong DropCachePage(int page) =>
-        Cache?.DropPage(page, (layer, expert) => MapSet(layer, expert, ExpertPages.Skip)) ?? 0;
+    public ulong DropCachePage(int page)
+    {
+        ulong bytes = Cache?.DropPage(page, (layer, expert) => MapSet(layer, expert, ExpertPages.Skip)) ?? 0;
+        if (bytes > 0)
+        {
+            Trace?.Page(add: false, page * Cache!.SlotsPerPage, Cache.PageSlots(page));
+        }
+        return bytes;
+    }
+
+    /// <summary>Allocates dropped expert-cache page <paramref name="page"/> again (<see cref="GpuExpertCache.AddPage"/>).
+    /// Returns the bytes added.</summary>
+    public ulong AddCachePage(int page)
+    {
+        ulong bytes = Cache!.AddPage(page);
+        if (bytes > 0)
+        {
+            Trace?.Page(add: true, page * Cache.SlotsPerPage, Cache.PageSlots(page));
+        }
+        return bytes;
+    }
 
     /// <summary>Records the GPU copies of finished background uploads and enters them into the cache (a later
     /// layer or token may hit them). <paramref name="wait"/> also waits for the ones in flight, except the hot-expert
@@ -402,6 +436,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             {
                 continue; // a preload with no free slot left (an ordinary upload cannot fail after BeginBatch)
             }
+            Trace?.Commit(layer, expert, preload);
             try
             {
                 Gpu.Device.Copy(Cache.SlotRange(slot).Slice(0, staging.Length), staging);
@@ -516,6 +551,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
 
     public void Dispose()
     {
+        Trace?.Stats(Stats);
         Gpu.PendingWorkDiscarded -= OnPendingWorkDiscarded;
         _aheadInput?.Dispose();
         Gpu.BatchCompleting -= OnBatchCompleting;

@@ -19,6 +19,9 @@ internal static class DebugKeys
 
         /// <summary>Whether the key may be given without a value (it then means on).</summary>
         internal bool IsFlag { get; init; }
+
+        /// <summary>Whether the value keeps its case (a path); other values are lowercased.</summary>
+        internal bool KeepCase { get; init; }
     }
 
     /// <summary>The governor's default thresholds, which the memory keys' help text quotes (declared before
@@ -40,8 +43,14 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { DecodeMissPolicy = Miss(v) } },
         new("verify-miss", "cpu / upload", "cpu", "expert cache misses of a speculative verify batch (2-4 decode rows) with decode-miss=cpu: compute on the CPU as a plain step does, or upload")
             { Apply = (t, v) => t with { VerifyMissPolicy = Miss(v) } },
-        new("decode-bound", "off / hit / nosync", "off", "a measurement of Cache-mode decode (the output is wrong): hit takes every routed expert as cached (read from cache slots, no CPU experts) but still reads each MoE layer's routing back and waits for it; nosync also skips the readback")
-            { Apply = (t, v) => t with { DecodeBound = Choice(v, ("off", Gpu.DecodeBound.Off), ("hit", Gpu.DecodeBound.Hit), ("nosync", Gpu.DecodeBound.NoSync)) } },
+        new("decode-bound", "off / hit / hit-nowait / nosync", "off", "a measurement of Cache-mode decode (the output is wrong): hit takes every routed expert as cached (read from cache slots, no CPU experts) but still reads each MoE layer's routing back and waits for it; hit-nowait submits the readback and the experts apart as hit does but does not wait; nosync also skips the readback")
+            { Apply = (t, v) => t with { DecodeBound = Choice(v, ("off", Gpu.DecodeBound.Off), ("hit", Gpu.DecodeBound.Hit), ("hit-nowait", Gpu.DecodeBound.HitNoWait), ("nosync", Gpu.DecodeBound.NoSync)) } },
+        new("decode-uploads", "N", "1", "background uploads a Cache-mode decode layer with CPU misses starts per row (the highest routing weights first; 0: none, the cache only changes in prefill)")
+            { Apply = (t, v) => t with { DecodeUploads = Int(v, 0) } },
+        new("decode-uploads-stop", "N", "0", "no background upload starts after the first N decode steps after a prompt (0: no stop), to measure what the uploads cost decode against the same steps with them")
+            { Apply = (t, v) => t with { DecodeUploadsStop = Int(v, 0) } },
+        new("route-trace", "off / path", "off", "write every MoE layer's routing (ids, decode weights, phase, the expert cache's hit / CPU / upload decisions and its uploads) to this file, for dllm dev expert-sim (format: RouteTrace in src/DirectLLM/Model/RouteTrace.cs); resident-expert decode, whose routing never leaves the GPU, and decode-bound runs are not recorded")
+            { Apply = (t, v) => t with { RouteTrace = v == "off" ? null : v }, KeepCase = true },
         new("prefill-miss", "cpu / upload", "upload", "expert cache misses in prefill")
             { Apply = (t, v) => t with { PrefillMissPolicy = Miss(v) } },
         new("mtp-device", "auto / cpu", "auto", "the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU")
@@ -139,7 +148,9 @@ internal static class DebugKeys
         }
         try
         {
-            return key.Apply(debug, value.ToLowerInvariant());
+            return key.Apply(debug, key.KeepCase && !value.Equals("off", StringComparison.OrdinalIgnoreCase)
+                ? value
+                : value.ToLowerInvariant());
         }
         catch (FormatException e)
         {

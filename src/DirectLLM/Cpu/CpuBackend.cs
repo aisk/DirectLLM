@@ -54,6 +54,9 @@ internal sealed unsafe class CpuBackend : IDisposable
         init => MatMul.Lora = value;
     }
 
+    /// <summary>The routing trace the MoE layers write to (debug key route-trace; null: none). The engine owns it.</summary>
+    public RouteTraceWriter? RouteTrace { get; init; }
+
     /// <summary>Most bytes queued for idle prefetch at once: half the last-level cache, so the prefetched weights
     /// survive until their step streams the rest.</summary>
     public static long PrefetchBudget { get; } = (CpuTopology.LastLevelCacheBytes() ?? 8 << 20) / 2;

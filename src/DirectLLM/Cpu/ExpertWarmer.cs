@@ -155,6 +155,11 @@ internal sealed unsafe class ExpertWarmer : IDisposable
         CpuProfiler.Stop("moe.warm-start", t0);
     }
 
+    /// <summary>The experts predicted (and warmed) for layer <paramref name="layer"/> by its <see cref="Start"/>, empty
+    /// when there was no prediction or it was scored already.</summary>
+    public ReadOnlySpan<int> PredictedFor(int layer) =>
+        _predictedLayer == layer ? _predicted.AsSpan(0, _predictedCount) : default;
+
     /// <summary>Counts how many of the warmed experts layer <paramref name="layer"/> used.</summary>
     public void Score(int layer, ReadOnlySpan<int> used)
     {

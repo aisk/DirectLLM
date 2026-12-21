@@ -616,11 +616,11 @@ internal sealed unsafe class CpuMoeBody : ICpuBody
     public void Forward(float* input, int n, float* output, bool accumulate, float* residual, in BlockContext ctx)
     {
         float* o = CpuBodyOutput.Target(_b, output, accumulate, n);
-        Route(input, n, o, residual);
+        Route(input, n, o, residual, ctx);
         CpuBodyOutput.Finish(_b, output, o, n);
     }
 
-    private void Route(float* norm, int n, float* o, float* residual)
+    private void Route(float* norm, int n, float* o, float* residual, in BlockContext ctx)
     {
         ModelConfig c = _b.Config;
         int nExp = c.ExpertCount, k = c.ExpertUsedCount;
@@ -636,6 +636,10 @@ internal sealed unsafe class CpuMoeBody : ICpuBody
         MoeRouting.Route(logits, n, nExp, k, _ids, _weights, Layer);
         _plan.Build(_ids, n, k, nExp);
         CpuProfiler.Stop("moe.route", t0);
+        if (_b.RouteTrace is { } trace && Layer < c.LayerCount)
+        {
+            TraceBatch(trace, n, ctx);
+        }
         if (Layer == 0)
         {
             _store?.BeginStep(n);
@@ -660,6 +664,26 @@ internal sealed unsafe class CpuMoeBody : ICpuBody
             _experts.Release();
         }
         _store?.IssuePrefetch();
+    }
+
+    private RouteDecision[] _decisions = [];
+
+    /// <summary>Writes the batch's routing to the trace (every expert on the CPU), after a step record at layer 0.</summary>
+    private void TraceBatch(RouteTraceWriter trace, int n, in BlockContext ctx)
+    {
+        RoutePhase phase = !ctx.Decode ? RoutePhase.Prefill : n == 1 ? RoutePhase.Decode : RoutePhase.Verify;
+        if (Layer == 0 && ctx.SubBatch == 0)
+        {
+            trace.Step(phase, n * ctx.SubBatches);
+        }
+        int pairs = n * _b.Config.ExpertUsedCount;
+        if (_decisions.Length < pairs)
+        {
+            _decisions = new RouteDecision[pairs];
+            Array.Fill(_decisions, RouteDecision.CpuLayer);
+        }
+        trace.Batch(phase, Layer, n, ctx.SubBatch, RouteBatchFlags.None, _ids.AsSpan(0, pairs), _weights.AsSpan(0, pairs),
+            _decisions.AsSpan(0, pairs), [], []);
     }
 
     public void Dispose()

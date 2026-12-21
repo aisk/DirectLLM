@@ -322,7 +322,11 @@ internal static partial class ModelBuilder
             log($"GPU: prefill attention: {placement.DmlAttentionText}");
             // The pool of a GPU build runs beside the GPU's own threads: pinning it measured slower prefill and no faster
             // decode (CpuTuning.PinCores).
-            _cpu = new CpuBackend(config, options.Threads, po.Cpu with { PinCores = false }, po.Attention) { Lora = options.Lora };
+            _cpu = new CpuBackend(config, options.Threads, po.Cpu with { PinCores = false }, po.Attention)
+            {
+                Lora = options.Lora,
+                RouteTrace = options.RouteTrace,
+            };
         }
 
         /// <summary>A reader of the model's files for direct weight buffers (<see cref="GpuBackend.WeightReader"/>), or
@@ -365,6 +369,8 @@ internal static partial class ModelBuilder
                 PrefillMissPolicy = po.PrefillMissPolicy,
                 VerifyMissPolicy = po.VerifyMissPolicy,
                 DecodeBound = po.DecodeBound,
+                CpuPolicyUploadsPerLayer = po.DecodeUploads,
+                DecodeUploadsStop = po.DecodeUploadsStop,
                 CopyQueue = po.ExpertCopyQueue ?? AdapterDefaults.CopyQueueFor(Gpu.Device.AdapterName, Gpu.Device.AdapterId,
                     Gpu.Device.Caps),
                 PerLayerCache = po.ExpertPerLayer,
@@ -600,15 +606,15 @@ internal static partial class ModelBuilder
         SpeculativeOptions? speculative = null, Action<string>? log = null, MemoryPolicy? memory = null,
         Adapters.LoraSet? lora = null)
         => CreateCpu(file, config, threads, maxBatch, createStore, tuning, attention, speculative, log, memory, progress: null,
-            ct: default, lora);
+            ct: default, lora, routeTrace: null);
 
     private static Transformer CreateCpu(GgufFile file, ModelConfig config, int threads, int maxBatch,
         Func<CpuBackend, ExpertStore?>? createStore, CpuTuning? tuning, AttentionTuning? attention,
         SpeculativeOptions? speculative, Action<string>? log, MemoryPolicy? memory, LoadReporter? progress,
-        CancellationToken ct, Adapters.LoraSet? lora)
+        CancellationToken ct, Adapters.LoraSet? lora, RouteTraceWriter? routeTrace)
     {
         IModelArchitecture arch = ModelArchitectures.Of(config);
-        var backend = new CpuBackend(config, threads, tuning, attention) { Lora = lora };
+        var backend = new CpuBackend(config, threads, tuning, attention) { Lora = lora, RouteTrace = routeTrace };
         ExpertStore? store = null;
         var built = new List<IDisposable>();
         try
@@ -691,7 +697,7 @@ internal static partial class ModelBuilder
         {
             Enabled = options.Debug.MemoryGovernor,
             RamReserve = (ulong)options.Debug.RamReserve,
-        }, options.Progress, options.Cancellation, options.Lora);
+        }, options.Progress, options.Cancellation, options.Lora, options.RouteTrace);
     }
 
     /// <summary>The MTP draft head when the build wants it (<see cref="WantsMtp"/>): the MTP layer on the GPU when the

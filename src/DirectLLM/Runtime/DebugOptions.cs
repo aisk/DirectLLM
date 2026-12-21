@@ -38,6 +38,17 @@ internal sealed record DebugOptions
     /// wrong output).</summary>
     internal Gpu.DecodeBound DecodeBound { get; init; } = Gpu.DecodeBound.Off;
 
+    /// <summary>Background uploads per row a Cache-mode decode layer with CPU misses starts
+    /// (<see cref="Gpu.GpuMoeOptions.CpuPolicyUploadsPerLayer"/>).</summary>
+    public int DecodeUploads { get; init; } = 1;
+
+    /// <summary>No background upload starts after this many decode steps after a prompt (0: no stop;
+    /// <see cref="Gpu.GpuMoeOptions.DecodeUploadsStop"/>).</summary>
+    public int DecodeUploadsStop { get; init; }
+
+    /// <summary>The routing trace file (<see cref="Model.RouteTrace"/>; null: none).</summary>
+    public string? RouteTrace { get; init; }
+
     /// <summary>The plan may put the MTP draft head on the GPU (false: always on the CPU).</summary>
     public bool GpuMtp { get; init; } = true;
 

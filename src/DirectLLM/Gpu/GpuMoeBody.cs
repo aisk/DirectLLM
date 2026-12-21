@@ -37,6 +37,17 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     private int[] _slotOf = [];
     private bool[] _onCpu = [];
     private int[] _passOf = [];
+    private bool[] _hitNow = [];
+
+    // The routing trace (debug key route-trace): this batch's phase, the background uploads it started and the
+    // warmer's prediction for it.
+    private RoutePhase _phase;
+    private int _subBatch;
+    private int[] _begun = [];
+    private int _begunCount;
+    private int[] _predicted = [];
+    private int _predictedCount;
+    private RouteDecision[] _decisions = [];
     private int _pass, _tilesUsed, _bm = 16;
     private GpuBufferRange[] _upDst = [];
     private ExpertWeights[] _upW = [];
@@ -323,6 +334,10 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         _router.MatMul(kr, input, n, _m.Logits);
         kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k, _m.Status, Layer);
         RecordLoraTerms(n);
+        _phase = !ctx.Decode ? RoutePhase.Prefill : n == 1 ? RoutePhase.Decode : RoutePhase.Verify;
+        _subBatch = ctx.SubBatch;
+        _begunCount = 0;
+        _predictedCount = 0;
         if (Layer == 0)
         {
             _m.Stats.Tokens += n;
@@ -331,6 +346,8 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
                 // One step per super-batch (about its tokens), so the store's demand per token is not read from a
                 // short last sub-batch.
                 _m.Store?.BeginStep(n * ctx.SubBatches);
+                _m.DecodeSteps = ctx.Decode ? _m.DecodeSteps + 1 : 0;
+                _m.Trace?.Step(_phase, n * ctx.SubBatches);
             }
         }
 
@@ -360,6 +377,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             _onCpu = new bool[nExp];
             _passOf = new int[nExp];
             _held = new bool[nExp];
+            _hitNow = new bool[nExp];
         }
         if (mode == ExpertMode.Cache && !gemm && (n == 1 || ctx.Decode && n <= GpuKernels.MatVecMaxRows)
             && _m.Options.DecodeMissPolicy == ExpertMissPolicy.Cpu
@@ -509,6 +527,10 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         }
         warmer?.Start(Layer, _experts);
         long tp = ReadRoute(routeFence, n);
+        if (_m.Trace is not null && warmer is not null)
+        {
+            KeepPrediction(warmer.PredictedFor(Layer));
+        }
         warmer?.Score(Layer, _plan.Experts);
 
         // Resolve every distinct expert to a slot, or to the CPU.
@@ -597,6 +619,55 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             AddDownLora(n, _m.Table);
         }
         _output!.AddExperts(kr, _m.Down, _m.Weights, _m.Table, extra, n, nEmbd, k);
+        if (_m.Trace is { } trace && !_mtp)
+        {
+            Span<RouteDecision> decisions = Decisions(pairs);
+            for (int p = 0; p < pairs; p++)
+            {
+                int e = _ids[p];
+                decisions[p] = mode switch
+                {
+                    ExpertMode.Cpu => RouteDecision.CpuLayer,
+                    ExpertMode.Resident => RouteDecision.Resident,
+                    _ => _onCpu[e] ? RouteDecision.Cpu : _hitNow[e] ? RouteDecision.Hit : RouteDecision.Upload,
+                };
+            }
+            RouteBatchFlags flags = mode != ExpertMode.Cache ? RouteBatchFlags.None
+                : RouteBatchFlags.Cache | (_keepPins ? RouteBatchFlags.KeepPins : 0)
+                  | (policy == ExpertMissPolicy.Upload ? RouteBatchFlags.UploadPolicy : 0)
+                  | (gemm ? RouteBatchFlags.Gemm : 0);
+            WriteTrace(trace, n, flags, decisions);
+        }
+    }
+
+    /// <summary>The per-pair decision buffer of the trace.</summary>
+    private Span<RouteDecision> Decisions(int pairs)
+    {
+        if (_decisions.Length < pairs)
+        {
+            _decisions = new RouteDecision[pairs];
+        }
+        return _decisions.AsSpan(0, pairs);
+    }
+
+    /// <summary>Copies the warmer's prediction for this layer (it is cleared when scored).</summary>
+    private void KeepPrediction(ReadOnlySpan<int> predicted)
+    {
+        if (_predicted.Length < predicted.Length)
+        {
+            _predicted = new int[predicted.Length];
+        }
+        predicted.CopyTo(_predicted);
+        _predictedCount = predicted.Length;
+    }
+
+    /// <summary>Writes this batch to the routing trace (the ids and weights read back, the decisions, the uploads it
+    /// started and the warmer's prediction).</summary>
+    private void WriteTrace(RouteTraceWriter trace, int n, RouteBatchFlags flags, ReadOnlySpan<RouteDecision> decisions)
+    {
+        int pairs = n * _b.Config.ExpertUsedCount;
+        trace.Batch(_phase, Layer, n, _subBatch, flags, _ids.AsSpan(0, pairs), _weights.AsSpan(0, pairs),
+            decisions, _begun.AsSpan(0, _begunCount), _predicted.AsSpan(0, _predictedCount));
     }
 
     /// <summary>The adapters' gate and up terms of every (token, expert) pair of the batch, into _loraTerms in GateUp's
@@ -658,13 +729,17 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         ModelConfig c = _b.Config;
         int k = c.ExpertUsedCount;
         bool wait = _m.Options.DecodeBound == DecodeBound.Hit;
-        ulong routeFence = wait ? SubmitRouteReadback(n, norm: false, table: null, hidden: false) : 0;
+        bool readback = wait || _m.Options.DecodeBound == DecodeBound.HitNoWait;
+        ulong routeFence = readback ? SubmitRouteReadback(n, norm: false, table: null, hidden: false) : 0;
         ExpertPages all = cache.Pages;
         RecordExperts(ExpertPages.Single(all.Page(Layer % all.Count), all.SlotStride), _m.Ids, n, gemm: false,
             tiles: 0, bm: 0);
-        if (wait)
+        if (readback)
         {
             _b.Submit("moe experts");
+        }
+        if (wait)
+        {
             _b.WaitSpin(routeFence);
             _m.Stats.Syncs++;
         }
@@ -693,6 +768,10 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         CpuProfiler.Stop("moe.submit-experts", ts);
         warmer?.Start(Layer, _experts, _m.InVram);
         ReadRoute(routeFence, n);
+        if (_m.Trace is not null && warmer is not null)
+        {
+            KeepPrediction(warmer.PredictedFor(Layer));
+        }
         warmer?.Score(Layer, _plan.Experts);
         if (remember)
         {
@@ -750,6 +829,15 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             // The previous layer's combine, the last reader of Extra, ran before the route fence.
             extra = RunCpuExperts(n, k, nExp, nEmbd, normBytes, misses, scan: false, requestUploads: true, warmer, out _);
         }
+        if (_m.Trace is { } trace)
+        {
+            Span<RouteDecision> decisions = Decisions(pairs);
+            for (int p = 0; p < pairs; p++)
+            {
+                decisions[p] = gpuTable[p] != ExpertPages.Skip ? RouteDecision.Hit : RouteDecision.Cpu;
+            }
+            WriteTrace(trace, n, RouteBatchFlags.Cache | RouteBatchFlags.Mapped, decisions);
+        }
         store?.IssuePrefetch();
         AddDownLora(n, table);
         _output!.AddExperts(kr, _m.Down, _m.Weights, table, extra, n, nEmbd, k);
@@ -805,10 +893,12 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             {
                 _slotOf[e] = slotBase + slot;
                 _onCpu[e] = false;
+                _hitNow[e] = true;
             }
             else
             {
                 _slotOf[e] = -1;
+                _hitNow[e] = false;
                 misses++;
             }
         }
@@ -976,6 +1066,10 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         ExpertUploader uploader = _m.Uploader!;
         int k = _b.Config.ExpertUsedCount;
         int pairs = _plan.Tokens * k;
+        if (_m.Options.DecodeUploadsStop > 0 && _m.DecodeSteps > _m.Options.DecodeUploadsStop)
+        {
+            return; // a measurement: the cache stops changing in decode
+        }
         // Per token: a speculative verify step stands for several decode steps.
         for (int u = 0; u < _m.Options.CpuPolicyUploadsPerLayer * _plan.Tokens; u++)
         {
@@ -999,6 +1093,14 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             {
                 hold?.Dispose();
                 return;
+            }
+            if (_m.Trace is not null)
+            {
+                if (_begun.Length == _begunCount)
+                {
+                    Array.Resize(ref _begun, Math.Max(4, 2 * _begunCount));
+                }
+                _begun[_begunCount++] = best;
             }
         }
     }
