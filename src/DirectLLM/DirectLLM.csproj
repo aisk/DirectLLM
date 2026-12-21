@@ -63,7 +63,6 @@
     <InternalsVisibleTo Include="DirectLLM.Server.Tests" />
     <InternalsVisibleTo Include="DirectLLM.Cli.Tests" />
     <InternalsVisibleTo Include="DirectLLM.App.Tests" />
-    <InternalsVisibleTo Include="GpuSpike" />
     <InternalsVisibleTo Include="GpuBench" />
     <InternalsVisibleTo Include="CpuBench" />
     <EmbeddedResource Include="Gpu\Shaders\**\*.hlsl" LogicalName="DirectLLM.Shaders.%(RecursiveDir)%(Filename)%(Extension)" />

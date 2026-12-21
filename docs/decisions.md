@@ -39,7 +39,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 
 # GPU and DirectML
 
-Unless a line says otherwise, measurements in this part come from the dev machine: RX 6800 16 GB (RDNA2, 60 CU, 128 MiB Infinity Cache, about 512 GB/s, 16.2 fp32 TFLOPS), Ryzen 7 5700X, 32 GB RAM, PCIe 4.0, Windows 11, DirectML.dll 1.15.2. "Spike" means the phase 0 GPU spike (`tools/GpuSpike`, 2026-12-09); "evaluation" means the DirectML evaluation of 2026-12-09 (`tools/GpuBench`). Every GPU result in both was checked against a scalar C# reference with fp64 accumulation: own kernels within 4e-6 relative, DirectML fp16 graphs about 1e-3.
+Unless a line says otherwise, measurements in this part come from the dev machine: RX 6800 16 GB (RDNA2, 60 CU, 128 MiB Infinity Cache, about 512 GB/s, 16.2 fp32 TFLOPS), Ryzen 7 5700X, 32 GB RAM, PCIe 4.0, Windows 11, DirectML.dll 1.15.2. "Spike" means the phase 0 GPU spike (`tools/GpuSpike`, 2026-12-09; removed 2026-12-21, in the git history); "evaluation" means the DirectML evaluation of 2026-12-09 (`tools/GpuBench`). Every GPU result in both was checked against a scalar C# reference with fp64 accumulation: own kernels within 4e-6 relative, DirectML fp16 graphs about 1e-3.
 
 ## D3D12 compute with own kernels; DirectML optional
 **Decision.** The engine runs its own HLSL compute shaders on one D3D12 device and uses DirectML only for operators where it measurably wins, behind the same kernel interface and with the own kernel as fallback. The design and its reasons are in [design.md](design.md#why-d3d12-compute-with-directml-optional).
@@ -230,7 +230,6 @@ Method, as in the evaluation: weights rotated over at least 512 MiB of copies; t
 
 ### Reproduce
 ```
-dotnet run -c Release --project tools/GpuSpike -- [--quick] [--only hog,upload,matvec,stream,gemm] [--adapter N] [--out file.md]
 dotnet run -c Release --project tools/GpuBench -- matvec gemm [--m 512] [--types Q4_K,Q6_K]
 dotnet run -c Release --project tools/GpuBench -- gemmtune --ms 16,64,128,512,2048 --models 8B --types Q4_K
 dotnet run -c Release --project tools/GpuBench -- dmlinfo dmllinear dmlmha dmlrecord --fp16io

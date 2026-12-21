@@ -18,6 +18,5 @@
     <Project Path="tools/AppShot/AppShot.csproj" />
     <Project Path="tools/CpuBench/CpuBench.csproj" />
     <Project Path="tools/GpuBench/GpuBench.csproj" />
-    <Project Path="tools/GpuSpike/GpuSpike.csproj" />
   </Folder>
 </Solution>

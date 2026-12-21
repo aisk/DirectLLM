@@ -132,7 +132,6 @@ src/DirectLLM.App.Core/        the app without WinUI (net10.0): ViewModels/, Sto
 src/DirectLLM.App/             the WinUI 3 app: App, MainWindow, Views/, Controls/MarkdownView, Platform/ (tray,
                                    toasts, clipboard, dialogs, DPAPI, startup registration, UI dispatcher),
                                    SingleInstance, AppServices
-tools/GpuSpike/                phase 0 GPU measurements (matvec variants, upload, DML vs own GEMM; DmlGemm)
 tools/GpuBench/                kernel benchmark on Qwen3-8B shapes (matvec GB/s, GEMM TFLOPS, gemmtune; DirectML through Gpu/Dml/DmlLinear)
 tools/CpuBench/                CPU decode benchmark: DRAM bandwidth, one-token MoE layer, dense layer matvecs
 tools/AppShot/                 captures a window with Windows Graphics Capture (tools/app-screenshot.ps1)
@@ -359,7 +358,7 @@ A Qwen3.5 or Qwen4 GPU block is a body inside a wrapper. The body is the layer's
 
 Prefill GEMM tiles: 128×128 does the most work per K step, so it is used while it still gives half a group per CU (D3D12 and DXGI do not report the count: the per-adapter table `AdapterDefaults` (`src/DirectLLM/Gpu/AdapterDefaults.cs`) gives it by adapter name, else the lane counts, else 60 ([Kernel paths](#kernel-paths)); `gpu-compute-units` overrides it); smaller tiles below that. Each group walks K serially, so with few groups per CU the GPU waits on memory. Split-K raises the group count to about 16 per CU, in at most 64 parts of at least 256 elements of K, within the attention partial buffer the backend lends as scratch. On Qwen3 shapes at M = 16-256 this is 1.3-7x faster than the old fixed 64×128 tile (k/v and o/down gain most), and 5-15% at M = 512-2048. `GpuBench gemmtune` sweeps tiles and splits per shape.
 
-`tools/GpuSpike/Shaders/gemm_q4_k.hlsl` is the spike's GEMM and is not used by the engine. Codegen is fragile: merely declaring the `wload_b.hlsl` helpers inside the GEMM kernels made them about 20% slower, so the helpers have their own include.
+Codegen is fragile: merely declaring the `wload_b.hlsl` helpers inside the GEMM kernels made them about 20% slower, so the helpers have their own include.
 
 ### Low-bit quant types
 Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS and MXFP4 (GGUF type 39) run on both devices, dense and as routed experts, in GGUF's block layout (no repack).
