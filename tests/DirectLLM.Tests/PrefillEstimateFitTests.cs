@@ -38,6 +38,7 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         TiledAttentionMode Attention, int Slots, int Position, int Tokens, double Measured, bool CpuMtp = false)
     {
         public bool Shared => !Run.StartsWith("p2", StringComparison.Ordinal) && !Run.StartsWith("tile", StringComparison.Ordinal) &&
+                              !Run.StartsWith("mtp", StringComparison.Ordinal) &&
                               Model != Q8;
 
         /// <summary>The run "p2 q4 b512" (batch-major 512, measured once) ran its segments after the first 12-16% faster
@@ -135,6 +136,9 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         new("p1 q4 127K", Q4, 130128, 2048, 0, Grouped, 1490, 0, 130048, 711),
         new("p1 q4 127K mtp", Q4, 130128, 512, 0, Grouped, 1650, 0, 130048, 231, CpuMtp: true),
         new("p1 q4 127K mtp", Q4, 130128, 1024, 0, Grouped, 1560, 0, 130048, 275, CpuMtp: true),
+        // The MTP head on the CPU (debug key mtp-device=cpu) on a clean card, today's defaults (2026-12-21).
+        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 0, 16384, 432, CpuMtp: true),
+        new("mtp q4 cpu head", Q4, 65752, 1024, 4096, Tiled, 3282, 16384, 49088, 407, CpuMtp: true),
     ];
 
     private static readonly Dictionary<string, ModelInventory> Inventories = new();

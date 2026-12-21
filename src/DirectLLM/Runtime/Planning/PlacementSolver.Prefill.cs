@@ -59,7 +59,9 @@ internal static partial class PlacementSolver
     /// </list>
     /// Each CPU layer is streamed through the GPU or computed on the CPU as the stream model decides (reading its
     /// weights and the experts its tokens pick at the CPU's bandwidth). A wanted MTP draft head adds its layer (the weights of
-    /// the last full-attention layer, attending to every key), on the GPU or on the CPU.</summary>
+    /// the last full-attention layer, attending to the keys its own kind selects: Qwen4's MTP layer is a QSA layer), on
+    /// the GPU in groups of <see cref="GpuMtpHead.MaxRowsCap"/> rows, each reading its routes back, or on the
+    /// CPU.</summary>
     internal static PrefillEstimator PrefillOf(ModelInventory inv, PlacementPlan p, PlanOptions o, PrefillConstants k)
     {
         ModelConfig c = inv.Config;
@@ -110,22 +112,23 @@ internal static partial class PlacementSolver
         // touch as many as fewer even picks would.
         double TouchedSkewed(int n) => experts * (1 - Math.Pow(1 - (double)used / experts, n * k.PickShare));
 
-        // The MTP layer attends to every key (no QSA selection).
+        // The MTP layer (layer n_layer of the per-layer settings) attends as its kind does: Qwen4's selects its keys.
         double AttentionSeconds(int i, int n, int p0, bool mtpLayer)
         {
-            double mid = p0 + (n + 1) / 2.0, keys = mtpLayer ? mid : AttendedKeys(c, i, mid);
+            int layer = mtpLayer ? layers : i;
+            double mid = p0 + (n + 1) / 2.0, keys = AttendedKeys(c, layer, mid);
             if (keys <= 0)
             {
                 return 0;
             }
-            bool sparse = !mtpLayer && c.Qwen4 is { } q && q.IsQsa(i) && mid > q.SparseFrom;
+            bool sparse = c.Qwen4 is { } q && q.IsQsa(layer) && mid > q.SparseFrom;
             PrefillAttentionKernel kernel = AttentionKernelOf(c, paths, n, p0 + n, sparse);
             double flops = n * qFlopsPerKey * keys;
             if (sparse)
             {
                 // The indexer scores every pool of keys before the selection.
                 Qwen4Config qsa = c.Qwen4!;
-                flops += n * 2.0 * qsa.IndexerHeads * qsa.IndexerDim * mid / qsa.CompressRatios[i];
+                flops += n * 2.0 * qsa.IndexerHeads * qsa.IndexerDim * mid / qsa.CompressRatios[layer];
             }
             // DirectML runs only where the attn-prefill kernel path measured it faster than the own kernels (or a
             // kernel= key forces it), so it is priced at the share of the own kernel it replaces.
@@ -153,6 +156,20 @@ internal static partial class PlacementSolver
             return new PrefillTerms(matmul + recurrent + routes, AttentionSeconds(i, n, p0, mtpLayer), 0, 0);
         }
 
+        // A CPU layer's attention: dense at the CPU's prefill rate, a QSA layer past its dense window (its selected keys
+        // and the indexer's scores) at the share of it the CPU's sparse kernel reaches.
+        double CpuAttentionSeconds(int i, int n, int p0, bool mtpLayer)
+        {
+            int layer = mtpLayer ? layers : i;
+            double mid = p0 + (n + 1) / 2.0, flops = n * qFlopsPerKey * AttendedKeys(c, layer, mid);
+            if (c.Qwen4 is not { } q || !q.IsQsa(layer) || mid <= q.SparseFrom)
+            {
+                return flops / cpuFlops;
+            }
+            flops += n * 2.0 * q.IndexerHeads * q.IndexerDim * mid / q.CompressRatios[layer];
+            return flops / (cpuFlops * k.CpuSparseShare);
+        }
+
         // One CPU layer for a batch: streamed through the GPU or computed from RAM.
         PrefillTerms CpuLayer(int i, int n, int p0, bool mtpLayer = false)
         {
@@ -161,10 +178,9 @@ internal static partial class PlacementSolver
             {
                 return new PrefillTerms(0, 0, 0, s.StreamSeconds(n, p0));
             }
-            double mid = p0 + (n + 1) / 2.0;
             double bytes = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] + Touched(n) * inv.ExpertBytes[i];
-            double flops = n * 2 * (dense + used * expert) + n * qFlopsPerKey * (mtpLayer ? mid : AttendedKeys(c, i, mid));
-            return new PrefillTerms(0, 0, 0, bytes / m.CpuBandwidth + flops / cpuFlops);
+            double flops = n * 2 * (dense + used * expert);
+            return new PrefillTerms(0, 0, 0, bytes / m.CpuBandwidth + flops / cpuFlops + CpuAttentionSeconds(i, n, p0, mtpLayer));
         }
 
         PrefillTerms Terms(int tokens, int position, bool cold)
@@ -206,9 +222,13 @@ internal static partial class PlacementSolver
                                 n * 2 * used * expert / cpuFlops + Touched(n) * inv.ExpertBytes[i] / m.CpuBandwidth);
                         }
                     }
-                    if (mtp)
+                    if (mtp && !mtpGpu)
                     {
-                        t += mtpGpu ? GpuLayer(lastAttention, n, b, withExperts: true, mtpLayer: true) : CpuLayer(lastAttention, n, b, mtpLayer: true);
+                        t += CpuLayer(lastAttention, n, b, mtpLayer: true);
+                    }
+                    for (int r = 0; mtpGpu && r < n; r += GpuMtpHead.MaxRowsCap)
+                    {
+                        t += GpuLayer(lastAttention, Math.Min(GpuMtpHead.MaxRowsCap, n - r), b + r, withExperts: true, mtpLayer: true);
                     }
                 }
             }
@@ -282,6 +302,11 @@ internal sealed record PrefillConstants
     /// token like the grouped kernel).</summary>
     public required double SparseShare { get; init; }
 
+    /// <summary>Share of the CPU's prefill rate its sparse attention reaches on Qwen4's QSA layers (the selected keys
+    /// are gathered per token and head): the MTP head on the CPU, 0.9-1.07 ms a token at 16K-64K (Ryzen 7 5700X),
+    /// and its 127K runs.</summary>
+    public required double CpuSparseShare { get; init; }
+
     /// <summary>Share of the experts a group touches and the cache does not hold that a prefill uploads: the cache
     /// keeps the hot experts, and a batch's cold picks are fewer than an even spread of picks says. Fitted to the
     /// difference super-batches make (one upload per 4096 tokens instead of one per batch).</summary>
@@ -321,6 +346,7 @@ internal sealed record PrefillConstants
         GroupedShare8 = 0.49,
         PerHeadShare = 0.08,
         SparseShare = 0.25,
+        CpuSparseShare = 0.07,
         MissShare = 0.57,
         RecurrentFlopsPerState = 120,
         RouteReadbackSeconds = 1e-3,

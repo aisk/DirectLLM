@@ -59,7 +59,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 1G context: 4096 (auto: est. decode 59.3 tok/s at 4096; 8192 would cost GPU layers (12/24, head on CPU))
 1G agent: 32768 Slow mtp=False 9/24 head=False experts=on CPU est=43.90023652104097 #39A19F0EEF629307 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (12/24, head on CPU)))
 2G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #88F30C6490865529
-2G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #62091AB3285CB6FC
+2G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #7C6C1FDCCA5895CB
 2G ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #A840F68733A31F18
 2G sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #F379E09F004A133B
 2G half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #288262074448590F
@@ -81,15 +81,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 2G experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #88F30C6490865529
 2G decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #88F30C6490865529
 2G speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #FFE572892463AA03
-2G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #E962D3381094C627
-2G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #FA57B752BCE063C9
+2G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #A925C0A36681100F
+2G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #1508BA405F8699B1
 2G vision: 24/24 head=True experts=on CPU est=307.8458365211213 #C26328D43E9C394E
-2G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #F629F7013CEB142C
+2G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #7E6DE2CDBF699484
 2G batch: 512
 2G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 65536 would cost GPU layers (23/24, head on CPU))
 2G agent: 32768 Ok mtp=False 24/24 head=True experts=on CPU est=271.49242499130855 #08A08ED75EB84B00 (auto:64K: the largest that costs nothing up front)
 4G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #5E81270D22912917
-4G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #1A4F0ABAFE403367
+4G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #E4C3FD2035BDC062
 4G ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #88138BE08E3E7997
 4G sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #A435D3D2A057C672
 4G half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #5F23F7F2FAECA35D
@@ -111,15 +111,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 4G experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #5E81270D22912917
 4G decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #5E81270D22912917
 4G speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #500B19097A43DEDD
-4G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #313E2E52A5B3A104
-4G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #385FC5AEA5A018D2
+4G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #D3CA215C87BD43CA
+4G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #B9950393628F43C9
 4G vision: 24/24 head=True experts=on CPU est=307.8458365211213 #CC6F65DA464551A7
-4G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #DD31133541D81C65
+4G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #8C53E2FBA60967C6
 4G batch: 512
 4G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 4G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #D45FB70E98C6DC05 (auto:64K: the target)
 6G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #7E0B5DD5E5489CCC
-6G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #5B64985C25446284
+6G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #4344B1421512C259
 6G ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #3FA236BD91A33D75
 6G sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #842E09D0F919CDEE
 6G half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #1D7B83306E5429CD
@@ -141,15 +141,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 6G experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #7E0B5DD5E5489CCC
 6G decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #7E0B5DD5E5489CCC
 6G speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #DE7F156EB3DEE59F
-6G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #E34F6553CC00D67D
-6G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #2FBF197FD42F9D0D
+6G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #40AB1A9EB1E6C75B
+6G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #2510A16EB200AA20
 6G vision: 24/24 head=True experts=on CPU est=307.8458365211213 #E348B839C7CF1114
-6G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #9ABFCF42EE4BAE96
+6G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #CF4A512B7EECCCE8
 6G batch: 512
 6G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 6G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #7BE46045DCF27135 (auto:64K: the target)
 10G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #7F9224181463131A
-10G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #DFC0290F939B3FC9
+10G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #D7944E5C60C053C9
 10G ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #398BC52AB0FE9062
 10G sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #595F04DD5AF6F061
 10G half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #0CB91E725B2CF20E
@@ -171,15 +171,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 10G experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #7F9224181463131A
 10G decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #7F9224181463131A
 10G speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #429D178D20F8F226
-10G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #A94C76C9DC399108
-10G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #ECC5EBCD272389BD
+10G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #47391DFC7AB77B81
+10G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #D3776F0658DFDDE4
 10G vision: 24/24 head=True experts=on CPU est=307.8458365211213 #9D80F752226DFB18
-10G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #7239BA96AE5D0021
+10G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #387D373CA2D297DC
 10G batch: 512
 10G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 10G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #8BED3846D2F6DB67 (auto:64K: the target)
 14G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #948FF75385AB5498
-14G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #6641BFCC04D28F76
+14G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #F6647C82AC63B976
 14G ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #40986004CA3FB587
 14G sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #6DC1FD55268F13E5
 14G half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #3B7C57361595595E
@@ -201,15 +201,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 14G experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #948FF75385AB5498
 14G decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #948FF75385AB5498
 14G speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #E81F5128B3FC629A
-14G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #4AA87360DB346189
-14G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #CF331267AFF041F3
+14G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #5066AB9D887DACFA
+14G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #9BF0FD3342696A39
 14G vision: 24/24 head=True experts=on CPU est=307.8458365211213 #EDF67F62A3477FC4
-14G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #17CE1BFCEEBB8B99
+14G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #4FDBB690198FD0E7
 14G batch: 512
 14G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 14G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #91036C054756D7BA (auto:64K: the target)
 24G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #E23D6A14199E640B
-24G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #1DBE6B0288485036
+24G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #6B6BD53A10D749D5
 24G ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #A0049F846C9A2044
 24G sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #B610329C59EFE2CC
 24G half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #02D8667CD6E3A3E1
@@ -231,15 +231,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 24G experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #E23D6A14199E640B
 24G decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #E23D6A14199E640B
 24G speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #004EB5A36A40F820
-24G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #B68AA535B7AEFDEE
-24G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #FD9B34E13ED365DC
+24G speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #C7CB1D7DCC02CC4F
+24G mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #C55D152A065AAE17
 24G vision: 24/24 head=True experts=on CPU est=307.8458365211213 #D43CE4CF5765CD5F
-24G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #7D243F76C4221FA0
+24G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #A93E7D0966A823AE
 24G batch: 512
 24G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 24G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #A4C195C737F74F38 (auto:64K: the target)
 8G-ram8 ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #4A9D373F6476D665
-8G-ram8 mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #ABCAA035EBB5C9E1
+8G-ram8 mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #E350D0EEA886917B
 8G-ram8 ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #1F53BF8F4C4E606A
 8G-ram8 sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #7393CBC90AA5EE81
 8G-ram8 half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #029F37CF8070904A
@@ -261,15 +261,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 8G-ram8 experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #4A9D373F6476D665
 8G-ram8 decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #4A9D373F6476D665
 8G-ram8 speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #C92DB765885C8FF3
-8G-ram8 speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #88249012830DF192
-8G-ram8 mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #C8EEFD57E20784F5
+8G-ram8 speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #22676D10CD49768A
+8G-ram8 mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #EB1F852CF89BA44A
 8G-ram8 vision: 24/24 head=True experts=on CPU est=307.8458365211213 #517026FD8E37495D
-8G-ram8 vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #015CD601FB970D0A
+8G-ram8 vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #96B041EB9E245062
 8G-ram8 batch: 512
 8G-ram8 context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 8G-ram8 agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #E489AF765E2EE851 (auto:64K: the target)
 14G-ramlimit6 ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #8471165923AB4AEC
-14G-ramlimit6 mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #E434F86FC81E933F
+14G-ramlimit6 mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #7D862B2BFACB4827
 14G-ramlimit6 ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #FEDA61AF5F4E3905
 14G-ramlimit6 sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #775D65BBAC751F0B
 14G-ramlimit6 half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #C181BA87DAA517D9
@@ -291,15 +291,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 14G-ramlimit6 experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #8471165923AB4AEC
 14G-ramlimit6 decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #8471165923AB4AEC
 14G-ramlimit6 speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #5E2291F54B08777A
-14G-ramlimit6 speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #BE0157839501E332
-14G-ramlimit6 mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #58A9D0DDB499B9A9
+14G-ramlimit6 speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #C2EC139789FE1883
+14G-ramlimit6 mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #CD3F4DC5AA7F5D9C
 14G-ramlimit6 vision: 24/24 head=True experts=on CPU est=307.8458365211213 #2776116A64FC843C
-14G-ramlimit6 vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #736196E3D52DADDD
+14G-ramlimit6 vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #77ED3133670F7DE9
 14G-ramlimit6 batch: 512
 14G-ramlimit6 context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 14G-ramlimit6 agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #F7B5DF0E8015B096 (auto:64K: the target)
 6G-uma ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #F08573320CEC4474
-6G-uma mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #9980EF3E57796A9D
+6G-uma mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #9B00AD7B7F9C601D
 6G-uma ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #AB1B9B16A2CB6CBF
 6G-uma sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #8FDEAB26CF47BCF6
 6G-uma half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #6C3E660808019288
@@ -321,15 +321,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 6G-uma experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #F08573320CEC4474
 6G-uma decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #F08573320CEC4474
 6G-uma speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #4E31223B5C32E9C1
-6G-uma speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #F6744B1F63BFD8B5
-6G-uma mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #1E6111C22FD59086
+6G-uma speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #0ADFB6BFC67ED6EE
+6G-uma mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #B2543004A77F54B5
 6G-uma vision: 24/24 head=True experts=on CPU est=307.8458365211213 #22B0C71D80363E6B
-6G-uma vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #22A7A6457B5A8A49
+6G-uma vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #DA45B5EC14FEE25E
 6G-uma batch: 512
 6G-uma context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 6G-uma agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #041066237D821947 (auto:64K: the target)
 14G-dml-unprobed ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-unprobed mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #BBA8F883C28D3DF8
+14G-dml-unprobed mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #8209761CEB95369D
 14G-dml-unprobed ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #CAC69ADE9BE78A1D
 14G-dml-unprobed sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #64131ABBCD99ABB7
 14G-dml-unprobed half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #4C238B4675AB8B35
@@ -351,15 +351,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 14G-dml-unprobed experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
 14G-dml-unprobed decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
 14G-dml-unprobed speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #1F3B85D823173E19
-14G-dml-unprobed speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #AB14B68AD4B93512
-14G-dml-unprobed mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #F0B5B9E20E39ADB2
+14G-dml-unprobed speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #6844402C0E14DC32
+14G-dml-unprobed mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #39A854A3DA7E3EA8
 14G-dml-unprobed vision: 24/24 head=True experts=on CPU est=307.8458365211213 #3668264A3EDEE4BE
-14G-dml-unprobed vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #3D881FAB1EEFA467
+14G-dml-unprobed vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #0836E9341101B383
 14G-dml-unprobed batch: 512
 14G-dml-unprobed context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 14G-dml-unprobed agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #EEA603126C93E72D (auto:64K: the target)
 14G-dml-wins ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #36E5752C2844C04B
-14G-dml-wins mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #5977BCC5CD41F324
+14G-dml-wins mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #2AF34222E6A83946
 14G-dml-wins ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #CB5FC5A815AFC08C
 14G-dml-wins sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #79EFB40C6B32175F
 14G-dml-wins half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #36EAF61A97B7AC59
@@ -381,15 +381,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 14G-dml-wins experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #36E5752C2844C04B
 14G-dml-wins decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #36E5752C2844C04B
 14G-dml-wins speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #FB93096A5740FB5B
-14G-dml-wins speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #CEA5158E5F960E18
-14G-dml-wins mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #B1456D501069B63F
+14G-dml-wins speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #0F9F51572511E6E6
+14G-dml-wins mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #9FB4C5D6ABF0255D
 14G-dml-wins vision: 24/24 head=True experts=on CPU est=307.8458365211213 #7DB0889326AE4D48
-14G-dml-wins vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #2C7E1BDA4C97499B
+14G-dml-wins vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #C6B346B77C26EC56
 14G-dml-wins batch: 512
 14G-dml-wins context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 14G-dml-wins agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #A24D212B85C7FD5A (auto:64K: the target)
 4G-default-cost ctx4k: 24/24 head=True experts=on CPU est=383.0953967957639 #3925F03A957F0A73
-4G-default-cost mtp: 24/24 head=True experts=on CPU est=383.0953967957639 #ACBF5E74BE045E43
+4G-default-cost mtp: 24/24 head=True experts=on CPU est=383.0953967957639 #9B809730A3F9BBFD
 4G-default-cost ctx32k-b512: 24/24 head=True experts=on CPU est=321.1682955931099 #14E492EF91FEC651
 4G-default-cost sessions3: 24/24 head=True experts=on CPU est=383.0953967957639 #A9BDE4C8DFB9748F
 4G-default-cost half-layers: 12/24 head=False experts=on CPU est=43.53532600142718 #CF67C8671314C83B
@@ -411,15 +411,15 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 4G-default-cost experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=383.0953967957639 #3925F03A957F0A73
 4G-default-cost decode-miss-upload: 24/24 head=True experts=on CPU est=383.0953967957639 #3925F03A957F0A73
 4G-default-cost speculate-auto: 24/24 head=True experts=on CPU est=383.0953967957639 #894B61AC4039D811
-4G-default-cost speculate-on-mtp: 24/24 head=True experts=on CPU est=383.0953967957639 #FA354ECD2CD94D53
-4G-default-cost mtp-dml-on-16k: 24/24 head=True experts=on CPU est=353.85416827754557 #65A3BF48163D6E7A
+4G-default-cost speculate-on-mtp: 24/24 head=True experts=on CPU est=383.0953967957639 #AED6CB53020C74D0
+4G-default-cost mtp-dml-on-16k: 24/24 head=True experts=on CPU est=353.85416827754557 #388D932B90859725
 4G-default-cost vision: 24/24 head=True experts=on CPU est=383.0953967957639 #3226E95A36A2ABE4
-4G-default-cost vision-mtp: 24/24 head=True experts=on CPU est=383.0953967957639 #636BD7F87AAD0F6A
+4G-default-cost vision-mtp: 24/24 head=True experts=on CPU est=383.0953967957639 #0CACCAC534BBAB06
 4G-default-cost batch: 512
 4G-default-cost context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 383.1 tok/s at 4096, 393.9 empty and 321.2 (84%) with 16384 full; 271.1 (71%) with 32768 full)
 4G-default-cost agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=271.0871070104427 #004AA6B10FB71375 (auto:64K: the target)
 10G-sata ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #342C9D3ABA2C0A54
-10G-sata mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #B2CC162CB2A7BD37
+10G-sata mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #AD38B7E458C88997
 10G-sata ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #FE770E016C925127
 10G-sata sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #4252989688B53E49
 10G-sata half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #DC085E5C5D6668E0
@@ -441,10 +441,10 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 10G-sata experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #342C9D3ABA2C0A54
 10G-sata decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #342C9D3ABA2C0A54
 10G-sata speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #111035E31CCDDA39
-10G-sata speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #41A256A59D463709
-10G-sata mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #DB4BC37481A85D6E
+10G-sata speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #589D0DB3F94FC93B
+10G-sata mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #86D6F9271F97398E
 10G-sata vision: 24/24 head=True experts=on CPU est=307.8458365211213 #7F938EF9C4C54E7D
-10G-sata vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #DEBFFC4D61C9ED11
+10G-sata vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #B63EB4C921031590
 10G-sata batch: 512
 10G-sata context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 10G-sata agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #8A9A5226AB69A197 (auto:64K: the target)
