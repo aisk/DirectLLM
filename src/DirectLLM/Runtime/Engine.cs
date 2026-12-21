@@ -766,6 +766,7 @@ public sealed partial class Engine : IDisposable
             }
             CloseDiskTier();
             StopHotExperts(save: true);
+            _hotWrite.Wait(); // a periodic write may still run
             _disposed = true;
             DisposeGpuVision();
             if (_fault is null)

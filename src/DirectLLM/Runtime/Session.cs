@@ -707,20 +707,21 @@ public sealed partial class Session : IDisposable
             finally
             {
                 decoder.End(keep);
-                _engine.RecordDecode(stats);
-                if (!ct.IsCancellationRequested)
+                try
                 {
-                    try
+                    // Under the gate: the memory governor's idle timer reads what RecordDecode writes.
+                    using (_engine.Gate.Enter())
                     {
-                        using (_engine.Gate.Enter())
+                        _engine.RecordDecode(stats);
+                        if (!ct.IsCancellationRequested)
                         {
                             QueueTurnWrites(options.CachePrompt);
                         }
                     }
-                    catch (Exception e) when (e is IOException or OutOfMemoryException or InvalidOperationException)
-                    {
-                        _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
-                    }
+                }
+                catch (Exception e) when (e is IOException or OutOfMemoryException or InvalidOperationException)
+                {
+                    _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
                 }
             }
             if (reply.Flush() is { } tail)
@@ -781,19 +782,39 @@ public sealed partial class Session : IDisposable
     public async IAsyncEnumerable<TokenPiece> GenerateAsync(IReadOnlyList<int> prompt, SamplingOptions sampling,
         GenerationOptions? options = null, [EnumeratorCancellation] CancellationToken ct = default)
     {
-        using IEnumerator<TokenPiece> e = Generate(prompt, sampling, options, ct).GetEnumerator();
-        while (true)
+        IEnumerator<TokenPiece> e = Generate(prompt, sampling, options, ct).GetEnumerator();
+        bool more = true;
+        try
         {
-            bool more;
-            using (EngineGate.Lease lease = await _engine.Gate.EnterAsync(ct).ConfigureAwait(false))
+            while (more)
             {
-                more = await Task.Run(() => lease.Run(e.MoveNext), ct).ConfigureAwait(false);
+                using (EngineGate.Lease lease = await _engine.Gate.EnterAsync(ct).ConfigureAwait(false))
+                {
+                    more = await Task.Run(() => lease.Run(e.MoveNext), ct).ConfigureAwait(false);
+                }
+                if (more)
+                {
+                    yield return e.Current;
+                }
             }
-            if (!more)
+        }
+        finally
+        {
+            if (more)
             {
-                break;
+                // Stopped early (the consumer broke off, a cancellation, an error): the generation's own cleanup takes
+                // the gate, so run it under an awaited lease rather than blocking this continuation's thread on it.
+                using EngineGate.Lease lease = await _engine.Gate.EnterAsync(CancellationToken.None).ConfigureAwait(false);
+                await Task.Run(() => lease.Run(() =>
+                {
+                    e.Dispose();
+                    return true;
+                })).ConfigureAwait(false);
             }
-            yield return e.Current;
+            else
+            {
+                e.Dispose();
+            }
         }
     }
 

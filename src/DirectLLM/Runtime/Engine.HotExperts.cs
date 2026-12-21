@@ -19,6 +19,9 @@ public sealed partial class Engine
     /// <summary>Experts whose pages are asked for ahead of their memcpy (about 3 MiB each on Qwen3-30B-A3B).</summary>
     private const int PreloadPrefetchWindow = 32;
 
+    /// <summary>How long stopping the preload waits for it: one step's copies, far shorter than this.</summary>
+    private static readonly TimeSpan PreloadStopTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>How often the list is written while the model is used (also at unload and before a rebuild).</summary>
     private static readonly TimeSpan HotExpertSaveInterval = TimeSpan.FromMinutes(5);
 
@@ -119,8 +122,9 @@ public sealed partial class Engine
         }
     }
 
-    /// <summary>Under the gate, before the model goes (unload, rebuild, recovery): stops the preload and, with
-    /// <paramref name="save"/>, writes the list when the model was used since the last write.</summary>
+    /// <summary>Under the gate, before the model goes (unload, rebuild, recovery): stops the preload and waits for it
+    /// (it may be outside the gate, prefetching the model's file or waiting for its copies: the model must outlive
+    /// that), then, with <paramref name="save"/>, writes the list when the model was used since the last write.</summary>
     private void StopHotExperts(bool save)
     {
         try
@@ -132,6 +136,10 @@ public sealed partial class Engine
             // The preload ended and released it.
         }
         _preloadCts = null;
+        if (!_preload.Wait(PreloadStopTimeout))
+        {
+            _log("warning: experts: the hot-expert preload did not stop in time");
+        }
         if (save && _hotDirty)
         {
             SaveHotExperts(wait: true);
