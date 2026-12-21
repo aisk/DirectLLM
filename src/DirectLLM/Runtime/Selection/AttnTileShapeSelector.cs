@@ -3,7 +3,7 @@ using DirectLLM.Gpu;
 
 namespace DirectLLM.Runtime.Selection;
 
-/// <summary>The tile shapes of the tiled prefill attention kernel (attn_tile.hlsl, <see cref="AttnTileVariant"/>):
+/// <summary>The tile shapes of the tiled prefill attention kernel (attn_tile.hlsl, <see cref="AttnTileShape"/>):
 /// the default shape per head dim and GQA group with fp32 scores (the safe candidate: every K value converted to
 /// fp32) or packed fp16 dot products on a split query (dot2: shader model 6.4 and native 16-bit ops; 7% faster on the
 /// RX 6800), each also with half the tokens per tile (twice the groups in flight, fewer registers a thread: for GPUs
@@ -39,18 +39,18 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
 
     public double EstimatedSeconds => 0.2;
 
-    public static AttnTileVariant ToVariant(string candidate) => candidate switch
+    public static AttnTileShape ToShape(string candidate) => candidate switch
     {
-        Fp32 => AttnTileVariant.Fp32,
-        Fp32HalfTq => AttnTileVariant.Fp32HalfTq,
-        Dot2 => AttnTileVariant.Dot2,
-        Dot2HalfTq => AttnTileVariant.Dot2HalfTq,
-        Dot2DoubleTk => AttnTileVariant.Dot2DoubleTk,
+        Fp32 => AttnTileShape.Fp32,
+        Fp32HalfTq => AttnTileShape.Fp32HalfTq,
+        Dot2 => AttnTileShape.Dot2,
+        Dot2HalfTq => AttnTileShape.Dot2HalfTq,
+        Dot2DoubleTk => AttnTileShape.Dot2DoubleTk,
         _ => throw new ArgumentException($"{SelectorId} has no candidate '{candidate}'"),
     };
 
     public string? Gate(DeviceCaps caps, string candidate) =>
-        AttnTileConfig.NeedsDot2(ToVariant(candidate)) && !AttnTileConfig.SupportsDot2(caps)
+        AttnTileConfig.NeedsDot2(ToShape(candidate)) && !AttnTileConfig.SupportsDot2(caps)
             ? $"needs shader model 6.4 with native 16-bit ops (has {DeviceCaps.ShaderModelText(caps.ShaderModel)}, 16-bit ops {(caps.Native16BitShaderOps ? "yes" : "no")})"
             : null;
 
@@ -65,7 +65,7 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
 
     public IEnumerable<KernelSpec> Kernels(DeviceCaps caps, string candidate)
     {
-        AttnTileVariant v = ToVariant(candidate);
+        AttnTileShape v = ToShape(candidate);
         // The kernels pin the device's wave size as GpuKernels does with its default (prior) wave reduction.
         WaveReduction reduction = WaveReductions.Prior(caps);
         int wave = reduction == WaveReduction.Tree ? 0 : (int)reduction;
@@ -94,7 +94,7 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
     private static string Text(int v) => v.ToString(CultureInfo.InvariantCulture);
 
     public KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate) =>
-        paths with { AttnTileVariant = ToVariant(candidate) };
+        paths with { AttnTileShape = ToShape(candidate) };
 
     /// <summary>The candidate's kernels with the tiled kernel on for every shape it covers.</summary>
     private GpuKernels KernelsFor(CalibrationContext context, string candidate) =>

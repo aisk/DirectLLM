@@ -124,7 +124,7 @@ internal sealed record TuningOptions
     /// <summary>What the first-use calibration of a host's load measures (debug key <c>calibration</c>).</summary>
     public CalibrationMode Calibration { get; init; } = CalibrationMode.Auto;
 
-    /// <summary>Wall-clock seconds the first-use calibration's variant stage may take per load (debug key
+    /// <summary>Wall-clock seconds the first-use calibration's candidate stage may take per load (debug key
     /// <c>calibration-budget</c>; 0 skips the stage). Selectors that do not fit stay pending for the next load.</summary>
     public double CalibrationBudget { get; init; } = Selection.KernelCalibration.DefaultBudgetSeconds;
 

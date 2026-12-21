@@ -101,8 +101,8 @@ internal sealed class AttnPrefillSelector : IKernelSelector
     {
         GpuDevice d = context.Device;
         var tile = new AttnTileShapeSelector();
-        string variant = context.Chosen?.Invoke(AttnTileShapeSelector.SelectorId) ?? tile.Default(d.Caps);
-        return tile.Apply(context.PathsFor(this, candidate), d.Caps, variant) with
+        string shape = context.Chosen?.Invoke(AttnTileShapeSelector.SelectorId) ?? tile.Default(d.Caps);
+        return tile.Apply(context.PathsFor(this, candidate), d.Caps, shape) with
         {
             TiledAttention = TiledAttentionMode.Auto,
             DmlAttentionMinKeys = minKeys,

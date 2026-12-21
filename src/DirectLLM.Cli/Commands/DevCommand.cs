@@ -15,9 +15,9 @@ internal static class DevCommand
 {
     public static Command Create()
     {
-        var cmd = new Command("dev", "Developer tools (keys, variants, tokenize, parity, memory, hog, catalog, ctxbench, prefix-swap, kvq, env)") { Hidden = true };
+        var cmd = new Command("dev", "Developer tools (keys, kernels, tokenize, parity, memory, hog, catalog, ctxbench, prefix-swap, kvq, env)") { Hidden = true };
         cmd.Subcommands.Add(Keys());
-        cmd.Subcommands.Add(Variants());
+        cmd.Subcommands.Add(Kernels());
         cmd.Subcommands.Add(Tokenize());
         cmd.Subcommands.Add(Parity());
         cmd.Subcommands.Add(Memory());
@@ -72,11 +72,11 @@ internal static class DevCommand
         return cmd;
     }
 
-    /// <summary><c>dllm dev variants</c>: every kernel-path candidate's known-answer check on a device, pass or fail,
+    /// <summary><c>dllm dev kernels</c>: every kernel-path candidate's known-answer check on a device, pass or fail,
     /// without reading or writing the calibration cache (for WARP and for hardware nobody here has).</summary>
-    private static Command Variants()
+    private static Command Kernels()
     {
-        var cmd = new Command("variants", "Run every kernel-path candidate's known-answer check on the device and print pass / fail (--device gpu:N, warp)")
+        var cmd = new Command("kernels", "Run every kernel-path candidate's known-answer check on the device and print pass / fail (--device gpu:N, warp)")
             { CliOptions.Device };
         cmd.SetAction(r =>
         {

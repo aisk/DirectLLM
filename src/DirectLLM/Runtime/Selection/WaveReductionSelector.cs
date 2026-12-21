@@ -7,7 +7,7 @@ namespace DirectLLM.Runtime.Selection;
 
 /// <summary>How hc_pre, lora and attn_group reduce across a thread group (<see cref="Gpu.WaveReduction"/>): tree
 /// (groupshared memory only, the safe candidate), wave32 or wave64 (wave intrinsics with <c>[WaveSize]</c>, shader
-/// model 6.6 and a lane range that contains the size). The pinned variants assume a wave is a run of consecutive
+/// model 6.6 and a lane range that contains the size). The pinned candidates assume a wave is a run of consecutive
 /// thread indices, which HLSL does not promise: the known-answer check is what admits them on a device.
 ///
 /// Check: each kernel on a small shape (hc_pre F32 4 streams of 256, a rank-8 LoRA 512 -> 300 over 3 rows, grouped

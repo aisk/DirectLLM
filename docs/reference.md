@@ -162,7 +162,7 @@ One idea of the model folders (`ModelLocations` in `DirectLLM.Models`) serves `d
 Developer tools, hidden from `dllm --help` (`dllm dev` lists them):
 ```
 dllm dev keys     [--markdown]                                     # the debug keys of --debug key=value and DLLM_DEBUG, and the kernel-path selectors
-dllm dev variants [--device gpu:N|warp]                            # every kernel-path candidate's known-answer check on the device: pass, FAIL or gated
+dllm dev kernels  [--device gpu:N|warp]                            # every kernel-path candidate's known-answer check on the device: pass, FAIL or gated
 dllm dev tokenize -m model.gguf -p "text" [--ids] [--no-parse-special]
 dllm dev parity   -m model.gguf --kl-base file [--chunks N]          # logits vs llama.cpp (llama-perplexity --kl-divergence-base file)
 dllm dev memory   [--probe-gib N] [--elastic K] [--watch S] [--device gpu:N]   # the memory signals (DXGI, PDH, D3DKMT, RAM); with --probe-gib, N 1 GiB buffers and their read bandwidth, the last K at the expert cache's residency priority

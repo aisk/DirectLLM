@@ -1,6 +1,6 @@
 namespace DirectLLM.Gpu;
 
-/// <summary>The kernel paths of one load, resolved once and never changed: which variant or path each
+/// <summary>The kernel paths of one load, resolved once and never changed: which candidate or path each
 /// hardware-dependent decision (docs/design.md, "Kernel paths") takes, and the load-wide settings the kernels read.
 /// <see cref="GpuKernels"/> takes them at construction; the backend, the MTP head, the layer stream and the vision
 /// encoder of a load share one instance. A load gets it from Runtime.Selection.KernelTuning.ToPaths (the selectors'
@@ -50,11 +50,11 @@ internal sealed record KernelPaths
     public int DmlAttentionMinKeys { get; init; } = AdapterDefaults.Fallback.DmlAttentionMinKeys;
 
     /// <summary>How the tiled kernel's tile shapes derive from the default (selector <c>attn-tile-shape</c>).</summary>
-    public AttnTileVariant AttnTileVariant { get; init; }
+    public AttnTileShape AttnTileShape { get; init; }
 
-    /// <summary>A tile shape to use instead of the variant's (benchmarks and tests of candidate shapes); null: the
-    /// shape <see cref="AttnTileVariant"/> gives for the head dim and group.</summary>
-    public AttnTileConfig? AttnTileShape { get; init; }
+    /// <summary>A tile config to use instead of <see cref="AttnTileShape"/>'s (benchmarks and tests of candidate
+    /// configs); null: the config <see cref="AttnTileShape"/> gives for the head dim and group.</summary>
+    public AttnTileConfig? AttnTileOverride { get; init; }
 
     /// <summary>Compute units of the adapter, for the GEMM tile choice (CUs on AMD, SMs on NVIDIA, Xe cores on Intel).
     /// Neither D3D12 nor DXGI reports it (only vendor libraries do): a load takes it from <see cref="AdapterDefaults"/>,
@@ -85,6 +85,6 @@ internal sealed record KernelPaths
     {
         WaveReduction = WaveReductions.Prior(caps),
         Int8Classes = caps.ShaderModel >= Vortice.Direct3D12.ShaderModel.Model6_4 ? Int8GemmClass.All : Int8GemmClass.None,
-        AttnTileVariant = AttnTileConfig.SupportsDot2(caps) ? AttnTileVariant.Dot2 : AttnTileVariant.Fp32,
+        AttnTileShape = AttnTileConfig.SupportsDot2(caps) ? AttnTileShape.Dot2 : AttnTileShape.Fp32,
     };
 }

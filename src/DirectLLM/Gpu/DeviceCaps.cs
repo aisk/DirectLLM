@@ -32,8 +32,8 @@ internal enum GpuClass
 }
 
 /// <summary>What a D3D12 adapter reports about itself, probed once when the device is created
-/// (<see cref="GpuDevice.Caps"/>): the facts kernel variants and their selection depend on. Nothing here is
-/// measured; the startup calibration times the variants these facts allow.
+/// (<see cref="GpuDevice.Caps"/>): the facts kernel-path candidates and their selection depend on. Nothing here is
+/// measured; the startup calibration times the candidates these facts allow.
 ///
 /// On the dev machine (2026-12-21): RX 6800 shader model 6.8, lanes 32..64, 3840 lanes in all (60 CUs x 64), not UMA,
 /// GPU upload heap supported; WARP shader model 6.8, lanes 4..4, 64 lanes in all, UMA and cache coherent.</summary>

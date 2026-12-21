@@ -557,7 +557,7 @@ internal static partial class EnvCommand
     }
 
     /// <summary>The engine adapter's <see cref="DeviceCaps"/> and the driver's metacommands: what decides which
-    /// kernel variants it can run (wave sizes, shader model, UMA, DirectML).</summary>
+    /// kernel-path candidates it can run (wave sizes, shader model, UMA, DirectML).</summary>
     private static JsonObject Caps(GpuDevice device)
     {
         DeviceCaps c = device.Caps;

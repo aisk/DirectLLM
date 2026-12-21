@@ -3,7 +3,7 @@ namespace DirectLLM.Gpu;
 /// <summary>How the kernels that reduce across a thread group with wave intrinsics are compiled: hc_pre.hlsl and
 /// lora.hlsl (sums), attn_group.hlsl (the softmax tile maximum; it has only a 32-lane form). HLSL leaves the wave
 /// size to the driver (4 on WARP, 8, 16 or 32 on Intel, 32 on NVIDIA, 32 or 64 on RDNA) and does not promise that a
-/// wave is a run of consecutive <c>SV_GroupIndex</c> values, so the only variant that assumes nothing is
+/// wave is a run of consecutive <c>SV_GroupIndex</c> values, so the only candidate that assumes nothing is
 /// <see cref="Tree"/>; the pinned ones need shader model 6.6 and a lane range that contains their size, and are
 /// admitted on a device by the GPU tests (later by the calibration's known-answer check).</summary>
 internal enum WaveReduction
@@ -36,12 +36,12 @@ internal static class WaveReductions
         : $"{caps.AdapterName} cannot pin {(int)reduction}-lane waves (shader model {DeviceCaps.ShaderModelText(caps.ShaderModel)}, " +
           $"lanes {caps.WaveLaneCountMin}..{caps.WaveLaneCountMax}; [WaveSize] needs 6.6 and a lane range that contains it)";
 
-    /// <summary>The variant used until calibration checks and times them: 32 lanes on AMD RDNA and NVIDIA where the
+    /// <summary>The candidate used until calibration checks and times them: 32 lanes on AMD RDNA and NVIDIA where the
     /// device can pin them (NVIDIA's only size, RDNA's native one, and the size the kernels took there before they
     /// were pinned), 64 on AMD GCN; everything else takes <see cref="WaveReduction.Tree"/>: Intel (whose drivers pick
     /// 8, 16 or 32 per shader and whose pinned compiles are unverified), unknown vendors, WARP, devices below shader
-    /// model 6.6. Until a known-answer check admits a pinned variant on a device, only the classes whose wave layout is
-    /// known pin one.</summary>
+    /// model 6.6. Until a known-answer check admits a pinned candidate on a device, only the classes whose wave layout
+    /// is known pin one.</summary>
     public static WaveReduction Prior(DeviceCaps caps) => caps.Class switch
     {
         GpuClass.AmdRdna or GpuClass.Nvidia when Supports(caps, WaveReduction.Wave32) => WaveReduction.Wave32,

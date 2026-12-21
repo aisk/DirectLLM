@@ -71,7 +71,7 @@ internal sealed partial class GpuKernels
 
     /// <summary><paramref name="file"/> compiled for the wave size <paramref name="wave"/> (0: unpinned, the
     /// file's groupshared variant; else WAVE = wave with <c>[WaveSize]</c> under <see cref="WaveReductions.Profile"/>).
-    /// A driver that reports shader model 6.6 but rejects the pinned variant (its DXIL or the pipeline) does not fail
+    /// A driver that reports shader model 6.6 but rejects the pinned candidate (its DXIL or the pipeline) does not fail
     /// the forward pass: this kernel and every later one fall back to <see cref="WaveReduction.Tree"/>, with a line in
     /// <see cref="Log"/>.</summary>
     private ComputeKernel WaveKernel(string file, Dictionary<string, string> defines, int wave)
@@ -97,7 +97,7 @@ internal sealed partial class GpuKernels
         }
     }
 
-    /// <summary>Receives the kernels' warnings (a wave variant the driver rejected); null drops them.</summary>
+    /// <summary>Receives the kernels' warnings (a pinned wave reduction the driver rejected); null drops them.</summary>
     public Action<string>? Log { get; set; }
 
     public GpuDevice Device => _gpu;

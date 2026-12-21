@@ -4,11 +4,11 @@ using Vortice.Direct3D12;
 
 namespace DirectLLM.Tests;
 
-/// <summary>The wave-reduction variants without a device: every variant of hc_pre, lora and attn_group compiles
+/// <summary>The wave-reduction candidates without a device: every candidate of hc_pre, lora and attn_group compiles
 /// (DXC only) with the binding layout of the default one, and the prior and feature checks per hardware class. The
-/// variants' results are checked on devices by the kernel tests' <c>...WithEveryWaveReduction</c> theories (GPU and
+/// candidates' results are checked on devices by the kernel tests' <c>...WithEveryWaveReduction</c> theories (GPU and
 /// WARP).</summary>
-public class WaveVariantTests
+public class WaveReductionTests
 {
     private static readonly ShaderCompiler Compiler = new(cacheDirectory: "");
 
@@ -27,7 +27,7 @@ public class WaveVariantTests
 
     [Theory]
     [MemberData(nameof(Kernels))]
-    public void EveryWaveVariantCompilesWithTheSameBindings(string file, string defines)
+    public void EveryWaveReductionCompilesWithTheSameBindings(string file, string defines)
     {
         CompiledShader tree = Compiler.CompileShader(file, defines: Parse(defines));
         int[] waves = file == "attn_group.hlsl" ? [32] : [32, 64];

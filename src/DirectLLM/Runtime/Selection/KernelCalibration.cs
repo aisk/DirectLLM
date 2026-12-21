@@ -274,7 +274,7 @@ internal static class KernelCalibration
     }
 
     /// <summary>The known-answer check of every candidate of every selector the device runs, without reading or
-    /// writing the cache (<c>dllm dev variants</c>): (selector, candidate, result or gate reason).</summary>
+    /// writing the cache (<c>dllm dev kernels</c>): (selector, candidate, result or gate reason).</summary>
     public static IEnumerable<(IKernelSelector Selector, string Candidate, CheckResult? Result, string? Gated)> CheckAll(
         CalibrationContext context, DeviceCaps caps, IReadOnlyList<IKernelSelector>? selectors = null)
     {

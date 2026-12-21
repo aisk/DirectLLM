@@ -28,10 +28,10 @@ internal sealed partial class GpuKernels
     public bool UsesTiledAttention(int n, int pos0, int nHead, int nKv, int hd) =>
         PrefillAttention.OwnKernelFor(nHead, nKv, hd, n, pos0 + n, TiledAttention) == PrefillAttentionKernel.Tiled;
 
-    /// <summary>The tile shape for the attention shape (<see cref="KernelPaths.AttnTileShape"/>, else the one
-    /// <see cref="KernelPaths.AttnTileVariant"/> gives).</summary>
+    /// <summary>The tile config for the attention shape (<see cref="KernelPaths.AttnTileOverride"/>, else the one
+    /// <see cref="KernelPaths.AttnTileShape"/> gives).</summary>
     public AttnTileConfig TileConfig(int nHead, int nKv, int hd) =>
-        Paths.AttnTileShape ?? AttnTileConfig.For(hd, nHead / nKv, Paths.AttnTileVariant);
+        Paths.AttnTileOverride ?? AttnTileConfig.For(hd, nHead / nKv, Paths.AttnTileShape);
 
     /// <summary>The WAVE define of attn_tile.hlsl: the device's wave reduction size (32 or 64) as a pin, or 0. The
     /// kernel has no wave intrinsics, so any pin is correct; it only fixes the occupancy and broadcast pattern.</summary>

@@ -16,7 +16,7 @@ internal static class GpuTestData
     }
 
     /// <summary>Kernels on <paramref name="gpu"/> with the wave reduction <paramref name="wave"/> (0 tree, 32, 64;
-    /// -1 the device's prior). A variant the device cannot run skips the test with the reason.</summary>
+    /// -1 the device's prior). A wave reduction the device cannot run skips the test with the reason.</summary>
     public static GpuKernels Kernels(GpuDevice gpu, int wave = -1)
     {
         if (wave < 0)

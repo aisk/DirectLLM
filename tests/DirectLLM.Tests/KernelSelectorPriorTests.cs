@@ -28,7 +28,7 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.Equal(defaults with
         {
             WaveReduction = WaveReduction.Tree, Int8Classes = Int8GemmClass.KQuant | Int8GemmClass.Block32, GdnLanes = 8,
-            AttnTileVariant = AttnTileVariant.Fp32HalfTq, WeightKind = GpuBufferKind.HostVisible,
+            AttnTileShape = AttnTileShape.Fp32HalfTq, WeightKind = GpuBufferKind.HostVisible,
         }, p);
         Assert.False(p.UsesDmlGemm);
     }

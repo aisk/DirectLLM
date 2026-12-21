@@ -426,7 +426,7 @@ void AttentionTile(int[] rowsList, int[] keysList, string[] models)
                     : AttnTileConfig.Candidates(hd, nHead / nKv, AttnTileConfig.SupportsDot2(gpu.Caps));
                 foreach (AttnTileConfig config in configs)
                 {
-                    double ms = Time(tiled.With(tiled.Paths with { AttnTileShape = config }), outTile);
+                    double ms = Time(tiled.With(tiled.Paths with { AttnTileOverride = config }), outTile);
                     float[] got = Out(outTile);
                     double maxErr = 0, maxRef = 1e-30;
                     for (int i = 0; i < got.Length; i++)

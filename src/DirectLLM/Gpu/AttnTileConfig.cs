@@ -19,7 +19,7 @@ internal enum TiledAttentionMode
 /// <summary>How a load derives attn_tile.hlsl's tile shapes from <see cref="AttnTileConfig.Default"/> (the
 /// attn-tile-shape kernel selector): the default shape with fp32 or dot2 scores, with half the tokens per tile (more
 /// groups in flight, for GPUs with many compute units or few registers) or with twice the keys per tile.</summary>
-internal enum AttnTileVariant
+internal enum AttnTileShape
 {
     Fp32,
     Fp32HalfTq,
@@ -44,24 +44,24 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
     public static bool Covers(int nHead, int nKv, int hd) =>
         nKv > 0 && nHead % nKv == 0 && nHead / nKv is >= 1 and <= 16 && HeadDimCovered(hd);
 
-    /// <summary>The shape of <paramref name="variant"/> for the head dim and GQA group: the default shape changed as the
-    /// variant says, or the default itself where that change gives no valid shape.</summary>
-    public static AttnTileConfig For(int hd, int g, AttnTileVariant variant)
+    /// <summary>The tile config of <paramref name="shape"/> for the head dim and GQA group: the default config changed
+    /// as the shape says, or the default itself where that change gives no valid config.</summary>
+    public static AttnTileConfig For(int hd, int g, AttnTileShape shape)
     {
-        bool dot2 = variant is AttnTileVariant.Dot2 or AttnTileVariant.Dot2HalfTq or AttnTileVariant.Dot2DoubleTk;
+        bool dot2 = shape is AttnTileShape.Dot2 or AttnTileShape.Dot2HalfTq or AttnTileShape.Dot2DoubleTk;
         AttnTileConfig d = Default(hd, g, dot2: true) with { Dot2 = dot2 };
-        AttnTileConfig c = variant switch
+        AttnTileConfig c = shape switch
         {
-            AttnTileVariant.Fp32HalfTq or AttnTileVariant.Dot2HalfTq => d with { TQ = Math.Max(1, d.TQ / 2) },
-            AttnTileVariant.Dot2DoubleTk => d with { TK = d.TK * 2 },
+            AttnTileShape.Fp32HalfTq or AttnTileShape.Dot2HalfTq => d with { TQ = Math.Max(1, d.TQ / 2) },
+            AttnTileShape.Dot2DoubleTk => d with { TK = d.TK * 2 },
             _ => d,
         };
         return c.Invalid(hd, g, sparse: false) is null ? c : d;
     }
 
-    /// <summary>Whether <paramref name="variant"/> needs <see cref="SupportsDot2"/>.</summary>
-    public static bool NeedsDot2(AttnTileVariant variant) =>
-        variant is AttnTileVariant.Dot2 or AttnTileVariant.Dot2HalfTq or AttnTileVariant.Dot2DoubleTk;
+    /// <summary>Whether <paramref name="shape"/> needs <see cref="SupportsDot2"/>.</summary>
+    public static bool NeedsDot2(AttnTileShape shape) =>
+        shape is AttnTileShape.Dot2 or AttnTileShape.Dot2HalfTq or AttnTileShape.Dot2DoubleTk;
 
     /// <summary>The shape used until a measurement picks another: about 32 query rows per group (64 at head dim 64)
     /// and 8 threads per row (4 at head dim 64), 256 threads; 32 keys per tile (16 at head dim 256); the query dims

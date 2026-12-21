@@ -117,7 +117,7 @@ internal sealed class CalibrationContext(GpuDevice? device, CancellationToken ca
     }
 }
 
-/// <summary>A named hardware-dependent decision between kernel variants or paths (docs/design.md, "Kernel paths"): a
+/// <summary>A named hardware-dependent decision between kernel candidates or paths (docs/design.md, "Kernel paths"): a
 /// default candidate (the choice made before selection existed), other candidates, a feature gate per candidate, a
 /// known-answer check against a CPU reference, and a timed workload. The calibration checks and times the candidates
 /// a device runs and stores the winner; <see cref="KernelTuning.Resolve"/> turns that into the choice a load uses.

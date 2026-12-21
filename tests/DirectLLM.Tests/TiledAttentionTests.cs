@@ -121,7 +121,7 @@ public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHel
         foreach (AttnTileConfig config in AttnTileConfig.Candidates(hd, nHead / nKv, AttnTileConfig.SupportsDot2(gpu.Caps)))
         {
             GpuKernels kernels = Kernels(gpu);
-            kernels = kernels.With(kernels.Paths with { AttnTileShape = config });
+            kernels = kernels.With(kernels.Paths with { AttnTileOverride = config });
             double err = Compare(kernels, nHead, nKv, hd, 70, 1500);
             output.WriteLine($"heads {nHead}/{nKv} hd {hd} {config}: rel err {err:E2}");
             Assert.True(err < 1e-5, $"{config}: rel err {err}");
