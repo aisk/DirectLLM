@@ -98,7 +98,9 @@ src/DirectLLM/                 the engine (classlib)
   Runtime/Constraints/             structured output: Grammar (+ GrammarBuilder, GrammarMatcher), JsonSchemaGrammar,
                                    TokenTrie, TokenConstraint
   Runtime/Planning/                ModelInventory, HardwareInfo, CostModel, ExpertHitCurve, PlanOptions,
-                                   PlacementSolver (+ .Solve, .CostModel), PlacementPlan, PlanReport, WorkBudgets
+                                   PlacementSolver (root: budgets, scratch, prefix cache, host tier, MTP, vision,
+                                   experts; + .Solve, .CostModel, .Prefill, .Agent, .Batch, .Context, .Stream, .Uma,
+                                   .DmlAttention), PlacementPlan, AgentPlan, PlanReport, WorkBudgets
   Runtime/Memory/                  the memory governor: MemorySnapshot / IMemoryProbe, WindowsMemoryProbe (DXGI, PDH in
                                    PdhGpuCounters, D3DKMT in KmtStatistics, RAM in SystemMemory), MemoryPolicy,
                                    MemoryGovernor, MemoryEvent, LayerRebuild (the rebuild monitor), IElasticMemory (the
