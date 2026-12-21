@@ -11,11 +11,12 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Uploads and weights in system memory](#uploads-and-weights-in-system-memory)
 - [Submission granularity and TDR](#submission-granularity-and-tdr)
 - [Timing: many iterations per timestamp region](#timing-many-iterations-per-timestamp-region)
-- [DirectML for linear layers: not used](#directml-for-linear-layers-not-used)
+- [DirectML for linear layers: only where the dml-gemm kernel paths time it faster](#directml-for-linear-layers-only-where-the-dml-gemm-kernel-paths-time-it-faster)
 - [DirectML prefill attention: only where the attn-prefill kernel path times it faster](#directml-prefill-attention-only-where-the-attn-prefill-kernel-path-times-it-faster)
 - [DirectML: version, limits and pitfalls](#directml-version-limits-and-pitfalls)
 - [Matrix units: DirectML metacommands until LinAlg ships](#matrix-units-directml-metacommands-until-linalg-ships)
 - [Kernel paths on the RX 6800: measured, today's choices kept](#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)
+- [Tiled prefill attention](#tiled-prefill-attention)
 
 **Engine, hosts and the app**
 
@@ -101,7 +102,9 @@ Current matvec rates are in [design.md](design.md#performance-measured).
 
 **What would change it.** A driver on which a single-dispatch region reads correctly; re-check with `GpuBench` sections that time one dispatch against the wall clock.
 
-## DirectML for linear layers: not used
+## DirectML for linear layers: only where the dml-gemm kernel paths time it faster
+Titled "not used" until 2026-12-21, when the `dml-gemm` and `dml-gemm-q4` kernel paths were added.
+
 **Decision.** Every linear layer (matvec and GEMM, every supported weight type, dense and MoE) runs on the own fused-dequant kernels by default. The prefill GEMMs of F16, F32 and Q4_0 dense matrices, the formats DirectML expresses exactly from one weight copy, have a DirectML candidate (`dml-gemm`, `dml-gemm-q4`, [design.md](design.md#kernel-paths)) that a calibration chooses only at 1.3x over the own GEMM with an fp16-level error; on the RX 6800 the own GEMM stays (the evidence below). Decode, the K-quants, Q8_0, the experts and the output head have no DirectML candidate. The output projections (attn_output, ffn_down, ssm_out) take it too by default: DirectML's GEMM runs in fp16, and their inputs and outputs carry a model's largest activations (Qwen-family "massive activations" reach the thousands), so the check includes a row whose products reach 2e4, and `--debug dml-gemm-outputs=off` keeps them on the own GEMM for a model that overflows (its Q4_0 output projections then stay Q8_0).
 
 **Why.**
@@ -255,17 +258,36 @@ BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench --
 | `gemm-q6k` | int8 | int8 5616 µs, fp32 8622 µs (1.54x) |
 | `gemm-q8` | int8 | int8 4522 µs, fp32 8216 µs (1.82x) |
 | `gdn-lanes` | lanes4 | lanes8 17.8 µs (1.05x, not above the margin), lanes4 18.7 µs, lanes2 22.9 µs (0.82x) |
+| `weight-buffers` | staging | the only candidate on a discrete card (`direct` is gated on UMA) |
 | `attn-tile-shape` | dot2 | dot2 3.03 ms, dot2-half-tq 3.08 ms (0.98x), dot2-double-tk 3.10 ms (0.98x), fp32 3.25 ms (0.93x), fp32-half-tq 3.26 ms (timed later, `calibrate --selector attn-tile-shape` on a GPU no other process used) |
+| `attn-prefill` | own | own 3.0 ms, dml 4.4 ms (0.69x; timed later, when the selector was added) |
 | `dml-gemm` | own | own 11.1 ms, dml 12.8 ms (0.87x), dml-nometa 12.8 ms (metacommands 1.00x; the driver offers 11, a GEMM among them) |
 | `dml-gemm-q4` | own | own 5.1 ms, dml 13.6 ms (0.37x), dml-nometa 13.5 ms |
 
-The cost-model calibration around it: Submit/fence round trip 57 µs (Submit call 9 µs), a dependent small kernel 3.7 µs, single-dispatch timestamp regions 1% off (under the 20% that makes the read probe repeat its windows), matvec 407 GB/s, fp32 GEMM 8.9 TFLOP/s. The whole command took 11.3 s with the shader cache warm and 17.8 s with it empty (kernel paths 6.7 s and 11.6 s; the cost model 3.7-5.5 s); a second `calibrate --full` 8.9 s (kernel paths 4.7 s). `dllm dev variants` passes every runnable candidate on the RX 6800 and on WARP.
+The cost-model calibration around it: Submit/fence round trip 57 µs (Submit call 9 µs), a dependent small kernel 3.7 µs, single-dispatch timestamp regions 1% off (under the 20% that makes the read probe repeat its windows), matvec 407 GB/s, fp32 GEMM 8.9 TFLOP/s. The whole command took 11.3 s with the shader cache warm and 17.8 s with it empty (kernel paths 6.7 s and 11.6 s; the cost model 3.7-5.5 s); a second `calibrate --full` 8.9 s (kernel paths 4.7 s). `dllm dev variants` (now `dllm dev kernels`) passed every runnable candidate on the RX 6800 and on WARP.
+
+**Calibration time.** Three changes then cut the command's time with every choice unchanged: each selector's workload built and uploaded once and shared by its candidates; the kernels compiled on every thread, longest first, overlapping the cost model, with the cost model's own GEMM tiles first and the compile list matching what runs (attn_tile pinned to the device's wave size, the DirectML check's F32 GEMM; before, 5.5 s of kernels still compiled one by one during the stages); and the CPU work cut (random data from SplitMix64 for the cost model's weights and upload source and the check data, timing weights uploaded as an 8 MiB pattern repeated instead of a 200 MB array, the checks' fp64 GEMM references on all threads). `dllm calibrate --full --reset` then took 8.8-9.3 s with an empty shader cache (cost model 4.9-5.0 s, which waits for the overlapped compiles; kernel paths 3.3 s) and 4.4 s warm (cost model 0.9 s, kernel paths 3.0 s, the rest process start and device creation). The `attn-prefill` selector added about 0.3 s of kernel paths: alternating with a build without it, 9.2-9.7 s against 8.9-10.2 s cold and 4.6-4.9 s against 4.3-4.8 s warm. The compiles alone: the 55 kernels take 23 s on one thread of the Ryzen 7 5700X (the 128 x 128 fp32 GEMM tiles 1.5 s each), 8-10 s on 4 threads with Parallel.ForEach's default chunks, 3.3-4.7 s longest first on every thread.
 
 End to end on Qwen4-35B-A3B decode (`bench.ps1`, 5 runs each, 256 tokens): wave64 42.2 against 42.2 tok/s for wave32 (the same greedy output), tree 41.7 against 42.3 (-1.3%). The wave size matters little because hc_pre, lora and attn_group are a small share of a decode step; the microbenchmark's order (wave32, tree, wave64) is the one that holds.
 
 **Why 1.6 stays.** The selector times the GEMMs alone, where int8 is 1.74x faster on Q4_K; whole prefills gain less, because attention, norms and the activations' quantization do not speed up: Qwen3-8B prefills 1082 tok/s on int8 and 691 on fp32 (1.57x, design.md). The scale predicts prefill time, so it keeps the end-to-end ratio. The measured GEMM ratio is recorded per adapter (`KernelChoice.SpeedOverSafe`) for when hardware reports show how it relates to prefill elsewhere.
 
 **Would change it.** A driver or DirectML update measures everything again; an RX 6800 result that picks another candidate there would first need an end-to-end A/B. The `bench.ps1` A/B against the engine before the selectors showed no change on Qwen3-8B (prefill 1032 / 1059 tok/s, decode 78.0 / 78.0), Qwen3-30B-A3B (304 / 307, 66.5 / 66.4) or Qwen4-35B-A3B (260 / 258, 42.1 / 42.3), with the same greedy output.
+
+## Tiled prefill attention
+**Decision (2026-12-21).** Prefill attention runs `attn_tile.hlsl` by default (`attn-tile=auto`): one thread group per KV head, key chunk and tile of query tokens, so the tile's rows share every staged K/V tile. Auto takes it for a whole batch of at least 64 rows over 2048 keys where the grouped kernel covers the shape, and from 16 rows where only the per-head kernel does (Qwen3-0.6B's groups of 2); the batch's slices take 4x the grouped kernel's work budget. Its scores use packed fp16 dot products where the device has shader model 6.4 and native 16-bit ops, and its tile shape is the `attn-tile-shape` kernel path. Decode keeps the grouped and per-head kernels. The design is in [design.md](design.md#device-and-submission) ("Attention").
+
+**Why.** Long prompts of the dense models were bound by attention: the grouped kernel reads each K/V row once per GQA group but once per token, so at 32K keys Qwen3-8B prefilled at 216 tok/s. A tile of TQ tokens divides the K/V traffic by TQ. It also covers every shape the grouped kernel does not, so DirectML attention, which Qwen3-0.6B still planned, is no longer needed on the RX 6800.
+
+**Evidence** (RX 6800, 2026-12-21):
+- GpuBench `attntile`, 512 queries at 8K / 32K keys: Qwen3-8B 6.7 / 6.8 TFLOP/s, 2.07x / 2.11x the grouped kernel; Qwen3-30B-A3B 1.43x / 1.46x; Qwen3.5-9B (head dim 256, 4 slices) 1.36x / 1.40x; Qwen3-0.6B 8.7x / 9.6x the per-head kernel (3.5x already at 16 rows and 512 keys). Below 64 rows or 2048 keys the tiled and grouped kernels are within about 10%, and at head dim 256 the grouped one is ahead, hence auto's thresholds.
+- dot2 scores: about 7% at head dim 128 and 256, accuracy unchanged (relative error about 1e-6 against the per-head kernel).
+- The whole batch on the tiled kernel: with the grouped kernel's work budget a 32K-key batch of Qwen3-8B ran in slices of 32 rows, under the 64 auto starts at, so it fell back to the grouped kernel; with 4x the budget it runs tiled.
+- ctxbench (`--text docs`, segment prefill tok/s, attn-tile off / auto, alternated in one session on an otherwise idle GPU): Qwen3-8B 2K 970 / 1043 (+8%), 8K 584 / 821 (+41%), 32K 216 / 383 (+77%); Qwen3-30B-A3B 2K 997 / 1064 (+7%), 8K 697 / 859 (+23%), 32K 239 / 325 (+36%); decode unchanged. The gates were 2x the grouped kernel at 8K keys and +30% at 32K on Qwen3-8B.
+- Against DirectML MultiheadAttention (GpuBench `dmlsweep`, 256 rows at 2K / 8K / 32K keys): Qwen3-0.6B tiled 0.83 / 2.81 / 10.3 ms against DirectML 2.16 / 8.77 / 36.6; Qwen3-8B 1.59 / 5.16 / 20.4 against 3.74 / 16.7 / 68.0: 2.4-3.5x on every shape it covers.
+- The RX 6800's compiler gave wrong results for shapes past the register file (spills) and for 512-thread groups, so `AttnTileConfig` rejects shapes over an estimated 240 registers a thread or 256 threads, and the shader does the same with `#error`.
+
+**What would change it.** A GPU whose matrix units DirectML reaches and the tiled kernel does not (the `attn-prefill` kernel path measures it per adapter); LinAlg kernels; Qwen4's QSA layers on the kernel's `SPARSE` form (`TiledSparseAttention`, not wired yet: their sparse prefill runs `attn_group.hlsl`).
 
 # Engine, hosts and the app
 
