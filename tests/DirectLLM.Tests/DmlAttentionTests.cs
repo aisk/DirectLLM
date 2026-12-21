@@ -196,7 +196,7 @@ public sealed class DmlAttentionTests : IDisposable
         float[] got = Run(gpu, kernels, p, n, pos0, nHead, nKv, hd);
         Assert.True(kernels.LastAttentionUsedDml, $"DirectML path not taken ({dml.DisabledReason})");
         Assert.True(dml.Enabled, dml.DisabledReason);
-        double err = QuantRandom.RelError(got, own);
+        double err = ErrorMetrics.MaxRel(got, own);
         double maxErr = 0, maxRef = 0;
         for (int i = 0; i < own.Length; i++)
         {
@@ -234,7 +234,7 @@ public sealed class DmlAttentionTests : IDisposable
         kernels.DmlAttention = dml;
         float[] got = Run(gpu, kernels, p, n, pos0, nHead, nKv, hd);
         Assert.True(kernels.LastAttentionUsedDml, $"DirectML path not taken ({dml.DisabledReason})");
-        double err = QuantRandom.RelError(got, own);
+        double err = ErrorMetrics.MaxRel(got, own);
         double maxErr = 0, maxRef = 0;
         for (int i = 0; i < own.Length; i++)
         {
@@ -242,7 +242,7 @@ public sealed class DmlAttentionTests : IDisposable
             maxRef = Math.Max(maxRef, Math.Abs(own[i]));
         }
         // The floor: the own output rounded to fp16 once, as DirectML's output is.
-        double floor = QuantRandom.RelError(Array.ConvertAll(own, x => (float)(Half)x), own);
+        double floor = ErrorMetrics.MaxRel(Array.ConvertAll(own, x => (float)(Half)x), own);
         _output.WriteLine($"n {n} @ {pos0}, heads {nHead}/{nKv}, q x {qScale}: rel err {err:E2} (fp16 output " +
                           $"rounding {floor:E2}), max {maxErr / maxRef:E2} (max |out| {maxRef:E2})");
         Assert.True(err < 3e-3, $"rel err {err}");
@@ -320,7 +320,7 @@ public sealed class DmlAttentionTests : IDisposable
             Assert.True(dml.Enabled, dml.DisabledReason);
             Assert.True(kernels.LastAttentionUsedDml, $"n {n} @ {pos0}: DirectML path not taken");
             Assert.All(got, v => Assert.True(float.IsFinite(v)));
-            double err = QuantRandom.RelError(got, expected);
+            double err = ErrorMetrics.MaxRel(got, expected);
             _output.WriteLine($"n {n} @ {pos0}: {kernels.LastAttentionPasses} passes, shapes {dml.CompiledShapes}, rel err {err:E2}");
             Assert.True(err < 2e-3, $"n {n} @ {pos0}: rel err {err}");
         }

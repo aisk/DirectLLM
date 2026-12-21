@@ -104,7 +104,7 @@ public abstract class SyntheticModelDeviceChecks(DeviceFixture fixture, ITestOut
             return s.EvalAll(Prompt);
         }
         float[] cpu = Logits(ComputeDevice.Cpu), gpu = Logits(ComputeDevice.Gpu);
-        double err = QuantRandom.RmsRelError(gpu, cpu);
+        double err = ErrorMetrics.L2Rel(gpu, cpu);
         output.WriteLine($"{model}: rms rel err of the logits {err:E2}");
         // Measured 1.8e-2 to 3.8e-2 (the CPU quantizes activations to Q8_K, the GPU does not); wiring mistakes give O(1).
         Assert.True(err < 8e-2, $"{model}: rms rel err {err}");

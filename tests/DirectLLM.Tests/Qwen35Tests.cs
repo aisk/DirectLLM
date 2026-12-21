@@ -78,7 +78,7 @@ public class DeltaNetKernelTests(ITestOutputHelper output)
             DeltaNet.Recurrence(st, d, q + split * d, k + split * d, v + split * d, d, d, g + split, b + split, 1,
                 o + split * d, d, n - split);
         }
-        double outErr = MaxAbs(outF.Select(f => (double)f), refOut);
+        double outErr = ErrorMetrics.MaxAbs(outF.Select(f => (double)f), refOut);
         double stateErr = 0;
         for (int i = 0; i < d; i++)
         {
@@ -108,8 +108,8 @@ public class DeltaNetKernelTests(ITestOutputHelper output)
         var chunkOut = new double[n * d];
         DeltaNetReference.Sequential(seqState, d, x.Q, x.K, x.V, x.G, x.Beta, n, seqOut);
         DeltaNetReference.Chunked(chunkState, d, x.Q, x.K, x.V, x.G, x.Beta, n, chunk, chunkOut);
-        Assert.True(MaxAbs(seqOut, chunkOut) < 1e-9, $"output {MaxAbs(seqOut, chunkOut)}");
-        Assert.True(MaxAbs(seqState, chunkState) < 1e-9, $"state {MaxAbs(seqState, chunkState)}");
+        Assert.True(ErrorMetrics.MaxAbs(seqOut, chunkOut) < 1e-9, $"output {ErrorMetrics.MaxAbs(seqOut, chunkOut)}");
+        Assert.True(ErrorMetrics.MaxAbs(seqState, chunkState) < 1e-9, $"state {ErrorMetrics.MaxAbs(seqState, chunkState)}");
     }
 
     /// <summary>The conv over a batch equals the conv token by token, and the history it leaves equals the last

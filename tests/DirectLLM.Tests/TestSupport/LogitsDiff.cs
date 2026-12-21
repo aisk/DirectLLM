@@ -18,7 +18,7 @@ public sealed class LogitsDiff(int vocab, bool kl = true)
     /// <summary>Adds one position (<c>vocab</c> logits from each side).</summary>
     public void Add(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
     {
-        MaxAbs = MathF.Max(MaxAbs, MaxAbsDiff(a, b));
+        MaxAbs = MathF.Max(MaxAbs, (float)ErrorMetrics.MaxAbs(a, b));
         Positions++;
         if (!kl)
         {
@@ -46,17 +46,6 @@ public sealed class LogitsDiff(int vocab, bool kl = true)
             Add(a.Slice(t * vocab, vocab), b.Slice(t * vocab, vocab));
         }
         return this;
-    }
-
-    public static float MaxAbsDiff(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
-    {
-        Assert.Equal(a.Length, b.Length);
-        float max = 0;
-        for (int i = 0; i < a.Length; i++)
-        {
-            max = MathF.Max(max, MathF.Abs(a[i] - b[i]));
-        }
-        return max;
     }
 
     public override string ToString() => kl

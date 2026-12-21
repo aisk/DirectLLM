@@ -375,7 +375,7 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
             Assert.False(k.LastGemmUsedDml);
             k.MatVec(GgmlType.Q8_0, q8, nIn, nOut, xb, y2, m: m);
             float[] a = CheckData.Read(d, y1, m * nOut), b = CheckData.Read(d, y2, m * nOut);
-            double err = QuantRandom.RmsRelError(a, b);
+            double err = ErrorMetrics.L2Rel(a, b);
             output.WriteLine($"m {m}: planar vs Q8_0 rms rel err {err:E2}");
             Assert.True(err < 1e-5, $"rms rel err {err}");
         }
@@ -406,7 +406,7 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
             Assert.True(k.LastGemmUsedDml, dml.DisabledReason);
             k.Gemm(GgmlType.Q8_0, q8, nIn, nOut, xb, m, y2, accumulate);
             float[] a = CheckData.Read(d, y1, m * nOut), b = CheckData.Read(d, y2, m * nOut);
-            double err = QuantRandom.RmsRelError(a, b);
+            double err = ErrorMetrics.L2Rel(a, b);
             output.WriteLine($"m {m}: DirectML Q4_0 vs own Q8_0 rms rel err {err:E2} ({dml.ShapesBuilt} shapes, {dml.Passes} passes)");
             Assert.True(err < 2e-3, $"rms rel err {err}");
         }
@@ -442,7 +442,7 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
             Assert.True(viaDml.LastGemmUsedDml, dml.DisabledReason);
             own.Gemm(type, w, nIn, nOut, xb, m, y2);
             float[] a = CheckData.Read(d, y1, m * nOut), b = CheckData.Read(d, y2, m * nOut);
-            double err = QuantRandom.RmsRelError(a, b);
+            double err = ErrorMetrics.L2Rel(a, b);
             output.WriteLine($"{type} m {m}: DirectML vs own rms rel err {err:E2}");
             Assert.True(err < 2e-3, $"rms rel err {err}");
         }

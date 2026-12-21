@@ -58,7 +58,7 @@ public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHel
         float[] tiled = Read(gpu, oTile, n * qDim);
         float[] perHead = Read(gpu, oHead, n * qDim);
         Assert.All(tiled, x => Assert.True(float.IsFinite(x)));
-        return QuantRandom.RelError(tiled, perHead);
+        return ErrorMetrics.MaxRel(tiled, perHead);
     }
 
     [SkippableTheory]
@@ -189,7 +189,7 @@ public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHel
         float[] tiled = Read(gpu, oTile, n * qDim);
         float[] perHead = Read(gpu, oHead, n * qDim);
         Assert.All(tiled, x => Assert.True(float.IsFinite(x)));
-        double err = QuantRandom.RelError(tiled, perHead);
+        double err = ErrorMetrics.MaxRel(tiled, perHead);
         output.WriteLine($"heads {nHead}/{nKv} hd {hd} n {n} list {listStride}: rel err {err:E2}");
         Assert.True(err < 1e-5, $"rel err {err}");
     }

@@ -39,7 +39,7 @@ public unsafe class GpuVisionKernelTests(GpuFixture fixture)
         using GpuBuffer yb = gpu.CreateBuffer((ulong)x.Length * 4, GpuBufferKind.Device, "y");
         kernels.LayerNorm(xb.Slice(0, (ulong)x.Length * 4), wb.Slice(0, (ulong)dim * 4), bb.Slice(0, (ulong)dim * 4),
             yb.Slice(0), rows, dim, 1e-6f);
-        double err = QuantRandom.RelError(Read(gpu, yb, x.Length), expected);
+        double err = ErrorMetrics.MaxRel(Read(gpu, yb, x.Length), expected);
         Assert.True(err < 1e-5, $"rel err {err}");
     }
 
@@ -61,7 +61,7 @@ public unsafe class GpuVisionKernelTests(GpuFixture fixture)
         }
         using GpuBuffer yb = Buffer<float>(gpu, y, "y"), bb = Buffer<float>(gpu, b, "b");
         kernels.BiasAdd(yb.Slice(0, (ulong)y.Length * 4), bb.Slice(0, (ulong)cols * 4), rows, cols, gelu);
-        double err = QuantRandom.RelError(Read(gpu, yb, y.Length), expected);
+        double err = ErrorMetrics.MaxRel(Read(gpu, yb, y.Length), expected);
         Assert.True(err < 1e-6, $"rel err {err}");
     }
 
@@ -174,7 +174,7 @@ public unsafe class GpuVisionKernelTests(GpuFixture fixture)
         using GpuBuffer ob = gpu.CreateBuffer((ulong)n * (ulong)d * 4, GpuBufferKind.Device, "out");
         kernels.VisionAttention(qb.Slice(0, (ulong)qkv.Length * 4), rb.Slice(0, (ulong)rope.Length * 4), ob.Slice(0), n,
             heads, hd);
-        double err = QuantRandom.RelError(Read(gpu, ob, n * d), expected);
+        double err = ErrorMetrics.MaxRel(Read(gpu, ob, n * d), expected);
         Assert.True(err < 1e-5, $"rel err {err}");
     }
 }

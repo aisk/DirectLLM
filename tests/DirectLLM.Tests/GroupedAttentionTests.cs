@@ -76,8 +76,8 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
             cpu = Run(c, tokens);
         }
         Assert.All(grouped, v => Assert.True(float.IsFinite(v)));
-        double kernelsErr = QuantRandom.RmsRelError(grouped, perHead);
-        double groupedErr = QuantRandom.RmsRelError(grouped, cpu), perHeadErr = QuantRandom.RmsRelError(perHead, cpu);
+        double kernelsErr = ErrorMetrics.L2Rel(grouped, perHead);
+        double groupedErr = ErrorMetrics.L2Rel(grouped, cpu), perHeadErr = ErrorMetrics.L2Rel(perHead, cpu);
         output.WriteLine($"rms rel err: grouped vs per-head {kernelsErr:E2}, grouped vs CPU {groupedErr:E2}, " +
             $"per-head vs CPU {perHeadErr:E2}");
         // The two kernels differ only in their order of summation.

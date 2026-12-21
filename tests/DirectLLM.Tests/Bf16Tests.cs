@@ -43,8 +43,8 @@ public class Bf16Tests(ITestOutputHelper output)
     {
         float[] bf16 = Logits(SyntheticModels.Qwen3Bf16, ComputeDevice.Cpu);
         float[] f32 = Logits(SyntheticModels.Qwen3Bf16AsF32, ComputeDevice.Cpu);
-        double err = QuantRandom.RmsRelError(bf16, f32);
-        output.WriteLine($"cpu: rms rel err {err:E2}, max |d| {LogitsDiff.MaxAbsDiff(bf16, f32):E2}");
+        double err = ErrorMetrics.L2Rel(bf16, f32);
+        output.WriteLine($"cpu: rms rel err {err:E2}, max |d| {ErrorMetrics.MaxAbs(bf16, f32):E2}");
         Assert.True(err < 1e-5, $"rms rel err {err}");
     }
 }
@@ -60,7 +60,7 @@ public class Bf16GpuTests(GpuFixture fixture, ITestOutputHelper output)
         float[] bf16 = Bf16Tests.Logits(SyntheticModels.Qwen3Bf16, ComputeDevice.Gpu);
         float[] f32 = Bf16Tests.Logits(SyntheticModels.Qwen3Bf16AsF32, ComputeDevice.Gpu);
         float[] cpu = Bf16Tests.Logits(SyntheticModels.Qwen3Bf16, ComputeDevice.Cpu);
-        double twin = QuantRandom.RmsRelError(bf16, f32), host = QuantRandom.RmsRelError(bf16, cpu);
+        double twin = ErrorMetrics.L2Rel(bf16, f32), host = ErrorMetrics.L2Rel(bf16, cpu);
         output.WriteLine($"gpu: rms rel err {twin:E2} against the F32 twin, {host:E2} against the CPU");
         Assert.True(twin < 1e-5, $"twin: rms rel err {twin}");
         // As the F32 twin's own GPU-CPU gap (1.5e-5: fp32 sums in another order); wiring mistakes give O(1).

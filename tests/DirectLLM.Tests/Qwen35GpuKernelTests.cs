@@ -215,11 +215,11 @@ public abstract unsafe class Qwen35GpuKernelChecks(DeviceFixture fixture, ITestO
                     }
                 }
             }
-            output.WriteLine($"n {n}: conv {MaxAbs(y, yc):E2}, hist {MaxAbs(h, cpuHist):E2}, gates {MaxAbs(gb, gbc):E2}, norm {MaxAbs(o, core):E2}");
-            Assert.True(MaxAbs(y, yc) < 1e-5, "conv + l2 norm");
-            Assert.True(MaxAbs(h, cpuHist) == 0, "conv history");
-            Assert.True(MaxAbs(gb, gbc) < 1e-5, "gates");
-            Assert.True(MaxAbs(o, core) < 1e-4, "gated norm");
+            output.WriteLine($"n {n}: conv {ErrorMetrics.MaxAbs(y, yc):E2}, hist {ErrorMetrics.MaxAbs(h, cpuHist):E2}, gates {ErrorMetrics.MaxAbs(gb, gbc):E2}, norm {ErrorMetrics.MaxAbs(o, core):E2}");
+            Assert.True(ErrorMetrics.MaxAbs(y, yc) < 1e-5, "conv + l2 norm");
+            Assert.True(ErrorMetrics.MaxAbs(h, cpuHist) == 0, "conv history");
+            Assert.True(ErrorMetrics.MaxAbs(gb, gbc) < 1e-5, "gates");
+            Assert.True(ErrorMetrics.MaxAbs(o, core) < 1e-4, "gated norm");
         }
     }
 

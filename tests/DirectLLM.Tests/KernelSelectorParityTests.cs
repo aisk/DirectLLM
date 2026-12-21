@@ -136,7 +136,7 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
             ? [.. Int8GemmSelector.All.Select(g => new KernelForce(g.Id, candidate))]
             : [new KernelForce(selector, candidate)];
         float[] forced = Run(new TuningOptions { Kernels = forces }, gemmSelector);
-        double err = QuantRandom.RmsRelError(forced, reference);
+        double err = ErrorMetrics.L2Rel(forced, reference);
         output.WriteLine($"{selector}:{candidate} vs kernel=default: rms rel err {err:E2}");
         Assert.True(err < bound, $"rms rel err {err}");
     }

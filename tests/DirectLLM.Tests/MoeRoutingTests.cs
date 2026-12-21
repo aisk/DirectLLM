@@ -183,7 +183,7 @@ public class MoeRoutingTests
                     want[i] += pw[t * k + j] * y[i];
                 }
             }
-            double err = QuantRandom.RmsRelError(output.AsSpan(t * nEmbd, nEmbd), want.Select(v => (float)v).ToArray());
+            double err = ErrorMetrics.L2Rel(output.AsSpan(t * nEmbd, nEmbd), want.Select(v => (float)v).ToArray());
             Assert.True(err < 2e-2, $"token {t}: rel err {err}");
         }
     }

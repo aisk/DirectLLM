@@ -253,7 +253,7 @@ public class Qwen4ModelTests(Qwen4Fixture fixture, ITestOutputHelper output) : I
         for (int n = prompt.Count - 2; n <= prompt.Count; n++)
         {
             float[] x = a.Sync(prompt.Take(n).ToList(), out _), y = b.Sync(prompt.Take(n).ToList(), out _);
-            Assert.Equal(0f, LogitsDiff.MaxAbsDiff(x, y));
+            Assert.Equal(0f, ErrorMetrics.MaxAbs(x, y));
         }
         Assert.True(arena.ExpertStats!.Value.ArenaMisses > 0);
     }

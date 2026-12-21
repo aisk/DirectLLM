@@ -59,7 +59,7 @@ public abstract class GpuMoeChecks(DeviceFixture fixture, ITestOutputHelper outp
                     dc[i] -= x0[i];
                     dg[i] -= x0[i];
                 }
-                double err = QuantRandom.RmsRelError(dg, dc);
+                double err = ErrorMetrics.L2Rel(dg, dc);
                 output.WriteLine($"{mode}/{policy} slots {slots}, layer {layer}, n {n}: rel err of the update {err:E2}");
                 Assert.True(err < 3e-2, $"layer {layer}, n {n}: rel err {err}");
             }
@@ -179,7 +179,7 @@ public abstract class GpuMoeChecks(DeviceFixture fixture, ITestOutputHelper outp
                         dc[i] -= x0[i];
                         dg[i] -= x0[i];
                     }
-                    double err = QuantRandom.RmsRelError(dg, dc);
+                    double err = ErrorMetrics.L2Rel(dg, dc);
                     output.WriteLine($"{mode}: layer {l}, n {n}, decode {decode}: rel err of the update {err:E2}");
                     Assert.True(err < 3e-2, $"layer {l}, n {n}: rel err {err}");
                 }

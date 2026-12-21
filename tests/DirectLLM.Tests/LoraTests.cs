@@ -103,8 +103,8 @@ public class LoraTests(ITestOutputHelper output)
         // Prefill and decode run different paths: each must match, so the worse of the two counts.
         int split = merged.Length / (Prompt.Length + Decode.Length) * Prompt.Length;
         double Rms(float[] a, float[] b, bool decode) => decode
-            ? QuantRandom.RmsRelError(a.AsSpan(split), b.AsSpan(split))
-            : QuantRandom.RmsRelError(a.AsSpan(0, split), b.AsSpan(0, split));
+            ? ErrorMetrics.L2Rel(a.AsSpan(split), b.AsSpan(split))
+            : ErrorMetrics.L2Rel(a.AsSpan(0, split), b.AsSpan(0, split));
         double effect = Math.Min(Rms(baseline, merged, false), Rms(baseline, merged, true));
         double err = Math.Max(Rms(runtime, merged, false), Rms(runtime, merged, true));
         output.WriteLine($"{label}: the adapter moves the logits by {effect:E2} (rms rel, the smaller of prefill and " +
@@ -151,7 +151,7 @@ public class LoraTests(ITestOutputHelper output)
         var options = new EngineOptions { Device = ComputeDevice.Cpu };
         float[] reference = Logits(merged, options);
         float[] runtime = Logits(model, options with { Adapters = [new LoraSpec(adapter, 0.7f)] });
-        double err = QuantRandom.RmsRelError(runtime, reference);
+        double err = ErrorMetrics.L2Rel(runtime, reference);
         output.WriteLine($"F32 qwen4: runtime vs merged {err:E2}");
         Assert.True(err < 1e-4, $"runtime vs merged {err}");
     }
@@ -176,7 +176,7 @@ public class LoraTests(ITestOutputHelper output)
         var options = new EngineOptions { Device = ComputeDevice.Cpu };
         float[] reference = Logits(both, options), first = Logits(c.Merged, options);
         float[] runtime = Logits(c.Model, options with { Adapters = [new LoraSpec(c.Adapter, c.Scale), new LoraSpec(second, -0.5f)] });
-        double effect = QuantRandom.RmsRelError(first, reference), err = QuantRandom.RmsRelError(runtime, reference);
+        double effect = ErrorMetrics.L2Rel(first, reference), err = ErrorMetrics.L2Rel(runtime, reference);
         output.WriteLine($"second adapter's effect {effect:E2}, runtime vs merged {err:E2}");
         Assert.True(err < 1e-4, $"runtime vs merged {err}, the second adapter's effect {effect}");
     }

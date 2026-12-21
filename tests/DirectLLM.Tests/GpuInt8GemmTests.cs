@@ -91,7 +91,7 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
             void Check(GemmTile tile, float[] want, string what)
             {
                 float[] got = Read(gpu, yb, yInit.Length);
-                double err = QuantRandom.RelError(got.AsSpan(0, m * nOut), want);
+                double err = ErrorMetrics.MaxRel(got.AsSpan(0, m * nOut), want);
                 Assert.True(err < 1e-5, $"{type} {nIn}x{nOut} m={m} {tile} {what}: rel err {err}");
                 Assert.True(got.AsSpan(m * nOut).SequenceEqual(yInit.AsSpan(m * nOut)), $"{tile} {what}: wrote past Y");
                 gpu.Upload(yb, yInit.AsSpan());
@@ -137,7 +137,7 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
         kernels.Gemm(type, wb, nIn, nOut, xb, m, yf);
         kernels.Int8Gemm = true;
         kernels.Gemm(type, wb, nIn, nOut, xb, m, yq);
-        double err = QuantRandom.RmsRelError(Read(gpu, yq, m * nOut), Read(gpu, yf, m * nOut));
+        double err = ErrorMetrics.L2Rel(Read(gpu, yq, m * nOut), Read(gpu, yf, m * nOut));
         output.WriteLine($"{type}: rms rel err int8 vs fp32 {err:E2}");
         Assert.True(err < 1e-2, $"{type}: rms rel err {err}");
     }
@@ -171,7 +171,7 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
         }
         void Expect(float[] got, float[] x, string what)
         {
-            double err = QuantRandom.RelError(got, Reference(wf, x, m, nIn, nOut));
+            double err = ErrorMetrics.MaxRel(got, Reference(wf, x, m, nIn, nOut));
             Assert.True(err < 1e-5, $"{what}: rel err {err}");
         }
 
@@ -200,7 +200,7 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
         float[] int8 = Get(yb, 0);
         kernels.Int8Gemm = false;
         kernels.Gemm(type, wb, nIn, nOut, xr, m, yb);
-        double err = QuantRandom.RmsRelError(int8, Get(yb, 0));
+        double err = ErrorMetrics.L2Rel(int8, Get(yb, 0));
         Assert.True(err < 2e-2, $"after Y over X: rms rel err {err} against the fp32 GEMM of the new X");
     }
 
@@ -254,7 +254,7 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
             foreach (int p in new[] { 0, 1, 3, 4, 5 })
             {
                 float[] want = Reference(wf[slotOf[p]], x[(p * nIn)..((p + 1) * nIn)], 1, nIn, nOut);
-                double err = QuantRandom.RmsRelError(got.AsSpan(p * nOut, nOut), want);
+                double err = ErrorMetrics.L2Rel(got.AsSpan(p * nOut, nOut), want);
                 Assert.True(err < 1e-5, $"{type} BM {bm} pair {p}: err {err}");
             }
         }

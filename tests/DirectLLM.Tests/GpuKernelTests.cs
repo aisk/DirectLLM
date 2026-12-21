@@ -46,7 +46,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
             using GpuBuffer yb = Buffer<float>(gpu, y0, "y");
             kernels.MatVec(type, wb, nIn, nOut, xb, yb);
             float[] y = Read(gpu, yb, nOut);
-            double err = QuantRandom.RelError(y, expected);
+            double err = ErrorMetrics.MaxRel(y, expected);
             output.WriteLine($"{type} {nIn}x{nOut}: rel err {err:E2}");
             Assert.True(err < 1e-5, $"{type} {nIn}x{nOut}: rel err {err}");
 
@@ -55,7 +55,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
             kernels.MatVec(type, wb, nIn, nOut, xb, yb, accumulate: true);
             float[] ya = Read(gpu, yb, nOut);
             var expectedAcc = expected.Select((e, i) => e + y0[i]).ToArray();
-            Assert.True(QuantRandom.RelError(ya, expectedAcc) < 1e-5, $"{type} accumulate");
+            Assert.True(ErrorMetrics.MaxRel(ya, expectedAcc) < 1e-5, $"{type} accumulate");
         }
     }
 
@@ -92,7 +92,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
             using GpuBuffer yb = Buffer<float>(gpu, y0, "y");
             kernels.Gemm(type, wb, nIn, nOut, xb, m, yb, accumulate: true);
             float[] y = Read(gpu, yb, m * nOut);
-            double err = QuantRandom.RelError(y, expected);
+            double err = ErrorMetrics.MaxRel(y, expected);
             output.WriteLine($"{type} m={m}: rel err {err:E2}");
             Assert.True(err < 1e-5, $"{type} m={m}: rel err {err}");
         }
@@ -144,7 +144,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
             void Check(GemmTile tile, float[] want, string what)
             {
                 float[] got = Read(gpu, yb, yInit.Length);
-                double err = QuantRandom.RelError(got.AsSpan(0, m * nOut).ToArray(), want);
+                double err = ErrorMetrics.MaxRel(got.AsSpan(0, m * nOut).ToArray(), want);
                 Assert.True(err < 1e-5, $"{type} {nIn}x{nOut} m={m} {tile} {what}: rel err {err}");
                 Assert.True(got.AsSpan(m * nOut).SequenceEqual(yInit.AsSpan(m * nOut)), $"{tile} {what}: wrote past Y");
                 gpu.Upload(yb, yInit.AsSpan());
@@ -237,7 +237,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
         using GpuBuffer wb = Buffer<float>(gpu, w, "w");
         using GpuBuffer yb = gpu.CreateBuffer((ulong)(rows * dim * 4), GpuBufferKind.Device, "y");
         kernels.RmsNorm(xb, wb, yb, rows, dim, 1e-6f, row0);
-        double err = QuantRandom.RelError(Read(gpu, yb, rows * dim), expected);
+        double err = ErrorMetrics.MaxRel(Read(gpu, yb, rows * dim), expected);
         Assert.True(err < 1e-6, $"rel err {err}");
     }
 
@@ -258,7 +258,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
         using GpuBuffer gb = Buffer<float>(gpu, g, "g");
         using GpuBuffer ub = Buffer<float>(gpu, u, "u");
         kernels.SiluMul(gb, ub, n);
-        double err = QuantRandom.RelError(Read(gpu, gb, n), expected);
+        double err = ErrorMetrics.MaxRel(Read(gpu, gb, n), expected);
         Assert.True(err < 1e-6, $"rel err {err}");
     }
 
@@ -363,7 +363,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
         Assert.Equal(0, kMismatch);
         Assert.Equal(vCache, gotV);
         // Q: fp32 differences only, plus occasional one-ulp fp16 rounding flips when rounded.
-        double qErr = QuantRandom.RelError(gotQ, q);
+        double qErr = ErrorMetrics.MaxRel(gotQ, q);
         output.WriteLine($"Q rel err {qErr:E2}");
         Assert.True(qErr < (roundQ ? 1e-3 : 1e-5), $"Q rel err {qErr}");
 
@@ -409,7 +409,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
                 }
             }
         }
-        double err = QuantRandom.RelError(got, expected);
+        double err = ErrorMetrics.MaxRel(got, expected);
         output.WriteLine($"n {n} pos0 {pos0} hd {hd}: rel err {err:E2}");
         Assert.True(err < 1e-5, $"rel err {err}");
     }
@@ -473,7 +473,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
         kernels.Attention(qb, kcb, vcb, oHead, pb, maxSlots, n, pos0, nHead, nKv, hd);
         float[] grouped = Read(gpu, oGroup, n * qDim);
         float[] perHead = Read(gpu, oHead, n * qDim);
-        double err = QuantRandom.RelError(grouped, perHead);
+        double err = ErrorMetrics.MaxRel(grouped, perHead);
         double maxDiff = grouped.Zip(perHead, (a, b) => Math.Abs(a - b)).Max();
         output.WriteLine($"heads {nHead}/{nKv} hd {hd} n {n} pos0 {pos0}: rel err {err:E2}, max |diff| {maxDiff:E2}");
         Assert.True(err < 1e-5, $"rel err {err}");

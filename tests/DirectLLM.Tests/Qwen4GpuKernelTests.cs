@@ -24,21 +24,9 @@ public abstract unsafe class Qwen4GpuKernelChecks(DeviceFixture fixture, ITestOu
     private static GpuBuffer Empty(GpuDevice gpu, long floats, string name) =>
         gpu.CreateBuffer((ulong)floats * 4 + 16, GpuBufferKind.Device, name);
 
-    /// <summary>max |got - want| / max |want| over the first want.Length values.</summary>
-    private static double RelErr(ReadOnlySpan<float> got, ReadOnlySpan<double> want)
-    {
-        double err = 0, scale = 1e-30;
-        for (int i = 0; i < want.Length; i++)
-        {
-            err = Math.Max(err, Math.Abs(got[i] - want[i]));
-            scale = Math.Max(scale, Math.Abs(want[i]));
-        }
-        return err / scale;
-    }
-
     private void Check(string what, ReadOnlySpan<float> got, ReadOnlySpan<double> want, double tol)
     {
-        double err = RelErr(got, want);
+        double err = ErrorMetrics.MaxRel(got, want);
         output.WriteLine($"{what}: {err:E2} (tol {tol:E0})");
         Assert.True(err < tol, $"{what}: relative error {err:E2} >= {tol:E0}");
     }
@@ -365,7 +353,7 @@ public abstract unsafe class Qwen4GpuKernelChecks(DeviceFixture fixture, ITestOu
             double[] want = R.Scores(gotQ.AsSpan(t * heads * dim, heads * dim), gotPooled, visible, heads, dim, scale);
             if (visible > 0)
             {
-                scoreErr = Math.Max(scoreErr, RelErr(gotS.AsSpan(t * stride, visible), want));
+                scoreErr = Math.Max(scoreErr, ErrorMetrics.MaxRel(gotS.AsSpan(t * stride, visible), want));
             }
             for (int p = visible; p < stride; p++)
             {

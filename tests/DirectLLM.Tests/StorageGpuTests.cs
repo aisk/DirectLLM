@@ -56,7 +56,7 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
                     dc[i] -= x0[i];
                     dg[i] -= x0[i];
                 }
-                double err = QuantRandom.RmsRelError(dg, dc);
+                double err = ErrorMetrics.L2Rel(dg, dc);
                 output.WriteLine($"{policy} slots {slots}, layer {layer}, n {n}: rel err {err:E2}");
                 Assert.True(err < 3e-2, $"layer {layer}, n {n}: rel err {err}");
             }

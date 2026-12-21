@@ -59,7 +59,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
             dc[i] -= x0[i];
             dg[i] -= x0[i];
         }
-        return QuantRandom.RmsRelError(dg, dc);
+        return ErrorMetrics.L2Rel(dg, dc);
     }
 
     private static uint[] ReadMap(Setup s)
@@ -515,7 +515,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
                 float[] want = Want(p, table[p]).Select(v => (float)v).ToArray();
                 double err = table[p] == ExpertPages.Skip
                     ? got.AsSpan(p * nOut, nOut).ToArray().Max(MathF.Abs)
-                    : QuantRandom.RmsRelError(got[(p * nOut)..((p + 1) * nOut)], want);
+                    : ErrorMetrics.L2Rel(got[(p * nOut)..((p + 1) * nOut)], want);
                 Assert.True(err < 1e-4, $"{type} {what}, pair {p}: err {err}");
             }
         }
@@ -582,7 +582,7 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         {
             double[] want = experts[table[p]].Reference(x.AsSpan((p / k) * nEmbd, nEmbd));
             float[] row = got[(p * nEmbd)..((p + 1) * nEmbd)];
-            double err = QuantRandom.RmsRelError(row, want.Select(v => (float)v).ToArray());
+            double err = ErrorMetrics.L2Rel(row, want.Select(v => (float)v).ToArray());
             Assert.True(err < 1e-4, $"pair {p}: rel err {err}");
         }
     }

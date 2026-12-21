@@ -54,12 +54,12 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
             cpuAttn.Run(hc, new BlockContext(pos0, cpuKv, default));
             gpuAttn.Run(hg, new BlockContext(pos0, gpuKv, default));
             Assert.Same(gpu, hg.DeviceOwner);
-            double attnErr = QuantRandom.RmsRelError(hg.Span, hc.Span); // downloads from the GPU
+            double attnErr = ErrorMetrics.L2Rel(hg.Span, hc.Span); // downloads from the GPU
             Assert.Null(hg.DeviceOwner);
 
             cpuFfn.Run(hc, new BlockContext(pos0, cpuKv, default));
             gpuFfn.Run(hg, new BlockContext(pos0, gpuKv, default));
-            double ffnErr = QuantRandom.RmsRelError(hg.Span, hc.Span);
+            double ffnErr = ErrorMetrics.L2Rel(hg.Span, hc.Span);
             output.WriteLine($"layer {layer}, n {n} at {pos0}: attention rel err {attnErr:E2}, ffn rel err {ffnErr:E2}");
             Assert.True(attnErr < 3e-2, $"attention rel err {attnErr}");
             Assert.True(ffnErr < 3e-2, $"ffn rel err {ffnErr}");
@@ -125,7 +125,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
                 gpuAttn[i].Run(expected, new BlockContext(pos0, refKv, default));
                 gpuFfn[i].Run(expected, new BlockContext(pos0, refKv, default));
             }
-            double err = QuantRandom.RmsRelError(result, expected.Span);
+            double err = ErrorMetrics.L2Rel(result, expected.Span);
             output.WriteLine($"n {n} at {pos0}: rel err {err:E2} ({(streams ? "streamed" : "cpu")})");
             if (streams)
             {
@@ -189,7 +189,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
             float[] result = got.Span.ToArray();
             gpuAttn.Run(expected, new BlockContext(pos0, refKv, default));
             gpuFfn.Run(expected, new BlockContext(pos0, refKv, default));
-            double err = QuantRandom.RmsRelError(result, expected.Span);
+            double err = ErrorMetrics.L2Rel(result, expected.Span);
             output.WriteLine($"n {n} at {pos0}: rel err {err:E2} ({(streams ? "streamed" : "cpu, past the stream capacity")})");
             Assert.True(err < 3e-2, $"n {n} at {pos0}: rel err {err}");
             refKv.Advance(n);
@@ -218,7 +218,7 @@ public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
         var got = new float[rows.Length * c.VocabSize];
         cpuHead.Logits(h, rows, expected);
         gpuHead.Logits(h, rows, got);
-        double err = QuantRandom.RmsRelError(got, expected);
+        double err = ErrorMetrics.L2Rel(got, expected);
         output.WriteLine($"head rms rel err {err:E2}");
         Assert.True(err < 2e-2, $"rel err {err}");
     }

@@ -55,7 +55,7 @@ public sealed class SplitGgufTests : IDisposable
         List<int> prompt = whole.Tokenizer.Encode("The capital of France is").ToList();
         using Session a = whole.CreateSession(), b = split.CreateSession();
         float[] x = a.Sync(prompt, out _), y = b.Sync(prompt, out _);
-        Assert.Equal(0f, LogitsDiff.MaxAbsDiff(x, y));
+        Assert.Equal(0f, ErrorMetrics.MaxAbs(x, y));
     }
 
     [SkippableFact]
@@ -79,7 +79,7 @@ public sealed class SplitGgufTests : IDisposable
         List<int> prompt = whole.Tokenizer.Encode("Split files load as one model, experts and all.").ToList();
         using Session a = whole.CreateSession(), b = split.CreateSession();
         float[] x = a.Sync(prompt, out _), y = b.Sync(prompt, out _);
-        Assert.Equal(0f, LogitsDiff.MaxAbsDiff(x, y));
+        Assert.Equal(0f, ErrorMetrics.MaxAbs(x, y));
         Assert.True(split.ExpertStats!.Value.ArenaMisses > 0);
     }
 

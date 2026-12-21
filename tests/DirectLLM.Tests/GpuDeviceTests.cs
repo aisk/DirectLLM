@@ -95,8 +95,8 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
                 expected[t * qDim + h * hd + d] = (float)(o[d] / sum);
             }
         });
-        double errWhole = QuantRandom.RelError(gotWhole, expected);
-        double errSplit = QuantRandom.RelError(gotSplit, expected);
+        double errWhole = ErrorMetrics.MaxRel(gotWhole, expected);
+        double errSplit = ErrorMetrics.MaxRel(gotSplit, expected);
         output.WriteLine($"rel err whole {errWhole:E2}, split {errSplit:E2}");
         Assert.True(errWhole < 1e-5, $"whole {errWhole}");
         Assert.True(errSplit < 1e-5, $"split {errSplit}");
@@ -239,7 +239,7 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
         using var head = new GpuOutputHead(gpuSmall, file);
         float[] gpuCut = new float[m * small.VocabSize];
         head.Logits(hidden, [0, 1], gpuCut);
-        double err = QuantRandom.RelError(gpuCut, cut);
+        double err = ErrorMetrics.MaxRel(gpuCut, cut);
         output.WriteLine($"gpu vs cpu (padded head) rel err {err:E2}");
         Assert.True(err < 2e-2, $"{err}");
     }

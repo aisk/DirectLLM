@@ -84,7 +84,7 @@ public abstract unsafe class LoraGpuKernelChecks(DeviceFixture fixture)
         using GpuBuffer xb = Buffer<float>(gpu, x, "x");
         using GpuBuffer yb = Buffer<float>(gpu, y, "y");
         kernels.Lora(pair, xb, nIn, rows, yb, ldy, off);
-        double err = QuantRandom.RelError(Read(gpu, yb, y.Length), expected);
+        double err = ErrorMetrics.MaxRel(Read(gpu, yb, y.Length), expected);
         Assert.True(err < 1e-5, $"rel err {err}");
     }
 
@@ -126,7 +126,7 @@ public abstract unsafe class LoraGpuKernelChecks(DeviceFixture fixture)
         using GpuBuffer ib = Buffer<uint>(gpu, ids, "ids");
         using GpuBuffer tb = Buffer<uint>(gpu, table, "table");
         kernels.LoraExperts(pair, xb, k, ib, tb, pairs, yb, ldy, nOut);
-        double err = QuantRandom.RelError(Read(gpu, yb, y.Length), expected);
+        double err = ErrorMetrics.MaxRel(Read(gpu, yb, y.Length), expected);
         Assert.True(err < 1e-5, $"rel err {err}");
     }
 

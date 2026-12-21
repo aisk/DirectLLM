@@ -134,7 +134,7 @@ public class MtpLayerTests(GpuFixture fixture, ITestOutputHelper output)
             int[] ids = new int[n];
             cpuAttn.Run(hc, new BlockContext(pos0, cpuKv, default) { Tokens = cpuKv.Stage(ids) });
             gpuAttn.Run(hg, new BlockContext(pos0, gpuKv, default) { Tokens = gpuKv.Stage(ids) });
-            double err = QuantRandom.RmsRelError(hg.Span, hc.Span); // downloads (and combines) on the GPU
+            double err = ErrorMetrics.L2Rel(hg.Span, hc.Span); // downloads (and combines) on the GPU
             output.WriteLine($"{model} layer {layer}, n {n} at {pos0}: rel err {err:E2}");
             Assert.True(err < 3e-2, $"rel err {err}");
             cpuKv.Advance(n);
@@ -195,7 +195,7 @@ public class MtpLayerTests(GpuFixture fixture, ITestOutputHelper output)
                     gt[i] = dg[t * w + i] - x0[t * w + i];
                     ct[i] = dc[t * w + i] - x0[t * w + i];
                 }
-                errs[t] = QuantRandom.RmsRelError(gt, ct);
+                errs[t] = ErrorMetrics.L2Rel(gt, ct);
             }
             rows += n;
             close += errs.Count(e => e < 3e-2);

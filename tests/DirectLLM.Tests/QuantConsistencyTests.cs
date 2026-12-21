@@ -133,7 +133,7 @@ public unsafe class QuantConsistencyTests(ITestOutputHelper output)
                     y[r] = VecDot.Dot(t.Type, f.TensorData(t) + r * rowBytes, pa, n);
                 }
             }
-            double err = QuantRandom.RmsRelError(y, expected.Select(v => (float)v).ToArray());
+            double err = ErrorMetrics.L2Rel(y, expected.Select(v => (float)v).ToArray());
             output.WriteLine($"{t.Name} {t.Type} (x as {vdt}): rms rel err {err:E2}");
             Assert.True(err < (IsFloat(t.Type) ? 1e-5 : 2e-2), $"{t.Type}: rms rel err {err}");
         }
@@ -176,10 +176,10 @@ public unsafe class QuantConsistencyGpuTests(GpuFixture fixture, ITestOutputHelp
             device.Upload(xb, x.AsSpan());
             kernels.MatVec(w.Type, w.Range, n, rows, xb, yb);
             device.Flush();
-            double mv = QuantRandom.RelError(device.Readback<float>(yb, rows), expected.AsSpan(0, rows));
+            double mv = ErrorMetrics.MaxRel(device.Readback<float>(yb, rows), expected.AsSpan(0, rows));
             kernels.Gemm(w.Type, w.Range, n, rows, xb, m, yb);
             device.Flush();
-            double gemm = QuantRandom.RelError(device.Readback<float>(yb, m * rows), expected);
+            double gemm = ErrorMetrics.MaxRel(device.Readback<float>(yb, m * rows), expected);
             output.WriteLine($"{t.Name} {t.Type} as {w.Type}: matvec rel err {mv:E2}, gemm {gemm:E2}");
             Assert.True(mv < 1e-5 && gemm < 1e-5, $"{t.Type}: matvec {mv}, gemm {gemm}");
         }
