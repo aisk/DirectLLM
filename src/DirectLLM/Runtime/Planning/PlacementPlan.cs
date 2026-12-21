@@ -203,6 +203,11 @@ internal sealed record PlacementPlan
     /// speculative decoding is off (<see cref="MtpNote"/> says which).</summary>
     public ulong MtpBytes { get; init; }
 
+    /// <summary>The part of <see cref="MtpBytes"/> that is the MTP layer's KV with the context full (every planned session):
+    /// it grows with the context like the trunk's, so it counts in the VRAM the KV shares with the expert cache
+    /// (<see cref="Gpu.GpuBackend.KvShareBytes"/>) instead of taking cache pages the plan left the cache.</summary>
+    public ulong MtpKvBytes { get; init; }
+
     /// <summary>Whether the MTP draft head runs on the GPU.</summary>
     public bool MtpOnGpu => MtpBytes > 0;
 

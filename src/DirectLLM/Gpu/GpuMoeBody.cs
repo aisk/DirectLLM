@@ -334,6 +334,12 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             }
         }
 
+        if (mode == ExpertMode.Cache && !gemm && ctx.Decode && _m.Options.DecodeBound != DecodeBound.Off
+            && _m.Cache is { } bound)
+        {
+            RecordDecodeBound(bound, n, output);
+            return;
+        }
         if (mode == ExpertMode.Resident && !gemm)
         {
             // Ids stay on the GPU: the expert kernels read them as slot indices of the layer's expert buffer.
@@ -643,6 +649,28 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     /// the slot map) and computes the cached experts while the host reads the routing back, so the per-layer host
     /// round trip overlaps the expert kernels instead of stalling the GPU. The host then computes the experts the GPU
     /// skipped (not cached), adds them through the combine, and queues background uploads for some of them.</summary>
+    /// <summary>A decode measurement (<see cref="GpuMoeOptions.DecodeBound"/>): the routed ids read as slots of one
+    /// cache page per layer, as if every expert were cached there (wrong experts, the same reads per token). With
+    /// <see cref="DecodeBound.Hit"/> the routing is still read back and waited for, without the status check (the
+    /// activations of wrong experts diverge).</summary>
+    private void RecordDecodeBound(GpuExpertCache cache, int n, GpuBodyOutput output)
+    {
+        ModelConfig c = _b.Config;
+        int k = c.ExpertUsedCount;
+        bool wait = _m.Options.DecodeBound == DecodeBound.Hit;
+        ulong routeFence = wait ? SubmitRouteReadback(n, norm: false, table: null, hidden: false) : 0;
+        ExpertPages all = cache.Pages;
+        RecordExperts(ExpertPages.Single(all.Page(Layer % all.Count), all.SlotStride), _m.Ids, n, gemm: false,
+            tiles: 0, bm: 0);
+        if (wait)
+        {
+            _b.Submit("moe experts");
+            _b.WaitSpin(routeFence);
+            _m.Stats.Syncs++;
+        }
+        output.AddExperts(_b.Kernels, _m.Down, _m.Weights, _m.Ids, null, n, c.EmbeddingLength, k);
+    }
+
     private void RunDecodeMapped(int n, ExpertWarmer? warmer)
     {
         ModelConfig c = _b.Config;

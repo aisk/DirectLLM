@@ -30,6 +30,14 @@ internal sealed record DebugOptions
     /// <summary>Expert cache misses in prefill.</summary>
     public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;
 
+    /// <summary>Expert cache misses of a speculative verify batch when decode misses run on the CPU
+    /// (<see cref="Gpu.GpuMoeOptions.VerifyMissPolicy"/>).</summary>
+    public ExpertMissPolicy VerifyMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
+
+    /// <summary>A measurement of Cache-mode decode with every expert taken as cached (<see cref="Gpu.DecodeBound"/>;
+    /// wrong output).</summary>
+    internal Gpu.DecodeBound DecodeBound { get; init; } = Gpu.DecodeBound.Off;
+
     /// <summary>The plan may put the MTP draft head on the GPU (false: always on the CPU).</summary>
     public bool GpuMtp { get; init; } = true;
 

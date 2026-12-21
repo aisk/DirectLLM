@@ -79,12 +79,18 @@ public class SamplerTests
                         credit -= 1;
                         tokens = 2;
                     }
-                    c.Record(true, spec, tokens);
+                    if (c.Measures)
+                    {
+                        c.Record(true, spec, tokens);
+                    }
                 }
                 else
                 {
                     p++;
-                    c.Record(false, plain, 1);
+                    if (c.Measures)
+                    {
+                        c.Record(false, plain, 1);
+                    }
                 }
             }
             return (s, p);
@@ -103,6 +109,54 @@ public class SamplerTests
         var never = new SpeculationController(0);
         Steps(never, 0.0, 50);
         Assert.True(never.On);
+    }
+
+    /// <summary>Where speculation loses by far (Qwen4-35B-A3B at a 127K context: a verify about twice a plain step
+    /// and more right after the prompt), the probes come ever less often, and a generation starts with plain steps it does not measure, more after a long prompt; a new generation probes at
+    /// the base interval again.</summary>
+    [Fact]
+    public void SpeculationControllerBacksOffWhereItLoses()
+    {
+        var c = new SpeculationController(8);
+        c.BeginGeneration(prefilled: 130048);
+        Assert.Equal(1 + SpeculationController.MaxColdSteps, SpeculationController.ColdSteps(130048));
+        Assert.Equal(9, SpeculationController.ColdSteps(4096));
+        Assert.Equal(1, SpeculationController.ColdSteps(497));
+        for (int i = 0; i < 1 + SpeculationController.MaxColdSteps; i++)
+        {
+            Assert.False(c.Next());
+            Assert.False(c.Measures);
+        }
+        // The first speculative step sets speculation up (not measured), then the warm-up: speculative, plain,
+        // speculative, plain, speculative.
+        Assert.True(c.Next());
+        Assert.False(c.Measures);
+        foreach (bool spec in new[] { true, false, true, false, true })
+        {
+            Assert.Equal(spec, c.Next());
+            Assert.True(c.Measures);
+            c.Record(spec, spec ? 0.055 : 0.025, spec ? 2 : 1);
+        }
+        Assert.False(c.On);
+        var probes = new List<int>();
+        for (int i = 0; i < 400; i++)
+        {
+            if (c.Next())
+            {
+                probes.Add(i);
+                c.Record(true, 0.055, 2);
+            }
+            else
+            {
+                c.Record(false, 0.025, 1);
+            }
+        }
+        Assert.False(c.On);
+        // 8, 16, then every 32 steps.
+        Assert.Equal([7, 23, 55, 87, 119, 151, 183, 215, 247, 279, 311, 343, 375], probes);
+        Assert.Equal(8 * SpeculationController.MaxProbeFactor, c.SpeculativeProbeInterval);
+        c.BeginGeneration();
+        Assert.Equal(8, c.SpeculativeProbeInterval);
     }
 
     [Fact]

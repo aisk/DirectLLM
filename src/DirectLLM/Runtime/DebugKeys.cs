@@ -38,11 +38,15 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { MaxExpertSlots = Int(v, 0) } },
         new("decode-miss", "cpu / upload", "cpu", "expert cache misses in decode: compute on the CPU or upload")
             { Apply = (t, v) => t with { DecodeMissPolicy = Miss(v) } },
+        new("verify-miss", "cpu / upload", "cpu", "expert cache misses of a speculative verify batch (2-4 decode rows) with decode-miss=cpu: compute on the CPU as a plain step does, or upload")
+            { Apply = (t, v) => t with { VerifyMissPolicy = Miss(v) } },
+        new("decode-bound", "off / hit / nosync", "off", "a measurement of Cache-mode decode (the output is wrong): hit takes every routed expert as cached (read from cache slots, no CPU experts) but still reads each MoE layer's routing back and waits for it; nosync also skips the readback")
+            { Apply = (t, v) => t with { DecodeBound = Choice(v, ("off", Gpu.DecodeBound.Off), ("hit", Gpu.DecodeBound.Hit), ("nosync", Gpu.DecodeBound.NoSync)) } },
         new("prefill-miss", "cpu / upload", "upload", "expert cache misses in prefill")
             { Apply = (t, v) => t with { PrefillMissPolicy = Miss(v) } },
         new("mtp-device", "auto / cpu", "auto", "the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU")
             { Apply = (t, v) => t with { GpuMtp = Choice(v, ("auto", true), ("cpu", false)) } },
-        new("spec-probe", "N", SpeculationController.DefaultProbeInterval.ToString(CultureInfo.InvariantCulture), "--speculative auto: plain decode steps between two speculative probes while plain decoding measures faster (while speculation does, a plain probe every 8 times as many steps); 0 = speculate on every step")
+        new("spec-probe", "N", SpeculationController.DefaultProbeInterval.ToString(CultureInfo.InvariantCulture), "--speculative auto: plain decode steps between two speculative probes while plain decoding measures faster, doubled after each probe that loses up to 4 times as many and reset at each reply (while speculation does, a plain probe every 8 times as many steps); 0 = speculate on every step")
             { Apply = (t, v) => t with { SpeculativeProbe = Int(v, 0) } },
         new("expert-source", "auto / mmap / arena", "auto", "host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads; auto uses the arena when the experts do not fit comfortably in free RAM")
             { Apply = (t, v) => t with { ExpertSource = Choice(v, ("auto", ExpertSource.Auto), ("mmap", ExpertSource.Mmap), ("arena", ExpertSource.Arena)) } },

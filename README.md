@@ -76,7 +76,7 @@ These figures come from an RX 6800 16 GB, a Ryzen 7 5700X, 32 GB of RAM and a SA
 | Qwen3.5-0.8B Q8_0 | ~4200 | ~324 (~306 without speculation) |
 | Qwen3.5-9B Q4_K_M | ~980 | ~70 |
 | Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~256 | ~62 |
-| Qwen4-35B-A3B Q4_K_M (37 GB) | ~258 | ~51 (~50 without speculation) |
+| Qwen4-35B-A3B Q4_K_M (37 GB) | ~258 | ~54 (~50 without speculation) |
 | Qwen2.5-0.5B Instruct Q8_0 | ~5700 | ~400 |
 | Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
 | Granite 4.2 3B Q4_K_M | ~1740 | ~124 |

@@ -667,6 +667,7 @@ internal static partial class PlacementSolver
             AgentFit = o.AgentFit,
             AgentNote = o.AgentNote,
             MtpBytes = d.MtpBytes,
+            MtpKvBytes = d.MtpBytes > 0 ? inv.MtpKvBytes(o.ContextSize, o.Sessions) : 0,
             MtpNote = d.MtpNote,
             VisionVramBytes = d.VisionBytes,
             VisionNote = d.VisionNote,

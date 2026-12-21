@@ -363,6 +363,8 @@ internal static partial class ModelBuilder
                 PrefillCacheSlots = placement.PrefillExpertSlots,
                 DecodeMissPolicy = po.DecodeMissPolicy,
                 PrefillMissPolicy = po.PrefillMissPolicy,
+                VerifyMissPolicy = po.VerifyMissPolicy,
+                DecodeBound = po.DecodeBound,
                 CopyQueue = po.ExpertCopyQueue ?? AdapterDefaults.CopyQueueFor(Gpu.Device.AdapterName, Gpu.Device.AdapterId,
                     Gpu.Device.Caps),
                 PerLayerCache = po.ExpertPerLayer,
@@ -439,7 +441,9 @@ internal static partial class ModelBuilder
             // Without a loan the plan holds the full KV free and only the DXGI budget applies.
             if (placement.KvLendsToCache && _moe?.Cache is { } cache)
             {
-                gpu.KvShareBytes = placement.KvBytes + placement.KvSpareBytes + placement.ExpertVramBytes;
+                // The MTP layer's KV grows like the trunk's but the plan reserved all of it (MtpKvBytes): it counts
+                // here, so its growth does not take cache pages the plan left the cache.
+                gpu.KvShareBytes = placement.KvBytes + placement.KvSpareBytes + placement.ExpertVramBytes + placement.MtpKvBytes;
                 gpu.KvShareOthers = () => cache.Bytes;
                 _governor.VramFits = gpu.KvShareFits;
             }

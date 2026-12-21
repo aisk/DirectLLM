@@ -630,7 +630,7 @@ public sealed partial class Session : IDisposable
         int depth = Speculates && reply.Constraint == null
             ? Math.Clamp(options.SpeculativeDepth ?? int.MaxValue, 0, _engine.SpeculativeDepth)
             : 0;
-        var decoder = new SpeculativeDecoder(this, depth);
+        var decoder = new SpeculativeDecoder(this, depth, stats.PromptTokens - stats.ReusedTokens);
         // The cache length plain decoding would leave behind when the loop stops here (the reply's tokens are all
         // evaluated, except one that stopped it); a speculative step may have evaluated more.
         int keep = prompt.Count;

@@ -19,12 +19,13 @@ public sealed partial class Session
         private int[] _decided = [];
         private int _next;
         private long _stepStart;
-        private int _steps;
         private bool _lastSpeculative;
-        private int _lastTokens; // tokens the last step decided (0: no step yet, or the first, which is not measured)
+        private int _lastTokens; // tokens the last step decided
+        private bool _measureLast; // whether the last step's time and tokens go to the controller
 
-        /// <summary>Speculates up to <paramref name="depth"/> drafts per step (0: every step is plain).</summary>
-        public SpeculativeDecoder(Session session, int depth)
+        /// <summary>Speculates up to <paramref name="depth"/> drafts per step (0: every step is plain) after a prompt that
+        /// evaluated <paramref name="prefilled"/> tokens.</summary>
+        public SpeculativeDecoder(Session session, int depth, int prefilled = 0)
         {
             _s = session;
             _depth = depth;
@@ -32,6 +33,7 @@ public sealed partial class Session
                 : session._adaptive ?? (session._engine.Options.Speculative.Mode == SpeculativeMode.Auto
                     ? session._adaptive = new SpeculationController(session._engine.Options.Debug.SpeculativeProbe)
                     : null);
+            _adaptive?.BeginGeneration(prefilled);
         }
 
         /// <summary>Whether the last speculative step left a decided token to emit (it was evaluated already).</summary>
@@ -61,18 +63,19 @@ public sealed partial class Session
                 CatchUpDrafts();
             }
             long now = Stopwatch.GetTimestamp();
-            if (_adaptive is not null && _lastTokens > 0)
+            if (_adaptive is not null && _measureLast)
             {
                 _adaptive.Record(_lastSpeculative, Stopwatch.GetElapsedTime(_stepStart, now).TotalSeconds, _lastTokens);
             }
             _stepStart = now;
             _lastSpeculative = speculate;
+            _measureLast = _adaptive?.Measures ?? false;
             float[]? logits = null;
             if (speculate)
             {
                 _decided = Speculate(token, sampler, stats, ct);
                 _next = 0;
-                _lastTokens = _steps == 0 ? 0 : _decided.Length;
+                _lastTokens = _decided.Length;
             }
             else
             {
@@ -82,9 +85,8 @@ public sealed partial class Session
                 }
                 logits = _s.EvalDecode(token, ct);
                 stats.DecodeEvals++;
-                _lastTokens = _steps == 0 ? 0 : 1;
+                _lastTokens = 1;
             }
-            _steps++;
             return logits;
         }
 
@@ -166,7 +168,14 @@ public sealed partial class Session
             {
                 if (!s._disposed && s._generation == s._engine.Generation && s._spec is { } spec)
                 {
+                    int before = spec.Kv.Length;
                     spec.CatchUpPending();
+                    if (spec.Kv.Length != before)
+                    {
+                        // Wait for the rows here, so their GPU time is the plain steps' and not the speculative
+                        // step's (after 32 plain steps of a 16K-64K context it doubled the next verify's time).
+                        s._engine.Model.FlushDevices();
+                    }
                 }
             }
         }

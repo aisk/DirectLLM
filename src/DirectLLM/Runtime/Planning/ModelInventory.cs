@@ -166,9 +166,13 @@ internal sealed record ModelInventory
             return 0;
         }
         ulong arena = ArenaBytes(gpuLayers, withHead: true, withMtp: true) - ArenaBytes(gpuLayers, withHead: true);
-        ulong kv = Manifest!.Mtp!.Layer.SessionBytes(contextSize) * (ulong)Math.Max(1, sessions);
-        return arena + MtpExpertBytes + kv + GpuMtpHead.BufferBytes(Config, maxBatch);
+        return arena + MtpExpertBytes + MtpKvBytes(contextSize, sessions) + GpuMtpHead.BufferBytes(Config, maxBatch);
     }
+
+    /// <summary>VRAM of the GPU MTP layer's KV for <paramref name="sessions"/> sessions of <paramref name="contextSize"/>
+    /// tokens (part of <see cref="MtpBytes"/>; 0 without a GPU MTP layer).</summary>
+    public ulong MtpKvBytes(int contextSize, int sessions) =>
+        MtpGpuSupported ? Manifest!.Mtp!.Layer.SessionBytes(contextSize) * (ulong)Math.Max(1, sessions) : 0;
 
     /// <summary>VRAM of the weight arena holding the first <paramref name="gpuLayers"/> layers (and the head, and the
     /// MTP draft head after it): simulated chunking when the request lists are known, else the sum of

@@ -290,9 +290,11 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `experts` | auto / resident / cache / cpu | auto | where the MoE experts of GPU layers live |
 | `expert-slots` | N | 0 | cap on VRAM expert cache slots (0 = as many as fit) |
 | `decode-miss` | cpu / upload | cpu | expert cache misses in decode: compute on the CPU or upload |
+| `verify-miss` | cpu / upload | cpu | expert cache misses of a speculative verify batch (2-4 decode rows) with decode-miss=cpu: compute on the CPU as a plain step does, or upload |
+| `decode-bound` | off / hit / nosync | off | a measurement of Cache-mode decode (the output is wrong): hit takes every routed expert as cached (read from cache slots, no CPU experts) but still reads each MoE layer's routing back and waits for it; nosync also skips the readback |
 | `prefill-miss` | cpu / upload | upload | expert cache misses in prefill |
 | `mtp-device` | auto / cpu | auto | the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU |
-| `spec-probe` | N | 8 | --speculative auto: plain decode steps between two speculative probes while plain decoding measures faster (while speculation does, a plain probe every 8 times as many steps); 0 = speculate on every step |
+| `spec-probe` | N | 8 | --speculative auto: plain decode steps between two speculative probes while plain decoding measures faster, doubled after each probe that loses up to 4 times as many and reset at each reply (while speculation does, a plain probe every 8 times as many steps); 0 = speculate on every step |
 | `expert-source` | auto / mmap / arena | auto | host copy of the experts: the mmap (page cache) or a RAM arena over unbuffered SSD reads; auto uses the arena when the experts do not fit comfortably in free RAM |
 | `expert-arena` | size | auto | size of the RAM expert arena (selects the arena; simulates a machine with less RAM) |
 | `expert-lru` | auto / layer / global | auto | per-layer or global LRU partitions of the VRAM expert cache |

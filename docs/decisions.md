@@ -30,12 +30,14 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Attention in the decode estimate](#attention-in-the-decode-estimate)
 - [Decode attention reads each K/V row once per GQA group](#decode-attention-reads-each-kv-row-once-per-gqa-group)
 - [Expert hit rate per family, misses clustered by layer](#expert-hit-rate-per-family-misses-clustered-by-layer)
+- [Decode route sync: measured, not the bottleneck](#decode-route-sync-measured-not-the-bottleneck)
 - [KV cache grows on demand](#kv-cache-grows-on-demand)
 - [Qwen4 decode past 2K follows the expert cache](#qwen4-decode-past-2k-follows-the-expert-cache)
 - [Long prefill of Qwen4](#long-prefill-of-qwen4)
 - [Long-context correctness checks](#long-context-correctness-checks)
 - [No sparse attention for dense models; YaRN and context shift last](#no-sparse-attention-for-dense-models-yarn-and-context-shift-last)
 - [Speculative decoding: auto by default, depth 1](#speculative-decoding-auto-by-default-depth-1)
+- [Speculation at long context: CPU verify misses, the draft KV in the KV share, cold steps](#speculation-at-long-context-cpu-verify-misses-the-draft-kv-in-the-kv-share-cold-steps)
 - [The MTP head in long prefill: all of it, in groups of 256](#the-mtp-head-in-long-prefill-all-of-it-in-groups-of-256)
 - [Prefill batch chosen by the planner](#prefill-batch-chosen-by-the-planner)
 - [Super-batches on by default](#super-batches-on-by-default)
@@ -487,6 +489,33 @@ Average prefill from 0 to 32K after the change: Qwen3-8B 219, Qwen3-30B-A3B 224 
 
 **What would change it.** The curves come from one model per family, one text and one machine; another corpus, card or expert count needs its own sweep.
 
+## Decode route sync: measured, not the bottleneck
+**Decision (2026-12-22).** Cache-mode decode keeps reading each MoE layer's routing back and waiting for it, so the CPU can add the misses before the next layer. The spike planned before any sync-free design measured the bound with `--debug decode-bound`:
+- `nosync` reads every routed expert from cache slots as if all were cached (one cache page per layer, the same reads per token, wrong output), with no readback.
+- `hit` does the same but still reads the routing back and waits for it.
+
+Removing the waits alone would gain 8-15%, at or under the +15% the plan set to go on, and the misses cost more. The item is closed. The roadmap points at the misses instead.
+
+**Why.** A sync-free design (recording layer L+1 before reading L's route and redoing it on a miss) removes only the waits: the misses must still be computed somewhere. The two keys split the step:
+- From normal decode to `hit`: the misses.
+- From `hit` to `nosync`: the waits.
+
+The tail of the step times comes from the misses too. Both all-hit runs are flat (p90 within 0.2-0.6 ms of the median), while normal decode varies with the misses of the step.
+
+**Evidence** (`dllm run`, bench chat prompt, 256 greedy tokens, `--speculative off --hot-experts off`, second of two runs per arm, steps 128-255; RX 6800, 2026-12-22; ms per step: mean, with p90 and max for the normal run):
+
+| Model | normal (p90 / max) | `hit` | `nosync` | misses | waits | waits removed |
+|---|---|---|---|---|---|---|
+| Qwen3-30B-A3B | 10.70 (11.98 / 14.85) | 9.58 | 8.18 | 1.12 | 1.40 | +15.0% |
+| Qwen3.5-35B-A3B | 13.90 (16.33 / 21.26) | 10.71 | 9.60 | 3.19 | 1.11 | +8.7% |
+| Qwen4-35B-A3B | 17.77 (20.44 / 30.07) | 12.51 | 11.06 | 5.26 | 1.45 | +8.9% |
+
+- "Waits removed" is the normal step against itself less the waits.
+- Decode hits were 98.5% on Qwen3-30B-A3B and 90.8% on Qwen4 (`profile=cpu`, whose timing slows decode about 2.6 times). In its shares, CPU experts took 62-68% of the decode time and route waits 22-24%; the waits include the GPU work they wait for.
+- Over all 256 steps, normal decode of Qwen4 had p99 31.5 ms and max 36.3 against p50 18.5. The cold first steps dominate that tail, and there are no spikes at a readback.
+
+**What would change it.** A cache that holds nearly every expert, where the waits are most of what is left (Qwen3-30B-A3B is closest: 1.40 ms of waits against 1.12 of misses); a GPU fast enough that 1.1-1.5 ms per step is a larger share; a model with more MoE layers per token.
+
 ## KV cache grows on demand
 **Decision (2026-12-12).** A GPU KV layer starts with 4096 positions and grows before the forward pass that needs it, in steps of 4096, one layer at a time, waiting until each layer's old buffers are gone. The plan decides everything with the full context's KV and lends a slot cache the VRAM in between; a growing KV takes cache pages back through the memory governor and a shrinking one returns them ([design.md](design.md#planner-and-calibration)).
 
@@ -536,7 +565,7 @@ Reserved tiled buffers or pages bound as separate buffers were weighed; whole bu
 **What would change it.** Demand for a dense model at long context on a card with room for its KV.
 
 ## Speculative decoding: auto by default, depth 1
-**Decision (2026-12-11).** `--speculative auto` is the default: the draft head loads for Qwen4 on both devices and for Qwen3.5 with an MTP layer on the GPU, and each session measures the tok/s of speculative and plain steps and keeps the faster, probing the other. One draft per step. Verify misses are uploaded. The plan gives a speculative estimate beside the plain one, which `--context auto`, the recommendation and the placement use ([design.md](design.md#speculative-decoding-mtp)).
+**Decision (2026-12-11).** `--speculative auto` is the default: the draft head loads for Qwen4 on both devices and for Qwen3.5 with an MTP layer on the GPU, and each session measures the tok/s of speculative and plain steps and keeps the faster, probing the other. One draft per step. Verify misses run on the CPU like a plain step's (uploaded until 2026-12-22, [below](#speculation-at-long-context-cpu-verify-misses-the-draft-kv-in-the-kv-share-cold-steps)). The plan gives a speculative estimate beside the plain one, which `--context auto`, the recommendation and the placement use ([design.md](design.md#speculative-decoding-mtp)).
 
 **Why.** The break-even depends on the text's acceptance and the card: with Qwen4's costs a speculative step takes about 1.5 plain steps, so it pays above about 50% acceptance. Measuring step times catches the draft, the wider verify pass and its extra expert misses at once.
 
@@ -565,6 +594,52 @@ Qwen3.5-9B (bartowski Q4_K_M), off / on / auto: code 69.2 / 84.7 / 83.8, chat 69
 **Evidence: the estimate.** A speculative step is costed as 1.5 plain steps plus the draft (the share fitted to the runs above: Qwen4 0.34-0.76, Qwen3.5-9B 0.44-0.50). Qwen4-35B-A3B at 32K: estimate 42.7 tok/s at 65% acceptance, measured auto 44.6 (code) and 44.7 (chat), 4% above. Qwen3.5-9B: estimate 64.2, measured 83.9 (code, 91%) and 72.9 (chat); its plain estimate is 10% low and that carries over (at the measured acceptance the formula gives 82.2 for code).
 
 **What would change it.** A card where the draft or the verify costs more, so auto stays plain and the head's VRAM is lost (then load the head only on `on`); depth 2 needs acceptance near 90% and a cheaper second row.
+
+## Speculation at long context: CPU verify misses, the draft KV in the KV share, cold steps
+**Decision (2026-12-22).** Three changes, so that `--speculative auto` after a long prompt is not slower than plain decoding:
+- **Verify misses run on the CPU** (`GpuMoeOptions.VerifyMissPolicy`, `--debug verify-miss`), as a plain step's do; they were uploaded.
+- **The draft head's KV counts in the KV share.** The plan reserves the head's KV for the full context (`PlacementPlan.MtpKvBytes`, already part of `MtpBytes`), and `GpuBackend.KvShareBytes` now includes it. The head's KV grows inside the share with the trunk's.
+- **The controller waits for a warm cache** (`SpeculationController`):
+  - A reply starts with unmeasured plain steps: one, plus one per 512 prompt tokens evaluated, at most 33.
+  - The session's first speculative step is not measured.
+  - The gap between speculative probes doubles after each probe that leaves decoding plain, from 8 to at most 32, and resets at each reply.
+  - The rows the MTP head owes after plain steps are caught up and waited for before the speculative step's clock starts.
+
+**Why.** Qwen4-35B-A3B at 127K decoded 25.6 tok/s with auto against 31.9 with `off` (32 tokens). Traced per step, the loss had three causes:
+1. **Uploaded verify misses.** After a long prompt the expert cache holds the prompt's experts, and a verify uploaded about 188 of them (565 MiB): verify steps took 60-170 ms against about 55 with CPU misses. With `on` at 127K, verify misses uploaded gave 11.0 tok/s and CPU misses gave 29.2.
+2. **The head's KV taken from the cache.** The head's KV grew against the KV share, which did not count it, so the cache gave back a page the plan had not counted: 5 of 9 pages left instead of 6, about 1650 slots instead of the plan's 2004.
+3. **Measuring the cold phase.** Decode's own experts come into the cache over the first 20-30 steps whatever the prompt's length (16K or 127K): a plain step falls from 30-45 ms to about 25. The warm-up measured speculation there, where a verify pays the misses for two rows, then flapped or stayed plain on numbers that did not last. Probes every 8 steps also cost where speculation keeps losing.
+
+The first speculative step of a session pays speculation's set-up (70-100 ms against 40-50) and is not representative either. Plain steps leave MTP rows that run in one batch before the next speculative step. Their GPU work landed in the verify's time unless waited for: after 32 plain steps at 16K the next verify took 79 ms against about 40.
+
+**Evidence: 127K** (Qwen4-35B-A3B Q4_K_M, `dllm dev ctxbench --text docs --points 127K`, RX 6800, 2026-12-22, tok/s per run):
+
+| Decode tokens | master auto | auto | off |
+|---|---|---|---|
+| 32 | 17.5, 26.0 | 30.5, 30.1 | 32.2, 30.9 |
+| 256 | 31.5, 30.6 | 40.2, 40.2, 39.0 | 36.8, 37.1 |
+
+The first 32 tokens are cold plain steps, where auto differs from `off` only by the head's VRAM. With the context full, the head and its KV take 285 of the 2289 slots `off` keeps, within the planner's tolerance for the head (`MtpCacheTolerance`, 5% of the estimate). On [the roadmap](roadmap.md#performance).
+
+**Evidence: 16K and 64K** (the same call with `--points 16K,64K`, 64 decode tokens per point, alternating runs):
+
+| Point | master auto | auto | off |
+|---|---|---|---|
+| 16K | 33.5, 36.3 | 36.1, 36.1, 35.7, 36.0 | 35.6, 35.9, 35.4, 35.5 |
+| 64K | 35.3, 34.0 | 37.5, 39.0, 37.0, 39.1 | 39.7, 40.5, 39.2, 40.4 |
+
+At 64K auto stays about 4% behind `off`:
+- Over the first 32 steps, which are cold plain steps, 29.0 against 27.3 ms a token (the head's VRAM).
+- After them, 23.1 against 22.4.
+
+Over 256 tokens: 16K auto 42.7 against 41.4, 64K 42.8 against 44.3 (one run each). With the cold-step rule at one step per 4096 prompt tokens, 16K was 32.8 and 33.8 and 64K 37.7 and 38.4.
+
+**Evidence: the bench prompt** (`bench.ps1` chat, 497 tokens, 256 greedy tokens, RX 6800):
+- auto 54.3 against `off` 49.9 (+8.7%; 5 runs; master: auto 50.6).
+- With `verify-miss` alone, `on` decoded 55.5 against 51.3 for uploaded verify misses (5 runs). The two arms took different paths after near ties: 79% against 70% acceptance.
+- Lossless: with `decode-miss=upload` on both arms, auto and `on` give the same 256 greedy tokens as `off` (3 runs each). auto decoded 49.0 against 46.4, `on` 49.7 against 46.4.
+
+**What would change it.** A card or a cache size where uploading a verify's misses is cheaper than computing them on the CPU (a cache that holds nearly all experts). Plain steps that stay cold much longer than 33 steps. A head that can give its VRAM back to the cache while it does not speculate.
 
 ## The MTP head in long prefill: all of it, in groups of 256
 **Decision (2026-12-21).** The draft head still runs its layer over every prompt token, so its KV covers the whole conversation, as llama.cpp's MTP context does (`common_speculative_impl_draft_mtp::process` runs every prefill batch through the draft context). The GPU head runs a prompt batch's rows in groups of 256 (`GpuMtpHead.MaxRowsCap`, was 64) and writes its embedding stage without reading it back; the prefill estimate prices the layer as the QSA layer it is.

@@ -24,6 +24,20 @@ internal enum ExpertMissPolicy
     Cpu,
 }
 
+/// <summary>A measurement of Cache-mode decode with every routed expert taken as cached: its experts are read as slots
+/// of one cache page per layer (wrong experts, the same reads per token; the output is wrong).</summary>
+internal enum DecodeBound
+{
+    /// <summary>Normal decode: misses found from the routing read back per layer.</summary>
+    Off,
+
+    /// <summary>Every expert a hit, the routing still read back and waited for per layer: the cost of the misses.</summary>
+    Hit,
+
+    /// <summary>Every expert a hit and no readback: what a decode with neither misses nor route syncs reaches.</summary>
+    NoSync,
+}
+
 internal sealed record GpuMoeOptions
 {
     public ExpertMode Mode { get; init; } = ExpertMode.Cache;
@@ -41,10 +55,14 @@ internal sealed record GpuMoeOptions
     public ExpertMissPolicy PrefillMissPolicy { get; init; } = ExpertMissPolicy.Upload;
 
     /// <summary>Misses of a speculative verify (a decode batch of 2 to 4 rows) when <see cref="DecodeMissPolicy"/> is
-    /// Cpu. Upload (the default): the rows pick about twice a token's distinct experts, and their CPU misses cost a
-    /// verify step 2.4x a token's (Qwen4-35B-A3B, RX 6800: 15.6 vs 6.5 ms), more than uploading them (k=1: 47 vs
-    /// 44.5 tok/s); the uploads also stay cached for the next steps. Tests set Cpu.</summary>
-    public ExpertMissPolicy VerifyMissPolicy { get; init; } = ExpertMissPolicy.Upload;
+    /// Cpu. Cpu (the default), as a plain step's: the rows pick about twice a token's distinct experts, and uploading
+    /// them reads several hundred MiB per step when the cache is cold or small (Qwen4-35B-A3B, RX 6800, right after a
+    /// 127K prompt: 1.5 GB/s of uploads, verify steps of 100-170 ms against 55 with CPU misses); on a 497-token chat
+    /// the CPU misses also decoded faster (`on`: 55.5 against 51.3 tok/s).</summary>
+    public ExpertMissPolicy VerifyMissPolicy { get; init; } = ExpertMissPolicy.Cpu;
+
+    /// <summary>A measurement in place of Cache-mode decode (<see cref="DecodeBound"/>; the output is wrong).</summary>
+    public DecodeBound DecodeBound { get; init; } = DecodeBound.Off;
 
     public int CpuPolicyUploadsPerLayer { get; init; } = 1;
 

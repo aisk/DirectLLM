@@ -76,7 +76,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 | Qwen3.5-0.8B Q8_0 | ~4200 | ~324（不投机时 ~306） |
 | Qwen3.5-9B Q4_K_M | ~980 | ~70 |
 | Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~256 | ~62 |
-| Qwen4-35B-A3B Q4_K_M (37 GB) | ~258 | ~51（不投机时 ~50） |
+| Qwen4-35B-A3B Q4_K_M (37 GB) | ~258 | ~54（不投机时 ~50） |
 | Qwen2.5-0.5B Instruct Q8_0 | ~5700 | ~400 |
 | Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
 | Granite 4.2 3B Q4_K_M | ~1740 | ~124 |
