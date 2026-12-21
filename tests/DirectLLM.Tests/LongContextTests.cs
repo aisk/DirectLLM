@@ -8,7 +8,8 @@ namespace DirectLLM.Tests;
 /// attention slices per layer at the end) on the GPU against the CPU engine. Retrieval at 16K and 32K: a fact planted
 /// at several depths of a haystack of real text (the repository's docs), asked for after it, answered greedily without
 /// thinking, which exercises the KV cache, RoPE and the decode and prefill attention (own kernel and DirectML) past the
-/// lengths the parity tests cover. Slow: set DLLM_SLOW_TESTS=1.</summary>
+/// lengths the parity tests cover. Slow: set DLLM_SLOW_TESTS=1. The retrieval
+/// tests take DLLM_DEBUG as dllm does (DLLM_DEBUG=super-batch=4096 runs them in super-batches).</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
 [Trait("Category", "Model")]
@@ -79,7 +80,12 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
         gpu.Require();
         TestModels.Require(model);
         using Engine engine = Engine.Load(model,
-            new EngineOptions { Context = context, Device = ComputeDevice.Gpu, Log = _ => { } });
+            new EngineOptions
+            {
+                Context = context, Device = ComputeDevice.Gpu, Log = _ => { },
+                // DLLM_DEBUG as the CLI reads it: the same needles with a mechanism forced (super-batch=4096, ...).
+                Tuning = DebugKeys.Apply(DebugKeys.Split(Environment.GetEnvironmentVariable("DLLM_DEBUG"))),
+            });
         Assert.Equal(context, engine.ContextSize);
         BpeTokenizer tok = engine.Tokenizer;
         List<int> hay = tok.Encode(Haystack(), parseSpecial: false);
