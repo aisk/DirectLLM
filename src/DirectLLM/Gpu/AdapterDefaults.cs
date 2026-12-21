@@ -22,6 +22,10 @@ internal sealed record AdapterRow(string Match)
     /// dml-attention-min-keys).</summary>
     public int? DmlAttentionMinKeys { get; init; }
 
+    /// <summary>Whether a prefill's expert uploads run on a copy queue beside the compute queue (debug key
+    /// copy-queue); null: <see cref="AdapterDefaults.CopyQueueFor"/>'s rule by the device's kind.</summary>
+    public bool? CopyQueue { get; init; }
+
     /// <summary>Kernel-path choices by selector id (<see cref="Runtime.Selection.IKernelSelector"/>): what a hardware
     /// report measured, used until this machine's calibration measures the selector itself.</summary>
     public IReadOnlyDictionary<string, string>? Kernels { get; init; }
@@ -131,6 +135,16 @@ internal static class AdapterDefaults
             ? (derived, ComputeUnitsSource.Lanes)
             : (Fallback.ComputeUnits, ComputeUnitsSource.Fallback);
     }
+
+    /// <summary>Whether a prefill's expert uploads run on the copy queue (copy-queue=auto): the most specific row that
+    /// says so, else on for a discrete GPU, whose copy engine moves the bytes over PCIe while the compute units work
+    /// (measured on the RX 6800: docs/decisions.md, "Expert copies on a copy queue, with route-ahead"), and off for an
+    /// integrated GPU (UMA: the copy and the kernels share one memory) and the software adapter, where nothing shows it
+    /// helps.</summary>
+    public static bool CopyQueueFor(string? adapterName, string? adapterId, DeviceCaps caps,
+        IReadOnlyList<AdapterRow>? rows = null) =>
+        Matching(adapterName, adapterId, rows ?? Rows).Select(r => r.CopyQueue).FirstOrDefault(v => v.HasValue)
+            ?? (!caps.Software && !caps.Uma);
 
     /// <summary>The kernel-path choice of selector <paramref name="selector"/> in the most specific row that sets one
     /// for this adapter, or null.</summary>

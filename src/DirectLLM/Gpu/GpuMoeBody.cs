@@ -271,7 +271,8 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     /// spends CPU time on uploads.</summary>
     public bool RoutesAhead(int n, in BlockContext ctx) =>
         ctx.Ahead is not null && !ctx.Decode && n >= _m.Options.GemmMinTokens &&
-        (Mode == ExpertMode.Cache || _prefillCache) && _m.Options.PrefillMissPolicy == ExpertMissPolicy.Upload;
+        (Mode == ExpertMode.Cache || _prefillCache) && _m.Options.PrefillMissPolicy == ExpertMissPolicy.Upload &&
+        _m.ReserveAheadInput();
 
     /// <summary>Records the routed experts; <paramref name="afterRoute"/> (only when <see cref="RoutesAhead"/>) is
     /// called once the routing readback is submitted, before the wait for it: what it records runs on the GPU while
@@ -289,7 +290,21 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         GpuKernels kr = _b.Kernels;
         if (!accumulate)
         {
-            kr.Zero(output.Range.Slice(0, (ulong)n * (ulong)nEmbd * 4));
+            GpuBufferRange written = output.Range.Slice(0, (ulong)n * (ulong)nEmbd * 4);
+            if (afterRoute is { } ahead)
+            {
+                // The token mixers recorded after the routing may write the output's buffer (the hyper-connection
+                // block's FFN output is their scratch too): zero it after them.
+                afterRoute = () =>
+                {
+                    ahead();
+                    kr.Zero(written);
+                };
+            }
+            else
+            {
+                kr.Zero(written);
+            }
         }
         _input = input;
         _output = output;

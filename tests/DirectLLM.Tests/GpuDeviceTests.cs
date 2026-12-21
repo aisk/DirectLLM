@@ -130,6 +130,53 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 
+    /// <summary>A copy on the copy queue held behind compute work (<see cref="GpuDevice.CopyAfter"/>) keeps its
+    /// source alive when the source is disposed right away, the next compute submission sees the copied bytes, and a
+    /// device disposed with such a copy in flight (a cancelled prefill unloading) waits for it before releasing
+    /// anything.</summary>
+    [SkippableFact]
+    public void CopyQueueReleasesWaitForTheirCopies()
+    {
+        fixture.Require();
+        var gpu = new GpuDevice();
+        try
+        {
+            var kernels = new GpuKernels(gpu);
+            const int count = 16 << 20;
+            using GpuBuffer g = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.Device, "g");
+            using GpuBuffer u = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.Device, "u");
+            using GpuBuffer dst = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.Device, "dst");
+            float[] data = Enumerable.Range(0, count).Select(i => i * 0.25f).ToArray();
+            ulong Heavy()
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    kernels.SiluMul(g, u, count);
+                }
+                return gpu.Submit("heavy");
+            }
+
+            GpuBuffer src = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.HostVisible, "src");
+            gpu.Upload<float>(src, data);
+            gpu.CopyAfter(Heavy());
+            gpu.QueueCopy(dst.Slice(0, dst.Size), src.Slice(0, src.Size));
+            src.Dispose();
+            gpu.Flush();
+            Assert.Equal(data, gpu.Readback<float>(dst, count));
+
+            GpuBuffer src2 = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.HostVisible, "src2");
+            GpuBuffer dst2 = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.Device, "dst2");
+            gpu.CopyAfter(Heavy());
+            gpu.QueueCopy(dst2.Slice(0, dst2.Size), src2.Slice(0, src2.Size));
+            src2.Dispose();
+            dst2.Dispose();
+        }
+        finally
+        {
+            gpu.Dispose();
+        }
+    }
+
     [SkippableFact]
     public void TransfersAreNotCountedAsSubmissions()
     {

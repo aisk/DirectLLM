@@ -111,4 +111,17 @@ public class AdapterDefaultsTests
         Assert.Equal(72, hw.Defaults.ComputeUnits);
         Assert.Equal(60, (hw with { GpuAvailable = false }).Defaults.ComputeUnits);
     }
+
+    /// <summary>copy-queue=auto: on for a discrete GPU, off for an integrated (UMA) or software adapter; a row
+    /// overrides either way.</summary>
+    [Fact]
+    public void TheCopyQueueIsForDiscreteGpus()
+    {
+        Assert.True(AdapterDefaults.CopyQueueFor("AMD Radeon RX 6800", null, new DeviceCaps()));
+        Assert.False(AdapterDefaults.CopyQueueFor("AMD Radeon 780M Graphics", null, new DeviceCaps { Uma = true }));
+        Assert.False(AdapterDefaults.CopyQueueFor("Microsoft Basic Render Driver", null, new DeviceCaps { Software = true, Uma = true }));
+        AdapterRow[] rows = [new("RX 6800") { CopyQueue = false }, new("Radeon 780M") { CopyQueue = true }];
+        Assert.False(AdapterDefaults.CopyQueueFor("AMD Radeon RX 6800", null, new DeviceCaps(), rows));
+        Assert.True(AdapterDefaults.CopyQueueFor("AMD Radeon 780M Graphics", null, new DeviceCaps { Uma = true }, rows));
+    }
 }

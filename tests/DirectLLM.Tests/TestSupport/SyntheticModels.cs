@@ -483,6 +483,15 @@ internal sealed class GgufBuilder
     {
     }
 
+    /// <summary>This file without the metadata keys and tensors the predicates select.</summary>
+    public GgufBuilder Without(Func<string, bool> key, Func<string, bool> tensor)
+    {
+        var b = new GgufBuilder { VocabSize = VocabSize };
+        b._metadata.AddRange(_metadata.Where(m => !key(m.Key)));
+        b._tensors.AddRange(_tensors.Where(t => !tensor(t.Name)));
+        return b;
+    }
+
     /// <summary>Every tensor the CPU dequantizes for which <paramref name="select"/> holds stored as
     /// <paramref name="type"/> (F32 or BF16; to BF16 with round-to-nearest-even), the others as they are.</summary>
     public GgufBuilder Retype(GgmlType type, Func<string, GgmlType, bool> select)

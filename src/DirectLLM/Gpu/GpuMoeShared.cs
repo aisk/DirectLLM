@@ -653,21 +653,51 @@ internal sealed unsafe class GpuMoeShared : IDisposable
     private static extern bool PrefetchVirtualMemory(nint process, nuint entries, MemoryRange* ranges, uint flags);
 
     private GpuBuffer? _aheadInput;
+    private bool _aheadUnavailable;
+
+    /// <summary>Whether route-ahead's input buffer (<see cref="AheadInput"/>) exists, creating it on the first call,
+    /// before a block records anything that depends on it. The planner counts it with the sub-batches' hidden states
+    /// (<see cref="Runtime.PlacementSolver.SuperBatchBytes"/>); when the allocation still fails (VRAM taken by
+    /// another program since the plan), route-ahead stays off for this model instead of failing the forward.</summary>
+    public bool ReserveAheadInput()
+    {
+        if (_aheadInput is not null)
+        {
+            return true;
+        }
+        if (_aheadUnavailable)
+        {
+            return false;
+        }
+        try
+        {
+            _aheadInput = Gpu.Device.CreateBuffer((ulong)Gpu.MaxBatch * (ulong)Gpu.Config.EmbeddingLength * 4,
+                GpuBufferKind.Device, "moe-ahead-input");
+            return true;
+        }
+        catch (Exception exception) when (exception is not DeviceRemovedException)
+        {
+            _aheadUnavailable = true;
+            return false;
+        }
+    }
 
     /// <summary>The input of a route-ahead MoE block (<see cref="GpuMoeBody.RoutesAhead"/>): <paramref name="input"/>'s
-    /// <paramref name="n"/> rows copied into a buffer of their own (created on first use), so the token mixers
-    /// recorded while the routing is read back can reuse the norm scratch. A range of that buffer is returned as
-    /// it is.</summary>
+    /// <paramref name="n"/> rows copied into a buffer of their own (<see cref="ReserveAheadInput"/>), so the token
+    /// mixers recorded while the routing is read back can reuse the norm scratch. A range of that buffer is returned
+    /// as it is.</summary>
     public GpuBufferRange AheadInput(GpuBufferRange input, int n)
     {
         ulong bytes = (ulong)n * (ulong)Gpu.Config.EmbeddingLength * 4;
-        _aheadInput ??= Gpu.Device.CreateBuffer((ulong)Gpu.MaxBatch * (ulong)Gpu.Config.EmbeddingLength * 4,
-            GpuBufferKind.Device, "moe-ahead-input");
+        if (!ReserveAheadInput())
+        {
+            throw new InvalidOperationException("route-ahead without its input buffer");
+        }
         if (ReferenceEquals(input.Buffer, _aheadInput))
         {
             return input;
         }
-        GpuBufferRange copy = _aheadInput.Slice(0, bytes);
+        GpuBufferRange copy = _aheadInput!.Slice(0, bytes);
         Gpu.Device.Copy(copy, input.Slice(0, bytes));
         return copy;
     }

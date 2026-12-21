@@ -38,9 +38,11 @@ internal static partial class PlacementSolver
         public ulong Scratch { get; } = ScratchBytes(inv.Config, Math.Max(1, o.MaxBatch), o.ContextSize);
         /// <summary>The hidden states of a forced super-batch (super-batch=N, <see cref="SuperBatchBytes"/>): only a
         /// plan with every layer on the GPU runs super-batches. Auto takes them from the expert cache
-        /// (<see cref="ExpertChoice.SuperBatchBytes"/>).</summary>
+        /// (<see cref="ExpertChoice.SuperBatchBytes"/>). Route-ahead's input counts unless the experts are asked to be
+        /// resident (the expert mode is chosen later).</summary>
         public ulong SuperBatch { get; } = o.Tuning.SuperBatchTokens is int t and > 0
-            ? SuperBatchBytes(inv.Config, t, Math.Max(1, o.MaxBatch))
+            ? SuperBatchBytes(inv.Config, t, Math.Max(1, o.MaxBatch),
+                o.Tuning.RouteAhead && o.Tuning.ExpertMode != ExpertMode.Resident)
             : 0;
         /// <summary>The scratch of <paramref name="n"/> GPU layers: <see cref="Scratch"/>, with every layer on the GPU
         /// also <see cref="SuperBatch"/>.</summary>

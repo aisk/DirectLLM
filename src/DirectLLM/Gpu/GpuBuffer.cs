@@ -105,6 +105,10 @@ internal sealed unsafe class GpuBuffer : IDisposable
     /// <summary>Fence value of the last submission that used this buffer (0 = never).</summary>
     public ulong LastUseFence { get; internal set; }
 
+    /// <summary>Copy-queue fence of the last <see cref="GpuDevice.QueueCopy"/> that read or wrote the buffer (0:
+    /// none); a release waits for it too.</summary>
+    internal ulong LastCopyFence { get; set; }
+
     /// <summary>A CPU-visible buffer whose uploads are ordered after the GPU work that uses it, as uploads into
     /// device memory are: <see cref="GpuDevice.Upload(GpuBuffer, ReadOnlySpan{byte}, ulong)"/> refuses it while the
     /// open list uses it and waits for its last submission before writing. Set on direct weight buffers; staging

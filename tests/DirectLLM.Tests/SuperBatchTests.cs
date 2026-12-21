@@ -179,10 +179,11 @@ public class SuperBatchTests(ITestOutputHelper output)
     {
         ModelConfig moe = PlannerInputs.Moe30B().Config;
         ulong batch = 512UL * (ulong)moe.HiddenWidth * 4, ahead = 512UL * (ulong)moe.EmbeddingLength * 4;
-        Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 0, 512));
-        Assert.Equal(7 * batch + ahead, PlacementSolver.SuperBatchBytes(moe, 4096, 512));
-        Assert.Equal(3 * batch + ahead, PlacementSolver.SuperBatchBytes(moe, 2048, 512));
-        Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 1000, 512));
+        Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 0, 512, true));
+        Assert.Equal(7 * batch + ahead, PlacementSolver.SuperBatchBytes(moe, 4096, 512, true));
+        Assert.Equal(3 * batch + ahead, PlacementSolver.SuperBatchBytes(moe, 2048, 512, true));
+        Assert.Equal(0UL, PlacementSolver.SuperBatchBytes(moe, 1000, 512, true));
+        Assert.Equal(7 * batch, PlacementSolver.SuperBatchBytes(moe, 4096, 512, false));
         Assert.Equal(1536, PlacementSolver.SuperBatchRound(2000, 512));
         Assert.Equal(0, PlacementSolver.SuperBatchRound(1000, 512));
     }
@@ -196,7 +197,7 @@ public class SuperBatchTests(ITestOutputHelper output)
         ModelInventory inv = PlannerInputs.Moe30B();
         PlanOptions o = PlannerInputs.Ctx4K with { MaxBatch = 512 };
         PlanOptions With(int? tokens) => o with { Tuning = o.Tuning with { SuperBatchTokens = tokens } };
-        ulong bytes = PlacementSolver.SuperBatchBytes(inv.Config, TuningOptions.AutoSuperBatchTokens, 512);
+        ulong bytes = PlacementSolver.SuperBatchBytes(inv.Config, TuningOptions.AutoSuperBatchTokens, 512, true);
 
         HardwareInfo big = PlannerInputs.Machine(16);
         PlacementPlan off = PlacementSolver.Solve(inv, big, With(0));
@@ -210,7 +211,7 @@ public class SuperBatchTests(ITestOutputHelper output)
         Assert.InRange(off.ExpertSlots - auto.ExpertSlots, (int)(bytes / off.ExpertSlotBytes),
             (int)(bytes / off.ExpertSlotBytes) + 1);
         Assert.Equal(2048, forced.SuperBatchTokens);
-        Assert.Equal(off.ScratchBytes + PlacementSolver.SuperBatchBytes(inv.Config, 2048, 512), forced.ScratchBytes);
+        Assert.Equal(off.ScratchBytes + PlacementSolver.SuperBatchBytes(inv.Config, 2048, 512, true), forced.ScratchBytes);
 
         // A cache the hidden states would take more than AutoSuperBatchCacheShare of keeps its slots.
         HardwareInfo small = PlannerInputs.Machine(2);
@@ -318,6 +319,46 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
                 Assert.Equal(step, q.EvalAll([9]));
             }
         }
+    }
+
+    /// <summary>Route-ahead on Qwen4 without a shared expert: the routed body writes the hyper-connection block's FFN
+    /// output itself (no shared expert adds into it first), so its zeroing must come after the later sub-batches'
+    /// token mixers, which write the same scratch. Bit for bit against route-ahead off, through a small expert cache
+    /// with the uploads on the copy queue.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void RouteAheadMatchesWithoutASharedExpert()
+    {
+        fixture.Require();
+        string wide = TestModels.Require(TestModels.Qwen4Wide);
+        string path = Path.Combine(SyntheticModels.Directory, "tiny-qwen4-wide-no-shexp.gguf");
+        if (!File.Exists(path))
+        {
+            using Gguf.GgufFile f = Gguf.GgufFile.Open(wide);
+            GgufBuilder.From(f).Without(k => k.EndsWith(".expert_shared_feed_forward_length", StringComparison.Ordinal),
+                t => t.Contains("_shexp", StringComparison.Ordinal)).Write(path);
+        }
+        Engine Load(bool routeAhead) => Engine.Load(path, new EngineOptions
+        {
+            Context = 2048,
+            Device = ComputeDevice.Gpu,
+            Log = _ => { },
+            Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
+            Tuning = new TuningOptions
+            {
+                PrefillBatch = 128, GemmInt8 = false, SuperBatchTokens = 512, RouteAhead = routeAhead,
+                ExpertMode = ExpertMode.Cache, ExpertPerLayer = false,
+            },
+        });
+        using Engine on = Load(true), off = Load(false);
+        Assert.False(on.Config.HasSharedExpert);
+        int[] tokens = LongPrompts.Random(on, 23, 1100);
+        using Session a = off.CreateSession(), b = on.CreateSession();
+        float[] expected = a.EvalAll(tokens), actual = b.EvalAll(tokens);
+        var d = new LogitsDiff(on.Config.VocabSize).AddAll(expected, actual);
+        output.WriteLine($"{d}; route-aheads {on.Model.ExpertStats?.RouteAheads}");
+        Assert.True(on.Model.ExpertStats!.RouteAheads > 0);
+        Assert.True(expected.AsSpan().SequenceEqual(actual), d.ToString());
     }
 
     /// <summary>auto takes <see cref="TuningOptions.AutoSuperBatchTokens"/> for a MoE model whose experts go through

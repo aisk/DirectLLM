@@ -43,6 +43,7 @@ internal sealed unsafe partial class GpuDevice
         try
         {
             slot.List.Close();
+            JoinCopies();
             _queue.ExecuteCommandList(slot.List);
             _queue.Signal(_fence, _lastSubmitted + 1).CheckError();
         }

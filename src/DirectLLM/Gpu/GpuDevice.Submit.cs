@@ -51,13 +51,22 @@ internal sealed unsafe partial class GpuDevice
         int queries = _nextQuery;
         try
         {
+            // The open list may read what the copy queue writes: submit its copies, and the list waits for them.
+            JoinCopies();
+        }
+        catch (Exception)
+        {
+            Abandon(frame);
+            throw;
+        }
+        try
+        {
             if (queries > 0)
             {
                 _list.ResolveQueryData(_queryHeap, QueryType.Timestamp, (uint)frame.QueryBase, (uint)queries,
                     _queryReadback.Resource, (ulong)frame.QueryBase * 8);
             }
             _list.Close();
-            JoinCopies();
             _queue.ExecuteCommandList(_list);
             _queue.Signal(_fence, _lastSubmitted + 1).CheckError();
         }
@@ -85,7 +94,7 @@ internal sealed unsafe partial class GpuDevice
         {
             if (_releases[i].Fence == ulong.MaxValue)
             {
-                _releases[i] = (value, _releases[i].Item);
+                _releases[i] = (value, _releases[i].CopyFence, _releases[i].Item);
             }
         }
         StartNewList();
@@ -157,7 +166,7 @@ internal sealed unsafe partial class GpuDevice
         {
             if (_releases[i].Fence == ulong.MaxValue)
             {
-                _releases[i] = (_lastSubmitted, _releases[i].Item);
+                _releases[i] = (_lastSubmitted, _releases[i].CopyFence, _releases[i].Item);
             }
         }
         frame.Regions.Clear();

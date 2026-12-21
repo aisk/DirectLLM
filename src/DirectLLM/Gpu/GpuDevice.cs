@@ -343,6 +343,7 @@ internal sealed unsafe partial class GpuDevice : IDisposable
         try
         {
             Abandon(_frames[_frameIndex]);
+            DrainCopies();
             WaitCore(_lastSubmitted, _waitTimeout, "simulated loss");
         }
         catch (Exception)
@@ -413,6 +414,11 @@ internal sealed unsafe partial class GpuDevice : IDisposable
         {
             return;
         }
+        if (!IsRemoved())
+        {
+            // The copy queue first: the compute submissions that waited for its copies are behind them.
+            DrainCopies();
+        }
         if (_lastSubmitted > 0 && !IsRemoved())
         {
             try
@@ -426,7 +432,7 @@ internal sealed unsafe partial class GpuDevice : IDisposable
             }
         }
         _disposed = true;
-        foreach ((ulong _, IDisposable item) in _releases)
+        foreach ((ulong _, ulong _, IDisposable item) in _releases)
         {
             item.Dispose();
         }

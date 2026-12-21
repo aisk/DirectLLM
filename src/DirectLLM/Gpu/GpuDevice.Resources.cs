@@ -19,7 +19,8 @@ internal sealed unsafe partial class GpuDevice
     private ResourceBarrier[] _barrierScratch = [];
 
     // Deferred release: (fence, item); fence == ulong.MaxValue means "the open list".
-    private readonly List<(ulong Fence, IDisposable Item)> _releases = new();
+    // Fence: the compute-queue fence (ulong.MaxValue: the open list's); CopyFence: the copy-queue fence (0: none).
+    private readonly List<(ulong Fence, ulong CopyFence, IDisposable Item)> _releases = new();
 
     private readonly Dictionary<GpuBufferKind, ulong> _allocated = new();
 
@@ -106,7 +107,7 @@ internal sealed unsafe partial class GpuDevice
     {
         _allocated[buffer.Kind] = AllocatedBytes(buffer.Kind) - buffer.Size;
         ulong fence = buffer.Epoch == _epoch ? ulong.MaxValue : buffer.LastUseFence;
-        ReleaseLater(new BufferRelease(buffer), fence);
+        ReleaseLater(new BufferRelease(buffer), fence, PendingCopyFence(buffer));
     }
 
     private sealed class BufferRelease(GpuBuffer buffer) : IDisposable
@@ -115,17 +116,19 @@ internal sealed unsafe partial class GpuDevice
     }
 
     /// <summary>Dispose <paramref name="item"/> once <paramref name="fence"/> has
-    /// completed (ulong.MaxValue = after the open list's submission).</summary>
-    internal void ReleaseLater(IDisposable item, ulong fence)
+    /// completed (ulong.MaxValue = after the open list's submission), and copy-queue fence
+    /// <paramref name="copyFence"/> (0: none, <see cref="QueueCopy"/>).</summary>
+    internal void ReleaseLater(IDisposable item, ulong fence, ulong copyFence = 0)
     {
         // A removed device runs nothing any more; a device marked lost after a hang (or a simulated loss) may still
         // be executing, so its releases wait for the fence (or Dispose) like before.
-        if (_disposed || (_lost && IsRemoved()) || (fence != ulong.MaxValue && fence <= CompletedFenceValue()))
+        if (_disposed || (_lost && IsRemoved()) ||
+            (fence != ulong.MaxValue && fence <= CompletedFenceValue() && copyFence <= CopyCompletedValue()))
         {
             item.Dispose();
             return;
         }
-        _releases.Add((fence, item));
+        _releases.Add((fence, copyFence, item));
     }
 
     private void ReleaseCompleted()
@@ -134,10 +137,10 @@ internal sealed unsafe partial class GpuDevice
         {
             return;
         }
-        ulong completed = CompletedFenceValue();
+        ulong completed = CompletedFenceValue(), copies = CopyCompletedValue();
         for (int i = _releases.Count - 1; i >= 0; i--)
         {
-            if (_releases[i].Fence <= completed && _releases[i].Fence != ulong.MaxValue)
+            if (_releases[i].Fence <= completed && _releases[i].Fence != ulong.MaxValue && _releases[i].CopyFence <= copies)
             {
                 IDisposable item = _releases[i].Item;
                 _releases.RemoveAt(i);

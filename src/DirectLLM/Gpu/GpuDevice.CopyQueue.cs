@@ -31,18 +31,13 @@ internal sealed unsafe partial class GpuDevice
         public ulong ComputeWaited;
     }
 
-    /// <summary>Whether the copy queue exists (<see cref="QueueCopy"/> created it).</summary>
-    public bool HasCopyQueue => _copy is not null;
-
-    /// <summary>The copy-queue fence value the open copy list will signal when submitted.</summary>
-    public ulong OpenCopyFence => (_copy?.LastSubmitted ?? 0) + 1;
-
     /// <summary>Records a copy on the copy queue (created on first use). It runs after the compute-queue work that
     /// <see cref="CopyAfter"/> named and concurrently with the rest: the caller orders it against earlier readers of
     /// <paramref name="destination"/> by that call. Every later <see cref="Submit"/> of the compute queue waits for it
     /// (it submits the open copy list first), so work recorded after this call reads the copied bytes. Buffers
     /// are always in simultaneous access in D3D12, so the compute queue may read other ranges of the destination
-    /// meanwhile. Returns the copy-queue fence value that marks its completion (<see cref="CopyComplete"/>).</summary>
+    /// meanwhile. Both buffers remember the copy (<see cref="GpuBuffer.LastCopyFence"/>), so releasing either waits
+    /// for it. Returns the copy-queue fence value that marks its completion (<see cref="CopyComplete"/>).</summary>
     public ulong QueueCopy(GpuBufferRange destination, GpuBufferRange source)
     {
         ThrowIfLost();
@@ -54,13 +49,25 @@ internal sealed unsafe partial class GpuDevice
         {
             throw new ArgumentException($"copy {source} -> {destination}: wrong buffer kinds");
         }
+        foreach (GpuBuffer b in (ReadOnlySpan<GpuBuffer>)[destination.Buffer, source.Buffer])
+        {
+            if (b.IsDisposed)
+            {
+                throw new ObjectDisposedException(b.Name);
+            }
+            if (b.Device != this)
+            {
+                throw new ArgumentException($"{b.Name} belongs to another device");
+            }
+        }
         CopyQueueState c = _copy ??= CreateCopyQueue();
-        // The destination's release must wait for the compute submission that waits for this copy.
-        Touch(destination.Buffer);
         c.List.CopyBufferRegion(destination.Buffer.Resource, destination.Offset, source.Buffer.Resource,
             source.Offset, source.Length);
         c.Recorded = true;
-        return c.LastSubmitted + 1;
+        ulong value = c.LastSubmitted + 1;
+        destination.Buffer.LastCopyFence = value;
+        source.Buffer.LastCopyFence = value;
+        return value;
     }
 
     /// <summary>The open copy list runs only after compute-queue fence <paramref name="computeFence"/> (already
@@ -76,13 +83,14 @@ internal sealed unsafe partial class GpuDevice
     }
 
     /// <summary>Submits the open copy list (when anything was recorded); returns its fence value, else the last
-    /// one.</summary>
+    /// one. A failure leaves the copy queue unusable, so it marks the device lost.</summary>
     public ulong SubmitCopies()
     {
         if (_copy is not { } c || !c.Recorded)
         {
             return _copy?.LastSubmitted ?? 0;
         }
+        ThrowIfLost();
         ulong value = c.LastSubmitted + 1;
         try
         {
@@ -94,19 +102,20 @@ internal sealed unsafe partial class GpuDevice
             }
             c.Queue.ExecuteCommandList(c.List);
             c.Queue.Signal(c.Fence, value).CheckError();
+            c.LastSubmitted = value;
+            c.AllocatorFence[c.Index] = value;
+            c.Recorded = false;
+            c.Index = (c.Index + 1) % c.Allocators.Length;
+            WaitCopyCore(c, c.AllocatorFence[c.Index]);
+            c.Allocators[c.Index].Reset();
+            c.List.Reset(c.Allocators[c.Index]);
         }
-        catch (SharpGenException exception)
+        catch (Exception exception) when (exception is not DeviceRemovedException)
         {
-            CheckDeviceRemoved(exception, "copy queue");
-            throw new InvalidOperationException($"copy queue: submission failed: {exception.Message}", exception);
+            MarkLost($"copy queue: {exception.Message}");
+            throw new DeviceRemovedException($"copy queue: submission failed: {exception.Message}; the device is unusable",
+                exception);
         }
-        c.LastSubmitted = value;
-        c.AllocatorFence[c.Index] = value;
-        c.Recorded = false;
-        c.Index = (c.Index + 1) % c.Allocators.Length;
-        WaitCopyCore(c, c.AllocatorFence[c.Index]);
-        c.Allocators[c.Index].Reset();
-        c.List.Reset(c.Allocators[c.Index]);
         return value;
     }
 
@@ -149,6 +158,53 @@ internal sealed unsafe partial class GpuDevice
         }
     }
 
+    /// <summary>The copy fence a release of <paramref name="buffer"/> must wait for (0: none), submitting the open
+    /// copy list when the buffer's last copy is still in it (its compute dependency is submitted already).</summary>
+    private ulong PendingCopyFence(GpuBuffer buffer)
+    {
+        if (_copy is not { } c || buffer.LastCopyFence == 0 || buffer.LastCopyFence <= CopyCompleted(c))
+        {
+            return 0;
+        }
+        if (buffer.LastCopyFence > c.LastSubmitted && !_lost)
+        {
+            try
+            {
+                SubmitCopies();
+            }
+            catch (DeviceRemovedException)
+            {
+                // The copies never run: nothing to wait for.
+                return 0;
+            }
+        }
+        return buffer.LastCopyFence <= c.LastSubmitted ? buffer.LastCopyFence : 0;
+    }
+
+    /// <summary>Submits the open copy list and waits for every copy (dispose, a simulated loss); errors are
+    /// swallowed.</summary>
+    private void DrainCopies()
+    {
+        if (_copy is not { } c)
+        {
+            return;
+        }
+        try
+        {
+            if (!_lost)
+            {
+                SubmitCopies();
+            }
+            WaitCopyCore(c, c.LastSubmitted);
+        }
+        catch (Exception)
+        {
+            // Lost or hung: release anyway.
+        }
+    }
+
+    private ulong CopyCompletedValue() => _copy is { } c ? CopyCompleted(c) : ulong.MaxValue;
+
     private static ulong CopyCompleted(CopyQueueState c)
     {
         try
@@ -183,7 +239,10 @@ internal sealed unsafe partial class GpuDevice
                 {
                     break;
                 }
-                throw new TimeoutException($"copy queue: copies (fence {fence}) did not finish within {_waitTimeout}");
+                // A hung copy queue leaves the device in a state no later call could use, like a compute hang.
+                MarkLost($"GPU hang: copies (fence {fence}) did not finish within {_waitTimeout}");
+                throw new DeviceRemovedException(
+                    $"copy queue: copies (fence {fence}) did not finish within {_waitTimeout}; the device is unusable");
             }
         }
     }
@@ -211,14 +270,6 @@ internal sealed unsafe partial class GpuDevice
         if (_copy is not { } c)
         {
             return;
-        }
-        try
-        {
-            WaitCopyCore(c, c.LastSubmitted);
-        }
-        catch (Exception)
-        {
-            // Lost or hung: release anyway.
         }
         c.List.Dispose();
         foreach (ID3D12CommandAllocator a in c.Allocators)
