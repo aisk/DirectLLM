@@ -9,9 +9,10 @@ namespace DirectLLM.Tests;
 /// that sleeps instead of polling.
 ///
 /// Most tests drive single passes (<see cref="EngineBackground.RunPassAsync"/>) from the test thread, so nothing
-/// depends on thread scheduling. The loop tests wait on the thread pool (the loop's own continuations); their limits
-/// are long because a parallel test run can starve pool threads for seconds (<see cref="WorkerThreads"/>), and their
-/// "nothing happened" checks only get stronger under that load.</summary>
+/// depends on thread scheduling (their outside work completes inline, never on a pool thread). The loop tests wait on
+/// the thread pool (the loop's own continuations); their limits are long because a parallel test run can starve pool
+/// threads for seconds (<see cref="WorkerThreads"/>), and their "nothing happened" checks only get stronger under that
+/// load.</summary>
 public class EngineBackgroundTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
@@ -215,7 +216,8 @@ public class EngineBackgroundTests
     public void OutsideWorkRunsAfterTheGateIsReleasedAndRemoveWaitsForIt()
     {
         var (b, gate, _, _) = Create();
-        var copies = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Continuations run inline: SetResult finishes the pass on the test thread, not on a pool thread.
+        var copies = new TaskCompletionSource();
         bool? heldOutside = null;
         BackgroundJob job = new("preload", EngineBackground.Priorities.Preload, TimeSpan.Zero,
             _ => BackgroundStep.Again(TimeSpan.Zero, async _ =>
@@ -470,7 +472,8 @@ public class EngineBackgroundTests
         Assert.Equal("outside throws", ended[^1]);
 
         // It is removed under the gate, while its outside work runs: it ends when that work is over.
-        var copies = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Continuations run inline: SetResult finishes the pass on the test thread, not on a pool thread.
+        var copies = new TaskCompletionSource();
         BackgroundJob removed = Make("removed", _ => BackgroundStep.Again(TimeSpan.Zero, _ => copies.Task));
         b.Add(removed);
         Task<BackgroundPass> pass = b.RunPassAsync();
