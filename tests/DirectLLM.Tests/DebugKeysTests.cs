@@ -89,6 +89,68 @@ public class DebugKeysTests
         Assert.Empty(DebugKeys.Split(null));
     }
 
+    public static TheoryData<string> KeyNames => [.. DebugKeys.All.Select(k => k.Name)];
+
+    /// <summary>Every key of the table parses each value its <see cref="DebugKeys.Key.Values"/> documents (a
+    /// placeholder such as N or size stands for sample values), a flag key parses without a value, and at least one
+    /// of the values changes <see cref="DebugOptions"/> from its defaults.</summary>
+    [Theory]
+    [MemberData(nameof(KeyNames))]
+    public void EveryDocumentedValueParsesAndOneChangesTheOptions(string name)
+    {
+        DebugKeys.Key key = DebugKeys.All.Single(k => k.Name == name);
+        bool changed = false;
+        foreach (string value in SampleValues(key.Values))
+        {
+            changed |= DebugKeys.Apply(new DebugOptions(), $"{name}={value}") != new DebugOptions();
+        }
+        if (key.IsFlag)
+        {
+            changed |= DebugKeys.Apply(new DebugOptions(), name) != new DebugOptions();
+        }
+        Assert.True(changed, $"no documented value of {name} ({key.Values}) changes DebugOptions");
+    }
+
+    /// <summary>The values a key's documented value list stands for: the listed words as they are, and sample values
+    /// for the placeholders.</summary>
+    private static IEnumerable<string> SampleValues(string values)
+    {
+        foreach (string value in values.Split(" / "))
+        {
+            switch (value)
+            {
+                case "N":
+                    yield return "4096";
+                    yield return "5000";
+                    break;
+                case "size":
+                    yield return "3G";
+                    yield return "8G";
+                    break;
+                case "seconds":
+                    yield return "0";
+                    yield return "5";
+                    break;
+                case "selector:candidate":
+                    foreach (var selector in Runtime.Selection.KernelSelectors.All)
+                    {
+                        yield return $"{selector.Id}:{selector.Candidates[0]}";
+                    }
+                    break;
+                case var _ when value.Contains('+'):
+                    yield return value;
+                    foreach (string part in value.Split('+'))
+                    {
+                        yield return part;
+                    }
+                    break;
+                default:
+                    yield return value;
+                    break;
+            }
+        }
+    }
+
     [Fact]
     public void NamesAreUnique()
     {
