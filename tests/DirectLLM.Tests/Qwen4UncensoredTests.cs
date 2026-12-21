@@ -20,6 +20,7 @@ public class Qwen4UncensoredGpuTests(GpuFixture fixture, ITestOutputHelper outpu
     [SkippableFact]
     public void LoadsOnTheGpuAndAnswers()
     {
+        Slow.Require();
         fixture.Require();
         TestModels.Require(TestModels.Qwen4_35B_A3BUncensored);
         float[]? baseLogits = null;
@@ -50,7 +51,7 @@ public class Qwen4UncensoredGpuTests(GpuFixture fixture, ITestOutputHelper outpu
     }
 
     private static Engine Load(string path) =>
-        Engine.Load(path, new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { } });
+        BigEngines.Load(path, new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { } });
 
     private float[] NextLogits(Engine e)
     {
