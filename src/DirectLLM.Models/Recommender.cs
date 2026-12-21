@@ -66,7 +66,7 @@ internal sealed record MachineSurvey
             return new MachineSurvey
             {
                 Hardware = Recommender.Steady(hw),
-                Calibrated = HardwareCalibration.TryLoad(device, threads) is not null,
+                Calibrated = CostCalibration.TryLoad(device, threads) is not null,
                 Folder = folder,
                 FreeDisk = FreeSpace(folder),
             };

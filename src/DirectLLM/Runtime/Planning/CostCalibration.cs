@@ -8,19 +8,20 @@ using DirectLLM.Gpu;
 namespace DirectLLM.Runtime;
 
 /// <summary>Measured SSD read rates of one volume (cached per volume, see
-/// <see cref="HardwareCalibration.SaveSsd"/>).</summary>
+/// <see cref="CostCalibration.SaveSsd"/>).</summary>
 internal sealed record SsdCalibration(string Volume, string Name, double Sequential, double Random, bool Unbuffered,
     DateTime MeasuredUtc);
 
-/// <summary>Quick hardware calibration for the planner (about a second or two, a few seconds on a slow device such as
-/// WARP): GPU matvec bandwidth, CPU dot bandwidth with the configured threads, upload bandwidth through the staging
-/// path, a submit/fence round trip and the cost of small dependent dispatches. Results are cached in the
+/// <summary>The cost-model calibration: a quick hardware measurement for the planner (about a second or two, a few
+/// seconds on a slow device such as WARP): GPU matvec bandwidth, CPU dot bandwidth with the configured threads, upload
+/// bandwidth through the staging path, a submit/fence round trip and the cost of small dependent dispatches. Results
+/// are cached in the
 /// calibration folder (<see cref="CachePaths.Calibration"/>, by default %LOCALAPPDATA%\DirectLLM\calibration), keyed
 /// by adapter, driver, DirectML version, engine version, calibration schema, CPU and thread count (CPU-only planning
 /// uses any calibration of this engine, CPU and thread count, see <see cref="TryLoad"/>; SSD rates are cached per
 /// volume); missing or unreadable caches fall back to <see cref="CostModel.Default"/>.
 /// GPU work is split into short submissions (the GPU drives the desktop).</summary>
-internal static unsafe partial class HardwareCalibration
+internal static unsafe partial class CostCalibration
 {
     /// <summary><paramref name="directory"/>, or the process's calibration folder (<see cref="CachePaths.Default"/>)
     /// for the methods called without one: the hosts' calibration commands. An engine passes its

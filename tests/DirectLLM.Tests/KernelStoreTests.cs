@@ -145,7 +145,7 @@ public class KernelStoreTests : KernelSelectionHarness
             return l is not null;
         });
         TimeSpan wait = TimeSpan.FromMilliseconds(50);
-        IDisposable? all = HardwareCalibration.LockAll(null, 7, Key, _dir, TimeSpan.Zero);
+        IDisposable? all = CostCalibration.LockAll(null, 7, Key, _dir, TimeSpan.Zero);
         Assert.NotNull(all);
         try
         {
@@ -154,18 +154,18 @@ public class KernelStoreTests : KernelSelectionHarness
             Assert.Equal(SelectorState.Measured,
                 Run(new KernelCalibration.Request { LockWait = TimeSpan.Zero }, s).Selector("s")!.State);
             // Another calibration waits for both: its cost model, its kernel paths and its reset of their file.
-            Assert.False(Free(() => HardwareCalibration.Lock(null, 7, _dir, wait)));
+            Assert.False(Free(() => CostCalibration.Lock(null, 7, _dir, wait)));
             Assert.False(Free(() => KernelStore.Lock(Key, _dir, wait)));
             // Of another thread count too (the kernel-path file is per adapter), and it gives back the cost-model lock
             // it took.
-            Assert.False(Free(() => HardwareCalibration.LockAll(null, 9, Key, _dir, wait)));
-            Assert.True(Free(() => HardwareCalibration.Lock(null, 9, _dir, wait)));
+            Assert.False(Free(() => CostCalibration.LockAll(null, 9, Key, _dir, wait)));
+            Assert.True(Free(() => CostCalibration.Lock(null, 9, _dir, wait)));
         }
         finally
         {
             all!.Dispose();
         }
-        Assert.True(Free(() => HardwareCalibration.LockAll(null, 7, Key, _dir, wait)));
+        Assert.True(Free(() => CostCalibration.LockAll(null, 7, Key, _dir, wait)));
         Assert.True(Free(() => KernelStore.Lock(Key, _dir, wait)));
     }
 

@@ -11,7 +11,7 @@ namespace DirectLLM.Tests;
 /// <summary>The expert store on the experts of the generated <see cref="SyntheticModels.Qwen3Moe"/>: bytes equal to
 /// the mmap, CPU MoE parity, prefetch, and its failure paths (failed demand reads and prefetches, slot exhaustion,
 /// holds, Dispose with prefetches in flight). The planner's side of the tiers is in PlannerTests, the SSD calibration
-/// in CalibrationTests.</summary>
+/// in CostCalibrationTests.</summary>
 public class ExpertStoreTests(ITestOutputHelper output)
 {
     private static ExpertStore Store(GgufFile f, ModelConfig c, int slots = 0, PrefetchMode prefetch = PrefetchMode.Off,

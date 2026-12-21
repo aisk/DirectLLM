@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace DirectLLM.Runtime;
 
 /// <summary>Measured inputs of the planner's decode cost model (<see cref="PlacementSolver"/>). <see cref="Default"/>
-/// holds the constants fitted on the dev machine (RX 6800, Ryzen 7 5700X); <see cref="HardwareCalibration.Measure"/>
+/// holds the constants fitted on the dev machine (RX 6800, Ryzen 7 5700X); <see cref="CostCalibration.Measure"/>
 /// replaces them with a quick measurement of this machine, cached on disk.</summary>
 internal sealed record CostModel
 {

@@ -219,7 +219,7 @@ internal static class KernelStore
     public static string PathFor(string key, string? directory)
     {
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes("gpu | " + key));
-        return Path.Combine(HardwareCalibration.CacheDirectory(directory),
+        return Path.Combine(CostCalibration.CacheDirectory(directory),
             FilePrefix + Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".json");
     }
 

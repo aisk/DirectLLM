@@ -53,10 +53,10 @@ internal static class CliRunner
 
         public CalibratedCpu(int threads)
         {
-            HardwareCalibration.Save(CostModel.Default with
+            CostCalibration.Save(CostModel.Default with
             {
                 Calibrated = true,
-                Key = HardwareCalibration.KeyFor(null, threads),
+                Key = CostCalibration.KeyFor(null, threads),
                 MeasuredUtc = DateTime.UtcNow,
             });
         }

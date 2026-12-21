@@ -78,7 +78,7 @@ At most 20 changed lines outside `docs/hardware/`: a row and its test line are t
 These make a PR something other than tuning; the maintainers will ask for a report instead:
 
 - shaders (`*.hlsl`), CPU kernels, block and attention code, new kernels or new code paths: algorithm and architecture belong to the project's own roadmap;
-- a constant every adapter reads (`CostModel` defaults, `AdapterDefaults.Fallback`, `PlacementSolver` reserves and tolerances, `DmlAttention` thresholds), and `Calibration.cs`: a global value needs evidence from more than one machine;
+- a constant every adapter reads (`CostModel` defaults, `AdapterDefaults.Fallback`, `PlacementSolver` reserves and tolerances, `DmlAttention` thresholds), and `CostCalibration.cs`: a global value needs evidence from more than one machine;
 - anything keyed on a model, a file name or a quant type: the class is hardware, never the model;
 - an existing test expectation or a parity bound (`ParityBounds`), a skipped or deleted test;
 - a diagnostic key as a default; build files, the catalog, `README*.md`, the Vortice packages (`packages\`);

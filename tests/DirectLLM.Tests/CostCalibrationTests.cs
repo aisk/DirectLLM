@@ -9,25 +9,25 @@ namespace DirectLLM.Tests;
 /// (<see cref="CachePaths.Default"/>), which every engine load without a cache folder reads, so the class runs in the
 /// non-parallel <see cref="ProcessStaticsCollection"/>.</summary>
 [Collection(ProcessStaticsCollection.Name)]
-public class CalibrationTests(ITestOutputHelper output)
+public class CostCalibrationTests(ITestOutputHelper output)
 {
     [Fact]
     public void CalibrationIsCachedPerKey()
     {
         using var calibration = new TempCalibration();
         string dir = calibration.Directory;
-        Assert.Null(HardwareCalibration.TryLoad(null, 3));
-        Assert.Same(CostModel.Default, HardwareCalibration.LoadOrDefault(null, 3));
-        CostModel m = Measured with { Key = HardwareCalibration.KeyFor(null, 3), MeasuredUtc = DateTime.UtcNow };
-        HardwareCalibration.Save(m);
-        Assert.Equal(m, HardwareCalibration.TryLoad(null, 3));
-        Assert.Null(HardwareCalibration.TryLoad(null, 4)); // another thread count is another key
+        Assert.Null(CostCalibration.TryLoad(null, 3));
+        Assert.Same(CostModel.Default, CostCalibration.LoadOrDefault(null, 3));
+        CostModel m = Measured with { Key = CostCalibration.KeyFor(null, 3), MeasuredUtc = DateTime.UtcNow };
+        CostCalibration.Save(m);
+        Assert.Equal(m, CostCalibration.TryLoad(null, 3));
+        Assert.Null(CostCalibration.TryLoad(null, 4)); // another thread count is another key
         // A corrupt file falls back to the defaults.
         foreach (string f in Directory.GetFiles(dir))
         {
             File.WriteAllText(f, "{ not json");
         }
-        Assert.Same(CostModel.Default, HardwareCalibration.LoadOrDefault(null, 3));
+        Assert.Same(CostModel.Default, CostCalibration.LoadOrDefault(null, 3));
     }
 
     [Fact]
@@ -38,7 +38,7 @@ public class CalibrationTests(ITestOutputHelper output)
         // replaced by the RX 6800 defaults; a field that could not be measured is named.
         CostModel slow = Measured with
         {
-            Key = HardwareCalibration.KeyFor(null, 3),
+            Key = CostCalibration.KeyFor(null, 3),
             MeasuredUtc = DateTime.UtcNow,
             VramBandwidth = 1e9,
             UploadBandwidth = 0.05e9,
@@ -49,22 +49,22 @@ public class CalibrationTests(ITestOutputHelper output)
             Unmeasured = "SubmitSeconds",
             SubmitSeconds = 0,
         };
-        HardwareCalibration.Save(slow);
-        CostModel? loaded = HardwareCalibration.TryLoad(null, 3);
+        CostCalibration.Save(slow);
+        CostModel? loaded = CostCalibration.TryLoad(null, 3);
         Assert.Equal(slow, loaded);
         Assert.Contains("defaults for SubmitSeconds", loaded!.ToString());
         // Only non-positive rates make a cache unusable.
-        HardwareCalibration.Save(slow with { UploadBandwidth = 0 });
-        Assert.Null(HardwareCalibration.TryLoad(null, 3));
+        CostCalibration.Save(slow with { UploadBandwidth = 0 });
+        Assert.Null(CostCalibration.TryLoad(null, 3));
     }
 
     [Fact]
     public void KeyHoldsEngineAndSchema()
     {
-        string key = HardwareCalibration.KeyFor(null, 3);
+        string key = CostCalibration.KeyFor(null, 3);
         Assert.StartsWith("no-gpu | engine ", key);
-        Assert.EndsWith(" | " + HardwareCalibration.CpuKeyFor(3), key);
-        Assert.Contains(HardwareCalibration.Schema, key);
+        Assert.EndsWith(" | " + CostCalibration.CpuKeyFor(3), key);
+        Assert.Contains(CostCalibration.Schema, key);
         Assert.Contains(DirectLLM.BuildInfo.Version, key);
         Assert.False(string.IsNullOrEmpty(DirectLLM.Gpu.DirectMLInfo.Version));
     }
@@ -73,10 +73,10 @@ public class CalibrationTests(ITestOutputHelper output)
     public void CpuCalibrationMeasuresSomething()
     {
         using var calibration = new TempCalibration();
-        CostModel m = HardwareCalibration.Measure(null, 2);
+        CostModel m = CostCalibration.Measure(null, 2);
         Assert.True(m.Calibrated);
         Assert.InRange(m.CpuBandwidth, 1e9, 1e12);
-        Assert.Equal(m, HardwareCalibration.TryLoad(null, 2));
+        Assert.Equal(m, CostCalibration.TryLoad(null, 2));
     }
 
     [Fact]
@@ -87,7 +87,7 @@ public class CalibrationTests(ITestOutputHelper output)
             string path = PatternFile(length);
             try
             {
-                (double seq, double rnd, bool unbuffered) = HardwareCalibration.MeasureSsd(path);
+                (double seq, double rnd, bool unbuffered) = CostCalibration.MeasureSsd(path);
                 output.WriteLine($"{length} bytes: seq {seq / 1e6:F0} MB/s, random {rnd / 1e6:F0} MB/s, unbuffered {unbuffered}");
                 Assert.True(double.IsFinite(seq) && seq > 0, $"{length}: seq {seq}");
                 Assert.True(double.IsFinite(rnd) && rnd > 0, $"{length}: random {rnd}");
@@ -101,7 +101,7 @@ public class CalibrationTests(ITestOutputHelper output)
         File.WriteAllBytes(empty, []);
         try
         {
-            Assert.True(double.IsNaN(HardwareCalibration.MeasureSsd(empty).Sequential));
+            Assert.True(double.IsNaN(CostCalibration.MeasureSsd(empty).Sequential));
         }
         finally
         {
@@ -121,9 +121,9 @@ public class CalibrationTests(ITestOutputHelper output)
             output.WriteLine($"{file}: volume {volume}, root {root}");
             Assert.StartsWith(@"\\?\VOLUME{", volume);
             Assert.Equal(Path.GetPathRoot(Path.GetFullPath(file))!.ToUpperInvariant(), root);
-            Assert.False(HardwareCalibration.WithSsdOf(CostModel.Default, file).SsdCalibrated);
-            HardwareCalibration.SaveSsd(new SsdCalibration(volume, root, 3e9, 2.5e9, true, DateTime.UtcNow));
-            CostModel m = HardwareCalibration.WithSsdOf(CostModel.Default, file);
+            Assert.False(CostCalibration.WithSsdOf(CostModel.Default, file).SsdCalibrated);
+            CostCalibration.SaveSsd(new SsdCalibration(volume, root, 3e9, 2.5e9, true, DateTime.UtcNow));
+            CostModel m = CostCalibration.WithSsdOf(CostModel.Default, file);
             Assert.True(m.SsdCalibrated);
             Assert.Equal(2.5e9, m.SsdRandomBandwidth);
             Assert.Contains(root.TrimEnd('\\'), m.ToString());
@@ -146,7 +146,7 @@ public class CalibrationTests(ITestOutputHelper output)
         string file = PatternFile(4096);
         try
         {
-            static string Cpu(int threads) => HardwareCalibration.CpuKeyFor(threads);
+            static string Cpu(int threads) => CostCalibration.CpuKeyFor(threads);
             static DateTime At(int month) => new(2026, month, 1, 0, 0, 0, DateTimeKind.Utc);
             // What `dllm calibrate` writes on a machine with a GPU (older caches kept the SSD rates in it).
             CostModel gpu = Measured with
@@ -156,34 +156,34 @@ public class CalibrationTests(ITestOutputHelper output)
                 SsdRandomBandwidth = 0.56e9,
                 SsdVolume = CostModel.VolumeRoot(file),
             };
-            HardwareCalibration.Save(gpu);
-            HardwareCalibration.Save(Measured with { Key = $"Older GPU [1] driver 0, DirectML 1.15.4.0 | {Cpu(3)}", MeasuredUtc = At(1) });
-            HardwareCalibration.Save(Measured with { Key = $"Newer GPU [2] driver 2, DirectML 1.15.4.0 | {Cpu(4)}", MeasuredUtc = At(9) });
-            HardwareCalibration.Save(Measured with
+            CostCalibration.Save(gpu);
+            CostCalibration.Save(Measured with { Key = $"Older GPU [1] driver 0, DirectML 1.15.4.0 | {Cpu(3)}", MeasuredUtc = At(1) });
+            CostCalibration.Save(Measured with { Key = $"Newer GPU [2] driver 2, DirectML 1.15.4.0 | {Cpu(4)}", MeasuredUtc = At(9) });
+            CostCalibration.Save(Measured with
             {
-                Key = $"Newer GPU [2] driver 2, DirectML 1.15.4.0 | {Cpu(3).Replace(HardwareCalibration.CpuName(), "Another CPU")}",
+                Key = $"Newer GPU [2] driver 2, DirectML 1.15.4.0 | {Cpu(3).Replace(CostCalibration.CpuName(), "Another CPU")}",
                 MeasuredUtc = At(9),
             });
             // Another engine version's calibration of this CPU is not taken, however recent.
-            HardwareCalibration.Save(Measured with
+            CostCalibration.Save(Measured with
             {
-                Key = $"Newer GPU [2] driver 2, DirectML 1.15.4.0 | engine 0.0.1-old, {HardwareCalibration.Schema} | " +
-                      $"{HardwareCalibration.CpuName()} | 3 threads",
+                Key = $"Newer GPU [2] driver 2, DirectML 1.15.4.0 | engine 0.0.1-old, {CostCalibration.Schema} | " +
+                      $"{CostCalibration.CpuName()} | 3 threads",
                 MeasuredUtc = At(10),
             });
             // An older no-GPU calibration does not shadow the newer one of the same CPU.
-            HardwareCalibration.Save(Measured with { Key = HardwareCalibration.KeyFor(null, 3), MeasuredUtc = At(2) });
+            CostCalibration.Save(Measured with { Key = CostCalibration.KeyFor(null, 3), MeasuredUtc = At(2) });
 
-            Assert.Equal(gpu, HardwareCalibration.TryLoad(null, 3));
+            Assert.Equal(gpu, CostCalibration.TryLoad(null, 3));
             CostModel probed = HardwareInfo.Probe(null, 3, file).Cost;
             Assert.True(probed.Calibrated);
             Assert.True(probed.SsdCalibrated);
             Assert.Equal(0.56e9, probed.SsdRandomBandwidth);
-            Assert.Null(HardwareCalibration.TryLoad(null, 5)); // another thread count still needs its own run
+            Assert.Null(CostCalibration.TryLoad(null, 5)); // another thread count still needs its own run
 
-            CostModel noGpu = Measured with { Key = HardwareCalibration.KeyFor(null, 3), MeasuredUtc = At(12) };
-            HardwareCalibration.Save(noGpu);
-            Assert.Equal(noGpu, HardwareCalibration.TryLoad(null, 3)); // the most recent one wins
+            CostModel noGpu = Measured with { Key = CostCalibration.KeyFor(null, 3), MeasuredUtc = At(12) };
+            CostCalibration.Save(noGpu);
+            Assert.Equal(noGpu, CostCalibration.TryLoad(null, 3)); // the most recent one wins
         }
         finally
         {
@@ -208,9 +208,9 @@ public class CalibrationTests(ITestOutputHelper output)
         fixed (byte* pb = b)
         fixed (byte* pc = c)
         {
-            HardwareCalibration.FillRandom(pa, n, 7);
-            HardwareCalibration.FillRandom(pb, n, 7);
-            HardwareCalibration.FillRandom(pc, n, 8, 0x3FFF_3FFF_3FFF_3FFFUL);
+            CostCalibration.FillRandom(pa, n, 7);
+            CostCalibration.FillRandom(pb, n, 7);
+            CostCalibration.FillRandom(pc, n, 8, 0x3FFF_3FFF_3FFF_3FFFUL);
         }
         Assert.Equal(a, b);
         Assert.NotEqual(a, c);

@@ -105,7 +105,7 @@ internal static partial class EnvCommand
         (int Sockets, int Cores)? layout = CpuTopology.Layout();
         return new JsonObject
         {
-            ["Name"] = Regex.Replace(HardwareCalibration.CpuName(), @"\s+", " ").Trim(),
+            ["Name"] = Regex.Replace(CostCalibration.CpuName(), @"\s+", " ").Trim(),
             ["Sockets"] = layout?.Sockets,
             ["Cores"] = layout?.Cores,
             ["Threads"] = Environment.ProcessorCount,
@@ -525,11 +525,11 @@ internal static partial class EnvCommand
                     device = null;
                 }
             }
-            if (HardwareCalibration.TryLoad(device, CpuThreadPool.DefaultThreads) is not { } model)
+            if (CostCalibration.TryLoad(device, CpuThreadPool.DefaultThreads) is not { } model)
             {
                 return null;
             }
-            model = HardwareCalibration.WithSsdOf(model, Path.Combine(modelDir, "x.gguf"));
+            model = CostCalibration.WithSsdOf(model, Path.Combine(modelDir, "x.gguf"));
             return new JsonObject
             {
                 ["Key"] = model.Key,

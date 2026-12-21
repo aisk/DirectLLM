@@ -47,14 +47,14 @@ internal static class CalibrateCommand
             GpuCalibration? kernels = null;
             // One lock from the reset to the last save: another calibration's measurements beside these would skew
             // both, and its reset would delete the kernel-path file under this one.
-            using IDisposable? held = HardwareCalibration.LockAll(device, threads, key, null, request.LockWait);
+            using IDisposable? held = CostCalibration.LockAll(device, threads, key, null, request.LockWait);
             if (held is null)
             {
                 Console.Error.WriteLine("error: another process is calibrating this machine (try again when it finishes)");
                 return 1;
             }
             sw.Restart(); // the times printed are the calibration's, not the wait for another one
-            CostModel? cost = HardwareCalibration.TryLoad(device, threads); // after another calibration's save
+            CostModel? cost = CostCalibration.TryLoad(device, threads); // after another calibration's save
             if (key is not null && r.GetValue(reset) && KernelStore.Delete(key, null))
             {
                 output.WriteLine("Kernel paths: earlier results forgotten");
@@ -63,12 +63,12 @@ internal static class CalibrateCommand
             {
                 if (only is null)
                 {
-                    output.WriteLine($"Calibrating {HardwareCalibration.KeyFor(device, threads)}");
+                    output.WriteLine($"Calibrating {CostCalibration.KeyFor(device, threads)}");
                     // The kernel paths' shaders compile while the cost model times the GPU.
-                    cost = HardwareCalibration.Measure(device, threads, s => output.WriteLine("  " + s), r.GetValue(model),
+                    cost = CostCalibration.Measure(device, threads, s => output.WriteLine("  " + s), r.GetValue(model),
                         cpuQuiet: device is null ? null
                             : () => precompile = KernelCalibration.PrecompileAsync(device, key!, null, request, stamps!,
-                                first: HardwareCalibration.GemmKernelSpecs()));
+                                first: CostCalibration.GemmKernelSpecs()));
                     output.WriteLine($"Cost model: {cost} ({sw.Elapsed.TotalSeconds:F1} s)");
                 }
                 if (device is not null)

@@ -64,7 +64,7 @@ internal static class PlanCommand
         string folder = Path.GetFullPath(options.PrefixCacheDirectory);
         bool? hdd = Runtime.PrefixCache.PrefixDiskCache.IsHardDisk(folder);
         string drive = hdd switch { true => "hard disk", false => "SSD", _ => "unknown drive" };
-        double? rate = HardwareCalibration.TryLoadSsd(CostModel.VolumeOf(folder))?.Sequential;
+        double? rate = CostCalibration.TryLoadSsd(CostModel.VolumeOf(folder))?.Sequential;
         string where = $"{folder} ({drive}{(rate is { } r ? $", read {r / 1e9:F1} GB/s" : ", read speed not measured: dllm cache bench")})";
         if (options.PrefixCacheBytes == 0 || options.PrefixCacheDiskBytes == 0 || !options.Tuning.PrefixDisk)
         {

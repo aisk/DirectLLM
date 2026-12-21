@@ -30,7 +30,7 @@ internal sealed record CachePaths
     /// <summary>Compiled DXIL, keyed by source, defines and compiler (<see cref="Gpu.ShaderCompiler"/>).</summary>
     public string Shaders { get; init; }
 
-    /// <summary>The cost model, the kernel choices and the SSD rates (<see cref="HardwareCalibration"/>,
+    /// <summary>The cost model, the kernel choices and the SSD rates (<see cref="CostCalibration"/>,
     /// <see cref="Selection.KernelStore"/>).</summary>
     public string Calibration { get; init; }
 

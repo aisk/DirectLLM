@@ -258,7 +258,7 @@ A CPU without AVX2 and FMA is not detected at start: the load fails with an `Uns
 
 ### 4.2 Hardware survey and calibration
 
-The survey (`MachineSurvey.Probe`) uses what the planner uses: the first hardware adapter (opened briefly, nothing allocated), `HardwareInfo.Probe` for VRAM and RAM, the cached calibration (`HardwareCalibration.TryLoad`), the SSD rates of the download volume where measured, and the volume's free space (`DriveInfo`).
+The survey (`MachineSurvey.Probe`) uses what the planner uses: the first hardware adapter (opened briefly, nothing allocated), `HardwareInfo.Probe` for VRAM and RAM, the cached calibration (`CostCalibration.TryLoad`), the SSD rates of the download volume where measured, and the volume's free space (`DriveInfo`).
 
 **Calibration comes before the recommendation.** When no calibration matches this machine, the landing screen measures it first ("Measuring this PC before recommending a model (a few seconds)…") through the host's queue, because it needs the GPU to itself, then recommends again. When calibration has not run or failed, the recommendation still appears from the fitted default cost model, every speed is labelled "rough est.", and **Calibrate this PC** is offered on the landing screen and in Settings.
 

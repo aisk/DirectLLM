@@ -54,7 +54,7 @@ internal sealed record HardwareInfo
         return $"RAM {G(RamAvailable)} free of {G(RamTotal)}" + (RamLimit > 0 ? $"; weights limited to {G(RamLimit)}" : "");
     }
 
-    /// <summary>Inputs of the decode cost model: measured (<see cref="HardwareCalibration"/>) or the defaults.</summary>
+    /// <summary>Inputs of the decode cost model: measured (<see cref="CostCalibration"/>) or the defaults.</summary>
     public CostModel Cost { get; init; } = CostModel.Default;
 
     /// <summary>Why DirectML prefill attention cannot run on this device (null = it can). Unknown hardware (the
@@ -174,8 +174,8 @@ internal sealed record HardwareInfo
     {
         SystemMemory.Info ram = SystemMemory.Query();
         (ulong avail, ulong total) = (ram.Available, ram.Total);
-        CostModel cost = HardwareCalibration.WithSsdOf(
-            HardwareCalibration.LoadOrDefault(device, threads > 0 ? threads : Cpu.CpuThreadPool.DefaultThreads,
+        CostModel cost = CostCalibration.WithSsdOf(
+            CostCalibration.LoadOrDefault(device, threads > 0 ? threads : Cpu.CpuThreadPool.DefaultThreads,
                 calibrationDirectory), modelPath, calibrationDirectory);
         if (device is null)
         {

@@ -30,7 +30,7 @@ public static class AutoCalibration
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         // The kernel paths' shaders compile while the cost model times the GPU (when the kernel stages will run).
         Task precompile = Task.CompletedTask;
-        measure ??= (device, t, path) => HardwareCalibration.Measure(device, t, s => log("  " + s), path,
+        measure ??= (device, t, path) => CostCalibration.Measure(device, t, s => log("  " + s), path,
             cpuQuiet: device is null ? null : () => precompile = Precompile(device, options, cancellation),
             directory: options.CalibrationDirectory);
         GpuDevice? device = null;
@@ -48,21 +48,21 @@ public static class AutoCalibration
                     return false; // the load reports the GPU failure itself
                 }
             }
-            CostModel? cost = HardwareCalibration.TryLoad(device, threads, options.CalibrationDirectory);
+            CostModel? cost = CostCalibration.TryLoad(device, threads, options.CalibrationDirectory);
             bool measured = false;
             if (cost is null)
             {
                 // One process measures; another that starts meanwhile waits and takes its result.
-                using IDisposable? held = HardwareCalibration.Lock(device, threads, options.CalibrationDirectory,
+                using IDisposable? held = CostCalibration.Lock(device, threads, options.CalibrationDirectory,
                     LockWait);
-                cost = HardwareCalibration.TryLoad(device, threads, options.CalibrationDirectory);
+                cost = CostCalibration.TryLoad(device, threads, options.CalibrationDirectory);
                 if (held is null && cost is null)
                 {
                     log("Another process is calibrating this machine; planning with the default cost model");
                 }
                 else if (cost is null)
                 {
-                    log($"Calibrating {HardwareCalibration.KeyFor(device, threads)} (first use; cached, `dllm calibrate` measures again)");
+                    log($"Calibrating {CostCalibration.KeyFor(device, threads)} (first use; cached, `dllm calibrate` measures again)");
                     try
                     {
                         cost = measure(device, threads, modelPath);
@@ -102,7 +102,7 @@ public static class AutoCalibration
         return KernelsDue(KernelStore.Read(key, options.CalibrationDirectory), options, stamp)
             ? KernelCalibration.PrecompileAsync(device, key, options.CalibrationDirectory,
                 new KernelCalibration.Request { Mode = options.Tuning.Calibration }, stamp,
-                first: HardwareCalibration.GemmKernelSpecs(), cancellation: cancellation)
+                first: CostCalibration.GemmKernelSpecs(), cancellation: cancellation)
             : Task.CompletedTask;
     }
 

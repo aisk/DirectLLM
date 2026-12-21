@@ -155,7 +155,7 @@ internal sealed class DiskPrefixStore : IDisposable
             return null;
         }
         var store = new DiskPrefixStore(root, identity.Key, salt, resolved, explicitDir, options, log, warn);
-        store.ReadBytesPerSecond = HardwareCalibration.TryLoadSsd(CostModel.VolumeOf(root), options.CalibrationDirectory)?.Sequential;
+        store.ReadBytesPerSecond = CostCalibration.TryLoadSsd(CostModel.VolumeOf(root), options.CalibrationDirectory)?.Sequential;
         if (background)
         {
             Task.Run(store.Load);
@@ -1556,12 +1556,12 @@ internal sealed class DiskPrefixStore : IDisposable
     }
 
     /// <summary>The sequential read rate of the volume holding <paramref name="root"/>: the per-volume calibration when
-    /// cached, else <see cref="HardwareCalibration.MeasureSsd"/> on the largest data file of 64 MiB or more, else on a 256 MiB
+    /// cached, else <see cref="CostCalibration.MeasureSsd"/> on the largest data file of 64 MiB or more, else on a 256 MiB
     /// scratch file written there and deleted. Cached per volume.</summary>
     public static double Measure(string root, bool useCache = true, string? calibrationDirectory = null)
     {
         string volume = CostModel.VolumeOf(root);
-        if (useCache && HardwareCalibration.TryLoadSsd(volume, calibrationDirectory) is { } cached)
+        if (useCache && CostCalibration.TryLoadSsd(volume, calibrationDirectory) is { } cached)
         {
             return cached.Sequential;
         }
@@ -1576,10 +1576,10 @@ internal sealed class DiskPrefixStore : IDisposable
                 scratch = Path.Combine(root, $"measure-{Environment.ProcessId}.tmp");
                 WriteScratch(scratch, 256L << 20);
             }
-            (double seq, double rnd, bool unbuffered) = HardwareCalibration.MeasureSsd(largest ?? scratch!);
+            (double seq, double rnd, bool unbuffered) = CostCalibration.MeasureSsd(largest ?? scratch!);
             if (double.IsFinite(seq) && seq > 1e6 && unbuffered)
             {
-                HardwareCalibration.SaveSsd(new SsdCalibration(volume, CostModel.VolumeRoot(root), seq,
+                CostCalibration.SaveSsd(new SsdCalibration(volume, CostModel.VolumeRoot(root), seq,
                     double.IsFinite(rnd) ? rnd : seq, unbuffered, DateTime.UtcNow), calibrationDirectory);
             }
             return seq;

@@ -24,10 +24,10 @@ public class AutoCalibrationTests
             CostModel m = CostModel.Default with
             {
                 Calibrated = true,
-                Key = HardwareCalibration.KeyFor(device, threads),
+                Key = CostCalibration.KeyFor(device, threads),
                 MeasuredUtc = DateTime.UtcNow,
             };
-            HardwareCalibration.Save(m);
+            CostCalibration.Save(m);
             return m;
         }
         Assert.True(AutoCalibration.Ensure(options, "model.gguf", log.Add, Fake));
@@ -56,8 +56,8 @@ public class AutoCalibrationTests
             CacheDirectory = Path.Combine(root, "chosen"),
         };
         Assert.True(AutoCalibration.Ensure(options, null, _ => { }));
-        Assert.True(HardwareCalibration.LoadOrDefault(null, 2, options.CalibrationDirectory).Calibrated);
-        Assert.Null(HardwareCalibration.TryLoad(null, 2)); // not the process's folder
+        Assert.True(CostCalibration.LoadOrDefault(null, 2, options.CalibrationDirectory).Calibrated);
+        Assert.Null(CostCalibration.TryLoad(null, 2)); // not the process's folder
         Assert.False(AutoCalibration.Ensure(options, null, _ => { }));
     }
 }
