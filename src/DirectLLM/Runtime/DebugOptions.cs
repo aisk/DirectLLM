@@ -106,7 +106,7 @@ internal sealed record DebugOptions
     public int? GpuLayersPerSubmit { get; init; }
 
     /// <summary>Query-key pairs per attention submission (<see cref="Gpu.GpuKernels.AttentionWorkBudget"/>; null = from
-    /// the calibrated rates, <see cref="WorkBudgets.AttentionPairs"/>).</summary>
+    /// the calibrated rates, <see cref="SubmissionLimits.AttentionPairs"/>).</summary>
     public long? GpuAttentionBudget { get; init; }
 
     /// <summary>Compute units the GEMM tile choice assumes (null = the adapter's, from <see cref="AdapterDefaults"/>).</summary>

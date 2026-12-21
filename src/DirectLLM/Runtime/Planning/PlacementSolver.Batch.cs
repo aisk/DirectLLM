@@ -17,10 +17,10 @@ internal static partial class PlacementSolver
     /// (fewer passes over the weights) but take scratch VRAM.</summary>
     internal static int ChooseBatch(ModelInventory inv, HardwareInfo hw, PlanOptions o)
     {
-        // A batch whose heaviest layer would run longer than a submission should (WorkBudgets) is not a candidate;
+        // A batch whose heaviest layer would run longer than a submission should (SubmissionLimits) is not a candidate;
         // below the smallest candidate the batch shrinks to fit (not on a software adapter, which has no TDR).
         int cap = hw.Caps?.Software == true ? int.MaxValue
-            : WorkBudgets.MaxPrefillBatch(MaxLayerFlopsPerToken(inv), hw.Cost);
+            : SubmissionLimits.MaxPrefillBatch(MaxLayerFlopsPerToken(inv), hw.Cost);
         if (cap < BatchCandidates[^1])
         {
             int floor = (int)(System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, cap) + 1) / 2);
@@ -115,7 +115,7 @@ internal static partial class PlacementSolver
             .MinBy(x => Turn(x.Plan)).Batch;
     }
 
-    /// <summary>The smallest prefill batch the submission time cap (<see cref="WorkBudgets.MaxPrefillBatch"/>) picks.</summary>
+    /// <summary>The smallest prefill batch the submission time cap (<see cref="SubmissionLimits.MaxPrefillBatch"/>) picks.</summary>
     public const int MinTimedBatch = 16;
 
     /// <summary>Matmul FLOPs per token of the heaviest layer (its dense weights and the experts a token uses).</summary>

@@ -231,7 +231,7 @@ public class ContextSizeTests
     }
 
     /// <summary>A GPU slow enough that a 512-token layer would run past the submission budget gets a smaller batch
-    /// (WorkBudgets); the RX 6800's rates keep 512.</summary>
+    /// (SubmissionLimits); the RX 6800's rates keep 512.</summary>
     [Fact]
     public void ASlowGpuGetsABatchWhoseLayerFitsTheSubmissionBudget()
     {
@@ -253,27 +253,27 @@ public class ContextSizeTests
     }
 
     [Fact]
-    public void WorkBudgetsShrinkOnlyOnSlowerGpus()
+    public void SubmissionLimitsShrinkOnlyOnSlowerGpus()
     {
         var rx6800 = new CostModel { Calibrated = true, GpuGemmFlops = 7e12, VramBandwidth = 450e9 };
-        Assert.Equal(GpuKernels.DefaultAttentionWorkBudget, WorkBudgets.AttentionPairs(rx6800));
-        Assert.Equal(GpuKernels.DefaultAttentionWorkBudget, WorkBudgets.AttentionPairs(new CostModel()));
+        Assert.Equal(GpuKernels.DefaultAttentionWorkBudget, SubmissionLimits.AttentionPairs(rx6800));
+        Assert.Equal(GpuKernels.DefaultAttentionWorkBudget, SubmissionLimits.AttentionPairs(new CostModel()));
         Assert.Equal(GpuKernels.DefaultAttentionWorkBudget / 4,
-            WorkBudgets.AttentionPairs(rx6800 with { GpuGemmFlops = WorkBudgets.ReferenceGemmFlops / 4 }));
-        Assert.Equal(WorkBudgets.MinAttentionPairs, WorkBudgets.AttentionPairs(rx6800 with { GpuGemmFlops = 1e6 }));
+            SubmissionLimits.AttentionPairs(rx6800 with { GpuGemmFlops = SubmissionLimits.ReferenceGemmFlops / 4 }));
+        Assert.Equal(SubmissionLimits.MinAttentionPairs, SubmissionLimits.AttentionPairs(rx6800 with { GpuGemmFlops = 1e6 }));
         // Qwen3-8B's ~125 MB layers: 4 per submission on the RX 6800 (0.3 ms each), 1 at 20 GB/s (6 ms each).
-        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800));
-        Assert.Equal(2, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 60e9 }));
-        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 300e9 }));
-        Assert.Equal(1, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 20e9 }));
-        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, new CostModel { VramBandwidth = 20e9 }));
+        Assert.Equal(4, SubmissionLimits.LayersPerSubmit(4, 125e6, rx6800));
+        Assert.Equal(2, SubmissionLimits.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 60e9 }));
+        Assert.Equal(4, SubmissionLimits.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 300e9 }));
+        Assert.Equal(1, SubmissionLimits.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 20e9 }));
+        Assert.Equal(4, SubmissionLimits.LayersPerSubmit(4, 125e6, new CostModel { VramBandwidth = 20e9 }));
         // A partial offload of a large dense model on the RX 6800 (600 MB layers): still the table's 4.
-        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 600e6, rx6800 with { VramBandwidth = 405e9 }));
+        Assert.Equal(4, SubmissionLimits.LayersPerSubmit(4, 600e6, rx6800 with { VramBandwidth = 405e9 }));
         // Software adapters keep the defaults.
-        Assert.Equal(4, WorkBudgets.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 20e9 }, software: true));
+        Assert.Equal(4, SubmissionLimits.LayersPerSubmit(4, 125e6, rx6800 with { VramBandwidth = 20e9 }, software: true));
         Assert.Equal(GpuKernels.DefaultAttentionWorkBudget,
-            WorkBudgets.AttentionPairs(rx6800 with { GpuGemmFlops = 1e9 }, software: true));
-        Assert.Equal(int.MaxValue, WorkBudgets.MaxPrefillBatch(1e9, new CostModel()));
+            SubmissionLimits.AttentionPairs(rx6800 with { GpuGemmFlops = 1e9 }, software: true));
+        Assert.Equal(int.MaxValue, SubmissionLimits.MaxPrefillBatch(1e9, new CostModel()));
     }
 
     [Trait("Category", "Model")]

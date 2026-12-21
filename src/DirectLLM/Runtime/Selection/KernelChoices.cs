@@ -86,7 +86,7 @@ internal sealed record KernelChoices
     /// <summary>The kernel paths a load on <paramref name="device"/> runs: <see cref="Paths"/>, the DirectML GEMM paths
     /// only where the device has DirectML, and the load-wide settings: the debug keys <c>dml-gemm-outputs</c>,
     /// <c>attn-tile</c>, <c>kv-sim</c>, <c>gpu-compute-units</c> (else the adapter's) and <c>gpu-attention-budget</c>
-    /// (else <see cref="WorkBudgets.AttentionPairs"/> of <paramref name="cost"/>).</summary>
+    /// (else <see cref="SubmissionLimits.AttentionPairs"/> of <paramref name="cost"/>).</summary>
     public KernelPaths ToPaths(GpuDevice device, DebugOptions debug, CostModel cost) => Paths with
     {
         DenseGemm = device.HasDml ? Paths.DenseGemm : DmlGemmPath.Own,
@@ -94,7 +94,7 @@ internal sealed record KernelChoices
         DmlGemmOutputs = debug.DmlGemmOutputs,
         TiledAttention = debug.TiledAttention,
         ComputeUnits = debug.GpuComputeUnits ?? device.Defaults.ComputeUnits,
-        AttentionWorkBudget = debug.GpuAttentionBudget ?? WorkBudgets.AttentionPairs(cost, device.Caps.Software),
+        AttentionWorkBudget = debug.GpuAttentionBudget ?? SubmissionLimits.AttentionPairs(cost, device.Caps.Software),
         KvSimulation = debug.KvSimulation,
     };
 

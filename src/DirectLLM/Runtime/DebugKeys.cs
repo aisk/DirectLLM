@@ -74,9 +74,9 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { GpuFrames = Auto(v) ? null : Int(v, 2) } },
         new("gpu-frame-spin-us", "auto / N", "auto", $"microseconds to spin on a frame fence before blocking; auto: {PerAdapter(AdapterDefaults.Fallback.FrameSpinMicroseconds)}")
             { Apply = (t, v) => t with { GpuFrameSpinMicroseconds = Auto(v) ? null : Int(v, 0) } },
-        new("gpu-layers-per-submit", "auto / N", "auto", $"layers recorded per GPU submission for batches under 16 tokens; auto: {PerAdapter(AdapterDefaults.Fallback.LayersPerSubmit)}, on GPUs calibrated under {WorkBudgets.ReferenceVramBandwidth / 1e9:0} GB/s fewer, so one submission reads for at most {WorkBudgets.DecodeSubmissionSeconds * 1e3:0} ms")
+        new("gpu-layers-per-submit", "auto / N", "auto", $"layers recorded per GPU submission for batches under 16 tokens; auto: {PerAdapter(AdapterDefaults.Fallback.LayersPerSubmit)}, on GPUs calibrated under {SubmissionLimits.ReferenceVramBandwidth / 1e9:0} GB/s fewer, so one submission reads for at most {SubmissionLimits.DecodeSeconds * 1e3:0} ms")
             { Apply = (t, v) => t with { GpuLayersPerSubmit = Auto(v) ? null : Int(v, 1) } },
-        new("gpu-attention-budget", "auto / N", "auto", $"query-key pairs (summed over heads) per attention submission of a prefill batch; auto: {Gpu.GpuKernels.DefaultAttentionWorkBudget} (about 20 ms on the RX 6800), scaled down by the calibrated GEMM rate on GPUs slower than {WorkBudgets.ReferenceGemmFlops / 1e12:0} TFLOP/s")
+        new("gpu-attention-budget", "auto / N", "auto", $"query-key pairs (summed over heads) per attention submission of a prefill batch; auto: {Gpu.GpuKernels.DefaultAttentionWorkBudget} (about 20 ms on the RX 6800), scaled down by the calibrated GEMM rate on GPUs slower than {SubmissionLimits.ReferenceGemmFlops / 1e12:0} TFLOP/s")
             { Apply = (t, v) => t with { GpuAttentionBudget = Auto(v) ? null : Int(v, 1024) } },
         new("gpu-compute-units", "auto / N", "auto", $"compute units (AMD CUs, NVIDIA SMs, Intel Xe cores) the GEMM tile choice assumes; auto: {PerAdapter(AdapterDefaults.Fallback.ComputeUnits)}")
             { Apply = (t, v) => t with { GpuComputeUnits = Auto(v) ? null : Int(v, 1) } },
