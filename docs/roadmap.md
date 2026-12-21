@@ -23,7 +23,6 @@ when an item is done, remove it here and describe the result in that document. K
 
 - **`CpuProfiler.Enabled`** is still a process-wide static.
 - **Expert hit curves** are fitted to one model per family, on one text and one machine: refit on a second text, card and model ([`decisions.md`](decisions.md#expert-hit-rate-per-family-misses-clustered-by-layer)).
-- **A full-prompt prefill estimate** in `dllm plan` (the GEMM rate plus the attention term of the chosen kernel).
 
 ## Performance
 

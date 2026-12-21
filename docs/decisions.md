@@ -543,6 +543,31 @@ Size: 8192 matched 4096 on Qwen4-35B-A3B (1148 and 1100 tok/s) and Qwen3.5-35B-A
 
 **What would change it.** Route-ahead (overlapping a sub-batch's resolve and uploads with the GPU's work on the next) should raise the gain on Qwen4-35B-A3B further; a decode measurement that shows the 1-3% of slots costing more than the estimate; a card where the planner already takes 4096-token batches (then super-batches add nothing and auto leaves them off).
 
+## Prefill estimate
+**Decision (2026-12-21).** The plan's prefill estimate models what runs: the attention kernel the runtime picks for each batch (tiled, grouped, per-head, DirectML, Qwen4's sparse layers), expert uploads once per layer and upload group (a batch, or a super-batch of 4096), the batch the plan chose, a fixed route readback per MoE layer and batch, the MTP head over every key, and an empty cache for the first request after a load. It is built from the finished plan (`PlacementSolver.PrefillOf`), its constants live in `PrefillConstants.Fitted`, and `dllm plan` prints it from position 0 at 512, 4K, 16K, 64K and the context, with the term that bounds each ([design](design.md#planner-and-calibration)).
+
+**Why.** The earlier estimate (GEMM at twice the calibrated rate, every attention at 0.35 of it, one upload per batch) was fitted before tiled attention, super-batches and upload-bound batches: it put Qwen3.5-35B-A3B and Qwen4-35B-A3B at 300-400 tok/s where they now prefill at 1000-1150, so every cache-mode MoE plan's agent fit said `Slow`, and the batch rule weighed batches by uploads the runtime no longer makes.
+
+**Fit** (`PrefillEstimateFitTests`: 84 segments from the measurements of the last decisions, each estimated by planning the run's model at its context, batch, super-batch, attention mode and measured slots on a 15.2 GiB RX 6800 with the measured rates; it fails when a segment leaves its tolerance). Tolerance 15% for the clean-card runs, 25% for runs on the shared card (another program held 4.4 GiB and the memory governor moved expert pages) and 20% for Qwen4-35B-A3B at 512 without super-batches, whose 2K-4K and 4K-16K segments measured faster than its 16K-64K one.
+
+| Runs | Segments | Error |
+|---|---|---|
+| Qwen3-8B, tiled and grouped attention (design.md), 0-32K | 6 | -5% to +5% |
+| Qwen3-8B, master baseline 0-32K and the batch sweep 128-4096, 0-16K | 16 | -4% to +9% |
+| Qwen3-30B-A3B, super-batches off / 4096 / batch 512 (clean card), 0-16K | 6 | +5% to +8% |
+| Qwen3.5-35B-A3B, same | 6 | -4% to -1% |
+| Qwen4-35B-A3B, super-batches off / 4096 / 8192 / batch 512 (clean card), 0-64K | 17 | -17% to +8% (-7% to +8% without the batch of 512 batch-major) |
+| The three MoE models after the batch rule (shared card), 8K-64K | 7 | 0% to +12% |
+| The batch sweep 128-4096 of the three MoE models (shared card), 4K-16K | 18 | -15% to +13% |
+| The bench prompt at 512 (486-497 tokens, fresh process) | 4 | -7% to +13% |
+| Qwen4-35B-A3B, one 127K segment at 512 / 2048, with and without the MTP head (shared card) | 4 | -16% to +19% |
+
+The fitted values: dense GEMMs at 2.0 times the calibrated rate times rows / (rows + 7); routed experts at 3.4 times it times rows / (rows + 17), rows the picks per expert; 1 ms per MoE layer and batch for the route readback; uploads of the experts an even spread of 0.33 of a group's picks would touch, times 0.57 of the share the cache does not hold; attention shares from the kernel measurements (tiled 0.7 at head dim 64-128, 0.6 at 256; grouped 0.35, 0.49 for groups of 8; per-head 0.08; DirectML 0.22; sparse 0.25); 120 FLOPs per Gated DeltaNet state float and token. The expert rate and the route readback were fitted to the clean-card runs at 512 against the planner's batches under super-batches (Qwen3.5-35B-A3B 1025 against 1178, Qwen3-30B-A3B 568 against 623, Qwen4-35B-A3B 1111 against 1146): without them the estimate gave larger batches half their measured advantage. Weak spots: Qwen3-30B-A3B at 128-256 (-11% to -15%), Qwen3.5-35B-A3B and Qwen4-35B-A3B at 512 on the shared card (+11%, +13%), Qwen4-35B-A3B at 127K with a batch of 2048 (+19%) and with the MTP head on the CPU (-15%).
+
+**Plan changes** (`GoldenPlanTests`): every plan gains the `Prefill estimate` line, so every fingerprint changed. No GPU layers, head placement, expert mode, context or batch changed. The agent fit of every cache-mode MoE plan with all layers on the GPU (Qwen3-30B-A3B, Qwen3.5-35B-A3B, Qwen4-35B-A3B and the synthetic MoE models on 4-14 GB, including the SATA, RAM-limit and DirectML variants) went from `Slow` to `Ok`: their estimated cold 20K request is now near what ctxbench measures (about 1000-1130 tok/s for Qwen3.5-35B-A3B and Qwen4-35B-A3B on 14-16 GB, about 700 for Qwen3-30B-A3B), above the 200 tok/s warning (after the 0.8 safety factor). The prefill figures in the `Unfit` and `Short` notes moved by 2-10% for dense partial offloads (Qwen3-8B on 2 GB 248 → 256) and from 129 to 499 tok/s for the synthetic 30B MoE on 8 GB with 8 GB of RAM, now that its uploads come once per super-batch. The batch rule, which now weighs batches by this estimate, chose the same batches on every golden machine: a version without the expert rate and the route readback had moved Qwen3.5-35B-A3B on 14 GB from 2048 to 1024 and five small-card MoE plans to half their batch, against the measured advantage of the larger batch.
+
+**What would change it.** ctxbench on a clean card with today's defaults at 8K and 32K for the MoE models (the clean runs above stop at 16K, except Qwen4-35B-A3B's 64K), and a 1024 against 2048 A/B of Qwen3.5-35B-A3B under super-batches; a refit on another GPU (the attention shares and the expert rate are RX 6800 measurements; the GEMM rate follows the calibration).
+
 ## Frames in flight: 8
 **Decision (2026-12-21).** The adapter default of `gpu-frames` stays 8 command allocators in flight.
 
