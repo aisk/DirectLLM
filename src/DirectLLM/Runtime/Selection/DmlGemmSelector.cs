@@ -114,7 +114,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
     /// were both timed, their seconds and the speed-up the metacommands give (dml-nometa's time over dml's; about 1
     /// when the driver has no metacommand for the graph).</summary>
     public static IEnumerable<(string Selector, double WithMetaCommands, double WithoutMetaCommands, double Speedup)>
-        MetaCommandAB(GpuCalibration file)
+        MetaCommandAB(KernelFile file)
     {
         foreach (DmlGemmSelector s in All)
         {

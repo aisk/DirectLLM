@@ -14,7 +14,7 @@ public class KernelSelectionTests : KernelSelectionHarness
     public void ATimedCandidateReplacesThePriorOnlyWhenFasterByTheMargin()
     {
         var s = new Fake("s", ["a", "b", "c"]) { TimeFn = c => c switch { "a" => 2e-3, "b" => 1e-3, _ => 0.97e-3 } };
-        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        KernelFile f = Run(new KernelCalibration.Request(), s);
         Assert.Equal("b", f.Selector("s")!.Chosen); // c is 3% faster: under the 5% margin
         Assert.Equal(SelectorState.Measured, f.Selector("s")!.State);
         Assert.Equal(CandidateStatus.Chosen, f.Selector("s")!.Candidate("b")!.Status);
@@ -39,7 +39,7 @@ public class KernelSelectionTests : KernelSelectionHarness
             CheckFn = c => c == "c" ? CheckResult.Within(0.3, 1e-5, "x") : new CheckResult(true, 0, null),
             TimeFn = c => c == "c" ? 1e-6 : 1e-3,
         };
-        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        KernelFile f = Run(new KernelCalibration.Request(), s);
         Assert.Equal(CandidateStatus.Rejected, f.Selector("s")!.Candidate("c")!.Status);
         Assert.Contains("wrong result", f.Selector("s")!.Candidate("c")!.Reason);
         Assert.DoesNotContain("c", s.Timed);
@@ -72,7 +72,7 @@ public class KernelSelectionTests : KernelSelectionHarness
         {
             TimeFn = c => c == "c" ? throw new TimeoutException("GPU busy") : c == "b" && busy ? throw new TimeoutException("GPU busy") : 1e-3,
         };
-        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        KernelFile f = Run(new KernelCalibration.Request(), s);
         Assert.Equal(CandidateStatus.Checked, f.Selector("s")!.Candidate("c")!.Status);
         Assert.Equal(SelectorState.Checked, f.Selector("s")!.State); // the prior could not be timed: measured again later
         Assert.True(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [s]));
@@ -92,7 +92,7 @@ public class KernelSelectionTests : KernelSelectionHarness
         {
             TimeFn = c => c == "c" ? 3e-3 : 1e-3, SkipBelow = 0.5, VersionText = version,
         };
-        GpuCalibration f = Run(new KernelCalibration.Request(), Make("1"));
+        KernelFile f = Run(new KernelCalibration.Request(), Make("1"));
         Assert.Equal(CandidateStatus.Measured, f.Selector("s")!.Candidate("c")!.Status);
 
         Fake again = Make("1");
@@ -118,7 +118,7 @@ public class KernelSelectionTests : KernelSelectionHarness
         {
             TimeFn = c => c switch { "b" => ++priorRuns == 1 ? 1.2e-3 : 0.98e-3, "c" => 1e-3, _ => 2e-3 },
         };
-        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        KernelFile f = Run(new KernelCalibration.Request(), s);
         Assert.Equal(2, priorRuns);
         Assert.Equal("b", f.Selector("s")!.Chosen); // c beat the first run by 20% but not the second
         Assert.Equal(0.98e-3, f.Selector("s")!.Candidate("b")!.Seconds!.Value, 9);
@@ -128,7 +128,7 @@ public class KernelSelectionTests : KernelSelectionHarness
     public void AFailingSafeCandidateMakesTheGpuUnusableUntilItsKernelsChange()
     {
         var s = new Fake("s", ["a", "b"]) { CheckFn = c => c == "a" ? CheckResult.Within(double.NaN, 1e-5, "x") : new(true, 0, null) };
-        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        KernelFile f = Run(new KernelCalibration.Request(), s);
         Assert.Contains("wrong results", f.Unusable);
         Assert.Empty(s.Timed);
         Assert.NotNull(Resolve(new TuningOptions(), null, s).Unusable);
@@ -148,7 +148,7 @@ public class KernelSelectionTests : KernelSelectionHarness
     public void ASafeCandidateThatThrowsIsRetriedAndNeverCalledWrong()
     {
         var s = new Fake("s", ["a", "b"]) { CheckFn = c => c == "a" ? throw new OutOfMemoryException("no VRAM") : new(true, 0, null) };
-        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        KernelFile f = Run(new KernelCalibration.Request(), s);
         Assert.Null(f.Unusable);
         Assert.Equal(SelectorState.Pending, f.Selector("s")!.State);
         for (int i = 1; i < KernelCalibration.MaxFailures; i++)
@@ -163,7 +163,7 @@ public class KernelSelectionTests : KernelSelectionHarness
     public void ASelectorOverTheBudgetStaysPendingAndTheNextLoadContinues()
     {
         var s = new Fake("s", ["a", "b", "c"]) { TimeFn = c => c == "c" ? 0.5e-3 : 1e-3 };
-        GpuCalibration f = Run(new KernelCalibration.Request { BudgetSeconds = 0 }, s);
+        KernelFile f = Run(new KernelCalibration.Request { BudgetSeconds = 0 }, s);
         Assert.Equal(SelectorState.Checked, f.Selector("s")!.State); // stage 1 ran: the prior is checked
         Assert.Equal(["a", "b"], s.Checked);
         Assert.Empty(s.Timed);
@@ -315,7 +315,7 @@ public class KernelSelectionTests : KernelSelectionHarness
     public void TheTableListsEveryCandidate()
     {
         var s = new Fake("s", ["a", "b", "c"]) { GateFn = c => c == "c" ? "no lanes" : null };
-        GpuCalibration f = Run(new KernelCalibration.Request(), s);
+        KernelFile f = Run(new KernelCalibration.Request(), s);
         string[] lines = KernelCalibration.Table(f, [s]).ToArray();
         Assert.StartsWith("s: b (measured", lines[0]);
         Assert.Contains(lines, l => l.Contains("gated") && l.Contains("no lanes"));

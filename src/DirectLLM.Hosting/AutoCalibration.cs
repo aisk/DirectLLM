@@ -89,7 +89,7 @@ public static class AutoCalibration
 
     /// <summary>Whether the load with <paramref name="options"/> runs kernel-path stages for <paramref name="cached"/>
     /// (<see cref="EnsureKernels"/>).</summary>
-    private static bool KernelsDue(GpuCalibration? cached, EngineOptions options, Func<IKernelSelector, string> stamp) =>
+    private static bool KernelsDue(KernelFile? cached, EngineOptions options, Func<IKernelSelector, string> stamp) =>
         KernelCalibration.NeedsWork(cached, options.Tuning.Calibration, stamp) &&
         !(options.Tuning.CalibrationBudget <= 0 && cached is not null &&
           !KernelCalibration.NeedsWork(cached, CalibrationMode.Quick, stamp));
@@ -116,7 +116,7 @@ public static class AutoCalibration
         string key = KernelStore.KeyFor(device);
         Func<IKernelSelector, string> stamp = KernelSelectors.StampsOf(device);
         CalibrationMode mode = options.Tuning.Calibration;
-        GpuCalibration? cached = KernelStore.Read(key, directory);
+        KernelFile? cached = KernelStore.Read(key, directory);
         if (!KernelsDue(cached, options, stamp))
         {
             return false;

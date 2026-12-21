@@ -44,7 +44,7 @@ internal static class CalibrateCommand
             };
             Func<IKernelSelector, string>? stamps = device is null ? null : KernelSelectors.StampsOf(device);
             Task precompile = Task.CompletedTask;
-            GpuCalibration? kernels = null;
+            KernelFile? kernels = null;
             // One lock from the reset to the last save: another calibration's measurements beside these would skew
             // both, and its reset would delete the kernel-path file under this one.
             using IDisposable? held = CostCalibration.LockAll(device, threads, key, null, request.LockWait);

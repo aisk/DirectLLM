@@ -590,7 +590,7 @@ internal static partial class EnvCommand
     /// kernel calibration (every candidate's status and time), for the tune-for-my-hardware report.</summary>
     private static JsonObject KernelPaths(GpuDevice device)
     {
-        GpuCalibration? cached = Runtime.Selection.KernelStore.Read(Runtime.Selection.KernelStore.KeyFor(device), null);
+        KernelFile? cached = Runtime.Selection.KernelStore.Read(Runtime.Selection.KernelStore.KeyFor(device), null);
         var tuning = new JsonObject();
         try
         {

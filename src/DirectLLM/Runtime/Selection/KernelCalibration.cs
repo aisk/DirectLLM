@@ -33,7 +33,7 @@ internal enum CalibrationMode
 /// </list>
 /// A run holds the file's cross-process lock (<see cref="KernelStore.Lock"/>); another process that wants it skips
 /// calibrating and loads with the cached or prior choices. Before each candidate's check or measurement the file
-/// records it in <see cref="GpuCalibration.Trying"/> with this process's id (the crash guard): a process that dies
+/// records it in <see cref="KernelFile.Trying"/> with this process's id (the crash guard): a process that dies
 /// there counts a crash of the candidate at the next start, and <see cref="MaxCrashes"/> in a row blacklist it. A
 /// normal end (Ctrl+C, process exit, cancellation) clears the marker. A candidate that throws is retried at later
 /// loads, up to <see cref="MaxFailures"/> times; one during which the device is removed is blacklisted at once and
@@ -95,7 +95,7 @@ internal static class KernelCalibration
     /// <summary>Whether a run with <paramref name="mode"/> has something to do for <paramref name="cached"/>: a
     /// missing file, a selector missing or of another source stamp, a crash-guard marker, or (unless quick) a
     /// selector not timed yet.</summary>
-    public static bool NeedsWork(GpuCalibration? cached, CalibrationMode mode, Func<IKernelSelector, string> stamp,
+    public static bool NeedsWork(KernelFile? cached, CalibrationMode mode, Func<IKernelSelector, string> stamp,
         IReadOnlyList<IKernelSelector>? selectors = null)
     {
         if (mode == CalibrationMode.Off)
@@ -131,7 +131,7 @@ internal static class KernelCalibration
     /// device's (also for tests without a device). Throws <see cref="BusyException"/> when another process is
     /// calibrating the adapter, <see cref="OperationCanceledException"/> when the context's token is cancelled (the
     /// results so far are kept).</summary>
-    public static GpuCalibration Run(CalibrationContext context, DeviceCaps caps, string key, Request request,
+    public static KernelFile Run(CalibrationContext context, DeviceCaps caps, string key, Request request,
         string? directory, Action<string> log, Func<IKernelSelector, string> stamp,
         IReadOnlyList<IKernelSelector>? selectors = null)
     {
@@ -143,7 +143,7 @@ internal static class KernelCalibration
         }
         using IDisposable held = KernelStore.Lock(key, directory, request.LockWait)
             ?? throw new BusyException("another process is calibrating this adapter");
-        GpuCalibration file = KernelStore.Load(key, directory, log) ?? new GpuCalibration { Key = key };
+        KernelFile file = KernelStore.Load(key, directory, log) ?? new KernelFile { Key = key };
         // The driver's metacommands go in the report (dllm calibrate, dllm dev env): listed here, not at every device
         // creation.
         file.Caps = context.DeviceOrNull is { } dev && caps.MetaCommands is null
@@ -249,7 +249,7 @@ internal static class KernelCalibration
     /// (not gated, rejected or blacklisted in <paramref name="file"/>) of the selectors with work left, those whose
     /// record in <paramref name="file"/> is missing, of another stamp or not measured yet.</summary>
     internal static IEnumerable<KernelSpec> KernelsToCompile(DeviceCaps caps, IEnumerable<IKernelSelector> selectors,
-        GpuCalibration? file, Func<IKernelSelector, string> stamp) =>
+        KernelFile? file, Func<IKernelSelector, string> stamp) =>
         selectors
             .Where(s => file?.Selector(s.Id) is not { State: SelectorState.Measured } rec || rec.Stamp != stamp(s))
             .SelectMany(s => s.Candidates
@@ -267,7 +267,7 @@ internal static class KernelCalibration
         IEnumerable<KernelSpec>? first = null, CancellationToken cancellation = default)
     {
         selectors ??= KernelSelectors.All;
-        GpuCalibration? file = request.Fresh ? null : KernelStore.Read(key, directory);
+        KernelFile? file = request.Fresh ? null : KernelStore.Read(key, directory);
         if (request.Mode == CalibrationMode.Off || file?.Unusable is not null && !request.Fresh)
         {
             return Task.CompletedTask;
@@ -319,7 +319,7 @@ internal static class KernelCalibration
 
     /// <summary>The candidate table of <c>dllm calibrate</c>: per selector its state and choice, then one row per
     /// candidate (status, time, speed relative to the prior, check error, reason).</summary>
-    public static IEnumerable<string> Table(GpuCalibration file, IReadOnlyList<IKernelSelector>? selectors = null)
+    public static IEnumerable<string> Table(KernelFile file, IReadOnlyList<IKernelSelector>? selectors = null)
     {
         if (file.Unusable is { } why)
         {
@@ -359,7 +359,7 @@ internal static class KernelCalibration
         }
     }
 
-    private sealed class Runner(CalibrationContext context, DeviceCaps caps, GpuCalibration file, string? directory,
+    private sealed class Runner(CalibrationContext context, DeviceCaps caps, KernelFile file, string? directory,
         Action<string> log)
     {
         /// <summary>A selector was (re)initialized, so an earlier unusable verdict no longer stands.</summary>

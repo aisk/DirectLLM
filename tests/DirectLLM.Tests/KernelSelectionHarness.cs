@@ -85,7 +85,7 @@ public abstract class KernelSelectionHarness : IDisposable
 
     private protected static string StampOf(IKernelSelector s) => KernelSelectors.Stamp(s);
 
-    private protected GpuCalibration Run(KernelCalibration.Request request, params IKernelSelector[] selectors) =>
+    private protected KernelFile Run(KernelCalibration.Request request, params IKernelSelector[] selectors) =>
         KernelCalibration.Run(new CalibrationContext(null), Rx6800, Key, request, _dir, _ => { }, StampOf, selectors);
 
     private protected KernelTuning Resolve(TuningOptions tuning, IReadOnlyList<AdapterRow>? rows = null, params IKernelSelector[] selectors) =>

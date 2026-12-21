@@ -21,7 +21,7 @@ public class KernelStoreTests : KernelSelectionHarness
 
     private void Crash(string selector, string candidate)
     {
-        GpuCalibration f = KernelStore.Read(Key, _dir)!;
+        KernelFile f = KernelStore.Read(Key, _dir)!;
         f.Trying = DeadMarker(selector, candidate);
         KernelStore.Save(f, _dir);
     }
@@ -49,7 +49,7 @@ public class KernelStoreTests : KernelSelectionHarness
         // One crash (a kill, a closed app) is retried; the second in a row blacklists, whatever the stamp.
         var log = new List<string>();
         Crash("s", "c");
-        GpuCalibration? loaded = KernelStore.Load(Key, _dir, log.Add);
+        KernelFile? loaded = KernelStore.Load(Key, _dir, log.Add);
         Assert.Equal((CandidateStatus.Measured, 1), (loaded!.Selector("s")!.Candidate("c")!.Status, loaded.Selector("s")!.Candidate("c")!.Crashes));
         Assert.Null(loaded.Trying);
         Assert.Contains(log, l => l.Contains("trying it again"));
@@ -58,7 +58,7 @@ public class KernelStoreTests : KernelSelectionHarness
         Assert.Equal(CandidateStatus.Blacklisted, loaded!.Selector("s")!.Candidate("c")!.Status);
         Assert.Contains(log, l => l.Contains("blacklisted"));
         var changed = new Fake("s", ["a", "b", "c"]) { VersionText = "3", TimeFn = c => c == "c" ? 1e-6 : 1e-3 };
-        GpuCalibration again = Run(new KernelCalibration.Request(), changed);
+        KernelFile again = Run(new KernelCalibration.Request(), changed);
         Assert.Equal(CandidateStatus.Blacklisted, again.Selector("s")!.Candidate("c")!.Status);
         Assert.DoesNotContain("c", changed.Checked);
         Assert.Equal("b", again.Selector("s")!.Chosen);
@@ -75,10 +75,10 @@ public class KernelStoreTests : KernelSelectionHarness
     {
         var s = new Fake("s", ["a", "b"]);
         Run(new KernelCalibration.Request(), s);
-        GpuCalibration f = KernelStore.Read(Key, _dir)!;
+        KernelFile f = KernelStore.Read(Key, _dir)!;
         f.Trying = TryingMarker.ForThisProcess("s", "b"); // another process calibrating right now
         KernelStore.Save(f, _dir);
-        GpuCalibration loaded = KernelStore.Load(Key, _dir)!;
+        KernelFile loaded = KernelStore.Load(Key, _dir)!;
         Assert.NotNull(loaded.Trying);
         Assert.Equal(0, loaded.Selector("s")!.Candidate("b")!.Crashes);
     }
@@ -96,7 +96,7 @@ public class KernelStoreTests : KernelSelectionHarness
             KernelStore.Load(Key, _dir);
         }
         var next = new Fake("s", ["a", "b"]) { VersionText = "3" };
-        GpuCalibration f = Run(new KernelCalibration.Request(), next);
+        KernelFile f = Run(new KernelCalibration.Request(), next);
         Assert.Contains("does not run", f.Unusable);
         Assert.DoesNotContain("wrong", f.Unusable);
     }
@@ -178,7 +178,7 @@ public class KernelStoreTests : KernelSelectionHarness
         string path = KernelStore.PathFor(Key, _dir);
         string json = File.ReadAllText(path);
         File.WriteAllText(path, json.Replace("\"Candidates\": [", "\"Candidates\": null, \"X\": ["));
-        GpuCalibration? f = KernelStore.Read(Key, _dir);
+        KernelFile? f = KernelStore.Read(Key, _dir);
         Assert.NotNull(f);
         Assert.Empty(f!.Selector("s")!.Candidates);
         File.WriteAllText(path, "{\"Schema\": 5}");

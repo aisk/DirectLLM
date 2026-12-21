@@ -53,7 +53,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
         try
         {
             string key = KernelStore.KeyFor(device);
-            GpuCalibration f = KernelCalibration.Run(new CalibrationContext(device), device.Caps, key,
+            KernelFile f = KernelCalibration.Run(new CalibrationContext(device), device.Caps, key,
                 new KernelCalibration.Request { Mode = CalibrationMode.Full }, dir, output.WriteLine,
                 KernelSelectors.StampsOf(device));
             foreach (string line in KernelCalibration.Table(f))

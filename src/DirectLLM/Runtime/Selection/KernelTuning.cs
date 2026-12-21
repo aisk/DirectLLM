@@ -119,7 +119,7 @@ internal sealed record KernelTuning
     /// kept crashing (blacklisted, any stamp) is skipped at every step
     /// but the first; forcing one the device cannot run throws <see cref="ArgumentException"/> naming the feature.</summary>
     public static KernelTuning Resolve(DeviceCaps caps, string adapterName, string adapterId, TuningOptions tuning,
-        GpuCalibration? cache, Func<IKernelSelector, string> stamp, IReadOnlyList<IKernelSelector>? selectors = null,
+        KernelFile? cache, Func<IKernelSelector, string> stamp, IReadOnlyList<IKernelSelector>? selectors = null,
         IReadOnlyList<AdapterRow>? rows = null)
     {
         var choices = new List<KernelChoice>();
@@ -140,7 +140,7 @@ internal sealed record KernelTuning
     }
 
     private static KernelChoice ResolveOne(IKernelSelector s, DeviceCaps caps, string adapterName, string adapterId,
-        TuningOptions tuning, GpuCalibration? cache, string stamp, IReadOnlyList<AdapterRow>? rows)
+        TuningOptions tuning, KernelFile? cache, string stamp, IReadOnlyList<AdapterRow>? rows)
     {
         if (tuning.Kernels.LastOrDefault(k => k.Selector == s.Id) is { } forced)
         {

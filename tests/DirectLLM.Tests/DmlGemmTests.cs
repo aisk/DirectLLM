@@ -201,7 +201,7 @@ public class DmlGemmTests
         var options = new ModelBuilder.Options();
         int attention = options.AttentionOptions(config, config.LayerCount, null).DescriptorCapacity;
         Assert.Equal(attention, options.DeviceOptions(config).DmlDescriptorCapacity);
-        var calibration = new GpuCalibration();
+        var calibration = new KernelFile();
         calibration.Selectors[DmlGemmSelector.DenseId] = new SelectorRecord
         {
             Stamp = "stamp", State = SelectorState.Measured, Chosen = DmlGemmSelector.DmlNoMeta,
@@ -285,7 +285,7 @@ public class DmlGemmTests
             var rec = new SelectorRecord { Stamp = "s", State = SelectorState.Measured, Chosen = "dml", Prior = "own" };
             rec.Get("own").Status = CandidateStatus.Measured;
             rec.Get("dml").Status = CandidateStatus.Chosen;
-            var file = new GpuCalibration { Key = key };
+            var file = new KernelFile { Key = key };
             file.Selectors[DmlGemmSelector.Q4Id] = rec;
             KernelStore.Save(file, dir);
             KernelStore.RecordLoadFailure(key, dir, DmlGemmSelector.Q4Id, "dml", "E_FAIL");

@@ -65,7 +65,7 @@ public class KernelPrecompileTests : KernelSelectionHarness
         // Nothing measured yet: every runnable candidate (c is gated).
         Assert.Equal([Spec("s1", "a"), Spec("s1", "b"), Spec("s2", "a"), Spec("s2", "b")],
             KernelCalibration.KernelsToCompile(Rx6800, [s1, s2], null, StampOf));
-        GpuCalibration f = Run(new KernelCalibration.Request(), s1, s2);
+        KernelFile f = Run(new KernelCalibration.Request(), s1, s2);
         Assert.Empty(KernelCalibration.KernelsToCompile(Rx6800, [s1, s2], f, StampOf));
         // A changed selector compiles again, without its rejected candidates; a pending one too.
         Fake s1Changed = Make("s1", "2");
