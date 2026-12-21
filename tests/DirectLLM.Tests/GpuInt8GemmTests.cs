@@ -38,23 +38,8 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
         return x;
     }
 
-    private static float[] Reference(float[] wf, float[] x, int m, int nIn, int nOut)
-    {
-        var y = new float[m * nOut];
-        for (int t = 0; t < m; t++)
-        {
-            for (int r = 0; r < nOut; r++)
-            {
-                double s = 0;
-                for (int i = 0; i < nIn; i++)
-                {
-                    s += (double)wf[(long)r * nIn + i] * x[t * nIn + i];
-                }
-                y[t * nOut + r] = (float)s;
-            }
-        }
-        return y;
-    }
+    private static float[] Reference(float[] wf, float[] x, int m, int nIn, int nOut) =>
+        Array.ConvertAll(Fp64Reference.MatMul(x, wf, m, nIn, nOut), s => (float)s);
 
     private GpuDevice Require()
     {

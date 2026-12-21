@@ -549,7 +549,7 @@ public abstract unsafe class Qwen4GpuKernelChecks(DeviceFixture fixture, ITestOu
                 Assert.Equal(pos == 2050 ? 2051 : 2048, gotCnt[t]);
             }
             sparse += cells.Count < pos + 1 ? 1 : 0;
-            R.Attention(q.AsSpan(t * qDim, qDim), k, v, cells, nHead, nKv, hd).CopyTo(want, t * qDim);
+            Fp64Reference.Attention(q.AsSpan(t * qDim, qDim), k, v, cells, nHead, nKv, hd).CopyTo(want, t * qDim);
         }
         output.WriteLine($"{n} tokens from {pos0}: {sparse} sparse, {kernels.LastAttentionPasses} passes");
         Check("sparse attention", got, want, 2e-5);

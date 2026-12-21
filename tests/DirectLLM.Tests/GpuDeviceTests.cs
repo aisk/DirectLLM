@@ -60,41 +60,7 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
         float[] gotWhole = gpu.Readback<float>(whole, n * qDim);
         float[] gotSplit = gpu.Readback<float>(split, n * qDim);
 
-        var expected = new float[n * qDim];
-        float scale = 1f / MathF.Sqrt(hd);
-        Parallel.For(0, n * nHead, th =>
-        {
-            int t = th / nHead, h = th % nHead;
-            int len = pos0 + t + 1;
-            int kvh = h / (nHead / nKv);
-            var s = new double[len];
-            double max = double.NegativeInfinity;
-            for (int j = 0; j < len; j++)
-            {
-                double dot = 0;
-                for (int d = 0; d < hd; d++)
-                {
-                    dot += q[t * qDim + h * hd + d] * Fp16.ToFloat(kCache[j * kvDim + kvh * hd + d]);
-                }
-                s[j] = dot * scale;
-                max = Math.Max(max, s[j]);
-            }
-            double sum = 0;
-            var o = new double[hd];
-            for (int j = 0; j < len; j++)
-            {
-                double p = Math.Exp(s[j] - max);
-                sum += p;
-                for (int d = 0; d < hd; d++)
-                {
-                    o[d] += p * Fp16.ToFloat(vCache[j * kvDim + kvh * hd + d]);
-                }
-            }
-            for (int d = 0; d < hd; d++)
-            {
-                expected[t * qDim + h * hd + d] = (float)(o[d] / sum);
-            }
-        });
+        float[] expected = Fp64Reference.CausalAttention(q, kCache, vCache, n, pos0, nHead, nKv, hd);
         double errWhole = ErrorMetrics.MaxRel(gotWhole, expected);
         double errSplit = ErrorMetrics.MaxRel(gotSplit, expected);
         output.WriteLine($"rel err whole {errWhole:E2}, split {errSplit:E2}");

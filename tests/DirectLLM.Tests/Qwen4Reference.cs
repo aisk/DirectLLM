@@ -40,25 +40,6 @@ internal static class Qwen4Reference
         return d;
     }
 
-    /// <summary>Y[t][o] = sum_i X[t][i] W[o][i].</summary>
-    public static double[] MatMul(ReadOnlySpan<double> x, ReadOnlySpan<float> w, int n, int nIn, int nOut)
-    {
-        var y = new double[n * nOut];
-        for (int t = 0; t < n; t++)
-        {
-            for (int o = 0; o < nOut; o++)
-            {
-                double acc = 0;
-                for (int i = 0; i < nIn; i++)
-                {
-                    acc += x[t * nIn + i] * w[o * nIn + i];
-                }
-                y[t * nOut + o] = acc;
-            }
-        }
-        return y;
-    }
-
     /// <summary>NEOX RoPE of x[0, ropeDims) in place with the (cos, sin) pairs of one row of the rope table.</summary>
     public static void RopeNeox(Span<double> x, ReadOnlySpan<float> table, int ropeDims)
     {
@@ -94,8 +75,8 @@ internal static class Qwen4Reference
             y.CopyTo(xn, row * nEmbd);
         }
         int downRows = merged ? lr + hc : lr;
-        double[] d = MatMul(xn, down, n, hcDim, downRows);
-        double[]? inj = inject is null ? null : MatMul(xn, inject, n, hcDim, hc);
+        double[] d = Fp64Reference.MatMul(xn, down, n, hcDim, downRows);
+        double[]? inj = inject is null ? null : Fp64Reference.MatMul(xn, inject, n, hcDim, hc);
         var lo = new double[n * lr];
         var weights = new double[n * hc];
         for (int t = 0; t < n; t++)
@@ -110,7 +91,7 @@ internal static class Qwen4Reference
                 weights[t * hc + s] = 2 * Sigmoid(raw / hc);
             }
         }
-        double[] g = MatMul(lo, up, n, lr, hcDim);
+        double[] g = Fp64Reference.MatMul(lo, up, n, lr, hcDim);
         var m = new double[n * nEmbd];
         for (int t = 0; t < n; t++)
         {
@@ -225,46 +206,6 @@ internal static class Qwen4Reference
             sel.Add(pos - m);
         }
         return sel;
-    }
-
-    /// <summary>GQA attention of one token's queries [nHead][hd] over the cells <paramref name="sel"/> of the fp16
-    /// caches (as floats, [slots][nKv * hd]): softmax(q k / sqrt(hd)) v per head.</summary>
-    public static double[] Attention(ReadOnlySpan<float> q, float[] k, float[] v, IReadOnlyList<int> sel, int nHead,
-        int nKv, int hd)
-    {
-        int kvDim = nKv * hd, group = nHead / nKv;
-        double scale = 1.0 / Math.Sqrt(hd);
-        var o = new double[nHead * hd];
-        var w = new double[sel.Count];
-        for (int h = 0; h < nHead; h++)
-        {
-            int kh = h / group;
-            double max = double.NegativeInfinity;
-            for (int i = 0; i < sel.Count; i++)
-            {
-                double dot = 0;
-                for (int j = 0; j < hd; j++)
-                {
-                    dot += (double)q[h * hd + j] * k[sel[i] * kvDim + kh * hd + j];
-                }
-                w[i] = dot * scale;
-                max = Math.Max(max, w[i]);
-            }
-            double sum = 0;
-            for (int i = 0; i < sel.Count; i++)
-            {
-                w[i] = Math.Exp(w[i] - max);
-                sum += w[i];
-            }
-            for (int i = 0; i < sel.Count; i++)
-            {
-                for (int j = 0; j < hd; j++)
-                {
-                    o[h * hd + j] += w[i] / sum * v[sel[i] * kvDim + kh * hd + j];
-                }
-            }
-        }
-        return o;
     }
 
     // ------------------------------------------------------------ PLE n-gram embedding

@@ -372,43 +372,7 @@ public abstract unsafe class GpuKernelChecks(DeviceFixture fixture, ITestOutputH
         kCache = gotK;
         vCache = gotV;
 
-        var expected = new float[n * qDim];
-        float scale = 1f / MathF.Sqrt(hd);
-        for (int t = 0; t < n; t++)
-        {
-            int len = pos0 + t + 1;
-            for (int h = 0; h < nHead; h++)
-            {
-                int kvh = h / (nHead / nKv);
-                var s = new double[len];
-                double max = double.NegativeInfinity;
-                for (int j = 0; j < len; j++)
-                {
-                    double dot = 0;
-                    for (int d = 0; d < hd; d++)
-                    {
-                        dot += q[t * qDim + h * hd + d] * Fp16.ToFloat(kCache[j * kvDim + kvh * hd + d]);
-                    }
-                    s[j] = dot * scale;
-                    max = Math.Max(max, s[j]);
-                }
-                double sum = 0;
-                for (int j = 0; j < len; j++)
-                {
-                    s[j] = Math.Exp(s[j] - max);
-                    sum += s[j];
-                }
-                for (int d = 0; d < hd; d++)
-                {
-                    double o = 0;
-                    for (int j = 0; j < len; j++)
-                    {
-                        o += s[j] * Fp16.ToFloat(vCache[j * kvDim + kvh * hd + d]);
-                    }
-                    expected[t * qDim + h * hd + d] = (float)(o / sum);
-                }
-            }
-        }
+        float[] expected = Fp64Reference.CausalAttention(q, kCache, vCache, n, pos0, nHead, nKv, hd);
         double err = ErrorMetrics.MaxRel(got, expected);
         output.WriteLine($"n {n} pos0 {pos0} hd {hd}: rel err {err:E2}");
         Assert.True(err < 1e-5, $"rel err {err}");

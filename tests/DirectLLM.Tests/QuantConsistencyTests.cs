@@ -89,22 +89,15 @@ public unsafe class QuantConsistencyTests(ITestOutputHelper output)
     {
         int n = checked((int)t.Ne(0));
         long rowBytes = GgmlTypeInfo.RowSize(t.Type, n);
-        var w = new float[n];
-        var y = new double[rows];
+        var w = new float[(long)rows * n];
         fixed (float* pw = w)
         {
             for (int r = 0; r < rows; r++)
             {
-                Dequant.Row(t.Type, f.TensorData(t) + r * rowBytes, pw, n);
-                double s = 0;
-                for (int i = 0; i < n; i++)
-                {
-                    s += (double)w[i] * x[i];
-                }
-                y[r] = s;
+                Dequant.Row(t.Type, f.TensorData(t) + r * rowBytes, pw + (long)r * n, n);
             }
         }
-        return y;
+        return Fp64Reference.MatMul(x, w, 1, n, rows);
     }
 
     /// <summary>The CPU dot product (activations quantized as the engine does) of every type against the dequantized

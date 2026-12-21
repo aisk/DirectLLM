@@ -135,38 +135,18 @@ public unsafe class GpuVisionKernelTests(GpuFixture fixture)
                 }
             }
         }
+        // Non-causal: every token sees all n; q, k and v of token j are at j * 3d, + d and + 2d.
         float[] expected = new float[n * d];
-        double scale = 1.0 / Math.Sqrt(hd);
-        double[] s = new double[n];
+        var o = new double[hd];
         for (int h = 0; h < heads; h++)
         {
             for (int t = 0; t < n; t++)
             {
-                double max = double.NegativeInfinity;
-                for (int j = 0; j < n; j++)
-                {
-                    double dot = 0;
-                    for (int i = 0; i < hd; i++)
-                    {
-                        dot += rotated[t * 3 * d + h * hd + i] * (double)rotated[j * 3 * d + d + h * hd + i];
-                    }
-                    s[j] = dot * scale;
-                    max = Math.Max(max, s[j]);
-                }
-                double sum = 0;
-                for (int j = 0; j < n; j++)
-                {
-                    s[j] = Math.Exp(s[j] - max);
-                    sum += s[j];
-                }
+                Fp64Reference.AttendHead(rotated.AsSpan(t * 3 * d + h * hd, hd), rotated.AsSpan(d + h * hd),
+                    rotated.AsSpan(2 * d + h * hd), 3 * d, null, n, o);
                 for (int i = 0; i < hd; i++)
                 {
-                    double o = 0;
-                    for (int j = 0; j < n; j++)
-                    {
-                        o += s[j] * rotated[j * 3 * d + 2 * d + h * hd + i];
-                    }
-                    expected[t * d + h * hd + i] = (float)(o / sum);
+                    expected[t * d + h * hd + i] = (float)o[i];
                 }
             }
         }
