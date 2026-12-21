@@ -110,4 +110,41 @@ public class ExpertSlotLruTests
         Assert.Equal(4 * 3, hits);
         Assert.True(lru.Find(0) >= 0 && lru.Find(1) >= 0 && lru.Find(2) >= 0);
     }
+
+    [Fact]
+    public void RetiredSlotsAreNeverHandedOutAgain()
+    {
+        var lru = new ExpertSlotLru(4, 10);
+        lru.BeginBatch();
+        for (int k = 0; k < 4; k++)
+        {
+            Assert.Equal(k, lru.Allocate(k, out _));
+        }
+        lru.BeginBatch();
+        Assert.Equal(1, lru.Retire(1)); // held key 1
+        Assert.Equal(-1, lru.Retire(1)); // already retired
+        Assert.Equal(-1, lru.Find(1));
+        Assert.Equal(3, lru.Used);
+        Assert.Equal(1, lru.Retired);
+        Assert.True(lru.IsRetired(1));
+        // Evictions cycle through the three live slots only.
+        for (int k = 4; k < 10; k++)
+        {
+            lru.BeginBatch();
+            Assert.NotEqual(1, lru.Allocate(k, out _));
+        }
+        // A free slot can be retired too, and a pinned one.
+        var lru2 = new ExpertSlotLru(3, 5);
+        lru2.BeginBatch();
+        lru2.Allocate(0, out _);
+        Assert.Equal(-1, lru2.Retire(2)); // free
+        Assert.Equal(0, lru2.Retire(0)); // pinned in this batch
+        Assert.Equal(0, lru2.Pinned);
+        Assert.Equal(1, lru2.Allocate(3, out _));
+        Assert.Equal(-1, lru2.Allocate(4, out _)); // the only live slot is pinned
+        lru2.Retire(1);
+        lru2.BeginBatch();
+        Assert.Equal(-1, lru2.Allocate(4, out _)); // nothing left
+        Assert.Equal(0, lru2.Used);
+    }
 }
