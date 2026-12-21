@@ -355,7 +355,9 @@ internal static class KernelStore
         }
     }
 
-    /// <summary>Deletes the file of <paramref name="key"/> (<c>dllm calibrate --reset</c>), blacklist included.</summary>
+    /// <summary>Deletes the file of <paramref name="key"/> (<c>dllm calibrate --reset</c>), blacklist included. The
+    /// caller holds <see cref="Lock"/>, so the file of a calibration running in another process is not deleted under
+    /// it.</summary>
     public static bool Delete(string key, string? directory)
     {
         string path = PathFor(key, directory);

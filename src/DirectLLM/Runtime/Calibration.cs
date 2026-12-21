@@ -116,6 +116,39 @@ internal static unsafe partial class HardwareCalibration
     public static IDisposable? Lock(GpuDevice? device, int threads, string? directory, TimeSpan wait) =>
         CacheFile.Lock(PathFor(KeyFor(device, threads), directory), wait);
 
+    /// <summary>The locks of a whole <c>dllm calibrate</c>: the cost model's of <paramref name="device"/> and
+    /// <paramref name="threads"/> (<see cref="Lock"/>), then the kernel-path file's of <paramref name="kernelKey"/>
+    /// (<see cref="Selection.KernelStore.Lock"/>; none without a key), each waited for up to <paramref name="wait"/>.
+    /// Held from the reset of the kernel-path file to its last save, so another calibration never times the GPU
+    /// beside this one's measurements (both would store the skewed times) nor deletes the file under it. The kernel
+    /// stage takes its lock again on the same thread (the locks are reentrant), so dispose this on the thread that took
+    /// it. Null when another process held either lock for <paramref name="wait"/>.</summary>
+    public static IDisposable? LockAll(GpuDevice? device, int threads, string? kernelKey, string? directory,
+        TimeSpan wait)
+    {
+        IDisposable? cost = Lock(device, threads, directory, wait);
+        if (cost is null || kernelKey is null)
+        {
+            return cost;
+        }
+        IDisposable? kernels = Selection.KernelStore.Lock(kernelKey, directory, wait);
+        if (kernels is null)
+        {
+            cost.Dispose();
+            return null;
+        }
+        return new Both(kernels, cost);
+    }
+
+    private sealed class Both(IDisposable inner, IDisposable outer) : IDisposable
+    {
+        public void Dispose()
+        {
+            inner.Dispose();
+            outer.Dispose();
+        }
+    }
+
     /// <summary>The cached calibration, or the fitted defaults (never measures: loading a model stays fast).</summary>
     public static CostModel LoadOrDefault(GpuDevice? device, int threads, string? directory = null) =>
         TryLoad(device, threads, directory) ?? CostModel.Default;
