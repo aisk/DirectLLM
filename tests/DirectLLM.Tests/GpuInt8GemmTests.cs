@@ -11,9 +11,7 @@ namespace DirectLLM.Tests;
 /// quantization is exact, so every tile, split and weight unpacking must
 /// match a double-precision reference as closely as the fp32 GEMM does; on random activations they must stay within
 /// the int8 rounding of the fp32 GEMM.</summary>
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
+public abstract class Int8GemmChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     public static TheoryData<Enum> Types => new()
     {
@@ -242,3 +240,15 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 }
+
+/// <summary><see cref="Int8GemmChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class Int8GemmGpuTests(GpuFixture fixture, ITestOutputHelper output) : Int8GemmChecks(fixture, output);
+
+/// <summary><see cref="Int8GemmChecks"/> on WARP: shader model 6.4, so the int8 dot products run
+/// (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class Int8GemmWarpTests(WarpFixture fixture, ITestOutputHelper output) : Int8GemmChecks(fixture, output);

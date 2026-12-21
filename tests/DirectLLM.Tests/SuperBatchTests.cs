@@ -262,6 +262,7 @@ public class SuperBatchTests(ITestOutputHelper output)
 [Trait("Category", "Gpu")]
 public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
 {
+    // No WARP lane: the engines load on the default hardware adapter (no AdapterIndex), not on the fixture's device.
     /// <param name="slots">Expert cache slots (0: the experts as planned, resident): fewer than the experts of all
     /// layers but room for two sub-batches' experts of one layer, so batch-major uploads every batch's experts again
     /// and layer-major keeps them for the layer's later sub-batches.</param>

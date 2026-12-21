@@ -10,9 +10,7 @@ namespace DirectLLM.Tests;
 /// <summary>The vision encoder's GPU kernels (<see cref="GpuKernels.LayerNorm"/>, <see cref="GpuKernels.BiasAdd"/>,
 /// <see cref="GpuKernels.RoundToQ8"/>, <see cref="GpuKernels.VisionAttention"/>) against the CPU encoder's
 /// arithmetic, on random data.</summary>
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public unsafe class GpuVisionKernelTests(GpuFixture fixture)
+public abstract unsafe class VisionKernelChecks(DeviceFixture fixture)
 {
     [SkippableFact]
     public void LayerNormMatchesCpu()
@@ -158,3 +156,14 @@ public unsafe class GpuVisionKernelTests(GpuFixture fixture)
         Assert.True(err < 1e-5, $"rel err {err}");
     }
 }
+
+/// <summary><see cref="VisionKernelChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class VisionKernelGpuTests(GpuFixture fixture) : VisionKernelChecks(fixture);
+
+/// <summary><see cref="VisionKernelChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class VisionKernelWarpTests(WarpFixture fixture) : VisionKernelChecks(fixture);

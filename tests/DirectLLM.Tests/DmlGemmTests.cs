@@ -322,9 +322,7 @@ public class DmlGemmTests
 /// <summary>The planar Q4_0 kernels and the DirectML GEMM path on a device: the planar matvec against the widened
 /// Q8_0 one, the matvec fallback of planar GEMMs without DirectML, and DirectML GEMMs of every format against the own
 /// GEMM (the selectors' known-answer checks run in <see cref="KernelSelectorParityGpuTests"/>).</summary>
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
+public abstract class DmlGemmChecks(DeviceFixture gpu, ITestOutputHelper output)
 {
     private static unsafe (GpuBuffer Planar, GpuBuffer Q8, float[] X) Case(GpuDevice d, int nIn, int nOut, int m, int seed)
     {
@@ -445,3 +443,14 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
         }
     }
 }
+
+/// <summary><see cref="DmlGemmChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output) : DmlGemmChecks(gpu, output);
+
+/// <summary><see cref="DmlGemmChecks"/> on WARP, whose DirectML device runs the GEMMs too (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class DmlGemmWarpTests(WarpFixture gpu, ITestOutputHelper output) : DmlGemmChecks(gpu, output);

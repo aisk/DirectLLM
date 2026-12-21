@@ -136,9 +136,7 @@ public unsafe class QuantConsistencyTests(ITestOutputHelper output)
 
 /// <summary>Every type as the engine uploads it (<see cref="GpuWeight.Upload"/>, which widens Q4_0 to Q8_0) and
 /// multiplies it on the GPU (matvec and a GEMM batch), against the CPU's dequantization of the file's bytes.</summary>
-[Collection("gpu")]
-[Trait("Category", "Gpu")]
-public unsafe class QuantConsistencyGpuTests(GpuFixture fixture, ITestOutputHelper output)
+public abstract unsafe class QuantConsistencyChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     [SkippableFact]
     public void GpuMatMulMatchesDequantOnEveryType()
@@ -178,3 +176,14 @@ public unsafe class QuantConsistencyGpuTests(GpuFixture fixture, ITestOutputHelp
         }
     }
 }
+
+/// <summary><see cref="QuantConsistencyChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class QuantConsistencyGpuTests(GpuFixture fixture, ITestOutputHelper output) : QuantConsistencyChecks(fixture, output);
+
+/// <summary><see cref="QuantConsistencyChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class QuantConsistencyWarpTests(WarpFixture fixture, ITestOutputHelper output) : QuantConsistencyChecks(fixture, output);

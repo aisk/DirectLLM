@@ -18,6 +18,7 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Model")]
 public class GpuBlockTests(GpuFixture fixture, ITestOutputHelper output)
 {
+    // No WARP lane: every test runs blocks of the real Qwen3-0.6B, minutes on WARP; SyntheticModelWarpTests runs the blocks there.
     private static HiddenState Copy(HiddenState h)
     {
         var c = new HiddenState(h.NTokens, h.NEmbd);

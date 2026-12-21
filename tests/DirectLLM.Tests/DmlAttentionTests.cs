@@ -96,6 +96,7 @@ public class DmlAttentionShapeTests
 [Trait("Category", "Gpu")]
 public sealed class DmlAttentionTests
 {
+    // No WARP lane: the long-context cases attend 16K to 40K keys, too slow on WARP; KernelSelectorParityWarpTests runs attn-prefill:dml there.
     private readonly ITestOutputHelper _output;
     private readonly GpuDevice? _gpu;
     private readonly string? _skip;
