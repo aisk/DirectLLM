@@ -5,8 +5,13 @@ namespace DirectLLM.Gpu;
 // tile with a mask per token.
 internal sealed partial class GpuKernels
 {
-    /// <summary>When <see cref="Attention"/> runs attn_tile.hlsl (debug key attn-tile; off until measured).</summary>
+    /// <summary>When <see cref="Attention"/> runs attn_tile.hlsl: off here, a load sets the debug key attn-tile (auto
+    /// by default).</summary>
     public TiledAttentionMode TiledAttention { get; set; } = TiledAttentionMode.Off;
+
+    /// <summary>How the tile shapes derive from the default (the attn-tile-shape selector's choice); null: dot2 where
+    /// the device runs it (<see cref="AttnTileConfig.SupportsDot2"/>), else fp32.</summary>
+    public AttnTileVariant? TiledAttentionVariant { get; set; }
 
     /// <summary>The tile shape to use instead of <see cref="AttnTileConfig.Default"/> (benchmarks and tests of
     /// candidate shapes); null: the default for the head dim and group.</summary>
@@ -51,7 +56,8 @@ internal sealed partial class GpuKernels
 
     /// <summary>The tile shape for the attention shape (<see cref="TiledAttentionConfig"/> or the default).</summary>
     public AttnTileConfig TileConfig(int nHead, int nKv, int hd) =>
-        TiledAttentionConfig ?? AttnTileConfig.Default(hd, nHead / nKv, AttnTileConfig.SupportsDot2(_gpu.Caps));
+        TiledAttentionConfig ?? AttnTileConfig.For(hd, nHead / nKv, TiledAttentionVariant ??
+            (AttnTileConfig.SupportsDot2(_gpu.Caps) ? AttnTileVariant.Dot2 : AttnTileVariant.Fp32));
 
     /// <summary>The WAVE define of attn_tile.hlsl: the device's wave reduction size (32 or 64) as a pin, or 0. The
     /// kernel has no wave intrinsics, so any pin is correct; it only fixes the occupancy and broadcast pattern.</summary>

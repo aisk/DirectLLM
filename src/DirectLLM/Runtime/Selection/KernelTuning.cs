@@ -88,6 +88,11 @@ internal sealed record KernelTuning
     /// <summary>Threads per state column of the Gated DeltaNet recurrence, or null (the kernel's default).</summary>
     public int? GdnLanes => Candidate(GdnLanesSelector.SelectorId) is { } c ? GdnLanesSelector.ToLanes(c) : null;
 
+    /// <summary>How the tiled attention kernel's tile shapes derive from the default, or null (the kernels' own:
+    /// dot2 where the device runs it).</summary>
+    public AttnTileVariant? AttnTileVariant =>
+        Candidate(AttnTileShapeSelector.SelectorId) is { } c ? AttnTileShapeSelector.ToVariant(c) : null;
+
     /// <summary>The prefill GEMMs of F16 and F32 weights (<see cref="DmlGemmSelector.Dense"/>); own when unresolved.</summary>
     public DmlGemmPath DenseGemmPath =>
         Candidate(DmlGemmSelector.DenseId) is { } c ? DmlGemmSelector.ToPath(c) : DmlGemmPath.Own;

@@ -15,6 +15,18 @@ internal enum TiledAttentionMode
     On,
 }
 
+/// <summary>How a load derives attn_tile.hlsl's tile shapes from <see cref="AttnTileConfig.Default"/> (the
+/// attn-tile-shape kernel selector): the default shape with fp32 or dot2 scores, with half the tokens per tile (more
+/// groups in flight, for GPUs with many compute units or few registers) or with twice the keys per tile.</summary>
+internal enum AttnTileVariant
+{
+    Fp32,
+    Fp32HalfTq,
+    Dot2,
+    Dot2HalfTq,
+    Dot2DoubleTk,
+}
+
 /// <summary>The tile shape of attn_tile.hlsl, its defines: <see cref="TQ"/> tokens per query tile (TQ x G query rows
 /// per group), <see cref="TK"/> keys per staged K/V tile, <see cref="SK"/> threads per query row,
 /// <see cref="DS"/> slices of the head dim in the scores (K/V are staged as fp16), and <see cref="Dot2"/>: scores
@@ -30,6 +42,25 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
     /// head (Qwen3 from 0.6B, Qwen3.5, Qwen4, Llama 3, Qwen2.5).</summary>
     public static bool Covers(int nHead, int nKv, int hd) =>
         nKv > 0 && nHead % nKv == 0 && nHead / nKv is >= 1 and <= 16 && HeadDimCovered(hd);
+
+    /// <summary>The shape of <paramref name="variant"/> for the head dim and GQA group: the default shape changed as the
+    /// variant says, or the default itself where that change gives no valid shape.</summary>
+    public static AttnTileConfig For(int hd, int g, AttnTileVariant variant)
+    {
+        bool dot2 = variant is AttnTileVariant.Dot2 or AttnTileVariant.Dot2HalfTq or AttnTileVariant.Dot2DoubleTk;
+        AttnTileConfig d = Default(hd, g, dot2: true) with { Dot2 = dot2 };
+        AttnTileConfig c = variant switch
+        {
+            AttnTileVariant.Fp32HalfTq or AttnTileVariant.Dot2HalfTq => d with { TQ = Math.Max(1, d.TQ / 2) },
+            AttnTileVariant.Dot2DoubleTk => d with { TK = d.TK * 2 },
+            _ => d,
+        };
+        return c.Invalid(hd, g, sparse: false) is null ? c : d;
+    }
+
+    /// <summary>Whether <paramref name="variant"/> needs <see cref="SupportsDot2"/>.</summary>
+    public static bool NeedsDot2(AttnTileVariant variant) =>
+        variant is AttnTileVariant.Dot2 or AttnTileVariant.Dot2HalfTq or AttnTileVariant.Dot2DoubleTk;
 
     /// <summary>The shape used until a measurement picks another: about 32 query rows per group (64 at head dim 64)
     /// and 8 threads per row (4 at head dim 64), 256 threads; 32 keys per tile (16 at head dim 256); the query dims

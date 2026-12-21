@@ -8,8 +8,8 @@ namespace DirectLLM.Tests;
 /// <summary>The parity theory over kernel-path candidates: on a device, every (selector, candidate) the device runs
 /// passes its known-answer check, a full calibration rejects nothing and picks a runnable candidate, and a load with
 /// each candidate forced (<c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>) gives the logits of <c>kernel=default</c>
-/// on a synthetic model that runs the selector's kernels (the grouped-attention shape, every quant type, or Qwen3.5's
-/// DeltaNet). Run on the hardware GPU (the RX 6800: the driver's wave
+/// on a synthetic model that runs the selector's kernels (the grouped-attention shape, tiled for attn-tile-shape,
+/// every quant type, or Qwen3.5's DeltaNet). Run on the hardware GPU (the RX 6800: the driver's wave
 /// choice, pinned 32 and pinned 64 are the wave-reduction candidates) and on WARP (4 lanes, UMA: only tree).</summary>
 public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
@@ -116,7 +116,12 @@ public abstract class KernelSelectorChecks(DeviceFixture fixture, ITestOutputHel
                 Device = ComputeDevice.Gpu,
                 AdapterIndex = fixture.AdapterIndex,
                 Log = _ => { },
-                Tuning = tuning with { PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = gemmInt8 },
+                // The tiled attention kernel runs on every batch for its selector (auto starts at 2048 keys).
+                Tuning = tuning with
+                {
+                    PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = gemmInt8,
+                    TiledAttention = selector == AttnTileShapeSelector.SelectorId ? TiledAttentionMode.On : tuning.TiledAttention,
+                },
             });
             using Session s = engine.CreateSession();
             var logits = new List<float>(s.EvalAll(tokens.AsSpan(0, 280)));

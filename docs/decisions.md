@@ -253,6 +253,7 @@ BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench --
 | `gemm-q6k` | int8 | int8 5616 µs, fp32 8622 µs (1.54x) |
 | `gemm-q8` | int8 | int8 4522 µs, fp32 8216 µs (1.82x) |
 | `gdn-lanes` | lanes4 | lanes8 17.8 µs (1.05x, not above the margin), lanes4 18.7 µs, lanes2 22.9 µs (0.82x) |
+| `attn-tile-shape` | dot2 | dot2 3.03 ms, dot2-half-tq 3.08 ms (0.98x), dot2-double-tk 3.10 ms (0.98x), fp32 3.25 ms (0.93x), fp32-half-tq 3.26 ms (timed later, `calibrate --selector attn-tile-shape` on a GPU no other process used) |
 | `dml-gemm` | own | own 11.1 ms, dml 12.8 ms (0.87x), dml-nometa 12.8 ms (metacommands 1.00x; the driver offers 11, a GEMM among them) |
 | `dml-gemm-q4` | own | own 5.1 ms, dml 13.6 ms (0.37x), dml-nometa 13.5 ms |
 
