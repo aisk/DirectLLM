@@ -17,6 +17,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Matrix units: DirectML metacommands until LinAlg ships](#matrix-units-directml-metacommands-until-linalg-ships)
 - [Kernel paths on the RX 6800: measured, today's choices kept](#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)
 - [Tiled prefill attention](#tiled-prefill-attention)
+- [Integrated GPUs: one memory pool, weights read in place](#integrated-gpus-one-memory-pool-weights-read-in-place)
 
 **Engine, hosts and the app**
 
@@ -35,6 +36,10 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Speculative decoding: auto by default, depth 1](#speculative-decoding-auto-by-default-depth-1)
 - [Prefill batch chosen by the planner](#prefill-batch-chosen-by-the-planner)
 - [Super-batches on by default](#super-batches-on-by-default)
+- [Prefill estimate](#prefill-estimate)
+- [Expert copies on a copy queue, with route-ahead](#expert-copies-on-a-copy-queue-with-route-ahead)
+- [Hot-expert preload after a load](#hot-expert-preload-after-a-load)
+- [Frames in flight: 8](#frames-in-flight-8)
 - [The app's tools: a chat bot, not an agent](#the-apps-tools-a-chat-bot-not-an-agent)
 - [Prior art from strata and ds4](#prior-art-from-strata-and-ds4)
 
@@ -88,6 +93,8 @@ Current matvec rates are in [design.md](design.md#performance-measured).
 
 **What would change it.** A UMA device (integrated GPU), where host and device memory are the same.
 
+**Superseded on UMA (2026-12-21).** That case is now a kernel path: on a UMA adapter the `weight-buffers` selector may put the weights in system memory the GPU reads, filled in place with no staging copy ([Integrated GPUs](#integrated-gpus-one-memory-pool-weights-read-in-place)). Discrete cards keep the staging path above.
+
 ## Submission granularity and TDR
 **Decision.** Submit per layer in prefill and every few layers in decode, so each submission stays far below the Windows TDR limit (about 2 s) and the desktop stays responsive. Details in [design.md](design.md#device-and-submission).
 
@@ -95,12 +102,16 @@ Current matvec rates are in [design.md](design.md#performance-measured).
 
 **What would change it.** A much slower GPU (an integrated one) where a layer approaches the TDR limit: the budget and the per-layer split would have to shrink.
 
+**Superseded (2026-12-21).** They now shrink with the calibrated rates: `SubmissionLimits` scales the attention budget below 4 TFLOP/s of GEMM, keeps a prefill layer under 250 ms and, below 300 GB/s, a decode submission under 5 ms of weight reads; the RX 6800 keeps the values above ([design.md](design.md#rates-compute-units-and-submission-limits)).
+
 ## Timing: many iterations per timestamp region
 **Decision.** A GPU timestamp region is trusted only to within one dispatch. Benchmarks time many iterations per region; per-layer profiles treat region times as plus or minus one dispatch, or time several layers per region. Probes that read timestamps (`ResidencyProbe`) take the median of several rounds.
 
 **Evidence** (spike, RX 6800, timestamp frequency 100 MHz): regions are bracketed by global UAV barriers (`GpuDevice.Time`), yet a region can come out one dispatch short: a lone 0.42 ms M=64 GEMM read as 0.006 ms, while the wall-clock slope confirmed 0.42 ms per dispatch. A one-thread "fence" dispatch before the timestamp and resolving the queries in a separate submission did not fix it. With many iterations the error is at most 1/iterations. Other GPU work on the machine can also stretch a region.
 
 **What would change it.** A driver on which a single-dispatch region reads correctly; re-check with `GpuBench` sections that time one dispatch against the wall clock.
+
+**Superseded (2026-12-21).** The cost-model calibration now measures the error of single-dispatch regions on each adapter (`CostModel.TimestampError`, [design.md](design.md#rates-compute-units-and-submission-limits)); on the RX 6800 with today's driver they read within 1% ([Kernel paths on the RX 6800](#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)), so the one-dispatch-short reading above is not reproduced there now. The probe and the benchmarks keep their repeated regions, and above a 20% error the read probe repeats its windows.
 
 ## DirectML for linear layers: only where the dml-gemm kernel paths time it faster
 Titled "not used" until 2026-12-21, when the `dml-gemm` and `dml-gemm-q4` kernel paths were added.
@@ -179,6 +190,8 @@ The reservation also costs: on Qwen3-8B 308 MiB at 8K and 1.2 GiB at 32K; 195 ex
 
 **What would change it.** A per-adapter calibration showing DirectML faster than the grouped kernel (likely only on GPUs with matrix units); a grouped kernel for groups of 2, which would remove the remaining use on the RX 6800.
 
+**Superseded (2026-12-21).** Both happened: the tiled kernel covers groups of 2 and beats DirectML 2.4-3.5x on every shape ([Tiled prefill attention](#tiled-prefill-attention)), and the `attn-prefill` kernel path is the per-adapter calibration (the decision at the top of this entry). The figures above are from before them.
+
 ## DirectML: version, limits and pitfalls
 **Decision.** The engine ships DirectML.dll 1.15.2 from the Microsoft.AI.DirectML package (the build Vortice.DirectML bundles), creates the DirectML device optionally (`DirectMLOptional`: no DirectML.dll or too low a feature level leaves the device without it), and treats DirectML as frozen.
 
@@ -211,13 +224,13 @@ The reservation also costs: on Qwen3-8B 308 MiB at 8K and 1.2 GiB at 32K; 195 ex
 ### Hardware
 | Hardware | Matrix unit | What the own HLSL uses | What DirectML may add | Known |
 |---|---|---|---|---|
-| RX 6800 (RDNA2, dev machine) | none | all of it: about 512 GB/s, 10-12 TFLOPS fp32 GEMM, 14-22 TOPS int8 GEMM | nothing for GEMM (measured, 2026-12-09); MHA won by algorithm, not hardware, and the grouped kernel ties it (2026-12-10) | measured: own kernels everywhere, DirectML attention only for groups of 2 |
+| RX 6800 (RDNA2, dev machine) | none | all of it: about 512 GB/s, 10-12 TFLOPS fp32 GEMM, 14-22 TOPS int8 GEMM | nothing for GEMM (measured, 2026-12-09; the `dml-gemm` paths 0.87x and 0.37x, 2026-12-21); MHA won by algorithm, not hardware, and the grouped kernel ties it (2026-12-10) | measured: own kernels everywhere (until 2026-12-21 DirectML attention for groups of 2, which the tiled kernel replaced) |
 | RDNA3 (RX 7000), RDNA4 (RX 9000) | WMMA (fp16, bf16) | shader ALUs only | metacommands if the driver runs GEMM / MHA on WMMA | unmeasured; LinAlg preview driver exists for RX 9000 |
 | NVIDIA RTX | tensor cores | shader ALUs only | GEMM metacommands are the usual route to tensor cores from D3D12 | unmeasured |
 | Intel Arc (Alchemist, Battlemage), Xe iGPUs | XMX | shader ALUs only | the feature level 6.3 notes mention Intel's "GemmWave" and Arc metacommand fixes | unmeasured; integrated GPUs are UMA and bandwidth-bound |
 
 Consequences:
-- The own kernels' tuning is RDNA2-specific: GEMM tiles from the compute unit count (`AdapterDefaults`, 60 by default), 64-wide waves, `MatVecShape` per type. On another vendor they may be far from their best, while DirectML's operators carry each vendor's tuning.
+- The own kernels' tuning is RDNA2-specific: GEMM tiles from the compute unit count (`AdapterDefaults`; since 2026-12-21 derived from the lane counts where no row names the adapter, 60 only when neither tells), `MatVecShape` per type. On another vendor they may be far from their best, while DirectML's operators carry each vendor's tuning. The choices that have candidates (wave reductions, int8 or fp32 GEMMs, tile shapes, DirectML GEMM and attention) are measured per adapter since then ([design.md](design.md#kernel-paths)).
 - A matrix unit helps only compute-bound work: prefill GEMM and prefill attention.
 - Taking GEMM through DirectML costs the weight format: fp16 is 3.6x the VRAM of Q4_K. It is acceptable only where it reads the same bits (uint4 and the two-GEMM Q4_K form) or where VRAM is spare.
 
@@ -288,6 +301,15 @@ End to end on Qwen4-35B-A3B decode (`bench.ps1`, 5 runs each, 256 tokens): wave6
 - The RX 6800's compiler gave wrong results for shapes past the register file (spills) and for 512-thread groups, so `AttnTileConfig` rejects shapes over an estimated 240 registers a thread or 256 threads, and the shader does the same with `#error`.
 
 **What would change it.** A GPU whose matrix units DirectML reaches and the tiled kernel does not (the `attn-prefill` kernel path measures it per adapter); LinAlg kernels; Qwen4's QSA layers on the kernel's `SPARSE` form (`TiledSparseAttention`, not wired yet: their sparse prefill runs `attn_group.hlsl`).
+
+## Integrated GPUs: one memory pool, weights read in place
+**Decision (2026-12-21).** On a UMA adapter the plan keeps one pool: what the GPU takes (weights, KV, scratch, experts) comes out of the free RAM the host side plans with, the GPU's share capped at the free RAM minus a reserve (the 4 GiB an automatic arena leaves, at most a quarter of the RAM, at least 1 GiB), and the DXGI bound alone, with a note, when that leaves under 1 GiB. The cost model chooses resident, cached or CPU experts as on a discrete card, and also compares resident experts with CPU ones; the prefill stream stays off. Where the weights live is the `weight-buffers` kernel path: `direct` puts them in a CPU-visible heap in system memory, filled in place (unbuffered reads of the file when free RAM is under twice the model, else a copy from the memory map) with no staging buffer and no GPU copy. Software adapters (WARP reports UMA) are planned like discrete cards and never choose `direct` unless forced. The design is in [design.md](design.md#planner-and-calibration) ("UMA adapters") and [Kernel paths](design.md#selectors).
+
+**Why.** An integrated GPU's "video memory" is system RAM, so planning VRAM and RAM apart counted the same bytes twice, and the staging path copied every weight from RAM to RAM twice (into the staging buffer, then into the buffer). A decode matvec may read host weights in place on a discrete card only at PCIe speed ([Uploads](#uploads-and-weights-in-system-memory)); on UMA that argument does not apply. A reserve keeps the host side and other programs alive; a fixed 4 GiB would leave an 8 GB laptop with no GPU pool, hence the quarter-of-RAM cap and the 1 GiB floor.
+
+**Evidence.** None from a real integrated GPU yet: the paths run on WARP (UMA and cache coherent), where direct weight buffers give the logits of staged ones bit for bit, with and without unbuffered reads (`DirectWeightChecks`), and the planner's UMA rules are covered by unit tests and golden plans. A driver may place a custom heap where the GPU reads it slower, which is why `direct` is timed (a load plus 64 decode matvec passes) rather than assumed.
+
+**What would change it.** A hardware report from an integrated GPU (the roadmap's first kernel-path item): the timed choice, the reserve and whether a slot cache ever pays on UMA.
 
 # Engine, hosts and the app
 
@@ -419,7 +441,7 @@ Average prefill from 0 to 32K after the change: Qwen3-8B 219, Qwen3-30B-A3B 224 
 
 **Evidence** (RX 6800, 2026-12-10). Kernel with cold KV, Qwen3-8B shape, ms per layer per token, per head / grouped: 0.040 / 0.018 at 1K, 0.248 / 0.094 at 8K, 0.942 / 0.326 at 32K; 340-410 GB/s from 16K on for all three shapes. Model decode: Qwen3-8B +95% at 32K, Qwen3-30B-A3B +139% at 32K, Qwen3.5-35B-A3B +61% at 64K (matrix above), no regression at 1K. Outputs agree with the per-head kernel to fp32 rounding (relative error under 1e-5 up to 64K keys, `KernelGpuTests.GroupedAttentionMatchesPerHead`). Its effect on DirectML prefill attention is under [DirectML prefill attention](#directml-prefill-attention-only-where-the-attn-prefill-kernel-path-times-it-faster).
 
-**What would change it.** A model that matters with GQA groups of 2 (Qwen3-0.6B): that needs a variant of the kernel.
+**What would change it.** A model that matters with GQA groups of 2 (Qwen3-0.6B): that needs a variant of the kernel. For prefill the tiled kernel covers groups of 2 since 2026-12-21 ([Tiled prefill attention](#tiled-prefill-attention)); decode of those shapes still runs the per-head kernel.
 
 ## Expert hit rate per family, misses clustered by layer
 **Decision (2026-12-11).** The VRAM expert-cache hit-rate curve is fitted per family (`IModelArchitecture.ExpertHitCurve`), and the share of MoE layers that take the CPU expert path is `1 − hit^(0.6 k)`, not `1 − hit^k`. Qwen4 adds 55 µs per n-gram row read from the mmap (not calibrated) and 75 µs per CPU-path layer. Formulas: [design.md](design.md#planner-and-calibration).
@@ -543,7 +565,7 @@ At 127K (one ctxbench segment of 130,048 tokens, Qwen4-35B-A3B, `--speculative o
 
 **Decode at 16K was not measurable on the shared card.** With 4.4 GiB held by another program, every load of the 35B models, master and new alike, at every batch, had one or two expert-cache pages placed in system memory; the memory governor dropped them and grew them back at times that vary from run to run, and ctxbench's decode hit rate at 16K came out at either about 74% or about 90% (Qwen3.5-35B-A3B at 1024: 35 and 38 tok/s at 74%; at 512 and 4096: 50 and 52 tok/s at 90%). The decode columns above are the bench prompt's, where the ranges were tight.
 
-**What would change it.** A clean card (more slots, so a larger batch costs a smaller share and the rule takes larger batches), layer-major super-batches that keep the scratch at 512 (the next step for MoE prefill), or a decode measurement that shows the 3% costing more.
+**What would change it.** A clean card (more slots, so a larger batch costs a smaller share and the rule takes larger batches), layer-major super-batches that keep the scratch at 512 (the next step for MoE prefill), or a decode measurement that shows the 3% costing more. Super-batches came the same day ([Super-batches on by default](#super-batches-on-by-default)); they run over the batch this rule chooses, which was left as it is.
 
 ## Super-batches on by default
 **Decision (2026-12-21).** `super-batch=auto` is the default: a plan with every layer on the GPU whose MoE experts go through a VRAM slot cache (or prefill-only slots) runs long prompts layer by layer over 4096 tokens in the batches the planner chooses ([design](design.md#moe-expert-cache)). The sub-batches' hidden states come out of the expert cache, and only when they take at most 5% of it; the batch rule stays as it is.
@@ -616,6 +638,15 @@ Pre-staging missed its gate (+15% over super-batches): with 32 staging buffers i
 
 **What would change it.** A GPU without a separate copy engine (the copy queue then shares the compute engine's time, as before); a machine whose RAM holds the model (pre-staging would not cost the page cache); faster kernels, which would hand the bound back to the CPU's resolve and memcpy.
 
+## Hot-expert preload after a load
+**Decision (2026-12-21).** A model whose experts go through a VRAM slot cache (Cache mode) keeps a list of the cache's experts, most recently used first (`hot-experts\<identity>.bin` under the cache folder), written at unload, before a rebuild and 5 minutes after the first forward pass since the last write. After a load the listed experts are uploaded into free slots while the engine has been idle for 0.5 s, never evicting anything a request used, as a background job beside the memory governor's idle check. On by default (`--hot-experts`, `EngineOptions.PreloadHotExperts`, the app's switch); the measurement commands leave it off. Resident experts, the prefill-only cache of `experts=cpu` and plans with the host expert arena keep no list. The design is in [design.md](design.md#moe-expert-cache) ("Hot-expert preload").
+
+**Why.** The first turn after a load decoded at about half the warm speed (Qwen3-30B-A3B 34 against 73 tok/s, Qwen4 15 against 36) while CPU misses filled the cache, and the app loads a model on first use, so that turn is the one a user sees first. The cache's own recent experts are a better guess for the next session than a static tier from route traces (strata's, [Prior art](#prior-art-from-strata-and-ds4)), and uploading only into free slots while idle costs a request at most the wait for one preload step to leave the gate.
+
+**Evidence.** The first turn's prefill and decode with and without the list, page cache warm and cold, are measured in design.md ("Hot-expert preload", Measured). The first turn of a new topic still decodes below a second turn: the caches hold half the experts or less, so its misses run on the CPU with the list as without it, and demoting the inserts of every prefill did not raise its hit rate.
+
+**What would change it.** A card whose cache holds most experts (the first turn would reach the warm speed), the CPU side of the misses getting cheaper (the open part, [roadmap](roadmap.md)), or a preload that delays a request measurably.
+
 ## Frames in flight: 8
 **Decision (2026-12-21).** The adapter default of `gpu-frames` stays 8 command allocators in flight.
 
@@ -662,4 +693,4 @@ Every difference is within the runs' spread (at most 1.8%), prefill likewise. To
 - Lookahead warming of the next layer's experts from the current activation (ds4).
 - KV prefix reuse (ds4 `session_sync`, `Session.Sync`), and a job queue in front of a single session worker (ds4, `InferenceQueue`), with the OpenAI, Responses and Anthropic endpoints.
 
-Not taken: ds4's disk KV store (open), strata's static hot-expert tier from route traces (+7% decode there), and their fixed reserves (strata 15% of free VRAM and 8 GiB of RAM, ds4 8 GiB), which exist because neither adapts after load.
+Not taken: ds4's disk KV store (open; the prefix cache's disk tier, 2026-12-13, is the engine's own form of it), strata's static hot-expert tier from route traces (+7% decode there; superseded on 2026-12-21 by a list of the cache's own recently used experts, preloaded after a load: [Hot-expert preload](#hot-expert-preload-after-a-load)), and their fixed reserves (strata 15% of free VRAM and 8 GiB of RAM, ds4 8 GiB), which exist because neither adapts after load.
