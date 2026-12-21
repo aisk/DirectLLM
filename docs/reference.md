@@ -337,18 +337,22 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `HF_ENDPOINT` | `dllm pull`: the Hugging Face endpoint (a mirror) when `--endpoint` is not given; default `https://huggingface.co`. |
 | `HF_TOKEN` | `dllm pull`: access token for gated repositories when `--token` is not given. |
 
-Tests only (`tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
+Tests only (most in `tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
 
 | Variable | Default | Effect |
 |---|---|---|
 | `DLLM_SLOW_TESTS` | off | `1`: run the slow model parity tests |
 | `DLLM_NETWORK_TESTS` | off | `1`: run the tests against the real Hugging Face Hub |
 | `DLLM_NO_GPU` | off | `1`: skip the GPU tests |
+| `DLLM_WARP_TESTS` | off | `1`: run the WARP tests (also with `DLLM_SLOW_TESTS=1`) |
 | `DLLM_MODELS_DIR` | `d:\downloads` | directory of the GGUF test models |
 | `DLLM_MMPROJ_DIR` | `DLLM_MODELS_DIR\mmproj` | directory of the vision encoders (mmproj GGUFs) of the vision tests |
 | `DLLM_LLAMA_BIN` | (dev machine) | llama.cpp binaries for reference logits (else `llama.cpp\build\bin` next to the repository or a parent folder) |
 | `DLLM_REQUIRE` | none | `generated`, `small` or `all`: fail instead of skip when a test model of that tier is missing (see [Tests](#tests)) |
 | `DLLM_REQUIRE_TEST_MODELS` | off | `1`: the same as `DLLM_REQUIRE=generated` |
+| `DLLM_SYNTHETIC_DIR` | `%TEMP%\dllm-synthetic` | parent folder of the synthetic models the tests write |
+| `DLLM_UPDATE_GOLDEN_PLANS` | off | `1`: `GoldenPlanTests` rewrites its golden plan files instead of comparing |
+| `DLLM_UPDATE_GOLDEN` | off | `1`: `AgentConfigTests` (app tests) rewrites its expected agent configuration files |
 
 ## HTTP server
 Endpoints:
@@ -538,7 +542,7 @@ Raw prompts: `engine.Tokenize(text, parseSpecial, addBos)` gives the ids `Sessio
   - `Gguf`: the GGUF reader.
   - `Quant`: dequantization and activation quantization.
   - `Cpu`: AVX2 kernels and CPU blocks.
-  - `Gpu`: the D3D12 device, HLSL shaders (`Gpu/Shaders`), GPU blocks and the MoE expert cache (`Gpu/Dml`: DirectML prefill attention).
+  - `Gpu`: the D3D12 device, HLSL shaders (`Gpu/Shaders`), GPU blocks and the MoE expert cache (`Gpu/Dml`: DirectML prefill attention and the DirectML GEMM candidates).
   - `Model`: config, the block seam, KV cache, MoE routing and the forward pass.
   - `Storage`: the host expert arena and unbuffered SSD reads.
   - `Tokenizer`: BPE, the pre-tokenizers and the chat templates (`Tokenizer/ChatTemplates`).
@@ -548,6 +552,8 @@ Raw prompts: `engine.Tokenize(text, parseSpecial, addBos)` gives the ids `Sessio
     - `Runtime/Planning`: the placement planner and the cost model.
     - `Runtime/Memory`: the memory governor.
     - `Runtime/Constraints`: grammars and the constrained sampling of structured output.
+    - `Runtime/Selection`: the kernel-path selectors, their calibration and its per-adapter file.
+    - `Runtime/PrefixCache`: the prefix cache: parked conversations in RAM and the disk tier.
 - `src/DirectLLM.Models`: the Hugging Face client, downloader, catalog (`catalog.json`, built from `catalog-sources.json` by `dllm dev catalog`), recommender and the model folders.
 - `src/DirectLLM.Hosting`: what the app, the CLI and the server share: the chat pipeline (`Chat/`: `ChatTurnBuilder`, `ChatRunner`), `EngineHost` (the model in use, loading on demand, the job queue that chat turns and the server share), `LoadSettings` (options to `EngineOptions`), `PlanSummary` (the facts `dllm plan` prints), `LoadSummary` (the "loaded" lines) and calibration on first use.
 - `src/DirectLLM.Server`: the HTTP server (OpenAI chat and text completions, Responses, Anthropic Messages).

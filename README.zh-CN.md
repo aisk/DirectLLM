@@ -39,7 +39,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 
 ## 工作原理
 
-- **GPU。** 基于 D3D12 自研 HLSL 计算 kernel，直接读取 4-bit 和 8-bit 权重，不需要先转成 fp16 副本。在支持 shader model 6.4 的 GPU 上，处理提示词（prefill）时会像 llama.cpp 的 CPU 路径那样把激活量化为 int8，再用打包的 int8 点积做矩阵乘法。DirectML 只用在基准测试证明它更快的地方：长上下文 prefill 的注意力计算，且仅限自研分组注意力 kernel 未覆盖的 head 布局。
+- **GPU。** 基于 D3D12 自研 HLSL 计算 kernel，直接读取 4-bit 和 8-bit 权重，不需要先转成 fp16 副本。处理提示词（prefill）时，可以像 llama.cpp 的 CPU 路径那样把激活量化为 int8，再用打包的 int8 点积做矩阵乘法（需要 shader model 6.4）；校准会在你的 GPU 上检查每个这样的 kernel 选择，并在最初几次加载中与普通 kernel 对比计时，保留更快的那个。DirectML 只用在实测更快的地方：它的矩阵乘法是这次校准中的候选之一，而长上下文 prefill 的注意力计算只用于自研注意力 kernel 都未覆盖的 head 布局。
 - **CPU。** 每种量化类型都有 AVX2/FMA kernel，GPU 放不下的部分都由 CPU 承担。
 - **三级存储：显存、内存和磁盘**（即通过内存映射直接使用 GGUF 文件本身）。规划器（`dllm plan`）根据本机实测校准的带宽，决定哪些层放到 GPU 上、显存里缓存多少个 MoE 专家。
   - **MoE 专家未命中。** 解码阶段由 CPU 直接从内存计算；预填充（prefill）阶段则上传到 GPU。
