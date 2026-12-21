@@ -12,19 +12,17 @@ internal static class PrefixCacheFolder
     [ModuleInitializer]
     internal static void Redirect()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DIRECTLLM_PREFIX_CACHE_DIR")))
+        // Also over a folder the developer set: the tests must not read or fill it.
+        Environment.SetEnvironmentVariable("DIRECTLLM_PREFIX_CACHE_DIR", Path);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
-            Environment.SetEnvironmentVariable("DIRECTLLM_PREFIX_CACHE_DIR", Path);
-            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            try
             {
-                try
-                {
-                    Directory.Delete(Path, recursive: true);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                }
-            };
-        }
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        };
     }
 }

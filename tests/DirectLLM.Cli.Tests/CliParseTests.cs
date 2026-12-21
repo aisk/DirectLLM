@@ -279,10 +279,14 @@ public class CliParseTests
     }
 }
 
-/// <summary>DLLM_DEBUG is process-wide and every parse in the assembly reads it, so this class runs alone.</summary>
+/// <summary>DLLM_DEBUG is process-wide and every parse in the assembly reads it, so this class runs alone; the
+/// developer's own value is cleared before any test runs, so no parse depends on it.</summary>
 [Collection(ProcessStaticsCollection.Name)]
 public class DebugEnvironmentTests
 {
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void ClearDeveloperDebugKeys() => Environment.SetEnvironmentVariable("DLLM_DEBUG", null);
+
     [Fact]
     public void TheDebugFlagWinsOverTheEnvironment()
     {

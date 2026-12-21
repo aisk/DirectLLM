@@ -86,8 +86,9 @@ public sealed record EngineOptions
     public string? CacheDirectory { get; init; }
 
     /// <summary><see cref="CacheDirectory"/> is the host's default folder (<c>%LOCALAPPDATA%\DirectLLM</c>) rather
-    /// than one the user chose: the calibration is the process's (<see cref="HardwareCalibration.Directory"/>, the
-    /// same folder unless a test points it elsewhere), as with no <see cref="CacheDirectory"/>.</summary>
+    /// than one the user chose: the calibration and the shaders are the process's
+    /// (<see cref="HardwareCalibration.Directory"/>, <see cref="Gpu.ShaderCompiler.DefaultCacheDirectory"/>: the same
+    /// folders unless a test points them elsewhere), as with no <see cref="CacheDirectory"/>.</summary>
     internal bool CacheDefaultFolder { get; init; }
 
     /// <summary>Keeps the VRAM expert cache warm across loads, for a MoE model whose decode caches experts on the
@@ -98,8 +99,12 @@ public sealed record EngineOptions
     /// through CPU misses. On by default; off without <see cref="CacheDirectory"/>.</summary>
     public bool PreloadHotExperts { get; init; } = true;
 
-    /// <summary>Where the GPU device caches compiled shaders (<see cref="CacheDirectory"/>\shaders).</summary>
-    internal string ShaderCacheDirectory => Path.Combine(CacheRoot, "shaders");
+    /// <summary>Where the GPU device caches compiled shaders: <see cref="CacheDirectory"/>\shaders, or the process's
+    /// <see cref="Gpu.ShaderCompiler.DefaultCacheDirectory"/> when it is not set or is the host's default
+    /// (<see cref="CacheDefaultFolder"/>).</summary>
+    internal string ShaderCacheDirectory => CacheDirectory is { } c && !CacheDefaultFolder
+        ? Path.Combine(c, "shaders")
+        : Gpu.ShaderCompiler.DefaultCacheDirectory;
 
     /// <summary>Where the planner reads, and the disk tier writes, the hardware calibration
     /// (<see cref="CacheDirectory"/>\calibration); null when <see cref="CacheDirectory"/> is not set or is the host's
@@ -108,8 +113,6 @@ public sealed record EngineOptions
     internal string? CalibrationDirectory =>
         CacheDirectory is { } c && !CacheDefaultFolder ? Path.Combine(c, "calibration") : null;
 
-    private string CacheRoot => CacheDirectory ??
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM");
 
     /// <summary>What the disk tier keeps: system prompts and tools only, or conversations too (the default).</summary>
     public PrefixCache.PrefixDiskScope PrefixCacheDiskScope { get; init; } = PrefixCache.PrefixDiskScope.Conversations;

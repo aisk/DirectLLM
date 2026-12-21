@@ -72,8 +72,9 @@ internal sealed partial class ShaderCompiler
     private readonly Dictionary<string, string> _sources = new();
     private readonly Assembly _assembly;
 
-    /// <summary>Default cache directory: %LOCALAPPDATA%\DirectLLM\shaders.</summary>
-    public static string DefaultCacheDirectory => Path.Combine(
+    /// <summary>The process's cache directory, used when none is given: %LOCALAPPDATA%\DirectLLM\shaders. Tests point
+    /// it at a folder of their own, so a test run never leaves entries the installed app then reads.</summary>
+    public static string DefaultCacheDirectory { get; set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirectLLM", "shaders");
 
     /// <param name="cacheDirectory">Where compiled DXIL is cached; null for

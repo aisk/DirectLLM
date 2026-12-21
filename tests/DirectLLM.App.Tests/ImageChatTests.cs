@@ -134,7 +134,7 @@ public class ImageChatTests
     public void TheCatalogNamesTheMmprojOfItsModels()
     {
         using var dir = new TempDir();
-        var catalog = Models.Catalog.Load();
+        var catalog = Models.Catalog.Load(Path.Combine(dir.Path, "catalog.json")); // the embedded one, not the user's override
         Models.CatalogEntry entry = catalog.Entries.Where(e => e.Mmproj is not null && e.Files.Count == 1).MinBy(e => e.Size)!;
         string path = Path.Combine(dir.Path, Path.GetFileName(entry.Files[0].Path));
         using (FileStream f = File.Create(path))
