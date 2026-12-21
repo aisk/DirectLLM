@@ -330,42 +330,56 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
 
     /// <summary>A super-batch cancelled after the first layers ran all of its sub-batches (more checkpoints than the
     /// ring keeps) goes back to its start, whose checkpoint the recurrent layers kept, and continuing gives the logits
-    /// of an uninterrupted run.</summary>
+    /// of an uninterrupted run. An engine with longer super-batches (the big models' auto 4096 tokens, as long as
+    /// their test context) runs this one with super-batches of <see cref="CancelledSuperBatches"/> batches.</summary>
     [SkippableFact]
     public void CancelledSuperBatchKeepsItsStart()
     {
         Engine engine = Fixture.Require();
-        int batch = engine.Model.MaxBatch, super = engine.Model.SuperBatchTokens;
+        int batch = engine.Model.MaxBatch, configured = engine.Model.SuperBatchTokens;
+        int super = Math.Min(configured, CancelledSuperBatches * batch);
         Skip.If(super < CheckpointRing<object>.MaxCheckpoints * batch,
             $"super-batches of {super} tokens (at least {CheckpointRing<object>.MaxCheckpoints} batches of {batch} needed)");
         int[] prompt = Repeated(engine, 120).Take(batch + super).ToArray();
         Assert.Equal(batch + super, prompt.Length);
-        using Session s = engine.CreateSession();
-        s.Eval(prompt[..batch]);
-        using var cts = new CancellationTokenSource();
-        int seen = 0, last = super / batch;
-        string at = $"l_out-{MiddleLayer(engine)}";
-        engine.Model.Trace = (name, _) =>
-        {
-            if (name == at && ++seen == last)
-            {
-                cts.Cancel(); // the middle layer's last sub-batch: the layers before it ran every sub-batch
-            }
-        };
+        engine.Model.SuperBatchTokens = super;
         try
         {
-            Assert.ThrowsAny<OperationCanceledException>(() => s.Eval(prompt[batch..], cts.Token));
+            using Session s = engine.CreateSession();
+            s.Eval(prompt[..batch]);
+            using var cts = new CancellationTokenSource();
+            int seen = 0, last = super / batch;
+            string at = $"l_out-{MiddleLayer(engine)}";
+            engine.Model.Trace = (name, _) =>
+            {
+                if (name == at && ++seen == last)
+                {
+                    cts.Cancel(); // the middle layer's last sub-batch: the layers before it ran every sub-batch
+                }
+            };
+            try
+            {
+                Assert.ThrowsAny<OperationCanceledException>(() => s.Eval(prompt[batch..], cts.Token));
+            }
+            finally
+            {
+                engine.Model.Trace = null;
+            }
+            Assert.Equal(batch, s.Kv.Length);
+            float[] resumed = s.Eval(prompt[batch..]);
+            using Session fresh = engine.CreateSession();
+            fresh.Eval(prompt[..batch]);
+            AssertClose(fresh.Eval(prompt[batch..]), resumed);
         }
         finally
         {
-            engine.Model.Trace = null;
+            engine.Model.SuperBatchTokens = configured; // the big engines are shared with the other classes
         }
-        Assert.Equal(batch, s.Kv.Length);
-        float[] resumed = s.Eval(prompt[batch..]);
-        using Session fresh = engine.CreateSession();
-        fresh.Eval(prompt[..batch]);
-        AssertClose(fresh.Eval(prompt[batch..]), resumed);
     }
+
+    /// <summary>Batches in the super-batch of <see cref="CancelledSuperBatchKeepsItsStart"/> at most: more than the
+    /// checkpoint ring keeps, and with the batch before it well within a 4096-token context.</summary>
+    private const int CancelledSuperBatches = 8;
 
     /// <summary>Cancelling a generation while a decode step runs (between its layers) lets the step finish: the
     /// session keeps the prompt and every token the generation yielded, the recurrent state is not rolled back to the
