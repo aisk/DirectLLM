@@ -97,6 +97,52 @@ internal sealed class GpuSharedExpertBody : IGpuBody
 
     public void Record(GpuBufferRange input, int n, in BlockContext ctx, GpuBodyOutput output, bool accumulate)
     {
+        if (Routed.RoutesAhead(n, ctx))
+        {
+            RecordAhead(input, n, ctx, output, accumulate);
+            return;
+        }
+        RecordShared(input, n);
+        if (accumulate)
+        {
+            Routed.Record(input, n, ctx, output, accumulate: true);
+            _down.MatMul(_b.Kernels, _b.Gate, n, output.Range, accumulate: true);
+        }
+        else
+        {
+            _down.MatMul(_b.Kernels, _b.Gate, n, output.Range);
+            Routed.Record(input, n, ctx, output, accumulate: true);
+        }
+    }
+
+    /// <summary>Route-ahead (<see cref="GpuMoeBody.RoutesAhead"/>): the routed body's routing is submitted first, then
+    /// the context's other token mixers (<see cref="BlockContext.Ahead"/>) and the shared expert are recorded while the
+    /// CPU resolves the routed experts; both bodies read the routed body's copy of the input, which the mixers leave
+    /// alone. The shared and routed outputs are added in the same order as without route-ahead.</summary>
+    private void RecordAhead(GpuBufferRange input, int n, in BlockContext ctx, GpuBodyOutput output, bool accumulate)
+    {
+        GpuMoeShared m = Routed.Shared;
+        GpuBufferRange copy = m.AheadInput(input, n);
+        Action ahead = ctx.Ahead!;
+        Routed.Record(copy, n, ctx, output, accumulate: true, () =>
+        {
+            _b.RunAside(ahead);
+            RecordShared(copy, n);
+            if (!accumulate)
+            {
+                _down.MatMul(_b.Kernels, _b.Gate, n, output.Range);
+            }
+        });
+        if (accumulate)
+        {
+            _down.MatMul(_b.Kernels, _b.Gate, n, output.Range, accumulate: true);
+        }
+    }
+
+    /// <summary>The shared expert's gated activation of <paramref name="n"/> tokens of <paramref name="input"/> into
+    /// <see cref="GpuBackend.Gate"/>, for its down projection.</summary>
+    private void RecordShared(GpuBufferRange input, int n)
+    {
         ModelConfig c = _b.Config;
         int nEmbd = c.EmbeddingLength, nff = c.SharedExpertFeedForwardLength;
         GpuKernels k = _b.Kernels;
@@ -112,16 +158,6 @@ internal sealed class GpuSharedExpertBody : IGpuBody
             _up.MatMul(k, input, n, _b.Up);
             k.SiluMul(_b.Gate, _b.Up, n * nff);
             k.ShexpScale(input, _gateInp, _b.Gate, n, nEmbd, nff);
-        }
-        if (accumulate)
-        {
-            Routed.Record(input, n, ctx, output, accumulate: true);
-            _down.MatMul(k, _b.Gate, n, output.Range, accumulate: true);
-        }
-        else
-        {
-            _down.MatMul(k, _b.Gate, n, output.Range);
-            Routed.Record(input, n, ctx, output, accumulate: true);
         }
     }
 

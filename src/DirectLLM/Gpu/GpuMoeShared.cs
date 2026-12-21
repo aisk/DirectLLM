@@ -652,9 +652,30 @@ internal sealed unsafe class GpuMoeShared : IDisposable
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool PrefetchVirtualMemory(nint process, nuint entries, MemoryRange* ranges, uint flags);
 
+    private GpuBuffer? _aheadInput;
+
+    /// <summary>The input of a route-ahead MoE block (<see cref="GpuMoeBody.RoutesAhead"/>): <paramref name="input"/>'s
+    /// <paramref name="n"/> rows copied into a buffer of their own (created on first use), so the token mixers
+    /// recorded while the routing is read back can reuse the norm scratch. A range of that buffer is returned as
+    /// it is.</summary>
+    public GpuBufferRange AheadInput(GpuBufferRange input, int n)
+    {
+        ulong bytes = (ulong)n * (ulong)Gpu.Config.EmbeddingLength * 4;
+        _aheadInput ??= Gpu.Device.CreateBuffer((ulong)Gpu.MaxBatch * (ulong)Gpu.Config.EmbeddingLength * 4,
+            GpuBufferKind.Device, "moe-ahead-input");
+        if (ReferenceEquals(input.Buffer, _aheadInput))
+        {
+            return input;
+        }
+        GpuBufferRange copy = _aheadInput.Slice(0, bytes);
+        Gpu.Device.Copy(copy, input.Slice(0, bytes));
+        return copy;
+    }
+
     public void Dispose()
     {
         Gpu.PendingWorkDiscarded -= OnPendingWorkDiscarded;
+        _aheadInput?.Dispose();
         Gpu.ChunkCompleting -= OnChunkCompleting;
         Warmer?.Dispose();
         Uploader?.Dispose();

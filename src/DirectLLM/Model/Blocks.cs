@@ -133,6 +133,12 @@ internal readonly record struct BlockContext(int Pos0, KvCache Kv, CancellationT
     /// which a cancelled or failed super-batch rolls back to, since none of its sub-batches is committed before the
     /// last one ends (<see cref="CheckpointRing{TBuffer}.TakeCheckpoint"/>).</summary>
     public int KeepCheckpoint { get; init; }
+
+    /// <summary>Route-ahead (an FFN block of a super-batch's first sub-batch, else null): records the token mixers of
+    /// the layer's later sub-batches, which do not depend on this block. A MoE body that waits for its routing calls it
+    /// once after submitting the routing, so the GPU runs those mixers while the CPU resolves and uploads the experts;
+    /// it records on the later sub-batches' own hidden states, and the caller runs whatever it did not.</summary>
+    public Action? Ahead { get; init; }
 }
 
 /// <summary>A device that holds the hidden states of a super-batch's sub-batches apart

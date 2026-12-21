@@ -98,6 +98,10 @@ internal sealed record TuningOptions
     /// <see cref="PlacementSolver.AutoSuperBatchCacheShare"/> of it, else off).</summary>
     public int? SuperBatchTokens { get; init; }
 
+    /// <summary>Route-ahead in super-batches (<see cref="Model.Transformer.RouteAhead"/>): a layer's first MoE block
+    /// records the layer's other token mixers while it waits for its routing.</summary>
+    public bool RouteAhead { get; init; } = true;
+
     /// <summary>The super-batch <c>super-batch=auto</c> takes.</summary>
     public const int AutoSuperBatchTokens = 4096;
 

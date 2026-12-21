@@ -269,14 +269,14 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
     public void LayerMajorMatchesBatchMajor(string model, int slots)
     {
         fixture.Require();
-        Engine Load(int superBatch) => Engine.Load(SyntheticModels.All[model](), new EngineOptions
+        Engine Load(int superBatch, bool routeAhead = true) => Engine.Load(SyntheticModels.All[model](), new EngineOptions
         {
             Context = 512,
             Device = ComputeDevice.Gpu,
             Log = _ => { },
             Tuning = new TuningOptions
             {
-                PrefillBatch = 32, GemmInt8 = false, SuperBatchTokens = superBatch,
+                PrefillBatch = 32, GemmInt8 = false, SuperBatchTokens = superBatch, RouteAhead = routeAhead,
                 ExpertMode = slots > 0 ? ExpertMode.Cache : null, MaxExpertSlots = slots,
                 // A CPU miss in decode quantizes the activations, so the decode step would depend on what the cache
                 // held.
@@ -299,6 +299,14 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
         if (slots > 0)
         {
             Assert.True(uploadedB < uploadedA, $"layer-major uploaded {uploadedB} bytes, batch-major {uploadedA}");
+            // The first sub-batch's MoE block of every layer recorded the other sub-batches' token mixers while it
+            // waited for its routing; without route-ahead the logits are the same.
+            ExpertStats stats = layerMajor.Model.ExpertStats!;
+            Assert.True(stats.RouteAheads > 0);
+            using Engine plain = Load(128, routeAhead: false);
+            using Session c = plain.CreateSession();
+            Assert.True(expected.AsSpan().SequenceEqual(c.EvalAll(prompt)));
+            Assert.Equal(0, plain.Model.ExpertStats!.RouteAheads);
         }
     }
 

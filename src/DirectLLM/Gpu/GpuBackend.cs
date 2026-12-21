@@ -149,6 +149,26 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
         _slotHidden = grown;
     }
 
+    /// <summary>Runs <paramref name="work"/>, which may record on other sub-batches' hidden states (route-ahead,
+    /// <see cref="BlockContext.Ahead"/>), then makes <see cref="Hidden"/> the current copy again. A pending update is
+    /// applied before (the work's blocks reuse the scratch it reads) and after (the work's belongs to its own
+    /// slot).</summary>
+    public void RunAside(Action work)
+    {
+        FlushPendingResidual();
+        GpuBuffer saved = _hidden;
+        try
+        {
+            work();
+            FlushPendingResidual();
+        }
+        finally
+        {
+            PendingResidual = null;
+            _hidden = saved;
+        }
+    }
+
     /// <summary>Makes <see cref="Hidden"/> the device copy of <paramref name="hidden"/>'s slot (outside a
     /// <see cref="UseHidden"/> scope). A pending residual update belongs to the copy it was left in, so it is applied
     /// before the switch.</summary>

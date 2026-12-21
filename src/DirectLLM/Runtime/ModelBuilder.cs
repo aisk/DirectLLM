@@ -142,6 +142,7 @@ internal static partial class ModelBuilder
             build.WaitForUploads(options, report, arena);
             Transformer model = build.Assemble(layers, options.MaxBatch, report.Hardware);
             model.SuperBatchTokens = PlacementSolver.SuperBatchRound(placement.SuperBatchTokens, options.MaxBatch);
+            model.RouteAhead = options.Tuning.RouteAhead;
             if (model.SuperBatchTokens > 0)
             {
                 log($"GPU: long prompts run layer by layer in super-batches of {model.SuperBatchTokens} tokens");

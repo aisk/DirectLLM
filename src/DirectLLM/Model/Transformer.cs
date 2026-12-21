@@ -340,17 +340,29 @@ internal sealed class Transformer : IDisposable
                 KeepCheckpoint = pos0,
             };
         }
+        if (_mixed.Length < count)
+        {
+            _mixed = new bool[count];
+        }
+        _aheadCount = count;
         try
         {
             for (int layer = 0; layer < Config.LayerCount; layer++)
             {
+                Array.Clear(_mixed, 0, count);
+                _aheadLayer = layer;
                 for (int s = 0; s < count; s++)
                 {
                     ct.ThrowIfCancellationRequested();
                     HiddenState h = _sub[s];
-                    Attention[layer].Run(h, _contexts[s]);
+                    if (!_mixed[s])
+                    {
+                        Attention[layer].Run(h, _contexts[s]);
+                    }
                     Trace?.Invoke($"ffn_inp-{layer}", h);
-                    Ffn[layer].Run(h, _contexts[s]);
+                    // The first sub-batch's FFN may record the later sub-batches' token mixers while it waits for
+                    // its routing (route-ahead): they read only this layer's input and KV, not its FFN output.
+                    Ffn[layer].Run(h, s == 0 && RouteAhead ? _contexts[s] with { Ahead = _ahead ??= RunAhead } : _contexts[s]);
                     Trace?.Invoke($"l_out-{layer}", h);
                 }
             }
@@ -370,6 +382,29 @@ internal sealed class Transformer : IDisposable
     }
 
     private BlockContext[] _contexts = [];
+
+    // Route-ahead (BlockContext.Ahead): the layer and sub-batches of the running super-batch, which of its sub-batches'
+    // token mixers ran, and the cached delegate.
+    private bool[] _mixed = [];
+    private int _aheadLayer, _aheadCount;
+    private Action? _ahead;
+
+    /// <summary>Whether a super-batch's first FFN of a layer may record the layer's other token mixers while it waits
+    /// for its routing (<see cref="BlockContext.Ahead"/>; on by default, the route-ahead debug key).</summary>
+    public bool RouteAhead { get; set; } = true;
+
+    /// <summary>Runs the token mixers of the current layer's sub-batches 1 and up that have not run.</summary>
+    private void RunAhead()
+    {
+        for (int s = 1; s < _aheadCount; s++)
+        {
+            if (!_mixed[s])
+            {
+                Attention[_aheadLayer].Run(_sub[s], _contexts[s]);
+                _mixed[s] = true;
+            }
+        }
+    }
 
     /// <summary>Overwrites the embedding rows of the chunk's image tokens (sequence indexes [index, index + n)) with
     /// the encoder's output, copied into every residual stream.</summary>

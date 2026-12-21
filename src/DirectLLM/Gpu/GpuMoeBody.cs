@@ -253,11 +253,38 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
 
     public IExpertWeightProvider Experts => _experts;
 
+    /// <summary>The MoE state the layers share.</summary>
+    public GpuMoeShared Shared => _m;
+
     /// <summary>Records the routed experts of the <paramref name="n"/> tokens of <paramref name="input"/>. The expert
-    /// combine adds into the output, so a written output is zeroed first.</summary>
+    /// combine adds into the output, so a written output is zeroed first. With route-ahead
+    /// (<see cref="RoutesAhead"/>) the context's other token mixers are recorded while the routing is read back.</summary>
     public void Record(GpuBufferRange input, int n, in BlockContext ctx, GpuBodyOutput output, bool accumulate)
     {
+        Action? ahead = ctx.Ahead;
+        Record(input, n, ctx, output, accumulate, RoutesAhead(n, ctx) ? () => _b.RunAside(ahead!) : null);
+    }
+
+    /// <summary>Whether a <see cref="Record(GpuBufferRange, int, in BlockContext, GpuBodyOutput, bool, Action?)"/> of
+    /// <paramref name="n"/> tokens reads its routing back with work to record meanwhile (<see cref="BlockContext.Ahead"/>):
+    /// a prefill batch whose experts are uploaded into the slot cache, the one that waits for its routing and then
+    /// spends CPU time on uploads.</summary>
+    public bool RoutesAhead(int n, in BlockContext ctx) =>
+        ctx.Ahead is not null && !ctx.Decode && n >= _m.Options.GemmMinTokens &&
+        (Mode == ExpertMode.Cache || _prefillCache) && _m.Options.PrefillMissPolicy == ExpertMissPolicy.Upload;
+
+    /// <summary>Records the routed experts; <paramref name="afterRoute"/> (only when <see cref="RoutesAhead"/>) is
+    /// called once the routing readback is submitted, before the wait for it: what it records runs on the GPU while
+    /// the CPU resolves and uploads the experts, which then read their input from a copy
+    /// (<see cref="GpuMoeShared.AheadInput"/>) that the work cannot overwrite.</summary>
+    public void Record(GpuBufferRange input, int n, in BlockContext ctx, GpuBodyOutput output, bool accumulate,
+        Action? afterRoute)
+    {
         ModelConfig c = _b.Config;
+        if (afterRoute is not null)
+        {
+            input = _m.AheadInput(input, n);
+        }
         int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
         GpuKernels kr = _b.Kernels;
         if (!accumulate)
@@ -329,7 +356,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         }
         try
         {
-            RunReadBack(n, gemm, mode, ctx.Decode ? _m.Warmer : null, ctx.Decode);
+            RunReadBack(n, gemm, mode, ctx.Decode ? _m.Warmer : null, ctx.Decode, afterRoute);
         }
         finally
         {
@@ -425,7 +452,8 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     /// <paramref name="mode"/>: the layer's mode, or Cache for a prefill batch over a prefill-only cache.
     /// <paramref name="warmer"/>: the CPU expert warmer in a decode step, else null. <paramref name="decode"/>: a decode
     /// step (one token, or the few rows of a speculative verify), whose misses follow the decode policy.</summary>
-    private void RunReadBack(int n, bool gemm, ExpertMode mode, ExpertWarmer? warmer, bool decode)
+    private void RunReadBack(int n, bool gemm, ExpertMode mode, ExpertWarmer? warmer, bool decode,
+        Action? afterRoute = null)
     {
         ModelConfig c = _b.Config;
         int k = c.ExpertUsedCount, nExp = c.ExpertCount, nEmbd = c.EmbeddingLength;
@@ -450,6 +478,14 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         }
         bool remember = warmer is not null && Layer + 1 < _m.GpuLayers;
         ulong routeFence = SubmitRouteReadback(n, needNorm, table: null, hidden: remember);
+        if (afterRoute is not null)
+        {
+            long ta = CpuProfiler.Start();
+            afterRoute();
+            _b.Submit("moe route-ahead");
+            _m.Stats.RouteAheads++;
+            CpuProfiler.Stop("moe.route-ahead", ta);
+        }
         warmer?.Start(Layer, _experts);
         long tp = ReadRoute(routeFence, n);
         warmer?.Score(Layer, _plan.Experts);

@@ -299,6 +299,10 @@ internal sealed class ExpertStats
     /// <summary>Host waits for routed expert ids (one per MoE layer and batch in cache mode).</summary>
     public long Syncs;
 
+    /// <summary>Routing waits with a layer's other token mixers recorded before them (route-ahead,
+    /// <see cref="BlockContext.Ahead"/>).</summary>
+    public long RouteAheads;
+
     /// <summary>MoE layer batches that computed at least one expert on the CPU (each pays a CPU expert call and may
     /// start a background upload).</summary>
     public long CpuLayers;
