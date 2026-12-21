@@ -184,6 +184,16 @@ internal sealed record PlacementPlan
 
     public bool DmlAttention => DmlAttentionRows > 0;
 
+    /// <summary><paramref name="paths"/> with the prefill attention a load of this plan runs: DirectML
+    /// (<see cref="PrefillAttentionPath.Dml"/> over <see cref="DmlAttentionMinKeys"/> keys) only where the plan reserved
+    /// its VRAM, the own kernels otherwise. The load's kernels and the plan's prefill estimate both take their
+    /// attention kernel from these paths (<see cref="PrefillAttention.KernelFor"/>).</summary>
+    public KernelPaths WithAttention(KernelPaths paths) => paths with
+    {
+        PrefillAttention = DmlAttention ? PrefillAttentionPath.Dml : PrefillAttentionPath.Own,
+        DmlAttentionMinKeys = DmlAttentionMinKeys,
+    };
+
     /// <summary>VRAM of the MTP draft head on the GPU (<see cref="Gpu.GpuMtpHead"/>: the MTP layer's weights, its
     /// resident experts, its KV for every planned session and its buffers); 0 = the draft head runs on the CPU, or
     /// speculative decoding is off (<see cref="MtpNote"/> says which).</summary>
@@ -378,7 +388,7 @@ internal sealed record PlacementPlan
     public string DmlAttentionText => DmlAttention
         ? $"DirectML for prefill batches over {DmlAttentionMinKeys}+ keys, {DmlAttentionRows} rows per pass, " +
           $"{DmlAttentionBytes / (1024.0 * 1024):F0} MiB reserved"
-        : $"own kernel (DirectML: {DmlAttentionNote ?? "off"})";
+        : $"own kernels (DirectML: {DmlAttentionNote ?? "off"})";
 
     public bool GpuBeatsCpu => GpuLayers > 0 && EstimatedTokensPerSecond > EstimatedCpuTokensPerSecond;
 

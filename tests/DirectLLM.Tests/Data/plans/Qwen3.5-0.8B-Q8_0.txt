@@ -358,36 +358,36 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 14G-dml-unprobed batch: 512
 14G-dml-unprobed context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 14G-dml-unprobed agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #EEA603126C93E72D (auto:64K: the target)
-14G-dml-wins ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #BBA8F883C28D3DF8
-14G-dml-wins ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #CAC69ADE9BE78A1D
-14G-dml-wins sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #64131ABBCD99ABB7
-14G-dml-wins half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #4C238B4675AB8B35
-14G-dml-wins all-layers: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins experts-cache: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins experts-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins experts-resident: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins slots64: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins slots3: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
+14G-dml-wins ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #CEA3339A9C3065E1
+14G-dml-wins ctx32k-b512: 24/24 head=True experts=on CPU est=271.49242499130855 #A49AADD0E6CA5C1F
+14G-dml-wins sessions3: 24/24 head=True experts=on CPU est=307.8458365211213 #9FD3D60AECFF20C6
+14G-dml-wins half-layers: 12/24 head=False experts=on CPU est=57.32877136866565 #1E67C74FAD67C0A0
+14G-dml-wins all-layers: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins experts-cache: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins experts-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins experts-resident: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins slots64: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins slots3: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
 14G-dml-wins dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #41D516238E5F2BAB
-14G-dml-wins dml-auto-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #3B0065EC551CDE81
+14G-dml-wins dml-auto-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #41D516238E5F2BAB
 14G-dml-wins dml-off-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #3B0065EC551CDE81
-14G-dml-wins stream-on: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins stream-on-half: 12/24 head=False experts=on CPU est=57.32877136866565 #4C238B4675AB8B35
-14G-dml-wins stream-off: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins arena-2g: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins source-mmap: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins prefill-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
-14G-dml-wins speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #1F3B85D823173E19
-14G-dml-wins speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #AB14B68AD4B93512
+14G-dml-wins stream-on: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins stream-on-half: 12/24 head=False experts=on CPU est=57.32877136866565 #1E67C74FAD67C0A0
+14G-dml-wins stream-off: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins arena-2g: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins source-mmap: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins prefill-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins experts-cpu-miss-cpu: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins decode-miss-upload: 24/24 head=True experts=on CPU est=307.8458365211213 #9F315FF821FD14E5
+14G-dml-wins speculate-auto: 24/24 head=True experts=on CPU est=307.8458365211213 #B991A35472120182
+14G-dml-wins speculate-on-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #0B58FE98DAEB0E1E
 14G-dml-wins mtp-dml-on-16k: 24/24 head=True experts=on CPU est=291.1383875559339 #01398055AC02803B
-14G-dml-wins vision: 24/24 head=True experts=on CPU est=307.8458365211213 #3668264A3EDEE4BE
-14G-dml-wins vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #3D881FAB1EEFA467
+14G-dml-wins vision: 24/24 head=True experts=on CPU est=307.8458365211213 #D6C9E4CF6521888C
+14G-dml-wins vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #A0A719DFEAD62FE9
 14G-dml-wins batch: 512
 14G-dml-wins context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
-14G-dml-wins agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #EEA603126C93E72D (auto:64K: the target)
+14G-dml-wins agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #81215D21295AA5AB (auto:64K: the target)
 4G-default-cost ctx4k: 24/24 head=True experts=on CPU est=383.0953967957639 #3925F03A957F0A73
 4G-default-cost mtp: 24/24 head=True experts=on CPU est=383.0953967957639 #ACBF5E74BE045E43
 4G-default-cost ctx32k-b512: 24/24 head=True experts=on CPU est=321.1682955931099 #14E492EF91FEC651

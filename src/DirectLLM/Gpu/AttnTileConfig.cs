@@ -7,8 +7,9 @@ internal enum TiledAttentionMode
     Off,
 
     /// <summary>Shapes it covers (<see cref="AttnTileConfig.Covers"/>): batches of at least
-    /// <see cref="GpuKernels.TiledMinRows"/> tokens over <see cref="GpuKernels.TiledMinKeys"/> keys where the grouped
-    /// kernel covers the shape, of <see cref="GpuKernels.TiledMinRowsPerHeadShapes"/> elsewhere.</summary>
+    /// <see cref="PrefillAttention.TiledMinRows"/> tokens over <see cref="PrefillAttention.TiledMinKeys"/> keys where
+    /// the grouped kernel covers the shape, of <see cref="PrefillAttention.TiledMinRowsPerHeadShapes"/> elsewhere
+    /// (<see cref="PrefillAttention.OwnKernelFor"/>).</summary>
     Auto,
 
     /// <summary>Every batch whose shape it covers, decode included (for tests and A/B).</summary>

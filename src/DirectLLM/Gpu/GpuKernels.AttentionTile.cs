@@ -9,19 +9,6 @@ internal sealed partial class GpuKernels
     /// outside a load, the debug key attn-tile in one, auto by default).</summary>
     public TiledAttentionMode TiledAttention => Paths.TiledAttention;
 
-    /// <summary>Smallest batch <see cref="TiledAttentionMode.Auto"/> runs tiled where the grouped kernel covers the
-    /// shape: below it, or below <see cref="TiledMinKeys"/> keys, the two are within about 10% of each other and the
-    /// grouped kernel is ahead at head dim 256 (RX 6800, GpuBench attntile).</summary>
-    public const int TiledMinRows = 64;
-
-    /// <summary>Smallest key count (pos0 + n) <see cref="TiledAttentionMode.Auto"/> runs tiled where the grouped kernel
-    /// covers the shape.</summary>
-    public const int TiledMinKeys = 2048;
-
-    /// <summary>Smallest batch <see cref="TiledAttentionMode.Auto"/> runs tiled where only the per-head kernel covers
-    /// the shape (Qwen3-0.6B's GQA groups of 2, head dim 64): 3.5x it already at 16 rows and 512 keys.</summary>
-    public const int TiledMinRowsPerHeadShapes = 16;
-
     /// <summary>Query-key pairs (over heads) per submission of the tiled kernel: 4x <see cref="AttentionWorkBudget"/>,
     /// since it runs 2x the grouped kernel and over 8x the per-head one (2^27 pairs, 128 rows at 32K keys of
     /// Qwen3-8B, take 10.5 ms on an RX 6800). With the grouped kernel's budget a 32K-key batch of Qwen3-8B ran in
@@ -36,15 +23,10 @@ internal sealed partial class GpuKernels
     /// parallelism.</summary>
     public const int TiledMinChunk = 256;
 
-    /// <summary>Whether <see cref="Attention"/> runs <paramref name="n"/> tokens through attn_tile.hlsl.</summary>
-    public bool UsesTiledAttention(int n, int pos0, int nHead, int nKv, int hd) => TiledAttention switch
-    {
-        TiledAttentionMode.On => AttnTileConfig.Covers(nHead, nKv, hd),
-        TiledAttentionMode.Auto => AttnTileConfig.Covers(nHead, nKv, hd) && (UsesGroupedAttention(nHead, nKv, hd)
-            ? n >= TiledMinRows && pos0 + n >= TiledMinKeys
-            : n >= TiledMinRowsPerHeadShapes),
-        _ => false,
-    };
+    /// <summary>Whether the own path of <see cref="Attention"/> runs <paramref name="n"/> tokens through
+    /// attn_tile.hlsl (<see cref="PrefillAttention.OwnKernelFor"/>).</summary>
+    public bool UsesTiledAttention(int n, int pos0, int nHead, int nKv, int hd) =>
+        PrefillAttention.OwnKernelFor(nHead, nKv, hd, n, pos0 + n, TiledAttention) == PrefillAttentionKernel.Tiled;
 
     /// <summary>The tile shape for the attention shape (<see cref="KernelPaths.AttnTileShape"/>, else the one
     /// <see cref="KernelPaths.AttnTileVariant"/> gives).</summary>

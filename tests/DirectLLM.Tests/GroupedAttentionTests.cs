@@ -25,9 +25,14 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
         // turns the kernels' different order of summation into a difference of about 4e-3.
         Tuning = new TuningOptions
         {
-            PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = false,
-            Kernels = wave < 0 ? [] : [new KernelForce(WaveReductionSelector.SelectorId,
-                WaveReductionSelector.ToCandidate((WaveReduction)wave))],
+            PrefillBatch = 64, GemmInt8 = false,
+            Kernels = wave < 0
+                ? [new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own)]
+                :
+                [
+                    new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own),
+                    new KernelForce(WaveReductionSelector.SelectorId, WaveReductionSelector.ToCandidate((WaveReduction)wave)),
+                ],
         },
     };
 

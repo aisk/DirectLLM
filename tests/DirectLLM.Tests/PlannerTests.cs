@@ -582,136 +582,117 @@ public class PlannerTests
         Assert.True(p.TotalBytes <= p.AvailableBytes);
     }
 
-    /// <summary>A machine whose device runs DirectML attention (unprobed shapes use the estimate), faster than the own
-    /// grouped kernel, so auto plans it for the synthetic models' GQA groups of 8 too.</summary>
+    /// <summary>A machine whose device runs DirectML attention (unprobed shapes use the estimate) and whose kernel
+    /// paths chose it (selector attn-prefill measured it faster, or kernel=attn-prefill:dml forced it).</summary>
     private static HardwareInfo DmlMachine(double vramGiB) =>
-        Machine(vramGiB, 32, Measured) with { DmlAttentionUnsupported = null, DmlAttentionBeatsGroupedKernel = true };
+        (Machine(vramGiB, 32, Measured) with { DmlAttentionUnsupported = null }).WithPrefillAttention(PrefillAttentionPath.Dml);
 
-    /// <summary>Where the own grouped attention kernel covers the shape (GQA groups of 4 or 8) and is as fast as
-    /// DirectML (the RX 6800), auto plans no DirectML attention and gives its VRAM to the rest; a shape the grouped
-    /// kernel does not cover (Qwen3-0.6B's groups of 2) still gets it, and on forces it.</summary>
+    /// <summary>The plan reserves DirectML attention only where the kernel paths chose it, for any attention shape;
+    /// with the own kernels (the prior everywhere) it reserves nothing and says why.</summary>
     [Fact]
-    public void DmlAttentionOnlyWhereTheGroupedKernelDoesNotRun()
-    {
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off, TiledAttention = TiledAttentionMode.Off } };
-        HardwareInfo rdna2 = DmlMachine(16) with { DmlAttentionBeatsGroupedKernel = false };
-        ModelInventory grouped = Inventory(36, moe: false);
-        PlacementPlan auto = PlacementSolver.Solve(grouped, rdna2, ctx);
-        Assert.False(auto.DmlAttention);
-        Assert.Contains("grouped kernel", auto.DmlAttentionText);
-        Assert.Equal(PlacementSolver.Solve(grouped, rdna2, ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.Off } }).TotalBytes,
-            auto.TotalBytes);
-        Assert.True(PlacementSolver.Solve(grouped, rdna2, ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.On } }).DmlAttention);
-        ModelInventory pairs = grouped with { Config = grouped.Config with { HeadCountKv = 16 } };
-        Assert.True(PlacementSolver.Solve(pairs, rdna2, ctx).DmlAttention);
-    }
-
-    /// <summary>With the tiled attention kernel on (attn-tile=auto, the default), auto plans no DirectML attention for
-    /// a shape it covers, Qwen3-0.6B's groups of 2 included, even where DirectML beats the grouped kernel; on forces
-    /// it.</summary>
-    [Fact]
-    public void DmlAttentionGivesWayToTheTiledKernel()
+    public void DmlAttentionOnlyWhereTheKernelPathsChoseIt()
     {
         var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
-        ModelInventory pairs = Inventory(36, moe: false) is var inv ? inv with { Config = inv.Config with { HeadCountKv = 16 } } : null!;
-        PlacementPlan auto = PlacementSolver.Solve(pairs, DmlMachine(16), ctx);
-        Assert.False(auto.DmlAttention);
-        Assert.Contains("tiled kernel", auto.DmlAttentionText);
-        Assert.True(PlacementSolver.Solve(pairs, DmlMachine(16), ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.On } }).DmlAttention);
-        Assert.True(PlacementSolver.Solve(pairs, DmlMachine(16), ctx with { Tuning = ctx.Tuning with { TiledAttention = TiledAttentionMode.Off } }).DmlAttention);
+        HardwareInfo own = DmlMachine(16).WithPrefillAttention(PrefillAttentionPath.Own);
+        ModelInventory grouped = Inventory(36, moe: false);
+        ModelInventory pairs = grouped with { Config = grouped.Config with { HeadCountKv = 16 } };
+        foreach (ModelInventory inv in new[] { grouped, pairs })
+        {
+            PlacementPlan ownPlan = PlacementSolver.Solve(inv, own, ctx);
+            Assert.False(ownPlan.DmlAttention);
+            Assert.Equal(0UL, ownPlan.DmlAttentionBytes);
+            Assert.Contains("attn-prefill", ownPlan.DmlAttentionText);
+            Assert.True(PlacementSolver.Solve(inv, DmlMachine(16), ctx).DmlAttention);
+        }
     }
 
     [Fact]
-    public void DmlAttentionIsReservedWhenVramIsSpare()
+    public void DmlAttentionIsReservedLikeWeights()
     {
         ModelInventory inv = Inventory(36, moe: false);
         // Prefill streaming off: these partial offloads test the DirectML reservation alone.
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off, TiledAttention = TiledAttentionMode.Off } };
-        PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(16), ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.Off } });
-        PlacementPlan auto = PlacementSolver.Solve(inv, DmlMachine(16), ctx);
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(16).WithPrefillAttention(PrefillAttentionPath.Own), ctx);
+        PlacementPlan dml = PlacementSolver.Solve(inv, DmlMachine(16), ctx);
         Assert.False(off.DmlAttention);
         Assert.Equal(0UL, off.DmlAttentionBytes);
-        Assert.True(auto.DmlAttention);
-        Assert.Equal(DmlAttention.MaxRows, auto.DmlAttentionRows);
+        Assert.True(dml.DmlAttention);
+        Assert.Equal(DmlAttention.MaxRows, dml.DmlAttentionRows);
         ulong expected = DmlAttention.EstimateTemporaryBytes(32, 4, 128, 256, 8192) + DmlAttention.MaskBytes(256, 8192);
-        Assert.Equal(expected, auto.DmlAttentionBytes);
-        Assert.Equal(off.TotalBytes + expected, auto.TotalBytes);
-        Assert.Equal(off.GpuLayers, auto.GpuLayers);
-        Assert.Contains("DirectML", auto.Describe());
-        Assert.Contains("DML attention", auto.ToString());
+        Assert.Equal(expected, dml.DmlAttentionBytes);
+        Assert.Equal(expected, PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(16), 8192));
+        Assert.Equal(off.TotalBytes + expected, dml.TotalBytes);
+        Assert.Equal(off.GpuLayers, dml.GpuLayers);
+        Assert.Contains("DirectML", dml.Describe());
+        Assert.Contains("DML attention", dml.ToString());
 
         // Measured sizes (as probed from the device) replace the estimate.
         HardwareInfo probed = DmlMachine(16) with { DmlAttentionBytes = new Dictionary<(int, int), ulong> { [(256, 8192)] = 100UL << 20 } };
         Assert.Equal((100UL << 20) + DmlAttention.MaskBytes(256, 8192), PlacementSolver.Solve(inv, probed, ctx).DmlAttentionBytes);
 
         // Unsupported devices, short contexts and CPU-only plans: off, with the reason.
-        PlacementPlan unsupported = PlacementSolver.Solve(inv, Machine(16) with { DmlAttentionUnsupported = "feature level 5.0" }, ctx);
+        PlacementPlan unsupported = PlacementSolver.Solve(inv, DmlMachine(16) with { DmlAttentionUnsupported = "feature level 5.0" }, ctx);
         Assert.False(unsupported.DmlAttention);
         Assert.Contains("feature level", unsupported.DmlAttentionText);
         Assert.False(PlacementSolver.Solve(inv, DmlMachine(16), ctx with { ContextSize = 1024 }).DmlAttention);
-        Assert.False(PlacementSolver.Solve(inv, DmlMachine(16), ctx with { Tuning = ctx.Tuning with { GpuLayers = 0 } }).DmlAttention);
+        PlacementPlan cpu = PlacementSolver.Solve(inv, DmlMachine(16), ctx with { Tuning = ctx.Tuning with { GpuLayers = 0 } });
+        Assert.False(cpu.DmlAttention);
+        Assert.Equal(0UL, cpu.DmlAttentionBytes);
     }
 
+    /// <summary>Where VRAM is short, the reservation costs a layer (as the DirectML GEMMs' does); explicit layers that
+    /// only fit without it are an error naming it.</summary>
     [Fact]
-    public void DmlAttentionGivesWayToWeights()
+    public void DmlAttentionCostsLayersWhereVramIsShort()
     {
         ModelInventory inv = Inventory(36, moe: false);
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off, TiledAttention = TiledAttentionMode.Off } };
-        ulong r64 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 64, 8192);
-        ulong r128 = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 128, 8192);
-        // A machine whose usable VRAM is what 20 layers need plus a little less than the smallest reservation.
-        PlacementPlan twenty = PlacementSolver.Solve(inv, DmlMachine(32), ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.Off, GpuLayers = 20 } });
-        HardwareInfo Usable(ulong bytes) => DmlMachine(0) with
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        ulong reserve = PlacementSolver.DmlAttentionReserve(inv.Config, DmlMachine(32), 8192);
+        // A machine whose usable VRAM is what 20 layers need plus a little less than the reservation.
+        PlacementPlan twenty = PlacementSolver.Solve(inv, DmlMachine(32).WithPrefillAttention(PrefillAttentionPath.Own),
+            ctx with { Tuning = ctx.Tuning with { GpuLayers = 20 } });
+        HardwareInfo small = DmlMachine(0) with
         {
-            GpuAvailable = true, VramBudget = (ulong)Math.Ceiling(bytes / PlacementSolver.BudgetFraction) + 1,
+            GpuAvailable = true, VramBudget = (ulong)Math.Ceiling((twenty.TotalBytes + reserve / 2) / PlacementSolver.BudgetFraction) + 1,
         };
-        HardwareInfo small = Usable(twenty.TotalBytes + r64 / 2);
-
-        // Partial offload (the layers fill the VRAM): Auto keeps every layer and drops DirectML attention.
-        PlacementPlan off = PlacementSolver.Solve(inv, small, ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.Off } });
-        PlacementPlan auto = PlacementSolver.Solve(inv, small, ctx);
-        Assert.Equal(20, off.GpuLayers);
-        Assert.Equal(20, auto.GpuLayers);
-        Assert.False(auto.DmlAttention);
-        Assert.Contains("spare VRAM", auto.DmlAttentionNote);
-        // On: reserved like weights, at the cost of a layer.
-        PlacementPlan on = PlacementSolver.Solve(inv, small, ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.On } });
-        Assert.True(on.DmlAttention);
-        Assert.Equal(19, on.GpuLayers);
-        Assert.True(on.TotalBytes <= on.AvailableBytes);
-        // Explicit layers that only fit without it: On is an error naming the reservation, Auto drops it.
+        Assert.Equal(20, PlacementSolver.Solve(inv, small.WithPrefillAttention(PrefillAttentionPath.Own), ctx).GpuLayers);
+        PlacementPlan dml = PlacementSolver.Solve(inv, small, ctx);
+        Assert.True(dml.DmlAttention);
+        Assert.Equal(19, dml.GpuLayers);
+        Assert.True(dml.TotalBytes <= dml.AvailableBytes);
         var e = Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv, small,
-            ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.On, GpuLayers = 20 } }));
+            ctx with { Tuning = ctx.Tuning with { GpuLayers = 20 } }));
         Assert.Contains("DirectML attention", e.Message);
-        Assert.False(PlacementSolver.Solve(inv, small, ctx with { Tuning = ctx.Tuning with { GpuLayers = 20 } }).DmlAttention);
-
-        // Slack for a smaller row cap only: Auto steps down the ladder instead of giving up.
-        PlacementPlan stepped = PlacementSolver.Solve(inv, Usable(twenty.TotalBytes + (r64 + r128) / 2), ctx);
-        Assert.Equal(20, stepped.GpuLayers);
-        Assert.Equal(64, stepped.DmlAttentionRows);
-        Assert.Equal(r64, stepped.DmlAttentionBytes);
+        Assert.Contains("kernel=attn-prefill:own", e.Message);
     }
 
+    /// <summary>The prefill estimate prices attention by the kernels' own rule on the paths a load of the plan runs:
+    /// DirectML only where the plan reserved it and the batch reaches its rows and keys, the tiled kernel above its
+    /// thresholds, the grouped kernel below.</summary>
     [Fact]
-    public void DmlAttentionKeepsExpertsFirst()
+    public void ThePrefillEstimateTakesTheKernelsAttentionRule()
     {
-        ModelInventory inv = Moe30B();
-        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { TiledAttention = TiledAttentionMode.Off } };
-        foreach (double vram in new[] { 8.0, 12.0, 15.2, 40.0 })
+        ModelInventory inv = Inventory(36, moe: false);
+        ModelConfig c = inv.Config;
+        var ctx = new PlanOptions { ContextSize = 8192, MaxBatch = 256, Tuning = new TuningOptions { PrefillStream = PrefillStreamMode.Off } };
+        KernelPaths Paths(PlacementPlan p) => p.WithAttention(KernelPaths.Defaults(new DeviceCaps()) with { TiledAttention = TiledAttentionMode.Auto });
+        KernelPaths dml = Paths(PlacementSolver.Solve(inv, DmlMachine(16), ctx));
+        KernelPaths own = Paths(PlacementSolver.Solve(inv, DmlMachine(16).WithPrefillAttention(PrefillAttentionPath.Own), ctx));
+        Assert.Equal(PrefillAttentionPath.Dml, dml.PrefillAttention);
+        Assert.Equal(PrefillAttentionPath.Own, own.PrefillAttention);
+        Assert.Equal(PrefillAttentionKernel.DirectML, PlacementSolver.AttentionKernelOf(c, dml, 256, 4096, sparse: false));
+        // Below DirectML's key threshold (and the tiled kernel's): the grouped kernel.
+        Assert.Equal(PrefillAttentionKernel.Grouped,
+            PlacementSolver.AttentionKernelOf(c, dml, 256, dml.DmlAttentionMinKeys - 1, sparse: false));
+        Assert.Equal(PrefillAttentionKernel.Grouped, PlacementSolver.AttentionKernelOf(c, dml, 32, 4096, sparse: false));
+        Assert.Equal(PrefillAttentionKernel.Tiled, PlacementSolver.AttentionKernelOf(c, own, 256, 4096, sparse: false));
+        Assert.Equal(PrefillAttentionKernel.Grouped, PlacementSolver.AttentionKernelOf(c, own, 256, 1024, sparse: false));
+        Assert.Equal(PrefillAttentionKernel.Sparse, PlacementSolver.AttentionKernelOf(c, own, 256, 4096, sparse: true));
+        foreach ((int n, int keys) in new[] { (16, 512), (64, 2048), (63, 4096), (256, 1500), (256, 32768) })
         {
-            PlacementPlan off = PlacementSolver.Solve(inv, DmlMachine(vram), ctx with { Tuning = ctx.Tuning with { DmlAttention = DmlAttentionMode.Off } });
-            PlacementPlan auto = PlacementSolver.Solve(inv, DmlMachine(vram), ctx);
-            Assert.Equal(off.GpuLayers, auto.GpuLayers);
-            Assert.Equal(off.ExpertMode, auto.ExpertMode);
-            Assert.True(auto.TotalBytes <= auto.AvailableBytes);
-            // An expert cache gives up at most the tolerance of its estimated decode speed.
-            Assert.True(auto.EstimatedTokensPerSecond >= (1 - PlacementSolver.DmlCacheTolerance) * off.EstimatedTokensPerSecond - 1e-9,
-                $"{vram} GiB: {auto.EstimatedTokensPerSecond} vs {off.EstimatedTokensPerSecond}");
+            Assert.Equal(PrefillAttention.KernelFor(c.HeadCount, c.HeadCountKv, c.HeadDim, n, keys, dml),
+                PlacementSolver.AttentionKernelOf(c, dml, n, keys, sparse: false));
         }
-        // Resident experts with room to spare keep both.
-        PlacementPlan big = PlacementSolver.Solve(inv, DmlMachine(40), ctx);
-        Assert.Equal(ExpertMode.Resident, big.ExpertMode);
-        Assert.True(big.DmlAttention);
     }
 
     [Fact]

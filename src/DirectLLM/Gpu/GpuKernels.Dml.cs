@@ -3,9 +3,10 @@ namespace DirectLLM.Gpu;
 // GpuKernels: the DirectML prefill attention path (DmlAttention) next to the own attention kernel.
 internal sealed partial class GpuKernels
 {
-    /// <summary>Prefill attention batches that <see cref="Gpu.DmlAttention.Applies"/> to go through DirectML
-    /// MultiheadAttention instead of the own split-K kernel (null = own kernel only). Set by the model builder when
-    /// the plan reserves its VRAM.</summary>
+    /// <summary>The DirectML MultiheadAttention that prefill batches go through where <see cref="KernelPaths"/> take
+    /// the <see cref="PrefillAttentionPath.Dml"/> path (<see cref="PrefillAttention.KernelFor"/>) and it
+    /// <see cref="Gpu.DmlAttention.Applies"/>; null = own kernels only. Set by the model builder when the plan
+    /// reserves its VRAM.</summary>
     public DmlAttention? DmlAttention { get; set; }
 
     /// <summary>Whether the last <see cref="Attention"/> call ran through DirectML (for tests).</summary>
@@ -15,13 +16,13 @@ internal sealed partial class GpuKernels
     /// kernel's budget, since DirectML runs ~2.5x faster (a 256 x 8K pass of 32 heads takes ~18 ms).</summary>
     private long DmlWorkBudget => AttentionWorkBudget > long.MaxValue / 2 ? long.MaxValue : 2 * AttentionWorkBudget;
 
-    /// <summary>Records the batch through DirectML when it applies; false = run the own kernel (not applicable, a
-    /// shape over the reserved VRAM, or DirectML failed, which disables it with one warning). Device loss, running
-    /// out of video memory and failures outside DirectML (submits, own dispatches) are not caught.</summary>
+    /// <summary>Records the batch through DirectML when it applies; false = run the own kernel (no DirectML attention,
+    /// not applicable, a shape over the reserved VRAM, or DirectML failed, which disables it with one warning).
+    /// Device loss, running out of video memory and failures outside DirectML (submits, own dispatches) are not
+    /// caught.</summary>
     private bool TryDmlAttention(GpuBufferRange q, GpuBufferRange kCache, GpuBufferRange vCache,
         GpuBufferRange output, int n, int pos0, int nHead, int nKv, int hd)
     {
-        LastAttentionUsedDml = false;
         if (DmlAttention is not { } dml || !dml.Applies(n, pos0) || nKv <= 0 || nHead % nKv != 0 ||
             hd is not (64 or 128 or 256))
         {

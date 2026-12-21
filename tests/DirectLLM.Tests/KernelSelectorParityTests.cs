@@ -106,8 +106,10 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
                 SyntheticModels.Qwen3QuantMix,
             _ => SyntheticModels.Qwen3Grouped,
         };
-        // DirectML's GEMMs run in fp16 (the fp16-level error decisions.md allows, 2e-3 per product).
-        double bound = candidate is DmlGemmSelector.Dml or DmlGemmSelector.DmlNoMeta ? 5e-3 : 1e-4;
+        // DirectML's GEMMs and attention run in fp16 (the fp16-level error decisions.md allows, 2e-3 per product).
+        double bound = candidate is DmlGemmSelector.Dml or DmlGemmSelector.DmlNoMeta or AttnPrefillSelector.Dml ? 5e-3 : 1e-4;
+        // DirectML attention needs batches of 128 rows at small key counts, and a threshold the 280-token prompt reaches.
+        bool attention = selector == AttnPrefillSelector.SelectorId;
         float[] Run(TuningOptions tuning, bool gemmInt8)
         {
             using Engine engine = Engine.Load(model, new EngineOptions
@@ -119,7 +121,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
                 // The tiled attention kernel runs on every batch for its selector (auto starts at 2048 keys).
                 Tuning = tuning with
                 {
-                    PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = gemmInt8,
+                    PrefillBatch = attention ? 128 : 64, DmlAttentionMinKeys = attention ? 64 : null, GemmInt8 = gemmInt8,
                     TiledAttention = selector == AttnTileShapeSelector.SelectorId ? TiledAttentionMode.On : tuning.TiledAttention,
                 },
             });
@@ -135,6 +137,11 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
         KernelForce[] forces = gemmSelector
             ? [.. Int8GemmSelector.All.Select(g => new KernelForce(g.Id, candidate))]
             : [new KernelForce(selector, candidate)];
+        if (!attention)
+        {
+            // The own attention kernels, as the reference runs them.
+            forces = [.. forces, new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own)];
+        }
         float[] forced = Run(new TuningOptions { Kernels = forces }, gemmSelector);
         double err = ErrorMetrics.L2Rel(forced, reference);
         output.WriteLine($"{selector}:{candidate} vs kernel=default: rms rel err {err:E2}");

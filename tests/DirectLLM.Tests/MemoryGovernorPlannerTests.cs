@@ -3,6 +3,7 @@ using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Memory;
+using DirectLLM.Runtime.Selection;
 using DirectLLM.TestSupport;
 using static DirectLLM.Tests.MemoryGovernorFakes;
 
@@ -91,7 +92,7 @@ public class MemoryGovernorPlannerTests
         Assert.Equal(ExpertMode.Cpu, o2.Tuning.ExpertMode);
         Assert.Contains("CPU", what2);
         var (o3, _) = ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 48, 256), options, c)!.Value;
-        Assert.Equal(DmlAttentionMode.Off, o3.Tuning.DmlAttention);
+        Assert.Equal(new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own), o3.Tuning.Kernels[^1]);
         var (o4, what4) = ModelBuilder.BackOff(Plan(ExpertMode.Cpu, 0, 48, 0), options, c)!.Value;
         Assert.Equal(42, o4.Tuning.GpuLayers);
         Assert.Contains("42 GPU layers", what4);

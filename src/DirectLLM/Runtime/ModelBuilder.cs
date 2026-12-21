@@ -79,7 +79,8 @@ internal static partial class ModelBuilder
         }
         if (plan.DmlAttention)
         {
-            return (options with { Tuning = po with { DmlAttention = DmlAttentionMode.Off } }, "DirectML attention off");
+            Selection.KernelForce own = new(Selection.AttnPrefillSelector.SelectorId, Selection.AttnPrefillSelector.Own);
+            return (options with { Tuning = po with { Kernels = [.. po.Kernels, own] } }, "DirectML attention off");
         }
         if (plan.GpuLayers > 1)
         {
@@ -248,7 +249,8 @@ internal static partial class ModelBuilder
             ulong ramAvailable = 0)
         {
             TuningOptions po = options.Tuning;
-            KernelPaths paths = kernels.ToPaths(device, po, placement.CostModel);
+            // DirectML attention only where the plan reserved it.
+            KernelPaths paths = placement.WithAttention(kernels.ToPaths(device, po, placement.CostModel));
             _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog, paths: paths)
             {
                 Attention = po.Attention,
@@ -317,10 +319,7 @@ internal static partial class ModelBuilder
                 _createDml = () => new DmlAttention(device, config.HeadCount, config.HeadCountKv, config.HeadDim, dml);
                 _gpu.Kernels.DmlAttention = _createDml();
             }
-            if (po.DmlAttention != DmlAttentionMode.Off)
-            {
-                log($"GPU: prefill attention: {placement.DmlAttentionText}");
-            }
+            log($"GPU: prefill attention: {placement.DmlAttentionText}");
             _cpu = new CpuBackend(config, options.Threads, po.Cpu, po.Attention) { Lora = options.Lora };
         }
 

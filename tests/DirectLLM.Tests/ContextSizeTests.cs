@@ -172,10 +172,10 @@ public class ContextSizeTests
         Assert.Equal(DmlAttention.KeyBucket(2051, 32768), capped);
         Assert.InRange(capped, 2051, 4096);
         Assert.Equal(1024, PlacementSolver.DmlKeyCapacity(q4, 1024));
-        Assert.True(PlacementSolver.DmlAttentionReserve(q4, Machine(16), 128, 32768) <
-                    PlacementSolver.DmlAttentionReserve(dense, Machine(16), 128, 32768));
-        Assert.Equal(PlacementSolver.DmlAttentionReserve(q4, Machine(16), 128, 32768),
-                     PlacementSolver.DmlAttentionReserve(q4, Machine(16), 128, 8192));
+        Assert.True(PlacementSolver.DmlAttentionReserve(q4, Machine(16), 32768) <
+                    PlacementSolver.DmlAttentionReserve(dense, Machine(16), 32768));
+        Assert.Equal(PlacementSolver.DmlAttentionReserve(q4, Machine(16), 32768),
+                     PlacementSolver.DmlAttentionReserve(q4, Machine(16), 8192));
         // One dense (non-QSA) attention layer: the full context.
         int[] mixed = Enumerable.Repeat(4, 8).ToArray();
         mixed[3] = 0;

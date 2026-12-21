@@ -29,34 +29,13 @@ internal static partial class PlacementSolver
     }
 
     /// <summary>The attention kernel a prefill batch of <paramref name="n"/> tokens over <paramref name="keys"/> keys
-    /// runs, as the GPU kernels choose it (<see cref="GpuKernels.UsesTiledAttention"/>, DirectML attention's
-    /// <c>Applies</c>): DirectML where the plan reserved it and the batch reaches its rows and keys, the tiled kernel
-    /// where <c>attn-tile</c> covers the shape and the batch, else the grouped or the per-head kernel; a QSA layer past
-    /// its dense window runs the sparse kernel (its indexer's scores over the pooled keys count with it).</summary>
-    internal static PrefillAttentionKernel AttentionKernelOf(ModelConfig c, TiledAttentionMode tiled, bool dml,
-        int dmlMinKeys, int n, int keys, bool sparse)
-    {
-        if (sparse)
-        {
-            return PrefillAttentionKernel.Sparse;
-        }
-        if (dml && n >= DmlAttention.MinQueries && keys >= dmlMinKeys)
-        {
-            return PrefillAttentionKernel.DirectML;
-        }
-        bool grouped = GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim);
-        bool tile = AttnTileConfig.Covers(c.HeadCount, c.HeadCountKv, c.HeadDim) && tiled switch
-        {
-            TiledAttentionMode.On => true,
-            TiledAttentionMode.Auto => grouped
-                ? n >= GpuKernels.TiledMinRows && keys >= GpuKernels.TiledMinKeys
-                : n >= GpuKernels.TiledMinRowsPerHeadShapes,
-            _ => false,
-        };
-        return tile ? PrefillAttentionKernel.Tiled
-            : grouped ? PrefillAttentionKernel.Grouped
-            : PrefillAttentionKernel.PerHead;
-    }
+    /// runs on <paramref name="paths"/>, a load's of the plan (<see cref="PlacementPlan.WithAttention"/>), by the
+    /// rule the GPU kernels follow (<see cref="PrefillAttention.KernelFor"/>); a QSA layer past its dense window runs
+    /// the sparse kernel (its indexer's scores over the pooled keys count with it).</summary>
+    internal static PrefillAttentionKernel AttentionKernelOf(ModelConfig c, KernelPaths paths, int n, int keys,
+        bool sparse) =>
+        sparse ? PrefillAttentionKernel.Sparse
+            : PrefillAttention.KernelFor(c.HeadCount, c.HeadCountKv, c.HeadDim, n, keys, paths);
 
     /// <summary>The prefill estimate of a placement (<see cref="PrefillConstants"/> holds the fitted rates). Per
     /// batch of the plan's size (<see cref="PlacementPlan.MaxBatch"/>), each GPU layer:
@@ -115,7 +94,11 @@ internal static partial class PlacementSolver
         bool gpuExperts = mode is ExpertMode.Resident or ExpertMode.Cache || p.PrefillExpertSlots > 0;
         StreamCostModel? stream = p.StreamCost;
         double qFlopsPerKey = 4.0 * c.QDim;
-        TiledAttentionMode tiled = o.Tuning.TiledAttention;
+        // The attention paths a load of this plan runs: the debug key attn-tile, DirectML where the plan reserved it.
+        KernelPaths paths = p.WithAttention(KernelPaths.Defaults(new DeviceCaps()) with
+        {
+            TiledAttention = o.Tuning.TiledAttention,
+        });
         int lastAttention = Enumerable.Range(0, layers).LastOrDefault(i => c.Linear?.RecurrentLayers[i] != true);
         // The MTP layer runs over every prompt token (it fills its own KV): on the GPU when the plan placed it there,
         // else on the CPU.
@@ -136,8 +119,7 @@ internal static partial class PlacementSolver
                 return 0;
             }
             bool sparse = !mtpLayer && c.Qwen4 is { } q && q.IsQsa(i) && mid > q.SparseFrom;
-            PrefillAttentionKernel kernel = AttentionKernelOf(c, tiled, p.DmlAttention, p.DmlAttentionMinKeys, n,
-                p0 + n, sparse);
+            PrefillAttentionKernel kernel = AttentionKernelOf(c, paths, n, p0 + n, sparse);
             double flops = n * qFlopsPerKey * keys;
             if (sparse)
             {
@@ -228,25 +210,6 @@ internal static partial class PlacementSolver
         }
         return new PrefillEstimator(Terms);
     }
-}
-
-/// <summary>The prefill attention kernels the estimate tells apart (<see cref="PlacementSolver.AttentionKernelOf"/>).</summary>
-internal enum PrefillAttentionKernel
-{
-    /// <summary><c>attn_tile.hlsl</c>: one group per KV head, key chunk and tile of query tokens.</summary>
-    Tiled,
-
-    /// <summary><c>attn_group.hlsl</c>: one group per KV head, key chunk and token.</summary>
-    Grouped,
-
-    /// <summary><c>attn.hlsl</c>: one group per query head, key chunk and token.</summary>
-    PerHead,
-
-    /// <summary>DirectML MultiheadAttention.</summary>
-    DirectML,
-
-    /// <summary>Qwen4's QSA layers past their dense window: the selected keys of each token.</summary>
-    Sparse,
 }
 
 /// <summary>Seconds of a prefill by the term that costs them: the GPU's matmuls (and recurrent state updates), its

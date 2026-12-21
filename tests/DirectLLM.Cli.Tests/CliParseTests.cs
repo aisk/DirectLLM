@@ -13,7 +13,7 @@ public class CliParseTests
     [Fact]
     public void CtxBenchParsesItsFillPoints()
     {
-        ParseResult r = Parse("dev ctxbench -m model.gguf --text docs --points 32K,1K,4096 --decode 16 --debug dml-attention=off");
+        ParseResult r = Parse("dev ctxbench -m model.gguf --text docs --points 32K,1K,4096 --decode 16 --debug kernel=attn-prefill:own");
         Assert.Empty(r.Errors);
         Assert.Equal([1024, 4096, 32768], CtxBenchCommand.ParsePoints("32K,1K,4096,1K"));
         Assert.Throws<ArgumentException>(() => CtxBenchCommand.ParsePoints("auto"));
@@ -102,7 +102,7 @@ public class CliParseTests
         Assert.Equal(2L << 30, t.VramHog);
         Assert.Equal(128, t.PrefillBatch);
         Assert.Empty(Parse("serve -m model.gguf --debug experts=cpu").Errors);
-        Assert.Empty(Parse("plan -m model.gguf --debug dml-attention=off").Errors);
+        Assert.Empty(Parse("plan -m model.gguf --debug kernel=attn-prefill:own").Errors);
         Assert.Empty(Parse("dev parity -m model.gguf --kl-base f --debug expert-arena=8G").Errors);
         Assert.Empty(Parse("dev keys").Errors);
     }

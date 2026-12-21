@@ -358,36 +358,36 @@ cpu agent: 32768 Slow mtp=False 0/28 head=False experts=on CPU est=13.5317966272
 14G-dml-unprobed batch: 512
 14G-dml-unprobed context: 4096 (auto: est. decode 253.8 tok/s at 4096; 134.8 (53%) with 8192 full)
 14G-dml-unprobed agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU est=69.54398029174843 #688C67E0A4F60C4B (auto:64K: the model's trained length)
-14G-dml-wins ctx4k: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins ctx32k-b512: 28/28 head=True experts=on CPU est=82.92164667186762 #FDB7B27B7AFA9E30
-14G-dml-wins sessions3: 28/28 head=True experts=on CPU est=253.79208742595742 #65B7AD834657814F
-14G-dml-wins half-layers: 14/28 head=False experts=on CPU est=58.82736988281256 #4DEC6871CCFB029F
-14G-dml-wins all-layers: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins experts-cache: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins experts-cpu: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins experts-resident: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins slots64: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins slots3: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
+14G-dml-wins ctx4k: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins ctx32k-b512: 28/28 head=True experts=on CPU est=82.92164667186762 #A764527C1D1A3ED5
+14G-dml-wins sessions3: 28/28 head=True experts=on CPU est=253.79208742595742 #03CBE1DA88F2B777
+14G-dml-wins half-layers: 14/28 head=False experts=on CPU est=58.82736988281256 #5870BBA36D77CCD2
+14G-dml-wins all-layers: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins experts-cache: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins experts-cpu: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins experts-resident: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins slots64: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins slots3: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
 14G-dml-wins dml-on-16k: 28/28 head=True experts=on CPU est=134.77176060919035 #CB32645145331EA8
-14G-dml-wins dml-auto-16k: 28/28 head=True experts=on CPU est=134.77176060919035 #341A4E98AB1AA383
+14G-dml-wins dml-auto-16k: 28/28 head=True experts=on CPU est=134.77176060919035 #CB32645145331EA8
 14G-dml-wins dml-off-16k: 28/28 head=True experts=on CPU est=134.77176060919035 #341A4E98AB1AA383
-14G-dml-wins stream-on: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins stream-on-half: 14/28 head=False experts=on CPU est=58.82736988281256 #4DEC6871CCFB029F
-14G-dml-wins stream-off: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins arena-2g: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins source-mmap: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins prefill-miss-cpu: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins experts-cpu-miss-cpu: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins decode-miss-upload: 28/28 head=True experts=on CPU est=253.79208742595742 #6554923472DB3EAA
-14G-dml-wins speculate-auto: 28/28 head=True experts=on CPU est=253.79208742595742 #55E087E42642CD11
-14G-dml-wins speculate-on-mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #BE1F10A350866E05
+14G-dml-wins stream-on: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins stream-on-half: 14/28 head=False experts=on CPU est=58.82736988281256 #5870BBA36D77CCD2
+14G-dml-wins stream-off: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins arena-2g: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins source-mmap: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins prefill-miss-cpu: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins experts-cpu-miss-cpu: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins decode-miss-upload: 28/28 head=True experts=on CPU est=253.79208742595742 #3B9E984855C0E433
+14G-dml-wins speculate-auto: 28/28 head=True experts=on CPU est=253.79208742595742 #C5093EE28540E7F8
+14G-dml-wins speculate-on-mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #5010567C3AC8AEA8
 14G-dml-wins mtp-dml-on-16k: 28/28 head=True experts=on CPU est=134.77176060919035 #CB32645145331EA8
-14G-dml-wins vision: 28/28 head=True experts=on CPU est=253.79208742595742 #DE5BA04CA8D12781
-14G-dml-wins vision-mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #DE5BA04CA8D12781
+14G-dml-wins vision: 28/28 head=True experts=on CPU est=253.79208742595742 #2D74A7D1E4075D19
+14G-dml-wins vision-mtp: 28/28 head=True experts=on CPU est=253.79208742595742 #2D74A7D1E4075D19
 14G-dml-wins batch: 512
 14G-dml-wins context: 4096 (auto: est. decode 253.8 tok/s at 4096; 134.8 (53%) with 8192 full)
-14G-dml-wins agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU est=69.54398029174843 #688C67E0A4F60C4B (auto:64K: the model's trained length)
+14G-dml-wins agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU est=69.54398029174843 #715AAE0CC800E17E (auto:64K: the model's trained length)
 4G-default-cost ctx4k: 28/28 head=True experts=on CPU est=293.9164915999271 #35E78FADD245D7A4
 4G-default-cost mtp: 28/28 head=True experts=on CPU est=293.9164915999271 #35E78FADD245D7A4
 4G-default-cost ctx32k-b512: 24/28 head=False experts=on CPU est=32.652431348998235 #37CD544A9CD9D20F

@@ -5,22 +5,6 @@ using DirectLLM.Storage;
 
 namespace DirectLLM.Runtime;
 
-/// <summary>Whether prefill attention over long contexts runs through DirectML (<see cref="DmlAttention"/>).</summary>
-internal enum DmlAttentionMode
-{
-    /// <summary>For attention shapes the own grouped kernel (attn_group.hlsl) does not cover, when the device supports
-    /// it and the plan has VRAM to spare for its temporary (weights first). Where the grouped kernel runs it prefills
-    /// as fast or faster on the RX 6800 (RDNA2) at 2K-32K keys, so DirectML's reservation would only cost expert
-    /// slots (<c>DmlAttentionBeatsGroupedKernel</c>).</summary>
-    Auto,
-
-    /// <summary>Whenever the device supports it; its VRAM is reserved like weights (may cost GPU layers).</summary>
-    On,
-
-    /// <summary>Own attention kernel only.</summary>
-    Off,
-}
-
 /// <summary>Mechanism overrides: what the planner and the defaults decide unless a value here forces it. Users reach
 /// them through the debug keys (<c>--debug key=value</c>, <c>DLLM_DEBUG</c>); the goal options (context, device,
 /// limits) live on <see cref="EngineOptions"/>. Null and zero members leave the decision to the planner.</summary>
@@ -64,11 +48,8 @@ internal sealed record TuningOptions
     /// the SSD.</summary>
     public long ExpertArena { get; init; }
 
-    /// <summary>DirectML prefill attention (see <see cref="DmlAttentionMode"/>).</summary>
-    public DmlAttentionMode DmlAttention { get; init; } = DmlAttentionMode.Auto;
-
-    /// <summary>Smallest key count (pos0 + n) of a prefill batch that uses DirectML attention (null = the adapter's,
-    /// from <see cref="AdapterDefaults"/>).</summary>
+    /// <summary>Smallest key count (pos0 + n) of a prefill batch that uses DirectML attention where the kernel paths
+    /// chose it (selector <c>attn-prefill</c>; null = the adapter's, from <see cref="AdapterDefaults"/>).</summary>
     public int? DmlAttentionMinKeys { get; init; }
 
     /// <summary>The tiled attention kernel for prefill batches (attn_tile.hlsl, see

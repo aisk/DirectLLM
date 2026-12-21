@@ -73,8 +73,8 @@ internal static partial class ModelBuilder
         public string? AgentNote { get; init; }
 
         /// <summary>These options with what <paramref name="plan"/> chose: its context, the agent goal's outcome,
-        /// and the levers an <c>auto:N</c> plan gave up up front (the MTP head, DirectML attention), so the build
-        /// is the plan that was chosen.</summary>
+        /// and the lever an <c>auto:N</c> plan gave up up front (the MTP head), so the build is the plan that was
+        /// chosen.</summary>
         public Options WithPlan(PlanOptions plan, bool gpu = true)
         {
             Options o = WithContext(plan.ContextSize, plan.ContextNote) with
@@ -83,22 +83,15 @@ internal static partial class ModelBuilder
                 AgentFit = plan.AgentFit ?? AgentFit,
                 AgentNote = plan.AgentNote ?? AgentNote,
             };
-            if (gpu && plan.AgentTarget is not null)
+            if (gpu && plan.AgentTarget is not null && !plan.Mtp && GpuMtp)
             {
-                if (!plan.Mtp && GpuMtp)
-                {
-                    o = o with { GpuMtp = false };
-                }
-                if (plan.Tuning.DmlAttention == DmlAttentionMode.Off && Tuning.DmlAttention != DmlAttentionMode.Off)
-                {
-                    o = o with { Tuning = Tuning with { DmlAttention = DmlAttentionMode.Off } };
-                }
+                o = o with { GpuMtp = false };
             }
             return o;
         }
 
-        /// <summary><see cref="WithPlan(PlanOptions, bool)"/> from a solved plan: an agent plan without the MTP head or
-        /// DirectML attention keeps them off.</summary>
+        /// <summary><see cref="WithPlan(PlanOptions, bool)"/> from a solved plan: an agent plan without the MTP head
+        /// keeps it off.</summary>
         public Options WithPlan(PlacementPlan plan) => WithPlan(new PlanOptions
         {
             ContextSize = plan.ContextSize,
@@ -107,7 +100,6 @@ internal static partial class ModelBuilder
             AgentFit = plan.AgentFit,
             AgentNote = plan.AgentNote,
             Mtp = plan.MtpOnGpu,
-            Tuning = Tuning with { DmlAttention = plan.DmlAttention ? Tuning.DmlAttention : DmlAttentionMode.Off },
         }, plan.GpuLayers > 0);
 
         /// <summary>These options with the context fixed at <paramref name="tokens"/>.</summary>
@@ -152,12 +144,13 @@ internal static partial class ModelBuilder
         private const int MaxShaderVisibleDescriptors = 1_000_000;
 
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
-        /// runs) unless DirectML attention is off and no <c>kernel=</c> key forces a DirectML GEMM, with descriptors
+        /// runs) unless the own attention kernels are forced (<see cref="MayUseDmlAttention"/>) and no <c>kernel=</c>
+        /// key forces a DirectML GEMM, with descriptors
         /// for the binding sets of DirectML attention and, where a DirectML GEMM may run (forced, or chosen by the
         /// adapter's calibration: <see cref="CalibratedDmlGemm"/>), of the DirectML GEMMs (<see cref="Gpu.DmlGemm"/>).</summary>
         public GpuDeviceOptions DeviceOptions(ModelConfig config)
         {
-            bool attention = Tuning.DmlAttention != DmlAttentionMode.Off;
+            bool attention = MayUseDmlAttention;
             bool gemm = Tuning.Kernels.Any(k => k.Selector is Selection.DmlGemmSelector.DenseId or Selection.DmlGemmSelector.Q4Id &&
                                                 k.Candidate != Selection.DmlGemmSelector.Own);
             int capacity = attention ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity : 4096;
@@ -198,6 +191,14 @@ internal static partial class ModelBuilder
                        Tuning.Kernels.All(k => k.Selector != id) &&
                        cached.Selector(id)?.Chosen is { } chosen && chosen != Selection.DmlGemmSelector.Own);
         }
+
+        /// <summary>Whether the attn-prefill kernel path may choose DirectML attention: unless <c>kernel=default</c> or
+        /// a <c>kernel=attn-prefill:own</c> key keeps the own kernels (the choice resolves after the device exists,
+        /// which creates DirectML and its attention descriptors).</summary>
+        private bool MayUseDmlAttention =>
+            Tuning.Kernels.LastOrDefault(k => k.Selector == Selection.AttnPrefillSelector.SelectorId) is { } forced
+                ? forced.Candidate != Selection.AttnPrefillSelector.Own
+                : !Tuning.KernelDefaults;
 
         /// <summary>DirectML attention settings for <paramref name="gpuLayers"/> GPU layers (a binding set per layer,
         /// query offset of a batch and planned session).</summary>

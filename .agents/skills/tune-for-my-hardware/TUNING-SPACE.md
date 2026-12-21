@@ -12,8 +12,8 @@ A tuning PR is **config-level**: it changes which value a piece of hardware gets
 | `gpu-layers-per-submit` | 1, 2, 8, 16 | chat decode | all layers or most on the GPU |
 | `gpu-frame-spin-us` | 0, 100, 2000 | chat decode | any GPU; laptops and iGPUs share cores with the driver |
 | `prefill-batch` | 128, 256, 512 (MoE with an expert cache: 1024, 2048, 4096) | chat prefill, ctx | any GPU; the plan picks from these already, so a win means its choice was wrong here |
-| `dml-attention` | off, on | ctx | a GPU with DirectML feature level 6.3 (`dllm plan` prints a DirectML attention line or the reason it is off); `auto` skips it wherever an own kernel covers the shape (the tiled kernel covers head dim 64, 128 and 256 with 1 to 16 query heads per KV head, which is every supported model), so `on` is the test that matters on a GPU with matrix units |
-| `dml-attention-min-keys` | 1024, 2048, 4096 | ctx | `dml-attention=on`, or a head layout no own kernel covers; the 1536 default was fitted on an RX 6800 |
+| `kernel=attn-prefill:<candidate>` | dml, own | ctx | a GPU with DirectML feature level 6.3: the candidate the calibration did not choose (`dllm calibrate --selector attn-prefill` prints both times; `dllm plan` prints a DirectML attention line or the reason it is off); a GPU with matrix units is where DirectML can win |
+| `dml-attention-min-keys` | 1024, 2048, 4096 | ctx | `attn-prefill` on `dml` (chosen or forced); the 1536 default was fitted on an RX 6800 |
 | `attn-tile` | off | ctx | any GPU: `auto` runs long prefill batches on the tiled kernel |
 | `super-batch` | off, 2048, 8192 | chat prefill, ctx | a MoE model with a VRAM expert cache and every layer on the GPU (`auto` is 4096 there, else off) |
 | `kernel` | `-BDebug kernel=<selector>:<candidate>` for each candidate the calibration did not choose (`dllm calibrate` prints the table; `dllm dev keys` lists the selectors) | chat prefill, ctx, chat decode | any GPU; the calibration already timed these on its own workload, so a win here means its workload misses something on this machine |

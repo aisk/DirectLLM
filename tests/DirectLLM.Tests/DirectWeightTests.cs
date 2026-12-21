@@ -52,9 +52,12 @@ public abstract unsafe class DirectWeightChecks(DeviceFixture fixture, ITestOutp
                 Log = log.Add,
                 Tuning = new TuningOptions
                 {
-                    Kernels = [new KernelForce(WeightBufferSelector.SelectorId, candidate)],
+                    Kernels =
+                    [
+                        new KernelForce(WeightBufferSelector.SelectorId, candidate),
+                        new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own),
+                    ],
                     PrefillBatch = 64,
-                    DmlAttention = DmlAttentionMode.Off,
                     // Resident experts: the expert buffers take the direct path too.
                     ExpertMode = model == "moe" ? ExpertMode.Resident : null,
                 },

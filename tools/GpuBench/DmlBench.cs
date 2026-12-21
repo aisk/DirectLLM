@@ -726,17 +726,20 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
                 using GpuBuffer qP = gpu.CreateBuffer((ulong)n * (ulong)qd * 4 + (64UL * (ulong)qd * 4), GpuBufferKind.Device, "qp");
                 gpu.Copy(qP, 0, q32, 0, (ulong)n * (ulong)qd * 4);
                 using var proto = new DmlAttention(gpu, nHead, nKv, hd, new DmlAttentionOptions { MinKeys = 1 });
-                kernels.DmlAttention = proto;
+                GpuKernels viaDml = kernels.With(kernels.Paths with
+                {
+                    PrefillAttention = PrefillAttentionPath.Dml, DmlAttentionMinKeys = 1,
+                });
+                viaDml.DmlAttention = proto;
                 void P()
                 {
                     for (int i = 0; i < iters; i++)
                     {
-                        kernels.Attention(qP, kc, vc, outP, part, slots, n, pos0, nHead, nKv, hd);
+                        viaDml.Attention(qP, kc, vc, outP, part, slots, n, pos0, nHead, nKv, hd);
                     }
                 }
                 timeRegion(P, 1);
                 double pMs = timeRegion(P, 5) / iters;
-                kernels.DmlAttention = null;
                 float[] pOut = gpu.Readback<float>(outP, n * qd);
                 double e = 0, r = 0;
                 for (int i = 0; i < pOut.Length; i++)

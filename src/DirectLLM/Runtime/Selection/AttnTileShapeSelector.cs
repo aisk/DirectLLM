@@ -141,8 +141,12 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
         return Math.Sqrt(product);
     }
 
-    /// <summary>Causal attention of n queries at positions [pos0, pos0 + n) over a fp16 cache of pos0 + n rows.</summary>
-    private sealed class AttentionCase : IDisposable
+    /// <summary>The (heads, KV heads, head dim) of the workload (shared with <see cref="AttnPrefillSelector"/>).</summary>
+    internal static IReadOnlyList<(int Heads, int Kv, int Hd)> WorkloadShapes => WorkShapes;
+
+    /// <summary>Causal attention of n queries at positions [pos0, pos0 + n) over a fp16 cache of pos0 + n rows (also
+    /// the check and workload of <see cref="AttnPrefillSelector"/>).</summary>
+    internal sealed class AttentionCase : IDisposable
     {
         private readonly GpuDevice _d;
         private readonly int _n, _pos0, _heads, _kv, _hd, _maxSlots;
@@ -167,10 +171,16 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
 
         public int HeadDim => _hd;
 
+        public int Heads => _heads;
+
+        public int KvHeads => _kv;
+
         public void Run(GpuKernels k) =>
             k.Attention(_qB, _kB, _vB, _oB, _partB, _maxSlots, _n, _pos0, _heads, _kv, _hd);
 
-        public CheckResult Check(GpuKernels k)
+        /// <summary>Runs the case on <paramref name="k"/> and compares with the fp64 reference within
+        /// <paramref name="tolerance"/> (fp32 accumulation; DirectML's fp16 needs more).</summary>
+        public CheckResult Check(GpuKernels k, double tolerance = 1e-4, string kernel = "attn_tile")
         {
             Run(k);
             float[] o = Read(_d, _oB, _n * _heads * _hd);
@@ -212,7 +222,7 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
                     }
                 }
             }
-            return CheckResult.Within(RelError(o, expect), 1e-4, $"attn_tile head dim {_hd} group {g}");
+            return CheckResult.Within(RelError(o, expect), tolerance, $"{kernel} head dim {_hd} group {g}");
         }
 
         public void Dispose()

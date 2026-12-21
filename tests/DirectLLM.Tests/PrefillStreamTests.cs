@@ -1,6 +1,7 @@
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.TestSupport;
 using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
@@ -30,7 +31,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
     private readonly List<string> _log = [];
 
     private Engine Load(PrefillStreamMode mode, int minTokens = 16, int context = 1024,
-        DmlAttentionMode dml = DmlAttentionMode.Off, int dmlMinKeys = 0, int batch = Batch, int gpuLayers = GpuLayers)
+        bool dml = false, int dmlMinKeys = 0, int batch = Batch, int gpuLayers = GpuLayers)
     {
         gpu.Require();
         TestModels.Require(TestModels.Qwen3_06B);
@@ -39,9 +40,8 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
             GpuLayers = gpuLayers,
             PrefillStream = mode,
             PrefillStreamMinTokens = minTokens,
-            DmlAttention = dml,
             DmlAttentionMinKeys = dmlMinKeys > 0 ? dmlMinKeys : new TuningOptions().DmlAttentionMinKeys,
-        };
+        }.WithPrefillAttention(dml ? PrefillAttentionPath.Dml : PrefillAttentionPath.Own);
         Engine e = FixedVram.Load(TestModels.Qwen3_06B, new EngineOptions
         {
             Context = context,
@@ -241,7 +241,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
     public void DmlAttentionRunsOverTheStreamKv()
     {
         // 128-token batches: DirectML needs at least 128 query rows at its smallest key bucket.
-        using Engine on = Load(PrefillStreamMode.On, context: 2048, dml: DmlAttentionMode.On, dmlMinKeys: 64, batch: 128);
+        using Engine on = Load(PrefillStreamMode.On, context: 2048, dml: true, dmlMinKeys: 64, batch: 128);
         Skip.If(on.Placement?.DmlAttention == false, on.Placement?.DmlAttentionText);
         using Engine off = Load(PrefillStreamMode.Off, context: 2048, batch: 128);
         DmlAttention dml = on.Model.Owned.OfType<GpuBackend>().Single().Kernels.DmlAttention!;
@@ -261,7 +261,7 @@ public class PrefillStreamTests(GpuFixture gpu, ITestOutputHelper output)
     [SkippableFact]
     public void ReleasedReservationsRunWithoutThemAndRestoredOnesRunAgain()
     {
-        using Engine on = Load(PrefillStreamMode.On, context: 2048, dml: DmlAttentionMode.On, dmlMinKeys: 64, batch: 128);
+        using Engine on = Load(PrefillStreamMode.On, context: 2048, dml: true, dmlMinKeys: 64, batch: 128);
         Skip.If(on.Placement?.DmlAttention == false, on.Placement?.DmlAttentionText);
         using Engine off = Load(PrefillStreamMode.Off, context: 2048, batch: 128);
         GpuLayerStream stream = Stream(on) ?? throw new Xunit.Sdk.XunitException("no stream");

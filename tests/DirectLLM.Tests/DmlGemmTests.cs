@@ -177,11 +177,14 @@ public class DmlGemmTests
     public void ALoadCreatesADirectMLDeviceForAForcedDirectMLGemmEvenWithDirectMLAttentionOff()
     {
         ModelConfig config = PlannerInputs.Dense8B().Config;
-        var off = new ModelBuilder.Options { Tuning = new TuningOptions { DmlAttention = DmlAttentionMode.Off } };
+        var off = new ModelBuilder.Options
+        {
+            Tuning = new TuningOptions { Kernels = [new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own)] },
+        };
         Assert.False(off.DeviceOptions(config).EnableDirectML);
         var forced = off with
         {
-            Tuning = off.Tuning with { Kernels = [new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Dml)] },
+            Tuning = off.Tuning with { Kernels = [.. off.Tuning.Kernels, new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Dml)] },
         };
         GpuDeviceOptions o = forced.DeviceOptions(config);
         Assert.True(o.EnableDirectML);
@@ -214,10 +217,13 @@ public class DmlGemmTests
             calibration.Selectors[DmlGemmSelector.DenseId] = new SelectorRecord { Chosen = DmlGemmSelector.DmlNoMeta };
             KernelStore.Save(calibration, dir);
             Assert.Equal(DmlGemm.DescriptorCapacity, o.DmlExtraDescriptors!(adapter));
-            // Another adapter, kernel=default and a key forcing own reserve none.
+            // Another adapter and a key forcing own reserve none; kernel=default (own GEMMs and own attention)
+            // creates no DirectML device at all.
             Assert.Equal(0, o.DmlExtraDescriptors!(adapter with { Driver = "1.2.3.5" }));
-            Assert.Equal(0, (options with { Tuning = new TuningOptions { KernelDefaults = true } })
-                .DeviceOptions(config).DmlExtraDescriptors!(adapter));
+            GpuDeviceOptions defaults = (options with { Tuning = new TuningOptions { KernelDefaults = true } })
+                .DeviceOptions(config);
+            Assert.False(defaults.EnableDirectML);
+            Assert.Null(defaults.DmlExtraDescriptors);
             Assert.Equal(0, (options with
             {
                 Tuning = new TuningOptions { Kernels = [new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Own)] },

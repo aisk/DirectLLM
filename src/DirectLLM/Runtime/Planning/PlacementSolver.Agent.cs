@@ -7,8 +7,7 @@ namespace DirectLLM.Runtime;
 internal static partial class PlacementSolver
 {
     /// <summary>The options of an <c>auto:N</c> plan: the context, its note, the agent fit and what it paid up front,
-    /// and the variant of the options it was solved with (stage B may turn the MTP draft head or DirectML attention
-    /// off).</summary>
+    /// and the variant of the options it was solved with (stage B may turn the MTP draft head off).</summary>
     internal static PlanOptions ChooseAgentContext(ModelInventory inv, Func<int, HardwareInfo> hardware, PlanOptions o,
         int ceiling, int target)
     {
@@ -68,7 +67,6 @@ internal static partial class PlacementSolver
                 : (p = Try(ctx, o)) is null ? $"{ctx} does not fit"
                 : p.GpuLayers != at.GpuLayers || p.HeadOnGpu != at.HeadOnGpu ? $"{ctx} would cost GPU layers ({p.GpuLayers}/{p.LayerCount}{(p.HeadOnGpu ? "" : ", head on CPU")})"
                 : p.ExpertMode != at.ExpertMode ? $"{ctx} would change the expert mode ({p.ExpertModeText})"
-                : at.DmlAttention && !p.DmlAttention ? $"{ctx} would cost DirectML prefill attention"
                 : p.EstimatedEmptyTokensPerSecond < ContextSize.AgentEmptyShare * at.EstimatedEmptyTokensPerSecond
                     ? $"{ctx} would decode a short chat at {F1(p.EstimatedEmptyTokensPerSecond)} tok/s instead of {F1(at.EstimatedEmptyTokensPerSecond)}"
                 : p.EstimatedFullTokensPerSecond * ContextSize.AgentSafetyFactor < ContextSize.AgentDecodeWarn
@@ -97,21 +95,13 @@ internal static partial class PlacementSolver
 
         // Stage B, only below the minimum: at exactly the minimum, the variant with the shortest steady agent turn
         // that is above the speed floors (costs paid from the first token: GPU layers, the head, the expert mode,
-        // the MTP draft head's VRAM, DirectML attention).
+        // the MTP draft head's VRAM).
         IEnumerable<PlanOptions> Variants()
         {
             yield return o;
             if (o.Mtp)
             {
                 yield return o with { Mtp = false };
-            }
-            if (o.Tuning.DmlAttention == DmlAttentionMode.Auto)
-            {
-                yield return o with { Tuning = o.Tuning with { DmlAttention = DmlAttentionMode.Off } };
-                if (o.Mtp)
-                {
-                    yield return o with { Mtp = false, Tuning = o.Tuning with { DmlAttention = DmlAttentionMode.Off } };
-                }
             }
         }
         (PlacementPlan Plan, PlanOptions Options)? Best(int ctx)
@@ -184,10 +174,6 @@ internal static partial class PlacementSolver
         if (auto.MtpOnGpu && !p.MtpOnGpu)
         {
             other.Add("the MTP draft head on the CPU");
-        }
-        if (auto.DmlAttention && !p.DmlAttention)
-        {
-            other.Add("no DirectML prefill attention");
         }
         return other.Count == 0 ? null
             : string.Create(CultureInfo.InvariantCulture,

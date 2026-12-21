@@ -11,7 +11,7 @@ internal static partial class PlacementSolver
 
     /// <summary>The context of <see cref="ContextSize.Auto"/>: the largest of <see cref="ContextSize.AutoFloor"/>
     /// doubled up to <paramref name="ceiling"/> (and <paramref name="ceiling"/> itself) whose plan keeps the GPU
-    /// layers, the output head, the expert mode and DirectML attention of the plan at the floor, whose estimated
+    /// layers, the output head and the expert mode of the plan at the floor, whose estimated
     /// decode speed with the context full keeps <see cref="ContextSize.AutoFullDecodeShare"/> of the floor plan's
     /// estimate, and whose KV cache of the CPU layers fits in <see cref="HostKvFraction"/> of the free RAM. The rule
     /// knows no family: what decode attention reads per cached key comes from the architecture
@@ -73,10 +73,6 @@ internal static partial class PlacementSolver
             else if (p.ExpertMode != at.ExpertMode)
             {
                 why = $"{ctx} would change the expert mode ({p.ExpertModeText})";
-            }
-            else if (p.DmlAttention != at.DmlAttention)
-            {
-                why = $"{ctx} would cost DirectML prefill attention";
             }
             else if (p.EstimatedFullTokensPerSecond < ContextSize.AutoFullDecodeShare * baseline)
             {

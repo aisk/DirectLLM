@@ -131,7 +131,7 @@ public class AgentContextTests
         Assert.False(chosen.BelowAgentFloors);
         // Brute force over the variants stage B knows.
         PlanOptions o = Opts with { ContextSize = ContextSize.AgentMinimum };
-        foreach (PlanOptions v in new[] { o, o with { Tuning = o.Tuning with { DmlAttention = DmlAttentionMode.Off } } })
+        foreach (PlanOptions v in new[] { o })
         {
             PlacementPlan p = Plan(inv, hw, v);
             if (!p.BelowAgentFloors)

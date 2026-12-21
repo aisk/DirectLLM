@@ -114,6 +114,11 @@ public sealed class DmlAttentionTests : IDisposable
 
     public void Dispose() => _gpu?.Dispose();
 
+    /// <summary>Kernels on the DirectML attention path (kernel=attn-prefill:dml): DirectML where a
+    /// <see cref="GpuKernels.DmlAttention"/> is set and applies, the own kernels otherwise.</summary>
+    private static GpuKernels DmlKernels(GpuDevice gpu) =>
+        new(gpu, KernelPaths.Defaults(gpu.Caps) with { PrefillAttention = PrefillAttentionPath.Dml });
+
     private GpuDevice Require()
     {
         Skip.If(_skip is not null, _skip);
@@ -187,7 +192,7 @@ public sealed class DmlAttentionTests : IDisposable
         const int hd = 128;
         int capacity = Math.Min(pos0 + n + 600, 8256);
         using Problem p = Create(gpu, rowsInBuffers, capacity, nHead, nKv, hd, n * 31 + pos0);
-        var kernels = new GpuKernels(gpu);
+        var kernels = DmlKernels(gpu);
         float[] own = Run(gpu, kernels, p, n, pos0, nHead, nKv, hd);
         Assert.False(kernels.LastAttentionUsedDml);
 
@@ -228,7 +233,7 @@ public sealed class DmlAttentionTests : IDisposable
         const int hd = 128;
         int capacity = pos0 + n;
         using Problem p = Create(gpu, n, capacity, nHead, nKv, hd, pos0 + nKv, qScale);
-        var kernels = new GpuKernels(gpu);
+        var kernels = DmlKernels(gpu);
         float[] own = Run(gpu, kernels, p, n, pos0, nHead, nKv, hd);
         using var dml = new DmlAttention(gpu, nHead, nKv, hd);
         kernels.DmlAttention = dml;
@@ -257,7 +262,7 @@ public sealed class DmlAttentionTests : IDisposable
     {
         GpuDevice gpu = Require();
         using Problem p = Create(gpu, 256, pos0 + n, 32, 8, 128, 7);
-        var kernels = new GpuKernels(gpu);
+        var kernels = DmlKernels(gpu);
         using var dml = new DmlAttention(gpu, 32, 8, 128);
         kernels.DmlAttention = dml;
         Run(gpu, kernels, p, n, pos0, 32, 8, 128);
@@ -270,7 +275,7 @@ public sealed class DmlAttentionTests : IDisposable
     {
         GpuDevice gpu = Require();
         using Problem p = Create(gpu, 256, 2600, 32, 8, 128, 11);
-        var kernels = new GpuKernels(gpu);
+        var kernels = DmlKernels(gpu);
         float[] own = Run(gpu, kernels, p, 256, 2300, 32, 8, 128);
         var log = new List<string>();
         using var dml = new DmlAttention(gpu, 32, 8, 128, new DmlAttentionOptions { Log = log.Add });
@@ -291,7 +296,7 @@ public sealed class DmlAttentionTests : IDisposable
     {
         GpuDevice gpu = Require();
         using Problem p = Create(gpu, 256, 4096, 32, 8, 128, 13);
-        var kernels = new GpuKernels(gpu);
+        var kernels = DmlKernels(gpu);
         float[] own = Run(gpu, kernels, p, 256, 3840, 32, 8, 128);
         ulong small = DmlAttention.MeasureBytes(gpu, 32, 8, 128, 256, 2048)!.Value + DmlAttention.MaskBytes(256, 2048);
         using var dml = new DmlAttention(gpu, 32, 8, 128, new DmlAttentionOptions { MaxBytes = small });
@@ -312,7 +317,8 @@ public sealed class DmlAttentionTests : IDisposable
     private void MatchAll(GpuDevice gpu, DmlAttention dml, Problem p, params (int N, int Pos0)[] batches)
     {
         var own = new GpuKernels(gpu);
-        var kernels = new GpuKernels(gpu) { DmlAttention = dml };
+        GpuKernels kernels = DmlKernels(gpu);
+        kernels.DmlAttention = dml;
         foreach ((int n, int pos0) in batches)
         {
             float[] expected = Run(gpu, own, p, n, pos0, SmallHeads, SmallKv, SmallHd);
@@ -435,7 +441,8 @@ public sealed class DmlAttentionTests : IDisposable
             new DmlAttentionOptions { MaxBytes = 5UL << 30, KeyCapacity = 4096, Log = log.Add });
         Assert.False(dml.Enabled);
         Assert.Single(log);
-        var kernels = new GpuKernels(gpu) { DmlAttention = dml };
+        GpuKernels kernels = DmlKernels(gpu);
+        kernels.DmlAttention = dml;
         Run(gpu, kernels, p, 256, 3000, SmallHeads, SmallKv, SmallHd);
         Assert.False(kernels.LastAttentionUsedDml);
         Assert.Equal(0UL, dml.AllocatedBytes);

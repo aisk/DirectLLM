@@ -212,14 +212,20 @@ internal sealed partial class GpuKernels
         {
             throw new ArgumentException($"attention: n {n}, heads {nHead}, pos0 {pos0}");
         }
-        if (TryDmlAttention(q, kCache, vCache, output, n, pos0, nHead, nKv, hd))
+        LastAttentionUsedDml = false;
+        PrefillAttentionKernel kernel = PrefillAttention.KernelFor(nHead, nKv, hd, n, pos0 + n, Paths);
+        if (kernel == PrefillAttentionKernel.DirectML)
         {
-            return;
+            if (TryDmlAttention(q, kCache, vCache, output, n, pos0, nHead, nKv, hd))
+            {
+                return;
+            }
+            kernel = PrefillAttention.OwnKernelFor(nHead, nKv, hd, n, pos0 + n, TiledAttention);
         }
         ulong qBytes = (ulong)nHead * (ulong)hd * 4;
         int passes = 0;
         // The tiled kernel is chosen for the whole batch: its slices may be below the rows auto starts at.
-        bool tiled = UsesTiledAttention(n, pos0, nHead, nKv, hd);
+        bool tiled = kernel == PrefillAttentionKernel.Tiled;
         foreach ((int t0, int count) in AttentionSlices(n, pos0, nHead, tiled ? TiledWorkBudget : AttentionWorkBudget))
         {
             if (passes > 0)

@@ -12,7 +12,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Submission granularity and TDR](#submission-granularity-and-tdr)
 - [Timing: many iterations per timestamp region](#timing-many-iterations-per-timestamp-region)
 - [DirectML for linear layers: not used](#directml-for-linear-layers-not-used)
-- [DirectML prefill attention: only where the grouped kernel does not cover the shape](#directml-prefill-attention-only-where-the-grouped-kernel-does-not-cover-the-shape)
+- [DirectML prefill attention: only where the attn-prefill kernel path times it faster](#directml-prefill-attention-only-where-the-attn-prefill-kernel-path-times-it-faster)
 - [DirectML: version, limits and pitfalls](#directml-version-limits-and-pitfalls)
 - [Matrix units: DirectML metacommands until LinAlg ships](#matrix-units-directml-metacommands-until-linalg-ships)
 - [Kernel paths on the RX 6800: measured, today's choices kept](#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)
@@ -130,8 +130,10 @@ Current matvec rates are in [design.md](design.md#performance-measured).
 
 **What would change it.** A driver whose GEMM or "INT4 Dequantize + GEMM fusion" metacommand runs on matrix units, shown by the metacommand A/B and worth at least 1.3x on GEMM at M ≥ 256 (see the decision rules below). Q4_K could then go through an exact two-GEMM form: `y = Σ_b s_b (q_b · x_b) − Σ_b m_b (Σ x_b)`, uint4 Dequantize with block scales fused into the GEMM plus a correction GEMM of the per-block sums of X with the min matrix (1/32 of the main GEMM), from a repack of the same bits; scales rounded to fp16 (about 1e-3). Q5_K and Q6_K have no 4-bit container and stay own either way.
 
-## DirectML prefill attention: only where the grouped kernel does not cover the shape
-**Decision.** `dml-attention=auto` (the default) plans DirectML MultiheadAttention1 for long causal prefill only for head layouts the grouped kernel `attn_group.hlsl` does not cover (GQA groups other than 4 or 8, or head dims other than 128 and 256; among the test models Qwen3-0.6B, groups of 2), and only from VRAM the plan leaves over. Elsewhere the own grouped kernel runs and the VRAM goes to the expert cache. `--debug dml-attention=on` forces DirectML; `HardwareInfo.DmlAttentionBeatsGroupedKernel` (false on the RX 6800) is where a per-adapter calibration would turn it back on. The mechanics (shape buckets, padded keys, binding sets, VRAM rule, failure handling) are in [design.md](design.md#directml-prefill-attention).
+## DirectML prefill attention: only where the attn-prefill kernel path times it faster
+**Decision.** Prefill attention is one decision of a load, the `attn-prefill` kernel path (design.md, "Kernel paths"): `own` (the tiled, grouped or per-head kernel by `PrefillAttention.OwnKernelFor`) or `dml` (DirectML MultiheadAttention1 for batches of at least 64 queries from `DmlAttentionMinKeys` keys, the own kernels below). `own` is the default, prior and safe candidate; `dml` replaces it only when the calibration times it 1.3x faster on the adapter's workload (or `kernel=attn-prefill:dml` forces it), and then the plan reserves DirectML's temporary and mask like weights. The runtime and the planner's prefill estimate take the kernel of a batch from one rule (`PrefillAttention.KernelFor`). On the RX 6800 the own kernels win at every shape the test models have, so no load there reserves VRAM for DirectML. The mechanics (shape buckets, padded keys, binding sets, VRAM rule, failure handling) are in [design.md](design.md#directml-prefill-attention).
+
+Before (until 2026-12-21) `dml-attention=auto` planned DirectML only for head layouts the grouped kernel did not cover, out of VRAM the plan left over (a row ladder 256 / 128 / 64 and at most 2% of the expert cache's decode speed), and `HardwareInfo.DmlAttentionBeatsGroupedKernel`, which nothing set, was where a calibration would have turned it on; the runtime and the planner tested the shapes separately. Since the tiled kernel covers every shape the grouped one does not, that branch was unreachable with `attn-tile` on, and the planner's reasoning about "the grouped kernel" had drifted from what ran. A measured choice replaces both: on a GPU whose matrix units only DirectML's metacommands reach, the calibration finds it; elsewhere nothing is reserved.
 
 It used to be on for every model: DirectML beat the per-head split-K kernel by about 2.5x from 2K keys (Qwen3-8B prefill +11% at 2K, +43% at 4K, +68% at 8K, 2026-12-09) until the grouped kernel, which reads each K/V row once per GQA group, tied or beat it (2026-12-10).
 
@@ -223,7 +225,7 @@ The `GpuBench` DirectML sections (`dmlinfo`, `dmllinear`, `dmlint4`, `dmlmha`, `
 - **A DirectML cell counts only with an error at the fp16 level** (2e-3 relative against an fp64 reference) or better; this caught the signed-int4 bug.
 - **Weights are never duplicated in VRAM** for DirectML unless the plan has the VRAM to spare after layers, output head and expert cache (the rule DirectML attention follows).
 - **Every DirectML path keeps its own kernel as fallback** (one warning, then own).
-- **Attention:** `dmlsweep` gives the crossover per row count (minimum keys, or "never"). If DirectML beats the grouped kernel on that adapter, `HardwareInfo.DmlAttentionBeatsGroupedKernel` and `DmlAttentionMinKeys` (`dml-attention-min-keys`, an `AdapterDefaults` row) are what change; otherwise the defaults stand.
+- **Attention:** `dmlsweep` gives the crossover per row count (minimum keys, or "never"). The `attn-prefill` kernel path times DirectML against the own kernels on the adapter and chooses it at 1.3x; `DmlAttentionMinKeys` (`dml-attention-min-keys`, an `AdapterDefaults` row) is the threshold inside the `dml` candidate.
 - **`gemmtune`** decides the GEMM tile and split per shape, and with it whether the compute unit count in `AdapterDefaults` is right for the adapter.
 
 Method, as in the evaluation: weights rotated over at least 512 MiB of copies; the median of 5 timed regions of many back-to-back calls (see [Timing](#timing-many-iterations-per-timestamp-region)); own and DirectML alternated; casts included (the engine's activations are fp32); compile time, temporary bytes and CPU record cost noted.
@@ -237,7 +239,7 @@ dotnet run -c Release --project tools/GpuBench -- dmllinear --ms 1,128,512 --mod
 dotnet run -c Release --project tools/GpuBench -- dmlint4                                       # signed int4 bug
 dotnet run -c Release --project tools/GpuBench -- dmlmha --models 8B --attn "256,0;256,1792;256,7936"
 dotnet run -c Release --project tools/GpuBench -- dmlsweep --rows 64,128,256 --keys 1024,2048,4096,8192 --models 8B
-dllm dev ctxbench -m <model> --points 2K,8K,16K,32K [--debug dml-attention=on]                  # end to end
+dllm dev ctxbench -m <model> --points 2K,8K,16K,32K [--debug kernel=attn-prefill:dml]          # end to end
 BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench -- gemm --m 128    # fixed GEMM tile
 ```
 
@@ -393,7 +395,7 @@ Average prefill from 0 to 32K after the change: Qwen3-8B 219, Qwen3-30B-A3B 224 
 
 **Why.** The per-head kernel read each row once per query head: at 8K Qwen3-8B read 1.15 GiB of KV per token in 8.7 ms (130 GB/s), at the card's bandwidth once the 4 repeats are counted.
 
-**Evidence** (RX 6800, 2026-12-10). Kernel with cold KV, Qwen3-8B shape, ms per layer per token, per head / grouped: 0.040 / 0.018 at 1K, 0.248 / 0.094 at 8K, 0.942 / 0.326 at 32K; 340-410 GB/s from 16K on for all three shapes. Model decode: Qwen3-8B +95% at 32K, Qwen3-30B-A3B +139% at 32K, Qwen3.5-35B-A3B +61% at 64K (matrix above), no regression at 1K. Outputs agree with the per-head kernel to fp32 rounding (relative error under 1e-5 up to 64K keys, `KernelGpuTests.GroupedAttentionMatchesPerHead`). Its effect on DirectML prefill attention is under [DirectML prefill attention](#directml-prefill-attention-only-where-the-grouped-kernel-does-not-cover-the-shape).
+**Evidence** (RX 6800, 2026-12-10). Kernel with cold KV, Qwen3-8B shape, ms per layer per token, per head / grouped: 0.040 / 0.018 at 1K, 0.248 / 0.094 at 8K, 0.942 / 0.326 at 32K; 340-410 GB/s from 16K on for all three shapes. Model decode: Qwen3-8B +95% at 32K, Qwen3-30B-A3B +139% at 32K, Qwen3.5-35B-A3B +61% at 64K (matrix above), no regression at 1K. Outputs agree with the per-head kernel to fp32 rounding (relative error under 1e-5 up to 64K keys, `KernelGpuTests.GroupedAttentionMatchesPerHead`). Its effect on DirectML prefill attention is under [DirectML prefill attention](#directml-prefill-attention-only-where-the-attn-prefill-kernel-path-times-it-faster).
 
 **What would change it.** A model that matters with GQA groups of 2 (Qwen3-0.6B): that needs a variant of the kernel.
 

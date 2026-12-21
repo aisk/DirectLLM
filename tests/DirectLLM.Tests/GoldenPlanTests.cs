@@ -91,40 +91,42 @@ public class GoldenPlanTests
         ("14G-ramlimit6", Gpu(14, 16) with { RamLimit = 6UL << 30 }),
         ("6G-uma", Gpu(6) with { Uma = true }),
         ("14G-dml-unprobed", Machine(14, 32, Measured)),
-        ("14G-dml-wins", Gpu(14) with { DmlAttentionBeatsGroupedKernel = true }),
+        ("14G-dml-wins", Gpu(14).WithPrefillAttention(PrefillAttentionPath.Dml)),
         ("4G-default-cost", Machine(4) with { DmlAttentionUnsupported = null }),
         ("10G-sata", Gpu(10, 16) with { Cost = SataSsd }),
     ];
 
-    private static IEnumerable<(string Name, PlanOptions Options)> Options(int layers)
+    /// <summary>The cases of a machine: options, and what the kernel paths chose for prefill attention (null: the
+    /// machine's own choice; dml as kernel=attn-prefill:dml forces it, own as kernel=attn-prefill:own).</summary>
+    private static IEnumerable<(string Name, PlanOptions Options, PrefillAttentionPath? Attention)> Options(int layers)
     {
         PlanOptions o = Ctx4K;
         TuningOptions t = o.Tuning;
-        yield return ("ctx4k", o);
-        yield return ("mtp", o with { Mtp = true });
-        yield return ("ctx32k-b512", o with { ContextSize = 32768, MaxBatch = 512 });
-        yield return ("sessions3", o with { Sessions = 3 });
-        yield return ("half-layers", o with { Tuning = t with { GpuLayers = layers / 2 } });
-        yield return ("all-layers", o with { Tuning = t with { GpuLayers = layers } });
-        yield return ("experts-cache", o with { Tuning = t with { ExpertMode = ExpertMode.Cache } });
-        yield return ("experts-cpu", o with { Tuning = t with { ExpertMode = ExpertMode.Cpu } });
-        yield return ("experts-resident", o with { Tuning = t with { ExpertMode = ExpertMode.Resident } });
-        yield return ("slots64", o with { Tuning = t with { MaxExpertSlots = 64 } });
-        yield return ("slots3", o with { Tuning = t with { MaxExpertSlots = 3 } });
-        yield return ("dml-on-16k", o with { ContextSize = 16384, Tuning = t with { DmlAttention = DmlAttentionMode.On } });
-        yield return ("dml-auto-16k", o with { ContextSize = 16384 });
-        yield return ("dml-off-16k", o with { ContextSize = 16384, Tuning = t with { DmlAttention = DmlAttentionMode.Off } });
-        yield return ("stream-on", o with { Tuning = t with { PrefillStream = PrefillStreamMode.On } });
-        yield return ("stream-on-half", o with { Tuning = t with { PrefillStream = PrefillStreamMode.On, GpuLayers = layers / 2 } });
-        yield return ("stream-off", o with { Tuning = t with { PrefillStream = PrefillStreamMode.Off } });
-        yield return ("arena-2g", o with { Tuning = t with { ExpertSource = ExpertSource.Arena, ExpertArena = 2L << 30 } });
-        yield return ("source-mmap", o with { Tuning = t with { ExpertSource = ExpertSource.Mmap } });
-        yield return ("prefill-miss-cpu", o with { Tuning = t with { PrefillMissPolicy = ExpertMissPolicy.Cpu } });
-        yield return ("experts-cpu-miss-cpu", o with { Tuning = t with { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = ExpertMissPolicy.Cpu } });
-        yield return ("decode-miss-upload", o with { Tuning = t with { DecodeMissPolicy = ExpertMissPolicy.Upload } });
-        yield return ("speculate-auto", o with { Speculation = SpeculativeMode.Auto });
-        yield return ("speculate-on-mtp", o with { Mtp = true, Speculation = SpeculativeMode.On });
-        yield return ("mtp-dml-on-16k", o with { Mtp = true, ContextSize = 16384, Tuning = t with { DmlAttention = DmlAttentionMode.On } });
+        yield return ("ctx4k", o, null);
+        yield return ("mtp", o with { Mtp = true }, null);
+        yield return ("ctx32k-b512", o with { ContextSize = 32768, MaxBatch = 512 }, null);
+        yield return ("sessions3", o with { Sessions = 3 }, null);
+        yield return ("half-layers", o with { Tuning = t with { GpuLayers = layers / 2 } }, null);
+        yield return ("all-layers", o with { Tuning = t with { GpuLayers = layers } }, null);
+        yield return ("experts-cache", o with { Tuning = t with { ExpertMode = ExpertMode.Cache } }, null);
+        yield return ("experts-cpu", o with { Tuning = t with { ExpertMode = ExpertMode.Cpu } }, null);
+        yield return ("experts-resident", o with { Tuning = t with { ExpertMode = ExpertMode.Resident } }, null);
+        yield return ("slots64", o with { Tuning = t with { MaxExpertSlots = 64 } }, null);
+        yield return ("slots3", o with { Tuning = t with { MaxExpertSlots = 3 } }, null);
+        yield return ("dml-on-16k", o with { ContextSize = 16384 }, PrefillAttentionPath.Dml);
+        yield return ("dml-auto-16k", o with { ContextSize = 16384 }, null);
+        yield return ("dml-off-16k", o with { ContextSize = 16384 }, PrefillAttentionPath.Own);
+        yield return ("stream-on", o with { Tuning = t with { PrefillStream = PrefillStreamMode.On } }, null);
+        yield return ("stream-on-half", o with { Tuning = t with { PrefillStream = PrefillStreamMode.On, GpuLayers = layers / 2 } }, null);
+        yield return ("stream-off", o with { Tuning = t with { PrefillStream = PrefillStreamMode.Off } }, null);
+        yield return ("arena-2g", o with { Tuning = t with { ExpertSource = ExpertSource.Arena, ExpertArena = 2L << 30 } }, null);
+        yield return ("source-mmap", o with { Tuning = t with { ExpertSource = ExpertSource.Mmap } }, null);
+        yield return ("prefill-miss-cpu", o with { Tuning = t with { PrefillMissPolicy = ExpertMissPolicy.Cpu } }, null);
+        yield return ("experts-cpu-miss-cpu", o with { Tuning = t with { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = ExpertMissPolicy.Cpu } }, null);
+        yield return ("decode-miss-upload", o with { Tuning = t with { DecodeMissPolicy = ExpertMissPolicy.Upload } }, null);
+        yield return ("speculate-auto", o with { Speculation = SpeculativeMode.Auto }, null);
+        yield return ("speculate-on-mtp", o with { Mtp = true, Speculation = SpeculativeMode.On }, null);
+        yield return ("mtp-dml-on-16k", o with { Mtp = true, ContextSize = 16384 }, PrefillAttentionPath.Dml);
     }
 
     /// <summary>One line per case: the plan's headline and a hash of its <see cref="Fields"/>.</summary>
@@ -134,9 +136,10 @@ public class GoldenPlanTests
         var s = new StringBuilder();
         foreach ((string machine, HardwareInfo hw) in Machines)
         {
-            foreach ((string option, PlanOptions o) in Options(inv.Layers))
+            foreach ((string option, PlanOptions o, PrefillAttentionPath? attention) in Options(inv.Layers))
             {
-                s.Append($"{machine} {option}: ").Append(Run(() => PlacementSolver.Solve(inv, hw, o))).Append('\n');
+                HardwareInfo h = attention is { } path ? hw.WithPrefillAttention(path) : hw;
+                s.Append($"{machine} {option}: ").Append(Run(() => PlacementSolver.Solve(inv, h, o))).Append('\n');
             }
             s.Append($"{machine} vision: ").Append(Run(() => PlacementSolver.Solve(vision, hw, Ctx4K))).Append('\n');
             s.Append($"{machine} vision-mtp: ").Append(Run(() => PlacementSolver.Solve(vision, hw, Ctx4K with { Mtp = true }))).Append('\n');

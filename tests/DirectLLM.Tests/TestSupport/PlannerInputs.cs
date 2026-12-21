@@ -159,4 +159,20 @@ internal static class PlannerInputs
     public static readonly CostModel SataSsd = Measured with { SsdRandomBandwidth = 0.5e9, SsdSequentialBandwidth = 0.5e9, SsdVolume = "D:\\" };
 
     public static readonly PlanOptions Ctx4K = new() { ContextSize = 4096, MaxBatch = 256 };
+
+    /// <summary><paramref name="hw"/> whose kernel paths took <paramref name="path"/> for prefill attention (selector
+    /// attn-prefill measured it, or kernel=attn-prefill forced it).</summary>
+    public static HardwareInfo WithPrefillAttention(this HardwareInfo hw, PrefillAttentionPath path) =>
+        hw with { Kernels = hw.Kernels with { Paths = hw.Kernels.Paths with { PrefillAttention = path } } };
+
+    /// <summary><paramref name="t"/> with the debug key kernel=attn-prefill:own or :dml.</summary>
+    public static TuningOptions WithPrefillAttention(this TuningOptions t, PrefillAttentionPath path) =>
+        t with
+        {
+            Kernels =
+            [
+                .. t.Kernels, new Runtime.Selection.KernelForce(Runtime.Selection.AttnPrefillSelector.SelectorId,
+                    path == PrefillAttentionPath.Dml ? Runtime.Selection.AttnPrefillSelector.Dml : Runtime.Selection.AttnPrefillSelector.Own),
+            ],
+        };
 }

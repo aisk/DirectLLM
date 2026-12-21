@@ -40,8 +40,18 @@ internal sealed record KernelPaths
     /// the value does not divide runs with 4.</summary>
     public int GdnLanes { get; init; } = 4;
 
-    /// <summary>When attention runs the tiled kernel (debug key <c>attn-tile</c>; off outside a load).</summary>
+    /// <summary>When the own attention path runs the tiled kernel (debug key <c>attn-tile</c>; off outside a load).</summary>
     public TiledAttentionMode TiledAttention { get; init; } = TiledAttentionMode.Off;
+
+    /// <summary>Prefill attention through the own kernels or DirectML (selector <c>attn-prefill</c>). A load takes
+    /// DirectML only where its plan reserved the VRAM (Runtime.PlacementPlan.WithAttention), and the kernels only
+    /// with a <see cref="GpuKernels.DmlAttention"/>; <see cref="Gpu.PrefillAttention.KernelFor"/> is the rule.</summary>
+    public PrefillAttentionPath PrefillAttention { get; init; }
+
+    /// <summary>Smallest key count (pos0 + n) of a prefill batch that goes through DirectML on the
+    /// <see cref="PrefillAttentionPath.Dml"/> path (debug key <c>dml-attention-min-keys</c>, else the adapter's
+    /// <see cref="AdapterDefaults"/>).</summary>
+    public int DmlAttentionMinKeys { get; init; } = AdapterDefaults.Fallback.DmlAttentionMinKeys;
 
     /// <summary>How the tiled kernel's tile shapes derive from the default (selector <c>attn-tile-shape</c>).</summary>
     public AttnTileVariant AttnTileVariant { get; init; }
