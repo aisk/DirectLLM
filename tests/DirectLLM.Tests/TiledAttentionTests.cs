@@ -48,13 +48,12 @@ public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHel
         using GpuBuffer oTile = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o-tile");
         using GpuBuffer oHead = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o-head");
         using GpuBuffer pb = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(MaxSlots, hd), GpuBufferKind.Device, "partials");
-        kernels.TiledAttention = TiledAttentionMode.On;
-        Assert.True(kernels.UsesTiledAttention(n, pos0, nHead, nKv, hd));
-        kernels.Attention(qb, kcb, vcb, oTile, pb, MaxSlots, n, pos0, nHead, nKv, hd);
-        kernels.TiledAttention = TiledAttentionMode.Off;
-        kernels.GroupedAttention = false;
-        kernels.Attention(qb, kcb, vcb, oHead, pb, MaxSlots, n, pos0, nHead, nKv, hd);
-        kernels.GroupedAttention = true;
+        GpuKernels tiledKernels = kernels.With(kernels.Paths with { TiledAttention = TiledAttentionMode.On });
+        Assert.True(tiledKernels.UsesTiledAttention(n, pos0, nHead, nKv, hd));
+        tiledKernels.Attention(qb, kcb, vcb, oTile, pb, MaxSlots, n, pos0, nHead, nKv, hd);
+        GpuKernels perHeadKernels = kernels.With(kernels.Paths with { TiledAttention = TiledAttentionMode.Off });
+        perHeadKernels.GroupedAttention = false;
+        perHeadKernels.Attention(qb, kcb, vcb, oHead, pb, MaxSlots, n, pos0, nHead, nKv, hd);
         float[] tiled = Read(gpu, oTile, n * qDim);
         float[] perHead = Read(gpu, oHead, n * qDim);
         Assert.All(tiled, x => Assert.True(float.IsFinite(x)));
@@ -122,7 +121,7 @@ public abstract class TiledAttentionChecks(DeviceFixture fixture, ITestOutputHel
         foreach (AttnTileConfig config in AttnTileConfig.Candidates(hd, nHead / nKv, AttnTileConfig.SupportsDot2(gpu.Caps)))
         {
             GpuKernels kernels = Kernels(gpu);
-            kernels.TiledAttentionConfig = config;
+            kernels = kernels.With(kernels.Paths with { AttnTileShape = config });
             double err = Compare(kernels, nHead, nKv, hd, 70, 1500);
             output.WriteLine($"heads {nHead}/{nKv} hd {hd} {config}: rel err {err:E2}");
             Assert.True(err < 1e-5, $"{config}: rel err {err}");

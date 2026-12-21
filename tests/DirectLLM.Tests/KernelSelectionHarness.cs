@@ -65,6 +65,7 @@ public abstract class KernelSelectionHarness : IDisposable
         public string Prior(DeviceCaps caps) => PriorCandidate;
         private string PriorCandidate { get; } = prior;
         public IEnumerable<KernelSpec> Kernels(DeviceCaps caps, string candidate) => KernelsFn(candidate);
+        public KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate) => paths;
 
         public CheckResult Check(CalibrationContext context, string candidate)
         {

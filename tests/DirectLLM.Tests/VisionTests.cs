@@ -189,6 +189,10 @@ public class VisionEncoderParityTests(ITestOutputHelper output)
 [Trait("Category", "Model")]
 public class GpuVisionEncoderTests(GpuFixture gpu, ITestOutputHelper output)
 {
+    /// <summary>The device's default kernel paths with its compute units, as a load without a calibration runs them.</summary>
+    private static KernelPaths VisionPaths(GpuDevice device) =>
+        KernelPaths.Defaults(device.Caps) with { ComputeUnits = device.Defaults.ComputeUnits };
+
     /// <summary>Both paths round the activations of Q8_0 matrices to Q8_0 (as ggml does) but sum in a different
     /// order, so a few tokens drift; the F16 mmproj has no such step and its two paths agree to fp32 noise.</summary>
     [SkippableTheory]
@@ -212,7 +216,7 @@ public class GpuVisionEncoderTests(GpuFixture gpu, ITestOutputHelper output)
         {
             cpu = encoder.Encode(pre, pool);
         }
-        using var gpuEncoder = new GpuVisionEncoder(vision, device, limits, device.Defaults.ComputeUnits);
+        using var gpuEncoder = new GpuVisionEncoder(vision, device, limits, VisionPaths(device));
         float[] ours = gpuEncoder.Encode(pre);
         var sw = Stopwatch.StartNew();
         float[] again = gpuEncoder.Encode(pre);
@@ -274,7 +278,7 @@ public class GpuVisionEncoderTests(GpuFixture gpu, ITestOutputHelper output)
             var sw = Stopwatch.StartNew();
             float[] cpu = cpuEncoder.Encode(pre, pool);
             long cpuMs = sw.ElapsedMilliseconds;
-            using var gpuEncoder = new GpuVisionEncoder(vision, device, limits, device.Defaults.ComputeUnits);
+            using var gpuEncoder = new GpuVisionEncoder(vision, device, limits, VisionPaths(device));
             gpuEncoder.Encode(pre); // compiles the kernels
             sw.Restart();
             float[] ours = gpuEncoder.Encode(pre);

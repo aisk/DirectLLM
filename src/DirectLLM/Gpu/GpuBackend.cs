@@ -199,16 +199,17 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
 
     /// <param name="scratch">The scratch the model's parts declare (the architecture's <c>GpuScratch</c>); the
     /// backend adds its own (<see cref="CoreScratch"/>).</param>
-    /// <param name="weightKind">Where the weights go (<see cref="WeightKind"/>).</param>
+    /// <param name="paths">The load's kernel paths (<see cref="GpuKernels.Paths"/>; they also say where the weights go,
+    /// <see cref="WeightKind"/>); null: <see cref="KernelPaths.Defaults"/> for the device.</param>
     public GpuBackend(GpuDevice device, ModelConfig config, int maxBatch, IEnumerable<ScratchBuffer> scratch,
-        IDisposable? hog = null, bool ownsDevice = true, GpuBufferKind weightKind = GpuBufferKind.Device)
+        IDisposable? hog = null, bool ownsDevice = true, KernelPaths? paths = null)
     {
         Device = device;
         Config = config;
         MaxBatch = Math.Max(1, maxBatch);
         _hog = hog;
         _ownsDevice = ownsDevice;
-        Kernels = new GpuKernels(device);
+        Kernels = new GpuKernels(device, paths ?? KernelPaths.Defaults(device.Caps));
         Kernels.Submitter = Submit;
         if (CpuProfiler.Enabled)
         {
@@ -221,8 +222,8 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
             };
             device.TimingsCompleted += _timingsHandler;
         }
-        WeightKind = weightKind;
-        Weights = new GpuArena(device, "weights", kind: weightKind);
+        WeightKind = Kernels.Paths.WeightKind;
+        Weights = new GpuArena(device, "weights", kind: WeightKind);
         try
         {
             Scratch = new GpuScratchPool(device, CoreScratch(config).Concat(scratch), MaxBatch);
@@ -291,13 +292,14 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
     public bool DirectWeights => WeightBuffers.CpuVisible(WeightKind);
 
     /// <summary>Q4_0 matrices are stored planar for DirectML (<see cref="GpuWeight.Planar"/>) instead of widened to
-    /// Q8_0: set by the load before the uploads when the <c>dml-gemm-q4</c> kernel path chose DirectML and the device
-    /// runs it; the plan sizes the weights the same way (<see cref="GpuWeight.UploadBytes(Gguf.GgufTensor, bool, bool)"/>).</summary>
-    public bool Q4Planar { get; set; }
+    /// Q8_0: when the <c>dml-gemm-q4</c> kernel path chose DirectML and the device runs it
+    /// (<see cref="KernelPaths.Q4Planar"/>); the plan sizes the weights the same way
+    /// (<see cref="GpuWeight.UploadBytes(Gguf.GgufTensor, bool, bool)"/>).</summary>
+    public bool Q4Planar => Kernels.Paths.Q4Planar;
 
     /// <summary>With <see cref="Q4Planar"/>, also the output projections (<see cref="GpuWeight.PlanarEligible"/>;
-    /// debug key <c>dml-gemm-outputs</c>).</summary>
-    public bool Q4PlanarOutputs { get; set; } = true;
+    /// <see cref="KernelPaths.DmlGemmOutputs"/>).</summary>
+    public bool Q4PlanarOutputs => Kernels.Paths.DmlGemmOutputs;
 
     /// <summary>A weight buffer of <see cref="WeightKind"/> (resident experts).</summary>
     public GpuBuffer CreateWeightBuffer(ulong size, string name) => Device.CreateWeightBuffer(size, WeightKind, name);

@@ -85,12 +85,15 @@ internal sealed unsafe class WeightBufferSelector : IKernelSelector
         _ => throw new ArgumentException($"{SelectorId} has no candidate '{candidate}'"),
     };
 
+    public KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate) =>
+        paths with { WeightKind = KindOf(candidate, caps) };
+
     public IEnumerable<KernelSpec> Kernels(DeviceCaps caps, string candidate) => [];
 
     public CheckResult Check(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
-        GpuBufferKind kind = KindOf(candidate, d.Caps);
+        GpuBufferKind kind = context.PathsFor(this, candidate).WeightKind;
         var rng = new Random(61);
         ulong bytes = GpuKernels.WeightBytes(GgmlType.Q4_K, CheckIn, CheckOut);
         byte[] w = new byte[bytes];
@@ -135,7 +138,7 @@ internal sealed unsafe class WeightBufferSelector : IKernelSelector
     public double Measure(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
-        GpuBufferKind kind = KindOf(candidate, d.Caps);
+        GpuBufferKind kind = context.PathsFor(this, candidate).WeightKind;
         ulong matrix = GpuKernels.WeightBytes(GgmlType.Q4_K, NIn, NOut);
         ulong total = matrix * Matrices;
         byte* src = (byte*)NativeMemory.AlignedAlloc((nuint)total, 4096);

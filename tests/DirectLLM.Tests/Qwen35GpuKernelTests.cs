@@ -69,7 +69,7 @@ public abstract unsafe class Qwen35KernelChecks(DeviceFixture fixture, ITestOutp
     public void RecurrentMatchesReference(int d, int lanes)
     {
         GpuDevice gpu = fixture.Require();
-        var kernels = new GpuKernels(gpu) { GdnLanes = lanes };
+        var kernels = new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps) with { GdnLanes = lanes });
         RunDeltaRule(gpu, d, (conv, gb, state, o, n, hk, hv, channels) =>
             kernels.GdnRecurrent(conv, gb, state, o, n, hk, hv, d, channels), $"recurrent lanes {lanes}");
     }

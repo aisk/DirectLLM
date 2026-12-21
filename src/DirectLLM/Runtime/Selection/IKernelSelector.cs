@@ -18,7 +18,7 @@ internal readonly record struct CheckResult(bool Passed, double Error, string? R
 }
 
 /// <summary>What a selector's check and measurement run on: the device of the calibration. Selectors make their own
-/// <see cref="GpuKernels"/> (the variant they set is state of that object).</summary>
+/// <see cref="GpuKernels"/> over <see cref="PathsFor"/>: the candidate applied as a load applies it.</summary>
 internal sealed class CalibrationContext(GpuDevice? device, CancellationToken cancellation = default)
 {
     /// <summary>The device; null only in tests whose selectors run nothing on a GPU.</summary>
@@ -31,6 +31,19 @@ internal sealed class CalibrationContext(GpuDevice? device, CancellationToken ca
     /// <summary>The compute units the GEMM tiles assume when the debug key gpu-compute-units sets them (so a
     /// measurement times the tiles a load runs); null: the adapter's (<see cref="AdapterDefaults.ComputeUnitsOf"/>).</summary>
     public int? ComputeUnits { get; init; }
+
+    /// <summary>The kernel paths <paramref name="candidate"/> of <paramref name="selector"/> runs in a check or a
+    /// measurement: <see cref="KernelPaths.Defaults"/> for the device with the GEMM tiles' compute units
+    /// (<see cref="ComputeUnits"/>, else the adapter's), then the selector's <see cref="IKernelSelector.Apply"/>, the
+    /// same a load's <see cref="KernelTuning.Resolve"/> uses.</summary>
+    public KernelPaths PathsFor(IKernelSelector selector, string candidate) =>
+        selector.Apply(BasePaths, Device.Caps, candidate);
+
+    /// <summary><see cref="KernelPaths.Defaults"/> for the device with the compute units a load would use.</summary>
+    public KernelPaths BasePaths => KernelPaths.Defaults(Device.Caps) with
+    {
+        ComputeUnits = ComputeUnits ?? Int8GemmSelector.ComputeUnits(Device.Caps),
+    };
 
     /// <summary>The choice the calibration has made so far for a selector id (null: none yet, or outside a
     /// calibration run): a selector timed later sets up its baseline as a load would run it.</summary>
@@ -131,6 +144,11 @@ internal interface IKernelSelector
     /// <summary>The candidate used on this hardware class until a measurement says otherwise, runnable on
     /// <paramref name="caps"/>.</summary>
     string Prior(DeviceCaps caps);
+
+    /// <summary><paramref name="paths"/> with <paramref name="candidate"/> chosen: the one place a candidate becomes
+    /// kernel state, used by <see cref="KernelTuning.Resolve"/> for a load and by the selector's own check and
+    /// measurement (<see cref="CalibrationContext.PathsFor"/>).</summary>
+    KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate);
 
     /// <summary>The kernels <paramref name="candidate"/>'s check and measurement compile (compiled ahead on several
     /// threads, <see cref="ShaderCompiler.Precompile"/>).</summary>

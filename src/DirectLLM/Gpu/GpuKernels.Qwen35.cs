@@ -4,9 +4,9 @@ namespace DirectLLM.Gpu;
 // gated full-attention prologue and output gate.
 internal sealed partial class GpuKernels
 {
-    /// <summary>Threads per state column of the recurrent delta-rule kernel (gdn_recurrent.hlsl LANES; selector
-    /// gdn-lanes, Runtime.Selection.GdnLanesSelector). A head dim the value does not divide runs with 4.</summary>
-    public int GdnLanes { get; set; } = 4;
+    /// <summary>Threads per state column of the recurrent delta-rule kernel (gdn_recurrent.hlsl LANES;
+    /// <see cref="KernelPaths.GdnLanes"/>). A head dim the value does not divide runs with 4.</summary>
+    public int GdnLanes => Paths.GdnLanes;
 
     private static bool LanesFit(int lanes, int d) =>
         lanes is 1 or 2 or 4 or 8 or 16 && d % (4 * lanes) == 0 && d % (128 / lanes) == 0;

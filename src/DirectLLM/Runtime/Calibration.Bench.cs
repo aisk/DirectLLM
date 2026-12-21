@@ -63,7 +63,9 @@ internal static unsafe partial class HardwareCalibration
             copy = d.CopyBandwidth, gemm = 0, timestampError = double.NaN;
         if (device is not null)
         {
-            var kernels = new GpuKernels(device);
+            // The device's defaults on the fp32 GEMMs, whatever the kernel-path calibration chose: GpuGemmFlops is the
+            // fp32 reference rate the plan scales by the chosen path (KernelTuning.GemmPathScale).
+            var kernels = new GpuKernels(device, KernelPaths.Defaults(device.Caps) with { Int8Gemm = false });
             double measuredCopy;
             using (var pool = new CpuThreadPool(threads))
             {

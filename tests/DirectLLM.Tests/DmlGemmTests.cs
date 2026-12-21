@@ -142,14 +142,14 @@ public class DmlGemmTests
     public void WithoutAMeasurementEveryGemmStaysOwnAndQ4_0IsWidened()
     {
         KernelTuning t = Resolve(new TuningOptions());
-        Assert.Equal(DmlGemmPath.Own, t.DenseGemmPath);
-        Assert.Equal(DmlGemmPath.Own, t.Q4GemmPath);
-        Assert.False(t.Q4Planar);
-        Assert.False(t.UsesDmlGemm);
+        Assert.Equal(DmlGemmPath.Own, t.Paths.DenseGemm);
+        Assert.Equal(DmlGemmPath.Own, t.Paths.Q4Gemm);
+        Assert.False(t.Paths.Q4Planar);
+        Assert.False(t.Paths.UsesDmlGemm);
         Assert.All(t.Choices, c => Assert.Equal(ChoiceSource.Prior, c.Source));
         // Unresolved (no GPU): own.
-        Assert.Equal(DmlGemmPath.Own, KernelTuning.None.DenseGemmPath);
-        Assert.False(KernelTuning.None.Q4Planar);
+        Assert.Equal(DmlGemmPath.Own, KernelTuning.None.Paths.DenseGemm);
+        Assert.False(KernelTuning.None.Paths.Q4Planar);
     }
 
     [Fact]
@@ -160,10 +160,10 @@ public class DmlGemmTests
             Kernels = [new KernelForce(DmlGemmSelector.Q4Id, DmlGemmSelector.Dml),
                 new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.DmlNoMeta)],
         });
-        Assert.Equal(DmlGemmPath.Dml, t.Q4GemmPath);
-        Assert.Equal(DmlGemmPath.DmlNoMetaCommands, t.DenseGemmPath);
-        Assert.True(t.Q4Planar);
-        Assert.True(t.UsesDmlGemm);
+        Assert.Equal(DmlGemmPath.Dml, t.Paths.Q4Gemm);
+        Assert.Equal(DmlGemmPath.DmlNoMetaCommands, t.Paths.DenseGemm);
+        Assert.True(t.Paths.Q4Planar);
+        Assert.True(t.Paths.UsesDmlGemm);
         // Forcing DirectML on a device without it names what is missing.
         var e = Assert.Throws<ArgumentException>(() => Resolve(new TuningOptions
         {
@@ -369,7 +369,7 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
         using (GpuBuffer y1 = d.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y1"))
         using (GpuBuffer y2 = d.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y2"))
         {
-            var k = new GpuKernels(d) { Int8Gemm = false };
+            var k = new GpuKernels(d, KernelPaths.Defaults(d.Caps) with { Int8Gemm = false });
             // Without DirectML a planar GEMM runs as matvecs over every row.
             k.MatMulQ4Planar(planar, nIn, nOut, xb, m, y1);
             Assert.False(k.LastGemmUsedDml);
@@ -401,7 +401,11 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
         using (GpuBuffer y2 = CheckData.Buffer<float>(d, y0, "y2"))
         using (GpuBuffer scratch = d.CreateBuffer(32UL << 20, GpuBufferKind.Device, "scratch"))
         {
-            var k = new GpuKernels(d) { Int8Gemm = false, GemmScratch = scratch, DmlGemm = dml, Q4GemmPath = DmlGemmPath.Dml };
+            var k = new GpuKernels(d, KernelPaths.Defaults(d.Caps) with { Int8Gemm = false, Q4Gemm = DmlGemmPath.Dml })
+            {
+                GemmScratch = scratch,
+                DmlGemm = dml,
+            };
             k.MatMulQ4Planar(planar, nIn, nOut, xb, m, y1, accumulate);
             Assert.True(k.LastGemmUsedDml, dml.DisabledReason);
             k.Gemm(GgmlType.Q8_0, q8, nIn, nOut, xb, m, y2, accumulate);
@@ -437,7 +441,11 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
         using (GpuBuffer scratch = d.CreateBuffer(32UL << 20, GpuBufferKind.Device, "scratch"))
         {
             var own = new GpuKernels(d) { GemmScratch = scratch };
-            var viaDml = new GpuKernels(d) { GemmScratch = scratch, DmlGemm = dml, DenseGemmPath = DmlGemmPath.Dml };
+            var viaDml = new GpuKernels(d, KernelPaths.Defaults(d.Caps) with { DenseGemm = DmlGemmPath.Dml })
+            {
+                GemmScratch = scratch,
+                DmlGemm = dml,
+            };
             viaDml.Gemm(type, w, nIn, nOut, xb, m, y1, dml: true);
             Assert.True(viaDml.LastGemmUsedDml, dml.DisabledReason);
             own.Gemm(type, w, nIn, nOut, xb, m, y2);

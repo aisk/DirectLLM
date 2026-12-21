@@ -239,15 +239,16 @@ internal static partial class ModelBuilder
             return report;
         }
 
-        /// <summary>The GPU backend (which takes over the hog) with the resolved kernel paths, its DirectML attention,
-        /// and the CPU backend. <paramref name="ramAvailable"/>: the free RAM of the plan (0: unknown), which decides
-        /// how direct weight buffers are filled (<see cref="ReadsUnbuffered"/>).</summary>
+        /// <summary>The GPU backend (which takes over the hog) with the load's kernel paths
+        /// (<see cref="Selection.KernelTuning.ToPaths"/>), its DirectML attention, and the CPU backend.
+        /// <paramref name="ramAvailable"/>: the free RAM of the plan (0: unknown), which decides how direct weight
+        /// buffers are filled (<see cref="ReadsUnbuffered"/>).</summary>
         public void CreateBackends(Options options, PlacementPlan placement, Selection.KernelTuning kernels,
             ulong ramAvailable = 0)
         {
             TuningOptions po = options.Tuning;
-            GpuBufferKind weightKind = Selection.WeightBufferSelector.KindOf(kernels.WeightBuffers, device.Caps);
-            _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog, weightKind: weightKind)
+            KernelPaths paths = kernels.ToPaths(device, po, placement.CostModel);
+            _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog, paths: paths)
             {
                 Attention = po.Attention,
                 // Fewer layers per submission where one would read too long (a slow GPU): WorkBudgets.
@@ -255,18 +256,13 @@ internal static partial class ModelBuilder
                     placement.GpuLayers > 0 ? (double)placement.VramReadPerToken / placement.GpuLayers : 0, placement.CostModel,
                     device.Caps.Software),
             };
-            _gpu.Kernels.AttentionWorkBudget = po.GpuAttentionBudget ?? WorkBudgets.AttentionPairs(placement.CostModel,
-                device.Caps.Software);
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
             if (_gpu.Kernels.Profile && !placement.CostModel.SingleDispatchTimestamps)
             {
                 log($"warning: single-dispatch timestamp regions read {placement.CostModel.TimestampError * 100:F0}% off on " +
                     "this driver (calibration); per-kernel times are unreliable, compare sections over many steps");
             }
-            _gpu.Kernels.ComputeUnits = po.GpuComputeUnits ?? device.Defaults.ComputeUnits;
-            _gpu.Kernels.Int8Gemm = po.GemmInt8 && device.SupportsInt8Dot;
-            _gpu.Kernels.Int8GemmClasses = kernels.Int8GemmClasses;
-            if (kernels.UsesDmlGemm && device.HasDml)
+            if (paths.UsesDmlGemm)
             {
                 // Before the uploads: Q4_0 matrices are stored planar where DirectML runs their GEMMs.
                 var dml = new DmlGemm(device, log);
@@ -285,29 +281,9 @@ internal static partial class ModelBuilder
                     }
                 };
                 _gpu.Kernels.DmlGemm = dml;
-                _gpu.Kernels.DenseGemmPath = kernels.DenseGemmPath;
-                _gpu.Kernels.Q4GemmPath = kernels.Q4GemmPath;
-                _gpu.Kernels.DmlGemmOutputs = po.DmlGemmOutputs;
-                _gpu.Q4Planar = kernels.Q4Planar;
-                _gpu.Q4PlanarOutputs = po.DmlGemmOutputs;
             }
-            else
-            {
-                _gpu.Kernels.DenseGemmPath = DmlGemmPath.Own;
-                _gpu.Kernels.Q4GemmPath = DmlGemmPath.Own;
-            }
-            if (kernels.GdnLanes is { } lanes)
-            {
-                _gpu.Kernels.GdnLanes = lanes;
-            }
-            _gpu.Kernels.TiledAttention = po.TiledAttention;
-            _gpu.Kernels.TiledAttentionVariant = kernels.AttnTileVariant;
             _gpu.Kernels.Log = log;
-            if (kernels.WaveReduction is { } wave)
-            {
-                _gpu.Kernels.WaveReduction = wave; // resolved against the device's caps
-            }
-            log($"GPU: {device.Caps.Describe()}; GEMM tiles for {_gpu.Kernels.ComputeUnits} compute units (" +
+            log($"GPU: {device.Caps.Describe()}; GEMM tiles for {paths.ComputeUnits} compute units (" +
                 (po.GpuComputeUnits is not null ? "gpu-compute-units" : device.ComputeUnitsSource switch
                 {
                     ComputeUnitsSource.Row => "adapter table",
@@ -316,13 +292,12 @@ internal static partial class ModelBuilder
                 }) + ")");
             log("GPU: kernel paths: " + (kernels.Choices.Count == 0 ? "built-in"
                 : string.Join("; ", kernels.Choices.Select(c => $"{c.Selector} {c.Candidate} ({c.SourceText})"))));
-            _gpu.Kernels.KvSimulation = po.KvSimulation;
             _hog = null; // owned by the backend now
             if (_gpu.DirectWeights)
             {
                 bool unbuffered = ReadsUnbuffered(ramAvailable, file.FileLength);
                 _gpu.WeightReader = unbuffered ? OpenWeightReader(file, log) : null;
-                log($"GPU: weights in {weightKind} system memory, filled in place " + (_gpu.WeightReader switch
+                log($"GPU: weights in {_gpu.WeightKind} system memory, filled in place " + (_gpu.WeightReader switch
                 {
                     { Unbuffered: true } => "by unbuffered reads of the file (too little RAM to keep it cached)",
                     not null => "by reads of the file",

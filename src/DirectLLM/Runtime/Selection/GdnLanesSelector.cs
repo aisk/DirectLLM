@@ -60,20 +60,23 @@ internal sealed class GdnLanesSelector : IKernelSelector
         }),
     ];
 
-    private static GpuKernels KernelsFor(GpuDevice device, string candidate) =>
-        new(device) { GdnLanes = ToLanes(candidate) };
+    public KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate) =>
+        paths with { GdnLanes = ToLanes(candidate) };
+
+    private GpuKernels KernelsFor(CalibrationContext context, string candidate) =>
+        new(context.Device, context.PathsFor(this, candidate));
 
     public CheckResult Check(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
         using var c = new RecurrenceCase(d, 5, 2, 4, new Random(51));
-        return c.Check(KernelsFor(d, candidate));
+        return c.Check(KernelsFor(context, candidate));
     }
 
     public double Measure(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
-        GpuKernels k = KernelsFor(d, candidate);
+        GpuKernels k = KernelsFor(context, candidate);
         // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared).
         (RecurrenceCase prefill, RecurrenceCase decode) = context.Shared(SelectorId, () => CalibrationBuffers.Keep(owned =>
         {

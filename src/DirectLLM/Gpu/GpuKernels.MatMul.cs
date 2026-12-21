@@ -32,50 +32,18 @@ internal sealed partial class GpuKernels
     /// backend lends its attention partial buffer: GEMMs and attention never overlap on the queue.</summary>
     public GpuBufferRange? GemmScratch { get; set; }
 
-    /// <summary>Compute units of the adapter, for the GEMM tile choice (CUs on AMD, SMs on NVIDIA, Xe cores on
-    /// Intel). Neither D3D12 nor DXGI reports it (only vendor libraries do): the builder sets it from
-    /// <see cref="AdapterDefaults"/>, or from the debug key gpu-compute-units.</summary>
-    public int ComputeUnits { get; set; } = AdapterDefaults.Fallback.ComputeUnits;
+    /// <summary>Compute units of the adapter, for the GEMM tile choice (<see cref="KernelPaths.ComputeUnits"/>).</summary>
+    public int ComputeUnits => Paths.ComputeUnits;
 
     /// <summary>Most split-K parts of one GEMM (the split kernel's dispatch limit).</summary>
     public const int MaxGemmSplits = 64;
 
-    /// <summary>Run the prefill GEMMs of the <see cref="SupportsInt8Gemm"/> types as int8 GEMMs (gemm_q8.hlsl,
-    /// gemm_q8_expert.hlsl): the activations quantized as llama.cpp's CPU path does for the weight type
-    /// (<see cref="ActivationBlock"/>; quant_q8_1.hlsl, into <see cref="QuantScratch"/>), packed int8 dot products.
-    /// Defaults to whether the device runs SM 6.4 (<see cref="GpuDevice.SupportsInt8Dot"/>); the debug key
-    /// gemm-int8=off clears it. Without a
-    /// <see cref="QuantScratch"/>, or for a GEMM whose activations do not fit it, the fp32 dequant GEMMs run.</summary>
-    public bool Int8Gemm
-    {
-        get => _int8Gemm;
-        set
-        {
-            if (value && !_gpu.SupportsInt8Dot)
-            {
-                throw new NotSupportedException($"{_gpu.AdapterName} runs shader model {_gpu.ShaderModel}; the int8 GEMMs need 6.4");
-            }
-            _int8Gemm = value;
-            _xqSource = null;
-        }
-    }
-
-    private bool _int8Gemm;
-
-    /// <summary>The weight classes whose GEMMs take the int8 path while <see cref="Int8Gemm"/> is on (the
-    /// <c>gemm-q4k</c>, <c>gemm-q6k</c> and <c>gemm-q8</c> selectors, Runtime.Selection.Int8GemmSelector); default
-    /// all.</summary>
-    public Int8GemmClass Int8GemmClasses
-    {
-        get => _int8Classes;
-        set
-        {
-            _int8Classes = value;
-            _xqSource = null;
-        }
-    }
-
-    private Int8GemmClass _int8Classes = Int8GemmClass.All;
+    /// <summary>Run the prefill GEMMs of the <see cref="SupportsInt8Gemm"/> types of <see cref="KernelPaths.Int8Classes"/> as
+    /// int8 GEMMs (gemm_q8.hlsl, gemm_q8_expert.hlsl): the activations quantized as llama.cpp's CPU path does for the
+    /// weight type (<see cref="ActivationBlock"/>; quant_q8_1.hlsl, into <see cref="QuantScratch"/>), packed int8 dot
+    /// products (<see cref="KernelPaths.Int8Gemm"/>). Without a <see cref="QuantScratch"/>, or for a GEMM whose
+    /// activations do not fit it, the fp32 dequant GEMMs run.</summary>
+    public bool Int8Gemm => Paths.Int8Gemm;
 
     /// <summary>The int8 GEMM class of <paramref name="type"/>, or <see cref="Int8GemmClass.None"/> when the int8
     /// GEMMs do not cover it: the K-quants with a min (Q4_K, Q5_K: activations per 256), Q6_K (per 256, no min), the
@@ -143,7 +111,7 @@ internal sealed partial class GpuKernels
         xq = default;
         dsOff = 0;
         int block = ActivationBlock(type);
-        if (!_int8Gemm || (_int8Classes & ClassOf(type)) == 0 || _quantScratch is not GpuBufferRange scratch ||
+        if (!Paths.Int8Gemm || (Paths.Int8Classes & ClassOf(type)) == 0 || _quantScratch is not GpuBufferRange scratch ||
             nIn % block != 0)
         {
             return false;

@@ -109,7 +109,7 @@ public sealed partial class Engine
             }
             try
             {
-                _gpuVision = new GpuVisionEncoder(vision, gpu.Device, ImageTokens, gpu.Kernels.ComputeUnits);
+                _gpuVision = new GpuVisionEncoder(vision, gpu.Device, ImageTokens, gpu.Kernels.Paths);
                 _gpuVisionBackend = gpu;
             }
             catch (Exception e) when (e is OutOfVideoMemoryException or NotSupportedException)

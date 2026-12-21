@@ -106,6 +106,10 @@ internal sealed class DmlGemmSelector : IKernelSelector
         _ => throw new ArgumentException($"no DirectML GEMM candidate '{candidate}'"),
     };
 
+    /// <summary>The candidate's path for this selector's GEMMs (F16 and F32, or Q4_0).</summary>
+    public KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate) =>
+        _q4 ? paths with { Q4Gemm = ToPath(candidate) } : paths with { DenseGemm = ToPath(candidate) };
+
     /// <summary>The metacommand A/B of a calibration: per DirectML GEMM selector whose dml and dml-nometa candidates
     /// were both timed, their seconds and the speed-up the metacommands give (dml-nometa's time over dml's; about 1
     /// when the driver has no metacommand for the graph).</summary>
@@ -192,19 +196,16 @@ internal sealed class DmlGemmSelector : IKernelSelector
             // The own Q4_0 path is the Q8_0 GEMM: int8 where the calibration chose it for that class (gemm-q8), as a
             // load runs it.
             string q8 = context.Chosen?.Invoke(Int8GemmSelector.Block32Id) ?? Int8GemmSelector.Block32.Default(d.Caps);
+            IKernelSelector self = q4 ? Q4 : Dense;
             _scratch = d.CreateBuffer(ScratchBytes, GpuBufferKind.Device, "calib-dmlgemm-scratch");
             _quant = d.CreateBuffer(GpuKernels.QuantizedActivationBytes(rows, nIn), GpuBufferKind.Device, "calib-dmlgemm-q8");
-            DmlGemmPath path = ToPath(candidate);
-            _dml = path == DmlGemmPath.Own ? null : new DmlGemm(d);
-            Kernels = new GpuKernels(d)
+            KernelPaths paths = self.Apply(Int8GemmSelector.Block32.Apply(context.BasePaths, d.Caps, q8), d.Caps, candidate);
+            _dml = paths.UsesDmlGemm ? new DmlGemm(d) : null;
+            Kernels = new GpuKernels(d, paths)
             {
-                ComputeUnits = context.ComputeUnits ?? Int8GemmSelector.ComputeUnits(d.Caps),
                 GemmScratch = _scratch,
                 QuantScratch = _quant,
-                Int8Gemm = q4 && d.SupportsInt8Dot && q8 == Int8GemmSelector.Int8,
                 DmlGemm = _dml,
-                DenseGemmPath = q4 ? DmlGemmPath.Own : path,
-                Q4GemmPath = q4 ? path : DmlGemmPath.Own,
             };
         }
 

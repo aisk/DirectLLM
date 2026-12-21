@@ -114,20 +114,23 @@ internal sealed class Int8GemmSelector : IKernelSelector
         return specs.Distinct();
     }
 
+    /// <summary>The class's GEMMs on int8 for <see cref="Int8"/>, fp32 for <see cref="Fp32"/>; the other classes keep
+    /// theirs.</summary>
+    public KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate) => candidate switch
+    {
+        Int8 => paths with { Int8Classes = paths.Int8Classes | Class },
+        Fp32 => paths with { Int8Classes = paths.Int8Classes & ~Class },
+        _ => throw new ArgumentException($"{Id} has no candidate '{candidate}'"),
+    };
+
     /// <summary>Kernels set to the candidate's path for this class (the other classes keep the int8 default, which no
     /// workload here touches).</summary>
-    private static GpuKernels KernelsFor(CalibrationContext context, string candidate, GpuBuffer scratch, GpuBuffer quant)
-    {
-        GpuDevice device = context.Device;
-        var k = new GpuKernels(device)
+    private GpuKernels KernelsFor(CalibrationContext context, string candidate, GpuBuffer scratch, GpuBuffer quant) =>
+        new(context.Device, context.PathsFor(this, candidate))
         {
-            ComputeUnits = context.ComputeUnits ?? ComputeUnits(device.Caps),
             GemmScratch = scratch,
             QuantScratch = quant,
         };
-        k.Int8Gemm = candidate == Int8;
-        return k;
-    }
 
     public CheckResult Check(CalibrationContext context, string candidate)
     {

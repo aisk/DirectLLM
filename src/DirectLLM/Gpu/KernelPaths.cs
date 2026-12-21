@@ -1,0 +1,84 @@
+namespace DirectLLM.Gpu;
+
+/// <summary>The kernel paths of one load, resolved once and never changed: which variant or path each
+/// hardware-dependent decision (docs/design.md, "Kernel paths") takes, and the load-wide settings the kernels read.
+/// <see cref="GpuKernels"/> takes them at construction; the backend, the MTP head, the layer stream and the vision
+/// encoder of a load share one instance. A load gets it from Runtime.Selection.KernelTuning.ToPaths (the selectors'
+/// choices, then the debug keys and the cost model); a selector's check and measurement build theirs with the same
+/// Apply a load uses. Everything else starts from <see cref="Defaults"/>.</summary>
+internal sealed record KernelPaths
+{
+    private KernelPaths()
+    {
+    }
+
+    /// <summary>How hc_pre, lora and attn_group reduce across a group (selector <c>wave-reduction</c>). Must be one the
+    /// device runs (<see cref="WaveReductions.Unsupported"/>).</summary>
+    public WaveReduction WaveReduction { get; init; }
+
+    /// <summary>Whether the prefill GEMMs of the <see cref="GpuKernels.SupportsInt8Gemm"/> types may run on int8 dot
+    /// products at all (needs shader model 6.4; the debug key <c>gemm-int8=off</c> clears it). Which classes do is
+    /// <see cref="Int8Classes"/>.</summary>
+    public bool Int8Gemm { get; init; }
+
+    /// <summary>The weight classes whose GEMMs take the int8 path while <see cref="Int8Gemm"/> is on (selectors
+    /// <c>gemm-q4k</c>, <c>gemm-q6k</c>, <c>gemm-q8</c>).</summary>
+    public Int8GemmClass Int8Classes { get; init; } = Int8GemmClass.All;
+
+    /// <summary>The prefill GEMMs of F16 and F32 weights (selector <c>dml-gemm</c>); DirectML only where the kernels
+    /// have a <see cref="GpuKernels.DmlGemm"/>.</summary>
+    public DmlGemmPath DenseGemm { get; init; }
+
+    /// <summary>The GEMMs of Q4_0 weights (selector <c>dml-gemm-q4</c>): a DirectML path stores them planar
+    /// (<see cref="Q4Planar"/>).</summary>
+    public DmlGemmPath Q4Gemm { get; init; }
+
+    /// <summary>With a DirectML GEMM path, also the layers' output projections (debug key <c>dml-gemm-outputs</c>).</summary>
+    public bool DmlGemmOutputs { get; init; } = true;
+
+    /// <summary>Threads per state column of the recurrent delta-rule kernel (selector <c>gdn-lanes</c>). A head dim
+    /// the value does not divide runs with 4.</summary>
+    public int GdnLanes { get; init; } = 4;
+
+    /// <summary>When attention runs the tiled kernel (debug key <c>attn-tile</c>; off outside a load).</summary>
+    public TiledAttentionMode TiledAttention { get; init; } = TiledAttentionMode.Off;
+
+    /// <summary>How the tiled kernel's tile shapes derive from the default (selector <c>attn-tile-shape</c>).</summary>
+    public AttnTileVariant AttnTileVariant { get; init; }
+
+    /// <summary>A tile shape to use instead of the variant's (benchmarks and tests of candidate shapes); null: the
+    /// shape <see cref="AttnTileVariant"/> gives for the head dim and group.</summary>
+    public AttnTileConfig? AttnTileShape { get; init; }
+
+    /// <summary>Compute units of the adapter, for the GEMM tile choice (CUs on AMD, SMs on NVIDIA, Xe cores on Intel).
+    /// Neither D3D12 nor DXGI reports it (only vendor libraries do): a load takes it from <see cref="AdapterDefaults"/>,
+    /// or from the debug key <c>gpu-compute-units</c>.</summary>
+    public int ComputeUnits { get; init; } = AdapterDefaults.Fallback.ComputeUnits;
+
+    /// <summary>Query-key pairs (tokens x keys x heads) one attention submission may cover
+    /// (<see cref="GpuKernels.DefaultAttentionWorkBudget"/> outside a load).</summary>
+    public long AttentionWorkBudget { get; init; } = GpuKernels.DefaultAttentionWorkBudget;
+
+    /// <summary>Simulated int8 KV rows (debug key <c>kv-sim</c>).</summary>
+    public KvSimulation KvSimulation { get; init; }
+
+    /// <summary>Where the load puts its weights (selector <c>weight-buffers</c>): device memory, or on a UMA adapter
+    /// CPU-visible system memory (<see cref="WeightBuffers.DirectKind"/>).</summary>
+    public GpuBufferKind WeightKind { get; init; } = GpuBufferKind.Device;
+
+    /// <summary>Whether Q4_0 matrices are stored planar for DirectML.</summary>
+    public bool Q4Planar => Q4Gemm != DmlGemmPath.Own;
+
+    /// <summary>Whether any GEMM path runs through DirectML.</summary>
+    public bool UsesDmlGemm => DenseGemm != DmlGemmPath.Own || Q4Planar;
+
+    /// <summary>The paths a device with <paramref name="caps"/> runs before any choice: the class's wave reduction prior,
+    /// int8 GEMMs for every class where shader model 6.4 compiles, dot2 tiles where the device runs them, own GEMMs,
+    /// staging weight buffers, the fallback compute units and the default attention budget.</summary>
+    public static KernelPaths Defaults(DeviceCaps caps) => new()
+    {
+        WaveReduction = WaveReductions.Prior(caps),
+        Int8Gemm = caps.ShaderModel >= Vortice.Direct3D12.ShaderModel.Model6_4,
+        AttnTileVariant = AttnTileConfig.SupportsDot2(caps) ? AttnTileVariant.Dot2 : AttnTileVariant.Fp32,
+    };
+}

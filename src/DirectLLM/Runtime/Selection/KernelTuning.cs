@@ -58,15 +58,20 @@ internal sealed record KernelChoice(string Selector, string Candidate, ChoiceSou
     };
 }
 
-/// <summary>The kernel paths of one load: a choice per selector, resolved once per plan and handed by
-/// <see cref="ModelBuilder"/> to <see cref="GpuKernels"/> (as <see cref="TuningOptions"/> and the
-/// <see cref="AdapterDefaults"/> values travel), and printed by <c>dllm plan</c>.</summary>
+/// <summary>The kernel choices of one load: a choice per selector, resolved once per plan, typed as
+/// <see cref="Paths"/> (each selector's <see cref="IKernelSelector.Apply"/> over <see cref="KernelPaths.Defaults"/>),
+/// completed by <see cref="ToPaths"/> into what <see cref="ModelBuilder"/> hands to <see cref="GpuKernels"/>, and
+/// printed by <c>dllm plan</c>.</summary>
 internal sealed record KernelTuning
 {
     /// <summary>No GPU, or nothing resolved: every kernel keeps its built-in choice.</summary>
     public static KernelTuning None { get; } = new();
 
     public IReadOnlyList<KernelChoice> Choices { get; init; } = [];
+
+    /// <summary>The choices as kernel paths for the device they were resolved for, before the load's debug keys and
+    /// cost model (<see cref="ToPaths"/>). The planner reads the DirectML GEMM paths and the int8 classes here.</summary>
+    public KernelPaths Paths { get; init; } = KernelPaths.Defaults(new DeviceCaps());
 
     /// <summary>Why the GPU must not be used (a safe kernel gave a wrong result, or kept failing to run), or null.
     /// Only while the failing selector's source stamp is the one that failed.</summary>
@@ -78,41 +83,21 @@ internal sealed record KernelTuning
     /// <summary>The chosen candidate of <paramref name="selector"/>, or null when it was not resolved.</summary>
     public string? Candidate(string selector) => Choices.FirstOrDefault(c => c.Selector == selector)?.Candidate;
 
-    /// <summary>The wave reduction of hc_pre, lora and attn_group, or null (the kernels' own default).</summary>
-    public WaveReduction? WaveReduction =>
-        Candidate(WaveReductionSelector.SelectorId) is { } c ? WaveReductionSelector.ToReduction(c) : null;
-
-    /// <summary>The weight buffers' candidate (<see cref="WeightBufferSelector"/>), or null: staging.</summary>
-    public string WeightBuffers => Candidate(WeightBufferSelector.SelectorId) ?? WeightBufferSelector.Staging;
-
-    /// <summary>Threads per state column of the Gated DeltaNet recurrence, or null (the kernel's default).</summary>
-    public int? GdnLanes => Candidate(GdnLanesSelector.SelectorId) is { } c ? GdnLanesSelector.ToLanes(c) : null;
-
-    /// <summary>How the tiled attention kernel's tile shapes derive from the default, or null (the kernels' own:
-    /// dot2 where the device runs it).</summary>
-    public AttnTileVariant? AttnTileVariant =>
-        Candidate(AttnTileShapeSelector.SelectorId) is { } c ? AttnTileShapeSelector.ToVariant(c) : null;
-
-    /// <summary>The prefill GEMMs of F16 and F32 weights (<see cref="DmlGemmSelector.Dense"/>); own when unresolved.</summary>
-    public DmlGemmPath DenseGemmPath =>
-        Candidate(DmlGemmSelector.DenseId) is { } c ? DmlGemmSelector.ToPath(c) : DmlGemmPath.Own;
-
-    /// <summary>The GEMMs of Q4_0 weights (<see cref="DmlGemmSelector.Q4"/>); own when unresolved. DirectML stores Q4_0
-    /// matrices planar (<see cref="Q4Planar"/>).</summary>
-    public DmlGemmPath Q4GemmPath =>
-        Candidate(DmlGemmSelector.Q4Id) is { } c ? DmlGemmSelector.ToPath(c) : DmlGemmPath.Own;
-
-    /// <summary>Whether a load stores its Q4_0 matrices planar for DirectML (<see cref="GpuBackend.Q4Planar"/>).</summary>
-    public bool Q4Planar => Q4GemmPath != DmlGemmPath.Own;
-
-    /// <summary>Whether any GEMM path runs through DirectML.</summary>
-    public bool UsesDmlGemm => DenseGemmPath != DmlGemmPath.Own || Q4Planar;
-
-    /// <summary>The weight classes whose prefill GEMMs run on int8 dot products (the <see cref="Int8GemmSelector"/>s
-    /// that chose int8, or did not resolve); <see cref="Int8GemmClass.All"/> when none resolved.</summary>
-    public Int8GemmClass Int8GemmClasses => Int8GemmSelector.All
-        .Where(s => Candidate(s.Id) is not Int8GemmSelector.Fp32)
-        .Aggregate(Int8GemmClass.None, (a, s) => a | s.Class);
+    /// <summary>The kernel paths a load on <paramref name="device"/> runs: <see cref="Paths"/>, the DirectML GEMM paths
+    /// only where the device has DirectML, and the load-wide settings: the debug keys <c>gemm-int8</c>,
+    /// <c>dml-gemm-outputs</c>, <c>attn-tile</c>, <c>kv-sim</c>, <c>gpu-compute-units</c> (else the adapter's) and
+    /// <c>gpu-attention-budget</c> (else <see cref="WorkBudgets.AttentionPairs"/> of <paramref name="cost"/>).</summary>
+    public KernelPaths ToPaths(GpuDevice device, TuningOptions tuning, CostModel cost) => Paths with
+    {
+        Int8Gemm = Paths.Int8Gemm && tuning.GemmInt8,
+        DenseGemm = device.HasDml ? Paths.DenseGemm : DmlGemmPath.Own,
+        Q4Gemm = device.HasDml ? Paths.Q4Gemm : DmlGemmPath.Own,
+        DmlGemmOutputs = tuning.DmlGemmOutputs,
+        TiledAttention = tuning.TiledAttention,
+        ComputeUnits = tuning.GpuComputeUnits ?? device.Defaults.ComputeUnits,
+        AttentionWorkBudget = tuning.GpuAttentionBudget ?? WorkBudgets.AttentionPairs(cost, device.Caps.Software),
+        KvSimulation = tuning.KvSimulation,
+    };
 
     /// <summary>The factor on the cost model's GEMM rate (<see cref="CostModel.GpuGemmFlops"/>, timed on the fp32
     /// kernel) for the K-quant prefill GEMMs (the bulk of a Q4_K_M model) of this load. The planner's prefill fit
@@ -120,10 +105,7 @@ internal sealed record KernelTuning
     /// 1 / <see cref="Rx6800Int8Speedup"/>. The measured speed-up (<see cref="KernelChoice.SpeedOverSafe"/>) is not
     /// used yet: until hardware reports show how it relates to prefill elsewhere, a plan must not change between a
     /// load before and one after the calibration.</summary>
-    public double GemmPathScale =>
-        Choices.FirstOrDefault(c => c.Selector == Int8GemmSelector.KQuantId)?.Candidate == Int8GemmSelector.Fp32
-            ? 1 / Rx6800Int8Speedup
-            : 1;
+    public double GemmPathScale => Paths.Int8Classes.HasFlag(Int8GemmClass.KQuant) ? 1 : 1 / Rx6800Int8Speedup;
 
     /// <summary>The gemm-q4k workload's int8 speed-up over fp32 on the RX 6800, which the planner's prefill fit holds.
     /// Estimated from the prefill rates (Qwen3-8B 1082 tok/s int8 against 691 fp32, attention included) until a
@@ -142,17 +124,20 @@ internal sealed record KernelTuning
         IReadOnlyList<AdapterRow>? rows = null)
     {
         var choices = new List<KernelChoice>();
+        KernelPaths paths = KernelPaths.Defaults(caps);
         foreach (IKernelSelector s in selectors ?? KernelSelectors.All)
         {
-            choices.Add(ResolveOne(s, caps, adapterName, adapterId, tuning, cache, stamp(s), rows));
+            KernelChoice choice = ResolveOne(s, caps, adapterName, adapterId, tuning, cache, stamp(s), rows);
+            choices.Add(choice);
+            paths = s.Apply(paths, caps, choice.Candidate);
         }
         string? unusable = cache?.Unusable is { } why && cache.UnusableSelector is { } failed &&
             (selectors ?? KernelSelectors.All).FirstOrDefault(s => s.Id == failed) is { } bad &&
             cache.UnusableStamp == stamp(bad)
             ? why : null;
         return tuning.Kernels.Count > 0 && unusable is not null
-            ? new KernelTuning { Choices = choices, Warning = unusable }
-            : new KernelTuning { Choices = choices, Unusable = unusable };
+            ? new KernelTuning { Choices = choices, Paths = paths, Warning = unusable }
+            : new KernelTuning { Choices = choices, Paths = paths, Unusable = unusable };
     }
 
     private static KernelChoice ResolveOne(IKernelSelector s, DeviceCaps caps, string adapterName, string adapterId,

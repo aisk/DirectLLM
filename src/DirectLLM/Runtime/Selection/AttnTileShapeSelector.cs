@@ -95,13 +95,17 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
 
     private static string Text(int v) => v.ToString(CultureInfo.InvariantCulture);
 
-    private static GpuKernels KernelsFor(GpuDevice device, string candidate) =>
-        new(device) { TiledAttention = TiledAttentionMode.On, TiledAttentionVariant = ToVariant(candidate) };
+    public KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate) =>
+        paths with { AttnTileVariant = ToVariant(candidate) };
+
+    /// <summary>The candidate's kernels with the tiled kernel on for every shape it covers.</summary>
+    private GpuKernels KernelsFor(CalibrationContext context, string candidate) =>
+        new(context.Device, context.PathsFor(this, candidate) with { TiledAttention = TiledAttentionMode.On });
 
     public CheckResult Check(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
-        GpuKernels k = KernelsFor(d, candidate);
+        GpuKernels k = KernelsFor(context, candidate);
         var result = new CheckResult(true, 0, null);
         var rng = new Random(61);
         foreach ((int heads, int kv, int hd) in CheckShapes)
@@ -115,7 +119,7 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
     public double Measure(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
-        GpuKernels k = KernelsFor(d, candidate);
+        GpuKernels k = KernelsFor(context, candidate);
         // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared).
         AttentionCase[] cases = context.Shared(SelectorId, () => CalibrationBuffers.Keep(owned =>
         {

@@ -103,18 +103,13 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     [SkippableFact]
     public void BatchSplitDoesNotChangeTheLogits()
     {
-        Engine large = fixture.Require();
-        GpuKernels kernels = large.Model.Owned.OfType<GpuBackend>().Single().Kernels;
-        bool int8 = kernels.Int8Gemm;
-        kernels.Int8Gemm = false;
-        try
+        fixture.Require();
+        using var large = new LazyEngine(TestModels.Qwen4Wide, new EngineOptions
         {
-            CheckBatchSplit(large);
-        }
-        finally
-        {
-            kernels.Int8Gemm = int8;
-        }
+            Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { },
+            Tuning = new TuningOptions { PrefillBatch = 512, GemmInt8 = false },
+        }, fixedVram: true);
+        CheckBatchSplit(large.Require());
     }
 
     private void CheckBatchSplit(Engine large)

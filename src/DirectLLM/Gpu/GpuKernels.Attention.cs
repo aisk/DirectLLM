@@ -16,7 +16,7 @@ internal sealed partial class GpuKernels
     /// bias [2][kv_dim]; interleaved RoPE; the query scale.</summary>
     /// <summary>Simulated int8 KV rows (debug key kv-sim): after each K/V write, the rows written are replaced by
     /// what an int8 cache with one fp16 scale per row and KV head gives back (kv_quant_sim.hlsl).</summary>
-    public KvSimulation KvSimulation { get; set; }
+    public KvSimulation KvSimulation => Paths.KvSimulation;
 
     /// <summary>Applies <see cref="KvSimulation"/> to rows [pos0, pos0 + n) of the caches.</summary>
     private void SimulateKv(GpuBufferRange kCache, GpuBufferRange vCache, int n, int pos0, int nKv, int hd)
@@ -170,7 +170,7 @@ internal sealed partial class GpuKernels
     /// <summary>Query-key pairs (tokens x keys x heads) one attention submission may cover. Longer causal batches
     /// (long-context prefill) are split by tokens into several dispatches with a submission in between, so no
     /// single command list runs long enough to trip TDR or stall the desktop.</summary>
-    public long AttentionWorkBudget { get; set; } = DefaultAttentionWorkBudget;
+    public long AttentionWorkBudget => Paths.AttentionWorkBudget;
 
     /// <summary>Number of attention passes the last <see cref="Attention"/> call recorded (for tests).</summary>
     public int LastAttentionPasses { get; private set; }

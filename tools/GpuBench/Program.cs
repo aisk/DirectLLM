@@ -74,7 +74,11 @@ using var gpu = new GpuDevice(new GpuDeviceOptions
     AdapterIndex = -1, EnableDirectML = sections.Any(s => s.StartsWith("dml")),
     ShaderSourceDirectory = Path.Combine(AppContext.BaseDirectory, "Shaders"),
 });
-var kernels = new GpuKernels(gpu);
+// The int8 GEMMs' quantized activations below (BENCH_INT8=0: the fp32 dequant GEMMs).
+var kernels = new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps) with
+{
+    Int8Gemm = gpu.SupportsInt8Dot && Environment.GetEnvironmentVariable("BENCH_INT8") != "0",
+});
 if (Environment.GetEnvironmentVariable("BENCH_MV") is string mv)
 {
     int[] v = mv.Split(',').Select(int.Parse).ToArray();
@@ -92,11 +96,9 @@ if (Environment.GetEnvironmentVariable("BENCH_GEMM_TILE") is string gt)
 using GpuBuffer gemmScratch = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(65536, 128), GpuBufferKind.Device,
     "gemm-scratch");
 kernels.GemmScratch = gemmScratch;
-// The int8 GEMMs' quantized activations (BENCH_INT8=0: the fp32 dequant GEMMs).
 using GpuBuffer quantScratch = gpu.CreateBuffer(GpuKernels.QuantizedActivationBytes(Math.Max(gemmM, 2048), 12288),
     GpuBufferKind.Device, "gemm-q8");
 kernels.QuantScratch = quantScratch;
-kernels.Int8Gemm = gpu.SupportsInt8Dot && Environment.GetEnvironmentVariable("BENCH_INT8") != "0";
 var rng = new Random(1);
 Console.WriteLine($"# {gpu.AdapterName}, shader model {gpu.ShaderModel}, int8 GEMMs {(kernels.Int8Gemm ? "on" : "off")}");
 
@@ -367,7 +369,9 @@ void AttentionTile(int[] rowsList, int[] keysList, string[] models)
         ["0.6B"] = (16, 8, 128), ["8B"] = (32, 8, 128), ["30B-A3B"] = (32, 4, 128), ["9B"] = (16, 4, 256),
         ["35B-A3B"] = (16, 2, 256), ["1B"] = (32, 8, 64),
     };
-    kernels.AttentionWorkBudget = long.MaxValue;
+    KernelPaths unbounded = kernels.Paths with { AttentionWorkBudget = long.MaxValue };
+    GpuKernels own = kernels.With(unbounded with { TiledAttention = TiledAttentionMode.Off });
+    GpuKernels tiled = kernels.With(unbounded with { TiledAttention = TiledAttentionMode.On });
     Console.WriteLine("| model | rows | keys | kernel | ms | TFLOP/s | x own | max rel diff |");
     Console.WriteLine("|---|---|---|---|---|---|---|---|");
     foreach (string model in models)
@@ -389,14 +393,14 @@ void AttentionTile(int[] rowsList, int[] keysList, string[] models)
             {
                 int pos0 = keys - n;
                 double flops = 4.0 * hd * nHead * ((double)n * pos0 + (double)n * (n + 1) / 2);
-                double Time(GpuBuffer o)
+                double Time(GpuKernels k, GpuBuffer o)
                 {
                     const int iters = 3;
                     void Run()
                     {
                         for (int i = 0; i < iters; i++)
                         {
-                            kernels.Attention(q, kc, vc, o, part, slots, n, pos0, nHead, nKv, hd);
+                            k.Attention(q, kc, vc, o, part, slots, n, pos0, nHead, nKv, hd);
                         }
                     }
                     TimeRegion(Run, 1);
@@ -407,15 +411,12 @@ void AttentionTile(int[] rowsList, int[] keysList, string[] models)
                     gpu.Flush();
                     return gpu.Readback<float>(o, n * qDim);
                 }
-                kernels.TiledAttention = TiledAttentionMode.Off;
-                double own = Time(outOwn);
+                double ownMs = Time(own, outOwn);
                 float[] reference = Out(outOwn);
-                string ownName = kernels.UsesGroupedAttention(nHead, nKv, hd) ? "grouped" : "per-head";
-                Console.WriteLine($"| {model} | {n} | {keys} | {ownName} | {own:F3} | {flops / (own * 1e9):F2} | 1.00 | - |");
-                kernels.TiledAttention = TiledAttentionMode.On;
-                kernels.TiledAttentionConfig = null;
+                string ownName = own.UsesGroupedAttention(nHead, nKv, hd) ? "grouped" : "per-head";
+                Console.WriteLine($"| {model} | {n} | {keys} | {ownName} | {ownMs:F3} | {flops / (ownMs * 1e9):F2} | 1.00 | - |");
                 IEnumerable<AttnTileConfig> configs = Environment.GetEnvironmentVariable("BENCH_TILE") == "default"
-                    ? [kernels.TileConfig(nHead, nKv, hd)]
+                    ? [tiled.TileConfig(nHead, nKv, hd)]
                     : Environment.GetEnvironmentVariable("BENCH_TILE") is string bt
                     // BENCH_TILE=tq,tk,sk,ds,dot2;... (tq 0: the default's): these shapes instead of the candidates;
                     // BENCH_TILE=default: only the shape the engine picks.
@@ -425,8 +426,7 @@ void AttentionTile(int[] rowsList, int[] keysList, string[] models)
                     : AttnTileConfig.Candidates(hd, nHead / nKv, AttnTileConfig.SupportsDot2(gpu.Caps));
                 foreach (AttnTileConfig config in configs)
                 {
-                    kernels.TiledAttentionConfig = config;
-                    double ms = Time(outTile);
+                    double ms = Time(tiled.With(tiled.Paths with { AttnTileShape = config }), outTile);
                     float[] got = Out(outTile);
                     double maxErr = 0, maxRef = 1e-30;
                     for (int i = 0; i < got.Length; i++)
@@ -435,10 +435,8 @@ void AttentionTile(int[] rowsList, int[] keysList, string[] models)
                         maxRef = Math.Max(maxRef, Math.Abs((double)reference[i]));
                     }
                     Console.WriteLine($"| {model} | {n} | {keys} | tile {config} | {ms:F3} | {flops / (ms * 1e9):F2} | " +
-                                      $"{own / ms:F2} | {maxErr / maxRef:E1} |");
+                                      $"{ownMs / ms:F2} | {maxErr / maxRef:E1} |");
                 }
-                kernels.TiledAttentionConfig = null;
-                kernels.TiledAttention = TiledAttentionMode.Off;
             }
         }
     }

@@ -18,30 +18,56 @@ internal sealed partial class GpuKernels
 
     private readonly GpuDevice _gpu;
 
-    public GpuKernels(GpuDevice gpu)
+    /// <summary>Kernels on <paramref name="gpu"/> with <see cref="KernelPaths.Defaults"/> for its caps.</summary>
+    public GpuKernels(GpuDevice gpu) : this(gpu, KernelPaths.Defaults(gpu.Caps))
     {
-        _gpu = gpu;
-        Int8Gemm = gpu.SupportsInt8Dot;
-        _waveReduction = WaveReductions.Prior(gpu.Caps);
     }
 
+    /// <summary>Kernels on <paramref name="gpu"/> running <paramref name="paths"/>. A wave reduction the device cannot
+    /// run, or int8 GEMMs below shader model 6.4, throw <see cref="NotSupportedException"/>.</summary>
+    public GpuKernels(GpuDevice gpu, KernelPaths paths)
+    {
+        if (WaveReductions.Unsupported(gpu.Caps, paths.WaveReduction) is { } reason)
+        {
+            throw new NotSupportedException(reason);
+        }
+        if (paths.Int8Gemm && !gpu.SupportsInt8Dot)
+        {
+            throw new NotSupportedException($"{gpu.AdapterName} runs shader model {gpu.ShaderModel}; the int8 GEMMs need 6.4");
+        }
+        _gpu = gpu;
+        Paths = paths;
+        _waveReduction = paths.WaveReduction;
+    }
+
+    /// <summary>The kernel paths these kernels run (fixed at construction).</summary>
+    public KernelPaths Paths { get; }
+
+    /// <summary>Kernels on the same device and wiring (<see cref="Log"/>, <see cref="Submitter"/>,
+    /// <see cref="Profile"/>, the scratch ranges, the tuning hooks and test switches, the DirectML objects) running
+    /// <paramref name="paths"/>: for tests and benchmarks that compare paths over one setup.</summary>
+    public GpuKernels With(KernelPaths paths) => new(_gpu, paths)
+    {
+        GroupedAttention = GroupedAttention,
+        SparseGroupAttention = SparseGroupAttention,
+        Log = Log,
+        Submitter = Submitter,
+        Profile = Profile,
+        GemmScratch = GemmScratch,
+        QuantScratch = QuantScratch,
+        MatVecShapeOverride = MatVecShapeOverride,
+        GemmTileOverride = GemmTileOverride,
+        DmlGemm = DmlGemm,
+        DmlAttention = DmlAttention,
+    };
+
+    /// <summary>The wave reduction the kernels run: <see cref="KernelPaths.WaveReduction"/>, or
+    /// <see cref="WaveReduction.Tree"/> once the driver rejected a pinned kernel (<see cref="WaveKernel"/>).</summary>
     private WaveReduction _waveReduction;
 
-    /// <summary>How hc_pre, lora and attn_group reduce across a group (<see cref="WaveReduction"/>); defaults to
-    /// <see cref="WaveReductions.Prior"/> for the device. Setting a variant the device cannot run throws
-    /// <see cref="NotSupportedException"/>. Selector wave-reduction (Runtime.Selection.WaveReductionSelector).</summary>
-    public WaveReduction WaveReduction
-    {
-        get => _waveReduction;
-        set
-        {
-            if (WaveReductions.Unsupported(_gpu.Caps, value) is { } reason)
-            {
-                throw new NotSupportedException(reason);
-            }
-            _waveReduction = value;
-        }
-    }
+    /// <summary>How hc_pre, lora and attn_group reduce across a group (<see cref="WaveReduction"/>):
+    /// <see cref="KernelPaths.WaveReduction"/> until the driver rejects a pinned kernel, the tree from then on.</summary>
+    public WaveReduction WaveReduction => _waveReduction;
 
     /// <summary><paramref name="file"/> compiled for the wave size <paramref name="wave"/> (0: unpinned, the
     /// file's groupshared variant; else WAVE = wave with <c>[WaveSize]</c> under <see cref="WaveReductions.Profile"/>).

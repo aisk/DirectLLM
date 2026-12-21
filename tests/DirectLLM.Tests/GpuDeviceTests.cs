@@ -50,7 +50,7 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
         gpu.Flush();
         output.WriteLine($"one pass over {(long)n * (pos0 + n / 2) * nHead / 1e6:F1}M query-key pairs: {sw.Elapsed.TotalMilliseconds:F2} ms");
         ulong before = gpu.SubmissionCount;
-        kernels.AttentionWorkBudget = 1L << 21; // ~8000 keys x 4 heads x 64 tokens
+        kernels = kernels.With(kernels.Paths with { AttentionWorkBudget = 1L << 21 }); // ~8000 keys x 4 heads x 64 tokens
         kernels.Attention(qb, kb, vb, split, pb, maxSlots, n, pos0, nHead, nKv, hd);
         int passes = kernels.LastAttentionPasses;
         output.WriteLine($"{passes} passes, {gpu.SubmissionCount - before} submissions in between");

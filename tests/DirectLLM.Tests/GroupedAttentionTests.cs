@@ -1,5 +1,6 @@
 using DirectLLM.Gpu;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Selection;
 using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
@@ -12,7 +13,9 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
 {
     private const int Prefill = 320, Decode = 24;
 
-    private EngineOptions Options(ComputeDevice device) => new()
+    /// <summary>Options of a load on <paramref name="device"/>; <paramref name="wave"/> forces the wave reduction
+    /// (0 tree, 32, 64; -1 the device's choice).</summary>
+    private EngineOptions Options(ComputeDevice device, int wave = -1) => new()
     {
         Context = 512,
         Device = device,
@@ -20,7 +23,12 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
         Log = _ => { },
         // The own kernels only: DirectML would take the long prefill batches. Fp32 GEMMs: the int8 GEMMs' rounding
         // turns the kernels' different order of summation into a difference of about 4e-3.
-        Tuning = new TuningOptions { PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = false },
+        Tuning = new TuningOptions
+        {
+            PrefillBatch = 64, DmlAttention = DmlAttentionMode.Off, GemmInt8 = false,
+            Kernels = wave < 0 ? [] : [new KernelForce(WaveReductionSelector.SelectorId,
+                WaveReductionSelector.ToCandidate((WaveReduction)wave))],
+        },
     };
 
     /// <summary>The logits of the prompt's positions from 256 keys on (prefill batches of 64), then of
@@ -55,7 +63,7 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
         var rng = new Random(256);
         int[] tokens = Enumerable.Range(0, Prefill + Decode).Select(_ => rng.Next(256)).ToArray();
 
-        using Engine engine = Engine.Load(path, Options(ComputeDevice.Gpu));
+        using Engine engine = Engine.Load(path, Options(ComputeDevice.Gpu, wave));
         Assert.Equal(ComputeDevice.Gpu, engine.Backend);
         Assert.Equal(engine.Config.LayerCount, engine.Placement!.GpuLayers);
         Assert.Equal((8, 2, 128), (engine.Config.HeadCount, engine.Config.HeadCountKv, engine.Config.HeadDim));
@@ -63,7 +71,7 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
         Assert.True(kernels.UsesGroupedAttention(8, 2, 128));
         if (wave >= 0)
         {
-            kernels.WaveReduction = (WaveReduction)wave;
+            Assert.Equal((WaveReduction)wave, kernels.Paths.WaveReduction);
         }
         float[] grouped = Run(engine, tokens);
         kernels.GroupedAttention = false;

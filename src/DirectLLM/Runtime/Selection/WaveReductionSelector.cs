@@ -85,13 +85,16 @@ internal sealed class WaveReductionSelector : IKernelSelector
         yield return new KernelSpec("attn_group.hlsl", attn, attnWave == 0 ? "cs_6_0" : WaveReductions.Profile);
     }
 
-    private static GpuKernels KernelsFor(GpuDevice device, string candidate) =>
-        new(device) { WaveReduction = ToReduction(candidate) };
+    public KernelPaths Apply(KernelPaths paths, DeviceCaps caps, string candidate) =>
+        paths with { WaveReduction = ToReduction(candidate) };
+
+    private GpuKernels KernelsFor(CalibrationContext context, string candidate) =>
+        new(context.Device, context.PathsFor(this, candidate));
 
     public CheckResult Check(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
-        GpuKernels k = KernelsFor(d, candidate);
+        GpuKernels k = KernelsFor(context, candidate);
         var rng = new Random(11);
         using var hcCase = new HcPreCase(d, 3, 256, 4, 20, rng);
         using var loraCase = new LoraCase(d, 8, 512, 300, 3, rng);
@@ -110,7 +113,7 @@ internal sealed class WaveReductionSelector : IKernelSelector
     public double Measure(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
-        GpuKernels k = KernelsFor(d, candidate);
+        GpuKernels k = KernelsFor(context, candidate);
         // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared).
         (HcPreCase hc, LoraCase lora, AttentionCase decode, AttentionCase prefill) = context.Shared(Id, () =>
             CalibrationBuffers.Keep(owned =>

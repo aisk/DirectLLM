@@ -36,10 +36,11 @@ internal sealed unsafe class GpuVisionEncoder : IDisposable
     private readonly GpuBuffer _x, _h, _att, _qkv, _u, _rope, _out;
 
     /// <summary>Builds the encoder on <paramref name="gpu"/> for images of at most <paramref name="limits"/>.MaxTokens
-    /// tokens. <paramref name="computeUnits"/> picks the GEMM tiles (<see cref="GpuKernels.ComputeUnits"/>). Throws
+    /// tokens, running the load's <paramref name="paths"/> (the language model's: the choices its calibration made,
+    /// the compute units for the GEMM tiles). Throws
     /// <see cref="NotSupportedException"/> when a matrix has no GPU kernel and <see cref="OutOfVideoMemoryException"/>
     /// when the buffers do not fit.</summary>
-    public GpuVisionEncoder(VisionModel model, GpuDevice gpu, ImageTokenLimits limits, int computeUnits)
+    public GpuVisionEncoder(VisionModel model, GpuDevice gpu, ImageTokenLimits limits, KernelPaths paths)
     {
         if (Unsupported(model) is { } why)
         {
@@ -47,7 +48,7 @@ internal sealed unsafe class GpuVisionEncoder : IDisposable
         }
         _m = model;
         _gpu = gpu;
-        _k = new GpuKernels(gpu) { ComputeUnits = computeUnits };
+        _k = new GpuKernels(gpu, paths);
         VisionConfig c = model.Config;
         _ffp = PaddedFeedForward(c, model.Layers[0].Down.Type);
         _maxPatches = limits.MaxTokens * c.MergeSize * c.MergeSize;

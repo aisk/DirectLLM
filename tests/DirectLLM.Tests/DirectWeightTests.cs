@@ -87,7 +87,7 @@ public abstract unsafe class DirectWeightChecks(DeviceFixture fixture, ITestOutp
         ModelConfig c = ModelArchitectures.ReadConfig(f);
         GpuBufferKind kind = DirectKind(device);
         using var gpu = new GpuBackend(device, c, 4, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false,
-            weightKind: kind);
+            paths: KernelPaths.Defaults(device.Caps) with { WeightKind = kind });
         Assert.True(gpu.DirectWeights);
         const int cols = 1024, rows = 16, experts = 3;
         long matrix = GgmlTypeInfo.RowSize(GgmlType.Q8_0, cols) * rows;

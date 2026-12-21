@@ -118,10 +118,8 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
         using GpuBuffer xb = Buffer<float>(gpu, x, "x");
         using GpuBuffer yf = gpu.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y-fp32");
         using GpuBuffer yq = gpu.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y-int8");
-        kernels.Int8Gemm = false;
-        kernels.Gemm(type, wb, nIn, nOut, xb, m, yf);
-        kernels.Int8Gemm = true;
-        kernels.Gemm(type, wb, nIn, nOut, xb, m, yq);
+        kernels.With(kernels.Paths with { Int8Gemm = false }).Gemm(type, wb, nIn, nOut, xb, m, yf);
+        kernels.With(kernels.Paths with { Int8Gemm = true }).Gemm(type, wb, nIn, nOut, xb, m, yq);
         double err = ErrorMetrics.L2Rel(Read(gpu, yq, m * nOut), Read(gpu, yf, m * nOut));
         output.WriteLine($"{type}: rms rel err int8 vs fp32 {err:E2}");
         Assert.True(err < 1e-2, $"{type}: rms rel err {err}");
@@ -183,8 +181,7 @@ public class GpuInt8GemmTests(GpuFixture fixture, ITestOutputHelper output)
         kernels.Gemm(type, wb, nIn, nOut, xr, m, over);
         kernels.Gemm(type, wb, nIn, nOut, xr, m, yb);
         float[] int8 = Get(yb, 0);
-        kernels.Int8Gemm = false;
-        kernels.Gemm(type, wb, nIn, nOut, xr, m, yb);
+        kernels.With(kernels.Paths with { Int8Gemm = false }).Gemm(type, wb, nIn, nOut, xr, m, yb);
         double err = ErrorMetrics.L2Rel(int8, Get(yb, 0));
         Assert.True(err < 2e-2, $"after Y over X: rms rel err {err} against the fp32 GEMM of the new X");
     }

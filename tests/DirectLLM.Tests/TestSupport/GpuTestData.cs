@@ -19,14 +19,13 @@ internal static class GpuTestData
     /// -1 the device's prior). A variant the device cannot run skips the test with the reason.</summary>
     public static GpuKernels Kernels(GpuDevice gpu, int wave = -1)
     {
-        var kernels = new GpuKernels(gpu);
-        if (wave >= 0)
+        if (wave < 0)
         {
-            var reduction = (WaveReduction)wave;
-            Skip.If(WaveReductions.Unsupported(gpu.Caps, reduction) is not null, WaveReductions.Unsupported(gpu.Caps, reduction));
-            kernels.WaveReduction = reduction;
+            return new GpuKernels(gpu);
         }
-        return kernels;
+        var reduction = (WaveReduction)wave;
+        Skip.If(WaveReductions.Unsupported(gpu.Caps, reduction) is not null, WaveReductions.Unsupported(gpu.Caps, reduction));
+        return new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps) with { WaveReduction = reduction });
     }
 
     /// <summary>The first <paramref name="count"/> floats of <paramref name="b"/>, after the recorded work ran.</summary>

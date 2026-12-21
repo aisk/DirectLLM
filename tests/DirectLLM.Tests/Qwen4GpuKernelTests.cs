@@ -515,7 +515,7 @@ public abstract unsafe class Qwen4KernelChecks(DeviceFixture fixture, ITestOutpu
         int maxSlots = n * nHead * 16;
         if (sliced)
         {
-            kernels.AttentionWorkBudget = (long)selStride * nHead * 3;
+            kernels = kernels.With(kernels.Paths with { AttentionWorkBudget = (long)selStride * nHead * 3 });
         }
 
         using GpuBuffer sb = Buffer<float>(gpu, scores, "s");

@@ -30,7 +30,7 @@ internal static partial class ModelBuilder
         HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt, options.CalibrationDirectory);
         Selection.KernelTuning kernels = ResolveKernels(device, options);
         // Q4_0 matrices are sized as the load stores them: planar where DirectML runs their GEMMs.
-        var inventory = options.Inventory(file, kernels.Q4Planar && device.HasDml);
+        var inventory = options.Inventory(file, kernels.Paths.Q4Planar && device.HasDml);
         // The prefill GEMM rate of the path this load runs (gemm-int8=off runs the fp32 GEMMs).
         double pathScale = options.Tuning.GemmInt8 ? kernels.GemmPathScale : 1 / Selection.KernelTuning.Rx6800Int8Speedup;
         hw = hw with
@@ -55,13 +55,13 @@ internal static partial class ModelBuilder
     /// matrix of a layer (the FFN's, or the attention's), 0 when no GEMM path chose DirectML.</summary>
     internal static ulong DmlGemmBytes(ModelConfig c, Selection.KernelTuning kernels)
     {
-        if (!kernels.UsesDmlGemm)
+        if (!kernels.Paths.UsesDmlGemm)
         {
             return 0;
         }
         int width = Math.Max(Math.Max(c.EmbeddingLength, c.QDim), c.FeedForwardLength);
         long elements = (long)Math.Max(c.EmbeddingLength, c.QDim) * Math.Max(c.FeedForwardLength, c.QDim);
-        return Gpu.DmlGemm.EstimateBytes(width, elements, kernels.Q4Planar);
+        return Gpu.DmlGemm.EstimateBytes(width, elements, kernels.Paths.Q4Planar);
     }
 
     /// <summary>The kernel paths of a load on <paramref name="device"/>: the debug keys, then the adapter's cached

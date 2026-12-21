@@ -16,20 +16,20 @@ internal enum DmlGemmPath
 internal sealed partial class GpuKernels
 {
     /// <summary>The DirectML GEMMs (null = own kernels only). Set by the model builder when a
-    /// <see cref="DmlGemmPath"/> below chose DirectML.</summary>
+    /// <see cref="DmlGemmPath"/> below chose DirectML (wiring: the paths say which GEMMs use it).</summary>
     public DmlGemm? DmlGemm { get; set; }
 
-    /// <summary>The prefill GEMMs of F16 and F32 weights (kernel path <c>dml-gemm</c>); DirectML from
+    /// <summary>The prefill GEMMs of F16 and F32 weights (<see cref="KernelPaths.DenseGemm"/>); DirectML from
     /// <see cref="DmlDenseMinRows"/> rows when <see cref="DmlGemm"/> is set.</summary>
-    public DmlGemmPath DenseGemmPath { get; set; }
+    public DmlGemmPath DenseGemmPath => Paths.DenseGemm;
 
-    /// <summary>The GEMMs of planar Q4_0 weights (kernel path <c>dml-gemm-q4</c>, which is what makes the upload store
-    /// Q4_0 planar instead of widened to Q8_0).</summary>
-    public DmlGemmPath Q4GemmPath { get; set; }
+    /// <summary>The GEMMs of planar Q4_0 weights (<see cref="KernelPaths.Q4Gemm"/>, which is what makes the upload
+    /// store Q4_0 planar instead of widened to Q8_0).</summary>
+    public DmlGemmPath Q4GemmPath => Paths.Q4Gemm;
 
     /// <summary>With a DirectML path, also the layers' output projections (<see cref="GpuWeight.DmlDenseEligible"/>;
-    /// debug key <c>dml-gemm-outputs</c>).</summary>
-    public bool DmlGemmOutputs { get; set; } = true;
+    /// <see cref="KernelPaths.DmlGemmOutputs"/>).</summary>
+    public bool DmlGemmOutputs => Paths.DmlGemmOutputs;
 
     /// <summary>Fewest rows an F16 or F32 GEMM sends to DirectML: the selector times 64, 256 and 512 rows; below 64
     /// the own GEMM keeps them (DirectML's per-shape graphs win little there and cost a compile each).</summary>

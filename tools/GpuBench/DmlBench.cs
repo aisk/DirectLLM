@@ -676,7 +676,7 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
         Console.WriteLine();
         Console.WriteLine("| model | heads q/kv x dim | own attn (fp32 Q, fp16 KV cache) | DML MHA1 fp16 (Boolean mask) | DML max rel err vs own |");
         Console.WriteLine("|---|---|---|---|---|");
-        kernels.AttentionWorkBudget = long.MaxValue;
+        kernels = kernels.With(kernels.Paths with { AttentionWorkBudget = long.MaxValue });
         foreach ((string model, int nHead, int nKv, int hd) in new[] { ("0.6B", 16, 8, 128), ("8B", 32, 8, 128), ("30B-A3B", 32, 4, 128) })
         {
             if (!models.Contains(model))
@@ -802,7 +802,7 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
         Console.WriteLine();
         Console.WriteLine("| model | rows | keys | compile ms | temp MiB | temp B/(rows*keys*heads) | persist | own ms | tile ms | own/tile | dml ms |");
         Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|");
-        kernels.AttentionWorkBudget = long.MaxValue;
+        kernels = kernels.With(kernels.Paths with { AttentionWorkBudget = long.MaxValue });
         IDMLDevice1 dml = gpu.Dml;
         foreach ((string model, int nHead, int nKv, int hd) in new[] { ("0.6B", 16, 8, 128), ("8B", 32, 8, 128), ("30B-A3B", 32, 4, 128) })
         {
@@ -843,21 +843,20 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
                         using var op = new DmlOperator(gpu, compiled, 12);
                         int pos0 = l - n;
                         const int iters = 3;
+                        GpuKernels k = kernels.With(kernels.Paths with { TiledAttention = TiledAttentionMode.Off });
                         void Own()
                         {
                             for (int i = 0; i < iters; i++)
                             {
-                                kernels.Attention(q32, kc, vc, out32, part, slots, n, pos0, nHead, nKv, hd);
+                                k.Attention(q32, kc, vc, out32, part, slots, n, pos0, nHead, nKv, hd);
                             }
                         }
-                        kernels.TiledAttention = TiledAttentionMode.Off;
                         timeRegion(Own, 1);
                         double ownMs = timeRegion(Own, 3) / iters;
                         own = ownMs.ToString("F2");
-                        kernels.TiledAttention = TiledAttentionMode.On;
+                        k = kernels.With(kernels.Paths with { TiledAttention = TiledAttentionMode.On });
                         timeRegion(Own, 1);
                         double tileMs = timeRegion(Own, 3) / iters;
-                        kernels.TiledAttention = TiledAttentionMode.Off;
                         tile = tileMs.ToString("F2");
                         ratio = (ownMs / tileMs).ToString("F2") + "x";
                         GpuBufferRange none = default;
