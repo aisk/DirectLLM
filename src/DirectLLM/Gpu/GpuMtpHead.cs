@@ -23,8 +23,10 @@ namespace DirectLLM.Gpu;
 internal sealed unsafe class GpuMtpHead : IMtpHead
 {
     /// <summary>Most rows per <see cref="Run"/>: a draft step needs at most <see cref="MtpHeads.DeferredRows"/> + 1;
-    /// a prompt batch's rows run in groups of this many.</summary>
-    public const int MaxRowsCap = 64;
+    /// a prompt batch's rows run in groups of this many. Each group reads its routes back (the GPU drains), so groups
+    /// of 64 cost Qwen4-35B-A3B's 16K prefill about 2% against 256; the head's buffers grow with it (32 KiB a row per
+    /// buffer), and at 1024 they made the batch rule halve the trunk's batch.</summary>
+    public const int MaxRowsCap = 256;
 
     private readonly GpuBackend _b;
     private readonly ModelConfig _c;
@@ -39,7 +41,8 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
     private readonly HiddenState _hidden;
     private readonly GpuDraftProjection _projection;
     private readonly List<GpuBuffer> _buffers = [];
-    private readonly GpuBuffer _hiddenDev, _store, _zero, _eStage, _eDev, _eNorm, _hIn, _hNorm, _normed;
+    private readonly GpuBuffer _hiddenDev, _store, _zero, _eStage, _eDev, _hNorm, _normed;
+    private readonly float[] _eRow;
 
     /// <param name="attention">The MTP layer's attention block, on the GPU at layer n_layer.</param>
     /// <param name="ffn">Its FFN block, on the GPU.</param>
@@ -61,6 +64,7 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
         _attn = attention;
         _ffn = ffn;
         _projection = projection;
+        _eRow = new float[nEmbd];
         try
         {
             string p = $"blk.{layer}.nextn.";
@@ -103,9 +107,8 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
             d.Upload(_zero, new float[w].AsSpan());
             _eStage = Create(rows, GpuBufferKind.HostVisible, "mtp-embedding-stage");
             _eDev = Create(rows, GpuBufferKind.Device, "mtp-embedding");
-            _eNorm = Create(rows, GpuBufferKind.Device, "mtp-embedding-norm");
-            _hIn = Create(rows, GpuBufferKind.Device, "mtp-features-in");
-            _hNorm = Create(rows, GpuBufferKind.Device, "mtp-features-norm");
+            // hnorm(h), then enorm(e) once eh_proj's first half has read it.
+            _hNorm = Create(rows, GpuBufferKind.Device, "mtp-input-norm");
             _normed = Create((ulong)nEmbd * 4, GpuBufferKind.Device, "mtp-normed");
         }
         catch
@@ -156,13 +159,14 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
         return input.Then(ModelArchitectures.Of(c).DescribeMtpHeadNorm(f, c)).As(WeightRole.Attention);
     }
 
-    /// <summary>VRAM of the head's own buffers (hidden state, feature store, inputs) besides its weights, for trunk
-    /// batches of <paramref name="maxBatch"/> rows.</summary>
+    /// <summary>VRAM of the head's own buffers (hidden state, embeddings, normed inputs, feature store) besides its
+    /// weights, for trunk batches of <paramref name="maxBatch"/> rows. The embeddings' staging buffer is host
+    /// memory.</summary>
     public static ulong BufferBytes(ModelConfig c, int maxBatch)
     {
         ulong row = (ulong)c.HiddenWidth * 4;
         ulong maxRows = (ulong)Math.Clamp(maxBatch, 1, MaxRowsCap);
-        return (6 * maxRows + (ulong)MtpHeads.FeatureSlotsFor(maxBatch) + 1) * row + (ulong)c.EmbeddingLength * 4;
+        return (3 * maxRows + (ulong)MtpHeads.FeatureSlotsFor(maxBatch) + 1) * row + (ulong)c.EmbeddingLength * 4;
     }
 
     public IDraftProjection Projection => _projection;
@@ -207,10 +211,10 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
     {
         CheckSlots(from, 1);
         CheckSlots(to, 1);
-        // Copies within one buffer are not supported: through the input buffer, which the next Run overwrites.
+        // Copies within one buffer are not supported: through the embedding buffer, which the next Run overwrites.
         GpuDevice d = _b.Device;
-        d.Copy(_hIn.Slice(0, Row), _store.Slice((ulong)from * Row, Row));
-        d.Copy(_store.Slice((ulong)to * Row, Row), _hIn.Slice(0, Row));
+        d.Copy(_eDev.Slice(0, Row), _store.Slice((ulong)from * Row, Row));
+        d.Copy(_store.Slice((ulong)to * Row, Row), _eDev.Slice(0, Row));
     }
 
     public void Run(ReadOnlySpan<int> tokens, ReadOnlySpan<int> slots, KvCache kv, bool decode,
@@ -237,25 +241,32 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
             {
                 d.Wait(_eStage.LastUseFence);
             }
+            // The stage is write-combined upload memory, which the CPU reads at a few hundred MB/s: each row is
+            // dequantized into host memory and only written to the stage (copying a stream from the stage's first
+            // one cost a 16K prompt 1.8 s).
             float* e = (float*)_eStage.MappedPointer;
-            for (int t = 0; t < n; t++)
+            long rowBytes = (long)nEmbd * 4;
+            fixed (float* row = _eRow)
             {
-                int id = tokens[t];
-                if ((uint)id >= (uint)_embd.Rows)
+                for (int t = 0; t < n; t++)
                 {
-                    throw new ArgumentOutOfRangeException(nameof(tokens), $"Token id {id} out of range [0, {_embd.Rows})");
-                }
-                float* row = e + (long)t * hc * nEmbd;
-                Dequant.Row(_embd.Type, _embd.Row(id), row, nEmbd);
-                for (int s = 1; s < hc; s++)
-                {
-                    Buffer.MemoryCopy(row, row + (long)s * nEmbd, (long)nEmbd * 4, (long)nEmbd * 4);
+                    int id = tokens[t];
+                    if ((uint)id >= (uint)_embd.Rows)
+                    {
+                        throw new ArgumentOutOfRangeException(nameof(tokens), $"Token id {id} out of range [0, {_embd.Rows})");
+                    }
+                    Dequant.Row(_embd.Type, _embd.Row(id), row, nEmbd);
+                    float* dst = e + (long)t * hc * nEmbd;
+                    for (int s = 0; s < hc; s++)
+                    {
+                        Buffer.MemoryCopy(row, dst + (long)s * nEmbd, rowBytes, rowBytes);
+                    }
                 }
             }
             ulong bytes = (ulong)n * Row;
             d.Copy(_eDev.Slice(0, bytes), _eStage.Slice(0, bytes));
-            k.RmsNorm(_eDev, _enorm, _eNorm, n * hc, nEmbd, eps);
-            // The trunk features of the rows (runs of consecutive slots in one copy; unknown ones are zeros).
+            // The trunk features of the rows, normed straight from the store (one dispatch per run of consecutive
+            // slots; unknown ones are zeros).
             for (int i = 0; i < n;)
             {
                 int run = 1;
@@ -267,17 +278,17 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
                         run++;
                     }
                 }
-                GpuBufferRange src = slots[i] < 0 ? _zero.Slice(0, Row) : _store.Slice((ulong)slots[i] * Row, (ulong)run * Row);
-                d.Copy(_hIn.Slice((ulong)i * Row, (ulong)run * Row), src);
+                k.RmsNorm(slots[i] < 0 ? _zero : _store, _hnorm, _hNorm.Slice((ulong)i * Row, (ulong)run * Row), run,
+                    FeatureWidth, eps, row0: Math.Max(0, slots[i]));
                 i += run;
             }
-            k.RmsNorm(_hIn, _hnorm, _hNorm, n, FeatureWidth, eps);
             var ctx = new BlockContext(kv.Length, kv, ct, decode) { Tokens = kv.Stage(tokens) };
             using (_b.UseHidden(_hiddenDev))
             {
                 // x[t, s] = W_h · hnorm(h)[t, s] + W_e · enorm(e[t]): [n x hc] rows of n_embd.
                 _ehH.MatMul(k, _hNorm, n * hc, _hiddenDev);
-                _ehE.MatMul(k, _eNorm, n * hc, _hiddenDev, accumulate: true);
+                k.RmsNorm(_eDev, _enorm, _hNorm, n * hc, nEmbd, eps);
+                _ehE.MatMul(k, _hNorm, n * hc, _hiddenDev, accumulate: true);
                 _hidden.Resize(n);
                 _hidden.MarkOnDevice(_b);
                 CpuProfiler.Stop("mtp.input", t0);
