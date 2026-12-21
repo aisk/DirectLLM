@@ -15,6 +15,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [DirectML prefill attention: only where the grouped kernel does not cover the shape](#directml-prefill-attention-only-where-the-grouped-kernel-does-not-cover-the-shape)
 - [DirectML: version, limits and pitfalls](#directml-version-limits-and-pitfalls)
 - [Matrix units: DirectML metacommands until LinAlg ships](#matrix-units-directml-metacommands-until-linalg-ships)
+- [Kernel paths on the RX 6800: measured, today's choices kept](#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)
 
 **Engine, hosts and the app**
 
@@ -239,6 +240,29 @@ dotnet run -c Release --project tools/GpuBench -- dmlsweep --rows 64,128,256 --k
 dllm dev ctxbench -m <model> --points 2K,8K,16K,32K [--debug dml-attention=on]                  # end to end
 BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench -- gemm --m 128    # fixed GEMM tile
 ```
+
+## Kernel paths on the RX 6800: measured, today's choices kept
+**Decision.** On the RX 6800 every kernel-path selector keeps the choice the engine made before measured selection (design.md, "Kernel paths"): wave32 reductions, int8 prefill GEMMs for every weight class, 4 DeltaNet lanes, staged weights, the own GEMMs over DirectML. `KernelTuning.Rx6800Int8Speedup`, the planner's prefill scale when fp32 GEMMs are chosen, stays 1.6.
+
+**Measured** (`dllm calibrate --full --reset`, 2026-12-21, driver 32.0.21018.14, DirectML 1.15.2; another process held 4.5 GiB of VRAM, 11.8 GiB free):
+
+| Selector | Chosen | Candidates (selector workload, lower is better) |
+|---|---|---|
+| `wave-reduction` | wave32 | wave32 1013 µs, tree 1060 µs (0.96x), wave64 1085 µs (0.93x) |
+| `gemm-q4k` | int8 | int8 4876 µs, fp32 8506 µs (int8 1.74x) |
+| `gemm-q6k` | int8 | int8 5616 µs, fp32 8622 µs (1.54x) |
+| `gemm-q8` | int8 | int8 4522 µs, fp32 8216 µs (1.82x) |
+| `gdn-lanes` | lanes4 | lanes8 17.8 µs (1.05x, not above the margin), lanes4 18.7 µs, lanes2 22.9 µs (0.82x) |
+| `dml-gemm` | own | own 11.1 ms, dml 12.8 ms (0.87x), dml-nometa 12.8 ms (metacommands 1.00x; the driver offers 11, a GEMM among them) |
+| `dml-gemm-q4` | own | own 5.1 ms, dml 13.6 ms (0.37x), dml-nometa 13.5 ms |
+
+The cost-model calibration around it: Submit/fence round trip 57 µs (Submit call 9 µs), a dependent small kernel 3.7 µs, single-dispatch timestamp regions 1% off (under the 20% that makes the read probe repeat its windows), matvec 407 GB/s, fp32 GEMM 8.9 TFLOP/s. The whole command took 11.3 s with the shader cache warm and 17.8 s with it empty (kernel paths 6.7 s and 11.6 s; the cost model 3.7-5.5 s); a second `calibrate --full` 8.9 s (kernel paths 4.7 s). `dllm dev variants` passes every runnable candidate on the RX 6800 and on WARP.
+
+End to end on Qwen4-35B-A3B decode (`bench.ps1`, 5 runs each, 256 tokens): wave64 42.2 against 42.2 tok/s for wave32 (the same greedy output), tree 41.7 against 42.3 (-1.3%). The wave size matters little because hc_pre, lora and attn_group are a small share of a decode step; the microbenchmark's order (wave32, tree, wave64) is the one that holds.
+
+**Why 1.6 stays.** The selector times the GEMMs alone, where int8 is 1.74x faster on Q4_K; whole prefills gain less, because attention, norms and the activations' quantization do not speed up: Qwen3-8B prefills 1082 tok/s on int8 and 691 on fp32 (1.57x, design.md). The scale predicts prefill time, so it keeps the end-to-end ratio. The measured GEMM ratio is recorded per adapter (`KernelChoice.SpeedOverSafe`) for when hardware reports show how it relates to prefill elsewhere.
+
+**Would change it.** A driver or DirectML update measures everything again; an RX 6800 result that picks another candidate there would first need an end-to-end A/B. The `bench.ps1` A/B against the engine before the selectors showed no change on Qwen3-8B (prefill 1032 / 1059 tok/s, decode 78.0 / 78.0), Qwen3-30B-A3B (304 / 307, 66.5 / 66.4) or Qwen4-35B-A3B (260 / 258, 42.1 / 42.3), with the same greedy output.
 
 # Engine, hosts and the app
 
