@@ -218,7 +218,9 @@ internal sealed partial class GpuKernels
         }
         ulong qBytes = (ulong)nHead * (ulong)hd * 4;
         int passes = 0;
-        foreach ((int t0, int count) in AttentionSlices(n, pos0, nHead, AttentionWorkBudget))
+        // The tiled kernel is chosen for the whole batch: its slices may be below the rows auto starts at.
+        bool tiled = UsesTiledAttention(n, pos0, nHead, nKv, hd);
+        foreach ((int t0, int count) in AttentionSlices(n, pos0, nHead, tiled ? TiledWorkBudget : AttentionWorkBudget))
         {
             if (passes > 0)
             {
@@ -234,14 +236,14 @@ internal sealed partial class GpuKernels
             // A slice is the same causal problem with its queries and outputs offset by t0 tokens.
             AttentionPass(q.Slice((ulong)t0 * qBytes, (ulong)count * qBytes), kCache, vCache,
                 output.Slice((ulong)t0 * qBytes, (ulong)count * qBytes), partials, maxSlots, count, pos0 + t0, nHead,
-                nKv, hd);
+                nKv, hd, tiled);
             passes++;
         }
         LastAttentionPasses = passes;
     }
 
     private void AttentionPass(GpuBufferRange q, GpuBufferRange kCache, GpuBufferRange vCache, GpuBufferRange output,
-        GpuBufferRange partials, int maxSlots, int n, int pos0, int nHead, int nKv, int hd)
+        GpuBufferRange partials, int maxSlots, int n, int pos0, int nHead, int nKv, int hd, bool tiled)
     {
         if (hd is not (64 or 128 or 256) || nHead % nKv != 0 || n <= 0 || n > 65535 || pos0 < 0)
         {
@@ -253,7 +255,7 @@ internal sealed partial class GpuKernels
         }
         ulong qDim = (ulong)nHead * (ulong)hd, kvDim = (ulong)nKv * (ulong)hd;
         int lenMax = pos0 + n;
-        if (UsesTiledAttention(n, pos0, nHead, nKv, hd))
+        if (tiled)
         {
             TiledAttentionPass(q, kCache, vCache, output, partials, maxSlots, n, pos0, nHead, nKv, hd);
             return;

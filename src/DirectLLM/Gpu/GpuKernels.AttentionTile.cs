@@ -25,6 +25,12 @@ internal sealed partial class GpuKernels
     /// the shape (Qwen3-0.6B's GQA groups of 2, head dim 64): 3.5x it already at 16 rows and 512 keys.</summary>
     public const int TiledMinRowsPerHeadShapes = 16;
 
+    /// <summary>Query-key pairs (over heads) per submission of the tiled kernel: 4x <see cref="AttentionWorkBudget"/>,
+    /// since it runs 2x the grouped kernel and over 8x the per-head one (2^27 pairs, 128 rows at 32K keys of
+    /// Qwen3-8B, take 10.5 ms on an RX 6800). With the grouped kernel's budget a 32K-key batch of Qwen3-8B ran in
+    /// slices of 32 rows, where a tile is mostly idle.</summary>
+    private long TiledWorkBudget => AttentionWorkBudget > long.MaxValue / 4 ? long.MaxValue : 4 * AttentionWorkBudget;
+
     /// <summary>Thread groups a tiled pass aims for (KV heads x query tiles x chunks); fewer query tiles get more
     /// chunks.</summary>
     public const int TiledTargetGroups = 2048;
