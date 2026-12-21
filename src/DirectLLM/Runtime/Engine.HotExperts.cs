@@ -6,23 +6,23 @@ namespace DirectLLM.Runtime;
 
 /// <summary>The hot-expert preload (<see cref="EngineOptions.PreloadHotExperts"/>): the VRAM expert cache's experts
 /// are kept in a list per model under <see cref="EngineOptions.CacheDirectory"/> (<see cref="HotExpertFile"/>), and
-/// after a load they are uploaded while the engine is idle.</summary>
+/// after a load they are uploaded while the engine is idle. Both the preload and the list's periodic write are
+/// background jobs (<see cref="EngineBackground"/>).</summary>
 public sealed partial class Engine
 {
-    /// <summary>How long after the last forward pass the engine counts as idle for the preload: the gaps between the
-    /// steps of a generation (sampling, the caller's handling of a token) are far shorter.</summary>
-    internal const int PreloadIdleMilliseconds = 500;
+    /// <summary>How long after the engine's last work (a foreground lease released) the preload and the list write
+    /// may run: the gaps between the steps of a generation (sampling, the caller's handling of a token) are far
+    /// shorter.</summary>
+    internal static readonly TimeSpan PreloadIdle = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>How often the preload looks whether the engine is idle again.</summary>
-    private const int PreloadPollMilliseconds = 50;
+    /// <summary>How long the preload waits when a step started nothing (every staging buffer busy).</summary>
+    private static readonly TimeSpan PreloadRetry = TimeSpan.FromMilliseconds(50);
 
     /// <summary>Experts whose pages are asked for ahead of their memcpy (about 3 MiB each on Qwen3-30B-A3B).</summary>
     private const int PreloadPrefetchWindow = 32;
 
-    /// <summary>How long stopping the preload waits for it: one step's copies, far shorter than this.</summary>
-    private static readonly TimeSpan PreloadStopTimeout = TimeSpan.FromSeconds(10);
-
-    /// <summary>How often the list is written while the model is used (also at unload and before a rebuild).</summary>
+    /// <summary>How often the list is written while the model is used, when the engine is idle (also at unload and
+    /// before a rebuild).</summary>
     private static readonly TimeSpan HotExpertSaveInterval = TimeSpan.FromMinutes(5);
 
     private string? _hotPath, _hotIdentity;
@@ -30,23 +30,22 @@ public sealed partial class Engine
     /// <summary>The list read at load or last written: what a later save appends after the cache's own experts.</summary>
     private List<HotExpert> _hotList = [];
 
-    private long _lastForward = long.MinValue / 2;
-    private long _hotSavedAt;
     private bool _hotDirty;
-    private CancellationTokenSource? _preloadCts;
-    private Task _preload = Task.CompletedTask;
-    private Task _hotWrite = Task.CompletedTask;
+    private PreloadRun? _preload;
+    private BackgroundJob? _preloadJob, _hotListJob;
 
-    /// <summary>The preload of the current model (completed when none runs), for tests.</summary>
-    internal Task HotExpertPreload => _preload;
+    /// <summary>The preload of the current model: completes when it ends or is stopped (at once when none runs), for
+    /// tests.</summary>
+    internal Task HotExpertPreload => _preload?.Completion ?? Task.CompletedTask;
 
     /// <summary>Where the list of this model is kept; null when the preload is off.</summary>
     internal string? HotExpertPath => _hotPath;
 
     private GpuMoeShared? FindMoe() => _fault is null ? Model.Owned.OfType<GpuMoeShared>().FirstOrDefault() : null;
 
-    /// <summary>After a load or a rebuild: reads this model's list (at the first call) and starts the preload when the
-    /// model caches experts on the GPU for decode.</summary>
+    /// <summary>After a load or a rebuild (under the gate, or before the scheduler starts): reads this model's list (at
+    /// the first call) and adds the preload and the list's periodic write to the background work when the model
+    /// caches experts on the GPU for decode.</summary>
     private void StartHotExperts()
     {
         try
@@ -76,100 +75,98 @@ public sealed partial class Engine
             {
                 _log($"warning: experts: the hot-expert list {_hotPath} is not used: {problem}");
             }
-            _hotSavedAt = Stopwatch.GetTimestamp();
         }
+        _hotListJob = new BackgroundJob("hot-expert list", EngineBackground.Priorities.HotList, PreloadIdle, SaveStep);
+        Background.Add(_hotListJob, HotExpertSaveInterval);
         if (_hotList.Count == 0)
         {
             return;
         }
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(DisposeToken);
-        _preloadCts = cts;
-        List<HotExpert> list = _hotList;
-        _preload = Task.Run(async () =>
-        {
-            try
-            {
-                await PreloadAsync(moe, list, cts.Token).ConfigureAwait(false);
-            }
-            finally
-            {
-                cts.Dispose(); // the preload owns its token source; StopHotExperts only cancels it
-            }
-        }, CancellationToken.None);
+        _preload = new PreloadRun(this, moe, _hotList);
+        _preloadJob = new BackgroundJob("hot-expert preload", EngineBackground.Priorities.Preload, PreloadIdle,
+            _preload.Step);
+        Background.Add(_preloadJob);
     }
 
-    /// <summary>Under the gate, before every forward pass: marks the engine busy (the preload waits until it has been
-    /// idle for <see cref="PreloadIdleMilliseconds"/>) and writes the list every
-    /// <see cref="HotExpertSaveInterval"/> of use.</summary>
+    /// <summary>Under the gate, before every forward pass: the list has changed since it was written.</summary>
     private void OnForwardStarting()
     {
-        Volatile.Write(ref _lastForward, Environment.TickCount64);
-        if (_hotPath is null)
+        if (_hotPath is not null)
         {
-            return;
-        }
-        _hotDirty = true;
-        if (Stopwatch.GetElapsedTime(_hotSavedAt) >= HotExpertSaveInterval)
-        {
-            SaveHotExperts(wait: false);
+            _hotDirty = true;
         }
     }
 
-    /// <summary>Under the gate, before the model goes (unload, rebuild, recovery): stops the preload and waits for it
-    /// (it may be outside the gate, prefetching the model's file or waiting for its copies: the model must outlive
-    /// that), then, with <paramref name="save"/>, writes the list when the model was used since the last write.</summary>
+    /// <summary>Under the gate, before the model goes (unload, rebuild, recovery): takes the preload and the list
+    /// write out of the background work and waits for what they do outside the gate (prefetching the model's file,
+    /// waiting for copies, writing the file: the model must outlive that), then, with <paramref name="save"/>, writes
+    /// the list when the model was used since the last write.</summary>
     private void StopHotExperts(bool save)
     {
-        try
-        {
-            _preloadCts?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // The preload ended and released it.
-        }
-        _preloadCts = null;
-        if (!_preload.Wait(PreloadStopTimeout))
+        if (!Background.Remove(_preloadJob, BackgroundStopTimeout) |
+            !Background.Remove(_hotListJob, BackgroundStopTimeout))
         {
             _log("warning: experts: the hot-expert preload did not stop in time");
         }
+        _preload?.Stopped();
+        (_preload, _preloadJob, _hotListJob) = (null, null, null);
         if (save && _hotDirty)
         {
-            SaveHotExperts(wait: true);
+            try
+            {
+                SaveHotExperts()?.Invoke();
+            }
+            catch (Exception e)
+            {
+                // An optional feature: an unload or a rebuild never fails because of it.
+                _log($"warning: experts: saving the hot-expert list failed: {e.Message}");
+            }
         }
     }
 
-    /// <summary>Under the gate: the cache's experts, most recent first, then the rest of the last list (up to the
-    /// cache's slots), written on a worker thread (<paramref name="wait"/>: and waited for, at unload).</summary>
-    private void SaveHotExperts(bool wait)
+    /// <summary>The list write's background step: when the model was used since the last write, takes the list under
+    /// the gate and writes it outside; looks again after <see cref="HotExpertSaveInterval"/>.</summary>
+    private BackgroundStep SaveStep(CancellationToken ct)
     {
+        if (_disposed || !_hotDirty)
+        {
+            return BackgroundStep.Again(HotExpertSaveInterval);
+        }
+        Action? write;
         try
         {
-            SaveHotExpertsCore(wait);
+            write = SaveHotExperts();
         }
         catch (Exception e)
         {
-            // An optional feature: an unload, a rebuild or a forward pass never fails because of it.
             _log($"warning: experts: saving the hot-expert list failed: {e.Message}");
+            return BackgroundStep.Again(HotExpertSaveInterval);
         }
+        return BackgroundStep.Again(HotExpertSaveInterval, write is null ? null : _ =>
+        {
+            write();
+            return Task.CompletedTask;
+        });
     }
 
-    private void SaveHotExpertsCore(bool wait)
+    /// <summary>Under the gate: the cache's experts, most recent first, then the rest of the last list (up to the
+    /// cache's slots). Returns the write of the file (a failure is a warning), or null when there is nothing to
+    /// write.</summary>
+    private Action? SaveHotExperts()
     {
         if (_hotPath is not { } path || _hotIdentity is not { } identity || FindMoe() is not { KeepsHotExperts: true } moe)
         {
-            return;
+            return null;
         }
         List<HotExpert> list = HotExpertFile.Merge(moe.HotExperts(), _hotList, moe.Cache!.Slots);
-        _hotSavedAt = Stopwatch.GetTimestamp();
         _hotDirty = false;
         if (list.Count == 0)
         {
-            return;
+            return null;
         }
         _hotList = list;
         int layers = Config.LayerCount, experts = Config.ExpertCount;
-        _hotWrite = _hotWrite.ContinueWith(_ =>
+        return () =>
         {
             try
             {
@@ -179,99 +176,86 @@ public sealed partial class Engine
             {
                 _log($"warning: experts: writing the hot-expert list {path} failed: {e.Message}");
             }
-        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-        if (wait)
-        {
-            _hotWrite.Wait();
-        }
+        };
     }
 
-    /// <summary>Whether nobody waits for the gate and the engine's last work (a forward pass started, or any lease
-    /// but the preload's released) is <see cref="PreloadIdleMilliseconds"/> old.</summary>
-    private bool IdleForPreload() => Gate.Waiting == 0 &&
-        Environment.TickCount64 - Math.Max(Volatile.Read(ref _lastForward), Gate.LastRelease) >= PreloadIdleMilliseconds;
-
-    /// <summary>Uploads <paramref name="list"/> into the free slots of <paramref name="moe"/>'s cache, most recent
-    /// first, in short steps under the gate whenever the engine is idle; the memcpy of each expert runs outside the
-    /// gate. Ends when the list is done, the cache is full, the model is replaced or the engine is disposed.</summary>
-    private async Task PreloadAsync(GpuMoeShared moe, List<HotExpert> list, CancellationToken ct)
+    /// <summary>The preload of one model: uploads its list into the free slots of the cache, most recent first, one
+    /// short step under the gate per background turn; the memcpy of each expert runs outside the gate. Ends when the
+    /// list is done, the cache is full, the model is replaced or the engine is disposed.</summary>
+    private sealed class PreloadRun(Engine engine, GpuMoeShared moe, List<HotExpert> list)
     {
-        long start = Stopwatch.GetTimestamp();
-        int next = 0, prefetched = 0, before = moe.PreloadedExperts;
-        long bytesBefore = moe.PreloadedBytes;
-        bool waited = false;
-        int stepStart;
-        try
+        private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly long _start = Stopwatch.GetTimestamp();
+        private readonly int _before = moe.PreloadedExperts;
+        private readonly long _bytesBefore = moe.PreloadedBytes;
+        private int _next, _prefetched;
+        private long? _firstStepRelease;
+
+        public Task Completion => _done.Task;
+
+        /// <summary>Taken out of the background work (<see cref="StopHotExperts"/>).</summary>
+        public void Stopped() => _done.TrySetResult();
+
+        public BackgroundStep Step(CancellationToken ct)
         {
-            while (true)
+            if (ct.IsCancellationRequested || engine._disposed || engine._fault is not null || engine._deviceLost ||
+                !ReferenceEquals(engine.FindMoe(), moe))
             {
-                while (Gate.IsHeld || !IdleForPreload())
+                return End(log: false);
+            }
+            // A foreground lease released after this is a request the preload paused for.
+            _firstStepRelease ??= engine.Gate.LastRelease;
+            int stepStart = _next;
+            bool more;
+            try
+            {
+                more = moe.PreloadStep(list, ref _next);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                if (!engine.OnForwardFailed(e))
                 {
-                    waited |= next > 0; // the wait before the first step is the idle delay, not a pause
-                    await Task.Delay(PreloadPollMilliseconds, ct).ConfigureAwait(false);
+                    moe.Gpu.AbortForward(); // as a failed forward pass: nothing recorded is left behind
+                    engine._log($"warning: experts: the hot-expert preload stopped: {e.Message}");
                 }
-                Task copies;
-                using (EngineGate.Lease lease = await Gate.EnterAsync(ct).ConfigureAwait(false))
+                return End(log: false);
+            }
+            if (!more)
+            {
+                return End(log: true);
+            }
+            Task copies = moe.Uploader!.WhenCopied();
+            int from = 0, count = 0;
+            if (_prefetched < _next + PreloadPrefetchWindow / 2)
+            {
+                from = Math.Max(_prefetched, _next);
+                count = _next + PreloadPrefetchWindow - from;
+                _prefetched = _next + PreloadPrefetchWindow;
+            }
+            // Nothing started (every staging buffer busy with the decode's own uploads): look again later.
+            TimeSpan again = copies.IsCompleted && _next == stepStart ? PreloadRetry : TimeSpan.Zero;
+            return BackgroundStep.Again(again, async _ =>
+            {
+                if (count > 0)
                 {
-                    lease.Background = true;
-                    if (!IdleForPreload())
-                    {
-                        continue; // a forward pass came first, or is queued: give the gate back at once
-                    }
-                    if (ct.IsCancellationRequested || _disposed || _fault is not null || _deviceLost ||
-                        !ReferenceEquals(FindMoe(), moe))
-                    {
-                        return;
-                    }
-                    bool more;
-                    stepStart = next;
-                    try
-                    {
-                        more = lease.Run(() => moe.PreloadStep(list, ref next));
-                    }
-                    catch (Exception e) when (e is not OperationCanceledException)
-                    {
-                        if (!OnForwardFailed(e))
-                        {
-                            moe.Gpu.AbortForward(); // as a failed forward pass: nothing recorded is left behind
-                            _log($"warning: experts: the hot-expert preload stopped: {e.Message}");
-                        }
-                        return;
-                    }
-                    if (!more)
-                    {
-                        break;
-                    }
-                    copies = moe.Uploader!.WhenCopied();
-                }
-                if (prefetched < next + PreloadPrefetchWindow / 2)
-                {
-                    int from = Math.Max(prefetched, next);
-                    moe.PrefetchPreload(list, from, next + PreloadPrefetchWindow - from);
-                    prefetched = next + PreloadPrefetchWindow;
-                }
-                if (copies.IsCompleted && next == stepStart)
-                {
-                    // Nothing started (every staging buffer busy with the decode's own uploads): look again later.
-                    await Task.Delay(PreloadPollMilliseconds, ct).ConfigureAwait(false);
+                    moe.PrefetchPreload(list, from, count);
                 }
                 await copies.ConfigureAwait(false);
+            });
+        }
+
+        private BackgroundStep End(bool log)
+        {
+            int count = moe.PreloadedExperts - _before;
+            if (log && count > 0)
+            {
+                bool paused = _firstStepRelease is { } first && engine.Gate.LastRelease != first;
+                engine._log($"experts: preloaded {count} hot experts ({(moe.PreloadedBytes - _bytesBefore) >> 20} MiB) " +
+                            $"in {Stopwatch.GetElapsedTime(_start).TotalSeconds:F1} s" +
+                            (paused ? ", paused while the engine was busy" : ""));
             }
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        catch (Exception e)
-        {
-            _log($"warning: experts: the hot-expert preload stopped: {e.Message}");
-            return;
-        }
-        int count = moe.PreloadedExperts - before;
-        if (count > 0)
-        {
-            _log($"experts: preloaded {count} hot experts ({(moe.PreloadedBytes - bytesBefore) >> 20} MiB) in " +
-                 $"{Stopwatch.GetElapsedTime(start).TotalSeconds:F1} s{(waited ? ", paused while the engine was busy" : "")}");
+            _done.TrySetResult();
+            return BackgroundStep.Done;
         }
     }
 }

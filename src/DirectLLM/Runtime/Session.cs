@@ -709,7 +709,7 @@ public sealed partial class Session : IDisposable
                 decoder.End(keep);
                 try
                 {
-                    // Under the gate: the memory governor's idle timer reads what RecordDecode writes.
+                    // Under the gate: the memory governor's idle check reads what RecordDecode writes.
                     using (_engine.Gate.Enter())
                     {
                         _engine.RecordDecode(stats);

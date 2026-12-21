@@ -9,9 +9,9 @@ namespace DirectLLM.Runtime.Memory;
 /// expert-cache pages found in system memory at once (a demoted page is worse than none: its hits read over PCIe at
 /// about 10 GB/s, a miss runs on the CPU at 25). It never touches KV or recurrent state.
 ///
-/// When no forward pass ran for <see cref="MemoryPolicy.IdleAfter"/>, a timer (<see cref="StartIdleTimer"/>) has the
-/// engine take the gate and run the same check (<see cref="OnIdle"/>), so an idle server gives way to another program
-/// and grows back after it without waiting for a request. When buffers the cache cannot cover stay demoted for
+/// When the engine has been idle for <see cref="MemoryPolicy.IdleAfter"/>, its background scheduler
+/// (<see cref="EngineBackground"/>) takes the gate and runs the same check (<see cref="OnIdle"/>) twice per sample
+/// interval, so an idle server gives way to another program and grows back after it without waiting for a request. When buffers the cache cannot cover stay demoted for
 /// <see cref="MemoryPolicy.RebuildSamples"/> samples, the optional items (<see cref="IElasticMemory.Optional"/>: the
 /// DirectML attention reservation, the prefill stream, a prefill-only cache) go whole before a layer rebuild is asked
 /// (4.3 level 3).
@@ -40,12 +40,8 @@ internal sealed class MemoryGovernor : IDisposable
     private long _lastVerify;
     private bool _failed;
     private volatile bool _disposed;
-    private long _lastActive; // stopwatch ticks of the last forward pass's start or end (read by the idle timer)
-    private int _forwarding; // forward passes running (ForwardInto may be called without the gate by tests)
     private int _criticalStreak;
     private long _criticalSince;
-    private Timer? _idleTimer;
-    private int _idleRunning;
 
     /// <param name="clock">Stopwatch ticks (tests pass a fake clock).</param>
     public MemoryGovernor(IMemoryProbe probe, MemoryPolicy policy, Action<string> log, Func<long>? clock = null)
@@ -57,7 +53,6 @@ internal sealed class MemoryGovernor : IDisposable
         _best = probe.Sample();
         _last = _best;
         _lastVerify = _clock();
-        _lastActive = _lastVerify;
         _nextSample = _lastVerify + Ticks(policy.SampleInterval);
     }
 
@@ -129,7 +124,6 @@ internal sealed class MemoryGovernor : IDisposable
             return;
         }
         long now = _clock();
-        Volatile.Write(ref _lastActive, now);
         if (now < _nextSample && !_probe.TakeSignal())
         {
             return;
@@ -137,31 +131,13 @@ internal sealed class MemoryGovernor : IDisposable
         Check(now, idle: false);
     }
 
-    /// <summary>Called when a forward pass starts (<c>Transformer.ForwardInto</c>): not idle until it ends.</summary>
-    public void ForwardStarted()
-    {
-        Interlocked.Increment(ref _forwarding);
-        Volatile.Write(ref _lastActive, _clock());
-    }
-
-    /// <summary>Called when a forward pass ends: the idle period starts from here.</summary>
-    public void ForwardEnded()
-    {
-        Volatile.Write(ref _lastActive, _clock());
-        Interlocked.Decrement(ref _forwarding);
-    }
-
-    /// <summary>Whether no forward pass runs or ran for <see cref="MemoryPolicy.IdleAfter"/> (any thread).</summary>
-    public bool IsIdle => Volatile.Read(ref _forwarding) == 0 &&
-                          _clock() - Volatile.Read(ref _lastActive) >= Ticks(Policy.IdleAfter);
-
-    /// <summary>The idle check, under the gate (the engine's idle timer, <see cref="StartIdleTimer"/>): when no
-    /// forward pass ran for <see cref="MemoryPolicy.IdleAfter"/>, samples once per interval (or at a signal) and acts
-    /// as at a step boundary, except that no periodic probe runs (an idle engine reads nothing it could slow).
-    /// Returns whether the engine is idle (the engine then acts on a pending layer rebuild).</summary>
+    /// <summary>The idle check, under the gate (a step of the engine's background scheduler once the engine has been
+    /// idle for <see cref="MemoryPolicy.IdleAfter"/>): samples once per interval (or at a signal) and acts as at a step
+    /// boundary, except that no periodic probe runs (an idle engine reads nothing it could slow). Returns false when
+    /// the governor stopped (disposed, off, or its probe failed): the engine then drops the check.</summary>
     public bool OnIdle()
     {
-        if (_disposed || !Policy.Enabled || _failed || !IsIdle)
+        if (_disposed || !Policy.Enabled || _failed)
         {
             return false;
         }
@@ -171,38 +147,6 @@ internal sealed class MemoryGovernor : IDisposable
             Check(now, idle: true);
         }
         return true;
-    }
-
-    /// <summary>Starts the idle timer: twice per <see cref="MemoryPolicy.SampleInterval"/> (so a sample is at most half an
-    /// interval late), while
-    /// <see cref="IsIdle"/>, it calls <paramref name="tick"/> on a pool thread, which takes the engine gate if it is
-    /// free and calls <see cref="OnIdle"/> (a busy gate means a forward pass: not idle). Stopped by
-    /// <see cref="Dispose"/>.</summary>
-    public void StartIdleTimer(Action tick)
-    {
-        if (_idleTimer is not null || !Policy.Enabled)
-        {
-            return;
-        }
-        _idleTimer = new Timer(_ =>
-        {
-            if (_disposed || _failed || !IsIdle || Interlocked.Exchange(ref _idleRunning, 1) != 0)
-            {
-                return;
-            }
-            try
-            {
-                tick();
-            }
-            catch (Exception e)
-            {
-                _log($"warning: memory: the idle check failed ({e.GetType().Name}: {e.Message})");
-            }
-            finally
-            {
-                Volatile.Write(ref _idleRunning, 0);
-            }
-        }, null, Policy.SampleInterval / 2, Policy.SampleInterval / 2);
     }
 
     /// <summary>One sample and what follows from it: a read probe when <see cref="MemoryPolicy.Decide"/> asks for one
@@ -609,7 +553,7 @@ internal sealed class MemoryGovernor : IDisposable
     private readonly Queue<MemoryEvent> _events = new();
     private long _sequence;
 
-    /// <summary>Raised under the gate (on the forward thread, or the idle timer's pool thread) after each action is
+    /// <summary>Raised under the gate (on the forward thread, or the background scheduler's) after each action is
     /// logged (a GUI status bar subscribes through <c>Engine.MemoryEvent</c>). A handler must not block or call into
     /// the engine.</summary>
     public event Action<MemoryEvent>? Event;
@@ -689,12 +633,11 @@ internal sealed class MemoryGovernor : IDisposable
 
     private static long Ticks(TimeSpan t) => (long)(t.TotalSeconds * Stopwatch.Frequency);
 
-    /// <summary>Stops the idle timer (a tick already under the gate sees <see cref="OnIdle"/> return at once) and the
-    /// probe. Called under the gate with the model's disposal.</summary>
+    /// <summary>Stops the governor (<see cref="OnIdle"/> returns false from now on) and the probe. Called under the
+    /// gate with the model's disposal.</summary>
     public void Dispose()
     {
         _disposed = true;
-        _idleTimer?.Dispose();
         _probe.Dispose();
     }
 }

@@ -265,6 +265,13 @@ public sealed partial class Engine : IDisposable
     /// <summary>Engine-wide FIFO gate around forward passes and KV allocation (see the class summary).</summary>
     internal EngineGate Gate { get; } = new();
 
+    /// <summary>The background work that runs while the engine is idle (the memory governor's idle check, the hot-expert
+    /// preload and list write), each step under <see cref="Gate"/> as a background lease.</summary>
+    internal EngineBackground Background { get; }
+
+    /// <summary>How long stopping background work waits for it: one step's copies or a list write, far shorter.</summary>
+    private static readonly TimeSpan BackgroundStopTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>Cumulative routed-expert statistics (expert cache hits/misses, uploads), when MoE runs on the GPU.</summary>
     internal ExpertStatsSnapshot? ExpertStats
     {
@@ -297,6 +304,7 @@ public sealed partial class Engine : IDisposable
         ct.ThrowIfCancellationRequested();
         Options = options;
         Action<string> log = options.LogSink ?? (_ => { });
+        Background = new EngineBackground(Gate, log: log);
         File = OpenModel(path);
         LoadStep step = LoadStep.Config;
         try
@@ -354,11 +362,12 @@ public sealed partial class Engine : IDisposable
             }
             step = LoadStep.Vision;
             LoadVision(mmproj);
-            // Last: the governor's idle timer may take the gate and use the device from here on, so nothing after it
-            // may touch the device without the gate.
             WatchMemory();
-            progress.Report(LoadStage.Done, 1, "Loaded");
             StartHotExperts();
+            progress.Report(LoadStage.Done, 1, "Loaded");
+            // Last: background work may take the gate and use the device from here on, so nothing after it may touch
+            // the device without the gate (the vision encoder above is built without it).
+            Background.Start();
         }
         catch (Exception e)
         {
@@ -757,8 +766,11 @@ public sealed partial class Engine : IDisposable
                 return;
             }
             CloseDiskTier();
+            if (!Background.Stop(BackgroundStopTimeout))
+            {
+                _log("warning: background work did not stop in time");
+            }
             StopHotExperts(save: true);
-            _hotWrite.Wait(); // a periodic write may still run
             _disposed = true;
             DisposeGpuVision();
             if (_fault is null)

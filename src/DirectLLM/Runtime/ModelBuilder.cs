@@ -554,7 +554,7 @@ internal static partial class ModelBuilder
     internal static readonly AsyncLocal<Func<GpuDevice, IMemoryProbe>?> MemoryProbeForTest = new();
 
     /// <summary>Tests: changes the memory policy of a GPU build (in this async flow), e.g. a long
-    /// <see cref="MemoryPolicy.IdleAfter"/> so the idle timer does not act between scripted steps.</summary>
+    /// <see cref="MemoryPolicy.IdleAfter"/> so the idle check does not act between scripted steps.</summary>
     internal static readonly AsyncLocal<Func<MemoryPolicy, MemoryPolicy>?> MemoryPolicyForTest = new();
 
     /// <summary>Tests: the prefill stream's construction fails (in this async flow).</summary>

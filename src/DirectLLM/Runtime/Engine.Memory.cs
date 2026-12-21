@@ -15,38 +15,55 @@ public sealed partial class Engine
 
     /// <summary>Raised for each action of the memory governor (<see cref="Memory.MemoryEvent"/>: pages dropped or
     /// added, arena slots released under RAM pressure, warnings), on the thread that holds the gate: the one running
-    /// the forward pass, or the governor's idle timer while no request runs; a handler must not block or call into the
-    /// engine. Survives device-loss rebuilds. The last
+    /// the forward pass, or the background scheduler's (<see cref="EngineBackground"/>) while no request runs; a
+    /// handler must not block or call into the engine. Survives device-loss rebuilds. The last
     /// events are also in <see cref="MemoryStatus"/>.</summary>
     internal event Action<Memory.MemoryEvent>? MemoryEvent;
 
+    /// <summary>The idle check of the current model's governor (<see cref="EngineBackground.Priorities.Memory"/>).</summary>
+    private BackgroundJob? _memoryJob;
+
+    /// <summary>Under the gate, or before the scheduler starts: hooks the model's governor up and replaces the idle
+    /// check of the model before (none without a governor, or with the governor off).</summary>
     private void WatchMemory()
     {
+        Background.Remove(_memoryJob, BackgroundStopTimeout);
+        _memoryJob = null;
         if (Model.Memory is { } m)
         {
             m.Event += e => MemoryEvent?.Invoke(e);
             m.Sampled = OnMemorySample;
             m.HostCache = PrefixStore is null ? null : ReleasePrefixCache;
-            m.StartIdleTimer(() => OnMemoryIdle(m));
+            if (m.Policy.Enabled)
+            {
+                // Twice per sample interval, so a sample is at most half an interval late; first after IdleAfter.
+                TimeSpan period = m.Policy.SampleInterval / 2;
+                _memoryJob = new BackgroundJob("memory", EngineBackground.Priorities.Memory, m.Policy.IdleAfter,
+                    _ => OnMemoryIdle(m) ? BackgroundStep.Again(period) : BackgroundStep.Done);
+                Background.Add(_memoryJob, m.Policy.IdleAfter);
+            }
         }
     }
 
-    /// <summary>The memory governor's idle timer (a pool thread, no forward pass for a few seconds): takes the gate
-    /// only if it is free (a holder or a waiter means the engine is busy), runs <paramref name="governor"/>'s idle
-    /// check, then acts on a pending layer rebuild when no session is inside a reply, as the next turn would.</summary>
-    private void OnMemoryIdle(Memory.MemoryGovernor governor)
+    /// <summary>The memory governor's idle check, a background step (under a background lease, once no foreground
+    /// lease was released for <see cref="Memory.MemoryPolicy.IdleAfter"/>): runs <paramref name="governor"/>'s idle
+    /// check, then acts on a pending layer rebuild when no session is inside a reply, as the next turn would. Returns
+    /// false when the governor is gone (the model was replaced or released) or stopped.</summary>
+    private bool OnMemoryIdle(Memory.MemoryGovernor governor)
     {
-        if (_disposed || !Gate.TryEnter(out EngineGate.Releaser held, background: true))
+        if (_disposed || _fault is not null || !ReferenceEquals(Model.Memory, governor))
         {
-            return;
+            return false;
         }
-        using (held)
+        if (_deviceLost)
         {
-            // The model may have been replaced (a rebuild, a recovery) or released since the timer fired.
-            if (_disposed || _fault is not null || _deviceLost || !ReferenceEquals(Model.Memory, governor) ||
-                !governor.OnIdle())
+            return true; // the next request recovers the device; the new model's governor takes over
+        }
+        try
+        {
+            if (!governor.OnIdle())
             {
-                return;
+                return false;
             }
             if (_rebuild?.Pending is { } request && !LiveSessions().Any(x => x.InReply))
             {
@@ -64,6 +81,11 @@ public sealed partial class Engine
                 }
             }
         }
+        catch (Exception e)
+        {
+            _log($"warning: memory: the idle check failed ({e.GetType().Name}: {e.Message})");
+        }
+        return true;
     }
 
     /// <summary>The governor's RAM pressure hook (under the gate): evicts parked conversations, oldest first, until

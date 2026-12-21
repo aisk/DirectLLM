@@ -8,7 +8,8 @@ using static DirectLLM.Tests.MemoryGovernorFakes;
 
 namespace DirectLLM.Tests;
 
-/// <summary>The governor's idle timer: sampling, signals and growing back while no forward pass runs.</summary>
+/// <summary>The governor's idle check (a step of the engine's background scheduler, whose idle definition
+/// <see cref="EngineBackgroundTests"/> covers): sampling, signals and growing back while no forward pass runs.</summary>
 [Collection(MemoryGovernorFakes.Collection)]
 public class MemoryGovernorIdleTests
 {
@@ -16,15 +17,15 @@ public class MemoryGovernorIdleTests
     public void AnIdleEngineSamplesAndDropsDemotedPagesWithoutAForwardPass()
     {
         var (g, probe, cache, clock, log) = Create();
-        clock.Advance(1.1);
-        Assert.False(g.OnIdle()); // the load was a moment ago: not idle yet
         int samples = probe.Samples;
-        clock.Advance(2);
-        Assert.True(g.IsIdle);
+        clock.Advance(0.5);
+        Assert.True(g.OnIdle()); // within the first sample interval: nothing yet
+        Assert.Equal(samples, probe.Samples);
+        clock.Advance(0.6);
         Assert.True(g.OnIdle());
         Assert.Equal(samples + 1, probe.Samples);
 
-        // Another process takes memory while nothing runs: the next idle tick drops the pages.
+        // Another process takes memory while nothing runs: the next idle check drops the pages.
         cache.Slow.UnionWith([10, 11]);
         probe.Next = Idle with { KmtDemoted = 2 * GiB };
         Assert.True(g.OnIdle()); // within the sample interval: nothing yet
@@ -33,19 +34,6 @@ public class MemoryGovernorIdleTests
         Assert.True(g.OnIdle());
         Assert.Equal(10, cache.LiveUnits);
         Assert.Contains("pages 10,11", log[^1]);
-
-        // A forward pass ends the idle period until IdleAfter passes again.
-        g.OnStepBoundary();
-        Assert.False(g.OnIdle());
-        // A forward pass that runs longer than IdleAfter is not idle either; the period starts at its end.
-        g.ForwardStarted();
-        clock.Advance(5);
-        Assert.False(g.OnIdle());
-        g.ForwardEnded();
-        clock.Advance(2.9);
-        Assert.False(g.OnIdle());
-        clock.Advance(0.2);
-        Assert.True(g.OnIdle());
     }
 
     [Fact]
@@ -100,27 +88,22 @@ public class MemoryGovernorIdleTests
     }
 
     [Fact]
-    public void TheIdleTimerTicksWhileIdleAndStopsWithTheGovernor()
+    public void TheIdleCheckEndsWithTheGovernorItsProbeOrThePolicy()
     {
-        var probe = new FakeProbe { Next = Idle };
-        var g = new MemoryGovernor(probe, new MemoryPolicy
-        {
-            SampleInterval = TimeSpan.FromMilliseconds(10),
-            IdleAfter = TimeSpan.Zero,
-        }, _ => { });
-        int ticks = 0;
-        using var ticked = new ManualResetEventSlim();
-        g.StartIdleTimer(() =>
-        {
-            Interlocked.Increment(ref ticks);
-            Assert.True(g.OnIdle());
-            ticked.Set();
-        });
-        Assert.True(ticked.Wait(TimeSpan.FromSeconds(30)));
+        var (g, _, _, clock, _) = Create();
+        clock.Advance(3);
+        Assert.True(g.OnIdle());
         g.Dispose();
-        Assert.False(g.OnIdle());
-        int after = Volatile.Read(ref ticks);
-        Thread.Sleep(100);
-        Assert.True(Volatile.Read(ref ticks) <= after + 1); // at most one tick that was already running
+        Assert.False(g.OnIdle()); // the engine drops its idle check
+
+        var off = new MemoryGovernor(new FakeProbe { Next = Idle }, new MemoryPolicy { Enabled = false }, _ => { });
+        Assert.False(off.OnIdle());
+
+        var throwing = new ThrowingProbe();
+        var failed = new MemoryGovernor(throwing, new MemoryPolicy { Enabled = true }, _ => { }, () => clock.Now);
+        throwing.Throw = true;
+        clock.Advance(2);
+        Assert.True(failed.OnIdle()); // the failing sample stops the governor with a warning
+        Assert.False(failed.OnIdle());
     }
 }

@@ -14,6 +14,12 @@ namespace DirectLLM.Runtime;
 internal sealed class EngineGate
 {
     private readonly object _sync = new();
+    private readonly Func<long> _clock;
+    private TaskCompletionSource? _free;
+
+    /// <param name="clock">Milliseconds for <see cref="LastRelease"/> (default <see cref="Environment.TickCount64"/>;
+    /// tests pass a fake clock).</param>
+    public EngineGate(Func<long>? clock = null) => _clock = clock ?? (() => Environment.TickCount64);
     private readonly LinkedList<TaskCompletionSource<Lease>> _queue = new();
     [ThreadStatic]
     private static Lease? t_current;
@@ -33,8 +39,9 @@ internal sealed class EngineGate
 
     private long _lastRelease = long.MinValue / 2;
 
-    /// <summary><see cref="Environment.TickCount64"/> when a lease was last released, background leases
-    /// (<see cref="Lease.Background"/>) not counted: when the engine's last work ended.</summary>
+    /// <summary>The clock's milliseconds when a lease was last released, background leases
+    /// (<see cref="Lease.Background"/>) not counted: when the engine's last work ended. The engine is idle when nobody
+    /// holds or waits for the gate and this is old enough (<see cref="EngineBackground"/>).</summary>
     public long LastRelease => Volatile.Read(ref _lastRelease);
 
     /// <summary>Whether the gate is held (by anyone).</summary>
@@ -46,6 +53,21 @@ internal sealed class EngineGate
             {
                 return _owner is not null;
             }
+        }
+    }
+
+    /// <summary>A task that completes when the gate is next free (at once when it is free now): the background
+    /// scheduler waits on it instead of polling while a request runs.</summary>
+    public Task WhenFree()
+    {
+        lock (_sync)
+        {
+            if (_owner is null)
+            {
+                return Task.CompletedTask;
+            }
+            _free ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _free.Task;
         }
     }
 
@@ -69,7 +91,7 @@ internal sealed class EngineGate
     /// <summary>Takes the gate only if nobody holds it or waits for it (never blocks, never jumps the queue); the
     /// caller then holds it until <paramref name="releaser"/> is disposed. Reentrant like <see cref="Enter"/>.
     /// <paramref name="background"/>: the lease is <see cref="Lease.Background"/> (housekeeping that yields to
-    /// everything else, such as the memory governor's idle check).</summary>
+    /// everything else: <see cref="EngineBackground"/>'s work).</summary>
     public bool TryEnter(out Releaser releaser, bool background = false)
     {
         releaser = default;
@@ -133,6 +155,7 @@ internal sealed class EngineGate
 
     private void Release(Lease lease)
     {
+        TaskCompletionSource? free = null;
         lock (_sync)
         {
             if (!ReferenceEquals(_owner, lease))
@@ -141,7 +164,7 @@ internal sealed class EngineGate
             }
             if (!lease.Background)
             {
-                Volatile.Write(ref _lastRelease, Environment.TickCount64);
+                Volatile.Write(ref _lastRelease, _clock());
             }
             if (_queue.First is { } next)
             {
@@ -152,8 +175,10 @@ internal sealed class EngineGate
             else
             {
                 _owner = null;
+                (free, _free) = (_free, null);
             }
         }
+        free?.TrySetResult();
     }
 
     /// <summary>A turn at the gate. Disposing it hands the gate to the next waiter.</summary>
@@ -163,8 +188,8 @@ internal sealed class EngineGate
 
         internal Lease(EngineGate gate) => _gate = gate;
 
-        /// <summary>Work that yields to everything else (the hot-expert preload): its release does not count as the
-        /// engine's last work (<see cref="LastRelease"/>).</summary>
+        /// <summary>Work that yields to everything else (<see cref="EngineBackground"/>'s): its release does not count
+        /// as the engine's last work (<see cref="LastRelease"/>).</summary>
         public bool Background { get; set; }
 
         /// <summary>Runs <paramref name="work"/> with this lease current, so the gate taken inside it (e.g. by

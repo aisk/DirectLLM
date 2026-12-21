@@ -13,9 +13,10 @@ internal sealed record MemoryPolicy
     /// from the background collection).</summary>
     public TimeSpan SampleInterval { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>No forward pass for this long counts as idle: the governor's timer then samples and acts under the
-    /// gate on its own (an idle engine would otherwise keep pages Windows demoted, and never grow back, until the next
-    /// request), and a pending layer rebuild acts without waiting for the next turn.</summary>
+    /// <summary>The engine idle this long (no foreground lease of the gate released, none held; see
+    /// <see cref="EngineBackground"/>) has the governor sample and act under the gate on its own (an idle engine would
+    /// otherwise keep pages Windows demoted, and never grow back, until the next request), and a pending layer rebuild
+    /// act without waiting for the next turn.</summary>
     public TimeSpan IdleAfter { get; init; } = TimeSpan.FromSeconds(3);
 
     /// <summary>A probe runs at least this often while forwarding, whatever the signals say (a machine without PDH
